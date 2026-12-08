@@ -1211,9 +1211,14 @@ def _scaffold_claude_dir(team_dir: Path) -> list[Path]:
         )
         created.append(settings_path)
 
-    hook = install_hard_limits_hook(team_dir)
-    if hook is not None:
-        created.append(hook)
+    guard = install_hard_limits_hook(team_dir)
+    if guard in ("created", "updated"):
+        created.append(team_dir / HARD_LIMITS_HOOK)
+    elif guard == "hand-edited":
+        log.warning(
+            "%s differs from every shipped version; leaving it alone "
+            "(delete it to adopt the current one)", team_dir / HARD_LIMITS_HOOK,
+        )
 
     # Skills: copy from tigerharness package's _bundled_skills/ directory.
     # Each skill lives at _bundled_skills/<name>/SKILL.md, shipped as
@@ -1230,47 +1235,112 @@ def _scaffold_claude_dir(team_dir: Path) -> list[Path]:
 #: The team's hard-limits guard (ADR 0014): ``tigerharness.hard_limits``
 #: copied into the team and run by Claude Code before every Bash and
 #: file-edit call. Standard library only, so the system ``python3`` runs it.
+#: ``|| true``: a missing or broken guard file must not block every tool
+#: call (``python3 missing.py`` exits 2, and exit 2 blocks).
 HARD_LIMITS_HOOK = Path(".claude") / "hooks" / "hard-limits.py"
 HARD_LIMITS_HOOK_ENTRY: dict = {
     "matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit",
     "hooks": [{
         "type": "command",
-        "command": 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/hard-limits.py"',
+        "command": 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/hard-limits.py" || true',
     }],
 }
 
+# Every previously-shipped hard_limits.py, by sha256 (the same scheme as
+# _PRIOR_SKILL_HASHES): a team guard matching one of these was never
+# edited, so install and --refresh replace it with the current source; a
+# guard matching nothing is hand-edited and left alone. **When you change
+# hard_limits.py, append the OLD hash here and roll
+# _CURRENT_HARD_LIMITS_HASH** -- tests/test_hard_limits.py fails until you
+# do. Comments are ``<date> (<commit>): <subject>``.
+_PRIOR_HARD_LIMITS_HASHES: set[str] = {
+    # 2026-12-08 (caf2505): anzai: enforce team hard limits with a PreToolUse guard (phase 2)
+    "6aba5f2f5497ef3a0960acabeeeadc845d1e68de682e9dccc643de56dfb0a925",
+    # 2026-12-08 (a5f610e): anzai: parse shell like the shell in the hard-limits guard (phase 2)
+    "fe22dac7f78cd0345ded7764380a2b5e7e5bbf2f29f55b932c402ed9dbb30344",
+}
+#: sha256 of the current ``hard_limits.py``.
+_CURRENT_HARD_LIMITS_HASH = "4ebd5c1808f99059754d9b9647f92d3750de86d0adeca63f661e77c556c67f73"
 
-def install_hard_limits_hook(team_dir: Path) -> Path | None:
-    """Write the guard into the team if it is missing. Returns its path
-    when written. An existing file is left alone (it may carry edits)."""
+
+def install_hard_limits_hook(team_dir: Path) -> str:
+    """Bring the team's guard file current. Returns what happened:
+    ``"created"`` (it was missing), ``"updated"`` (it matched an earlier
+    ship, so it was replaced), ``"current"`` (already the shipped source)
+    or ``"hand-edited"`` (it matches no ship: left alone)."""
     from . import hard_limits
 
+    source = Path(hard_limits.__file__).read_text(encoding="utf-8")
     target = team_dir / HARD_LIMITS_HOOK
     if target.exists():
-        return None
+        on_disk = target.read_text(encoding="utf-8")
+        if on_disk == source:
+            return "current"
+        if _sha256_text(on_disk) not in _PRIOR_HARD_LIMITS_HASHES:
+            return "hand-edited"
+        status = "updated"
+    else:
+        status = "created"
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(
-        Path(hard_limits.__file__).read_text(encoding="utf-8"),
-        encoding="utf-8",
-    )
+    target.write_text(source, encoding="utf-8")
     target.chmod(0o755)
-    return target
+    return status
 
 
-def hard_limits_registered(team_dir: Path) -> bool:
-    """Whether ``.claude/settings.json`` runs the guard as a PreToolUse hook."""
+def _hard_limits_commands(team_dir: Path) -> list[str]:
+    """The PreToolUse hook commands in ``.claude/settings.json`` that run
+    the guard. Anything malformed on the way reads as none."""
     try:
         settings = json.loads(
             (team_dir / ".claude" / "settings.json").read_text(encoding="utf-8")
         )
     except (OSError, ValueError):
-        return False
-    entries = (settings.get("hooks") or {}).get("PreToolUse") or []
-    return any(
-        "hard-limits.py" in str(h.get("command", ""))
-        for e in entries if isinstance(e, dict)
-        for h in (e.get("hooks") or []) if isinstance(h, dict)
-    )
+        return []
+
+    def pick(obj, key: str, kind: type):
+        value = obj.get(key) if isinstance(obj, dict) else None
+        return value if isinstance(value, kind) else kind()
+
+    entries = pick(pick(settings, "hooks", dict), "PreToolUse", list)
+    commands = [str(h.get("command", ""))
+                for e in entries for h in pick(e, "hooks", list)
+                if isinstance(h, dict)]
+    return [c for c in commands if "hard-limits.py" in c]
+
+
+def _hard_limits_settings_note(team_dir: Path) -> str:
+    """What the operator still has to change in ``.claude/settings.json``
+    for the guard ("" when nothing). init never rewrites that file."""
+    commands = _hard_limits_commands(team_dir)
+    if not commands:
+        return (
+            "note: .claude/settings.json does not run the hard-limits "
+            "guard yet. Add this to its \"hooks\" -> \"PreToolUse\" list:\n"
+            + json.dumps(HARD_LIMITS_HOOK_ENTRY, indent=2)
+        )
+    if not any(c.rstrip().endswith("|| true") for c in commands):
+        return (
+            "note: .claude/settings.json runs the hard-limits guard without "
+            "\"|| true\", so a missing guard file would block every tool "
+            "call. Change that hook's \"command\" to:\n  "
+            + HARD_LIMITS_HOOK_ENTRY["hooks"][0]["command"]
+        )
+    return ""
+
+
+def _print_guard_notes(guard: str, guard_path: str, settings_note: str) -> None:
+    """The ``--refresh`` lines that ask the operator to act on the guard."""
+    if guard == "hand-edited":
+        print(f"Left the hand-edited hard-limits guard unchanged (delete "
+              f"it to adopt the shipped version): {guard_path}")
+    if settings_note:
+        print(settings_note)
+
+
+def hard_limits_registered(team_dir: Path) -> bool:
+    """Whether ``.claude/settings.json`` runs the guard as a PreToolUse
+    hook (the command before ``|| true`` was added counts too)."""
+    return bool(_hard_limits_commands(team_dir))
 
 
 #: Where Codex looks for a team's skills, relative to the team root, and
@@ -2376,7 +2446,9 @@ def main(argv: list[str] | None = None) -> int:
              "append any missing line from the shipped template "
              "(append-only -- nothing is removed or rewritten). "
              ".agents/skills: the symlink Codex discovers skills through "
-             "is recreated if missing. Idempotent.",
+             "is recreated if missing. The hard-limits guard: installed if "
+             "missing, refreshed if it is an unmodified earlier ship, left "
+             "alone if hand-edited. Idempotent.",
     )
     parser.add_argument(
         "--refresh-skills",
@@ -2404,31 +2476,36 @@ def main(argv: list[str] | None = None) -> int:
         sync = install_bundled_skills(team_dir, refresh=True)
         gi = sync_gitignore(team_dir, refresh=True)
         link = ensure_agents_skills_link(team_dir)
-        hook = install_hard_limits_hook(team_dir)
-        if hook is not None:
-            print(f"Installed the hard-limits guard: "
-                  f"{_format_path(hook, search_root)}")
-        if not hard_limits_registered(team_dir):
-            # Never rewrite an operator's settings.json -- say what to add.
-            print(
-                "note: .claude/settings.json does not run the hard-limits "
-                "guard yet. Add this to its \"hooks\" -> \"PreToolUse\" list:\n"
-                + json.dumps(HARD_LIMITS_HOOK_ENTRY, indent=2)
-            )
+        guard = install_hard_limits_hook(team_dir)
+        guard_path = _format_path(team_dir / HARD_LIMITS_HOOK, search_root)
+        settings_note = _hard_limits_settings_note(team_dir)
         if (not sync.changed and not gi.changed and link is None
-                and hook is None):
-            msg = (
-                f"Nothing to do -- bundled skills and .gitignore are "
-                f"already up to date under "
-                f"{_format_path(team_dir, search_root)}/."
-            )
+                and guard in ("current", "hand-edited")):
+            where = _format_path(team_dir, search_root)
+            if settings_note:
+                # Files are current, but the operator still has a step.
+                msg = (
+                    f"Bundled skills and .gitignore are already up to date "
+                    f"under {where}/; the settings.json step below is left."
+                )
+            else:
+                msg = (
+                    f"Nothing to do -- bundled skills and .gitignore are "
+                    f"already up to date under {where}/."
+                )
             if sync.kept_handedited:
                 msg += (
                     f" ({len(sync.kept_handedited)} hand-edited skill(s) "
                     f"left unchanged.)"
                 )
             print(msg)
+            _print_guard_notes(guard, guard_path, settings_note)
             return 0
+        if guard == "created":
+            print(f"Installed the hard-limits guard: {guard_path}")
+        elif guard == "updated":
+            print(f"Refreshed the unmodified hard-limits guard to the "
+                  f"current shipped version: {guard_path}")
         if sync.created:
             print(f"Installed {len(sync.created)} new skill(s):")
             for p in sync.created:
@@ -2465,6 +2542,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             for pattern in gi.appended:
                 print(f"  {pattern}")
+        _print_guard_notes(guard, guard_path, settings_note)
         return 0
 
     search_root = Path(args.dir).resolve()

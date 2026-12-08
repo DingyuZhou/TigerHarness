@@ -12,14 +12,18 @@ and applies its decision even in bypass-permissions mode.
 ``.claude/settings.json``; it runs with the system ``python3``. So it is
 **standard library only**, and it fails *open*: an unexpected input or
 an internal error lets the tool call through rather than bricking the
-session.
+session. :func:`main` always exits 0.
 
 Decisions:
 
 - ``deny`` for git and shell actions the Operator never delegates:
-  force-pushes, pushes to ``main``/``master`` (named, or a bare
-  ``git push`` while that branch is checked out), ``git add -A`` /
-  ``--all`` / ``.``, ``--no-verify``, ``git commit --amend``, ``sudo``.
+  force-pushes; pushes to ``main``/``master`` (named, through
+  ``HEAD``/``@``, or a bare ``git push`` while that branch is checked
+  out); ``git push --all``/``--branches``/``--mirror``; a push that takes
+  its branch from ``HEAD`` after the same command line switched
+  branches; a blanket ``git add`` (``-A``, ``.``, ``:/``, ``*``, ...) and
+  ``git commit -a``; ``--no-verify``; ``git commit --amend``; ``sudo``
+  and its kin.
 - ``ask`` for a file edit (Edit/Write/MultiEdit/NotebookEdit) outside
   the write zones: the team root, every path in ``configs/repos.yaml``,
   Claude Code's memory and plans under ``~/.claude/``, and temp
@@ -27,8 +31,12 @@ Decisions:
   Operator may approve such a write for one session; with nobody there
   to ask (a headless drive), ``ask`` means no.
 
-Shell commands that write files are not path-checked: a command line
-cannot be judged reliably. That limit stays a written rule.
+A Bash command line is read the way the shell reads it: quotes,
+comments, line continuations, heredoc bodies (data, never commands),
+redirects, wrappers such as ``env``/``timeout``/``xargs``, and
+``bash -c '...'`` strings. Shell commands that write files are not
+path-checked: a command line cannot be judged reliably. That limit stays
+a written rule.
 """
 from __future__ import annotations
 
@@ -36,7 +44,6 @@ import json
 import logging
 import os
 import re
-import shlex
 import subprocess
 import sys
 import tempfile
@@ -46,67 +53,476 @@ log = logging.getLogger("tigerharness.hard_limits")
 
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 _PROTECTED_BRANCHES = {"main", "master"}
-#: Shell punctuation: a token made only of these separates commands
-#: (``;`` ``&&`` ``||`` ``|`` ``&`` newline, subshells, backticks) or is a
-#: redirect, so it ends the current command either way.
-_PUNCT = ";&|()<>\n`"
-#: A heredoc opener (``<<EOF``, ``<<-'EOF'``), not a ``<<<`` here-string.
-_HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+
+# ------------------------------------------------------------ shell lexing
+
+#: Outside quotes, these end a word. A ``#`` right after one of them (or
+#: at the very start) begins a comment.
+_META = " \t\r\n;&|()<>`"
+#: Shell operators, longest first. One with ``<`` or ``>`` is a redirect:
+#: the word after it is its target, and the command goes on. Any other
+#: one ends the command.
+_OPERATORS = sorted(
+    ["&>>", ";;&", "<<<", "&&", "||", "|&", ";;", ";&", ">>", ">&", "<&",
+     "<>", ">|", "&>", ";", "&", "|", "(", ")", "<", ">", "\n", "`"],
+    key=len, reverse=True,
+)
 
 
-def _strip_heredocs(command: str) -> str:
-    """Drop heredoc bodies: they are data (a commit message, a file being
-    written), never commands, and must not trip the guard."""
-    lines = command.split("\n")
-    out: list[str] = []
-    i = 0
-    while i < len(lines):
-        out.append(lines[i])
-        delimiters = [m.group(2) for m in _HEREDOC_RE.finditer(lines[i])]
-        i += 1
-        for delimiter in delimiters:
-            while i < len(lines) and lines[i].strip() != delimiter:
-                i += 1
-            i += 1
-    return "\n".join(out)
+class _Lexer:
+    """One pass over a command line, the way the shell reads it.
 
+    :meth:`run` returns ``(kind, text, subs)`` tokens -- kind ``"w"`` for
+    a word (quotes removed) or ``"op"`` for an operator -- or None when a
+    quote is left open. *subs* are the command substitutions (``$(...)``
+    and backticks) inside a double-quoted part of the word: the shell
+    runs them, so they are checked as commands of their own. An unquoted
+    ``$(`` needs no such care: its ``(`` is an operator, so its contents
+    are read as commands in line.
 
-def _segments(command: str) -> list[list[str]]:
-    """*command* as simple commands (token lists), split the way the shell
-    splits them: quotes respected, heredoc bodies skipped. Unbalanced
-    quotes fall back to a plain split on the separators."""
-    text = _strip_heredocs(command)
-    try:
-        lexer = shlex.shlex(text, posix=True, punctuation_chars=_PUNCT)
-        lexer.whitespace = " \t\r"
-        lexer.whitespace_split = True
-        tokens = list(lexer)
-    except ValueError:
-        tokens = re.sub(r"([;&|()\n`])", r" \1 ", text).split()
-    segments: list[list[str]] = [[]]
-    for token in tokens:
-        if token and all(c in _PUNCT for c in token):
-            segments.append([])
+    Dropped on the way, because the shell never runs them: line
+    continuations (backslash-newline outside single quotes), comments
+    (``#`` at the start of a word, outside quotes), heredoc bodies, and
+    an fd number glued to a redirect (the ``2`` of ``2>&1``).
+    """
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.i = 0
+        self.tokens: list[tuple[str, str, list[str]]] = []
+        self.word: list[str] = []
+        self.subs: list[str] = []
+        self.in_word = False
+        #: Open frames, innermost last: ``[kind, paren depth, start]``.
+        #: Kinds: ``sq``/``dq`` quotes, ``cmd`` a ``$(`` inside double
+        #: quotes, ``bt`` a backtick inside double quotes, ``arith`` a
+        #: ``$((`` arithmetic expansion. *start* indexes :attr:`word`
+        #: where a ``cmd``/``bt`` frame's text begins.
+        self.stack: list[list] = []
+        #: Heredocs ``(delimiter, strip_tabs)`` whose bodies start at the
+        #: next unquoted newline.
+        self.pending: list[tuple[str, bool]] = []
+        #: The previous source character (the comment test needs it).
+        self.last = "\n"
+
+    def run(self) -> list[tuple[str, str, list[str]]] | None:
+        t = self.text
+        while self.i < len(t):
+            c, nxt = t[self.i], t[self.i + 1:self.i + 2]
+            kind = self.stack[-1][0] if self.stack else ""
+            if kind == "sq":
+                self._single_quoted(c)
+            elif c == "\\" and nxt == "\n":
+                self.i += 2  # a line continuation: both characters go
+            elif kind == "dq":
+                self._double_quoted(c, nxt)
+            elif kind == "bt":
+                self._backticked(c, nxt)
+            elif kind == "arith":
+                self._arithmetic(c)
+            else:
+                self._unquoted(c, nxt)
+        if self.stack:
+            return None
+        self._end_word()
+        return self.tokens
+
+    # -- helpers
+
+    def _add(self, piece: str) -> None:
+        self.word.append(piece)
+        self.in_word = True
+
+    def _end_word(self) -> None:
+        if self.in_word:
+            self.tokens.append(("w", "".join(self.word), self.subs))
+        self.word, self.subs, self.in_word = [], [], False
+
+    def _step(self, c: str, keep: str | None = None) -> None:
+        """Consume the one character *c*, adding *keep* (default *c*)."""
+        self._add(c if keep is None else keep)
+        self.last = c
+        self.i += 1
+
+    def _close_substitution(self, start: int) -> None:
+        """A ``cmd``/``bt`` frame just closed. When it sat directly in a
+        top-level double quote, its text is a command to check."""
+        if len(self.stack) == 1:
+            self.subs.append("".join(self.word[start:]))
+
+    # -- one handler per frame kind
+
+    def _single_quoted(self, c: str) -> None:
+        if c != "'":
+            self._step(c)
+            return
+        self.stack.pop()
+        self._step(c, c if self.stack else "")  # a top-level quote goes
+
+    def _double_quoted(self, c: str, nxt: str) -> None:
+        top = len(self.stack) == 1
+        if c == "\\" and nxt:
+            self._add(nxt if top and nxt in '$`"\\' else c + nxt)
+            self.last, self.i = "\\", self.i + 2
+        elif c == '"':
+            self.stack.pop()
+            self._step(c, c if self.stack else "")
+        elif c == "$" and nxt == "(":
+            self._open_paren("$")
+        elif c == "`":
+            self._step(c)
+            self.stack.append(["bt", 0, len(self.word)])
         else:
-            segments[-1].append(token)
-    return [s for s in segments if s]
+            self._step(c)
+
+    def _backticked(self, c: str, nxt: str) -> None:
+        if c == "\\" and nxt:
+            self._add(c + nxt)
+            self.last, self.i = "\\", self.i + 2
+            return
+        if c == "`":
+            start = self.stack.pop()[2]
+            self._close_substitution(start)
+        self._step(c)
+
+    def _arithmetic(self, c: str) -> None:
+        frame = self.stack[-1]
+        frame[1] += (c == "(") - (c == ")")
+        if not frame[1]:
+            self.stack.pop()
+        self._step(c)
+
+    def _open_paren(self, dollar: str) -> None:
+        """At ``$(`` (*dollar* ``"$"``) or ``((`` (*dollar* ``""``):
+        open an arithmetic frame for ``((``, else a substitution."""
+        t, j = self.text, self.i + len(dollar)
+        if t.startswith("((", j):
+            self._add(t[self.i:j + 2])
+            self.stack.append(["arith", 2, 0])
+            self.last, self.i = "(", j + 2
+            return
+        self._add(t[self.i:j + 1])
+        self.stack.append(["cmd", 1, len(self.word)])
+        self.last, self.i = "(", j + 1
+
+    def _unquoted(self, c: str, nxt: str) -> None:
+        """Outside quotes: at the top level (tokens are cut here) or in a
+        ``cmd`` frame (the text joins the double-quoted word)."""
+        t, top = self.text, not self.stack
+        if c == "#" and self.last in _META:
+            end = t.find("\n", self.i)
+            self.i = len(t) if end < 0 else end
+        elif c == "\\":
+            self._add(nxt if top else c + nxt)
+            self.last, self.i = "\\", self.i + 2
+        elif c in "'\"":
+            self.stack.append(["sq" if c == "'" else "dq", 0, 0])
+            self._step(c, "" if top else c)
+        elif (t.startswith("<<", self.i) and not t.startswith("<<<", self.i)
+              and self.last != "<"):
+            self._heredoc(top)  # (`<<<` in a cmd frame steps one `<` at a time)
+        elif c == "(" and nxt == "(" and (self.last in _META or self.last == "$"):
+            self._open_paren("")
+        elif not top:
+            frame = self.stack[-1]
+            frame[1] += (c == "(") - (c == ")")
+            if not frame[1]:
+                start = self.stack.pop()[2]
+                self._close_substitution(start)
+            self._step(c)
+            if c == "\n":
+                self._bodies()
+        elif c not in _META:
+            self._step(c)
+        else:
+            self._operator(c)
+
+    def _operator(self, c: str) -> None:
+        t = self.text
+        word = "".join(self.word)
+        if c in "<>" and word.isascii() and word.isdigit():
+            self.word, self.in_word = [], False  # the fd of `2>`, not a word
+        self._end_word()
+        self.last = c
+        if c in " \t\r":
+            self.i += 1
+            return
+        op = next(o for o in _OPERATORS if t.startswith(o, self.i))
+        self.tokens.append(("op", op, []))
+        self.i += len(op)
+        if op == "\n":
+            self._bodies()
+
+    def _heredoc(self, top: bool) -> None:
+        """At ``<<``: read the delimiter word, queue the body."""
+        t = self.text
+        j = self.i + 2
+        strip = t.startswith("-", j)
+        j += strip
+        while j < len(t) and t[j] in " \t":
+            j += 1
+        start, delim = j, []
+        while j < len(t) and t[j] not in _META:
+            ch = t[j]
+            if ch in "'\"":
+                end = t.find(ch, j + 1)
+                end = len(t) if end < 0 else end
+                delim.append(t[j + 1:end])
+                j = end + 1
+            elif ch == "\\":
+                delim.append(t[j + 1:j + 2])
+                j += 2
+            else:
+                delim.append(ch)
+                j += 1
+        j = min(j, len(t))
+        if top:
+            self._end_word()
+            self.tokens.append(("op", "<<", []))
+            if j > start:
+                self.tokens.append(("w", "".join(delim), []))
+        else:
+            self._add(t[self.i:j])
+        if j > start:
+            self.pending.append(("".join(delim), strip))
+        self.last, self.i = t[j - 1], j
+
+    def _bodies(self) -> None:
+        """Just past an unquoted newline: drop the queued heredoc bodies,
+        each through its delimiter line."""
+        t = self.text
+        for delim, strip in self.pending:
+            while self.i < len(t):
+                end = t.find("\n", self.i)
+                end = len(t) if end < 0 else end
+                line = t[self.i:end]
+                self.i = end + 1
+                if (line.lstrip("\t") if strip else line) == delim:
+                    break
+        self.pending.clear()
+        self.last = "\n"
+
+
+def _segments(command: str) -> list[tuple[list[str], list[str]]]:
+    """*command* as simple commands: ``(words, substitutions)`` pairs,
+    split the way the shell splits them. Redirect targets are left out.
+    Unbalanced quotes fall back to a plain split on the separators."""
+    tokens = _Lexer(command).run()
+    if tokens is None:
+        spaced = re.sub(r"([;&|()<>`])", r" \1 ", command.replace("\n", ";"))
+        tokens = [("op" if t in _META else "w", t, []) for t in spaced.split()]
+    segments: list[tuple[list[str], list[str]]] = [([], [])]
+    target = False
+    for kind, text, subs in tokens:
+        if kind == "op":
+            target = "<" in text or ">" in text
+            if not target:
+                segments.append(([], []))
+            continue
+        words, found = segments[-1]
+        found.extend(subs)
+        if target:
+            target = False
+        else:
+            words.append(text)
+    return [s for s in segments if s[0] or s[1]]
+
+
+# ------------------------------------------------------------ command words
+
+#: Shell keywords that may lead a simple command.
+_KEYWORDS = {"then", "do", "else", "elif", "if", "while", "until", "!", "{", "}"}
+#: Commands that run the command after them, each with its options that
+#: take a separate value.
+_WRAPPERS: dict[str, set[str]] = {
+    "nohup": set(), "command": set(), "builtin": set(), "time": set(),
+    "exec": {"-a"},
+    "env": {"-u", "--unset", "-C", "--chdir", "-S", "--split-string"},
+    "timeout": {"-s", "--signal", "-k", "--kill-after"},
+    "nice": {"-n", "--adjustment"},
+    "ionice": {"-c", "--class", "-n", "--classdata", "-p", "--pid",
+               "-P", "--pgid", "-u", "--uid"},
+    "stdbuf": {"-i", "-o", "-e", "--input", "--output", "--error"},
+    "xargs": {"-I", "-n", "-P", "-L", "-s", "-d", "-E", "-a", "--max-args",
+              "--max-procs", "--max-chars", "--delimiter", "--arg-file"},
+}
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
+_PRIVILEGE = {"sudo", "doas", "run0", "pkexec"}
+_SHELLS = {"bash", "sh", "zsh", "dash"}
+
+
+def _skip_options(words: list[str], i: int, takes_value: set[str]) -> int:
+    """Index of the first word at or after *i* that is not an option."""
+    while i < len(words) and words[i].startswith("-"):
+        i += 1
+        if words[i - 1] == "--":
+            break
+        if words[i - 1] in takes_value:
+            i += 1
+    return i
+
+
+def _command_words(words: list[str]) -> list[str]:
+    """*words* from the command that actually runs: leading keywords,
+    ``NAME=value`` assignments and wrappers (``env``, ``timeout 5``,
+    ``xargs -I{}``, ...) with their options are stripped."""
+    i = 0
+    while i < len(words):
+        name = os.path.basename(words[i])
+        if words[i] in _KEYWORDS or _ASSIGNMENT.match(words[i]):
+            i += 1
+        elif name in _WRAPPERS:
+            j = _skip_options(words, i + 1, _WRAPPERS[name])
+            if name == "command" and {"-v", "-V"} & set(words[i + 1:j]):
+                return []  # `command -v sudo` only looks the name up
+            i = j + (name == "timeout")  # timeout's duration
+        else:
+            break
+    return words[i:]
+
+
+def _shell_script(args: list[str]) -> str | None:
+    """The command string of ``bash -c '...'`` (``-c`` alone or in a
+    cluster such as ``-lc``), given the words after the shell's name."""
+    has_c, i = False, 0
+    while i < len(args) and args[i][:1] in "-+" and len(args[i]) > 1:
+        flag = args[i]
+        i += 1
+        if flag == "--":
+            break
+        if flag in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file"):
+            i += 1
+        elif flag[0] == "-" and flag[1] != "-" and "c" in flag:
+            has_c = True
+    return args[i] if has_c and i < len(args) else None
+
+
+# ------------------------------------------------------------ git
+
+#: git's global options that take a separate value.
+_GIT_VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace",
+                      "--config-env"}
+_COMMIT_VALUE_OPTIONS = {
+    "--message", "--file", "--author", "--date", "--template", "--trailer",
+    "--fixup", "--squash", "--reuse-message", "--reedit-message", "--cleanup",
+    "--pathspec-from-file",
+}
+_PUSH_VALUE_OPTIONS = {"--push-option", "--repo", "--receive-pack", "--exec"}
+_ADD_VALUE_OPTIONS = {"--chmod", "--pathspec-from-file"}
+_NO_VERIFY = "--no-verify skips the checks that guard every commit"
+_BLANKET_ADD = ("add files by name: a blanket add sweeps in other sessions' "
+                "untracked work")
 
 
 def _git_args(tokens: list[str], cwd: Path) -> tuple[list[str], Path] | None:
     """``(arguments after git's global options, the repo dir)``, or None
-    if *tokens* is not a git invocation. Skips env assignments; follows
-    ``-C <dir>``; skips ``-c <k=v>`` and other global flags."""
-    i = 0
-    while i < len(tokens) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", tokens[i]):
-        i += 1
-    if i >= len(tokens) or os.path.basename(tokens[i]) != "git":
+    if *tokens* is not a git invocation. Follows ``-C <dir>``; skips the
+    other global options and their values."""
+    if not tokens or os.path.basename(tokens[0]) != "git":
         return None
-    i += 1
+    i = 1
     while i < len(tokens) and tokens[i].startswith("-"):
         if tokens[i] == "-C" and i + 1 < len(tokens):
             cwd = cwd / Path(tokens[i + 1]).expanduser()
-        i += 2 if tokens[i] in ("-C", "-c") else 1
+        i += 2 if tokens[i] in _GIT_VALUE_OPTIONS else 1
     return tokens[i:], cwd
+
+
+def _options(
+    args: list[str], takes_value: str = "", long_values: set[str] | None = None,
+    ends_cluster: str | None = None,
+) -> tuple[list[str], list[str]]:
+    """``(flags, positionals)`` of a git subcommand's *args*.
+
+    A short cluster is split (``-fu`` -> ``-f -u``) up to a letter in
+    *ends_cluster* (default *takes_value*), whose value is the rest of the
+    token. A short option in *takes_value* or a long one in *long_values*
+    written alone takes the next argument as its value; values are
+    neither flags nor positionals. Everything after ``--`` is positional.
+    """
+    long_values = long_values or set()
+    ends_cluster = takes_value if ends_cluster is None else ends_cluster
+    flags: list[str] = []
+    positional: list[str] = []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        i += 1
+        if arg == "--":
+            positional += args[i:]
+            break
+        if arg.startswith("--"):
+            flags.append(arg)
+            i += arg in long_values
+        elif arg.startswith("-") and len(arg) > 1:
+            for k, letter in enumerate(arg[1:], 2):
+                flags.append("-" + letter)
+                if letter in ends_cluster:
+                    i += k == len(arg) and letter in takes_value
+                    break
+        else:
+            positional.append(arg)
+    return flags, positional
+
+
+def _abbrev(flags: list[str], full: str, shortest: str) -> bool:
+    """Whether *flags* holds the long option *full*, or a shortening git
+    accepts for it (git takes any unambiguous prefix: ``--amen`` is
+    ``--amend``). *shortest* is the shortest prefix treated as *full*;
+    a value after ``=`` is ignored."""
+    for flag in flags:
+        name = flag.partition("=")[0]
+        if name.startswith("--") and len(name) >= len(shortest) \
+                and full.startswith(name):
+            return True
+    return False
+
+
+def _magic(spec: str) -> tuple[str, bool]:
+    """``(path, is_exclude)`` of a pathspec: its ``:`` magic (``:/x``,
+    ``:!x``, ``:(top,glob)x``) taken off. A plain path comes back as is."""
+    if not spec.startswith(":"):
+        return spec, False
+    long_form = re.match(r":\(([^)]*)\)(.*)", spec, re.S)
+    if long_form:
+        words = {w.strip() for w in long_form.group(1).split(",")}
+        return long_form.group(2), "exclude" in words
+    short = re.match(r":([/!^]*):?(.*)", spec, re.S)
+    return short.group(2), bool(set(short.group(1)) & set("!^"))
+
+
+def _blanket(spec: str) -> bool:
+    """Whether pathspec *spec* names a whole tree: ``.``, ``..``, ``*``,
+    ``:/``, ``:(top)``, or one of those under a path that adds nothing
+    (``./``, ``src/..``)."""
+    parts = os.path.normpath(_magic(spec)[0] or ".").split(os.sep)
+    return all(p in (".", "..", "*", "**") for p in parts)
+
+
+def _add_violation(args: list[str]) -> str | None:
+    flags, specs = _options(args, "", _ADD_VALUE_OPTIONS)
+    included = [s for s in specs if not _magic(s)[1]]
+    if any(_blanket(s) for s in included) or (specs and not included):
+        return _BLANKET_ADD  # (exclude-only pathspecs add everything else)
+    whole_tree = ({"-A", "-u", "--no-ignore-removal"} & set(flags)
+                  or _abbrev(flags, "--all", "--al")
+                  or _abbrev(flags, "--update", "--up"))
+    from_file = any(f.startswith("--pathspec-from-file") for f in flags)
+    if not specs and not from_file and whole_tree:
+        return _BLANKET_ADD
+    return None
+
+
+def _commit_violation(args: list[str]) -> str | None:
+    flags, specs = _options(args, "mFCct", _COMMIT_VALUE_OPTIONS, "mFCctSu")
+    if "-n" in flags or _abbrev(flags, "--no-verify", "--no-v"):
+        return _NO_VERIFY
+    if _abbrev(flags, "--amend", "--am"):
+        return "make a new commit instead of amending"
+    if {"-a", "--all"} & set(flags) or any(_blanket(s) for s in specs):
+        return ("commit what you staged by name: 'commit -a' or a whole-tree "
+                "pathspec sweeps in other sessions' edits")
+    return None
 
 
 def current_branch(repo: Path) -> str | None:
@@ -122,55 +538,102 @@ def current_branch(repo: Path) -> str | None:
     return proc.stdout.strip() or None
 
 
-def _push_violation(args: list[str], repo: Path) -> str | None:
-    positional = [a for a in args if not a.startswith("-")]
-    if len(positional) <= 1 and not ({"--all", "--tags"} & set(args)):
-        # `git push` / `git push <remote>`: pushes the current branch.
+def _push_violation(args: list[str], repo: Path, switched: bool) -> str | None:
+    flags, specs = _options(args, "o", _PUSH_VALUE_OPTIONS)
+    if _abbrev(flags, "--no-verify", "--no-v"):
+        return _NO_VERIFY
+    if "-n" in flags or "--dry-run" in flags:
+        return None  # nothing is pushed
+    for flag in flags:
+        if flag == "-f" or flag.startswith("--for"):
+            # --force, --force-with-lease, --force-if-includes, and the
+            # shortenings git accepts for them
+            return "force-pushing is never done by an agent"
+        if any(_abbrev([flag], full, short) for full, short in (
+                ("--all", "--al"), ("--branches", "--br"),
+                ("--mirror", "--mi"))):
+            return f"'git push {flag}' pushes every branch, main included"
+    # `git push` / `git push <remote>` push the current branch; so does a
+    # HEAD or @ refspec without a ':destination'. Every positional is
+    # read as a refspec (the remote too): a remote named main is rare,
+    # and erring that way is safe.
+    from_head = len(specs) <= 1 and "--tags" not in flags
+    for spec in specs:
+        if spec.startswith("+"):
+            return "a '+refspec' is a force-push"
+        src, colon, dst = spec.partition(":")
+        if not colon and src in ("HEAD", "@"):
+            from_head = True
+            continue
+        dst = (dst if colon else src).removeprefix("refs/heads/")
+        if dst in _PROTECTED_BRANCHES:
+            return f"the Operator pushes {dst}, not an agent"
+    if from_head and switched:
+        return ("push in its own command after switching branches, or name "
+                "the branch explicitly")
+    if from_head:
         branch = current_branch(repo)
         if branch in _PROTECTED_BRANCHES:
             return f"the Operator pushes {branch}, not an agent"
-    for arg in args:
-        if arg in ("-f", "--force", "--mirror") or arg.startswith(
-            "--force-with-lease"
-        ) or arg.startswith("--force-if-includes"):
-            return "force-pushing is never done by an agent"
-        if arg.startswith("+"):
-            return "a '+refspec' is a force-push"
-        if not arg.startswith("-"):
-            target = arg.split(":")[-1].removeprefix("refs/heads/")
-            if target in _PROTECTED_BRANCHES:
-                return f"the Operator pushes {target}, not an agent"
+    return None
+
+
+def _git_violation(sub: str, rest: list[str], repo: Path,
+                   state: dict) -> str | None:
+    if sub == "switch" or (sub == "checkout" and "--" not in rest):
+        state["switched"] = True
+    elif sub == "commit":
+        return _commit_violation(rest)
+    elif sub == "push":
+        return _push_violation(rest, repo, state["switched"])
+    elif sub in ("merge", "rebase", "am"):
+        if _abbrev(_options(rest)[0], "--no-verify", "--no-v"):
+            return _NO_VERIFY
+    elif sub in ("add", "stage"):
+        return _add_violation(rest)
     return None
 
 
 def git_violation(command: str, cwd: Path | None = None) -> str | None:
     """Why *command* breaks a hard limit, or None. *cwd* is where it runs;
     a ``cd <dir>`` segment moves it for the segments after it."""
-    cwd = cwd or Path.cwd()
-    for tokens in _segments(command):
-        if tokens[0] == "sudo":
-            return "sudo is not available to agents"
-        if tokens[0] == "cd" and len(tokens) == 2:
-            cwd = cwd / Path(tokens[1]).expanduser()
-            continue
-        parsed = _git_args(tokens, cwd)
-        if not parsed or not parsed[0]:
-            continue
-        (sub, *rest), repo = parsed
-        if "--no-verify" in rest or (sub == "commit" and "-n" in rest):
-            return "--no-verify skips the checks that guard every commit"
-        if sub == "push":
-            reason = _push_violation(rest, repo)
+    return _violation(command, cwd or Path.cwd(), {"switched": False})
+
+
+def _violation(command: str, cwd: Path, state: dict) -> str | None:
+    """:func:`git_violation`, with *state* shared by every part of one
+    command line (``bash -c`` strings and substitutions included): a
+    branch switch anywhere in it changes what a later push sends."""
+    for tokens, subs in _segments(command):
+        for sub in subs:
+            reason = _violation(sub, cwd, state)
             if reason:
                 return reason
-        if sub == "add" and any(a in ("-A", "--all", ".", ":/") for a in rest):
-            return (
-                "add files by name: a blanket add sweeps in other sessions' "
-                "untracked work"
-            )
-        if sub == "commit" and "--amend" in rest:
-            return "make a new commit instead of amending"
+        words = _command_words(tokens)
+        if not words:
+            continue
+        name = os.path.basename(words[0])
+        if name in _PRIVILEGE:
+            return f"{name} is not available to agents"
+        if name in _SHELLS:
+            script = _shell_script(words[1:])
+            reason = _violation(script, cwd, state) if script else None
+            if reason:
+                return reason
+            continue
+        if words[0] == "cd" and len(words) == 2:
+            cwd = cwd / Path(words[1]).expanduser()
+            continue
+        parsed = _git_args(words, cwd)
+        if parsed and parsed[0]:
+            (sub, *rest), repo = parsed
+            reason = _git_violation(sub, rest, repo, state)
+            if reason:
+                return reason
     return None
+
+
+# ------------------------------------------------------------ write zones
 
 
 def _repos_paths(team_root: Path) -> list[Path]:
@@ -193,7 +656,12 @@ def _repos_paths(team_root: Path) -> list[Path]:
 
 
 def write_zones(team_root: Path, home: Path) -> list[Path]:
-    zones = [team_root.resolve(), *_repos_paths(team_root)]
+    """The directories a file edit may land in without asking. A
+    ``repos.yaml`` value of ``/`` or the home directory itself would
+    make everything a zone, so it is ignored."""
+    too_wide = {Path("/").resolve(), home.resolve()}
+    zones = [team_root.resolve()]
+    zones += [p for p in _repos_paths(team_root) if p not in too_wide]
     zones += [(home / ".claude" / d).resolve()
               for d in ("projects", "plans", "agent-memory")]
     for tmp in {"/tmp", tempfile.gettempdir(), os.environ.get("TMPDIR", "")}:
@@ -217,6 +685,9 @@ def path_outside_zones(
     if any(_inside(p, z) for z in write_zones(team_root, home)):
         return None
     return p
+
+
+# ------------------------------------------------------------ hook
 
 
 def decide(event: dict, *, team_root: Path, home: Path) -> dict | None:
@@ -256,19 +727,21 @@ def _decision(kind: str, reason: str) -> dict:
 
 
 def main(stdin=None, stdout=None, env=None) -> int:
-    stdin = stdin or sys.stdin
-    stdout = stdout or sys.stdout
-    env = os.environ if env is None else env
+    """Read one hook event, write the decision (if any). Always returns
+    0: exit 2 would block the tool call, and a guard bug must not."""
     try:
+        stdin = stdin or sys.stdin
+        stdout = stdout or sys.stdout
+        env = os.environ if env is None else env
         event = json.load(stdin)
         root = env.get("CLAUDE_PROJECT_DIR") or str(
             Path(__file__).resolve().parents[2]
         )
         out = decide(event, team_root=Path(root), home=Path.home())
-    except Exception:  # fail open: never brick a session on a guard bug
-        return 0
-    if out is not None:
-        stdout.write(json.dumps(out) + "\n")
+        if out is not None:
+            stdout.write(json.dumps(out) + "\n")
+    except BaseException:  # fail open: never brick a session on a guard bug
+        pass
     return 0
 
 

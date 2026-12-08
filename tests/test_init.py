@@ -1984,7 +1984,12 @@ class TestRefreshSkills:
         rc = main(["--dir", str(tmp_path), "--refresh-skills"])
         assert rc == 0
         out = capsys.readouterr().out
-        assert "Nothing to do" in out
+        # Skills are current, but the hard-limits guard is no longer
+        # registered: the refresh says so instead of "Nothing to do".
+        assert "already up to date" in out
+        assert "does not run the hard-limits guard yet" in out
+        assert "Nothing to do" not in out
+        assert not (tmp_path / "tigers" / ".claude" / "settings.json").exists()
 
     def test_explicit_team_flag(
         self, tmp_path: Path, capsys: pytest.CaptureFixture,
