@@ -1,6 +1,6 @@
 ---
 name: sweep-memory
-description: Keep the whole team's tiger-memory fresh. Runs at every sweep trigger -- the first Slack message of a new thread (the bridge's Slack-bootstrap flow), persona-session bootstrap, a drive's idle-maintenance tail, the autodrive idle path, or an explicit "sweep memory" / "refresh team memory" / "rebuild memories" ask. Claims a team-wide sweep under the split gate (the calling persona's un-swept transcripts -- completed ones, or a still-active session past the active-slice threshold -- bypass the staleness floor; every other persona keeps it), then extracts each target persona's new transcripts into their three bounded memory stores via constrained helper sessions (sub-agents) -- never an inline headless CLI (`claude -p` / `codex exec`). A cheap no-op when nothing is pending, so firing on every trigger is safe.
+description: Keep the whole team's tiger-memory fresh. Runs at every sweep trigger -- the first Slack message of a new thread (the bridge's Slack-bootstrap flow), persona-session bootstrap, a drive's idle-maintenance tail, or an explicit "sweep memory" / "refresh team memory" / "rebuild memories" ask. Claims a team-wide sweep under the split gate (the calling persona's un-swept transcripts -- completed ones, or a still-active session past the active-slice threshold -- bypass the staleness floor; every other persona keeps it), then extracts each target persona's new transcripts into their three bounded memory stores via constrained helper sessions (sub-agents) -- never an inline headless CLI (`claude -p` / `codex exec`). A cheap no-op when nothing is pending, so firing on every trigger is safe.
 ---
 
 # sweep-memory
@@ -39,11 +39,9 @@ differs per trigger is only the UX:
   notify needed (the terminal shows the work); split-mode is optional
   when requested work is waiting.
 - **A drive's idle-maintenance tail** (the `drive-journal` skill): when
-  a drive -- including an Operator-sanctioned autodrive fire -- ends
-  with nothing actionable and nothing busy, it invokes this skill
-  before stopping. No notify; sequential processing is fine.
-- **The autodrive idle path** -- same as the drive tail (autodrive
-  reaches it through the drive-journal skill's prompt).
+  a drive -- including a drive-timer run -- ends with nothing actionable
+  and nothing busy, it invokes this skill before stopping. No notify;
+  sequential processing is fine.
 - **An explicit ask** -- "sweep memory", "refresh team memory",
   "rebuild memories". The split gate still applies by default; a forced
   full-team sweep regardless of the floor is a separate, explicit ask.
@@ -66,9 +64,9 @@ supply the inputs):
   your lane** (ADR 0012): pass `--lane-of <your-persona>` and a team run
   sweeps only the OTHER personas on your vendor/model lane, so a session
   never extracts another vendor's persona's transcripts. Your own lane
-  is swept by whichever session runs the team sweep (you, or autodrive's
-  maintenance drive); other lanes get autodrive's own-only sweep fires
-  (1b below) or their own sessions. A one-lane team sees no difference.
+  is swept by whichever session runs the team sweep; other lanes get
+  own-only sweeps (1b below) or their own sessions. A one-lane team
+  sees no difference.
 - **Silent cases.** Own persona has nothing pending AND the team is
   inside the floor (`reason: "not_due"`), or another session holds the
   lease (`reason: "busy"`) -> proceed straight to the requested work.
@@ -79,7 +77,6 @@ supply the inputs):
 - Slack bridge -> the persona the bridge injection names
   (`state.persona`).
 - drive-journal -> the drive's `--driver` persona.
-- autodrive -> the driven session's persona (its `--driver`).
 - Interactive persona session -> the adopted persona.
 - A session with NO persona identity -> omit `--own-persona`: the
   sweep is the plain team-floor sweep exactly as before (the
@@ -124,8 +121,8 @@ For the Slack trigger only, the in-thread UX is part of the contract:
   `codex exec`): a shelled-out model
   process runs outside the session's supervision and context
   management -- no isolation guarantee, no oversight, no resumability.
-- Only an *agent session* (interactive, or a sanctioned agentic drive
-  such as an autodrive fire) can spawn a helper session. A plain daemon
+- Only an *agent session* (interactive, or an agentic drive such as a
+  drive-timer run) can spawn a helper session. A plain daemon
   process (e.g. the slack-bridge itself) cannot -- which is why every
   trigger routes the sweep INTO a session: the bridge injects the
   bootstrap instruction into the persona session's first turn rather
@@ -245,11 +242,10 @@ It prints JSON:
   lease is renewed by every `sweep-done`, and a ~30-min claim is
   stealable only when you go silent.
 
-### 1b. Lane maintenance: own-only sweeps (autodrive)
+### 1b. Lane maintenance: own-only sweeps
 
-When the roster mixes vendors, autodrive's idle path fires one
-**maintenance session per lane** that still has personas with un-swept
-sessions, on that lane's vendor, with a prompt naming those personas.
+When the roster mixes vendors, a session on one lane may be asked to
+sweep only named personas of that lane (a **maintenance session**).
 Such a session does NOT claim a team run. For each named persona P, in
 order:
 

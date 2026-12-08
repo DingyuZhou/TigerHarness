@@ -1540,11 +1540,8 @@ class TestClaimDriveThreadRegistry:
         monkeypatch.setenv("TIGERHARNESS_SLACK_THREAD_TS", "555.42")
         paths = JournalPaths(root=journal_dir)
         _seed(paths, "t1", state=State.PENDING)
-        # --allow-api-drive: with the env var set the rail guard would
-        # otherwise refuse (Slack schedules, never drives); the override
-        # is exactly the path where the registration fallback still fires.
         assert main(["--journal-dir", str(journal_dir), "claim", "t1",
-                     "--driver", "Anzai", "--allow-api-drive"]) == 0
+                     "--driver", "Anzai"]) == 0
         assert drive_sessions.registered_threads(
             paths.drive_sessions_json
         ) == {"555.42"}
@@ -1559,8 +1556,7 @@ class TestClaimDriveThreadRegistry:
         monkeypatch.setenv("TIGERHARNESS_SLACK_THREAD_TS", "555.42")
         paths = JournalPaths(root=journal_dir)
         _seed(paths, "t1", state=State.PENDING)
-        assert main(["--journal-dir", str(journal_dir), "claim", "t1",
-                     "--allow-api-drive"]) == 0
+        assert main(["--journal-dir", str(journal_dir), "claim", "t1"]) == 0
         assert not paths.drive_sessions_json.exists()
 
     def test_explicit_drive_thread_beats_env(self, journal_dir, monkeypatch):
@@ -1569,8 +1565,7 @@ class TestClaimDriveThreadRegistry:
         paths = JournalPaths(root=journal_dir)
         _seed(paths, "t1", state=State.PENDING)
         assert main(["--journal-dir", str(journal_dir), "claim", "t1",
-                     "--driver", "Anzai", "--drive-thread", "171.99",
-                     "--allow-api-drive"]) == 0
+                     "--driver", "Anzai", "--drive-thread", "171.99"]) == 0
         assert drive_sessions.registered_threads(
             paths.drive_sessions_json
         ) == {"171.99"}
@@ -2188,128 +2183,109 @@ class TestReleaseWorkflowGate:
         ]
 
 
-class TestClaimRailGuard:
-    """The cost-discipline rail guard: a bridge-spawned session (the
-    slack bridge exports TIGERHARNESS_SLACK_THREAD_TS into every turn)
-    may only SCHEDULE journal tasks, never drive them. The guard runs
-    before any status read, so a refused claim changes nothing.
+class TestClaimBillingGuard:
+    """ADR 0014 retired the Slack rail: any session may claim. One guard
+    replaces it. Inside the drive timer's unit (``TIGERHARNESS_DRIVE_UNIT``
+    set) ``claim`` refuses with exit 2, before reading or writing anything,
+    when a session here would bill the API.
 
-    Subject: the DEFAULT-OFF behaviour. ADR 0013's team knob is read from
-    the process env first, so a class asserting the default must SET the
-    default -- done for every test here by ``JOURNAL_RAIL_ENV_VARS`` in the
-    autouse scrub in ``tests/conftest.py``. The knob-on behaviour belongs to
-    ``TestSlackDrivesTeamSetting``."""
+    Every test runs in its own empty cwd: the guard checks the cwd's
+    ``.claude`` settings, which is where the drive's session starts."""
 
-    KNOB = "TIGERHARNESS_JOURNAL_SLACK_DRIVES"
-    # The knob is cleared for every test by the autouse scrub in
-    # tests/conftest.py (JOURNAL_RAIL_ENV_VARS) -- one home for the whole
-    # defect class, not a fixture per class. Without it these refusals
-    # measure the host: on a team that adopted ADR 0013 the knob is in
-    # configs/.env and its drives export it, so `claim` returns 0 where this
-    # class expects 1. test_default_off_depends_on_the_knob pins the coupling.
+    UNIT = "TIGERHARNESS_DRIVE_UNIT"
 
-    def test_default_off_depends_on_the_knob(self, journal_dir, monkeypatch):
-        """Both directions of the same call, with ambient env the ONLY
-        difference -- which is why this class clears the knob.
+    @pytest.fixture(autouse=True)
+    def _cwd(self, tmp_path, monkeypatch):
+        cwd = tmp_path / "cwd"
+        cwd.mkdir()
+        monkeypatch.chdir(cwd)
+        return cwd
 
-        Deliberately self-contained: it sets each state explicitly rather
-        than relying on the autouse fixture, so it cannot pass vacuously on
-        a host whose environment happens to be clean.
-        """
-        monkeypatch.setenv("TIGERHARNESS_SLACK_THREAD_TS", "555.42")
-        paths = JournalPaths(root=journal_dir)
-        _seed(paths, "t1", state=State.PENDING)
-        _seed(paths, "t2", state=State.PENDING)
+    def _claim(self, journal_dir, *extra):
+        return main(["--journal-dir", str(journal_dir), "claim", "t1",
+                     *extra])
 
-        # Knob on -> the team permits Slack drives, so the claim lands.
-        monkeypatch.setenv(self.KNOB, "1")
-        assert main(["--journal-dir", str(journal_dir),
-                     "claim", "t1", "--driver", "Anzai"]) == 0
-
-        # Knob absent -> the default rail applies and the claim is refused.
-        monkeypatch.delenv(self.KNOB, raising=False)
-        assert main(["--journal-dir", str(journal_dir),
-                     "claim", "t2", "--driver", "Anzai"]) == 1
-
-    def test_bridge_env_refuses_claim(self, journal_dir, monkeypatch, capsys):
-        monkeypatch.setenv("TIGERHARNESS_SLACK_THREAD_TS", "555.42")
-        paths = JournalPaths(root=journal_dir)
-        _seed(paths, "t1", state=State.PENDING)
-        before = paths.status_json("t1").read_bytes()
-        assert main(["--journal-dir", str(journal_dir),
-                     "claim", "t1", "--driver", "Anzai"]) == 1
-        err = capsys.readouterr().err
-        assert "claim refused" in err
-        assert "TIGERHARNESS_SLACK_THREAD_TS" in err
-        assert "--allow-api-drive" in err
-        assert "schedule" in err
-        # Guard-first placement: status.json is byte-unchanged (state
-        # still pending, sessions not bumped, no session_ref).
-        assert paths.status_json("t1").read_bytes() == before
-
-    def test_refusal_logs_warning_in_claim_refused_family(
-        self, journal_dir, monkeypatch, caplog,
+    def test_bridge_session_may_claim_and_registers_its_thread(
+        self, journal_dir, monkeypatch,
     ):
-        import logging
-
         monkeypatch.setenv("TIGERHARNESS_SLACK_THREAD_TS", "555.42")
         paths = JournalPaths(root=journal_dir)
         _seed(paths, "t1", state=State.PENDING)
-        with caplog.at_level(logging.WARNING):
-            assert main(["--journal-dir", str(journal_dir),
-                         "claim", "t1"]) == 1
-        assert any(
-            r.levelno == logging.WARNING
-            and r.getMessage().startswith("claim refused:")
-            and "bridge session" in r.getMessage()
-            for r in caplog.records
-        )
-
-    def test_override_flag_allows_claim(self, journal_dir, monkeypatch):
-        monkeypatch.setenv("TIGERHARNESS_SLACK_THREAD_TS", "555.42")
-        paths = JournalPaths(root=journal_dir)
-        _seed(paths, "t1", state=State.PENDING)
-        assert main(["--journal-dir", str(journal_dir), "claim", "t1",
-                     "--driver", "Anzai", "--allow-api-drive"]) == 0
-        # The deliberate override keeps the registration fallback alive.
+        assert self._claim(journal_dir, "--driver", "Anzai") == 0
         assert drive_sessions.registered_threads(
             paths.drive_sessions_json
         ) == {"555.42"}
 
-    def test_no_env_claims_unaffected(self, journal_dir, monkeypatch):
-        # The no-false-positive direction: interactive sessions (no env
-        # var) claim exactly as before, no flag needed.
-        monkeypatch.delenv("TIGERHARNESS_SLACK_THREAD_TS", raising=False)
+    def test_allow_api_drive_flag_is_gone(self, journal_dir):
         paths = JournalPaths(root=journal_dir)
         _seed(paths, "t1", state=State.PENDING)
-        assert main(["--journal-dir", str(journal_dir),
-                     "claim", "t1", "--driver", "Anzai"]) == 0
+        with pytest.raises(SystemExit) as exc:
+            self._claim(journal_dir, "--allow-api-drive")
+        assert exc.value.code == 2
 
-    def test_bridge_env_does_not_block_scheduling(
-        self, journal_dir, monkeypatch, tmp_path, capsys,
+    def test_drive_unit_with_env_key_refuses_and_changes_nothing(
+        self, journal_dir, monkeypatch, capsys, caplog,
     ):
-        # The schedule-only promise, pinned: with the bridge env set,
-        # ``journal new`` (the LLM-free scaffolder) still works -- the
-        # guard's scope is claim-only, forever.
-        monkeypatch.setenv("TIGERHARNESS_SLACK_THREAD_TS", "555.42")
-        prd = tmp_path / "prd.md"
-        prd.write_text("# Scheduled from Slack\nbody\n", encoding="utf-8")
-        assert main(["--journal-dir", str(journal_dir), "new",
-                     "--prd", str(prd), "--persona", "Anzai"]) == 0
-        out = capsys.readouterr().out
-        assert "Scaffolded:" in out
-
-    def test_empty_env_marker_treated_as_unset(self, journal_dir, monkeypatch):
-        # Defense pin: an EMPTY env value is falsy -- the guard must
-        # treat it exactly like the registration fallback does
-        # (``os.environ.get(...) or None``): as unset. The bridge never
-        # exports an empty thread_ts, so refusing here would only ever
-        # false-positive on a degenerate shell export.
-        monkeypatch.setenv("TIGERHARNESS_SLACK_THREAD_TS", "")
+        monkeypatch.setenv(self.UNIT, "claude-drive-t.service")
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-secret-value")
         paths = JournalPaths(root=journal_dir)
         _seed(paths, "t1", state=State.PENDING)
-        assert main(["--journal-dir", str(journal_dir),
-                     "claim", "t1", "--driver", "Anzai"]) == 0
+        before = paths.status_json("t1").read_bytes()
+        with caplog.at_level(logging.WARNING, logger="tigerharness.journal.cli"):
+            assert self._claim(journal_dir, "--driver", "Anzai") == 2
+        err = capsys.readouterr().err
+        assert "claim refused" in err
+        assert "claude-drive-t.service" in err
+        assert "environment: ANTHROPIC_API_KEY" in err
+        assert "sk-secret-value" not in err + caplog.text
+        assert "would bill the API" in caplog.text
+        assert paths.status_json("t1").read_bytes() == before
+
+    def test_drive_unit_with_settings_env_key_refuses(
+        self, journal_dir, monkeypatch, capsys, _cwd,
+    ):
+        """The case ``journal due`` cannot see: a settings file's ``env``
+        block reaches the session, not systemd's ExecCondition."""
+        (_cwd / ".claude").mkdir()
+        (_cwd / ".claude" / "settings.local.json").write_text(
+            json.dumps({"env": {"ANTHROPIC_API_KEY": "sk-x"}}),
+            encoding="utf-8",
+        )
+        monkeypatch.setenv(self.UNIT, "claude-drive-t.service")
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t1", state=State.PENDING)
+        assert self._claim(journal_dir) == 2
+        assert "env.ANTHROPIC_API_KEY" in capsys.readouterr().err
+        s = Status.from_json(paths.status_json("t1").read_text())
+        assert s.state is State.PENDING and s.session_ref is None
+
+    def test_drive_unit_on_the_subscription_claims(
+        self, journal_dir, monkeypatch,
+    ):
+        monkeypatch.setenv(self.UNIT, "claude-drive-t.service")
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t1", state=State.PENDING)
+        assert self._claim(journal_dir) == 0
+        s = Status.from_json(paths.status_json("t1").read_text())
+        assert s.state is State.IN_PROGRESS
+
+    def test_api_key_outside_the_drive_unit_is_not_checked(
+        self, journal_dir, monkeypatch,
+    ):
+        """A person started this session and chose how it bills."""
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-x")
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t1", state=State.PENDING)
+        assert self._claim(journal_dir) == 0
+
+    def test_empty_drive_unit_is_treated_as_unset(
+        self, journal_dir, monkeypatch,
+    ):
+        monkeypatch.setenv(self.UNIT, "")
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-x")
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t1", state=State.PENDING)
+        assert self._claim(journal_dir) == 0
 
 
 # ---------------------------------------------------------------------------
@@ -2547,60 +2523,6 @@ class TestLanes:
         assert json.loads(capsys.readouterr().out)["lane_verdict"] == "mine"
         assert main(["--journal-dir", str(journal_dir), "sweep", "--driver", "Ayako"]) == 0
         assert "0 actionable + 1 deferred item(s) are yours -- pick one." in capsys.readouterr().out
-
-
-class TestSlackDrivesTeamSetting:
-    """ADR 0013: a bridge session may claim when the team permits Slack
-    drives (process env, or the team's configs/.env), and is refused with a
-    pointer to the knob otherwise. --allow-api-drive keeps working."""
-
-    KNOB = "TIGERHARNESS_JOURNAL_SLACK_DRIVES"
-
-    def _team(self, tmp_path):
-        (tmp_path / "configs").mkdir()
-        (tmp_path / "configs" / "personas.yaml").write_text("personas:\n  - name: Anzai\n")
-        paths = JournalPaths(root=tmp_path / "journal")
-        _seed(paths, "t1", state=State.PENDING)
-        return paths
-
-    def test_process_env_allows_and_registers_the_drive_thread(self, tmp_path, monkeypatch, caplog):
-        paths = self._team(tmp_path)
-        monkeypatch.setenv("TIGERHARNESS_SLACK_THREAD_TS", "555.42")
-        monkeypatch.setenv(self.KNOB, "1")
-        with caplog.at_level(logging.INFO, logger="tigerharness.journal.cli"):
-            assert main(["--journal-dir", str(paths.root), "claim", "t1", "--driver", "Anzai"]) == 0
-        assert "allowed by team policy" in caplog.text
-        assert drive_sessions.registered_threads(paths.drive_sessions_json) == {"555.42"}
-
-    def test_team_env_file_allows(self, tmp_path, monkeypatch):
-        paths = self._team(tmp_path)
-        (tmp_path / "configs" / ".env").write_text(f"{self.KNOB}=true  # Operator, 2026-09-13\n")
-        monkeypatch.setenv("TIGERHARNESS_SLACK_THREAD_TS", "555.42")
-        monkeypatch.delenv(self.KNOB, raising=False)
-        assert main(["--journal-dir", str(paths.root), "claim", "t1", "--driver", "Anzai"]) == 0
-        s = Status.from_json(paths.status_json("t1").read_text())
-        assert s.state is State.IN_PROGRESS
-
-    def test_off_or_false_still_refuses_and_names_the_knob(self, tmp_path, monkeypatch, capsys):
-        paths = self._team(tmp_path)
-        monkeypatch.setenv("TIGERHARNESS_SLACK_THREAD_TS", "555.42")
-        for value in (None, "0", "no"):
-            if value is None:
-                monkeypatch.delenv(self.KNOB, raising=False)
-            else:
-                monkeypatch.setenv(self.KNOB, value)
-            assert main(["--journal-dir", str(paths.root), "claim", "t1"]) == 1
-            err = capsys.readouterr().err
-            assert "does not permit Slack drives" in err and self.KNOB in err
-        s = Status.from_json(paths.status_json("t1").read_text())
-        assert s.state is State.PENDING and s.session_ref is None
-
-    def test_personal_journal_reads_process_env_only(self, tmp_path, monkeypatch):
-        from tigerharness.journal.cli import slack_drives_allowed
-        monkeypatch.delenv(self.KNOB, raising=False)
-        assert slack_drives_allowed(tmp_path / "solo" / "journal") is False
-        monkeypatch.setenv(self.KNOB, "yes")
-        assert slack_drives_allowed(tmp_path / "solo" / "journal") is True
 
 
 # ---------------------------------------------------------------------------

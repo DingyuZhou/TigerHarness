@@ -95,3 +95,27 @@ because Claude Code would then bill the API instead of the subscription:
 A settings file that exists but cannot be parsed counts too. Only names are
 ever printed, never values. Run `tigerharness journal due` in the team root
 to see what it found.
+
+`journal claim` makes the same check, but only inside the drive unit (when
+`TIGERHARNESS_DRIVE_UNIT` is set). If it finds an API key it refuses with
+exit 2 and changes nothing. The second check is needed because `due` runs
+as systemd's `ExecCondition`: it sees only the unit's environment and the
+settings files listed above. Claude Code exports the `env` block of every
+settings file it loads into the session and the commands it runs, so
+`claim`, which runs inside the session, sees the environment the drive
+really has. Outside the drive unit, `claim` does not check billing.
+
+## Coming from autodrive
+
+`tigerharness autodrive` and every `TIGERHARNESS_AUTODRIVE_*` knob are gone.
+To move a team over:
+
+1. Before upgrading, stop the old daemon with the old version:
+   `tigerharness autodrive stop`. The command does not exist after the
+   upgrade.
+2. Delete the `TIGERHARNESS_AUTODRIVE_*` lines (and
+   `TIGERHARNESS_JOURNAL_SLACK_DRIVES`) from `configs/.env`.
+3. Run `tigerharness init --refresh`. It retires the `journal-autodrive`
+   skill: a copy that matches a shipped version is deleted, a hand-edited
+   one is left in place and reported.
+4. Run `tigerharness drive-timer install --team-dir <team-root>`.

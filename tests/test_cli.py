@@ -79,18 +79,10 @@ def test_journal_alias():
         main(["j"])
 
 
-def test_autodrive_dispatch(tmp_path):
-    """`tigerharness autodrive status` routes to the autodrive sub-CLI."""
-    ret = main(["autodrive", "status", "--journal-dir", str(tmp_path / "j")])
-    assert ret == 0
-
-
-def test_autodrive_alias(tmp_path):
-    ret = main(["ad", "status", "--journal-dir", str(tmp_path / "j")])
-    assert ret == 0
-
-
-def test_autodrive_help_listed(capsys):
+def test_autodrive_is_gone(capsys):
+    """ADR 0014 retired the autodrive daemon: the command and its alias are
+    unknown now, and the help no longer lists them."""
+    assert main(["autodrive", "status"]) == 2
+    assert main(["ad", "status"]) == 2
     main(["--help"])
-    out = capsys.readouterr().out
-    assert "autodrive (ad)" in out
+    assert "autodrive" not in capsys.readouterr().out

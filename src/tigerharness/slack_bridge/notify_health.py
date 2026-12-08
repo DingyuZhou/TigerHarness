@@ -3,15 +3,14 @@
 The notifier is the one subsystem whose failure cannot announce itself --
 when its TLS handshake dies, the WARNING it logs goes into a file nobody
 reads. So it also writes a tiny JSON sidecar next to the journal, and
-``autodrive status`` reads it back: the counter surfaces where the operator
-already looks when he asks "why have I seen no heartbeats?".
+``tigerharness drive-timer status`` reads it back: the counter surfaces
+where the operator already looks when he asks "why have I heard nothing?".
 
-The data travels writer -> file -> reader precisely because ``slack_bridge``
-must not import ``autodrive``. Both halves anchor to the *driven* journal:
-the writer via ``default_journal_root()`` (pinned into the daemon's
-environment as ``TIGERHARNESS_JOURNAL_DIR`` by ``autodrive``'s
-``daemon_env``), the reader via ``autodrive``'s ``_resolve_journal_root``,
-which additionally honours an explicit ``--journal-dir``.
+The data travels writer -> file -> reader so that ``slack_bridge`` need not
+import the reader. Both halves anchor to the team's journal: the writer via
+``default_journal_root()`` (the team root's ``journal/`` when a session runs
+there, as a drive does), the reader via the ``<team>/journal`` folder of
+the team it was asked about.
 
 Nothing here may raise into the notify path: a notifier that crashes
 because it could not record that it failed is worse than the bug this
@@ -100,12 +99,12 @@ def _read_raw(path: Path) -> tuple[int, str, str] | None:
 
 
 def status_lines(journal_root: Path) -> list[str]:
-    """Rendered ``autodrive status`` lines for this journal's notify health.
+    """Rendered ``drive-timer status`` lines for this journal's notify health.
 
     Empty when the sidecar is absent, corrupt, or reports a healthy
     notifier -- ``status`` stays working and silent in every one of those
-    cases. The labels are deliberately not ``last_error:``, which
-    ``cmd_status`` already prints for an unrelated field.
+    cases. The labels are deliberately not ``last_error:``, so they read
+    as the notifier's own and not as the drive's.
     """
     parsed = _read_raw(journal_root / SIDECAR_NAME)
     if parsed is None:

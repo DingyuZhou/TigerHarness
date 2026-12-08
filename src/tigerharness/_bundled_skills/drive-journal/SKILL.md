@@ -1,6 +1,6 @@
 ---
 name: drive-journal
-description: Drive the journal -- sweep active/, pick exactly one actionable task, work it continuously until done/blocked/stop, then cascade to the next task. Use when the user asks to "work the journal", "pick up the next task", "drive a journal task", or simply gives you the floor and there are journal entries waiting. The skill is intentionally human-triggered -- there is no CLI form by design.
+description: Drive the journal -- sweep active/, pick exactly one actionable task, work it continuously until done/blocked/stop, then cascade to the next task. Use when the user asks to "work the journal", "pick up the next task", "drive a journal task", or simply gives you the floor and there are journal entries waiting. The team's drive timer also runs it unattended through `claude -p`.
 ---
 
 # drive-journal
@@ -21,19 +21,13 @@ real work (step 3) — a no-op fire never loads it.
 
 "drive the journal" · "pick up the next task" · "work what's queued" ·
 "continue the journal" · or you're given the floor and entries are
-waiting. **Do NOT** drive from a non-interactive context (a headless CLI
-session — `claude -p` / `codex exec` — cron, or API) — the driver is
-human-triggered by design; surface that boundary instead. **Slack
-(bridge-spawned) sessions are a team decision:** every team may
-SCHEDULE journal tasks from Slack (the `journal-new` skill); a team
-that sets `TIGERHARNESS_JOURNAL_SLACK_DRIVES=1` in its `configs/.env`
-may also DRIVE from Slack, exactly like an interactive session (pass
-`--driver <you>`). `journal claim` enforces it mechanically: with the
-bridge's `TIGERHARNESS_SLACK_THREAD_TS` marker present it refuses
-unless the team knob is on or the deliberate one-off
-`--allow-api-drive` override is passed. Off by default -- "Slack
-schedules, never drives" until a team opts in. Rails:
-`docs/subscription-backend.md` (ADR 0013).
+waiting. Any session may drive: an interactive one, a Slack (bridge)
+session (pass `--driver <you>`), or the team's **drive timer**, which
+starts `claude -p` in the team root to run this skill unattended. Inside
+the drive timer, `journal claim` refuses with **exit 2** when the session
+would bill the API instead of the subscription (an API key in the
+environment or in a settings file); stop and surface that, don't work
+around it.
 
 ## The checklist — run top to bottom, every invocation
 
@@ -78,17 +72,17 @@ schedules, never drives" until a team opts in. Rails:
    by the sweep's lane view: work whose owner persona runs on the same
    vendor/model *lane* as your `--driver` persona (per
    `configs/personas.yaml`). `claim --driver` refuses another lane's
-   work with **exit 3** and changes nothing -- leave it; autodrive
-   fires a separate drive on that lane (or a human drives on that
-   vendor; `--any-lane` is the deliberate override when neither will
-   happen). One-vendor teams have one lane and notice nothing.
+   work with **exit 3** and changes nothing -- leave it for a drive on
+   that lane (a human driving on that vendor; `--any-lane` is the
+   deliberate override when nobody will). One-vendor teams have one lane and notice nothing.
    **Claim it atomically:** `tigerharness journal claim <id>` *before*
    working (sets `session_ref`, bumps `sessions`, refreshes the heartbeat,
    compare-and-set). Claim's exit codes mean different things: **1** =
    busy / claim lost (another session won -- re-sweep and pick again, or
    stop); **3** = the task belongs to another lane (leave it; it is not
    yours); **2** = a configuration error (a malformed vendor in
-   personas.yaml -- stop and surface it). Skip `blocked` — surface them.
+   personas.yaml) or, inside the drive timer, a session that would bill
+   the API -- stop and surface it. Skip `blocked` — surface them.
    **In a Slack-driven drive,** add `--driver <your-persona>` so the work
    lands in the right persona's store (see OPERATING.md "Per-persona
    memory"): `tigerharness journal claim <id> --driver <your-persona>`.
@@ -235,7 +229,7 @@ ceiling (step 7 — hand off instead).
    soft lease) — a fresh team is a few tokens of no-op. Its summarize
    work runs in helper sessions (sub-agents — see the runtime glossary
    in AGENTS.md: the Task tool in Claude Code, `spawn_agent` in Codex),
-   which any agent drive session (including an autodrive fire) can
+   which any agent drive session (including a drive-timer run) can
    spawn; the executor rule only bars plain daemons, which cannot host
    sub-agents.
 

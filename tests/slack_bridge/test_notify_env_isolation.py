@@ -118,7 +118,7 @@ def isolated_journal_root(tmp_path, monkeypatch):
     below writes ``.notify_health.json`` into whatever
     ``journal/paths.default_journal_root`` resolves to -- with the
     conftest scrub in force that is ``~/.local/state/...``, i.e. the
-    operator's real state dir, which would then skew ``autodrive status``.
+    operator's real state dir, which would then skew ``drive-timer status``.
     """
     monkeypatch.setenv("TIGERHARNESS_JOURNAL_DIR", str(tmp_path / "no-journal"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg"))

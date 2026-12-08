@@ -160,19 +160,16 @@ Outside a Slack-driven drive (a plain terminal with no `[bridge-context]`
 and no persona identity), **omit `--driver`** -- claim/release behave
 exactly as the plain subscription backend with no memory side-effect.
 
-## The Slack rail rule (a team setting)
+## Who may drive, and the billing guard
 
-Slack-triggered (bridge-spawned) sessions may always SCHEDULE journal
-tasks (`journal new`). Whether they may DRIVE is the team's call:
-with `TIGERHARNESS_JOURNAL_SLACK_DRIVES=1` in the team's `configs/.env`
-a bridge session drives exactly like an interactive one (pass
-`--driver <you>` at claim); without it, Slack schedules and never
-drives -- no `drive-journal`, no claim, no graph-walk, no compile
-turns. `journal claim` enforces this mechanically: it refuses when
-`TIGERHARNESS_SLACK_THREAD_TS` is set in the environment unless the
-team knob is on or the deliberate one-off `--allow-api-drive` override
-is passed. Rails: `docs/subscription-backend.md` (ADR 0013) in the
-tigerharness repo.
+Any session may drive: an interactive one, a Slack-triggered (bridge)
+session (pass `--driver <you>` at claim), or the team's drive timer,
+which runs the `drive-journal` skill through `claude -p`. Inside the
+drive timer (`TIGERHARNESS_DRIVE_UNIT` is set) `journal claim` refuses
+with exit 2, changing nothing, when the session would bill the API
+instead of the subscription (an API key in the environment or in a
+settings file). Stop and surface that refusal; never work around it.
+See `docs/drive-timer.md` in the tigerharness repo.
 
 ## The decision procedure
 
@@ -264,12 +261,12 @@ completed task until no actionable tasks remain.
    item and inbox entry `[mine]` or "not yours" (with its owner and
    lane). Pick only `[mine]`. `claim --driver` refuses another lane's
    work with **exit 3** before touching anything; that work belongs to
-   a drive on its own lane (autodrive fires one per lane with work).
+   a drive on its own lane.
    `--any-lane` is the deliberate override for a hand drive when no such
    drive exists. The sweep prints a **lane verdict**: when nothing
    actionable is yours but other lanes still have work, end the
    invocation WITHOUT the idle-maintenance tail (lane-idle: their drives
-   take it, and the daemon decides maintenance); pending work of yours
+   take it, and decide maintenance); pending work of yours
    still waits until nothing is in progress (finish-before-start holds
    across lanes). A single-vendor team has one lane and sees no
    difference.

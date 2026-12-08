@@ -28,7 +28,7 @@ compacts any surface that has gone over its must-compact bound.
 
 At every sweep trigger: the **first Slack message of a new thread** (the
 bridge's first-turn injection), **persona-session bootstrap**, a drive's
-**idle-maintenance tail**, the **autodrive idle path**, or an explicit
+**idle-maintenance tail**, or an explicit
 "sweep memory" ask. Any human contact with any teammate becomes the
 heartbeat that keeps the *whole roster* fresh (B3). Gating is the
 **split gate**: the calling session's own persona sweeps whenever it has
@@ -87,8 +87,7 @@ staging), one card sub-agent per target, `tiger-memory compact-apply`
      lane's personas as required-done.
      `sweep-plan --own-only` (`force_own_only=True`) never widens to a
      team run: `own-only` when the own persona has pending sources,
-     else `not_due` — what autodrive's per-lane maintenance session runs
-     for each pending persona on its lane.
+     else `not_due`.
 
 2. **Per target persona: stage → extract in stacks → glue.** For each
    target:

@@ -437,8 +437,8 @@ def lane_members(team_memories_dir: Path, persona: str) -> set[str] | None:
 
     ``None`` means "no restriction": there is no readable roster, or a
     vendor in it is malformed (logged) -- the sweep is a memory chore and
-    must never be blocked by a roster typo; the bridge and autodrive
-    already refuse to start on one.
+    must never be blocked by a roster typo; the bridge already refuses
+    to start on one.
     """
     from tigerharness.vendors import read_personas_yaml, resolve_model_policy
 

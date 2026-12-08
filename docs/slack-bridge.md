@@ -56,7 +56,7 @@ Reply posted to thread
 | `router.py` | One-shot LLM persona routing (sticky per thread) |
 | `idle_compact.py` | Idle compaction pass (ADR 0004): one `/compact` turn on an idle, oversized `claude_p` session; other vendors skipped |
 | `progress.py` | Turn-progress heartbeats to the ops-log channel for long turns |
-| `notify_health.py` | Transport-health sidecar for the notifier, read back by `autodrive status` |
+| `notify_health.py` | Transport-health sidecar for the notifier, read back by `drive-timer status` |
 | `migrate.py` | threads.json migration tool |
 | `gen_service.py` | systemd unit generator (Linux) |
 | `__main__.py` | Daemon entry point with graceful shutdown |
@@ -309,19 +309,16 @@ governed: the bridge's first-turn injection hands the persona session
 the `sweep-memory` skill's Slack-bootstrap flow — notify-first, split
 gate — so a new thread's first message may legitimately trigger a
 sweep.) All real journal work happens later, on the subscription rail,
-via `drive-journal` in an interactive session.
+via `drive-journal` in an interactive session or a
+[drive timer](drive-timer.md) run.
 
-**2. Driving is a team setting.** By default a Slack-triggered session
-must not drive the journal — no `drive-journal`, no claim, no
-graph-walk, no compile turns. `journal claim` enforces this
-mechanically: the bridge exports `TIGERHARNESS_SLACK_THREAD_TS` into
-every turn it spawns, and claim refuses when that marker is present
-(exit 1, nothing mutated). A team that wants its Slack sessions to
-drive sets `TIGERHARNESS_JOURNAL_SLACK_DRIVES=1` in its `configs/.env`
-([ADR 0013](adr/0013-slack-drives-team-setting.md)); an Operator who
-wants a one-off bridge-side drive on a team without the knob passes
-`--allow-api-drive` (see
-[`subscription-backend.md`](subscription-backend.md)).
+**2. Driving is allowed.** `journal claim` no longer refuses a bridge
+session: the Slack-drives team setting
+([ADR 0013](adr/0013-slack-drives-team-setting.md)) and
+`--allow-api-drive` were removed by
+[ADR 0014](adr/0014-slim-harness-for-a-strong-model.md). Heavy work still
+does not belong in a chat turn, so prefer to schedule it and let the
+[drive timer](drive-timer.md) or an interactive session drive it.
 
 ## The bridge: one process, 1..N lanes
 
@@ -852,8 +849,8 @@ and restart the bridge.
 The bridge's own hook fires only at a lane's **turn boundary** — a lane
 left heavy while the journal was busy stays heavy until its next Slack
 turn. The `compact-idle` subcommand closes that gap from the *driver*
-side: an idle drive (an autodrive tick, or a manual `drive-journal`
-whose sweep found the queue drained) runs one external pass. Same
+side: an idle drive (a `drive-journal` session whose sweep found the
+queue drained) runs one external pass. Same
 config (`idle_compact: true` in the team fragment), same journal-idle
 guard, same one-`/compact`-turn mechanism. The pass resolves the
 lane's `agent_cwd` itself and pins the resumed `claude` subprocess to
@@ -945,8 +942,8 @@ First non-empty value wins; a blank value does **not** count as set, so
 an empty override cannot silently disable the feature. Declare neither
 and the lane's heartbeats are **off** — that is the default.
 
-A team that already declared `SLACK_NOTIFY_CHANNEL` for autodrive gets
-turn heartbeats by adding nothing at all.
+A team that already declared `SLACK_NOTIFY_CHANNEL` for proactive
+notifies gets turn heartbeats by adding nothing at all.
 
 Each lane resolves its **own** channel and posts with its **own** bot
 token, read from that lane's parsed `.env` rather than from the process

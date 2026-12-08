@@ -75,9 +75,8 @@ class LaneCheck:
         return (
             f"lane mismatch: {task_id} belongs to {who} on lane "
             f"{self.owner_lane.key}; this drive runs {self.driver} on lane "
-            f"{self.driver_lane.key}. Leave it for a drive on that lane "
-            f"(autodrive fires one per lane with work), or pass "
-            f"--any-lane to take it on this vendor deliberately."
+            f"{self.driver_lane.key}. Leave it for a drive on that lane, "
+            f"or pass --any-lane to take it on this vendor deliberately."
         )
 
 

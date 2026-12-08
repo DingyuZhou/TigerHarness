@@ -43,9 +43,6 @@ def main(argv: list[str] | None = None) -> int:
     elif cmd in ("drive-timer", "drive_timer", "dt"):
         from .drive_timer import main as dt_main
         return dt_main(rest)
-    elif cmd in ("autodrive", "ad"):
-        from .autodrive.cli import main as autodrive_main
-        return autodrive_main(rest)
     elif cmd in ("slack-bridge", "slack_bridge", "sb"):
         # Sub-dispatch:
         #   slack-bridge gen-service ...  -> render a systemd user unit
@@ -76,7 +73,6 @@ def _usage() -> None:
     print("  tiger-memory (tm)  Persistent memory management")
     print("  slack-bridge (sb)  Slack notify CLI")
     print("  journal (j)        File-based subscription backend (Phase 1)")
-    print("  autodrive (ad)     Periodically drive the journal (agent SDK)")
     print("  remote-control (rc) Always-on Remote Control server per team")
     print("  drive-timer (dt)   Work the journal on a systemd timer (claude -p)")
     print()

@@ -1,11 +1,11 @@
 """Top-level pytest fixtures.
 
 **Slack env guard (autouse).** Running the gated suite from a shell that
-carries Slack state — a bridge session, an autodrive fire, or a dev shell
-that sourced a lane ``.env`` — leaks Slack-family env vars into pytest,
-and env-sensitive tests false-fail in both directions: with
-``TIGERHARNESS_SLACK_THREAD_TS`` set the journal claim-gate refuses the
-"bridge" session by design (~23 claim/sweep tests), and with ambient
+carries Slack state — a bridge session, a drive, or a dev shell that
+sourced a lane ``.env`` — leaks Slack-family env vars into pytest, and
+env-sensitive tests false-fail in both directions: with
+``TIGERHARNESS_SLACK_THREAD_TS`` set ``claim --driver`` registers a drive
+thread the test never asked for, and with ambient
 ``SLACK_BOT_TOKEN``/allowlist vars the notify fallback finds real creds,
 so the NullNotifier degradation tests flip. This autouse fixture scrubs
 the family before every test, making the suite environment-independent
@@ -30,15 +30,6 @@ registers further down with a reason. That guard exists because the hole
 this docstring used to ask a contributor to remember went unnoticed for
 weeks (PR #109): one variable was missing, the suite was red on one host
 and green in CI, and nothing pointed at the cause.
-
-**Real-daemon spawn guard (autouse).** The same leak class has a far worse
-consequence than a flipped assertion: with the autodrive AUTOSTART variable
-visible, journal-scaffolding tests reach the auto-start hook and launch real
-detached daemons that outlive pytest and fire real ``claude -p`` drives
-forever. Two fixtures answer that -- the scrub removes the trigger,
-``block_real_daemon_spawn`` removes the capability. Read
-``AUTODRIVE_ENV_VARS`` and :class:`RealDaemonSpawnBlocked` for the full
-story; it is worth knowing before touching either.
 """
 from __future__ import annotations
 
@@ -52,14 +43,12 @@ import pytest
 #: spellings (canonical + legacy fallback). Path overrides:
 #: SLACK_STATE_DIR (persistence), ATTACHMENT_DIR (downloader).
 #: Channel overrides: BRIDGE_PROGRESS_CHANNEL and SLACK_NOTIFY_CHANNEL,
-#: the turn-progress resolution chain (``slack_bridge/progress.py``);
-#: the latter is autodrive's notify channel too. Unscrubbed, a dev shell
-#: that exported an ops channel makes the progress-is-inert tests pass
-#: for the wrong reason.
+#: the turn-progress resolution chain (``slack_bridge/progress.py``).
+#: Unscrubbed, a dev shell that exported an ops channel makes the
+#: progress-is-inert tests pass for the wrong reason.
 #: ``TIGERHARNESS_SLACK_CHANNEL`` joins them because it is THREAD_TS's
-#: turn-scoped twin: ``autodrive/cli.py``'s ``TURN_SCOPED_ENV_VARS`` strips
-#: exactly those two at the daemon spawn boundary, and ``journal/cli.py``
-#: reads it from ``os.environ`` to decide where a release notice posts.
+#: turn-scoped twin: ``journal/cli.py`` reads it from ``os.environ`` to
+#: decide where a release notice posts.
 BRIDGE_ENV_VARS = (
     "TIGERHARNESS_SLACK_THREAD_TS",
     "TIGERHARNESS_SLACK_CHANNEL",
@@ -74,56 +63,6 @@ BRIDGE_ENV_VARS = (
     "SLACK_CEO_USER_ID",
     "SLACK_ALLOWED_USER_IDS",
     "ALLOWED_SLACK_USER_IDS",
-)
-
-#: The journal rail knob, scrubbed for the same reason as
-#: ``TIGERHARNESS_SLACK_THREAD_TS`` and inseparable from it: the two are the
-#: halves of one gate (``journal/cli.py:1125-1157``). THREAD_TS decides whether
-#: the gate fires at all; this knob (ADR 0013) decides which way it answers.
-#: Scrubbing only the first protects the ~23 tests that never set it, and
-#: leaves exposed exactly the tests that set it DELIBERATELY to assert the
-#: default-off rail -- which is the whole of ``TestClaimRailGuard``. A team
-#: that adopted ADR 0013 puts the knob in ``configs/.env``, from where
-#: ``Settings.get`` reads it after ``os.environ`` and its autodrive daemon
-#: exports it into every session it spawns, including one running this suite:
-#: ``claim`` then returns 0 where those tests expect 1, and the suite is red on
-#: that host and green in CI. Kept its own family because it is journal-rail,
-#: not Slack-family, and the grouping should say so.
-JOURNAL_RAIL_ENV_VARS = (
-    "TIGERHARNESS_JOURNAL_SLACK_DRIVES",
-)
-
-#: The autodrive family, scrubbed for a sharper reason than the Slack one:
-#: ``TIGERHARNESS_AUTODRIVE_AUTOSTART`` does not merely skew an assertion,
-#: it makes the suite **spawn real detached daemons**.
-#:
-#: ``journal new`` / ``defer`` / ``materialize`` / ``answer`` call the
-#: auto-start hook once the queue write succeeds (ADR 0010). With AUTOSTART
-#: visible, every journal-scaffolding test therefore launches a real
-#: ``_loop`` process that outlives pytest and fires real ``claude -p``
-#: drives on an interval forever, against a tmp-dir state file pytest has
-#: already deleted. Thirty such orphans were found alive at once, ~100 MB
-#: apiece on a 3.8 GiB box; that memory pressure is what let the OOM killer
-#: take the Slack bridge down.
-#:
-#: An unclean dev shell used to be only half of it.
-#: ``slack_bridge/notify.py`` wrote every key it loaded from a team
-#: ``.env`` straight into ``os.environ`` and left it there, so a single
-#: test loading a fixture ``.env`` that contained ``AUTOSTART=1`` turned it
-#: on for the whole rest of the session -- and ``monkeypatch`` cannot undo
-#: a write it did not make. That propagation channel is closed at the
-#: source now (the reader returns a dict; see
-#: ``TestNothingWritesTheProcessEnvironment``), which is why the dev shell
-#: is the whole of it again. Scrubbing before *every* test is kept anyway:
-#: it is the cheap half of a defence whose expensive half is a fleet of
-#: orphaned daemons.
-AUTODRIVE_ENV_VARS = (
-    "TIGERHARNESS_AUTODRIVE_AUTOSTART",
-    "TIGERHARNESS_AUTODRIVE_INTERVAL",
-    "TIGERHARNESS_AUTODRIVE_MAX_BUDGET",
-    "TIGERHARNESS_AUTODRIVE_DRIVER",
-    "TIGERHARNESS_AUTODRIVE_NOTIFY",
-    "TIGERHARNESS_AUTODRIVE_NOTIFY_CHANNEL",
 )
 
 #: The TLS trust-store overrides. ``SSL_CERT_FILE`` is a genuine ``src/``
@@ -147,23 +86,18 @@ TLS_ENV_VARS = (
 
 #: Overrides that relocate a **real on-disk root**. The consequence class is
 #: not a flipped assertion, it is a test reading or writing outside its
-#: ``tmp_path``, and two of these are ambient in the very sessions that run
-#: this suite:
+#: ``tmp_path``:
 #:
-#: ``TIGERHARNESS_JOURNAL_DIR`` is exported into *every* session the autodrive
-#: daemon spawns (``autodrive/cli.py``'s ``daemon_env`` sets it
-#: unconditionally, to pin the daemon's own journal). It is the first rung of
+#: ``TIGERHARNESS_JOURNAL_DIR`` is the first rung of
 #: ``journal/paths.py:default_journal_root`` and it is what
-#: ``journal/cli.py:_refuse_non_team_scheduling`` consults to decide whether to
-#: refuse an out-of-team schedule -- so ambient, it silently converts "refuses
-#: with exit 2" into "schedules into the live team journal". The suite used to
-#: defend that one variable with ten per-test ``delenv`` calls across six
-#: files; this scrubs it once, and those calls become harmless no-ops.
+#: ``journal/cli.py:_refuse_xdg_fallback_for_scheduling`` consults to decide
+#: whether to refuse an out-of-team schedule -- so ambient, it silently
+#: converts "refuses with exit 2" into "schedules into the live team
+#: journal". The suite used to defend that one variable with ten per-test
+#: ``delenv`` calls across six files; this scrubs it once, and those calls
+#: become harmless no-ops.
 #:
-#: ``XDG_RUNTIME_DIR`` is ambient on any desktop/systemd host and gates
-#: ``autodrive/cli.py:cgroup_scope_prefix``, which returns ``[]`` without it.
-#: A test calling that with ``env=None`` passes for the host's reason, not the
-#: code's. ``XDG_STATE_HOME`` is the second rung of the same journal resolver
+#: ``XDG_STATE_HOME`` is the second rung of the same journal resolver
 #: (and of ``slack_bridge/persistence.py``); ``TIGERHARNESS_TEAMS_DIR``
 #: redirects ``journal/scaffold.py``'s persona preflight;
 #: ``TIGER_MEMORY_CONFIG`` makes ``tiger_memory/config.py:load_config()``
@@ -172,7 +106,6 @@ PATH_ROOT_ENV_VARS = (
     "TIGERHARNESS_JOURNAL_DIR",
     "TIGERHARNESS_TEAMS_DIR",
     "TIGER_MEMORY_CONFIG",
-    "XDG_RUNTIME_DIR",
     "XDG_STATE_HOME",
 )
 
@@ -187,8 +120,8 @@ PATH_ROOT_ENV_VARS = (
 #: bridge would make the watchdog-enabled tests assert against a disabled
 #: watchdog.
 #:
-#: The idle-compact family is the ``AUTOSTART`` shape again, one step
-#: removed: ``TIGERHARNESS_IDLE_COMPACT`` gates the other three, so ambient
+#: The idle-compact family is the sharp one in the other direction:
+#: ``TIGERHARNESS_IDLE_COMPACT`` gates the other three, so ambient
 #: ``IDLE_COMPACT=1`` plus ``IDLE_COMPACT_JOURNAL=<a real journal>`` hands
 #: a test an enabled config pointed at live work.
 BRIDGE_FEATURE_ENV_VARS = (
@@ -230,7 +163,8 @@ SESSION_ENV_VARS = (
 
 #: The drive timer's family (ADR 0014). ``TIGERHARNESS_DRIVE_UNIT`` is set
 #: by a team's drive unit in every drive session; ambient, it makes
-#: ``drive_timer.remove`` and ``dismiss`` refuse. The two API-key variables
+#: ``drive_timer.remove`` and ``dismiss`` refuse and turns on ``journal
+#: claim``'s billing check. The two API-key variables
 #: are what ``billing.api_billing_sources`` looks for: ambient in a dev
 #: shell, they would turn every "work is due" answer into a billing
 #: refusal. ``SERVICE_RESULT`` / ``EXIT_CODE`` / ``EXIT_STATUS`` are what
@@ -247,9 +181,9 @@ DRIVE_ENV_VARS = (
 
 #: Everything the autouse fixture unsets.
 SCRUBBED_ENV_VARS = (
-    BRIDGE_ENV_VARS + JOURNAL_RAIL_ENV_VARS + AUTODRIVE_ENV_VARS + TLS_ENV_VARS
-    + PATH_ROOT_ENV_VARS + BRIDGE_FEATURE_ENV_VARS + TUNING_ENV_VARS
-    + SESSION_ENV_VARS + DRIVE_ENV_VARS
+    BRIDGE_ENV_VARS + TLS_ENV_VARS + PATH_ROOT_ENV_VARS
+    + BRIDGE_FEATURE_ENV_VARS + TUNING_ENV_VARS + SESSION_ENV_VARS
+    + DRIVE_ENV_VARS
 )
 
 #: ---------------------------------------------------------------------------
@@ -308,48 +242,6 @@ SCRUBBED_NOT_IN_SOURCE = {
 }
 
 
-class RealDaemonSpawnBlocked(BaseException):
-    """A test reached the real detached-daemon spawn.
-
-    Inherits ``BaseException``, not ``Exception``, and that is the whole
-    point. :func:`tigerharness.autodrive.cli.ensure_running` swallows every
-    ``Exception`` on purpose -- a queued task must not be lost just because
-    the daemon failed to start -- so a guard derived from ``Exception``
-    would be caught, logged at WARNING, and vanish into the noise. That is
-    precisely how the leak stayed invisible for as long as it did. A
-    ``BaseException`` sails through the handler and fails the test loudly.
-    """
-
-
-@pytest.fixture(autouse=True)
-def block_real_daemon_spawn(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Autouse: make it *impossible* for the suite to spawn a real daemon.
-
-    The env scrub above removes the known trigger. This removes the
-    capability, which is the part that actually holds: env hygiene is one
-    forgotten variable away from failing again, and the failure mode is not
-    a red test -- it is a fleet of invisible background processes burning
-    the subscription until someone happens to run ``ps``.
-
-    Tests that need to observe spawn behaviour still pass ``spawn=`` into
-    :func:`~tigerharness.autodrive.cli.cmd_start` explicitly; that seam is
-    untouched. Only the *implicit* default is bolted shut -- and only since
-    ``cmd_start`` began resolving that default at call time, because bound
-    at ``def`` time it could not be patched from out here at all.
-    """
-    def _refuse(*args: object, **kwargs: object) -> int:
-        raise RealDaemonSpawnBlocked(
-            "the test suite tried to spawn a real autodrive daemon. It "
-            "would outlive pytest and fire real drives forever. Pass an "
-            "explicit spawn= into cmd_start, or check whether "
-            "TIGERHARNESS_AUTODRIVE_AUTOSTART leaked into os.environ."
-        )
-
-    monkeypatch.setattr(
-        "tigerharness.autodrive.cli.spawn_loop_process", _refuse
-    )
-
-
 def scrub_env(
     monkeypatch: pytest.MonkeyPatch, names=SCRUBBED_ENV_VARS
 ) -> None:
@@ -360,8 +252,8 @@ def scrub_env(
 
 @pytest.fixture(autouse=True)
 def scrub_bridge_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Autouse: scrub the Slack + autodrive env families before every test
-    (a no-op in a clean env)."""
+    """Autouse: scrub every ``*_ENV_VARS`` family before every test (a
+    no-op in a clean env)."""
     scrub_env(monkeypatch)
 
 

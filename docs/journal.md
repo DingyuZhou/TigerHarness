@@ -8,7 +8,10 @@
   compile/walk see [journal-workflow-mode.md](journal-workflow-mode.md); for
   rails/billing + `status.json` see [subscription-backend.md](subscription-backend.md);
   for crash/idle resume see [journal-instant-resume.md](journal-instant-resume.md).
-- **Must-not-miss:** driving is the subscription rail; Slack only schedules.
+- **Must-not-miss:** any session may drive, a Slack-bridge one included.
+  The one guard is billing: `journal due`, and `claim` inside the drive
+  timer's unit, refuse when a session would bill the API
+  ([drive-timer.md](drive-timer.md#billing-guard)).
 
 File-based, human-driven subscription backend (Phase 1 + Phase 1.5 + Phase 2 + Phase 3).
 
@@ -203,18 +206,12 @@ Entries written before `--kind` existed carry neither key; they read
 back as `kind=workflow` with an empty persona, which is what they have
 always meant.
 
-**Scheduling can start the driver (opt-in).** Per
-[ADR 0010](adr/0010-self-driving-journal.md), `journal new`, `defer`,
-`materialize`, and `answer` call `autodrive.ensure_running()` after the
-queue write succeeds. It is a **no-op unless
-`TIGERHARNESS_AUTODRIVE_AUTOSTART` is truthy** in the team's `configs/.env`,
-and it **never fails the scheduling command** — a daemon that cannot start
-logs a warning and the task is still queued. Combined with the daemon's
-auto-stop, the effect is: scheduling work starts the driver, draining the
-queue stops it, and nothing runs in between. The Slack rule is unchanged
-by auto-start: Slack schedules, and drives only where the team permits it
-([ADR 0013](adr/0013-slack-drives-team-setting.md)). See
-[autodrive.md](autodrive.md).
+**Scheduling starts nothing.** `journal new`, `defer`, `materialize`,
+and `answer` only write the queue. To have queued work driven while nobody
+is at the keyboard, install the [drive timer](drive-timer.md): its
+`journal due` check finds the work on its next run. (The self-starting
+daemon of [ADR 0010](adr/0010-self-driving-journal.md) was removed by
+[ADR 0014](adr/0014-slim-harness-for-a-strong-model.md).)
 
 ## Team-level defaults (`configs/personas.yaml`)
 
@@ -351,15 +348,16 @@ tigerharness journal due --format json
 # prints a `handoff:` line when the NEXT step belongs to another lane.
 tigerharness journal claim <task-id> --driver Ayako
 tigerharness journal claim <task-id> --driver Ayako --any-lane
+# Inside the drive timer's unit (TIGERHARNESS_DRIVE_UNIT set), claim also
+# refuses with exit 2, changing nothing, when a session would bill the API.
 tigerharness journal step-done --task <id> --step <id> --verdict APPROVE \
     --output note.md --driver Ayako
 ```
 
 The driver is **skill-only by design**: there is no
-`tigerharness journal drive` CLI because a CLI driver would
-reintroduce programmatic billing and defeat the subscription model.
-Driving only happens inside an interactive agent session (Claude Code
-or Codex).
+`tigerharness journal drive` CLI. A drive is an agent session running the
+`drive-journal` skill, either one you start or the
+[drive timer](drive-timer.md)'s `claude -p`.
 
 ## Drive lanes (which vendor does the work)
 
@@ -375,7 +373,8 @@ work whose owner is on its own lane:
   `lanes`).
 - `claim --driver <p>` refuses another lane's work with exit code 3
   before any mutation (1 stays busy / claim lost; 2 is a malformed
-  vendor); `--any-lane` overrides deliberately. The sweep's **lane
+  vendor or the [billing guard](drive-timer.md#billing-guard));
+  `--any-lane` overrides deliberately. The sweep's **lane
   verdict** (`lane_verdict` in JSON: `mine` / `other-lanes` / `idle`)
   tells a drive whether to pick, to end without the idle-maintenance
   tail because only other lanes have work, or that the queue is idle.
@@ -385,29 +384,27 @@ work whose owner is on its own lane:
   claims it.
 
 Queue ordering is unchanged ("finish before you start" holds across
-lanes). Autodrive fires one drive per lane with work
-([autodrive.md](autodrive.md)); a one-vendor team has one lane and sees
-no difference. Design: [adr/0012](adr/0012-drive-lanes.md).
+lanes). A one-vendor team has one lane and sees no difference. Design: [adr/0012](adr/0012-drive-lanes.md).
 
 ## Scheduled (recurring) tasks -- DEPRECATED
 
 > **Deprecated as of 2026-08-12**
 > ([ADR 0010](adr/0010-self-driving-journal.md)). Definitions materialize
-> **only inside a sweep**, and a sweep only happens while a daemon is awake.
-> Now that autodrive correctly stops on an empty queue, a recurring
-> definition's due time can pass with nothing running to notice it --
-> auto-stop and recurring schedules are structurally incompatible as built.
+> **only inside a drive's sweep**, and a drive only starts when other work
+> is queued (the drive timer's `journal due` check is read-only and
+> materializes nothing). So a recurring definition's due time can pass with
+> nothing running to notice it.
 >
 > Per the Operator, recurring tasks are not load-bearing today.
 > `journal schedule add` emits a deprecation warning naming the ADR; the
 > code, the trays, and existing definitions keep working exactly as
-> described below (the daemon still materializes due definitions while it is
-> awake). Removal is a separate, announced step -- the ADR 0003 / ADR 0009
+> described below (a drive still materializes due definitions when it
+> sweeps). Removal is a separate, announced step -- the ADR 0003 / ADR 0009
 > pattern.
 >
-> If the feature comes back it needs a design that does not depend on a
-> long-lived process: an OS-level timer that runs the materialization sweep
-> and then calls `autodrive.ensure_running()` is the obvious shape.
+> If the feature comes back it needs a clock that runs the materialization
+> sweep even when the queue is empty. The [drive timer](drive-timer.md)
+> does not: its gate is read-only by design.
 
 Recurring definitions live in `schedule/` beside `active/`, one JSON
 file each, and are materialized into normal pending tasks by the lazy

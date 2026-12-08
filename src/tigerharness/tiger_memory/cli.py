@@ -221,7 +221,7 @@ def main(argv: list[str] | None = None) -> int:
                        help="Never widen to a team run: claim own-only when "
                             "--own-persona has pending sources, else "
                             "not_due. What a lane maintenance session "
-                            "(autodrive) runs per persona.")
+                            "runs per persona.")
 
     p_swd = sub.add_parser(
         "sweep-done", help="Mark one persona completed in the in-flight run.")

@@ -12,7 +12,7 @@
   bad options: **stall the interactive thread** waiting for a reply
   (which blocks the whole Claude Code app), or `release --state blocked`
   into a state with no question channel, no answer channel, and **no verb
-  to reopen it**. Detached drives (autodrive / cron) had no way to ask at
+  to reopen it**. Detached drives (a timer or cron) had no way to ask at
   all. This makes "I need a human decision" a first-class, non-blocking,
   round-trippable event.
 - **Must-not-miss:** the driver **never blocks the turn** on an Operator

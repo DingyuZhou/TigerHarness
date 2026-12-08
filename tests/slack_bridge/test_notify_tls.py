@@ -131,7 +131,7 @@ def isolated_journal_root(tmp_path, monkeypatch):
 
     Without this, every test that lets a real ``_record_transport_result``
     run would write ``.notify_health.json`` into the operator's live
-    journal and skew ``autodrive status``. Pointing the override at an
+    journal and skew ``drive-timer status``. Pointing the override at an
     absent tmp dir also exercises the writer's missing-root no-op.
     """
     monkeypatch.setenv("TIGERHARNESS_JOURNAL_DIR", str(tmp_path / "no-journal"))

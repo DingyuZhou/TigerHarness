@@ -61,42 +61,25 @@ from tigerharness.journal.sweep import (
     sweep,
 )
 from tigerharness.journal import drive_sessions, lanes, walk, worklog
+from tigerharness.billing import api_billing_sources
+from tigerharness.drive_timer import INSIDE_ENV as DRIVE_UNIT_ENV
 
 log = logging.getLogger("tigerharness.journal.cli")
 
-#: Recurring schedule definitions materialize only *inside* a sweep, and a
-#: sweep only happens while a driver is awake. Since ADR 0010 the autodrive
-#: daemon stops itself on a drained queue, so a definition due at 09:00 with
-#: no other work in the journal has nothing alive to fire it. Rather than
-#: quietly leaving a feature that misses its due times, we say so at the
-#: point of use. The code still works while a daemon is up; removal is a
-#: separate announced step.
+#: Recurring schedule definitions materialize only *inside* a sweep that
+#: writes, and such a sweep only happens while a drive is running. The drive
+#: timer's gate (``journal due``) sweeps read-only, so a definition due at
+#: 09:00 with no other work in the journal has nothing to fire it. Rather
+#: than quietly leaving a feature that misses its due times, we say so at the
+#: point of use. Removal is a separate step (ADR 0014).
 SCHEDULE_DEPRECATION_NOTE = (
-    "warning: recurring schedule definitions are DEPRECATED (ADR 0010). "
-    "They materialize only during a sweep, and autodrive now stops itself "
-    "when the queue drains -- so a definition can miss its due time with no "
-    "driver awake. Prefer scheduling the work directly (`journal new` / "
-    "`journal defer`), which auto-starts the driver."
+    "warning: recurring schedule definitions are DEPRECATED (ADR 0010, "
+    "ADR 0014). They materialize only during a drive's sweep, so a "
+    "definition can miss its due time when no drive is running. Prefer "
+    "scheduling the work directly (`journal new` / `journal defer`); the "
+    "drive timer picks it up."
 )
 
-
-#: Team policy knob: when truthy (process env, else the team's
-#: ``configs/.env``), a Slack-triggered (bridge-spawned) session may claim
-#: journal work without ``--allow-api-drive``. Off by default: the rail
-#: rule stays "Slack schedules, never drives" for teams that never opted
-#: in. Read through the same dependency-free ``.env`` reader autodrive
-#: uses, so one file carries every team knob.
-SLACK_DRIVES_ENV = "TIGERHARNESS_JOURNAL_SLACK_DRIVES"
-
-
-def slack_drives_allowed(journal_root: Path) -> bool:
-    """Does this team permit Slack-triggered sessions to drive the journal?
-    ``journal_root`` locates the team (``<team>/journal``); a personal
-    journal has no team file and answers from the process env only."""
-    from tigerharness.autodrive.settings import Settings
-    from tigerharness.journal.lanes import team_root_for
-
-    return Settings(team_root=team_root_for(journal_root)).flag(SLACK_DRIVES_ENV)
 
 
 def _paths_from_args(args: argparse.Namespace) -> JournalPaths:
@@ -106,34 +89,6 @@ def _paths_from_args(args: argparse.Namespace) -> JournalPaths:
     else:
         root = default_journal_root()
     return JournalPaths(root=root)
-
-
-def _autostart(paths: JournalPaths) -> None:
-    """Wake the team's autodrive daemon after a scheduling verb queued work
-    (ADR 0010) -- the "auto-start" half of the self-driving journal.
-
-    Call it *after* the queue write has succeeded, never before: the task
-    landing on disk is the thing that must not fail. A no-op unless the team
-    opted in via ``TIGERHARNESS_AUTODRIVE_AUTOSTART``; the import is lazy so
-    the journal CLI keeps working if autodrive is unavailable, and every
-    failure is swallowed with a warning. Worst case the operator starts the
-    driver by hand, exactly as before this hook existed.
-
-    Note the rail is *not* widened by this: the daemon is a separate,
-    detached, budget-capped process. A Slack-triggered session that calls
-    ``journal defer`` still cannot claim a task itself -- it only rings the
-    bell (see ``docs/subscription-backend.md``).
-    """
-    try:
-        from tigerharness.autodrive import ensure_running
-
-        ensure_running(paths.root)
-    except Exception as exc:
-        log.warning(
-            "autodrive auto-start skipped (%s: %s); work is queued -- "
-            "run `tigerharness autodrive start` to drive it",
-            type(exc).__name__, exc,
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -269,7 +224,6 @@ def _cmd_new_task(args: argparse.Namespace, paths: JournalPaths) -> int:
         "Open Claude Code and invoke the `drive-journal` skill to "
         "start working it."
     )
-    _autostart(paths)
     return 0
 
 
@@ -377,7 +331,6 @@ def _cmd_new_workflow(args: argparse.Namespace, paths: JournalPaths) -> int:
         "Open Claude Code and invoke the `drive-journal` skill to "
         "start the compile + walk."
     )
-    _autostart(paths)
     return 0
 
 
@@ -472,7 +425,6 @@ def cmd_defer(args: argparse.Namespace) -> int:
         "  next:    a drive-journal session materializes it "
         f"(`tigerharness journal materialize {entry.id}`) and runs it."
     )
-    _autostart(paths)
     return 0
 
 
@@ -583,7 +535,6 @@ def cmd_materialize(args: argparse.Namespace) -> int:
     else:
         print(f"  playbook:     {entry.playbook}")
     print(f"  task_dir:     {result.task_dir}")
-    _autostart(paths)
     return 0
 
 
@@ -831,16 +782,14 @@ def cmd_due(args: argparse.Namespace) -> int:
 
     Read-only: the sweep runs with ``read_only=True`` (nothing archived,
     no schedule materialized) and no directory is created. Actionable
-    tasks and deferred-inbox entries count, as they did for the autodrive
-    probe; busy, blocked and needs-input tasks do not.
+    tasks and deferred-inbox entries count; busy, blocked and needs-input
+    tasks do not.
 
     Exit 0 when there is work, 1 when there is none, 255 when the journal
     cannot be read or when there is work but a session here would bill the
     API (:func:`tigerharness.billing.api_billing_sources`, checked against
     the current directory, which is where the drive's session starts).
     """
-    from tigerharness.billing import api_billing_sources
-
     paths = _paths_from_args(args)
     try:
         if paths.root.exists() and not paths.root.is_dir():
@@ -1171,7 +1120,6 @@ def cmd_answer(args: argparse.Namespace) -> int:
         f"Answered {task_id}: moved needs_input/ -> active/ "
         f"(state=in_progress, idle). The next drive resumes it."
     )
-    _autostart(paths)
     return 0
 
 
@@ -1186,39 +1134,33 @@ def cmd_claim(args: argparse.Namespace) -> int:
     ``in_progress``, bump ``sessions``, refresh ``updated_at``, write
     atomically, then re-read and confirm our token won (compare-and-set).
     """
-    # Rail guard -- runs FIRST, before any status read or mutation, so a
-    # refused claim provably changes nothing. The slack bridge exports
-    # ``TIGERHARNESS_SLACK_THREAD_TS`` into every turn it spawns;
-    # interactive sessions never carry it (they register a drive thread
-    # via the explicit ``--drive-thread`` flag instead). A bridge session
-    # may claim when the TEAM allows Slack drives (``SLACK_DRIVES_ENV``,
-    # ADR 0013) or when ``--allow-api-drive`` is passed deliberately;
-    # otherwise Slack schedules, never drives. Either way the
-    # thread-registration path below still works.
+    # Billing guard -- runs FIRST, before any status read or mutation, so a
+    # refused claim provably changes nothing. Inside the drive timer's unit
+    # (``TIGERHARNESS_DRIVE_UNIT`` is set) nobody chose how the session
+    # bills, and an unattended drive is only worth running on the
+    # subscription. ``journal due`` checks before the session starts, but
+    # from systemd's ExecCondition it sees only the unit's environment and
+    # the settings files it knows to read. Claude Code exports the ``env``
+    # block of every settings file it loads into the session, so the claim,
+    # which runs inside it, sees what the drive really has. Outside the unit
+    # a person started the session and chose how it bills, so nothing is
+    # checked.
     paths = _paths_from_args(args)
-    if (os.environ.get("TIGERHARNESS_SLACK_THREAD_TS")
-            and not getattr(args, "allow_api_drive", False)):
-        if slack_drives_allowed(paths.root):
-            log.info(
-                "claim: bridge session allowed by team policy (%s)",
-                SLACK_DRIVES_ENV,
-            )
-        else:
-            log.warning(
-                "claim refused: %s bridge session (TIGERHARNESS_SLACK_THREAD_TS"
-                " set) -- Slack schedules, never drives", args.task_id,
-            )
+    unit = os.environ.get(DRIVE_UNIT_ENV)
+    if unit:
+        billing = api_billing_sources(Path.cwd())
+        if billing:
+            log.warning("claim refused: %s inside %s would bill the API",
+                        args.task_id, unit)
             print(
-                "error: claim refused: this session looks bridge-spawned "
-                "(TIGERHARNESS_SLACK_THREAD_TS is set) and this team does "
-                "not permit Slack drives. Slack-triggered sessions may "
-                "schedule journal tasks (journal new); to let them drive, "
-                f"set {SLACK_DRIVES_ENV}=1 in the team's configs/.env, or "
-                "pass --allow-api-drive to proceed deliberately this once. "
-                "Rails: docs/subscription-backend.md.",
+                f"error: claim refused: this drive runs inside the drive "
+                f"timer ({DRIVE_UNIT_ENV}={unit}) and a session here would "
+                f"bill the API, not the subscription. Found: "
+                f"{'; '.join(billing)}. Remove the key, or drive by hand. "
+                f"See docs/drive-timer.md.",
                 file=sys.stderr,
             )
-            return 1
+            return 2
     status = _read_status_or_none(paths, args.task_id)
     if status is None:
         print(f"error: no task with id {args.task_id!r} in {paths.active}",
@@ -2399,17 +2341,6 @@ def build_parser() -> argparse.ArgumentParser:
             "Deliberately claim work whose owner persona runs on another "
             "vendor/model lane than --driver. Without it, claim refuses "
             "such work (exit 3) so a drive on the owner's lane takes it."
-        ),
-    )
-    cl.add_argument(
-        "--allow-api-drive", action="store_true",
-        help=(
-            "Deliberately allow claiming from a bridge-spawned session "
-            "this once. Without it, claim refuses when "
-            "TIGERHARNESS_SLACK_THREAD_TS is set in the environment "
-            "unless the team permits Slack drives "
-            f"({SLACK_DRIVES_ENV}=1 in configs/.env). Rails: "
-            "docs/subscription-backend.md."
         ),
     )
     cl.set_defaults(func=cmd_claim)

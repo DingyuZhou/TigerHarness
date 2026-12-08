@@ -110,8 +110,8 @@ drive resume. With this change that hand-off is **instant** (detached →
 immediately resumable) instead of a 30-minute stall — a brief
 context-boundary blink, nothing more. Something still has to launch the
 next drive: a loop (now safe at **any** interval — the old "no short
-loop" caveat disappears), the [`autodrive`](autodrive.md) daemon
-(ADR 0010), or a manual run. The driver does **not** self-relaunch
+loop" caveat disappears), the [drive timer](drive-timer.md), or a
+manual run. The driver does **not** self-relaunch
 (see Decisions §4).
 
 ## Interaction with finish-before-start

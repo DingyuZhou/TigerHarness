@@ -172,8 +172,8 @@ personas:
 
 A persona inherits the team's vendor and model when it says nothing; a
 persona that switches vendor and names no model gets that vendor CLI's
-own default (a model id belongs to one vendor). The Slack bridge, autodrive
-and idle compaction all resolve through this module. Design and the known
+own default (a model id belongs to one vendor). The Slack bridge and idle
+compaction both resolve through this module. Design and the known
 limits: [adr/0011](adr/0011-model-vendors-per-persona.md).
 
 ## Error and retry model

@@ -10,17 +10,17 @@ one variable; the hole was the class.
 **Why literal shape, not read mechanism.** The obvious scan -- find
 ``os.environ.get("X")`` and ``os.getenv("X")`` -- is the scan that produced
 the wrong number twice. It misses every layer of indirection this package
-actually uses, and there are five distinct ones:
+has used, and there have been five distinct ones:
 
 1. direct ``os.environ.get`` / ``os.environ[...]`` (``journal/sweep.py``);
 2. ``Settings.get`` / ``.flag`` / ``.number``, which read ``os.environ``
-   and *then* a team ``configs/.env`` (``autodrive/settings.py``) -- the
-   indirection that hid the rail knob;
+   and *then* a team ``configs/.env`` (the retired ``autodrive/settings.py``)
+   -- the indirection that hid the rail knob;
 3. ``from_env(env=None)`` classmethods that bind ``e = os.environ`` and
    read through the local name ``e`` (``slack_bridge/reconnect.py``,
    ``slack_bridge/idle_compact.py``);
 4. a module-level constant holding the name, read somewhere else entirely
-   (``AUTOSTART_ENV = "TIGERHARNESS_AUTODRIVE_AUTOSTART"``);
+   (``INSIDE_ENV = "TIGERHARNESS_DRIVE_UNIT"`` in ``drive_timer.py``);
 5. a *tuple of candidate spellings* iterated as data -- one knob, two
    accepted names, invisible to any per-call-site matcher
    (``notify.py``'s ``SLACK_ALLOWED_USER_IDS`` / ``ALLOWED_SLACK_USER_IDS``).
@@ -163,9 +163,6 @@ def computed_env_reads(root: Path | None = None) -> list[str]:
     longer has.
 
     Scope is ``os.environ`` and ``os.getenv``, the ambient channel itself.
-    ``Settings.get`` funnels into ``self.env``, which *is* ``os.environ``;
-    its keys are literals or module constants today and the shape scan
-    covers them.
     """
     root = PACKAGE_ROOT if root is None else root
     bad: list[str] = []
@@ -222,8 +219,8 @@ def environ_write_sites(root: Path | None = None) -> list[str]:
     os.environ[key] = value`` over every line of a team's ``.env`` -- so one
     Slack post exported that whole file, unrelated secrets included, for the
     life of the process. ``tests/conftest.py`` had to scrub before *every*
-    test because one test loading a fixture ``.env`` could turn
-    ``TIGERHARNESS_AUTODRIVE_AUTOSTART`` on for the rest of the run, and
+    test because one test loading a fixture ``.env`` could turn the
+    (since retired) autodrive AUTOSTART knob on for the rest of the run, and
     ``monkeypatch`` cannot undo a write it did not make.
 
     Scoped to the ambient channel itself, exactly as

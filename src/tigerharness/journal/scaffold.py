@@ -58,6 +58,10 @@ log = logging.getLogger("tigerharness.journal.scaffold")
 # (matching neither current nor a prior ship) is left untouched. **When
 # you change OPERATING_MD, append the OLD rendered content's sha256 here.**
 _PRIOR_OPERATING_HASHES = {
+    # 2026-09-13 (e81cb3c, shipped in v0.6.0-v0.6.2): the last render with
+    # the Slack rail rule (ADR 0013), before ADR 0014 replaced it with the
+    # billing guard.
+    "723714b9cc6f2fe3e81200896a19f671690475f4d4f3f954c4f21e5a87093f9d",
     # 2026-09-13 (e8c4aae): review-pass render, before the Slack-drives
     # team setting (ADR 0013) made the rail rule conditional.
     "e9eea10a9c00c42285c9db8d8633b587d72bd838f959fec35a70ca024498dc57",
@@ -143,7 +147,7 @@ _PRIOR_OPERATING_HASHES = {
 # value into _PRIOR_OPERATING_HASHES and roll it. It also gives every future
 # prior a provenance the suite itself pinned while that template was live.
 _CURRENT_OPERATING_HASH = (
-    "723714b9cc6f2fe3e81200896a19f671690475f4d4f3f954c4f21e5a87093f9d"
+    "63d03720a856f95d774e0e8944214a92b8e93d333b87128494524680f627e52a"
 )
 
 

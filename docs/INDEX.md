@@ -25,8 +25,6 @@ plain `claude -p` subprocess (a persona may run on `codex exec` instead —
 | Know how a crashed/idle task resumes | [journal-instant-resume.md](journal-instant-resume.md) |
 | Park a task on an Operator question instead of blocking the drive | [journal-operator-questions.md](journal-operator-questions.md) |
 | Schedule from Slack **cheaply**, or understand rails/billing + `status.json` | [subscription-backend.md](subscription-backend.md) |
-| Drive the journal queue automatically (the sanctioned exception; auto-start + auto-stop) | [autodrive.md](autodrive.md) |
-| Get Slack heartbeats + threaded drive summaries from the autodrive daemon (or mute them) | [autodrive-notifications.md](autodrive-notifications.md) |
 | Understand per-persona memory from journal work (the worklog rail) | [per-persona-journal-memory.md](per-persona-journal-memory.md) |
 | Set up / operate the Slack bridge (1..N lanes) | [slack-bridge.md](slack-bridge.md) |
 | See mid-flight progress for a long Slack turn in an ops-log channel | [slack-bridge.md](slack-bridge.md#turn-progress-heartbeats-ops-log) |
@@ -35,28 +33,22 @@ plain `claude -p` subprocess (a persona may run on `codex exec` instead —
 | Run the team-wide memory sweep | [tiger-memory-sweep-protocol.md](tiger-memory-sweep-protocol.md) |
 | Use the backend-agnostic agent SDK | [agent_sdk.md](agent_sdk.md) |
 | Put a persona (or the whole team) on ChatGPT via `codex exec` instead of Claude | [adr/0011](adr/0011-model-vendors-per-persona.md), [slack-bridge.md](slack-bridge.md#per-persona-model-vendors), [agent_sdk.md](agent_sdk.md#choosing-a-backend-per-persona-model-vendors) |
-| Understand which vendor does a journal task (drive lanes, `claim` exit 3, the `handoff:` cue) | [adr/0012](adr/0012-drive-lanes.md), [journal.md](journal.md#drive-lanes-which-vendor-does-the-work), [autodrive.md](autodrive.md#drive-lanes-one-drive-per-vendormodel-with-work-adr-0012) |
+| Understand which vendor does a journal task (drive lanes, `claim` exit 3, the `handoff:` cue) | [adr/0012](adr/0012-drive-lanes.md), [journal.md](journal.md#drive-lanes-which-vendor-does-the-work) |
 | Ingest a Codex persona's sessions into memory, or sweep one vendor/model lane | [tiger-memory.md](tiger-memory.md), [tiger-memory-sweep-protocol.md](tiger-memory-sweep-protocol.md), [adr/0012](adr/0012-drive-lanes.md) |
 | Bring an existing team current (refresh bundled skills, the `.agents/skills` symlink, `.gitignore`) | [README](../README.md#bundled-agent-skills-claude-code--codex) (`tigerharness init --refresh`) |
-| Make the queue self-driving (scheduling starts the daemon, draining stops it) | [adr/0010](adr/0010-self-driving-journal.md), [autodrive.md](autodrive.md) |
 | Open sessions in a team from your phone (an always-on Remote Control server per team) | [remote-control.md](remote-control.md) |
-| Work the journal on a schedule with a systemd timer (`drive-timer`, gated by `journal due`; replaces autodrive), or see why a drive did not start | [drive-timer.md](drive-timer.md) |
+| Work the journal on a schedule with a systemd timer (`drive-timer`, gated by `journal due`; replaces autodrive), see why a drive did not start, or move a team off autodrive | [drive-timer.md](drive-timer.md) |
 | See where the harness is heading (the 1.0 slim-down: Remote Control, native agent memory, a drive timer) | [adr/0014](adr/0014-slim-harness-for-a-strong-model.md) |
 | Read past design decisions | [adr/](adr/) (0001 workflow-runner, 0002 phase 2, 0003 remove legacy runners, 0004 bridge idle compaction, 0005 pydantic-ai, 0006 incremental memory sweep, 0007 topic-store revamp, 0008 team event log, 0009 remove single-tenant bridge, 0010 self-driving journal, 0011 model vendors per persona, 0012 drive lanes, 0013 Slack drives as a team setting, 0014 a slim harness for a strong model) |
 
 ## Must-not-miss rules (one hop, never bury these)
 
-- **Slack rail rule** — a Slack-triggered session may SCHEDULE journal tasks;
-  whether it may DRIVE them is a **team setting**
-  (`TIGERHARNESS_JOURNAL_SLACK_DRIVES=1` in `configs/.env`; off by default,
-  and then Slack schedules, never drives). `journal claim` enforces it.
-  A `defer` may *wake* the autodrive daemon ([adr/0010](adr/0010-self-driving-journal.md))
-  either way. See [adr/0013](adr/0013-slack-drives-team-setting.md),
-  [subscription-backend.md](subscription-backend.md) and
-  [slack-bridge.md](slack-bridge.md#journal-tasks-over-slack-scheduling-discipline).
-- **Auto-start is safe only while each vendor CLI (`claude -p`, `codex exec`)
-  bills its subscription.** If that changes, set `TIGERHARNESS_AUTODRIVE_AUTOSTART=0` — no code change.
-  See [autodrive.md](autodrive.md).
+- **Billing guard** — any session may drive the journal, a Slack-bridge one
+  included. The one guard: `journal due` (exit 255), and `journal claim`
+  inside the drive timer's unit (exit 2), refuse when a session would bill
+  the API. Unattended drives are safe only while `claude -p` bills the
+  subscription. See [drive-timer.md](drive-timer.md#billing-guard) and
+  [subscription-backend.md](subscription-backend.md).
 - **Cross-root dismiss safety** — `dismiss` tears down only the operated
   root's bridge, scoped by content (the 2026-06-12 incident class). See
   [slack-bridge.md](slack-bridge.md#the-bridge-one-process-1n-lanes).
@@ -91,8 +83,8 @@ plain `claude -p` subprocess (a persona may run on `codex exec` instead —
   who-did-what ([adr/0008](adr/0008-team-event-log.md)). Design:
   [DESIGN-memory.md](DESIGN-memory.md),
   [adr/0007](adr/0007-topic-store-revamp.md).
-- **Team tooling.** `tigerharness init` scaffolds a team and installs seven
-  bundled skills (drive-journal, journal-new, journal-autodrive, slack-notify,
+- **Team tooling.** `tigerharness init` scaffolds a team and installs six
+  bundled skills (drive-journal, journal-new, slack-notify,
   sweep-memory, workflow-append-steps, tigerharness-basics) -- one folder,
   worded for every vendor, that Claude Code reads at `.claude/skills` and
   Codex through the `.agents/skills` symlink -- hash-aware so hand-edited
@@ -100,12 +92,9 @@ plain `claude -p` subprocess (a persona may run on `codex exec` instead —
   is a typed, backend-agnostic API over the `claude -p`, `codex exec`, and
   Claude Agent SDK runtimes, chosen per persona through
   `configs/personas.yaml` ([adr/0011](adr/0011-model-vendors-per-persona.md)).
-  `autodrive` periodically drives the journal queue via that SDK
-  (the Operator-authorized exception to the human-only drive rule —
-  [autodrive.md](autodrive.md)). Opt in with
-  `TIGERHARNESS_AUTODRIVE_AUTOSTART` and it becomes self-driving: scheduling
-  work starts it, a drained queue stops it, and an idle tick costs a file
-  walk instead of a model session ([adr/0010](adr/0010-self-driving-journal.md)).
+  `drive-timer` installs a systemd timer that drives the journal through
+  `claude -p`; an idle check costs a file walk instead of a model session
+  ([drive-timer.md](drive-timer.md)).
 - **Logs.** Every CLI reads `TIGERHARNESS_LOG_LEVEL` (default WARNING; `notify` runs at INFO) via one
   helper; one named logger per module; `tests/test_logging_audit.py` enforces
   coverage.

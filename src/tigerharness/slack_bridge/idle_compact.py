@@ -253,7 +253,7 @@ async def compact_idle_once(
     The bridge's own hook (:func:`maybe_compact`) only fires at a lane
     turn boundary, so a lane left heavy while the journal was busy stays
     heavy until its next Slack turn. This pass closes that gap from the
-    *driver* side: an idle drive (autodrive tick or a manual
+    *driver* side: an idle drive (a drive-timer run or a manual
     drive-journal) calls it after the queue drains. It is model-free
     orchestration -- the single ``/compact`` turn it may send per lane is
     the same ADR 0004 mechanism the bridge uses.
@@ -323,7 +323,7 @@ async def compact_idle_once(
         if state_dir_raw
         else default_state_path()
     )
-    # One pass per team at a time: a manual drive and an autodrive tick
+    # One pass per team at a time: a manual drive and a drive-timer run
     # can both hit the idle tail; without a lease they would each compact
     # every candidate. Non-blocking flock -- the loser exits "busy".
     state_path.parent.mkdir(parents=True, exist_ok=True)

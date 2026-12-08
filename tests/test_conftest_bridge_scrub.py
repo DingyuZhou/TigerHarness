@@ -18,10 +18,10 @@ import pytest
 NAMED_BRIDGE_VARS = (
     "TIGERHARNESS_SLACK_THREAD_TS",
     "TIGERHARNESS_BRIDGES_CONFIG",
-    # The other half of the claim gate THREAD_TS opens (ADR 0013). Named here
-    # because this guard's whole value is being run from inside a bridge
-    # session / autodrive drive, which is where this var is ambient.
-    "TIGERHARNESS_JOURNAL_SLACK_DRIVES",
+    # Set by the drive timer's unit in every drive session; it turns on
+    # claim's billing check. Named here because this guard's whole value is
+    # being run from inside such a session, where this var is ambient.
+    "TIGERHARNESS_DRIVE_UNIT",
 )
 
 

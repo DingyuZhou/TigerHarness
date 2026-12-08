@@ -63,8 +63,8 @@ def _read_slack_bridge_dotenv() -> dict[str, str]:
 
     The hand-rolled parser stays rather than moving to ``dotenv_values``:
     ``python-dotenv`` is only in the ``slack`` / ``all`` extras, while this
-    module is reached from ``journal/cli.py`` and ``autodrive/notifier.py``
-    on a bare install with no extras at all. ``multi.py`` can afford to
+    module is reached from ``journal/cli.py`` and ``drive_timer.py`` on a
+    bare install with no extras at all. ``multi.py`` can afford to
     ``SystemExit`` on a missing dotenv because it *is* the bridge daemon;
     a journal release notice cannot.
     """

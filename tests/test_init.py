@@ -1949,6 +1949,90 @@ class TestRefreshSkills:
         assert "Refreshed" in out
         assert "Left" in out and "hand-edited" in out
 
+    def _retired_team(self, tmp_path, monkeypatch, body):
+        """A scaffolded team holding a copy of a retired skill, whose only
+        shipped version (for this test) is ``shipped``."""
+        import hashlib
+
+        assert main([
+            "--dir", str(tmp_path),
+            "--persona", "chief", "--team", "tigers", "--yes",
+        ]) == 0
+        shipped = "# journal-autodrive -- a shipped version\n"
+        monkeypatch.setattr(
+            "tigerharness.init._RETIRED_SKILLS",
+            {"journal-autodrive": {hashlib.sha256(shipped.encode()).hexdigest()}},
+        )
+        target = (tmp_path / "tigers" / ".claude" / "skills"
+                  / "journal-autodrive" / "SKILL.md")
+        target.parent.mkdir(parents=True)
+        target.write_text(shipped if body is None else body, encoding="utf-8")
+        return target
+
+    def test_refresh_removes_an_unedited_retired_skill(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        target = self._retired_team(tmp_path, monkeypatch, None)
+        capsys.readouterr()
+        assert main(["--dir", str(tmp_path), "--refresh"]) == 0
+        assert not target.exists() and not target.parent.exists()
+        out = capsys.readouterr().out
+        assert "Removed 1 retired skill(s)" in out
+        assert "journal-autodrive" in out
+        # Idempotent: the second run has nothing left to retire.
+        assert main(["--dir", str(tmp_path), "--refresh"]) == 0
+        assert "Nothing to do" in capsys.readouterr().out
+
+    def test_refresh_keeps_an_edited_retired_skill_and_says_so(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        target = self._retired_team(tmp_path, monkeypatch, "# mine\nkeep\n")
+        capsys.readouterr()
+        assert main(["--dir", str(tmp_path), "--refresh"]) == 0
+        assert target.read_text(encoding="utf-8") == "# mine\nkeep\n"
+        out = capsys.readouterr().out
+        assert "note: retired, left in place: " in out
+        assert "journal-autodrive" in out
+        assert "Nothing to do" in out  # nothing else changed
+
+    def test_retiring_keeps_a_folder_that_holds_other_files(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ):
+        target = self._retired_team(tmp_path, monkeypatch, None)
+        (target.parent / "notes.md").write_text("team notes\n")
+        assert main(["--dir", str(tmp_path), "--refresh"]) == 0
+        assert not target.exists()
+        assert (target.parent / "notes.md").is_file()
+
+    def test_plain_init_never_retires(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ):
+        """Without ``--refresh`` existing files are never touched, and a
+        retired skill's copy is one of them."""
+        import tigerharness.init as _init
+
+        target = self._retired_team(tmp_path, monkeypatch, None)
+        sync = _init.install_bundled_skills(tmp_path / "tigers")
+        assert target.is_file() and not sync.retired_removed
+
+    def test_retired_autodrive_skill_covers_its_last_ship(self):
+        """``journal-autodrive`` left the bundle in ADR 0014. Its last
+        shipped hash must be retirable, and a retired skill must not also
+        be bundled or tracked as current/prior."""
+        import tigerharness.init as _init
+
+        assert (
+            "7d0a00959dd208f66a685fd7515f114b181a5000ba7b5f1f8fc9b4e5be35a7c6"
+            in _init._RETIRED_SKILLS["journal-autodrive"]
+        )
+        bundled = set(_init.bundled_skill_hashes())
+        for name in _init._RETIRED_SKILLS:
+            assert name not in bundled
+            assert name not in _init._CURRENT_SKILL_HASHES
+            assert name not in _init._PRIOR_SKILL_HASHES
+
     def test_current_bundled_hash_not_in_prior_manifest(self):
         """Maintenance footgun guard: the CURRENTLY shipped SKILL.md must
         never appear in _PRIOR_SKILL_HASHES. The manifest records *prior*

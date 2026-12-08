@@ -10,17 +10,17 @@
   step says which of the two is on the hook.
 - **Why it exists:** a team can come out *half-configured and silent*. Two
   real symptoms from the Inkstone setup: the team never knew the journal
-  **scaffold** and **autodrive** features existed, so work never entered the
-  queue and nothing self-drove; and the **ops-log channel** was never
+  **scaffold** and **unattended-drive** features existed, so work never entered
+  the queue and nothing drove it; and the **ops-log channel** was never
   configured, so the 5-minute turn-progress heartbeats never appeared. Both
   fail without an error message.
 - **Must-not-miss:** `tigerharness init` is a **scaffolder, not an
   installer**. It writes files and stops. Everything that makes a team
-  *live* — Slack tokens, the bridge index, the ops-log channel, autodrive,
-  the `workflow/` playbook directory — is a separate deliberate step below.
+  *live* — Slack tokens, the bridge index, the ops-log channel, the drive
+  timer, the `workflow/` playbook directory — is a separate deliberate step below.
   A team that only ran `init` is a directory, not a team.
 - **The 10 stages:** prerequisites → `init` → `configs/` → prompts + charter
-  → Slack app + lane → ops-log channel → autodrive → journal scaffold + the
+  → Slack app + lane → ops-log channel → drive timer → journal scaffold + the
   drive rail → tiger-memory → the final "is it alive?" checklist.
 
 > **How to read a verification.** Every step ends with a command and the
@@ -113,16 +113,16 @@ uv run tigerharness --help
 ```
 
 Expected: the sub-command list — `init`, `dismiss`, `tiger-memory (tm)`,
-`slack-bridge (sb)`, `journal (j)`, `autodrive (ad)`. If `tigerharness` is
-not found, nothing below will work; fix this first.
+`slack-bridge (sb)`, `journal (j)`, `remote-control (rc)`, `drive-timer (dt)`.
+If `tigerharness` is not found, nothing below will work; fix this first.
 
-That list is the whole of `_usage()` (`cli.py:62-73`), and it is complete for
-what it claims — but the dispatcher behind it is a hand-rolled string match
-(`cli.py:26-59`), not argparse, so it accepts a few spellings `--help` never
-mentions: underscore aliases `tiger_memory` and `slack_bridge` (`cli.py:32`,
-`:41`), and a sub-dispatch hidden under `slack-bridge` that routes
+That list is the whole of `_usage()` in `cli.py`, and it is complete for
+what it claims — but the dispatcher behind it is a hand-rolled string match,
+not argparse, so it accepts a few spellings `--help` never mentions:
+underscore aliases (`tiger_memory`, `slack_bridge`, `remote_control`,
+`drive_timer`), and a sub-dispatch hidden under `slack-bridge` that routes
 `gen-service` (Stage 5) and `compact-idle` to different modules before falling
-through to the notify CLI (`cli.py:45-50`). Anything else exits **2** with
+through to the notify CLI. Anything else exits **2** with
 `unknown command:` and the usage block.
 
 **Optional:** set `TIGERHARNESS_LOG_LEVEL` (read in `_logging.py`, valid
@@ -216,6 +216,7 @@ appears twice in the path.
 | `--no-multi-team` | skip the index; the bridge then needs one created by hand |
 | `--no-slack` | skip the Slack `.env` template |
 | `--no-memory` | skip the per-persona tiger-memory config |
+| `--drive-timer` | install the journal drive timer (Stage 6); off by default, and `--yes` does not turn it on |
 | `--yes` / `-y` | accept defaults non-interactively |
 | `--refresh` | **not** a persona step — see Stage 9 |
 
@@ -252,13 +253,12 @@ idempotent, and both skipped entirely under `--no-multi-team`.
 **Know these by name.** The bundled skills are the team's capability surface,
 and a team that does not know a skill exists never uses it — that is Inkstone
 symptom #1 in one sentence. `_CURRENT_SKILL_HASHES` is the manifest; it ships
-**seven**:
+**six**:
 
 | Skill | What it is for |
 |---|---|
 | `drive-journal` | the driver — claim a task, work it, cascade the queue (Stage 7) |
 | `journal-new` | schedule a task or workflow into the queue (Stage 7) |
-| `journal-autodrive` | start / stop / inspect the autodrive daemon (Stage 6) |
 | `sweep-memory` | run the team-wide memory sweep (Stage 8) |
 | `slack-notify` | send a proactive Slack message or file (Stage 4) |
 | `workflow-append-steps` | extend a compiled workflow's step graph |
@@ -290,8 +290,9 @@ This list is the difference between a scaffolded directory and a live team.
   `SLACK_BOT_TOKEN` values are Stage 4.
 - **The ops-log channel.** Never set by `init`. Stage 5 — this is Inkstone
   symptom #2.
-- **Autodrive settings.** Never set by `init`; autostart is off unless you
-  opt in. Stage 6 — this is Inkstone symptom #1.
+- **The drive timer.** Not installed unless you pass `--drive-timer` or say
+  yes to its prompt; `--yes` does not install it. Stage 6 — this is Inkstone
+  symptom #1.
 - **An existing `.claude/settings.json`.** Only a *missing* one is created;
   an existing file is never rewritten.
 
@@ -376,13 +377,9 @@ multi-team path (Stage 1). Only `configs/workflow.yaml` is never scaffolded.
   is not the failure mode.
 - **`configs/tiger-memory.defaults.yaml`** — team-wide memory defaults.
   Stage 8.
-- **`configs/.env`** — tokens *and* **the team-settings file**. This is not
-  just a secrets holder: it is the second layer every `Settings` lookup reads
-  after the process environment, so team-wide knobs live here — every
-  `TIGERHARNESS_AUTODRIVE_*` value (Stage 6) and
-  `TIGERHARNESS_JOURNAL_SLACK_DRIVES`, the ADR 0013 knob that decides whether
-  Slack-spawned sessions may drive the journal (Stage 7). Written unless
-  `--no-slack`.
+- **`configs/.env`** — tokens *and* team knobs: the bridge lane reads it
+  (Stage 4) and so does `notify`, so the ops-log channel (Stage 5) and
+  `TIGER_MEMORY_CLI` live here too. Written unless `--no-slack`.
 - **`configs/slack-bridge.yaml`** — the per-team bridge lane fragment, written
   on the multi-team path. Stage 4.
 - **`configs/workflow.yaml`** — optional, not scaffolded. Only to override
@@ -548,15 +545,10 @@ in the env file (comma/whitespace separated). `notify` also accepts the legacy
 spelling `ALLOWED_SLACK_USER_IDS`, but `SLACK_ALLOWED_USER_IDS` is canonical —
 use it.
 
-**Two more variables belong in that file**, and neither is a token:
+**One more variable belongs in that file**, and it is not a token:
 
 - `TIGER_MEMORY_CLI` — read straight off the lane's env into the lane config
   (`multi.py:422`).
-- `TIGERHARNESS_JOURNAL_SLACK_DRIVES` — ADR 0013's team knob (Stage 7).
-  The **bridge** never reads it; the **journal** does, via `Settings.flag`,
-  which looks at the process environment and then the team's `configs/.env`.
-  Since the lane env file defaults to exactly that path, this is where it
-  goes.
 
 > **Trap — lane `env_vars` vs the process environment.** `_load_env_file`
 > parses the lane's env file **without** writing into `os.environ`. That
@@ -768,14 +760,15 @@ you supply your own supervisor.
 > The lane-vs-shell distinction is real for the *channel* (below); it never
 > applied to the log level.
 
-### Stage 6 — autodrive
+### Stage 6 — The drive timer
 
 **This is Inkstone symptom #1: a team that does not know this exists never
-self-drives.** Autodrive is a detached daemon that periodically fires "drive
-the journal."
-
-It is **off unless you opt in**, and it is the deliberate, Operator-authorized
-exception to the journal's human-triggered rule.
+drives itself.** The drive timer is a systemd user timer per team. Every few
+minutes it runs `tigerharness journal due`, a read-only check that costs a
+file walk. When work is due it starts one `claude -p` session in the team root
+that runs the `drive-journal` skill. It replaced the autodrive daemon
+([ADR 0014](adr/0014-slim-harness-for-a-strong-model.md)). This stage covers
+setup only; [drive-timer.md](drive-timer.md) is the full reference.
 
 > **"Lane" changes meaning here, and this is the only warning you get.** Every
 > use of *lane* **before** this point in the document — the at-a-glance path at
@@ -783,200 +776,57 @@ exception to the journal's human-triggered rule.
 > `configs/slack-bridge.yaml` mentions, and all of Stages 4 and 5 — means a
 > **Slack bridge lane**: one team served by the one bridge process. From here to
 > the end of Stage 7, *lane* means a **drive lane**: one vendor+model combination
-> that personas run on (ADR 0012). The two are unrelated, and the rest of this
-> stage uses only the second sense. "One daemon, one drive per lane" below is
-> where it is defined.
+> that personas run on (ADR 0012). The two are unrelated. Stage 7's `--driver`
+> section is where drive lanes matter.
 
-**The old justification for that exception — "safe only while `claude -p` bills
-the subscription" — no longer describes what the daemon does.** Since 0.6.0 a
-drive runs on the *driver persona's* vendor, and on a multi-lane team the daemon
-fires one drive per lane, each with its own backend and model
-(`autodrive/runner.py:1311-1319`, built by `probe_lanes`
-`runner.py:616-695`, dispatched through `get_backend(cfg.backend)`
-`runner.py:722-736`). So the cost shape is whatever each lane's vendor
-charges, and ADR 0013's header retires the cost premise outright. The reason to
-opt in deliberately is unchanged — an unattended process spends *something* on
-your behalf — but do not reason about it as a `claude -p`-only rail.
-
-Settings resolve **flag > process env > the team's `configs/.env` > built-in
-default** — **for the six knobs in the table below, and not for the two after
-it.** The env-var name constants live in `autodrive/settings.py`; the interval
-default and floor live in `autodrive/runner.py`:
-
-| Constant | Env var | Default |
-|---|---|---|
-| `AUTOSTART_ENV` | `TIGERHARNESS_AUTODRIVE_AUTOSTART` | unset = **off** |
-| `INTERVAL_ENV` | `TIGERHARNESS_AUTODRIVE_INTERVAL` | `DEFAULT_INTERVAL_SECONDS` = 600.0 |
-| `MAX_BUDGET_ENV` | `TIGERHARNESS_AUTODRIVE_MAX_BUDGET` | unset = uncapped |
-| `DRIVER_ENV` | `TIGERHARNESS_AUTODRIVE_DRIVER` | the team's `default_persona` |
-| `NOTIFY_ENV` | `TIGERHARNESS_AUTODRIVE_NOTIFY` | `DEFAULT_NOTIFY` = `slack` |
-| `NOTIFY_CHANNEL_ENV` | `TIGERHARNESS_AUTODRIVE_NOTIFY_CHANNEL` | falls back to `SLACK_NOTIFY_CHANNEL_ENV`, then Operator DM |
-
-`MIN_INTERVAL_SECONDS` is 60.0 — a floor that catches an interval typo.
-`Settings.notify_channel` accepts `DM_SENTINEL` (`"dm"`, case-insensitive) at
-any layer to force the Operator DM.
-
-**Two more knobs exist and they have NO env var** — do not look for one:
-
-| Flag | Default layer |
-|---|---|
-| `--backend` | accepts a backend name (`claude_p`, `codex_exec`) **or** a vendor name (`claude`, `chatgpt`) (`autodrive/cli.py:829-838`) |
-| `--model` | (`autodrive/cli.py:839-846`) |
-
-Their default does not come from the environment at all; it comes from
-`configs/personas.yaml` via `resolve_drive_backend`
-(`autodrive/cli.py:187-224`): **the flag > the driver persona's `vendor:` /
-`model:` (else the team's `default_vendor` / `default_model`) > `claude_p`
-unpinned.** One subtlety worth knowing before you pass `--backend`: a model id
-belongs to one vendor, so a persona's `model:` is applied only when the drive
-actually runs on that persona's backend — an explicit `--backend` that differs
-gets **no** model unless `--model` says which. A malformed `vendor:` in
-`personas.yaml` raises rather than quietly starting the daemon on the other
-vendor's bill.
-
-There is also a **derived** setting, `lanes`, which you never set directly:
-`start` computes `lanes = not (args.backend or args.model or args.prompt)`
-(`autodrive/cli.py:438`, field at `runner.py:164`). Pinning any of those three
-pins every drive to one shape, so lane fan-out stands down.
-
-Set `TIGERHARNESS_AUTODRIVE_AUTOSTART` in the team's `configs/.env` to make the
-queue self-driving: `ensure_running` is called after **four** verbs write to the
-queue — `journal new`, `defer`, `materialize`, **and `answer`**
-(`journal/cli.py:1110` is the `answer` site; `autodrive/cli.py:547` names all
-four). `answer` matters more than it looks: it is the verb that returns a parked
-`needs_input` task to `active/`, so without it a task the Operator just
-unblocked would sit there until something else rang the bell. It is idempotent,
-never fatal, and opt-in — scheduling work starts the daemon, draining the queue
-stops it, and steady state is *no process running*.
-
-**Consider setting `--max-budget`.** Uncapped is a legitimate choice, but it
-should be a decision, not an accident.
-
-#### One daemon, one drive per lane (ADR 0012)
-
-"A detached daemon that periodically fires 'drive the journal'" is now the
-**single-lane special case**. On a team whose personas do not all share one
-vendor+model, the daemon is a **fan-out coordinator**: each tick it probes which
-*lanes* have work and fires one drive per lane
-(`autodrive/runner.py:1296-1330`). What that buys you, and what it constrains:
-
-- **At most one drive per lane in flight** (`runner.py:1303-1304`) — a slow lane
-  never gets two drives stacked on it, and a busy lane does not block the
-  others.
-- **An early wake is floored** at `MIN_INTERVAL_SECONDS`
-  (`runner.py:1305-1311`): a lane that fired seconds ago holds until the floor,
-  and logs that it is holding.
-- **When every lane with work already has a drive out**, the tick does not fire
-  and does not go silent either: it emits a skip pulse,
-  `SKIP_LANES_BUSY` = `"lanes busy - every lane with work already has a drive
-  out"` (`runner.py:701`, `:1322-1327`). Seeing that repeatedly is healthy
-  saturation, not a stall.
-- **The idle path fires a per-lane memory sweep** instead
-  (`probe_sweep_lanes`, `runner.py:540-613`).
-
-The practical consequence for setup: `--driver` no longer determines which
-vendor the daemon runs on by itself — the lane probe does, per lane. Pin
-`--backend` / `--model` / `--prompt` only when you genuinely want one shape for
-every drive, because that is exactly what turns fan-out off.
-
-Manual control:
+It is **off by default**. Install it deliberately:
 
 ```bash
-uv run tigerharness autodrive start --interval 600 --driver <Persona>
-uv run tigerharness autodrive status
-uv run tigerharness autodrive stop
+uv run tigerharness drive-timer install --team-dir <team-root>
 ```
 
-The **stop brake** is cooperative-then-forceful: `stop` sets `stop_requested`
-in the state file and signals the daemon's process group with `SIGTERM`. Note
-that `stop` then calls `clear_state` (`autodrive/cli.py:707`), so **after a
-clean stop `status` reports "no state file"** — the same string a team that
-never enabled autodrive gets. A *stale* state file means something killed the
-daemon without `stop` running.
+or pass `--drive-timer` to `init`. `--yes` does not turn it on, and the
+interactive question defaults to no, because the timer spends subscription
+quota unattended and runs `claude` with `bypassPermissions`. Install options
+(`--interval`, `--model`, `--max-budget-usd`, `--max-turns`) are in
+[drive-timer.md](drive-timer.md#install-check-remove). Drives are uncapped
+unless you give a cap; that should be a decision, not an accident.
 
-State lives in `.autodrive.json` (alongside `.autodrive.lock` and
-`.autodrive.log`) and carries **23 keys**: the twelve-key config projection
-`config_to_dict` writes — `interval_seconds`, `driver`, `backend`, `model`,
-`max_budget_usd`, `permission_mode`, `prompt`, `cwd`, `notify`,
-`notify_channel`, `journal_root`, `lanes` (`runner.py:229-243`) — plus eleven
-runtime counters: `pid`, `started_at`, `fire_count`, `last_fire_at`,
-`in_flight`, `tick_count`, `last_tick_at`, `stop_requested`,
-`last_stop_reason`, `last_cost_usd`, `last_error` (`autodrive/cli.py:484-497`).
-`backend`, `model` and `lanes` are the ones worth reading after a vendor change.
+**Before the first run:** run `claude` once in the team root and accept the
+"trust this folder" prompt, and sign in with the normal claude.ai login. For
+the timer to run while you are logged out, run
+`sudo loginctl enable-linger $USER` once.
 
-**Which journal root?** Not `--journal-dir`. The state file anchors to the
-**team-canonical** journal — when you run the command from a team root, that
-team's `<team>/journal` regardless of any override (`_state_root`,
-`autodrive/cli.py:240-247`), so a second `start` anywhere in the team finds the
-live pid and is refused. If you pass a `--journal-dir` that disagrees, `status`
-prints a three-line `read:` anchor naming the file it actually read
-(`autodrive/cli.py:600-603`) rather than answering about a journal you did not
-ask about.
+**Billing guard.** `journal due` exits 255 when there is work but a session
+would bill the API: an `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` in the
+environment, or `apiKeyHelper` or an `env` API key in the Claude Code
+settings files. The unit then fails, and `drive-timer report` DMs the
+Operator, at most once a day for each kind of failure. Inside the unit,
+`journal claim` makes the same check and refuses with exit 2
+([drive-timer.md](drive-timer.md#billing-guard)).
 
-`TURN_SCOPED_ENV_VARS` — `TIGERHARNESS_SLACK_THREAD_TS` and
-`TIGERHARNESS_SLACK_CHANNEL` — are scrubbed at the daemon spawn boundary, so a
-drive never inherits a stale Slack thread marker. You do not set these; the
-bridge sets them per turn.
+Scheduling verbs (`journal new`, `defer`, `materialize`, `answer`) start
+nothing; the timer finds the work on its next run.
+
+Pause, resume, remove:
+
+```bash
+systemctl --user stop claude-drive-<team>.timer     # pause; `start` resumes
+uv run tigerharness drive-timer remove --team-dir <team-root>
+```
 
 **Verify:**
 
 ```bash
-uv run tigerharness autodrive status
+uv run tigerharness drive-timer status --team-dir <team-root>
 ```
 
-This is state-revealing by design — a team that never enabled autodrive gets
-a *different string*, not an absence, so "we thought it was on" cannot
-survive the check. Both branches, so you can tell them apart:
-
-**Never enabled** — one line, and that is the whole output:
-
-```
-autodrive: stopped (no state file)
-```
-
-**Enabled and alive** — a multi-line state report headed `autodrive: running`.
-The labels are character-exact and so is the order (`autodrive/cli.py:648-677`):
-
-```
-autodrive: running
-  pid:          <pid>
-  journal:      <team-root>/journal
-  interval:     600s
-  backend:      claude_p
-  model:        <model or (backend default)>
-  driver:       <Persona>
-  lanes:        on (one drive per vendor/model lane with work)
-  max_budget:   <usd or None>
-  notify:       slack -> <channel or operator DM>
-  started_at:   <iso8601>
-  fire_count:   <n> (drives launched)
-  last_fire_at: <iso8601 or (none yet)>
-  in_flight:    <n> (running now)
-  done_count:   <n> (drives completed)
-  last_done_at: <iso8601 or (none yet)>
-```
-
-`backend:`, `model:` and `lanes:` are the vendor rows — the fastest way to see
-what a drive will actually run on. Two rows are **conditional** and appear only
-when the field is set: `last_stop:` and `last_error:`.
-
-**Enabled but dead** — the same report headed `autodrive: stopped (stale state
-file)`, preceded by a two-line `note:` saying the counters are frozen at the
-daemon's last write. Do not read this as the first case: a stale state file
-means the daemon *was* configured and is not running now (SIGKILL, OOM,
-reboot), and `in_flight: 1 (last recorded, daemon not running)` is how it tells
-you it died mid-drive.
-
-**"Never enabled = exactly one line" holds in the common case only.** Two
-things can add lines to *any* branch, including that one: the three-line
-`read:` anchor when `--journal-dir` disagrees with the team-canonical root, and
-`notify_failures:` / `notify_last_error:` when the notify sidecar has recorded
-failures (`autodrive/cli.py:625`, `:630-631`, `:676-677`). Both are silent when
-there is nothing to report, so seeing extra lines is information, not noise.
-
-Confirm the reported `driver:` is a real persona in `configs/personas.yaml`
-— `(none)` prints there when no driver resolved, which is a daemon that will
-fire and attribute its work nowhere.
+A team without a timer gets `no drive timer serves <team-root>` on stderr and
+exit 1. An installed one prints `settings:`, `timer:` and `last drive:` lines;
+the `timer:` line should read `active` with a `next` time. Then, from the team
+root, `uv run tigerharness journal due` shows what the timer's gate sees:
+exit 0 work is due, 1 nothing is, 255 the journal is unreadable or a session
+would bill the API.
 
 ### Stage 7 — Journal scaffold and the drive rail
 
@@ -1048,32 +898,18 @@ conversation **verbatim** in `deferred/` with no playbook read, no compile and
 no model call. A later drive turns it into a real task with `journal
 materialize <deferred-id>`.
 
-#### The drive rail — who may drive, and it is now a team setting
+#### The drive rail — anyone may drive
 
-**A Slack-triggered session may always SCHEDULE journal work. Whether it may
-DRIVE is your team's decision** (ADR 0013) — the older flat rule "Slack
-schedules, never drives" is now just the **default**, not the law.
+**Any session may schedule and drive journal work, a Slack-bridge one
+included.** The Slack-drives team setting of ADR 0013
+(`TIGERHARNESS_JOURNAL_SLACK_DRIVES`) and `claim --allow-api-drive` were
+removed by ADR 0014, and so was the rule against driving from `claude -p`.
 
-The knob is `TIGERHARNESS_JOURNAL_SLACK_DRIVES` (`journal/cli.py:85-99`), read
-through the same dependency-free reader autodrive uses: the process environment
-first, then the team's `configs/.env` (Stage 2). Set it to `1` there and
-bridge-spawned sessions drive exactly like an interactive one.
-
-`journal claim` is where this is enforced, and it is worth knowing the exact
-shape because three of the four cases look alike from outside
-(`journal/cli.py:1125-1157`):
-
-| Situation | Result |
-|---|---|
-| `TIGERHARNESS_SLACK_THREAD_TS` absent | no gate at all — an interactive session never carries the marker |
-| marker set **and** `--allow-api-drive` passed | allowed, and **the knob is never read** (short-circuit, `journal/cli.py:1135-1136`) |
-| marker set, no flag, knob truthy | allowed, with a `log.info` naming the knob |
-| marker set, no flag, knob falsey | **exit 1**, refusal printed, **before any mutation** |
-
-Two boundaries that are easy to get wrong: the gate lives **only on `claim`** —
-not on `release`, `step-done`, `sweep` or `answer` — and it runs before any
-status read or write, so a refused claim provably changes nothing. Autodrive
-remains the separate sanctioned exception (Stage 6).
+The one guard left is billing (Stage 6). `journal due` refuses with exit 255
+when there is work but a session would bill the API. `journal claim` makes the
+same check only inside the drive timer's unit (`TIGERHARNESS_DRIVE_UNIT`
+set): it refuses with exit 2 and changes nothing. Outside the unit, `claim`
+does not check billing.
 
 Driving verbs: `sweep` (archive done, classify in-progress as idle / busy /
 crashed), `claim`, `release`, `step-done` for workflow graph walks, and `answer`
@@ -1082,8 +918,8 @@ larger than the two or three each that used to be listed here:
 
 | Verb | Flags |
 |---|---|
-| `claim` | `--format`, `--stuck-timeout`, `--driver`, `--drive-thread`, `--any-lane`, `--allow-api-drive` (`journal/cli.py:2290-2340`) |
-| `release` | `--session-ref`, `--driver`, `--state`, `--output`, `--next-action`, `--question` (`:2370-2388`) |
+| `claim` | `--format`, `--stuck-timeout`, `--driver`, `--drive-thread`, `--any-lane` |
+| `release` | `--session-ref`, `--driver`, `--state`, `--output`, `--next-action`, `--question` |
 | `step-done` | `--task`, `--step`, `--verdict`, `--output`, `--driver`, `--any-lane` |
 
 #### `--driver` is the drive's LANE IDENTITY, not just a memory label
@@ -1266,8 +1102,8 @@ rest are the same class.
 1. **The ops-log channel is unset.** No error, no heartbeats. Two accepted
    names (`TIGERHARNESS_BRIDGE_PROGRESS_CHANNEL`, `SLACK_NOTIFY_CHANNEL`), and
    empty does not count as set. → Stage 5's `heartbeats ARMED` log line.
-2. **Autodrive was never enabled.** The queue fills and nothing drives it.
-   Autostart is off by default. → Stage 6's `autodrive status`.
+2. **The drive timer was never installed.** The queue fills and nothing
+   drives it. The timer is off by default. → Stage 6's `drive-timer status`.
 3. **Lane `env_vars` vs the process environment.** `_load_env_file` does not
    touch `os.environ`. A shell export is invisible to the bridge; set lane
    config in the lane's env file. → Stage 4.
@@ -1281,7 +1117,7 @@ rest are the same class.
    A trust store you set only in the team `.env` reaches the notifier, and
    only the notifier: nothing exports it to the rest of the process or to
    child sessions. If you want a host-level trust store for everything a
-   bridge or autodrive daemon spawns — `uv`, `git`, `curl` inside an agent
+   bridge or drive timer spawns — `uv`, `git`, `curl` inside an agent
    session — put it in the supervisor's own environment: the `Environment=`
    / `EnvironmentFile=` of the unit `gen-service` renders (Stage 4), where a
    process-wide setting belongs. Older deployments got this by accident, via
@@ -1340,7 +1176,7 @@ Run all **nine** from the team root. Every one of them can fail.
 | 2 | Project path real | `cat configs/repos.yaml` | an **uncommented** `project:` key (relative is fine) |
 | 3 | Bridge replies | DM the bot from an allowlisted account | a reply in thread |
 | 4 | **Ops-log armed** | grep the bridge log for `heartbeats ARMED` | the ARMED line naming your channel |
-| 5 | **Autodrive known** | `tigerharness autodrive status` | a multi-line state report whose `driver:` is a real persona and whose `backend:` / `model:` / `lanes:` rows say what a drive will run on (Stage 6) |
+| 5 | **Drive timer known** | `tigerharness drive-timer status --team-dir .` | `settings:`, `timer:` and `last drive:` lines, the timer `active` with a `next` time (Stage 6) |
 | 6 | **Queue reachable** | `tigerharness journal list` (or `sweep --driver <P>` inside a drive) | counts matching what you scaffolded; with `--driver`, a lane verdict and `[mine]` markers |
 | 7 | Memory healthy | `tiger-memory ... check` | exit status 0 (**not** `doctor` — see Stage 8) |
 | 8 | **Compile roles resolve** | `tigerharness journal validate-personas .` | exit 0 + `ok: ... has all of [...]` — and if it fails, the fix is `configs/workflow.yaml`, not renaming people (Stage 7) |
@@ -1349,12 +1185,9 @@ Run all **nine** from the team root. Every one of them can fail.
 Checks 4, 5 and 6 are the three that were silently false on Inkstone. If you
 verify nothing else, verify those.
 
-**Check 5 has a second failure string, and it is the same one a never-configured
-team gets.** `autodrive stop` calls `clear_state`, so after a clean stop `status`
-also reports `autodrive: stopped (no state file)` (Stage 6). Read the *report*,
-not the absence: a live daemon shows `driver:` naming a real persona and the
-`backend:` / `model:` / `lanes:` rows; `(none)` in `driver:` is a daemon that
-will fire and attribute its work nowhere.
+**Check 5 can pass while the timer is paused.** A stopped timer still has
+its units, so `status` prints the full report; read the `timer:` line. It
+should say `active` and name a `next` time.
 
 **Check 6 is the one that is not read-only, so this row names `list` first.**
 See the note below.
@@ -1388,35 +1221,30 @@ its `vendor:` never took effect, or pyyaml is missing (Stage 0).
 ### Appendix — environment variable inventory
 
 Audited from source in both directions, **re-measured at v0.6.1** rather than
-carried over. A forward grep for `TIGERHARNESS_[A-Z0-9_]*` over `src/` now
-yields **31 tokens**, of which **two are not variables**:
+carried over, then updated for the autodrive removal (ADR 0014): its six
+knobs, `TIGERHARNESS_JOURNAL_SLACK_DRIVES` and `XDG_RUNTIME_DIR` went, and the
+unit markers `TIGERHARNESS_RC_UNIT` and `TIGERHARNESS_DRIVE_UNIT` came in. A
+forward grep for `TIGERHARNESS_[A-Z0-9_]*` over `src/` now yields
+**25 tokens**, of which **one is not a variable**:
 
 - `TIGERHARNESS_IDLE_COMPACT_` — a string literal split across two source lines
   inside a log message (`idle_compact.py:78-79`).
-- `TIGERHARNESS_AUTODRIVE_` — a prose glob, `TIGERHARNESS_AUTODRIVE_*`, inside a
-  bundled skill (`_bundled_skills/tigerharness-basics/SKILL.md:207`).
 
-Both have **zero** exact-quoted occurrences, which is the test. So the real
-count is **29 prefixed variables**, and a forward grep alone still
+It has **zero** exact-quoted occurrences, which is the test. So the real
+count is **24 prefixed variables**, and a forward grep alone still
 **under-reports**, because setup-critical variables do not carry the prefix at
 all (`SLACK_*`, `TIGER_MEMORY_*`, `SSL_CERT_FILE`, `XDG_*`).
 
-There are **six** read mechanisms, and a table built from only the first
+There are **five** read mechanisms, and a table built from only the first
 silently misses the rest:
 
 1. a direct `os.environ.get("NAME")`;
 2. a **lane's env dict** (`e.get("NAME")` in `idle_compact.py`, `env.get(...)`
    in `multi.py`) — the Stage 4 trap;
-3. module-level constants (`INTERVAL_ENV = "TIGERHARNESS_..."` in
-   `autodrive/settings.py`, resolved against `self.env`, which defaults to
-   `os.environ`);
+3. module-level constants (`INSIDE_ENV = "TIGERHARNESS_DRIVE_UNIT"` in
+   `drive_timer.py`, read with `os.environ.get(INSIDE_ENV)`);
 4. tuples of candidates (`CHANNEL_ENV_VARS` in `progress.py`);
-5. **`Settings.get`** (`autodrive/settings.py:167-176`), which reads the process
-   env **and then the team's `configs/.env`** (`TEAM_ENV_REL`, `:57`). This is
-   the one a pure-`os.environ` model misses entirely, and it is why ADR 0013's
-   knob and every `TIGERHARNESS_AUTODRIVE_*` value can live in a file rather
-   than an export;
-6. **`reconnect.py`'s `_env_flag` / `_env_number`** (`:56-69`), whose flags
+5. **`reconnect.py`'s `_env_flag` / `_env_number`** (`:56-69`), whose flags
    default **`True`** — the opposite of every opt-in flag in the table below.
 
 **ADR 0011 (per-persona model vendors) contributed no environment variables at
@@ -1437,15 +1265,9 @@ do not set it by hand.
 | `TIGERHARNESS_BRIDGES_CONFIG` | `slack_bridge/__main__.py` | **required** to run the bridge |
 | `SLACK_ALLOWED_USER_IDS` | `multi.py`, `notify.py` | **required** unless `allowed_user_ids` is in the fragment |
 | `TIGERHARNESS_BRIDGE_PROGRESS_CHANNEL` | `progress.py` | **required for heartbeats** (Stage 5) |
-| `SLACK_NOTIFY_CHANNEL` | `progress.py`, `autodrive/settings.py` | second accepted name for the ops-log channel |
+| `SLACK_NOTIFY_CHANNEL` | `progress.py` | second accepted name for the ops-log channel |
 | `SSL_CERT_FILE` | `notify.py` | **required for `notify`** on hosts needing an explicit CA |
 | `TIGERHARNESS_SLACK_ENV` | `notify.py` | **required** when `.env` is not in the default location |
-| `TIGERHARNESS_AUTODRIVE_AUTOSTART` | `autodrive/settings.py` | **required to self-drive**; off when unset |
-| `TIGERHARNESS_AUTODRIVE_INTERVAL` | `autodrive/settings.py` | optional; default 600.0s, floor 60.0s |
-| `TIGERHARNESS_AUTODRIVE_MAX_BUDGET` | `autodrive/settings.py` | optional; uncapped when unset |
-| `TIGERHARNESS_AUTODRIVE_DRIVER` | `autodrive/settings.py` | optional; defaults to `default_persona` |
-| `TIGERHARNESS_AUTODRIVE_NOTIFY` | `autodrive/settings.py` | optional; default `slack` |
-| `TIGERHARNESS_AUTODRIVE_NOTIFY_CHANNEL` | `autodrive/settings.py` | optional; → `SLACK_NOTIFY_CHANNEL` → DM |
 | `TIGERHARNESS_JOURNAL_DIR` | `journal/paths.py` | optional; pins the journal root |
 | `TIGERHARNESS_TEAMS_DIR` | `journal/scaffold.py` | optional; overrides teams dir in `resolve_team_root` |
 | `TIGERHARNESS_JOURNAL_STUCK_TIMEOUT` | `journal/sweep.py` | optional; default 1800s |
@@ -1457,40 +1279,36 @@ do not set it by hand.
 | `TIGERHARNESS_IDLE_COMPACT_WINDOW` | `idle_compact.py` | optional; default 200000 |
 | `TIGERHARNESS_ATTACHMENT_DIR` | `downloader.py` | optional; overrides attachment dir |
 | `TIGERHARNESS_SLACK_STATE_DIR` | `persistence.py` | optional; overrides `threads.json` location |
-| `TIGERHARNESS_SLACK_CHANNEL` | `bridge.py`, `autodrive/cli.py` | **set for you** (per turn; scrubbed at daemon spawn) |
-| `TIGERHARNESS_SLACK_THREAD_TS` | `bridge.py`, `autodrive/cli.py` | **set for you** (per turn; gates the drive rail) |
+| `TIGERHARNESS_SLACK_CHANNEL` | `bridge.py`, `journal/cli.py` | **set for you** (per turn; `journal defer` records it) |
+| `TIGERHARNESS_SLACK_THREAD_TS` | `bridge.py`, `journal/cli.py` | **set for you** (per turn; `claim` records the drive's thread) |
+| `TIGERHARNESS_RC_UNIT` | `remote_control.py`, `dismiss.py` | **set for you** by the Remote Control unit; `remove` and `dismiss` refuse inside it |
+| `TIGERHARNESS_DRIVE_UNIT` | `drive_timer.py`, `dismiss.py`, `journal/cli.py` | **set for you** by the drive unit; `remove` and `dismiss` refuse inside it, and `claim` checks billing there (Stage 6) |
 | `TIGERHARNESS_PERSONAS_CONFIG` | written by `init.py` | **set for you** in `.claude/settings.json` |
 | `SLACK_CEO_USER_ID` | `notify.py` | optional; DM target override |
 | `ALLOWED_SLACK_USER_IDS` | `notify.py` | legacy alias; prefer `SLACK_ALLOWED_USER_IDS` |
 | `TIGER_MEMORY_CLI` | `multi.py` | optional; lane's memory CLI override |
 | `XDG_STATE_HOME` | `journal/paths.py`, `persistence.py` | environment-supplied; read, never set by you |
-| `TIGERHARNESS_JOURNAL_SLACK_DRIVES` | `journal/cli.py:89`, via `Settings.flag` | **setup-critical** (ADR 0013); off when unset — may a Slack session drive? (Stage 7) |
 | `TIGERHARNESS_SLACK_WATCHDOG` | `reconnect.py:96` | optional; **default `True`** — an opt-OUT, unlike every flag above |
 | `TIGERHARNESS_SLACK_WATCHDOG_STALE_S` | `reconnect.py:98` | optional; default 30.0 |
 | `TIGERHARNESS_SLACK_WATCHDOG_POLL_S` | `reconnect.py:101` | optional; default 5.0 |
 | `TIGERHARNESS_SLACK_CATCHUP` | `reconnect.py:268` | optional; **default `True`** — also an opt-out |
 | `TIGERHARNESS_SLACK_CATCHUP_MAX_AGE_S` | `reconnect.py:270` | optional; default 3600.0 |
 | `TIGERHARNESS_SLACK_CATCHUP_MAX_MESSAGES` | `reconnect.py:273` | optional; default 50 |
-| `XDG_RUNTIME_DIR` | `autodrive/cli.py:308` | environment-supplied; **absent means no `systemd-run --user --scope` isolation for the autodrive daemon** (Stage 6) |
 
-**40 rows, and none of them is dead** — every one still resolves to a
-live read in `src/` at v0.6.1; I checked each non-prefixed row by name as well.
-The arithmetic closes, which is the point of re-measuring: **29 prefixed
-rows** here versus the **29 real prefixed variables** the forward grep
-found, plus 11 that carry no prefix. If those two numbers ever
-disagree again, the table is behind the code.
-Four of the eight new rows are **opt-outs that default `True`**, which is worth
-noticing: the watchdog and the catch-up are already on, so the thing you set
-them for is turning them *off*. And `XDG_RUNTIME_DIR` is in the same class as
-`XDG_STATE_HOME` — you do not set it, but its absence silently changes Stage 6:
-with no per-user runtime dir there is no user bus, so the daemon is spawned
-without the `systemd-run --user --scope` wrapper.
+**34 rows, and none of them is dead** — every one resolves to a live read in
+`src/`; each non-prefixed row was checked by name as well. The arithmetic
+closes, which is the point of re-measuring: **24 prefixed rows** here versus
+the **24 real prefixed variables** the forward grep found, plus 10 that carry
+no prefix. If those two numbers ever disagree again, the table is behind the
+code. The `reconnect.py` rows include **opt-outs that default `True`**, which
+is worth noticing: the watchdog and the catch-up are already on, so the thing
+you set them for is turning them *off*.
 
 ## See also
 
 - [README](../README.md) — install and the team layout.
 - [slack-bridge.md](slack-bridge.md) — lanes, ops-log, idle compaction.
-- [autodrive.md](autodrive.md) + [autodrive-notifications.md](autodrive-notifications.md).
+- [drive-timer.md](drive-timer.md) — the drive timer and the billing guard.
 - [journal.md](journal.md) and [journal-workflow-mode.md](journal-workflow-mode.md).
 - [subscription-backend.md](subscription-backend.md) — rails and billing.
 - [tiger-memory.md](tiger-memory.md) + [tiger-memory-sweep-protocol.md](tiger-memory-sweep-protocol.md).

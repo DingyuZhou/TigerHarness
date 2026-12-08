@@ -3,12 +3,15 @@
 ## At a glance
 - **What:** the rails/billing model + `status.json` contract behind `journal`
   — work runs on the interactive (subscription) rail, not token-billed API.
-- **When you need it:** scheduling/driving cost rules, the Slack rail rule, or
+- **When you need it:** scheduling/driving cost rules, the billing guard, or
   the `status.json` field semantics.
-- **Must-not-miss:** a Slack-triggered session may SCHEDULE journal tasks;
-  whether it may DRIVE them is a team setting (`TIGERHARNESS_JOURNAL_SLACK_DRIVES`
-  in `configs/.env`, off by default) — `journal claim` enforces it
-  ([ADR 0013](adr/0013-slack-drives-team-setting.md)).
+- **Must-not-miss:** any session may schedule and drive journal tasks, a
+  Slack-bridge one included. The one guard is billing: `journal due` (the
+  drive timer's gate), and `journal claim` inside the drive timer's unit,
+  refuse when a session would bill the API
+  ([drive-timer.md](drive-timer.md#billing-guard)). The Slack-drives team
+  setting of [ADR 0013](adr/0013-slack-drives-team-setting.md) is gone
+  ([ADR 0014](adr/0014-slim-harness-for-a-strong-model.md)).
 
 ## Details
 
@@ -526,44 +529,30 @@ work entirely inside Claude Code if you prefer.
 | Surface | CLI | Skill | What it does |
 |---|---|---|---|
 | Scaffold | `tigerharness journal new --prd <file> [--title ...] [--persona ...]` | `journal-new` | Ingest a PRD, create `active/<task-id>/` with `task.md`, a seeded `status.json`, an empty `progress.md`, and `artifacts/`. |
-| Drive | — (human-driven only) | `drive-journal` | Lazy-sweep `active/`, then read `OPERATING.md` and work one task per the decision procedure above. |
+| Drive | — (skill only; the [drive timer](drive-timer.md) runs it on a schedule) | `drive-journal` | Lazy-sweep `active/`, then read `OPERATING.md` and work one task per the decision procedure above. |
 | Inspect | `tigerharness journal list` / `status` | — | Print the journal state as a table / JSON. Read-only; the sweep that *acts* (archive, flag) happens only inside `drive-journal`. |
 
-The driver has no CLI form on purpose: a CLI driver would be a
-programmatic entry point and defeat the subscription model. Driving
-only happens inside an interactive session a human started.
+The driver has no CLI form on purpose: a drive is an agent session
+running the `drive-journal` skill. A human starts one, or the
+[drive timer](drive-timer.md) starts one with `claude -p`.
 
-### The one exception, and what ADR 0010 changed about it
+### Unattended drives and the billing guard
 
-[`autodrive`](autodrive.md) is the single Operator-authorized break in that
-rule, and it rests on one load-bearing fact: **each vendor CLI a drive runs
-on (`claude -p`, `codex exec`) bills its own subscription, not an API key.**
-Re-confirmed by the Operator on 2026-08-12 and again on 2026-09-13 ("no more
-subscription limitation for `claude -p`"); `codex exec` bills the ChatGPT
-subscription by construction ([ADR 0011](adr/0011-model-vendors-per-persona.md)).
+The drive timer rests on one fact: **`claude -p`, signed in with the normal
+claude.ai login, bills the subscription, not an API key.** The Operator
+confirmed this on 2026-08-12 and again on 2026-09-13 ("no more subscription
+limitation for `claude -p`"). So the old rail rules are retired
+([ADR 0014](adr/0014-slim-harness-for-a-strong-model.md)): the
+self-starting daemon of [ADR 0010](adr/0010-self-driving-journal.md) and
+the Slack-drives setting of [ADR 0013](adr/0013-slack-drives-team-setting.md)
+are gone, and any session may drive.
 
-[ADR 0010](adr/0010-self-driving-journal.md) moved autodrive's *trigger* from
-a human hand to a queue write: with `TIGERHARNESS_AUTODRIVE_AUTOSTART` set in
-a team's `configs/.env`, `journal new` / `defer` / `materialize` / `answer`
-start the daemon, and the daemon stops itself once the queue drains.
-
-That **narrows** the rails doctrine rather than widening it:
-
-- Slack still **schedules**; it **drives only where the team allows it**
-  (`TIGERHARNESS_JOURNAL_SLACK_DRIVES=1` in `configs/.env`, [ADR
-  0013](adr/0013-slack-drives-team-setting.md)). Otherwise `journal claim`
-  refuses a bridge session mechanically (`TIGERHARNESS_SLACK_THREAD_TS` set,
-  no `--allow-api-drive`). A `defer` from Slack rings a bell; it does not
-  become a driver.
-- The driver is still the **same single, budget-capped, killable,
-  Operator-authorized daemon** — one per team, now guarded by an atomic
-  `flock` rather than a read-then-write check.
-- Idle cost went **down**, not up: the daemon probes the queue with plain
-  Python and only spends a vendor-CLI session when there is something to do.
-
-If either vendor CLI ever moves to API billing, set
-`TIGERHARNESS_AUTODRIVE_AUTOSTART=0` — the system reverts to human-triggered
-with no code change.
+One guard remains. `journal due` exits 255 when there is work but a
+session would bill the API, and `journal claim` refuses with exit 2 inside
+the drive timer's unit for the same reason. Both look for an API key in the
+environment and in the Claude Code settings files; see
+[drive-timer.md](drive-timer.md#billing-guard). If `claude -p` ever moves to
+API billing, stop or remove the timer.
 
 **Adopting protocol updates on an existing team.** The skill and
 `OPERATING.md` propagate to already-scaffolded teams **hash-gated**, so
@@ -705,9 +694,10 @@ a Phase 2 hardening only if concurrent drivers ever become real.
 The planned `TIGERHARNESS_RUNNER_BACKEND` switch (`subscription` /
 `api`) never shipped: the api runners were removed outright
 ([ADR 0003](adr/0003-remove-legacy-runners.md)), so there is nothing to
-switch between and the journal is the only rail. The team-level knob
-that did ship on this rail is `TIGERHARNESS_JOURNAL_SLACK_DRIVES`
-([ADR 0013](adr/0013-slack-drives-team-setting.md)), covered above.
+switch between and the journal is the only rail. The one team-level
+knob that later shipped on this rail, `TIGERHARNESS_JOURNAL_SLACK_DRIVES`
+([ADR 0013](adr/0013-slack-drives-team-setting.md)), was removed again by
+[ADR 0014](adr/0014-slim-harness-for-a-strong-model.md).
 
 ## Phasing
 

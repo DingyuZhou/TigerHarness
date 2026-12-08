@@ -231,11 +231,9 @@ the 30-minute `stuck_timeout`.
 cursor lives in `walk.json`, not `status.json` (`Status` rejects the
 field), so advancing a step used to leave `status.updated_at` frozen at
 the last claim. A workflow could then run for hours — landing a worklog
-entry per step — while reading as *crashed* to the sweep, which had
-autodrive firing rescue drives on top of the live session. Advancing the
-walk **is** progress and must stamp the heartbeat; see
-[`autodrive.md`](autodrive.md#the-daemon-never-rescues-on-top-of-its-own-drive)
-for the two further defences layered behind this one.
+entry per step — while reading as *crashed* to the sweep, which then
+let another drive start a rescue on top of the live session. Advancing
+the walk **is** progress and must stamp the heartbeat.
 
 ## State machine
 

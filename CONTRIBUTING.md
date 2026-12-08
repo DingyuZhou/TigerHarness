@@ -48,9 +48,11 @@ by section ("standard §2").
 ```
 src/tigerharness/
     __init__.py              Top-level package
-    cli.py                   Unified CLI entry point (init / dismiss / journal / tiger-memory / slack-bridge / autodrive)
+    cli.py                   Unified CLI entry point (init / dismiss / journal / tiger-memory / slack-bridge / remote-control / drive-timer)
     init.py                  Project scaffolding (tigerharness init; --refresh brings a team current)
     dismiss.py               Symmetric teardown (tigerharness dismiss)
+    drive_timer.py           Journal drive timer: systemd units gated by `journal due` (ADR 0014)
+    billing.py               Finds what would make a Claude Code session bill the API
     vendors.py               Model vendors (ADR 0011): vendor -> backend/CLI map and
                              per-persona vendor/model resolution from configs/personas.yaml
     _logging.py              Logging setup (TIGERHARNESS_LOG_LEVEL); tests/test_logging_audit.py enforces its use
@@ -65,11 +67,6 @@ src/tigerharness/
         errors.py            Exception hierarchy
         backends/            claude_p (claude -p), codex_exec (codex exec),
                              anthropic_sdk (claude-agent-sdk), openai_sdk (stub)
-    autodrive/               Periodic journal driver daemon (ADR 0010; one drive per lane, ADR 0012)
-        cli.py               start / stop / status
-        runner.py            The loop: non-AI probes, lane drives, rescue hold, auto-stop
-        settings.py          Team knobs read from configs/.env (TIGERHARNESS_AUTODRIVE_*)
-        notifier.py          Slack heartbeats + threaded drive summaries
     slack_bridge/            Slack Socket Mode bridge
         bridge.py            Event handler + dispatch (one backend per vendor, per persona)
         multi.py             Multi-team loader (lanes index -> per-team bridges)
@@ -136,7 +133,7 @@ tests/
     slack_bridge/            Slack bridge tests
     tiger_memory/            Tiger memory tests
     journal/                 Journal backend tests (incl. wfcore/ and lanes)
-    test_autodrive*.py       Autodrive daemon + self-driving tests
+    test_drive_timer*.py     Drive timer tests
     test_vendors.py          Vendor / policy resolution tests
     test_init.py             Scaffolder tests
     test_skill_hash_guard.py Bundled-skill manifest guard
@@ -153,8 +150,7 @@ docs/
     INDEX.md                 Docs home: one-hop router + must-not-miss rules (start here)
     overall.md               Redirect stub to INDEX.md
     agent_sdk.md             Agent SDK reference (backends, per-persona vendors)
-    autodrive.md             The periodic journal driver (+ drive lanes)
-    autodrive-notifications.md  Its Slack heartbeats and drive summaries
+    drive-timer.md           The journal drive timer (+ the billing guard)
     journal.md               Journal / subscription backend, end to end
     journal-workflow-mode.md kind=workflow compile + graph walk
     journal-instant-resume.md  How a crashed / idle task resumes
@@ -219,7 +215,7 @@ references.
 7. A new **model vendor** is registered in `src/tigerharness/vendors.py`
    (`VENDOR_BACKENDS`, the alias map, `VENDOR_CLIS`) with its backend under
    `src/tigerharness/agent_sdk/backends/`; everything else (bridge,
-   autodrive lanes, idle compaction, `init`'s vendor menu) resolves through
+   drive lanes, idle compaction, `init`'s vendor menu) resolves through
    that module.
 
 ## Adding a custom persona

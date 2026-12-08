@@ -32,11 +32,10 @@ Any ONE of the three is enough. You are not being asked to judge
 importance or difficulty, only *shape*: a big ask deferred is still
 answered, just by a session with room to do it properly.
 
-Deferring is no longer a promise someone will notice. A team with
-`TIGERHARNESS_AUTODRIVE_AUTOSTART` enabled starts its autodrive daemon
-on the write, works the queue, and stops when the queue drains
-(ADR 0010) -- so `defer` *is* the trigger, not a note asking for one.
-Say which it was in your one line, e.g. "Deferred as
+Deferring is no longer a promise someone will notice. A team with a
+drive timer (`tigerharness drive-timer`) picks the entry up at its next
+check, within minutes -- so `defer` *is* the trigger, not a note asking
+for one. Say which it was in your one line, e.g. "Deferred as
 `20260812-1030-refactor-x` -- too big for a chat turn."
 
 ## Slack-triggered? Stay lean
@@ -75,10 +74,8 @@ materializing. (Memory sweeps are no longer on this list: the
 `sweep-memory` skill's Slack-bootstrap flow -- notify-first, split
 gate -- governs them, and a Slack session runs it when triggered.)
 All real journal work happens later via `drive-journal` -- in an
-interactive session, or from Slack only on a team that permits Slack
-drives (`TIGERHARNESS_JOURNAL_SLACK_DRIVES=1` in its `configs/.env`;
-`journal claim` refuses bridge sessions mechanically otherwise).
-Scheduling lean is the rule either way when scheduling is all that was
+interactive session, a Slack session asked to drive, or the team's drive
+timer. Scheduling lean is the rule whenever scheduling is all that was
 asked. Rails: `docs/subscription-backend.md`.
 
 ## When to use this skill

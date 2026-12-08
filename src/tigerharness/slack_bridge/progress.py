@@ -8,7 +8,7 @@ under it every interval after that, and posts a closer when the turn ends
 — success or failure. The DM thread the Operator converses in is never
 touched.
 
-Three rules, copied verbatim from ``autodrive/notifier.py``:
+Three rules, first written for the retired autodrive notifier:
 
 * **Model-free.** A pulse is a plain Slack HTTP POST. This module never
   spawns an agent and costs no model tokens.

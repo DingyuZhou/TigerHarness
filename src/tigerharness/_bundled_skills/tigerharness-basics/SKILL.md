@@ -1,6 +1,6 @@
 ---
 name: tigerharness-basics
-description: The basics of operating a tigerharness team -- what each `tigerharness` CLI sub-command does (init, dismiss, journal, tiger-memory, slack-bridge, autodrive), the team file structure init scaffolds (what is source-of-truth vs generated), how to recruit a new persona onto an existing team, and how a workflow task is created from a playbook. Use when someone asks "how do I add a persona / team member", "what does tigerharness init do", "where do playbooks live", "what is this folder for", "how do I update the bundled skills", or any other how-does-my-own-team-work question.
+description: The basics of operating a tigerharness team -- what each `tigerharness` CLI sub-command does (init, dismiss, journal, tiger-memory, slack-bridge, remote-control, drive-timer), the team file structure init scaffolds (what is source-of-truth vs generated), how to recruit a new persona onto an existing team, and how a workflow task is created from a playbook. Use when someone asks "how do I add a persona / team member", "what does tigerharness init do", "where do playbooks live", "what is this folder for", "how do I update the bundled skills", or any other how-does-my-own-team-work question.
 ---
 
 # tigerharness-basics
@@ -14,7 +14,7 @@ rules win.
 
 ## The CLI at a glance
 
-Six sub-commands (run `tigerharness --help`):
+Seven sub-commands (run `tigerharness --help`):
 
 - `tigerharness init` — scaffold a team and/or persona; also installs
   and refreshes these bundled skills.
@@ -23,10 +23,13 @@ Six sub-commands (run `tigerharness --help`):
 - `tigerharness journal` (alias: `j`) — the file-based subscription
   backend: schedule and inspect tasks. Driving them is **skill-only**
   (the `drive-journal` skill), never CLI-driven.
-- `tigerharness autodrive` (alias: `ad`) — the background process that
-  drives the journal on a fixed interval via the agent SDK (the
-  Operator-authorized exception to the human-only drive rule); managed
-  through the `journal-autodrive` skill.
+- `tigerharness drive-timer` (alias: `dt`) — a systemd user timer that
+  runs the `drive-journal` skill through `claude -p` whenever
+  `tigerharness journal due` finds work (`install` / `show` / `status`
+  / `remove`). Off by default; `init --drive-timer` installs it.
+- `tigerharness remote-control` (alias: `rc`) — the team's always-on
+  Remote Control server (a systemd user unit), so the claude.ai and
+  mobile apps can open sessions in the team folder.
 - `tigerharness tiger-memory` (alias: `tm`) — persistent per-persona
   memory (three bounded stores): rebuild, pin, inspect.
 - `tigerharness slack-bridge` (alias: `sb`) — send Slack messages from
@@ -65,8 +68,10 @@ upgrading tigerharness:
 - **Skills** (`.claude/skills/`) — installs bundled skills the team is
   missing, refreshes any skill whose on-disk content still matches a
   previously shipped version, and leaves hand-edited skills untouched
-  (delete one to re-adopt the shipped version). Also recreates the
-  `.agents/skills` symlink (how Codex finds the same files) if missing.
+  (delete one to re-adopt the shipped version). A skill that no longer
+  ships (e.g. `journal-autodrive`) is deleted if unedited, and left in
+  place with a note if edited. Also recreates the `.agents/skills`
+  symlink (how Codex finds the same files) if missing.
 - **`.gitignore`** — appends any line from the shipped template the
   team doesn't have yet, with the comment that explains it.
   **Append-only**: nothing is removed, reordered, or rewritten, so your
@@ -112,8 +117,8 @@ Scheduling and inspection (safe to run by hand):
 
 Other sub-commands exist (`sweep`, `claim`, `release`, `step-done`,
 `materialize`, `answer`, the `compile-*` family, `validate-graph`,
-`land-compile`, `append-steps`, `abort`; `schedule` still works but is
-DEPRECATED since ADR 0010 — autodrive replaced recurring definitions) —
+`land-compile`, `append-steps`, `abort`, `due`; `schedule` still works
+but is DEPRECATED — schedule the work directly instead) —
 those belong to the **driver**: the `drive-journal` skill runs them as
 part of its protocol, and `journal/OPERATING.md` (written on first use)
 is the full contract. Don't hand-run gate commands outside a drive;
@@ -128,9 +133,9 @@ other-lane work with **exit 3** (`--any-lane` overrides, for a hand
 drive when no drive on that vendor exists), and `step-done --driver`
 prints a `handoff:` cue when the next step belongs to another lane.
 A single-vendor team never sees a refusal or a handoff cue (every
-item reads `[mine]`). Whether a Slack-triggered
-session may drive at all is the team knob
-`TIGERHARNESS_JOURNAL_SLACK_DRIVES=1` in `configs/.env` (ADR 0013).
+item reads `[mine]`). Any session may drive, Slack-triggered ones
+included; inside the drive timer, `journal claim` refuses (exit 2) when
+the session would bill the API instead of the subscription.
 
 ## `tigerharness tiger-memory` (alias: `tm`)
 
@@ -203,10 +208,7 @@ maintained by the tooling.
   it in by hand.
 - `configs/tiger-memory.defaults.yaml` — team-wide memory defaults.
 - `configs/.env` — Slack tokens **and the team's knobs** (gitignored):
-  `TIGERHARNESS_JOURNAL_SLACK_DRIVES=1` lets Slack sessions drive the
-  journal (ADR 0013), `TIGERHARNESS_AUTODRIVE_*` configures the
-  self-driving daemon (ADR 0010), `SLACK_NOTIFY_CHANNEL` is the ops-log
-  channel.
+  `SLACK_NOTIFY_CHANNEL` is the ops-log channel.
 - `personas/<Name>/prompt.md` — each persona's operating prompt.
   Scaffolded as a template; filling it in is the recruit's first task.
 - `charter/README.md`, `knowledge/README.md` — the team's operating
@@ -216,7 +218,7 @@ maintained by the tooling.
 - `.claude/settings.json` — generated; wires
   `TIGERHARNESS_PERSONAS_CONFIG` for every session.
 - `.claude/skills/<name>/SKILL.md` — the bundled skills
-  (`drive-journal`, `journal-autodrive`, `journal-new`, `slack-notify`,
+  (`drive-journal`, `journal-new`, `slack-notify`,
   `workflow-append-steps`, `tigerharness-basics`, `sweep-memory`).
   Generated; refreshed by `--refresh`; hand-edits preserved.
 - `.agents/skills` — a symlink to `.claude/skills`, so Codex (which
@@ -246,10 +248,9 @@ maintained by the tooling.
    uses Slack) make sure the persona is reachable by name. If the
    recruit should run on a different vendor than the team default,
    uncomment its `vendor:` (`claude` / `chatgpt`) and, optionally,
-   `model:` -- the Slack bridge honours it after a restart; autodrive
-   fires a drive on the recruit's lane whenever it owns actionable work
-   (and a memory-sweep session when it has un-swept sessions), not only
-   when it is the `--driver`. Without a `model:` the recruit inherits
+   `model:` -- the Slack bridge honours it after a restart, and journal
+   work the recruit owns belongs to its lane. Without a `model:` the
+   recruit inherits
    `default_model` only while on the team's `default_vendor`.
 4. Verify what the recruit produced: `personas/<NewName>/prompt.md`
    exists and is filled in, and `configs/personas.yaml` has the new

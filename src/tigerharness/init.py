@@ -76,6 +76,8 @@ log = logging.getLogger("tigerharness.init")
 # are ``<date> (<commit>): <subject>`` of the ship that produced the hash.
 _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
     "drive-journal": {
+        # 2026-09-13 (e81cb3c, shipped v0.6.0-v0.6.2): pre ADR 0014 -- still taught autodrive / the Slack rail
+        "db48c8b7acbc486b0dae0f6bbf0d86ac51d96a0ce7503510f0a94bc855c0e8cd",
         # 2026-09-13 (e8c4aae): anzai: review pass -- pre ADR 0013 (Slack drives as a team setting)
         "2e7dcae6003d420141bb15622c5a26184454e6679853fe03627b3cd201a06d76",
         # 2026-09-13 (ccb4510): anzai: memory sweeps per lane -- pre review-pass wording
@@ -145,32 +147,9 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         # 2026-06-04 (106860d): anzai: bundle journal skills + `tigerharness init --r...
         "e882a7820610975b9bbd24d0594dc0f5fd89d3db5557ec0a1208869476f37e10",
     },
-    "journal-autodrive": {
-        # 2026-09-13 (ccb4510): anzai: memory sweeps per lane -- pre review-pass wording
-        "7289adb0b91b38706c1f9a1ce637c5be9dda2eb136709f33a025b71c859aab17",
-        # 2026-09-13 (6627029): anzai: drive lanes -- journal work runs on its owner persona's vendor
-        "e1858cd442c9c871326765603f82361578f909f0039bc75f0394011c47600711",
-        # 2026-09-13 (ce7c31b): anzai: one skill folder for every vendor; runtime glossary; neutral wording
-        "03de44b374f59f2d827a20dd8e7bfa2678199aeb79d2b93c7fab0b954f93d7bb",
-        # 2026-09-13 (29eb227): anzai: add the codex_exec backend and per-persona model vendors
-        "8f5bc76583b076615b517ffccffdd4a53e766e98256a80f1247c68a92d977a74",
-        # 2026-08-12 (a9fef88): anzai: inherit SLACK_NOTIFY_CHANNEL for autodrive notifications
-        "94d59329ee4456cc7f8bfb1fe6c63be23fb1a5a88f2664d4c2fa19c1bedb13f2",
-        # 2026-08-12 (notify-channel inheritance, ADR 0010 amendment): anzai:
-        #   pre SLACK_NOTIFY_CHANNEL fallback -- documented a channel chain
-        #   that stopped at the autodrive-only key, so a reader following it
-        #   would still conclude a team-wide ops channel is not inherited.
-        "02e3b943e6257fabd148d184864e4b174e4394b8b709a9aca9a19009f001f7fc",
-        # 2026-08-12 (self-driving journal, ADR 0010): anzai: pre auto-stop
-        #   ship -- described a daemon that fires forever and told the reader
-        #   to prefer `stop`, which is now wrong advice for a self-stopping
-        #   daemon (a drained-queue exit would read as a crash).
-        "de0b080bf182a5dd74a7cd59d45edfe692c4e385daa57bc98ba3156c8a7c9034",
-        # 2026-06-25 (initial ship): anzai: autodrive daemon skill, pre the
-        #   notifications + one-per-team rewrite.
-        "5271f7d54ad66c2c9c1d4449305d01dff682531def965b3260ddaa4221fac0c3",
-    },
     "journal-new": {
+        # 2026-09-13 (e81cb3c, shipped v0.6.0-v0.6.2): pre ADR 0014 -- still taught autodrive / the Slack rail
+        "426d575dbce6cfb1bce5c66946a2f20bc580123f8a46a2bbe2ed3562da5f72b2",
         # 2026-09-13 (e8c4aae): anzai: review pass -- pre ADR 0013 (Slack drives as a team setting)
         "0cc31c57a5fc20a3637c43c0d3b222b078c686f54b4ed4c2a7a74feb38705a27",
         # 2026-08 (prior ship): journal-new before the vendor-neutral wording
@@ -214,6 +193,8 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "cca9e089f6f7609654a4bc63cba75763b8ee49c03021c7edfd84f96ddb834795",
     },
     "tigerharness-basics": {
+        # 2026-09-14 (20fb73f, shipped v0.6.1-v0.6.2): pre ADR 0014 -- still taught autodrive / the Slack rail
+        "0de43d39363f534913196a124bb7c676936ba526be8194ea387706137c12c65c",
         # 2026-09-14 (99f6eda): docs-currency wording, before the review pass
         # (lane-view sentence, autodrive in the frontmatter).
         "28be0a53999ee47a4e04ae04df850d3944d195505221502a18a1295824a7e8c8",
@@ -257,6 +238,8 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "0e4a149557ccb0453f47e9cc4e4020d2a834e0a72084aab12faed82ee77ef63d",
     },
     "sweep-memory": {
+        # 2026-09-13 (e8c4aae, shipped v0.6.0-v0.6.2): pre ADR 0014 -- still taught autodrive / the Slack rail
+        "fed46d260479de281cc1c324ad98cb594943176064683f5a00de62481b2212cd",
         # 2026-09-13 (ccb4510): anzai: memory sweeps per lane -- pre review-pass wording
         "4731afd819b0a3fa3441da2d8e1faea595e2788870ff28f2b65ca7a7a80f7fe6",
         # 2026-09-13 (ce7c31b): anzai: one skill folder for every vendor; runtime glossary; neutral wording
@@ -328,6 +311,47 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
     },
 }
 
+# Bundled skills that no longer ship, keyed by skill dir name, with every
+# version of their SKILL.md that did ship (current and prior). On
+# ``tigerharness init --refresh`` a team's copy is deleted only when it
+# hashes to one of these, i.e. the team never edited it; an edited copy
+# stays where it is, and the refresh names it ("retired, left in place").
+# When you retire a skill, move its ``_CURRENT_SKILL_HASHES`` value and its
+# whole ``_PRIOR_SKILL_HASHES`` set here, then delete its folder.
+_RETIRED_SKILLS: dict[str, set[str]] = {
+    "journal-autodrive": {
+        # 2026-09-13 (e8c4aae): the last ship, retired with the autodrive
+        #   daemon in ADR 0014 (the drive timer replaces it).
+        "7d0a00959dd208f66a685fd7515f114b181a5000ba7b5f1f8fc9b4e5be35a7c6",
+        # 2026-09-13 (ccb4510): anzai: memory sweeps per lane -- pre review-pass wording
+        "7289adb0b91b38706c1f9a1ce637c5be9dda2eb136709f33a025b71c859aab17",
+        # 2026-09-13 (6627029): anzai: drive lanes -- journal work runs on its owner persona's vendor
+        "e1858cd442c9c871326765603f82361578f909f0039bc75f0394011c47600711",
+        # 2026-09-13 (ce7c31b): anzai: one skill folder for every vendor; runtime glossary; neutral wording
+        "03de44b374f59f2d827a20dd8e7bfa2678199aeb79d2b93c7fab0b954f93d7bb",
+        # 2026-09-13 (29eb227): anzai: add the codex_exec backend and per-persona model vendors
+        "8f5bc76583b076615b517ffccffdd4a53e766e98256a80f1247c68a92d977a74",
+        # 2026-08-12 (a9fef88): anzai: inherit SLACK_NOTIFY_CHANNEL for autodrive notifications
+        "94d59329ee4456cc7f8bfb1fe6c63be23fb1a5a88f2664d4c2fa19c1bedb13f2",
+        # 2026-08-12 (notify-channel inheritance, ADR 0010 amendment): anzai:
+        #   pre SLACK_NOTIFY_CHANNEL fallback -- documented a channel chain
+        #   that stopped at the autodrive-only key, so a reader following it
+        #   would still conclude a team-wide ops channel is not inherited.
+        "02e3b943e6257fabd148d184864e4b174e4394b8b709a9aca9a19009f001f7fc",
+        # 2026-08-12 (self-driving journal, ADR 0010): anzai: pre auto-stop
+        #   ship -- described a daemon that fires forever and told the reader
+        #   to prefer `stop`, which is now wrong advice for a self-stopping
+        #   daemon (a drained-queue exit would read as a crash).
+        "de0b080bf182a5dd74a7cd59d45edfe692c4e385daa57bc98ba3156c8a7c9034",
+        # 2026-06-25 (initial ship): anzai: autodrive daemon skill, pre the
+        #   notifications + one-per-team rewrite.
+        "5271f7d54ad66c2c9c1d4449305d01dff682531def965b3260ddaa4221fac0c3",
+        # 2026-06-25 (a05c154): anzai: add `tigerharness autodrive` -- the
+        #   first commit of the skill, before v0.4.0.
+        "554299f3638407803f291ae892f840c77b51a9cd1099df2a6d274a0e4fd0de8f",
+    },
+}
+
 # Last-shipped manifest: skill dir name -> sha256 of the CURRENT bundled
 # SKILL.md, recomputed and checked by tests/test_skill_hash_guard.py. A
 # mismatch there means a bundled SKILL.md was edited without rolling this
@@ -335,12 +359,11 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
 # _PRIOR_SKILL_HASHES (so existing teams auto-refresh) and (ii) update the
 # entry here to the new hash.
 _CURRENT_SKILL_HASHES: dict[str, str] = {
-    "drive-journal": "db48c8b7acbc486b0dae0f6bbf0d86ac51d96a0ce7503510f0a94bc855c0e8cd",
-    "journal-autodrive": "7d0a00959dd208f66a685fd7515f114b181a5000ba7b5f1f8fc9b4e5be35a7c6",
-    "journal-new": "426d575dbce6cfb1bce5c66946a2f20bc580123f8a46a2bbe2ed3562da5f72b2",
+    "drive-journal": "9d42fa716c6978dd870f4eda9189f73bec7b406fe2116c18a6cf0778f9dc8b98",
+    "journal-new": "e0e759aca96e3b9f8539ffa2bfce86763d3bf803b14cbe8d8b48619e6b2e99c6",
     "slack-notify": "1d6e910cf773bc5d6506cd0ac2ced8429ab5b9a8c49ca79fc5b437eae4210173",
-    "sweep-memory": "fed46d260479de281cc1c324ad98cb594943176064683f5a00de62481b2212cd",
-    "tigerharness-basics": "0de43d39363f534913196a124bb7c676936ba526be8194ea387706137c12c65c",
+    "sweep-memory": "3e2c65cacce527906abad7526137c41face09c809274b56789fe7f5c42792c81",
+    "tigerharness-basics": "6d6bdc56048b0a09eaedde96c4894fd47d31023f3e798cfbfcbf41d396864ed7",
     "workflow-append-steps": "231e5ad5fb3f75be6590455824887fc2a58e1340a14255b0e7a3c29b39228e14",
 }
 
@@ -383,10 +406,12 @@ class SkillSync:
     created: list[Path] = field(default_factory=list)        # newly written
     updated: list[Path] = field(default_factory=list)        # unmodified -> refreshed
     kept_handedited: list[Path] = field(default_factory=list)  # diverged -> left alone
+    retired_removed: list[Path] = field(default_factory=list)  # shipped copy -> deleted
+    retired_kept: list[Path] = field(default_factory=list)     # edited copy -> left alone
 
     @property
     def changed(self) -> list[Path]:
-        return self.created + self.updated
+        return self.created + self.updated + self.retired_removed
 
 
 @dataclass
@@ -527,9 +552,8 @@ _PERSONAS_YAML_VENDOR_BLOCK = """\
 # `chatgpt` runs `codex exec` (OpenAI Codex). A blank model means the
 # vendor CLI's own default model; a persona inherits `default_model`
 # only while it is on the team's `default_vendor` (a model id belongs
-# to one vendor). Read by the Slack bridge (per persona), autodrive (one
-# drive per vendor/model lane with work, ADR 0012 -- not just its
-# --driver), and idle compaction.
+# to one vendor). Read by the Slack bridge (per persona), the journal's
+# drive lanes (ADR 0012), and idle compaction.
 default_vendor: {vendor}
 default_model: "{model}"
 
@@ -709,9 +733,7 @@ manual -- before substantive work. Other key locations:
   the task at hand.
 - A journal's **`OPERATING.md`** governs task/queue work; drive it through
   the `drive-journal` skill and `tigerharness journal` CLIs -- never
-  hand-edit journal state. Whether a Slack-spawned session may drive is
-  the team knob `TIGERHARNESS_JOURNAL_SLACK_DRIVES=1` in `configs/.env`
-  (off by default: then Slack schedules, never drives).
+  hand-edit journal state.
 
 ## Runtime glossary (the vendor-neutral words the skills use)
 
@@ -724,8 +746,8 @@ capabilities, not products. When a skill says:
   **`spawn_agent`** in Codex.
 - **headless CLI session**: an agent started non-interactively by a
   program -- **`claude -p`** (Claude Code) or **`codex exec`** (Codex).
-  The journal's "never drive from a headless CLI / cron / API" rule means
-  these; autodrive is the Operator-sanctioned exception.
+  The team's drive timer (`tigerharness drive-timer`) runs the
+  `drive-journal` skill in one.
 - **the agent app**: the interactive Claude Code or Codex session a human
   is sitting in -- the subscription rail.
 """
@@ -1179,9 +1201,9 @@ def _scaffold_claude_dir(team_dir: Path) -> list[Path]:
 
     - ``TIGERHARNESS_PERSONAS_CONFIG`` wired up automatically, so
       tigerharness components find the team's personas.
-    - the bundled skills -- all seven in ``_CURRENT_SKILL_HASHES``:
-      ``drive-journal``, ``journal-new``, ``journal-autodrive``,
-      ``sweep-memory``, ``slack-notify``, ``workflow-append-steps``,
+    - the bundled skills -- all six in ``_CURRENT_SKILL_HASHES``:
+      ``drive-journal``, ``journal-new``, ``sweep-memory``,
+      ``slack-notify``, ``workflow-append-steps``,
       ``tigerharness-basics`` -- so agents know how to drive the
       journal, run the memory sweep, send Slack messages, and operate
       their own team.
@@ -1404,10 +1426,17 @@ def install_bundled_skills(team_dir: Path, *, refresh: bool = False) -> SkillSyn
     matching neither the current nor any prior ship) is left untouched.
     Without ``refresh``, existing skills are never rewritten.
 
+    With ``refresh=True`` it also **retires** each skill in
+    ``_RETIRED_SKILLS``: a team copy that hashes to a shipped version is
+    deleted (with its folder, once empty), and an edited copy is left in
+    place and reported, since deleting it would lose the team's work.
+
     Called from :func:`create_team` (initial scaffold; ``refresh=False``)
     and the ``--refresh-skills`` CLI (``refresh=True``).
     """
     result = SkillSync()
+    if refresh:
+        _retire_skills(team_dir, result)
     pkg_skills_dir = Path(__file__).resolve().parent / "_bundled_skills"
     if not pkg_skills_dir.is_dir():
         return result
@@ -1431,6 +1460,26 @@ def install_bundled_skills(team_dir: Path, *, refresh: bool = False) -> SkillSyn
             else:
                 result.kept_handedited.append(dest)  # customized -> leave
     return result
+
+
+def _retire_skills(team_dir: Path, result: SkillSync) -> None:
+    """Delete the team's unedited copies of retired skills (see
+    ``_RETIRED_SKILLS``); record edited ones in ``result.retired_kept``."""
+    for name, shipped in sorted(_RETIRED_SKILLS.items()):
+        dest = team_dir / ".claude" / "skills" / name / "SKILL.md"
+        if not dest.is_file():
+            continue
+        if _sha256_text(dest.read_text(encoding="utf-8")) not in shipped:
+            log.info("retired skill %s was edited; left in place", dest)
+            result.retired_kept.append(dest)
+            continue
+        dest.unlink()
+        try:
+            dest.parent.rmdir()  # only when nothing else lives there
+        except OSError:
+            log.info("kept %s: it holds files besides SKILL.md", dest.parent)
+        log.info("removed retired skill %s", dest)
+        result.retired_removed.append(dest)
 
 
 def _gitignore_groups(text: str) -> list[tuple[list[str], list[str]]]:
@@ -2092,8 +2141,8 @@ def init(
     is_new_team = not (final_team_dir / "configs" / "personas.yaml").exists()
     is_multi_team = include_multi_team
     # Team default model vendor: asked once, for a NEW team only, and
-    # written into personas.yaml where every consumer (bridge, autodrive,
-    # idle compaction) reads it. --vendor / --model skip the prompt;
+    # written into personas.yaml where every consumer (bridge, drive
+    # lanes, idle compaction) reads it. --vendor / --model skip the prompt;
     # --yes (ask_extras=False) takes claude with no model pin.
     vendor_name = normalize_vendor(vendor, where="--vendor")
     if not is_new_team and (vendor_name is not None or model):
@@ -2152,7 +2201,7 @@ def init(
                 f"warning: team {team} defaults to vendor {vendor_name!r} "
                 f"but its CLI `{VENDOR_CLIS[vendor_name]}` is not on PATH; "
                 "install it (and sign in) before running the bridge or "
-                "autodrive.",
+                "a drive.",
                 file=sys.stderr,
             )
     elif include_slack:
@@ -2542,6 +2591,11 @@ def main(argv: list[str] | None = None) -> int:
                 "--refresh is the current spelling (same behavior)."
             )
         sync = install_bundled_skills(team_dir, refresh=True)
+        for p in sync.retired_kept:
+            print(f"note: retired, left in place: "
+                  f"{_format_path(p, search_root)} (this skill no longer "
+                  f"ships; your copy was edited, so delete it yourself when "
+                  f"you are done with it)")
         gi = sync_gitignore(team_dir, refresh=True)
         link = ensure_agents_skills_link(team_dir)
         guard = install_hard_limits_hook(team_dir)
@@ -2597,6 +2651,11 @@ def main(argv: list[str] | None = None) -> int:
                 f"unchanged (delete to adopt the shipped version):"
             )
             for p in sync.kept_handedited:
+                print(f"  {_format_path(p, search_root)}")
+        if sync.retired_removed:
+            print(f"Removed {len(sync.retired_removed)} retired skill(s) "
+                  f"that no longer ship:")
+            for p in sync.retired_removed:
                 print(f"  {_format_path(p, search_root)}")
         if link is not None:
             print(
