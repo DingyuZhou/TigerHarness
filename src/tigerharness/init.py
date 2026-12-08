@@ -1203,12 +1203,17 @@ def _scaffold_claude_dir(team_dir: Path) -> list[Path]:
             "env": {
                 "TIGERHARNESS_PERSONAS_CONFIG": personas_cfg_rel,
             },
+            "hooks": {"PreToolUse": [HARD_LIMITS_HOOK_ENTRY]},
         }
         settings_path.parent.mkdir(parents=True, exist_ok=True)
         settings_path.write_text(
             json.dumps(settings, indent=2) + "\n", encoding="utf-8"
         )
         created.append(settings_path)
+
+    hook = install_hard_limits_hook(team_dir)
+    if hook is not None:
+        created.append(hook)
 
     # Skills: copy from tigerharness package's _bundled_skills/ directory.
     # Each skill lives at _bundled_skills/<name>/SKILL.md, shipped as
@@ -1220,6 +1225,52 @@ def _scaffold_claude_dir(team_dir: Path) -> list[Path]:
         created.append(link)
 
     return created
+
+
+#: The team's hard-limits guard (ADR 0014): ``tigerharness.hard_limits``
+#: copied into the team and run by Claude Code before every Bash and
+#: file-edit call. Standard library only, so the system ``python3`` runs it.
+HARD_LIMITS_HOOK = Path(".claude") / "hooks" / "hard-limits.py"
+HARD_LIMITS_HOOK_ENTRY: dict = {
+    "matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit",
+    "hooks": [{
+        "type": "command",
+        "command": 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/hard-limits.py"',
+    }],
+}
+
+
+def install_hard_limits_hook(team_dir: Path) -> Path | None:
+    """Write the guard into the team if it is missing. Returns its path
+    when written. An existing file is left alone (it may carry edits)."""
+    from . import hard_limits
+
+    target = team_dir / HARD_LIMITS_HOOK
+    if target.exists():
+        return None
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        Path(hard_limits.__file__).read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    target.chmod(0o755)
+    return target
+
+
+def hard_limits_registered(team_dir: Path) -> bool:
+    """Whether ``.claude/settings.json`` runs the guard as a PreToolUse hook."""
+    try:
+        settings = json.loads(
+            (team_dir / ".claude" / "settings.json").read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError):
+        return False
+    entries = (settings.get("hooks") or {}).get("PreToolUse") or []
+    return any(
+        "hard-limits.py" in str(h.get("command", ""))
+        for e in entries if isinstance(e, dict)
+        for h in (e.get("hooks") or []) if isinstance(h, dict)
+    )
 
 
 #: Where Codex looks for a team's skills, relative to the team root, and
@@ -2353,7 +2404,19 @@ def main(argv: list[str] | None = None) -> int:
         sync = install_bundled_skills(team_dir, refresh=True)
         gi = sync_gitignore(team_dir, refresh=True)
         link = ensure_agents_skills_link(team_dir)
-        if not sync.changed and not gi.changed and link is None:
+        hook = install_hard_limits_hook(team_dir)
+        if hook is not None:
+            print(f"Installed the hard-limits guard: "
+                  f"{_format_path(hook, search_root)}")
+        if not hard_limits_registered(team_dir):
+            # Never rewrite an operator's settings.json -- say what to add.
+            print(
+                "note: .claude/settings.json does not run the hard-limits "
+                "guard yet. Add this to its \"hooks\" -> \"PreToolUse\" list:\n"
+                + json.dumps(HARD_LIMITS_HOOK_ENTRY, indent=2)
+            )
+        if (not sync.changed and not gi.changed and link is None
+                and hook is None):
             msg = (
                 f"Nothing to do -- bundled skills and .gitignore are "
                 f"already up to date under "

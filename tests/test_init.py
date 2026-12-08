@@ -621,7 +621,8 @@ class TestScaffoldClaudeDir:
         assert created == []
 
     def test_no_bundled_skills_dir_is_fine(self, tmp_path: Path):
-        """When _bundled_skills doesn't exist, only settings.json is created."""
+        """When _bundled_skills doesn't exist, only settings.json and the
+        hard-limits guard are created."""
         team = tmp_path / "myteam"
         team.mkdir()
         import tigerharness.init as init_mod
@@ -630,10 +631,13 @@ class TestScaffoldClaudeDir:
         backup = real_skills.rename(real_skills.with_suffix(".gone"))
         try:
             created = _scaffold_claude_dir(team)
-            # settings.json still created, but no skills
+            # settings.json and the guard still created, but no skills
             assert (team / ".claude" / "settings.json").exists()
             assert not (team / ".claude" / "skills").exists()
-            assert len(created) == 1
+            assert created == [
+                team / ".claude" / "settings.json",
+                team / ".claude" / "hooks" / "hard-limits.py",
+            ]
         finally:
             backup.rename(real_skills)
 

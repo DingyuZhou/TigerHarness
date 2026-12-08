@@ -214,13 +214,16 @@ TUNING_ENV_VARS = (
     "TIGERHARNESS_LOG_LEVEL",
 )
 
-#: Session markers, ambient in the very sessions that run this suite.
+#: Claude Code session markers, ambient in the very sessions that run this
+#: suite. ``CLAUDE_PROJECT_DIR`` is set in every Claude Code session and is
+#: the hard-limits guard's team root (``hard_limits.py``).
 #: ``TIGERHARNESS_RC_UNIT`` is set by a team's Remote Control unit in every
 #: phone session; ambient, it makes ``remote_control.install`` defer
 #: restarts and ``remove``/``dismiss`` refuse (ADR 0014). ``VIRTUAL_ENV``
 #: (set by ``uv run`` and any activated venv) is dropped from the PATH that
 #: ``remote_control.service_path`` bakes into a unit.
 SESSION_ENV_VARS = (
+    "CLAUDE_PROJECT_DIR",
     "TIGERHARNESS_RC_UNIT",
     "VIRTUAL_ENV",
 )
