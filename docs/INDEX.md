@@ -89,8 +89,8 @@ plain `claude -p` subprocess (a persona may run on `codex exec` instead —
   worded for every vendor, that Claude Code reads at `.claude/skills` and
   Codex through the `.agents/skills` symlink -- hash-aware so hand-edited
   skills are never overwritten; `dismiss` tears down. `agent_sdk`
-  is a typed, backend-agnostic API over the `claude -p`, `codex exec`, and
-  Claude Agent SDK runtimes, chosen per persona through
+  is a typed, backend-agnostic API over the `claude -p` and `codex exec`
+  runtimes, chosen per persona through
   `configs/personas.yaml` ([adr/0011](adr/0011-model-vendors-per-persona.md)).
   `drive-timer` installs a systemd timer that drives the journal through
   `claude -p`; an idle check costs a file walk instead of a model session

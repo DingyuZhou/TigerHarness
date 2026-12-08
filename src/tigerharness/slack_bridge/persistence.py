@@ -76,8 +76,36 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from tigerharness.vendors import DEFAULT_VENDOR, VENDOR_BACKENDS
+
 
 log = logging.getLogger("tigerharness.slack_bridge.persistence")
+
+#: Backends a thread record may name: the ones that still ship.
+_KNOWN_BACKENDS = frozenset(VENDOR_BACKENDS.values())
+
+
+def _loaded_backend(thread_ts: str, raw: object) -> str | None:
+    """A record's ``backend`` as the bridge may use it.
+
+    ``None`` for a missing or empty value (a pre-tag record, which the
+    bridge reads as a ``claude_p`` session). A backend that no longer ships
+    -- ``anthropic_sdk`` and ``openai_sdk`` were removed in ADR 0014 -- or
+    any other unknown name loads as the default vendor's backend, with a
+    warning, rather than failing the whole file. For ``anthropic_sdk`` that
+    is also the closest answer: it drove the same Claude Code CLI, so its
+    session ids name Claude Code sessions.
+    """
+    if not isinstance(raw, str) or not raw:
+        return None
+    if raw in _KNOWN_BACKENDS:
+        return raw
+    fallback = VENDOR_BACKENDS[DEFAULT_VENDOR]
+    log.warning(
+        "thread=%s names backend %r, which no longer ships; loading it as %s",
+        thread_ts, raw, fallback,
+    )
+    return fallback
 
 
 def default_state_path() -> Path:
@@ -229,9 +257,7 @@ class ThreadStore:
                         turn_at if isinstance(turn_at, str) and turn_at else None
                     ),
                     in_flight=bool(v.get("in_flight", False)),
-                    backend=(
-                        backend if isinstance(backend, str) and backend else None
-                    ),
+                    backend=_loaded_backend(key, backend),
                 )
         return loaded
 

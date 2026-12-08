@@ -65,8 +65,7 @@ src/tigerharness/
         factory.py           get_backend / register_backend / list_backends
         retry.py             run_with_retry (exponential backoff)
         errors.py            Exception hierarchy
-        backends/            claude_p (claude -p), codex_exec (codex exec),
-                             anthropic_sdk (claude-agent-sdk), openai_sdk (stub)
+        backends/            claude_p (claude -p), codex_exec (codex exec)
     slack_bridge/            Slack Socket Mode bridge
         bridge.py            Event handler + dispatch (one backend per vendor, per persona)
         multi.py             Multi-team loader (lanes index -> per-team bridges)

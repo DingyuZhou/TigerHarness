@@ -4,15 +4,13 @@ Built-in registrations:
     "claude_p"        -> ClaudePBackend
                          Spawns ``claude -p`` as a subprocess. Always available;
                          requires the Claude Code CLI on ``PATH``.
-    "anthropic_sdk"   -> AnthropicSDKBackend
-                         Wraps Anthropic's official ``claude-agent-sdk`` Python
-                         package. Install with ``pip install tigerharness[anthropic]``.
     "codex_exec"      -> CodexExecBackend
                          Spawns ``codex exec`` as a subprocess (OpenAI's Codex
                          CLI, ChatGPT-subscription billed). Always available;
                          requires the ``codex`` CLI on ``PATH``.
-    "openai_sdk"      -> OpenAISDKBackend
-                         Stub. Will wrap ``openai-agents`` when implemented.
+
+Both are subscription-billed CLIs. The API-key SDK backends
+(``anthropic_sdk``, the ``openai_sdk`` stub) were removed in ADR 0014.
 
 You can register your own backends:
 
@@ -80,22 +78,10 @@ def _claude_p_factory(**kw: Any) -> AgentBackend:
     return ClaudePBackend(**kw)
 
 
-def _anthropic_sdk_factory(**kw: Any) -> AgentBackend:
-    from .backends.anthropic_sdk import AnthropicSDKBackend
-    return AnthropicSDKBackend(**kw)
-
-
-def _openai_sdk_factory(**kw: Any) -> AgentBackend:
-    from .backends.openai_sdk import OpenAISDKBackend
-    return OpenAISDKBackend(**kw)
-
-
 def _codex_exec_factory(**kw: Any) -> AgentBackend:
     from .backends.codex_exec import CodexExecBackend
     return CodexExecBackend(**kw)
 
 
 register_backend("claude_p", _claude_p_factory)
-register_backend("anthropic_sdk", _anthropic_sdk_factory)
-register_backend("openai_sdk", _openai_sdk_factory)
 register_backend("codex_exec", _codex_exec_factory)

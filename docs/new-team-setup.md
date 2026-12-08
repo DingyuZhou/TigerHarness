@@ -55,7 +55,6 @@ The extras are declared under `[project.optional-dependencies]` in
 |---|---|
 | `slack` | the bridge, `notify`, ops-log heartbeats (Stages 4–5) |
 | `memory` | **pyyaml — effectively mandatory, see below** |
-| `anthropic` | the `anthropic_sdk` agent backend only |
 | `all` | all of the above |
 
 **`memory` is not a Stage 8 extra.** Its only content is pyyaml
@@ -73,16 +72,13 @@ The extras are declared under `[project.optional-dependencies]` in
 
 Treat it as required.
 
-**`anthropic` is narrower than it looks.** Four backends are registered
-(`agent_sdk/factory.py:98-101`): `claude_p`, `codex_exec`, `anthropic_sdk`, and
-`openai_sdk` (a stub). Only `anthropic_sdk` needs this extra. **`codex_exec` —
-the whole `chatgpt` half of per-persona vendors — is stdlib-only and needs no
-extra at all**, just the `codex` CLI on `PATH`; `pyproject.toml:35-38` says so
-in its own comment. And nothing on the shipped rails uses `anthropic_sdk`: the
-bridge (`slack_bridge/bridge.py:1361`), idle compaction (`idle_compact.py:496`)
-and even the summarizer *named* "anthropic"
-(`tiger_memory/summarizers/anthropic.py:79`) all call `get_backend("claude_p")`.
-Install it only if you are writing code against the SDK backend yourself.
+**No extra is needed for either vendor.** Two backends are registered
+(`agent_sdk/factory.py`): `claude_p` and `codex_exec`. Both are stdlib-only
+subprocess backends, so the whole `chatgpt` half of per-persona vendors needs
+just the `codex` CLI on `PATH`. The `anthropic` extra and its `anthropic_sdk`
+backend were removed in ADR 0014; nothing on the shipped rails used them (the
+bridge, idle compaction and even the summarizer *named* "anthropic",
+`tiger_memory/summarizers/anthropic.py`, all call `get_backend("claude_p")`).
 
 A team that will use Slack **and** memory wants `[all]`, or at minimum
 `[slack,memory]`. Install bare and Stages 4, 5 and 8 fail later, at import

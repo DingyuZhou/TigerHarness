@@ -15,7 +15,7 @@ management.
 
 | Package | Description |
 |---|---|
-| `tigerharness.agent_sdk` | Backend-agnostic agent SDK. Same caller code, swappable runtimes: the `claude -p` subprocess backend, the `codex exec` subprocess backend (OpenAI's Codex CLI), and Anthropic's `claude-agent-sdk` backend, with a shared typed event/retry/error model. Which one a persona runs on is declared per persona in `configs/personas.yaml` (`vendor: claude \| chatgpt`, with a team default) — see [ADR 0011](docs/adr/0011-model-vendors-per-persona.md). |
+| `tigerharness.agent_sdk` | Backend-agnostic agent SDK. Same caller code, swappable runtimes: the `claude -p` subprocess backend and the `codex exec` subprocess backend (OpenAI's Codex CLI), with a shared typed event/retry/error model. Both are subscription-billed CLIs; the API-key SDK backends were removed in [ADR 0014](docs/adr/0014-slim-harness-for-a-strong-model.md). Which one a persona runs on is declared per persona in `configs/personas.yaml` (`vendor: claude \| chatgpt`, with a team default) — see [ADR 0011](docs/adr/0011-model-vendors-per-persona.md). |
 | `tigerharness.journal` | **File-based subscription backend.** Routes agent work through the interactive agent app (Claude Code or Codex, per persona) so it counts against a monthly subscription instead of token-billed API. Single-persona tasks (`kind=task`) and multi-persona workflows (`kind=workflow`) compiled in-session by a drafter/two-critic loop over mechanical validators, then walked through gates that enforce step order and write persona-stamped worklog notes (the per-persona memory rail). Crash-safe by lease: tasks classify idle/busy/crashed and a fresh session resumes a crashed walk at the same step. Team-pinned scheduling: every task records the journal root it was scheduled into (provenance), scheduling verbs refuse to fall back silently to the per-user journal, and the sweep flags misplaced tasks. A `deferred/` inbox makes Slack-side scheduling cheap: `journal defer` parks the conversation verbatim; `journal materialize` (inside a drive) turns it into a real task. **Drive lanes:** every task, workflow step and inbox entry runs on its owner persona's vendor/model — `claim` refuses other-lane work (exit 3) and `step-done` prints a `handoff:` cue ([ADR 0012](docs/adr/0012-drive-lanes.md)). 20 CLI verbs under `journal`. See [docs/journal.md](docs/journal.md), [docs/journal-workflow-mode.md](docs/journal-workflow-mode.md), [docs/journal-instant-resume.md](docs/journal-instant-resume.md). |
 | `tigerharness.drive_timer` | **Journal drive timer.** `tigerharness drive-timer install` adds a systemd user timer per team. Every few minutes it runs `tigerharness journal due`, a read-only check that costs a file walk; when work is due it starts one `claude -p` session that runs the `drive-journal` skill. Off by default. It refuses to drive when a session would bill the API. Replaces the autodrive daemon ([ADR 0014](docs/adr/0014-slim-harness-for-a-strong-model.md)). See [docs/drive-timer.md](docs/drive-timer.md). |
 | `tigerharness.slack_bridge` | Slack Socket Mode bridge. Forwards DMs to each persona's vendor backend (`claude -p` or `codex exec`, resolved from `configs/personas.yaml`) and posts replies back to the thread. See [docs/slack-bridge.md](docs/slack-bridge.md). |
@@ -84,14 +84,13 @@ you don't use:
 | Extra | Pulls in | Enables / required for |
 |---|---|---|
 | *(none)* | — | `init` scaffolder, `dismiss` teardown, the `journal` subscription backend, `drive-timer` (its failure DMs need `[slack]`), and the `claude_p` / `codex_exec` subprocess backends |
-| `[anthropic]` | `claude-agent-sdk` | The official Claude Agent SDK backend (`anthropic_sdk`) |
 | `[slack]` | `slack-bolt`, `aiohttp`, `python-dotenv` | `slack-bridge` (Slack Socket Mode DM bridge) |
 | `[memory]` | `pyyaml` | `tiger-memory` (per-persona persistent memory) and reading `configs/personas.yaml` for per-persona vendor/model resolution (without it every persona falls back to `claude`) |
 | `[all]` | union of everything above | Everything works out of the box |
 
 Pick the union that matches what you'll use, e.g.
-`'tigerharness[slack,memory,anthropic]'` for a Slack-fronted agent with
-persistent memory and the official SDK backend.
+`'tigerharness[slack,memory]'` for a Slack-fronted agent with persistent
+memory.
 
 > **Heads up:** the install commands quote the extras
 > (`'tigerharness[all]'`) because zsh treats `[` as a glob character.
@@ -339,7 +338,6 @@ See [`examples/`](examples/) for a fully-populated sample team folder
 - Python 3.11+
 - For the default `claude_p` backend: the [Claude Code CLI](https://docs.claude.com/en/docs/claude-code) (`claude`) on `PATH`.
 - For the `codex_exec` backend (personas with `vendor: chatgpt`): the [Codex CLI](https://github.com/openai/codex) (`codex`) on `PATH`, signed in with `codex login`.
-- For the `anthropic_sdk` backend: install with `[anthropic]` extra; pulls in [`claude-agent-sdk`](https://pypi.org/project/claude-agent-sdk/).
 
 ## Known limitations & roadmap
 

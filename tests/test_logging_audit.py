@@ -36,7 +36,6 @@ NO_LOGGER_BY_AUDIT = {
     "tigerharness.agent_sdk.examples.builtin_tools",
     "tigerharness.agent_sdk.examples.multi_turn",
     "tigerharness.agent_sdk.examples.streaming",
-    "tigerharness.agent_sdk.backends.openai_sdk",  # explicit stub (ADR 0003 era)
     "tigerharness.cli",                   # thin dispatch; subcommands log
     "tigerharness.journal",               # re-exports
     "tigerharness.journal.ids",           # pure id helpers

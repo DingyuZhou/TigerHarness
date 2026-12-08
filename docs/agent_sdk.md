@@ -2,9 +2,12 @@
 
 Backend-agnostic agent SDK. One declarative config and one backend
 interface, so caller code stays identical when you swap the runtime
-underneath it (a `claude -p` subprocess or a `codex exec` subprocess
-today; Anthropic's `claude-agent-sdk` or OpenAI's `openai-agents` by
-changing a single string).
+underneath it (a `claude -p` subprocess or a `codex exec` subprocess, by
+changing a single string). Both are subscription-billed CLIs. The API-key
+SDK backends (`anthropic_sdk` over `claude-agent-sdk`, and the
+`openai_sdk` stub) were removed in
+[ADR 0014](adr/0014-slim-harness-for-a-strong-model.md); a thread the
+Slack bridge persisted under one of them loads as `claude_p`.
 
 `tigerharness.agent_sdk` is the foundation the other sub-packages build
 on: `slack_bridge` and `tiger_memory` run agents
@@ -50,8 +53,6 @@ Built-in registrations:
 |---|---|---|
 | `claude_p` | `ClaudePBackend` — spawns `claude -p` as a subprocess | Always registered; requires the Claude Code CLI on `PATH`. |
 | `codex_exec` | `CodexExecBackend` — spawns `codex exec --json` as a subprocess (OpenAI's Codex CLI, ChatGPT-subscription billed) | Always registered; requires the Codex CLI (`codex`) on `PATH`, signed in via `codex login`. |
-| `anthropic_sdk` | `AnthropicSDKBackend` — wraps Anthropic's official `claude-agent-sdk` | Requires the `[anthropic]` extra (`pip install 'tigerharness[anthropic]'`). |
-| `openai_sdk` | `OpenAISDKBackend` — stub | **Planned.** Will wrap `openai-agents` when implemented. |
 
 Each built-in factory imports its backend module lazily, so the SDK
 never pays the import cost (or fails to import) for a backend you aren't

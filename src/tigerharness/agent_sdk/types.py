@@ -329,7 +329,7 @@ class StreamHandle(Protocol):
 
 @runtime_checkable
 class AgentBackend(Protocol):
-    """Every concrete backend (claude_p, anthropic_sdk, openai_sdk, ...)
+    """Every concrete backend (claude_p, codex_exec, ...)
     implements this Protocol.
     """
 

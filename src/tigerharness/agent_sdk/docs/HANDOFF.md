@@ -7,21 +7,19 @@ this project. It assumes you've read nothing else.
 
 We built a backend-agnostic Python agent SDK in `src/tigerharness/agent_sdk/`.
 The user wants to write production code against a stable interface and
-swap the underlying runtime — a `claude -p` or `codex exec` subprocess, or
-the official `claude-agent-sdk` — for another without rewriting caller
-code (OpenAI's `openai-agents` is the remaining stub).
+swap the underlying runtime — a `claude -p` or `codex exec` subprocess —
+for another without rewriting caller code.
 
-- **Working backends**:
+- **Backends**:
   - `claude_p` — subprocess to `claude -p` (always available).
   - `codex_exec` — subprocess to `codex exec --json` (OpenAI's Codex CLI;
     always available, needs `codex` on `PATH`). The `chatgpt` vendor of
     `tigerharness.vendors`; same shape as `claude_p`.
-  - `anthropic_sdk` — wraps Anthropic's official `claude-agent-sdk`
-    Python package (install via `pip install tigerharness[anthropic]`).
-- **Stub backend**: `openai_sdk` — raises `BackendNotImplementedError`
-  on construction. Wiring sketch is in `agent_sdk_comparison.md` and
-  the module's docstring.
-- **Tests**: `tests/agent_sdk/` (11 modules, incl. `test_codex_exec.py`)
+- **Removed in ADR 0014**: `anthropic_sdk` (it wrapped `claude-agent-sdk`,
+  which authenticates with an API key and so bills the API) and the
+  `openai_sdk` stub. Both are only history now; the sections below that
+  describe them say so.
+- **Tests**: `tests/agent_sdk/` (9 modules, incl. `test_codex_exec.py`)
   inside the tigerharness suite (~3.9k tests). Coverage is enforced at
   **100% line + branch** at the tigerharness package level
   (`fail_under = 100` in `pyproject.toml`).
@@ -44,12 +42,7 @@ The package source itself has **no third-party Python dependencies** — only
 stdlib (`asyncio`, `json`, `subprocess` via asyncio, `signal`, `shutil`,
 `uuid`, `dataclasses`, `typing`).
 
-Optional, only needed for the corresponding backend:
-- `claude-agent-sdk` for `anthropic_sdk` — installed via
-  `pip install tigerharness[anthropic]`. The backend lazy-imports it
-  inside `__init__` so the SDK still imports cleanly without it.
-- `openai-agents` for `openai_sdk` (when that stub is implemented) —
-  follow the same lazy-import pattern.
+Neither backend needs an optional Python package: each drives a CLI.
 
 ## Upstream SDKs we cross-referenced
 
@@ -87,9 +80,7 @@ before implementing the stub backends — the public surfaces drift.
 │       ├── backends/
 │       │   ├── _base.py          ← BaseStreamHandle + run_via_stream helper
 │       │   ├── claude_p.py       ← working backend (claude -p subprocess + stream-json)
-│       │   ├── codex_exec.py     ← working backend (codex exec --json subprocess)
-│       │   ├── anthropic_sdk.py  ← working backend (wraps claude-agent-sdk)
-│       │   └── openai_sdk.py     ← stub, raises with wiring notes
+│       │   └── codex_exec.py     ← working backend (codex exec --json subprocess)
 │       ├── examples/             ← basic / streaming / multi_turn / builtin_tools
 │       └── docs/
 │           ├── HANDOFF.md        ← this file
@@ -100,7 +91,7 @@ before implementing the stub backends — the public surfaces drift.
     ├── test_types.py / test_errors.py / test_factory.py / test_base.py
     ├── test_claude_p.py          ← the bulk; argv/stdin/runtime/edge cases
     ├── test_codex_exec.py        ← the codex exec twin
-    ├── test_anthropic_sdk.py / test_stub_backends.py / test_retry.py
+    ├── test_retry.py
     └── test_examples.py / test_coverage_push.py
 ```
 
@@ -149,7 +140,7 @@ Caller code uses:
 ```python
 from tigerharness.agent_sdk import AgentConfig, get_backend
 
-backend = get_backend("claude_p")           # or "anthropic_sdk"
+backend = get_backend("claude_p")           # or "codex_exec"
 cfg = AgentConfig(name="qa", instructions="Be concise.")
 result = await backend.run(cfg, "What is 2+2?")
 ```
@@ -265,60 +256,14 @@ unchanged. Same hard limitations as `claude_p` (no `ToolSpec`, no approval
 callback). Tests: `tests/agent_sdk/test_codex_exec.py`, driven by fake
 `codex` scripts.
 
-### `anthropic_sdk` — working
+### `anthropic_sdk` and `openai_sdk` — removed
 
-`agent_sdk/backends/anthropic_sdk.py`. Wraps Anthropic's official
-`claude-agent-sdk` Python package. `__init__` lazy-imports the SDK and
-raises `BackendNotImplementedError` (with the install hint
-`pip install tigerharness[anthropic]`) if the package isn't on PATH.
-
-Translation:
-- `AgentConfig.instructions` → `system_prompt`
-- `AgentConfig.model` → `model`
-- `AgentConfig.builtin_tools` → `allowed_tools` (caller's
-  `extra["allowed_tools"]` overrides)
-- `AgentConfig.max_turns` → `max_turns`
-- A whitelisted set of `extra` keys (`permission_mode`, `cwd`,
-  `disallowed_tools`, `add_dirs`, `max_budget_usd`, ...) pass through
-  as-is. See `_PASSTHROUGH_EXTRA_KEYS`.
-- `approval` callback adapts to `can_use_tool` via a wrapper that
-  bridges `ApprovalRequest`/`ApprovalDecision` ↔
-  `PermissionResultAllow`/`Deny`.
-
-Run uses `ClaudeSDKClient` (the streaming, multi-turn client) so
-`cancel()` maps to `client.interrupt()`. Sessions hold a long-lived
-client; the original config is captured at first run -- subsequent
-runs on the same session reuse the same client and ignore per-call
-config differences (close + reopen to swap models).
-
-Event mapping: `AssistantMessage.content` blocks → `MessageComplete` /
-`ToolCall` / `Thinking`; `UserMessage` `ToolResultBlock`s →
-`ToolResult` (with name looked up from a per-run
-`tool_use_id → name` map); `SystemMessage(init)` → `RunStart`;
-`ResultMessage` → `RunDone` with `stop_reason` / `cost_usd` mapped from
-SDK subtypes (`error_max_turns` → `max_turns`, etc.).
-
-Hard limitations:
-- `cfg.tools` (Python `ToolSpec`) — not translated yet; would need an
-  MCP server built via `create_sdk_mcp_server`. Raises explicitly so
-  callers don't silently lose tools.
-
-### `openai_sdk` — stub
-
-`agent_sdk/backends/openai_sdk.py`. Raises on construction. To implement:
-`pip install openai-agents`, translate `AgentConfig` → `Agent`
-(`@function_tool`-wrap each `ToolSpec`, registry-map `BuiltinTool.name` →
-`WebSearchTool` / `FileSearchTool` / `CodeInterpreterTool`), drive with
-`Runner.run_streamed`, wrap the runner in an approval-loop that handles
-`result.interruptions` → call user callback → `state.approve()` → resume,
-and map `RunItemStreamEvent` / `RawResponsesStreamEvent` /
-`AgentUpdatedStreamEvent` to our `Event` types. Full sketch including a
-working `_to_events` is in `agent_sdk_comparison.md` §5.1.
-
-The remaining stub satisfies the structural `AgentBackend` Protocol (its
-`run`/`run_stream`/`open_session` exist with `# pragma: no cover` bodies)
-so anyone catching the constructor's `BackendNotImplementedError` can still
-type-check against `AgentBackend`.
+Both were removed in ADR 0014. `anthropic_sdk` wrapped Anthropic's
+`claude-agent-sdk`, which authenticates with an API key, so every run
+billed the API rather than the subscription; nothing on the shipped rails
+used it. `openai_sdk` was a stub that raised on construction. The git
+history before ADR 0014 has both modules and their tests, and
+`agent_sdk_comparison.md` keeps the design notes.
 
 ## How to run things
 
@@ -357,10 +302,9 @@ Match these when adding code so the package stays internally consistent:
   type annotations lazy so PEP 604 unions and forward refs work uniformly
   on 3.11.
 - **No third-party imports in `agent_sdk/` source.** The package itself
-  must remain stdlib-only. SDK backend dependencies (`claude-agent-sdk`,
-  `openai-agents`) go inside the backend module and are imported lazily
-  *inside* the function/method that needs them, so `import tigerharness.agent_sdk`
-  doesn't fail when the optional dep is missing.
+  must remain stdlib-only. A future backend that needs a third-party
+  package imports it lazily *inside* the function/method that needs it,
+  so `import tigerharness.agent_sdk` doesn't fail when it is missing.
 - **Dataclasses-everywhere** for value types; `Protocol` for behaviour
   types. No `class Foo: def __init__(self, ...)` boilerplate.
 - **Async-only public API.** `run`, `run_stream`, `cancel`,
@@ -455,20 +399,16 @@ A backend is "complete" when:
 
 ### Items
 
-1. ~~**Implement the `anthropic_sdk` backend.**~~ — done. Wraps
-   `claude-agent-sdk` via `ClaudeSDKClient`. Custom `ToolSpec` tools are
-   still unsupported (would need an MCP server built via
-   `create_sdk_mcp_server`); raises with a clear error rather than
-   silently dropping them.
+1. ~~**Implement the `anthropic_sdk` backend.**~~ — done, then removed
+   in ADR 0014 (it billed the API).
 
-2. **Implement the `openai_sdk` backend.** Medium leverage. Look out for the
-   approval-loop pattern (sketch in §5.1) — it's not just a `can_use_tool`
-   callback; you must intercept `result.interruptions` and resume.
+2. ~~**Implement the `openai_sdk` backend.**~~ — dropped in ADR 0014:
+   other vendors are called through their CLIs (`codex_exec`).
 
 3. ~~**Add a `pyproject.toml`**~~ — done in the May 2026 reorg. The
    SDK now lives at `src/tigerharness/agent_sdk/` inside the
-   tigerharness package; its dependencies are declared as optional
-   extras (`tigerharness[anthropic]`) on the parent `pyproject.toml`.
+   tigerharness package. (Its `tigerharness[anthropic]` extra went with
+   the `anthropic_sdk` backend in ADR 0014.)
 
 4. **Wire `temperature` for `claude_p`.** Currently silently ignored — the
    CLI doesn't expose `--temperature`, but the user can set it via a
@@ -527,9 +467,8 @@ So future agents understand why the code looks the way it does:
 |---|---|---|
 | `StreamNotConsumedError: Stream has not been fully consumed` | Reading `handle.result` before iteration finished, or after a `break` without `async with` | Iterate to `RunDone`, or wrap with `async with`, or call `await handle.cancel()` then keep iterating |
 | `CLIError: \`claude\` not found on PATH` | Claude Code CLI not installed | install Claude Code (see anthropic.com/claude-code) and run `claude` once to log in |
-| `BackendNotImplementedError: anthropic_sdk backend requires the claude-agent-sdk package` | `claude-agent-sdk` not installed | `pip install tigerharness[anthropic]` |
-| `BackendNotImplementedError: openai_sdk backend is not yet implemented` | Trying to use the remaining stub | Use `claude_p`, `codex_exec` or `anthropic_sdk`; or implement the stub (see Open Work) |
-| `BackendNotImplementedError: claude_p backend does not support user-defined ToolSpecs` | Passing `cfg.tools=[ToolSpec(...)]` to claude_p | Use `cfg.builtin_tools` instead. (`anthropic_sdk` also doesn't translate custom ToolSpecs yet -- would need an MCP server via `create_sdk_mcp_server`.) |
+| `AgentSDKError: Unknown backend 'anthropic_sdk'` (or `'openai_sdk'`) | The backend was removed in ADR 0014 | Use `claude_p` or `codex_exec` |
+| `BackendNotImplementedError: claude_p backend does not support user-defined ToolSpecs` | Passing `cfg.tools=[ToolSpec(...)]` to claude_p | Use `cfg.builtin_tools` instead, or expose the tool through an MCP server in the CLI's settings. |
 | Test suite hangs on `test_concurrent_stderr_drain_does_not_deadlock` | Concurrent stderr drainer was removed/broken; the `asyncio.wait_for(timeout=10)` should fail it fast | Inspect `_iter()` in `claude_p.py` — `stderr_task = asyncio.create_task(_drain_stderr())` must be present |
 | `ModuleNotFoundError: No module named 'tigerharness.tigerharness.agent_sdk.examples.01_basic'` | Imported a digit-prefixed module name | Examples were renamed to `basic`, `streaming`, `multi_turn`, `builtin_tools`. Use those |
 | `mypy: sqlite3.OperationalError: disk I/O error` | mypy can't write its cache to a read-only volume | `mypy --no-incremental --cache-dir=/tmp/.mypy_cache` |

@@ -276,3 +276,34 @@ class TestBackendTag:
         assert store.get_record("bare").backend is None
         assert store.get_record("dict").backend is None
         assert store.get_record("blank").backend is None
+
+    def test_removed_or_unknown_backend_loads_as_the_default(
+        self, tmp_path: Path, caplog,
+    ):
+        """ADR 0014 removed ``anthropic_sdk`` and ``openai_sdk``. A thread
+        persisted under one of them, or under any name that does not ship,
+        loads as the default vendor's backend with a warning; the rest of
+        the file loads as before."""
+        import logging
+
+        path = tmp_path / "threads.json"
+        path.write_text(json.dumps({
+            "sdk": {"session_id": "sess-a", "backend": "anthropic_sdk"},
+            "stub": {"session_id": "sess-o", "backend": "openai_sdk"},
+            "typo": {"session_id": "sess-t", "backend": "claude-p"},
+            "codex": {"session_id": "sess-c", "backend": "codex_exec"},
+            "odd": {"session_id": "sess-x", "backend": 7},
+        }))
+        with caplog.at_level(
+            logging.WARNING, logger="tigerharness.slack_bridge.persistence",
+        ):
+            store = ThreadStore(path)
+        assert store.get_record("sdk").backend == "claude_p"
+        assert store.get_record("stub").backend == "claude_p"
+        assert store.get_record("typo").backend == "claude_p"
+        assert store.get_record("codex").backend == "codex_exec"
+        assert store.get_record("odd").backend is None
+        warned = [r.getMessage() for r in caplog.records]
+        assert any("'anthropic_sdk'" in m and "no longer ships" in m
+                   for m in warned)
+        assert len(warned) == 3
