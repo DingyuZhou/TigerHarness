@@ -81,29 +81,25 @@ load-bearing fields are:
   session is actively driving the task; `null` when no session is
   attached (cleanly handed off, or never claimed). This is the signal
   that distinguishes "a live session owns this" from "paused and ready."
-- `updated_at` -- the **heartbeat**, refreshed while a session drives
-  the task. It is consulted **only** to tell a *busy* attached task from
-  a *crashed* one -- NOT to gate resuming a detached task. An
-  `in_progress` task is classified as:
+- `owner` -- the process that claimed the task (its pid, start time and
+  boot id), recorded by `claim`: the agent session the claim ran in.
+  It is consulted **only** to tell a *busy* attached task from a
+  *crashed* one. An `in_progress` task is classified as:
   - **idle** -- `session_ref` is `null`: cleanly handed off (or never
-    claimed). Resumable **immediately**, no heartbeat wait.
-  - **busy** -- `session_ref` set + heartbeat fresh (within
-    `stuck_timeout`, default 30 min): a live session owns it right now
-    (the **soft lease**); leave it alone.
-  - **crashed** -- `session_ref` set + heartbeat stale (older than
-    `stuck_timeout`): the owner went silent; reclaimable.
+    claimed). Resumable **immediately**.
+  - **busy** -- `session_ref` set and the owner process still runs: a
+    live session owns it right now; leave it alone, however long ago it
+    last wrote anything.
+  - **crashed** -- `session_ref` set and the owner process is gone (or
+    the claim predates `owner`): reclaimable at once.
+- `updated_at` -- when the task last changed. It is not a heartbeat.
 - `next_action` -- the handoff note. A fresh session reads this and
   the tail of `progress.md` to resume without re-reading everything.
-- `sessions` / `max_sessions` -- soft ceiling. When `sessions >=
-  max_sessions` the budget is spent: the driver marks the task `done`
-  if the work is complete, else `blocked` with a `next_action` naming
-  the cap.
-- `early_exit` -- bool. When `false` (the **default**), the driver runs
-  the full `max_sessions` budget -- "N iterations means exactly N" --
-  and does NOT mark the task `done` before the budget is spent (it keeps
-  iterating: review, harden, extend). When `true`, the driver may mark
-  `done` as soon as the acceptance criteria are met, before the budget
-  is spent. Mirrors the retired runner's `--early-exit`.
+- `sessions` / `max_sessions` -- claim count and cap. Every drive claims
+  its task once, so `sessions` counts the drives that worked it. A claim
+  when `sessions` has reached `max_sessions` (default 5) moves the task
+  to `blocked` instead: that many drives did not finish it, and a person
+  should look.
 - `kind` -- `task`; `workflow` marks a retired task (see "Task kinds").
 
 ## Per-persona memory (why the gates take --driver / --output)
@@ -130,8 +126,8 @@ Two gates write notes:
   finished step, mid-task. It files the note under `<P>` (default: the
   assigned persona) and appends one line to `progress.md`. Use it when a
   step's work belongs in a persona's memory on its own, such as an
-  independent review by another persona. It changes no state and is not
-  a heartbeat: the task stays claimed by you.
+  independent review by another persona. It changes no state: the task
+  stays claimed by you.
 
 To make this work, a Slack-driven drive identifies itself with **one
 flag** it already knows:
@@ -166,15 +162,15 @@ See `docs/drive-timer.md` in the tigerharness repo.
 
 ## The decision procedure
 
-Run on every `drive-journal` invocation and looped after each
-completed task until no actionable tasks remain.
+Run once per `drive-journal` invocation. **A drive works exactly one
+task**, in one session, and then ends; the next drive (the drive timer's
+next run, or the next person to ask) picks the next task.
 
 1. **Lazy sweep** -- run `tigerharness journal sweep`. It will:
    a. Archive any `done` task (`active/<id>/` -> `done/<id>/`).
    b. Classify every `in_progress` task as **idle** (detached),
-      **busy** (attached + fresh), or **crashed** (attached + stale).
-      "Fresh" means the heartbeat is within the stuck-timeout (default
-      30 min; override `TIGERHARNESS_JOURNAL_STUCK_TIMEOUT`, seconds).
+      **busy** (attached, owner process alive), or **crashed** (attached,
+      owner process gone).
    c. Print the summary (pending / resumable / busy / crashed / blocked
       / needs-input counts) into the session. Parked (`needs_input`)
       tasks are surfaced for visibility but are **never actionable** --
@@ -188,32 +184,33 @@ completed task until no actionable tasks remain.
 
 2. **Pick exactly ONE actionable task** -- never multiple in parallel.
    Resolve candidates in this **priority order (finish before you
-   start)** so a task and *all* its sessions complete before any new
-   task begins -- a later task may depend on the one already in flight:
+   start)** so a task in flight completes before any new task begins --
+   a later task may depend on the one already in flight:
 
    a. **A *resumable* `in_progress` task -> resume it.** That is an
       **idle** task (cleanly handed off -- resume **immediately**, no
       wait) or a **crashed** task (rescue). Read the tail of
       `progress.md` and continue from `next_action`. Among several,
-      prefer the oldest heartbeat.
+      prefer the one updated longest ago.
    b. **Else, if a *busy* `in_progress` task exists, do NOT start new
       work -- exit the invocation cleanly.** A live session owns it right
-      now (the soft lease); let it finish before any `pending` task
-      begins. A later invocation resumes it once it goes idle (clean
-      hand-off) or crashed (the owner's heartbeat ages out).
+      now; let it finish before any `pending` task begins. A later
+      invocation resumes it once it goes idle (clean hand-off) or crashed
+      (its session's process exits without releasing).
    c. **Else, start the oldest `pending` task** -- reached only when
       nothing is `in_progress`.
 
    **Claim it atomically.** Once you have chosen a task, run
    `tigerharness journal claim <task-id>` BEFORE doing any work. Claim
-   sets `session_ref` to a fresh token, flips the task to `in_progress`,
-   bumps `sessions`, and refreshes the heartbeat -- atomically, with a
-   compare-and-set re-read so two concurrent drives cannot both grab it.
-   Claim's exit codes: **1** = busy / claim lost (another session won:
-   re-sweep and pick again, or exit); **2** = a configuration error (an
-   invalid `TIGERHARNESS_JOURNAL_STUCK_TIMEOUT`) or, inside the drive
-   timer, a session that would bill the API (see "Who may drive, and the
-   billing guard" above): stop and surface it.
+   sets `session_ref` to a fresh token, records this session's process
+   as `owner`, flips the task to `in_progress` and bumps `sessions` --
+   atomically, with a compare-and-set re-read so two concurrent drives
+   cannot both grab it. Claiming a task this session already holds
+   changes nothing and succeeds. Claim's exit codes: **1** = busy / claim
+   lost (another session won: re-sweep and pick again, or exit), or the
+   task reached `max_sessions` and was moved to `blocked`; **2** =
+   inside the drive timer, a session that would bill the API (see "Who
+   may drive, and the billing guard" above): stop and surface it.
 
    **In a Slack-driven drive**, add the driver flag (see "Per-persona
    memory" above):
@@ -228,8 +225,8 @@ completed task until no actionable tasks remain.
    `--drive-thread <thread_ts>` only to override). Omit `--driver`
    outside a Slack-driven drive.
 
-   - **NEVER** work a *busy* task -- the attach token + fresh heartbeat
-     means a live session owns it right now.
+   - **NEVER** work a *busy* task -- the attach token + a live owner
+     process means a session owns it right now.
    - Skip `blocked` tasks; surface them in the summary so the human can
      unblock manually.
    - Skip **retired** tasks (`kind=workflow`; see "Task kinds"). The
@@ -250,14 +247,20 @@ completed task until no actionable tasks remain.
    `teams/<team>/memories/team/events.md` (dated, newest first).
 
 4. **Work the task continuously** -- do the real work, appending to
-   `progress.md` and refreshing `updated_at` as a heartbeat as you go
-   (at least once every 10 minutes of active work). When a step's work
-   should land in a persona's own memory (another persona's review, say),
-   record it with `journal step-done` (see "Per-persona memory").
+   `progress.md` as you go. When a step's work should land in a
+   persona's own memory (another persona's review, say), record it with
+   `journal step-done` (see "Per-persona memory").
 
    Keep going until **one** of the stop conditions below fires. Do
    NOT stop after a single step just because progress was made; the
    goal is to take the task as far as possible in this session.
+
+   **Context compaction is not a stop.** A long task fills the context
+   and the agent compacts it on its own. After a compaction, re-read
+   `status.json` (`next_action`, `session_ref`) and the tail of
+   `progress.md` before going on: they, not your memory of the
+   conversation, say where the task stands. Re-running `claim` is safe:
+   it confirms you still hold the task and changes nothing.
 
 5. **On stop**, write a final `progress.md` entry summarising the
    session, then run **`tigerharness journal release <task-id>`** to
@@ -267,8 +270,7 @@ completed task until no actionable tasks remain.
    `--driver`: release is the plain stop with no gate.)
    - Clean stop, work remains: `release <id> --driver <p> --next-action
      "<handoff note>"` (leaves `state=in_progress`). Detaching makes the
-     task **idle**, so the very next drive resumes it **immediately** --
-     no 30-minute wait.
+     task **idle**, so the very next drive resumes it **immediately**.
    - **Done**: `release <id> --driver <p> --state done
      --output <work-note.md>`. The note is the **assigned persona's**
      work record (what was built / decided / produced); the gate stamps
@@ -279,12 +281,12 @@ completed task until no actionable tasks remain.
      **Build the note from the durable record** -- `progress.md`, the
      task's `artifacts/`, prior worklog entries -- *not* from in-context
      memory alone. This single done-note is written
-     **once, at the end**, so across a long cascade the early sessions may
-     have been **compacted away**; and tiger-memory ingests only
+     **once, at the end**, so in a long session the early work may have
+     been **compacted away**; and tiger-memory ingests only
      `worklog/` (never `progress.md`), so this note is the assigned
      persona's main memory of the whole task. Reconstruct
      it from what survived on disk.
-   - Blocked (real blocker, or `sessions >= max_sessions`):
+   - Blocked (a real blocker):
      `release <id> --driver <p> --state blocked --next-action "<why>"`.
    - **Parked on an Operator question** (you hit a judgment call or a
      decision you genuinely cannot resolve yourself): write the question
@@ -292,10 +294,9 @@ completed task until no actionable tasks remain.
      --question <question.md>`. This appends the question to the task's
      `questions.md`, moves the task to the `needs_input/` tray, and
      detaches. **Do NOT stall the turn waiting for an answer** -- park,
-     notify the Operator, then fall straight into the step-6 cascade:
-     re-sweep and pick the next actionable task. Parking is a clean stop,
-     **not** a turn-end -- the rest of the queue keeps moving. See
-     "Parking on an Operator question."
+     notify the Operator, and end the drive (step 6). The next drive
+     picks the next actionable task, so the rest of the queue keeps
+     moving. See "Parking on an Operator question."
 
    **Route task notifies to the task's origin thread.** A task may
    record the Operator's origin Slack thread (`thread_ts`, plus
@@ -308,58 +309,23 @@ completed task until no actionable tasks remain.
    origin thread strands the Operator's thread -- the wrong-thread bug
    this rule exists to prevent.
 
-   `release` refreshes `updated_at` and clears `session_ref` for you.
-   Do NOT bump `sessions` here -- that happened atomically in `claim`
-   at pickup. For a mid-task heartbeat (not a stop), just append to
-   `progress.md` and refresh `updated_at`; keep `session_ref` set while
-   you are still driving.
+   `release` refreshes `updated_at` and clears `session_ref` and `owner`
+   for you. Do NOT bump `sessions` here -- that happened atomically in
+   `claim` at pickup.
 
-6. **Cascade / keep going -- the hard loop. THIS is the driver's whole
-   job.** After a stop, **immediately** loop back to step 1 (re-sweep) and
-   pick up the next actionable task **in the SAME turn**. ⛔ Do **NOT** hand
-   the turn back between sessions -- do not end your turn, write a "drive
-   summary", or wait for the next loop fire:
-   - If you moved a task to `done` / `blocked`, the next pick is a
-     different task.
-   - If you **parked** a task as `needs_input`, it has left the active
-     queue (it lives in the `needs_input/` tray now), so the next pick is
-     a **different** actionable task -- do **NOT** try to re-claim the
-     parked one; it is gone until the Operator answers. (After notifying
-     the Operator, just loop back to step 1 like any other stop.)
-   - If you cleanly stopped a task that is NOT done (a natural
-     checkpoint, or you split a long job into sessions), it is now
-     **idle** -- re-`claim` it and continue **immediately**, no wait.
-
-   Drive a task through its whole session budget *in this one sitting*:
-   a task scaffolded with `max_sessions=10` runs its sessions one after
-   another here, **NEVER one-session-per-loop-fire** (that anti-pattern
-   stretches a day of work across a day of 30-min waits). Stop the loop
-   only when the task is `done` / `blocked`, `sessions >= max_sessions`,
-   step 1 reports nothing actionable, the human ends the session, or you
-   hit the genuine **context ceiling** (see below).
-
-   **Context is NOT a stop reason -- compact instead.** Every session
-   checkpoints to `progress.md` + `next_action`, so a context
-   **compaction loses nothing**: after one, just re-orient from those.
-   There is NO configured mid-task compaction (retired by Operator
-   ruling 2026-06-11: compacting in the middle of a task can cause
-   unexpected results); the CLI's own auto-compact fires only near the
-   hard context limit. A session that nears the ceiling checkpoints to
-   `progress.md` + `next_action` and hands off (release idle + end the
-   turn) -- instant-resume picks the task back up with fresh context.
-   The only proactive compaction is the bridge's idle compaction
-   (between tasks, journal idle -- see docs/slack-bridge.md). **If a
-   compaction does happen, re-sweep (step 1) and continue.**
+6. **End the drive.** One task per drive: after the stop in step 5,
+   do NOT re-sweep for another task. Report what happened in a line or
+   two and end the turn. The drive timer's next run (or the next person
+   to ask) starts a fresh drive, with fresh context, for the next task --
+   including this one again, if it is still `in_progress` and idle.
 
    Compaction loses nothing **for continuity** (you re-orient from
-   `progress.md`) -- and nothing **for memory** *either*, **provided** a
-   `kind=task` done-note is assembled from the durable record (step 5),
-   since that note is written once at the end and is the only thing
-   ingested. (A `step-done` note is safe either way: it is written the
-   moment its step ends, before any later compaction.)
-
-   Don't manufacture a stopping point just because one task finished or
-   the conversation feels long -- drain the queue while the session is hot.
+   `status.json` and `progress.md`, step 4) -- and nothing **for memory**
+   *either*, **provided** a `kind=task` done-note is assembled from the
+   durable record (step 5), since that note is written once at the end
+   and is the only thing ingested. (A `step-done` note is safe either
+   way: it is written the moment its step ends, before any later
+   compaction.)
 
    **Idle-maintenance tail.** When the drive ends because the sweep found
    *nothing actionable and nothing busy* (queue drained), run the team's
@@ -370,42 +336,30 @@ completed task until no actionable tasks remain.
    in and the journal is idle; (2) the team's memory sweep
    (the `sweep-memory` skill) -- self-gating via its staleness floor,
    watermark, and soft lease, so a fresh team costs a few tokens. Skip
-   the tail entirely when anything is busy or when you are stopping at
-   the context ceiling (hand off instead). Both chores are cheap no-ops
-   when fresh, so a frequent idle loop fire stays cheap.
+   the tail entirely when anything is busy. Both chores are cheap no-ops
+   when fresh, so a frequent idle drive stays cheap.
 
 ## Stop conditions for step 4
 
 Exit the inner loop on **any** of:
 
-- The task is fully `done` per its acceptance criteria **and**
-  `early_exit=true`. If `early_exit=false` (the default), do NOT stop
-  here -- keep iterating (review, harden, extend) and spend the session
-  budget; "N iterations means exactly N". On the final session do the
-  full work pass first, *then* `release --state done` at its end -- do
-  NOT treat merely reaching the cap on entry as "already done" and skip
-  the work. Mark `done` earlier only when `early_exit=true`.
+- The task is fully `done` per its acceptance criteria.
 - A real blocker requires a human or another persona (`blocked`).
-- `sessions >= max_sessions` -- the budget is spent. Mark `done` if the
-  work is complete, else `blocked` with a `next_action` naming the cap.
+- An Operator-only question (park it: `needs_input`).
 - The human ends the session.
 
 Otherwise keep going. Do not hand the turn back to manufacture a
 checkpoint mid-task.
 
-## Heartbeat cadence
+## Crash detection
 
-Bump `updated_at` on every `progress.md` append. Append progress at
-least every 10 minutes of wall-clock active work -- this is also what
-keeps a healthy long-cascading drive classified **busy** (not crashed) so
-a concurrent loop fire correctly no-ops on it (step 1d). A wedged session
-that never released will show as **crashed** once `updated_at` exceeds the
-`stuck_timeout` (default 1800 seconds = 30 min; override
-`TIGERHARNESS_JOURNAL_STUCK_TIMEOUT`) *while still attached*, and a *later*
-invocation rescues it via step 2. A session that stops
-cleanly should `release` instead (detach) -- a detached task is **idle**
-and resumes with no wait, so the 30-minute window only ever applies to a
-genuine crash, never to a normal hand-off.
+There is no heartbeat to keep fresh. `claim` records the session's
+process as `owner`, and the sweep checks whether that process still
+runs: while it does the task is **busy**, however long a step takes;
+once it exits without a `release` (a crash, a kill, the drive timer's
+time limit) the task is **crashed** and the next drive rescues it at
+once. A session that stops cleanly should still `release` (detach):
+that records the exit state and `next_action` for whoever resumes.
 
 ## Parking on an Operator question (never block the turn)
 
@@ -413,22 +367,19 @@ A drive runs unattended -- there is no human watching the thread to
 answer a mid-drive question in real time. So when a task needs an
 Operator decision you cannot make yourself, **do not stall**: write the
 question back to the task, park it out of the queue, notify the Operator,
-and keep driving the rest of the queue. The Operator answers later and
-reopens the task. Four rules govern this:
+and end the drive; the next drive takes the rest of the queue. The
+Operator answers later and reopens the task. Four rules govern this:
 
-1. **Never block the turn -- park, then cascade on.** Waiting in-session
-   for an answer wedges the whole drive (and, in interactive Claude Code,
-   the human's thread). Parking converts a blocking wait into an
+1. **Never block the turn -- park, then end the drive.** Waiting
+   in-session for an answer wedges the drive (and, in interactive Claude
+   Code, the human's thread). Parking converts a blocking wait into an
    asynchronous round-trip: `release --state needs_input --question <file>`
    records the question, moves `active/<id>/` -> `needs_input/<id>/`,
-   detaches, and frees you to cascade. The task is now out of
-   `actionable()` until the Operator answers -- a later task cannot
-   accidentally depend on an unanswered one. **Parking is a clean stop,
-   not a turn-end:** the moment you have parked + notified, go straight
-   back to step 1 (re-sweep) and pick the next actionable task -- a
-   resumable `in_progress`, else a `pending` one. Keep draining the queue
-   exactly as the step-6 cascade demands; **only** end the turn when that
-   re-sweep finds nothing else actionable (then simply stop).
+   and detaches. The task is now out of `actionable()` until the
+   Operator answers -- a later task cannot accidentally depend on an
+   unanswered one. Parking is a clean stop: once you have parked and
+   notified, end the drive (step 6); the next drive picks the next
+   actionable task.
 
 2. **Decide by default; park only what you truly cannot.** Most judgment
    calls are yours to make. If the task's `autonomy` is `judgement`,
@@ -461,12 +412,11 @@ reopens the task. Four rules govern this:
 
 ## What NOT to do
 
-- Do NOT pick a fresh `in_progress` task (another session owns it).
+- Do NOT pick a *busy* `in_progress` task (another session owns it).
 - Do NOT skip the sweep -- it's how the protocol stays correct.
-- Do NOT mutate `status.json` mid-task except to refresh `updated_at`
-  and (on stop) write the final exit state. Anything more invasive
-  belongs in the journal layer's CLI, not in the driver session.
-- Do NOT pick multiple tasks in parallel within one invocation.
+- Do NOT edit `status.json` by hand. `claim`, `release`, `answer` and
+  `abort` are the only writers.
+- Do NOT pick more than one task in a drive.
 - Do NOT mark a task `done` without the note: `release --state done`
   needs `--output <note>`. The gate refuses otherwise -- by design, so a
   persona's memory of the work can't go missing.

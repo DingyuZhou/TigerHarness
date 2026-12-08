@@ -321,7 +321,6 @@ whatever CLI or agent session is running.
 | `TIGER_MEMORY_CONFIG` | session / process env | (none) | Path to tiger-memory YAML config |
 | `TIGER_MEMORY_CLI` | team `configs/.env` | (none → `tiger-memory` on `PATH`) | tiger-memory CLI binary for the bridge's post-thread rebuild |
 | `TIGERHARNESS_JOURNAL_DIR` | session / process env | the team root's `journal/` when the cwd is a team dir, else `$XDG_STATE_HOME/tigerharness-journal` (`~/.local/state/…`) | Overrides the journal root |
-| `TIGERHARNESS_JOURNAL_STUCK_TIMEOUT` | session / process env | `1800` (30 min) | Heartbeat age (seconds) past which the journal sweep treats an attached `in_progress` task as **crashed** (below it, **busy**) |
 | `TIGERHARNESS_LOG_LEVEL` | session / process env | `WARNING` (`notify`: `INFO`) | Log level for every tigerharness CLI and daemon |
 
 ## Examples

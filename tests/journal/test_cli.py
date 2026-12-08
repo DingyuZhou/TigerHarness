@@ -99,26 +99,28 @@ class TestCmdNew:
         paths = JournalPaths(root=journal_dir)
         assert paths.list_active_ids()
 
-    def test_early_exit_defaults_off_and_flag_turns_on(
-        self, tmp_path, journal_dir,
-    ):
+    def test_max_sessions_defaults_to_five(self, tmp_path, journal_dir,
+                                           capsys):
+        """The claim cap: five drives at a task before a person looks."""
         prd = tmp_path / "brief.md"
         prd.write_text("# T\nbody\n")
         paths = JournalPaths(root=journal_dir)
-        # Default: no --early-exit -> run the full budget (exactly N).
         assert main(["--journal-dir", str(journal_dir),
                      "new", "--prd", str(prd), "--persona", "P"]) == 0
+        assert "max_sessions: 5" in capsys.readouterr().out
         tid = paths.list_active_ids()[0]
         assert Status.from_json(
-            paths.status_json(tid).read_text()
-        ).early_exit is False
-        # With --early-exit -> driver may stop when done.
-        assert main(["--journal-dir", str(journal_dir), "new", "--prd",
-                     str(prd), "--persona", "P", "--early-exit"]) == 0
-        other = [i for i in paths.list_active_ids() if i != tid][0]
-        assert Status.from_json(
-            paths.status_json(other).read_text()
-        ).early_exit is True
+            paths.status_json(tid).read_text()).max_sessions == 5
+
+    def test_early_exit_flag_is_gone(self, tmp_path, journal_dir, capsys):
+        """It switched the session cascade, which ADR 0014 removed."""
+        prd = tmp_path / "brief.md"
+        prd.write_text("# T\nbody\n")
+        with pytest.raises(SystemExit) as exc:
+            main(["--journal-dir", str(journal_dir), "new", "--prd",
+                  str(prd), "--persona", "P", "--early-exit"])
+        assert exc.value.code == 2
+        assert "--early-exit" in capsys.readouterr().err
 
     def test_autonomy_defaults_ask_and_flag_sets_judgement(
         self, tmp_path, journal_dir,
@@ -593,10 +595,7 @@ class TestCmdSweep:
         # Detached in_progress -> idle/resumable.
         _seed(paths, "ip-idle", state=State.IN_PROGRESS,
               updated_at="2026-06-02T08:00:00Z")
-        rc = main([
-            "--journal-dir", str(journal_dir),
-            "sweep", "--stuck-timeout", "1000000",  # never crashed
-        ])
+        rc = main(["--journal-dir", str(journal_dir), "sweep"])
         assert rc == 0
         out = capsys.readouterr().out
         assert "Archived" in out and "d1" in out
@@ -631,27 +630,36 @@ class TestCmdSweep:
         assert payload["pending"] == ["p1"]
         assert payload["actionable"] == ["p1"]
 
-    def test_text_lists_busy_tasks(self, journal_dir, capsys):
+    def test_text_lists_busy_tasks(self, journal_dir, capsys,
+                                   sandbox_proc):
         paths = JournalPaths(root=journal_dir)
+        # Attached, and the claiming process runs -> busy, shown with the
+        # process that holds it, however old its last write.
         _seed(paths, "b1", state=State.IN_PROGRESS, session_ref="held",
-              updated_at="2026-06-02T08:00:00Z")
-        # huge timeout -> attached + fresh -> busy -> shown in the
-        # "Busy (LEAVE ALONE...)" text section.
-        rc = main(["--journal-dir", str(journal_dir), "sweep",
-                   "--stuck-timeout", "100000000"])
+              updated_at="2026-06-02T08:00:00Z",
+              owner=sandbox_proc.other(pid=4242))
+        rc = main(["--journal-dir", str(journal_dir), "sweep"])
         assert rc == 0
         out = capsys.readouterr().out
-        assert "Busy" in out and "b1" in out
+        assert "Busy" in out
+        assert "b1  Task b1  (held by pid 4242 (claude))" in out
+
+    def test_stuck_timeout_flag_is_gone(self, journal_dir, capsys):
+        with pytest.raises(SystemExit):
+            main(["--journal-dir", str(journal_dir), "sweep",
+                  "--stuck-timeout", "60"])
+        assert "--stuck-timeout" in capsys.readouterr().err
 
     def test_retired_workflows_listed_apart_never_actionable(
-        self, journal_dir, capsys,
+        self, journal_dir, capsys, sandbox_proc,
     ):
         """Old kind=workflow tasks -- busy, idle or parked -- go in their
         own section with the way out, and never into actionable/busy."""
         paths = JournalPaths(root=journal_dir)
         _seed(paths, "p1", state=State.PENDING)
         _seed_workflow(paths, "wf-busy", state="in_progress",
-                       session_ref="held", updated_at="2999-01-01T00:00:00Z")
+                       session_ref="held",
+                       owner=sandbox_proc.other().to_dict())
         _seed_workflow(paths, "wf-parked", tray="needs_input",
                        state="needs_input")
         rc = main(["--journal-dir", str(journal_dir), "sweep"])
@@ -669,14 +677,6 @@ class TestCmdSweep:
         assert sorted(payload["retired"]) == ["wf-busy", "wf-parked"]
         assert payload["actionable"] == ["p1"]
         assert payload["in_progress_busy"] == []
-
-    def test_bad_env_stuck_timeout_returns_2(
-        self, journal_dir, capsys, monkeypatch,
-    ):
-        monkeypatch.setenv("TIGERHARNESS_JOURNAL_STUCK_TIMEOUT", "nope")
-        rc = main(["--journal-dir", str(journal_dir), "sweep"])
-        assert rc == 2
-        assert "must be an integer" in capsys.readouterr().err
 
 
 # ---------------------------------------------------------------------------
@@ -725,29 +725,105 @@ class TestCmdClaimRelease:
         assert s.session_ref is not None
         assert s.sessions == 2
 
-    def test_claim_busy_refused(self, journal_dir, capsys):
+    def test_claim_records_this_session_as_owner(self, journal_dir,
+                                                 capsys, sandbox_proc):
         paths = JournalPaths(root=journal_dir)
-        _seed(paths, "t1", state=State.IN_PROGRESS, session_ref="held",
-              updated_at="2026-06-02T08:00:00Z")
-        # Huge timeout -> attached + fresh -> busy -> refuse.
-        rc = main(["--journal-dir", str(journal_dir), "claim", "t1",
-                   "--stuck-timeout", "100000000"])
-        assert rc == 1
-        assert "busy" in capsys.readouterr().err
+        _seed(paths, "t1", state=State.PENDING)
+        rc = main(["--journal-dir", str(journal_dir), "claim", "t1"])
+        assert rc == 0
+        out = capsys.readouterr().out
+        me = sandbox_proc.me()
+        assert f"owner:       pid {me.pid} (claude)" in out
         s = Status.from_json(paths.status_json("t1").read_text())
-        assert s.session_ref == "held"  # not stolen
+        assert s.owner == me
 
-    def test_claim_crashed_is_reclaimable(self, journal_dir):
+    def test_claim_busy_refused(self, journal_dir, capsys, sandbox_proc):
+        """Another live session holds it -- however old its last write."""
         paths = JournalPaths(root=journal_dir)
+        other = sandbox_proc.other(pid=4242)
+        _seed(paths, "t1", state=State.IN_PROGRESS, session_ref="held",
+              updated_at="2026-01-01T00:00:00Z", owner=other)
+        before = paths.status_json("t1").read_bytes()
+        rc = main(["--journal-dir", str(journal_dir), "claim", "t1"])
+        assert rc == 1
+        err = capsys.readouterr().err
+        assert "busy" in err and "pid 4242 (claude)" in err
+        assert "journal release t1" in err
+        assert paths.status_json("t1").read_bytes() == before  # not stolen
+
+    @pytest.mark.parametrize("how", ["exited", "reused", "legacy"])
+    def test_claim_crashed_is_reclaimable(self, journal_dir, sandbox_proc,
+                                          how):
+        """The owner is gone (exited, or its pid now names another
+        process), or the claim predates owners: a rescue, however recent
+        its last write."""
+        paths = JournalPaths(root=journal_dir)
+        owner = sandbox_proc.other(pid=4242, starttime=700)
+        if how == "exited":
+            sandbox_proc.kill(4242)
+        elif how == "reused":
+            sandbox_proc.add(4242, "bash", starttime=701)
+        else:
+            owner = None
         _seed(paths, "t1", state=State.IN_PROGRESS, session_ref="dead",
-              updated_at="2026-06-02T08:00:00Z")
-        # Tiny timeout -> attached + stale -> crashed -> reclaimable.
-        rc = main(["--journal-dir", str(journal_dir), "claim", "t1",
-                   "--stuck-timeout", "1"])
+              sessions=1, updated_at="2999-01-01T00:00:00Z", owner=owner)
+        rc = main(["--journal-dir", str(journal_dir), "claim", "t1"])
         assert rc == 0
         s = Status.from_json(paths.status_json("t1").read_text())
-        assert s.session_ref is not None
-        assert s.session_ref != "dead"  # re-attached with our token
+        assert s.session_ref not in (None, "dead")  # re-attached, ours
+        assert s.owner == sandbox_proc.me()
+        assert s.sessions == 2
+
+    def test_reclaim_by_the_same_session_is_a_no_op(self, journal_dir,
+                                                    capsys):
+        """A drive that claims again (after a compaction, say) is told it
+        already holds the task; nothing changes, no attempt is counted."""
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t1", state=State.PENDING)
+        assert main(["--journal-dir", str(journal_dir), "claim", "t1",
+                     "--driver", "P"]) == 0
+        capsys.readouterr()
+        before = paths.status_json("t1").read_bytes()
+        entries = worklog.list_entries(paths, "t1")
+        rc = main(["--journal-dir", str(journal_dir), "claim", "t1",
+                   "--driver", "P", "--format", "json"])
+        assert rc == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["already_held"] is True
+        assert payload["sessions"] == 1
+        assert payload["session_ref"] == Status.from_json(
+            before.decode()).session_ref
+        assert paths.status_json("t1").read_bytes() == before
+        assert worklog.list_entries(paths, "t1") == entries  # no new trace
+        rc = main(["--journal-dir", str(journal_dir), "claim", "t1"])
+        assert rc == 0
+        assert "Already held by this session: t1" in capsys.readouterr().out
+        assert paths.status_json("t1").read_bytes() == before
+
+    def test_reclaim_by_the_same_session_ignores_the_cap(self, journal_dir):
+        """Holding it is not a new attempt, so the cap does not bite."""
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t1", state=State.PENDING, max_sessions=1)
+        assert main(["--journal-dir", str(journal_dir), "claim", "t1"]) == 0
+        assert main(["--journal-dir", str(journal_dir), "claim", "t1"]) == 0
+        s = Status.from_json(paths.status_json("t1").read_text())
+        assert s.state is State.IN_PROGRESS and s.sessions == 1
+
+    def test_claim_without_proc_records_no_owner_and_warns(
+        self, journal_dir, capsys, monkeypatch, tmp_path,
+    ):
+        from tigerharness.journal import owner as _owner
+        monkeypatch.setattr(_owner, "PROC_ROOT", tmp_path / "no-proc")
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t1", state=State.PENDING)
+        rc = main(["--journal-dir", str(journal_dir), "claim", "t1"])
+        assert rc == 0
+        captured = capsys.readouterr()
+        assert "may take it over" in captured.err
+        assert "owner:       unknown" in captured.out
+        s = Status.from_json(paths.status_json("t1").read_text())
+        assert s.owner is None
+        assert "owner" not in json.loads(paths.status_json("t1").read_text())
 
     def test_claim_done_refused(self, journal_dir, capsys):
         paths = JournalPaths(root=journal_dir)
@@ -756,15 +832,19 @@ class TestCmdClaimRelease:
         assert rc == 1
         assert "not claimable" in capsys.readouterr().err
 
-    def test_release_detaches_and_keeps_in_progress(self, journal_dir):
+    def test_release_detaches_and_keeps_in_progress(self, journal_dir,
+                                                    sandbox_proc):
         paths = JournalPaths(root=journal_dir)
         _seed(paths, "t1", state=State.IN_PROGRESS, session_ref="tok",
-              updated_at="2026-06-02T08:00:00Z")
+              updated_at="2026-06-02T08:00:00Z", owner=sandbox_proc.me())
         rc = main(["--journal-dir", str(journal_dir), "release", "t1",
                    "--next-action", "resume here"])
         assert rc == 0
         s = Status.from_json(paths.status_json("t1").read_text())
         assert s.session_ref is None  # detached -> instantly resumable
+        assert s.owner is None
+        # Nobody holds it, so the file has no owner key (0.6.2 reads it).
+        assert "owner" not in json.loads(paths.status_json("t1").read_text())
         assert s.state is State.IN_PROGRESS
         assert s.next_action == "resume here"
 
@@ -800,17 +880,45 @@ class TestCmdClaimRelease:
         assert s.session_ref is None
         assert s.next_action == "needs human"
 
-    def test_claim_at_cap_self_heals_to_blocked(self, journal_dir, capsys):
+    @pytest.mark.parametrize("held", ["idle", "crashed"])
+    def test_claim_at_cap_self_heals_to_blocked(self, journal_dir, capsys,
+                                                sandbox_proc, held):
+        """max_sessions caps claims: each is one drive at the task, so
+        the claim after the last allowed one blocks it for a person."""
         paths = JournalPaths(root=journal_dir)
-        # in_progress, idle (detached), already at the session cap.
-        _seed(paths, "t1", state=State.IN_PROGRESS, sessions=3, max_sessions=3)
+        over = {}
+        if held == "crashed":
+            dead = sandbox_proc.other(pid=4242)
+            sandbox_proc.kill(4242)
+            over = dict(session_ref="dead", owner=dead)
+        _seed(paths, "t1", state=State.IN_PROGRESS, sessions=3,
+              max_sessions=3, **over)
         rc = main(["--journal-dir", str(journal_dir), "claim", "t1"])
         assert rc == 1
-        assert "session cap" in capsys.readouterr().err
+        err = capsys.readouterr().err
+        assert "claimed 3 times without finishing (max_sessions=3)" in err
+        assert "marked blocked" in err
         s = Status.from_json(paths.status_json("t1").read_text())
         assert s.state is State.BLOCKED    # self-healed, not run past cap
         assert s.session_ref is None
+        assert s.owner is None
         assert s.sessions == 3             # NOT bumped to 4
+        assert "blocked at the claim cap: 3 drives" in s.next_action
+        assert "progress.md" in s.next_action
+
+    def test_claims_up_to_the_cap_then_block(self, journal_dir, capsys,
+                                             sandbox_proc):
+        """End to end: each drive claims once and stops short; the cap
+        lets exactly max_sessions of them in."""
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t1", state=State.PENDING, max_sessions=2)
+        for n in (1, 2):
+            assert main(["--journal-dir", str(journal_dir), "claim",
+                         "t1"]) == 0
+            sandbox_proc.me(starttime=500 + n)  # that drive's session ends
+        assert main(["--journal-dir", str(journal_dir), "claim", "t1"]) == 1
+        s = Status.from_json(paths.status_json("t1").read_text())
+        assert s.state is State.BLOCKED and s.sessions == 2
 
     def test_claim_lost_when_another_session_won_the_race(
         self, journal_dir, capsys, monkeypatch,
@@ -894,15 +1002,11 @@ class TestCmdClaimRelease:
         assert rc == 1
         assert "no task" in capsys.readouterr().err
 
-    def test_claim_bad_env_stuck_timeout_returns_2(
-        self, journal_dir, capsys, monkeypatch,
-    ):
-        monkeypatch.setenv("TIGERHARNESS_JOURNAL_STUCK_TIMEOUT", "notanint")
-        paths = JournalPaths(root=journal_dir)
-        _seed(paths, "t1", state=State.PENDING)
-        rc = main(["--journal-dir", str(journal_dir), "claim", "t1"])
-        assert rc == 2
-        assert "TIGERHARNESS_JOURNAL_STUCK_TIMEOUT" in capsys.readouterr().err
+    def test_claim_stuck_timeout_flag_is_gone(self, journal_dir, capsys):
+        with pytest.raises(SystemExit):
+            main(["--journal-dir", str(journal_dir), "claim", "t1",
+                  "--stuck-timeout", "60"])
+        assert "--stuck-timeout" in capsys.readouterr().err
 
 
 class TestReleaseOriginThreadLine:
@@ -982,9 +1086,11 @@ class TestNeedsInputParkAndAnswer:
         q.write_text(text)
         return str(q)
 
-    def test_park_moves_to_tray_and_writes_questions(self, tmp_path, journal_dir):
+    def test_park_moves_to_tray_and_writes_questions(self, tmp_path, journal_dir,
+                                                     sandbox_proc):
         paths = JournalPaths(root=journal_dir)
-        _seed(paths, "t1", state=State.IN_PROGRESS, session_ref="tok")
+        _seed(paths, "t1", state=State.IN_PROGRESS, session_ref="tok",
+              owner=sandbox_proc.me())
         rc = main(["--journal-dir", str(journal_dir), "release", "t1",
                    "--state", "needs_input",
                    "--question", self._question(tmp_path)])
@@ -997,6 +1103,7 @@ class TestNeedsInputParkAndAnswer:
         )
         assert s.state is State.NEEDS_INPUT
         assert s.session_ref is None  # detached
+        assert s.owner is None
         q = (paths.needs_input_dir("t1") / "questions.md").read_text()
         assert "# Operator questions -- t1" in q
         assert "## Q1" in q
@@ -1175,10 +1282,11 @@ class TestClaimDriverWorklog:
 
     def test_crashed_rescue_records_rescue(self, journal_dir):
         paths = JournalPaths(root=journal_dir)
+        # Attached, but the claiming process is gone.
         _seed(paths, "t1", state=State.IN_PROGRESS, session_ref="dead",
               updated_at="2026-06-02T08:00:00Z")
         rc = main(["--journal-dir", str(journal_dir), "claim", "t1",
-                   "--driver", "Anzai", "--stuck-timeout", "1"])
+                   "--driver", "Anzai"])
         assert rc == 0
         [e] = worklog.list_entries(paths, "t1")
         assert e.reason == "rescue"
@@ -1674,6 +1782,43 @@ class TestAbort:
             "kind=task). Reason: superseded"
         )
 
+    def test_refused_while_another_live_session_holds_it(
+        self, journal_dir, capsys, sandbox_proc,
+    ):
+        """Closing it under a running session would leave that session
+        working on a task that is gone: release it first."""
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t1", state=State.IN_PROGRESS, session_ref="held",
+              sessions=1, owner=sandbox_proc.other(pid=4242))
+        before = paths.status_json("t1").read_bytes()
+        assert self._abort(journal_dir, "t1") == 1
+        err = capsys.readouterr().err
+        assert "held by a live session (pid 4242 (claude))" in err
+        assert "tigerharness journal release t1" in err
+        assert paths.status_json("t1").read_bytes() == before
+        # release, then abort: the way the refusal points.
+        assert main(["--journal-dir", str(journal_dir), "release",
+                     "t1"]) == 0
+        assert self._abort(journal_dir, "t1") == 0
+
+    @pytest.mark.parametrize("holder", ["me", "dead"])
+    def test_allowed_for_its_own_holder_or_a_dead_one(
+        self, journal_dir, sandbox_proc, holder,
+    ):
+        paths = JournalPaths(root=journal_dir)
+        if holder == "me":
+            owner = sandbox_proc.me()
+        else:
+            owner = sandbox_proc.other(pid=4242)
+            sandbox_proc.kill(4242)
+        _seed(paths, "t1", state=State.IN_PROGRESS, session_ref="held",
+              sessions=1, owner=owner)
+        assert self._abort(journal_dir, "t1") == 0
+        s = Status.from_json(
+            paths.status_json("t1", archived=True).read_text())
+        assert s.state is State.DONE
+        assert s.owner is None and s.session_ref is None
+
     def test_aborts_a_parked_task_without_reason(self, journal_dir):
         paths = JournalPaths(root=journal_dir)
         _seed(paths, "t1", state=State.IN_PROGRESS)
@@ -1978,18 +2123,22 @@ class TestDue:
     def _due(self, journal_dir, *extra):
         return main(["--journal-dir", str(journal_dir), "due", *extra])
 
-    @staticmethod
-    def _busy(paths, task_id="ip"):
-        _seed(paths, task_id, state=State.IN_PROGRESS, session_ref="held",
-              updated_at="2999-01-01T00:00:00Z")
+    @pytest.fixture(autouse=True)
+    def _proc(self, sandbox_proc):
+        self.proc = sandbox_proc
 
-    @staticmethod
-    def _crashed(paths, task_id="cr"):
-        """Attached, stale heartbeat, and no recent file writes."""
-        import os
-        _seed(paths, task_id, state=State.IN_PROGRESS, session_ref="gone")
-        for f in (paths.active / task_id).rglob("*"):
-            os.utime(f, (1_000_000_000, 1_000_000_000))
+    def _busy(self, paths, task_id="ip"):
+        """Attached; the claiming process (another session) runs."""
+        _seed(paths, task_id, state=State.IN_PROGRESS, session_ref="held",
+              updated_at="2000-01-01T00:00:00Z",
+              owner=self.proc.other(pid=4242))
+
+    def _crashed(self, paths, task_id="cr"):
+        """Attached; the claiming process is gone."""
+        owner = self.proc.other(pid=4343)
+        self.proc.kill(4343)
+        _seed(paths, task_id, state=State.IN_PROGRESS, session_ref="gone",
+              updated_at="2999-01-01T00:00:00Z", owner=owner)
 
     def test_exit_codes_match_the_gate(self):
         from tigerharness.journal import due
@@ -2137,10 +2286,15 @@ class TestDue:
 
     def test_any_error_exits_255_not_a_skip(self, journal_dir, monkeypatch,
                                             capsys):
+        from tigerharness.journal import due
+
+        def _boom(*a, **k):
+            raise RuntimeError("sweep blew up")
+
         _seed(JournalPaths(root=journal_dir), "p1")
-        monkeypatch.setenv("TIGERHARNESS_JOURNAL_STUCK_TIMEOUT", "soon")
+        monkeypatch.setattr(due, "sweep", _boom)
         assert self._due(journal_dir) == 255
-        assert "must be an integer" in capsys.readouterr().err
+        assert "RuntimeError: sweep blew up" in capsys.readouterr().err
 
     def test_malformed_tasks_are_named_but_do_not_block(self, journal_dir,
                                                         capsys):

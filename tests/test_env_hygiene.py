@@ -50,7 +50,7 @@ from tests.env_hygiene import (
 #: tightened regex, a swallowed parse error. A guard that cannot fail is
 #: worse than no guard, because it reads as evidence.
 SCAN_SENTINELS = frozenset({
-    "TIGERHARNESS_JOURNAL_STUCK_TIMEOUT",   # direct os.environ.get
+    "TIGERHARNESS_JOURNAL_DIR",             # direct os.environ.get
     "TIGERHARNESS_SLACK_WATCHDOG",          # from_env(env=None) indirection
     "TIGERHARNESS_DRIVE_UNIT",              # module-level name constant
     "ALLOWED_SLACK_USER_IDS",               # tuple of candidate spellings

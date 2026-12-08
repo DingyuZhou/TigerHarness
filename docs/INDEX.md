@@ -22,7 +22,7 @@ plain `claude -p` subprocess (a persona may run on `codex exec` instead —
 | Contribute / commit conventions / the review standard | [CONTRIBUTING](../CONTRIBUTING.md), [code-review-standard.md](code-review-standard.md) |
 | Understand the journal (subscription backend) end to end | [journal.md](journal.md) |
 | Handle an old journal's `kind=workflow` tasks (the workflow compiler was removed; they are listed as retired and never driven) | [journal.md](journal.md#retired-workflow-tasks), [adr/0014](adr/0014-slim-harness-for-a-strong-model.md) |
-| Know how a crashed/idle task resumes | [journal-instant-resume.md](journal-instant-resume.md) |
+| Know how a crashed/idle task resumes, how a busy one is told apart (the claiming process, not a heartbeat), and why a drive works one task | [journal-instant-resume.md](journal-instant-resume.md) |
 | Park a task on an Operator question instead of blocking the drive | [journal-operator-questions.md](journal-operator-questions.md) |
 | Understand rails/billing + `status.json` | [subscription-backend.md](subscription-backend.md) |
 | Queue a big ask from Slack (`journal new --kind task`; the deferred inbox and recurring schedules were removed) | [journal.md](journal.md#configuration), [adr/0014](adr/0014-slim-harness-for-a-strong-model.md) |
@@ -70,8 +70,11 @@ plain `claude -p` subprocess (a persona may run on `codex exec` instead —
   provenance-stamped scheduling). The gates (`claim`, `release`,
   `step-done`) write persona-stamped worklog notes and refuse to record
   finished work without one; `abort` closes a task without finishing
-  it. A heartbeat lease classifies tasks idle/busy/crashed; a fresh
-  session resumes an idle or crashed task from its `next_action`. The
+  it. `claim` records the session's process as the task's owner, and
+  the sweep classifies a claimed task busy while that process runs and
+  crashed once it is gone (no heartbeat, no timeout). A drive works one
+  task; the next drive resumes an idle or crashed task from its
+  `next_action`. The
   multi-persona `kind=workflow` was removed
   ([adr/0014](adr/0014-slim-harness-for-a-strong-model.md)); an old
   journal's unfinished workflow tasks are listed as retired.

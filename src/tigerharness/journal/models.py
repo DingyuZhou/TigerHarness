@@ -6,9 +6,12 @@ short version:
 
 - ``id`` / ``title`` / ``kind`` are set once by the scaffolder.
 - ``persona`` is the persona the task is assigned to.
-- ``state`` advances per the transition table; ``sessions`` is bumped
-  by the driver on entry; ``updated_at`` is the heartbeat the driver
-  refreshes on every progress.md append.
+- ``state`` advances per the transition table; ``sessions`` counts
+  claims, and ``max_sessions`` caps them (``journal claim`` blocks the
+  task at the cap); ``updated_at`` is the time of the last write.
+- ``owner`` names the process holding a claim (pid, starttime,
+  boot_id): a task is busy while that process runs and crashed once it
+  is gone. See :mod:`tigerharness.journal.owner`.
 - Every new task is ``kind="task"``. ``kind="workflow"`` (multi-persona
   work compiled from a team playbook) was removed by ADR 0014, but a
   journal written by an older tigerharness may still hold such tasks, so
@@ -26,6 +29,8 @@ import enum
 import json
 from dataclasses import asdict, dataclass
 from typing import Any
+
+from tigerharness.journal.owner import Owner, OwnerError
 
 
 class State(str, enum.Enum):
@@ -72,6 +77,11 @@ _LEGACY_KEYS: frozenset[str] = frozenset({
     # (ADR 0014 removed schedules).
     "schedule_def",
     "schedule_due",
+    # Whether a drive could stop before spending all of max_sessions, a
+    # switch for the session cascade. ADR 0014 runs one session per drive,
+    # which stops when the task is done. (The heartbeat had no key of its
+    # own: it was updated_at, which stays as the last-write time.)
+    "early_exit",
 })
 
 # Allowed values for ``Status.autonomy``. "ask" keeps every
@@ -124,12 +134,14 @@ class Status:
     created_at: str
     updated_at: str
     next_action: str = ""
+    # The claim token: set by ``journal claim``, cleared by ``release``.
+    # Set means attached; the owner says whether the holder still runs.
     session_ref: str | None = None
-    # When False (default), the driver runs the full ``max_sessions``
-    # budget -- "N iterations means exactly N". When True, the driver may
-    # stop early once the task is done per acceptance criteria (mirrors
-    # the retired runner's opt-in ``--early-exit``).
-    early_exit: bool = False
+    # The process holding the claim (``journal.owner``); None when
+    # detached, and on a claim made before ADR 0014 or without /proc.
+    # Suppressed from JSON when None, so a released task still loads in
+    # tigerharness 0.6.2, which rejects unknown keys.
+    owner: Owner | None = None
     # Detached-run autonomy level. ``ask`` (default): the persona pauses
     # on judgment calls per its prompt/charter rules. ``judgement``: the
     # persona may self-resolve yellow-light calls, logging each as a
@@ -155,9 +167,8 @@ class Status:
         id: str,
         title: str,
         persona: str,
-        max_sessions: int = 3,
+        max_sessions: int = 5,
         next_action: str = "",
-        early_exit: bool = False,
         autonomy: str = "ask",
         journal_root: str | None = None,
         now: str | None = None,
@@ -192,7 +203,6 @@ class Status:
             updated_at=ts,
             next_action=next_action,
             session_ref=None,
-            early_exit=early_exit,
             autonomy=autonomy,
             journal_root=journal_root,
         )
@@ -216,6 +226,8 @@ class Status:
         d["state"] = self.state.value
         if self.journal_root is None:
             d.pop("journal_root", None)
+        if self.owner is None:
+            d.pop("owner", None)
         return d
 
     def to_json(self, *, indent: int = 2) -> str:
@@ -247,7 +259,7 @@ class Status:
                 f"status.json missing required keys: {sorted(missing)}"
             )
         optional_keys = {
-            "persona", "next_action", "session_ref", "early_exit",
+            "persona", "next_action", "session_ref", "owner",
             "autonomy", "journal_root",
         }
         unknown = set(data) - (required | optional_keys | _LEGACY_KEYS)
@@ -297,6 +309,13 @@ class Status:
                 "persona is required for kind=task and cannot be null"
             )
 
+        owner = None
+        if data.get("owner") is not None:
+            try:
+                owner = Owner.from_dict(data["owner"])
+            except OwnerError as exc:
+                raise JournalModelError(str(exc)) from exc
+
         autonomy_val = data.get("autonomy", "ask")
         if autonomy_val not in SUPPORTED_AUTONOMY:
             raise JournalModelError(
@@ -316,7 +335,7 @@ class Status:
             updated_at=data["updated_at"],
             next_action=data.get("next_action", "") or "",
             session_ref=data.get("session_ref"),
-            early_exit=bool(data.get("early_exit", False)),
+            owner=owner,
             autonomy=autonomy_val,
             journal_root=data.get("journal_root"),
         )
@@ -334,103 +353,3 @@ class Status:
                 f"status.json must be a JSON object; got {type(data).__name__}"
             )
         return cls.from_dict(data)
-
-    # ---- heartbeat / staleness ----
-
-    def heartbeat_age_seconds(self, *, now: str | None = None) -> float:
-        """Seconds elapsed since ``updated_at``. A negative value (clock
-        skew, hand-edited timestamp) is clamped to 0 so the sweep does
-        not flag a task as 'stale into the future'.
-
-        Wraps both ``ValueError`` (from ``_parse_iso`` on malformed
-        strings) and ``TypeError`` (naive-vs-aware subtraction) as
-        ``JournalModelError`` so the sweep's malformed-entry handling
-        is the single failure path -- one bad ``updated_at`` should
-        flag *that* task as malformed, never abort classification of
-        every other task in ``active/``.
-        """
-        now_str = now or _utcnow_iso()
-        try:
-            now_dt = _parse_iso(now_str)
-            then_dt = _parse_iso(self.updated_at)
-            delta = (now_dt - then_dt).total_seconds()
-        except (ValueError, TypeError) as exc:
-            raise JournalModelError(
-                f"cannot compute heartbeat age from updated_at "
-                f"{self.updated_at!r}: {exc}"
-            ) from exc
-        return max(0.0, delta)
-
-    def is_stale(self, *, stuck_timeout_sec: int, now: str | None = None) -> bool:
-        """A task is ``stale`` iff it is ``in_progress`` AND its
-        heartbeat is older than ``stuck_timeout_sec``."""
-        if self.state is not State.IN_PROGRESS:
-            return False
-        return self.heartbeat_age_seconds(now=now) > stuck_timeout_sec
-
-    def is_fresh_in_progress(
-        self, *, stuck_timeout_sec: int, now: str | None = None,
-    ) -> bool:
-        """The fresh-in-progress classification: ``in_progress`` AND
-        heartbeat within ``stuck_timeout_sec``. The heartbeat is the soft
-        lease. NOTE: with the attach signal (``session_ref``), a *fresh*
-        heartbeat only means "do not touch" when a session is actually
-        attached -- see :meth:`in_progress_class`, which is what the
-        sweep and ``claim`` now use."""
-        if self.state is not State.IN_PROGRESS:
-            return False
-        return self.heartbeat_age_seconds(now=now) <= stuck_timeout_sec
-
-    def in_progress_class(
-        self, *, stuck_timeout_sec: int, now: str | None = None,
-    ) -> str:
-        """Classify an ``in_progress`` task by whether a session is
-        *attached* (``session_ref`` set) and, if so, whether its
-        heartbeat is fresh.
-
-        The attach signal is decoupled from the heartbeat: ``session_ref``
-        answers "is a session driving this right now?"; the heartbeat is
-        consulted *only* to catch a crashed owner. Returns one of:
-
-        - ``"idle"``    -- detached (``session_ref is None``): cleanly
-          handed off or never claimed. Resumable **immediately** -- no
-          heartbeat wait. This is the instant-resume class.
-        - ``"busy"``    -- attached + fresh heartbeat: a live session
-          owns it right now. Do not touch.
-        - ``"crashed"`` -- attached + stale heartbeat: the owning session
-          went silent past ``stuck_timeout_sec``. Reclaimable (rescue).
-
-        Raises ``JournalModelError`` if called on a non-``in_progress``
-        task (the caller gates on ``state``)."""
-        if self.state is not State.IN_PROGRESS:
-            raise JournalModelError(
-                f"in_progress_class called on state={self.state.value!r}"
-            )
-        if self.session_ref is None:
-            return "idle"
-        if self.heartbeat_age_seconds(now=now) > stuck_timeout_sec:
-            return "crashed"
-        return "busy"
-
-
-def _parse_iso(ts: str) -> _dt.datetime:
-    """Parse an ISO 8601 string into an aware datetime. We always emit
-    the trailing ``Z``; this helper accepts that *and* the explicit
-    ``+00:00`` form so a hand-edited timestamp doesn't crash the sweep.
-
-    Rejects naive timestamps (no ``Z`` and no offset) as ValueError so
-    ``heartbeat_age_seconds`` can convert the failure into a
-    ``JournalModelError`` and the sweep flags the single bad task as
-    malformed instead of aborting. The schema requires UTC ISO 8601 --
-    we don't silently treat naive input as UTC because that would mask
-    real bugs in a future writer.
-    """
-    if ts.endswith("Z"):
-        ts = ts[:-1] + "+00:00"
-    parsed = _dt.datetime.fromisoformat(ts)
-    if parsed.tzinfo is None:
-        raise ValueError(
-            f"timestamp {ts!r} is naive (no timezone offset); "
-            "the schema requires UTC ISO 8601 with a Z or +00:00 suffix"
-        )
-    return parsed

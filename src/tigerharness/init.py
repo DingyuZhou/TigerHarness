@@ -76,6 +76,8 @@ log = logging.getLogger("tigerharness.init")
 # are ``<date> (<commit>): <subject>`` of the ship that produced the hash.
 _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
     "drive-journal": {
+        # 2026-12-08 (4620122, phase 4 C6): still taught the heartbeat, early_exit and the session cascade
+        "8091e224a0a141202104b2096eff2edfbb387c0458fe2d46b013328595061ea3",
         # 2026-12-08 (cb92c92, phase 4 C5): still taught kind=workflow (compile, graph walk)
         "b82fbffb6d0357ca96429cfe0aaae5fece11cd27b957919c9cf5a9438cbd9af7",
         # 2026-12-08 (36b1b5e, phase 4 C4): lanes gone; still taught defer / materialize / schedule
@@ -154,6 +156,8 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "e882a7820610975b9bbd24d0594dc0f5fd89d3db5557ec0a1208869476f37e10",
     },
     "journal-new": {
+        # 2026-12-08 (4620122, phase 4 C6): still taught --early-exit and max_sessions as a session budget
+        "2da5e8df1251e5a162c761d913d6f0382113fa649f745be98e4c5f3c1e816a64",
         # 2026-12-08 (cb92c92, phase 4 C5): still taught --kind workflow and playbooks
         "f711f1ceb4050cb4c3ffe1bc50f6ca1b8d3f7fb3ee6baadfc6ceb79737959f7c",
         # 2026-12-08 (c043ace, phase 4 C2): still taught `journal defer` and the deferred inbox
@@ -378,8 +382,8 @@ _RETIRED_SKILLS: dict[str, set[str]] = {
 # _PRIOR_SKILL_HASHES (so existing teams auto-refresh) and (ii) update the
 # entry here to the new hash.
 _CURRENT_SKILL_HASHES: dict[str, str] = {
-    "drive-journal": "8091e224a0a141202104b2096eff2edfbb387c0458fe2d46b013328595061ea3",
-    "journal-new": "2da5e8df1251e5a162c761d913d6f0382113fa649f745be98e4c5f3c1e816a64",
+    "drive-journal": "fd168e9f0a73fa8904fc1df0e6f86fc2748c5a09193c44e5cb53233582b08476",
+    "journal-new": "ac9b3fd891adeb986c502e63aeb37d77ccffcdb4a2e7beae0ae9fb167adc1b95",
     "slack-notify": "1d6e910cf773bc5d6506cd0ac2ced8429ab5b9a8c49ca79fc5b437eae4210173",
     "sweep-memory": "3e2c65cacce527906abad7526137c41face09c809274b56789fe7f5c42792c81",
     "tigerharness-basics": "73807e9e0f88d59dce2ef48482abfe0562abc784310100f897d978ff991468f9",

@@ -44,7 +44,8 @@ log = logging.getLogger("tigerharness.tiger_memory.sweep")
 SWEEP_STATE_FILENAME = ".tiger-memory-sweep.json"
 DEFAULT_STALENESS_FLOOR_HOURS = 24.0
 # How long a claim is honoured before a later session may steal it (a
-# crashed claimant). Mirrors the drive-journal stuck-timeout default.
+# crashed claimant). 30 minutes, as the journal's heartbeat timeout was
+# until ADR 0014 made journal crash detection process-based.
 DEFAULT_LEASE_SECONDS = 1800.0
 # Per-wake cap on how many stale personas one trigger processes, so a big
 # backlog spreads across several session-bootstrap wakes instead of making

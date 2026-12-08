@@ -25,29 +25,32 @@ def test_required_headings_present():
         "## How to read state",
         "## The decision procedure",
         "## Stop conditions",
-        "## Heartbeat cadence",
+        "## Crash detection",
         "## What NOT to do",
     ]:
         assert h in OPERATING_MD, f"missing required heading: {h!r}"
 
 
 def test_decision_procedure_lists_six_steps():
-    """The 6-step procedure (sweep, pick, read, work, on-stop, cascade)
-    is the load-bearing contract. Any rename breaks the driver skill."""
+    """The 6-step procedure (sweep, pick, read, work, on-stop, end) is the
+    load-bearing contract. Any rename breaks the driver skill."""
     for marker in ["1. **Lazy sweep**", "2. **Pick exactly ONE",
                    "3. **Read context**", "4. **Work the task continuously**",
-                   "5. **On stop**", "6. **Cascade"]:
+                   "5. **On stop**", "6. **End the drive."]:
         assert marker in OPERATING_MD, f"missing step marker: {marker!r}"
 
 
-def test_soft_lease_concept_named():
-    """The 'fresh in_progress = leave alone' rule must be in the
-    on-disk protocol, not just in the design doc -- the driver reads
-    OPERATING.md, not the design doc."""
+def test_busy_means_a_live_owner_process():
+    """The 'live owner = leave alone' rule must be in the on-disk
+    protocol, not just in the design doc -- the driver reads OPERATING.md,
+    not the design doc. Since ADR 0014 it is the claiming process, not a
+    heartbeat, so nothing may tell the driver to keep one fresh."""
     text = OPERATING_MD.lower()
-    assert "soft lease" in text
-    assert "fresh" in text
-    assert "stale" in text
+    assert "owner process" in text
+    assert "however long" in text
+    assert "there is no heartbeat to keep fresh" in text
+    assert "refresh `updated_at`" not in text
+    assert "stuck_timeout" not in text
 
 
 def test_pick_prioritises_finishing_before_starting():
@@ -72,21 +75,25 @@ def test_attach_signal_claim_release_documented():
     assert "immediately" in text
 
 
-def test_continuity_contract_pinned():
-    """The continuity rules (2026-06-08) are load-bearing — pin them so a
-    future edit can't silently re-introduce one-session-per-loop-fire.
-
-    1) a busy-only queue is a cheap no-op (don't read further); 2) cascade
-    is a hard, same-turn loop, never one-per-fire; 3) "context heavy" is
-    answered by compaction, not a hand-off; 4) the stuck-timeout is
-    operator-configurable."""
+def test_one_task_per_drive_contract_pinned():
+    """ADR 0014's drive: 1) a busy-only queue is a cheap no-op; 2) a drive
+    works one task and ends -- no cascade to the next; 3) a full context
+    is compacted, not handed off, and after a compaction the driver
+    re-reads status.json and the task log rather than trusting its
+    memory; 4) the claim cap, not the driver, blocks a task that keeps
+    not finishing."""
     text = OPERATING_MD
     low = text.lower()
-    assert "cheap no-op fast path" in low          # busy-only -> stop cheaply
-    assert "one-session-per-loop-fire" in low      # the named anti-pattern
-    assert "same turn" in low                      # cascade is same-turn
-    assert "compaction" in low                     # compact, don't hand off
-    assert "TIGERHARNESS_JOURNAL_STUCK_TIMEOUT" in text  # configurable
+    assert "cheap no-op fast path" in low
+    assert "a drive works exactly one\ntask" in low
+    assert "do not re-sweep for another task" in low
+    assert "cascade" not in low
+    assert "early_exit" not in low
+    assert "context compaction is not a stop" in low
+    assert "re-read\n   `status.json`" in text
+    assert "progress.md` before going on" in text
+    assert "moves the task\n  to `blocked`" in text
+    assert "TIGERHARNESS_JOURNAL_STUCK_TIMEOUT" not in text
 
 
 def test_finish_before_start_guard_pinned():
@@ -99,10 +106,10 @@ def test_finish_before_start_guard_pinned():
 
 
 def test_task_done_note_durable_record_guidance_pinned():
-    """The cascade x compaction x per-persona-memory interaction: a
-    `kind=task`'s only ingested memory is the single done-note, written at
-    the end, so it must be assembled from the durable record (progress.md /
-    artifacts) -- a long cascade may have compacted earlier sessions away,
+    """The compaction x per-persona-memory interaction: a `kind=task`'s
+    only ingested memory is the single done-note, written at the end, so
+    it must be assembled from the durable record (progress.md /
+    artifacts) -- a long session may have compacted its early work away,
     and tiger-memory ingests only worklog/, never progress.md. Pin this
     landmark so the guidance can't be silently dropped (critique R5)."""
     low = OPERATING_MD.lower()

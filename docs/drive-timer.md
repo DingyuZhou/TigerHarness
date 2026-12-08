@@ -67,8 +67,10 @@ For the timer to run without you logged in, run
    `--interval` minutes after each run ends.
 2. `ExecCondition` runs `tigerharness journal due`, a read-only check of
    whether a drive would claim a task now. It follows the `drive-journal`
-   skill: an idle or crashed task is resumed even while another task is busy,
-   a pending task waits while any task is busy, and blocked, needs-input
+   skill: an idle or crashed task is resumed even while another task is busy
+   (busy: the session that claimed it is still running; crashed: that
+   session's process is gone), a pending task waits while any task is busy,
+   and blocked, needs-input
    and retired (`kind=workflow`) tasks never count, not even as busy. A
    leftover `deferred/` inbox or `schedule/` folder from 0.6.x is not read.
    - exit 0: a drive would claim something, so the drive starts;
@@ -83,8 +85,12 @@ For the timer to run without you logged in, run
    a crash, a usage error from an old tigerharness, or a missing binary would
    skip every run and nobody would be told.
 3. `claude -p "Use the drive-journal skill: ..."` claims one task and works
-   it until it is done, blocked or needs input. The skill notifies the
-   Operator itself.
+   it until it is done, blocked or needs input, then stops: one task per
+   run. The skill notifies the Operator itself. If the run dies without
+   releasing the task (a crash, or the four-hour cap), the `claude` process
+   it ran in is gone, so the next run sees the task as crashed and resumes
+   it at once. A task that has been claimed `max_sessions` times (default 5)
+   without finishing is moved to `blocked` instead.
 4. `ExecStopPost` runs `tigerharness drive-timer report`. It is silent after
    a drive or a skip. After a failure it DMs the Operator on Slack, at most
    once a day for each kind of failure, and records what it sent in

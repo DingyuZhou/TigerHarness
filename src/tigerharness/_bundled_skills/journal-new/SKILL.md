@@ -138,7 +138,7 @@ tigerharness journal new \
     --prd <path-to-PRD.md> \
     --persona <persona-name> \
     [--title "<human label>"] \
-    [--max-sessions 3]
+    [--max-sessions 5]
 ```
 
 `--kind task` is the default and the only kind; you can omit it.
@@ -157,13 +157,10 @@ Optional:
 
 - `--title` -- explicit human label. Defaults to the first H1 of the
   PRD, then `"task"` if none.
-- `--max-sessions` -- soft ceiling on `drive-journal` invocations
-  before the task moves to `blocked` for human review. Default 3; raise
-  it with `--max-sessions N` for bigger tasks (e.g. "do this task in 10
-  iterations" -> `--max-sessions 10`).
-- `--early-exit` -- let the driver stop as soon as the task is done per
-  its acceptance criteria. Default off: run the full `--max-sessions`
-  budget ("N iterations = exactly N").
+- `--max-sessions` -- how many drives may claim the task. A drive works
+  one task until it is done, blocked or needs input; a task still
+  unfinished after this many drives moves to `blocked` for human review.
+  Default 5; raise it for a task you expect to need more.
 - `--autonomy ask|judgement` -- detached-run autonomy level (default
   `ask`). `judgement` lets the working persona self-resolve
   yellow-light judgment calls instead of releasing blocked, logging

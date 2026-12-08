@@ -80,27 +80,26 @@ human stops it — then writes its state back.
    skill (`drive-journal`). Each invocation begins with a **lazy
    sweep** of `active/` — archive anything that finished, classify
    each `in_progress` task as **idle** (detached — `session_ref`
-   cleared, resumable now), **busy** (attached + heartbeat fresh
-   within the stuck-timeout — a live session owns it), or **crashed**
-   (attached + heartbeat stale), and summarize what's actionable
+   cleared, resumable now), **busy** (attached, and the process that
+   claimed it still runs — a live session owns it), or **crashed**
+   (attached, and that process is gone), and summarize what's actionable
    in-session. If every `in_progress` task is busy and nothing is
    idle/crashed/pending, the invocation **stops cheaply right there** —
    a frequent loop is meant to no-op when work is already healthy. Otherwise
    the driver picks **one** actionable task (priority order: a resumable
    `in_progress` task first; else, if a *busy* task exists, exit cleanly
    rather than start a `pending` one; else the oldest `pending`), and works
-   it continuously. Then it **cascades** — the hard loop that is the
-   driver's whole job: re-sweep and pick up the next session/task
-   **back-to-back in the same turn**, draining the whole queue (and each
-   task's whole `max_sessions` budget) in one sitting, **never
-   one-session-per-loop-fire**. Context pressure is not a stop reason: the
-   driver relies on auto-compaction and re-orients from `progress.md`,
-   handing off only at the genuine context ceiling.
+   it until it is done, blocked or needs the Operator. Then the drive
+   **ends**: one task per drive, and the next drive (the drive timer's
+   next run, or the next person to ask) picks the next one. Context
+   pressure is not a stop reason: the agent compacts the context on its
+   own, and the driver re-reads `status.json` and `progress.md` after a
+   compaction.
 4. If a task isn't finished (you stopped, or it blocked), resume
    later — the state is durable on disk. A clean stop **detaches**
    (clears `session_ref`), so the task is **idle** and the next
-   `drive-journal` resumes it **immediately**, with no heartbeat wait;
-   a **crashed** task (owner went silent) is rescued the same way.
+   `drive-journal` resumes it **immediately**; a **crashed** task (its
+   session's process exited without releasing) is rescued the same way.
 
 Every task is `kind=task`: one assigned persona working a PRD freely,
 with no pre-defined step graph. (`kind=workflow`, a pre-compiled
@@ -140,12 +139,13 @@ journal/ (passive file-based state machine)        <-- source of truth
 Driver (interactive session + `drive-journal` skill)
   1. Lazy sweep of active/ (no AI, no cron, no daemon)
        - archive done/ tasks
-       - flag stale in_progress tasks (heartbeat aged out)
+       - flag crashed in_progress tasks (claiming process gone)
        - summarize what's actionable, in-session
   2. Pick ONE actionable task, run it to done / blocked / stop
        - reads OPERATING.md
        - appends progress.md as it goes
-       - updates status.json (state, heartbeat, sessions, next_action)
+       - updates status.json via claim / release (state, owner,
+         sessions, next_action)
 ```
 
 The driver is the only piece that consumes the subscription, and it
@@ -217,11 +217,13 @@ is a "would you like its edit history" call, not a correctness one.
   "state": "in_progress",
   "persona": "Mitsui",
   "sessions": 2,
-  "max_sessions": 3,
+  "max_sessions": 5,
   "created_at": "2026-06-02T08:00:00Z",
   "updated_at": "2026-06-02T09:15:00Z",
   "next_action": "Resume step 2; last blocker was the missing schema",
-  "session_ref": null
+  "session_ref": "3f9a1c0be2d47a65",
+  "owner": {"pid": 48210, "starttime": 9182734,
+            "boot_id": "8b705ca9-542b-4cbc-ba93-b1e38dcd327c"}
 }
 ```
 
@@ -232,52 +234,49 @@ is a "would you like its edit history" call, not a correctness one.
 | `kind` | enum: `"task"`; `"workflow"` still loads | scaffolder | Every new task is `task`. `workflow` (Phase 1.5, removed by ADR 0014) marks a **retired** task from an older journal: the sweep lists it apart, never actionable or busy, and `claim` / `step-done` / `release` / `answer` refuse it (only `abort` rewrites it) -- see [`journal.md`](journal.md#retired-workflow-tasks). |
 | `persona` | string, required for `kind=task` | scaffolder | The persona this task is assigned to (must exist in the team's persona registry). |
 | `state` | enum: `pending` / `in_progress` / `blocked` / `needs_input` / `done` | driver / sweep | See state-transition table below. `needs_input` = parked on an Operator question; lives in the `needs_input/` tray, never actionable until answered (see [`journal-operator-questions.md`](journal-operator-questions.md)). |
-| `sessions` / `max_sessions` | int / int (default `3`) | driver / scaffolder | How many `drive-journal` invocations the task has consumed, and a soft ceiling. Each invocation counts as one session regardless of how much work happens inside it. When `sessions >= max_sessions` the budget is spent: the driver marks the task `done` if complete, else `blocked` (raise the cap or close it). `journal claim` self-heals an at-cap task by blocking it rather than running past the cap. |
+| `sessions` / `max_sessions` | int / int (default `5`) | `journal claim` / scaffolder | How many times the task has been claimed, and the cap on claims. A drive works one task and claims it once, so `sessions` counts the drives that worked it; a re-claim by the session already holding it does not count. A claim when `sessions` has reached `max_sessions` moves the task to `blocked` instead (that many drives did not finish it; re-scaffold with a higher cap, or close it). |
 | `created_at` | ISO 8601 UTC | scaffolder | Set once at creation, never updated. Used by the sweep summary for the "age" display. |
-| `updated_at` | ISO 8601 UTC | driver | **Heartbeat.** Bumped on every `progress.md` append (OPERATING.md requires ≤10 min between appends during active work). Consulted **only** to tell a *busy* attached task from a *crashed* one: an `in_progress` task whose `session_ref` is set shows up **crashed** once `updated_at` is older than `stuck_timeout` (default 1800s = 30 min). A *detached* task (`session_ref=null`) is **idle** regardless of heartbeat age. See [`journal-instant-resume.md`](journal-instant-resume.md). |
+| `updated_at` | ISO 8601 UTC | the journal CLI | When the status last changed (claim, release, answer, abort). Not a liveness signal: the sweep orders resumable tasks by it, oldest first, and nothing else reads it. |
 | `next_action` | string | driver | The handoff note. Lets a resuming session pick up without re-reasoning the whole `progress.md` — this is what makes the journal the memory, not the vendor's session. |
-| `session_ref` | string \| null | `journal claim` / `release` | **Attach token.** Set (an opaque id) while a session is actively driving the task; `null` when detached (cleanly handed off, or never claimed). This is what distinguishes a *busy* task (a live session owns it — the soft lease) from an *idle* one (resumable immediately, no heartbeat wait). `journal claim` sets it atomically at pickup; `journal release` clears it on a clean stop. See [`journal-instant-resume.md`](journal-instant-resume.md). |
-| `early_exit` | bool (default `false`) | scaffolder | When `false`, the driver runs the full `max_sessions` budget ("N iterations = exactly N"); when `true`, it may mark `done` as soon as acceptance criteria are met. Set via `journal new --early-exit`. See [`journal-instant-resume.md`](journal-instant-resume.md). |
+| `session_ref` | string \| null | `journal claim` / `release` | **Attach token.** Set (an opaque id) while a session is actively driving the task; `null` when detached (cleanly handed off, or never claimed). `journal claim` sets it atomically at pickup; `journal release` clears it on a clean stop. See [`journal-instant-resume.md`](journal-instant-resume.md). |
+| `owner` | object, absent when none | `journal claim` / `release` | The claiming session's process: `pid`, `starttime` (field 22 of `/proc/<pid>/stat`) and `boot_id`. An attached task is **busy** while that process runs and **crashed** once it is gone; an attached task with no `owner` (claimed before ADR 0014) is crashed. Cleared with `session_ref`, and left out of the file then, so a released task still loads in tigerharness 0.6.2. See [`journal-instant-resume.md`](journal-instant-resume.md). |
 
 Legacy keys: an older tigerharness also wrote `compile_pending`,
-`compile_phase` and `playbook_name` (on `kind=workflow` tasks) and
+`compile_phase` and `playbook_name` (on `kind=workflow` tasks),
 `schedule_def` / `schedule_due` (on tasks a recurring schedule
-created). [ADR 0014](adr/0014-slim-harness-for-a-strong-model.md)
-removed both features. These keys are accepted on read, so an old
+created), and `early_exit` (whether a drive spent a task's whole
+`max_sessions` budget). [ADR 0014](adr/0014-slim-harness-for-a-strong-model.md)
+removed all three features. These keys are accepted on read, so an old
 `status.json` still loads, and dropped the next time the status is
 rewritten; nothing sets them now.
 
 Three fields carry the design: `session_ref` (the **attach signal** —
-is a live session driving this right now?), `updated_at` (the
-**heartbeat** — now used only to catch a *crashed* owner, not to gate
-resuming), and `next_action` (resume-from-files). Together they let a
-cleanly handed-off task resume **immediately** while a genuinely crashed
-one is still reclaimed after `stuck_timeout`. The other fields are
+is a session driving this?), `owner` (which process that session is —
+is it still running?), and `next_action` (resume-from-files). Together
+they let a cleanly handed-off task resume **immediately**, and a crashed
+one be rescued as soon as its process is gone. The other fields are
 bookkeeping or human-facing labels.
 
-> **Instant session hand-off (2026-06-06).** `session_ref` was promoted
-> from a convenience to the load-bearing attach signal so same-task
-> sessions resume with no 30-minute wait. The canonical mechanics — the
-> idle/busy/crashed classification, the `journal claim` / `release`
-> CLIs, and the compare-and-set claim — live in
-> [`journal-instant-resume.md`](journal-instant-resume.md) and the
-> on-disk `OPERATING.md`; this document has been brought in line with
-> them. Where any detail still differs, those two sources win.
+> The canonical mechanics — the idle/busy/crashed classification, the
+> `journal claim` / `release` CLIs, and the compare-and-set claim — live
+> in [`journal-instant-resume.md`](journal-instant-resume.md) and the
+> on-disk `OPERATING.md`. Where any detail here differs, those two win.
 
 ### State transitions
 
 | From | To | Who | Trigger | Side effects |
 |---|---|---|---|---|
 | (none) | `pending` | scaffolder | `tigerharness journal new --prd ...` succeeds | full status.json initialized |
-| `pending` | `in_progress` | driver | sweep step 2 picks this task | `sessions += 1`, `updated_at` bumped, `session_ref` set to a fresh attach token by `journal claim` |
-| `in_progress`-crashed | `in_progress` | driver | **rescue** -- the sweep classified the task as crashed (attached but heartbeat older than `stuck_timeout`) and step 2 picked it up; the previous owner is presumed wedged or crashed | `sessions += 1`, `updated_at` bumped, `session_ref` re-set to a fresh attach token by `journal claim`. The driver reads the tail of `progress.md` to figure out where the previous owner left off |
-| `in_progress` | `in_progress` | driver | mid-task progress (clean stop, max_sessions not hit) | `updated_at` bumped, `next_action` rewritten. **No** `sessions` change -- the counter was already incremented on pickup |
+| `pending` | `in_progress` | driver | sweep step 2 picks this task | `sessions += 1`, `updated_at` bumped, `session_ref` set to a fresh attach token and `owner` to this session's process by `journal claim` |
+| `in_progress`-crashed | `in_progress` | driver | **rescue** -- the sweep classified the task as crashed (attached, but the claiming process is gone) and step 2 picked it up | `sessions += 1`, `updated_at` bumped, `session_ref` and `owner` re-set by `journal claim`. The driver reads the tail of `progress.md` to figure out where the previous owner left off |
+| `in_progress` | `in_progress` | driver | clean stop with work left (`journal release`) | `session_ref` and `owner` cleared (idle), `next_action` rewritten. **No** `sessions` change -- the counter was already incremented on pickup |
 | `in_progress` | `done` | driver | task complete per acceptance criteria | `state=done`, `next_action` cleared, sweep will archive on next invocation |
-| `in_progress` | `blocked` | driver | real blocker (need human / another agent / external input) OR `sessions >= max_sessions` | `state=blocked`, `next_action` names the blocker |
+| `in_progress` | `blocked` | driver | real blocker (need human / another agent / external input) | `state=blocked`, `next_action` names the blocker |
+| `pending` / `in_progress` | `blocked` | `journal claim` | a claim when `sessions` has reached `max_sessions` | `state=blocked`, `session_ref` and `owner` cleared, `next_action` names the cap; the claim exits 1 |
 | `in_progress` | `needs_input` | driver | an Operator decision the driver cannot make itself; **park instead of stalling the turn** | `journal release --state needs_input --question <file>` appends to `questions.md`, detaches, and moves `active/<id>/` → `needs_input/<id>/`. See [`journal-operator-questions.md`](journal-operator-questions.md) |
 | `needs_input` | `in_progress` | Operator | the Operator answered in `questions.md` and reopened the task | `journal answer <id>` flips to `in_progress` detached (= idle, resumes immediately), stamps `next_action`, and moves `needs_input/<id>/` → `active/<id>/` |
 | `blocked` | `in_progress` | human | manual edit of `status.json` to clear the blocker | `next_action` rewritten by the human to point the next session at the resolution |
-| any but `done` | `done` | human | `journal abort <id> [--reason TEXT]`: close the task without finishing it | `session_ref` cleared, `next_action` = a postmortem ("Aborted by `tigerharness journal abort` (was state=X, kind=Y). Reason: ..."), and the whole folder moved from `active/` or `needs_input/` to `done/` at once. Refuses an already-done task, or one whose id is already in `done/` |
+| any but `done` | `done` | human | `journal abort <id> [--reason TEXT]`: close the task without finishing it | `session_ref` and `owner` cleared, `next_action` = a postmortem ("Aborted by `tigerharness journal abort` (was state=X, kind=Y). Reason: ..."), and the whole folder moved from `active/` or `needs_input/` to `done/` at once. Refuses an already-done task, one whose id is already in `done/`, and one another live session holds (release it first) |
 
 Phase 1 deliberately does **not** model a `failed` terminal state.
 "Failed" means "the human gave up": `journal abort` marks the task
@@ -290,59 +289,45 @@ rename) so an interrupted session never leaves a half-written state
 file.
 
 There is deliberately **no hard lock.** Parallelism is a non-goal and a
-single human drives serially. The **soft lease** is `session_ref` (the
-attach token a session sets at `claim` and clears at `release`):
-`session_ref` + `updated_at` together answer idle (detached) / busy
-(attached + fresh) / crashed (attached + stale) — see
+single human drives serially. The **lease** is `session_ref` (the
+attach token a session sets at `claim` and clears at `release`) plus
+`owner` (the claiming process): together they answer idle (detached) /
+busy (attached, process running) / crashed (attached, process gone) — see
 [`journal-instant-resume.md`](journal-instant-resume.md). `claim` is an
 atomic compare-and-set on `session_ref`, so two concurrent drivers can't
 both grab a task; a hard lock can still be added if concurrent drivers
 ever become real (see Non-goals).
 
 
-### Why one invocation runs the task to completion (and then cascades)
+### Why one invocation runs one task to completion
 
-The driver is **not** stepwise, and the cascade is **not** optional —
-it is the driver's whole job. One `drive-journal` invocation runs a
-task through its **entire `max_sessions` budget** session-to-session,
-and then drains the rest of the queue, **back-to-back in the same
-turn**. It does **not** hand the turn back between sessions or after a
-single task, and it is **never** one-session-per-loop-fire (that
-anti-pattern stretches a day of work across a day of 30-minute waits).
+The driver is **not** stepwise. One `drive-journal` invocation claims
+**one** task and works it in one session until it is `done`, a real
+blocker needs a human or another persona, an Operator-only question
+parks it, or the human ends the session. Then the drive ends; it does
+not re-sweep for the next task. The next drive does that: the
+[drive timer](drive-timer.md)'s next run, a `/loop`, or a person.
+(Before ADR 0014 a drive cascaded through a task's whole `max_sessions`
+budget and then the rest of the queue in one turn; one task per drive
+gives each task a fresh context and keeps a drive's cost and blast
+radius to one task.)
 
-The session stops only when: the picked task is `done` **and**
-`early_exit=true` (with the default `early_exit=false` it keeps
-iterating through `max_sessions`); a real blocker requires a human or
-another persona; `sessions >= max_sessions` fires; the sweep reports
-nothing actionable; the human ends the session; or you hit the
-**genuine context ceiling**. Short of those, it loops back to the
-sweep and keeps going.
-
-**Context pressure is not a stop reason — compact instead.** Every
-session checkpoints to `progress.md` + `next_action`, so a context
-compaction loses nothing for continuity (re-orient from those after
-one). There is NO configured mid-task compaction (retired 2026-06-11);
-the driver works to the genuine ceiling, then checkpoints and hands
-off — a fresh fire resumes the idle task instantly with fresh
-context. The CLI's own near-limit auto-compact remains as a fallback
-only. (Compaction is safe for *memory* too — provided a
-`kind=task` done-note is assembled from the durable record; see
-[Per-persona memory](#per-persona-memory-the-worklog).)
+**Context pressure is not a stop reason.** The agent compacts the
+context on its own when it fills. After a compaction the driver re-reads
+the task's `status.json` and the tail of `progress.md` -- the durable
+record -- rather than trusting the summary. (Compaction is safe for
+*memory* too — provided a `kind=task` done-note is assembled from the
+durable record; see [Per-persona memory](#per-persona-memory-the-worklog).)
 
 This matters because the subscription model rewards long, productive
-interactive sessions, not many short ones. Splitting work into
-artificial "increments" with a stop-and-yield after each one — or
-stopping after one task when the queue still has work — would burn
-the human's attention budget for no reason and waste the
-resume-from-files dance on work that could have just kept going.
+interactive sessions, not many short ones. Splitting a task into
+artificial "increments" with a stop-and-yield after each one would burn
+the human's attention budget for no reason.
 
-`sessions` counts driver invocations, not steps of work or number of
-cascaded tasks inside a single invocation. `updated_at` is a
-heartbeat refreshed periodically *during* a session so that a wedged
-or crashed session shows up as stale — and so a *fresh* heartbeat
-signals to a *later* invocation that another session owns this task
-right now and should be left alone. The heartbeat doubles as a soft
-lease without an explicit lease field.
+`sessions` counts claims -- one per drive that worked the task -- not
+steps of work. Liveness is not a field the driver maintains: `claim`
+records the session's process as `owner`, and a later sweep checks
+whether it still runs.
 
 ## Per-persona memory (the worklog)
 
@@ -396,11 +381,10 @@ never a missing or mis-attributed one. Note **prose quality** is not
 enforced (code can guarantee a note exists and is correctly attributed,
 not that it is well-written).
 
-**Cascade × compaction caveat.** A task's done note is written **once,
+**Compaction caveat.** A task's done note is written **once,
 at `done`**, so it is the assigned persona's main ingested memory of the
-whole task. Because the cascade-first protocol relies on auto-compaction
-across a long task, the driver must build that note from the **durable
-record** (`progress.md` + `artifacts/`), not from possibly-compacted
+whole task. Because a long task runs through auto-compaction, the driver
+must build that note from the **durable record** (`progress.md` + `artifacts/`), not from possibly-compacted
 in-context memory. (A `step-done` note is unaffected: it is written the
 moment its step ends, before any later compaction.)
 
@@ -412,7 +396,7 @@ moment its step ends, before any later compaction.)
 > `--output` / `journal step-done`). See also
 > [`journal-instant-resume.md`](journal-instant-resume.md) for the
 > idle/busy/crashed classification. The summary below is kept in sync
-> with the shipped protocol (cascade-first redesign, 2026-06-08).
+> with the shipped protocol (one task per drive, ADR 0014).
 
 `OPERATING.md` is the instruction file: a vendor-neutral markdown
 contract that teaches *any* file-reading agent to drive the journal.
@@ -422,16 +406,15 @@ so could a human or another vendor's agent. It specifies:
 - **Where state lives** — the journal path and folder conventions.
 - **How to read state** — the `status.json` schema and what each
   `state` value means.
-- **The decision procedure**, run on every `drive-journal` invocation
-  and looped after each completed task until no actionable tasks
-  remain:
+- **The decision procedure**, run once per `drive-journal`
+  invocation (one task per drive):
   1. **Lazy sweep** of `active/*/status.json` first:
      a. Move any `done` task to `journal/done/` (the *previous*
         invocation may have finished a task without archiving it).
      b. Classify every `in_progress` task via the `session_ref` attach
-        token + heartbeat: **idle** (detached — resumable now),
-        **busy** (attached + heartbeat fresh within `stuck_timeout`),
-        or **crashed** (attached + heartbeat stale).
+        token + the `owner` process: **idle** (detached — resumable
+        now), **busy** (attached, owner process running), or
+        **crashed** (attached, owner process gone).
      c. Print the summary (`pending` / resumable / busy / crashed /
         `blocked` counts) into the session.
      d. **Cheap no-op fast path:** if every `in_progress` task is
@@ -445,53 +428,44 @@ so could a human or another vendor's agent. It specifies:
      a. A **resumable** `in_progress` task → resume it: **idle** (clean
         hand-off — resume **immediately**, no wait) or **crashed**
         (rescue). Read the tail of `progress.md` and continue from
-        `next_action`; prefer the oldest heartbeat among several.
+        `next_action`; prefer the one updated longest ago.
      b. **Else, if a *busy* `in_progress` task exists, do NOT start new
-        work — exit cleanly.** A live session owns it (the soft lease);
+        work — exit cleanly.** A live session owns it;
         let it finish before any `pending` task begins (a later task
         may depend on the one in flight).
      c. **Else, start the oldest `pending` task.**
      Then **claim atomically** with `tigerharness journal claim <id>`
-     (sets `session_ref`, bumps `sessions`, refreshes the heartbeat,
-     compare-and-set). In a Slack-driven drive, pass `--driver
+     (sets `session_ref` and `owner`, bumps `sessions`,
+     compare-and-set; a no-op when this session already holds it; at
+     the `max_sessions` cap it blocks the task instead). In a Slack-driven drive, pass `--driver
      <persona>`. Skip `blocked` tasks; surface them so the human can
      unblock. Skip **retired** tasks (`kind=workflow`, listed apart by
      the sweep): never resumable, never pending, never busy.
   3. Read its `task.md` (PRD) + `next_action` + the tail of
      `progress.md`.
-  4. **Work the task continuously** — do the real work, append to
-     `progress.md`, and refresh `updated_at` as a heartbeat (≥ every
-     ~10 min) as you go. When a step's work belongs in a persona's own
-     memory (another persona's review, say), record it with `journal
-     step-done`. Keep going until **one** of the stop conditions below
-     fires.
+  4. **Work the task continuously** — do the real work and append to
+     `progress.md` as you go. When a step's work belongs in a persona's
+     own memory (another persona's review, say), record it with
+     `journal step-done`. Keep going until **one** of the stop
+     conditions below fires. After a context compaction, re-read
+     `status.json` and the tail of `progress.md` before going on.
   5. On stop, run `tigerharness journal release <id>` to detach (clears
      `session_ref` → the task is **idle** and resumes instantly next
      time). In a drive, pass the same `--driver` you used at claim:
      a clean stop with work left → `--next-action "<note>"`; `done` →
      `--state done --output <work-note.md>` (the assigned persona's work
-     note — built from the durable record, since a long cascade may have
-     compacted earlier sessions; it is the persona's main ingested
-     memory); blocked or `sessions >= max_sessions` → `--state blocked
-     --next-action "<why>"`. `release` refreshes `updated_at`; the `sessions` counter
-     was already bumped at `claim` — do **not** bump it again.
-  6. **Cascade — the hard loop, the driver's whole job.** Immediately
-     loop back to step 1 **in the same turn** and continue: a task you
-     released not-done is now idle (re-claim and keep going); a task you
-     finished yields a different next pick. Run a task's whole
-     `max_sessions` budget and the whole queue back-to-back in one
-     sitting — **never one-session-per-loop-fire**. Don't hand the turn
-     back or write a "drive summary" between sessions.
-- **Stop conditions** — exit the loop in step 4 (for the current task)
-  when **any** of these hold: the task is `done` **and**
-  `early_exit=true` (with the default `early_exit=false`, do **not**
-  stop here — keep iterating through `max_sessions`); a real blocker
-  needs a human or another agent (`blocked`); `sessions >=
-  max_sessions`; or the human ends the session. The cascade (step 6)
-  ends the whole invocation only when the sweep reports nothing
-  actionable, the human ends it, or you hit the genuine **context
-  ceiling** — context pressure itself is **not** a stop reason (rely on
-  auto-compaction; see the cascade rationale above).
+     note — built from the durable record, since a long session may have
+     compacted its early work away; it is the persona's main ingested
+     memory); blocked → `--state blocked --next-action "<why>"`.
+     `release` refreshes `updated_at`; the `sessions` counter was
+     already bumped at `claim` — do **not** bump it again.
+  6. **End the drive.** Do not re-sweep for another task; the next
+     drive picks it.
+- **Stop conditions** — exit the loop in step 4 when **any** of these
+  hold: the task is `done` per its acceptance criteria; a real blocker
+  needs a human or another agent (`blocked`); an Operator-only question
+  (park it as `needs_input`); or the human ends the session. Context
+  pressure is **not** a stop reason (see the rationale above).
 
 The committed `OPERATING.md` is the contract; the driver skill is thin
 sugar that says "read `OPERATING.md` and execute it."
@@ -550,26 +524,25 @@ an upgrade reaches them without clobbering local edits:
 ## The lazy sweep (built into the driver)
 
 Every `drive-journal` invocation begins with a sweep over
-`active/*/status.json` before any task work happens, and is re-run
-between cascaded tasks. **It calls no model and costs nothing beyond
+`active/*/status.json` before any task work happens. **It calls no model and costs nothing beyond
 the routine session.** Responsibilities:
 
 - Move `done` tasks to `journal/done/` to keep `active/` lean.
 - Classify every `in_progress` task via the `session_ref` attach token
-  + heartbeat:
+  + the `owner` process:
   - **idle** (`session_ref` cleared): cleanly detached — resumable
-    **now**, no heartbeat wait.
-  - **busy** (attached + `updated_at` within `stuck_timeout`): a live
-    session owns it right now (the soft lease). Leave it alone.
-  - **crashed** (attached + `updated_at` older than `stuck_timeout`):
-    the owner wedged or went silent. Reclaimable by the next step-2
-    rescue.
+    **now**.
+  - **busy** (attached, owner process running): a live session owns it
+    right now, however long its step takes. Leave it alone.
+  - **crashed** (attached, owner process gone, or no owner recorded):
+    the session exited without releasing. Reclaimable by the next
+    step-2 rescue, at once.
 - List **retired** tasks apart: an older journal's unfinished
   `kind=workflow` tasks, from `active/` or `needs_input/`, whatever
   their state. They are never actionable and never count as busy, so
   they neither start nor block a drive.
 - Summarize what's actionable: e.g. *"2 pending, 1 resumable, 1 busy
-  (owned by a live session), 1 crashed (no heartbeat 40m), 1 blocked
+  (owned by a live session), 1 crashed (its session exited), 1 blocked
   awaiting your review."* The summary lands in the same
   interactive context where you're about to act on it, instead of a
   separate Slack DM from a daemon.
@@ -580,20 +553,21 @@ the routine session.** Responsibilities:
 
 No cron, no systemd unit, no background process. The sweep is plain
 non-AI Python logic invoked at the start of the `drive-journal`
-skill and at every cascade boundary, executing inside the human's
-interactive session.
+skill, executing inside the human's interactive session.
 
 Note the contrast with the retired runner's `stuck_watchdog`: that
 watchdog can **kill** a wedged subprocess because the api backend owns
 one. The subscription backend owns no process — there is nothing to
-kill. Stale handling is purely **advisory**: the sweep names the
-stale task in-session and you decide whether to re-open it or close
-it.
+kill. The sweep only reads whether the claiming process still runs;
+crash handling is **advisory**: the sweep names the crashed task
+in-session, and the next drive rescues it (or you close it).
 
 | Env var | Default | Purpose |
 |---|---|---|
 | `TIGERHARNESS_JOURNAL_DIR` | `<team>/journal/` | Journal root the scaffolder and driver operate on. |
-| `TIGERHARNESS_JOURNAL_STUCK_TIMEOUT` | `1800` (30 min) | Heartbeat age (seconds) past which the sweep classifies an *attached* `in_progress` task as **crashed** (and below which it is **busy**). |
+
+(`TIGERHARNESS_JOURNAL_STUCK_TIMEOUT`, the heartbeat age that meant
+"crashed", went with the heartbeat in ADR 0014.)
 
 ## The work loop
 
@@ -608,15 +582,11 @@ it.
    actionable in-session — and stop cheaply if everything is busy);
    then it picks **one** actionable task — never a *busy* `in_progress`
    task, since that belongs to another active session — and runs it
-   continuously, appending to `progress.md` and bumping the heartbeat
-   in `status.json` as it goes, until a stop condition fires. Then it
-   **cascades** — the hard loop: re-sweep and pick up the next
-   session/task **back-to-back in the same turn**. One invocation
-   drains the whole queue (and each task's whole `max_sessions` budget)
-   in one sitting, never one-session-per-loop-fire; context pressure is
-   handled by compaction, not by handing off.
-4. **Resume if needed.** If the task isn't `done` (you stopped, it
-   blocked, or it hit `max_sessions`), come back later and invoke
+   continuously, appending to `progress.md` as it goes, until a stop
+   condition fires. Then the drive ends: one task per drive. Context
+   pressure is handled by compaction, not by handing off.
+4. **Resume if needed.** If the task isn't `done` (you stopped, or it
+   crashed), come back later (or let the drive timer) invoke
    `drive-journal` again — a fresh session resumes the idle task
    instantly (`journal claim` re-attaches; `next_action` + `progress.md`
    carry the context, so no vendor `--resume` is needed). The next
@@ -631,11 +601,10 @@ run-through, not stop-and-yield. Serial and human-paced — by design.
 
 ### How serial execution is enforced
 
-Serial means **one task at a time**, not one task per invocation.
-The decision procedure picks exactly **one** task at step 2, drives
-it to its stop condition at steps 3–5, and *then* cascades at step 6
-back to step 1 to pick up the next one. Inside an invocation, tasks
-are processed back-to-back, not concurrently.
+Serial means **one task at a time**, and since ADR 0014 also one task
+per invocation. The decision procedure picks exactly **one** task at
+step 2, drives it to its stop condition at steps 3–5, and ends the
+drive at step 6; the next drive picks the next one.
 
 What prevents parallel execution within a single invocation: step 2
 of the procedure picks exactly one task and the driver doesn't move
@@ -651,11 +620,12 @@ task: the **`session_ref` attach token** as a soft lease, enforced by
 `journal claim`. `claim` is an atomic **compare-and-set** on
 `session_ref` — it re-reads and refuses if another session set the
 token first ("busy" / "claim lost"), so two concurrent drivers can't
-both own a task. The sweep classifies an attached + fresh task as
-**busy** (step 2 leaves it alone); a cleanly **idle** (detached) task
-is the one available to resume, and a **crashed** (attached + stale)
-owner is reclaimable. The heartbeat only distinguishes busy from
-crashed — it is no longer the lease itself.
+both own a task. The sweep classifies an attached task whose `owner`
+process still runs as **busy** (step 2 leaves it alone); a cleanly
+**idle** (detached) task is the one available to resume, and a
+**crashed** one (attached, owner process gone) is reclaimable. The
+owner only distinguishes busy from crashed — `session_ref` is the
+lease itself.
 
 The doc deliberately omits an explicit *hard* lock (cut from the MVP):
 `claim`'s compare-and-set already closes the double-owner race for the

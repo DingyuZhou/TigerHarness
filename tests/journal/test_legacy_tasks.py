@@ -169,13 +169,14 @@ class TestReadCommands:
         assert _snapshot(journal.root) == before
 
     def test_a_busy_workflow_does_not_hold_back_new_work(
-        self, journal, capsys,
+        self, journal, capsys, sandbox_proc,
     ):
         """A retired task never counts as busy -- else a workflow a 0.6.2
-        session left attached would block the queue forever."""
+        session left attached would block the queue forever. (0.6.2 never
+        records an owner; give it a live one to prove the point.)"""
         sj = journal.status_json(MID_WALK)
         data = json.loads(sj.read_text(encoding="utf-8"))
-        data["updated_at"] = "2999-01-01T00:00:00Z"  # fresh heartbeat
+        data["owner"] = sandbox_proc.other().to_dict()  # held, and alive
         sj.write_text(json.dumps(data), encoding="utf-8")
         assert _run(journal, "new", "--prd", str(_prd(journal)),
                     "--persona", "Lead") == 0

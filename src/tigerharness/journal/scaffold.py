@@ -43,6 +43,10 @@ log = logging.getLogger("tigerharness.journal.scaffold")
 # (matching neither current nor a prior ship) is left untouched. **When
 # you change OPERATING_MD, append the OLD rendered content's sha256 here.**
 _PRIOR_OPERATING_HASHES = {
+    # 2026-12-08 (4620122, phase 4 C6): the last render with the heartbeat
+    # (stuck_timeout), early_exit and the session cascade, before C7 made
+    # crash detection process-based and a drive one task long.
+    "d62c7edff693ae68d178bc54b058769fc16fdd0c71ea7672d03509af518b422a",
     # 2026-12-08 (cb92c92, phase 4 C5): the last render with the
     # kind=workflow compile / graph-walk / step-append sub-protocols,
     # before C6 removed the workflow compiler.
@@ -142,7 +146,7 @@ _PRIOR_OPERATING_HASHES = {
 # value into _PRIOR_OPERATING_HASHES and roll it. It also gives every future
 # prior a provenance the suite itself pinned while that template was live.
 _CURRENT_OPERATING_HASH = (
-    "d62c7edff693ae68d178bc54b058769fc16fdd0c71ea7672d03509af518b422a"
+    "8b24350c502a85316bd1b6fc16320353124ccbe5c0d6046337efeaa3b6601d4e"
 )
 
 
@@ -227,8 +231,7 @@ def new_task(
     persona: str,
     paths: JournalPaths,
     title: str | None = None,
-    max_sessions: int = 3,
-    early_exit: bool = False,
+    max_sessions: int = 5,
     autonomy: str = "ask",
     slug: str | None = None,
 ) -> ScaffoldResult:
@@ -282,7 +285,6 @@ def new_task(
             title=effective_title,
             persona=persona,
             max_sessions=max_sessions,
-            early_exit=early_exit,
             autonomy=autonomy,
             journal_root=str(paths.root.resolve()),
         )

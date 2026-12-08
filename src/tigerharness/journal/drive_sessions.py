@@ -26,6 +26,10 @@ fails in the safe direction -- a degraded registry causes at worst a
 double-counted driver transcript (a quality regression), never lost or
 mis-attributed persona memory.
 
+ADR 0014 retires this registry with tiger-memory (phase 6), not with the
+heartbeat and the session cascade (phase 4): the transcript adapters
+still read it, so a drive from a Slack thread must still register.
+
 The ``claude_transcript`` adapter keeps its own tiny tolerant reader
 (mirroring how it reads the bridge's ``threads.json`` inline rather than
 importing the bridge), so it stays independent of the journal package at

@@ -45,12 +45,8 @@ from tigerharness.journal.scaffold import (
     resolve_default_persona,
     validate_personas,
 )
-from tigerharness.journal.sweep import (
-    DEFAULT_STUCK_TIMEOUT_SEC,
-    stuck_timeout_from_env,
-    sweep,
-)
-from tigerharness.journal import drive_sessions, worklog
+from tigerharness.journal.sweep import in_progress_class, sweep
+from tigerharness.journal import drive_sessions, owner as _owner, worklog
 from tigerharness.billing import billing_check
 from tigerharness.drive_timer import INSIDE_ENV as DRIVE_UNIT_ENV
 
@@ -174,7 +170,6 @@ def _cmd_new_task(args: argparse.Namespace, paths: JournalPaths) -> int:
             paths=paths,
             title=args.title,
             max_sessions=args.max_sessions,
-            early_exit=args.early_exit,
             autonomy=args.autonomy,
             slug=args.slug,
         )
@@ -295,16 +290,7 @@ def cmd_status(args: argparse.Namespace) -> int:
 def cmd_sweep(args: argparse.Namespace) -> int:
     paths = _paths_from_args(args)
     paths.ensure()
-    try:
-        timeout = (
-            args.stuck_timeout
-            if args.stuck_timeout is not None
-            else stuck_timeout_from_env()
-        )
-    except ValueError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 2
-    result = sweep(paths, stuck_timeout_sec=timeout)
+    result = sweep(paths)
 
     # --driver is recorded, nothing more: the JSON names the persona this
     # drive runs as. It once drove the lane view (ADR 0012), which ADR 0014
@@ -352,7 +338,9 @@ def cmd_sweep(args: argparse.Namespace) -> int:
         print()
         print("Busy (LEAVE ALONE -- a live session owns these):")
         for s in result.in_progress_busy:
-            print(f"  - {s.id}  {s.title}")
+            # Busy means the owner is alive, so it is set.
+            print(f"  - {s.id}  {s.title}  "
+                  f"(held by {_owner.describe(s.owner)})")
     if result.blocked:
         print()
         print("Blocked (need human attention):")
@@ -646,6 +634,7 @@ def cmd_answer(args: argparse.Namespace) -> int:
         return 1
     status.state = State.IN_PROGRESS
     status.session_ref = None  # detach -> idle, resumable immediately
+    status.owner = None
     status.next_action = (
         args.note if args.note
         else "Operator answered -- read questions.md and continue"
@@ -668,12 +657,21 @@ def cmd_claim(args: argparse.Namespace) -> int:
     """Atomically claim a task for this session (the pickup).
 
     Claimable = ``pending`` (start), or ``in_progress`` that is *idle*
-    (detached) or *crashed* (attached but heartbeat stale). A *busy*
-    task (attached + fresh) is refused -- a live session owns it.
+    (detached) or *crashed* (the process that claimed it is gone). A
+    *busy* task -- its owner process is alive -- is refused, unless that
+    owner is this session: claiming a task you already hold changes
+    nothing and succeeds, so a drive that lost track (after a context
+    compaction, say) can simply claim again.
 
-    On success: set ``session_ref`` to a fresh token, flip to
-    ``in_progress``, bump ``sessions``, refresh ``updated_at``, write
-    atomically, then re-read and confirm our token won (compare-and-set).
+    Each real claim is one attempt: ``sessions`` counts them, and a task
+    that has had ``max_sessions`` claims without finishing is moved to
+    ``blocked`` instead of claimed again.
+
+    On success: set ``session_ref`` to a fresh token, record this
+    session's process as ``owner`` (:mod:`tigerharness.journal.owner`),
+    flip to ``in_progress``, bump ``sessions``, refresh ``updated_at``,
+    write atomically, then re-read and confirm our token won
+    (compare-and-set).
     """
     # Billing guard -- runs FIRST, before any status read or mutation, so a
     # refused claim provably changes nothing. Inside the drive timer's unit
@@ -710,73 +708,76 @@ def cmd_claim(args: argparse.Namespace) -> int:
                     args.task_id, status.kind)
         print(f"error: {_retired_refusal(status, 'claim')}", file=sys.stderr)
         return 1
-    try:
-        timeout = (args.stuck_timeout if args.stuck_timeout is not None
-                   else stuck_timeout_from_env())
-    except ValueError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 2
 
     if status.state in (State.DONE, State.BLOCKED):
         log.warning("claim refused: %s is %s", args.task_id, status.state.value)
         print(f"error: task is {status.state.value}; not claimable",
               file=sys.stderr)
         return 1
+    me = _owner.current_owner()
+    # Why this pickup, for the driver's thin worklog entry (written only
+    # with --driver).
+    claim_reason = "new"
     if status.state is State.IN_PROGRESS:
-        try:
-            klass = status.in_progress_class(stuck_timeout_sec=timeout)
-        except JournalModelError as exc:  # pragma: no cover -- unreachable:
-            # in_progress_class only raises for a non-in_progress state,
-            # which this branch has already excluded.
-            print(f"error: {exc}", file=sys.stderr)
-            return 2
+        klass = in_progress_class(status)
         if klass == "busy":
-            log.warning("claim refused: %s busy (live session holds the lease)", args.task_id)
+            if status.owner == me:
+                # Already ours: not a new attempt, so nothing changes.
+                log.info("claim: %s already held by this session", status.id)
+                _print_claim(args, status, already_held=True)
+                return 0
+            log.warning("claim refused: %s busy (held by live %s)",
+                        args.task_id, _owner.describe(status.owner))
             print(
-                f"error: task is busy -- a live session owns it "
-                f"(session_ref={status.session_ref!r}). Not claimable.",
+                f"error: task is busy -- a live session holds it "
+                f"({_owner.describe(status.owner)}, session_ref="
+                f"{status.session_ref!r}). Not claimable while that process "
+                f"runs; `tigerharness journal release {status.id}` detaches "
+                f"it by hand.",
                 file=sys.stderr,
             )
             return 1
-        # idle or crashed -> claimable (resume / rescue)
+        claim_reason = "resume" if klass == "idle" else "rescue"
 
-    # Classify the pickup for the driver's thin worklog entry (only used
-    # when --driver is given). Captured BEFORE the state mutation below.
-    # DONE/BLOCKED already returned, so the state is PENDING or
-    # IN_PROGRESS (idle/crashed); the ternary short-circuits so ``klass``
-    # is only read when it is defined.
-    claim_reason = (
-        "new" if status.state is State.PENDING
-        else ("resume" if klass == "idle" else "rescue")
-    )
-
-    # Budget guard: a task already at its session cap must not be run
-    # past it. A crash/clean-stop that left an at-cap task in_progress
-    # (instead of blocked) could otherwise be re-claimed forever, and the
-    # driver's `sessions >= max_sessions` stop would overshoot a one-off
-    # bump. Self-heal: mark it blocked (so it stops surfacing as
-    # actionable) and refuse the claim.
+    # Attempt cap: each claim is one drive at the task, so a task that has
+    # been claimed max_sessions times without finishing is not working out
+    # and needs a person. Block it (so it stops surfacing as actionable)
+    # and refuse.
     if status.sessions >= status.max_sessions:
         status.state = State.BLOCKED
         status.session_ref = None
+        status.owner = None
         status.next_action = (
-            f"hit session cap ({status.sessions}/{status.max_sessions}); "
-            f"re-scaffold with a higher --max-sessions, or close it with "
-            f"`journal abort` (there is no raise-cap CLI for an existing "
-            f"task)"
+            f"blocked at the claim cap: {status.sessions} drives claimed it "
+            f"and none finished it (max_sessions={status.max_sessions}). "
+            f"Read progress.md for what keeps stopping it, then re-scaffold "
+            f"with a higher --max-sessions, or close it with `journal abort` "
+            f"(there is no raise-cap CLI for an existing task)"
         )
         status.updated_at = _utcnow_iso()
         _write_status_atomic(paths, status)
+        log.warning("claim refused: %s hit the claim cap (%d/%d); blocked",
+                    status.id, status.sessions, status.max_sessions)
         print(
-            f"error: task at session cap "
-            f"({status.sessions}/{status.max_sessions}); marked blocked.",
+            f"error: task {status.id} has been claimed {status.sessions} "
+            f"times without finishing (max_sessions={status.max_sessions}); "
+            f"marked blocked.",
             file=sys.stderr,
         )
         return 1
 
+    if me is None:
+        log.warning("claim: %s gets no owner (no readable /proc)", status.id)
+        print(
+            "warning: could not identify this session's process (no "
+            "readable /proc); other drives will see this task as crashed "
+            "and may take it over.",
+            file=sys.stderr,
+        )
     token = secrets.token_hex(8)
     status.state = State.IN_PROGRESS
     status.session_ref = token
+    status.owner = me
     status.sessions += 1
     status.updated_at = _utcnow_iso()
     _write_status_atomic(paths, status)
@@ -834,23 +835,36 @@ def cmd_claim(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
 
+    log.info("claimed %s session_ref=%s sessions=%d/%d kind=%s",
+             status.id, token, status.sessions, status.max_sessions,
+             status.kind)
+    _print_claim(args, status, already_held=False)
+    return 0
+
+
+def _print_claim(args: argparse.Namespace, status: Status, *,
+                 already_held: bool) -> None:
+    """Report a successful claim, fresh or one this session already held."""
     if getattr(args, "format", "text") == "json":
         print(json.dumps({
             "task_id": status.id,
-            "session_ref": token,
+            "session_ref": status.session_ref,
             "sessions": status.sessions,
             "max_sessions": status.max_sessions,
             "kind": status.kind,
+            "owner": status.owner.to_dict() if status.owner else None,
+            "already_held": already_held,
         }, indent=2))
+        return
+    if already_held:
+        print(f"Already held by this session: {status.id} (nothing changed)")
     else:
-        log.info("claimed %s session_ref=%s sessions=%d/%d kind=%s",
-                 status.id, token, status.sessions, status.max_sessions,
-                 status.kind.value if hasattr(status.kind, "value") else status.kind)
         print(f"Claimed {status.id}")
-        print(f"  session_ref: {token}")
-        print(f"  sessions:    {status.sessions}/{status.max_sessions}")
-        print(f"  kind:        {status.kind}")
-    return 0
+    print(f"  session_ref: {status.session_ref}")
+    print(f"  sessions:    {status.sessions}/{status.max_sessions}")
+    print(f"  kind:        {status.kind}")
+    held_by = _owner.describe(status.owner) if status.owner else "unknown"
+    print(f"  owner:       {held_by}")
 
 
 def _origin_thread_line(task_dir: Path) -> str | None:
@@ -884,8 +898,8 @@ def _origin_thread_line(task_dir: Path) -> str | None:
 def cmd_release(args: argparse.Namespace) -> int:
     """Release this session's hold on a task (the hand-off / stop).
 
-    Clears ``session_ref`` (detach) so the next session can resume the
-    task **immediately** -- no heartbeat wait. Sets the exit ``--state``
+    Clears ``session_ref`` and ``owner`` (detach) so the next session can
+    resume the task **immediately**. Sets the exit ``--state``
     (default ``in_progress`` = clean stop; ``done`` / ``blocked`` for
     terminal stops) and optional ``--next-action``, then refreshes
     ``updated_at``.
@@ -958,6 +972,7 @@ def cmd_release(args: argparse.Namespace) -> int:
 
     status.state = new_state
     status.session_ref = None  # detach -> instantly resumable if still in_progress
+    status.owner = None
     if args.next_action is not None:
         status.next_action = args.next_action
     status.updated_at = _utcnow_iso()
@@ -1042,7 +1057,7 @@ def cmd_step_done(args: argparse.Namespace) -> int:
     assigned persona, or under ``--persona`` when another persona did the
     step (an independent review, say). The note is the ticket: a missing
     or empty ``--output`` refuses. Nothing else moves -- no state change,
-    no heartbeat, no hand-off; the task stays claimed by this session.
+    no hand-off; the task stays claimed by this session.
 
     Refuses a retired ``kind=workflow`` task, a task this session does not
     hold (``--session-ref``), and a task that is not ``in_progress`` (the
@@ -1171,7 +1186,10 @@ def cmd_abort(args: argparse.Namespace) -> int:
     is the way out -- from ``active/`` or the ``needs_input/`` tray. The
     task folder moves whole, so ``worklog/``, ``artifacts/`` and a
     workflow's ``compile/`` stay there for inspection. Refuses a task that
-    is already ``done``.
+    is already ``done``, and a task a live session holds (*busy*) unless
+    the caller is that session: closing it under a running session would
+    leave that session working on a task that is gone. ``release``
+    detaches one by hand first.
     """
     paths = _paths_from_args(args)
     task_id = args.task_id
@@ -1203,6 +1221,19 @@ def cmd_abort(args: argparse.Namespace) -> int:
         print(f"error: task {status.id} is already done; nothing to abort",
               file=sys.stderr)
         return 1
+    if (status.state is State.IN_PROGRESS
+            and in_progress_class(status) == "busy"
+            and status.owner != _owner.current_owner()):
+        log.warning("abort refused: %s held by live %s", status.id,
+                    _owner.describe(status.owner))
+        print(
+            f"error: task {status.id} is held by a live session "
+            f"({_owner.describe(status.owner)}); refusing to abort it under "
+            f"that session. Let it finish or stop it, or detach it with "
+            f"`tigerharness journal release {status.id}`, then abort.",
+            file=sys.stderr,
+        )
+        return 1
     if (paths.done / status.id).exists():
         # Checked before the write: a refused abort changes nothing,
         # rather than leaving a done task stranded in its tray.
@@ -1220,6 +1251,7 @@ def cmd_abort(args: argparse.Namespace) -> int:
     )
     status.state = State.DONE
     status.session_ref = None
+    status.owner = None
     status.updated_at = _utcnow_iso()
     _write_atomic(task_dir / "status.json", status.to_json())
     try:
@@ -1290,16 +1322,10 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     n.add_argument(
-        "--max-sessions", type=int, default=3,
-        help="Soft ceiling on drive-journal invocations. Default 3.",
-    )
-    n.add_argument(
-        "--early-exit", action="store_true", default=False,
+        "--max-sessions", type=int, default=5,
         help=(
-            "Allow the driver to stop early once the task is done per "
-            "acceptance criteria. Default off -> run the full "
-            "max_sessions budget (N iterations = exactly N). Mirrors the "
-            "retired runner's --early-exit."
+            "How many drives may claim the task before it is marked "
+            "blocked for a person to look at. Default 5."
         ),
     )
     n.add_argument(
@@ -1328,19 +1354,12 @@ def build_parser() -> argparse.ArgumentParser:
         "sweep",
         help=(
             "Run the lazy sweep: archive done tasks, classify "
-            "in_progress as idle/busy/crashed, summarise. Side-effecting."
+            "in_progress as idle/busy/crashed (busy: the claiming process "
+            "still runs), summarise. Side-effecting."
         ),
     )
     sw.add_argument(
         "--format", choices=["text", "json"], default="text",
-    )
-    sw.add_argument(
-        "--stuck-timeout", type=int, default=None,
-        help=(
-            f"Heartbeat age past which an in_progress task is stale. "
-            f"Default reads $TIGERHARNESS_JOURNAL_STUCK_TIMEOUT or "
-            f"{DEFAULT_STUCK_TIMEOUT_SEC}."
-        ),
     )
     sw.add_argument(
         "--driver", default=None,
@@ -1380,19 +1399,14 @@ def build_parser() -> argparse.ArgumentParser:
         "claim",
         help=(
             "Atomically claim a task for this session (the pickup): set "
-            "session_ref, flip to in_progress, bump sessions. Resumes an "
-            "idle/crashed task or starts a pending one; refuses a busy one."
+            "session_ref and owner, flip to in_progress, bump sessions. "
+            "Resumes an idle/crashed task or starts a pending one; refuses "
+            "one a live session holds (a no-op when that is this session); "
+            "blocks one at its max_sessions cap."
         ),
     )
     cl.add_argument("task_id")
     cl.add_argument("--format", choices=["text", "json"], default="text")
-    cl.add_argument(
-        "--stuck-timeout", type=int, default=None,
-        help=(
-            "Heartbeat age past which an attached task counts as crashed "
-            "(and thus claimable). Defaults like sweep's."
-        ),
-    )
     cl.add_argument(
         "--driver", default=None,
         help=(
@@ -1533,7 +1547,8 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Close a task without finishing it: mark it done with a "
             "postmortem note and move it to done/. Any kind, from active/ "
-            "or needs_input/."
+            "or needs_input/. Refuses one a live session holds (release "
+            "it first)."
         ),
     )
     ab.add_argument("task_id")

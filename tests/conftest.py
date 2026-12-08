@@ -137,12 +137,12 @@ BRIDGE_FEATURE_ENV_VARS = (
 )
 
 #: Numeric/level knobs whose ambient value changes observable behaviour
-#: without relocating anything. ``TIGERHARNESS_JOURNAL_STUCK_TIMEOUT`` is
-#: the sweep's busy-vs-crashed boundary (``journal/sweep.py``), i.e. the
-#: classification a drive acts on; ``TIGERHARNESS_LOG_LEVEL`` reconfigures
-#: the root logger, which ``caplog`` assertions sit on top of.
+#: without relocating anything. ``TIGERHARNESS_LOG_LEVEL`` reconfigures
+#: the root logger, which ``caplog`` assertions sit on top of. (The
+#: sweep's busy-vs-crashed knob, ``TIGERHARNESS_JOURNAL_STUCK_TIMEOUT``,
+#: went with the heartbeat: liveness is the claiming process now, which
+#: the ``sandbox_proc`` fixture below fakes.)
 TUNING_ENV_VARS = (
-    "TIGERHARNESS_JOURNAL_STUCK_TIMEOUT",
     "TIGERHARNESS_LOG_LEVEL",
 )
 
@@ -339,3 +339,25 @@ def sandbox_claude_home(
     home = tmp_path_factory.mktemp("claude-home")
     monkeypatch.setattr(billing, "_default_home", lambda: home)
     return home
+
+
+@pytest.fixture(autouse=True)
+def sandbox_proc(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory,
+) -> "FakeProc":
+    """Autouse: journal claim ownership (``journal.owner``) reads a fake
+    ``/proc``, never the real one. The real tree depends on who runs the
+    suite -- a Claude Code session, a CI runner, a container where pytest
+    is pid 1 -- so a claim's owner, and whether a task reads as busy,
+    would too. In the fake tree this test process's parent is a live
+    ``claude`` session (``sandbox_proc.me``), so a claim the test makes
+    records it and reads as busy; a test adds other processes, or kills
+    them, through the returned :class:`~tests.journal.fakeproc.FakeProc`.
+    """
+    from tests.journal.fakeproc import FakeProc
+    from tigerharness.journal import owner
+
+    fake = FakeProc(tmp_path_factory.mktemp("proc"))
+    fake.me()
+    monkeypatch.setattr(owner, "PROC_ROOT", fake.root)
+    return fake

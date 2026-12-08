@@ -33,9 +33,16 @@ def journal_task(tmp_path: Path) -> tuple[Path, str]:
     return jdir, task_id
 
 
-def test_family_i_gate_refusal_claim_busy(journal_task, caplog) -> None:
+def test_family_i_gate_refusal_claim_busy(
+    journal_task, caplog, sandbox_proc, monkeypatch,
+) -> None:
+    from tigerharness.journal import owner
+
     jdir, task_id = journal_task
     assert journal_main(["--journal-dir", str(jdir), "claim", task_id]) == 0
+    # A second session tries for it while the first still runs.
+    other = sandbox_proc.other()
+    monkeypatch.setattr(owner, "current_owner", lambda **_: other)
     with caplog.at_level(logging.WARNING, "tigerharness.journal.cli"):
         rc = journal_main(["--journal-dir", str(jdir), "claim", task_id])
     assert rc != 0

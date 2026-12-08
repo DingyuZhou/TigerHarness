@@ -92,7 +92,7 @@ class JournalPaths:
         (from ``active/``) via ``journal release --state needs_input``
         and back (to ``active/``) via ``journal answer``. Living in a
         separate tray keeps parked tasks out of the active queue --- the
-        cascade physically cannot pick them up --- and makes them visible
+        driver physically cannot pick them up --- and makes them visible
         at a glance (``ls journal/needs_input/``) even with Slack off. See
         ``docs/journal-operator-questions.md``."""
         return self.root / "needs_input"

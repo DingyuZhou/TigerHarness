@@ -177,7 +177,7 @@ drill-down friendly, trivial to write atomically per turn.
   `--persona` (resolved through the roster, aliases included; a name
   off the roster is refused), and appends one line to `progress.md`. It
   refuses a missing or empty `--output`, and changes no state: no
-  heartbeat, no hand-off. It takes no `--driver`. Use it when a step's
+  hand-off. It takes no `--driver`. Use it when a step's
   work belongs in a persona's own memory, such as another persona's
   independent review.
 
@@ -332,9 +332,9 @@ real requirements are Phase 0 (the persona has a store) and the
   attribution, not richness.
 - **Done note × compaction:** a task's done note is written **once, at
   `done`**, and is the assigned persona's main ingested memory of the
-  task (`progress.md` is never ingested). Under the cascade-first drive
-  protocol a long task may auto-compact across many sessions before that
-  note is written, so the driver must build it from the **durable
+  task (`progress.md` is never ingested). A long task may auto-compact,
+  more than once, before that note is written, so the driver must build
+  it from the **durable
   record** (`progress.md` + `artifacts/`), not from possibly-compacted
   in-context memory. (A `step-done` note is unaffected: it is written the
   moment its step ends.) The canonical `OPERATING.md` and the

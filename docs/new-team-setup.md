@@ -251,7 +251,7 @@ symptom #1 in one sentence. `_CURRENT_SKILL_HASHES` is the manifest; it ships
 
 | Skill | What it is for |
 |---|---|
-| `drive-journal` | the driver — claim a task, work it, cascade the queue (Stage 7) |
+| `drive-journal` | the driver — claim one task, work it, release it (Stage 7) |
 | `journal-new` | schedule a task into the queue (Stage 7) |
 | `sweep-memory` | run the team-wide memory sweep (Stage 8) |
 | `slack-notify` | send a proactive Slack message or file (Stage 4) |
@@ -794,13 +794,15 @@ prefer.
 uv run tigerharness journal new --kind task --persona <Persona> --prd <brief.md>
 ```
 
-Other `new` flags: `--title`, `--slug`, `--max-sessions`, `--early-exit`,
-`--autonomy` (`ask` | `judgement`). `--kind` accepts only `task`: multi-persona
-workflow tasks (`--kind workflow`, compiled from a `workflow/<playbook>.md`
-playbook) were removed by ADR 0014, and nothing reads `workflow/` or
-`configs/workflow.yaml` any more. A step another persona does inside a task
-(an independent review, say) goes into that persona's memory through
-`journal step-done --persona` during the drive.
+Other `new` flags: `--title`, `--slug`, `--max-sessions` (how many drives may
+claim the task before it is blocked; default 5), `--autonomy` (`ask` |
+`judgement`). `--early-exit` was removed with the session cascade (ADR
+0014). `--kind` accepts only `task`: multi-persona workflow tasks (`--kind
+workflow`, compiled from a `workflow/<playbook>.md` playbook) were removed by
+ADR 0014, and nothing reads `workflow/` or `configs/workflow.yaml` any more.
+A step another persona does inside a task (an independent review, say) goes
+into that persona's memory through `journal step-done --persona` during the
+drive.
 
 From Slack, a big ask is queued with the same `journal new --kind task` (the
 journal-new skill's "Stay lean" section). `journal defer`, `journal
@@ -828,7 +830,7 @@ three each that used to be listed here:
 
 | Verb | Flags |
 |---|---|
-| `claim` | `--format`, `--stuck-timeout`, `--driver`, `--drive-thread` |
+| `claim` | `--format`, `--driver`, `--drive-thread` |
 | `release` | `--session-ref`, `--driver`, `--state`, `--output`, `--next-action`, `--question` |
 | `step-done` | `--task`, `--step`, `--output`, `--persona`, `--verdict`, `--session-ref`, `--format` |
 | `abort` | `--reason` |
@@ -848,9 +850,11 @@ It no longer decides which work a drive may take. The drive lanes of ADR 0012
 were removed by ADR 0014: any session takes any task, and the session's own
 vendor does the work.
 
-The sweep's heartbeat staleness threshold is
-`TIGERHARNESS_JOURNAL_STUCK_TIMEOUT`, defaulting to
-`DEFAULT_STUCK_TIMEOUT_SEC` = 1800 seconds (30 minutes).
+There is no staleness threshold to tune. `claim` records the session's
+process as the task's owner, and the sweep calls an attached task busy while
+that process runs and crashed once it is gone
+([journal-instant-resume.md](journal-instant-resume.md)).
+`TIGERHARNESS_JOURNAL_STUCK_TIMEOUT` was removed with the heartbeat.
 
 **Verify** — scaffold a real first task, then confirm the queue sees it:
 
@@ -1150,7 +1154,6 @@ do not set it by hand.
 | `SSL_CERT_FILE` | `notify.py` | **required for `notify`** on hosts needing an explicit CA |
 | `TIGERHARNESS_SLACK_ENV` | `notify.py` | **required** when `.env` is not in the default location |
 | `TIGERHARNESS_JOURNAL_DIR` | `journal/paths.py` | optional; pins the journal root |
-| `TIGERHARNESS_JOURNAL_STUCK_TIMEOUT` | `journal/sweep.py` | optional; default 1800s |
 | `TIGER_MEMORY_CONFIG` | `tiger_memory/config.py` | optional; else pass `--config` |
 | `TIGERHARNESS_LOG_LEVEL` | `_logging.py` | optional; CLIs only — the bridge daemon ignores it |
 | `TIGERHARNESS_IDLE_COMPACT` | `idle_compact.py` | optional; opt-in, read from the **lane** |

@@ -1,8 +1,8 @@
 """The lazy sweep: classify ``active/`` and surface a summary.
 
-Called by the ``drive-journal`` skill at the start of every invocation
-and at every cascade boundary. It is **non-AI** -- plain Python -- and
-side-effecting only in two precise ways:
+Called by the ``drive-journal`` skill at the start of every drive, and
+read-only by ``journal due`` for the drive timer. It is **non-AI** --
+plain Python -- and side-effecting only in two precise ways:
 
 1. Archive any task whose ``state`` is ``done`` (move ``active/<id>``
    to ``done/<id>``).
@@ -10,62 +10,59 @@ side-effecting only in two precise ways:
    up next.
 
 It classifies each ``in_progress`` task as **idle** (detached --
-``session_ref`` cleared), **busy** (attached + heartbeat fresh within
-the stuck-timeout), or **crashed** (attached + heartbeat stale). A task
+``session_ref`` cleared), **busy** (attached, and the process that
+claimed it is still running), or **crashed** (attached, and that process
+is gone -- or the claim predates ADR 0014 and names no process). A task
 of a kind this version no longer runs (``kind=workflow``, ADR 0014) is
 filed as **retired** whatever its state, short of ``done``.
 That's it. The sweep does NOT mutate ``status.json``; the
 classification is advisory. The driver may then pick up a **crashed**
-task as a rescue (and at that point the driver bumps ``sessions`` and
-``updated_at`` as it would for any pickup).
+task as a rescue (``journal claim`` records the new owner).
 
-The default heartbeat threshold is 1800 seconds (30 min), overridable
-via ``TIGERHARNESS_JOURNAL_STUCK_TIMEOUT``.
+Liveness is a fact about a process, not a timeout: see
+:mod:`tigerharness.journal.owner`.
 """
 
 from __future__ import annotations
 
 import logging
 
-import os
-import time
-from datetime import datetime, timezone
 from pathlib import Path
 from dataclasses import dataclass, field
 
+from tigerharness.journal import owner as _owner
 from tigerharness.journal.models import (
     JournalModelError,
     State,
     Status,
-    _utcnow_iso,
 )
 from tigerharness.journal.paths import JournalPaths
 
 log = logging.getLogger("tigerharness.journal.sweep")
 
 
-DEFAULT_STUCK_TIMEOUT_SEC = 1800
+def in_progress_class(status: Status, *, proc_root: Path | None = None) -> str:
+    """Classify an ``in_progress`` task:
 
+    - ``"idle"``    -- detached (``session_ref`` is None): cleanly handed
+      off, answered, or never claimed. Resumable **immediately**.
+    - ``"busy"``    -- attached, and its owner process is alive: a live
+      session holds it. Do not touch.
+    - ``"crashed"`` -- attached, and its owner is gone, or there is no
+      owner to check (a claim made before ADR 0014, or on a host without
+      ``/proc``). Resumable (rescue).
 
-def stuck_timeout_from_env() -> int:
-    """Resolve the heartbeat-stale threshold from the env, falling back
-    to ``DEFAULT_STUCK_TIMEOUT_SEC``. Invalid / non-int values raise so
-    the operator notices a typo rather than silently getting the default."""
-    raw = os.environ.get("TIGERHARNESS_JOURNAL_STUCK_TIMEOUT", "").strip()
-    if not raw:
-        return DEFAULT_STUCK_TIMEOUT_SEC
-    try:
-        value = int(raw)
-    except ValueError as exc:
-        raise ValueError(
-            f"TIGERHARNESS_JOURNAL_STUCK_TIMEOUT must be an integer; "
-            f"got {raw!r}"
-        ) from exc
-    if value < 1:
-        raise ValueError(
-            f"TIGERHARNESS_JOURNAL_STUCK_TIMEOUT must be >= 1; got {value}"
+    Raises ``JournalModelError`` on any other state (the caller gates on
+    ``state``)."""
+    if status.state is not State.IN_PROGRESS:
+        raise JournalModelError(
+            f"in_progress_class called on state={status.state.value!r}"
         )
-    return value
+    if status.session_ref is None:
+        return "idle"
+    if status.owner is not None and _owner.is_alive(status.owner, proc_root):
+        return "busy"
+    return "crashed"
 
 
 @dataclass
@@ -89,11 +86,11 @@ class SweepResult:
     - ``pending``: not-yet-started tasks.
     - ``in_progress_idle``: ``in_progress`` with no session attached
       (``session_ref is None``) -- cleanly handed off, resumable
-      **immediately** (no heartbeat wait). The instant-resume class.
-    - ``in_progress_busy``: ``in_progress`` + a session attached + a
-      fresh heartbeat -- a live session owns it; do not touch.
-    - ``in_progress_crashed``: ``in_progress`` + a session attached + a
-      *stale* heartbeat -- the owner went silent; reclaimable (rescue).
+      **immediately**. The instant-resume class.
+    - ``in_progress_busy``: ``in_progress`` + a session attached whose
+      owner process is alive -- a live session owns it; do not touch.
+    - ``in_progress_crashed``: ``in_progress`` + a session attached whose
+      owner is gone (or unrecorded) -- reclaimable (rescue).
     - ``blocked``: needs human attention.
     - ``needs_input``: parked tasks awaiting an Operator answer. These
       live in the ``needs_input/`` tray (not ``active/``), so they are
@@ -133,7 +130,7 @@ class SweepResult:
 
         1. **Resume** an in-flight task -- ``in_progress_idle`` (cleanly
            handed off) or ``in_progress_crashed`` (rescue) -- sorted by
-           *oldest* heartbeat so the most-abandoned wedge goes first.
+           *oldest* ``updated_at`` so the longest-untouched goes first.
         2. Only if nothing is in progress at all, **start** a ``pending``
            task.
 
@@ -156,8 +153,7 @@ class SweepResult:
 
     def to_summary(self) -> str:
         """Human-readable one-line summary string. Used as the in-session
-        line the driver surfaces to the human at the top of each
-        invocation and between cascaded tasks."""
+        line the driver surfaces to the human at the top of each drive."""
         parts = [
             f"{len(self.pending)} pending",
             f"{len(self.in_progress_idle)} resumable",
@@ -175,62 +171,11 @@ class SweepResult:
         return "Journal: " + ", ".join(parts) + "."
 
 
-def newest_mtime_age_seconds(task_dir: Path, *, now_epoch: float) -> float:
-    """Seconds since the most recently modified file under ``task_dir``.
-
-    A second, independent liveness signal. ``status.updated_at`` moves only
-    when something remembers to write it; file mtimes move whenever the
-    session actually does anything -- a worklog note, a plan revision, an
-    artifact. A working session that has not refreshed its heartbeat is
-    still visibly working on disk.
-
-    Safe as a liveness signal precisely because :func:`sweep` performs no
-    writes into an ``in_progress`` task's directory (see its docstring).
-    Were that to change, a dead task would look alive forever and could
-    never be reclaimed -- so that "no other writes" guarantee is
-    load-bearing here, not incidental.
-
-    Returns ``inf`` when the directory is missing, empty, or unreadable, so
-    a task with no evidence degrades to "no liveness signal" and the caller
-    falls back to the heartbeat rather than being pinned alive.
-    """
-    newest = 0.0
-    try:
-        for p in task_dir.rglob("*"):
-            try:
-                if p.is_file():
-                    newest = max(newest, p.stat().st_mtime)
-            except OSError:  # pragma: no cover - racing file removal
-                continue
-    except OSError:  # pragma: no cover - unreadable task dir
-        return float("inf")
-    if newest <= 0.0:
-        return float("inf")
-    return max(0.0, now_epoch - newest)
-
-
-def _epoch_from_iso(ts: str) -> float:
-    """``ts`` as a POSIX timestamp, or the real clock if unparseable.
-
-    Tests inject a frozen ``now`` so heartbeat ages are deterministic; the
-    mtime comparison has to share that clock, or a frozen-clock test would
-    read every fixture file as wildly stale (or wildly fresh).
-    """
-    try:
-        parsed = datetime.fromisoformat(ts.replace("Z", "+00:00"))
-    except ValueError:  # pragma: no cover - Status parsing guards this
-        return time.time()
-    if parsed.tzinfo is None:  # pragma: no cover - _utcnow_iso is aware
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.timestamp()
-
-
 def sweep(
     paths: JournalPaths,
     *,
-    stuck_timeout_sec: int | None = None,
-    now: str | None = None,
     read_only: bool = False,
+    proc_root: Path | None = None,
 ) -> SweepResult:
     """Run one sweep over ``paths.active`` and return the classification.
 
@@ -239,20 +184,11 @@ def sweep(
     because it runs every few minutes from a systemd timer and must stay
     a pure check.
 
-    Side effects: archives any ``state=done`` task. **No other writes** --
-    and that is a contract now, not a convenience. Crash classification
-    consults file mtimes under the task directory as a liveness signal
-    (:func:`newest_mtime_age_seconds`), so a sweep that touched an
-    ``in_progress`` task would keep refreshing its own evidence and no dead
-    task could ever be reclaimed. Do not add writes here.
+    Side effects: archives any ``state=done`` task. No other writes.
 
-    ``now`` is injected for tests so heartbeat ages are deterministic;
-    in production it defaults to UTC now via ``_utcnow_iso``.
+    ``proc_root`` is the ``/proc`` owners are checked against (a fake
+    tree in tests; see :func:`in_progress_class`).
     """
-    timeout = stuck_timeout_sec if stuck_timeout_sec is not None \
-        else stuck_timeout_from_env()
-    ts_now = now or _utcnow_iso()
-
     result = SweepResult()
 
     for task_id in paths.list_active_ids():
@@ -317,56 +253,13 @@ def sweep(
             continue
 
         # state is IN_PROGRESS by elimination (the enum has 4 values).
-        # Classify by the attach signal (session_ref) + heartbeat:
-        #   idle    = detached -> resumable now (no heartbeat read)
-        #   busy    = attached + fresh -> a live session owns it
-        #   crashed = attached + stale -> owner went silent, reclaimable
-        # Wrap the heartbeat read because a malformed ``updated_at``
-        # should flag just *this* task as malformed -- never abort the
-        # classification of the others. (Idle short-circuits before any
-        # heartbeat read, so a detached task with a bad timestamp is
-        # still resumable.)
-        try:
-            klass = status.in_progress_class(
-                stuck_timeout_sec=timeout, now=ts_now,
-            )
-        except JournalModelError as exc:
-            result.malformed.append(MalformedEntry(
-                task_id=task_id,
-                error=f"heartbeat unreadable: {exc}",
-            ))
-            continue
-        if klass == "crashed":
-            # Second opinion before declaring a death. A long step can run
-            # well past the timeout without refreshing the heartbeat, and
-            # calling that "crashed" invites a rescue drive to fight the
-            # session that is still working -- which is how an overloaded
-            # box gets a pile-up. Recent writes in the task dir are proof
-            # of life, so treat it as busy and wait one more sweep.
-            # Only crashed is re-judged: `idle` means *detached*, which is
-            # resumable by design and has nothing to do with liveness.
-            age = newest_mtime_age_seconds(
-                paths.active / task_id, now_epoch=_epoch_from_iso(ts_now),
-            )
-            if age <= timeout:
-                log.info(
-                    "sweep: %s heartbeat stale but files touched %.0fs ago "
-                    "-- alive, not crashed", task_id, age,
-                )
-                klass = "busy"
+        klass = in_progress_class(status, proc_root=proc_root)
         log.info("sweep: %s classified %s", task_id, klass)
-        if klass == "idle":
-            result.in_progress_idle.append(status)
-        elif klass == "busy":
-            result.in_progress_busy.append(status)
-        elif klass == "crashed":
-            result.in_progress_crashed.append(status)
-        else:  # pragma: no cover -- in_progress_class is exhaustive
-            # (idle/busy/crashed); this only fails loud if a future or
-            # typo'd value appears, instead of silently mis-bucketing.
-            raise JournalModelError(
-                f"unexpected in_progress_class {klass!r} for task {task_id!r}"
-            )
+        {
+            "idle": result.in_progress_idle,
+            "busy": result.in_progress_busy,
+            "crashed": result.in_progress_crashed,
+        }[klass].append(status)
 
     # Scan the needs_input/ tray (parked tasks awaiting an Operator
     # answer). They are out of the active queue -- surfaced for

@@ -993,8 +993,13 @@ def test_report_gate_billing_unchecked(tmp_path: Path) -> None:
 
 
 def test_report_gate_journal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tigerharness.journal import due
+
+    def _unreadable(*a: object, **k: object) -> None:
+        raise PermissionError("journal/active")
+
     team = _team(tmp_path)
-    monkeypatch.setenv("TIGERHARNESS_JOURNAL_STUCK_TIMEOUT", "soon")
+    monkeypatch.setattr(due, "sweep", _unreadable)
     slack = FakeSlack()
     res = dt.report(team, env=_gate_failed(), notifier=lambda: slack)
     assert "(gate:journal)" in res.messages[0]

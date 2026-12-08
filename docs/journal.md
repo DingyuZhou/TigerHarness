@@ -31,11 +31,12 @@ Runs agent work through an **interactive** agent session (Claude Code
 or Codex, per the driver persona's vendor) so the
 work counts against a monthly subscription instead of token-billed
 API usage. Durable state lives on disk in a `journal/` folder; a
-human-triggered skill drains the queue continuously per session.
+skill, started by a person or the drive timer, works one task per
+session.
 
 See [`subscription-backend.md`](subscription-backend.md) for the full
-design (push-vs-pull rationale, soft-lease semantics, cascade
-behaviour, OPERATING.md protocol).
+design (push-vs-pull rationale, the claim lease, one task per drive,
+OPERATING.md protocol).
 
 ## Architecture
 
@@ -53,15 +54,15 @@ journal/ (passive file-based state machine)         <-- source of truth
 Driver (`drive-journal` skill, interactive session)
   1. Lazy sweep of active/ (no AI, no cron, no daemon)
        - archive done/ tasks
-       - classify in_progress as idle/busy/crashed via the `session_ref` attach signal (heartbeat is crash-only; see docs/journal-instant-resume.md); "crashed" additionally requires a task dir nobody has written to inside the timeout, so a live worker with a lagging heartbeat is not mistaken for a corpse
+       - classify in_progress as idle/busy/crashed via the `session_ref` attach signal and whether the claiming process (`owner`) still runs; see docs/journal-instant-resume.md
        - summarise actionable counts in-session
        - cheap no-op fast path: if all in_progress are busy and nothing is idle/crashed/pending, stop immediately (a frequent loop is meant to no-op here)
-  2. Pick ONE actionable task (finish-before-start: resumable in_progress first; a busy task defers a pending one), run it through its WHOLE max_sessions budget, session-to-session
-       - reads OPERATING.md; claims via `journal claim` (in a drive: `--driver <persona>`)
+  2. Pick ONE actionable task (finish-before-start: resumable in_progress first; a busy task defers a pending one) and work it until done / blocked / needs input
+       - reads OPERATING.md; claims via `journal claim` (in a drive: `--driver <persona>`), which records this session's process as the owner
        - appends progress.md as it goes
-       - updates status.json (state, heartbeat, sessions, next_action)
-  3. Cascade (the hard loop): re-sweep and pick the next back-to-back in the SAME turn; one drive drains the whole queue, never one-session-per-loop-fire
-       - context pressure is not a stop reason: rely on auto-compaction and re-orient from progress.md; hand off only at the true context ceiling
+       - updates status.json through claim / release (state, owner, sessions, next_action)
+       - context pressure is not a stop reason: the agent compacts on its own; afterwards re-read status.json and progress.md
+  3. End the drive: one task per drive; the next drive (drive timer, /loop, a person) picks the next task
 ```
 
 ## Folder layout
@@ -110,7 +111,12 @@ Task-id format: `<YYYYMMDD>-<HHmmSS>-<slug>-<uuid8>`.
 | Env var | Default | Purpose |
 |---|---|---|
 | `TIGERHARNESS_JOURNAL_DIR` | resolver (below) | Override the journal root. |
-| `TIGERHARNESS_JOURNAL_STUCK_TIMEOUT` | `1800` (30 min) | Heartbeat age past which an *attached* `in_progress` task (`session_ref` set) is treated as **crashed** and reclaimable — but only if the task directory has *also* gone untouched for that long, so a live worker with a lagging heartbeat is not reclaimed out from under itself. A detached task is **idle**/resumable regardless of age — the heartbeat is crash-detection only. |
+
+There is no crash timeout: an attached task is busy while the process
+that claimed it runs and crashed once it is gone
+([journal-instant-resume.md](journal-instant-resume.md)).
+`TIGERHARNESS_JOURNAL_STUCK_TIMEOUT` and `sweep`/`claim
+--stuck-timeout` went with the heartbeat in ADR 0014.
 
 Journal root resolution priority:
 
@@ -193,15 +199,13 @@ scaffolder less typey:
 # Scaffold a new task from a PRD (kind=task -- single persona).
 # --persona is optional when the team's personas.yaml declares
 # `default_persona:` (see "Team-level defaults" above).
-# --max-sessions defaults to 3.
-# --early-exit (default off) lets the driver stop the moment the task
-# is done; with it off, the driver runs the full --max-sessions budget
-# ("N iterations = exactly N").
+# --max-sessions caps the claims: a drive works one task until it is
+# done, blocked or needs input, and a task still unfinished after that
+# many drives is moved to blocked. Default 5.
 tigerharness journal new \
     --prd brief.md \
     --persona Mitsui \
-    --max-sessions 5 \
-    --early-exit
+    --max-sessions 8
 
 # Quick read-only inspect (no archives, no flags).
 tigerharness journal list           # table format, with a KIND column
@@ -213,7 +217,6 @@ tigerharness journal status <task-id>
 # its first action, but you can also run it ad-hoc.
 tigerharness journal sweep
 tigerharness journal sweep --format json
-tigerharness journal sweep --stuck-timeout 600
 
 # Read-only "would a drive claim a task now?" check, the drive timer's
 # gate: exit 0 work is due, 10 nothing is, 255 the journal is unreadable
@@ -224,6 +227,9 @@ tigerharness journal due --format json
 # --driver names the persona this drive runs as: claim writes its "I
 # drove this" worklog trace and release's done gate files the work note.
 # Any session takes any task, whatever vendor the owner persona runs on.
+# claim records this session's process as the task's owner; it refuses a
+# task another live session holds, succeeds without change on one this
+# session already holds, and blocks one at its max_sessions cap.
 tigerharness journal claim <task-id> --driver Ayako
 # Inside the drive timer's unit (TIGERHARNESS_DRIVE_UNIT set), claim also
 # refuses with exit 2, changing nothing, when a session would bill the API.
@@ -232,15 +238,16 @@ tigerharness journal claim <task-id> --driver Ayako
 # --output becomes a worklog entry filed under the assigned persona, or
 # under --persona when another persona did the step, such as an
 # independent review (a roster name or alias; anything else is refused).
-# Appends one progress.md line and changes no state: no heartbeat, no
-# hand-off. No --driver flag.
+# Appends one progress.md line and changes no state: no hand-off.
+# No --driver flag.
 tigerharness journal step-done --task <id> --step review \
     --output note.md --persona Akagi --verdict pass
 
 # Close a task without finishing it, any kind, from active/ or
-# needs_input/: state done, session_ref cleared, a postmortem
+# needs_input/: state done, session_ref and owner cleared, a postmortem
 # next_action, and the whole folder moved to done/. Refuses a task
-# that is already done.
+# that is already done, and one another live session holds (release
+# it first).
 tigerharness journal abort <task-id> --reason "superseded"
 ```
 
@@ -321,8 +328,8 @@ on subsequent runs — once you've edited it, it's yours.
 ## Non-goals
 
 - **Parallelism.** A single human drives serially. Concurrent drivers
-  are explicitly out of scope. The heartbeat acts as a soft lease;
-  see [`subscription-backend.md` — "How serial execution is
+  are explicitly out of scope. The `session_ref` attach token plus the
+  claiming process (`owner`) act as the lease; see [`subscription-backend.md` — "How serial execution is
   enforced"](subscription-backend.md) for the race-window discussion.
 - **Replacing the api backend.** The legacy api-backed runners were
   removed outright ([ADR 0003](adr/0003-remove-legacy-runners.md)); the

@@ -13,6 +13,7 @@ from tigerharness.journal.models import (
     State,
     Status,
 )
+from tigerharness.journal.owner import Owner
 
 
 # ---------------------------------------------------------------------------
@@ -29,7 +30,8 @@ class TestStatusNew:
         )
         assert s.state is State.PENDING
         assert s.sessions == 0
-        assert s.max_sessions == 3  # default
+        assert s.max_sessions == 5  # default
+        assert s.owner is None
         assert s.created_at == s.updated_at == "2026-06-02T08:00:00Z"
         assert s.session_ref is None
         assert s.next_action == ""
@@ -204,7 +206,7 @@ class TestLegacyKeys:
     def test_legacy_keys_are_the_removed_fields(self):
         assert _LEGACY_KEYS == {
             "compile_pending", "compile_phase", "playbook_name",
-            "schedule_def", "schedule_due",
+            "schedule_def", "schedule_due", "early_exit",
         }
 
     @pytest.mark.parametrize("key", sorted(_LEGACY_KEYS))
@@ -288,162 +290,59 @@ class TestRetiredWorkflow:
 
 
 # ---------------------------------------------------------------------------
-# heartbeat / staleness classification
+# owner -- the process holding a claim
 # ---------------------------------------------------------------------------
 
-class TestHeartbeat:
-    def _in_progress(self, updated_at: str) -> Status:
-        s = Status(
-            id="x", title="t", kind="task", state=State.IN_PROGRESS,
-            persona="P", sessions=1, max_sessions=5,
-            created_at="2026-06-02T08:00:00Z",
-            updated_at=updated_at,
-        )
-        return s
-
-    def test_age_in_seconds(self):
-        s = self._in_progress("2026-06-02T08:00:00Z")
-        age = s.heartbeat_age_seconds(now="2026-06-02T08:10:00Z")
-        assert age == pytest.approx(600.0)
-
-    def test_age_clamped_to_zero_on_future_timestamp(self):
-        """Hand-edited timestamp 'into the future' should not yield a
-        negative age that would silently flip the stale/fresh check."""
-        s = self._in_progress("2099-12-31T23:59:00Z")
-        age = s.heartbeat_age_seconds(now="2026-06-02T08:00:00Z")
-        assert age == 0.0
-
-    def test_age_accepts_plus0000_form(self):
-        """A status.json that was hand-edited with the explicit +00:00
-        suffix must still parse (we always emit the Z form, but the
-        reader is liberal)."""
-        s = self._in_progress("2026-06-02T08:00:00+00:00")
-        age = s.heartbeat_age_seconds(now="2026-06-02T08:10:00Z")
-        assert age == pytest.approx(600.0)
-
-    def test_age_malformed_raises(self):
-        s = self._in_progress("not-a-timestamp")
-        with pytest.raises(JournalModelError):
-            s.heartbeat_age_seconds(now="2026-06-02T08:00:00Z")
-
-    def test_naive_timestamp_raises_journal_error_not_typeerror(self):
-        """Regression for the critique workflow's HIGH finding: a
-        hand-edited naive timestamp (no Z, no +00:00) must surface as
-        ``JournalModelError`` rather than as the silent ``TypeError``
-        from aware-vs-naive subtraction. The sweep's malformed-entry
-        handling depends on this."""
-        s = self._in_progress("2026-06-02T08:00:00")  # naive: no tz
-        with pytest.raises(JournalModelError) as exc:
-            s.heartbeat_age_seconds(now="2026-06-02T08:10:00Z")
-        # The error message names the offending timestamp.
-        assert "2026-06-02T08:00:00" in str(exc.value)
-
-    def test_is_stale_only_for_in_progress(self):
-        s = Status(
-            id="x", title="t", kind="task", state=State.PENDING,
-            persona="P", sessions=0, max_sessions=5,
-            created_at="2000-01-01T00:00:00Z",
-            updated_at="2000-01-01T00:00:00Z",
-        )
-        # Pending tasks are NEVER stale regardless of heartbeat age.
-        assert s.is_stale(stuck_timeout_sec=10, now="2099-01-01T00:00:00Z") is False
-
-    def test_is_stale_true_when_old(self):
-        s = self._in_progress("2026-06-02T08:00:00Z")
-        assert s.is_stale(
-            stuck_timeout_sec=300, now="2026-06-02T08:10:00Z",
-        ) is True
-
-    def test_is_stale_false_when_fresh(self):
-        s = self._in_progress("2026-06-02T08:00:00Z")
-        assert s.is_stale(
-            stuck_timeout_sec=3600, now="2026-06-02T08:10:00Z",
-        ) is False
-
-    def test_is_fresh_in_progress_inverse(self):
-        s = self._in_progress("2026-06-02T08:00:00Z")
-        assert s.is_fresh_in_progress(
-            stuck_timeout_sec=3600, now="2026-06-02T08:10:00Z",
-        ) is True
-        assert s.is_fresh_in_progress(
-            stuck_timeout_sec=300, now="2026-06-02T08:10:00Z",
-        ) is False
-
-    def test_is_fresh_false_for_non_in_progress(self):
-        s = Status(
-            id="x", title="t", kind="task", state=State.DONE,
-            persona="P", sessions=0, max_sessions=5,
-            created_at="2026-06-02T08:00:00Z",
-            updated_at="2026-06-02T08:00:00Z",
-        )
-        assert s.is_fresh_in_progress(
-            stuck_timeout_sec=3600, now="2026-06-02T08:01:00Z",
-        ) is False
-
-    def test_heartbeat_age_default_now_uses_utcnow(self, monkeypatch):
-        from tigerharness.journal import models as m
-        monkeypatch.setattr(m, "_utcnow_iso", lambda: "2026-06-02T09:00:00Z")
-        s = self._in_progress("2026-06-02T08:00:00Z")
-        assert s.heartbeat_age_seconds() == pytest.approx(3600.0)
+OWNER = Owner(pid=4242, starttime=700, boot_id="b00t")
 
 
-class TestInProgressClass:
-    """in_progress_class() -- idle / busy / crashed via session_ref."""
+class TestOwnerField:
+    def test_round_trips(self):
+        s = Status.new(id="x", title="t", persona="P")
+        s.owner = OWNER
+        out = s.to_dict()
+        assert out["owner"] == {"pid": 4242, "starttime": 700,
+                                "boot_id": "b00t"}
+        assert Status.from_json(s.to_json()) == s
 
-    def _ip(self, *, session_ref, updated_at):
-        return Status(
-            id="x", title="t", kind="task", persona="P",
-            state=State.IN_PROGRESS, sessions=1, max_sessions=5,
-            created_at="2026-06-02T08:00:00Z", updated_at=updated_at,
-            session_ref=session_ref,
-        )
-
-    def test_idle_when_detached_regardless_of_heartbeat(self):
-        # Detached + a very old heartbeat is still idle: the heartbeat is
-        # not even read when no session is attached.
-        s = self._ip(session_ref=None, updated_at="2026-06-01T08:00:00Z")
-        assert s.in_progress_class(
-            stuck_timeout_sec=300, now="2026-06-02T08:10:00Z",
-        ) == "idle"
-
-    def test_busy_when_attached_and_fresh(self):
-        s = self._ip(session_ref="tok", updated_at="2026-06-02T08:08:00Z")
-        assert s.in_progress_class(
-            stuck_timeout_sec=300, now="2026-06-02T08:10:00Z",
-        ) == "busy"
-
-    def test_crashed_when_attached_and_stale(self):
-        s = self._ip(session_ref="tok", updated_at="2026-06-01T08:00:00Z")
-        assert s.in_progress_class(
-            stuck_timeout_sec=300, now="2026-06-02T08:10:00Z",
-        ) == "crashed"
-
-    def test_raises_on_non_in_progress(self):
-        s = Status(
-            id="x", title="t", kind="task", persona="P",
-            state=State.PENDING, sessions=0, max_sessions=5,
-            created_at="2026-06-02T08:00:00Z",
-            updated_at="2026-06-02T08:00:00Z",
-        )
-        with pytest.raises(JournalModelError):
-            s.in_progress_class(stuck_timeout_sec=300)
-
-
-class TestEarlyExit:
-    """early_exit -- run-all-N (default) vs stop-when-done (opt-in)."""
-
-    def test_default_off(self):
-        assert Status.new(id="x", title="t", persona="P").early_exit is False
-
-    def test_settable_and_round_trips(self):
-        s = Status.new(id="x", title="t", persona="P", early_exit=True)
-        assert s.early_exit is True
-        assert Status.from_json(s.to_json()).early_exit is True
-
-    def test_legacy_status_without_field_defaults_off(self):
+    def test_none_is_left_out_of_the_file(self):
+        """So a task nobody holds still loads in tigerharness 0.6.2, which
+        rejects keys it does not know."""
         d = Status.new(id="x", title="t", persona="P").to_dict()
-        d.pop("early_exit")
-        assert Status.from_dict(d).early_exit is False
+        assert "owner" not in d
+        d["owner"] = None
+        assert Status.from_dict(d).owner is None
+
+    @pytest.mark.parametrize("bad", [
+        "4242",
+        {"pid": 4242, "starttime": 700},
+        {"pid": 4242, "starttime": 700, "boot_id": "b", "comm": "claude"},
+        {"pid": "4242", "starttime": 700, "boot_id": "b"},
+        {"pid": True, "starttime": 700, "boot_id": "b"},
+        {"pid": 0, "starttime": 700, "boot_id": "b"},
+        {"pid": 4242, "starttime": -1, "boot_id": "b"},
+        {"pid": 4242, "starttime": 7.5, "boot_id": "b"},
+        {"pid": 4242, "starttime": 700, "boot_id": " "},
+        {"pid": 4242, "starttime": 700, "boot_id": 1},
+    ])
+    def test_a_bad_owner_is_a_model_error(self, bad):
+        d = Status.new(id="x", title="t", persona="P").to_dict()
+        d["owner"] = bad
+        with pytest.raises(JournalModelError, match="owner"):
+            Status.from_dict(d)
+
+
+class TestEarlyExitIsLegacy:
+    """early_exit switched the session cascade (ADR 0014 removed it): an
+    old file's value loads and is dropped."""
+
+    @pytest.mark.parametrize("value", [True, False])
+    def test_loads_and_is_dropped(self, value):
+        d = Status.new(id="x", title="t", persona="P").to_dict()
+        d["early_exit"] = value
+        s = Status.from_dict(d)
+        assert "early_exit" not in s.to_dict()
+        assert not hasattr(s, "early_exit")
 
 
 class TestAutonomy:
@@ -479,16 +378,15 @@ class TestLegacySessionRef:
     idle (resumable now), not stay stuck."""
 
     def test_missing_session_ref_loads_none_and_classifies_idle(self):
+        from tigerharness.journal.sweep import in_progress_class
+
         d = Status.new(id="x", title="t", persona="P").to_dict()
         d.pop("session_ref")
         d["state"] = "in_progress"
         d["sessions"] = 1
         s = Status.from_dict(d)
         assert s.session_ref is None
-        # idle short-circuits before any heartbeat read (even a stale clock).
-        assert s.in_progress_class(
-            stuck_timeout_sec=300, now="2099-01-01T00:00:00Z",
-        ) == "idle"
+        assert in_progress_class(s) == "idle"
 
 
 class TestLegacyScheduleStamps:
