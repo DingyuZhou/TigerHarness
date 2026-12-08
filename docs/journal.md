@@ -334,7 +334,6 @@ tigerharness journal status <task-id>
 tigerharness journal sweep
 tigerharness journal sweep --format json
 tigerharness journal sweep --stuck-timeout 600
-tigerharness journal sweep --driver Ayako   # lane view: [mine] / not yours
 
 # Read-only "would a drive claim a task now?" check, the drive timer's
 # gate: exit 0 work is due, 10 nothing is, 255 the journal is unreadable
@@ -342,12 +341,10 @@ tigerharness journal sweep --driver Ayako   # lane view: [mine] / not yours
 tigerharness journal due
 tigerharness journal due --format json
 
-# Drive lanes (ADR 0012): with --driver, claim and step-done refuse work
-# whose owner persona runs on another vendor/model lane (exit 3, nothing
-# changed); --any-lane is the deliberate override. step-done --driver
-# prints a `handoff:` line when the NEXT step belongs to another lane.
+# --driver names the persona this drive runs as: claim writes its "I
+# drove this" worklog trace and release's done gate files the work note.
+# Any session takes any task, whatever vendor the owner persona runs on.
 tigerharness journal claim <task-id> --driver Ayako
-tigerharness journal claim <task-id> --driver Ayako --any-lane
 # Inside the drive timer's unit (TIGERHARNESS_DRIVE_UNIT set), claim also
 # refuses with exit 2, changing nothing, when a session would bill the API.
 tigerharness journal step-done --task <id> --step <id> --verdict APPROVE \
@@ -358,33 +355,6 @@ The driver is **skill-only by design**: there is no
 `tigerharness journal drive` CLI. A drive is an agent session running the
 `drive-journal` skill, either one you start or the
 [drive timer](drive-timer.md)'s `claude -p`.
-
-## Drive lanes (which vendor does the work)
-
-A **lane** is one vendor + model, what `tigerharness.vendors` resolves a
-persona to from `configs/personas.yaml`. Every unit of journal work has
-an owner persona -- a task's assigned persona; a workflow's captain
-while it compiles, then the persona of the step the walk is at; a
-deferred entry's persona -- and a drive with `--driver` may only take
-work whose owner is on its own lane:
-
-- `sweep --driver <p>` marks each actionable item `[mine]` or "not yours"
-  (JSON: `actionable_mine`, `actionable_other_lane`, `deferred_mine`,
-  `lanes`).
-- `claim --driver <p>` refuses another lane's work with exit code 3
-  before any mutation (1 stays busy / claim lost; 2 is a malformed
-  vendor or the [billing guard](drive-timer.md#billing-guard));
-  `--any-lane` overrides deliberately. The sweep's **lane
-  verdict** (`lane_verdict` in JSON: `mine` / `other-lanes` / `idle`)
-  tells a drive whether to pick, to end without the idle-maintenance
-  tail because only other lanes have work, or that the queue is idle.
-- `step-done --driver <p>` refuses a step whose persona is on another lane
-  (exit 3, no note written) and prints a `handoff:` cue when the *next*
-  step is -- the drive then releases the task so a drive on that lane
-  claims it.
-
-Queue ordering is unchanged ("finish before you start" holds across
-lanes). A one-vendor team has one lane and sees no difference. Design: [adr/0012](adr/0012-drive-lanes.md).
 
 ## Scheduled (recurring) tasks -- DEPRECATED
 

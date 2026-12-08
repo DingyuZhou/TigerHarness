@@ -766,15 +766,6 @@ that runs the `drive-journal` skill. It replaced the autodrive daemon
 ([ADR 0014](adr/0014-slim-harness-for-a-strong-model.md)). This stage covers
 setup only; [drive-timer.md](drive-timer.md) is the full reference.
 
-> **"Lane" changes meaning here, and this is the only warning you get.** Every
-> use of *lane* **before** this point in the document — the at-a-glance path at
-> the top, Stage 0's note on the `memory` extra, Stage 1's and Stage 2's
-> `configs/slack-bridge.yaml` mentions, and all of Stages 4 and 5 — means a
-> **Slack bridge lane**: one team served by the one bridge process. From here to
-> the end of Stage 7, *lane* means a **drive lane**: one vendor+model combination
-> that personas run on (ADR 0012). The two are unrelated. Stage 7's `--driver`
-> section is where drive lanes matter.
-
 It is **off by default**. Install it deliberately:
 
 ```bash
@@ -919,50 +910,24 @@ larger than the two or three each that used to be listed here:
 
 | Verb | Flags |
 |---|---|
-| `claim` | `--format`, `--stuck-timeout`, `--driver`, `--drive-thread`, `--any-lane` |
+| `claim` | `--format`, `--stuck-timeout`, `--driver`, `--drive-thread` |
 | `release` | `--session-ref`, `--driver`, `--state`, `--output`, `--next-action`, `--question` |
-| `step-done` | `--task`, `--step`, `--verdict`, `--output`, `--driver`, `--any-lane` |
+| `step-done` | `--task`, `--step`, `--verdict`, `--output`, `--session-ref`, `--driver`, `--format` |
 
-#### `--driver` is the drive's LANE IDENTITY, not just a memory label
+#### `--driver` is the drive's memory label
 
-`--driver` does attribute work to a persona's memory store — but since ADR 0012
-it also decides **which work this drive is allowed to touch**. Omit it and you
-switch the lane gate off entirely: the source says so in as many words, *"No
-`--driver` = no lane identity = no gate"* (`journal/cli.py:1207`;
-`lanes.py:169`).
+`--driver <P>` names the persona the drive runs as. On `claim` it writes that
+persona's thin "I drove this" worklog entry and, with
+`TIGERHARNESS_SLACK_THREAD_TS` set, registers the drive's Slack thread so
+tiger-memory does not also ingest the drive transcript. On `release` it turns
+on the completion gate: marking a `kind=task` done then needs `--output`, the
+assigned persona's work note. `sweep` and `step-done` accept it and only echo
+it in `--format json`.
 
-What `--driver` turns on:
-
-- **`sweep --driver <P>` grows a lane view.** Each actionable item and inbox
-  entry is marked `  [mine]` or
-  `  [lane <k> -- not yours; owner <o or 'team default'>]` (`_lane_suffix`,
-  `journal/cli.py:853-858`), under a header naming your driver and lane, and
-  followed by a **lane verdict** (`:767-769`). The verdict is one of three
-  (`_lane_verdict`, `:829-850`): `mine` — pick one; `other-lanes` — nothing is
-  yours, **end the drive without the idle-maintenance tail**, because the other
-  lanes' own drives will take the rest; `idle` — nothing actionable anywhere.
-  `--format json` adds `driver`, `driver_lane`, `lanes`, `actionable_mine`,
-  `actionable_other_lane`, `deferred_lanes`, `deferred_mine` and
-  `lane_verdict` (`:750-762`).
-- **`claim --driver` refuses another lane's work with exit 3**
-  (`journal/cli.py:1203-1221`, helper `_refuse_if_other_lane` `:861-881`),
-  read-only, nothing written. A **malformed `vendor:`** in `personas.yaml` is a
-  different failure: **exit 2** (`:872-873`), so a typo there never quietly
-  starts work on the other vendor.
-- **`step-done --driver` applies the same gate, also exit 3**
-  (`journal/cli.py:1658-1662`) — a step note must never be recorded as work
-  done on the wrong vendor. And when the **next** step belongs to another lane
-  it prints a `handoff:` line (`:1717-1733`, printed `:1761-1767`, JSON key
-  `handoff` `:1744`) telling you to release the task so a drive on that lane
-  picks it up. It is advisory and fail-soft — the walk has already advanced.
-- **`--any-lane` is the deliberate override, and it exists on exactly those two
-  verbs** — `claim` (`:2322`) and `step-done` (`:2459`) — and nowhere else.
-
-Ownership is resolved in `journal/lanes.py`: `work_owner` (`:132-152`) for a
-task, `step_owner` (`:127-129`) for a compiled step, `deferred_owner`
-(`:176-185`) for an inbox entry, `lane_of` (`:93-98`) for a persona's lane, and
-`lane_check` (`:155-173`) for the comparison. A single-vendor team has one lane
-and never notices any of this.
+It no longer decides which work a drive may take. The drive lanes of ADR 0012
+(the sweep's `[mine]` view, `claim` exit 3, `--any-lane`, the `handoff:` cue)
+were removed by ADR 0014: any session takes any task, and the session's own
+vendor does the work.
 
 The sweep's heartbeat staleness threshold is
 `TIGERHARNESS_JOURNAL_STUCK_TIMEOUT`, defaulting to
@@ -1178,7 +1143,7 @@ Run all **nine** from the team root. Every one of them can fail.
 | 3 | Bridge replies | DM the bot from an allowlisted account | a reply in thread |
 | 4 | **Ops-log armed** | grep the bridge log for `heartbeats ARMED` | the ARMED line naming your channel |
 | 5 | **Drive timer known** | `tigerharness drive-timer status --team-dir .` | `settings:`, `timer:` and `last drive:` lines, the timer `active` with a `next` time (Stage 6) |
-| 6 | **Queue reachable** | `tigerharness journal list` (or `sweep --driver <P>` inside a drive) | counts matching what you scaffolded; with `--driver`, a lane verdict and `[mine]` markers |
+| 6 | **Queue reachable** | `tigerharness journal list` (or `sweep` inside a drive) | counts matching what you scaffolded |
 | 7 | Memory healthy | `tiger-memory ... check` | exit status 0 (**not** `doctor` — see Stage 8) |
 | 8 | **Compile roles resolve** | `tigerharness journal validate-personas .` | exit 0 + `ok: ... has all of [...]` — and if it fails, the fix is `configs/workflow.yaml`, not renaming people (Stage 7) |
 | 9 | **Vendor CLI present** | `grep -E '^default_vendor\|^default_model' configs/personas.yaml` then `command -v claude` / `command -v codex` | the CLI named by your `default_vendor` resolves to a path |
@@ -1216,8 +1181,7 @@ its `vendor:` never took effect, or pyyaml is missing (Stage 0).
 > queue that is yours, running `sweep` is fine and gives you the richer output.
 > Once the team is working it is not a check you want to repeat casually, so the
 > row names `tigerharness journal list`, which reads the same trays and changes
-> nothing. Inside an actual drive, `sweep --driver <Persona>` is the right form
-> — it is the only way to see the lane view and verdict (Stage 7).
+> nothing. Inside an actual drive, `sweep` is the right form.
 
 ### Appendix — environment variable inventory
 

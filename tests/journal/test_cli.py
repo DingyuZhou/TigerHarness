@@ -2289,11 +2289,12 @@ class TestClaimBillingGuard:
 
 
 # ---------------------------------------------------------------------------
-# Drive lanes (ADR 0012): sweep --driver, the claim/step-done lane gate,
-# the handoff cue
+# --driver after the drive lanes were removed (ADR 0014): it still names the
+# persona whose memory a claim/release attributes, and is only recorded by
+# sweep and step-done. No verb gates work on the owner persona's vendor.
 # ---------------------------------------------------------------------------
 
-_LANE_ROSTER = """\
+_MIXED_ROSTER = """\
 default_persona: Ayako
 default_vendor: claude
 personas:
@@ -2305,11 +2306,11 @@ personas:
 """
 
 
-class TestLanes:
+class TestDriverWithoutLanes:
     @pytest.fixture
     def team(self, tmp_path):
         (tmp_path / "configs").mkdir()
-        (tmp_path / "configs" / "personas.yaml").write_text(_LANE_ROSTER)
+        (tmp_path / "configs" / "personas.yaml").write_text(_MIXED_ROSTER)
         return tmp_path
 
     def _task(self, journal_dir, task_id, persona):
@@ -2320,110 +2321,80 @@ class TestLanes:
         paths.status_json(task_id).write_text(st.to_json())
         return paths
 
-    def test_sweep_driver_lane_view_text(self, team, journal_dir, capsys):
-        from tigerharness.journal.deferred import defer_entry
-        paths = self._task(journal_dir, "t-ayako", "Ayako")
+    def test_sweep_records_the_driver_and_nothing_else(
+        self, team, journal_dir, capsys,
+    ):
+        self._task(journal_dir, "t-ayako", "Ayako")
         self._task(journal_dir, "t-rukawa", "Rukawa")
-        defer_entry(paths, title="d", team="T", payload_text="p", kind="task", persona="Rukawa")
-        rc = main(["--journal-dir", str(journal_dir), "sweep", "--driver", "Ayako"])
+        rc = main(["--journal-dir", str(journal_dir), "sweep",
+                   "--driver", "Ayako", "--format", "json"])
         assert rc == 0
-        out = capsys.readouterr().out
-        assert "Lane view for driver Ayako (lane claude)." in out
-        assert "t-ayako  [pending]  T t-ayako  [mine]" in out
-        assert "t-rukawa  [pending]  T t-rukawa  [lane chatgpt/gpt-6-astra -- not yours; owner Rukawa]" in out
-        assert "-- not yours; owner Rukawa]" in out.split("Deferred inbox")[1]
-
-    def test_sweep_driver_lane_view_json(self, team, journal_dir, capsys):
-        from tigerharness.journal.deferred import defer_entry
-        paths = self._task(journal_dir, "t-ayako", "Ayako")
-        self._task(journal_dir, "t-rukawa", "Rukawa")
-        mine = defer_entry(paths, title="d", team="T", payload_text="p", kind="task", persona="Akagi")
-        rc = main(["--journal-dir", str(journal_dir), "sweep", "--driver", "Rukawa", "--format", "json"])
-        assert rc == 0
-        data = json.loads(capsys.readouterr().out)
-        assert data["driver"] == "Rukawa" and data["driver_lane"] == "chatgpt/gpt-6-astra"
-        assert data["actionable_mine"] == ["t-rukawa"]
-        assert data["actionable_other_lane"] == ["t-ayako"]
-        assert data["lanes"]["t-ayako"] == {"owner": "Ayako", "lane": "claude", "mine": False}
-        assert data["deferred_lanes"][mine.id]["mine"] is False
-        assert data["deferred_mine"] == []
-
-    def test_sweep_without_driver_is_unchanged(self, team, journal_dir, capsys):
-        self._task(journal_dir, "t-rukawa", "Rukawa")
+        with_driver = json.loads(capsys.readouterr().out)
+        assert with_driver.pop("driver") == "Ayako"
+        assert with_driver["actionable"] == ["t-ayako", "t-rukawa"]
         rc = main(["--journal-dir", str(journal_dir), "sweep", "--format", "json"])
         assert rc == 0
-        data = json.loads(capsys.readouterr().out)
-        assert "lanes" not in data and "driver" not in data
-        rc = main(["--journal-dir", str(journal_dir), "sweep"])
-        out = capsys.readouterr().out
-        assert "Lane view" not in out and "[mine]" not in out
-
-    def test_sweep_driver_malformed_vendor_is_exit_2(self, team, journal_dir, capsys):
-        (team / "configs" / "personas.yaml").write_text("personas:\n  - name: Ayako\n    vendor: gemini\n")
-        self._task(journal_dir, "t1", "Ayako")
+        assert json.loads(capsys.readouterr().out) == with_driver
         rc = main(["--journal-dir", str(journal_dir), "sweep", "--driver", "Ayako"])
-        assert rc == 2
-        assert "unknown model vendor 'gemini'" in capsys.readouterr().err
+        out = capsys.readouterr().out
+        assert "t-rukawa  [pending]  T t-rukawa\n" in out
+        assert "lane" not in out.lower() and "[mine]" not in out
 
-    def test_claim_refuses_another_lane_and_changes_nothing(self, team, journal_dir, capsys):
-        paths = self._task(journal_dir, "t-rukawa", "Rukawa")
-        rc = main(["--journal-dir", str(journal_dir), "claim", "t-rukawa", "--driver", "Ayako"])
-        assert rc == 3
-        err = capsys.readouterr().err
-        assert "lane mismatch: t-rukawa belongs to Rukawa on lane chatgpt/gpt-6-astra" in err
-        st = Status.from_json(paths.status_json("t-rukawa").read_text())
-        assert st.state is State.PENDING and st.sessions == 0 and st.session_ref is None
-
-    def test_claim_any_lane_overrides_and_reports_driver_lane(self, team, journal_dir, capsys):
-        self._task(journal_dir, "t-rukawa", "Rukawa")
-        rc = main([
-            "--journal-dir", str(journal_dir), "claim", "t-rukawa",
-            "--driver", "Ayako", "--any-lane", "--format", "json",
-        ])
-        assert rc == 0
-        assert json.loads(capsys.readouterr().out)["lane"] == "claude"
-
-    def test_claim_own_lane_reports_it(self, team, journal_dir, capsys):
-        self._task(journal_dir, "t-rukawa", "Rukawa")
-        rc = main([
-            "--journal-dir", str(journal_dir), "claim", "t-rukawa",
-            "--driver", "Rukawa", "--format", "json",
-        ])
-        assert rc == 0
-        assert json.loads(capsys.readouterr().out)["lane"] == "chatgpt/gpt-6-astra"
-
-    def test_claim_without_driver_has_no_gate(self, team, journal_dir, capsys):
-        self._task(journal_dir, "t-rukawa", "Rukawa")
-        rc = main(["--journal-dir", str(journal_dir), "claim", "t-rukawa", "--format", "json"])
-        assert rc == 0
-        assert json.loads(capsys.readouterr().out)["lane"] is None
-
-    def test_claim_malformed_vendor_is_exit_2(self, team, journal_dir, capsys):
-        (team / "configs" / "personas.yaml").write_text("personas:\n  - name: Ayako\n    vendor: gemini\n")
+    def test_sweep_ignores_a_malformed_vendor(self, team, journal_dir):
+        (team / "configs" / "personas.yaml").write_text(
+            "personas:\n  - name: Ayako\n    vendor: gemini\n")
         self._task(journal_dir, "t1", "Ayako")
-        rc = main(["--journal-dir", str(journal_dir), "claim", "t1", "--driver", "Ayako"])
-        assert rc == 2
-        assert "unknown model vendor" in capsys.readouterr().err
-        # And --any-lane on the same broken roster reports no lane rather than crashing.
-        rc = main(["--journal-dir", str(journal_dir), "claim", "t1", "--driver", "Ayako", "--any-lane", "--format", "json"])
+        assert main(["--journal-dir", str(journal_dir), "sweep",
+                     "--driver", "Ayako"]) == 0
+
+    def test_claim_takes_work_owned_on_another_vendor(
+        self, team, journal_dir, capsys,
+    ):
+        paths = self._task(journal_dir, "t-rukawa", "Rukawa")
+        rc = main(["--journal-dir", str(journal_dir), "claim", "t-rukawa",
+                   "--driver", "Ayako", "--format", "json"])
         assert rc == 0
-        assert json.loads(capsys.readouterr().out)["lane"] is None
+        data = json.loads(capsys.readouterr().out)
+        assert "lane" not in data
+        st = Status.from_json(paths.status_json("t-rukawa").read_text())
+        assert st.state is State.IN_PROGRESS and st.sessions == 1
+        # The driver's memory trace still lands under --driver.
+        entries = list(paths.worklog("t-rukawa").glob("*-ayako-drive.md"))
+        assert len(entries) == 1
+
+    def test_claim_ignores_a_malformed_vendor(self, team, journal_dir):
+        (team / "configs" / "personas.yaml").write_text(
+            "personas:\n  - name: Ayako\n    vendor: gemini\n")
+        self._task(journal_dir, "t1", "Ayako")
+        assert main(["--journal-dir", str(journal_dir), "claim", "t1",
+                     "--driver", "Ayako"]) == 0
+
+    @pytest.mark.parametrize("verb", [
+        ["claim", "t1"],
+        ["step-done", "--task", "t1", "--step", "s", "--verdict", "APPROVE",
+         "--output", "n.md"],
+    ])
+    def test_any_lane_is_gone(self, journal_dir, capsys, verb):
+        with pytest.raises(SystemExit) as exc:
+            main(["--journal-dir", str(journal_dir), *verb, "--any-lane"])
+        assert exc.value.code == 2
+        assert "unrecognized arguments: --any-lane" in capsys.readouterr().err
 
     def _wf(self, journal_dir):
         paths = JournalPaths(root=journal_dir)
         steps = [
             _sf("plan", "Akagi", "planner", "build", "plan", "__escalate__"),
-            _sf("build", "Rukawa", "developer", "review", "build", "__escalate__"),
-            _sf("review", "Ayako", "qa", "__done__", "build", "__escalate__"),
+            _sf("build", "Rukawa", "developer", "__done__", "build", "__escalate__"),
         ]
         _seed_workflow_graph(paths, "wf1", steps, "plan")
         return paths
 
-    def test_step_done_handoff_cue_then_lane_refusal(self, team, journal_dir, tmp_path, capsys):
+    def test_step_done_records_any_persona_and_echoes_the_driver(
+        self, team, journal_dir, tmp_path, capsys,
+    ):
         from tigerharness.journal import walk as _walk
         paths = self._wf(journal_dir)
         note = _note(tmp_path)
-        # plan (Akagi, claude) as Akagi: fine, and the NEXT step is Rukawa's lane.
         rc = main([
             "--journal-dir", str(journal_dir), "step-done", "--task", "wf1",
             "--step", "plan", "--verdict", "APPROVE", "--output", note,
@@ -2431,98 +2402,30 @@ class TestLanes:
         ])
         assert rc == 0
         out = capsys.readouterr().out
-        assert "handoff: build belongs to Rukawa on lane chatgpt/gpt-6-astra" in out
-        assert "journal release wf1 --driver Akagi" in out
-        # build (Rukawa, chatgpt) as Akagi: refused, walk not advanced, no note.
+        assert "handoff" not in out and "lane" not in out
+        # Rukawa's step (another vendor) driven by Akagi: recorded, advanced.
         rc = main([
             "--journal-dir", str(journal_dir), "step-done", "--task", "wf1",
             "--step", "build", "--verdict", "APPROVE", "--output", note,
-            "--driver", "Akagi",
-        ])
-        assert rc == 3
-        assert "lane mismatch: wf1 belongs to Rukawa" in capsys.readouterr().err
-        assert _walk.read(paths, "wf1").current == "build"
-        # ... unless deliberately overridden.
-        rc = main([
-            "--journal-dir", str(journal_dir), "step-done", "--task", "wf1",
-            "--step", "build", "--verdict", "APPROVE", "--output", note,
-            "--driver", "Akagi", "--any-lane", "--format", "json",
-        ])
-        assert rc == 0
-        data = json.loads(capsys.readouterr().out)
-        assert data["next"] == "review"
-        # review is Ayako's (claude) -- same lane as Akagi: no handoff.
-        assert data["handoff"] is None
-
-    def test_step_done_json_handoff_and_no_driver(self, team, journal_dir, tmp_path, capsys):
-        self._wf(journal_dir)
-        note = _note(tmp_path)
-        rc = main([
-            "--journal-dir", str(journal_dir), "step-done", "--task", "wf1",
-            "--step", "plan", "--verdict", "APPROVE", "--output", note,
             "--driver", "Akagi", "--format", "json",
         ])
         assert rc == 0
         data = json.loads(capsys.readouterr().out)
-        assert data["handoff"] == {"step": "build", "persona": "Rukawa", "lane": "chatgpt/gpt-6-astra"}
-        # Without --driver there is no lane identity: no gate, no cue.
+        assert data["persona"] == "Rukawa" and data["driver"] == "Akagi"
+        assert data["next"] == "__done__" and "handoff" not in data
+        assert _walk.read(paths, "wf1").current == "__done__"
+
+    def test_step_done_without_driver_echoes_none(
+        self, team, journal_dir, tmp_path, capsys,
+    ):
+        self._wf(journal_dir)
         rc = main([
             "--journal-dir", str(journal_dir), "step-done", "--task", "wf1",
-            "--step", "build", "--verdict", "APPROVE", "--output", note,
-            "--format", "json",
+            "--step", "plan", "--verdict", "APPROVE", "--output",
+            _note(tmp_path), "--format", "json",
         ])
         assert rc == 0
-        assert json.loads(capsys.readouterr().out)["handoff"] is None
-
-    def test_step_done_terminal_has_no_handoff(self, team, journal_dir, tmp_path, capsys):
-        paths = JournalPaths(root=journal_dir)
-        _seed_workflow_graph(
-            paths, "wf2",
-            [_sf("plan", "Akagi", "planner", "__done__", "plan", "__escalate__")],
-            "plan",
-        )
-        rc = main([
-            "--journal-dir", str(journal_dir), "step-done", "--task", "wf2",
-            "--step", "plan", "--verdict", "APPROVE", "--output", _note(tmp_path),
-            "--driver", "Akagi", "--format", "json",
-        ])
-        assert rc == 0
-        data = json.loads(capsys.readouterr().out)
-        assert data["terminal"] is True and data["handoff"] is None
-
-    def test_step_done_handoff_check_survives_a_bad_vendor(self, team, journal_dir, tmp_path, capsys, caplog):
-        (team / "configs" / "personas.yaml").write_text(
-            "default_persona: Ayako\npersonas:\n  - name: Ayako\n  - name: Akagi\n  - name: Rukawa\n    vendor: gemini\n"
-        )
-        self._wf(journal_dir)
-        with caplog.at_level(logging.WARNING, logger="tigerharness.journal.cli"):
-            rc = main([
-                "--journal-dir", str(journal_dir), "step-done", "--task", "wf1",
-                "--step", "plan", "--verdict", "APPROVE", "--output", _note(tmp_path),
-                "--driver", "Akagi", "--format", "json",
-            ])
-        assert rc == 0
-        assert json.loads(capsys.readouterr().out)["handoff"] is None
-        assert "lane check for build failed" in caplog.text
-
-    def test_sweep_lane_verdicts(self, team, journal_dir, capsys):
-        from tigerharness.journal.deferred import defer_entry
-        # Nothing at all.
-        JournalPaths(root=journal_dir).ensure()
-        assert main(["--journal-dir", str(journal_dir), "sweep", "--driver", "Ayako"]) == 0
-        assert "Lane verdict: nothing actionable on any lane." in capsys.readouterr().out
-        # Only another lane's work.
-        paths = self._task(journal_dir, "t-rukawa", "Rukawa")
-        assert main(["--journal-dir", str(journal_dir), "sweep", "--driver", "Ayako", "--format", "json"]) == 0
-        assert json.loads(capsys.readouterr().out)["lane_verdict"] == "other-lanes"
-        assert main(["--journal-dir", str(journal_dir), "sweep", "--driver", "Ayako"]) == 0
-        assert "end this drive WITHOUT the idle-maintenance tail" in capsys.readouterr().out
-        # A deferred entry of mine counts as mine.
-        defer_entry(paths, title="d", team="T", payload_text="p", kind="task", persona="Ayako")
-        assert main(["--journal-dir", str(journal_dir), "sweep", "--driver", "Ayako", "--format", "json"]) == 0
-        assert json.loads(capsys.readouterr().out)["lane_verdict"] == "mine"
-        assert main(["--journal-dir", str(journal_dir), "sweep", "--driver", "Ayako"]) == 0
-        assert "0 actionable + 1 deferred item(s) are yours -- pick one." in capsys.readouterr().out
+        assert json.loads(capsys.readouterr().out)["driver"] is None
 
 
 # ---------------------------------------------------------------------------
@@ -2607,6 +2510,14 @@ class TestDue:
         assert self._due(journal_dir, "--format", "json") == 0
         payload = json.loads(capsys.readouterr().out)
         assert payload["actionable"] == ["r1"] and payload["busy"] == ["ip"]
+
+    def test_the_owners_vendor_does_not_matter(self, journal_dir, _cwd):
+        """No drive lanes (ADR 0014): a drive claims any actionable task,
+        whatever vendor its persona runs on, so ``due`` filters on none."""
+        (_cwd / "configs").mkdir()
+        (_cwd / "configs" / "personas.yaml").write_text(_MIXED_ROSTER)
+        _seed(JournalPaths(root=journal_dir), "p1", persona="Rukawa")
+        assert self._due(journal_dir) == 0
 
     def test_a_deferred_entry_alone_is_not_due(self, journal_dir, capsys):
         paths = JournalPaths(root=journal_dir)

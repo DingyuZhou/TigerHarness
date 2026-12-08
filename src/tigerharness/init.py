@@ -76,6 +76,8 @@ log = logging.getLogger("tigerharness.init")
 # are ``<date> (<commit>): <subject>`` of the ship that produced the hash.
 _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
     "drive-journal": {
+        # 2026-12-08 (c043ace, phase 4 C2): drive lanes still taught (ADR 0012) -- pre C4 lane removal
+        "9d42fa716c6978dd870f4eda9189f73bec7b406fe2116c18a6cf0778f9dc8b98",
         # 2026-09-13 (e81cb3c, shipped v0.6.0-v0.6.2): pre ADR 0014 -- still taught autodrive / the Slack rail
         "db48c8b7acbc486b0dae0f6bbf0d86ac51d96a0ce7503510f0a94bc855c0e8cd",
         # 2026-09-13 (e8c4aae): anzai: review pass -- pre ADR 0013 (Slack drives as a team setting)
@@ -193,6 +195,8 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "cca9e089f6f7609654a4bc63cba75763b8ee49c03021c7edfd84f96ddb834795",
     },
     "tigerharness-basics": {
+        # 2026-12-08 (c043ace, phase 4 C2): drive lanes still taught (ADR 0012) -- pre C4 lane removal
+        "6d6bdc56048b0a09eaedde96c4894fd47d31023f3e798cfbfcbf41d396864ed7",
         # 2026-09-14 (20fb73f, shipped v0.6.1-v0.6.2): pre ADR 0014 -- still taught autodrive / the Slack rail
         "0de43d39363f534913196a124bb7c676936ba526be8194ea387706137c12c65c",
         # 2026-09-14 (99f6eda): docs-currency wording, before the review pass
@@ -359,11 +363,11 @@ _RETIRED_SKILLS: dict[str, set[str]] = {
 # _PRIOR_SKILL_HASHES (so existing teams auto-refresh) and (ii) update the
 # entry here to the new hash.
 _CURRENT_SKILL_HASHES: dict[str, str] = {
-    "drive-journal": "9d42fa716c6978dd870f4eda9189f73bec7b406fe2116c18a6cf0778f9dc8b98",
+    "drive-journal": "6ab413107a821b4f02398a0b5f7da2ac034798d71c49e5f2fdb177d43e622eb3",
     "journal-new": "e0e759aca96e3b9f8539ffa2bfce86763d3bf803b14cbe8d8b48619e6b2e99c6",
     "slack-notify": "1d6e910cf773bc5d6506cd0ac2ced8429ab5b9a8c49ca79fc5b437eae4210173",
     "sweep-memory": "3e2c65cacce527906abad7526137c41face09c809274b56789fe7f5c42792c81",
-    "tigerharness-basics": "6d6bdc56048b0a09eaedde96c4894fd47d31023f3e798cfbfcbf41d396864ed7",
+    "tigerharness-basics": "e3ebd0e8b0d0b45925399a44040b99cb94f62836baf9d7309e3c28e809b1daec",
     "workflow-append-steps": "231e5ad5fb3f75be6590455824887fc2a58e1340a14255b0e7a3c29b39228e14",
 }
 
@@ -552,8 +556,8 @@ _PERSONAS_YAML_VENDOR_BLOCK = """\
 # `chatgpt` runs `codex exec` (OpenAI Codex). A blank model means the
 # vendor CLI's own default model; a persona inherits `default_model`
 # only while it is on the team's `default_vendor` (a model id belongs
-# to one vendor). Read by the Slack bridge (per persona), the journal's
-# drive lanes (ADR 0012), and idle compaction.
+# to one vendor). Read by the Slack bridge (per persona), the memory
+# sweep's per-vendor restriction (ADR 0012), and idle compaction.
 default_vendor: {vendor}
 default_model: "{model}"
 
@@ -720,11 +724,7 @@ manual -- before substantive work. Other key locations:
   -- the team's curated reference base.
 - **`configs/personas.yaml`** -- the roster, the default persona, and the
   team's default model vendor (`default_vendor` / `default_model`; a
-  persona entry may override with its own `vendor:` / `model:`). A
-  persona's vendor + model is also its **drive lane**: `journal sweep
-  --driver <you>` marks work `[mine]` or not yours, and `claim` /
-  `step-done --driver <you>` refuse other-lane work (exit 3; `--any-lane`
-  overrides).
+  persona entry may override with its own `vendor:` / `model:`).
 - **`.claude/skills/<name>/SKILL.md`** -- the team's skills (drive-journal,
   journal-new, sweep-memory, ...), written once for every vendor.
   Claude Code discovers them there; `.agents/skills` is a symlink to the

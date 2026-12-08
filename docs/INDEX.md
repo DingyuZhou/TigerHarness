@@ -33,7 +33,7 @@ plain `claude -p` subprocess (a persona may run on `codex exec` instead —
 | Run the team-wide memory sweep | [tiger-memory-sweep-protocol.md](tiger-memory-sweep-protocol.md) |
 | Use the backend-agnostic agent SDK | [agent_sdk.md](agent_sdk.md) |
 | Put a persona (or the whole team) on ChatGPT via `codex exec` instead of Claude | [adr/0011](adr/0011-model-vendors-per-persona.md), [slack-bridge.md](slack-bridge.md#per-persona-model-vendors), [agent_sdk.md](agent_sdk.md#choosing-a-backend-per-persona-model-vendors) |
-| Understand which vendor does a journal task (drive lanes, `claim` exit 3, the `handoff:` cue) | [adr/0012](adr/0012-drive-lanes.md), [journal.md](journal.md#drive-lanes-which-vendor-does-the-work) |
+| Understand which vendor does a journal task (the driving session's own; drive lanes, `claim` exit 3 and `--any-lane` were removed) | [adr/0014](adr/0014-slim-harness-for-a-strong-model.md), [adr/0012](adr/0012-drive-lanes.md) (history) |
 | Ingest a Codex persona's sessions into memory, or sweep one vendor/model lane | [tiger-memory.md](tiger-memory.md), [tiger-memory-sweep-protocol.md](tiger-memory-sweep-protocol.md), [adr/0012](adr/0012-drive-lanes.md) |
 | Bring an existing team current (refresh bundled skills, the `.agents/skills` symlink, `.gitignore`) | [README](../README.md#bundled-agent-skills-claude-code--codex) (`tigerharness init --refresh`) |
 | Open sessions in a team from your phone (an always-on Remote Control server per team) | [remote-control.md](remote-control.md) |

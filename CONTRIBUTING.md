@@ -117,7 +117,6 @@ src/tigerharness/
         models.py            status.json schema + state machine
         scaffold.py          Task / workflow scaffolding
         sweep.py             Lazy sweep (archive + idle/busy/crashed classify)
-        lanes.py             Drive lanes (ADR 0012): work owner + vendor/model lane gate
         deferred.py          The deferred/ inbox (cheap Slack-side scheduling)
         drive_sessions.py    Registry of drive sessions (memory double-count suppression)
         paths.py             Journal root resolution (team root / TIGERHARNESS_JOURNAL_DIR)
@@ -131,7 +130,7 @@ tests/
     agent_sdk/               Agent SDK tests (incl. test_codex_exec.py)
     slack_bridge/            Slack bridge tests
     tiger_memory/            Tiger memory tests
-    journal/                 Journal backend tests (incl. wfcore/ and lanes)
+    journal/                 Journal backend tests (incl. wfcore/)
     test_drive_timer*.py     Drive timer tests
     test_vendors.py          Vendor / policy resolution tests
     test_init.py             Scaffolder tests
@@ -214,8 +213,8 @@ references.
 7. A new **model vendor** is registered in `src/tigerharness/vendors.py`
    (`VENDOR_BACKENDS`, the alias map, `VENDOR_CLIS`) with its backend under
    `src/tigerharness/agent_sdk/backends/`; everything else (bridge,
-   drive lanes, idle compaction, `init`'s vendor menu) resolves through
-   that module.
+   the memory sweep's vendor restriction, idle compaction, `init`'s
+   vendor menu) resolves through that module.
 
 ## Adding a custom persona
 

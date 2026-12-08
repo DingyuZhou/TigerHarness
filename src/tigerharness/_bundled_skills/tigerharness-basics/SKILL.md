@@ -124,18 +124,10 @@ part of its protocol, and `journal/OPERATING.md` (written on first use)
 is the full contract. Don't hand-run gate commands outside a drive;
 scaffold with the `journal-new` skill, drive with `drive-journal`.
 
-**Drive lanes (ADR 0012).** Every task, workflow step and inbox entry
-is owned by a persona, and that persona's vendor + model (from
-`configs/personas.yaml`) is the *lane* the work runs on. A drive
-started with `--driver <persona>` sees `journal sweep --driver`'s lane
-view (`[mine]` vs. not yours), `journal claim --driver` refuses
-other-lane work with **exit 3** (`--any-lane` overrides, for a hand
-drive when no drive on that vendor exists), and `step-done --driver`
-prints a `handoff:` cue when the next step belongs to another lane.
-A single-vendor team never sees a refusal or a handoff cue (every
-item reads `[mine]`). Any session may drive, Slack-triggered ones
-included; inside the drive timer, `journal claim` refuses (exit 2) when
-the session would bill the API instead of the subscription.
+Any session may drive, Slack-triggered ones included; the session's
+own vendor does the work, whoever owns the task. Inside the drive
+timer, `journal claim` refuses (exit 2) when the session would bill the
+API instead of the subscription.
 
 ## `tigerharness tiger-memory` (alias: `tm`)
 
@@ -248,9 +240,8 @@ maintained by the tooling.
    uses Slack) make sure the persona is reachable by name. If the
    recruit should run on a different vendor than the team default,
    uncomment its `vendor:` (`claude` / `chatgpt`) and, optionally,
-   `model:` -- the Slack bridge honours it after a restart, and journal
-   work the recruit owns belongs to its lane. Without a `model:` the
-   recruit inherits
+   `model:` -- the Slack bridge honours it after a restart. Without a
+   `model:` the recruit inherits
    `default_model` only while on the team's `default_vendor`.
 4. Verify what the recruit produced: `personas/<NewName>/prompt.md`
    exists and is filled in, and `configs/personas.yaml` has the new

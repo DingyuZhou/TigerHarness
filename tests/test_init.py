@@ -2391,8 +2391,9 @@ class TestBundledDriveJournalSkill:
         assert "--output" in text          # the note is the ticket (done gate)
         assert "journal step-done" in text  # graph-walk gate
         # --driver must appear at the claim step, not only at release --
-        # claim happens before OPERATING.md is read.
-        claim_idx = text.index("journal claim")
+        # claim happens before OPERATING.md is read. Anchor on the claim
+        # command itself: the billing note near the top names the verb too.
+        claim_idx = text.index("tigerharness journal claim <id>")
         assert "--driver" in text[claim_idx:claim_idx + 600]
 
     def test_step_done_scoped_to_graph_walk_not_compile(self):

@@ -48,9 +48,9 @@ this change and would maintain it."
 2. CLI commands follow the repo's exit-code contract: `0` success,
    `1` validation/content failure (machine-readable envelope on stdout
    where the command emits JSON), `2` operator error (bad arguments,
-   missing files — message on stderr), `3` refused by policy (the lane
-   gate in `journal claim` / `step-done`, a sweep claim token that no
-   longer holds the lease), `4` a command-specific measurement result
+   missing files — message on stderr), `3` refused by policy (a sweep
+   claim token that no longer holds the lease), `4` a command-specific
+   measurement result
    (`tiger-memory card-check` over-bound). New commands keep this shape
    and document any code above `2`.
 3. Error messages name the thing that failed and the path to fix it

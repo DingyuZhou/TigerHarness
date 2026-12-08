@@ -261,3 +261,17 @@ def test_materialize_is_not_a_turn_end_callout_present():
         # the no-stop callout, phrased either way
         assert "not a turn-end" in low or "not a turn end" in low
         assert "do not stop" in low or "do NOT stop".lower() in low
+
+
+#: CLI surface ADR 0014 removed. argparse rejects every one of these, so a
+#: contract or bundled skill that still taught one would send a drive into
+#: a usage error (exit 2) the moment it followed the text.
+_RETIRED_CLI = ("--any-lane",)
+
+
+@pytest.mark.parametrize("needle", _RETIRED_CLI)
+def test_no_retired_cli_is_taught(needle):
+    from tigerharness.init import _bundled_skills_dir
+    assert needle not in OPERATING_MD
+    for skill in sorted(_bundled_skills_dir().glob("*/SKILL.md")):
+        assert needle not in skill.read_text(encoding="utf-8"), skill

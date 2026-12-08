@@ -40,8 +40,8 @@ Resolution, per persona (:func:`resolve_model_policy`):
    team's default may name the other's.
 
 Every consumer resolves through this module (the Slack bridge per
-persona, the journal's drive lanes, idle compaction to know which
-sessions speak ``/compact``), so the mapping is defined once.
+persona, the memory sweep's vendor restriction, idle compaction to know
+which sessions speak ``/compact``), so the mapping is defined once.
 
 The reader is tolerant in the same way the journal's roster readers are
 (``journal.scaffold``): a missing file or a stripped install without
@@ -288,8 +288,7 @@ def resolve_model_policy(
     avoid re-reading it per persona.
 
     A ``None`` persona, or one absent from the roster, gets the team
-    default -- the same answer a drive with no ``--driver`` and a
-    pre-routing Slack thread would get.
+    default -- the same answer a pre-routing Slack thread gets.
     """
     if data is None:
         data = read_personas_yaml(team_root)

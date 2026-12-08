@@ -158,10 +158,6 @@ Driver (drive-journal skill, interactive session)
          writes that step's persona-attributed `worklog/` entry, routes
          along the verdict's edge, and prints the next step -- the driver
          does NOT follow edges by hand. (Per-persona memory; see below.)
-         In a drive, pass `--driver <persona>`: the lane gate refuses a
-         step owned by another vendor/model lane (exit 3, `--any-lane`
-         overrides) and prints a `handoff:` cue when the NEXT step is on
-         another lane -- see journal.md, "Drive lanes".
   3. Cascade after each task lands.
 ```
 

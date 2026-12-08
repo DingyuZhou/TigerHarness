@@ -31,10 +31,7 @@ around it.
 
 ## The checklist — run top to bottom, every invocation
 
-1. **Sweep (cheap, always first).** Run `tigerharness journal sweep`
-   (in a drive: `journal sweep --driver <your-persona>`, which adds the
-   **lane view** -- each actionable item marked `[mine]` or "not yours";
-   see step 2). It
+1. **Sweep (cheap, always first).** Run `tigerharness journal sweep`. It
    archives `done/` and classifies each `in_progress` task as **idle**
    (detached — resumable now), **busy** (a live session owns it: attached
    *and* heartbeat fresh within the stuck-timeout — default 30 min,
@@ -68,21 +65,13 @@ around it.
    fire is the one-session-per-loop-fire anti-pattern the cascade kills;
    the only turn-ends are nothing-actionable / a real blocker / the human
    / the genuine context ceiling.
-   **Lanes (ADR 0012).** In a drive you only take work marked `[mine]`
-   by the sweep's lane view: work whose owner persona runs on the same
-   vendor/model *lane* as your `--driver` persona (per
-   `configs/personas.yaml`). `claim --driver` refuses another lane's
-   work with **exit 3** and changes nothing -- leave it for a drive on
-   that lane (a human driving on that vendor; `--any-lane` is the
-   deliberate override when nobody will). One-vendor teams have one lane and notice nothing.
    **Claim it atomically:** `tigerharness journal claim <id>` *before*
    working (sets `session_ref`, bumps `sessions`, refreshes the heartbeat,
    compare-and-set). Claim's exit codes mean different things: **1** =
    busy / claim lost (another session won -- re-sweep and pick again, or
-   stop); **3** = the task belongs to another lane (leave it; it is not
-   yours); **2** = a configuration error (a malformed vendor in
-   personas.yaml) or, inside the drive timer, a session that would bill
-   the API -- stop and surface it. Skip `blocked` — surface them.
+   stop); **2** = a configuration error (an invalid
+   `TIGERHARNESS_JOURNAL_STUCK_TIMEOUT`) or, inside the drive timer, a
+   session that would bill the API -- stop and surface it. Skip `blocked` — surface them.
    **In a Slack-driven drive,** add `--driver <your-persona>` so the work
    lands in the right persona's store (see OPERATING.md "Per-persona
    memory"): `tigerharness journal claim <id> --driver <your-persona>`.
@@ -92,9 +81,9 @@ around it.
    double-count the fat drive transcript — no copying the thread_ts by
    hand. (`--drive-thread <thread_ts>` overrides it.) **In a hand drive
    by a persona session, pass `--driver <your-persona>` too** -- it is
-   the identity the lane gate and the memory attribution need. Omit
-   `--driver` only for plain backend use with no persona identity
-   (claim/release then have no memory side-effect and no lane gate).
+   the identity the memory attribution needs. Omit `--driver` only for
+   plain backend use with no persona identity (claim/release then have
+   no memory side-effect).
 
 3. **Load the procedure + context** (reached only when there's real work).
    Read `<journal>/OPERATING.md` for the full procedure, **then** the
@@ -115,16 +104,8 @@ around it.
    sub-protocols *in OPERATING.md*: in a **graph walk**, end each step at
    the `tigerharness journal step-done --task <id> --step <id> --verdict
    <V> --output <note>` gate — it writes that step persona's worklog entry
-   and prints the next step, so do **not** follow the edges by hand. In a
-   drive pass `--driver <your-persona>` to it as well: it refuses a step
-   whose persona is on another lane (exit 3) and prints a `handoff:` line
-   when the NEXT step is -- then **release the task immediately**
-   (`journal release <id> --driver <you> --next-action "handoff to
-   <persona>: step <id>"`) and re-sweep: resume another `[mine]` item if
-   one is idle/crashed, but pending work still waits until nothing is in
-   progress (finish-before-start holds across lanes), and if only other
-   lanes' work remains, end the turn (lane-idle, no tail); in the
-   **compile** sub-protocol, `land-compile` records its own per-round
+   and prints the next step, so do **not** follow the edges by hand; in
+   the **compile** sub-protocol, `land-compile` records its own per-round
    worklogs). **Heartbeat** every ~10 min of work (append to
    `progress.md` + refresh `updated_at`), so a concurrent loop correctly
    sees you as *busy*. Stop the session only on a real **stop condition**:
@@ -160,8 +141,8 @@ around it.
    `journal release` prints an `origin thread:` line whenever a task has
    one — pass `--task <task-id>` on the notify command (instead of
    copying thread ids by hand) so completion / park / progress messages
-   thread under the Operator's original ask rather than landing in the
-   wrong lane. Decide-by-default first: only park a genuine Operator call
+   thread under the Operator's original ask rather than landing
+   top-level. Decide-by-default first: only park a genuine Operator call
    (or when `autonomy=ask`); if `autonomy=judgement`, resolve it yourself
    and log a `Decision:` in `progress.md` instead. The Operator answers in
    `questions.md` + runs `journal answer <id>`, which returns the task to
@@ -176,16 +157,13 @@ around it.
    for the next loop fire between sessions. Run a task's entire
    `max_sessions` budget, and the whole queue, **back-to-back in one
    sitting — never one-session-per-loop-fire.** Only end the invocation
-   when step 1 finds nothing actionable, when nothing actionable is
-   `[mine]` (**lane-idle**: the sweep's lane verdict says so -- other
-   lanes' drives take the rest), the human ends it, or you hit the
-   true context ceiling (step 7). **Never manufacture a stopping point
+   when step 1 finds nothing actionable, the human ends it, or you hit
+   the true context ceiling (step 7). **Never manufacture a stopping point
    just because a session finished or the conversation feels long.**
    **Ending because nothing is actionable AND nothing is busy? Run the
    idle-maintenance tail (below) first, then stop.** (Ending on the
-   busy cheap-exit, the lane-idle verdict, or the context ceiling skips
-   the tail — a job is running elsewhere, another lane still has work
-   and the daemon decides maintenance, or you have no context to spare.)
+   busy cheap-exit or the context ceiling skips the tail — a job is
+   running elsewhere, or you have no context to spare.)
 
 7. **Checkpoint-and-hand-off near the ceiling — "context heavy" still is
    NOT a panic.** Every session checkpoints to `progress.md` +
@@ -214,12 +192,12 @@ whole tail** when anything is busy (a job is running — the user's
 "no jobs running" condition) or when you are stopping at the context
 ceiling (step 7 — hand off instead).
 
-1. **Compact heavy idle bridge lanes**:
+1. **Compact heavy idle bridge threads**:
    `tigerharness slack-bridge compact-idle`. Self-gating: it does
-   nothing unless the team opted in (`idle_compact: true`), a lane's
-   last-stamped usage crosses the threshold, the lane is quiet, and the
-   journal is idle. Its only model call is the single bounded
-   `/compact` turn it sends per eligible lane. Run it from the team
+   nothing unless the team opted in (`idle_compact: true`), a thread's
+   last-stamped usage crosses the threshold, the thread is quiet, and
+   the journal is idle. Its only model call is the single bounded
+   `/compact` turn it sends per eligible thread. Run it from the team
    root.
 2. **Sweep the team's memory**: invoke the `sweep-memory` skill.
    Self-gating via its split gate: the drive's `--driver` persona is
