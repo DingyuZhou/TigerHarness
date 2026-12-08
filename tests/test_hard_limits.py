@@ -93,6 +93,30 @@ def test_allowed(command: str, on_branch) -> None:
     assert hl.git_violation(command, Path("/r")) is None
 
 
+BLANKET = "git add " + "-A"
+
+
+@pytest.mark.parametrize("command, denied", [
+    # Heredoc bodies are data: a commit message may name a forbidden command.
+    (f"cat > m.txt <<'EOF'\nnever run `{BLANKET}` here\nEOF\ngit commit -F m.txt", False),
+    (f"cat <<-EOF > m\n\t{BLANKET}\n\tEOF\n", False),
+    (f"cat > m <<EOF\nbody\nEOF\n{BLANKET}", True),          # after the body
+    # A <<< here-string is not a heredoc: the next line is a command.
+    (f"cat <<<'EOF'\n{BLANKET}", True),
+    # Quotes are respected; unquoted substitution is not hidden.
+    (f'git commit -m "fix; {BLANKET}"', False),
+    (f"git commit -m 'x `{BLANKET}` y'", False),
+    (f"echo `{BLANKET}`", True),
+    (f"echo $({BLANKET})", True),
+    (f"git status > out.txt && {BLANKET}", True),
+    # Unbalanced quotes fall back to a plain split on the separators.
+    (f"echo 'oops ; {BLANKET}", True),
+])
+def test_shell_parsing(command: str, denied: bool, on_branch) -> None:
+    on_branch("work/x")
+    assert (hl.git_violation(command, Path("/r")) is not None) is denied
+
+
 def test_bare_push_on_main_is_denied_and_follows_cd_and_C(on_branch) -> None:
     seen = on_branch("main")
     assert "pushes main" in hl.git_violation("git push", Path("/r"))

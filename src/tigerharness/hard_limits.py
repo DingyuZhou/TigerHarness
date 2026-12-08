@@ -45,15 +45,51 @@ from pathlib import Path
 log = logging.getLogger("tigerharness.hard_limits")
 
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
-_SEGMENT_SPLIT_RE = re.compile(r"&&|\|\||[;|\n()]|`")
 _PROTECTED_BRANCHES = {"main", "master"}
+#: Shell punctuation: a token made only of these separates commands
+#: (``;`` ``&&`` ``||`` ``|`` ``&`` newline, subshells, backticks) or is a
+#: redirect, so it ends the current command either way.
+_PUNCT = ";&|()<>\n`"
+#: A heredoc opener (``<<EOF``, ``<<-'EOF'``), not a ``<<<`` here-string.
+_HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 
 
-def _tokens(segment: str) -> list[str]:
+def _strip_heredocs(command: str) -> str:
+    """Drop heredoc bodies: they are data (a commit message, a file being
+    written), never commands, and must not trip the guard."""
+    lines = command.split("\n")
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        out.append(lines[i])
+        delimiters = [m.group(2) for m in _HEREDOC_RE.finditer(lines[i])]
+        i += 1
+        for delimiter in delimiters:
+            while i < len(lines) and lines[i].strip() != delimiter:
+                i += 1
+            i += 1
+    return "\n".join(out)
+
+
+def _segments(command: str) -> list[list[str]]:
+    """*command* as simple commands (token lists), split the way the shell
+    splits them: quotes respected, heredoc bodies skipped. Unbalanced
+    quotes fall back to a plain split on the separators."""
+    text = _strip_heredocs(command)
     try:
-        return shlex.split(segment)
+        lexer = shlex.shlex(text, posix=True, punctuation_chars=_PUNCT)
+        lexer.whitespace = " \t\r"
+        lexer.whitespace_split = True
+        tokens = list(lexer)
     except ValueError:
-        return segment.split()
+        tokens = re.sub(r"([;&|()\n`])", r" \1 ", text).split()
+    segments: list[list[str]] = [[]]
+    for token in tokens:
+        if token and all(c in _PUNCT for c in token):
+            segments.append([])
+        else:
+            segments[-1].append(token)
+    return [s for s in segments if s]
 
 
 def _git_args(tokens: list[str], cwd: Path) -> tuple[list[str], Path] | None:
@@ -111,10 +147,7 @@ def git_violation(command: str, cwd: Path | None = None) -> str | None:
     """Why *command* breaks a hard limit, or None. *cwd* is where it runs;
     a ``cd <dir>`` segment moves it for the segments after it."""
     cwd = cwd or Path.cwd()
-    for segment in _SEGMENT_SPLIT_RE.split(command):
-        tokens = _tokens(segment.strip())
-        if not tokens:
-            continue
+    for tokens in _segments(command):
         if tokens[0] == "sudo":
             return "sudo is not available to agents"
         if tokens[0] == "cd" and len(tokens) == 2:
