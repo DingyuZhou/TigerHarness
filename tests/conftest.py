@@ -185,11 +185,19 @@ DRIVE_ENV_VARS = (
     "EXIT_STATUS",
 )
 
+#: ``tigerharness ask`` (ADR 0014). With either set, ``codex exec`` bills
+#: the OpenAI API, so ``ask codex`` refuses (exit 3); ambient in a dev
+#: shell, they would turn every ``ask codex`` test into that refusal.
+ASK_ENV_VARS = (
+    "OPENAI_API_KEY",
+    "CODEX_API_KEY",
+)
+
 #: Everything the autouse fixture unsets.
 SCRUBBED_ENV_VARS = (
     BRIDGE_ENV_VARS + TLS_ENV_VARS + PATH_ROOT_ENV_VARS
     + BRIDGE_FEATURE_ENV_VARS + TUNING_ENV_VARS + SESSION_ENV_VARS
-    + DRIVE_ENV_VARS
+    + DRIVE_ENV_VARS + ASK_ENV_VARS
 )
 
 #: ---------------------------------------------------------------------------
@@ -232,6 +240,7 @@ NOT_ENV_VAR_LITERALS = {
     "DATA_THROUGH": "doctor table column header (tiger_memory/inspect_tools.py)",
     "DONE_AT": "doctor table column header (tiger_memory/inspect_tools.py)",
     "MUST_REMEMBER": "doctor table column header (tiger_memory/inspect_tools.py)",
+    "PROMPT_FILE": "argparse metavar of the prompt argument (ask.py)",
 }
 
 #: Scrubbed names that do **not** appear in the package source, kept on

@@ -1,0 +1,380 @@
+"""``tigerharness ask`` (ADR 0014): one prompt to another vendor's CLI.
+
+No test here starts a real ``codex`` or ``claude``: every run goes through
+an injected backend factory, and the tests that check the real backends'
+read-only mapping only build their argv.
+"""
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tigerharness import ask
+from tigerharness.agent_sdk import (
+    AgentConfig,
+    CLIError,
+    ErrorEvent,
+    MessageComplete,
+    RunDone,
+    RunResult,
+)
+from tigerharness.agent_sdk.backends._base import BaseStreamHandle
+from tigerharness.agent_sdk.backends.claude_p import ClaudePBackend
+from tigerharness.agent_sdk.backends.codex_exec import CodexExecBackend
+from tigerharness.cli import main as cli_main
+
+
+class _Handle(BaseStreamHandle):
+    def __init__(self, events: list[Any], result: RunResult, delay: float):
+        super().__init__()
+        self._events = events
+        self._final = result
+        self._delay = delay
+        self.cancelled = False
+        self._start(self._iter())
+
+    async def _iter(self):
+        if self._delay:
+            await asyncio.sleep(self._delay)
+        for event in self._events:
+            yield event
+        self._result = self._final
+
+    async def cancel(self, *, after_turn: bool = False) -> None:
+        self.cancelled = True
+
+
+class FakeBackend:
+    """Records what ``ask`` asked for and plays back a canned run."""
+
+    def __init__(
+        self,
+        *,
+        output: Any = "LGTM, one nit.",
+        stop: str = "end_turn",
+        cost: float | None = 0.0123,
+        usage: dict | None = None,
+        errors: tuple[str, ...] = (),
+        delay: float = 0.0,
+        raise_on_start: Exception | None = None,
+    ) -> None:
+        self.output = output
+        self.stop = stop
+        self.cost = cost
+        self.usage = usage if usage is not None else {
+            "input_tokens": 120, "output_tokens": 7}
+        self.errors = errors
+        self.delay = delay
+        self.raise_on_start = raise_on_start
+        self.calls: list[tuple[AgentConfig, str]] = []
+        self.handle: _Handle | None = None
+
+    def run_stream(self, config, prompt, *, session=None, approval=None):
+        if self.raise_on_start is not None:
+            raise self.raise_on_start
+        self.calls.append((config, prompt))
+        events: list[Any] = [ErrorEvent(message=m, fatal=True)
+                             for m in self.errors]
+        events.append(ErrorEvent(message="a warning", fatal=False))
+        if isinstance(self.output, str):
+            events.append(MessageComplete(text=self.output))
+        events.append(RunDone(final_output=self.output,
+                              stop_reason=self.stop,  # type: ignore[arg-type]
+                              usage=self.usage, cost_usd=self.cost))
+        result = RunResult(final_output=self.output, transcript=[],
+                           stop_reason=self.stop,  # type: ignore[arg-type]
+                           usage=self.usage, cost_usd=self.cost)
+        self.handle = _Handle(events, result, self.delay)
+        return self.handle
+
+    async def run(self, config, prompt, *, session=None, approval=None):
+        raise AssertionError("ask streams; it never calls run()")
+
+    async def open_session(self, *, resume_id=None):  # pragma: no cover
+        raise AssertionError("ask is one-shot")
+
+
+@pytest.fixture
+def backend() -> FakeBackend:
+    return FakeBackend()
+
+
+@pytest.fixture
+def factory(backend: FakeBackend):
+    seen: list[tuple[str, str]] = []
+
+    def make(name: str, cwd: str) -> FakeBackend:
+        seen.append((name, cwd))
+        return backend
+
+    make.seen = seen  # type: ignore[attr-defined]
+    return make
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """An empty home, so the claude billing check reads no real files."""
+    h = tmp_path / "home"
+    h.mkdir()
+    monkeypatch.setattr("tigerharness.billing._default_home", lambda: h)
+    return h
+
+
+@pytest.fixture
+def work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, home: Path) -> Path:
+    d = tmp_path / "work"
+    d.mkdir()
+    monkeypatch.chdir(d)
+    (d / "prompt.md").write_text("Review this diff.\n", encoding="utf-8")
+    return d
+
+
+def _ask(argv: list[str], factory, stdin: str = "") -> int:
+    return ask.main(argv, backend_factory=factory, stdin=io.StringIO(stdin))
+
+
+class TestAnswer:
+    def test_codex_answer_on_stdout_cost_on_stderr(self, work, factory,
+                                                   backend, capsys):
+        assert _ask(["codex", "prompt.md"], factory) == 0
+        out, err = capsys.readouterr()
+        assert out == "LGTM, one nit.\n"
+        assert "ask: codex, read-only" in err
+        assert "stop=end_turn" in err
+        assert "cost $0.0123" in err
+        assert "tokens in 120 / out 7" in err
+        assert factory.seen == [("codex_exec", str(work))]
+        cfg, prompt = backend.calls[0]
+        assert prompt == "Review this diff.\n"
+        assert cfg.extra == {"permission_mode": "plan"}
+        assert cfg.model is None
+
+    def test_claude_vendor_maps_to_claude_p(self, work, factory, capsys):
+        assert _ask(["claude", "prompt.md"], factory) == 0
+        assert factory.seen == [("claude_p", str(work))]
+        assert "ask: claude, read-only" in capsys.readouterr().err
+
+    @pytest.mark.parametrize("alias", ["chatgpt", "openai", "CODEX"])
+    def test_vendor_aliases(self, work, factory, alias):
+        assert _ask([alias, "prompt.md"], factory) == 0
+        assert factory.seen[0][0] == "codex_exec"
+
+    def test_write_and_model(self, work, factory, backend, capsys):
+        assert _ask(["codex", "--write", "--model", "gpt-x", "prompt.md"],
+                    factory) == 0
+        cfg, _ = backend.calls[0]
+        assert cfg.extra == {"permission_mode": "acceptEdits"}
+        assert cfg.model == "gpt-x"
+        assert "may edit files" in capsys.readouterr().err
+
+    def test_prompt_from_stdin_dash_or_nothing(self, work, factory, backend):
+        assert _ask(["codex", "-"], factory, stdin="from a pipe") == 0
+        assert _ask(["codex"], factory, stdin="also a pipe") == 0
+        assert [p for _, p in backend.calls] == ["from a pipe", "also a pipe"]
+
+    def test_options_after_the_file_still_parse(self, work, factory, backend):
+        assert _ask(["codex", "prompt.md", "--model", "m"], factory) == 0
+        assert _ask(["codex", "--model", "m", "-"], factory, stdin="x") == 0
+        assert [c.model for c, _ in backend.calls] == ["m", "m"]
+
+    def test_cwd(self, work, factory, tmp_path):
+        other = tmp_path / "repo"
+        other.mkdir()
+        assert _ask(["codex", "--cwd", str(other), "prompt.md"], factory) == 0
+        assert factory.seen == [("codex_exec", str(other))]
+
+    def test_no_cost_and_no_usage(self, work, capsys):
+        b = FakeBackend(cost=None, usage={})
+        assert _ask(["codex", "prompt.md"], lambda n, c: b) == 0
+        err = capsys.readouterr().err
+        assert "cost not reported" in err
+        assert "tokens" not in err
+
+    def test_partial_usage(self, work, capsys):
+        b = FakeBackend(usage={"output_tokens": 3})
+        assert _ask(["codex", "prompt.md"], lambda n, c: b) == 0
+        assert "tokens in ? / out 3" in capsys.readouterr().err
+        b = FakeBackend(usage={"input_tokens": 9})
+        assert _ask(["codex", "prompt.md"], lambda n, c: b) == 0
+        assert "tokens in 9 / out ?" in capsys.readouterr().err
+
+    def test_structured_output_is_printed_as_json(self, work, capsys):
+        b = FakeBackend(output={"verdict": "pass"})
+        assert _ask(["codex", "prompt.md"], lambda n, c: b) == 0
+        assert json.loads(capsys.readouterr().out) == {"verdict": "pass"}
+
+    def test_answer_ending_in_newline_is_not_doubled(self, work, capsys):
+        b = FakeBackend(output="done\n")
+        assert _ask(["codex", "prompt.md"], lambda n, c: b) == 0
+        assert capsys.readouterr().out == "done\n"
+
+    def test_top_level_cli_dispatches(self, work, monkeypatch, backend,
+                                      capsys):
+        monkeypatch.setattr(ask, "get_backend",
+                            lambda name, **kw: backend)
+        monkeypatch.setattr(sys, "stdin", io.StringIO("piped"))
+        assert cli_main(["ask", "codex"]) == 0
+        assert capsys.readouterr().out == "LGTM, one nit.\n"
+        assert backend.calls[0][1] == "piped"
+
+    def test_default_factory_uses_the_registry(self, work, monkeypatch,
+                                               backend):
+        seen = []
+
+        def fake_get_backend(name, **kw):
+            seen.append((name, kw))
+            return backend
+
+        monkeypatch.setattr(ask, "get_backend", fake_get_backend)
+        assert ask.main(["claude", "prompt.md"]) == 0
+        assert seen == [("claude_p", {"cwd": str(work)})]
+
+
+class TestReadOnlyByDefault:
+    """The real backends turn ``plan`` into a read-only session. Only the
+    argv is built; nothing is run."""
+
+    def test_codex_plan_is_a_read_only_sandbox(self):
+        cfg = AgentConfig(name="ask",
+                          extra={"permission_mode": ask.READ_ONLY_MODE})
+        argv = CodexExecBackend(cli=sys.executable)._build_argv(cfg, None)
+        assert 'sandbox_mode="read-only"' in argv
+        assert "--dangerously-bypass-approvals-and-sandbox" not in argv
+
+    def test_claude_plan_is_plan_mode(self):
+        cfg = AgentConfig(name="ask",
+                          extra={"permission_mode": ask.READ_ONLY_MODE})
+        argv = ClaudePBackend(cli=sys.executable)._build_argv(cfg, None)
+        i = argv.index("--permission-mode")
+        assert argv[i + 1] == "plan"
+
+    def test_write_is_workspace_write_not_bypass(self):
+        cfg = AgentConfig(name="ask", extra={"permission_mode": ask.WRITE_MODE})
+        argv = CodexExecBackend(cli=sys.executable)._build_argv(cfg, None)
+        assert 'sandbox_mode="workspace-write"' in argv
+        assert "--dangerously-bypass-approvals-and-sandbox" not in argv
+
+
+class TestBillingRefusal:
+    @pytest.mark.parametrize("var", ["OPENAI_API_KEY", "CODEX_API_KEY"])
+    def test_codex_key_refuses_with_exit_3(self, work, factory, backend,
+                                           monkeypatch, capsys, var):
+        monkeypatch.setenv(var, "sk-secret-value")
+        assert _ask(["codex", "prompt.md"], factory) == 3
+        err = capsys.readouterr().err
+        assert f"environment: {var}" in err
+        assert "sk-secret-value" not in err
+        assert backend.calls == [] and factory.seen == []
+
+    def test_anthropic_key_refuses_claude(self, work, factory, monkeypatch,
+                                          capsys):
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-secret")
+        assert _ask(["claude", "prompt.md"], factory) == 3
+        err = capsys.readouterr().err
+        assert "ANTHROPIC_API_KEY" in err
+        assert "sk-ant-secret" not in err
+
+    def test_claude_settings_key_in_cwd_refuses(self, work, factory, capsys):
+        settings = work / ".claude" / "settings.json"
+        settings.parent.mkdir()
+        settings.write_text(json.dumps({"apiKeyHelper": "/bin/key"}),
+                            encoding="utf-8")
+        assert _ask(["claude", "prompt.md"], factory) == 3
+        assert "apiKeyHelper" in capsys.readouterr().err
+
+    def test_other_vendors_key_does_not_refuse(self, work, factory,
+                                               monkeypatch):
+        monkeypatch.setenv("OPENAI_API_KEY", "x")
+        assert _ask(["claude", "prompt.md"], factory) == 0
+        monkeypatch.delenv("OPENAI_API_KEY")
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "y")
+        assert _ask(["codex", "prompt.md"], factory) == 0
+
+    def test_empty_key_is_not_a_key(self, work, factory, monkeypatch):
+        monkeypatch.setenv("OPENAI_API_KEY", "")
+        assert _ask(["codex", "prompt.md"], factory) == 0
+
+
+class TestUsageErrors:
+    def test_unknown_vendor(self, work, factory, capsys):
+        assert _ask(["gemini", "prompt.md"], factory) == 2
+        assert "unknown model vendor" in capsys.readouterr().err
+
+    def test_inherit_word_is_not_a_vendor(self, work, factory, capsys):
+        assert _ask(["default", "prompt.md"], factory) == 2
+        assert "name a vendor" in capsys.readouterr().err
+
+    def test_missing_prompt_file(self, work, factory, capsys):
+        assert _ask(["codex", "nope.md"], factory) == 2
+        assert "cannot read the prompt from nope.md" in capsys.readouterr().err
+
+    def test_empty_prompt(self, work, factory, capsys):
+        assert _ask(["codex", "-"], factory, stdin="  \n") == 2
+        assert "prompt is empty" in capsys.readouterr().err
+
+    def test_cwd_not_a_directory(self, work, factory, capsys):
+        assert _ask(["codex", "--cwd", "prompt.md", "prompt.md"], factory) == 2
+        assert "not a directory" in capsys.readouterr().err
+
+    def test_timeout_must_be_positive(self, work, factory, capsys):
+        assert _ask(["codex", "--timeout", "0", "prompt.md"], factory) == 2
+        assert "--timeout" in capsys.readouterr().err
+
+    def test_argparse_errors_exit_2(self, work, factory):
+        with pytest.raises(SystemExit) as exc:
+            _ask([], factory)
+        assert exc.value.code == 2
+
+
+class TestFailures:
+    def test_backend_error_exits_1_without_stdout(self, work, capsys):
+        b = FakeBackend(output="partial", stop="error",
+                        errors=("`codex` exited with code 1: not logged in",))
+        assert _ask(["codex", "prompt.md"], lambda n, c: b) == 1
+        out, err = capsys.readouterr()
+        assert out == ""
+        assert "stopped (error): `codex` exited with code 1" in err
+        assert "stop=error" in err  # the cost line still prints
+
+    def test_failure_without_events_reports_the_cli_text(self, work, capsys):
+        b = FakeBackend(output="Credit balance too low", stop="error")
+        assert _ask(["claude", "prompt.md"], lambda n, c: b) == 1
+        assert "Credit balance too low" in capsys.readouterr().err
+
+    def test_failure_with_nothing_to_say(self, work, capsys):
+        b = FakeBackend(output=None, stop="interrupted")
+        assert _ask(["codex", "prompt.md"], lambda n, c: b) == 1
+        assert "stopped (interrupted): no detail" in capsys.readouterr().err
+
+    def test_empty_answer_exits_1(self, work, capsys):
+        b = FakeBackend(output="   ")
+        assert _ask(["codex", "prompt.md"], lambda n, c: b) == 1
+        out, err = capsys.readouterr()
+        assert out == ""
+        assert "without an answer" in err
+
+    def test_cli_missing_exits_1(self, work, capsys):
+        b = FakeBackend(raise_on_start=CLIError("`codex` not found on PATH"))
+        assert _ask(["codex", "prompt.md"], lambda n, c: b) == 1
+        assert "could not run: `codex` not found" in capsys.readouterr().err
+
+    def test_unknown_backend_exits_1(self, work, capsys):
+        def broken(name, cwd):
+            raise OSError("no such file")
+        assert _ask(["codex", "prompt.md"], broken) == 1
+        assert "could not run: no such file" in capsys.readouterr().err
+
+    def test_timeout_exits_1_and_cancels(self, work, capsys):
+        b = FakeBackend(delay=5)
+        assert _ask(["codex", "--timeout", "0.05", "prompt.md"],
+                    lambda n, c: b) == 1
+        out, err = capsys.readouterr()
+        assert out == ""
+        assert "did not finish within 0.05s" in err
+        assert b.handle is not None and b.handle.cancelled

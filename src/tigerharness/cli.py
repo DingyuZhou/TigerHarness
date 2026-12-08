@@ -6,6 +6,7 @@ Dispatches to sub-package CLIs:
     tigerharness journal <subcommand>
     tigerharness remote-control <subcommand>
     tigerharness drive-timer <subcommand>
+    tigerharness ask <vendor> [PROMPT_FILE|-]
 """
 
 from __future__ import annotations
@@ -43,6 +44,9 @@ def main(argv: list[str] | None = None) -> int:
     elif cmd in ("drive-timer", "drive_timer", "dt"):
         from .drive_timer import main as dt_main
         return dt_main(rest)
+    elif cmd == "ask":
+        from .ask import main as ask_main
+        return ask_main(rest)
     elif cmd in ("slack-bridge", "slack_bridge", "sb"):
         # Sub-dispatch:
         #   slack-bridge gen-service ...  -> render a systemd user unit
@@ -75,6 +79,7 @@ def _usage() -> None:
     print("  journal (j)        File-based subscription backend (Phase 1)")
     print("  remote-control (rc) Always-on Remote Control server per team")
     print("  drive-timer (dt)   Work the journal on a systemd timer (claude -p)")
+    print("  ask                One prompt to codex or claude; answer on stdout")
     print()
     print("Usage: tigerharness <sub-command> [args...]")
 
