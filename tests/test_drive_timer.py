@@ -981,6 +981,36 @@ def test_report_gate_billing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     assert "environment: CLAUDE_CODE_USE_BEDROCK" in slack.sent[0]
 
 
+def test_report_drive_failure_skips_auth_status(
+    tmp_path: Path, sandbox_auth_status: list[list[str]],
+) -> None:
+    """The addendum after a failed drive is a hint: no `claude auth
+    status` run for it."""
+    team = _team(tmp_path)
+    dt.report(team, env=TIMED_OUT, notifier=lambda: FakeSlack())
+    assert sandbox_auth_status == []
+
+
+def test_report_gate_billing_from_a_refused_claim(tmp_path: Path) -> None:
+    """J-2: a drive whose claim the billing guard refused ended cleanly;
+    its marker makes the next gate fail, and the note says why."""
+    from tigerharness.billing import BillingCheck
+    from tigerharness.journal import due
+    from tigerharness.journal.paths import JournalPaths
+
+    team = _team(tmp_path)
+    _pending(team)
+    due.record_refusal(JournalPaths(root=team / "journal"),
+                       BillingCheck(("environment: ANTHROPIC_API_KEY",)),
+                       SERVICE)
+    slack = FakeSlack()
+    res = dt.report(team, env=_gate_failed(), notifier=lambda: slack)
+    assert "(gate:billing)" in res.messages[0]
+    assert "refused its claim 0h00m ago" in slack.sent[0]
+    assert "environment: ANTHROPIC_API_KEY" in slack.sent[0]
+    assert "delete journal/.billing-refused" in slack.sent[0]
+
+
 def test_report_gate_billing_unchecked(tmp_path: Path) -> None:
     team = _team(tmp_path)
     _pending(team)

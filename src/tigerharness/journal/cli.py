@@ -506,8 +506,9 @@ def cmd_due(args: argparse.Namespace) -> int:
 
     Exit 0 when it would, 10 when it would not, 255 when something needs a
     person: the journal or a task entry cannot be read, there is work but a
-    session here would not run on the subscription, or pending work waits
-    behind a busy task that has not been written for six hours
+    session here would not run on the subscription (or a drive's claim was
+    refused for that within the day), or pending work waits behind a busy
+    task that has not been written for six hours
     (:mod:`tigerharness.journal.due` has the rules). Read-only.
     """
     from tigerharness.journal import due
@@ -523,6 +524,7 @@ def cmd_due(args: argparse.Namespace) -> int:
             "busy": c.busy,
             "malformed": [tid for tid, _ in c.malformed],
             "stale": [tid for tid, _ in c.stale],
+            "billing_refused": c.refused is not None,
             "problems": c.problems(),
             "api_billing": list(c.billing.sources),
             "billing_unchecked": list(c.billing.unchecked),
@@ -823,12 +825,20 @@ def cmd_claim(args: argparse.Namespace) -> int:
     if unit:
         billing = billing_check(Path.cwd())
         if billing:
+            from tigerharness.journal import due
+
             log.warning("claim refused: %s inside %s: %s",
                         args.task_id, unit, billing.describe())
+            # The session ends "successfully" after this refusal, so the
+            # timer would never say anything: the marker makes the next
+            # gates refuse, which fails the unit and DMs the Operator.
+            due.record_refusal(paths, billing, unit)
             print(
                 f"error: claim refused: this drive runs inside the drive "
                 f"timer ({DRIVE_UNIT_ENV}={unit}). {billing.describe()} "
-                f"Remove the key, or drive by hand. See docs/drive-timer.md.",
+                f"Remove the key, or drive by hand. Until then, or for a "
+                f"day, `journal due` refuses to start drives (journal/"
+                f"{due.REFUSAL_MARKER}). See docs/drive-timer.md.",
                 file=sys.stderr,
             )
             return 2

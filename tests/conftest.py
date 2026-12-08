@@ -33,6 +33,8 @@ and green in CI, and nothing pointed at the cause.
 """
 from __future__ import annotations
 
+import os
+
 import pytest
 
 #: Every Slack-family env var read from ``os.environ`` in ``src/`` (plus
@@ -169,10 +171,12 @@ SESSION_ENV_VARS = (
 #: The drive timer's family (ADR 0014). ``TIGERHARNESS_DRIVE_UNIT`` is set
 #: by a team's drive unit in every drive session; ambient, it makes
 #: ``drive_timer.remove`` and ``dismiss`` refuse and turns on ``journal
-#: claim``'s billing check. The two API-key variables and the three
-#: cloud-provider switches are what ``billing.billing_check`` looks for:
-#: ambient in a dev shell, they would turn every "work is due" answer into
-#: a billing refusal. ``CLAUDE_CONFIG_DIR`` moves the user settings and
+#: claim``'s billing check. The two API-key variables and
+#: ``ANTHROPIC_PROFILE`` are what ``billing.billing_check`` looks for, with
+#: the ``CLAUDE_CODE_USE_*`` provider switches (scrubbed as a family, by
+#: prefix: :data:`SCRUBBED_ENV_PREFIXES`): ambient in a dev shell, they
+#: would turn every "work is due" answer into a billing refusal.
+#: ``CLAUDE_CONFIG_DIR`` moves the user settings and
 #: ``.claude.json`` that check reads; ambient, it would point the check at
 #: the host's real files instead of the sandboxed home.
 #: ``SERVICE_RESULT`` / ``EXIT_CODE`` / ``EXIT_STATUS`` are what systemd
@@ -182,22 +186,28 @@ DRIVE_ENV_VARS = (
     "TIGERHARNESS_DRIVE_UNIT",
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_AUTH_TOKEN",
-    "CLAUDE_CODE_USE_BEDROCK",
-    "CLAUDE_CODE_USE_VERTEX",
-    "CLAUDE_CODE_USE_FOUNDRY",
+    "ANTHROPIC_PROFILE",
     "CLAUDE_CONFIG_DIR",
     "SERVICE_RESULT",
     "EXIT_CODE",
     "EXIT_STATUS",
 )
 
-#: ``tigerharness ask`` (ADR 0014). With either set, ``codex exec`` bills
-#: the OpenAI API, so ``ask codex`` refuses (exit 3); ambient in a dev
-#: shell, they would turn every ``ask codex`` test into that refusal.
+#: ``tigerharness ask`` (ADR 0014). With either key set, ``codex exec``
+#: bills the OpenAI API, so ``ask codex`` refuses (exit 3); ambient in a
+#: dev shell, they would turn every ``ask codex`` test into that refusal.
+#: ``CODEX_HOME`` moves the ``auth.json`` that check also reads; ambient,
+#: it would point the check at the host's real Codex login.
 ASK_ENV_VARS = (
     "OPENAI_API_KEY",
     "CODEX_API_KEY",
+    "CODEX_HOME",
 )
+
+#: Families matched by prefix, unset whatever the suffix: Claude Code turns
+#: on a cloud provider for any ``CLAUDE_CODE_USE_<PROVIDER>``, and
+#: ``billing.env_sources`` matches them the same way.
+SCRUBBED_ENV_PREFIXES = ("CLAUDE_CODE_USE_",)
 
 #: Everything the autouse fixture unsets.
 SCRUBBED_ENV_VARS = (
@@ -267,11 +277,15 @@ SCRUBBED_NOT_IN_SOURCE = {
 
 
 def scrub_env(
-    monkeypatch: pytest.MonkeyPatch, names=SCRUBBED_ENV_VARS
+    monkeypatch: pytest.MonkeyPatch, names=SCRUBBED_ENV_VARS,
+    prefixes=SCRUBBED_ENV_PREFIXES,
 ) -> None:
-    """Unset *names* from the environment via *monkeypatch* (no-op if absent)."""
+    """Unset *names*, and every variable starting with one of *prefixes*,
+    from the environment via *monkeypatch* (no-op if absent)."""
     for var in names:
         monkeypatch.delenv(var, raising=False)
+    for var in [v for v in os.environ if v.startswith(tuple(prefixes))]:
+        monkeypatch.delenv(var)
 
 
 @pytest.fixture(autouse=True)
@@ -359,6 +373,40 @@ def sandbox_claude_home(
     home = tmp_path_factory.mktemp("claude-home")
     monkeypatch.setattr(billing, "_default_home", lambda: home)
     return home
+
+
+#: What the sandboxed ``claude auth status`` prints by default: a
+#: subscription login.
+SUBSCRIPTION_AUTH_STATUS = (
+    '{"loggedIn": true, "authMethod": "claude.ai", "apiProvider": "firstParty"}'
+)
+
+
+@pytest.fixture(autouse=True)
+def sandbox_auth_status(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory,
+) -> list[list[str]]:
+    """Autouse: ``billing.billing_check`` never runs a real ``claude auth
+    status`` and never reads the host's managed settings. ``claude``
+    resolves to a fake path, the runner answers with a subscription login
+    (:data:`SUBSCRIPTION_AUTH_STATUS`), and the managed-settings folder is
+    an empty per-test one. Returns the argv of every run; a test that
+    needs another answer patches ``billing._run_auth_status`` itself."""
+    import subprocess
+
+    from tigerharness import billing
+
+    calls: list[list[str]] = []
+
+    def _run(argv, cwd, timeout):
+        calls.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0, SUBSCRIPTION_AUTH_STATUS, "")
+
+    monkeypatch.setattr(billing, "_claude_path", lambda: "/sandbox/bin/claude")
+    monkeypatch.setattr(billing, "_run_auth_status", _run)
+    managed = tmp_path_factory.mktemp("managed")
+    monkeypatch.setattr(billing, "_managed_dir", lambda: managed)
+    return calls
 
 
 @pytest.fixture(autouse=True)

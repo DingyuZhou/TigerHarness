@@ -254,6 +254,25 @@ class TestReadOnlyByDefault:
         i = argv.index("--permission-mode")
         assert argv[i + 1] == "plan"
 
+    def test_claude_read_only_also_disallows_edit_tools(
+        self, work, factory, backend,
+    ):
+        """L-7: plan mode can be argued out of; a disallowed tool is not
+        offered at all."""
+        assert _ask(["claude", "prompt.md"], factory) == 0
+        cfg, _ = backend.calls[0]
+        assert cfg.extra == {"permission_mode": "plan",
+                             "disallowed_tools": ["Edit", "Write",
+                                                  "NotebookEdit"]}
+        argv = ClaudePBackend(cli=sys.executable)._build_argv(cfg, None)
+        i = argv.index("--disallowedTools")
+        assert argv[i + 1] == "Edit,Write,NotebookEdit"
+
+    def test_claude_write_keeps_its_tools(self, work, factory, backend):
+        assert _ask(["claude", "--write", "prompt.md"], factory) == 0
+        cfg, _ = backend.calls[0]
+        assert cfg.extra == {"permission_mode": ask.WRITE_MODE}
+
     def test_write_is_workspace_write_not_bypass(self):
         cfg = AgentConfig(name="ask", extra={"permission_mode": ask.WRITE_MODE})
         argv = CodexExecBackend(cli=sys.executable)._build_argv(cfg, None)
@@ -299,6 +318,70 @@ class TestBillingRefusal:
     def test_empty_key_is_not_a_key(self, work, factory, monkeypatch):
         monkeypatch.setenv("OPENAI_API_KEY", "")
         assert _ask(["codex", "prompt.md"], factory) == 0
+
+
+class TestCodexAuthJson:
+    """L-7: ``codex login --with-api-key`` keeps the key in
+    ``$CODEX_HOME/auth.json``, where no environment check sees it."""
+
+    def _auth(self, folder: Path, data) -> Path:
+        path = folder / "auth.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(data if isinstance(data, str) else json.dumps(data),
+                        encoding="utf-8")
+        return path
+
+    @pytest.mark.parametrize("data, found", [
+        ({"OPENAI_API_KEY": "sk-secret-value", "tokens": None},
+         "OPENAI_API_KEY (an API-key login)"),
+        ({"OPENAI_API_KEY": None, "auth_mode": "apikey"}, "auth_mode 'apikey'"),
+        ({"auth_mode": "ApiKey"}, "auth_mode 'ApiKey'"),
+        ({"auth_mode": "api_key"}, "auth_mode 'api_key'"),
+    ])
+    def test_an_api_key_login_refuses(self, work, factory, home, capsys,
+                                      data, found):
+        path = self._auth(home / ".codex", data)
+        assert _ask(["codex", "prompt.md"], factory) == 3
+        err = capsys.readouterr().err
+        assert f"{path}: {found}" in err
+        assert "sk-secret-value" not in err
+        assert factory.seen == []
+
+    @pytest.mark.parametrize("data", [
+        {"OPENAI_API_KEY": None, "auth_mode": "chatgpt",
+         "tokens": {"id_token": "x"}},
+        {"OPENAI_API_KEY": "", "auth_mode": 3},
+        {},
+    ])
+    def test_a_subscription_login_runs(self, work, factory, home, data):
+        self._auth(home / ".codex", data)
+        assert _ask(["codex", "prompt.md"], factory) == 0
+
+    def test_no_auth_json_runs(self, work, factory):
+        assert _ask(["codex", "prompt.md"], factory) == 0
+
+    @pytest.mark.parametrize("content, why", [
+        ("{half", "not valid JSON"), ("[1]", "not a JSON object")])
+    def test_a_damaged_auth_json_refuses(self, work, factory, home, capsys,
+                                         content, why):
+        path = self._auth(home / ".codex", content)
+        assert _ask(["codex", "prompt.md"], factory) == 3
+        assert (f"{path} ({why}); the Codex login cannot be checked"
+                in capsys.readouterr().err)
+
+    def test_codex_home_moves_it(self, work, factory, home, tmp_path,
+                                 monkeypatch):
+        self._auth(home / ".codex", {"OPENAI_API_KEY": "k"})
+        moved = tmp_path / "codex-home"
+        monkeypatch.setenv("CODEX_HOME", str(moved))
+        assert ask.codex_auth_json() == moved / "auth.json"
+        assert _ask(["codex", "prompt.md"], factory) == 0
+        self._auth(moved, {"OPENAI_API_KEY": "k"})
+        assert _ask(["codex", "prompt.md"], factory) == 3
+
+    def test_claude_ignores_the_codex_login(self, work, factory, home):
+        self._auth(home / ".codex", {"OPENAI_API_KEY": "k"})
+        assert _ask(["claude", "prompt.md"], factory) == 0
 
 
 class TestUsageErrors:

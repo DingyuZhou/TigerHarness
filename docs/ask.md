@@ -44,11 +44,16 @@ tigerharness ask <vendor> [--model M] [--write] [--timeout 900] [--cwd DIR] [PRO
 `ask` exists to use the vendor's subscription, so it refuses before
 starting anything when the CLI would bill the API instead:
 
-- **codex:** `OPENAI_API_KEY` or `CODEX_API_KEY` is set and non-empty.
-- **claude:** anything `journal due` would refuse on in `--cwd`: an API
-  key or a cloud-provider switch in the environment or a settings file,
-  an `apiKeyHelper`, a Console API key, or a settings file that cannot
-  be checked ([drive-timer.md](drive-timer.md#billing-guard)).
+- **codex:** `OPENAI_API_KEY` or `CODEX_API_KEY` is set and non-empty;
+  or Codex's saved login is an API key: `$CODEX_HOME/auth.json`
+  (`~/.codex/auth.json` by default) holds a non-empty `OPENAI_API_KEY`,
+  or an `auth_mode` naming an API key. An `auth.json` that cannot be read
+  or parsed refuses too.
+- **claude:** anything `journal due` would refuse on in `--cwd`:
+  `claude auth status` not showing the claude.ai login, an API key, a
+  profile or a cloud-provider switch in the environment or a settings
+  file, an `apiKeyHelper`, a Console API key, or a file that cannot be
+  checked ([drive-timer.md](drive-timer.md#billing-guard)).
 
 The message names the variable or file, never the value.
 

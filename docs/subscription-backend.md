@@ -456,9 +456,13 @@ are gone, and any session may drive.
 
 One guard remains. `journal due` exits 255 when there is work but a
 session would bill the API, and `journal claim` refuses with exit 2 inside
-the drive timer's unit for the same reason. Both look for an API key or a
-cloud-provider switch in the environment and in the Claude Code settings
-files, and for a Console key in `~/.claude.json`; see
+the drive timer's unit for the same reason. Both ask `claude auth status`
+for the claude.ai login, then look for anything that overrides it: an API
+key, a profile or a cloud-provider switch in the environment and in every
+Claude Code settings file a session there loads (managed, project up to the
+git root, user), and a Console key in `~/.claude.json`. A refused claim
+leaves `journal/.billing-refused`, which keeps `due` refusing (and the
+Operator told) for a day or until deleted; see
 [drive-timer.md](drive-timer.md#billing-guard). If `claude -p` ever moves to
 API billing, stop or remove the timer.
 

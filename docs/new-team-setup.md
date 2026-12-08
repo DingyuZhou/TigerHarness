@@ -736,15 +736,18 @@ the timer to run while you are logged out, run
 `sudo loginctl enable-linger $USER` once.
 
 **Billing guard.** `journal due` exits 255 when there is work but a session
-would bill the API or a cloud provider: an `ANTHROPIC_API_KEY` or
-`ANTHROPIC_AUTH_TOKEN`, or a `CLAUDE_CODE_USE_BEDROCK` / `_VERTEX` /
-`_FOUNDRY` switch, in the environment or in the `env` block of the Claude
-Code settings files; an `apiKeyHelper` there; or a Console key
-(`primaryApiKey`) in `~/.claude.json`. A file it cannot parse stops the drive
-too ("the billing check could not be done"). The unit then fails, and
-`drive-timer report` DMs the Operator, at most once a day for each kind of
-failure. Inside the unit,
-`journal claim` makes the same check and refuses with exit 2
+would not run on the subscription: `claude auth status` in the team root
+does not show the claude.ai login; or an `ANTHROPIC_API_KEY`,
+`ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_PROFILE` or any `CLAUDE_CODE_USE_*`
+switch is set in the environment or in the `env` block of a Claude Code
+settings file (managed, project up to the git root, or user); an
+`apiKeyHelper` there; or a Console key (`primaryApiKey`) in
+`~/.claude.json`. A file it cannot parse, or an `auth status` that does
+not answer, stops the drive too ("the billing check could not be done").
+The unit then fails, and `drive-timer report` DMs the Operator, at most
+once a day for each kind of failure. Inside the unit, `journal claim`
+makes the same check, refuses with exit 2, and leaves
+`journal/.billing-refused` so the next gate fails and says why
 ([drive-timer.md](drive-timer.md#billing-guard)).
 
 Scheduling verbs (`journal new`, `answer`) start nothing; the timer finds

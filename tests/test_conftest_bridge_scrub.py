@@ -42,3 +42,17 @@ def test_scrub_deletes_vars_when_present(monkeypatch: pytest.MonkeyPatch):
         monkeypatch.delenv(var, raising=False)
     for var in NAMED_BRIDGE_VARS:
         assert var not in os.environ
+
+
+def test_prefix_families_are_scrubbed(monkeypatch: pytest.MonkeyPatch):
+    """``CLAUDE_CODE_USE_*`` is scrubbed whatever the suffix, as
+    ``billing.env_sources`` matches it."""
+    from tests.conftest import SCRUBBED_ENV_PREFIXES, scrub_env
+
+    assert SCRUBBED_ENV_PREFIXES == ("CLAUDE_CODE_USE_",)
+    assert not [v for v in os.environ if v.startswith(SCRUBBED_ENV_PREFIXES)]
+    monkeypatch.setenv("CLAUDE_CODE_USE_SOMETHING_NEW", "1")
+    monkeypatch.setenv("CLAUDE_CODE_USEFUL", "kept: not the family")
+    scrub_env(monkeypatch, names=())
+    assert "CLAUDE_CODE_USE_SOMETHING_NEW" not in os.environ
+    assert os.environ["CLAUDE_CODE_USEFUL"] == "kept: not the family"

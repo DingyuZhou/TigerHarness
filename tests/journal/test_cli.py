@@ -2051,8 +2051,9 @@ class TestAbort:
 class TestClaimBillingGuard:
     """ADR 0014 retired the Slack rail: any session may claim. One guard
     replaces it. Inside the drive timer's unit (``TIGERHARNESS_DRIVE_UNIT``
-    set) ``claim`` refuses with exit 2, before reading or writing anything,
-    when a session here would bill the API.
+    set) ``claim`` refuses with exit 2, before touching the task, when a
+    session here would bill the API, and leaves ``journal/.billing-refused``
+    for ``journal due`` (J-2).
 
     Every test runs in its own empty cwd: the guard checks the cwd's
     ``.claude`` settings, which is where the drive's session starts."""
@@ -2105,6 +2106,61 @@ class TestClaimBillingGuard:
         assert "sk-secret-value" not in err + caplog.text
         assert "would bill the API" in caplog.text
         assert paths.status_json("t1").read_bytes() == before
+
+    def test_a_refused_claim_leaves_the_marker_due_reads(
+        self, journal_dir, monkeypatch, capsys,
+    ):
+        """J-2: the refused session ends cleanly, so the timer would say
+        nothing. The marker turns the next gate into a 255 while work
+        waits; deleting it clears that."""
+        from tigerharness.journal import due
+
+        monkeypatch.setenv(self.UNIT, "claude-drive-t.service")
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-secret-value")
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t1", state=State.PENDING)
+        assert self._claim(journal_dir) == 2
+        assert "journal/.billing-refused" in capsys.readouterr().err
+        marker = journal_dir / due.REFUSAL_MARKER
+        data = json.loads(marker.read_text())
+        assert data["unit"] == "claude-drive-t.service"
+        assert data["reasons"] == ["environment: ANTHROPIC_API_KEY"]
+        assert "sk-secret-value" not in marker.read_text()
+        monkeypatch.delenv("ANTHROPIC_API_KEY")
+        monkeypatch.delenv(self.UNIT)
+        assert main(["--journal-dir", str(journal_dir), "due"]) == 255
+        err = capsys.readouterr().err
+        assert "refused its claim 0h00m ago" in err
+        assert "(environment: ANTHROPIC_API_KEY)" in err
+        assert main(["--journal-dir", str(journal_dir), "due", "--format",
+                     "json"]) == 255
+        assert json.loads(capsys.readouterr().out)["billing_refused"] is True
+        marker.unlink()
+        assert main(["--journal-dir", str(journal_dir), "due"]) == 0
+
+    def test_a_marker_that_cannot_be_written_still_refuses(
+        self, journal_dir, monkeypatch, capsys, caplog,
+    ):
+        from tigerharness.journal import due
+
+        monkeypatch.setenv(self.UNIT, "claude-drive-t.service")
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t1", state=State.PENDING)
+        (journal_dir / due.REFUSAL_MARKER).mkdir()  # in the way
+        with caplog.at_level(logging.WARNING, logger="tigerharness.journal.due"):
+            assert self._claim(journal_dir) == 2
+        assert "could not write" in caplog.text
+        assert "claim refused" in capsys.readouterr().err
+
+    def test_a_refusal_creates_no_journal(self, tmp_path, monkeypatch,
+                                          capsys):
+        monkeypatch.setenv(self.UNIT, "claude-drive-t.service")
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+        missing = tmp_path / "no-journal"
+        assert main(["--journal-dir", str(missing), "claim", "t1"]) == 2
+        assert "claim refused" in capsys.readouterr().err
+        assert not missing.exists()
 
     def test_drive_unit_with_settings_env_key_refuses(
         self, journal_dir, monkeypatch, capsys, _cwd,
@@ -2541,6 +2597,52 @@ class TestDue:
         self._busy(paths, updated_at="yesterday-ish")
         odd = _due.check(paths, Path.cwd(), now=at)
         assert odd.stale == [("ip", "unknown age")]
+
+    def _marker(self, paths, *, age_s=0.0, content=None):
+        from tigerharness.billing import BillingCheck
+        from tigerharness.journal import due as _due
+        paths.ensure()
+        _due.record_refusal(paths, BillingCheck(("environment: X_KEY",)),
+                            "claude-drive-t.service")
+        marker = paths.root / _due.REFUSAL_MARKER
+        if content is not None:
+            marker.write_bytes(content)
+        stamp = time.time() - age_s
+        os.utime(marker, (stamp, stamp))
+        return marker
+
+    def test_a_recent_billing_refusal_refuses_while_work_waits(
+        self, journal_dir, capsys,
+    ):
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "p1")
+        self._marker(paths, age_s=90 * 60)
+        assert self._due(journal_dir) == 255
+        err = capsys.readouterr().err
+        assert "refused its claim 1h30m ago" in err
+        assert "(environment: X_KEY)" in err
+
+    def test_a_billing_refusal_a_day_old_is_ignored(self, journal_dir):
+        from tigerharness.journal import due as _due
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "p1")
+        self._marker(paths, age_s=_due.REFUSAL_TTL_S + 1)
+        assert self._due(journal_dir) == 0
+
+    def test_a_billing_refusal_without_work_is_ignored(self, journal_dir):
+        self._marker(JournalPaths(root=journal_dir))
+        assert self._due(journal_dir) == 10
+
+    @pytest.mark.parametrize("content", [b"{half", b'{"unit": "u"}',
+                                         b'{"reasons": 3}', b"\xff"])
+    def test_a_billing_refusal_that_cannot_be_read_still_counts(
+        self, journal_dir, capsys, content,
+    ):
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "p1")
+        marker = self._marker(paths, content=content)
+        assert self._due(journal_dir) == 255
+        assert f"({marker} cannot be read)" in capsys.readouterr().err
 
     def test_a_task_at_its_claim_cap_is_not_due(self, journal_dir, capsys):
         """L-4: the next claim would only block it."""

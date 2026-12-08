@@ -139,35 +139,60 @@ repoints it) and a second drive unit for the same team.
 
 ## Billing guard
 
-`journal due` refuses (exit 255) when there is work and any of these is set,
-because Claude Code would then bill the API or a cloud provider instead of
-the subscription:
+`journal due` refuses (exit 255) when there is work and a session in the
+team root would not run on the subscription. Two checks, and both must pass:
 
-- `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` in the environment;
-- `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` or
-  `CLAUDE_CODE_USE_FOUNDRY` in the environment (`0`, `false`, `no`, `off`
-  and empty do not count);
-- `apiKeyHelper`, or any of the variables above in the `env` block, of the
-  team's `.claude/settings.json` or `.claude/settings.local.json`, or of
-  `~/.claude/settings.json` (`$CLAUDE_CONFIG_DIR/settings.json` when that
-  is set);
+**Claude Code says so.** `claude auth status`, run in the team root, must
+answer `"loggedIn": true`, `"authMethod": "claude.ai"` and
+`"apiProvider": "firstParty"`. An auth token (`oauth_token`), Bedrock or
+Anthropic on AWS (`third_party`), or no login is a refusal, named by those
+two values. No `claude` on `PATH`, no answer within 20 seconds, or an answer
+that is not JSON means the check could not be done, which refuses too.
+
+**Nothing overrides it.** `auth status` misses some of what `claude -p`
+uses (with `ANTHROPIC_API_KEY` set it still says `claude.ai`), so these
+are read directly, and any one refuses:
+
+- `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_PROFILE` in
+  the environment;
+- any `CLAUDE_CODE_USE_*` provider switch in the environment
+  (`CLAUDE_CODE_USE_BEDROCK`, `_VERTEX`, `_FOUNDRY`, `_ANTHROPIC_AWS`, and
+  any added later; `0`, `false`, `no`, `off` and empty do not count);
+- `apiKeyHelper`, or any of the variables above in the `env` block, of
+  every settings file Claude Code loads there: managed settings
+  (`/etc/claude-code/managed-settings.json` and
+  `managed-settings.d/*.json`), `.claude/settings.json` and
+  `.claude/settings.local.json` in the team root and in each folder above
+  it up to the git root (a team inside a larger repository picks up the
+  repository's), and `~/.claude/settings.json`
+  (`$CLAUDE_CONFIG_DIR/settings.json` when that is set);
 - a Console API key Claude Code keeps itself: `primaryApiKey` in
   `~/.claude.json` (`$CLAUDE_CONFIG_DIR/.claude.json` when that is set).
 
-A file that exists but cannot be read or parsed stops the drive too, since a
-key there cannot be ruled out; the message then says the billing check could
-not be done rather than that the session would bill the API. Only names are
-ever printed, never values. Run `tigerharness journal due` in the team root
-to see what it found.
+A file that exists but cannot be read or parsed, or a
+`managed-settings.d` folder that cannot be listed, stops the drive too,
+since a key there cannot be ruled out; the message then says the billing
+check could not be done rather than that the session would bill the API.
+Only names are ever printed, never values. Run `tigerharness journal due`
+in the team root to see what it found.
 
 `journal claim` makes the same check, but only inside the drive unit (when
-`TIGERHARNESS_DRIVE_UNIT` is set). If it finds an API key it refuses with
-exit 2 and changes nothing. The second check is needed because `due` runs
-as systemd's `ExecCondition`: it sees only the unit's environment and the
-settings files listed above. Claude Code exports the `env` block of every
-settings file it loads into the session and the commands it runs, so
-`claim`, which runs inside the session, sees the environment the drive
-really has. Outside the drive unit, `claim` does not check billing.
+`TIGERHARNESS_DRIVE_UNIT` is set). If it finds anything it refuses with
+exit 2 and leaves the task as it was. The second check is needed because
+`due` runs as systemd's `ExecCondition`: it sees only the unit's
+environment and the settings files listed above. Claude Code exports the
+`env` block of every settings file it loads into the session and the
+commands it runs, so `claim`, which runs inside the session, sees the
+environment the drive really has. Outside the drive unit, `claim` does not
+check billing.
+
+A refused claim ends the drive session cleanly, so on its own the timer
+would never say anything. So the refusal also writes
+`journal/.billing-refused` (when, which unit, and the names found). While
+there is work and that marker is less than a day old, `journal due` refuses
+with exit 255, the unit fails, and `drive-timer report` DMs the Operator
+(`gate:billing`). Fix the cause, then delete the marker; after a day it is
+ignored anyway.
 
 ## Coming from autodrive
 

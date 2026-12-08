@@ -2,14 +2,20 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from tigerharness import billing
 
-# Captured at import, before the autouse sandbox replaces it.
+# Captured at import, before the autouse sandboxes replace them.
 _REAL_DEFAULT_HOME = billing._default_home
+_REAL_MANAGED_DIR = billing._managed_dir
+_REAL_CLAUDE_PATH = billing._claude_path
+_REAL_RUN_AUTH_STATUS = billing._run_auth_status
 
 SECRET = "sk-ant-not-a-real-key-0123456789"
 
@@ -34,8 +40,12 @@ def test_clean_team_and_home(tmp_path: Path) -> None:
     assert not found and found.items() == [] and found.describe() == ""
 
 
-@pytest.mark.parametrize("name", [*billing.API_KEY_ENV_VARS,
-                                  *billing.PROVIDER_ENV_VARS])
+@pytest.mark.parametrize("name", [
+    "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE",
+    "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+    "CLAUDE_CODE_USE_SOMETHING_NEW",
+])
 def test_environment_names_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
                                 name: str) -> None:
     monkeypatch.setenv(name, SECRET)
@@ -165,3 +175,229 @@ def test_defaults_are_cwd_and_the_sandboxed_home(
 
 def test_real_default_home_is_the_user_home() -> None:
     assert _REAL_DEFAULT_HOME() == Path.home()
+
+
+def test_provider_family_in_a_settings_env_block(tmp_path: Path) -> None:
+    path = _settings(tmp_path, {"env": {"CLAUDE_CODE_USE_ANTHROPIC_AWS": "1",
+                                        "CLAUDE_CODE_USE_X": "0",
+                                        "ANTHROPIC_PROFILE": "work",
+                                        "CLAUDE_CODE_USEFUL": "1"}})
+    assert _check(tmp_path, tmp_path / "home").sources == (
+        f"{path}: env.ANTHROPIC_PROFILE",
+        f"{path}: env.CLAUDE_CODE_USE_ANTHROPIC_AWS",
+    )
+
+
+# --- project settings from the team folder up to the git root -------------
+
+def test_project_settings_up_to_the_git_root(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    team = repo / "teams" / "Shohoku"
+    team.mkdir(parents=True)
+    (repo / ".git").mkdir()
+    above = _settings(tmp_path, {"apiKeyHelper": "above the repo"})
+    root = _settings(repo, {"apiKeyHelper": "repo"}, "settings.local.json")
+    middle = _settings(repo / "teams", {"env": {"ANTHROPIC_API_KEY": SECRET}})
+    found = _check(team, tmp_path / "home")
+    assert found.sources == (f"{middle}: env.ANTHROPIC_API_KEY",
+                             f"{root}: apiKeyHelper")
+    assert str(above) not in found.describe()
+    assert billing.project_dirs(team) == [team, repo / "teams", repo]
+
+
+def test_a_team_that_is_the_git_root(tmp_path: Path) -> None:
+    (tmp_path / ".git").write_text("gitdir: elsewhere")  # a worktree's .git
+    assert billing.project_dirs(tmp_path) == [tmp_path.resolve()]
+
+
+def test_no_git_root_means_just_the_team(tmp_path: Path) -> None:
+    team = tmp_path / "a" / "b"
+    team.mkdir(parents=True)
+    if any((p / ".git").exists() for p in team.parents):
+        pytest.skip("the temp folder sits inside a git repository")
+    assert billing.project_dirs(team) == [team.resolve()]
+
+
+# --- managed settings -----------------------------------------------------
+
+def test_managed_settings_and_drop_ins(tmp_path: Path) -> None:
+    managed = tmp_path / "managed"
+    drop = managed / "managed-settings.d"
+    drop.mkdir(parents=True)
+    (managed / "managed-settings.json").write_text(
+        json.dumps({"env": {"CLAUDE_CODE_USE_BEDROCK": "1"}}))
+    (drop / "20-b.json").write_text(json.dumps({"apiKeyHelper": "x"}))
+    (drop / "10-a.json").write_text(json.dumps({"env": {"ANTHROPIC_PROFILE": "p"}}))
+    (drop / "README").write_text("not a settings file")
+    found = billing.billing_check(tmp_path / "team", tmp_path / "home",
+                                  managed_dir=managed)
+    assert found.sources == (
+        f"{managed / 'managed-settings.json'}: env.CLAUDE_CODE_USE_BEDROCK",
+        f"{drop / '10-a.json'}: env.ANTHROPIC_PROFILE",
+        f"{drop / '20-b.json'}: apiKeyHelper",
+    )
+
+
+def test_managed_dir_default_is_the_sandbox(sandbox_auth_status, tmp_path: Path) -> None:
+    managed = billing._managed_dir()
+    (managed / "managed-settings.json").write_text(json.dumps({"apiKeyHelper": "x"}))
+    assert billing.billing_check(tmp_path, tmp_path / "home").sources == (
+        f"{managed / 'managed-settings.json'}: apiKeyHelper",)
+
+
+def test_a_drop_in_that_is_a_file_is_nothing(tmp_path: Path) -> None:
+    (tmp_path / "managed-settings.d").write_text("")
+    assert billing.managed_files(tmp_path) == (
+        [tmp_path / "managed-settings.json"], [])
+
+
+def test_an_unreadable_drop_in_folder_is_unchecked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (tmp_path / "managed-settings.d").mkdir()
+
+    def _refuse(path):
+        raise PermissionError(13, "denied")
+
+    monkeypatch.setattr(billing.os, "listdir", _refuse)
+    found = billing.billing_check(tmp_path / "team", tmp_path / "home",
+                                  managed_dir=tmp_path)
+    assert found.unchecked == (
+        f"{tmp_path / 'managed-settings.d'} (unreadable: PermissionError)",)
+
+
+def test_real_managed_dir_is_etc_claude_code() -> None:
+    assert _REAL_MANAGED_DIR() == Path("/etc/claude-code")
+
+
+# --- claude auth status ---------------------------------------------------
+
+def _answer(stdout: str, code: int = 0):
+    def run(argv, cwd, timeout):
+        return subprocess.CompletedProcess(argv, code, stdout, "")
+    return run
+
+
+def test_auth_status_runs_in_the_team_folder(
+    tmp_path: Path, sandbox_auth_status: list[list[str]],
+) -> None:
+    seen = []
+
+    def run(argv, cwd, timeout):
+        seen.append((argv, cwd, timeout))
+        return subprocess.CompletedProcess(argv, 0, json.dumps(
+            {"loggedIn": True, "authMethod": "claude.ai",
+             "apiProvider": "firstParty", "email": "x@example.com"}), "")
+
+    assert not billing.billing_check(tmp_path, tmp_path / "home", runner=run)
+    assert seen == [(["/sandbox/bin/claude", "auth", "status"], tmp_path,
+                     billing.AUTH_STATUS_TIMEOUT_S)]
+    assert sandbox_auth_status == []  # the injected runner, not the default
+
+
+def test_the_sandboxed_default_runner_says_subscription(
+    tmp_path: Path, sandbox_auth_status: list[list[str]],
+) -> None:
+    assert not billing.billing_check(tmp_path, tmp_path / "home")
+    assert sandbox_auth_status == [["/sandbox/bin/claude", "auth", "status"]]
+
+
+def test_auth_false_skips_auth_status(
+    tmp_path: Path, sandbox_auth_status: list[list[str]],
+) -> None:
+    assert not billing.billing_check(tmp_path, tmp_path / "home", auth=False)
+    assert sandbox_auth_status == []
+
+
+@pytest.mark.parametrize("answer, source", [
+    ({"loggedIn": True, "authMethod": "oauth_token", "apiProvider": "firstParty"},
+     "claude auth status: authMethod 'oauth_token', apiProvider 'firstParty'"),
+    ({"loggedIn": True, "authMethod": "third_party", "apiProvider": "bedrock"},
+     "claude auth status: authMethod 'third_party', apiProvider 'bedrock'"),
+    ({"loggedIn": True, "authMethod": "third_party", "apiProvider": "anthropicAws"},
+     "claude auth status: authMethod 'third_party', apiProvider 'anthropicAws'"),
+    ({"loggedIn": False, "authMethod": "claude.ai", "apiProvider": "firstParty"},
+     "claude auth status: authMethod 'claude.ai', apiProvider 'firstParty', "
+     "not logged in"),
+    ({"loggedIn": "yes", "authMethod": "claude.ai", "apiProvider": "firstParty"},
+     "claude auth status: authMethod 'claude.ai', apiProvider 'firstParty', "
+     "not logged in"),
+    ({"loggedIn": False},
+     "claude auth status: authMethod None, apiProvider None, not logged in"),
+])
+def test_auth_status_other_than_the_subscription(
+    tmp_path: Path, answer: dict, source: str,
+) -> None:
+    found = billing.billing_check(tmp_path, tmp_path / "home",
+                                  runner=_answer(json.dumps(answer)))
+    assert found.sources == (source,) and not found.unchecked
+    assert found.describe().startswith("A session here would bill the API")
+
+
+@pytest.mark.parametrize("stdout, code, why", [
+    ("Not logged in", 1, "no JSON answer; exit 1"),
+    ("", 0, "no JSON answer; exit 0"),
+    ("[true]", 0, "not a JSON object; exit 0"),
+])
+def test_auth_status_without_a_json_object_is_unchecked(
+    tmp_path: Path, stdout: str, code: int, why: str,
+) -> None:
+    found = billing.billing_check(tmp_path, tmp_path / "home",
+                                  runner=_answer(stdout, code))
+    assert found.unchecked == (f"claude auth status ({why})",)
+    assert found.sources == ()
+
+
+def test_auth_status_timeout_and_oserror_are_unchecked(tmp_path: Path) -> None:
+    def slow(argv, cwd, timeout):
+        raise subprocess.TimeoutExpired(argv, timeout)
+
+    def broken(argv, cwd, timeout):
+        raise PermissionError(13, "denied")
+
+    assert billing.billing_check(tmp_path, tmp_path / "home",
+                                 runner=slow).unchecked == (
+        "claude auth status (no answer within 20s)",)
+    assert billing.billing_check(tmp_path, tmp_path / "home",
+                                 runner=broken).unchecked == (
+        "claude auth status (could not run: PermissionError)",)
+
+
+def test_no_claude_on_path_is_unchecked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(billing, "_claude_path", lambda: None)
+    assert billing.billing_check(tmp_path, tmp_path / "home").unchecked == (
+        "claude auth status (claude is not on PATH)",)
+
+
+def test_real_claude_path_uses_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert _REAL_CLAUDE_PATH() is None
+    fake = tmp_path / "claude"
+    fake.write_text("#!/bin/sh\n")
+    fake.chmod(0o755)
+    assert _REAL_CLAUDE_PATH() == str(fake)
+
+
+def test_real_runner_captures_output_in_cwd(tmp_path: Path) -> None:
+    # A stand-in program, never a real claude.
+    proc = _REAL_RUN_AUTH_STATUS(
+        [sys.executable, "-c", "import os; print(os.getcwd())"], tmp_path, 30.0)
+    assert proc.returncode == 0 and proc.stdout.strip() == str(tmp_path)
+
+
+def test_real_runner_times_out(tmp_path: Path) -> None:
+    with pytest.raises(subprocess.TimeoutExpired):
+        _REAL_RUN_AUTH_STATUS(
+            [sys.executable, "-c", "import time; time.sleep(5)"], tmp_path, 0.2)
+
+
+def test_auth_status_values_never_leak_secrets(tmp_path: Path) -> None:
+    answer = {"loggedIn": True, "authMethod": "oauth_token",
+              "apiProvider": "firstParty", "token": SECRET, "email": "e@x"}
+    text = billing.billing_check(tmp_path, tmp_path / "home",
+                                 runner=_answer(json.dumps(answer))).describe()
+    assert SECRET not in text and "e@x" not in text

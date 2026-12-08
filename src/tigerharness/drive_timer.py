@@ -815,7 +815,8 @@ def _gate_failure(team_dir: Path) -> tuple[str, str]:
     runs again here, in this process. The key is the first reason found,
     in this order: an unreadable journal (``gate:journal``), a task entry
     that cannot be read or is invalid (``gate:malformed``), a session that
-    would not run on the subscription (``gate:billing``), pending work
+    would not run on the subscription, or a drive's claim refused for that
+    within the day (``gate:billing``), pending work
     stalled behind a busy task unwritten for six hours (``gate:stale``),
     or none of these, which leaves the gate's own tigerharness, broken or
     too old (``gate:binary``). Each class has its own key, so one failure
@@ -840,7 +841,8 @@ def _gate_failure(team_dir: Path) -> tuple[str, str]:
     why = ("`journal due` refuses to start drives: "
            + " ".join(p.rstrip(".") + "." for p in problems))
     for key, found in (("gate:malformed", due.malformed),
-                       ("gate:billing", billing), ("gate:stale", due.stale)):
+                       ("gate:billing", billing or due.refused),
+                       ("gate:stale", due.stale)):
         if found:
             return key, why
     return "gate:binary", (
@@ -896,7 +898,9 @@ def report(
         text = (f"Drive timer for team {team_dir.name}: {unit} did not end "
                 f"cleanly (result {kind}{', ' + detail if detail else ''}). "
                 f"{logs}")
-        billing = billing_check(team_dir)
+        # Only a hint here, so no `claude auth status` run after every
+        # failed drive.
+        billing = billing_check(team_dir, auth=False)
         if billing:
             text += " " + billing.describe()
     sent = _read_state(team_dir)
