@@ -39,7 +39,8 @@ plain `claude -p` subprocess (a persona may run on `codex exec` instead —
 | Ingest a Codex persona's sessions into memory, or sweep one vendor/model lane | [tiger-memory.md](tiger-memory.md), [tiger-memory-sweep-protocol.md](tiger-memory-sweep-protocol.md), [adr/0012](adr/0012-drive-lanes.md) |
 | Bring an existing team current (refresh bundled skills, the `.agents/skills` symlink, `.gitignore`) | [README](../README.md#bundled-agent-skills-claude-code--codex) (`tigerharness init --refresh`) |
 | Make the queue self-driving (scheduling starts the daemon, draining stops it) | [adr/0010](adr/0010-self-driving-journal.md), [autodrive.md](autodrive.md) |
-| Read past design decisions | [adr/](adr/) (0001 workflow-runner, 0002 phase 2, 0003 remove legacy runners, 0004 bridge idle compaction, 0005 pydantic-ai, 0006 incremental memory sweep, 0007 topic-store revamp, 0008 team event log, 0009 remove single-tenant bridge, 0010 self-driving journal, 0011 model vendors per persona, 0012 drive lanes, 0013 Slack drives as a team setting) |
+| See where the harness is heading (the 1.0 slim-down: Remote Control, native agent memory, a drive timer) | [adr/0014](adr/0014-slim-harness-for-a-strong-model.md) |
+| Read past design decisions | [adr/](adr/) (0001 workflow-runner, 0002 phase 2, 0003 remove legacy runners, 0004 bridge idle compaction, 0005 pydantic-ai, 0006 incremental memory sweep, 0007 topic-store revamp, 0008 team event log, 0009 remove single-tenant bridge, 0010 self-driving journal, 0011 model vendors per persona, 0012 drive lanes, 0013 Slack drives as a team setting, 0014 a slim harness for a strong model) |
 
 ## Must-not-miss rules (one hop, never bury these)
 
