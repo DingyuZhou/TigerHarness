@@ -8,7 +8,7 @@ TigerHarness (Python 3.11+, MIT; version per the PyPI badge in the
 [README](../README.md)) is a vendor-agnostic agent harness (Claude Code or
 OpenAI Codex per persona): teams of named AI
 personas run against real codebases with iterative execution, Slack
-integration, and persistent per-persona memory. Zero hard dependencies —
+notifications, and persistent per-persona memory. Zero hard dependencies —
 every integration is an optional extra; the default execution backend is a
 plain `claude -p` subprocess (a persona may run on `codex exec` instead —
 [adr/0011](adr/0011-model-vendors-per-persona.md)).
@@ -26,15 +26,14 @@ plain `claude -p` subprocess (a persona may run on `codex exec` instead —
 | Free a task an abandoned session still holds (`journal due` exits 255 when pending work waits six hours behind it) | [journal-instant-resume.md](journal-instant-resume.md#classification) (`tigerharness journal release <id>`) |
 | Park a task on an Operator question instead of blocking the drive | [journal-operator-questions.md](journal-operator-questions.md) |
 | Understand rails/billing + `status.json` | [subscription-backend.md](subscription-backend.md) |
-| Queue a big ask from Slack (`journal new --kind task`; the deferred inbox and recurring schedules were removed) | [journal.md](journal.md#configuration), [adr/0014](adr/0014-slim-harness-for-a-strong-model.md) |
+| Queue a big ask (`journal new --kind task`; the deferred inbox and recurring schedules were removed) | [journal.md](journal.md#configuration), [adr/0014](adr/0014-slim-harness-for-a-strong-model.md) |
 | Understand per-persona memory from journal work (the worklog rail) | [per-persona-journal-memory.md](per-persona-journal-memory.md) |
-| Set up / operate the Slack bridge (1..N lanes) | [slack-bridge.md](slack-bridge.md) |
-| See mid-flight progress for a long Slack turn in an ops-log channel | [slack-bridge.md](slack-bridge.md#turn-progress-heartbeats-ops-log) |
+| Send a Slack DM, channel message or file (`tigerharness notify`; bot token + user id in `configs/.env`) | [notify.md](notify.md) |
 | Use tiger-memory (the three bounded stores, CLI, config) | [tiger-memory.md](tiger-memory.md) |
 | Understand the memory design (stores + staged compaction, the rationale) | [DESIGN-memory.md](DESIGN-memory.md) |
 | Run the team-wide memory sweep | [tiger-memory-sweep-protocol.md](tiger-memory-sweep-protocol.md) |
 | Use the backend-agnostic agent SDK | [agent_sdk.md](agent_sdk.md) |
-| Put a persona (or the whole team) on ChatGPT via `codex exec` instead of Claude | [adr/0011](adr/0011-model-vendors-per-persona.md), [slack-bridge.md](slack-bridge.md#per-persona-model-vendors), [agent_sdk.md](agent_sdk.md#choosing-a-backend-per-persona-model-vendors) |
+| Put a persona (or the whole team) on ChatGPT via `codex exec` instead of Claude | [adr/0011](adr/0011-model-vendors-per-persona.md), [agent_sdk.md](agent_sdk.md#choosing-a-backend-per-persona-model-vendors) |
 | Understand which vendor does a journal task (the driving session's own; drive lanes, `claim` exit 3 and `--any-lane` were removed) | [adr/0014](adr/0014-slim-harness-for-a-strong-model.md), [adr/0012](adr/0012-drive-lanes.md) (history) |
 | Ingest a Codex persona's sessions into memory, or sweep one vendor/model lane | [tiger-memory.md](tiger-memory.md), [tiger-memory-sweep-protocol.md](tiger-memory-sweep-protocol.md), [adr/0012](adr/0012-drive-lanes.md) |
 | Bring an existing team current (refresh bundled skills, the journal's `OPERATING.md`, changed `AGENTS.md` passages, the `.agents/skills` symlink, `.gitignore`, the hard-limits guard, the drive timer's units; edited files are kept, leftovers of removed features are named, and a failed unit re-render exits 1) | [README](../README.md#bundled-agent-skills-claude-code--codex) (`tigerharness init --refresh`), [subscription-backend.md](subscription-backend.md#skills-and-cli), [new-team-setup.md](new-team-setup.md) (the full list) |
@@ -49,8 +48,8 @@ plain `claude -p` subprocess (a persona may run on `codex exec` instead —
 
 ## Must-not-miss rules (one hop, never bury these)
 
-- **Billing guard** — any session may drive the journal, a Slack-bridge one
-  included. The one guard: `journal due` (exit 255), and `journal claim`
+- **Billing guard** — any session may drive the journal, a phone
+  (Remote Control) one included. The one guard: `journal due` (exit 255), and `journal claim`
   inside the drive timer's unit (exit 2), refuse when `claude auth status`
   does not show the claude.ai login, when a key, profile or provider switch
   overrides it, or when either cannot be checked. A refused claim leaves
@@ -88,11 +87,13 @@ plain `claude -p` subprocess (a persona may run on `codex exec` instead —
   multi-persona `kind=workflow` was removed
   ([adr/0014](adr/0014-slim-harness-for-a-strong-model.md)); an old
   journal's unfinished workflow tasks are listed as retired.
-- **Slack bridge.** One Socket-Mode bridge serves 1..N teams (lanes), forwards
-  DMs/@mentions to personas, posts replies in-thread, persists
-  thread→session; `tigerharness notify text|file` sends proactive messages
-  (the spelling skills use; `python -m tigerharness.slack_bridge.notify`
-  still works) ([slack-bridge.md](slack-bridge.md#notify-cli)).
+- **Slack is outbound only.** `tigerharness notify text|file` sends DMs,
+  channel messages and files with the team's bot token (the spelling
+  skills use; `python -m tigerharness.slack_bridge.notify` still works for
+  services) ([notify.md](notify.md)). The inbound Socket Mode bridge was
+  retired in 1.0; phone sessions use
+  [Remote Control](remote-control.md), and a 0.6.x team cuts over with
+  [migrating-to-1.0.md](migrating-to-1.0.md).
 - **Tiger-memory.** Per-persona memory as **three bounded, self-pruning
   stores** (skills / must_remember / topics): in-persona extraction turns
   finished sessions into store entries, staged compaction merges / tightens /

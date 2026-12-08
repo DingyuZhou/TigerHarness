@@ -14,8 +14,8 @@ Phone access moves to Remote Control ([remote-control.md](remote-control.md)).
 
 **What stays:** sending. `tigerharness notify text|file` and
 `python -m tigerharness.slack_bridge.notify` work as before
-([slack-bridge.md](slack-bridge.md#notify-cli)). Notify needs only the bot token and a user id in
-the team's `configs/.env`.
+([notify.md](notify.md)). Notify needs only the bot token and a user id
+in the team's `configs/.env`.
 
 ### Before you upgrade
 
@@ -34,9 +34,9 @@ restart it in a loop.
 
 2. In each team, move the first `allowed_user_ids` entry of
    `configs/slack-bridge.yaml` into `SLACK_ALLOWED_USER_IDS` in
-   `configs/.env`, then delete `configs/slack-bridge.yaml`. Notify still
-   reads that file when the `.env` names nobody, but logs that the
-   fallback is deprecated.
+   `configs/.env`, then delete `configs/slack-bridge.yaml`. Until you do,
+   notify keeps DMing that file's first id, ahead of the `.env` list as
+   it did under the bridge, and logs that this is deprecated.
 3. Delete the root's `slack-bridge.yaml` (the lane index) and
    `multi-bridge.env`.
 4. Remove `SLACK_APP_TOKEN`, `SLACK_NOTIFY_CHANNEL` and `TIGER_MEMORY_CLI`
@@ -76,3 +76,4 @@ gen-service`, and restore the files above from git or a backup.
 | `python -m tigerharness.slack_bridge` (the bridge daemon) | gone; `python -m tigerharness.slack_bridge.notify` stays |
 | `tigerharness init --multi-team` / `--no-multi-team` | gone: init writes no bridge files. `--no-slack` still skips `configs/.env` |
 | personas.yaml `personas_dir`, `cwd`, `prompt_file`, `extra.add_dirs` | only the bridge read them; new teams do not get them, and an existing roster may keep or drop them |
+| `[slack]` extra: `slack-bolt`, `aiohttp`, `python-dotenv` | empty, so `tigerharness[slack]` still installs; notify uses the standard library. `[all]` is now just `pyyaml` |

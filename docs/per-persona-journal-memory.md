@@ -227,7 +227,9 @@ drive into the driver's store (fat) — defeating decision #2.
 
 **How the `thread_ts` reaches `claim` (harness-enforced).** The thread
 identifier flows automatically, so suppression does not depend on the
-agent remembering a flag:
+agent remembering a flag. (Since 1.0 the Slack bridge is retired
+([ADR 0014](adr/0014-slim-harness-for-a-strong-model.md)), so nothing does
+step 1 any more; `claim` still reads the variable when something sets it.)
 
 1. The slack bridge sets `TIGERHARNESS_SLACK_THREAD_TS=<thread_ts>` in
    *every* turn's subprocess environment. It does this per-turn via a

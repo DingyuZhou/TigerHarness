@@ -481,6 +481,12 @@ this migration only applies to stores created before ADR 0007.
 
 ## Per-persona filtering (multi-bridge integration)
 
+> The Slack bridge was retired in 1.0
+> ([ADR 0014](adr/0014-slim-harness-for-a-strong-model.md)). A `persona:`
+> filter still reads the `threads.json` an older bridge left, so the
+> sessions it recorded stay attributed; sessions started since have no
+> entry and count as unattributed (the "Local `claude -p`" row below).
+
 When the slack-bridge runs in **multi-persona mode** (one Slack app routes
 DMs to N team members), each persona has its own memory store and only wants
 to extract **its own** conversations — Ayako's memory shouldn't include

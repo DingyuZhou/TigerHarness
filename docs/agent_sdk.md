@@ -6,11 +6,10 @@ underneath it (a `claude -p` subprocess or a `codex exec` subprocess, by
 changing a single string). Both are subscription-billed CLIs. The API-key
 SDK backends (`anthropic_sdk` over `claude-agent-sdk`, and the
 `openai_sdk` stub) were removed in
-[ADR 0014](adr/0014-slim-harness-for-a-strong-model.md); a thread the
-Slack bridge persisted under one of them loads as `claude_p`.
+[ADR 0014](adr/0014-slim-harness-for-a-strong-model.md).
 
 `tigerharness.agent_sdk` is the foundation the other sub-packages build
-on: `slack_bridge` and `tiger_memory` run agents
+on: `ask` and `tiger_memory` run agents
 through it rather than shelling out to `claude` directly.
 
 ## Concept
@@ -173,8 +172,8 @@ personas:
 
 A persona inherits the team's vendor and model when it says nothing; a
 persona that switches vendor and names no model gets that vendor CLI's
-own default (a model id belongs to one vendor). The Slack bridge and idle
-compaction both resolve through this module. Design and the known
+own default (a model id belongs to one vendor). `ask` and the memory
+sweep's vendor restriction resolve through this module. Design and the known
 limits: [adr/0011](adr/0011-model-vendors-per-persona.md).
 
 ## Error and retry model
@@ -215,5 +214,5 @@ result = await run_with_retry(backend, cfg, prompt, session=session,
 - `src/tigerharness/agent_sdk/README.md` and
   `agent_sdk/docs/agent_sdk_comparison.md` — design rationale and the
   cross-backend feature comparison.
-- [`slack-bridge.md`](slack-bridge.md),
+- [`ask.md`](ask.md),
   [`tiger-memory.md`](tiger-memory.md) — consumers of this SDK.

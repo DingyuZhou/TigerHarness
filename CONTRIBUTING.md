@@ -28,10 +28,11 @@ Coverage threshold: **100%** line + branch (enforced in `pyproject.toml`'s `[too
 > run proves tests pass, not that coverage holds. CI runs the gated
 > form.
 
-> **Env-independent:** the suite is safe to run from inside a Slack
-> bridge session -- a top-level `tests/conftest.py` autouse fixture
-> scrubs the bridge-injected env vars (`TIGERHARNESS_SLACK_THREAD_TS`,
-> `TIGERHARNESS_BRIDGES_CONFIG`) before each test, so you get CI's clean
+> **Env-independent:** the suite is safe to run from inside an agent
+> session or a drive -- a top-level `tests/conftest.py` autouse fixture
+> scrubs the env vars a session may carry (`SCRUBBED_ENV_VARS`: Slack
+> credentials, `TIGERHARNESS_SLACK_THREAD_TS`, the drive and Remote
+> Control unit markers, ...) before each test, so you get CI's clean
 > result without any manual `env -u ...` dance.
 
 ## Code review
@@ -48,7 +49,7 @@ by section ("standard §2").
 ```
 src/tigerharness/
     __init__.py              Top-level package
-    cli.py                   Unified CLI entry point (init / dismiss / journal / tiger-memory / slack-bridge / remote-control / drive-timer)
+    cli.py                   Unified CLI entry point (init / dismiss / journal / tiger-memory / remote-control / drive-timer / ask / notify)
     init.py                  Project scaffolding (tigerharness init; --refresh brings a team current)
     dismiss.py               Symmetric teardown (tigerharness dismiss)
     drive_timer.py           Journal drive timer: systemd units gated by `journal due` (ADR 0014)
@@ -66,21 +67,9 @@ src/tigerharness/
         retry.py             run_with_retry (exponential backoff)
         errors.py            Exception hierarchy
         backends/            claude_p (claude -p), codex_exec (codex exec)
-    slack_bridge/            Slack Socket Mode bridge
-        bridge.py            Event handler + dispatch (one backend per vendor, per persona)
-        multi.py             Multi-team loader (lanes index -> per-team bridges)
-        config.py            Env-var-driven config loader
-        downloader.py        File attachment download
-        notify.py            Outbound DM/file CLI
+    slack_bridge/            Outbound Slack only (the inbound bridge retired in ADR 0014)
+        notify.py            Outbound DM/file CLI (`tigerharness notify`)
         notify_health.py     Transport-health sidecar for notify
-        persistence.py       Thread -> session (+ backend) mapping
-        idle_compact.py      Idle compaction pass (ADR 0004; claude_p sessions only)
-        progress.py          Turn-progress heartbeats to the ops-log channel
-        reconnect.py         Socket liveness watchdog + catch-up replay
-        history.py           Thread-history fetch for untracked-thread joins
-        router.py            One-shot LLM persona routing
-        gen_service.py       systemd unit generator
-        migrate.py           threads.json migration tool
     tiger_memory/            Persistent bounded memory (3 stores: skills / must_remember / topics)
         cli.py               CLI (init, rebuild, pin, migrate-to-topics, state, plan, ingest-*,
                              build-reduce-prompts, compact-*, card-check, team-events-compact-*,
@@ -122,7 +111,7 @@ src/tigerharness/
         operating_template.py  OPERATING.md contract shipped into each journal
 tests/
     agent_sdk/               Agent SDK tests (incl. test_codex_exec.py)
-    slack_bridge/            Slack bridge tests
+    slack_bridge/            Notify tests
     tiger_memory/            Tiger memory tests
     journal/                 Journal backend tests
     test_drive_timer*.py     Drive timer tests
@@ -135,9 +124,7 @@ examples/
     tigers/                  Sample team scaffolded by `tigerharness init --yes`
                              (regenerate after scaffold or skill changes; see "Examples" below)
     tiger-memory.config.yaml Standalone memory config reference
-    env.example              Standalone team configs/.env template (Slack tokens + team knobs)
-    slack-bridge-multi.service
-                             Reference systemd unit for the multi-team bridge
+    env.example              Standalone team configs/.env template (the notify bot token + user id)
 docs/
     INDEX.md                 Docs home: one-hop router + must-not-miss rules (start here)
     overall.md               Redirect stub to INDEX.md
@@ -148,7 +135,8 @@ docs/
     journal-operator-questions.md  Parking a task on an Operator question
     subscription-backend.md  Rails / billing + the status.json schema
     per-persona-journal-memory.md  The persona-stamped worklog memory rail
-    slack-bridge.md          The 1..N-lane Socket Mode bridge
+    notify.md                Outbound Slack: `tigerharness notify`
+    migrating-to-1.0.md      Team-side cutover from 0.6.x
     tiger-memory.md          Bounded memory stores, CLI, config
     tiger-memory-sweep-protocol.md  The team-wide memory sweep
     DESIGN-memory.md         Memory design rationale
@@ -192,7 +180,7 @@ rewritten to a placeholder. `init` does not seed a `journal_worklog`
 source; teams add one per `docs/per-persona-journal-memory.md`.
 The nested `.gitignore` keeps the generated `configs/.env` out of git.
 The standalone files next to it (`tiger-memory.config.yaml`,
-`env.example`, `slack-bridge-multi.service`) are hand-maintained
+`env.example`) are hand-maintained
 references.
 
 ## Adding a new module
@@ -205,9 +193,9 @@ references.
 6. Run `uv run pytest --cov=tigerharness --cov-report=term-missing` and verify coverage.
 7. A new **model vendor** is registered in `src/tigerharness/vendors.py`
    (`VENDOR_BACKENDS`, the alias map, `VENDOR_CLIS`) with its backend under
-   `src/tigerharness/agent_sdk/backends/`; everything else (bridge,
-   the memory sweep's vendor restriction, idle compaction, `init`'s
-   vendor menu) resolves through that module.
+   `src/tigerharness/agent_sdk/backends/`; everything else (the memory
+   sweep's vendor restriction, `init`'s vendor menu) resolves through
+   that module.
 
 ## Adding a custom persona
 
@@ -272,8 +260,8 @@ Prefix: `feat:`, `fix:`, `test:`, `docs:`, `refactor:`
 # Journal backend
 tigerharness journal --help
 
-# Slack bridge (daemon)
-python -m tigerharness.slack_bridge
+# Slack notify
+tigerharness notify --help
 
 # Tiger memory
 tiger-memory --help

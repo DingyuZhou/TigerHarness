@@ -19,7 +19,7 @@ management.
 | `tigerharness.journal` | **File-based subscription backend.** Routes agent work through the interactive agent app (Claude Code or Codex, per persona) so it counts against a monthly subscription instead of token-billed API. Single-persona tasks (`kind=task`) from a PRD, worked through gates (`claim` / `release` / `step-done`) that write persona-stamped worklog notes (the per-persona memory rail) and refuse to mark work done without one; `abort` closes a task without finishing it. Crash-safe by lease: tasks classify idle/busy/crashed and a fresh session resumes an idle or crashed task from its `next_action`. Team-pinned scheduling: every task records the journal root it was scheduled into (provenance), `journal new` refuses to fall back silently to the per-user journal, and the sweep flags misplaced tasks. 10 CLI verbs under `journal`. The multi-persona `kind=workflow` was removed in [ADR 0014](docs/adr/0014-slim-harness-for-a-strong-model.md); an old journal's workflow tasks are listed as retired and never driven. See [docs/journal.md](docs/journal.md), [docs/journal-instant-resume.md](docs/journal-instant-resume.md). |
 | `tigerharness.drive_timer` | **Journal drive timer.** `tigerharness drive-timer install` adds a systemd user timer per team. Every few minutes it runs `tigerharness journal due`, a read-only check that costs a file walk; when work is due it starts one `claude -p` session that runs the `drive-journal` skill. Off by default. It refuses to drive when a session would bill the API. Replaces the autodrive daemon ([ADR 0014](docs/adr/0014-slim-harness-for-a-strong-model.md)). See [docs/drive-timer.md](docs/drive-timer.md). |
 | `tigerharness.ask` | **Call another vendor.** `tigerharness ask codex review.md` sends one prompt to `codex exec` (or `claude -p`) and prints the answer: an independent review from a second vendor in one command. Read-only by default; refuses (exit 3) when the CLI would bill the API. See [docs/ask.md](docs/ask.md). |
-| `tigerharness.slack_bridge` | Slack Socket Mode bridge. Forwards DMs to each persona's vendor backend (`claude -p` or `codex exec`, resolved from `configs/personas.yaml`) and posts replies back to the thread. See [docs/slack-bridge.md](docs/slack-bridge.md). |
+| `tigerharness.slack_bridge` | **Slack notify, outbound only.** `tigerharness notify text\|file` (or `python -m tigerharness.slack_bridge.notify`) sends a DM, a channel message or a file with the team's bot token, using only the standard library. The inbound Socket Mode bridge was retired in [ADR 0014](docs/adr/0014-slim-harness-for-a-strong-model.md); phone sessions use [Remote Control](docs/remote-control.md). See [docs/notify.md](docs/notify.md). |
 | `tigerharness.tiger_memory` | Persistent **bounded** agent memory: three self-pruning stores (skills/must_remember/topics) projected into an index-only session-start briefing, with forgetting via staged compaction ([ADR 0007](docs/adr/0007-topic-store-revamp.md)). Includes the team-wide sweep protocol (`sweep-plan`/`sweep-done`/`sweep-complete`/`sweep-release` under a lease, watermark, and per-wake cap), a lazy team event log ([ADR 0008](docs/adr/0008-team-event-log.md)), and subscription-rail staging (`plan`, `ingest-extraction`/`ingest-staged`) so memory extraction bills to the subscription. Sources: Claude Code transcripts (`claude_code`), Codex session rollouts (`codex`), Slack threads and journal worklogs; a team sweep can be restricted to one vendor/model lane (`sweep-plan --lane-of`). See [docs/tiger-memory.md](docs/tiger-memory.md), [docs/tiger-memory-sweep-protocol.md](docs/tiger-memory-sweep-protocol.md). |
 
 ## Bundled agent skills (Claude Code + Codex)
@@ -86,14 +86,13 @@ you don't use:
 
 | Extra | Pulls in | Enables / required for |
 |---|---|---|
-| *(none)* | — | `init` scaffolder, `dismiss` teardown, the `journal` subscription backend, `drive-timer` (its failure DMs need `[slack]`), and the `claude_p` / `codex_exec` subprocess backends |
-| `[slack]` | `slack-bolt`, `aiohttp`, `python-dotenv` | `slack-bridge` (Slack Socket Mode DM bridge) |
+| *(none)* | — | `init` scaffolder, `dismiss` teardown, the `journal` subscription backend, `drive-timer`, `notify` (Slack DMs and files), and the `claude_p` / `codex_exec` subprocess backends |
+| `[slack]` | nothing | Kept empty so old install commands still work: the inbound bridge it served was retired in 1.0, and `notify` needs no extra |
 | `[memory]` | `pyyaml` | `tiger-memory` (per-persona persistent memory) and reading `configs/personas.yaml` for per-persona vendor/model resolution (without it every persona falls back to `claude`) |
 | `[all]` | union of everything above | Everything works out of the box |
 
-Pick the union that matches what you'll use, e.g.
-`'tigerharness[slack,memory]'` for a Slack-fronted agent with persistent
-memory.
+In practice that means `'tigerharness[memory]'` (or `[all]`, which is
+the same today).
 
 > **Heads up:** the install commands quote the extras
 > (`'tigerharness[all]'`) because zsh treats `[` as a glob character.
@@ -103,7 +102,7 @@ memory.
 
 > **Standing up a whole team, not just running `init`?** `init` is a
 > scaffolder — it writes files and stops. Everything that makes a team *live*
-> (Slack lane, ops-log channel, drive timer, the journal queue, memory) is a
+> (the Slack bot token, Remote Control, the drive timer, the journal queue, memory) is a
 > separate step. The ordered day-one path, each step with a verification that
 > fails loudly, is [`docs/new-team-setup.md`](docs/new-team-setup.md).
 
@@ -112,8 +111,8 @@ memory.
 `tigerharness init` is interactive — it walks you through:
 
 1. Persona name + team (pick an existing team or create one).
-2. Optional toggles: the Slack `.env` template, multi-team Slack mode
-   (recommended for new setups), and the per-persona memory config.
+2. Optional toggles: the Slack `.env` template (the bot token `notify`
+   sends with) and the per-persona memory config.
 3. For a new team: which model vendor it defaults to — Claude
    (`claude -p`) or ChatGPT (`codex exec`) — and an optional default
    model. Written to `configs/personas.yaml`; `--vendor` / `--model`
@@ -122,7 +121,6 @@ memory.
 4. The new team's goal (one sentence, seeds the charter's Mission) and
    the persona's initial traits (recorded in its prompt) — `--goal` /
    `--traits` skip the prompts.
-5. Slack user-ID allowlist for the team's bridge bot (optional).
 
 The memory store is auto-initialized for each new persona with both
 transcript sources wired in (the Claude Code project path, auto-detected
@@ -155,8 +153,7 @@ tigers/
 │   ├── personas.yaml              # team registry + default model vendor (auto-updated)
 │   ├── repos.yaml                 # path map: team_root + the project the team works on
 │   ├── tiger-memory.defaults.yaml # team-wide memory defaults (per-persona configs inherit)
-│   ├── slack-bridge.yaml          # this team's bridge lane fragment (multi-team mode)
-│   └── .env                       # Slack tokens + team knobs (gitignored)
+│   └── .env                       # Slack bot token + user id for notify (gitignored)
 ├── charter/
 │   └── README.md                  # team's mission, scope, conventions
 │                                  # (single entry point for personas)
@@ -204,11 +201,11 @@ tigerharness init --persona chief --team tigers --no-memory --no-slack --yes
 
 `tigerharness dismiss` is the symmetric counterpart of `init` — it
 removes a team (or a single persona inside a team) and all of the
-associated state: configs, prompts, per-persona memory data, the
-multi-team index entry, and — for the *last* team in a multi-team
-setup — the root's per-root `slack-bridge-<root>-<hash>` systemd user
-unit too (discovered by content, so older `slack-bridge-multi-*` names
-and the legacy global `slack-bridge-multi.service` are found as well).
+associated state: configs, prompts, per-persona memory data, and the
+team's Remote Control and drive-timer units (matched by content, never by
+name). A Slack bridge left from 0.6.x is not torn down: dismiss names its
+files and units and points at
+[`docs/migrating-to-1.0.md`](docs/migrating-to-1.0.md).
 
 The command is always interactive and gated behind two confirmations
 (a backup acknowledgement and a type-the-name check), so it's hard to
@@ -229,9 +226,9 @@ Refusals are deliberate, not bugs:
 
 - Dismissing the **last** persona of a team is refused — use team-level
   dismissal instead, or add another persona first.
-- Dismissing a persona that's the team's `default_persona` in the
-  Slack-bridge fragment is refused — pick a new default in the fragment
-  first, then re-run.
+- Dismissing a persona that's the team's `default_persona` in
+  `configs/personas.yaml` is refused — pick a new default there first,
+  then re-run.
 
 ### Journal (subscription backend)
 
@@ -249,29 +246,20 @@ tigerharness journal list
 tigerharness journal sweep
 ```
 
-### Slack bridge
+### Slack notify
 
-One bridge process serves 1..N teams (lanes) — one Slack app per team,
-separate bot identities, separate `threads.json`. A single team is just a
-one-lane index.
+Slack is outbound only: personas and services send, nothing listens.
 
 ```bash
-# 1. Fill in each team's Slack tokens in <team>/configs/.env (from api.slack.com)
-#    SLACK_APP_TOKEN=xapp-...  SLACK_BOT_TOKEN=xoxb-...  SLACK_ALLOWED_USER_IDS=U0123ABC
-# 2. Create a lanes index listing your team(s):
-printf 'lanes:\n  - tigers\n' > slack-bridge.yaml
-# 3. Point the bridge at it and run:
-export TIGERHARNESS_BRIDGES_CONFIG=$PWD/slack-bridge.yaml
-python -m tigerharness.slack_bridge
+# 1. In <team>/configs/.env (bot scopes chat:write, im:write, files:write):
+#    SLACK_BOT_TOKEN=xoxb-...  SLACK_ALLOWED_USER_IDS=U0123ABC
+# 2. From the team root:
+tigerharness notify text "Build finished"
+tigerharness notify file --file /tmp/chart.png --comment "Results"
 ```
 
-`tigerharness init` auto-registers each new team's lane.
-`TIGERHARNESS_BRIDGES_CONFIG` is **required**: the former single-tenant
-fallback was removed on 2026-08-11 (ADR 0009), and the bridge now fails
-fast at startup with a migration pointer when it is unset. See
-[`docs/slack-bridge.md`](docs/slack-bridge.md#the-bridge-one-process-1n-lanes)
-for the full setup and
-[migrating off single-tenant](docs/slack-bridge.md#migrating-off-single-tenant).
+See [`docs/notify.md`](docs/notify.md). A team on 0.6.x retires its
+inbound bridge with [`docs/migrating-to-1.0.md`](docs/migrating-to-1.0.md).
 
 ### Tiger memory
 
@@ -308,23 +296,19 @@ tigerharness tiger-memory --config $CFG pin "Prefers solar over wind"
 
 All paths are resolved from environment variables -- no hardcoded paths.
 "Where" says which file a variable belongs in: the **team `configs/.env`**
-(per-team, read by the bridge lane and the journal; never
-pollutes the process env), the **bridge process env** (`multi-bridge.env`
-via systemd `EnvironmentFile=`), or the **session / process env** of
-whatever CLI or agent session is running.
+(per-team, parsed by `notify` into its own dict; never pollutes the
+process env) or the **session / process env** of whatever CLI or agent
+session is running.
 
 | Variable | Where | Default | Description |
 |---|---|---|---|
-| `TIGERHARNESS_BRIDGES_CONFIG` | bridge process env | (none; **required** for the bridge) | Path to the `slack-bridge.yaml` lanes index (see [docs/slack-bridge.md](docs/slack-bridge.md)) |
 | `TIGERHARNESS_PERSONAS_CONFIG` | `.claude/settings.json` (written by `init`) or session env | (none) | Path to the team's `configs/personas.yaml` for journal verbs run inside a session |
-| `SLACK_ALLOWED_USER_IDS` | team `configs/.env` | (none) | Comma-separated Slack user IDs the bridge answers; the notify CLI's DM target |
-| `SLACK_NOTIFY_CHANNEL` | team `configs/.env` | (none → operator DM) | Ops-log channel for proactive notifies and turn-progress heartbeats (invite the bot to it) |
-| `TIGERHARNESS_SLACK_ENV` | notify CLI process env | (none) | Explicit `.env` path for the notify CLI's credential lookup and the turn-progress heartbeats' env fallback |
-| `TIGERHARNESS_ATTACHMENT_DIR` | bridge process env | `/tmp/slack-attachments` | Where to stage downloaded files |
+| `SLACK_BOT_TOKEN` | team `configs/.env` | (none) | Bot token `notify` posts with |
+| `SLACK_ALLOWED_USER_IDS` | team `configs/.env` | (none) | Comma-separated Slack user IDs; the first is `notify`'s DM target |
+| `TIGERHARNESS_SLACK_ENV` | notify CLI process env | (none → `./.env`, then `./configs/.env`) | Explicit `.env` path for the notify CLI's credential lookup |
 | `TIGER_MEMORY_CONFIG` | session / process env | (none) | Path to tiger-memory YAML config |
-| `TIGER_MEMORY_CLI` | team `configs/.env` | (none → `tiger-memory` on `PATH`) | tiger-memory CLI binary for the bridge's post-thread rebuild |
 | `TIGERHARNESS_JOURNAL_DIR` | session / process env | the team root's `journal/` when the cwd is a team dir, else `$XDG_STATE_HOME/tigerharness-journal` (`~/.local/state/…`) | Overrides the journal root |
-| `TIGERHARNESS_LOG_LEVEL` | session / process env | `WARNING` (`notify`: `INFO`) | Log level for every tigerharness CLI and daemon |
+| `TIGERHARNESS_LOG_LEVEL` | session / process env | `WARNING` (`notify`: `INFO`) | Log level for every tigerharness CLI |
 
 ## Examples
 
@@ -332,8 +316,7 @@ See [`examples/`](examples/) for a fully-populated sample team folder
 (`examples/tigers/`) and standalone reference configs:
 - [`examples/tigers/`](examples/tigers/) -- sample team scaffolded by `tigerharness init --yes` (regenerated, never hand-edited; see [CONTRIBUTING](CONTRIBUTING.md#examples))
 - [`tiger-memory.config.yaml`](examples/tiger-memory.config.yaml) -- annotated memory config (standalone)
-- [`env.example`](examples/env.example) -- team `configs/.env` template: Slack tokens + team knobs (standalone)
-- [`slack-bridge-multi.service`](examples/slack-bridge-multi.service) -- reference systemd unit for the multi-team bridge
+- [`env.example`](examples/env.example) -- team `configs/.env` template: the Slack bot token and user id `notify` reads (standalone)
 
 ## Requirements
 
@@ -345,37 +328,10 @@ See [`examples/`](examples/) for a fully-populated sample team folder
 
 Gaps we've hit in real use, tracked here so they can be picked up later. None of these block normal use once the listed workaround is applied.
 
-### Bridge boot environment
-
-- **`claude` not found on PATH when the bridge auto-starts at boot.** On distros where the Claude Code CLI is installed outside `/usr/bin` (e.g. NixOS at `/run/current-system/sw/bin/`, npm-global at `~/.npm-global/bin/`, pipx at `~/.local/bin/`), the systemd unit emitted by `tigerharness slack-bridge gen-service` has no `Environment=PATH=...` line. Restarting from an interactive shell works (the rich PATH is inherited from the live user session), but a **cold boot auto-start** sees only the minimal systemd PATH (`/usr/bin:/bin`), so `shutil.which("claude")` in the SDK fails with `backend error: \`claude\` not found on PATH`.
-  - **Workaround**: a systemd drop-in at `~/.config/systemd/user/<your-bridge-unit>.service.d/path.conf` (e.g. `slack-bridge-teams-4a8c8b.service.d/`) containing `[Service]\nEnvironment="PATH=/run/current-system/sw/bin:/usr/bin:/bin"` (adapted to the local install location). Drop-ins survive `gen-service` regeneration.
-  - **Fix candidates**: (a) `gen-service` emits a sensible default `Environment=PATH=` covering common install locations; (b) add a `CLAUDE_CLI` env var the bridge reads and forwards as `cli=` to `ClaudePBackend()`, mirroring the existing `TIGER_MEMORY_CLI` knob.
-  - **Same shape for `codex`** (personas on `vendor: chatgpt`): the Codex CLI's standalone install lands in `~/.local/bin`, which the drop-in must also list.
-- **Same shape applies to the `tiger-memory` binary** used by the bridge's post-thread rebuild trigger. The existing `TIGER_MEMORY_CLI` env var already provides the per-team-`.env` workaround, but a PATH default in `gen-service` would fix both at once.
-
-### Bridge setup ergonomics
-
-- **`gen-service` references `multi-bridge.env` but doesn't create it.** The generated systemd unit has `EnvironmentFile=<teams-root>/multi-bridge.env`, and the bridge won't start without that file existing (systemd skips a missing optional EnvironmentFile silently, but the bridge then fails because `$TIGERHARNESS_BRIDGES_CONFIG` is unset). The user has to manually `echo "TIGERHARNESS_BRIDGES_CONFIG=/path/to/slack-bridge.yaml" > <teams-root>/multi-bridge.env` as a separate step after `gen-service`. **Fix candidate**: have `gen-service` either emit the env file alongside the unit (skipping if it already exists), or at least print a clear "you must now create this file with the following contents" hint.
-- **Two `.env` files with non-obvious, very different semantics.** In multi-team mode there are two distinct env files:
-  - `multi-bridge.env` (referenced by systemd `EnvironmentFile=`): loaded into the bridge process's `os.environ`. Used **only** for the bootstrap pointer `TIGERHARNESS_BRIDGES_CONFIG`. Adding other env vars here does **not** reach per-lane behavior, because the per-team loader reads from disk into a separate dict.
-  - per-team `configs/.env` (referenced by the YAML index's per-lane `env:` key): loaded via `_load_env_file` into a per-lane dict that deliberately does **not** pollute `os.environ`. This is where Slack tokens, `TIGER_MEMORY_CLI`, `SLACK_NOTIFY_CHANNEL`, `TIGERHARNESS_PERSONAS_CONFIG`, and any agent-facing env vars go.
-
-  The Configuration table above carries a "where it goes" column for exactly this reason.
-
-### Bridge shutdown
-
-- **The drain budget has only ever been exercised with one turn in flight.** On shutdown the bridge waits up to `_DRAIN_TIMEOUT_S` for its in-flight turns to finish, and that wait is released by a single `self._drained.set()` that fires when the in-flight counter reaches zero. The counter can only exceed 1 with concurrent dispatches, which no test creates — so the "still in flight, do not release yet" side of that check has never run, and it sits behind a `# pragma: no branch` that keeps the 100% coverage gate green over it. The margins in the budget chain (`STOP_DRAIN_S + FINISH_POST_S <= _DRAIN_TIMEOUT_S <= TimeoutStopSec`) exist precisely for the multi-turn case, so the case they were sized for is the one with no coverage. See ["The drain budget is a chain, not a number"](docs/slack-bridge.md) for the full ordering and the reasoning behind each margin.
-  - **Fix candidate**: a test with two concurrent dispatches in which the first to finish must *not* set `_drained`. That reaches the untested branch and lets the pragma come off.
-  - **Why it isn't already written** — so this doesn't read as neglect. The gap was found and documented by a *documentation* step, and the pragma predates that branch, so writing a new test there would have shipped unreviewed new behaviour from a docs seat. The reason it is recorded rather than closed is a scope boundary, not an oversight or a difficulty. The test is small; whoever picks it up should expect it to be.
-  - **The branch is unexercised, not unreachable** — this matters if you are cleaning up pragmas. The standing rule at a 100% branch floor is to *delete* a branch the design made unreachable rather than pragma over it. That rule does not apply here: concurrent dispatches genuinely reach the "still in flight" side, no test creates them. Delete the pragma once the test above exists; do not delete the branch.
-  - Not known to misbehave — this is an untested path, not a reported bug.
-
 ### Agent Slack notifications
 
-- **Notifications require the bot to be in `SLACK_NOTIFY_CHANNEL`.** Each team has its own Slack app (own bot user). After creating a new team's Slack app and setting `SLACK_NOTIFY_CHANNEL` in `configs/.env`, the bot must be **invited to that channel** (`/invite @BotName` in Slack). Without this, `chat.postMessage` returns `channel_not_found` and notifications are silently skipped. The notify CLI logs the error to stderr but doesn't surface it to the user.
-  - **Fix candidate**: `tigerharness init` could print a reminder ("Don't forget to invite your bot to the ops-log channel"), or the notifier could log a more prominent first-time warning.
+- **`--channel` needs the bot in that channel.** `notify text --channel C...` posts as the team's bot, so the bot must be **invited to the channel** first (`/invite @BotName` in Slack). Without it, `chat.postMessage` returns `channel_not_found`; `notify` logs the error and exits 1, and `drive-timer status` shows the failure count (see [docs/notify.md](docs/notify.md#when-nothing-arrives)). DMs need no invite.
 - **Agents need `.claude/settings.json` + skills to send proactive DMs.** Agents use the `slack-notify` skill to send per-iteration updates via `tigerharness notify`. Without `.claude/settings.json` (which wires `TIGERHARNESS_PERSONAS_CONFIG`) and `.claude/skills/slack-notify/SKILL.md` (which teaches the agent the notify CLI exists), the agent doesn't know how to send Slack messages. As of v0.2.1+, `tigerharness init` scaffolds these automatically for new teams. Existing teams adopt them with `tigerharness init --refresh`, which installs any missing skills, refreshes un-customized ones to the latest, recreates the `.agents/skills` symlink if missing, and tops up `.gitignore` with any newly-shipped rule — without clobbering hand edits.
-- **`--thread` must be passed when notifying from a Slack thread.** When an agent sends a proactive message from a Slack DM thread, it must pass `--thread <slack_thread_ts>` (from the `[bridge-context]` block) so notifications land in the right thread. Without it, notifications go to a new top-level message instead of the conversation thread. The `slack-notify` skill documents this prominently, but it's easy to forget.
 
 ### `tigerharness init`
 

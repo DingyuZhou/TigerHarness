@@ -12,15 +12,16 @@
   real symptoms from the Inkstone setup: the team never knew the journal
   **scaffold** and **unattended-drive** features existed, so work never entered
   the queue and nothing drove it; and the **ops-log channel** was never
-  configured, so the 5-minute turn-progress heartbeats never appeared. Both
-  fail without an error message.
+  configured, so the 5-minute turn-progress heartbeats never appeared (the
+  bridge that posted them was retired in 1.0). Both failed without an error
+  message.
 - **Must-not-miss:** `tigerharness init` is a **scaffolder, not an
   installer**. It writes files and stops. Everything that makes a team
-  *live* — Slack tokens, the bridge index, the ops-log channel, the drive
-  timer — is a separate deliberate step below.
+  *live* — the Slack bot token, Remote Control, the drive timer — is a
+  separate deliberate step below.
   A team that only ran `init` is a directory, not a team.
 - **The 10 stages:** prerequisites → `init` → `configs/` → prompts + charter
-  → Slack app + lane → ops-log channel → drive timer → journal scaffold + the
+  → Slack notify → Remote Control → drive timer → journal scaffold + the
   drive rail → tiger-memory → the final "is it alive?" checklist.
 
 > **How to read a verification.** Every step ends with a command and the
@@ -35,7 +36,7 @@
 
 Python 3.11+ and [`uv`](https://docs.astral.sh/uv/). TigerHarness has zero
 hard dependencies; every integration is an optional extra, so **install the
-extras for the features you intend to turn on** — Slack in particular.
+extras for the features you intend to turn on** — memory in particular.
 
 **You also need at least one vendor CLI on `PATH`**, because that is what
 actually runs your personas. Since 0.6.0 each persona runs on a *vendor*
@@ -53,7 +54,7 @@ The extras are declared under `[project.optional-dependencies]` in
 
 | Extra | Turns on |
 |---|---|
-| `slack` | the bridge, `notify`, ops-log heartbeats (Stages 4–5) |
+| `slack` | nothing since 1.0: kept empty so old install commands work; `notify` (Stage 4) needs no extra |
 | `memory` | **pyyaml — effectively mandatory, see below** |
 | `all` | all of the above |
 
@@ -63,11 +64,9 @@ The extras are declared under `[project.optional-dependencies]` in
 - per-persona vendor/model resolution — without it `read_personas_yaml` logs a
   warning and returns `None`, so **every persona silently resolves to the
   built-in vendor `claude`** (`vendors.py:200-208`);
-- the multi-lane bridge loader, which does not degrade: `_load_yaml` raises
-  `SystemExit` telling you to install it (`slack_bridge/multi.py:100-104`). That
-  blocks **Stage 4**, not Stage 8;
-- `notify`'s config read (`slack_bridge/notify.py:119`), and the journal's
-  roster and alias reads (`journal/scaffold.py:362` and its siblings).
+- `notify`'s read of the retired bridge's lane file (deprecated; see
+  [notify.md](notify.md)), and the journal's roster and alias reads
+  (`journal/scaffold.py:362` and its siblings).
 
 Treat it as required.
 
@@ -75,13 +74,12 @@ Treat it as required.
 (`agent_sdk/factory.py`): `claude_p` and `codex_exec`. Both are stdlib-only
 subprocess backends, so the whole `chatgpt` half of per-persona vendors needs
 just the `codex` CLI on `PATH`. The `anthropic` extra and its `anthropic_sdk`
-backend were removed in ADR 0014; nothing on the shipped rails used them (the
-bridge, idle compaction and even the summarizer *named* "anthropic",
-`tiger_memory/summarizers/anthropic.py`, all call `get_backend("claude_p")`).
+backend were removed in ADR 0014; nothing on the shipped rails used them (even
+the summarizer *named* "anthropic", `tiger_memory/summarizers/anthropic.py`,
+calls `get_backend("claude_p")`).
 
-A team that will use Slack **and** memory wants `[all]`, or at minimum
-`[slack,memory]`. Install bare and Stages 4, 5 and 8 fail later, at import
-time, instead of here.
+A team that will use memory wants `[memory]` (or `[all]`, the same today).
+Install bare and Stage 8 fails later, at import time, instead of here.
 
 The Operator decides where the team lives. Two roots matter and they are
 **not** the same directory:
@@ -108,30 +106,19 @@ uv run tigerharness --help
 ```
 
 Expected: the sub-command list — `init`, `dismiss`, `tiger-memory (tm)`,
-`slack-bridge (sb)`, `journal (j)`, `remote-control (rc)`, `drive-timer (dt)`.
+`journal (j)`, `remote-control (rc)`, `drive-timer (dt)`, `ask`, `notify`.
 If `tigerharness` is not found, nothing below will work; fix this first.
 
 That list is the whole of `_usage()` in `cli.py`, and it is complete for
 what it claims — but the dispatcher behind it is a hand-rolled string match,
 not argparse, so it accepts a few spellings `--help` never mentions:
-underscore aliases (`tiger_memory`, `slack_bridge`, `remote_control`,
-`drive_timer`), and a sub-dispatch hidden under `slack-bridge` that routes
-`gen-service` (Stage 5) and `compact-idle` to different modules before falling
-through to the notify CLI. Anything else exits **2** with
-`unknown command:` and the usage block.
+underscore aliases (`tiger_memory`, `remote_control`, `drive_timer`).
+Anything else exits **2** with `unknown command:` and the usage block,
+including the retired `slack-bridge` and `sb`.
 
 **Optional:** set `TIGERHARNESS_LOG_LEVEL` (read in `_logging.py`, valid
 values `CRITICAL` / `ERROR` / `WARNING` / `INFO` / `DEBUG`) to `INFO` for the
 setup session. It governs the CLIs that route through `configure_cli_logging`.
-
-**It does not affect the bridge**, and you do not need it for Stage 5.
-`slack_bridge/__main__.py:83` calls
-`logging.basicConfig(level=logging.INFO, handlers=[handler], force=True)` — a
-hardcoded INFO with `force=True`, so the daemon ignores the variable entirely
-and `_logging.py` says as much: the bridge "keeps its own richer handler setup
-in `slack_bridge/__main__.py` (journald-aware)". Stage 5's ops-log readiness
-lines are therefore **always visible** in the bridge log, whatever this
-variable is set to.
 
 ### Stage 1 — `tigerharness init`
 
@@ -208,9 +195,8 @@ appears twice in the path.
 | `--model` | a **new** team's `default_model` for that vendor; blank means the vendor CLI's own default (parsed in `init.main`, applied in `init.init`) |
 | `--refresh-skills` | alias for `--refresh`, kept for older scripts — note it now syncs `.gitignore` too (`init.main`'s refresh branch, which prints a note saying so) |
 | `--traits` | recorded **verbatim** in `prompt.md` for the persona to expand later |
-| `--multi-team` | create the top-level `slack-bridge.yaml` index — **say yes** (Stage 4) |
-| `--no-multi-team` | skip the index; the bridge then needs one created by hand |
-| `--no-slack` | skip the Slack `.env` template |
+| `--no-slack` | skip the Slack `.env` template (notify's bot token, Stage 4) |
+| `--no-remote-control` | skip the team's Remote Control server (Stage 5); installed by default |
 | `--no-memory` | skip the per-persona tiger-memory config |
 | `--drive-timer` | install the journal drive timer (Stage 6); off by default, and `--yes` does not turn it on |
 | `--yes` / `-y` | accept defaults non-interactively |
@@ -240,12 +226,6 @@ non-symlink already sits at that path, or the symlink cannot be created, the
 helper logs a warning and returns `None`, and a Codex
 persona then simply has no skills. Stage 9's `--refresh` recreates it.
 
-**And in multi-team mode, two more files.** When the top-level
-`slack-bridge.yaml` index exists, `init._maybe_register_slack_bridge_lane`
-writes the per-team fragment
-`configs/slack-bridge.yaml` and appends the team to that index — both
-idempotent, and both skipped entirely under `--no-multi-team`.
-
 **Know these by name.** The bundled skills are the team's capability surface,
 and a team that does not know a skill exists never uses it — that is Inkstone
 symptom #1 in one sentence. `_CURRENT_SKILL_HASHES` is the manifest; it ships
@@ -273,10 +253,8 @@ so Claude Code loads the same content automatically.
 
 This list is the difference between a scaffolded directory and a live team.
 
-- **Slack tokens.** The `.env` is a *template*. Real `SLACK_APP_TOKEN` /
-  `SLACK_BOT_TOKEN` values are Stage 4.
-- **The ops-log channel.** Never set by `init`. Stage 5 — this is Inkstone
-  symptom #2.
+- **The Slack bot token.** The `.env` is a *template*. Real
+  `SLACK_BOT_TOKEN` and user id values are Stage 4.
 - **The drive timer.** Not installed unless you pass `--drive-timer` or say
   yes to its prompt; `--yes` does not install it. Stage 6 — this is Inkstone
   symptom #1.
@@ -297,22 +275,17 @@ ls -a configs/ && cat configs/personas.yaml
 **`-a` is load-bearing**: `configs/.env` is a dotfile, so a plain `ls configs/`
 never lists it and you would conclude it is missing.
 
-Expected: `personas.yaml`, `repos.yaml`, `tiger-memory.defaults.yaml`, `.env`
-— **and `slack-bridge.yaml`**, because this runbook told you to say yes to
-`--multi-team` and that writes the per-team lane fragment as well. Your
-persona should be listed in `personas.yaml`, and on a new team so should
+Expected: `personas.yaml`, `repos.yaml`, `tiger-memory.defaults.yaml` and
+`.env`. Your persona should be listed in `personas.yaml`, and on a new team so should
 `default_vendor` / `default_model` (Stage 2). If `personas.yaml` is missing,
 the directory is not a team and every later `journal` command will resolve
-somewhere else. If `slack-bridge.yaml` is missing but you asked for
-`--multi-team`, the top-level index did not exist when `init` ran — Stage 4
-explains how to recover.
+somewhere else.
 
 ### Stage 2 — `configs/`
 
-**Up to five files, all of them written by `init`.** The count depends on
+**Up to four files, all of them written by `init`.** The count depends on
 your flags: `configs/.env` is written unless `--no-slack`
-(`init.create_team`), and `configs/slack-bridge.yaml` is written on the
-multi-team path (Stage 1). (A `configs/workflow.yaml` from an older team is
+(`init.create_team`). (A `configs/workflow.yaml` from an older team is
 no longer read by anything; see Stage 7.)
 
 - **`configs/personas.yaml`** — the roster, plus the `default_persona` field
@@ -366,11 +339,8 @@ no longer read by anything; see Stage 7.)
   is not the failure mode.
 - **`configs/tiger-memory.defaults.yaml`** — team-wide memory defaults.
   Stage 8.
-- **`configs/.env`** — tokens *and* team knobs: the bridge lane reads it
-  (Stage 4) and so does `notify`, so the ops-log channel (Stage 5) and
-  `TIGER_MEMORY_CLI` live here too. Written unless `--no-slack`.
-- **`configs/slack-bridge.yaml`** — the per-team bridge lane fragment, written
-  on the multi-team path. Stage 4.
+- **`configs/.env`** — the Slack bot token and the user id `notify` DMs
+  (Stage 4). Written unless `--no-slack`.
 
 **Verify** the project path actually resolved rather than landing as a
 placeholder:
@@ -429,286 +399,59 @@ Any non-zero count means the team's single entry-point doc is still partly
 scaffold. This matters more than it looks: `AGENTS.md`/`CLAUDE.md` point every
 persona at the charter first, so an unfilled `TODO` is read by every session.
 
-### Stage 4 — Slack app and bridge lane registration
+### Stage 4 — Slack notify (optional)
 
-**Operator supplies:** a Slack app with Socket Mode enabled, its two tokens,
-and the Slack user id(s) allowed to talk to the team.
+Slack is outbound only since 1.0: personas, drives and services send DMs,
+channel messages and files with `tigerharness notify`, and nothing listens
+for replies. The inbound bridge was retired
+([ADR 0014](adr/0014-slim-harness-for-a-strong-model.md)); a team on 0.6.x
+removes it with [migrating-to-1.0.md](migrating-to-1.0.md). Skip this stage
+if the team will not message anyone.
 
-There is **one** bridge process and it serves 1..N teams as *lanes*. The
-former single-tenant mode (tokens read straight from the process env) was
-**removed**; startup now fails fast with a migration pointer rather than
-silently running the wrong deployment shape. So the index below is required,
-not optional.
+**Operator supplies:** a Slack app with a bot user, its bot token, and the
+Slack user id notify should DM.
 
-#### Two files
+1. At [api.slack.com/apps](https://api.slack.com/apps), create the app, add
+   the bot scopes `chat:write`, `im:write` and `files:write`, install it to
+   the workspace and copy the Bot User OAuth Token (`xoxb-`). No Socket
+   Mode, no app-level token.
+2. In `configs/.env` (written unless `--no-slack`) set `SLACK_BOT_TOKEN` and
+   `SLACK_ALLOWED_USER_IDS` (the first id is the DM target).
 
-1. **The top-level index** — `slack-bridge.yaml` at the teams root, holding a
-   `lanes:` list. `init --multi-team` creates it and appends your team;
-   `_append_lane_to_slack_bridge_index` keeps that idempotent.
-2. **The per-lane fragment** — `<team>/configs/slack-bridge.yaml`. Keys read
-   by `multi.load_multi`:
+Notify parses the first `.env` it finds of `$TIGERHARNESS_SLACK_ENV`,
+`./.env` and `./configs/.env`, so run it from the team root or point
+`TIGERHARNESS_SLACK_ENV` at the file. The details are in
+[notify.md](notify.md).
 
-| Key | Required | Meaning |
-|---|---|---|
-| `default_persona` | yes (legacy alias `persona`) | who answers an unaddressed DM |
-| `state_dir` | yes | resolves to the lane's `threads.json` |
-| `env` | no (default `configs/.env`) | the lane's env file |
-| `agent_cwd` | no (default `.`) | where the agent session starts |
-| `allowed_user_ids` | **required by one of two** — see below | else `SLACK_ALLOWED_USER_IDS` in the env file |
-| `tiger_memory_trigger` | no (default `rebuild`) | valid values in `VALID_TIGER_MEMORY_TRIGGERS`: `rebuild`, `off` — mind the YAML 1.1 trap below |
-| `idle_compact` | no (**default off when the key is absent**) | bridge idle compaction — `init` scaffolds it `true`; set `false` to opt this lane *out* |
-
-**`allowed_user_ids` is not optional; it is required by one of two routes.**
-`None` or `[]` falls back to `SLACK_ALLOWED_USER_IDS` in the lane's env file,
-and if *that* is empty too `load_multi` **raises** (`multi.py:374-383`). Note
-`init` scaffolds the fragment with `allowed_user_ids: []` and a TODO
-(`init._SLACK_BRIDGE_FRAGMENT_TEMPLATE`), which the loader treats exactly as absent — so a freshly
-scaffolded lane will not start until you fill one of the two. Whatever you
-supply is then validated by `_validate_allowed_user_ids` (`multi.py:142-156`):
-a **non-empty list** of non-empty strings, each starting with `U` or `W`.
-
-**`idle_compact` defaults off when the key is absent** — `spec.get(
-"idle_compact", False)` (`multi.py:237`) — and `_coerce_flag`
-(`multi.py:196-206`) reads **anything it does not recognise as `False`** rather
-than erroring, so a typo'd value leaves the lane silently opted out. Only
-`true` / `"true"` / `"yes"` / `"on"` / `"1"` turn it on.
-
-**`tiger_memory_trigger` has a YAML 1.1 trap.** A bare `off` parses to the bool
-`False`, and the loader deliberately recovers that back to the string `"off"`
-because `off` is a real mode; but a truthy bool (`on`, `yes`, `true`) maps to
-`"on"`, which is **not** a valid mode, and raises
-(`slack_bridge/config.py:39-47`). Quote it if you want to be sure: `"off"`.
-
-#### The lane env file
-
-`SLACK_APP_TOKEN` (must start with `xapp-`) and `SLACK_BOT_TOKEN` (must start
-with `xoxb-`) go in the lane's `.env`. `multi.load_multi` validates both
-prefixes and refuses to start otherwise. `_check_lane_uniqueness`
-(`multi.py:432-448`) then rejects **two** kinds of collision, not one: two
-lanes sharing an `SLACK_APP_TOKEN` (Slack rejects two Socket Mode connections
-to one app), and two lanes sharing a `state_path` (they would corrupt each
-other's `threads.json`). So each lane needs a distinct Slack app **and** a
-distinct `state_dir`.
-
-Allowlist: `allowed_user_ids` in the fragment, else `SLACK_ALLOWED_USER_IDS`
-in the env file (comma/whitespace separated). `notify` also accepts the legacy
-spelling `ALLOWED_SLACK_USER_IDS`, but `SLACK_ALLOWED_USER_IDS` is canonical —
-use it.
-
-**One more variable belongs in that file**, and it is not a token:
-
-- `TIGER_MEMORY_CLI` — read straight off the lane's env into the lane config
-  (`multi.py:422`).
-
-> **Trap — lane `env_vars` vs the process environment.** `_load_env_file`
-> parses the lane's env file **without** writing into `os.environ`. That
-> isolation is deliberate (it is what lets lanes differ), and it is why a
-> variable exported in your shell can appear to work while the bridge, which
-> reads the lane, never sees it. **Set lane configuration in the lane's env
-> file, not in your shell.** A feature configured in the wrong place ships
-> *inert* — no error, no effect.
-
-#### Point the bridge at the index and run it
-
-`TIGERHARNESS_BRIDGES_CONFIG` must point at the `slack-bridge.yaml` index;
-`__main__.py` raises `SystemExit` when it is unset.
+**Verify:**
 
 ```bash
-TIGERHARNESS_BRIDGES_CONFIG=<teams-root>/slack-bridge.yaml \
-  uv run python -m tigerharness.slack_bridge
+cd <teams-root>/<Team>
+uv run tigerharness notify text "setup check"; echo "exit=$?"
 ```
 
-**Verify:** each lane logs its startup tagged `lane=<name>`. Three lines per
-lane are worth reading by name, because together they prove the lane loaded the
-config you think it did:
+Expected: the DM arrives and `exit=0`. `exit=2` means notify found no token
+or no user id (usually a different `.env`, or none); `exit=1` means Slack
+refused the send, and the log line above it says why.
 
-- `lane %r tokens loaded (bot=%s app=%s)` (`multi.py:365-368`) — redacted, so
-  its presence is the signal, not its contents.
-- `lane %r persona %r runs on %s (%s)` (`multi.py:406-409`) — **one line per
-  persona naming the vendor and model it resolved to, and where that came
-  from.** This is the ADR 0011 surface a day-one reader needs: if a persona you
-  expected on `chatgpt` prints `claude`, its `vendor:` never took effect (or
-  pyyaml is missing — Stage 0).
-- `lane=%s registered -- cwd=%s personas=%s allowed_users=%s`
-  (`slack_bridge/__main__.py:272-277`) — the resolved roster and allowlist.
+### Stage 5 — Phone access: Remote Control
 
-Then DM the bot from an allowlisted account and confirm a reply. A DM that is
-silently ignored almost always means the sending user is not in the
-allowlist.
+The Operator reaches the team from a phone through Claude Code's Remote
+Control: one always-on server per team, a systemd user unit whose
+working directory is the team root. `init` installs it for a new team
+unless you pass `--no-remote-control`; for an existing team run
+`tigerharness remote-control install --team-dir <team>`. Setup, the
+`claude` login it needs and the checks are in
+[remote-control.md](remote-control.md).
 
-For a long-running deployment, render a systemd user unit rather than
-hand-writing one:
+**Verify:**
 
 ```bash
-uv run tigerharness slack-bridge gen-service
+systemctl --user status claude-rc-<Team>
 ```
 
-Regenerate through this command after any lane change — a hand-edited unit
-drifts from the index.
-
-### Stage 5 — The ops-log channel and turn-progress heartbeats
-
-**This is Inkstone symptom #2, and it is the single most silent step in the
-runbook.** Configured-and-quiet and broken-and-quiet look identical from
-Slack. Do not skip the verification.
-
-**Operator supplies:** a Slack channel id for the ops log, and the bot must be
-invited to that channel.
-
-During a long Slack turn the bridge posts a progress heartbeat to an ops-log
-channel — a parent message, then updates every `DEFAULT_INTERVAL_S` seconds,
-which is **300.0** (five minutes). It posts to a **channel, never a DM**:
-`_notifier_for_token` builds the notifier with an empty `target_user_id`, and
-`TurnProgress._post` refuses to post when the channel is falsy, so the DM
-target is unreachable by construction rather than by convention.
-
-#### Where it is read — the lane, not your shell
-
-This is the detail that decides whether the feature works, so follow the
-route rather than the name that sounds right.
-
-`multi._progress_channel` reads `PROGRESS_CHANNEL_KEYS` **out of the lane's
-own parsed env dict** and hands the result to `TeamBridgeContext`'s
-`progress_channel` field, which is passed as `build_turn_progress`'s
-`channel=` argument. That argument wins: `build_turn_progress` takes it when
-non-empty and only falls back to scanning `os.environ` via
-`resolve_progress_channel` when it is `None`.
-
-**That fallback is a single-tenant leftover, and on a multi-lane bridge it
-finds nothing.** The single-tenant *entrypoint* was removed (ADR 0009), so on
-every deployment you set up from this runbook the lane field is what carries the
-channel — `build_turn_progress`'s own docstring is the source of the phrase:
-"a reporter that resolved its own config would find nothing on a multi-lane
-deployment" (`progress.py:485-487`), repeated in the inline comment at
-`:498-501` — *the lane field is the fix and not the fallback*. So a value
-exported in your shell reaches nothing, exactly as Stage 4's trap says.
-
-Two precisions, because the shorter version of this claim is wrong in both
-directions:
-
-- **It is not "never".** `build_bridge` is still kept as the documented way to
-  embed a one-persona bridge (`bridge.py:1349-1362`), and there
-  `progress_channel` has no lane to come from, so the fallback does fire. If
-  you are embedding rather than running the multi-lane daemon, the process
-  environment is your route.
-- **The fallback is not a plain `os.environ` scan.** `resolve_progress_channel`
-  first calls `_read_slack_bridge_dotenv`, which **parses** the first existing
-  file among `$TIGERHARNESS_SLACK_ENV`, `./.env`, `./configs/.env`, and the
-  package parent's `.env` into a dict, then resolves each candidate name
-  `os.environ`-first and file-second through `notify._resolve_env`. So "the
-  process environment" here can include a file you did not know was being
-  read — which is a second way a channel can appear to work in one directory
-  and not another.
-
-  It **does not write** to `os.environ`. It used to: every key of that file,
-  Slack-related or not, was exported process-wide by the first Slack post and
-  then inherited by every `claude -p` / `codex exec` child spawned with
-  `{**os.environ}`. If you are debugging an older deployment and find a team
-  `.env`'s keys in an agent session's environment, that is where they came
-  from; `tests/test_env_hygiene.py::TestNothingWritesTheProcessEnvironment`
-  is the guard that keeps it from coming back.
-
-#### Two accepted names
-
-`PROGRESS_CHANNEL_KEYS` and `CHANNEL_ENV_VARS` are the same tuple — the lane
-reader imports it from `progress` so the two paths can never drift. Either
-name works, in this order, first **non-empty** value winning:
-
-1. `TIGERHARNESS_BRIDGE_PROGRESS_CHANNEL`
-2. `SLACK_NOTIFY_CHANNEL`
-
-Both are accepted, so a team can already be configured under the second name.
-Empty does **not** count as set — that is deliberate: an or-chain would let
-`TIGERHARNESS_BRIDGE_PROGRESS_CHANNEL=""` win and silently disable the feature,
-a state `resolve_progress_channel`'s docstring calls *indistinguishable from
-"not configured"* (`progress.py:405-410`). The same rule applies one level up:
-`build_turn_progress` computes `resolved = (channel or "").strip() or None`
-(`progress.py:502`), so a lane whose `progress_channel` is the **empty string**
-takes the fallback exactly as a `None` would. Set it in the **lane's env file**
-(Stage 4's trap).
-
-There is deliberately **no DM fallback**. An unset channel does not reroute
-anywhere; it simply turns the feature off.
-
-**Verify — the check that can actually fail.** `build_turn_progress` logs one
-of two *different* INFO lines on the first dispatch after a restart. Restart
-the bridge, send one message, and read the log:
-
-- **Configured:**
-  `progress: turn heartbeats ARMED for <lane> -> channel <id> (first pulse after 300s, then every 300s)`
-- **Not configured:**
-  `progress: slack creds present but no ops-log channel (set TIGERHARNESS_BRIDGE_PROGRESS_CHANNEL); turn progress heartbeats are off`
-
-Grep the bridge log for `heartbeats ARMED`. Its presence is proof; its absence
-with the second line present is a precise diagnosis. This exists exactly so you
-do not have to wait five minutes to learn the feature is off.
-
-**Only the ARMED line is once-per-lane.** `_announce_ready` is guarded by
-`_ANNOUNCED` keyed on `(lane, channel)`, so the ARMED line appears once per lane
-per process: on a multi-lane bridge look for *your* lane's line, and a lane you
-did not configure staying silent is expected, not a fault. The
-**not-configured** line has no such guard — `build_turn_progress` logs it on
-every call (`progress.py:505-510`), i.e. **once per Slack message**, so a
-misconfigured lane repeats it for as long as you keep talking to it. Useful, and
-worth expecting before you conclude something is looping.
-
-One cosmetic note so you can match the line you actually see: when the lane name
-is `None` (the embedded single-persona case), the ARMED line renders
-`ARMED for this bridge` rather than a lane name (`progress.py:445`).
-
-**Where the log is.** Two deployments, two places:
-
-| How you run the bridge | Read the log with |
-|---|---|
-| systemd (`tigerharness slack-bridge gen-service`) | `journalctl --user -u <your-unit> -f` |
-| foreground (`python -m tigerharness.slack_bridge`) | stdout of that terminal |
-
-The generated unit sets `StandardOutput=journal` and `StandardError=journal`,
-so under systemd there is **no log file to `tail`** — the usual reason this
-verification stalls.
-
-`<your-unit>` is **not** a fixed name. `derive_unit_name` builds it per teams
-root as `slack-bridge-<basename>-<hash6>.service`, where the basename is first
-**sanitized** — `re.sub(r"[^A-Za-z0-9_.-]+", "-", resolved.name)`, falling back
-to `root` if nothing survives (`gen_service.py:56`) — and the hash is the first
-6 hex of a SHA-256 over the *full resolved path*, so two roots sharing a
-basename (`~/a/teams`, `~/b/teams`) never collide on one unit.
-
-Because the digest covers the **expanded** path, a worked example is only ever
-true for one `$HOME`: a root at `/home/tigerleap/projects/tiger-teams` yields
-`slack-bridge-tiger-teams-4a9e4a.service`, and the same relative layout under a
-different home yields a different digest. Don't guess it; get it one of two
-ways:
-
-```bash
-systemctl --user list-units 'slack-bridge-*'   # what is actually running
-```
-
-or re-run `gen-service` — it prints **three** lines on **stderr** (stdout is
-the unit file itself, so `gen-service > unit` stays clean):
-
-```
-# Save as: ~/.config/systemd/user/<name>
-# Then:    systemctl --user daemon-reload
-#          systemctl --user enable --now <name>
-```
-
-(`gen_service.py:196-200`.) The derivation is deterministic, so re-running never
-renames anything.
-
-**`gen-service` is Linux-only.** On any other platform it emits **no unit at
-all**: it prints a warning naming your `sys.platform` and the command to run
-yourself (`<venv-python> -m tigerharness.slack_bridge` with
-`TIGERHARNESS_BRIDGES_CONFIG` set) and **exits 1**
-(`gen_service.py:161-170`). So on macOS this row of the table does not apply and
-you supply your own supervisor.
-
-> **You do not need to set a log level for this.** Both lines are always
-> visible: the bridge daemon hardcodes `basicConfig(level=logging.INFO, ...,
-> force=True)` (`slack_bridge/__main__.py:83`) and so ignores
-> `TIGERHARNESS_LOG_LEVEL` entirely — under systemd as much as in your shell.
-> The lane-vs-shell distinction is real for the *channel* (below); it never
-> applied to the log level.
+Expected: `active (running)`, and the team listed in the Claude app's
+Remote Control sessions.
 
 ### Stage 6 — The drive timer
 
@@ -810,14 +553,14 @@ A step another persona does inside a task (an independent review, say) goes
 into that persona's memory through `journal step-done --persona` during the
 drive.
 
-From Slack, a big ask is queued with the same `journal new --kind task` (the
+From a phone session, a big ask is queued with the same `journal new --kind task` (the
 journal-new skill's "Stay lean" section). `journal defer`, `journal
 materialize` and `journal schedule` were removed by ADR 0014.
 
 #### The drive rail — anyone may drive
 
-**Any session may schedule and drive journal work, a Slack-bridge one
-included.** The Slack-drives team setting of ADR 0013
+**Any session may schedule and drive journal work, a phone (Remote
+Control) one included.** The Slack-drives team setting of ADR 0013
 (`TIGERHARNESS_JOURNAL_SLACK_DRIVES`) and `claim --allow-api-drive` were
 removed by ADR 0014, and so was the rule against driving from `claude -p`.
 
@@ -996,18 +739,13 @@ this directory is missing, `_auto_init_tiger_memory` failed silently — run
 
 ### Stage 9 — Traps that fail quietly
 
-Five ways a team ships inert. The first two are the Inkstone failures; the
-rest are the same class.
+Three ways a team ships inert. The first is an Inkstone failure; the rest
+are the same class. (The other Inkstone failure, an unset ops-log channel,
+went with the Slack bridge in 1.0.)
 
-1. **The ops-log channel is unset.** No error, no heartbeats. Two accepted
-   names (`TIGERHARNESS_BRIDGE_PROGRESS_CHANNEL`, `SLACK_NOTIFY_CHANNEL`), and
-   empty does not count as set. → Stage 5's `heartbeats ARMED` log line.
-2. **The drive timer was never installed.** The queue fills and nothing
+1. **The drive timer was never installed.** The queue fills and nothing
    drives it. The timer is off by default. → Stage 6's `drive-timer status`.
-3. **Lane `env_vars` vs the process environment.** `_load_env_file` does not
-   touch `os.environ`. A shell export is invisible to the bridge; set lane
-   config in the lane's env file. → Stage 4.
-4. **`SSL_CERT_FILE` and `TIGERHARNESS_SLACK_ENV` are needed together for
+2. **`SSL_CERT_FILE` and `TIGERHARNESS_SLACK_ENV` are needed together for
    `notify`.** `_ssl_context` reads `SSL_CERT_FILE` — from `os.environ`, and
    then from the parsed team `.env` handed to it by `_load_creds`;
    `_read_slack_bridge_dotenv` reads `TIGERHARNESS_SLACK_ENV` to find that
@@ -1017,10 +755,10 @@ rest are the same class.
    A trust store you set only in the team `.env` reaches the notifier, and
    only the notifier: nothing exports it to the rest of the process or to
    child sessions. If you want a host-level trust store for everything a
-   bridge or drive timer spawns — `uv`, `git`, `curl` inside an agent
-   session — put it in the supervisor's own environment: the `Environment=`
-   / `EnvironmentFile=` of the unit `gen-service` renders (Stage 4), where a
-   process-wide setting belongs. Older deployments got this by accident, via
+   drive timer or Remote Control server spawns — `uv`, `git`, `curl` inside
+   an agent session — put it in the supervisor's own environment: the
+   `Environment=` / `EnvironmentFile=` of that unit, where a process-wide
+   setting belongs. Older deployments got this by accident, via
    the `.env` injection described above.
 
    **Be precise about which half is exit-invisible, because the command below
@@ -1034,7 +772,7 @@ rest are the same class.
    for which trust store you ended up on. → verify by sending yourself one real
    message and *reading the log as well as the exit code*:
    `uv run tigerharness notify text "setup check"`.
-5. **Scaffold-time-only writes never refresh an existing team.** `init` writes
+3. **Scaffold-time-only writes never refresh an existing team.** `init` writes
    with `_write_if_missing`, so a team scaffolded months ago does not gain
    newly-shipped files. `init --refresh` is the escape hatch (the
    `if args.refresh or args.refresh_skills:` branch of `init.main`). This is
@@ -1086,8 +824,13 @@ rest are the same class.
      changed: `TIGERHARNESS_AUTODRIVE_*` and
      `TIGERHARNESS_JOURNAL_SLACK_DRIVES` keys in `configs/.env` (names only,
      never values), `configs/workflow.yaml`, playbooks in `workflow/*.md`,
-     entries in `journal/deferred/`, and a `journal/.autodrive.json` naming a
-     pid that is still running.
+     entries in `journal/deferred/`, a `journal/.autodrive.json` naming a
+     pid that is still running, and what the retired Slack bridge left: the
+     team's `configs/slack-bridge.yaml`, the parent's `slack-bridge.yaml`
+     and `multi-bridge.env`, the `.env` keys `SLACK_APP_TOKEN`,
+     `SLACK_NOTIFY_CHANNEL` and `TIGER_MEMORY_CLI`, and any
+     `slack-bridge-*.service` unit whose config resolves into the parent
+     ([migrating-to-1.0.md](migrating-to-1.0.md)).
 
    It does **not** touch `personas.yaml`, `.env`, prompts, the charter, or
    `.claude/settings.json`. `--refresh-skills` is a retained alias that now
@@ -1122,15 +865,16 @@ Run all **eight** from the team root. Every one of them can fail.
 |---|---|---|---|
 | 1 | Team resolves | `cat configs/personas.yaml` | your personas listed, `default_persona` set |
 | 2 | Project path real | `cat configs/repos.yaml` | an **uncommented** `project:` key (relative is fine) |
-| 3 | Bridge replies | DM the bot from an allowlisted account | a reply in thread |
-| 4 | **Ops-log armed** | grep the bridge log for `heartbeats ARMED` | the ARMED line naming your channel |
+| 3 | Notify sends | `tigerharness notify text "alive check"; echo $?` | the DM arrives and `0` prints (Stage 4) |
+| 4 | Phone reaches the team | `systemctl --user status claude-rc-<Team>` | `active (running)` (Stage 5) |
 | 5 | **Drive timer known** | `tigerharness drive-timer status --team-dir .` | `settings:`, `timer:` and `last drive:` lines, the timer `active` with a `next` time (Stage 6) |
 | 6 | **Queue reachable** | `tigerharness journal list` (or `sweep` inside a drive) | counts matching what you scaffolded |
 | 7 | Memory healthy | `tiger-memory ... check` | exit status 0 (**not** `doctor` — see Stage 8) |
 | 8 | **Vendor CLI present** | `grep -E '^default_vendor\|^default_model' configs/personas.yaml` then `command -v claude` / `command -v codex` | the CLI named by your `default_vendor` resolves to a path |
 
-Checks 4, 5 and 6 are the three that were silently false on Inkstone. If you
-verify nothing else, verify those.
+Checks 5 and 6 are the two that stay silent when they fail (the third
+Inkstone check, the ops-log heartbeat, went with the bridge). If you verify
+nothing else, verify those.
 
 **Check 5 can pass while the timer is paused.** A stopped timer still has
 its units, so `status` prints the full report; read the `timer:` line. It
@@ -1144,10 +888,9 @@ See the note below.
 and then cannot drive anything: `init` only *warns* about the missing CLI
 (Stage 0), and every later symptom looks like something else. `claude` is the CLI
 for `default_vendor: claude`, `codex` for `chatgpt`; check both if any persona
-carries its own `vendor:`. The bridge's own startup line
-`lane <l> persona <p> runs on <vendor>/<model> (<source>)` (Stage 4) is the
-cross-check — a persona resolving to `claude` when you expected `chatgpt` means
-its `vendor:` never took effect, or pyyaml is missing (Stage 0).
+carries its own `vendor:`. A persona you put on `chatgpt` that still runs
+`claude` means its `vendor:` never took effect, or pyyaml is missing
+(Stage 0).
 
 > **Why check 6 names `list` rather than `sweep`.** `journal sweep` archives
 > every `done` task —
@@ -1160,33 +903,33 @@ its `vendor:` never took effect, or pyyaml is missing (Stage 0).
 
 ### Appendix — environment variable inventory
 
-Audited from source in both directions, **re-measured at v0.6.1** rather than
-carried over, then updated for the autodrive removal (ADR 0014): its six
-knobs, `TIGERHARNESS_JOURNAL_SLACK_DRIVES` and `XDG_RUNTIME_DIR` went, and the
-unit markers `TIGERHARNESS_RC_UNIT` and `TIGERHARNESS_DRIVE_UNIT` came in; and
-for the workflow compiler's removal, which took `TIGERHARNESS_TEAMS_DIR` with
-it. A forward grep for `TIGERHARNESS_[A-Z0-9_]*` over `src/` now yields
-**24 tokens**, of which **one is not a variable**:
+Audited from source, **re-measured for the Slack bridge's retirement**
+(ADR 0014). The bridge took its tokens, lane, watchdog, catch-up,
+idle-compaction, progress-channel and attachment variables with it, as the
+earlier 1.0 work took autodrive's knobs, `TIGERHARNESS_JOURNAL_SLACK_DRIVES`
+and `TIGERHARNESS_TEAMS_DIR`. A forward grep for `TIGERHARNESS_[A-Z0-9_]*`
+over `src/` now yields **10 tokens**, of which **three are never read from
+the environment**:
 
-- `TIGERHARNESS_IDLE_COMPACT_` — a string literal split across two source lines
-  inside a log message (`idle_compact.py:78-79`).
+- `TIGERHARNESS_AUTODRIVE_` — a prefix `init --refresh` matches to name
+  leftover `.env` keys;
+- `TIGERHARNESS_JOURNAL_SLACK_DRIVES` — a retired key the same leftover note
+  names;
+- `TIGERHARNESS_BRIDGES_CONFIG` — read out of an old bridge unit's env file
+  by `dismiss` and `init --refresh` to tell which root that unit served.
 
-It has **zero** exact-quoted occurrences, which is the test. So the real
-count is **23 prefixed variables**, and a forward grep alone still
-**under-reports**, because setup-critical variables do not carry the prefix at
-all (`SLACK_*`, `TIGER_MEMORY_*`, `SSL_CERT_FILE`, `XDG_*`).
+So the real count is **7 prefixed variables**, and a forward grep alone still
+**under-reports**, because setup-facing variables do not all carry the prefix
+(`SLACK_*`, `TIGER_MEMORY_CONFIG`, `SSL_CERT_FILE`, `XDG_STATE_HOME`).
 
-There are **five** read mechanisms, and a table built from only the first
-silently misses the rest:
+There are **three** read mechanisms:
 
 1. a direct `os.environ.get("NAME")`;
-2. a **lane's env dict** (`e.get("NAME")` in `idle_compact.py`, `env.get(...)`
-   in `multi.py`) — the Stage 4 trap;
+2. notify's parsed `.env` dict, consulted after the process environment
+   (`_resolve_env` in `notify.py`), which never writes back to `os.environ`;
 3. module-level constants (`INSIDE_ENV = "TIGERHARNESS_DRIVE_UNIT"` in
-   `drive_timer.py`, read with `os.environ.get(INSIDE_ENV)`);
-4. tuples of candidates (`CHANNEL_ENV_VARS` in `progress.py`);
-5. **`reconnect.py`'s `_env_flag` / `_env_number`** (`:56-69`), whose flags
-   default **`True`** — the opposite of every opt-in flag in the table below.
+   `drive_timer.py`, `INSIDE_ENV = "TIGERHARNESS_RC_UNIT"` in
+   `remote_control.py`, read with `os.environ.get(INSIDE_ENV)`).
 
 **ADR 0011 (per-persona model vendors) contributed no environment variables at
 all**, and that is by design, not an omission: vendor and model live in
@@ -1201,52 +944,31 @@ do not set it by hand.
 
 | Variable | Read in | Day-one |
 |---|---|---|
-| `SLACK_APP_TOKEN` | `multi.py` | **required** for the bridge (`xapp-`) |
-| `SLACK_BOT_TOKEN` | `multi.py`, `notify.py` | **required** for any Slack |
-| `TIGERHARNESS_BRIDGES_CONFIG` | `slack_bridge/__main__.py` | **required** to run the bridge |
-| `SLACK_ALLOWED_USER_IDS` | `multi.py`, `notify.py` | **required** unless `allowed_user_ids` is in the fragment |
-| `TIGERHARNESS_BRIDGE_PROGRESS_CHANNEL` | `progress.py` | **required for heartbeats** (Stage 5) |
-| `SLACK_NOTIFY_CHANNEL` | `progress.py` | second accepted name for the ops-log channel |
+| `SLACK_BOT_TOKEN` | `notify.py` | **required** for any Slack |
+| `SLACK_ALLOWED_USER_IDS` | `notify.py` | **required** for notify; the first id is the DM target |
 | `SSL_CERT_FILE` | `notify.py` | **required for `notify`** on hosts needing an explicit CA |
 | `TIGERHARNESS_SLACK_ENV` | `notify.py` | **required** when `.env` is not in the default location |
 | `TIGERHARNESS_JOURNAL_DIR` | `journal/paths.py` | optional; pins the journal root |
 | `TIGER_MEMORY_CONFIG` | `tiger_memory/config.py` | optional; else pass `--config` |
-| `TIGERHARNESS_LOG_LEVEL` | `_logging.py` | optional; CLIs only — the bridge daemon ignores it |
-| `TIGERHARNESS_IDLE_COMPACT` | `idle_compact.py` | optional; opt-in, read from the **lane** |
-| `TIGERHARNESS_IDLE_COMPACT_JOURNAL` | `idle_compact.py` | required *if* idle-compact is on |
-| `TIGERHARNESS_IDLE_COMPACT_THRESHOLD` | `idle_compact.py` | optional; default 0.30 |
-| `TIGERHARNESS_IDLE_COMPACT_WINDOW` | `idle_compact.py` | optional; default 200000 |
-| `TIGERHARNESS_ATTACHMENT_DIR` | `downloader.py` | optional; overrides attachment dir |
-| `TIGERHARNESS_SLACK_STATE_DIR` | `persistence.py` | optional; overrides `threads.json` location |
-| `TIGERHARNESS_SLACK_CHANNEL` | `bridge.py` | **set for you** (per turn); nothing in the harness reads it since `journal defer` went |
-| `TIGERHARNESS_SLACK_THREAD_TS` | `bridge.py`, `journal/cli.py` | **set for you** (per turn; `claim` records the drive's thread) |
+| `TIGERHARNESS_LOG_LEVEL` | `_logging.py` | optional; every CLI |
+| `TIGERHARNESS_SLACK_THREAD_TS` | `journal/cli.py` | optional; `claim`'s fallback for `--drive-thread`. Only the retired bridge set it |
 | `TIGERHARNESS_RC_UNIT` | `remote_control.py`, `dismiss.py` | **set for you** by the Remote Control unit; `remove` and `dismiss` refuse inside it |
 | `TIGERHARNESS_DRIVE_UNIT` | `drive_timer.py`, `dismiss.py`, `journal/cli.py` | **set for you** by the drive unit; `remove` and `dismiss` refuse inside it, and `claim` checks billing there (Stage 6) |
 | `TIGERHARNESS_PERSONAS_CONFIG` | written by `init.py` | **set for you** in `.claude/settings.json` |
 | `SLACK_CEO_USER_ID` | `notify.py` | optional; DM target override |
 | `ALLOWED_SLACK_USER_IDS` | `notify.py` | legacy alias; prefer `SLACK_ALLOWED_USER_IDS` |
-| `TIGER_MEMORY_CLI` | `multi.py` | optional; lane's memory CLI override |
-| `XDG_STATE_HOME` | `journal/paths.py`, `persistence.py` | environment-supplied; read, never set by you |
-| `TIGERHARNESS_SLACK_WATCHDOG` | `reconnect.py:96` | optional; **default `True`** — an opt-OUT, unlike every flag above |
-| `TIGERHARNESS_SLACK_WATCHDOG_STALE_S` | `reconnect.py:98` | optional; default 30.0 |
-| `TIGERHARNESS_SLACK_WATCHDOG_POLL_S` | `reconnect.py:101` | optional; default 5.0 |
-| `TIGERHARNESS_SLACK_CATCHUP` | `reconnect.py:268` | optional; **default `True`** — also an opt-out |
-| `TIGERHARNESS_SLACK_CATCHUP_MAX_AGE_S` | `reconnect.py:270` | optional; default 3600.0 |
-| `TIGERHARNESS_SLACK_CATCHUP_MAX_MESSAGES` | `reconnect.py:273` | optional; default 50 |
+| `XDG_STATE_HOME` | `journal/paths.py` | environment-supplied; read, never set by you |
 
-**33 rows, and none of them is dead** — every one resolves to a live read in
-`src/`; each non-prefixed row was checked by name as well. The arithmetic
-closes, which is the point of re-measuring: **23 prefixed rows** here versus
-the **23 real prefixed variables** the forward grep found, plus 10 that carry
-no prefix. If those two numbers ever disagree again, the table is behind the
-code. The `reconnect.py` rows include **opt-outs that default `True`**, which
-is worth noticing: the watchdog and the catch-up are already on, so the thing
-you set them for is turning them *off*.
+**14 rows, and none of them is dead**: the **7 prefixed rows** match the
+**7 real prefixed variables** the forward grep found, plus 7 that carry no
+prefix. If those two numbers ever disagree again, the table is behind the
+code.
 
 ## See also
 
 - [README](../README.md) — install and the team layout.
-- [slack-bridge.md](slack-bridge.md) — lanes, ops-log, idle compaction.
+- [notify.md](notify.md) — sending to Slack; [remote-control.md](remote-control.md) — phone sessions.
+- [migrating-to-1.0.md](migrating-to-1.0.md) — retiring a 0.6.x team's Slack bridge.
 - [drive-timer.md](drive-timer.md) — the drive timer and the billing guard.
 - [journal.md](journal.md) — the journal end to end.
 - [subscription-backend.md](subscription-backend.md) — rails and billing.

@@ -6,7 +6,7 @@
 - **When you need it:** scheduling/driving cost rules, the billing guard, or
   the `status.json` field semantics.
 - **Must-not-miss:** any session may schedule and drive journal tasks, a
-  Slack-bridge one included. The one guard is billing: `journal due` (the
+  phone (Remote Control) one included. The one guard is billing: `journal due` (the
   drive timer's gate), and `journal claim` inside the drive timer's unit,
   refuse when a session would bill the API
   ([drive-timer.md](drive-timer.md#billing-guard)). The Slack-drives team
@@ -350,9 +350,9 @@ records** instead of the raw transcript:
   of the work it did can't go missing.
 - **The gates.** `journal claim --driver <p>` writes a thin "I drove
   this" trace to the driver's store and registers the drive — the drive's
-  `thread_ts` is read automatically from the `TIGERHARNESS_SLACK_THREAD_TS`
-  env var the bridge stamps on every turn (an explicit `--drive-thread
-  <ts>` still wins if passed). `journal release --driver <p> --state done
+  `thread_ts` is read from the `TIGERHARNESS_SLACK_THREAD_TS` env var
+  when it is set (only the retired Slack bridge set it, per turn); an
+  explicit `--drive-thread <ts>` still wins if passed. `journal release --driver <p> --state done
   --output <note>` files the assigned persona's work note.
   `journal step-done --task ... --step ... --output <note> [--persona
   <P>] [--verdict pass|fail|n/a]` files one finished step's note
@@ -362,9 +362,9 @@ records** instead of the raw transcript:
   `OPERATING.md` (next section) and
   [`per-persona-journal-memory.md`](per-persona-journal-memory.md).
 - **Double-count suppression.** At `claim`, the drive's Slack
-  `thread_ts` — harness-enforced via the `TIGERHARNESS_SLACK_THREAD_TS`
-  env var the bridge sets per turn, so the agent never copies it by hand
-  — is recorded to `journal/.drive-sessions.json`. tiger-memory's
+  `thread_ts` — from `--drive-thread` or `TIGERHARNESS_SLACK_THREAD_TS`,
+  which the retired Slack bridge set per turn so the agent never copied it
+  by hand — is recorded to `journal/.drive-sessions.json`. tiger-memory's
   `claude_transcript` and `codex_transcript` adapters read that registry
   and **skip** a registered drive's transcript — the worklog already owns that content,
   so the driver doesn't *also* get a fat summary of the whole drive.

@@ -26,8 +26,7 @@ compacts any surface that has gone over its must-compact bound.
 
 ## When it runs
 
-At every sweep trigger: the **first Slack message of a new thread** (the
-bridge's first-turn injection), **persona-session bootstrap**, the
+At every sweep trigger: **persona-session bootstrap**, the
 **idle-maintenance tail** of a drive someone asked for, or an explicit
 "sweep memory" ask. A drive-timer run never reaches that tail (the timer
 starts a drive only when `journal due` finds work), so nothing sweeps
@@ -344,6 +343,10 @@ No special "count worklog files as activity" logic is needed at the
 gating layer — the roster-wide enumeration already covers it.
 
 ## Wiring + status
+
+> The Slack bridge, and with it trigger 1 below and its first-turn sweep,
+> was retired in 1.0 ([ADR 0014](adr/0014-slim-harness-for-a-strong-model.md)).
+> The list is kept as the record of what shipped.
 
 The Python + CLI stack above is **complete and 100%-tested**, and the
 bridge wiring + convenience CLIs that activate it have **shipped**:

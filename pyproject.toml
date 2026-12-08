@@ -24,18 +24,13 @@ classifiers = [
 dependencies = []  # the agent_sdk backends are subprocess CLIs (claude -p, codex exec); none needs an extra.
 
 [project.optional-dependencies]
-slack = [
-    "slack-bolt>=1.18,<2.0",
-    "aiohttp>=3.9",
-    "python-dotenv>=1.0",
-]
+# Empty since the inbound Slack bridge retired (ADR 0014): notify sends
+# with the standard library. Kept so `tigerharness[slack]` still installs.
+slack = []
 memory = [
     "pyyaml>=6.0",
 ]
 all = [
-    "slack-bolt>=1.18,<2.0",
-    "aiohttp>=3.9",
-    "python-dotenv>=1.0",
     "pyyaml>=6.0",
 ]
 

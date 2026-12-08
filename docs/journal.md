@@ -9,7 +9,7 @@
   for crash/idle resume see [journal-instant-resume.md](journal-instant-resume.md);
   for an old journal's `kind=workflow` tasks see
   [Retired workflow tasks](#retired-workflow-tasks).
-- **Must-not-miss:** any session may drive, a Slack-bridge one included.
+- **Must-not-miss:** any session may drive, a phone (Remote Control) one included.
   The one guard is billing: `journal due`, and `claim` inside the drive
   timer's unit, refuse when a session would bill the API
   ([drive-timer.md](drive-timer.md#billing-guard)).
