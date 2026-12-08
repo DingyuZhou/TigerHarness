@@ -156,13 +156,16 @@ def _which_tigerharness() -> str | None:
 
 
 def _is_throwaway(bin_dir: Path) -> bool:
-    """A folder that may vanish under a unit: the Nix store, a temp dir,
-    or a tool cache (``uvx`` and ``pipx run`` install under ``.cache``)."""
-    text = str(bin_dir)
-    temp = tempfile.gettempdir().rstrip("/") + "/"
+    """A folder that may vanish under a unit: the Nix store, a temp dir
+    (``/tmp`` itself as well as ``$TMPDIR``), a tool cache (``uvx`` and
+    ``pipx run`` install under ``.cache``), or a git worktree, which is
+    deleted when its branch lands."""
+    text = str(bin_dir) + "/"
+    temps = {tempfile.gettempdir().rstrip("/") + "/", "/tmp/"}
     return (
         text.startswith("/nix/store/")
-        or (text + "/").startswith(temp)
+        or any(text.startswith(temp) for temp in temps)
+        or "/.worktrees/" in text
         or ".cache" in bin_dir.parts
     )
 
@@ -212,6 +215,44 @@ def _spec(value: str) -> str:
     return _check_value(value).replace("%", "%%")
 
 
+#: Characters an ``Exec*=`` word may hold without quotes. Anything else is
+#: special to systemd's word splitting (a space, ``'``, ``;``) or to a
+#: shell, and gets double quotes.
+_PLAIN_WORD_RE = re.compile(r"^[A-Za-z0-9_./:@+,=-]+$")
+
+
+def _quote_word(value: str, escaped: str) -> str:
+    return escaped if _PLAIN_WORD_RE.match(value) else f'"{escaped}"'
+
+
+def _exec_word(value: str) -> str:
+    """An argument of an ``Exec*=`` line.
+
+    ``%`` and ``$`` are escaped (systemd expands both in arguments), and a
+    word with anything but plain characters is double-quoted: systemd
+    splits on spaces and treats ``'`` as a quote, so ``/home/O'Neil/x``
+    would otherwise break the line. ``_check_value`` has already refused
+    ``"``, ``\\`` and control characters, so nothing inside the quotes
+    needs escaping. Only ``Exec*=`` lines unquote; ``WorkingDirectory=``
+    is taken literally and must never be quoted.
+    """
+    return _quote_word(value, _spec(value).replace("$", "$$"))
+
+
+def _exec_path(value: str) -> str:
+    """The executable of an ``Exec*=`` line, which systemd treats apart
+    from the arguments: it expands ``%`` specifiers but never ``$``, so
+    ``$`` stays as it is, and it refuses any quote in the path, so a
+    path with ``'`` raises ValueError (a symlink without one works).
+    Verified with systemd 262 (``systemd-analyze verify``)."""
+    if "'" in value:
+        raise ValueError(
+            f"cannot run {value!r} from a systemd unit: systemd refuses an "
+            f"executable path with a quote in it. Use a path without one "
+            f"(a symlink works).")
+    return _quote_word(value, _spec(value))
+
+
 def render_unit(
     *, team_dir: Path, claude_bin: Path, path_env: str,
 ) -> str:
@@ -222,10 +263,7 @@ def render_unit(
     """
     slug = unit_slug(team_dir)
     name = unit_name(team_dir)
-    exe = _spec(str(claude_bin)).replace("$", "$$")
-    # systemd splits ExecStart on whitespace and honours double quotes.
-    if " " in exe:
-        exe = f'"{exe}"'
+    exe = _exec_path(str(claude_bin))
     return f"""\
 [Unit]
 Description=Claude Code Remote Control server for team {_spec(team_dir.name)}

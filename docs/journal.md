@@ -336,9 +336,9 @@ tigerharness journal sweep --format json
 tigerharness journal sweep --stuck-timeout 600
 tigerharness journal sweep --driver Ayako   # lane view: [mine] / not yours
 
-# Read-only "should a drive start?" check, the drive timer's gate:
-# exit 0 work is due, 1 nothing is, 255 the journal is unreadable or a
-# session here would bill the API (docs/drive-timer.md).
+# Read-only "would a drive claim a task now?" check, the drive timer's
+# gate: exit 0 work is due, 10 nothing is, 255 the journal is unreadable
+# or a session here would bill the API (docs/drive-timer.md).
 tigerharness journal due
 tigerharness journal due --format json
 

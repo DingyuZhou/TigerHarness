@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import builtins
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -22,7 +23,8 @@ def _linux_with_binaries(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Non
     """Linux, a claude, and a tigerharness in the shared root's venv (the
     teams below are created at ``tmp_path/<team>``)."""
     claude = tmp_path / "claude"
-    claude.write_text("")
+    claude.write_text("#!/bin/sh\n")
+    claude.chmod(0o755)
     th = tmp_path / ".venv" / "bin" / "tigerharness"
     th.parent.mkdir(parents=True)
     th.write_text("#!/bin/sh\n")
@@ -154,14 +156,39 @@ class TestRefresh:
     def test_failure_is_reported(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str],
+        sandbox_systemd_user: list[list[str]],
     ) -> None:
+        """An upgrade that broke the team's tigerharness: the preflight
+        catches it, and the units are left as they were."""
         assert init_main(_argv(tmp_path, "--yes", "--drive-timer")) == 0
+        service = _service().read_text()
+        sandbox_systemd_user.clear()
         capsys.readouterr()
-        monkeypatch.setattr(rc, "find_claude", lambda: None)
+        monkeypatch.setattr(dt, "_probe", lambda argv: subprocess.CompletedProcess(
+            argv, 1, "", "Traceback ...\nImportError: boom\n"))
         assert self._refresh(tmp_path) == 0
         out = capsys.readouterr().out
-        assert "Drive timer (warning):" in out and "claude not found" in out
+        assert "Drive timer (warning):" in out and "ImportError: boom" in out
         assert "Nothing to do" not in out
+        assert _service().read_text() == service and sandbox_systemd_user == []
+
+    def test_keeps_the_installed_binaries(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """--refresh run from another venv, with claude elsewhere on PATH,
+        changes nothing."""
+        assert init_main(_argv(tmp_path, "--yes", "--drive-timer")) == 0
+        before = _service().read_text()
+        other = tmp_path / "tigers" / ".venv" / "bin" / "tigerharness"
+        other.parent.mkdir(parents=True)
+        other.write_text("#!/bin/sh\n")
+        other.chmod(0o755)
+        monkeypatch.setattr(rc, "find_claude", lambda: Path("/elsewhere/claude"))
+        capsys.readouterr()
+        assert self._refresh(tmp_path) == 0
+        assert "Nothing to do" in capsys.readouterr().out
+        assert _service().read_text() == before
 
 
 class TestDismiss:

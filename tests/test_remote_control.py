@@ -131,6 +131,11 @@ def test_service_path_filters_and_orders() -> None:
 # ---------------------------------------------------------------- render
 
 
+def _write(path: Path, text: str) -> Path:
+    path.write_text(text)
+    return path
+
+
 def test_render_unit_contents(tmp_path: Path) -> None:
     team = tmp_path / "Shohoku"
     text = rc.render_unit(team_dir=team, claude_bin=Path("/c/claude"),
@@ -154,7 +159,47 @@ def test_render_unit_escapes_specifiers(tmp_path: Path) -> None:
                           path_env="/p%x")
     assert "WorkingDirectory=" + str(tmp_path) + "/a%%b\n" in text
     assert 'Environment="PATH=/p%%x"' in text
-    assert "ExecStart=/c$$/claude remote-control" in text
+    # systemd never expands $ in the executable path: it stays single.
+    assert 'ExecStart="/c$/claude" remote-control' in text
+
+
+def test_render_unit_for_a_team_named_o_neil(tmp_path: Path) -> None:
+    """WorkingDirectory= is taken literally (quotes would make it a
+    relative path, `systemd-analyze verify` says), so it stays bare."""
+    team = tmp_path / "O'Neil"
+    text = rc.render_unit(team_dir=team, claude_bin=Path("/c/claude"),
+                          path_env="/p")
+    assert f"WorkingDirectory={team}\n" in text
+    assert "Remote Control server for team O'Neil\n" in text
+    assert rc.read_working_directory(_write(tmp_path / "u", text)) == team
+
+
+def test_render_unit_refuses_a_claude_path_with_a_quote(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="refuses an executable path with a quote"):
+        rc.render_unit(team_dir=tmp_path, claude_bin=Path("/home/o'neil/claude"),
+                       path_env="/p")
+
+
+@pytest.mark.parametrize("value, word", [
+    ("/usr/bin/claude", "/usr/bin/claude"),
+    ("/a b/claude", '"/a b/claude"'),
+    ("/a$b%c/claude", '"/a$b%%c/claude"'),
+])
+def test_exec_path(value: str, word: str) -> None:
+    assert rc._exec_path(value) == word
+
+
+@pytest.mark.parametrize("value, word", [
+    ("/usr/bin/claude", "/usr/bin/claude"),
+    ("opus-4.5:x@y+z,w=v", "opus-4.5:x@y+z,w=v"),
+    ("/a b", '"/a b"'),
+    ("/O'Neil", '"/O\'Neil"'),
+    ("/a;b", '"/a;b"'),
+    ("/a$b%c", '"/a$$b%%c"'),
+    ("opus[1m]", '"opus[1m]"'),
+])
+def test_exec_word(value: str, word: str) -> None:
+    assert rc._exec_word(value) == word
 
 
 @pytest.mark.parametrize("bad", ['/a"b', "/a\\b", "/a\nExecStartPre=/bin/evil"])
@@ -552,6 +597,21 @@ def test_team_bin_dir_skips_a_temp_dir_install(tmp_path: Path) -> None:
     import tempfile
     found = str(Path(tempfile.gettempdir()) / "venv-x" / "bin" / "tigerharness")
     assert rc.team_bin_dir(_team(tmp_path), which=lambda: found) is None
+
+
+@pytest.mark.parametrize("found", [
+    "/tmp/venv-x/bin/tigerharness",          # /tmp even when TMPDIR is elsewhere
+    "/home/u/th/.worktrees/slim/.venv/bin/tigerharness",
+])
+def test_team_bin_dir_skips_tmp_and_worktrees(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, found: str,
+) -> None:
+    import tempfile
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: "/var/elsewhere")
+    assert rc.team_bin_dir(_team(tmp_path), which=lambda: found) is None
+    # A folder merely named like them is kept.
+    assert rc.team_bin_dir(_team(tmp_path / "t"),
+                           which=lambda: "/tmpx/bin/tigerharness") == Path("/tmpx/bin")
 
 
 def test_team_bin_dir_default_lookup_is_sandboxed(tmp_path: Path) -> None:

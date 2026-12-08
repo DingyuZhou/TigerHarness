@@ -46,7 +46,9 @@ plain `claude -p` subprocess (a persona may run on `codex exec` instead —
 - **Billing guard** — any session may drive the journal, a Slack-bridge one
   included. The one guard: `journal due` (exit 255), and `journal claim`
   inside the drive timer's unit (exit 2), refuse when a session would bill
-  the API. Unattended drives are safe only while `claude -p` bills the
+  the API or a cloud provider, or when a settings file cannot be checked.
+  The timer skips quietly only on `due`'s exit 10; every other failure DMs
+  the Operator. Unattended drives are safe only while `claude -p` bills the
   subscription. See [drive-timer.md](drive-timer.md#billing-guard) and
   [subscription-backend.md](subscription-backend.md).
 - **Cross-root dismiss safety** — `dismiss` tears down only the operated

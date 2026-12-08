@@ -164,16 +164,23 @@ SESSION_ENV_VARS = (
 #: The drive timer's family (ADR 0014). ``TIGERHARNESS_DRIVE_UNIT`` is set
 #: by a team's drive unit in every drive session; ambient, it makes
 #: ``drive_timer.remove`` and ``dismiss`` refuse and turns on ``journal
-#: claim``'s billing check. The two API-key variables
-#: are what ``billing.api_billing_sources`` looks for: ambient in a dev
-#: shell, they would turn every "work is due" answer into a billing
-#: refusal. ``SERVICE_RESULT`` / ``EXIT_CODE`` / ``EXIT_STATUS`` are what
-#: systemd hands ``drive-timer report``; ambient, a test of the default
-#: environment would report a failure that never happened.
+#: claim``'s billing check. The two API-key variables and the three
+#: cloud-provider switches are what ``billing.billing_check`` looks for:
+#: ambient in a dev shell, they would turn every "work is due" answer into
+#: a billing refusal. ``CLAUDE_CONFIG_DIR`` moves the user settings and
+#: ``.claude.json`` that check reads; ambient, it would point the check at
+#: the host's real files instead of the sandboxed home.
+#: ``SERVICE_RESULT`` / ``EXIT_CODE`` / ``EXIT_STATUS`` are what systemd
+#: hands ``drive-timer report``; ambient, a test of the default environment
+#: would report a failure that never happened.
 DRIVE_ENV_VARS = (
     "TIGERHARNESS_DRIVE_UNIT",
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_AUTH_TOKEN",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_CONFIG_DIR",
     "SERVICE_RESULT",
     "EXIT_CODE",
     "EXIT_STATUS",
@@ -282,10 +289,15 @@ def sandbox_systemd_user(
     would otherwise bake it into every unit a test writes, and a test's
     result would depend on how the suite was started. Tests of that lookup
     pass ``which=``.
+
+    ``drive_timer.install`` runs the team's ``tigerharness`` before it
+    writes a unit (its preflight). The default runner becomes one that
+    succeeds without running anything, so a test's fake binary is never
+    executed; tests of the preflight pass ``probe=``.
     """
     import subprocess
 
-    from tigerharness import remote_control
+    from tigerharness import drive_timer, remote_control
 
     calls: list[list[str]] = []
     sandbox = tmp_path_factory.mktemp("systemd-user")
@@ -308,6 +320,10 @@ def sandbox_systemd_user(
     monkeypatch.setattr(remote_control, "_systemctl", _record)
     monkeypatch.setattr(remote_control, "_have_systemctl", lambda: True)
     monkeypatch.setattr(remote_control, "_which_tigerharness", lambda: None)
+    monkeypatch.setattr(
+        drive_timer, "_probe",
+        lambda argv: subprocess.CompletedProcess(argv, 0, "", ""),
+    )
     return calls
 
 
@@ -315,10 +331,11 @@ def sandbox_systemd_user(
 def sandbox_claude_home(
     monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory,
 ) -> "Path":
-    """Autouse: ``billing.api_billing_sources`` never reads the real
-    ``~/.claude/settings.json``. Its default home becomes an empty per-test
-    folder, so an ``apiKeyHelper`` on the host cannot turn a "work is due"
-    test into a billing refusal. Returned, for tests that write settings
+    """Autouse: ``billing.billing_check`` never reads the real
+    ``~/.claude/settings.json`` or ``~/.claude.json``. Its default home
+    becomes an empty per-test folder, so an ``apiKeyHelper`` or a Console
+    key on the host cannot turn a "work is due" test into a billing
+    refusal. Returned, for tests that write settings
     there; an explicit ``home=`` still wins."""
     from tigerharness import billing
 

@@ -11,6 +11,9 @@ from tigerharness import drive_timer as dt
 from tigerharness import remote_control as rc
 from tigerharness.cli import main as cli_main
 
+# Captured at import, before the autouse sandbox replaces it.
+_REAL_PROBE = dt._probe
+
 
 def _team(tmp_path: Path, name: str = "Shohoku") -> Path:
     team = tmp_path / name
@@ -36,20 +39,38 @@ def _th(tmp_path: Path) -> Path:
 
 class Recorder:
     """A systemctl runner that records argv, fails on chosen verbs, and
-    answers ``show`` with canned output per unit."""
+    answers ``show`` with canned output per unit and ``list-timers`` with
+    *timers*."""
 
     def __init__(self, fail: dict[str, tuple[int, str, str]] | None = None,
-                 show: dict[str, str] | None = None):
+                 show: dict[str, str] | None = None, timers: str = ""):
         self.calls: list[list[str]] = []
         self.fail = fail or {}
         self.show = show or {}
+        self.timers = timers
 
     def __call__(self, args: list[str]) -> subprocess.CompletedProcess[str]:
         self.calls.append(list(args))
         code, out, err = self.fail.get(args[0], (0, "", ""))
         if args[0] == "show" and not code:
             out = self.show.get(args[1], "")
+        if args[0] == "list-timers" and not code:
+            out = self.timers
         return subprocess.CompletedProcess(args, code, out, err)
+
+
+class Probe:
+    """A preflight runner: records argv, answers each with *code*."""
+
+    def __init__(self, code: int = 0, err: str = "", raises: Exception | None = None):
+        self.calls: list[list[str]] = []
+        self.code, self.err, self.raises = code, err, raises
+
+    def __call__(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
+        self.calls.append(list(argv))
+        if self.raises:
+            raise self.raises
+        return subprocess.CompletedProcess(argv, self.code, "", self.err)
 
 
 @pytest.fixture
@@ -115,10 +136,58 @@ def test_read_settings_of_nothing_is_the_default(tmp_path: Path) -> None:
         dt.DriveSettings())
 
 
+def test_read_settings_round_trip_with_an_apostrophe(tmp_path: Path) -> None:
+    team = tmp_path / "O'Neil $x"
+    s = dt.DriveSettings(model="opus[1m]", max_turns=3)
+    service, timer = tmp_path / "a.service", tmp_path / "a.timer"
+    claude, th = tmp_path / "b$n" / "claude", team / ".venv" / "bin" / "tigerharness"
+    service.write_text(dt.render_service(
+        team_dir=team, claude_bin=claude, tigerharness_bin=th,
+        path_env="/p", settings=s))
+    timer.write_text(dt.render_timer(team_dir=team, settings=s))
+    assert dt.read_settings(service, timer) == s
+    assert dt.read_installed_bins(service) == (claude, th)
+
+
 def test_read_settings_ignores_a_flag_with_no_value(tmp_path: Path) -> None:
     service = tmp_path / "a.service"
     service.write_text("ExecStart=/c -p x --model\n")
     assert dt.read_settings(service, tmp_path / "t") == dt.DriveSettings()
+
+
+def test_read_settings_reads_flag_equals_value(tmp_path: Path) -> None:
+    service = tmp_path / "a.service"
+    service.write_text('ExecStart=/c -p "x y" --model=opus --max-turns=3 '
+                       '--max-budget-usd 2 --name=drive-a --model=\n')
+    assert dt.read_settings(service, tmp_path / "t") == dt.DriveSettings(
+        model="opus", max_turns=3, max_budget_usd="2")
+
+
+def test_read_settings_refuses_words_it_does_not_write(tmp_path: Path) -> None:
+    service = tmp_path / "a.service"
+    service.write_text("ExecStart=/c -p x --verbose --max-turns 4 "
+                       "--add-dir=/srv 'stray word'\n")
+    with pytest.raises(dt.HandEdited) as exc:
+        dt.read_settings(service, tmp_path / "t")
+    assert exc.value.words == ["--verbose", "--add-dir=/srv", "stray word"]
+    assert "--verbose --add-dir=/srv 'stray word', which the drive timer" in str(exc.value)
+    assert dt.read_settings(service, tmp_path / "t", allow_unknown=True) == (
+        dt.DriveSettings(max_turns=4))
+
+
+@pytest.mark.parametrize("body, bins", [
+    ("", (None, None)),
+    ("ExecStart=claude -p x\nExecCondition=/bin/sh -c 'x' drive-gate th /j\n",
+     (None, None)),
+    ("ExecStart=-/c/claude\nExecCondition=/bin/sh -c 'x' other /t/th /j\n",
+     (Path("/c/claude"), None)),
+    ("ExecCondition=/bin/sh -c 'x' drive-gate\n", (None, None)),
+    ("ExecCondition=/bin/sh -c 'x' drive-gate /t/t$$h /j\n", (None, Path("/t/t$h"))),
+])
+def test_read_installed_bins(tmp_path: Path, body: str, bins: tuple) -> None:
+    service = tmp_path / "a.service"
+    service.write_text(body)
+    assert dt.read_installed_bins(service) == bins
 
 
 @pytest.mark.parametrize("service_body, timer_body, match", [
@@ -126,6 +195,7 @@ def test_read_settings_ignores_a_flag_with_no_value(tmp_path: Path) -> None:
     ("", "OnUnitInactiveSec=1h\n", "not in minutes"),
     ("", "OnUnitInactiveSec=xmin\n", "not a whole number"),
     ("ExecStart=/c --model 'a b'\n", "", "not a model name"),
+    ("ExecStart=/c --model 'a\n", "", "does not parse"),
 ])
 def test_read_settings_refuses_hand_edits(tmp_path: Path, service_body: str,
                                           timer_body: str, match: str) -> None:
@@ -156,14 +226,16 @@ def test_render_service_contents(tmp_path: Path) -> None:
     assert 'Environment="PATH=/c:/usr/bin:/v/bin"' in lines
     assert f"Environment=TIGERHARNESS_DRIVE_UNIT={SERVICE}" in lines
     assert "Nice=10" in lines and "TimeoutStartSec=4h" in lines
-    assert (f"ExecCondition=/v/bin/tigerharness journal --journal-dir "
-            f"{team}/journal due") in lines
+    assert ("ExecCondition=/bin/sh -c '\"$$1\" journal --journal-dir \"$$2\" "
+            "due; c=$$?; [ \"$$c\" -eq 0 ] && exit 0; [ \"$$c\" -eq 10 ] && "
+            "exit 1; exit 255' drive-gate /v/bin/tigerharness "
+            f"{team}/journal") in lines
     assert ('ExecStart=/c/claude -p "Use the drive-journal skill: claim one '
             'actionable task and work it until it is done, blocked or needs '
             'input, then stop." --permission-mode bypassPermissions '
             '--output-format json --name drive-shohoku') in lines
-    assert (f"ExecStopPost=-/v/bin/tigerharness drive-timer report "
-            f"--team-dir {team}") in lines
+    assert ("ExecStopPost=-/bin/sh -c '\"$$1\" drive-timer report --team-dir "
+            f"\"$$2\"' drive-report /v/bin/tigerharness {team}") in lines
     assert "StandardOutput=journal" in lines and "StandardError=journal" in lines
     assert "SyslogIdentifier=claude-drive-shohoku" in lines
     assert "--max-budget-usd" not in text and "--max-turns" not in text
@@ -189,10 +261,72 @@ def test_render_service_escapes_and_quotes(tmp_path: Path) -> None:
     assert f"WorkingDirectory={esc}\n" in text
     assert 'Environment="PATH=/p%%x"' in text
     exec_team = esc.replace("$", "$$")
-    assert (f'ExecCondition=/v$$/tigerharness journal --journal-dir '
-            f'"{exec_team}/journal" due') in text
+    assert (f'drive-gate "/v$$/tigerharness" "{exec_team}/journal"\n') in text
     assert 'ExecStart="/a b/claude" -p "Use the' in text
-    assert f'ExecStopPost=-/v$$/tigerharness drive-timer report --team-dir "{exec_team}"' in text
+    assert f'drive-report "/v$$/tigerharness" "{exec_team}"\n' in text
+
+
+def test_render_service_refuses_a_claude_path_with_a_quote(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="refuses an executable path with a quote"):
+        dt.render_service(team_dir=tmp_path, claude_bin=Path("/o'neil/claude"),
+                          tigerharness_bin=Path("/t"), path_env="/p",
+                          settings=dt.DriveSettings())
+
+
+def test_the_report_runs_through_sh_with_systemds_variables(tmp_path: Path) -> None:
+    team = tmp_path / "O'Neil 50% $HOME"
+    th = team / ".venv" / "bin" / "tigerharness"
+    log = tmp_path / "args"
+    _exe(th).write_text(f'#!/bin/sh\nprintf "%s|" "$@" "$SERVICE_RESULT" > "{log}"\n'
+                        "exit 7\n")
+    text = dt.render_service(team_dir=team, claude_bin=Path("/c"),
+                             tigerharness_bin=th, path_env="/p",
+                             settings=dt.DriveSettings())
+    line = next(x for x in text.splitlines() if x.startswith("ExecStopPost=-"))
+    words = _systemd_words(line.removeprefix("ExecStopPost=-"))
+    proc = subprocess.run(words, capture_output=True, text=True, timeout=30,
+                          env={"SERVICE_RESULT": "timeout"})
+    assert proc.returncode == 7  # the unit's "-" prefix ignores it
+    assert log.read_text() == f"drive-timer|report|--team-dir|{team}|timeout|"
+
+
+def _systemd_words(line: str) -> list[str]:
+    """An ``Exec*=`` value split as systemd does: unquote, specifiers,
+    then ``$$`` (written here independently of ``drive_timer``)."""
+    import shlex
+    return [w.replace("$$", "$") for w in shlex.split(line.replace("%%", "%"))]
+
+
+@pytest.mark.parametrize("due_exit, gate_exit", [
+    (0, 0), (10, 1), (1, 255), (2, 255), (254, 255), (255, 255), (None, 255),
+])
+def test_the_gate_skips_only_on_ten(tmp_path: Path, due_exit: int | None,
+                                    gate_exit: int) -> None:
+    """The rendered ExecCondition, run through /bin/sh with a fake
+    tigerharness in a folder no shell or systemd quoting likes. None: the
+    binary is missing."""
+    team = tmp_path / "O'Neil 50% $HOME; x"
+    th = team / ".venv" / "bin" / "tigerharness"
+    log = tmp_path / "args"
+    if due_exit is not None:
+        _exe(th).write_text(f'#!/bin/sh\nprintf "%s|" "$@" > "{log}"\n'
+                            f"exit {due_exit}\n")
+    text = dt.render_service(team_dir=team, claude_bin=Path("/c"),
+                             tigerharness_bin=th, path_env="/p",
+                             settings=dt.DriveSettings())
+    line = next(x for x in text.splitlines() if x.startswith("ExecCondition="))
+    words = _systemd_words(line.removeprefix("ExecCondition="))
+    assert words[:2] == ["/bin/sh", "-c"]
+    proc = subprocess.run(words, capture_output=True, text=True, timeout=30)
+    assert proc.returncode == gate_exit
+    if due_exit is not None:
+        assert log.read_text() == f"journal|--journal-dir|{team}/journal|due|"
+
+
+def test_the_gate_uses_due_exit_codes() -> None:
+    from tigerharness.journal import due
+    cmd = dt.gate_command(Path("/t"), Path("/j"))
+    assert f'-eq {due.DUE_NO} ] && exit 1' in cmd.replace("$$", "$")
 
 
 @pytest.mark.parametrize("bad", ['/a"b', "/a\\b", "/a\nExecStartPre=/bin/evil"])
@@ -277,6 +411,95 @@ def test_install_keeps_settings_and_path(tmp_path: Path, linux: None) -> None:
     assert not res.changed
     assert dt.current_settings(team, tmp_path / "units") == s
     assert f'PATH={kept}"' in (tmp_path / "units" / SERVICE).read_text()
+
+
+def test_reinstall_reads_the_binaries_back(
+    tmp_path: Path, linux: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reinstall (or init --refresh) from another shell keeps the claude
+    and tigerharness the Operator installed with."""
+    team = _team(tmp_path)
+    claude, th = _claude(tmp_path), _th(tmp_path)
+    assert _install(tmp_path, team, claude_bin=claude, tigerharness_bin=th).ok
+    _exe(team / ".venv" / "bin" / "tigerharness")
+    monkeypatch.setattr(rc, "find_claude", lambda: _exe(tmp_path / "other" / "claude"))
+    probe = Probe()
+    res = _install(tmp_path, team, claude_bin=None, tigerharness_bin=None,
+                   probe=probe)
+    assert res.ok and not res.changed
+    assert dt.read_installed_bins(tmp_path / "units" / SERVICE) == (claude, th)
+    assert probe.calls[0][0] == str(th)
+    # Named explicitly, a path wins.
+    other = _exe(tmp_path / "v2" / "bin" / "tigerharness")
+    res = _install(tmp_path, team, claude_bin=None, tigerharness_bin=other,
+                   path_env="/p")
+    assert res.changed
+    assert dt.read_installed_bins(tmp_path / "units" / SERVICE) == (claude, other)
+
+
+def test_reinstall_refuses_when_the_installed_claude_is_gone(
+    tmp_path: Path, linux: None,
+) -> None:
+    team = _team(tmp_path)
+    claude = _exe(tmp_path / "old" / "claude")
+    _install(tmp_path, team, claude_bin=claude)
+    claude.unlink()
+    res = _install(tmp_path, team, claude_bin=None)
+    assert not res.ok and "is not an executable file any more" in res.messages[0]
+    assert "--claude PATH" in res.messages[0]
+
+
+def test_preflight_runs_the_units_commands(tmp_path: Path, linux: None) -> None:
+    probe, th = Probe(), _th(tmp_path)
+    assert _install(tmp_path, _team(tmp_path), probe=probe, tigerharness_bin=th).ok
+    assert probe.calls == [[str(th), "journal", "due", "--help"],
+                           [str(th), "drive-timer", "report", "--help"]]
+
+
+@pytest.mark.parametrize("probe, detail", [
+    (Probe(2, "usage: ...\nerror: argument cmd: invalid choice: 'due'\n"),
+     "`tigerharness journal due --help` failed (exit 2): error: argument cmd: "
+     "invalid choice: 'due'"),
+    (Probe(1), "`tigerharness journal due --help` failed (exit 1)."),
+    (Probe(raises=subprocess.TimeoutExpired("th", 60)),
+     "`tigerharness journal due --help` could not run"),
+])
+def test_preflight_failure_writes_nothing(tmp_path: Path, linux: None,
+                                          probe: Probe, detail: str) -> None:
+    run = Recorder()
+    res = _install(tmp_path, _team(tmp_path), run, probe=probe)
+    assert not res.ok and detail in res.messages[0]
+    assert "too old or broken" in res.messages[0]
+    assert "Nothing was written" in res.messages[0]
+    assert not (tmp_path / "units").exists() and run.calls == []
+
+
+def test_real_probe_runs_the_binary(tmp_path: Path) -> None:
+    script = _exe(tmp_path / "th")
+    script.write_text('#!/bin/sh\necho "$*" >&2\nexit 3\n')
+    proc = _REAL_PROBE([str(script), "journal", "due", "--help"])
+    assert proc.returncode == 3 and proc.stderr == "journal due --help\n"
+
+
+def test_reinstall_refuses_hand_added_flags_unless_forced(
+    tmp_path: Path, linux: None,
+) -> None:
+    team = _team(tmp_path)
+    _install(tmp_path, team, settings=dt.DriveSettings(max_turns=9))
+    service = tmp_path / "units" / SERVICE
+    service.write_text(service.read_text().replace(
+        "--max-turns 9", "--max-turns 9 --verbose --debug=api"))
+    edited = service.read_text()
+    run = Recorder()
+    res = _install(tmp_path, team, run)
+    assert not res.ok and run.calls == [] and service.read_text() == edited
+    assert "--verbose --debug=api" in res.messages[0]
+    assert "Pass --force to drop them" in res.messages[0]
+    res = _install(tmp_path, team, run, settings=dt.DriveSettings(max_turns=9))
+    assert not res.ok  # explicit settings do not bypass the check
+    res = _install(tmp_path, team, run, force=True)
+    assert res.ok and "--verbose" not in service.read_text()
+    assert dt.current_settings(team, tmp_path / "units") == dt.DriveSettings(max_turns=9)
 
 
 def test_install_derives_path_with_the_tigerharness_dir_last(
@@ -364,11 +587,11 @@ def test_install_without_tigerharness(tmp_path: Path, linux: None) -> None:
 
 
 def test_install_refuses_a_missing_tigerharness(tmp_path: Path, linux: None) -> None:
-    run = Recorder()
-    res = _install(tmp_path, _team(tmp_path), run,
+    run, probe = Recorder(), Probe()
+    res = _install(tmp_path, _team(tmp_path), run, probe=probe,
                    tigerharness_bin=tmp_path / "nope" / "tigerharness")
     assert not res.ok and "not an executable file" in res.messages[0]
-    assert run.calls == []
+    assert run.calls == [] and probe.calls == []
 
 
 def test_install_finds_the_team_venv(tmp_path: Path, linux: None) -> None:
@@ -377,7 +600,7 @@ def test_install_finds_the_team_venv(tmp_path: Path, linux: None) -> None:
     res = _install(tmp_path, team, tigerharness_bin=None, path_env=None)
     assert res.ok
     text = (tmp_path / "units" / SERVICE).read_text()
-    assert f"ExecCondition={th} journal" in text
+    assert f"drive-gate {th} " in text
     assert text.count(f":{th.parent}\"") == 1
 
 
@@ -538,21 +761,79 @@ def test_status_lines(tmp_path: Path) -> None:
     (team / "journal" / ".drive-timer.json").write_text(json.dumps(
         {"sent": {"exit-code:255": 1.0, "timeout:": 1000.0, "junk": "x"}}))
     run = Recorder(show={
-        TIMER: "ActiveState=active\nNextElapseUSecRealtime=Tue 10:20\nLastTriggerUSec=\n",
+        TIMER: "ActiveState=active\nNextElapseUSecRealtime=\nLastTriggerUSec=\n",
         SERVICE: "ActiveState=inactive\nResult=exit-code\nExecMainStatus=1\n"
                  "InactiveEnterTimestamp=Tue 10:10\n",
-    })
+    }, timers=(f"Tue 2026-12-08 12:05:41 PST 9min Tue 2026-12-08 11:55:41 PST "
+               f"50s ago {TIMER} {SERVICE}\n"))
     res = dt.status(team, unit_dir=tmp_path / "units", runner=run)
     assert res.ok
     text = "\n".join(res.messages)
     assert "settings:     model the CLI default" in text
-    assert f"timer:        {TIMER} active, next Tue 10:20, last never" in text
+    assert (f"timer:        {TIMER} active, next Tue 2026-12-08 12:05:41 PST, "
+            f"last never") in text
     assert ("last drive:   exit-code (exit 1, ended Tue 10:10), now inactive"
             in text)
     assert "last note:    timeout: at " in text
     assert "notify_failures:   2 (last T)" in text
+    assert "warning" not in text
     assert run.calls[0][:2] == ["show", TIMER]
-    assert "--property=NextElapseUSecRealtime" in run.calls[0]
+    assert "--property=NextElapseUSecRealtime" not in run.calls[0]
+    assert ["list-timers", "--all", TIMER, "--no-legend"] in run.calls
+
+
+@pytest.mark.parametrize("listing, shown", [
+    (f"- - Tue 2026-12-08 11:05:55 PST 2ms ago {TIMER} {SERVICE}\n", "not scheduled"),
+    (f"n/a n/a n/a n/a {TIMER} {SERVICE}\n", "not scheduled"),
+    ("", "not scheduled"),
+    (f"other.timer x\nsoon, maybe {TIMER} {SERVICE}\n", "unknown"),
+    (f"  Wed 2026-12-09 01:00:00 +08 1h left - - {TIMER} {SERVICE}\n",
+     "Wed 2026-12-09 01:00:00 +08"),
+])
+def test_status_next_run_from_list_timers(tmp_path: Path, listing: str,
+                                          shown: str) -> None:
+    team = _team(tmp_path)
+    _owned_pair(tmp_path, team)
+    run = Recorder(show={TIMER: "ActiveState=active\n"}, timers=listing)
+    res = dt.status(team, unit_dir=tmp_path / "units", runner=run)
+    assert f"{TIMER} active, next {shown}, last never" in "\n".join(res.messages)
+
+
+@pytest.mark.parametrize("trouble, message", [
+    ({"list-timers": (1, "", "")}, "list-timers failed (exit 1)"),
+])
+def test_status_list_timers_failure(tmp_path: Path, trouble: dict,
+                                    message: str) -> None:
+    team = _team(tmp_path)
+    _owned_pair(tmp_path, team)
+    run = Recorder(fail=trouble, show={TIMER: "ActiveState=active\n"})
+    res = dt.status(team, unit_dir=tmp_path / "units", runner=run)
+    assert not res.ok and message in "\n".join(res.messages)
+    assert f"{TIMER} active, next unknown" in "\n".join(res.messages)
+
+
+def test_status_list_timers_cannot_run(tmp_path: Path) -> None:
+    team = _team(tmp_path)
+    _owned_pair(tmp_path, team)
+
+    def _runner(args: list[str]) -> subprocess.CompletedProcess[str]:
+        if args[0] == "list-timers":
+            raise OSError("no bus")
+        return subprocess.CompletedProcess(args, 0, "ActiveState=active\n", "")
+
+    res = dt.status(team, unit_dir=tmp_path / "units", runner=_runner)
+    assert not res.ok
+    assert "systemctl --user list-timers could not run: no bus" in res.messages
+
+
+def test_status_warns_when_the_team_folder_is_gone(tmp_path: Path) -> None:
+    team = tmp_path / "Moved"
+    units = tmp_path / "units"
+    units.mkdir()
+    (units / "claude-drive-moved.service").write_text(f"WorkingDirectory={team}\n")
+    res = dt.status(team, unit_dir=units, runner=Recorder())
+    assert res.messages[0].startswith(
+        f"warning:      the unit's WorkingDirectory {team} no longer exists")
 
 
 def test_status_survives_systemctl_and_settings_trouble(tmp_path: Path) -> None:
@@ -594,9 +875,21 @@ class FakeSlack:
         return self.ok
 
 
-def _failed(status: str = "255", result: str = "exit-code") -> dict[str, str]:
-    return {"SERVICE_RESULT": result, "EXIT_CODE": "exited",
+# What systemd really hands ExecStopPost (checked on systemd 262): a gate
+# that fails leaves EXIT_CODE and EXIT_STATUS unset; a main process that
+# fails sets them.
+def _gate_failed(**extra: str) -> dict[str, str]:
+    return {"SERVICE_RESULT": "exit-code", "TIGERHARNESS_DRIVE_UNIT": SERVICE,
+            **extra}
+
+
+def _drive_failed(status: str = "1") -> dict[str, str]:
+    return {"SERVICE_RESULT": "exit-code", "EXIT_CODE": "exited",
             "EXIT_STATUS": status, "TIGERHARNESS_DRIVE_UNIT": SERVICE}
+
+
+KILLED = {"SERVICE_RESULT": "signal", "EXIT_CODE": "killed", "EXIT_STATUS": "TERM"}
+TIMED_OUT = {"SERVICE_RESULT": "timeout", "EXIT_CODE": "killed", "EXIT_STATUS": "TERM"}
 
 
 @pytest.mark.parametrize("env, message", [
@@ -613,23 +906,25 @@ def test_report_quiet(tmp_path: Path, env: dict, message: str) -> None:
 def test_report_sends_once_a_day_per_kind(tmp_path: Path) -> None:
     team = _team(tmp_path)
     slack = FakeSlack()
-    res = dt.report(team, env=_failed(), now=1000.0, notifier=lambda: slack)
+    res = dt.report(team, env=_drive_failed(), now=1000.0, notifier=lambda: slack)
     assert res.ok and "the Operator was told" in res.messages[0]
     assert len(slack.sent) == 1
     note = slack.sent[0]
-    assert f"{SERVICE} did not end cleanly (result exit-code, exited 255)" in note
+    assert f"{SERVICE} did not end cleanly (result exit-code, exited 1)" in note
     assert "journalctl --user -u claude-drive-shohoku -n 50" in note
-    assert "run `tigerharness journal due`" in note
     state = json.loads((team / "journal" / ".drive-timer.json").read_text())
-    assert state == {"sent": {"exit-code:255": 1000.0}}
+    assert state == {"sent": {"exit-code:1": 1000.0}}
     # Same kind within a day: quiet. Another kind: sent.
-    res = dt.report(team, env=_failed(), now=1000.0 + 3600, notifier=lambda: slack)
+    res = dt.report(team, env=_drive_failed(), now=1000.0 + 3600, notifier=lambda: slack)
     assert res.ok and "already reported today" in res.messages[0]
-    dt.report(team, env=_failed("1"), now=2000.0, notifier=lambda: slack)
-    assert len(slack.sent) == 2 and "(result exit-code, exited 1)" in slack.sent[1]
+    dt.report(team, env=_drive_failed("2"), now=2000.0, notifier=lambda: slack)
+    assert len(slack.sent) == 2 and "(result exit-code, exited 2)" in slack.sent[1]
+    dt.report(team, env=KILLED, now=2000.0, notifier=lambda: slack)
+    assert "(result signal, killed TERM)" in slack.sent[2]
     # A day later: sent again.
-    dt.report(team, env=_failed(), now=1000.0 + dt.NOTE_EVERY_S, notifier=lambda: slack)
-    assert len(slack.sent) == 3
+    dt.report(team, env=_drive_failed(), now=1000.0 + dt.NOTE_EVERY_S,
+              notifier=lambda: slack)
+    assert len(slack.sent) == 4
 
 
 def test_report_names_billing_sources(tmp_path: Path,
@@ -637,24 +932,99 @@ def test_report_names_billing_sources(tmp_path: Path,
     team = _team(tmp_path)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-secret")
     slack = FakeSlack()
-    dt.report(team, env={"SERVICE_RESULT": "timeout"}, notifier=lambda: slack)
+    dt.report(team, env=TIMED_OUT, notifier=lambda: slack)
     note = slack.sent[0]
-    assert "did not end cleanly (result timeout). " in note
+    assert "did not end cleanly (result timeout, killed TERM). " in note
     assert "would bill the API" in note and "environment: ANTHROPIC_API_KEY" in note
     assert "sk-secret" not in note
     assert "claude-drive-shohoku.service did not" in note  # computed name
 
 
+def _pending(team: Path) -> None:
+    from tigerharness.journal.models import State, Status
+    from tigerharness.journal.paths import JournalPaths
+    paths = JournalPaths(root=team / "journal")
+    paths.ensure()
+    (paths.active / "t1").mkdir()
+    paths.status_json("t1").write_text(Status(
+        id="t1", title="T", kind="task", persona="P", state=State.PENDING,
+        sessions=0, max_sessions=3, created_at="2026-12-08T00:00:00Z",
+        updated_at="2026-12-08T00:00:00Z", next_action="",
+        session_ref=None).to_json())
+
+
+@pytest.mark.parametrize("env", [_gate_failed(),
+                                 _gate_failed(EXIT_CODE="", EXIT_STATUS="")])
+def test_report_gate_binary(tmp_path: Path, env: dict[str, str]) -> None:
+    """The gate failed, yet the same check passes in-process: the gate's
+    own tigerharness is the problem."""
+    team = _team(tmp_path)
+    slack = FakeSlack()
+    res = dt.report(team, env=env, now=1.0, notifier=lambda: slack)
+    assert res.ok and "(gate:binary)" in res.messages[0]
+    assert f"the gate of {SERVICE} failed, so no drive ran" in slack.sent[0]
+    assert "broken or too old" in slack.sent[0]
+
+
+@pytest.mark.parametrize("work", [True, False])
+def test_report_gate_billing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                             work: bool) -> None:
+    """With or without work in the journal by the time the report runs."""
+    team = _team(tmp_path)
+    if work:
+        _pending(team)
+    monkeypatch.setenv("CLAUDE_CODE_USE_BEDROCK", "1")
+    slack = FakeSlack()
+    res = dt.report(team, env=_gate_failed(), notifier=lambda: slack)
+    assert "(gate:billing)" in res.messages[0]
+    assert "refuses to start drives" in slack.sent[0]
+    assert "environment: CLAUDE_CODE_USE_BEDROCK" in slack.sent[0]
+
+
+def test_report_gate_billing_unchecked(tmp_path: Path) -> None:
+    team = _team(tmp_path)
+    _pending(team)
+    (team / ".claude").mkdir()
+    (team / ".claude" / "settings.json").write_text("{half")
+    slack = FakeSlack()
+    dt.report(team, env=_gate_failed(), notifier=lambda: slack)
+    assert "billing check could not be done" in slack.sent[0]
+    assert "would bill the API" not in slack.sent[0]
+
+
+def test_report_gate_journal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    team = _team(tmp_path)
+    monkeypatch.setenv("TIGERHARNESS_JOURNAL_STUCK_TIMEOUT", "soon")
+    slack = FakeSlack()
+    res = dt.report(team, env=_gate_failed(), notifier=lambda: slack)
+    assert "(gate:journal)" in res.messages[0]
+    assert "cannot read the journal" in slack.sent[0]
+
+
+def test_report_gate_classes_do_not_hide_each_other(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    team = _team(tmp_path)
+    slack = FakeSlack()
+    dt.report(team, env=_gate_failed(), now=1.0, notifier=lambda: slack)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+    dt.report(team, env=_gate_failed(), now=2.0, notifier=lambda: slack)
+    res = dt.report(team, env=_gate_failed(), now=3.0, notifier=lambda: slack)
+    assert len(slack.sent) == 2 and "already reported today" in res.messages[0]
+    state = json.loads((team / "journal" / ".drive-timer.json").read_text())
+    assert state == {"sent": {"gate:binary": 1.0, "gate:billing": 2.0}}
+
+
 def test_report_without_slack_is_not_recorded(tmp_path: Path) -> None:
     team = _team(tmp_path)
-    res = dt.report(team, env=_failed(), notifier=lambda: None)
+    res = dt.report(team, env=_drive_failed(), notifier=lambda: None)
     assert not res.ok and "no Slack credentials" in res.messages[0]
     assert not (team / "journal" / ".drive-timer.json").exists()
 
 
 def test_report_failed_post_is_not_recorded(tmp_path: Path) -> None:
     team = _team(tmp_path)
-    res = dt.report(team, env=_failed(), notifier=lambda: FakeSlack(ok=False))
+    res = dt.report(team, env=_drive_failed(), notifier=lambda: FakeSlack(ok=False))
     assert not res.ok and "the Slack note failed" in res.messages[0]
     assert not (team / "journal" / ".drive-timer.json").exists()
 
@@ -662,7 +1032,7 @@ def test_report_failed_post_is_not_recorded(tmp_path: Path) -> None:
 def test_report_unwritable_state(tmp_path: Path) -> None:
     team = _team(tmp_path)
     (team / "journal").write_text("a file where the journal should be")
-    res = dt.report(team, env=_failed(), notifier=lambda: FakeSlack())
+    res = dt.report(team, env=_drive_failed(), notifier=lambda: FakeSlack())
     assert res.ok and "note sent, but not recorded" in res.messages[0]
 
 
@@ -672,7 +1042,7 @@ def test_report_damaged_state_reads_as_empty(tmp_path: Path, content: str) -> No
     (team / "journal").mkdir()
     (team / "journal" / ".drive-timer.json").write_text(content)
     slack = FakeSlack()
-    assert dt.report(team, env=_failed(), notifier=lambda: slack).ok
+    assert dt.report(team, env=_drive_failed(), notifier=lambda: slack).ok
     assert len(slack.sent) == 1
 
 
@@ -709,7 +1079,7 @@ def test_cli_show_finds_the_team_venv(tmp_path: Path, capsys: pytest.CaptureFixt
     th = _exe(team / ".venv" / "bin" / "tigerharness")
     monkeypatch.setattr(rc, "find_claude", lambda: Path("/c/claude"))
     assert dt.main(["show", "--team-dir", str(team)]) == 0
-    assert f"ExecCondition={th} journal" in capsys.readouterr().out
+    assert f"drive-gate {th} " in capsys.readouterr().out
 
 
 def test_cli_show_without_binaries(tmp_path: Path, capsys: pytest.CaptureFixture[str],
@@ -726,10 +1096,61 @@ def test_cli_show_unrenderable(tmp_path: Path, capsys: pytest.CaptureFixture[str
     assert "cannot put" in capsys.readouterr().err
 
 
-def test_cli_bad_setting(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.parametrize("value, message", [
+    ("0", "--max-turns must be 1 or more"),
+    ("many", "--max-turns is not a whole number"),
+])
+def test_cli_bad_setting(tmp_path: Path, capsys: pytest.CaptureFixture[str],
+                         value: str, message: str) -> None:
     assert dt.main(["install", "--team-dir", str(_team(tmp_path)),
-                    "--max-turns", "0"]) == 2
-    assert "--max-turns must be 1 or more" in capsys.readouterr().err
+                    "--max-turns", value]) == 2
+    assert message in capsys.readouterr().err
+
+
+def test_cli_none_clears_a_setting(tmp_path: Path, linux: None) -> None:
+    team = _team(tmp_path)
+    base = ["install", "--team-dir", str(team), "--claude", str(_claude(tmp_path)),
+            "--tigerharness", str(_th(tmp_path))]
+    assert dt.main([*base, "--max-turns", "50", "--max-budget-usd", "4",
+                    "--model", "opus"]) == 0
+    assert dt.main([*base, "--max-turns", "none", "--model", "NONE"]) == 0
+    assert dt.current_settings(team) == dt.DriveSettings(max_budget_usd="4")
+    assert dt.main([*base, "--max-budget-usd", " none"]) == 0
+    assert dt.current_settings(team) == dt.DriveSettings()
+
+
+def test_cli_install_force_drops_hand_added_flags(
+    tmp_path: Path, linux: None, capsys: pytest.CaptureFixture[str],
+) -> None:
+    team = _team(tmp_path)
+    base = ["install", "--team-dir", str(team), "--claude", str(_claude(tmp_path)),
+            "--tigerharness", str(_th(tmp_path))]
+    assert dt.main([*base, "--max-turns", "5"]) == 0
+    service = rc.default_unit_dir() / SERVICE
+    service.write_text(service.read_text().replace("--max-turns 5", "--max-turns 5 --verbose"))
+    capsys.readouterr()
+    assert dt.main(base) == 1
+    assert "--verbose" in capsys.readouterr().err
+    assert dt.main(["show", "--team-dir", str(team)]) == 1
+    assert dt.main([*base, "--force"]) == 0
+    assert "--verbose" not in service.read_text()
+    assert dt.current_settings(team) == dt.DriveSettings(max_turns=5)
+
+
+def test_cli_show_prints_what_a_reinstall_writes(
+    tmp_path: Path, linux: None, capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    team = _team(tmp_path)
+    th = _th(tmp_path)
+    assert dt.main(["install", "--team-dir", str(team), "--claude",
+                    str(_claude(tmp_path)), "--tigerharness", str(th)]) == 0
+    monkeypatch.setattr(rc, "find_claude", lambda: Path("/elsewhere/claude"))
+    capsys.readouterr()
+    assert dt.main(["show", "--team-dir", str(team)]) == 0
+    out = capsys.readouterr().out
+    installed = (rc.default_unit_dir() / SERVICE).read_text()
+    assert installed in out and "/elsewhere" not in out
 
 
 def test_cli_install_keeps_unnamed_settings(

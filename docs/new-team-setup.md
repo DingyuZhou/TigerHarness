@@ -794,10 +794,14 @@ the timer to run while you are logged out, run
 `sudo loginctl enable-linger $USER` once.
 
 **Billing guard.** `journal due` exits 255 when there is work but a session
-would bill the API: an `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` in the
-environment, or `apiKeyHelper` or an `env` API key in the Claude Code
-settings files. The unit then fails, and `drive-timer report` DMs the
-Operator, at most once a day for each kind of failure. Inside the unit,
+would bill the API or a cloud provider: an `ANTHROPIC_API_KEY` or
+`ANTHROPIC_AUTH_TOKEN`, or a `CLAUDE_CODE_USE_BEDROCK` / `_VERTEX` /
+`_FOUNDRY` switch, in the environment or in the `env` block of the Claude
+Code settings files; an `apiKeyHelper` there; or a Console key
+(`primaryApiKey`) in `~/.claude.json`. A file it cannot parse stops the drive
+too ("the billing check could not be done"). The unit then fails, and
+`drive-timer report` DMs the Operator, at most once a day for each kind of
+failure. Inside the unit,
 `journal claim` makes the same check and refuses with exit 2
 ([drive-timer.md](drive-timer.md#billing-guard)).
 
@@ -821,8 +825,9 @@ A team without a timer gets `no drive timer serves <team-root>` on stderr and
 exit 1. An installed one prints `settings:`, `timer:` and `last drive:` lines;
 the `timer:` line should read `active` with a `next` time. Then, from the team
 root, `uv run tigerharness journal due` shows what the timer's gate sees:
-exit 0 work is due, 1 nothing is, 255 the journal is unreadable or a session
-would bill the API.
+exit 0 work is due, 10 nothing is, 255 the journal is unreadable or a session
+would bill the API. The unit skips quietly only on 10; any other failure,
+an old or broken tigerharness included, fails it and DMs the Operator.
 
 ### Stage 7 — Journal scaffold and the drive rail
 

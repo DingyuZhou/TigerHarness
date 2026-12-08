@@ -61,7 +61,7 @@ from tigerharness.journal.sweep import (
     sweep,
 )
 from tigerharness.journal import drive_sessions, lanes, walk, worklog
-from tigerharness.billing import api_billing_sources
+from tigerharness.billing import billing_check
 from tigerharness.drive_timer import INSIDE_ENV as DRIVE_UNIT_ENV
 
 log = logging.getLogger("tigerharness.journal.cli")
@@ -768,66 +768,44 @@ def cmd_sweep(args: argparse.Namespace) -> int:
     return 0
 
 
-#: ``journal due`` exit codes, chosen for systemd's ``ExecCondition=``:
-#: 1-254 skip the run quietly, 255 marks the unit failed (so the drive
-#: timer's failure note fires). Any other failure must not exit 1 by
-#: accident, which is why :func:`cmd_due` catches everything.
-DUE_YES = 0
-DUE_NO = 1
-DUE_REFUSED = 255
-
-
 def cmd_due(args: argparse.Namespace) -> int:
-    """Is there work a drive should start on? The drive timer's gate.
+    """Would a drive claim a task now? The drive timer's gate.
 
-    Read-only: the sweep runs with ``read_only=True`` (nothing archived,
-    no schedule materialized) and no directory is created. Actionable
-    tasks and deferred-inbox entries count; busy, blocked and needs-input
-    tasks do not.
-
-    Exit 0 when there is work, 1 when there is none, 255 when the journal
-    cannot be read or when there is work but a session here would bill the
-    API (:func:`tigerharness.billing.api_billing_sources`, checked against
-    the current directory, which is where the drive's session starts).
+    Exit 0 when it would, 10 when it would not, 255 when the journal cannot
+    be read or when there is work but a session here would not run on the
+    subscription (:mod:`tigerharness.journal.due` has the rule and the
+    reasons). Read-only.
     """
+    from tigerharness.journal import due
+
     paths = _paths_from_args(args)
-    try:
-        if paths.root.exists() and not paths.root.is_dir():
-            raise NotADirectoryError(f"{paths.root} is not a directory")
-        result = sweep(paths, read_only=True)
-        deferred = list_deferred(paths)
-    except Exception as exc:  # any failure must exit 255, never 1
-        print(f"journal due: cannot read the journal at {paths.root}: "
-              f"{type(exc).__name__}: {exc}", file=sys.stderr)
-        return DUE_REFUSED
-    actionable = [s.id for s in result.actionable()]
-    work = bool(actionable or deferred)
-    billing = api_billing_sources(Path.cwd()) if work else []
-    code = DUE_REFUSED if billing else DUE_YES if work else DUE_NO
+    c = due.check(paths, Path.cwd())
     if args.format == "json":
         print(json.dumps({
-            "due": code == DUE_YES,
-            "exit": code,
-            "summary": result.to_summary(),
-            "actionable": actionable,
-            "deferred": deferred,
-            "busy": [s.id for s in result.in_progress_busy],
-            "malformed": [m.task_id for m in result.malformed],
-            "api_billing": billing,
+            "due": c.code == due.DUE_YES,
+            "exit": c.code,
+            "summary": c.summary,
+            "actionable": c.actionable,
+            "busy": c.busy,
+            "malformed": [tid for tid, _ in c.malformed],
+            "api_billing": list(c.billing.sources),
+            "billing_unchecked": list(c.billing.unchecked),
+            "error": c.error,
         }, indent=2))
-        return code
-    if billing:
-        print("journal due: work is waiting, but a session here would bill "
-              "the API, so no drive starts. Found: " + "; ".join(billing),
-              file=sys.stderr)
-    elif work:
-        print(f"due: {', '.join(actionable + deferred)}")
+        return c.code
+    if c.error:
+        print(f"journal due: cannot read the journal at {paths.root}: "
+              f"{c.error}", file=sys.stderr)
+    elif c.billing:
+        print("journal due: work is waiting, but no drive starts. "
+              + c.billing.describe(), file=sys.stderr)
+    elif c.actionable:
+        print(f"due: {', '.join(c.actionable)}")
     else:
-        print(f"nothing due. {result.to_summary()}")
-    for m in result.malformed:
-        print(f"journal due: malformed task {m.task_id}: {m.error}",
-              file=sys.stderr)
-    return code
+        print(f"nothing due. {c.summary}")
+    for tid, error in c.malformed:
+        print(f"journal due: malformed task {tid}: {error}", file=sys.stderr)
+    return c.code
 
 
 def _lane_entry(
@@ -1148,16 +1126,14 @@ def cmd_claim(args: argparse.Namespace) -> int:
     paths = _paths_from_args(args)
     unit = os.environ.get(DRIVE_UNIT_ENV)
     if unit:
-        billing = api_billing_sources(Path.cwd())
+        billing = billing_check(Path.cwd())
         if billing:
-            log.warning("claim refused: %s inside %s would bill the API",
-                        args.task_id, unit)
+            log.warning("claim refused: %s inside %s: %s",
+                        args.task_id, unit, billing.describe())
             print(
                 f"error: claim refused: this drive runs inside the drive "
-                f"timer ({DRIVE_UNIT_ENV}={unit}) and a session here would "
-                f"bill the API, not the subscription. Found: "
-                f"{'; '.join(billing)}. Remove the key, or drive by hand. "
-                f"See docs/drive-timer.md.",
+                f"timer ({DRIVE_UNIT_ENV}={unit}). {billing.describe()} "
+                f"Remove the key, or drive by hand. See docs/drive-timer.md.",
                 file=sys.stderr,
             )
             return 2
@@ -2288,9 +2264,23 @@ def build_parser() -> argparse.ArgumentParser:
     du = sub.add_parser(
         "due",
         help=(
-            "Read-only check for the drive timer: exit 0 when a drive has "
-            "work, 1 when it has none, 255 when the journal cannot be read "
-            "or a session here would bill the API."
+            "Read-only check for the drive timer: would a drive claim a "
+            "task now? Exit 0 yes; 10 no (the only code the drive unit "
+            "treats as a quiet skip); 255 the journal cannot be read, or "
+            "there is work but a session here would bill the API or the "
+            "billing check could not be done. Any other code is an error."
+        ),
+        description=(
+            "Would a drive claim a task now? Mirrors the drive-journal "
+            "skill: an idle or crashed task is resumed even while another "
+            "is busy; a pending task waits while any task is busy. Exit "
+            "codes: 0 work is due; 10 nothing is due; 255 the journal "
+            "cannot be read, or there is work but a session here would "
+            "bill the API (an API key, apiKeyHelper, a cloud-provider "
+            "switch, or a Console key in .claude.json) or a settings file "
+            "could not be checked. The drive unit skips quietly only on "
+            "10; every other non-zero code fails the unit and DMs the "
+            "Operator. Read-only."
         ),
     )
     du.add_argument("--format", choices=["text", "json"], default="text")

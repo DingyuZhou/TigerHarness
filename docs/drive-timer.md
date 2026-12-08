@@ -11,7 +11,7 @@ the `drive-journal` skill. It replaces the autodrive daemon
 ```bash
 tigerharness drive-timer install --team-dir <team-root>   # idempotent
 tigerharness drive-timer show    --team-dir <team-root>   # print the units, change nothing
-tigerharness drive-timer status  --team-dir <team-root>   # next run, last result, notify health
+tigerharness drive-timer status  --team-dir <team-root>   # next run, last result, last note, notify health
 tigerharness drive-timer remove  --team-dir <team-root>
 journalctl --user -u claude-drive-<team>
 ```
@@ -21,23 +21,40 @@ Options for `install` and `show`:
 | Option | Default | Effect |
 |---|---|---|
 | `--interval MIN` | 10 | Minutes from the end of one run to the next check. |
-| `--model M` | the CLI's own | The drive's model. |
-| `--max-budget-usd N` | none | A dollar cap per drive. |
-| `--max-turns N` | none | A turn cap per drive. |
-| `--claude PATH`, `--tigerharness PATH` | found for you | The binaries the units run. |
+| `--model M` | the CLI's own | The drive's model. `none` clears it. |
+| `--max-budget-usd N` | none | A dollar cap per drive. `none` clears it. |
+| `--max-turns N` | none | A turn cap per drive. `none` clears it. |
+| `--claude PATH`, `--tigerharness PATH` | the installed unit's, else found for you | The binaries the units run. |
+| `--force` (install) | off | Repoint a same-named unit that drives another folder, and drop flags added to the unit's `ExecStart` by hand. |
 
-A reinstall keeps every installed setting you do not name, so it never drops
-a cap by accident. To clear one, `remove` and `install` again.
+A reinstall keeps everything the installed units carry that you do not name:
+the settings, the PATH, and the `claude` and `tigerharness` paths. So it never
+drops a cap by accident, and `init --refresh` run from another shell or venv
+does not repoint the units. `--max-turns none` (or `--model none`,
+`--max-budget-usd none`) clears one setting. A flag someone added to the
+service's `ExecStart` by hand makes `install` refuse and name it; `--force`
+drops it.
+
+Before it writes anything, `install` runs `<tigerharness> journal due --help`
+and `<tigerharness> drive-timer report --help` with the tigerharness the units
+will run, and refuses if either fails: an old or broken tigerharness would
+fail every run.
 
 `tigerharness init --drive-timer` installs it for a new team. It is **off by
 default**, and `--yes` does not turn it on: it spends subscription quota
 unattended and runs `claude` with `bypassPermissions`. `init --refresh`
 re-renders the units of a team that already has them, keeping their
-settings; it never installs them and never starts a timer you stopped.
+settings and binaries and running the same preflight; it never installs them
+and never starts a timer you stopped.
 `tigerharness dismiss` removes them with the team.
 
 To pause drives without removing anything:
 `systemctl --user stop claude-drive-<team>.timer`. `start` resumes.
+
+`status` reads the next run from `systemctl --user list-timers` (the timer
+is monotonic, so `NextElapseUSecRealtime` is always empty), and warns when
+the folder the units run in no longer exists, since every drive would then
+fail to start.
 
 **Before the first run:** run `claude` once in the team root and accept the
 "trust this folder" prompt, and be signed in with the normal claude.ai login.
@@ -48,18 +65,36 @@ For the timer to run without you logged in, run
 
 1. The timer fires 2 minutes after it starts (at install, or at boot), then
    `--interval` minutes after each run ends.
-2. `ExecCondition` runs `tigerharness journal due`, a read-only check:
-   - exit 0: there is actionable work, so the drive starts;
-   - exit 1: nothing actionable, so systemd skips the run quietly;
+2. `ExecCondition` runs `tigerharness journal due`, a read-only check of
+   whether a drive would claim a task now. It follows the `drive-journal`
+   skill: an idle or crashed task is resumed even while another task is busy,
+   a pending task waits while any task is busy, and blocked, needs-input and
+   deferred-inbox entries never count.
+   - exit 0: a drive would claim something, so the drive starts;
+   - exit 10: it would not, so the run is skipped quietly;
    - exit 255: the journal cannot be read, or there is work but a session
-     here would bill the API. The unit fails.
+     here would not run on the subscription (see the billing guard below).
+     The unit fails.
+
+   `due` runs inside a small `/bin/sh` wrapper that turns exactly 10 into a
+   skip and **every other non-zero code into 255**. systemd treats any
+   `ExecCondition` exit from 1 to 254 as a quiet skip, so without the wrapper
+   a crash, a usage error from an old tigerharness, or a missing binary would
+   skip every run and nobody would be told.
 3. `claude -p "Use the drive-journal skill: ..."` claims one task and works
    it until it is done, blocked or needs input. The skill notifies the
    Operator itself.
 4. `ExecStopPost` runs `tigerharness drive-timer report`. It is silent after
-   a drive or a skip. After a failure (a refusal from `due`, a crash, the
-   4-hour timeout) it DMs the Operator on Slack, at most once a day for each
-   kind of failure. It records what it sent in `journal/.drive-timer.json`.
+   a drive or a skip. After a failure it DMs the Operator on Slack, at most
+   once a day for each kind of failure, and records what it sent in
+   `journal/.drive-timer.json`. A failed gate (systemd's `exit-code` with no
+   `EXIT_CODE`) is told apart by running the same check again in-process:
+   `gate:journal` (the journal cannot be read), `gate:billing` (a key or
+   provider was found, or the check could not be done), or `gate:binary`
+   (the check passes here, so the gate's own tigerharness is broken or too
+   old). Each has its own once-a-day slot, so one cannot hide another. A
+   failed drive is keyed by result and exit status (`exit-code:1`,
+   `signal:TERM`, `timeout:TERM`).
 
 Runs never overlap: systemd does not start a service that is still running,
 and the interval counts from the end of the last run.
@@ -70,7 +105,8 @@ and the interval counts from the end of the last run.
 |---|---|
 | `Type=oneshot`, `TimeoutStartSec=4h` | One drive per run; four hours is the hard cap. |
 | `Nice=10` | A drive yields the CPU to interactive work. |
-| `ExecCondition=... journal --journal-dir <team>/journal due` | An idle queue costs a file walk, never a model session. The journal is named explicitly, so an environment variable in the user manager cannot point it elsewhere. |
+| `ExecCondition=/bin/sh -c '...' drive-gate <tigerharness> <team>/journal` | Runs `journal due` through the wrapper above. An idle queue costs a file walk, never a model session. The journal is named explicitly, so an environment variable in the user manager cannot point it elsewhere. |
+| `ExecStopPost=-/bin/sh -c '...' drive-report <tigerharness> <team>` | Runs `drive-timer report`. Both scripts take the paths as arguments, so no path is parsed by the shell, and tigerharness stays out of the executable slot, where systemd refuses a path with a quote in it (a team folder named `O'Neil`). The `claude` path is the executable of `ExecStart`, so it must not hold a quote; `install` says so. |
 | `--permission-mode bypassPermissions` | Nobody is there to approve a tool call. The team's hard-limits guard (a `PreToolUse` hook) still runs. |
 | `--output-format json`, `--name drive-<team>` | The session's result lands in the journal log; the session is easy to find. |
 | No `--max-budget-usd` unless given | Drives run uncapped by design; give a cap at install if you want one. |
@@ -85,14 +121,23 @@ repoints it) and a second drive unit for the same team.
 ## Billing guard
 
 `journal due` refuses (exit 255) when there is work and any of these is set,
-because Claude Code would then bill the API instead of the subscription:
+because Claude Code would then bill the API or a cloud provider instead of
+the subscription:
 
 - `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` in the environment;
-- `apiKeyHelper`, `env.ANTHROPIC_API_KEY` or `env.ANTHROPIC_AUTH_TOKEN` in
-  the team's `.claude/settings.json` or `.claude/settings.local.json`, or in
-  `~/.claude/settings.json`.
+- `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` or
+  `CLAUDE_CODE_USE_FOUNDRY` in the environment (`0`, `false`, `no`, `off`
+  and empty do not count);
+- `apiKeyHelper`, or any of the variables above in the `env` block, of the
+  team's `.claude/settings.json` or `.claude/settings.local.json`, or of
+  `~/.claude/settings.json` (`$CLAUDE_CONFIG_DIR/settings.json` when that
+  is set);
+- a Console API key Claude Code keeps itself: `primaryApiKey` in
+  `~/.claude.json` (`$CLAUDE_CONFIG_DIR/.claude.json` when that is set).
 
-A settings file that exists but cannot be parsed counts too. Only names are
+A file that exists but cannot be read or parsed stops the drive too, since a
+key there cannot be ruled out; the message then says the billing check could
+not be done rather than that the session would bill the API. Only names are
 ever printed, never values. Run `tigerharness journal due` in the team root
 to see what it found.
 

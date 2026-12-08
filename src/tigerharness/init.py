@@ -2387,7 +2387,8 @@ def _maybe_install_drive_timer(
 
 def _refresh_drive_timer(team_dir: Path) -> drive_timer.Result | None:
     """``--refresh``: re-render the drive units this team already owns,
-    keeping their settings; never install new ones, and never start a
+    keeping their settings and the claude and tigerharness they run (not
+    whichever this shell finds); never install new ones, and never start a
     timer the Operator stopped. None when the team has no drive timer."""
     from . import drive_timer
 

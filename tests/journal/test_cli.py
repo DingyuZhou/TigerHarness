@@ -2530,7 +2530,7 @@ class TestLanes:
 # ---------------------------------------------------------------------------
 
 class TestDue:
-    """``journal due``: 0 work, 1 none, 255 unreadable or would bill the API.
+    """``journal due``: 0 work, 10 none, 255 unreadable or would bill the API.
 
     Every test runs in its own empty cwd: ``due`` checks the cwd's
     ``.claude`` settings, which is where the drive's session starts."""
@@ -2545,10 +2545,27 @@ class TestDue:
     def _due(self, journal_dir, *extra):
         return main(["--journal-dir", str(journal_dir), "due", *extra])
 
+    @staticmethod
+    def _busy(paths, task_id="ip"):
+        _seed(paths, task_id, state=State.IN_PROGRESS, session_ref="held",
+              updated_at="2999-01-01T00:00:00Z")
+
+    @staticmethod
+    def _crashed(paths, task_id="cr"):
+        """Attached, stale heartbeat, and no recent file writes."""
+        import os
+        _seed(paths, task_id, state=State.IN_PROGRESS, session_ref="gone")
+        for f in (paths.active / task_id).rglob("*"):
+            os.utime(f, (1_000_000_000, 1_000_000_000))
+
+    def test_exit_codes_match_the_gate(self):
+        from tigerharness.journal import due
+        assert (due.DUE_YES, due.DUE_NO, due.DUE_REFUSED) == (0, 10, 255)
+
     def test_missing_journal_is_nothing_due_and_creates_nothing(
         self, journal_dir, capsys,
     ):
-        assert self._due(journal_dir) == 1
+        assert self._due(journal_dir) == 10
         assert "nothing due" in capsys.readouterr().out
         assert not journal_dir.exists()
 
@@ -2560,23 +2577,74 @@ class TestDue:
     def test_done_task_is_left_in_place_and_not_due(self, journal_dir):
         paths = JournalPaths(root=journal_dir)
         _seed(paths, "d1", state=State.DONE)
-        assert self._due(journal_dir) == 1
+        assert self._due(journal_dir) == 10
         assert (paths.active / "d1").is_dir()
         assert not (paths.done / "d1").exists()
 
-    def test_busy_or_blocked_is_not_due(self, journal_dir):
+    def test_pending_waits_behind_a_busy_task(self, journal_dir, capsys):
+        """drive-journal step 2b: a busy task holds back new work, so a
+        drive would stop without claiming. Blocked never counts."""
         paths = JournalPaths(root=journal_dir)
         _seed(paths, "b1", state=State.BLOCKED)
-        _seed(paths, "ip", state=State.IN_PROGRESS, session_ref="held",
-              updated_at="2999-01-01T00:00:00Z")
-        _seed(paths, "p1")  # waits behind the busy task
-        assert self._due(journal_dir) == 1
+        self._busy(paths)
+        _seed(paths, "p1")
+        assert self._due(journal_dir) == 10
+        assert "1 busy" in capsys.readouterr().out
 
-    def test_deferred_entry_is_due(self, journal_dir, capsys):
+    @pytest.mark.parametrize("resumable", ["idle", "crashed"])
+    def test_a_resumable_task_is_due_beside_a_busy_one(
+        self, journal_dir, capsys, resumable,
+    ):
+        """drive-journal step 2a comes before 2b: an idle or crashed task
+        is resumed even while another is busy, so a drive would claim."""
+        paths = JournalPaths(root=journal_dir)
+        self._busy(paths)
+        _seed(paths, "p1")
+        if resumable == "idle":
+            _seed(paths, "r1", state=State.IN_PROGRESS, session_ref=None)
+        else:
+            self._crashed(paths, "r1")
+        assert self._due(journal_dir, "--format", "json") == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["actionable"] == ["r1"] and payload["busy"] == ["ip"]
+
+    def test_a_deferred_entry_alone_is_not_due(self, journal_dir, capsys):
         paths = JournalPaths(root=journal_dir)
         (paths.deferred / "20261208-ask").mkdir(parents=True)
+        assert self._due(journal_dir) == 10
+        assert "nothing due" in capsys.readouterr().out
+
+    def test_due_writes_nothing_anywhere(self, tmp_path, journal_dir, _cwd,
+                                         monkeypatch, capsys):
+        """A whole-tree snapshot (names, sizes, mtimes) before and after:
+        every kind of entry, both formats, and a billing refusal."""
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "p1")
+        _seed(paths, "d1", state=State.DONE)
+        _seed(paths, "b1", state=State.BLOCKED)
+        _seed(paths, "i1", state=State.IN_PROGRESS, session_ref=None)
+        self._busy(paths)
+        self._crashed(paths)
+        (paths.active / "bad").mkdir()
+        (paths.active / "bad" / "status.json").write_text("{not")
+        (paths.deferred / "20261208-ask").mkdir(parents=True)
+        (paths.deferred / "20261208-ask" / "payload.md").write_text("x")
+        (_cwd / ".claude").mkdir()
+        (_cwd / ".claude" / "settings.json").write_text("{}")
+
+        def snapshot():
+            return {
+                str(f.relative_to(tmp_path)): (f.is_dir(), f.stat().st_size,
+                                               f.stat().st_mtime_ns)
+                for f in sorted(tmp_path.rglob("*"))
+            }
+
+        before = snapshot()
         assert self._due(journal_dir) == 0
-        assert "20261208-ask" in capsys.readouterr().out
+        assert self._due(journal_dir, "--format", "json") == 0
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+        assert self._due(journal_dir) == 255
+        assert snapshot() == before
 
     def test_schedules_are_not_materialized(self, journal_dir, monkeypatch):
         import tigerharness.journal.schedule as schedule
@@ -2606,9 +2674,20 @@ class TestDue:
         assert self._due(journal_dir) == 255
         assert "env.ANTHROPIC_AUTH_TOKEN" in capsys.readouterr().err
 
+    def test_unparseable_settings_say_the_check_could_not_be_done(
+        self, journal_dir, _cwd, capsys,
+    ):
+        _seed(JournalPaths(root=journal_dir), "p1")
+        (_cwd / ".claude").mkdir()
+        (_cwd / ".claude" / "settings.local.json").write_text("{half")
+        assert self._due(journal_dir) == 255
+        err = capsys.readouterr().err
+        assert "billing check could not be done" in err
+        assert "would bill the API" not in err
+
     def test_no_work_ignores_billing(self, journal_dir, monkeypatch):
         monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
-        assert self._due(journal_dir) == 1
+        assert self._due(journal_dir) == 10
 
     def test_journal_that_is_a_file_is_unreadable(self, tmp_path, capsys):
         root = tmp_path / "journal"
@@ -2616,7 +2695,8 @@ class TestDue:
         assert self._due(root) == 255
         assert "cannot read the journal" in capsys.readouterr().err
 
-    def test_any_error_exits_255_not_1(self, journal_dir, monkeypatch, capsys):
+    def test_any_error_exits_255_not_a_skip(self, journal_dir, monkeypatch,
+                                            capsys):
         _seed(JournalPaths(root=journal_dir), "p1")
         monkeypatch.setenv("TIGERHARNESS_JOURNAL_STUCK_TIMEOUT", "soon")
         assert self._due(journal_dir) == 255
@@ -2643,8 +2723,22 @@ class TestDue:
         assert payload["actionable"] == ["p1"]
         assert payload["api_billing"] == (
             ["environment: ANTHROPIC_API_KEY"] if key else [])
+        assert payload["billing_unchecked"] == [] and payload["error"] is None
 
     def test_json_when_idle(self, journal_dir, capsys):
-        assert self._due(journal_dir, "--format", "json") == 1
+        assert self._due(journal_dir, "--format", "json") == 10
         payload = json.loads(capsys.readouterr().out)
         assert payload["due"] is False and payload["actionable"] == []
+
+    def test_json_when_unreadable(self, tmp_path, capsys):
+        root = tmp_path / "journal"
+        root.write_text("not a folder")
+        assert self._due(root, "--format", "json") == 255
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["error"].startswith("NotADirectoryError")
+
+    def test_help_documents_the_exit_codes(self, capsys):
+        with pytest.raises(SystemExit):
+            main(["due", "--help"])
+        out = " ".join(capsys.readouterr().out.split())
+        assert "0 work is due; 10 nothing is due; 255" in out
