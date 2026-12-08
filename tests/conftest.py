@@ -1,9 +1,9 @@
 """Top-level pytest fixtures.
 
 **Slack env guard (autouse).** Running the gated suite from a shell that
-carries Slack state — a bridge session, a drive, or a dev shell that
-sourced a lane ``.env`` — leaks Slack-family env vars into pytest, and
-env-sensitive tests false-fail in both directions: with
+carries Slack state — a drive, a session the retired bridge spawned, or a
+dev shell that sourced a team ``.env`` — leaks Slack-family env vars into
+pytest, and env-sensitive tests false-fail in both directions: with
 ``TIGERHARNESS_SLACK_THREAD_TS`` set ``claim --driver`` registers a drive
 thread the test never asked for, and with ambient
 ``SLACK_BOT_TOKEN``/allowlist vars the notify fallback finds real creds,
@@ -37,31 +37,21 @@ import os
 
 import pytest
 
-#: Every Slack-family env var read from ``os.environ`` in ``src/`` (plus
-#: SLACK_APP_TOKEN, which travels with SLACK_BOT_TOKEN in any sourced
-#: ``.env``). Bridge-injected: THREAD_TS (per turn, see
-#: ``slack_bridge/bridge.py``) and BRIDGES_CONFIG (process-wide index).
+#: Every Slack-family env var read from ``os.environ`` in ``src/``.
 #: Notify-read: SLACK_ENV, BOT_TOKEN, CEO_USER_ID, both allowlist
-#: spellings (canonical + legacy fallback). Path overrides:
-#: SLACK_STATE_DIR (persistence), ATTACHMENT_DIR (downloader).
-#: Channel overrides: BRIDGE_PROGRESS_CHANNEL and SLACK_NOTIFY_CHANNEL,
-#: the turn-progress resolution chain (``slack_bridge/progress.py``).
-#: Unscrubbed, a dev shell that exported an ops channel makes the
-#: progress-is-inert tests pass for the wrong reason.
-#: ``TIGERHARNESS_SLACK_CHANNEL`` joins them because it is THREAD_TS's
-#: turn-scoped twin, exported by the bridge on every turn. Nothing in
-#: ``src/`` reads it since ``journal defer`` went (ADR 0014); it stays
-#: scrubbed so a dev shell's value cannot leak into the bridge env tests.
-BRIDGE_ENV_VARS = (
+#: spellings (canonical + legacy fallback). THREAD_TS is the drive-thread
+#: fallback ``journal claim --driver`` still reads (``journal/cli.py``)
+#: until phase 6 removes it; the retired bridge exported it on every turn,
+#: so a session that bridge spawned still carries it.
+#:
+#: The bridge's own names left with it (phase 5): its channel, state-dir,
+#: attachment-dir and progress-channel overrides, the bridges-config index
+#: and ``SLACK_APP_TOKEN``. Nothing in ``src/`` reads them from the
+#: environment any more, so a scrub would advertise a protection that is
+#: not there.
+SLACK_ENV_VARS = (
     "TIGERHARNESS_SLACK_THREAD_TS",
-    "TIGERHARNESS_SLACK_CHANNEL",
-    "TIGERHARNESS_BRIDGES_CONFIG",
     "TIGERHARNESS_SLACK_ENV",
-    "TIGERHARNESS_SLACK_STATE_DIR",
-    "TIGERHARNESS_ATTACHMENT_DIR",
-    "TIGERHARNESS_BRIDGE_PROGRESS_CHANNEL",
-    "SLACK_NOTIFY_CHANNEL",
-    "SLACK_APP_TOKEN",
     "SLACK_BOT_TOKEN",
     "SLACK_CEO_USER_ID",
     "SLACK_ALLOWED_USER_IDS",
@@ -100,42 +90,13 @@ TLS_ENV_VARS = (
 #: ``delenv`` calls across six files; this scrubs it once, and those calls
 #: become harmless no-ops.
 #:
-#: ``XDG_STATE_HOME`` is the second rung of the same journal resolver
-#: (and of ``slack_bridge/persistence.py``);
+#: ``XDG_STATE_HOME`` is the second rung of the same journal resolver;
 #: ``TIGER_MEMORY_CONFIG`` makes ``tiger_memory/config.py:load_config()``
 #: load a real config file where the tests expect it to raise.
 PATH_ROOT_ENV_VARS = (
     "TIGERHARNESS_JOURNAL_DIR",
     "TIGER_MEMORY_CONFIG",
     "XDG_STATE_HOME",
-)
-
-#: Bridge feature knobs read through a ``from_env(env=None)`` classmethod
-#: that binds ``e = os.environ`` when no dict is passed -- the indirection
-#: that hides a variable from any grep for ``os.environ.get``.
-#:
-#: The watchdog and catch-up families are the sharp ones: ``_env_flag``
-#: gives both a default of **True**, so unlike every other knob here these
-#: are already on, and an ambient value can only turn them *off*. A dev
-#: shell that exported ``TIGERHARNESS_SLACK_WATCHDOG=0`` to quiet a local
-#: bridge would make the watchdog-enabled tests assert against a disabled
-#: watchdog.
-#:
-#: The idle-compact family is the sharp one in the other direction:
-#: ``TIGERHARNESS_IDLE_COMPACT`` gates the other three, so ambient
-#: ``IDLE_COMPACT=1`` plus ``IDLE_COMPACT_JOURNAL=<a real journal>`` hands
-#: a test an enabled config pointed at live work.
-BRIDGE_FEATURE_ENV_VARS = (
-    "TIGERHARNESS_IDLE_COMPACT",
-    "TIGERHARNESS_IDLE_COMPACT_JOURNAL",
-    "TIGERHARNESS_IDLE_COMPACT_THRESHOLD",
-    "TIGERHARNESS_IDLE_COMPACT_WINDOW",
-    "TIGERHARNESS_SLACK_CATCHUP",
-    "TIGERHARNESS_SLACK_CATCHUP_MAX_AGE_S",
-    "TIGERHARNESS_SLACK_CATCHUP_MAX_MESSAGES",
-    "TIGERHARNESS_SLACK_WATCHDOG",
-    "TIGERHARNESS_SLACK_WATCHDOG_POLL_S",
-    "TIGERHARNESS_SLACK_WATCHDOG_STALE_S",
 )
 
 #: Numeric/level knobs whose ambient value changes observable behaviour
@@ -211,9 +172,8 @@ SCRUBBED_ENV_PREFIXES = ("CLAUDE_CODE_USE_",)
 
 #: Everything the autouse fixture unsets.
 SCRUBBED_ENV_VARS = (
-    BRIDGE_ENV_VARS + TLS_ENV_VARS + PATH_ROOT_ENV_VARS
-    + BRIDGE_FEATURE_ENV_VARS + TUNING_ENV_VARS + SESSION_ENV_VARS
-    + DRIVE_ENV_VARS + ASK_ENV_VARS
+    SLACK_ENV_VARS + TLS_ENV_VARS + PATH_ROOT_ENV_VARS
+    + TUNING_ENV_VARS + SESSION_ENV_VARS + DRIVE_ENV_VARS + ASK_ENV_VARS
 )
 
 #: ---------------------------------------------------------------------------
@@ -236,16 +196,6 @@ EXEMPT_ENV_VARS = {
     # team's box and harmless there for exactly that reason.
     "TIGERHARNESS_PERSONAS_CONFIG":
         "written into generated settings.json, never read by src/",
-    # Read only out of a lane's ``.env`` file dict in ``slack_bridge/multi.py``
-    # (``env_vars.get``), never out of ``os.environ``. Ambient on this box;
-    # still unreachable, because the lane loader takes the file.
-    "TIGER_MEMORY_CLI":
-        "read from a lane .env dict in multi.py, never from os.environ",
-    # Not a read at all: the default of ``normalize_tiger_memory_trigger``'s
-    # ``where=`` parameter, i.e. the label a config error quotes. The mode
-    # itself arrives as the YAML key ``tiger_memory_trigger``.
-    "TIGER_MEMORY_TRIGGER":
-        "diagnostic label in a where= default, not a read",
     # Retired with the Slack rail (ADR 0014). It survives only as text:
     # the shipped AGENTS.md passage ``init --refresh`` looks for and
     # replaces (``init._AGENTS_MD_PASSAGES``), and the leftover ``.env``
@@ -291,7 +241,7 @@ def scrub_env(
 
 
 @pytest.fixture(autouse=True)
-def scrub_bridge_env(monkeypatch: pytest.MonkeyPatch) -> None:
+def scrub_ambient_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Autouse: scrub every ``*_ENV_VARS`` family before every test (a
     no-op in a clean env)."""
     scrub_env(monkeypatch)

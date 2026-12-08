@@ -5,9 +5,8 @@ Library modules across tigerharness attach **named loggers only**
 call ``basicConfig``. Entry points — and only entry points — call
 :func:`configure_cli_logging` once, so every CLI shares one parser
 for the ``TIGERHARNESS_LOG_LEVEL`` environment variable, one default,
-and one format. The slack-bridge daemon keeps its own richer handler
-setup in ``slack_bridge/__main__.py`` (journald-aware); everything
-else routes through here.
+and one format. Every CLI routes through here (the retired Slack bridge
+daemon was the one exception).
 
 Destination: stderr (the ``logging`` default). For skill-driven
 in-session runs the CLIs' stderr appears in the tool-call output,

@@ -1,7 +1,6 @@
 """Top-level CLI entry point for tigerharness.
 
 Dispatches to sub-package CLIs:
-    tigerharness slack-bridge <subcommand>
     tigerharness tiger-memory <subcommand>
     tigerharness journal <subcommand>
     tigerharness remote-control <subcommand>
@@ -13,7 +12,9 @@ Dispatches to sub-package CLIs:
 drive timer runs with the unit's PATH, where the ``tigerharness`` script
 resolves but a bare ``python`` may not have this package. The module path
 (``python -m tigerharness.slack_bridge.notify``) keeps working for the
-services that call it.
+services that call it. The ``slack-bridge`` / ``sb`` command went with the
+inbound bridge (ADR 0014, phase 5); its ``text`` / ``file`` forms are
+``notify``'s.
 """
 
 from __future__ import annotations
@@ -57,18 +58,6 @@ def main(argv: list[str] | None = None) -> int:
     elif cmd == "notify":
         from .slack_bridge.notify import main as notify_main
         return notify_main(rest)
-    elif cmd in ("slack-bridge", "slack_bridge", "sb"):
-        # Sub-dispatch:
-        #   slack-bridge gen-service ...  -> render a systemd user unit
-        #   slack-bridge text/file ...    -> forward to the notify CLI
-        if rest and rest[0] in ("gen-service", "gen_service"):
-            from .slack_bridge.gen_service import main as gs_main
-            return gs_main(rest[1:])
-        if rest and rest[0] in ("compact-idle", "compact_idle"):
-            from .slack_bridge.idle_compact import main as ci_main
-            return ci_main(rest[1:])
-        from .slack_bridge.notify import main as notify_main
-        return notify_main(rest)
     elif cmd in ("--help", "-h", "help"):
         _usage()
         return 0
@@ -85,7 +74,6 @@ def _usage() -> None:
     print("  init               Scaffold a new project (personas, .env, config)")
     print("  dismiss            Interactively tear down a team or persona")
     print("  tiger-memory (tm)  Persistent memory management")
-    print("  slack-bridge (sb)  Slack notify CLI")
     print("  journal (j)        File-based subscription backend (Phase 1)")
     print("  remote-control (rc) Always-on Remote Control server per team")
     print("  drive-timer (dt)   Work the journal on a systemd timer (claude -p)")

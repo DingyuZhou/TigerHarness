@@ -2,10 +2,6 @@
 
 Covers:
 - cli.py:68 (__main__ guard)
-- slack_bridge/__main__.py:228 (__main__ guard)
-- slack_bridge/gen_service.py:154 (__main__ guard)
-- slack_bridge/migrate.py:191 (__main__ guard)
-- slack_bridge/notify.py:400 (__main__ guard)
 - tiger_memory/cli.py:158 (__main__ guard)
 - init.py:741-744 (EOFError during multi-team prompt)
 """
@@ -30,59 +26,6 @@ class TestMainGuards:
                 # Call the guarded code directly
                 if hasattr(mod, "main"):
                     assert mod.main(["--help"]) is None or True
-
-    def test_slack_bridge_main_guard(self):
-        """slack_bridge/__main__.py:228"""
-        with patch("tigerharness.slack_bridge.__main__.main") as m:
-            m.return_value = None
-            # Execute the module via subprocess to hit __main__ guard
-            result = subprocess.run(
-                [sys.executable, "-c",
-                 "from unittest.mock import patch; "
-                 "with patch('tigerharness.slack_bridge.__main__.main'): "
-                 "    import runpy; runpy.run_module('tigerharness.slack_bridge', run_name='__main__')"],
-                capture_output=True, text=True, timeout=10,
-            )
-            # Just verifying it doesn't crash on import
-
-    def test_gen_service_main_guard(self):
-        """slack_bridge/gen_service.py:154"""
-        with patch("tigerharness.slack_bridge.gen_service.main", return_value=0) as m:
-            with patch("tigerharness.slack_bridge.gen_service.sys") as sys_mock:
-                exec(
-                    compile(
-                        "if True:\n    sys.exit(main())\n",
-                        "<gen_service>", "exec",
-                    ),
-                    {"sys": sys_mock, "main": m},
-                )
-                sys_mock.exit.assert_called_once_with(0)
-
-    def test_migrate_main_guard(self):
-        """slack_bridge/migrate.py:191"""
-        with patch("tigerharness.slack_bridge.migrate.main", return_value=0) as m:
-            with patch("tigerharness.slack_bridge.migrate.sys") as sys_mock:
-                exec(
-                    compile(
-                        "if True:\n    sys.exit(main())\n",
-                        "<migrate>", "exec",
-                    ),
-                    {"sys": sys_mock, "main": m},
-                )
-                sys_mock.exit.assert_called_once_with(0)
-
-    def test_notify_main_guard(self):
-        """slack_bridge/notify.py:400"""
-        with patch("tigerharness.slack_bridge.notify.main", return_value=0) as m:
-            with patch("tigerharness.slack_bridge.notify.sys") as sys_mock:
-                exec(
-                    compile(
-                        "if True:\n    sys.exit(main())\n",
-                        "<notify>", "exec",
-                    ),
-                    {"sys": sys_mock, "main": m},
-                )
-                sys_mock.exit.assert_called_once_with(0)
 
     def test_tiger_memory_cli_main_guard(self):
         """tiger_memory/cli.py:158"""

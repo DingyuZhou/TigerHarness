@@ -48,10 +48,12 @@ from tests.env_hygiene import (
 #: in :mod:`tests.env_hygiene`. Without this the forward guard passes
 #: vacuously the moment the scan returns nothing -- a moved package root, a
 #: tightened regex, a swallowed parse error. A guard that cannot fail is
-#: worse than no guard, because it reads as evidence.
+#: worse than no guard, because it reads as evidence. Mechanism 2
+#: (``Settings.get``) has no sentinel: autodrive, its only user, was
+#: retired in ADR 0014.
 SCAN_SENTINELS = frozenset({
     "TIGERHARNESS_JOURNAL_DIR",             # direct os.environ.get
-    "TIGERHARNESS_SLACK_WATCHDOG",          # from_env(env=None) indirection
+    "CLAUDE_PROJECT_DIR",                   # env=None -> os.environ indirection
     "TIGERHARNESS_DRIVE_UNIT",              # module-level name constant
     "ALLOWED_SLACK_USER_IDS",               # tuple of candidate spellings
 })
@@ -298,7 +300,8 @@ class TestRegistersAreWellFormed:
 
 class TestScrubActuallyHappens:
     """The registers above are bookkeeping; this is the runtime invariant.
-    Run from inside a bridge session or a drive -- which is the
+    Run from inside a drive or a session the retired bridge spawned --
+    which is the
     acceptance run -- these stay green only because the autouse fixture
     removed the variables."""
 
@@ -332,8 +335,7 @@ class TestNothingWritesTheProcessEnvironment:
             f"sees it, every child spawned with {{**os.environ}} inherits "
             f"it, and monkeypatch cannot undo it. Parse config into a dict "
             f"and pass it explicitly -- see "
-            f"notify._read_slack_bridge_dotenv / _resolve_env, and "
-            f"multi._load_env_file."
+            f"notify._read_slack_bridge_dotenv / _resolve_env."
         )
 
     # As with the computed-read detector: this passes by finding nothing,

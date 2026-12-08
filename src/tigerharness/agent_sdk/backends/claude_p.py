@@ -142,8 +142,8 @@ class ClaudePBackend:
         seed_transcript = _input_to_transcript(prompt)
         # Per-call env, most-specific last: process env < backend env <
         # this call's ``cfg.extra["env"]``. The per-call layer is how a
-        # caller passes turn-scoped context (e.g. the slack bridge's
-        # ``TIGERHARNESS_SLACK_THREAD_TS``) into the subprocess without
+        # caller passes turn-scoped context (the retired Slack bridge
+        # passed a thread id this way) into the subprocess without
         # mutating the shared ``os.environ`` -- each subprocess gets its
         # own dict, so concurrent turns never race.
         call_env = config.extra.get("env") or {}

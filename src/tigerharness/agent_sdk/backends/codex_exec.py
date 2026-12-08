@@ -6,8 +6,7 @@ session), sending the prompt on stdin and reading Codex's JSONL event
 stream on stdout. It is the ``chatgpt`` vendor of
 :mod:`tigerharness.vendors`: the same shape as ``claude_p`` -- a
 subscription-billed agentic CLI driven as a subprocess -- so every
-harness consumer (Slack bridge, idle compaction) treats the two
-interchangeably.
+harness consumer treats the two interchangeably.
 
 Capabilities
 ------------

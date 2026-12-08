@@ -16,9 +16,9 @@ has used, and there have been five distinct ones:
 2. ``Settings.get`` / ``.flag`` / ``.number``, which read ``os.environ``
    and *then* a team ``configs/.env`` (the retired ``autodrive/settings.py``)
    -- the indirection that hid the rail knob;
-3. ``from_env(env=None)`` classmethods that bind ``e = os.environ`` and
-   read through the local name ``e`` (``slack_bridge/reconnect.py``,
-   ``slack_bridge/idle_compact.py``);
+3. ``env=None`` parameters that bind ``env = os.environ`` and read through
+   the local name (``hard_limits.main``; the retired bridge's ``from_env``
+   classmethods did the same);
 4. a module-level constant holding the name, read somewhere else entirely
    (``INSIDE_ENV = "TIGERHARNESS_DRIVE_UNIT"`` in ``drive_timer.py``);
 5. a *tuple of candidate spellings* iterated as data -- one knob, two

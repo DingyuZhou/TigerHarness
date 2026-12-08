@@ -43,10 +43,6 @@ NO_LOGGER_BY_AUDIT = {
     "tigerharness.journal.operating_template",  # template text constant
     "tigerharness.journal.paths",         # pure path resolution
     "tigerharness.slack_bridge",          # re-exports
-    "tigerharness.slack_bridge.config",   # pure primitives (BridgeConfig,
-                                          # trigger normalize, redact_token);
-                                          # the token log line lives in
-                                          # multi._build_lane
     "tigerharness.tiger_memory",          # re-exports
     "tigerharness.tiger_memory.frontmatter",  # pure parser/writer
     "tigerharness.tiger_memory.indexes",      # pure index/detail renderers
@@ -107,7 +103,6 @@ def test_every_module_logs_or_is_allowlisted() -> None:
 def test_basicconfig_only_at_entry_points() -> None:
     allowed = {
         "tigerharness._logging",          # the helper itself
-        "tigerharness.slack_bridge.__main__",  # daemon's richer setup
     }
     offenders = []
     for py in SRC.rglob("*.py"):

@@ -3,7 +3,7 @@
 Sub-packages:
     tigerharness.agent_sdk     — backend-agnostic agent SDK
     tigerharness.journal       — file-based subscription backend
-    tigerharness.slack_bridge  — Slack Socket Mode bridge to Claude
+    tigerharness.slack_bridge  — Slack notify: outbound DMs and file uploads
     tigerharness.tiger_memory  — persistent memory: archive, journal, briefing
 """
 

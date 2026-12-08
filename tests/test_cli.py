@@ -39,27 +39,20 @@ def test_tiger_memory_alias():
         main(["tm"])
 
 
-def test_slack_bridge_dispatch(monkeypatch):
-    # sb dispatches to notify CLI which requires a subcommand
-    monkeypatch.delenv("SLACK_BOT_TOKEN", raising=False)
-    with pytest.raises(SystemExit):
-        main(["sb"])
-
-
-def test_slack_bridge_gen_service_dispatch(monkeypatch, tmp_path, capsys):
-    """`tigerharness slack-bridge gen-service ...` routes to the
-    gen_service subcommand (not the notify CLI)."""
-    monkeypatch.chdir(tmp_path)
-    from unittest.mock import patch as _patch
-    with _patch(
-        "tigerharness.slack_bridge.gen_service._is_linux", return_value=True,
-    ):
-        rc = main(["sb", "gen-service"])
-    assert rc == 0
-    out = capsys.readouterr().out
-    # gen-service emits a systemd unit, not a notify error.
-    assert "[Unit]" in out
-    assert "tigerharness.slack_bridge" in out
+@pytest.mark.parametrize("argv", [
+    ["slack-bridge", "text", "hi"],
+    ["slack_bridge", "file", "--file", "x"],
+    ["sb", "gen-service"],
+    ["sb", "compact-idle"],
+])
+def test_slack_bridge_is_gone(argv, capsys):
+    """Phase 5 retired the inbound bridge: `slack-bridge` / `sb` and its
+    gen-service and compact-idle verbs are unknown, and the help no longer
+    lists them. `notify` carries the text/file forms."""
+    assert main(argv) == 2
+    assert "unknown command" in capsys.readouterr().err
+    main(["--help"])
+    assert "slack-bridge" not in capsys.readouterr().out
 
 
 def test_help_alias(capsys):

@@ -343,11 +343,11 @@ def code_snippets(text: str) -> list[str]:
 def taught_commands(text: str) -> list[str]:
     """Every `tigerharness ...` command in the code of *text*. A journal
     verb or `journal ...` span is read as the full command it stands for,
-    and the notify module as `tigerharness slack-bridge`, which runs the
-    same CLI."""
+    and the notify module as `tigerharness notify`, which runs the same
+    CLI."""
     found: list[str] = []
     for snippet in code_snippets(text):
-        snippet = snippet.replace(_NOTIFY_MODULE, "tigerharness slack-bridge")
+        snippet = snippet.replace(_NOTIFY_MODULE, "tigerharness notify")
         i = snippet.find("tigerharness ")
         if i >= 0 and (i == 0 or snippet[:i].rstrip().endswith("|")):
             found.append(snippet[i:])
@@ -443,7 +443,7 @@ def test_extractor_reads_every_form():
     assert taught_commands(text) == [
         "tigerharness ask codex --model m -",
         "tigerharness ask codex -",
-        'tigerharness slack-bridge text "hi" --task x',
+        'tigerharness notify text "hi" --task x',
         "tigerharness journal claim <id> --driver <p>",
         "tigerharness journal release --state done --output <n>",
         "tigerharness journal answer <id>",
@@ -457,6 +457,7 @@ def test_extractor_reads_every_form():
      "journal claim: no option --any-lane"),
     ("tigerharness ask codex --writable x", "tigerharness ask: no option --writable"),
     ("tigerharness autodrive start", "unknown command: autodrive"),
+    ("tigerharness slack-bridge compact-idle", "unknown command: slack-bridge"),
     ("tigerharness tm --config c.yaml frob", "tiger-memory: no sub-command frob"),
 ])
 def test_guard_catches_a_wrong_command(command, error, monkeypatch):
@@ -469,7 +470,7 @@ def test_guard_catches_a_wrong_command(command, error, monkeypatch):
     "tigerharness init -y",
     "tigerharness tm --config c.yaml pin \"x\" --kind preference",
     "tigerharness journal release <id> --state=done",
-    "tigerharness slack-bridge compact-idle",
+    "tigerharness notify text \"hi\" --thread 1.2",
     "tigerharness drive-timer install --interval 10",
 ])
 def test_guard_accepts_real_commands(command, monkeypatch):
@@ -480,8 +481,7 @@ def test_guard_accepts_real_commands(command, monkeypatch):
 #: parser; their sub-parsers are walked from there.
 _ENTRY_POINTS = (
     ["init"], ["dismiss"], ["journal"], ["drive-timer"], ["remote-control"],
-    ["ask", "codex"], ["tiger-memory"], ["slack-bridge", "text"],
-    ["slack-bridge", "compact-idle"],
+    ["ask", "codex"], ["tiger-memory"], ["notify", "text"],
 )
 
 

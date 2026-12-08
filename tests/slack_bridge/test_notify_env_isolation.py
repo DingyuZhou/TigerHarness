@@ -27,8 +27,8 @@ test exercises.
 The scope table this file asserts over is every name any code path
 legitimately needs out of a team ``.env``:
 ``SLACK_BOT_TOKEN``, ``SLACK_CEO_USER_ID``, ``SLACK_ALLOWED_USER_IDS``,
-``ALLOWED_SLACK_USER_IDS``, ``SSL_CERT_FILE``,
-``TIGERHARNESS_BRIDGE_PROGRESS_CHANNEL`` and ``SLACK_NOTIFY_CHANNEL``.
+``ALLOWED_SLACK_USER_IDS`` and ``SSL_CERT_FILE``. (The bridge's two
+turn-progress channel names left the table with the bridge, phase 5.)
 ``TIGERHARNESS_SLACK_ENV`` is deliberately absent: it *chooses* the file,
 so it can never come from it.
 """
@@ -46,10 +46,6 @@ from tigerharness.slack_bridge.notify import (
     _read_slack_bridge_dotenv,
     _resolve_env,
 )
-from tigerharness.slack_bridge.progress import (
-    CHANNEL_ENV_VARS,
-    resolve_progress_channel,
-)
 
 
 #: An unrelated secret of the kind an operator really does keep in a team
@@ -59,15 +55,13 @@ _UNRELATED_VALUE = "sk-some-other-service-key"
 
 #: Every name the team ``.env`` legitimately carries for this package, plus
 #: the unrelated one. Asserted as a set so a new consumer added to
-#: ``notify``/``progress`` without a thought about hygiene shows up here.
+#: ``notify`` without a thought about hygiene shows up here.
 _TEAM_ENV_NAMES = (
     "SLACK_BOT_TOKEN",
     "SLACK_CEO_USER_ID",
     "SLACK_ALLOWED_USER_IDS",
     "ALLOWED_SLACK_USER_IDS",
     "SSL_CERT_FILE",
-    "TIGERHARNESS_BRIDGE_PROGRESS_CHANNEL",
-    "SLACK_NOTIFY_CHANNEL",
     _UNRELATED,
 )
 
@@ -96,8 +90,6 @@ def team_root(tmp_path, monkeypatch):
         "SLACK_ALLOWED_USER_IDS=U0ALLOWED\n"
         "ALLOWED_SLACK_USER_IDS=U0LEGACY\n"
         "SSL_CERT_FILE=/bundle/from/team/dotenv.crt\n"
-        "TIGERHARNESS_BRIDGE_PROGRESS_CHANNEL=C0PROGRESS\n"
-        "SLACK_NOTIFY_CHANNEL=C0NOTIFY\n"
         f"{_UNRELATED}={_UNRELATED_VALUE}\n",
         encoding="utf-8",
     )
@@ -159,14 +151,6 @@ def test_try_load_writes_nothing(team_root):
     assert _unset() == []
 
 
-def test_resolve_progress_channel_writes_nothing(team_root):
-    """The second consumer (``progress.py:resolve_progress_channel``), which
-    runs on every embedded-bridge turn -- so a leak here fires far more
-    often than one in the notify path."""
-    assert resolve_progress_channel() == "C0PROGRESS"
-    assert _unset() == []
-
-
 def test_a_full_dm_send_writes_nothing(team_root):
     """End to end, through the transport: creds, DM target, TLS context and
     the HTTP post, with only ``urlopen`` faked. A write anywhere along that
@@ -210,16 +194,6 @@ def test_allowlist_spellings_still_resolve_in_order(team_root, monkeypatch):
     assert notify._resolve_target_user_id(parsed) == "U0ALLOWED"
     del parsed["SLACK_ALLOWED_USER_IDS"]
     assert notify._resolve_target_user_id(parsed) == "U0LEGACY"
-
-
-def test_progress_channel_precedence_still_prefers_the_bridge_name(team_root):
-    """``TIGERHARNESS_BRIDGE_PROGRESS_CHANNEL`` before
-    ``SLACK_NOTIFY_CHANNEL``, resolved out of the file rather than out of
-    an injected environment."""
-    assert resolve_progress_channel() == "C0PROGRESS"
-    parsed = dict(_read_slack_bridge_dotenv())
-    del parsed[CHANNEL_ENV_VARS[0]]
-    assert _resolve_env(CHANNEL_ENV_VARS[1], parsed) == "C0NOTIFY"
 
 
 @pytest.mark.parametrize("name", sorted(set(_TEAM_ENV_NAMES) - {_UNRELATED}))

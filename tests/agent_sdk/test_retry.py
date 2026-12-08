@@ -19,8 +19,8 @@ from tigerharness.agent_sdk.types import (
 )
 
 
-#: Failure 4 of the turn-progress feature's six log lines is pinned to
-#: this logger, and it is the only one that lives outside `slack_bridge`.
+#: Failure 4 of the retired bridge turn-progress feature's log lines is
+#: pinned to this logger; the retry log line outlived the bridge.
 RETRY_LOGGER = "tigerharness.agent_sdk.retry"
 
 
@@ -188,9 +188,10 @@ async def test_label_appears_in_log_messages(caplog: pytest.LogCaptureFixture) -
 
 # ---------- The progress tap (on_event / on_retry) ---------------------------
 #
-# `slack_bridge.progress` needs to see events mid-turn and to be told
-# when a retry is scheduled. The tap must be inert for every existing
-# caller, and neither callback may break or duplicate a turn.
+# A caller may need to see events mid-turn and to be told when a retry
+# is scheduled (the retired bridge's turn progress was the first). The
+# tap must be inert for every existing caller, and neither callback may
+# break or duplicate a turn.
 
 _EVENTS: tuple[Event, ...] = (
     RunStart(session_id="s1", model="m"),

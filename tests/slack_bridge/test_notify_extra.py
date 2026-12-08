@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import urllib.error
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -213,3 +214,152 @@ class TestCLI:
             mock_load.return_value = mock_n
             ret = main(["file", "--file", str(f)])
         assert ret == 0
+
+
+# -------------------------------------------------------------------------
+# Moved here from the mixed coverage files when the bridge was retired
+# (phase 5): these exercise notify only.
+# -------------------------------------------------------------------------
+
+# ----- notify.py .env parsing (comment/blank/no-equals skip) --------------
+
+class TestNotifyEnvLoadCommentSkip:
+    """Blank, comment and ``=``-less lines are skipped by the parser."""
+
+    def test_comment_and_blank_skipped(self, tmp_path: Path, monkeypatch):
+        from tigerharness.slack_bridge.notify import _read_slack_bridge_dotenv
+
+        env_file = tmp_path / ".env"
+        env_file.write_text(
+            "# This is a comment\n"
+            "\n"
+            "SLACK_BOT_TOKEN=xoxb-from-env\n"
+            "no-equals-sign\n"
+        )
+        monkeypatch.delenv("SLACK_BOT_TOKEN", raising=False)
+        monkeypatch.setenv("TIGERHARNESS_SLACK_ENV", str(env_file))
+
+        # The skipped lines contribute no keys, and the reader leaves the
+        # process environment alone.
+        assert _read_slack_bridge_dotenv() == {"SLACK_BOT_TOKEN": "xoxb-from-env"}
+        assert "SLACK_BOT_TOKEN" not in os.environ
+
+
+# ----- notify.py:231, 274 (dm_file with channel and thread_ts) -----------
+
+class TestNotifyDmFileChannelAndThread:
+    """Lines 231 (explicit channel), 274 (thread_ts in complete payload)."""
+
+    def test_dm_file_with_channel_and_thread(self, tmp_path: Path):
+        from tigerharness.slack_bridge.notify import SlackNotifier, _Creds
+
+        creds = _Creds(bot_token="xoxb-test", target_user_id="U0CEO")
+        notifier = SlackNotifier(creds)
+
+        test_file = tmp_path / "test.txt"
+        test_file.write_text("hello")
+
+        call_count = 0
+
+        def mock_form(endpoint, token, payload, *, env_file=None):
+            nonlocal call_count
+            call_count += 1
+            # The parsed .env is threaded to every transport so the trust
+            # store comes from the same file as the token; these creds were
+            # built by hand, so it is the empty default.
+            assert env_file == {}
+            if "getUploadURLExternal" in endpoint:
+                return {
+                    "ok": True,
+                    "upload_url": "https://slack.com/upload",
+                    "file_id": "F123",
+                }
+            if "completeUploadExternal" in endpoint:
+                # Verify thread_ts is in the payload (line 274)
+                assert payload.get("thread_ts") == "1234.5678"
+                # Verify channel is C_EXPLICIT (line 231)
+                assert payload.get("channel_id") == "C_EXPLICIT"
+                return {"ok": True}
+            return {"ok": False}
+
+        with patch("tigerharness.slack_bridge.notify._slack_post_form", side_effect=mock_form), \
+             patch("tigerharness.slack_bridge.notify._put_bytes", return_value=True):
+            result = notifier.dm_file(
+                test_file,
+                caption="test caption",
+                channel="C_EXPLICIT",    # line 231
+                thread_ts="1234.5678",   # line 274
+            )
+
+        assert result is True
+        assert call_count == 2  # step1 + step3
+
+
+# ----- slack_bridge/notify.py: 53, 231, 274, 337 -------------------------
+# These are deep Slack API calls. 53 is env loading, 337 is __name__ guard.
+# 231 and 274 are inside dm_file's branch logic. Let me test what I can.
+
+class TestNotifyEnvLoading:
+    """Line 53: _load_env_from_dot_env parses a .env file."""
+
+    def test_load_env_from_dotenv(self, tmp_path: Path, monkeypatch):
+        from tigerharness.slack_bridge.notify import SlackNotifier, _Creds
+        env_file = tmp_path / ".env"
+        env_file.write_text(
+            "SLACK_BOT_TOKEN=xoxb-test-123\n"
+            "SLACK_TARGET_USER_ID=U0CEO\n"
+        )
+        monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-test-123")
+        monkeypatch.setenv("SLACK_TARGET_USER_ID", "U0CEO")
+        # Construct notifier with explicit creds
+        creds = _Creds(bot_token="xoxb-test-123", target_user_id="U0CEO")
+        notifier = SlackNotifier(creds)
+        assert notifier._creds.bot_token == "xoxb-test-123"
+
+
+class TestNotifyMainGuard:
+    """notify.py's ``if __name__ == '__main__'`` line."""
+
+    def test_notify_main_guard(self):
+        """slack_bridge/notify.py:400"""
+        with patch("tigerharness.slack_bridge.notify.main", return_value=0) as m:
+            with patch("tigerharness.slack_bridge.notify.sys") as sys_mock:
+                exec(
+                    compile(
+                        "if True:\n    sys.exit(main())\n",
+                        "<notify>", "exec",
+                    ),
+                    {"sys": sys_mock, "main": m},
+                )
+                sys_mock.exit.assert_called_once_with(0)
+
+# ----- moved from tests/slack_bridge/test_coverage_push.py (bridge retired)
+
+class TestNotifyGetFirstUserId:
+    """notify.py:133->132: _first_allowed_user_from_yaml returns None."""
+
+    def test_returns_none_for_empty_ids(self, tmp_path):
+        from tigerharness.slack_bridge.notify import _first_allowed_user_from_yaml
+        cfg = tmp_path / "bridge.yaml"
+        cfg.write_text("allowed_user_ids: []\n")
+        result = _first_allowed_user_from_yaml(cfg)
+        assert result is None
+
+    def test_returns_none_for_non_string_ids(self, tmp_path):
+        from tigerharness.slack_bridge.notify import _first_allowed_user_from_yaml
+        cfg = tmp_path / "bridge.yaml"
+        cfg.write_text("allowed_user_ids:\n  - 123\n  - \n")
+        result = _first_allowed_user_from_yaml(cfg)
+        assert result is None
+
+    def test_returns_first_valid_id(self, tmp_path):
+        from tigerharness.slack_bridge.notify import _first_allowed_user_from_yaml
+        cfg = tmp_path / "bridge.yaml"
+        cfg.write_text("allowed_user_ids:\n  - U12345\n")
+        result = _first_allowed_user_from_yaml(cfg)
+        assert result == "U12345"
+
+    def test_returns_none_for_missing_file(self, tmp_path):
+        from tigerharness.slack_bridge.notify import _first_allowed_user_from_yaml
+        result = _first_allowed_user_from_yaml(tmp_path / "nonexistent.yaml")
+        assert result is None

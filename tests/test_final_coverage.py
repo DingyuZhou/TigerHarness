@@ -14,57 +14,6 @@ from uuid import uuid4
 import pytest
 
 
-# ----- slack_bridge/persistence.py: 102-103 (save error cleanup) ----------
-
-class TestPersistenceSaveError:
-    """Lines 102-103: os.replace fails AND os.unlink fails → OSError swallowed."""
-
-    def test_save_error_cleans_tmp(self, tmp_path: Path):
-        from tigerharness.slack_bridge.persistence import ThreadStore
-        store = ThreadStore(tmp_path / "threads.json")
-        store.set("1.1", "sess-1")
-
-        # Make os.replace raise, then os.unlink also raise (line 102-103)
-        with patch("os.replace", side_effect=OSError("disk full")), \
-             patch("os.unlink", side_effect=OSError("unlink also failed")):
-            with pytest.raises(OSError, match="disk full"):
-                store._write_map(store.records())
-
-
-# ----- slack_bridge/downloader.py: 146 (_human_size TB edge) --------------
-
-class TestHumanSizeTB:
-    """Line 146: size large enough to reach TB formatting."""
-
-    def test_tb_formatting(self):
-        from tigerharness.slack_bridge.downloader import _human_size
-        # 1.5 TB
-        result = _human_size(int(1.5 * 1024**4))
-        assert "TB" in result
-
-
-# ----- slack_bridge/notify.py: 53, 231, 274, 337 -------------------------
-# These are deep Slack API calls. 53 is env loading, 337 is __name__ guard.
-# 231 and 274 are inside dm_file's branch logic. Let me test what I can.
-
-class TestNotifyEnvLoading:
-    """Line 53: _load_env_from_dot_env parses a .env file."""
-
-    def test_load_env_from_dotenv(self, tmp_path: Path, monkeypatch):
-        from tigerharness.slack_bridge.notify import SlackNotifier, _Creds
-        env_file = tmp_path / ".env"
-        env_file.write_text(
-            "SLACK_BOT_TOKEN=xoxb-test-123\n"
-            "SLACK_TARGET_USER_ID=U0CEO\n"
-        )
-        monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-test-123")
-        monkeypatch.setenv("SLACK_TARGET_USER_ID", "U0CEO")
-        # Construct notifier with explicit creds
-        creds = _Creds(bot_token="xoxb-test-123", target_user_id="U0CEO")
-        notifier = SlackNotifier(creds)
-        assert notifier._creds.bot_token == "xoxb-test-123"
-
-
 # ----- tiger_memory/store.py: 245-246, 267-269 (lock cleanup edges) -------
 
 class TestStoreLockCleanupEdge:

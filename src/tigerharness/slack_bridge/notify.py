@@ -58,15 +58,12 @@ def _read_slack_bridge_dotenv() -> dict[str, str]:
     team's whole ``.env``, secrets for unrelated services included, to
     everything downstream (including every child process spawned with
     ``{**os.environ}``). Callers now receive the dict and resolve through
-    :func:`_resolve_env`, which states the precedence in one place. This
-    mirrors ``multi.py:_load_env_file``, the same shape one layer over.
+    :func:`_resolve_env`, which states the precedence in one place.
 
-    The hand-rolled parser stays rather than moving to ``dotenv_values``:
-    ``python-dotenv`` is only in the ``slack`` / ``all`` extras, while this
-    module is reached from ``journal/cli.py`` and ``drive_timer.py`` on a
-    bare install with no extras at all. ``multi.py`` can afford to
-    ``SystemExit`` on a missing dotenv because it *is* the bridge daemon;
-    a journal release notice cannot.
+    The parser is hand-rolled rather than ``dotenv_values`` because this
+    module must run on a bare install with no extras at all: it is reached
+    from ``journal/cli.py`` and ``drive_timer.py``, and external services
+    run it as ``python -m tigerharness.slack_bridge.notify``.
     """
     candidates: list[Path] = []
     env_override = os.environ.get("TIGERHARNESS_SLACK_ENV", "").strip()
@@ -119,20 +116,21 @@ def _resolve_env(name: str, env_file: Mapping[str, str] | None = None) -> str:
 
 
 def _resolve_target_user_id(env_file: Mapping[str, str] | None = None) -> str | None:
-    """Resolution order: explicit env override -> multi-team yaml ->
+    """Resolution order: explicit env override -> legacy bridge yaml ->
     allowlist env vars -> None.
 
-    The yaml step covers the multi-team team-folder layout: when an
-    agent runs from a team root, ``configs/slack-bridge.yaml`` carries
-    the authoritative ``allowed_user_ids`` -- the bridge's allowlist
-    and notify's "who do I DM?" choice should agree.
+    The yaml step is deprecated. It served the retired bridge's
+    multi-team layout, where ``configs/slack-bridge.yaml`` carried the
+    authoritative ``allowed_user_ids`` and notify's "who do I DM?" had to
+    agree with the bridge's allowlist. A team that still has the file keeps
+    notifying the same person, with an INFO line saying to move the id into
+    ``configs/.env``; ``init --refresh`` names the file as a leftover.
 
     The env step checks ``SLACK_ALLOWED_USER_IDS`` first (the canonical
-    name -- what ``tigerharness init`` writes to ``configs/.env`` and
-    the multi-root bridge loader reads) and falls back to the legacy
-    notify-only spelling ``ALLOWED_SLACK_USER_IDS``. Both accept
-    comma/whitespace-separated ids, matching the bridge loader's
-    format; the first usable id wins.
+    name -- what ``tigerharness init`` writes to ``configs/.env``) and
+    falls back to the legacy notify-only spelling
+    ``ALLOWED_SLACK_USER_IDS``. Both accept comma/whitespace-separated
+    ids; the first usable id wins.
 
     ``env_file`` is the parsed team ``.env`` from
     :func:`_read_slack_bridge_dotenv`; every "env" lookup here goes
@@ -143,8 +141,14 @@ def _resolve_target_user_id(env_file: Mapping[str, str] | None = None) -> str | 
     override = _resolve_env("SLACK_CEO_USER_ID", env_file).strip()
     if override:
         return override
-    from_yaml = _first_allowed_user_from_yaml(Path.cwd() / "configs" / "slack-bridge.yaml")
+    legacy = Path.cwd() / "configs" / "slack-bridge.yaml"
+    from_yaml = _first_allowed_user_from_yaml(legacy)
     if from_yaml:
+        log.info(
+            "notify: target user read from %s, the retired Slack bridge's "
+            "file; this fallback is deprecated. Set SLACK_ALLOWED_USER_IDS "
+            "(or SLACK_CEO_USER_ID) in configs/.env instead.", legacy,
+        )
         return from_yaml
     for env_name in ("SLACK_ALLOWED_USER_IDS", "ALLOWED_SLACK_USER_IDS"):
         for entry in re.split(r"[,\s]+", _resolve_env(env_name, env_file)):
@@ -160,16 +164,14 @@ _PYYAML_MISSING_LOGGED = False
 
 
 def _first_allowed_user_from_yaml(path: Path) -> str | None:
-    """Best-effort read of ``allowed_user_ids[0]`` from a slack-bridge
-    fragment. Returns ``None`` on any failure (missing file, parse
-    error, no pyyaml installed, empty list) so the caller falls back
+    """Best-effort read of ``allowed_user_ids[0]`` from a legacy
+    slack-bridge fragment. Returns ``None`` on any failure (missing file,
+    parse error, no pyyaml installed, empty list) so the caller falls back
     to the env-var path.
 
     Diagnostic note: when pyyaml is missing, the yaml-driven path is
-    silently unavailable. A user with only ``[slack]`` installed (no
-    ``[memory]``) would wonder why their fragment's ``allowed_user_ids``
-    isn't being read. Logging at DEBUG (once per process, via the
-    ``_PYYAML_MISSING_LOGGED`` sentinel) gives them a trail to follow.
+    silently unavailable. Logging at DEBUG (once per process, via the
+    ``_PYYAML_MISSING_LOGGED`` sentinel) leaves a trail to follow.
     """
     if not path.exists():
         return None
@@ -179,9 +181,8 @@ def _first_allowed_user_from_yaml(path: Path) -> str | None:
         global _PYYAML_MISSING_LOGGED
         if not _PYYAML_MISSING_LOGGED:
             log.debug(
-                "pyyaml not installed; skipping yaml-based allowlist lookup at %s. "
-                "Install with `pip install 'tigerharness[memory]'` (or just pyyaml) "
-                "to use the per-team slack-bridge.yaml as a single source of truth.",
+                "pyyaml not installed; skipping the legacy yaml allowlist "
+                "lookup at %s. Set SLACK_ALLOWED_USER_IDS in configs/.env.",
                 path,
             )
             _PYYAML_MISSING_LOGGED = True

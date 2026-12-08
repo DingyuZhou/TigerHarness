@@ -1,10 +1,10 @@
-"""Regression: the autouse conftest fixture scrubs bridge env vars.
+"""Regression: the autouse conftest fixture scrubs session env vars.
 
-Guards the env-independence fix. ``test_bridge_vars_absent_during_tests`` is the
-load-bearing guard: run from inside a bridge session (vars exported) — which is
-exactly the acceptance run — it stays green ONLY because the autouse conftest
-fixture removed them. A future edit that drops the guard (or a named var) turns
-it red there.
+Guards the env-independence fix. ``test_bridge_var_absent_during_tests`` is
+the load-bearing guard: run from inside a drive or a session the retired
+bridge spawned (vars exported) — which is exactly the acceptance run — it
+stays green ONLY because the autouse conftest fixture removed them. A future
+edit that drops the guard (or a named var) turns it red there.
 """
 from __future__ import annotations
 
@@ -12,12 +12,12 @@ import os
 
 import pytest
 
-# The bridge-injected vars the conftest autouse fixture scrubs (kept in sync
-# with tests/conftest.py BRIDGE_ENV_VARS; asserted below so neither can shrink
-# unnoticed in a bridge env).
+# Session-injected vars the conftest autouse fixture scrubs (kept in sync
+# with tests/conftest.py SLACK_ENV_VARS and DRIVE_ENV_VARS; asserted below so
+# neither can shrink unnoticed in such a session). TIGERHARNESS_BRIDGES_CONFIG
+# left with the bridge (phase 5): nothing reads it from the environment.
 NAMED_BRIDGE_VARS = (
     "TIGERHARNESS_SLACK_THREAD_TS",
-    "TIGERHARNESS_BRIDGES_CONFIG",
     # Set by the drive timer's unit in every drive session; it turns on
     # claim's billing check. Named here because this guard's whole value is
     # being run from inside such a session, where this var is ambient.

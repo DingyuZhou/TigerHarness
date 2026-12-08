@@ -39,9 +39,9 @@ Resolution, per persona (:func:`resolve_model_policy`):
    CLI's own default, because a model id belongs to one vendor and the
    team's default may name the other's.
 
-Every consumer resolves through this module (the Slack bridge per
-persona, the memory sweep's vendor restriction, idle compaction to know
-which sessions speak ``/compact``), so the mapping is defined once.
+Every consumer resolves through this module (``init`` and ``ask`` for
+the vendor names, the memory sweep's vendor restriction), so the mapping
+is defined once.
 
 The reader is tolerant in the same way the journal's roster readers are
 (``journal.scaffold``): a missing file or a stripped install without
@@ -221,7 +221,7 @@ def read_personas_yaml(team_root: Path | None) -> dict[str, Any] | None:
 
 def _find_persona_entry(data: dict[str, Any], persona: str) -> dict[str, Any] | None:
     """The roster entry for *persona*: exact name, then case-insensitive
-    name, then any alias (same order the bridge's router accepts)."""
+    name, then any alias."""
     raw = data.get("personas")
     if not isinstance(raw, list):
         return None
@@ -284,11 +284,11 @@ def resolve_model_policy(
 ) -> ModelPolicy:
     """Resolve the vendor + model *persona* runs on (module docstring
     rules). ``data`` lets a caller that already parsed personas.yaml
-    (the bridge loader, an idle-compaction pass over many threads)
-    avoid re-reading it per persona.
+    (the memory sweep, over every persona) avoid re-reading it per
+    persona.
 
     A ``None`` persona, or one absent from the roster, gets the team
-    default -- the same answer a pre-routing Slack thread gets.
+    default.
     """
     if data is None:
         data = read_personas_yaml(team_root)

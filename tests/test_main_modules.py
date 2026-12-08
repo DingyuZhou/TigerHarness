@@ -1,10 +1,9 @@
-"""Tests for __main__.py entrypoints (slack_bridge)."""
+"""Tests for the package's ``python -m`` entry points."""
 from __future__ import annotations
 
 import importlib.util
 import subprocess
 import sys
-from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -38,15 +37,14 @@ class TestJournalMain:
         assert exc_info.value.code == 0
 
 
-class TestSlackBridgeMain:
-    def test_module_exists(self):
-        spec = importlib.util.find_spec("tigerharness.slack_bridge.__main__")
-        assert spec is not None
+class TestSlackBridgeHasNoMain:
+    """The bridge daemon's ``python -m tigerharness.slack_bridge`` went with
+    the bridge (phase 5); only the notify module still runs as a script."""
 
-    def test_main_function_exists(self):
-        """Import the main function without triggering asyncio.run."""
-        # We can't import __main__ directly (it would call main()),
-        # but we can verify the module structure.
-        from tigerharness.slack_bridge import __main__ as mod
-        assert hasattr(mod, "main")
-        assert hasattr(mod, "_run_multi")
+    def test_package_main_is_gone(self):
+        assert importlib.util.find_spec(
+            "tigerharness.slack_bridge.__main__") is None
+
+    def test_notify_module_still_runs(self):
+        assert importlib.util.find_spec(
+            "tigerharness.slack_bridge.notify") is not None
