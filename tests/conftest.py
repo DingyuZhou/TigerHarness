@@ -48,7 +48,8 @@ import pytest
 #: attachment-dir and progress-channel overrides, the bridges-config index
 #: and ``SLACK_APP_TOKEN``. Nothing in ``src/`` reads them from the
 #: environment any more, so a scrub would advertise a protection that is
-#: not there.
+#: not there; ``init``'s leftover notes name the retired ``.env`` keys as
+#: text (see ``EXEMPT_ENV_VARS``).
 SLACK_ENV_VARS = (
     "TIGERHARNESS_SLACK_THREAD_TS",
     "TIGERHARNESS_SLACK_ENV",
@@ -203,6 +204,16 @@ EXEMPT_ENV_VARS = {
     # never os.environ). Nothing reads its value.
     "TIGERHARNESS_JOURNAL_SLACK_DRIVES":
         "matched as text (AGENTS.md passage, leftover .env key), never read",
+    # Retired with the inbound Slack bridge (phase 5). Each survives only
+    # as a ``configs/.env`` key name that ``init --refresh`` reports
+    # (``init._BRIDGE_ENV_KEYS``, matched against the file's lines, never
+    # os.environ). Nothing reads a value.
+    "SLACK_APP_TOKEN":
+        "leftover .env key name init --refresh reports, never read",
+    "SLACK_NOTIFY_CHANNEL":
+        "leftover .env key name init --refresh reports, never read",
+    "TIGER_MEMORY_CLI":
+        "leftover .env key name init --refresh reports, never read",
 }
 
 #: Literals that match the env-var *shape* but are not environment variables.

@@ -8,7 +8,7 @@ with this layout::
         CLAUDE.md                            -- imports AGENTS.md for Claude Code
         configs/
             personas.yaml                    -- team's persona registry
-            .env                             -- slack tokens (optional, gitignored)
+            .env                             -- Slack notify token (optional, gitignored)
         skills/                              -- team-shared skills (.md)
         personas/
             <persona>/
@@ -22,7 +22,7 @@ with this layout::
 `tigerharness init` walks the user through:
     1. Pick a persona name.
     2. Pick an existing team (auto-discovered from the cwd) or create one.
-    3. Generate templates: prompt, memory config, slack .env, registry.
+    3. Generate templates: prompt, memory config, notify .env, registry.
 
 Non-interactive use::
 
@@ -524,56 +524,29 @@ End with "Next steps" if the work suggests follow-up.
 """
 
 _ENV_TEMPLATE = """\
-# Slack bridge environment variables (per-team .env, no-index mode).
-# Fill in your tokens from https://api.slack.com/apps
-
-# Required: Slack app-level token (starts with xapp-)
-SLACK_APP_TOKEN=xapp-1-your-app-token
+# Slack settings for `tigerharness notify` (this team's .env, gitignored).
+# Create a Slack app at https://api.slack.com/apps and install it with
+# the bot scopes chat:write, im:write and files:write.
 
 # Required: Slack bot token (starts with xoxb-)
 SLACK_BOT_TOKEN=xoxb-your-bot-token
 
-# Required: comma-separated Slack user IDs allowed to interact
+# Required: the Slack user ID notify DMs (comma-separated; the first wins)
 SLACK_ALLOWED_USER_IDS=U0123ABCDEF
-"""
-
-# Multi-team .env: tokens only. The allowlist lives in
-# `configs/slack-bridge.yaml`'s `allowed_user_ids` field -- one source
-# of truth in multi-team mode. The notify CLI also reads from there
-# (via cwd/configs/slack-bridge.yaml auto-discovery).
-_ENV_TEMPLATE_MULTI_TEAM = """\
-# Slack bridge environment variables (multi-team mode).
-# Fill in your tokens from https://api.slack.com/apps.
-# In this mode, the allowlist lives in configs/slack-bridge.yaml --
-# this file is for SECRETS only.
-
-# Required: Slack app-level token (starts with xapp-)
-SLACK_APP_TOKEN=xapp-1-your-app-token
-
-# Required: Slack bot token (starts with xoxb-)
-SLACK_BOT_TOKEN=xoxb-your-bot-token
 """
 
 _PERSONAS_YAML_PREAMBLE = """\
 # Team: {team}
-# Personas registry for tigerharness (journal, slack-bridge).
+# Personas registry for tigerharness (journal, init, dismiss, the memory
+# sweep).
 #
 # Load this file by pointing the env var at it (absolute or relative path):
 #     export TIGERHARNESS_PERSONAS_CONFIG='path/to/{team}/configs/personas.yaml'
 #
-# `personas_dir`, `cwd`, and `extra.add_dirs` are resolved relative to
-# THIS FILE'S directory, not your cwd at load time, so the team folder
-# can be moved or invoked from anywhere.
-#
-# Convention used by `tigerharness init`:
-#   - `personas_dir: ../personas` -- prompts live next to this folder
-#   - `cwd: ..` on every persona  -- agents run from the team root
-#   - uncomment `extra.add_dirs: [../skills]` to expose team skills
-# Schema: top-level `personas_dir` + `personas:` list; each entry has
-# `name`, optional `aliases`, `cwd` (relative to this file), and
-# `prompt_file` (relative to personas_dir, `.md` appended).
-
-personas_dir: ../personas
+# Schema: top-level `default_persona`, `default_vendor` and
+# `default_model`, then a `personas:` list; each entry has `name`, an
+# optional `aliases` list, a `description`, and optional `vendor:` /
+# `model:` overrides. A persona's prompt is ../personas/<name>/prompt.md.
 
 """
 
@@ -596,8 +569,8 @@ _PERSONAS_YAML_VENDOR_BLOCK = """\
 # `chatgpt` runs `codex exec` (OpenAI Codex). A blank model means the
 # vendor CLI's own default model; a persona inherits `default_model`
 # only while it is on the team's `default_vendor` (a model id belongs
-# to one vendor). Read by the Slack bridge (per persona), the memory
-# sweep's per-vendor restriction (ADR 0012), and idle compaction.
+# to one vendor). Read by the memory sweep's per-vendor restriction
+# (ADR 0012).
 default_vendor: {vendor}
 default_model: "{model}"
 
@@ -622,13 +595,9 @@ def _personas_yaml_header(team: str, *, vendor: str, model: str) -> str:
 
 _PERSONA_ENTRY = """\
   - name: {persona}
-    cwd: ..
-    prompt_file: {persona}/prompt
     description: "{description}"
     # vendor: default   # claude | chatgpt | default (the team's default_vendor)
     # model: default    # a model id, or default (= default_model while on the team's vendor, else the vendor CLI's own)
-    # extra:
-    #   add_dirs: [../skills]   # uncomment to expose team-shared skills
 """
 
 _MEMORY_DEFAULTS_TEMPLATE = """\
@@ -712,10 +681,11 @@ _CODEX_SOURCE_COMMENT = (
 _SKILLS_README = """\
 # Team skills
 
-Drop team-shared skills here as `<skill-name>.md` files. Each persona
-in `../configs/personas.yaml` has a commented `extra.add_dirs` hint --
-uncomment it (per persona, or for the whole team) to expose this
-folder to that agent.
+Drop team-shared skills here as `<skill-name>.md` files. Sessions run
+from the team root, so every persona can read them. A skill the agent
+should find on its own belongs in `../.claude/skills/<name>/SKILL.md`
+instead, where Claude Code (and Codex, through `.agents/skills`) discover
+skills.
 """
 
 # AGENTS.md: the vendor-neutral agent bootstrap auto-loaded at session
@@ -1038,45 +1008,7 @@ _GITIGNORE_APPEND_HEADER = (
 # subprocesses. The persona registry path is seeded here for every new
 # team. There is NO mid-task auto-compaction: a drive that nears the
 # context ceiling checkpoints to progress.md + next_action and hands
-# off; instant-resume picks the task back up. The only proactive
-# compaction is the bridge's idle compaction (ADR 0004, between tasks),
-# configured per-lane in slack-bridge.yaml -- not here.
-
-# Multi-lane slack-bridge fragment. Generated only when a top-level
-# slack-bridge.yaml index exists in the search root -- i.e., the user
-# has opted into multi-team mode. See `multi.load_multi` for the loader.
-_SLACK_BRIDGE_FRAGMENT_TEMPLATE = """\
-# Multi-lane slack-bridge fragment for team '{team}'.
-# Loaded by tigerharness.slack_bridge.multi.load_multi() via the
-# top-level slack-bridge.yaml index.
-
-# Persona used when the user's first DM doesn't address a specific
-# team member. ANY persona in this team's configs/personas.yaml is
-# reachable -- a user can DM "Hi <name>" to talk to that member.
-# This default kicks in only when no name was addressed.
-default_persona: {persona}
-
-# Slack user IDs allowed to DM this team's bot. Required (non-empty list).
-# Find your user ID at api.slack.com/methods/users.list, or the Slack
-# app -> Profile -> ... menu -> Copy member ID.
-allowed_user_ids: []  # TODO: add at least one user ID before starting the bridge
-
-# Where this lane persists its thread -> session map. Must be unique
-# across lanes (the multi loader rejects duplicates).
-state_dir: ~/.local/state/slack-bridge/{team}
-
-# Optional overrides (defaults shown):
-# env: configs/.env
-# agent_cwd: .
-
-# Idle compaction (ADR 0004): when this lane's journal is idle and the
-# session's context is heavy, compact it between tasks so the next task
-# starts lean. On by default for new teams; set to false to opt this
-# lane out. The journal root auto-resolves to <team>/journal -- there
-# is no path to configure.
-idle_compact: true
-"""
-
+# off; instant-resume picks the task back up.
 
 # ---------------------------------------------------------------------------
 # Name validation
@@ -1194,7 +1126,7 @@ def expected_claude_project_path(
 
     Useful when scaffolding a fresh team: the agent hasn't run yet, so
     the encoded dir doesn't exist, but we know exactly where it will
-    appear once the bridge dispatches its first message. Writing the
+    appear once the first session runs there. Writing the
     real path now means the user never has to come back and edit it.
     """
     abs_root = project_root.resolve()
@@ -1742,17 +1674,16 @@ def refresh_journal_operating_md(team_dir: Path) -> str:
 
 
 def create_team(
-    team_dir: Path, *, include_slack: bool, multi_team: bool = False,
+    team_dir: Path, *, include_slack: bool,
     initial_goal: str = "",
     default_vendor: str = DEFAULT_VENDOR,
     default_model: str = "",
 ) -> list[Path]:
     """Create the empty scaffold for a team. Returns paths created.
 
-    *multi_team* selects which .env template to use: the multi-team
-    one carries tokens only (allowlist lives in the yaml fragment),
-    the no-index one bundles the allowlist via ``SLACK_ALLOWED_USER_IDS``
-    (the canonical spelling -- both the lane loader and notify read it).
+    *include_slack* writes ``configs/.env`` for ``tigerharness notify``:
+    the bot token and ``SLACK_ALLOWED_USER_IDS``, whose first id notify
+    DMs.
     *initial_goal* (optional, the Operator's words) seeds the charter's
     Mission section instead of the TODO placeholder. *default_vendor* /
     *default_model* seed personas.yaml's team-wide model vendor block
@@ -1785,8 +1716,7 @@ def create_team(
 
     if include_slack:
         env = team_dir / "configs" / ".env"
-        template = _ENV_TEMPLATE_MULTI_TEAM if multi_team else _ENV_TEMPLATE
-        if _write_if_missing(env, template):
+        if _write_if_missing(env, _ENV_TEMPLATE):
             created.append(env)
 
     skills = team_dir / "skills" / "README.md"
@@ -1898,7 +1828,6 @@ def _append_persona_to_yaml(
 
 def _render_memory_config(
     *, persona: str, team: str, project_root: Path,
-    multi_team: bool = False,
     home: Path | None = None,
 ) -> str:
     """Render the per-persona tiger-memory config.
@@ -1906,12 +1835,6 @@ def _render_memory_config(
     Always produces a real project_path (auto-detected if the Claude
     Code transcripts dir already exists, or computed-from-team-root if
     not). The user never has to come back and fix a placeholder.
-
-    When *multi_team* is True (i.e. the slack-bridge multi-mode index
-    exists), also adds the ``persona:`` filter on the claude_code
-    source and a ``slack_thread`` source pointing at the bridge's
-    threads.json -- so the memory store ingests only this persona's
-    Slack conversations.
     """
     detected = detect_claude_project_path(project_root, home=home)
     if detected is not None:
@@ -1923,30 +1846,12 @@ def _render_memory_config(
         project_path = f"{expected_claude_project_path(project_root, home=home)}/"
         comment = _PROJECT_PATH_EXPECTED_COMMENT
 
-    if multi_team:
-        sources_block = (
-            f"  - kind: claude_code\n"
-            f"    project_path: {project_path}\n"
-            f"{comment}"
-            f"    # Filter: only ingest threads where the bridge stored\n"
-            f"    # persona == \"{persona}\". Excludes other personas' threads\n"
-            f"    # and unattributed local `claude -p` sessions (strict mode).\n"
-            f"    persona: {persona}\n"
-            f"{_CODEX_SOURCE_COMMENT}"
-            f"    persona: {persona}\n"
-            f"  - kind: slack_thread\n"
-            f"    # The bridge's per-team state file -- provides the\n"
-            f"    # session_id -> (thread_ts, persona) reverse map used\n"
-            f"    # by the per-persona filters above.\n"
-            f"    threads_json: ~/.local/state/slack-bridge/{team}/threads.json\n"
-        )
-    else:
-        sources_block = (
-            f"  - kind: claude_code\n"
-            f"    project_path: {project_path}\n"
-            f"{comment}"
-            f"{_CODEX_SOURCE_COMMENT}"
-        )
+    sources_block = (
+        f"  - kind: claude_code\n"
+        f"    project_path: {project_path}\n"
+        f"{comment}"
+        f"{_CODEX_SOURCE_COMMENT}"
+    )
 
     return _MEMORY_CONFIG_TEMPLATE.format(
         persona=persona, team=team,
@@ -1960,16 +1865,12 @@ def add_persona(
     *,
     include_memory: bool,
     description: str = "",
-    multi_team: bool = False,
     traits: str = "",
     home: Path | None = None,
 ) -> list[Path]:
     """Add a persona to a team. Returns paths created or updated.
 
     *home* overrides ``~`` for Claude transcripts detection (testing).
-    *multi_team* indicates the slack-bridge index exists -- when True,
-    the per-persona memory config is generated with the ``persona:``
-    filter + a ``slack_thread`` source pointing at the bridge's state.
 
     Raises ValueError if the persona's prompt already exists.
     """
@@ -2004,7 +1905,7 @@ def add_persona(
             mem_cfg,
             _render_memory_config(
                 persona=persona, team=team_dir.name,
-                project_root=team_dir, multi_team=multi_team, home=home,
+                project_root=team_dir, home=home,
             ),
         ):
             created.append(mem_cfg)
@@ -2022,71 +1923,6 @@ def add_persona(
     if repos_path is not None:
         created.append(repos_path)
 
-    return created
-
-
-# ---------------------------------------------------------------------------
-# Multi-lane slack-bridge integration
-# ---------------------------------------------------------------------------
-
-def _append_lane_to_slack_bridge_index(
-    index_path: Path, team_name: str
-) -> bool:
-    """Append ``  - {team_name}\\n`` to the top-level slack-bridge.yaml
-    index. Idempotent. Returns True if the file was modified.
-
-    Handles three pre-existing states of the index file:
-      - Has ``lanes:`` header + entries -> append new entry at the end.
-      - Has no ``lanes:`` header (empty / comments only) -> write the
-        header and the entry.
-      - Already contains the entry -> no-op.
-    """
-    needle = f"  - {team_name}\n"
-    content = index_path.read_text(encoding="utf-8")
-    if needle in content:
-        return False
-    if "lanes:" not in content:
-        if content and not content.endswith("\n"):
-            content += "\n"
-        content += "lanes:\n" + needle
-    else:
-        if not content.endswith("\n"):
-            content += "\n"
-        content += needle
-    index_path.write_text(content, encoding="utf-8")
-    return True
-
-
-def _maybe_register_slack_bridge_lane(
-    search_root: Path, team_dir: Path, team: str, persona: str,
-    *, enabled: bool = True,
-) -> list[Path]:
-    """When multi-team mode is enabled AND the top-level
-    ``slack-bridge.yaml`` index exists in *search_root*, write the
-    per-team fragment (idempotent) and append the team to the index
-    (idempotent).
-
-    *enabled* short-circuits the entire operation. This matters when an
-    index exists from a previous run but the caller explicitly opted
-    THIS team out (``--no-multi-team``): without ``enabled=False`` we'd
-    register the team as a lane while ``create_team`` / ``add_persona``
-    wrote unregistered no-index artifacts -- a half-and-half state the
-    bridge can't safely load.
-    """
-    if not enabled:
-        return []
-    index_path = search_root / "slack-bridge.yaml"
-    if not index_path.exists():
-        return []
-    created: list[Path] = []
-    fragment_path = team_dir / "configs" / "slack-bridge.yaml"
-    if _write_if_missing(
-        fragment_path,
-        _SLACK_BRIDGE_FRAGMENT_TEMPLATE.format(persona=persona, team=team),
-    ):
-        created.append(fragment_path)
-    if _append_lane_to_slack_bridge_index(index_path, team):
-        created.append(index_path)
     return created
 
 
@@ -2159,7 +1995,6 @@ def init(
     team_dir: Path | None = None,
     include_memory: bool | None = None,
     include_slack: bool | None = None,
-    include_multi_team: bool | None = None,
     goal: str | None = None,
     traits: str | None = None,
     ask_extras: bool = False,
@@ -2189,19 +2024,6 @@ def init(
     """
     root = (search_root or Path.cwd()).resolve()
     created: list[Path] = []
-
-    # 0. multi-team mode opt-in.
-    # When *include_multi_team* is True and no top-level slack-bridge.yaml
-    # index exists yet, touch it so `_maybe_register_slack_bridge_lane`
-    # downstream picks up the team. ``None`` (scripted-default) preserves
-    # the no-index default (no top-level slack-bridge.yaml is created);
-    # ``False`` is the explicit opt-out.
-    # Interactive prompting happens in `main()` so callers (tests,
-    # importing scripts) of `init()` don't hit stdin reads.
-    index_path = root / "slack-bridge.yaml"
-    if include_multi_team and not index_path.exists():
-        index_path.write_text("", encoding="utf-8")
-        created.append(index_path)
 
     # 1. persona name
     if persona is None:
@@ -2253,51 +2075,9 @@ def init(
             include_slack = False
         else:
             include_slack = _prompt_yes_no(
-                "Generate Slack-bridge .env template?", default=True
+                "Generate the Slack .env template (for notify)?",
+                default=True,
             )
-
-    # Multi-team mode is conditional on Slack -- no point asking a
-    # non-Slack user about a Slack feature. When include_multi_team is
-    # None (scripted default OR interactive-no-flag), gate the decision
-    # on whether Slack is going to be set up:
-    #   - No slack  -> no multi-team (deterministic, no prompt).
-    #   - Slack on  -> check existing index, else prompt.
-    # Callers can pass `include_multi_team=True` to force an opt-in
-    # even without Slack (advanced: pre-creating the index before
-    # Slack apps are ready).
-    if include_multi_team is None:
-        if not include_slack:
-            include_multi_team = False
-        elif index_path.exists():
-            include_multi_team = True
-        else:
-            try:
-                include_multi_team = _prompt_yes_no(
-                    "Enable multi-team Slack mode? (One bridge serves "
-                    "many teams; recommended)",
-                    default=True,
-                )
-            except (EOFError, KeyboardInterrupt):
-                # Re-raise so main()'s handler catches it like other
-                # interrupted prompts.
-                raise
-
-    if include_multi_team and not include_slack:
-        # Unusual but allowed: pre-creating the multi-team index before
-        # Slack apps are configured. Surface a warning so a typo doesn't
-        # silently land the user in a half-set-up state they can't run.
-        print(
-            "warning: --multi-team is on but --no-slack is set. The "
-            "index will be created, but the bridge can't run without "
-            "Slack tokens. Enable Slack later by filling in "
-            "configs/.env by hand, or by re-running init for this team "
-            "without --no-slack.",
-            file=sys.stderr,
-        )
-
-    if include_multi_team and not index_path.exists():
-        index_path.write_text("", encoding="utf-8")
-        created.append(index_path)
 
     if include_memory is None:
         include_memory = _prompt_yes_no(
@@ -2306,10 +2086,9 @@ def init(
 
     # 4. create
     is_new_team = not (final_team_dir / "configs" / "personas.yaml").exists()
-    is_multi_team = include_multi_team
     # Team default model vendor: asked once, for a NEW team only, and
-    # written into personas.yaml where every consumer (bridge, drive
-    # lanes, idle compaction) reads it. --vendor / --model skip the prompt;
+    # written into personas.yaml where every consumer (the memory sweep's
+    # vendor restriction) reads it. --vendor / --model skip the prompt;
     # --yes (ask_extras=False) takes claude with no model pin.
     vendor_name = normalize_vendor(vendor, where="--vendor")
     if not is_new_team and (vendor_name is not None or model):
@@ -2358,7 +2137,6 @@ def init(
         created.extend(create_team(
             final_team_dir,
             include_slack=include_slack,
-            multi_team=is_multi_team,
             initial_goal=goal or "",
             default_vendor=vendor_name,
             default_model=model or "",
@@ -2367,46 +2145,26 @@ def init(
             print(
                 f"warning: team {team} defaults to vendor {vendor_name!r} "
                 f"but its CLI `{VENDOR_CLIS[vendor_name]}` is not on PATH; "
-                "install it (and sign in) before running the bridge or "
-                "a drive.",
+                "install it (and sign in) before a drive.",
                 file=sys.stderr,
             )
     elif include_slack:
-        env_template = _ENV_TEMPLATE_MULTI_TEAM if is_multi_team else _ENV_TEMPLATE
-        if _write_if_missing(env_path, env_template):
+        if _write_if_missing(env_path, _ENV_TEMPLATE):
             created.append(env_path)
 
-    # Memory config wiring depends on whether multi-team mode is on:
-    # when on, the per-persona memory config gets the ``persona:`` filter
-    # + slack_thread source so each persona's memory store only ingests
-    # threads belonging to that persona. (`is_multi_team` was already
-    # computed above in the create-team step.)
     for p in add_persona(
         final_team_dir, persona,
         include_memory=include_memory,
-        multi_team=is_multi_team,
         traits=traits or "",
         home=home,
     ):
         if p not in created:
             created.append(p)
 
-    # 5. multi-lane slack-bridge auto-registration. Gated on
-    # *include_multi_team* (and the index file's existence) so that
-    # `--no-multi-team` doesn't half-register a team into an existing
-    # multi-team index while writing unregistered no-index artifacts
-    # elsewhere.
-    for p in _maybe_register_slack_bridge_lane(
-        root, final_team_dir, team, persona,
-        enabled=bool(include_multi_team),
-    ):
-        if p not in created:
-            created.append(p)
-
-    # 6. Auto-init the persona's memory store. The bridge starts firing
-    # rebuilds on the very first thread, so the archive/journal/briefing
-    # dirs need to exist BEFORE the bridge dispatches anything. Doing
-    # this here saves the user from running `tiger-memory init` by hand.
+    # 5. Auto-init the persona's memory store, so the archive/journal/
+    # briefing dirs exist before the first session reads the briefing.
+    # Doing this here saves the user from running `tiger-memory init` by
+    # hand.
     if include_memory:
         mem_cfg = (
             final_team_dir / "memories" / persona / "tiger-memory.config.yaml"
@@ -2415,25 +2173,6 @@ def init(
             _auto_init_tiger_memory(mem_cfg)
 
     return final_team_dir, persona, created
-
-
-def _inject_allowed_user_ids(fragment_path: Path, raw_csv: str) -> None:
-    """Replace the ``allowed_user_ids: []`` placeholder in *fragment_path*
-    with a real YAML list parsed from *raw_csv*. Idempotent: if the line
-    already has a populated list, this is a no-op."""
-    ids = [u.strip() for u in raw_csv.split(",") if u.strip()]
-    if not ids:
-        return
-    text = fragment_path.read_text(encoding="utf-8")
-    placeholder = (
-        "allowed_user_ids: []  "
-        "# TODO: add at least one user ID before starting the bridge"
-    )
-    if placeholder not in text:
-        return  # already populated or template diverged -- don't touch
-    yaml_list = "allowed_user_ids:\n" + "\n".join(f"  - {u}" for u in ids)
-    text = text.replace(placeholder, yaml_list)
-    fragment_path.write_text(text, encoding="utf-8")
 
 
 def _auto_init_tiger_memory(mem_cfg: Path) -> None:
@@ -2570,6 +2309,12 @@ def _refresh_drive_timer(team_dir: Path) -> drive_timer.Result | None:
 #: family (by prefix) and the Slack-drives switch.
 _RETIRED_ENV_PREFIX = "TIGERHARNESS_AUTODRIVE_"
 _RETIRED_ENV_KEYS = ("TIGERHARNESS_JOURNAL_SLACK_DRIVES",)
+#: ``configs/.env`` keys only the retired inbound Slack bridge read (phase
+#: 5): its Socket Mode token, its ops channel and the tiger-memory binary
+#: its lanes ran. Named by a refresh, never shown.
+_BRIDGE_ENV_KEYS = ("SLACK_APP_TOKEN", "SLACK_NOTIFY_CHANNEL", "TIGER_MEMORY_CLI")
+#: Where a leftover note points for retiring the bridge by hand.
+_BRIDGE_DOC = "docs/migrating-to-1.0.md in the tigerharness repo"
 _ENV_KEY_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
 
 
@@ -2596,10 +2341,11 @@ def _listing(folder: Path, pattern: str) -> list[Path]:
         return []
 
 
-def leftover_notes(team_dir: Path) -> list[str]:
+def leftover_notes(team_dir: Path, *, home: Path | None = None) -> list[str]:
     """One line per leftover of the features ADR 0014 removed, for
     ``init --refresh`` to print. Nothing is read from a value or changed:
-    ``.env`` keys are named, never shown."""
+    ``.env`` keys are named, never shown. *home* locates the systemd user
+    unit directory scanned for the retired bridge's units (testing)."""
     notes: list[str] = []
     try:
         env_lines = (team_dir / "configs" / ".env").read_text(
@@ -2637,6 +2383,45 @@ def leftover_notes(team_dir: Path) -> list[str]:
                      f"drive this journal. Stop it with the old version "
                      f"(`tigerharness autodrive stop`) before the drive "
                      f"timer runs.")
+    notes.extend(_bridge_leftover_notes(team_dir, keys, home=home))
+    return notes
+
+
+def _bridge_leftover_notes(
+    team_dir: Path, env_keys: list[str], *, home: Path | None = None,
+) -> list[str]:
+    """The retired inbound Slack bridge's leftovers (phase 5): its lane
+    file in this team, the index and env file in the team's parent (the
+    bridge served every team of one root), its ``.env`` keys, and any
+    ``slack-bridge-*.service`` unit whose config resolves into that
+    parent. Read-only, like every leftover note."""
+    from . import remote_control
+    from .dismiss import bridge_units_of_root
+
+    notes: list[str] = []
+    if (team_dir / "configs" / "slack-bridge.yaml").is_file():
+        notes.append("note: configs/slack-bridge.yaml is the retired Slack "
+                     "bridge's lane file. Only notify's deprecated allowlist "
+                     "fallback still reads it: put the user id in "
+                     "SLACK_ALLOWED_USER_IDS in configs/.env, then delete it.")
+    root = team_dir.parent
+    for name, what in (("slack-bridge.yaml", "lane index"),
+                       ("multi-bridge.env", "environment file")):
+        if (root / name).is_file():
+            notes.append(f"note: {root / name} is the retired Slack bridge's "
+                         f"{what}; nothing reads it. Delete it once the "
+                         f"bridge is stopped ({_BRIDGE_DOC}).")
+    bridge_keys = [k for k in dict.fromkeys(env_keys) if k in _BRIDGE_ENV_KEYS]
+    if bridge_keys:
+        revoke = (" Revoke the app-level token in Slack too."
+                  if "SLACK_APP_TOKEN" in bridge_keys else "")
+        notes.append(f"note: configs/.env still sets {', '.join(bridge_keys)}; "
+                     f"only the retired Slack bridge read them. Delete those "
+                     f"lines.{revoke}")
+    for unit in bridge_units_of_root(root, remote_control.default_unit_dir(home)):
+        notes.append(f"note: {unit} runs the retired Slack bridge for "
+                     f"{root}, which this tigerharness no longer has. Stop, "
+                     f"disable and remove it ({_BRIDGE_DOC}).")
     return notes
 
 
@@ -2717,21 +2502,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--no-slack",
         action="store_true",
-        help="Skip the Slack-bridge .env template.",
-    )
-    parser.add_argument(
-        "--multi-team",
-        action="store_true",
-        help="Enable multi-team Slack mode (creates the top-level "
-             "slack-bridge.yaml index). Skips the prompt.",
-    )
-    parser.add_argument(
-        "--no-multi-team",
-        action="store_true",
-        help="Skip multi-team Slack registration (no top-level "
-             "slack-bridge.yaml index; running the bridge requires "
-             "creating one later -- see docs/slack-bridge.md). "
-             "Skips the prompt.",
+        help="Skip the Slack .env template (the bot token "
+             "`tigerharness notify` sends with).",
     )
     parser.add_argument(
         "--yes", "-y",
@@ -2981,22 +2753,6 @@ def main(argv: list[str] | None = None) -> int:
             # prompting: first existing team, or "tigers" if none exist.
             team_kw = existing[0].name if existing else "tigers"
 
-    # Multi-team mode resolution: only honor explicit flags here; the
-    # interactive prompt (and the no-slack auto-skip) live in init() so
-    # the question is asked AFTER slack has been decided.
-    multi_team_kw: bool | None
-    if args.no_multi_team:
-        multi_team_kw = False
-    elif args.multi_team:
-        multi_team_kw = True
-    elif args.yes:
-        # --yes accepts the recommended default, but only if Slack is
-        # also being set up. `--yes --no-slack` opts out of both.
-        multi_team_kw = (slack_kw is not False)
-    else:
-        # Interactive: defer to init()'s slack-gated decision.
-        multi_team_kw = None
-
     try:
         team_dir, persona, created = init(
             persona=persona_kw,
@@ -3004,7 +2760,6 @@ def main(argv: list[str] | None = None) -> int:
             team_dir=team_dir_kw,
             include_memory=memory_kw,
             include_slack=slack_kw,
-            include_multi_team=multi_team_kw,
             goal=args.goal,
             traits=args.traits,
             vendor=args.vendor,
@@ -3035,22 +2790,6 @@ def main(argv: list[str] | None = None) -> int:
         _maybe_install_remote_control(team_dir, args)
         _maybe_install_drive_timer(team_dir, args)
 
-    # Interactive prompt for Slack user IDs when we just generated a
-    # multi-bridge fragment. Skip in --yes mode (scripted callers) and
-    # when the fragment already existed (don't re-prompt). Empty input
-    # leaves the placeholder; user can fill it in later by hand.
-    sb_fragment = team_dir / "configs" / "slack-bridge.yaml"
-    if not args.yes and sb_fragment in created:
-        try:
-            ids_raw = _prompt_optional_text(
-                "\nSlack user IDs allowed to DM this bot "
-                "(comma-separated, blank to skip)"
-            )
-        except (EOFError, KeyboardInterrupt):
-            ids_raw = ""
-        if ids_raw:
-            _inject_allowed_user_ids(sb_fragment, ids_raw)
-
     print()
     print("Next steps:")
     prefix = _command_prefix()
@@ -3075,22 +2814,22 @@ def main(argv: list[str] | None = None) -> int:
         # Slack app setup token by token instead of a bare "fill it in".
         env_rel = _format_path(env_path, search_root)
         steps.append(
-            f"Slack setup walkthrough for {env_rel}:\n"
+            f"Slack setup walkthrough for {env_rel} (`tigerharness "
+            f"notify` sends with it):\n"
             f"       a. Create (or open) your Slack app at "
             f"https://api.slack.com/apps\n"
-            f"       b. Enable Socket Mode (Settings -> Socket Mode) and "
-            f"generate an app-level token with `connections:write` -- "
-            f"that's SLACK_APP_TOKEN (starts `xapp-`)\n"
-            f"       c. OAuth & Permissions: add bot scopes `chat:write`, "
-            f"`im:history`, `im:read`, `im:write`, `files:read`, then "
-            f"install to your workspace -- the Bot User OAuth token is "
-            f"SLACK_BOT_TOKEN (starts `xoxb-`)\n"
-            f"       d. Paste both into {env_rel} (gitignored; never "
+            f"       b. OAuth & Permissions: add bot scopes `chat:write`, "
+            f"`im:write`, `files:write`, then install to your workspace "
+            f"-- the Bot User OAuth token is SLACK_BOT_TOKEN (starts "
+            f"`xoxb-`)\n"
+            f"       c. Put it and your Slack member ID "
+            f"(SLACK_ALLOWED_USER_IDS) into {env_rel} (gitignored; never "
             f"commit tokens)"
         )
     elif env_path.exists():
         steps.append(
-            f"Fill in {_format_path(env_path, search_root)} (Slack tokens)"
+            f"Fill in {_format_path(env_path, search_root)} (the Slack "
+            f"token notify sends with)"
         )
     elif not args.no_slack:
         # Interactive decline gets the how-to-enable-later pointer;
@@ -3111,13 +2850,6 @@ def main(argv: list[str] | None = None) -> int:
         steps.append(
             f"(Optional) review {mem_rel} -- agent name/role, "
             f"summarizer model, idle threshold"
-        )
-    # Multi-lane slack-bridge: nudge the user to fill in the fragment.
-    sb_fragment = team_dir / "configs" / "slack-bridge.yaml"
-    if sb_fragment.exists():
-        steps.append(
-            f"Edit {_format_path(sb_fragment, search_root)} -- "
-            f"add allowed_user_ids before starting the multi-bridge"
         )
     for i, step in enumerate(steps, 1):
         print(f"  {i}. {step}")

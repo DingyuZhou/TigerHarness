@@ -3,7 +3,6 @@
 Covers:
 - cli.py:68 (__main__ guard)
 - tiger_memory/cli.py:158 (__main__ guard)
-- init.py:741-744 (EOFError during multi-team prompt)
 """
 from __future__ import annotations
 
@@ -54,49 +53,6 @@ class TestCliMainDirect:
             # main() is called one way or another
 
 
-class TestInitEOFDuringMultiTeam:
-    """Cover init.py:741-744 — EOFError/KeyboardInterrupt during
-    the multi-team prompt re-raises."""
-
-    def test_eof_during_multi_team_prompt_reraises(self, tmp_path):
-        """When _prompt_yes_no raises EOFError for multi-team, it propagates."""
-        from tigerharness.init import init
-
-        search_root = tmp_path / "search"
-        search_root.mkdir()
-
-        with patch("tigerharness.init._prompt_yes_no") as mock_prompt:
-            mock_prompt.side_effect = EOFError("eof")
-            with pytest.raises((EOFError, KeyboardInterrupt, SystemExit)):
-                init(
-                    persona="tester",
-                    team="TestTeam",
-                    search_root=search_root,
-                    include_slack=True,
-                    include_multi_team=None,  # triggers the prompt
-                    include_memory=False,
-                )
-
-    def test_keyboard_interrupt_during_multi_team_prompt(self, tmp_path):
-        """When _prompt_yes_no raises KeyboardInterrupt for multi-team, it propagates."""
-        from tigerharness.init import init
-
-        search_root = tmp_path / "search"
-        search_root.mkdir()
-
-        with patch("tigerharness.init._prompt_yes_no") as mock_prompt:
-            mock_prompt.side_effect = KeyboardInterrupt()
-            with pytest.raises((KeyboardInterrupt, SystemExit)):
-                init(
-                    persona="tester",
-                    team="TestTeam",
-                    search_root=search_root,
-                    include_slack=True,
-                    include_multi_team=None,
-                    include_memory=False,
-                )
-
-
 class TestInitMemoryConfigNotExists:
     """Cover init.py:814->817 — mem_cfg.exists() is False."""
 
@@ -130,7 +86,6 @@ class TestInitMemoryConfigNotExists:
                 team="TestTeam",
                 search_root=search_root,
                 include_slack=False,
-                include_multi_team=False,
                 include_memory=True,
             )
 

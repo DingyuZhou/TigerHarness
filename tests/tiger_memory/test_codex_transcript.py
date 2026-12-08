@@ -292,11 +292,12 @@ class TestWiring:
 
     def test_init_renders_the_codex_source(self, tmp_path: Path) -> None:
         from tigerharness.init import _render_memory_config
-        single = _render_memory_config(persona="chief", team="tigers", project_root=tmp_path, multi_team=False)
-        assert "  - kind: codex\n" in single and "    cwd: auto\n" in single
-        multi = _render_memory_config(persona="chief", team="tigers", project_root=tmp_path, multi_team=True)
-        codex_block = multi.split("  - kind: codex\n", 1)[1].split("  - kind: slack_thread\n", 1)[0]
-        assert "    persona: chief\n" in codex_block
+        rendered = _render_memory_config(persona="chief", team="tigers", project_root=tmp_path)
+        assert "  - kind: codex\n" in rendered and "    cwd: auto\n" in rendered
+        # The bridge's per-persona filter and slack_thread source retired
+        # with the bridge in phase 5.
+        assert "    persona: chief\n" not in rendered
+        assert "slack_thread" not in rendered
 
 
 class TestEdges:

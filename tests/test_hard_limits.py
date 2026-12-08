@@ -20,8 +20,7 @@ from tigerharness.init import (
 #: also live on the Bash calls of the session that edits this file.
 BLANKET = "git add " + "-A"
 PUSH_MAIN = "git push origin " + "main"
-NEW_TEAM = ["--yes", "--no-slack", "--no-memory", "--no-multi-team",
-            "--no-remote-control"]
+NEW_TEAM = ["--yes", "--no-slack", "--no-memory", "--no-remote-control"]
 
 
 @pytest.fixture

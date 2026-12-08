@@ -27,7 +27,7 @@ def _unit() -> Path:
 
 def _argv(tmp_path: Path, *extra: str) -> list[str]:
     return ["--dir", str(tmp_path), "--team", "tigers", "--persona", "chief",
-            "--no-slack", "--no-memory", "--no-multi-team", *extra]
+            "--no-slack", "--no-memory", *extra]
 
 
 class TestInit:
@@ -117,7 +117,9 @@ class TestDismiss:
             ("daemon_reload", ""),
         ]
 
-    def test_single_reload_after_bridge_and_rc_units(self, tmp_path: Path) -> None:
+    def test_bridge_unit_is_named_not_touched(self, tmp_path: Path) -> None:
+        """Phase 5: dismiss stops and removes the team's Remote Control
+        unit (one reload) but only names the retired bridge's unit."""
         home = tmp_path / "home"
         unit_dir = rc.default_unit_dir(home)
         unit_dir.mkdir(parents=True)
@@ -133,10 +135,14 @@ class TestDismiss:
             f"[Service]\nWorkingDirectory={root / 'shohoku'}\n")
 
         plan = build_team_plan(team="shohoku", teams_root=root, home=home)
-        kinds = [s.kind for s in plan.service_actions]
-        assert kinds.count("daemon_reload") == 1
-        assert kinds[-1] == "daemon_reload"
-        assert kinds.count("remove_unit_file") == 2
+        rc_unit = unit_dir / "claude-rc-shohoku.service"
+        assert [(s.kind, s.target) for s in plan.service_actions] == [
+            ("stop_disable_unit", rc_unit.name),
+            ("remove_unit_file", str(rc_unit)),
+            ("daemon_reload", ""),
+        ]
+        assert any("unit slack-bridge-teams-abc123.service" in r
+                   for r in plan.manual_reminders)
 
     def test_refuses_from_inside_the_teams_own_unit(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,

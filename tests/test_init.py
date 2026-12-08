@@ -16,13 +16,10 @@ from tigerharness.init import (
     _GITIGNORE_APPEND_HEADER,
     _gitignore_groups,
     _scaffold_repos_yaml,
-    _append_lane_to_slack_bridge_index,
     _append_persona_to_yaml,
     _auto_init_tiger_memory,
     _command_prefix,
     _format_path,
-    _inject_allowed_user_ids,
-    _maybe_register_slack_bridge_lane,
     _prompt_choice,
     _prompt_optional_text,
     _prompt_text,
@@ -228,32 +225,21 @@ class TestRenderMemoryConfig:
         )
         assert str(transcripts) in cfg
 
-    def test_multi_team_adds_persona_filter_and_slack_source(self, tmp_path: Path):
-        """When multi_team=True, the rendered config includes the
-        persona filter on the claude_code source and a slack_thread
-        source pointing at the bridge's per-team threads.json."""
+    def test_no_bridge_source_or_persona_filter(self, tmp_path: Path):
+        """The bridge's per-persona filter and its ``slack_thread`` source
+        (threads.json) went with the bridge (phase 5): every persona gets
+        the plain claude_code + codex sources."""
         fake_home = tmp_path / "home"
         proj = tmp_path / "shohoku"
         proj.mkdir()
         cfg = _render_memory_config(
             persona="ayako", team="shohoku",
-            project_root=proj, multi_team=True, home=fake_home,
-        )
-        assert "persona: ayako" in cfg
-        assert "kind: slack_thread" in cfg
-        assert "~/.local/state/slack-bridge/shohoku/threads.json" in cfg
-
-    def test_single_tenant_has_no_persona_filter(self, tmp_path: Path):
-        """multi_team=False keeps the legacy single-source layout."""
-        fake_home = tmp_path / "home"
-        proj = tmp_path / "shohoku"
-        proj.mkdir()
-        cfg = _render_memory_config(
-            persona="ayako", team="shohoku",
-            project_root=proj, multi_team=False, home=fake_home,
+            project_root=proj, home=fake_home,
         )
         assert "persona: ayako" not in cfg
         assert "kind: slack_thread" not in cfg
+        assert "slack-bridge" not in cfg
+        assert "kind: claude_code" in cfg and "kind: codex" in cfg
         # placeholder text should NOT appear
         assert "-home-user-myproject" not in cfg
 
@@ -924,186 +910,6 @@ class TestAddPersona:
 
 
 # ---------------------------------------------------------------------------
-# Multi-lane slack-bridge auto-registration
-# ---------------------------------------------------------------------------
-
-class TestAppendLaneToSlackBridgeIndex:
-    def test_writes_header_when_file_lacks_lanes_key(self, tmp_path: Path):
-        idx = tmp_path / "slack-bridge.yaml"
-        idx.write_text("# just a comment\n")
-        appended = _append_lane_to_slack_bridge_index(idx, "shohoku")
-        assert appended is True
-        content = idx.read_text()
-        assert "lanes:\n" in content
-        assert "  - shohoku\n" in content
-
-    def test_appends_under_existing_header(self, tmp_path: Path):
-        idx = tmp_path / "slack-bridge.yaml"
-        idx.write_text("lanes:\n  - tigers\n")
-        appended = _append_lane_to_slack_bridge_index(idx, "shohoku")
-        assert appended is True
-        content = idx.read_text()
-        assert content.count("  - tigers\n") == 1
-        assert content.count("  - shohoku\n") == 1
-        # New entry comes after existing ones.
-        assert content.index("tigers") < content.index("shohoku")
-
-    def test_no_op_when_entry_already_present(self, tmp_path: Path):
-        idx = tmp_path / "slack-bridge.yaml"
-        idx.write_text("lanes:\n  - shohoku\n")
-        before = idx.read_text()
-        appended = _append_lane_to_slack_bridge_index(idx, "shohoku")
-        assert appended is False
-        assert idx.read_text() == before
-
-    def test_handles_file_without_trailing_newline(self, tmp_path: Path):
-        idx = tmp_path / "slack-bridge.yaml"
-        idx.write_text("lanes:\n  - tigers")  # no trailing newline
-        _append_lane_to_slack_bridge_index(idx, "shohoku")
-        content = idx.read_text()
-        # Existing entry preserved + new entry on its own line.
-        assert "  - tigers\n" in content
-        assert "  - shohoku\n" in content
-
-    def test_handles_empty_file(self, tmp_path: Path):
-        idx = tmp_path / "slack-bridge.yaml"
-        idx.write_text("")  # empty
-        appended = _append_lane_to_slack_bridge_index(idx, "shohoku")
-        assert appended is True
-        assert idx.read_text() == "lanes:\n  - shohoku\n"
-
-    def test_handles_unterminated_header_only_file(self, tmp_path: Path):
-        """File has a leading comment but no trailing newline AND no
-        `lanes:` header. Helper must inject the newline before writing
-        the new header + entry."""
-        idx = tmp_path / "slack-bridge.yaml"
-        idx.write_text("# top comment, no newline")  # deliberately ragged
-        _append_lane_to_slack_bridge_index(idx, "shohoku")
-        content = idx.read_text()
-        # Original comment preserved, header injected, entry appended.
-        assert content.startswith("# top comment, no newline\n")
-        assert "lanes:\n  - shohoku\n" in content
-
-
-class TestMaybeRegisterSlackBridgeLane:
-    def test_returns_empty_when_index_missing(self, tmp_path: Path):
-        # No top-level slack-bridge.yaml -> single-tenant mode, helper
-        # is a no-op.
-        team_dir = tmp_path / "shohoku"
-        team_dir.mkdir()
-        result = _maybe_register_slack_bridge_lane(
-            tmp_path, team_dir, "shohoku", "ayako"
-        )
-        assert result == []
-        # Helper must not have created the fragment either.
-        assert not (team_dir / "configs" / "slack-bridge.yaml").exists()
-
-    def test_writes_fragment_and_appends_to_index(self, tmp_path: Path):
-        team_dir = tmp_path / "shohoku"
-        team_dir.mkdir()
-        (team_dir / "configs").mkdir()
-        idx = tmp_path / "slack-bridge.yaml"
-        idx.write_text("")  # empty index -> opts the user into multi mode
-        result = _maybe_register_slack_bridge_lane(
-            tmp_path, team_dir, "shohoku", "ayako"
-        )
-        fragment_path = team_dir / "configs" / "slack-bridge.yaml"
-        assert fragment_path in result
-        assert idx in result
-        assert fragment_path.exists()
-        body = fragment_path.read_text()
-        assert "persona: ayako" in body
-        assert "shohoku" in body
-        assert "allowed_user_ids: []" in body
-        # ADR 0004: new teams ship with idle compaction on by default.
-        assert "idle_compact: true" in body
-        assert "  - shohoku\n" in idx.read_text()
-
-    def test_idempotent_when_called_twice(self, tmp_path: Path):
-        team_dir = tmp_path / "shohoku"
-        team_dir.mkdir()
-        (team_dir / "configs").mkdir()
-        (tmp_path / "slack-bridge.yaml").write_text("")
-        # First call creates both.
-        first = _maybe_register_slack_bridge_lane(
-            tmp_path, team_dir, "shohoku", "ayako"
-        )
-        assert len(first) == 2
-        # Second call -- fragment exists, index entry exists -- no-op.
-        second = _maybe_register_slack_bridge_lane(
-            tmp_path, team_dir, "shohoku", "ayako"
-        )
-        assert second == []
-
-
-class TestInitWithMultiBridgeIndex:
-    """End-to-end: when slack-bridge.yaml exists at the search root, init
-    auto-generates the fragment and appends to the index."""
-
-    def test_main_writes_fragment_and_extends_next_steps(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture
-    ):
-        # User opts in by creating the (empty) index.
-        (tmp_path / "slack-bridge.yaml").write_text("")
-        rc = main([
-            "--dir", str(tmp_path),
-            "--persona", "ayako",
-            "--team", "shohoku",
-            "--yes",
-        ])
-        assert rc == 0
-        fragment = tmp_path / "shohoku" / "configs" / "slack-bridge.yaml"
-        assert fragment.exists()
-        idx_text = (tmp_path / "slack-bridge.yaml").read_text()
-        assert "  - shohoku\n" in idx_text
-        out = capsys.readouterr().out
-        # The new "Edit slack-bridge.yaml" reminder must appear in Next steps.
-        assert "shohoku/configs/slack-bridge.yaml" in out
-        assert "allowed_user_ids" in out
-
-    def test_main_skips_fragment_when_explicitly_opting_out(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture
-    ):
-        """Legacy single-tenant mode via --no-multi-team. No fragment,
-        no top-level index, no multi-bridge mention in Next steps."""
-        rc = main([
-            "--dir", str(tmp_path),
-            "--persona", "ayako",
-            "--team", "shohoku",
-            "--yes", "--no-multi-team",
-        ])
-        assert rc == 0
-        fragment = tmp_path / "shohoku" / "configs" / "slack-bridge.yaml"
-        assert not fragment.exists()
-        assert not (tmp_path / "slack-bridge.yaml").exists()
-        out = capsys.readouterr().out
-        assert "slack-bridge.yaml" not in out
-
-    def test_main_creates_index_by_default_under_yes(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture
-    ):
-        """The new default: --yes opts into multi-team mode. Both the
-        index file and the per-team fragment get auto-generated."""
-        rc = main([
-            "--dir", str(tmp_path),
-            "--persona", "ayako",
-            "--team", "shohoku",
-            "--yes",
-        ])
-        assert rc == 0
-        # Top-level index exists with the team registered.
-        idx = tmp_path / "slack-bridge.yaml"
-        assert idx.exists()
-        assert "  - shohoku\n" in idx.read_text()
-        # Per-team fragment exists.
-        fragment = tmp_path / "shohoku" / "configs" / "slack-bridge.yaml"
-        assert fragment.exists()
-        # Next-steps mentions the fragment.
-        out = capsys.readouterr().out
-        assert "slack-bridge.yaml" in out
-
-
-# ---------------------------------------------------------------------------
 # Interactive prompts
 # ---------------------------------------------------------------------------
 
@@ -1185,7 +991,6 @@ class TestInitNonInteractive:
             team="tigers",
             include_memory=True,
             include_slack=True,
-            include_multi_team=False,  # scripted: opt out, don't prompt
             search_root=tmp_path,
         )
         assert persona == "chief"
@@ -1228,20 +1033,23 @@ class TestInitNonInteractive:
         assert "- name: chief" in text
         assert "- name: scout" in text
 
-    def test_skill_pointer_in_personas_yaml(self, tmp_path: Path):
-        """Generated personas.yaml mentions skills/ as a commented option."""
+    def test_personas_yaml_has_no_bridge_fields(self, tmp_path: Path):
+        """`personas_dir`, `cwd`, `prompt_file` and `extra.add_dirs` were
+        read only by the retired bridge (phase 5); a new roster carries
+        none of them, not even as a commented hint."""
         team_dir, _, _ = init(
             persona="chief", team="tigers",
             include_memory=False, include_slack=False,
             search_root=tmp_path,
         )
         text = (team_dir / "configs" / "personas.yaml").read_text()
-        # Header references the skills directory
-        assert "../skills" in text
-        # Per-entry comment is also there as a commented-out example
-        assert "# extra:" in text
-        # Per-entry comment is NOT cluttered with the cwd explanation
-        assert "team root (one level up" not in text
+        for field in ("personas_dir", "cwd:", "prompt_file", "add_dirs",
+                      "extra:", "slack-bridge"):
+            assert field not in text, field
+        assert "  - name: chief\n" in text
+        assert "../personas/<name>/prompt.md" in text
+        readme = (team_dir / "skills" / "README.md").read_text()
+        assert "add_dirs" not in readme
 
     def test_auto_detects_claude_project_path(self, tmp_path: Path):
         """When ~/.claude/projects/<encoded>/ exists, fill it in."""
@@ -1265,11 +1073,10 @@ class TestInitNonInteractive:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ):
         """Re-running init on a team whose .env exists must not re-ask."""
-        # Seed team with .env (include_multi_team=False to avoid prompt)
+        # Seed team with .env
         init(
             persona="chief", team="tigers",
             include_memory=False, include_slack=True,
-            include_multi_team=False,
             search_root=tmp_path,
         )
         # Now add scout interactively: only memory should be asked.
@@ -1290,7 +1097,6 @@ class TestInitNonInteractive:
             team="tigers",
             include_memory=False,
             include_slack=False,
-            include_multi_team=False,
             search_root=tmp_path,
         )
         # Add scout WITH slack now -- .env should appear
@@ -1299,7 +1105,6 @@ class TestInitNonInteractive:
             team="tigers",
             include_memory=False,
             include_slack=True,
-            include_multi_team=False,
             search_root=tmp_path,
         )
         assert (team_dir / "configs" / ".env").exists()
@@ -1357,12 +1162,12 @@ class TestInitInteractive:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ):
         """Interactive prompts in order: persona name -> team name ->
-        slack y/n -> multi-team y/n (gated on slack) -> memory y/n."""
+        slack y/n -> memory y/n. The multi-team question went with the
+        bridge (phase 5)."""
         answers = iter([
             "chief",     # persona name
             "tigers",    # team name (new)
             "y",         # slack? yes
-            "y",         # multi-team? yes (only asked because slack=yes)
             "y",         # memory? yes
         ])
         monkeypatch.setattr(builtins, "input", lambda _: next(answers))
@@ -1373,8 +1178,9 @@ class TestInitInteractive:
         assert persona == "chief"
         assert team_dir.name == "tigers"
         assert (team_dir / "personas" / "chief" / "prompt.md").exists()
-        # Multi-team was enabled -> index exists.
-        assert (tmp_path / "slack-bridge.yaml").exists()
+        # No bridge index or lane file, whatever the Slack answer.
+        assert not (tmp_path / "slack-bridge.yaml").exists()
+        assert not (team_dir / "configs" / "slack-bridge.yaml").exists()
 
     def test_interactive_picks_existing_team(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1493,66 +1299,40 @@ class TestMain:
         assert not (tmp_path / "tigers" / "configs" / ".env").exists()
         assert not (tmp_path / "tigers" / "memories" / "scout").exists()
 
-    def test_multi_team_no_slack_warning_names_no_nonexistent_flag(
-        self, tmp_path: Path, capsys,
-    ):
-        """The --multi-team + --no-slack warning must only name flags that
-        exist.
-
-        It used to end "or re-run init for this team with `--slack`" -- there
-        is no --slack flag in the parser, so a reader following the advice
-        gets `unrecognized arguments`. The recovery that works is re-running
-        without --no-slack (or filling configs/.env by hand).
-        """
-        rc = main([
-            "--dir", str(tmp_path),
-            "--persona", "scout",
-            "--team", "tigers",
-            "--multi-team",
-            "--no-slack",
-            "--no-memory",
-            "--yes",
-        ])
+    def test_yes_without_persona_defaults_to_assistant(self, tmp_path: Path):
+        rc = main(["--dir", str(tmp_path), "--team", "tigers", "--yes",
+                   "--no-memory", "--no-slack"])
         assert rc == 0
-        err = capsys.readouterr().err
-        assert "--multi-team is on but --no-slack is set" in err
-        # The defect: a flag that does not exist.
-        assert "`--slack`" not in err
-        # Pin the recovery against the real parser rather than against
-        # prose: every flag the warning names must appear in `--help`.
-        flags = {
-            a.rstrip(".,;:)")
-            for a in err.replace("`", " ").split()
-            if a.startswith("--")
-        }
-        assert flags, "the warning should name at least one flag"
-        with pytest.raises(SystemExit):
-            main(["--help"])
-        help_text = capsys.readouterr().out
-        unknown = {f for f in flags if f not in help_text}
-        assert not unknown, f"warning names flag(s) --help does not: {unknown}"
+        assert (tmp_path / "tigers" / "personas" / "assistant"
+                / "prompt.md").exists()
 
-    def test_yes_with_no_persona_defaults_to_assistant(self, tmp_path: Path):
-        rc = main(["--dir", str(tmp_path), "--yes"])
-        assert rc == 0
-        assert (tmp_path / "tigers" / "personas" / "assistant" / "prompt.md").exists()
+    @pytest.mark.parametrize("flag", ["--multi-team", "--no-multi-team"])
+    def test_multi_team_flags_are_gone(self, tmp_path: Path, capsys, flag):
+        """Phase 5 retired the bridge, and with it multi-team mode: both
+        flags are usage errors now (an accepted break, listed in
+        docs/migrating-to-1.0.md)."""
+        with pytest.raises(SystemExit) as exc:
+            main(["--dir", str(tmp_path), "--persona", "scout",
+                  "--team", "tigers", flag, "--yes"])
+        assert exc.value.code == 2
+        assert f"unrecognized arguments: {flag}" in capsys.readouterr().err
+        assert not (tmp_path / "tigers").exists()
 
     def test_yes_defaults_to_first_existing_team(self, tmp_path: Path):
         """With --yes and no --team, the first existing team is used
         deterministically -- no prompt, no EOFError."""
-        # Seed (--no-multi-team keeps this test focused on team selection,
-        # not multi-bridge scaffolding)
+        # Seed
         main([
             "--dir", str(tmp_path),
             "--persona", "scout",
             "--team", "tigers",
-            "--yes", "--no-memory", "--no-slack", "--no-multi-team",
+            "--yes", "--no-memory", "--no-slack",
         ])
         # Now without --team
         rc = main([
             "--dir", str(tmp_path),
             "--persona", "chief",
-            "--yes", "--no-memory", "--no-slack", "--no-multi-team",
+            "--yes", "--no-memory", "--no-slack",
         ])
         assert rc == 0
         assert (tmp_path / "tigers" / "personas" / "chief" / "prompt.md").exists()
@@ -1752,9 +1532,6 @@ class TestMain:
         self, tmp_path: Path, capsys: pytest.CaptureFixture
     ):
         """Skipping --no-slack must not leave a gap in the numbered list.
-        Uses --no-multi-team so this test stays focused on slack/memory
-        toggle interaction with the numbering (the multi-team default
-        would add another step that's tested separately).
 
         Memory auto-init in PR8 removed the separate 'Initialize memory'
         step; the review hint is now a single optional step."""
@@ -1762,11 +1539,11 @@ class TestMain:
             "--dir", str(tmp_path),
             "--persona", "chief",
             "--team", "tigers",
-            "--no-slack", "--no-multi-team",
+            "--no-slack",
             "--yes",
         ])
         out = capsys.readouterr().out
-        # With slack + multi-team skipped, memory still on, and the
+        # With slack skipped, memory still on, and the
         # team freshly scaffolded (so the charter customization nudge
         # fires), we expect:
         #   1. Edit prompt
@@ -1789,7 +1566,7 @@ class TestMain:
             "--dir", str(tmp_path),
             "--persona", "chief",
             "--team", "tigers",
-            "--no-slack", "--no-memory", "--no-multi-team",
+            "--no-slack", "--no-memory",
             "--yes",
         ])
         out = capsys.readouterr().out
@@ -2484,9 +2261,8 @@ class TestBundledBasicsSkill:
 
 class TestGeneratedConfigLoads:
     """End-to-end check that what `init` writes is consumable -- the
-    personas.yaml parses and its fields resolve to real files. (The
-    legacy loader retired with ADR 0003; the yaml shape
-    itself is the surviving contract.)"""
+    personas.yaml parses and each roster name has its prompt at
+    personas/<name>/prompt.md, where the journal and dismiss look."""
 
     def test_personas_yaml_loads_and_resolves_prompt(self, tmp_path: Path):
         import yaml as _yaml
@@ -2502,13 +2278,8 @@ class TestGeneratedConfigLoads:
         assert len(personas) == 1
         chief = personas[0]
         assert chief["name"] == "chief"
-        # cwd: .. resolves to the team root (not configs/)
-        assert (team_dir / "configs" / chief["cwd"]).resolve() == team_dir
-        # prompt_file resolves under personas_dir
-        prompt = (
-            team_dir / "configs" / data["personas_dir"]
-            / (chief["prompt_file"] + ".md")
-        ).resolve()
+        assert set(chief) == {"name", "description"}
+        prompt = team_dir / "personas" / chief["name"] / "prompt.md"
         assert prompt.exists()
         assert "You are chief, part of team tigers" in prompt.read_text()
 
@@ -2530,11 +2301,7 @@ class TestGeneratedConfigLoads:
         names = [p["name"] for p in data["personas"]]
         assert names == ["chief", "scout"]
         for p in data["personas"]:
-            f = (
-                team_dir / "configs" / data["personas_dir"]
-                / (p["prompt_file"] + ".md")
-            ).resolve()
-            assert f.exists()
+            assert (team_dir / "personas" / p["name"] / "prompt.md").exists()
 
 class TestExpectedClaudeProjectPath:
     """``expected_claude_project_path`` always returns a path, even when
@@ -2558,50 +2325,6 @@ class TestPromptOptionalText:
     def test_returns_stripped_input(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(builtins, "input", lambda _: "  hello  ")
         assert _prompt_optional_text("q") == "hello"
-
-
-class TestInjectAllowedUserIds:
-    """Rewrites the placeholder in a freshly-generated slack-bridge
-    fragment with a real YAML list of user IDs."""
-
-    _PLACEHOLDER = (
-        "allowed_user_ids: []  "
-        "# TODO: add at least one user ID before starting the bridge"
-    )
-
-    def test_writes_yaml_list_replacing_placeholder(self, tmp_path: Path):
-        frag = tmp_path / "slack-bridge.yaml"
-        frag.write_text(f"persona: ayako\n{self._PLACEHOLDER}\nstate_dir: /x\n")
-        _inject_allowed_user_ids(frag, "U0ABC, U0DEF, U0GHI")
-        content = frag.read_text()
-        assert "allowed_user_ids:\n  - U0ABC\n  - U0DEF\n  - U0GHI" in content
-        # Placeholder line gone.
-        assert self._PLACEHOLDER not in content
-
-    def test_empty_csv_is_no_op(self, tmp_path: Path):
-        frag = tmp_path / "slack-bridge.yaml"
-        original = f"persona: x\n{self._PLACEHOLDER}\n"
-        frag.write_text(original)
-        _inject_allowed_user_ids(frag, "   ,  ,")  # all blank
-        assert frag.read_text() == original
-
-    def test_no_placeholder_means_no_op(self, tmp_path: Path):
-        """If the fragment already has a populated allowlist, don't
-        touch it -- avoids stomping on user edits."""
-        frag = tmp_path / "slack-bridge.yaml"
-        original = "allowed_user_ids:\n  - U0EXISTING\n"
-        frag.write_text(original)
-        _inject_allowed_user_ids(frag, "U0NEW")
-        assert frag.read_text() == original
-
-    def test_strips_whitespace_around_each_id(self, tmp_path: Path):
-        frag = tmp_path / "slack-bridge.yaml"
-        frag.write_text(f"persona: x\n{self._PLACEHOLDER}\n")
-        _inject_allowed_user_ids(frag, "  U0A  ,U0B  ,  U0C")
-        content = frag.read_text()
-        assert "  - U0A\n" in content
-        assert "  - U0B\n" in content
-        assert "  - U0C\n" in content
 
 
 class TestAutoInitTigerMemory:
@@ -2667,314 +2390,6 @@ class TestAutoInitTigerMemory:
         assert "warning:" in capsys.readouterr().err
 
 
-class TestMainPromptsForUserIds:
-    """Interactive flow: when init creates a slack-bridge fragment, main
-    prompts for user IDs. ``--yes`` skips the prompt; empty input
-    leaves the placeholder; populated input rewrites the file."""
-
-    def test_yes_skips_prompt(self, tmp_path: Path):
-        """--yes mode never prompts -- fragment stays with empty list."""
-        rc = main([
-            "--dir", str(tmp_path),
-            "--persona", "ayako",
-            "--team", "shohoku",
-            "--yes",
-        ])
-        assert rc == 0
-        frag = tmp_path / "shohoku" / "configs" / "slack-bridge.yaml"
-        assert "allowed_user_ids: []" in frag.read_text()
-
-    def test_interactive_prompt_populates_fragment(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-    ):
-        """Without --yes, the prompt fires and populates the fragment.
-        Pre-create the index so multi-team auto-resolves to True when
-        slack=yes (no separate multi-team prompt fires)."""
-        (tmp_path / "slack-bridge.yaml").write_text("")
-        responses = iter([
-            "y",                     # slack .env? yes -> fragment will be made
-            "n",                     # memory? no
-            "",                      # default model vendor -> Enter = claude
-            "",                      # default model id -> skip
-            "",                      # team goal (optional) -> skip
-            "",                      # persona traits (optional) -> skip
-            "U0ABC,U0DEF",           # allowed_user_ids prompt
-        ])
-        monkeypatch.setattr(builtins, "input", lambda _: next(responses))
-        # Bypass tiger-memory init subprocess; we said no memory anyway.
-        with patch("tigerharness.init.subprocess.run"):
-            rc = main([
-                "--no-remote-control",
-                "--no-drive-timer",
-                "--dir", str(tmp_path),
-                "--persona", "ayako",
-                "--team", "shohoku",
-            ])
-        assert rc == 0
-        frag = tmp_path / "shohoku" / "configs" / "slack-bridge.yaml"
-        content = frag.read_text()
-        assert "  - U0ABC\n" in content
-        assert "  - U0DEF\n" in content
-        assert "allowed_user_ids: []" not in content
-
-    def test_interactive_prompt_empty_leaves_placeholder(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-    ):
-        (tmp_path / "slack-bridge.yaml").write_text("")
-        # Same order as above: slack -> memory -> goal -> traits -> user-IDs.
-        # slack y, memory n, vendor (Enter=claude), model, goal, traits, ids
-        responses = iter(["y", "n", "", "", "", "", ""])
-        monkeypatch.setattr(builtins, "input", lambda _: next(responses))
-        with patch("tigerharness.init.subprocess.run"):
-            rc = main([
-                "--no-remote-control",
-                "--no-drive-timer",
-                "--dir", str(tmp_path),
-                "--persona", "ayako",
-                "--team", "shohoku",
-            ])
-        assert rc == 0
-        frag = tmp_path / "shohoku" / "configs" / "slack-bridge.yaml"
-        assert "allowed_user_ids: []" in frag.read_text()
-
-
-class TestMultiTeamEnvTemplate:
-    """In multi-team mode, the generated .env has tokens only -- the
-    allowlist lives in the yaml fragment (single source of truth)."""
-
-    def test_multi_team_env_omits_allowed_user_ids(self, tmp_path: Path):
-        (tmp_path / "slack-bridge.yaml").write_text("")
-        rc = main([
-            "--dir", str(tmp_path),
-            "--persona", "ayako",
-            "--team", "shohoku",
-            "--yes",
-        ])
-        assert rc == 0
-        env = (tmp_path / "shohoku" / "configs" / ".env").read_text()
-        assert "SLACK_ALLOWED_USER_IDS" not in env
-        assert "ALLOWED_SLACK_USER_IDS" not in env  # legacy spelling gone too
-        assert "SLACK_APP_TOKEN" in env
-        assert "SLACK_BOT_TOKEN" in env
-
-    def test_no_index_env_keeps_allowed_user_ids(self, tmp_path: Path):
-        """--no-multi-team uses the no-index template, which bundles the
-        allowlist under its canonical name (`SLACK_ALLOWED_USER_IDS`)."""
-        rc = main([
-            "--dir", str(tmp_path),
-            "--persona", "ayako",
-            "--team", "shohoku",
-            "--yes", "--no-multi-team",
-        ])
-        assert rc == 0
-        env = (tmp_path / "shohoku" / "configs" / ".env").read_text()
-        assert "SLACK_ALLOWED_USER_IDS" in env
-        assert "ALLOWED_SLACK_USER_IDS" not in env  # legacy spelling gone
-
-    def test_multi_team_explicit_flag_works_without_yes(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-    ):
-        """`--multi-team` works without `--yes`; covers the elif branch
-        in main()."""
-        # slack n, memory n, vendor (Enter=claude), model, goal, traits, ids
-        responses = iter(["n", "n", "", "", "", "", ""])
-        monkeypatch.setattr(builtins, "input", lambda _: next(responses))
-        with patch("tigerharness.init.subprocess.run"):
-            rc = main([
-                "--no-remote-control",
-                "--no-drive-timer",
-                "--dir", str(tmp_path),
-                "--persona", "ayako",
-                "--team", "shohoku",
-                "--multi-team",
-            ])
-        assert rc == 0
-        assert (tmp_path / "slack-bridge.yaml").exists()
-
-    def test_yes_with_no_slack_skips_multi_team(self, tmp_path: Path):
-        """`--yes --no-slack`: --yes accepts defaults BUT only when
-        slack is on. With slack opted out, multi-team is gated off
-        (no index, no fragment)."""
-        rc = main([
-            "--dir", str(tmp_path),
-            "--persona", "ayako",
-            "--team", "shohoku",
-            "--yes", "--no-slack",
-        ])
-        assert rc == 0
-        assert not (tmp_path / "slack-bridge.yaml").exists()
-        assert not (tmp_path / "shohoku" / "configs" / "slack-bridge.yaml").exists()
-
-    def test_yes_with_explicit_multi_team_overrides_no_slack(self, tmp_path: Path):
-        """`--yes --no-slack --multi-team`: the explicit --multi-team
-        flag overrides the slack-gating. Advanced users can pre-create
-        the index before having Slack apps ready."""
-        rc = main([
-            "--dir", str(tmp_path),
-            "--persona", "ayako",
-            "--team", "shohoku",
-            "--yes", "--no-slack", "--multi-team",
-        ])
-        assert rc == 0
-        # Index gets created because --multi-team is explicit.
-        assert (tmp_path / "slack-bridge.yaml").exists()
-
-
-class TestInitMultiTeamGating:
-    """``init()`` only prompts for multi-team when Slack is on. With
-    Slack opted out, multi-team is deterministically False -- no prompt."""
-
-    def test_no_slack_means_no_prompt_for_multi_team(self, tmp_path: Path):
-        """Direct init() call, scripted, include_slack=False ->
-        include_multi_team auto-resolves to False without prompting."""
-        team_dir, persona, created = init(
-            persona="chief", team="tigers",
-            include_memory=False,
-            include_slack=False,
-            # include_multi_team intentionally omitted (None)
-            search_root=tmp_path,
-        )
-        # No index because slack-gated decision -> False
-        assert not (tmp_path / "slack-bridge.yaml").exists()
-        # No per-team fragment either.
-        assert not (team_dir / "configs" / "slack-bridge.yaml").exists()
-
-    def test_slack_on_index_exists_means_no_prompt(self, tmp_path: Path):
-        """If the index already exists, multi-team is implicit -- no
-        prompt even with include_multi_team=None and include_slack=True."""
-        (tmp_path / "slack-bridge.yaml").write_text("")
-        with patch("tigerharness.init.subprocess.run"):
-            team_dir, _, _ = init(
-                persona="chief", team="tigers",
-                include_memory=False,
-                include_slack=True,
-                # include_multi_team intentionally omitted
-                search_root=tmp_path,
-            )
-        # Index still there + fragment got auto-registered.
-        assert (tmp_path / "slack-bridge.yaml").exists()
-        assert (team_dir / "configs" / "slack-bridge.yaml").exists()
-
-    def test_explicit_multi_team_overrides_no_slack(self, tmp_path: Path):
-        """Caller passes include_multi_team=True with include_slack=False.
-        The explicit override wins -- the index gets created even
-        without slack."""
-        init(
-            persona="chief", team="tigers",
-            include_memory=False,
-            include_slack=False,
-            include_multi_team=True,
-            search_root=tmp_path,
-        )
-        assert (tmp_path / "slack-bridge.yaml").exists()
-
-    def test_no_multi_team_with_existing_index_does_not_register_lane(
-        self, tmp_path: Path,
-    ):
-        """Bug fix: if an index exists from a prior run, passing
-        --no-multi-team for THIS team must NOT register it as a lane.
-        Otherwise we get a half-state: single-tenant .env + memory
-        config, but the team appears in the multi-bridge index."""
-        # Pre-create the index (simulating an earlier multi-team setup).
-        (tmp_path / "slack-bridge.yaml").write_text(
-            "lanes:\n  - existing-team\n"
-        )
-        # Now add a team WITHOUT multi-team scaffolding.
-        with patch("tigerharness.init.subprocess.run"):
-            team_dir, _, _ = init(
-                persona="solo", team="loner",
-                include_memory=True,
-                include_slack=True,
-                include_multi_team=False,
-                search_root=tmp_path,
-            )
-        # No per-team fragment.
-        assert not (team_dir / "configs" / "slack-bridge.yaml").exists()
-        # Team NOT appended to the index.
-        idx = (tmp_path / "slack-bridge.yaml").read_text()
-        assert "  - loner\n" not in idx
-        # The pre-existing entry survives untouched.
-        assert "  - existing-team\n" in idx
-
-    def test_explicit_multi_team_without_slack_warns(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture,
-    ):
-        """--multi-team + --no-slack is unusual but allowed. We print
-        a warning to stderr so a typo doesn't leave the user confused."""
-        init(
-            persona="chief", team="tigers",
-            include_memory=False,
-            include_slack=False,
-            include_multi_team=True,
-            search_root=tmp_path,
-        )
-        err = capsys.readouterr().err
-        assert "warning:" in err
-        assert "Slack" in err
-
-    def test_index_exists_writes_memory_config_with_persona_filter(
-        self, tmp_path: Path,
-    ):
-        """Test gap from review: when the index pre-exists AND
-        include_slack=True AND include_multi_team=None (resolves to
-        True via auto-detect), the memory config gets the persona
-        filter and the slack_thread source. This is the path most
-        real users will hit when adding a 2nd persona to an
-        existing multi-team setup."""
-        # Pre-create the index.
-        (tmp_path / "slack-bridge.yaml").write_text("")
-        with patch("tigerharness.init.subprocess.run"):
-            team_dir, _, _ = init(
-                persona="ayako", team="shohoku",
-                include_memory=True,
-                include_slack=True,
-                # include_multi_team omitted -> auto-resolved by init
-                search_root=tmp_path,
-            )
-        mem = (team_dir / "memories" / "ayako" / "tiger-memory.config.yaml").read_text()
-        assert "persona: ayako" in mem
-        assert "kind: slack_thread" in mem
-        assert "threads_json:" in mem
-
-
-    def test_interrupted_user_ids_prompt_leaves_placeholder(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-    ):
-        """If the user Ctrl-C's the user-IDs prompt, treat it as 'skip
-        for now' rather than aborting the whole init."""
-        # Pre-create the index so we go straight to multi-team mode.
-        (tmp_path / "slack-bridge.yaml").write_text("")
-        responses = [
-            "y",     # slack .env prompt -> yes (so fragment gets made)
-            "n",     # memory prompt -> skip
-            "",      # default model vendor -> Enter = claude
-            "",      # default model id -> skip
-            "",      # team goal (optional) -> skip
-            "",      # persona traits (optional) -> skip
-        ]
-        idx = iter(responses)
-
-        def _input(_prompt):
-            try:
-                return next(idx)
-            except StopIteration:
-                # We've exhausted scripted responses -- the next call
-                # is the user-IDs prompt. Simulate Ctrl-C.
-                raise KeyboardInterrupt
-
-        monkeypatch.setattr(builtins, "input", _input)
-        with patch("tigerharness.init.subprocess.run"):
-            rc = main([
-                "--dir", str(tmp_path),
-                "--persona", "ayako",
-                "--team", "shohoku",
-            ])
-        # init succeeded; fragment still has the placeholder.
-        assert rc == 0
-        frag = tmp_path / "shohoku" / "configs" / "slack-bridge.yaml"
-        assert "allowed_user_ids: []" in frag.read_text()
-
-
 # ---------------------------------------------------------------------------
 # Space-containing names (init side)
 # ---------------------------------------------------------------------------
@@ -2988,7 +2403,7 @@ class TestSlackOptionalAndInitExtras:
         rc = main([
             "--dir", str(tmp_path),
             "--persona", "chief", "--team", "tigers",
-            "--no-slack", "--no-memory", "--no-multi-team", "--yes",
+            "--no-slack", "--no-memory", "--yes",
         ])
         assert rc == 0
         team = tmp_path / "tigers"
@@ -3014,7 +2429,6 @@ class TestSlackOptionalAndInitExtras:
             "--no-drive-timer",
             "--dir", str(tmp_path),
             "--persona", "chief", "--team", "tigers",
-            "--no-multi-team",
         ])
         assert rc == 0
         team = tmp_path / "tigers"
@@ -3029,7 +2443,7 @@ class TestSlackOptionalAndInitExtras:
         rc = main([
             "--dir", str(tmp_path),
             "--persona", "chief", "--team", "tigers",
-            "--no-slack", "--no-memory", "--no-multi-team", "--yes",
+            "--no-slack", "--no-memory", "--yes",
         ])
         assert rc == 0
         assert "Slack skipped" not in capsys.readouterr().out
@@ -3038,24 +2452,36 @@ class TestSlackOptionalAndInitExtras:
         self, tmp_path: Path, capsys,
     ):
         """The just-created .env gets the step-by-step app/token
-        walkthrough, not a bare 'fill it in'."""
+        walkthrough, not a bare 'fill it in'. Notify only sends, so the
+        walkthrough asks for the bot token and three bot scopes: no
+        Socket Mode, no app-level token, no read scopes (phase 5)."""
         rc = main([
             "--dir", str(tmp_path),
             "--persona", "chief", "--team", "tigers",
-            "--no-memory", "--no-multi-team", "--yes",
+            "--no-memory", "--yes",
         ])
         assert rc == 0
         out = capsys.readouterr().out
         assert "Slack setup walkthrough" in out
-        assert "xapp-" in out
         assert "xoxb-" in out
         assert "api.slack.com/apps" in out
+        assert "`chat:write`, `im:write`, `files:write`" in out
+        for gone in ("xapp-", "Socket Mode", "SLACK_APP_TOKEN",
+                     "connections:write", "im:history", "im:read",
+                     "files:read"):
+            assert gone not in out, gone
+        env = (tmp_path / "tigers" / "configs" / ".env").read_text()
+        assert "SLACK_BOT_TOKEN=" in env
+        assert "SLACK_ALLOWED_USER_IDS=" in env
+        assert "SLACK_APP_TOKEN" not in env
+        assert not (tmp_path / "tigers" / "configs" / "slack-bridge.yaml").exists()
+        assert not (tmp_path / "slack-bridge.yaml").exists()
 
     def test_goal_flag_seeds_charter_mission(self, tmp_path: Path):
         rc = main([
             "--dir", str(tmp_path),
             "--persona", "chief", "--team", "tigers",
-            "--no-slack", "--no-memory", "--no-multi-team", "--yes",
+            "--no-slack", "--no-memory", "--yes",
             "--goal", "Ship the v1 data pipeline by August.",
         ])
         assert rc == 0
@@ -3070,7 +2496,7 @@ class TestSlackOptionalAndInitExtras:
         rc = main([
             "--dir", str(tmp_path),
             "--persona", "chief", "--team", "tigers",
-            "--no-slack", "--no-memory", "--no-multi-team", "--yes",
+            "--no-slack", "--no-memory", "--yes",
             "--traits", "Stoic, dry humor, allergic to scope creep.",
         ])
         assert rc == 0
@@ -3085,7 +2511,7 @@ class TestSlackOptionalAndInitExtras:
         rc = main([
             "--dir", str(tmp_path),
             "--persona", "chief", "--team", "tigers",
-            "--no-slack", "--no-memory", "--no-multi-team", "--yes",
+            "--no-slack", "--no-memory", "--yes",
         ])
         assert rc == 0
         prompt = (
@@ -3104,7 +2530,7 @@ class TestSlackOptionalAndInitExtras:
         rc = main([
             "--dir", str(tmp_path),
             "--persona", "chief", "--team", "tigers",
-            "--no-slack", "--no-memory", "--no-multi-team", "--yes",
+            "--no-slack", "--no-memory", "--yes",
         ])
         assert rc == 0
 
@@ -3134,7 +2560,7 @@ class TestSpacedNames:
             "--no-drive-timer",
             "--dir", str(tmp_path),
             "--team", "tigers",
-            "--no-memory", "--no-slack", "--no-multi-team",
+            "--no-memory", "--no-slack",
             "--vendor", "claude", "--model", "",
         ])
         assert rc == 0
@@ -3150,7 +2576,6 @@ class TestSpacedNames:
         # entry is appended -- so it is not asserted here.)
         entry = cfg["personas"][0]
         assert entry["name"] == "Chuan Ying"
-        assert entry["prompt_file"] == "Chuan Ying/prompt"
         # Copy-paste shell snippets must quote the spaced name.
         out = capsys.readouterr().out
         assert "--persona 'Chuan Ying'" in out
@@ -3162,7 +2587,7 @@ class TestSpacedNames:
             "--dir", str(tmp_path),
             "--persona", "ayako",
             "--team", "Tiger Team",
-            "--no-memory", "--no-slack", "--no-multi-team", "--yes",
+            "--no-memory", "--no-slack", "--yes",
         ])
         assert rc == 0
         assert (
@@ -3183,7 +2608,7 @@ class TestSpacedNames:
             "--dir", str(tmp_path),
             "--persona", "ayako",
             "--team-dir", str(team_dir),
-            "--no-memory", "--no-slack", "--no-multi-team", "--yes",
+            "--no-memory", "--no-slack", "--yes",
         ])
         assert rc == 0
         assert (team_dir / "personas" / "ayako" / "prompt.md").exists()
@@ -3197,7 +2622,7 @@ class TestSpacedNames:
             "--dir", str(tmp_path),
             "--persona", "ayako",
             "--team-dir", str(team_dir),
-            "--no-memory", "--no-slack", "--no-multi-team", "--yes",
+            "--no-memory", "--no-slack", "--yes",
         ])
         assert rc != 0
         assert "invalid team name" in capsys.readouterr().err
@@ -3214,7 +2639,7 @@ class TestSpacedNames:
             "--dir", str(tmp_path),
             "--persona", "chief",
             "--team", "tigers",
-            "--no-memory", "--no-slack", "--no-multi-team", "--yes",
+            "--no-memory", "--no-slack", "--yes",
         ])
         assert rc == 0
         out = capsys.readouterr().out
@@ -3312,7 +2737,7 @@ class TestTeamVendorBlock:
         monkeypatch.setattr(builtins, "input", _input)
         rc = main([
             "--dir", str(tmp_path), "--team", "tigers", "--persona", "chief",
-            "--no-slack", "--no-memory", "--no-multi-team",
+            "--no-slack", "--no-memory",
         ])
         assert rc == 0
         text = (tmp_path / "tigers" / "configs" / "personas.yaml").read_text()
@@ -3327,7 +2752,7 @@ class TestTeamVendorBlock:
         monkeypatch.setattr(builtins, "input", lambda _: next(answers))
         rc = main([
             "--dir", str(tmp_path), "--team", "tigers", "--persona", "scout",
-            "--no-slack", "--no-memory", "--no-multi-team",
+            "--no-slack", "--no-memory",
         ])
         assert rc == 0
         text = (team / "configs" / "personas.yaml").read_text()
@@ -3818,3 +3243,118 @@ class TestRefreshLeftovers:
             "note: journal/deferred/ holds 2 entries; the inbox is retired "
             "and no drive reads it. Make each a task (`tigerharness journal "
             "new`), then delete it."]
+
+
+class TestRefreshBridgeLeftovers:
+    """Phase 5: ``init --refresh`` names what the retired inbound Slack
+    bridge left -- its lane file, the root's index and env file, its
+    ``.env`` keys, and any unit still serving the root -- and changes none
+    of it."""
+
+    def _team(self, tmp_path: Path, capsys) -> Path:
+        assert main(["--dir", str(tmp_path), "--persona", "chief",
+                     "--team", "tigers", "--yes"]) == 0
+        capsys.readouterr()
+        return tmp_path / "tigers"
+
+    def _unit(self, unit_dir: Path, name: str, env_file: Path) -> Path:
+        unit_dir.mkdir(parents=True, exist_ok=True)
+        unit = unit_dir / name
+        unit.write_text(
+            "[Service]\nExecStart=/venv/bin/python -m tigerharness.slack_bridge\n"
+            f"EnvironmentFile={env_file}\n", encoding="utf-8")
+        return unit
+
+    def test_every_bridge_leftover_is_named_and_kept(
+        self, tmp_path: Path, capsys, sandbox_systemd_user,
+    ):
+        from tigerharness import remote_control
+        team = self._team(tmp_path, capsys)
+        fragment = team / "configs" / "slack-bridge.yaml"
+        fragment.write_text("allowed_user_ids:\n  - U0CEO\n")
+        (tmp_path / "slack-bridge.yaml").write_text("lanes:\n  - tigers\n")
+        multi_env = tmp_path / "multi-bridge.env"
+        multi_env.write_text("SLACK_BOT_TOKEN=xoxb-x\n")
+        env = team / "configs" / ".env"
+        env.write_text("SLACK_BOT_TOKEN=xoxb-secret\n"
+                       "SLACK_APP_TOKEN=xapp-secret\n"
+                       "export SLACK_NOTIFY_CHANNEL=C0OPS\n"
+                       "TIGER_MEMORY_CLI=/bin/tm\n"
+                       "SLACK_APP_TOKEN=xapp-again\n", encoding="utf-8")
+        unit_dir = remote_control.default_unit_dir()
+        mine = self._unit(unit_dir, "slack-bridge-root-aa.service", multi_env)
+        theirs = self._unit(unit_dir, "slack-bridge-other-bb.service",
+                            tmp_path.parent / "elsewhere" / "multi-bridge.env")
+        before = {p: p.read_bytes() for p in (fragment, env, multi_env, mine)}
+        assert main(["--dir", str(tmp_path), "--refresh"]) == 0
+        out = capsys.readouterr().out
+        assert "note: configs/slack-bridge.yaml is the retired Slack bridge's lane file" in out
+        assert f"note: {tmp_path / 'slack-bridge.yaml'} is the retired Slack bridge's lane index" in out
+        assert f"note: {multi_env} is the retired Slack bridge's environment file" in out
+        assert ("note: configs/.env still sets SLACK_APP_TOKEN, "
+                "SLACK_NOTIFY_CHANNEL, TIGER_MEMORY_CLI; only the retired "
+                "Slack bridge read them. Delete those lines. Revoke the "
+                "app-level token in Slack too.") in out
+        assert f"note: {mine} runs the retired Slack bridge for {tmp_path}" in out
+        assert theirs.name not in out
+        assert "xapp" not in out and "C0OPS" not in out and "/bin/tm" not in out
+        assert "docs/migrating-to-1.0.md" in out
+        assert {p: p.read_bytes() for p in before} == before
+        assert theirs.exists()
+        assert not [c for c in sandbox_systemd_user
+                    if "slack-bridge" in " ".join(c)]
+
+    def test_a_unit_owned_through_its_bridges_config_is_named(
+        self, tmp_path: Path,
+    ):
+        """An env file parked outside the root still ties the unit to it
+        when the bridges-config it names lives inside (dismiss's rule)."""
+        from tigerharness.init import leftover_notes
+        root = tmp_path / "root"
+        team = root / "tigers"
+        (team / "configs").mkdir(parents=True)
+        parked = tmp_path / "parked.env"
+        parked.write_text(
+            f"TIGERHARNESS_BRIDGES_CONFIG={root / 'slack-bridge.yaml'}\n")
+        home = tmp_path / "home"
+        unit = self._unit(home / ".config" / "systemd" / "user",
+                          "slack-bridge-root-cc.service", parked)
+        notes = leftover_notes(team, home=home)
+        assert notes == [f"note: {unit} runs the retired Slack bridge for "
+                         f"{root}, which this tigerharness no longer has. "
+                         f"Stop, disable and remove it (docs/migrating-to-1.0.md "
+                         f"in the tigerharness repo)."]
+
+    def test_unreadable_units_are_no_note(self, tmp_path: Path, monkeypatch):
+        from tigerharness import dismiss
+        from tigerharness.init import leftover_notes
+        team = tmp_path / "root" / "tigers"
+        (team / "configs").mkdir(parents=True)
+        unit_dir = tmp_path / "home" / ".config" / "systemd" / "user"
+        self._unit(unit_dir, "slack-bridge-x.service", tmp_path / "root" / "e")
+
+        def _denied(path):
+            raise PermissionError(13, "denied")
+
+        monkeypatch.setattr(dismiss, "_read_env_files_from_unit", _denied)
+        assert leftover_notes(team, home=tmp_path / "home") == []
+
+        def _no_listing(self, pattern):
+            raise PermissionError(13, "denied")
+
+        monkeypatch.setattr(Path, "glob", _no_listing)
+        assert dismiss.bridge_units_of_root(tmp_path, unit_dir) == []
+
+    def test_no_app_token_no_revoke_advice(self, tmp_path: Path):
+        from tigerharness.init import leftover_notes
+        team = tmp_path / "root" / "tigers"
+        (team / "configs").mkdir(parents=True)
+        (team / "configs" / ".env").write_text("SLACK_NOTIFY_CHANNEL=C0\n")
+        assert leftover_notes(team, home=tmp_path / "home") == [
+            "note: configs/.env still sets SLACK_NOTIFY_CHANNEL; only the "
+            "retired Slack bridge read them. Delete those lines."]
+
+    def test_a_clean_team_and_root_have_none(self, tmp_path: Path, capsys):
+        from tigerharness.init import leftover_notes
+        team = self._team(tmp_path, capsys)
+        assert leftover_notes(team) == []

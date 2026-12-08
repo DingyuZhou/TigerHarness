@@ -39,7 +39,7 @@ def _service() -> Path:
 
 def _argv(tmp_path: Path, *extra: str) -> list[str]:
     return ["--dir", str(tmp_path), "--team", "tigers", "--persona", "chief",
-            "--no-slack", "--no-memory", "--no-multi-team",
+            "--no-slack", "--no-memory",
             "--no-remote-control", *extra]
 
 
