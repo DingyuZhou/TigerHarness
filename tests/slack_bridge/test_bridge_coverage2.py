@@ -362,7 +362,8 @@ class TestFirstTurnBootstrapInjection:
         assert "more than one working session" in prompt
         assert "spans several files" in prompt
         assert "another persona's hands" in prompt
-        assert "journal defer" in prompt
+        assert "journal new" in prompt
+        assert "journal defer" not in prompt  # removed by ADR 0014
 
     @pytest.mark.asyncio
     async def test_resumed_session_gets_no_injection(self, tmp_path):

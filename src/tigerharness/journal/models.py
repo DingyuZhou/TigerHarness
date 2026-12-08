@@ -172,8 +172,9 @@ class Status:
     autonomy: str = "ask"
     # Set iff this task was materialized from a schedule definition
     # (T8): the definition id and the due timestamp it satisfied.
-    # Both kinds; suppressed from JSON when absent. schedule_due is
-    # what makes crash recovery's duplicate-detection exact.
+    # Both kinds; suppressed from JSON when absent. Nothing sets them
+    # since ADR 0014 removed schedules; they stay so status.json files
+    # written by a scheduled task still load and round-trip.
     schedule_def: str | None = None
     schedule_due: str | None = None
     # Workflow-only sub-state. Defaults are neutral so a task-mode
@@ -183,9 +184,9 @@ class Status:
     compile_pending: bool = False
     compile_phase: CompilePhase | None = None
     # Provenance (2026-06 multiroot fix): the journal root this task
-    # was scaffolded INTO, recorded at write time by every scheduling
-    # path (new / schedule / defer-materialize). Lets the sweep detect
-    # a task sitting in a journal it was never meant for (the
+    # was scaffolded INTO, recorded at write time by ``journal new``
+    # (and, before ADR 0014, by schedule / defer-materialize). Lets the
+    # sweep detect a task sitting in a journal it was never meant for (the
     # misplaced-task class). Optional: statuses written before the
     # field exist report "provenance unknown" -- never guessed.
     # Suppressed from JSON when None (both kinds).

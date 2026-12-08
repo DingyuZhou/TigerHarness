@@ -24,7 +24,8 @@ plain `claude -p` subprocess (a persona may run on `codex exec` instead —
 | Run a multi-persona **workflow** (compile + graph walk) | [journal-workflow-mode.md](journal-workflow-mode.md) |
 | Know how a crashed/idle task resumes | [journal-instant-resume.md](journal-instant-resume.md) |
 | Park a task on an Operator question instead of blocking the drive | [journal-operator-questions.md](journal-operator-questions.md) |
-| Schedule from Slack **cheaply**, or understand rails/billing + `status.json` | [subscription-backend.md](subscription-backend.md) |
+| Understand rails/billing + `status.json` | [subscription-backend.md](subscription-backend.md) |
+| Queue a big ask from Slack (`journal new --kind task`; the deferred inbox and recurring schedules were removed) | [journal.md](journal.md#configuration), [adr/0014](adr/0014-slim-harness-for-a-strong-model.md) |
 | Understand per-persona memory from journal work (the worklog rail) | [per-persona-journal-memory.md](per-persona-journal-memory.md) |
 | Set up / operate the Slack bridge (1..N lanes) | [slack-bridge.md](slack-bridge.md) |
 | See mid-flight progress for a long Slack turn in an ops-log channel | [slack-bridge.md](slack-bridge.md#turn-progress-heartbeats-ops-log) |
@@ -65,9 +66,8 @@ plain `claude -p` subprocess (a persona may run on `codex exec` instead —
   app (Claude Code or Codex, per persona), billing a monthly subscription instead of token-metered API. The
   legacy API-billed runners were removed ([adr/0003](adr/0003-remove-legacy-runners.md)).
 - **Journal.** Scaffolds single-persona tasks (`kind=task`) and multi-persona
-  workflows (`kind=workflow`) from team playbooks; **21 CLI verbs** cover the
-  lifecycle (incl. the `defer`/`materialize` deferred-inbox pair and
-  team-pinned, provenance-stamped scheduling). Workflows compile in-session
+  workflows (`kind=workflow`) from team playbooks; **18 CLI verbs** cover the
+  lifecycle (incl. team-pinned, provenance-stamped scheduling). Workflows compile in-session
   via a drafter/two-critic loop over mechanical Tier-1 validators, then walk
   step by step through gates that enforce order, require a per-step work note,
   and stamp each note with its persona. A heartbeat lease classifies tasks

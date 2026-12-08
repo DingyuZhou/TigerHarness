@@ -243,30 +243,15 @@ def test_per_persona_memory_gates_documented():
     assert "the ticket" in text.lower()
 
 
-def test_materialize_is_not_a_turn_end_callout_present():
-    """The deferred/materialize seam must explicitly say it is NOT a
-    turn-end (the cascade-after-materialize fix). Regression-lock the
-    load-bearing phrasing so a future edit can't silently re-open the
-    "stop at the materialize seam" defect."""
-    import pathlib
-    import tigerharness.init as _init
-
-    skill = (
-        pathlib.Path(_init.__file__).parent
-        / "_bundled_skills" / "drive-journal" / "SKILL.md"
-    ).read_text(encoding="utf-8")
-    for text in (OPERATING_MD, skill):
-        low = text.lower()
-        assert "materialize" in low
-        # the no-stop callout, phrased either way
-        assert "not a turn-end" in low or "not a turn end" in low
-        assert "do not stop" in low or "do NOT stop".lower() in low
-
-
 #: CLI surface ADR 0014 removed. argparse rejects every one of these, so a
 #: contract or bundled skill that still taught one would send a drive into
 #: a usage error (exit 2) the moment it followed the text.
-_RETIRED_CLI = ("--any-lane",)
+_RETIRED_CLI = (
+    "--any-lane",
+    "journal defer",
+    "journal materialize",
+    "journal schedule",
+)
 
 
 @pytest.mark.parametrize("needle", _RETIRED_CLI)

@@ -584,9 +584,10 @@ class SlackNotifier:
 
 def resolve_task_origin(task_id: str) -> tuple[str, str]:
     """Read ``(thread_ts, channel)`` from a journal task's
-    ``deferred_origin.json`` sidecar (archived into the task dir by
-    ``journal materialize``). Looks in ``active/`` then ``done/`` then
-    ``needs_input/`` under the resolved journal root.
+    ``deferred_origin.json`` sidecar. Looks in ``active/`` then ``done/``
+    then ``needs_input/`` under the resolved journal root. Only the
+    retired ``journal materialize`` wrote the sidecar (ADR 0014 removed
+    it), so this serves tasks materialized before the upgrade.
 
     Fallback contract (the wrong-thread fix's safety net): a missing or
     corrupt sidecar, or one without a ``thread_ts``, logs a WARNING and

@@ -110,9 +110,6 @@ class SweepResult:
     blocked: list[Status] = field(default_factory=list)
     needs_input: list[Status] = field(default_factory=list)
     malformed: list[MalformedEntry] = field(default_factory=list)
-    # T8 scheduler counts (populated before classification).
-    schedule_materialized: list[str] = field(default_factory=list)
-    schedule_malformed: list[str] = field(default_factory=list)
     # Provenance check (2026-06 multiroot fix): tasks whose recorded
     # ``journal_root`` doesn't match the root they sit in -- a task
     # living in a journal it was never scheduled into. Tuples of
@@ -164,14 +161,6 @@ class SweepResult:
             parts.append(f"archived {len(self.archived)} done")
         if self.malformed:
             parts.append(f"{len(self.malformed)} malformed")
-        if self.schedule_materialized:
-            parts.append(
-                f"materialized {len(self.schedule_materialized)} scheduled"
-            )
-        if self.schedule_malformed:
-            parts.append(
-                f"{len(self.schedule_malformed)} malformed-definitions"
-            )
         return "Journal: " + ", ".join(parts) + "."
 
 
@@ -234,9 +223,8 @@ def sweep(
 ) -> SweepResult:
     """Run one sweep over ``paths.active`` and return the classification.
 
-    ``read_only=True`` classifies without writing anything: no schedule
-    definition is materialized and a ``done`` task is skipped, not
-    archived (it is not actionable either way). ``journal due`` uses it,
+    ``read_only=True`` classifies without writing anything: a ``done``
+    task is skipped, not archived (it is not actionable either way). ``journal due`` uses it,
     because it runs every few minutes from a systemd timer and must stay
     a pure check.
 
@@ -255,18 +243,6 @@ def sweep(
     ts_now = now or _utcnow_iso()
 
     result = SweepResult()
-
-    # T8: materialize due schedule definitions FIRST, so a task born
-    # from a schedule shows up in this very sweep's pending list (the
-    # drive that triggered it can claim it immediately). The
-    # materializer never raises -- the sweep is the drive's front door.
-    if not read_only:
-        from tigerharness.journal.schedule import materialize_due
-        mat = materialize_due(
-            paths, now=ts_now, stuck_timeout_sec=timeout,
-        )
-        result.schedule_materialized = mat.materialized
-        result.schedule_malformed = mat.malformed
 
     for task_id in paths.list_active_ids():
         status_path = paths.status_json(task_id)

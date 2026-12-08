@@ -47,8 +47,9 @@ import pytest
 #: Unscrubbed, a dev shell that exported an ops channel makes the
 #: progress-is-inert tests pass for the wrong reason.
 #: ``TIGERHARNESS_SLACK_CHANNEL`` joins them because it is THREAD_TS's
-#: turn-scoped twin: ``journal/cli.py`` reads it from ``os.environ`` to
-#: decide where a release notice posts.
+#: turn-scoped twin, exported by the bridge on every turn. Nothing in
+#: ``src/`` reads it since ``journal defer`` went (ADR 0014); it stays
+#: scrubbed so a dev shell's value cannot leak into the bridge env tests.
 BRIDGE_ENV_VARS = (
     "TIGERHARNESS_SLACK_THREAD_TS",
     "TIGERHARNESS_SLACK_CHANNEL",
@@ -234,7 +235,6 @@ NOT_ENV_VAR_LITERALS = {
     "DONE_AT": "doctor table column header (tiger_memory/inspect_tools.py)",
     "MUST_REMEMBER": "doctor table column header (tiger_memory/inspect_tools.py)",
     "PARSE_ERROR": "Literal discriminator on a trailer parse result",
-    "POST_WRITE": "schedule.py CAS hook phase label",
 }
 
 #: Scrubbed names that do **not** appear in the package source, kept on

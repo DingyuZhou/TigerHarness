@@ -473,9 +473,8 @@ class TestWithThreadEnv:
         assert cfg.extra["env"] == {"FOO": "bar"}
 
     def test_channel_rides_along_when_known(self):
-        """The origin channel feeds `journal defer`'s sidecar so a later
-        notify --task threads back to the right channel (the
-        wrong-thread fix's bridge-side leg)."""
+        """The turn's channel rides along in the session env next to its
+        thread_ts. (`journal defer` read it once; ADR 0014 removed it.)"""
         from tigerharness.slack_bridge.bridge import _with_thread_env
         cfg = AgentConfig(name="x")
         out = _with_thread_env(cfg, "123.456", "D0B4L5V7RFG")

@@ -1,6 +1,6 @@
 ---
 name: journal-new
-description: Scaffold a new journal task -- either kind=task (single persona from a PRD) or kind=workflow (multi-persona compiled from a team playbook). Use when the user asks to "create a task", "start a journal entry", "scaffold a PRD as a journal task", "compile a workflow", "scaffold a workflow run from a playbook", or hands over a markdown brief they want tracked in the file-based subscription backend. ALSO use when an ask arriving in chat is too big for the turn it arrived in -- more than one working session, several files, or another persona's hands -- because that ask belongs in the queue, not inline. Wraps `tigerharness journal new ...` and `tigerharness journal defer ...`.
+description: Scaffold a new journal task -- either kind=task (single persona from a PRD) or kind=workflow (multi-persona compiled from a team playbook). Use when the user asks to "create a task", "start a journal entry", "scaffold a PRD as a journal task", "compile a workflow", "scaffold a workflow run from a playbook", or hands over a markdown brief they want tracked in the file-based subscription backend. ALSO use when an ask arriving in chat is too big for the turn it arrived in -- more than one working session, several files, or another persona's hands -- because that ask belongs in the queue, not inline. Wraps `tigerharness journal new ...`.
 ---
 
 # journal-new
@@ -26,53 +26,45 @@ resume. So apply this test to every ask before starting it:
 
 > If the ask needs more than one working session, spans several
 > files, or needs another persona's hands, do not start it inline --
-> `journal defer` it and say so in one line.
+> queue it with `journal new` and say so in one line.
 
 Any ONE of the three is enough. You are not being asked to judge
 importance or difficulty, only *shape*: a big ask deferred is still
 answered, just by a session with room to do it properly.
 
-Deferring is no longer a promise someone will notice. A team with a
-drive timer (`tigerharness drive-timer`) picks the entry up at its next
-check, within minutes -- so `defer` *is* the trigger, not a note asking
-for one. Say which it was in your one line, e.g. "Deferred as
+Queueing is no longer a promise someone will notice. A team with a
+drive timer (`tigerharness drive-timer`) picks the task up at its next
+check, within minutes -- so `journal new` *is* the trigger, not a note
+asking for one. Say which it was in your one line, e.g. "Queued as
 `20260812-1030-refactor-x` -- too big for a chat turn."
 
 ## Slack-triggered? Stay lean
 
 When triggered from Slack to schedule a journal task, keep the thread
 lean: a chat turn is for capturing the ask, not for doing it -- the
-deferred inbox gives the request durable tracking with minimum
-ceremony, and the scaffold + preflight + compile all have a better
-home inside a drive. So do the minimum -- which since the deferred
-inbox landed means **don't even scaffold**.
+journal gives the request durable tracking with minimum ceremony, and
+the real work has a better home inside a drive. So do the minimum:
 
 1. Collect the Operator's message VERBATIM (the whole conversation
-   that defines the ask) plus a short title and the team name --
-   nothing else.
-2. Run exactly ONE command, the defer verb:
+   that defines the ask) plus a short title and the owning persona
+   (omit it to use the team's `default_persona`) -- nothing else.
+2. Write a short PRD file: one line of ask, then the mandatory
+   "Operator's original message (verbatim)" section (below). Then run
+   exactly ONE command, from the team root:
 
-   tigerharness journal defer --title "..." --team <Team> \
-       --payload-file <verbatim.md> [--thread-ts <ts>] [--requester <who>]
+   tigerharness journal new --kind task --prd <prd.md> \
+       --title "..." [--persona <Name>]
 
-   (or pipe the verbatim text on stdin). It copies the conversation
-   into the team journal's `deferred/` inbox -- no playbook read, no
-   validation beyond team pinning, no LLM, strictly cheaper than
-   `journal new`. The scaffold + persona preflight + compile all
-   happen later, inside `drive-journal` on the subscription rail
-   (`journal materialize` -- the driver runs it, not you).
-3. Reply with the deferred id — one short message.
+   No playbook read, no LLM. The work itself happens later, inside
+   `drive-journal`.
+3. Reply with the task id — one short message.
 4. STOP.
 
-`journal new` directly from Slack is still allowed when the Operator
-explicitly asks for an immediate scaffold, but the defer verb is the
-default — it is the cheapest possible Slack-side path.
-
 Forbidden on this rail: repo exploration, file reads beyond this
-skill's own needs, design work, claiming, driving, compile turns,
-materializing. (Memory sweeps are no longer on this list: the
-`sweep-memory` skill's Slack-bootstrap flow -- notify-first, split
-gate -- governs them, and a Slack session runs it when triggered.)
+skill's own needs, design work, claiming, driving, compile turns.
+(Memory sweeps are no longer on this list: the `sweep-memory` skill's
+Slack-bootstrap flow -- notify-first, split gate -- governs them, and a
+Slack session runs it when triggered.)
 All real journal work happens later via `drive-journal` -- in an
 interactive session, a Slack session asked to drive, or the team's drive
 timer. Scheduling lean is the rule whenever scheduling is all that was
@@ -130,9 +122,8 @@ Reading notes (clarifying nicknames, typos, or term mappings) may
 follow the quote, clearly marked as interpretation -- never edit the
 quote itself.
 
-**When there is no Operator message** (self-initiated follow-up, a
-scheduled/recurring task, or a task derived from another task's
-artifacts), the section still appears, stating that explicitly so its
+**When there is no Operator message** (self-initiated follow-up, or a
+task derived from another task's artifacts), the section still appears, stating that explicitly so its
 absence is informative rather than ambiguous:
 
 ```markdown
@@ -140,7 +131,7 @@ absence is informative rather than ambiguous:
 
 None -- this task was not initiated by a direct Operator message.
 Origin: <e.g. "follow-up drafted in task <id>'s artifacts" /
-"scheduled self-diagnosis run" / "scaffolded by <persona> under
+"self-diagnosis run" / "scaffolded by <persona> under
 standing authorization <where>">.
 ```
 

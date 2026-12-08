@@ -579,8 +579,8 @@ class SlackBridge:
                         "test to the ask itself: if it needs more than one "
                         "working session, spans several files, or needs "
                         "another persona's hands, do not start it inline "
-                        "-- `tigerharness journal defer` it (see the "
-                        "journal-new skill) and say so in one line."
+                        "-- queue it with `tigerharness journal new` (see "
+                        "the journal-new skill) and say so in one line."
                     )
                 log.info(
                     "thread=%s persona=%s dispatch (resume=%s, chars=%d, files=%d)",
@@ -1179,9 +1179,9 @@ def _with_thread_env(
     concurrent turns stay independent.
 
     When *channel* is known it rides along as
-    ``TIGERHARNESS_SLACK_CHANNEL``: ``journal defer`` records it in the
-    sidecar so a later completion notify can thread back to the origin
-    channel, not just the origin thread_ts."""
+    ``TIGERHARNESS_SLACK_CHANNEL``, the turn's own channel, for the
+    session to use. Nothing in the harness reads it since ``journal
+    defer`` went (ADR 0014)."""
     existing_env = config.extra.get("env") or {}
     env = {**existing_env, "TIGERHARNESS_SLACK_THREAD_TS": thread_ts}
     if channel:

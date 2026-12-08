@@ -58,6 +58,9 @@ log = logging.getLogger("tigerharness.journal.scaffold")
 # (matching neither current nor a prior ship) is left untouched. **When
 # you change OPERATING_MD, append the OLD rendered content's sha256 here.**
 _PRIOR_OPERATING_HASHES = {
+    # 2026-12-08 (36b1b5e, phase 4 C4): lanes gone, before C5 removed
+    # step 2d (materialize the deferred inbox).
+    "1b079a4247e01a7d6cd486dae921249157bf645addaac0d132f001d85d7a26b4",
     # 2026-12-08 (c043ace, phase 4 C2): the billing-guard render, before
     # C4 removed the drive-lane rules (claim exit 3, --any-lane, handoff).
     "63d03720a856f95d774e0e8944214a92b8e93d333b87128494524680f627e52a",
@@ -150,7 +153,7 @@ _PRIOR_OPERATING_HASHES = {
 # value into _PRIOR_OPERATING_HASHES and roll it. It also gives every future
 # prior a provenance the suite itself pinned while that template was live.
 _CURRENT_OPERATING_HASH = (
-    "1b079a4247e01a7d6cd486dae921249157bf645addaac0d132f001d85d7a26b4"
+    "f707245adf11b3831cbc87275b25680ba542bb67c24d18ae1805387822b4528a"
 )
 
 
@@ -292,8 +295,6 @@ def new_task(
     max_sessions: int = 3,
     early_exit: bool = False,
     autonomy: str = "ask",
-    schedule_def: str | None = None,
-    schedule_due: str | None = None,
     slug: str | None = None,
 ) -> ScaffoldResult:
     """Create a new task in ``paths.active``. Returns ``ScaffoldResult``.
@@ -349,8 +350,6 @@ def new_task(
             max_sessions=max_sessions,
             early_exit=early_exit,
             autonomy=autonomy,
-            schedule_def=schedule_def,
-            schedule_due=schedule_due,
             journal_root=str(paths.root.resolve()),
         )
     except JournalModelError as exc:
@@ -791,8 +790,6 @@ def new_workflow_task(
     max_sessions: int = 10,
     early_exit: bool = False,
     autonomy: str = "ask",
-    schedule_def: str | None = None,
-    schedule_due: str | None = None,
     slug: str | None = None,
 ) -> ScaffoldResult:
     """Scaffold a new ``kind=workflow`` task. No LLM calls -- the
@@ -879,8 +876,6 @@ def new_workflow_task(
             max_sessions=max_sessions,
             early_exit=early_exit,
             autonomy=autonomy,
-            schedule_def=schedule_def,
-            schedule_due=schedule_due,
             journal_root=str(paths.root.resolve()),
         )
     except JournalModelError as exc:

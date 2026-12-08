@@ -267,8 +267,8 @@ is a "would you like its edit history" call, not a correctness one.
 | `compile_phase` | enum (`kind=workflow` only): `pending` / `drafting` / `tier1_pre` / `critiquing` / `tier1_post` / `complete` / `failed` | compile sub-protocol | The compile sub-state machine. Absent for `kind=task`. |
 | `playbook_name` | string, required for `kind=workflow` | scaffolder | Bare name of the playbook the workflow was compiled from. Rejected for `kind=task`. |
 | `early_exit` | bool (default `false`) | scaffolder | When `false`, the driver runs the full `max_sessions` budget ("N iterations = exactly N"); when `true`, it may mark `done` as soon as acceptance criteria are met. Set via `journal new --early-exit`. See [`journal-instant-resume.md`](journal-instant-resume.md). |
-| `schedule_def` | string (optional) | scheduler | Present iff the task was materialized from a `schedule/` definition: the definition id. |
-| `schedule_due` | string (optional) | scheduler | The due timestamp (ISO UTC) this materialization satisfied; with `schedule_def` it makes crash-recovery duplicate-detection exact. |
+| `schedule_def` | string (optional, legacy) | 0.6.x scheduler | Present only on a task a `schedule/` definition materialized before [ADR 0014](adr/0014-slim-harness-for-a-strong-model.md) removed schedules: the definition id. Still loaded and kept; nothing sets it now. |
+| `schedule_due` | string (optional, legacy) | 0.6.x scheduler | The due timestamp (ISO UTC) that materialization satisfied. Legacy, like `schedule_def`. |
 
 Three fields carry the design: `session_ref` (the **attach signal** —
 is a live session driving this right now?), `updated_at` (the

@@ -796,8 +796,8 @@ failure. Inside the unit,
 `journal claim` makes the same check and refuses with exit 2
 ([drive-timer.md](drive-timer.md#billing-guard)).
 
-Scheduling verbs (`journal new`, `defer`, `materialize`, `answer`) start
-nothing; the timer finds the work on its next run.
+Scheduling verbs (`journal new`, `answer`) start nothing; the timer finds
+the work on its next run.
 
 Pause, resume, remove:
 
@@ -885,10 +885,9 @@ uv run tigerharness journal validate-personas <Team>
 
 Note this is a **`journal` sub-verb**, not a top-level command.
 
-`journal defer` is the cheap Slack-side half: it parks the Operator's
-conversation **verbatim** in `deferred/` with no playbook read, no compile and
-no model call. A later drive turns it into a real task with `journal
-materialize <deferred-id>`.
+From Slack, a big ask is queued with the same `journal new --kind task` (the
+journal-new skill's "Stay lean" section). `journal defer`, `journal
+materialize` and `journal schedule` were removed by ADR 0014.
 
 #### The drive rail — anyone may drive
 
@@ -1175,7 +1174,7 @@ cross-check — a persona resolving to `claude` when you expected `chatgpt` mean
 its `vendor:` never took effect, or pyyaml is missing (Stage 0).
 
 > **Why check 6 names `list` rather than `sweep`.** `journal sweep` archives
-> every `done` task and can materialize deferred inbox entries into the queue —
+> every `done` task —
 > `journal --help` describes it as *"archive done tasks, classify in_progress
 > as idle/busy/crashed, summarise. Side-effecting."* On day one, with an empty
 > queue that is yours, running `sweep` is fine and gives you the richer output.
@@ -1244,7 +1243,7 @@ do not set it by hand.
 | `TIGERHARNESS_IDLE_COMPACT_WINDOW` | `idle_compact.py` | optional; default 200000 |
 | `TIGERHARNESS_ATTACHMENT_DIR` | `downloader.py` | optional; overrides attachment dir |
 | `TIGERHARNESS_SLACK_STATE_DIR` | `persistence.py` | optional; overrides `threads.json` location |
-| `TIGERHARNESS_SLACK_CHANNEL` | `bridge.py`, `journal/cli.py` | **set for you** (per turn; `journal defer` records it) |
+| `TIGERHARNESS_SLACK_CHANNEL` | `bridge.py` | **set for you** (per turn); nothing in the harness reads it since `journal defer` went |
 | `TIGERHARNESS_SLACK_THREAD_TS` | `bridge.py`, `journal/cli.py` | **set for you** (per turn; `claim` records the drive's thread) |
 | `TIGERHARNESS_RC_UNIT` | `remote_control.py`, `dismiss.py` | **set for you** by the Remote Control unit; `remove` and `dismiss` refuse inside it |
 | `TIGERHARNESS_DRIVE_UNIT` | `drive_timer.py`, `dismiss.py`, `journal/cli.py` | **set for you** by the drive unit; `remove` and `dismiss` refuse inside it, and `claim` checks billing there (Stage 6) |

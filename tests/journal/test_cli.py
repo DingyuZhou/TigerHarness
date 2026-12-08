@@ -2428,6 +2428,15 @@ class TestDriverWithoutLanes:
         assert json.loads(capsys.readouterr().out)["driver"] is None
 
 
+@pytest.mark.parametrize("verb", ["defer", "materialize", "schedule"])
+def test_removed_scheduling_verbs_are_rejected(journal_dir, capsys, verb):
+    """The deferred inbox and recurring schedules are gone (ADR 0014)."""
+    with pytest.raises(SystemExit) as exc:
+        main(["--journal-dir", str(journal_dir), verb])
+    assert exc.value.code == 2
+    assert "invalid choice" in capsys.readouterr().err
+
+
 # ---------------------------------------------------------------------------
 # due (the drive timer's ExecCondition gate, ADR 0014)
 # ---------------------------------------------------------------------------
@@ -2519,9 +2528,18 @@ class TestDue:
         _seed(JournalPaths(root=journal_dir), "p1", persona="Rukawa")
         assert self._due(journal_dir) == 0
 
-    def test_a_deferred_entry_alone_is_not_due(self, journal_dir, capsys):
-        paths = JournalPaths(root=journal_dir)
-        (paths.deferred / "20261208-ask").mkdir(parents=True)
+    def test_leftover_inbox_and_schedules_are_not_work(
+        self, journal_dir, capsys,
+    ):
+        """The deferred inbox and recurring schedules are gone (ADR 0014)
+        and no drive reads them, so their leftover folders must not wake
+        one."""
+        JournalPaths(root=journal_dir).ensure()
+        (journal_dir / "deferred" / "20261208-ask").mkdir(parents=True)
+        (journal_dir / "deferred" / "20261208-ask" / "payload.md").write_text("x")
+        (journal_dir / "schedule").mkdir()
+        (journal_dir / "schedule" / "daily.json").write_text(
+            '{"id": "daily", "next_due": "2000-01-01T00:00:00Z"}')
         assert self._due(journal_dir) == 10
         assert "nothing due" in capsys.readouterr().out
 
@@ -2538,8 +2556,8 @@ class TestDue:
         self._crashed(paths)
         (paths.active / "bad").mkdir()
         (paths.active / "bad" / "status.json").write_text("{not")
-        (paths.deferred / "20261208-ask").mkdir(parents=True)
-        (paths.deferred / "20261208-ask" / "payload.md").write_text("x")
+        (journal_dir / "deferred" / "20261208-ask").mkdir(parents=True)
+        (journal_dir / "deferred" / "20261208-ask" / "payload.md").write_text("x")
         (_cwd / ".claude").mkdir()
         (_cwd / ".claude" / "settings.json").write_text("{}")
 
@@ -2556,16 +2574,6 @@ class TestDue:
         monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
         assert self._due(journal_dir) == 255
         assert snapshot() == before
-
-    def test_schedules_are_not_materialized(self, journal_dir, monkeypatch):
-        import tigerharness.journal.schedule as schedule
-
-        def _boom(*a, **k):
-            raise AssertionError("due must not materialize schedules")
-
-        monkeypatch.setattr(schedule, "materialize_due", _boom)
-        _seed(JournalPaths(root=journal_dir), "p1")
-        assert self._due(journal_dir) == 0
 
     def test_work_with_an_api_key_is_refused(self, journal_dir, monkeypatch,
                                              capsys):

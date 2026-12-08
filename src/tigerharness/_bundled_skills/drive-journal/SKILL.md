@@ -52,19 +52,7 @@ around it.
    exit cleanly** (the soft lease: a live session owns it right now; let it
    finish before any `pending` task begins — a later fire resumes it once it
    goes idle or crashed);
-   (c) **else** the oldest **pending** task;
-   (d) **else, if the sweep listed `deferred/` inbox entries,
-   materialize the oldest** (`tigerharness journal materialize <id>` --
-   subscription rail, same scaffolder as `journal new`), then re-sweep
-   and claim the materialized task. A malformed entry exits 1 with a
-   JSON envelope and stays in the inbox: surface it, skip it, continue.
-   **Materialize is a preparatory step, NOT a turn-end — do NOT stop
-   here.** It lands the new task as `pending`; continue in the SAME turn
-   (re-sweep → claim → compile → walk it or the next actionable task),
-   per the step-6 cascade. Stopping at this seam to wait for the next
-   fire is the one-session-per-loop-fire anti-pattern the cascade kills;
-   the only turn-ends are nothing-actionable / a real blocker / the human
-   / the genuine context ceiling.
+   (c) **else** the oldest **pending** task.
    **Claim it atomically:** `tigerharness journal claim <id>` *before*
    working (sets `session_ref`, bumps `sessions`, refreshes the heartbeat,
    compare-and-set). Claim's exit codes mean different things: **1** =
@@ -136,10 +124,9 @@ around it.
    Then **notify the Operator** (Slack `slack-notify` skill — *mandatory*
    when Slack is configured; otherwise the tray move is the signal) and
    cascade on. **Route task notifies to the task's origin thread when one
-   exists:** a task materialized from the Slack inbox carries the
-   Operator's origin thread in its `deferred_origin.json` sidecar, and
-   `journal release` prints an `origin thread:` line whenever a task has
-   one — pass `--task <task-id>` on the notify command (instead of
+   exists:** `journal release` prints an `origin thread:` line whenever
+   a task records the Operator's origin Slack thread — pass
+   `--task <task-id>` on the notify command (instead of
    copying thread ids by hand) so completion / park / progress messages
    thread under the Operator's original ask rather than landing
    top-level. Decide-by-default first: only park a genuine Operator call

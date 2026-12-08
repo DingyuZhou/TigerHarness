@@ -68,8 +68,9 @@ For the timer to run without you logged in, run
 2. `ExecCondition` runs `tigerharness journal due`, a read-only check of
    whether a drive would claim a task now. It follows the `drive-journal`
    skill: an idle or crashed task is resumed even while another task is busy,
-   a pending task waits while any task is busy, and blocked, needs-input and
-   deferred-inbox entries never count.
+   a pending task waits while any task is busy, and blocked and needs-input
+   tasks never count. A leftover `deferred/` inbox or `schedule/` folder
+   from 0.6.x is not read.
    - exit 0: a drive would claim something, so the drive starts;
    - exit 10: it would not, so the run is skipped quietly;
    - exit 255: the journal cannot be read, or there is work but a session
@@ -158,9 +159,13 @@ To move a team over:
 1. Before upgrading, stop the old daemon with the old version:
    `tigerharness autodrive stop`. The command does not exist after the
    upgrade.
-2. Delete the `TIGERHARNESS_AUTODRIVE_*` lines (and
+2. Also before upgrading, empty `journal/deferred/`: materialize each entry
+   with the old version (`tigerharness journal materialize <id>`). The new
+   version has no `defer`, `materialize` or `schedule`, and reads neither
+   `deferred/` nor `schedule/`, so a leftover entry is never worked.
+3. Delete the `TIGERHARNESS_AUTODRIVE_*` lines (and
    `TIGERHARNESS_JOURNAL_SLACK_DRIVES`) from `configs/.env`.
-3. Run `tigerharness init --refresh`. It retires the `journal-autodrive`
+4. Run `tigerharness init --refresh`. It retires the `journal-autodrive`
    skill: a copy that matches a shipped version is deleted, a hand-edited
    one is left in place and reported.
-4. Run `tigerharness drive-timer install --team-dir <team-root>`.
+5. Run `tigerharness drive-timer install --team-dir <team-root>`.

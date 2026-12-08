@@ -19,9 +19,9 @@ Exit codes, chosen with the unit's gate wrapper in mind
 "Would claim" mirrors the ``drive-journal`` skill (step 2) exactly, which is
 :meth:`SweepResult.actionable`: an idle or crashed task is resumed even
 while another task is busy; a pending task waits while any task is busy;
-blocked and needs-input tasks never count. Deferred-inbox entries do not
-count either: a drive materializes one only after finding nothing else, and
-the inbox is on its way out of the harness.
+blocked and needs-input tasks never count. Nothing else is work: the
+deferred inbox and recurring schedules are gone (ADR 0014), so a leftover
+``deferred/`` or ``schedule/`` folder is not read.
 
 Read-only by contract: the sweep runs with ``read_only=True`` and nothing
 is created, moved or touched.

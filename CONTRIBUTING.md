@@ -111,18 +111,16 @@ src/tigerharness/
         summarizers/         Summarizer backends (anthropic, mock)
         templates/           Briefing README template
     journal/                 File-based subscription backend (kind=task + kind=workflow)
-        cli.py               20 verbs: new / list / status / sweep / claim / release / step-done /
-                             defer / materialize / answer / abort / ... (see `journal --help`)
+        cli.py               18 verbs: new / list / status / sweep / due / claim / release /
+                             step-done / answer / abort / ... (see `journal --help`)
         compile_cli.py       Compile subcommands (compile-context ... validate-personas)
         models.py            status.json schema + state machine
         scaffold.py          Task / workflow scaffolding
         sweep.py             Lazy sweep (archive + idle/busy/crashed classify)
-        deferred.py          The deferred/ inbox (cheap Slack-side scheduling)
         drive_sessions.py    Registry of drive sessions (memory double-count suppression)
         paths.py             Journal root resolution (team root / TIGERHARNESS_JOURNAL_DIR)
         walk.py              Workflow graph-walk state
         worklog.py           Persona-stamped worklog notes
-        schedule.py          Recurring schedule definitions (DEPRECATED, ADR 0010)
         operating_template.py  OPERATING.md contract shipped into each journal
         wfcore/              Workflow compile core (models, drafter, critique
                              prompts, Tier-1 validators, trailer parser)

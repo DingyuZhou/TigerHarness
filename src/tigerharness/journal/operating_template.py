@@ -210,26 +210,6 @@ completed task until no actionable tasks remain.
       hand-off) or crashed (the owner's heartbeat ages out).
    c. **Else, start the oldest `pending` task** -- reached only when
       nothing is `in_progress`.
-   d. **Else, if the sweep listed a `deferred/` inbox entry,
-      materialize the oldest** -- run `tigerharness journal
-      materialize <deferred-id>` (subscription rail; it scaffolds via
-      the same path as `journal new`, persona preflight included),
-      then re-sweep and claim the new task. A malformed entry exits 1
-      with a JSON envelope and STAYS in the inbox: surface it to the
-      human, skip it, and continue. Deferred entries are written by
-      the Slack-side `journal defer` verb (the cheap API-rail
-      scheduler -- verbatim conversation only; see the journal-new
-      skill).
-
-      **Materialize is a preparatory step, NOT a turn-end. Do NOT stop
-      here.** Materializing lands the new task as `pending` -- continue
-      in the SAME turn: re-sweep -> claim -> compile -> walk it (or the
-      next actionable task), exactly as the step-6 cascade demands.
-      Stopping at this seam (leaving the fresh task `pending` for the
-      next drive fire) re-introduces the one-session-per-loop-fire
-      anti-pattern step 6 exists to kill. The only legitimate turn-ends
-      remain: nothing actionable in the sweep, a real blocker, the human
-      ends the session, or the genuine context ceiling.
 
    **Claim it atomically.** Once you have chosen a task, run
    `tigerharness journal claim <task-id>` BEFORE doing any work. Claim
@@ -332,11 +312,10 @@ completed task until no actionable tasks remain.
      **not** a turn-end -- the rest of the queue keeps moving. See
      "Parking on an Operator question."
 
-   **Route task notifies to the task's origin thread.** A task
-   materialized from the Slack inbox carries `deferred_origin.json`
-   (the Operator's origin `thread_ts`, plus `channel` on newer
-   sidecars); `release` prints an `origin thread:` line whenever one is
-   recorded. Send the completion / park notify THERE, not top-level:
+   **Route task notifies to the task's origin thread.** A task may
+   record the Operator's origin Slack thread (`thread_ts`, plus
+   `channel` on newer records); `release` prints an `origin thread:`
+   line whenever one is recorded. Send the completion / park notify THERE, not top-level:
    `python -m tigerharness.slack_bridge.notify text "..." --task
    <task-id>` resolves the sidecar for you (explicit `--thread`
    overrides it; a task without a recorded origin falls back to the

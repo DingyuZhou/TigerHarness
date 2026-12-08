@@ -21,7 +21,7 @@ Seven sub-commands (run `tigerharness --help`):
 - `tigerharness dismiss` — interactively tear down a team or a single
   persona. Destructive; has `--dry-run`.
 - `tigerharness journal` (alias: `j`) — the file-based subscription
-  backend: schedule and inspect tasks. Driving them is **skill-only**
+  backend: queue and inspect tasks. Driving them is **skill-only**
   (the `drive-journal` skill), never CLI-driven.
 - `tigerharness drive-timer` (alias: `dt`) — a systemd user timer that
   runs the `drive-journal` skill through `claude -p` whenever
@@ -102,23 +102,17 @@ resolves to `<team>/journal/` when the cwd is a team folder (an
 explicit `TIGERHARNESS_JOURNAL_DIR` env var overrides; with neither,
 state falls back to `~/.local/state/tigerharness-journal`).
 
-Scheduling and inspection (safe to run by hand):
+Queueing and inspection (safe to run by hand):
 
     tigerharness journal new --kind task --title "..." --prd brief.md --persona <Name>
     tigerharness journal new --kind workflow --title "..." --playbook <name> --brief-file brief.md --team <Team>
     tigerharness journal list
     tigerharness journal status <task-id>
     tigerharness journal validate-personas <Team>
-    tigerharness journal defer --title "..." --team <Team> --kind task --persona <Name> --payload-file brief.md
-
-`defer` is the cheap Slack-side scheduling verb: it parks the ask in the
-`deferred/` inbox and a drive's `materialize` turns it into a real task
-(`--kind workflow --playbook <name>` for a workflow).
 
 Other sub-commands exist (`sweep`, `claim`, `release`, `step-done`,
-`materialize`, `answer`, the `compile-*` family, `validate-graph`,
-`land-compile`, `append-steps`, `abort`, `due`; `schedule` still works
-but is DEPRECATED — schedule the work directly instead) —
+`answer`, the `compile-*` family, `validate-graph`, `land-compile`,
+`append-steps`, `abort`, `due`) —
 those belong to the **driver**: the `drive-journal` skill runs them as
 part of its protocol, and `journal/OPERATING.md` (written on first use)
 is the full contract. Don't hand-run gate commands outside a drive;

@@ -16,7 +16,6 @@ import logging
 
 import argparse
 import json
-import re
 import os
 import secrets
 import sys
@@ -29,19 +28,10 @@ from tigerharness.journal.models import (
     Status,
     _utcnow_iso,
 )
-from tigerharness.journal.deferred import (
-    DeferredError,
-    consume_entry,
-    defer_entry,
-    list_deferred,
-    read_entry,
-)
 from tigerharness.journal.paths import (
     JournalPathError,
     JournalPaths,
-    JournalRootRefusal,
     default_journal_root,
-    resolve_team_journal_root,
 )
 from tigerharness.journal.scaffold import (
     JournalScaffoldError,
@@ -64,22 +54,6 @@ from tigerharness.billing import billing_check
 from tigerharness.drive_timer import INSIDE_ENV as DRIVE_UNIT_ENV
 
 log = logging.getLogger("tigerharness.journal.cli")
-
-#: Recurring schedule definitions materialize only *inside* a sweep that
-#: writes, and such a sweep only happens while a drive is running. The drive
-#: timer's gate (``journal due``) sweeps read-only, so a definition due at
-#: 09:00 with no other work in the journal has nothing to fire it. Rather
-#: than quietly leaving a feature that misses its due times, we say so at the
-#: point of use. Removal is a separate step (ADR 0014).
-SCHEDULE_DEPRECATION_NOTE = (
-    "warning: recurring schedule definitions are DEPRECATED (ADR 0010, "
-    "ADR 0014). They materialize only during a drive's sweep, so a "
-    "definition can miss its due time when no drive is running. Prefer "
-    "scheduling the work directly (`journal new` / `journal defer`); the "
-    "drive timer picks it up."
-)
-
-
 
 def _paths_from_args(args: argparse.Namespace) -> JournalPaths:
     """Resolve the journal root. ``--journal-dir`` wins over the env."""
@@ -112,7 +86,7 @@ def cmd_new(args: argparse.Namespace) -> int:
 def _refuse_xdg_fallback_for_scheduling(
     args: argparse.Namespace,
 ) -> int | None:
-    """Scheduling verbs must never silently land work in the per-user
+    """``journal new`` must never silently land work in the per-user
     XDG journal (the 2026-06-12 misplaced-task class). When no explicit
     --journal-dir / $TIGERHARNESS_JOURNAL_DIR is given and the cwd is
     not a team root, refuse with exit 2 naming the cwd and the fix.
@@ -334,210 +308,6 @@ def _cmd_new_workflow(args: argparse.Namespace, paths: JournalPaths) -> int:
 
 
 # ---------------------------------------------------------------------------
-# defer / materialize (Phase 3: cheap Slack-side scheduling)
-# ---------------------------------------------------------------------------
-
-def cmd_defer(args: argparse.Namespace) -> int:
-    """API-rail half of deferred scheduling: copy the conversation
-    VERBATIM into the team journal's deferred/ inbox. LLM-free, no
-    playbook read -- the minimum a Slack-triggered session must do.
-    Team pinning is mandatory: this never falls back to the XDG
-    journal (exit 2 with the refusal instead)."""
-    # Flag validation first: pure argument checks, so a malformed
-    # invocation fails before stdin is drained and before anything
-    # reaches the inbox.
-    if args.kind == "task" and not args.persona:
-        print(
-            "error: --persona is required for --kind task (a Quick "
-            "task has exactly one owner)",
-            file=sys.stderr,
-        )
-        return 2
-    if args.kind == "workflow" and args.persona:
-        print(
-            "error: --persona is task-only; for --kind workflow the "
-            "accountable owner comes from the playbook's "
-            "default_captain:",
-            file=sys.stderr,
-        )
-        return 2
-    if args.kind == "task" and args.playbook is not None:
-        print(
-            "error: --playbook is workflow-only; a Quick task has no "
-            "playbook. Drop --playbook, or use --kind workflow.",
-            file=sys.stderr,
-        )
-        return 2
-    # `--playbook` defaults to None so an explicit pass is detectable
-    # (same sentinel trick `journal new` uses at the parser). Resolve it
-    # here so the recorded value stays exactly "default" and nothing
-    # downstream sees the sentinel.
-    playbook = args.playbook if args.playbook is not None else "default"
-    try:
-        journal_root = resolve_team_journal_root(
-            team=args.team or None,
-            team_dir=(
-                Path(args.team_dir).expanduser() if args.team_dir else None
-            ),
-        )
-    except JournalRootRefusal as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 2
-    paths = JournalPaths(root=journal_root)
-    if args.payload_file:
-        payload_path = Path(args.payload_file).expanduser()
-        if not payload_path.exists():
-            print(
-                f"error: payload file not found: {payload_path}",
-                file=sys.stderr,
-            )
-            return 2
-        payload_text = payload_path.read_text(encoding="utf-8")
-    else:
-        payload_text = sys.stdin.read()
-    try:
-        entry = defer_entry(
-            paths,
-            title=args.title,
-            team=args.team,
-            payload_text=payload_text,
-            playbook=playbook,
-            requester=args.requester,
-            thread_ts=args.thread_ts,
-            # Bridge sessions carry the origin channel in the env (same
-            # pattern as TIGERHARNESS_SLACK_THREAD_TS), so the sidecar
-            # records it even when the agent omits the flag.
-            channel=(
-                args.channel
-                or os.environ.get("TIGERHARNESS_SLACK_CHANNEL", "")
-            ),
-            kind=args.kind,
-            persona=args.persona,
-        )
-    except DeferredError as exc:
-        print(json.dumps({"ok": False, "errors": [str(exc)]}))
-        return 1
-    log.info("deferred %s into %s", entry.id, paths.deferred)
-    print(f"Deferred: {entry.id}")
-    print(f"  inbox:   {entry.path}")
-    print(
-        "  next:    a drive-journal session materializes it "
-        f"(`tigerharness journal materialize {entry.id}`) and runs it."
-    )
-    return 0
-
-
-def cmd_materialize(args: argparse.Namespace) -> int:
-    """Subscription-rail half: turn an inbox entry into a real task via
-    the SAME scaffolder `journal new` uses, so the result is
-    indistinguishable from a directly-scheduled task. The entry's
-    ``kind`` picks the lane: ``workflow`` compiles a graph from the
-    recorded playbook, ``task`` scaffolds a Quick task owned by one
-    persona and never looks for a playbook at all. The inbox entry is
-    consumed only after the scaffolder succeeded; malformed entries
-    exit 1 with a JSON envelope and stay in the inbox for repair."""
-    paths = _paths_from_args(args)
-    try:
-        entry = read_entry(paths, args.deferred_id)
-    except DeferredError as exc:
-        print(json.dumps({"ok": False, "errors": [str(exc)]}))
-        return 1
-    team_root = resolve_team_root(entry.team)
-    if entry.kind == "task":
-        # The roster check `journal new` deliberately skips for an
-        # explicit --persona runs HERE. Its reason for skipping (the
-        # operator typed the name seconds ago and can correct the late
-        # error themselves) does not survive the deferred rail: this
-        # name was typed in Slack, possibly hours before anything
-        # materializes, by someone who is not watching.
-        #
-        # Shape is checked first and short-circuits, because the name
-        # becomes a path component: a `..` segment would reach a
-        # sibling team's personas/ and materialize a task owned across
-        # the team boundary. Rejecting only separators and `..` cannot
-        # exclude a legitimate roster name or alias.
-        unsafe = (
-            not entry.persona
-            or "/" in entry.persona
-            or "\\" in entry.persona
-            or ".." in entry.persona
-        )
-        if unsafe or validate_personas(team_root, {entry.persona}):
-            print(json.dumps({
-                "ok": False,
-                "errors": [
-                    f"persona {entry.persona!r} for deferred entry "
-                    f"{entry.id} is not on team {entry.team}'s roster "
-                    f"({team_root / 'configs' / 'personas.yaml'}), or "
-                    f"has no prompt.md under "
-                    f"{team_root / 'personas'}/. The entry is kept in "
-                    f"the inbox for repair."
-                ],
-            }))
-            return 1
-    else:
-        playbook_path = team_root / "workflow" / f"{entry.playbook}.md"
-        if not playbook_path.is_file():
-            print(json.dumps({
-                "ok": False,
-                "errors": [
-                    f"playbook {entry.playbook}.md not found under "
-                    f"{team_root / 'workflow'}/ for deferred entry "
-                    f"{entry.id}"
-                ],
-            }))
-            return 1
-        playbook_text = playbook_path.read_text(encoding="utf-8")
-        captain = resolve_playbook_default_captain(playbook_text, team_root)
-    try:
-        if entry.kind == "task":
-            result = new_task(
-                prd_text=entry.payload,
-                persona=entry.persona,
-                paths=paths,
-                title=entry.title,
-                kind="task",
-                # The Quick lane, spelled out at the call site rather
-                # than inherited: knowledge/quick-lane.md.
-                max_sessions=3,
-                early_exit=True,
-                autonomy="judgement",
-            )
-        else:
-            result = new_workflow_task(
-                brief_text=entry.payload,
-                playbook_text=playbook_text,
-                playbook_name=entry.playbook,
-                team_root=team_root,
-                paths=paths,
-                title=entry.title,
-                captain=captain,
-            )
-    except MissingPersonaError as exc:
-        print(json.dumps({"ok": False, "errors": [str(exc)]}))
-        return 1
-    except (JournalScaffoldError, JournalModelError) as exc:
-        print(json.dumps({"ok": False, "errors": [str(exc)]}))
-        return 1
-    consume_entry(entry, result.task_dir)
-    log.info(
-        "materialized deferred %s -> task %s", entry.id, result.task_id
-    )
-    print(f"Materialized: {result.task_id}")
-    print(f"  from:         deferred/{entry.id}")
-    print(f"  title:        {result.status.title}")
-    print(f"  kind:         {result.status.kind}")
-    if entry.kind == "task":
-        # entry.playbook is "default" even here (read_entry coerces a
-        # missing/empty value), so printing it would be a false line.
-        print(f"  persona:      {result.status.persona}")
-    else:
-        print(f"  playbook:     {entry.playbook}")
-    print(f"  task_dir:     {result.task_dir}")
-    return 0
-
-
-# ---------------------------------------------------------------------------
 # list
 # ---------------------------------------------------------------------------
 
@@ -653,7 +423,6 @@ def cmd_sweep(args: argparse.Namespace) -> int:
     # drive runs as. It once drove the lane view (ADR 0012), which ADR 0014
     # removed; the flag stays so a drive that still passes it keeps working.
     driver = getattr(args, "driver", None)
-    deferred_ids = list_deferred(paths)
 
     if args.format == "json":
         payload = {
@@ -669,7 +438,6 @@ def cmd_sweep(args: argparse.Namespace) -> int:
                 for m in result.malformed
             ],
             "actionable": [s.id for s in result.actionable()],
-            "deferred": deferred_ids,
             "misplaced": [
                 {"task_id": tid, "recorded_root": root}
                 for tid, root in result.misplaced
@@ -721,14 +489,6 @@ def cmd_sweep(args: argparse.Namespace) -> int:
             f"({len(result.provenance_unknown)} task(s) predate "
             f"provenance recording -- placement unknown, not checked.)"
         )
-    if deferred_ids:
-        print()
-        print(
-            "Deferred inbox (materialize inside a drive, oldest "
-            "first -- `journal materialize <id>`):"
-        )
-        for did in deferred_ids:
-            print(f"  - {did}")
     return 0
 
 
@@ -1187,11 +947,14 @@ def cmd_claim(args: argparse.Namespace) -> int:
 
 def _origin_thread_line(task_dir: Path) -> str | None:
     """One-line cue naming the task's Slack origin thread, read from
-    the ``deferred_origin.json`` sidecar that ``journal materialize``
-    archives into the task dir. ``None`` when the task wasn't
-    deferred-born, the sidecar is unreadable, or it records no
-    ``thread_ts``. Printed by ``release`` so a driver composing the
-    completion / park notify cannot miss where the Operator asked."""
+    the task's ``deferred_origin.json`` sidecar. ``None`` when there is
+    none, it is unreadable, or it records no ``thread_ts``. Printed by
+    ``release`` so a driver composing the completion / park notify
+    cannot miss where the Operator asked.
+
+    Only ``journal materialize`` wrote the sidecar, and ADR 0014 removed
+    it with the deferred inbox; this stays for tasks materialized before
+    the upgrade, which are still in flight or parked."""
     sidecar = task_dir / "deferred_origin.json"
     try:
         data = json.loads(sidecar.read_text(encoding="utf-8"))
@@ -1633,194 +1396,6 @@ def _check_workflow_walk_complete(
 # ---------------------------------------------------------------------------
 
 
-# ---------------------------------------------------------------------------
-# T8: schedule verbs (add / list / rm)
-# ---------------------------------------------------------------------------
-
-def cmd_schedule_add(args: argparse.Namespace) -> int:
-    """Create a recurring definition. The prd/brief file is read NOW
-    and inlined, so a definition can never dangle on a moved file."""
-    guard_rc = _refuse_xdg_fallback_for_scheduling(args)
-    if guard_rc is not None:
-        return guard_rc
-    import datetime as _dt
-
-    from tigerharness.journal.schedule import (
-        ScheduleDef,
-        ScheduleDefError,
-        def_path,
-        next_occurrence,
-        save_def,
-    )
-
-    paths = _paths_from_args(args)
-    payload: dict = {
-        "kind": args.kind,
-        "max_sessions": args.max_sessions,
-        "early_exit": args.early_exit,
-        "autonomy": args.autonomy,
-    }
-    if args.kind == "task":
-        if not args.prd or not args.persona:
-            print("error: --kind task needs --prd and --persona",
-                  file=sys.stderr)
-            return 2
-        prd_path = Path(args.prd)
-        if not prd_path.exists():
-            print(f"error: PRD not found: {prd_path}", file=sys.stderr)
-            return 2
-        payload["prd_text"] = prd_path.read_text(encoding="utf-8")
-        payload["persona"] = args.persona
-    else:
-        if not args.playbook or not (args.task_brief or args.brief_file):
-            print(
-                "error: --kind workflow needs --playbook and "
-                "--task-brief or --brief-file",
-                file=sys.stderr,
-            )
-            return 2
-        if args.task_brief and args.brief_file:
-            print("error: --task-brief and --brief-file are mutually "
-                  "exclusive", file=sys.stderr)
-            return 2
-        team_root = resolve_team_root(args.team)
-        playbook_path = (
-            team_root / "workflow" / f"{args.playbook}.md"
-        )
-        if not playbook_path.exists():
-            print(f"error: playbook not found: {playbook_path}",
-                  file=sys.stderr)
-            return 2
-        if args.brief_file:
-            brief_path = Path(args.brief_file)
-            if not brief_path.exists():
-                print(f"error: brief not found: {brief_path}",
-                      file=sys.stderr)
-                return 2
-            payload["brief_text"] = brief_path.read_text(encoding="utf-8")
-        else:
-            payload["brief_text"] = args.task_brief
-        payload["playbook"] = args.playbook
-        playbook_text = playbook_path.read_text(encoding="utf-8")
-        payload["playbook_text"] = playbook_text
-        payload["team_root"] = str(team_root)
-        captain = args.captain
-        if not captain:
-            # Parity with `journal new`: fall back to the playbook's
-            # default_captain so scheduled workflows aren't silently
-            # captainless (b2-haruko).
-            captain = resolve_playbook_default_captain(
-                playbook_text, team_root,
-            )
-        if captain:
-            payload["captain"] = captain
-
-    def_id = re.sub(r"[^A-Za-z0-9_-]+", "-", args.title.strip().lower())
-    def_id = re.sub(r"-{2,}", "-", def_id).strip("-") or "schedule"
-    if def_path(paths, def_id).exists():
-        print(f"error: definition {def_id!r} already exists "
-              f"(rm it first)", file=sys.stderr)
-        return 1
-    now_utc = _dt.datetime.now(_dt.timezone.utc)
-    try:
-        first_due = next_occurrence(
-            now_utc, period=args.period, at=args.at,
-        )
-        d = ScheduleDef(
-            id=def_id,
-            title=args.title.strip(),
-            period=args.period,
-            at=args.at,
-            next_due=first_due.replace(microsecond=0)
-            .isoformat().replace("+00:00", "Z"),
-            payload=payload,
-        )
-        save_def(paths, d)
-    except ScheduleDefError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 1
-    print(f"Scheduled: {def_id}")
-    print(f"  title:    {d.title}")
-    print(f"  cadence:  {d.period} at {d.at} (local wall clock)")
-    print(f"  next_due: {d.next_due}")
-    print(SCHEDULE_DEPRECATION_NOTE, file=sys.stderr)
-    return 0
-
-
-def cmd_schedule_list(args: argparse.Namespace) -> int:
-    from tigerharness.journal.schedule import (
-        ScheduleDef,
-        ScheduleDefError,
-        def_path,
-        list_def_ids,
-    )
-
-    paths = _paths_from_args(args)
-    rows = []
-    broken = []
-    for def_id in list_def_ids(paths):
-        try:
-            rows.append(ScheduleDef.from_json(
-                def_path(paths, def_id).read_text(encoding="utf-8")
-            ))
-        except (ScheduleDefError, OSError) as exc:
-            broken.append((def_id, str(exc)))
-    if args.format == "json":
-        print(json.dumps({
-            "definitions": [r.to_dict() for r in rows],
-            "malformed": [
-                {"id": i, "error": e} for (i, e) in broken
-            ],
-        }, indent=2))
-        return 0
-    if not rows and not broken:
-        print("No schedule definitions.")
-        return 0
-    for r in rows:
-        flag = "" if r.enabled else "  [disabled]"
-        print(f"{r.id}  {r.period}@{r.at}  next_due={r.next_due}"
-              f"{flag}  {r.title}")
-    for def_id, err in broken:
-        print(f"{def_id}  [malformed: {err}]")
-    return 0
-
-
-def cmd_schedule_rm(args: argparse.Namespace) -> int:
-    import datetime as _dt
-
-    from tigerharness.journal.schedule import (
-        ScheduleDef,
-        ScheduleDefError,
-        _intent_stale,
-        def_path,
-    )
-    from tigerharness.journal.sweep import stuck_timeout_from_env
-
-    paths = _paths_from_args(args)
-    p = def_path(paths, args.def_id)
-    if not p.exists():
-        print(f"error: no definition {args.def_id!r}", file=sys.stderr)
-        return 1
-    try:
-        d = ScheduleDef.from_json(p.read_text(encoding="utf-8"))
-        if d.materializing is not None and not _intent_stale(
-            d.materializing,
-            _dt.datetime.now(_dt.timezone.utc),
-            stuck_timeout_from_env(),
-        ):
-            print(
-                f"error: definition {args.def_id!r} is mid-"
-                f"materialization (fresh lease); retry shortly",
-                file=sys.stderr,
-            )
-            return 1
-    except ScheduleDefError:
-        pass  # malformed is still removable -- that's the point of rm
-    p.unlink()
-    print(f"Removed: {args.def_id}")
-    return 0
-
-
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="journal",
@@ -1953,115 +1528,6 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     n.set_defaults(func=cmd_new)
-
-    sch = sub.add_parser(
-        "schedule",
-        help=(
-            "[DEPRECATED, ADR 0010] Recurring task definitions materialized "
-            "by the sweep."
-        ),
-    )
-    sch_sub = sch.add_subparsers(dest="schedule_cmd", required=True)
-
-    sa = sch_sub.add_parser(
-        "add", help="[DEPRECATED] Add a recurring definition."
-    )
-    sa.add_argument("--title", required=True)
-    sa.add_argument("--period", choices=("daily", "weekly"),
-                    default="daily")
-    sa.add_argument("--at", required=True,
-                    help="HH:MM, local wall clock (DST-safe).")
-    sa.add_argument("--kind", choices=("task", "workflow"),
-                    default="task")
-    sa.add_argument("--prd", help="PRD file (kind=task); inlined now.")
-    sa.add_argument("--persona", help="Assignee (kind=task).")
-    sa.add_argument("--playbook", help="Bare playbook name (workflow).")
-    sa.add_argument("--task-brief", help="Inline brief (workflow).")
-    sa.add_argument("--brief-file", help="Brief file (workflow); "
-                    "inlined now.")
-    sa.add_argument("--captain", help="Accountable owner (workflow).")
-    sa.add_argument("--team", default="Shohoku",
-                    help="Team for playbook resolution (workflow).")
-    sa.add_argument("--max-sessions", type=int, default=None)
-    sa.add_argument("--early-exit", action="store_true", default=False)
-    sa.add_argument("--autonomy", choices=("ask", "judgement"),
-                    default="ask")
-    sa.set_defaults(func=cmd_schedule_add)
-
-    sl = sch_sub.add_parser("list", help="List definitions.")
-    sl.add_argument("--format", choices=("text", "json"),
-                    default="text")
-    sl.set_defaults(func=cmd_schedule_list)
-
-    sr = sch_sub.add_parser("rm", help="Remove a definition.")
-    sr.add_argument("def_id")
-    sr.set_defaults(func=cmd_schedule_rm)
-
-    df = sub.add_parser(
-        "defer",
-        help=(
-            "Cheap Slack-side scheduling: park the Operator's "
-            "conversation VERBATIM in the team journal's deferred/ "
-            "inbox (no playbook read, no compile, no LLM). A later "
-            "drive-journal session materializes it into a real task "
-            "on the subscription rail."
-        ),
-    )
-    df.add_argument("--title", required=True)
-    df.add_argument(
-        "--team", required=True,
-        help="Team whose journal receives the entry (pinned; never "
-             "falls back to the per-user journal).",
-    )
-    df.add_argument(
-        "--team-dir", default="",
-        help="Explicit team root (overrides --team name resolution).",
-    )
-    df.add_argument(
-        "--payload-file", default="",
-        help="File holding the verbatim conversation (default: stdin).",
-    )
-    df.add_argument(
-        "--kind", choices=("workflow", "task"), default="workflow",
-        help="Lane the entry materializes into: workflow (the pair "
-             "loop, default) or task (the Quick lane -- one persona, "
-             "no compiled graph).",
-    )
-    df.add_argument(
-        "--persona", default="",
-        help="Owner of a Quick task. Required with --kind task, "
-             "rejected with --kind workflow. Validated at "
-             "materialization, not here.",
-    )
-    df.add_argument(
-        "--playbook", default=None,
-        help="Playbook name recorded for materialization "
-             "(default: default). Workflow-only.",
-    )
-    df.add_argument("--requester", default="",
-                    help="Who asked (recorded in the sidecar).")
-    df.add_argument("--thread-ts", default="",
-                    help="Slack thread_ts (recorded in the sidecar).")
-    df.add_argument(
-        "--channel", default="",
-        help="Slack channel id of the origin thread (recorded in the "
-             "sidecar; defaults to TIGERHARNESS_SLACK_CHANNEL when the "
-             "bridge set it).",
-    )
-    df.set_defaults(func=cmd_defer)
-
-    mz = sub.add_parser(
-        "materialize",
-        help=(
-            "Subscription-rail half of deferred scheduling: turn a "
-            "deferred/ inbox entry into a real kind=workflow task via "
-            "the same scaffolder `new` uses (persona preflight "
-            "included). Run inside a drive; the inbox entry is "
-            "consumed only on success."
-        ),
-    )
-    mz.add_argument("deferred_id")
-    mz.set_defaults(func=cmd_materialize)
 
     li = sub.add_parser("list", help="List active tasks.")
     li.add_argument(

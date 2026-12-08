@@ -135,8 +135,8 @@ Journal root resolution priority:
 4. `~/.local/state/tigerharness-journal`
 
 **Scheduling never falls back silently.** The XDG fallback (3/4) is
-for *inspection* of a personal journal — but `journal new` and
-`journal schedule add` REFUSE to run from a non-team cwd without an
+for *inspection* of a personal journal — but `journal new` REFUSES to
+run from a non-team cwd without an
 explicit `--journal-dir` / `$TIGERHARNESS_JOURNAL_DIR` (exit 2, the
 error names the cwd and the fix). A team-scheduled task can only land
 in that team's own `journal/`; this is what prevents the
@@ -156,58 +156,17 @@ example: a task scaffolded into `~/.local/state/tigerharness-journal/`
 on 2026-06-12 was relocated this way into the team journal mid-drive
 with no state edited.
 
-**Cheap Slack-side scheduling (the deferred inbox).** Scheduling from
-Slack bills API tokens, so the Slack side runs one dumb verb —
-`journal defer --title ... --team <Team>` (payload on stdin or
-`--payload-file`) — which copies the conversation verbatim into the
-team journal's `deferred/` inbox (no playbook read, no compile, no
-LLM). A later `drive-journal` session materializes it on the
-subscription rail: `journal materialize <id>` turns the inbox entry
-into a real task via the same scaffolder `journal new` uses,
-indistinguishable from a direct scaffold. Malformed entries exit 1 with
-a JSON envelope and stay in the inbox for repair; `journal sweep`
-surfaces the inbox so the driver materializes the oldest when nothing
-else is actionable.
+**Scheduling from Slack.** A Slack session queues a big ask with the same
+`journal new --kind task` a terminal uses (the journal-new skill's "Stay
+lean" section). The deferred inbox (`journal defer` / `journal
+materialize`) and recurring schedules (`journal schedule`) were removed by
+[ADR 0014](adr/0014-slim-harness-for-a-strong-model.md). A team upgrading
+from 0.6.x should drain `journal/deferred/` first (materialize each entry
+with 0.6.x, or re-queue it by hand with `journal new`); nothing reads that
+folder or `journal/schedule/` any more.
 
-**Both kinds are reachable from the rail.** `defer --kind` picks the
-lane the entry materializes into, and it defaults to `workflow`, so an
-invocation that passes none of these flags behaves exactly as it always
-has:
-
-- `--kind workflow` (default) materializes a compiled graph from the
-  recorded `--playbook` (itself defaulting to `default`), with the
-  playbook's persona preflight.
-- `--kind task` materializes a **Quick task** — one persona, no
-  compiled graph, `early_exit`, `autonomy=judgement`. It takes
-  `--persona <RosterName>` (required here, rejected for
-  `--kind workflow`, where the accountable owner comes from the
-  playbook's `default_captain:`), and it rejects `--playbook`, because
-  a Quick task has no playbook.
-
-```bash
-# Park a Quick-sized ask from Slack, owned by one persona:
-tigerharness journal defer --title "Fix the stale --help text" \
-  --team Shohoku --kind task --persona Mitsui --payload-file ask.md
-```
-
-The persona is **not** validated at defer time. `defer` *could* check —
-it already resolves the team root and refuses without one — so this is
-a choice, not a limitation: the Slack hot path stays dumb, and a roster
-that passed at defer can change before anything materializes, which
-would make an early check a guarantee the rail cannot keep. A name that
-is not on the team's `configs/personas.yaml` roster fails at
-`materialize` with an envelope naming the persona and that file, and
-the inbox entry stays put for repair. A persona that is *path-shaped*
-is refused there too, with the same message: the name becomes a path
-component, so a `..` segment would otherwise reach a sibling team's
-`personas/` under a shared `TIGERHARNESS_TEAMS_DIR`.
-
-Entries written before `--kind` existed carry neither key; they read
-back as `kind=workflow` with an empty persona, which is what they have
-always meant.
-
-**Scheduling starts nothing.** `journal new`, `defer`, `materialize`,
-and `answer` only write the queue. To have queued work driven while nobody
+**Scheduling starts nothing.** `journal new` and `answer` only write
+the queue. To have queued work driven while nobody
 is at the keyboard, install the [drive timer](drive-timer.md): its
 `journal due` check finds the work on its next run. (The self-starting
 daemon of [ADR 0010](adr/0010-self-driving-journal.md) was removed by
@@ -355,70 +314,6 @@ The driver is **skill-only by design**: there is no
 `tigerharness journal drive` CLI. A drive is an agent session running the
 `drive-journal` skill, either one you start or the
 [drive timer](drive-timer.md)'s `claude -p`.
-
-## Scheduled (recurring) tasks -- DEPRECATED
-
-> **Deprecated as of 2026-08-12**
-> ([ADR 0010](adr/0010-self-driving-journal.md)). Definitions materialize
-> **only inside a drive's sweep**, and a drive only starts when other work
-> is queued (the drive timer's `journal due` check is read-only and
-> materializes nothing). So a recurring definition's due time can pass with
-> nothing running to notice it.
->
-> Per the Operator, recurring tasks are not load-bearing today.
-> `journal schedule add` emits a deprecation warning naming the ADR; the
-> code, the trays, and existing definitions keep working exactly as
-> described below (a drive still materializes due definitions when it
-> sweeps). Removal is a separate, announced step -- the ADR 0003 / ADR 0009
-> pattern.
->
-> If the feature comes back it needs a clock that runs the materialization
-> sweep even when the queue is empty. The [drive timer](drive-timer.md)
-> does not: its gate is read-only by design.
-
-Recurring definitions live in `schedule/` beside `active/`, one JSON
-file each, and are materialized into normal pending tasks by the lazy
-sweep -- the drive is the only clock; there is no daemon.
-
-```bash
-# Daily self-diagnosis, materialized by the first drive after 08:00:
-tigerharness journal schedule add \
-    --title "Morning self-diagnosis" \
-    --period daily --at 08:00 \
-    --kind workflow --playbook self-diagnosis \
-    --task-brief "Run the morning bug hunt." \
-    --autonomy judgement
-
-tigerharness journal schedule list
-tigerharness journal schedule rm morning-self-diagnosis
-```
-
-Semantics (deliberately small in v1):
-
-- **Cadence** is `daily` or `weekly` at `HH:MM` local **wall clock**
-  (DST-safe: occurrences are recomputed from the calendar, never
-  `+86400s`); `next_due` is stored in UTC.
-- **Run-late-once**: a definition due at 08:00 whose first drive
-  happens at 15:00 materializes once, then `next_due` advances to the
-  next *future* occurrence. Missed days are never backfilled.
-- **Skip-if-in-flight**: while a prior instance of the same
-  definition is still in `active/`, nothing new is materialized and
-  `next_due` does not advance -- the first sweep after it finishes
-  fires.
-- **Exactly-once under concurrent drives**: materialization is a
-  two-phase intent protocol on the definition file (CAS lease +
-  `next_due` advance in one atomic write, then scaffold and close);
-  a crashed materialization is recovered by the next sweep -- a lost
-  run is completed and a completed run is never repeated.
-- The prd/brief is **inlined into the definition at add time**, so a
-  definition never dangles on a moved file. Materialized tasks are
-  stamped with `schedule_def` + `schedule_due` in their status.json.
-- v1 has **no disable verb**: `enabled: false` is honored if set by
-  hand, but the CLI levers are `add` and `rm` only -- disable =
-  `rm` now, re-`add` later.
-- A malformed definition is reported in the sweep summary
-  (`N malformed-definitions`) and skipped -- it never breaks the
-  sweep.
 
 ## status.json schema
 

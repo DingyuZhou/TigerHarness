@@ -659,3 +659,20 @@ class TestLegacySessionRef:
         assert s.in_progress_class(
             stuck_timeout_sec=300, now="2099-01-01T00:00:00Z",
         ) == "idle"
+
+
+class TestLegacyScheduleStamps:
+    """Recurring schedules are gone (ADR 0014), but a task one of them
+    materialized under 0.6.x still carries ``schedule_def`` /
+    ``schedule_due`` in its status.json. It must keep loading, and a
+    rewrite (claim, release) must not drop the stamps."""
+
+    def test_stamps_load_and_round_trip(self):
+        d = Status.new(id="x", title="t", persona="P").to_dict()
+        d["schedule_def"] = "daily-digest"
+        d["schedule_due"] = "2026-09-01T16:00:00Z"
+        s = Status.from_json(json.dumps(d))
+        assert (s.schedule_def, s.schedule_due) == (
+            "daily-digest", "2026-09-01T16:00:00Z",
+        )
+        assert json.loads(s.to_json()) == d
