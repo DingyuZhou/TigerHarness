@@ -7,6 +7,7 @@ Dispatches to sub-package CLIs:
     tigerharness drive-timer <subcommand>
     tigerharness ask <vendor> [PROMPT_FILE|-]
     tigerharness notify text|file ...
+    tigerharness memory export ...
 
 ``notify`` is the stable spelling the skills teach: a drive started by the
 drive timer runs with the unit's PATH, where the ``tigerharness`` script
@@ -58,6 +59,9 @@ def main(argv: list[str] | None = None) -> int:
     elif cmd == "notify":
         from .slack_bridge.notify import main as notify_main
         return notify_main(rest)
+    elif cmd == "memory":
+        from .memory_export import main as memory_main
+        return memory_main(rest)
     elif cmd in ("--help", "-h", "help"):
         _usage()
         return 0
@@ -79,6 +83,7 @@ def _usage() -> None:
     print("  drive-timer (dt)   Work the journal on a systemd timer (claude -p)")
     print("  ask                One prompt to codex or claude; answer on stdout")
     print("  notify             Slack DM or file upload (text|file)")
+    print("  memory export      tiger-memory stores to native agent-memory notebooks")
     print()
     print("Usage: tigerharness <sub-command> [args...]")
 

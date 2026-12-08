@@ -29,6 +29,7 @@ plain `claude -p` subprocess (a persona may run on `codex exec` instead —
 | Queue a big ask (`journal new --kind task`; the deferred inbox and recurring schedules were removed) | [journal.md](journal.md#configuration), [adr/0014](adr/0014-slim-harness-for-a-strong-model.md) |
 | Understand per-persona memory from journal work (the worklog rail) | [per-persona-journal-memory.md](per-persona-journal-memory.md) |
 | Send a Slack DM, channel message or file (`tigerharness notify`; bot token + user id in `configs/.env`) | [notify.md](notify.md) |
+| Move each persona's tiger-memory store into a native agent-memory notebook (`tigerharness memory export`: one time, no model call, never overwrites a non-empty folder, warns when `MEMORY.md` passes 200 lines or 25 KB), see what a notebook looks like, or curate an export | [native-personas.md](native-personas.md) |
 | Use tiger-memory (the three bounded stores, CLI, config) | [tiger-memory.md](tiger-memory.md) |
 | Understand the memory design (stores + staged compaction, the rationale) | [DESIGN-memory.md](DESIGN-memory.md) |
 | Run the team-wide memory sweep | [tiger-memory-sweep-protocol.md](tiger-memory-sweep-protocol.md) |
