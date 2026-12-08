@@ -63,6 +63,16 @@ Facts checked before deciding (Claude Code v2.1.300, 2026-12-07/08):
   `MEMORY.md`.** The docs are silent on this, so it was tested in
   throwaway folders with tools blocked and a code word only the memory
   held. A control run without the setting answered `NONE`.
+- **But a main-session agent loses Claude Code's own system prompt.**
+  The sub-agents docs say an agent's body replaces the default prompt
+  "the same way `--system-prompt` does"; `CLAUDE.md` still loads. So the
+  default persona does not run as an `agent`. Its memory reaches the
+  main session through `autoMemoryDirectory` instead, pointed at the
+  same `.claude/agent-memory/<name>/` folder. The setting takes an
+  absolute path, so it lives in the machine-local
+  `.claude/settings.local.json`. As a subagent the same persona loads
+  the same folder through `memory: project`: one notebook, two native
+  loaders.
 - **Persona switching mid-chat** ("hi 彩子") works from a few lines of
   `CLAUDE.md` rule. The session reads the named persona's agent file and
   `MEMORY.md`, and writes new memories into that persona's folder, not
@@ -143,8 +153,10 @@ is running.
 1. The Remote Control service generator and units, overlapping the
    bridge.
 2. Quick wins: a lean `SessionStart` hook, the prompt diet, hard limits.
-3. Native-persona trial: the default persona as an agent with
-   `memory: project`, run on real work for about a week.
+3. Native-persona trial: the default persona gets an agent file with
+   `memory: project`, and auto memory points at that folder. It runs on
+   real work for about a week while tiger-memory keeps sweeping as the
+   fallback.
 4. Journal slim-down and the drive timer.
 5. Retire the inbound bridge, after the overlap.
 6. Retire `tiger_memory`, once the trial passes.
