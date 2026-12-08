@@ -1036,7 +1036,11 @@ rest are the same class.
    skills at all (Stage 1). It also deletes a retired skill
    (`journal-autodrive`, `workflow-append-steps`) when the team's copy matches
    a version tigerharness shipped, and leaves an edited copy in place with a
-   note. It does **not** touch `personas.yaml`, `.env`,
+   note. The journal's `OPERATING.md` gets the same treatment (refreshed while
+   unedited, written if the journal has none, never creating a journal), and
+   `AGENTS.md` has each changed passage replaced only where it still reads
+   exactly as shipped; a reworded one is named. It does **not** touch
+   `personas.yaml`, `.env`,
    prompts, the charter, or an existing `.claude/settings.json`.
    `--refresh-skills` is a retained alias that now syncs `.gitignore` too.
    Idempotent:

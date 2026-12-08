@@ -36,7 +36,9 @@ matches a previously shipped version is updated in place, while a
 hand-edited skill is left alone (`src/tigerharness/init.py`). A retired
 skill (`journal-autodrive`, `workflow-append-steps`) is deleted on
 refresh only if it matches a shipped version; otherwise `init` leaves it
-and says so.
+and says so. `tigerharness init --refresh` treats the journal's
+`OPERATING.md` the same way, and replaces a changed `AGENTS.md` passage
+only where the team's file still holds the shipped text.
 
 ## Installation
 

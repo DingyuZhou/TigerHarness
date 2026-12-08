@@ -1,149 +1,207 @@
-"""Lightweight smoke test for the OPERATING.md template content.
+"""The OPERATING.md contract and the three journal skills (ADR 0014, C9).
 
-The template is design copy. Tests pin only the load-bearing landmarks
-(headings + the decision-procedure step numbers) so we catch an
-accidental delete; they do NOT pin prose, which the design may evolve.
+The template is design copy, so these tests pin only what a drive relies
+on: the sections, the six steps, the rules a rewrite could drop (busy
+means a live owner, one task per drive, the review and notify rules, the
+billing refusal), and -- the guard that matters most -- that every
+``tigerharness`` command the contract and the skills teach exists, with
+the flags they use. Prose may change freely around those pins.
 """
 
 from __future__ import annotations
 
+import argparse
+import hashlib
+import re
+import shlex
+from pathlib import Path
+
 import pytest
 
+from tigerharness.init import _bundled_skills_dir
 from tigerharness.journal.operating_template import OPERATING_MD
 
+_REPO_ROOT = Path(__file__).resolve().parents[2]
 
-def test_template_is_nonempty_string():
-    assert isinstance(OPERATING_MD, str)
-    assert len(OPERATING_MD) > 500  # well above any accidental truncation
+#: The skills this contract travels with; the command guard reads them too.
+_SKILLS = ("drive-journal", "journal-new", "tigerharness-basics")
+
+
+def _flat(text: str) -> str:
+    """*text* with every run of whitespace as one space, so a pin does not
+    break when a line is re-wrapped."""
+    return " ".join(text.split())
+
+
+def _skill(name: str) -> str:
+    return (_bundled_skills_dir() / name / "SKILL.md").read_text(
+        encoding="utf-8")
+
+
+FLAT = _flat(OPERATING_MD)
+
+
+# ---------------------------------------------------------------------------
+# Shape
+# ---------------------------------------------------------------------------
+
+def test_template_is_about_8_kb():
+    """ADR 0014 cut the contract from 44 KB to about 8 KB. The ceiling
+    keeps it from growing back one paragraph at a time; raise it only
+    with a reason."""
+    size = len(OPERATING_MD.encode("utf-8"))
+    assert 4000 < size < 9 * 1024, size
 
 
 def test_required_headings_present():
-    """If any of these go missing the protocol contract is broken."""
     for h in [
         "# OPERATING.md",
         "## Where state lives",
-        "## How to read state",
-        "## The decision procedure",
-        "## Stop conditions",
-        "## Crash detection",
-        "## What NOT to do",
+        "## Task states",
+        "## A drive",
+        "## Commands that change a task",
+        "## Review",
+        "## Questions for the Operator",
+        "## Notify",
+        "## Billing",
     ]:
         assert h in OPERATING_MD, f"missing required heading: {h!r}"
 
 
-def test_decision_procedure_lists_six_steps():
-    """The 6-step procedure (sweep, pick, read, work, on-stop, end) is the
-    load-bearing contract. Any rename breaks the driver skill."""
-    for marker in ["1. **Lazy sweep**", "2. **Pick exactly ONE",
-                   "3. **Read context**", "4. **Work the task continuously**",
-                   "5. **On stop**", "6. **End the drive."]:
+def test_drive_lists_six_steps():
+    for marker in ["1. **Sweep.**", "2. **Pick one task**", "3. **Claim it**",
+                   "4. **Read and adopt.**", "5. **Work until a stop:**",
+                   "6. **Release, notify, end.**"]:
         assert marker in OPERATING_MD, f"missing step marker: {marker!r}"
 
 
+@pytest.mark.parametrize("name", ("OPERATING.md",) + _SKILLS)
+def test_reasons_not_capitals(name):
+    """ADR 0014: give the reason, not an emphatic NEVER. A strong model
+    follows a reason; capitals only add noise."""
+    text = OPERATING_MD if name == "OPERATING.md" else _skill(name)
+    assert not re.findall(r"\b(?:NEVER|MUST|NOT|ALWAYS|MANDATORY)\b", text)
+
+
+# ---------------------------------------------------------------------------
+# The rules a drive depends on
+# ---------------------------------------------------------------------------
+
 def test_busy_means_a_live_owner_process():
-    """The 'live owner = leave alone' rule must be in the on-disk
-    protocol, not just in the design doc -- the driver reads OPERATING.md,
-    not the design doc. Since ADR 0014 it is the claiming process, not a
+    """The sweep's busy/crashed split is the claiming process, not a
     heartbeat, so nothing may tell the driver to keep one fresh."""
-    text = OPERATING_MD.lower()
-    assert "owner process" in text
-    assert "however long" in text
-    assert "there is no heartbeat to keep fresh" in text
-    assert "refresh `updated_at`" not in text
-    assert "stuck_timeout" not in text
+    assert "the `owner` process" in FLAT
+    assert "however long it has been quiet" in FLAT
+    assert "there is no heartbeat to keep fresh" in FLAT
+    assert "stuck_timeout" not in OPERATING_MD
+    for word in ("**idle**", "**busy**", "**crashed**", "`session_ref`"):
+        assert word in OPERATING_MD
 
 
-def test_pick_prioritises_finishing_before_starting():
-    """Finish-before-start: an in_progress task is resumed before any
-    new pending task begins (a later task may depend on the in-flight
-    one). This is the load-bearing serial-queue contract."""
-    text = OPERATING_MD.lower()
-    assert "priority order" in text
-    assert "resumable" in text
+def test_pick_order_finishes_before_starting():
+    """The order ``journal due`` mirrors: resumable first, then stop on a
+    busy task, then the oldest pending task."""
+    assert "finishing before starting" in FLAT
+    a = FLAT.index("a. an idle or crashed task")
+    b = FLAT.index("b. else, if any task is busy, stop")
+    c = FLAT.index("c. else the oldest pending task")
+    assert a < b < c
 
 
-def test_attach_signal_claim_release_documented():
-    """The instant-resume contract: session_ref is the attach signal,
-    the idle/busy/crashed classification, the claim/release CLIs, and
-    that a clean hand-off resumes with no wait."""
-    text = OPERATING_MD.lower()
-    assert "session_ref" in text
-    for word in ("idle", "busy", "crashed"):
-        assert word in text, f"missing classification term: {word!r}"
-    assert "journal claim" in text
-    assert "journal release" in text
-    assert "immediately" in text
+def test_one_task_per_drive_and_compaction():
+    assert "A drive works one task in one session, then ends." in FLAT
+    assert "without sweeping for another task" in FLAT
+    assert "A compaction is not a stop." in FLAT
+    assert ("re-read `status.json` and the tail of `progress.md` before "
+            "going on") in FLAT
+    assert "cascade" not in OPERATING_MD.lower()
+    assert "early_exit" not in OPERATING_MD
 
 
-def test_one_task_per_drive_contract_pinned():
-    """ADR 0014's drive: 1) a busy-only queue is a cheap no-op; 2) a drive
-    works one task and ends -- no cascade to the next; 3) a full context
-    is compacted, not handed off, and after a compaction the driver
-    re-reads status.json and the task log rather than trusting its
-    memory; 4) the claim cap, not the driver, blocks a task that keeps
-    not finishing."""
-    text = OPERATING_MD
-    low = text.lower()
-    assert "cheap no-op fast path" in low
-    assert "a drive works exactly one\ntask" in low
-    assert "do not re-sweep for another task" in low
-    assert "cascade" not in low
-    assert "early_exit" not in low
-    assert "context compaction is not a stop" in low
-    assert "re-read\n   `status.json`" in text
-    assert "progress.md` before going on" in text
-    assert "moves the task\n  to `blocked`" in text
-    assert "TIGERHARNESS_JOURNAL_STUCK_TIMEOUT" not in text
+def test_claim_cap_blocks():
+    assert ("A claim when `sessions` has reached `max_sessions` (default 5) "
+            "moves the task to `blocked`") in FLAT
 
 
-def test_finish_before_start_guard_pinned():
-    """Priority branch (b): a *busy* `in_progress` task defers any `pending`
-    pickup (finish-before-start). The lazy-loaded skill once dropped this
-    (critique R2) -- pin it in the contract so it can't silently vanish here
-    too, since the skill defers to OPERATING.md on conflict."""
-    assert "do NOT start new" in OPERATING_MD       # busy -> defer pending
-    assert "finish before any" in OPERATING_MD.lower()
+def test_done_note_is_the_gate_and_comes_from_the_record():
+    """A done task's note is the persona's memory of it; it is written at
+    the end, so it must come from disk, not a compacted conversation."""
+    assert "--state done --output <note.md>" in FLAT
+    assert "the gate refuses `done` without it" in FLAT
+    assert "Build it from `progress.md`, `artifacts/` and the worklog" in FLAT
 
 
-def test_task_done_note_durable_record_guidance_pinned():
-    """The compaction x per-persona-memory interaction: a `kind=task`'s
-    only ingested memory is the single done-note, written at the end, so
-    it must be assembled from the durable record (progress.md /
-    artifacts) -- a long session may have compacted its early work away,
-    and tiger-memory ingests only worklog/, never progress.md. Pin this
-    landmark so the guidance can't be silently dropped (critique R5)."""
-    low = OPERATING_MD.lower()
-    assert "durable record" in low
-    assert "ingests only" in low   # ...worklog/ (never progress.md)
+def test_worklog_gates_and_driver():
+    assert "tigerharness journal claim <task-id> --driver <you>" in FLAT
+    assert "tigerharness journal release <task-id> --driver <you>" in FLAT
+    assert ("tigerharness journal step-done --task <task-id> --step <name> "
+            "--output <note.md> [--persona <P>] [--verdict pass|fail|n/a]"
+            ) in FLAT
+    assert "Only `claim`, `release` and `step-done` write here" in FLAT
 
+
+def test_review_rule():
+    """Operator decision 3 (ADR 0014): one independent reviewer by
+    default; three for releases, migrations, memory, auth and money."""
+    assert "one independent reviewer by default" in FLAT
+    assert "the reviewer gets the code and the brief, not your conclusion" in FLAT
+    assert "a helper session" in FLAT
+    assert "`tigerharness ask codex <prompt.md>`" in FLAT
+    assert ("Releases, migrations, and anything that touches memory, auth "
+            "or money get three reviewers") in FLAT
+
+
+def test_notify_rule():
+    assert "`slack-notify` skill" in FLAT
+    assert "when a task is done, blocked, or needs input" in FLAT
+    assert ("Questions themselves go through `needs_input/` and "
+            "`journal answer`") in FLAT
+    assert "send-only" in FLAT
+
+
+def test_billing_rule_names_every_source_billing_checks():
+    """billing.py checks API keys, the three cloud-provider switches and a
+    Console key; the contract names them in general terms."""
+    assert "`journal claim` refuses with exit 2" in FLAT
+    for word in ("API key", "Bedrock", "Vertex", "Foundry", "Console login",
+                 "cannot be checked"):
+        assert word in FLAT, word
+
+
+def test_parking():
+    assert "--state needs_input --question <question.md>" in FLAT
+    assert "`autonomy` is `judgement`" in FLAT
+    assert "`Decision:` line" in FLAT
+    assert "read the `**Answer:**` in `questions.md` first" in FLAT
+    assert "tigerharness journal answer <task-id>" in FLAT
+
+
+def test_retired_workflow_tasks_are_named_with_their_way_out():
+    assert "**Retired**" in OPERATING_MD
+    assert "0.6.2" in OPERATING_MD
+    assert "journal abort" in OPERATING_MD
+
+
+def test_no_workflow_sub_protocols_remain():
+    for heading in ("## Compile sub-protocol", "## Graph-walk sub-protocol",
+                    "## Step-append sub-protocol"):
+        assert heading not in OPERATING_MD
+
+
+# ---------------------------------------------------------------------------
+# Hash manifest
+# ---------------------------------------------------------------------------
 
 def test_current_template_not_in_prior_hash_manifest():
-    """Maintenance footgun guard (mirror of the skill manifest test in
-    test_init): the CURRENT OPERATING_MD must never be listed in
-    scaffold._PRIOR_OPERATING_HASHES. The manifest records *prior* shipped
-    templates (so an unmodified earlier ship refreshes); listing the
-    current one stops propagation and is the 'appended the new hash instead
-    of the old one' slip."""
-    import hashlib
     from tigerharness.journal import scaffold
     current = hashlib.sha256(OPERATING_MD.encode("utf-8")).hexdigest()
     assert current not in scaffold._PRIOR_OPERATING_HASHES
 
 
 def test_current_template_matches_the_current_hash_manifest():
-    """The propagation guard, mirroring ``test_skill_hash_guard``.
-
-    ``_PRIOR_OPERATING_HASHES`` is an instruction with no enforcement:
-    before this test you could edit OPERATING_MD, register nothing, and
-    watch the entire suite pass at 100% while every existing journal
-    silently stopped receiving protocol updates. Two entries in that set
-    are that exact mistake being repaired after the fact -- one of them
-    says so ("shipped but never registered here").
-
-    Failing here is not a bug in the template. It means the template
-    changed and the manifest has not been rolled yet; the message says
-    what to do."""
-    import hashlib
+    """Edit OPERATING_MD without rolling the manifest and every existing
+    journal silently stops getting protocol updates; this turns that into
+    a failure that says what to do."""
     from tigerharness.journal import scaffold
     current = hashlib.sha256(OPERATING_MD.encode("utf-8")).hexdigest()
     assert current == scaffold._CURRENT_OPERATING_HASH, (
@@ -159,69 +217,37 @@ def test_current_template_matches_the_current_hash_manifest():
 @pytest.mark.parametrize(
     "pre_edit",
     [
-        # pre step-body render (2026-08-14, this change)
+        # the 21 KB render before the C9 diet (bb2fec8, phase 4 C7)
+        "8b24350c502a85316bd1b6fc16320353124ccbe5c0d6046337efeaa3b6601d4e",
+        # the last render released, in v0.6.0-v0.6.2 (e81cb3c)
+        "723714b9cc6f2fe3e81200896a19f671690475f4d4f3f954c4f21e5a87093f9d",
+        # pre step-body render (2026-08-14)
         "5cd76431b04dbf9d1ebab7f54ed6c386099eca502f65d8e1f39461800190a5d8",
-        # pre graph-walk-wording render (2026-08-14, the change before it)
+        # pre graph-walk-wording render (2026-08-14)
         "41e3ddf1e9070ff476a7334b40e3513f54471e460f38e0eaf7d1e13f6ed41d97",
     ],
 )
 def test_pre_edit_render_registered_as_prior(pre_edit):
-    """Each render shipped before a wording change is a copy some live
-    journal carries on disk. Its sha256 must stay in
-    scaffold._PRIOR_OPERATING_HASHES or that journal silently stops
-    receiving protocol updates -- the refresh only happens for a byte
-    match against a *registered* prior.
-
-    This is the half of the propagation contract no other test covers:
-    `test_operating_md_refreshed_when_unmodified_prior_ship` proves
-    "registered => refreshed" against a monkeypatched manifest, and
-    `test_operating_md_not_overwritten_when_present` proves
-    "unregistered => untouched". Neither notices a missing entry in the
-    real manifest, which is exactly the step most easily forgotten."""
+    """Each render that shipped is on some journal's disk; it must stay in
+    _PRIOR_OPERATING_HASHES or that journal stops being refreshed."""
     from tigerharness.journal import scaffold
     assert pre_edit in scaffold._PRIOR_OPERATING_HASHES
 
 
-def test_per_persona_memory_gates_documented():
-    """Per-persona memory protocol: the CLI gates that route each
-    persona's worklog note exist, but they only fire if the driver
-    learns to call them. Pin the landmarks so a doc edit can't silently
-    drop the contract that activates Phases 1-3 in a live drive:
-
-    - claim takes --driver (attribution + double-count suppression); the
-      drive thread_ts flows automatically via TIGERHARNESS_SLACK_THREAD_TS,
-      with --drive-thread retained as an explicit override;
-    - a `done` requires --output (the note is the ticket);
-    - a step's note goes to a persona's memory via `journal step-done`,
-      with --persona for a step another persona did;
-    - the worklog is named as the per-persona memory record.
-    """
-    text = OPERATING_MD
-    assert "--driver" in text
-    # The thread_ts is harness-supplied, not hand-copied -- pin both the
-    # env-var transport and the override flag so an edit can't silently
-    # revert to "paste the thread id by hand".
-    assert "TIGERHARNESS_SLACK_THREAD_TS" in text
-    assert "--drive-thread" in text
-    assert "--output" in text
-    assert "journal step-done" in text
-    assert "--persona" in text
-    assert "[bridge-context]" in text
-    assert "worklog" in text.lower()
-    # The "note is the ticket" enforcement phrasing must survive edits --
-    # it is the load-bearing mental model for the gates.
-    assert "the ticket" in text.lower()
-
+# ---------------------------------------------------------------------------
+# Retired text stays out
+# ---------------------------------------------------------------------------
 
 #: CLI surface ADR 0014 removed. argparse rejects every one of these, so a
 #: contract or bundled skill that still taught one would send a drive into
-#: a usage error (exit 2) the moment it followed the text.
+#: a usage error (exit 2) the moment it followed the text. The positive
+#: check below catches the same thing for any command; this list keeps
+#: the names of the removed ones on record.
 _RETIRED_CLI = (
     "--any-lane",
     "journal defer",
     "journal materialize",
     "journal schedule",
-    # The workflow compiler and its verbs (C6).
     "--kind workflow",
     "--playbook",
     "--task-brief",
@@ -236,30 +262,243 @@ _RETIRED_CLI = (
     "journal append-steps",
     "journal validate-personas",
     "--verdict APPROVE",
+    "--early-exit",
+    "--stuck-timeout",
 )
 
 
 @pytest.mark.parametrize("needle", _RETIRED_CLI)
 def test_no_retired_cli_is_taught(needle):
-    from tigerharness.init import _bundled_skills_dir
     assert needle not in OPERATING_MD
     for skill in sorted(_bundled_skills_dir().glob("*/SKILL.md")):
         assert needle not in skill.read_text(encoding="utf-8"), skill
 
 
-def test_retired_workflow_tasks_are_named_with_their_way_out():
-    """A journal upgraded from 0.6.x may still hold kind=workflow tasks.
-    The contract must say what the driver sees (a *retired* bucket it never
-    picks) and the two ways out (0.6.2 or ``journal abort``), or a drive
-    that meets one is left guessing."""
-    assert "**retired**" in OPERATING_MD
-    assert "0.6.2" in OPERATING_MD
-    assert "journal abort" in OPERATING_MD
+#: The review rule before ADR 0014 (Operator decision 3 retired it).
+_RETIRED_REVIEW_RULE = re.compile(
+    r"deep-think|three personas|>= ?3 personas|at least three personas",
+    re.IGNORECASE,
+)
 
 
-def test_no_workflow_sub_protocols_remain():
-    """C6 removed the compiler; the sub-protocols that drove it must not
-    survive in the contract a drive reads."""
-    for heading in ("## Compile sub-protocol", "## Graph-walk sub-protocol",
-                    "## Step-append sub-protocol"):
-        assert heading not in OPERATING_MD
+def _live_text_files() -> list[Path]:
+    """The package and the current docs; ADRs are history and keep theirs."""
+    src = _REPO_ROOT / "src" / "tigerharness"
+    return sorted([*src.rglob("*.py"), *src.rglob("*.md"),
+                   *(_REPO_ROOT / "docs").glob("*.md")])
+
+
+def test_retired_review_rule_is_gone():
+    hits = [str(p.relative_to(_REPO_ROOT)) for p in _live_text_files()
+            if _RETIRED_REVIEW_RULE.search(p.read_text(encoding="utf-8"))]
+    assert hits == []
+
+
+def test_retired_review_rule_pattern_matches():
+    assert _RETIRED_REVIEW_RULE.search("use >= 3 personas per deep-think stage")
+    assert not _RETIRED_REVIEW_RULE.search("three reviewers for a release")
+
+
+# ---------------------------------------------------------------------------
+# Every taught command exists
+# ---------------------------------------------------------------------------
+
+#: The journal verbs, so a short form (`release --state done`) in prose is
+#: checked as the `tigerharness journal` command it stands for.
+_JOURNAL_VERBS = ("new", "list", "status", "sweep", "due", "claim",
+                  "release", "answer", "step-done", "abort")
+_NOTIFY_MODULE = "python -m tigerharness.slack_bridge.notify"
+
+
+def code_snippets(text: str) -> list[str]:
+    """The code in *text*, one whitespace-flattened snippet each: every
+    line of a fenced block, every indented code line, and every inline
+    code span (which may wrap a line). Shell line continuations are
+    joined first."""
+    text = re.sub(r"\\\n\s*", " ", text)
+    found: list[str] = []
+
+    def fenced(m: re.Match) -> str:
+        found.extend(line for line in m.group(1).splitlines() if line.strip())
+        return ""
+
+    text = re.sub(r"```[^\n]*\n(.*?)```", fenced, text, flags=re.DOTALL)
+    found.extend(line for line in text.splitlines()
+                 if line.startswith("    ") and "`" not in line
+                 and line.strip())
+    found.extend(m.group(1) for m in re.finditer(r"`([^`]+)`", text))
+    return [_flat(snippet) for snippet in found]
+
+
+def taught_commands(text: str) -> list[str]:
+    """Every `tigerharness ...` command in the code of *text*. A journal
+    verb or `journal ...` span is read as the full command it stands for,
+    and the notify module as `tigerharness slack-bridge`, which runs the
+    same CLI."""
+    found: list[str] = []
+    for snippet in code_snippets(text):
+        snippet = snippet.replace(_NOTIFY_MODULE, "tigerharness slack-bridge")
+        i = snippet.find("tigerharness ")
+        if i >= 0 and (i == 0 or snippet[:i].rstrip().endswith("|")):
+            found.append(snippet[i:])
+        elif snippet.startswith("journal "):
+            found.append("tigerharness " + snippet)
+        elif (snippet.split(" ", 1)[0] in _JOURNAL_VERBS
+              and " --" in snippet):
+            found.append("tigerharness journal " + snippet)
+    return found
+
+
+class _Parsed(Exception):
+    """Raised in place of parsing, carrying the parser and its argv."""
+
+
+def _parser_for(argv: list[str], monkeypatch) -> tuple | None:
+    """The argparse parser the CLI would hand *argv* to, and the argv it
+    would get, found by running the real dispatch and stopping at the
+    first parse. None when the dispatch never parses (unknown command)."""
+    from tigerharness.cli import main
+
+    def stop(self, args=None, namespace=None):
+        raise _Parsed(self, list(args or []))
+
+    with monkeypatch.context() as m:
+        m.setattr(argparse.ArgumentParser, "parse_args", stop)
+        m.setattr(argparse.ArgumentParser, "parse_intermixed_args", stop)
+        try:
+            main(argv)
+        except _Parsed as parsed:
+            return parsed.args
+    return None
+
+
+def _subcommands(parser: argparse.ArgumentParser):
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            return action
+    return None
+
+
+def command_errors(command: str, monkeypatch) -> list[str]:
+    """What is wrong with *command* against the real parsers: an unknown
+    sub-command or flag. Placeholders (`<id>`, `...`) pass as values."""
+    tokens = shlex.split(command.replace("`", ""), comments=True)
+    if tokens[1:2] in (["--help"], ["-h"], ["help"]):
+        return []
+    found = _parser_for(tokens[1:], monkeypatch)
+    if found is None:
+        return [f"unknown command: {tokens[1]}"]
+    parser, argv = found
+    errors: list[str] = []
+    i = 0
+    while i < len(argv):
+        tok = argv[i].strip("[]")
+        if tok.startswith("-") and len(tok) > 1:
+            name = tok.split("=", 1)[0]
+            action = parser._option_string_actions.get(name)
+            if action is None:
+                errors.append(f"{parser.prog}: no option {name}")
+                i += 1
+            else:
+                takes_value = action.nargs != 0 and "=" not in tok
+                i += 2 if takes_value else 1
+            continue
+        sub = _subcommands(parser)
+        if sub is not None:
+            if tok not in sub.choices:
+                return errors + [f"{parser.prog}: no sub-command {tok}"]
+            parser = sub.choices[tok]
+        i += 1
+    return errors
+
+
+@pytest.mark.parametrize("name", ("OPERATING.md",) + _SKILLS)
+def test_every_taught_command_exists(name, monkeypatch):
+    text = OPERATING_MD if name == "OPERATING.md" else _skill(name)
+    commands = taught_commands(text)
+    assert commands, "the extractor found no commands; it is broken"
+    bad = {c: e for c in commands if (e := command_errors(c, monkeypatch))}
+    assert bad == {}
+
+
+def test_extractor_reads_every_form():
+    text = (
+        "Run `tigerharness journal claim <id>\n  --driver <p>` first.\n"
+        "Then `release --state done --output <n>` and `journal answer <id>`.\n"
+        "```bash\ntigerharness ask codex \\\n    --model m -\n```\n"
+        "    git diff main | tigerharness ask codex -\n"
+        "    python -m tigerharness.slack_bridge.notify text \"hi\" --task x\n"
+        "The `tigerharness` CLI; a bare `--state done` is not a command.\n"
+    )
+    assert taught_commands(text) == [
+        "tigerharness ask codex --model m -",
+        "tigerharness ask codex -",
+        'tigerharness slack-bridge text "hi" --task x',
+        "tigerharness journal claim <id> --driver <p>",
+        "tigerharness journal release --state done --output <n>",
+        "tigerharness journal answer <id>",
+    ]
+
+
+@pytest.mark.parametrize("command,error", [
+    ("tigerharness journal frobnicate <id>",
+     "journal: no sub-command frobnicate"),
+    ("tigerharness journal claim <id> --any-lane",
+     "journal claim: no option --any-lane"),
+    ("tigerharness ask codex --writable x", "tigerharness ask: no option --writable"),
+    ("tigerharness autodrive start", "unknown command: autodrive"),
+    ("tigerharness tm --config c.yaml frob", "tiger-memory: no sub-command frob"),
+])
+def test_guard_catches_a_wrong_command(command, error, monkeypatch):
+    assert error in command_errors(command, monkeypatch)
+
+
+@pytest.mark.parametrize("command", [
+    "tigerharness --help",
+    "tigerharness journal",
+    "tigerharness init -y",
+    "tigerharness tm --config c.yaml pin \"x\" --kind preference",
+    "tigerharness journal release <id> --state=done",
+    "tigerharness slack-bridge compact-idle",
+    "tigerharness drive-timer install --interval 10",
+])
+def test_guard_accepts_real_commands(command, monkeypatch):
+    assert command_errors(command, monkeypatch) == []
+
+
+#: One argv per CLI entry point, enough for the dispatch to reach its
+#: parser; their sub-parsers are walked from there.
+_ENTRY_POINTS = (
+    ["init"], ["dismiss"], ["journal"], ["drive-timer"], ["remote-control"],
+    ["ask", "codex"], ["tiger-memory"], ["slack-bridge", "text"],
+    ["slack-bridge", "compact-idle"],
+)
+
+
+def _every_option(monkeypatch) -> set[str]:
+    options: set[str] = set()
+    todo = []
+    for argv in _ENTRY_POINTS:
+        found = _parser_for(argv, monkeypatch)
+        assert found is not None, argv
+        todo.append(found[0])
+    while todo:
+        parser = todo.pop()
+        options.update(parser._option_string_actions)
+        sub = _subcommands(parser)
+        if sub is not None:
+            todo.extend(sub.choices.values())
+    return options
+
+
+@pytest.mark.parametrize("name", ("OPERATING.md",) + _SKILLS)
+def test_every_taught_flag_exists(name, monkeypatch):
+    """A flag quoted on its own (`--state done --output <note.md>`) is not
+    a whole command, so the check above cannot place it; it must still be
+    a flag some tigerharness command takes."""
+    text = OPERATING_MD if name == "OPERATING.md" else _skill(name)
+    known = _every_option(monkeypatch)
+    flags = {flag for snippet in code_snippets(text)
+             for flag in re.findall(r"(?<![\w-])--[a-z][a-z0-9-]*", snippet)}
+    assert flags, "found no flags; the extractor is broken"
+    assert flags - known == set()

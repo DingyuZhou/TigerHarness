@@ -113,7 +113,7 @@ class TestNewTask:
         # OPERATING.md installed at journal root.
         assert paths.operating_md.is_file()
         text = paths.operating_md.read_text()
-        assert "decision procedure" in text.lower()
+        assert "## A drive" in text
 
     def test_title_arg_wins_over_prd_h1(self, paths):
         result = new_task(
@@ -207,6 +207,38 @@ class TestNewTask:
         new_task(prd_text="# T\nbody\n", persona="P", paths=paths)
         # Refreshed to current (the unmodified prior ship was replaced).
         assert paths.operating_md.read_text() == OPERATING_MD
+
+    def test_refresh_operating_md_reports_what_it_did(
+        self, tmp_path, monkeypatch,
+    ):
+        """The four outcomes ``init --refresh`` prints from, plus the
+        refresh's no-create mode."""
+        import hashlib
+        from tigerharness.journal.operating_template import OPERATING_MD
+        from tigerharness.journal.scaffold import refresh_operating_md
+        op = tmp_path / "journal" / "OPERATING.md"
+        assert refresh_operating_md(op, create=False) == "absent"
+        assert not op.parent.exists()
+        assert refresh_operating_md(op) == "created"
+        assert refresh_operating_md(op) == "current"
+        prior = b"# an earlier ship\n"
+        op.write_bytes(prior)
+        monkeypatch.setattr(
+            "tigerharness.journal.scaffold._PRIOR_OPERATING_HASHES",
+            {hashlib.sha256(prior).hexdigest()},
+        )
+        assert refresh_operating_md(op, create=False) == "updated"
+        assert op.read_text(encoding="utf-8") == OPERATING_MD
+        op.write_text("# ours\n", encoding="utf-8")
+        assert refresh_operating_md(op) == "hand-edited"
+        assert op.read_text(encoding="utf-8") == "# ours\n"
+
+    def test_refresh_operating_md_non_utf8_reads_as_edited(self, tmp_path):
+        from tigerharness.journal.scaffold import refresh_operating_md
+        op = tmp_path / "OPERATING.md"
+        op.write_bytes(b"\xff\xfe")
+        assert refresh_operating_md(op) == "hand-edited"
+        assert op.read_bytes() == b"\xff\xfe"
 
     def test_collision_with_active_then_done_handled(
         self, paths, monkeypatch,

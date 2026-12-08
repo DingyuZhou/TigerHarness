@@ -76,6 +76,8 @@ log = logging.getLogger("tigerharness.init")
 # are ``<date> (<commit>): <subject>`` of the ship that produced the hash.
 _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
     "drive-journal": {
+        # 2026-12-08 (bb2fec8, phase 4 C7): one task per drive, before the C9 diet (no review or notify rule yet)
+        "fd168e9f0a73fa8904fc1df0e6f86fc2748c5a09193c44e5cb53233582b08476",
         # 2026-12-08 (4620122, phase 4 C6): still taught the heartbeat, early_exit and the session cascade
         "8091e224a0a141202104b2096eff2edfbb387c0458fe2d46b013328595061ea3",
         # 2026-12-08 (cb92c92, phase 4 C5): still taught kind=workflow (compile, graph walk)
@@ -156,6 +158,8 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "e882a7820610975b9bbd24d0594dc0f5fd89d3db5557ec0a1208869476f37e10",
     },
     "journal-new": {
+        # 2026-12-08 (bb2fec8, phase 4 C7): kind=task only, before the C9 diet (MANDATORY / forbidden-list wording)
+        "ac9b3fd891adeb986c502e63aeb37d77ccffcdb4a2e7beae0ae9fb167adc1b95",
         # 2026-12-08 (4620122, phase 4 C6): still taught --early-exit and max_sessions as a session budget
         "2da5e8df1251e5a162c761d913d6f0382113fa649f745be98e4c5f3c1e816a64",
         # 2026-12-08 (cb92c92, phase 4 C5): still taught --kind workflow and playbooks
@@ -207,6 +211,8 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "cca9e089f6f7609654a4bc63cba75763b8ee49c03021c7edfd84f96ddb834795",
     },
     "tigerharness-basics": {
+        # 2026-12-08 (4620122, phase 4 C6): before the C9 rewrite (no ask; --refresh did not cover OPERATING.md or AGENTS.md)
+        "73807e9e0f88d59dce2ef48482abfe0562abc784310100f897d978ff991468f9",
         # 2026-12-08 (cb92c92, phase 4 C5): still taught --kind workflow and the compile verbs
         "487c1ac5eb35ff51d227b75cde6505e322b3a5b9392a76f101e434328b515cab",
         # 2026-12-08 (36b1b5e, phase 4 C4): lanes gone; still taught defer / materialize / schedule
@@ -382,11 +388,11 @@ _RETIRED_SKILLS: dict[str, set[str]] = {
 # _PRIOR_SKILL_HASHES (so existing teams auto-refresh) and (ii) update the
 # entry here to the new hash.
 _CURRENT_SKILL_HASHES: dict[str, str] = {
-    "drive-journal": "fd168e9f0a73fa8904fc1df0e6f86fc2748c5a09193c44e5cb53233582b08476",
-    "journal-new": "ac9b3fd891adeb986c502e63aeb37d77ccffcdb4a2e7beae0ae9fb167adc1b95",
+    "drive-journal": "b15794bfa53896f799d3d1b67ecc85323b4aafd37925cd36a750126ec6cb6015",
+    "journal-new": "8a7c9e80bbb53ae6cdbe021a4391973e2db6f29785ec4eedb552c3b418b433fb",
     "slack-notify": "1d6e910cf773bc5d6506cd0ac2ced8429ab5b9a8c49ca79fc5b437eae4210173",
     "sweep-memory": "3e2c65cacce527906abad7526137c41face09c809274b56789fe7f5c42792c81",
-    "tigerharness-basics": "73807e9e0f88d59dce2ef48482abfe0562abc784310100f897d978ff991468f9",
+    "tigerharness-basics": "f1796028510d8995fc1476801956b3a0212544726aa332ded5f9b7e9811fc588",
 }
 
 
@@ -728,9 +734,9 @@ prompt is `personas/<Name>/prompt.md`.
   `configs/personas.yaml` is the source of truth; if `default_persona`
   changes, follow it.
 
-Adopting a persona here sets **voice and role only**. It does not set the
-journal `--driver` flag (a launch-time argument), so tiger-memory
-attribution still routes exactly as the launcher configured it.
+Adopting a persona here sets voice and role. When you drive the journal,
+pass that persona's name as `--driver` to `journal claim` and `release`,
+so the drive is recorded as that persona's.
 
 ## The operating manual lives elsewhere
 
@@ -769,6 +775,56 @@ capabilities, not products. When a skill says:
 - **the agent app**: the interactive Claude Code or Codex session a human
   is sitting in -- the subscription rail.
 """
+
+# Passages of AGENTS.md that a release shipped and a later one changed:
+# (what it is, the shipped text, the current text, a marker). A team's
+# AGENTS.md is its own file -- init writes it once and never rewrites it
+# -- so ``init --refresh`` (:func:`refresh_agents_md`) swaps a passage only
+# where the file holds the shipped text exactly, which means nobody edited
+# it. Where the shipped text is gone but the marker (a few words, matched
+# however the lines are wrapped) is still there, the team reworded a
+# passage that is now wrong, and the refresh names it for a person to fix.
+# When you change a passage of ``_AGENTS_MD`` that has shipped, add a row
+# here; the test that replays every row against the 0.6.2 render holds the
+# current template to it.
+_AGENTS_MD_PASSAGES: tuple[tuple[str, str, str, str], ...] = (
+    (
+        "the --driver paragraph",
+        "Adopting a persona here sets **voice and role only**. It does not set the\n"
+        "journal `--driver` flag (a launch-time argument), so tiger-memory\n"
+        "attribution still routes exactly as the launcher configured it.\n",
+        "Adopting a persona here sets voice and role. When you drive the journal,\n"
+        "pass that persona's name as `--driver` to `journal claim` and `release`,\n"
+        "so the drive is recorded as that persona's.\n",
+        "launch-time argument",
+    ),
+    (
+        "the drive-lane rules (removed in ADR 0014)",
+        "  persona entry may override with its own `vendor:` / `model:`). A\n"
+        "  persona's vendor + model is also its **drive lane**: `journal sweep\n"
+        "  --driver <you>` marks work `[mine]` or not yours, and `claim` /\n"
+        "  `step-done --driver <you>` refuse other-lane work (exit 3; `--any-lane`\n"
+        "  overrides).\n",
+        "  persona entry may override with its own `vendor:` / `model:`).\n",
+        "drive lane",
+    ),
+    (
+        "the Slack-drives knob (removed in ADR 0014)",
+        "  hand-edit journal state. Whether a Slack-spawned session may drive is\n"
+        "  the team knob `TIGERHARNESS_JOURNAL_SLACK_DRIVES=1` in `configs/.env`\n"
+        "  (off by default: then Slack schedules, never drives).\n",
+        "  hand-edit journal state.\n",
+        "TIGERHARNESS_JOURNAL_SLACK_DRIVES",
+    ),
+    (
+        "the headless-CLI rule and autodrive (removed in ADR 0014)",
+        "  The journal's \"never drive from a headless CLI / cron / API\" rule means\n"
+        "  these; autodrive is the Operator-sanctioned exception.\n",
+        "  The team's drive timer (`tigerharness drive-timer`) runs the\n"
+        "  `drive-journal` skill in one.\n",
+        "autodrive",
+    ),
+)
 
 # CLAUDE.md: a thin pointer that imports AGENTS.md so Claude Code auto-loads
 # the same vendor-neutral source. All actual guidance lives in AGENTS.md.
@@ -1380,6 +1436,20 @@ def _print_guard_notes(guard: str, guard_path: str, settings_note: str) -> None:
         print(settings_note)
 
 
+def _print_contract_notes(
+    team_dir: Path, search_root: Path, operating: str, agents: "AgentsMdSync",
+) -> None:
+    """The ``--refresh`` lines for the two files it would not overwrite:
+    an edited OPERATING.md and reworded AGENTS.md passages."""
+    if operating == "hand-edited":
+        where = _format_path(team_dir / "journal" / "OPERATING.md", search_root)
+        print(f"note: {where} was edited, so it was left as it is (delete "
+              f"it and run --refresh again to take the shipped version)")
+    for label in agents.stale:
+        print(f"note: {_format_path(agents.path, search_root)} still has "
+              f"{label}, reworded, so it was not replaced; update it by hand")
+
+
 def hard_limits_registered(team_dir: Path) -> bool:
     """Whether ``.claude/settings.json`` runs the guard as a PreToolUse
     hook (the command before ``|| true`` was added counts too)."""
@@ -1589,6 +1659,58 @@ def sync_gitignore(team_dir: Path, *, refresh: bool = False) -> GitignoreSync:
         existing.rstrip("\n") + "\n\n" + body + "\n", encoding="utf-8"
     )
     return result
+
+
+@dataclass
+class AgentsMdSync:
+    """Outcome of :func:`refresh_agents_md`: the passages replaced, and
+    the reworded ones left for a person (both by description)."""
+
+    path: Path
+    replaced: list[str] = field(default_factory=list)
+    stale: list[str] = field(default_factory=list)
+
+
+def refresh_agents_md(team_dir: Path) -> AgentsMdSync:
+    """Replace each changed passage of the team's ``AGENTS.md`` that still
+    reads exactly as shipped (``_AGENTS_MD_PASSAGES``).
+
+    The file is the team's, so nothing else in it is touched, and a
+    passage the team reworded is never rewritten: it is reported in
+    ``stale`` when its marker shows it is still there. A missing or
+    unreadable file is left alone (``init`` writes it for a new team).
+    """
+    path = team_dir / "AGENTS.md"
+    result = AgentsMdSync(path=path)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        if path.exists():
+            log.warning("refresh: cannot read %s: %s", path, exc)
+        return result
+    new = text
+    for label, shipped, current, marker in _AGENTS_MD_PASSAGES:
+        if shipped in new:
+            new = new.replace(shipped, current, 1)
+            result.replaced.append(label)
+        elif marker in " ".join(new.split()):  # however the team wrapped it
+            result.stale.append(label)
+    if new != text:
+        path.write_text(new, encoding="utf-8")
+    return result
+
+
+def refresh_journal_operating_md(team_dir: Path) -> str:
+    """``init --refresh`` for the journal's contract: refresh the team's
+    ``journal/OPERATING.md`` only while it is an unedited shipped version
+    (:func:`tigerharness.journal.scaffold.refresh_operating_md`), and
+    write it when the journal has none (deleting an edited copy is how a
+    team takes the shipped one back). It never creates a journal:
+    ``"absent"`` when the team has no ``journal/`` yet."""
+    from tigerharness.journal.scaffold import refresh_operating_md
+    journal = team_dir / "journal"
+    return refresh_operating_md(
+        journal / "OPERATING.md", create=journal.is_dir())
 
 
 def create_team(
@@ -2581,7 +2703,12 @@ def main(argv: list[str] | None = None) -> int:
              ".agents/skills: the symlink Codex discovers skills through "
              "is recreated if missing. The hard-limits guard: installed if "
              "missing, refreshed if it is an unmodified earlier ship, left "
-             "alone if hand-edited. The drive timer: its units are "
+             "alone if hand-edited. journal/OPERATING.md: refreshed if it "
+             "is an unmodified earlier ship, written if the journal has "
+             "none, left alone if edited. AGENTS.md: a passage a release "
+             "changed is replaced only where it still reads exactly as "
+             "shipped; a reworded one is named for you to update. The "
+             "drive timer: its units are "
              "re-rendered with their settings kept, only if the team "
              "already has one. Idempotent.",
     )
@@ -2595,9 +2722,11 @@ def main(argv: list[str] | None = None) -> int:
 
     # --refresh bypasses persona creation entirely. Resolve the target
     # team (the existing-team discovery flow), then bring its shipped
-    # files current: bundled skills + the .gitignore template. Both are
-    # non-destructive -- a hand-edited skill is left alone, and the
-    # .gitignore is only ever appended to.
+    # files current: bundled skills, the journal's OPERATING.md, changed
+    # AGENTS.md passages, the .gitignore template, the guard and the drive
+    # units. All are non-destructive -- an edited skill, OPERATING.md or
+    # AGENTS.md passage is left alone, and the .gitignore is only ever
+    # appended to.
     if args.refresh or args.refresh_skills:
         search_root = Path(args.dir).resolve()
         team_dir = _resolve_refresh_target(args, search_root)
@@ -2615,6 +2744,8 @@ def main(argv: list[str] | None = None) -> int:
                   f"ships; your copy was edited, so delete it yourself when "
                   f"you are done with it)")
         gi = sync_gitignore(team_dir, refresh=True)
+        operating = refresh_journal_operating_md(team_dir)
+        agents = refresh_agents_md(team_dir)
         link = ensure_agents_skills_link(team_dir)
         guard = install_hard_limits_hook(team_dir)
         guard_path = _format_path(team_dir / HARD_LIMITS_HOOK, search_root)
@@ -2626,6 +2757,8 @@ def main(argv: list[str] | None = None) -> int:
             for line in timer.messages:
                 print(f"  {line}")
         if (not sync.changed and not gi.changed and link is None
+                and operating not in ("created", "updated")
+                and not agents.replaced
                 and guard in ("current", "hand-edited") and timer_quiet):
             where = _format_path(team_dir, search_root)
             if settings_note:
@@ -2645,6 +2778,7 @@ def main(argv: list[str] | None = None) -> int:
                     f"left unchanged.)"
                 )
             print(msg)
+            _print_contract_notes(team_dir, search_root, operating, agents)
             _print_guard_notes(guard, guard_path, settings_note)
             return 0
         if guard == "created":
@@ -2693,6 +2827,20 @@ def main(argv: list[str] | None = None) -> int:
             )
             for pattern in gi.appended:
                 print(f"  {pattern}")
+        op_where = _format_path(team_dir / "journal" / "OPERATING.md",
+                                search_root)
+        if operating == "updated":
+            print(f"Refreshed the unmodified {op_where} to the current "
+                  f"shipped version")
+        elif operating == "created":
+            print(f"Wrote the shipped journal contract: {op_where}")
+        if agents.replaced:
+            print(f"Updated {len(agents.replaced)} unedited passage(s) of "
+                  f"{_format_path(agents.path, search_root)} to the current "
+                  f"shipped text:")
+            for label in agents.replaced:
+                print(f"  {label}")
+        _print_contract_notes(team_dir, search_root, operating, agents)
         _print_guard_notes(guard, guard_path, settings_note)
         return 0
 

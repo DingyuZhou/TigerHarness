@@ -3434,3 +3434,272 @@ class TestVendorCliWarningIsHostIndependent:
         ])
         assert rc == 0
         assert "is not on PATH" not in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# --refresh: the journal's OPERATING.md and AGENTS.md passages (C9)
+# ---------------------------------------------------------------------------
+
+#: ``_AGENTS_MD`` as released in v0.6.0-v0.6.2 (git show
+#: v0.6.2:src/tigerharness/init.py), copied so the test needs no git. Every
+#: team scaffolded on a 0.6 release holds this text with its own name.
+_AGENTS_MD_V062 = """\
+# {team} -- agent session bootstrap
+
+This file is loaded automatically into context at the start of every
+session whose working directory is the **{team}** team root, for **all**
+personas. It is vendor-neutral: Claude Code loads it via `CLAUDE.md`
+(which imports this file); Codex, Cursor, and other agents read it as
+`AGENTS.md` directly.
+
+{team} is a roster of named AI personas that collaborate on a shared
+project. The roster is in `configs/personas.yaml`; each persona's operating
+prompt is `personas/<Name>/prompt.md`.
+
+## Which persona are you?
+
+- **If your system prompt already names a specific team member** (you were
+  launched as one of the personas in `configs/personas.yaml`), you are that
+  persona -- follow it and ignore the default below.
+- **Otherwise** -- a hand-started session with no persona identity -- adopt
+  the team default before any substantive work: read the `default_persona`
+  field in `configs/personas.yaml`, open that persona's
+  `personas/<Name>/prompt.md`, and hold that role for the session.
+  `configs/personas.yaml` is the source of truth; if `default_persona`
+  changes, follow it.
+
+Adopting a persona here sets **voice and role only**. It does not set the
+journal `--driver` flag (a launch-time argument), so tiger-memory
+attribution still routes exactly as the launcher configured it.
+
+## The operating manual lives elsewhere
+
+This bootstrap is deliberately thin. For the team's mission, scope,
+permissions, and conventions, read **`charter/README.md`** -- the operating
+manual -- before substantive work. Other key locations:
+
+- **`knowledge/INDEX.md`** (or `knowledge/README.md` until an INDEX exists)
+  -- the team's curated reference base.
+- **`configs/personas.yaml`** -- the roster, the default persona, and the
+  team's default model vendor (`default_vendor` / `default_model`; a
+  persona entry may override with its own `vendor:` / `model:`). A
+  persona's vendor + model is also its **drive lane**: `journal sweep
+  --driver <you>` marks work `[mine]` or not yours, and `claim` /
+  `step-done --driver <you>` refuse other-lane work (exit 3; `--any-lane`
+  overrides).
+- **`.claude/skills/<name>/SKILL.md`** -- the team's skills (drive-journal,
+  journal-new, sweep-memory, ...), written once for every vendor.
+  Claude Code discovers them there; `.agents/skills` is a symlink to the
+  same folder so Codex discovers the very same files. Any other agent
+  reads a skill's `SKILL.md` directly whenever its description matches
+  the task at hand.
+- A journal's **`OPERATING.md`** governs task/queue work; drive it through
+  the `drive-journal` skill and `tigerharness journal` CLIs -- never
+  hand-edit journal state. Whether a Slack-spawned session may drive is
+  the team knob `TIGERHARNESS_JOURNAL_SLACK_DRIVES=1` in `configs/.env`
+  (off by default: then Slack schedules, never drives).
+
+## Runtime glossary (the vendor-neutral words the skills use)
+
+The skills are one set of files read by every vendor, so they name
+capabilities, not products. When a skill says:
+
+- **helper session** (also *sub-agent*): an isolated child agent you
+  spawn for one bounded job, which returns a short result while the bulky
+  work stays in its own context -- the **Task tool** in Claude Code,
+  **`spawn_agent`** in Codex.
+- **headless CLI session**: an agent started non-interactively by a
+  program -- **`claude -p`** (Claude Code) or **`codex exec`** (Codex).
+  The journal's "never drive from a headless CLI / cron / API" rule means
+  these; autodrive is the Operator-sanctioned exception.
+- **the agent app**: the interactive Claude Code or Codex session a human
+  is sitting in -- the subscription rail.
+"""
+
+
+class TestRefreshAgentsMd:
+    def _write(self, team: Path, text: str) -> Path:
+        team.mkdir(parents=True, exist_ok=True)
+        path = team / "AGENTS.md"
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def test_a_v062_file_becomes_the_current_template(self, tmp_path: Path):
+        from tigerharness.init import _AGENTS_MD, refresh_agents_md
+        team = tmp_path / "Shohoku"
+        path = self._write(team, _AGENTS_MD_V062.format(team="Shohoku"))
+        result = refresh_agents_md(team)
+        assert path.read_text(encoding="utf-8") == _AGENTS_MD.format(
+            team="Shohoku")
+        assert len(result.replaced) == 4
+        assert result.stale == []
+
+    def test_every_passage_lands_in_the_current_template(self):
+        """A row whose current text is not in ``_AGENTS_MD`` would rewrite
+        a team's file into something init no longer ships."""
+        from tigerharness.init import _AGENTS_MD, _AGENTS_MD_PASSAGES
+        for label, shipped, current, marker in _AGENTS_MD_PASSAGES:
+            assert current in _AGENTS_MD, label
+            assert shipped not in _AGENTS_MD, label
+            assert marker in shipped and marker not in current, label
+
+    def test_current_file_is_left_alone(self, tmp_path: Path):
+        from tigerharness.init import _AGENTS_MD, refresh_agents_md
+        team = tmp_path / "t"
+        text = _AGENTS_MD.format(team="t")
+        path = self._write(team, text)
+        result = refresh_agents_md(team)
+        assert (result.replaced, result.stale) == ([], [])
+        assert path.read_text(encoding="utf-8") == text
+
+    def test_reworded_passage_is_named_not_rewritten(self, tmp_path: Path):
+        """Shohoku's own wording of the Slack-drives line: the shipped text
+        is gone, the marker is not, so a person has to fix it."""
+        from tigerharness.init import refresh_agents_md
+        team = tmp_path / "t"
+        text = _AGENTS_MD_V062.format(team="t").replace(
+            "  hand-edit journal state. Whether a Slack-spawned session may "
+            "drive is\n"
+            "  the team knob `TIGERHARNESS_JOURNAL_SLACK_DRIVES=1` in "
+            "`configs/.env`\n"
+            "  (off by default: then Slack schedules, never drives).\n",
+            "  hand-edit journal state. Slack-spawned sessions may drive "
+            "here:\n"
+            "  `TIGERHARNESS_JOURNAL_SLACK_DRIVES=1` in `configs/.env` "
+            "(ADR 0013).\n",
+        )
+        path = self._write(team, text)
+        result = refresh_agents_md(team)
+        assert result.stale == ["the Slack-drives knob (removed in ADR 0014)"]
+        assert len(result.replaced) == 3
+        after = path.read_text(encoding="utf-8")
+        assert "Slack-spawned sessions may drive here" in after
+        assert "drive lane" not in after
+
+    def test_marker_is_found_however_the_team_wrapped_it(
+        self, tmp_path: Path,
+    ):
+        """Shohoku's own --driver line breaks inside the marker words."""
+        from tigerharness.init import refresh_agents_md
+        team = tmp_path / "t"
+        self._write(team, "Adopting a persona does not set the journal "
+                          "`--driver` flag (a\nlaunch-time argument), so ...\n")
+        assert refresh_agents_md(team).stale == ["the --driver paragraph"]
+
+    def test_team_text_outside_the_passages_is_kept(self, tmp_path: Path):
+        from tigerharness.init import refresh_agents_md
+        team = tmp_path / "t"
+        text = ("# Our own notes\n\n" + _AGENTS_MD_V062.format(team="t")
+                + "\n## Local rule\n\nKeep this.\n")
+        path = self._write(team, text)
+        refresh_agents_md(team)
+        after = path.read_text(encoding="utf-8")
+        assert after.startswith("# Our own notes\n")
+        assert after.endswith("## Local rule\n\nKeep this.\n")
+
+    def test_missing_file(self, tmp_path: Path):
+        from tigerharness.init import refresh_agents_md
+        result = refresh_agents_md(tmp_path)
+        assert (result.replaced, result.stale) == ([], [])
+        assert not (tmp_path / "AGENTS.md").exists()
+
+    def test_unreadable_file_is_left_alone(self, tmp_path: Path, caplog):
+        from tigerharness.init import refresh_agents_md
+        (tmp_path / "AGENTS.md").write_bytes(b"\xff\xfe not utf-8")
+        with caplog.at_level("WARNING", logger="tigerharness.init"):
+            result = refresh_agents_md(tmp_path)
+        assert (result.replaced, result.stale) == ([], [])
+        assert "cannot read" in caplog.text
+        assert (tmp_path / "AGENTS.md").read_bytes() == b"\xff\xfe not utf-8"
+
+
+class TestRefreshJournalContract:
+    """``init --refresh`` brings ``journal/OPERATING.md`` and the changed
+    AGENTS.md passages current, and leaves edited copies alone."""
+
+    def _team(self, tmp_path: Path, capsys) -> Path:
+        rc = main([
+            "--dir", str(tmp_path),
+            "--persona", "chief", "--team", "tigers", "--yes",
+        ])
+        assert rc == 0
+        capsys.readouterr()
+        return tmp_path / "tigers"
+
+    def _refresh(self, tmp_path: Path, capsys) -> str:
+        assert main(["--dir", str(tmp_path), "--refresh"]) == 0
+        return capsys.readouterr().out
+
+    def test_unedited_prior_operating_md_is_refreshed(
+        self, tmp_path: Path, capsys, monkeypatch,
+    ):
+        import hashlib
+        from tigerharness.journal.operating_template import OPERATING_MD
+        team = self._team(tmp_path, capsys)
+        op = team / "journal" / "OPERATING.md"
+        op.parent.mkdir()
+        prior = "# OPERATING.md -- an earlier ship\n"
+        op.write_text(prior, encoding="utf-8")
+        monkeypatch.setattr(
+            "tigerharness.journal.scaffold._PRIOR_OPERATING_HASHES",
+            {hashlib.sha256(prior.encode()).hexdigest()},
+        )
+        out = self._refresh(tmp_path, capsys)
+        assert op.read_text(encoding="utf-8") == OPERATING_MD
+        assert "Refreshed the unmodified tigers/journal/OPERATING.md" in out
+        # A second run has nothing left to do.
+        assert "Nothing to do" in self._refresh(tmp_path, capsys)
+
+    def test_edited_operating_md_is_kept_and_named(
+        self, tmp_path: Path, capsys,
+    ):
+        team = self._team(tmp_path, capsys)
+        op = team / "journal" / "OPERATING.md"
+        op.parent.mkdir()
+        op.write_text("# our own contract\n", encoding="utf-8")
+        out = self._refresh(tmp_path, capsys)
+        assert op.read_text(encoding="utf-8") == "# our own contract\n"
+        assert "Nothing to do" in out
+        assert "note: tigers/journal/OPERATING.md was edited" in out
+
+    def test_journal_without_contract_gets_one(self, tmp_path: Path, capsys):
+        from tigerharness.journal.operating_template import OPERATING_MD
+        team = self._team(tmp_path, capsys)
+        (team / "journal").mkdir()
+        out = self._refresh(tmp_path, capsys)
+        assert (team / "journal" / "OPERATING.md").read_text(
+            encoding="utf-8") == OPERATING_MD
+        assert "Wrote the shipped journal contract" in out
+
+    def test_no_journal_is_not_created(self, tmp_path: Path, capsys):
+        team = self._team(tmp_path, capsys)
+        out = self._refresh(tmp_path, capsys)
+        assert not (team / "journal").exists()
+        assert "Nothing to do" in out
+
+    def test_v062_agents_md_passages_are_replaced(
+        self, tmp_path: Path, capsys,
+    ):
+        from tigerharness.init import _AGENTS_MD
+        team = self._team(tmp_path, capsys)
+        (team / "AGENTS.md").write_text(
+            _AGENTS_MD_V062.format(team="tigers"), encoding="utf-8")
+        out = self._refresh(tmp_path, capsys)
+        assert (team / "AGENTS.md").read_text(encoding="utf-8") == (
+            _AGENTS_MD.format(team="tigers"))
+        assert "Updated 4 unedited passage(s) of tigers/AGENTS.md" in out
+        assert "  the drive-lane rules (removed in ADR 0014)" in out
+
+    def test_reworded_agents_md_passage_is_named(
+        self, tmp_path: Path, capsys,
+    ):
+        from tigerharness.init import _AGENTS_MD
+        team = self._team(tmp_path, capsys)
+        text = _AGENTS_MD.format(team="tigers") + (
+            "\nRemember: autodrive runs every 10 minutes here.\n")
+        (team / "AGENTS.md").write_text(text, encoding="utf-8")
+        out = self._refresh(tmp_path, capsys)
+        assert (team / "AGENTS.md").read_text(encoding="utf-8") == text
+        assert "Nothing to do" in out
+        assert ("note: tigers/AGENTS.md still has the headless-CLI rule and "
+                "autodrive (removed in ADR 0014), reworded") in out

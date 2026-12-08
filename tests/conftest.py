@@ -230,6 +230,11 @@ EXEMPT_ENV_VARS = {
     # itself arrives as the YAML key ``tiger_memory_trigger``.
     "TIGER_MEMORY_TRIGGER":
         "diagnostic label in a where= default, not a read",
+    # Retired with the Slack rail (ADR 0014). It survives only as text:
+    # the shipped AGENTS.md passage ``init --refresh`` looks for and
+    # replaces (``init._AGENTS_MD_PASSAGES``). Nothing reads it.
+    "TIGERHARNESS_JOURNAL_SLACK_DRIVES":
+        "quoted in a retired AGENTS.md passage init.py replaces, never read",
 }
 
 #: Literals that match the env-var *shape* but are not environment variables.

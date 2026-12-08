@@ -319,11 +319,16 @@ place, and `init` says so.
 
 ## OPERATING.md
 
-The vendor-neutral contract. Lives at `<journal>/OPERATING.md` and is
+The vendor-neutral contract, about 8 KB: task states, the six steps of
+a drive, the commands that change a task, the review rule (one
+independent reviewer by default; three for releases, migrations, and
+anything touching memory, auth or money), parking questions, the notify
+rule and the billing refusal. Lives at `<journal>/OPERATING.md` and is
 installed by the scaffolder on first use. The shipped template is in
 [`src/tigerharness/journal/operating_template.py`](../src/tigerharness/journal/operating_template.py).
-The scaffolder will NOT overwrite a human-customised `OPERATING.md`
-on subsequent runs — once you've edited it, it's yours.
+`journal new` and `tigerharness init --refresh` replace it only while it
+is byte-identical to a version tigerharness shipped; once you have
+edited it, it is yours, and `init --refresh` says so.
 
 ## Non-goals
 

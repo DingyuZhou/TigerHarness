@@ -43,6 +43,10 @@ log = logging.getLogger("tigerharness.journal.scaffold")
 # (matching neither current nor a prior ship) is left untouched. **When
 # you change OPERATING_MD, append the OLD rendered content's sha256 here.**
 _PRIOR_OPERATING_HASHES = {
+    # 2026-12-08 (bb2fec8, phase 4 C7): the last long render (21 KB), with
+    # the one-task drive and process-based crash detection, before C9 cut
+    # it to the 8 KB contract with the review and notify rules.
+    "8b24350c502a85316bd1b6fc16320353124ccbe5c0d6046337efeaa3b6601d4e",
     # 2026-12-08 (4620122, phase 4 C6): the last render with the heartbeat
     # (stuck_timeout), early_exit and the session cascade, before C7 made
     # crash detection process-based and a drive one task long.
@@ -146,7 +150,7 @@ _PRIOR_OPERATING_HASHES = {
 # value into _PRIOR_OPERATING_HASHES and roll it. It also gives every future
 # prior a provenance the suite itself pinned while that template was live.
 _CURRENT_OPERATING_HASH = (
-    "8b24350c502a85316bd1b6fc16320353124ccbe5c0d6046337efeaa3b6601d4e"
+    "27936679bd38eac00368fd8dde68f5a3a6fca3012f90158a4f43895c57629b93"
 )
 
 
@@ -203,26 +207,42 @@ def _write_atomic(path: Path, content: str) -> None:
             pass  # replaced successfully
 
 
-def _ensure_operating_md(paths: JournalPaths) -> None:
-    """Write OPERATING.md at the journal root if it's not there yet; else
-    **refresh it to the current template only when the on-disk copy is
-    byte-identical to a previously-shipped version** (``_PRIOR_OPERATING_HASHES``).
+def refresh_operating_md(path: Path, *, create: bool = True) -> str:
+    """Bring the OPERATING.md at *path* to the current template, but only
+    a copy nobody edited. Returns what happened:
 
-    So a protocol update propagates to an existing journal on its next
-    scaffold (``journal new``) -- but a **human-edited** OPERATING.md
-    (content matching neither the current template nor a prior ship) is
-    left untouched. Already-current files are a no-op."""
-    op = paths.operating_md
-    if not op.is_file():
-        paths.root.mkdir(parents=True, exist_ok=True)
-        _write_atomic(op, OPERATING_MD)
-        return
-    on_disk = op.read_text(encoding="utf-8")
-    if on_disk == OPERATING_MD:
-        return  # already current
-    if hashlib.sha256(on_disk.encode("utf-8")).hexdigest() in _PRIOR_OPERATING_HASHES:
-        _write_atomic(op, OPERATING_MD)  # unmodified prior ship -> refresh
-    # else: human-edited -> leave it (OPERATING.md is the contract)
+    - ``"created"``: there was none, so the current template was written
+      (only when *create*; otherwise ``"absent"`` and nothing is written);
+    - ``"current"``: already the current template;
+    - ``"updated"``: byte-identical to a previously shipped template
+      (``_PRIOR_OPERATING_HASHES``), so it was replaced;
+    - ``"hand-edited"``: it matches no shipped template, so it is left
+      alone: OPERATING.md is the team's contract, and their edits win.
+
+    ``journal new`` calls this with ``create=True``; ``init --refresh``
+    passes ``create`` only when the team already has a journal, so a
+    protocol update reaches an existing journal either way and a refresh
+    never creates one. The file is compared as bytes, so one that is not
+    UTF-8 reads as edited rather than failing the command."""
+    if not path.is_file():
+        if not create:
+            return "absent"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _write_atomic(path, OPERATING_MD)
+        return "created"
+    on_disk = path.read_bytes()
+    if on_disk == OPERATING_MD.encode("utf-8"):
+        return "current"
+    if hashlib.sha256(on_disk).hexdigest() in _PRIOR_OPERATING_HASHES:
+        _write_atomic(path, OPERATING_MD)
+        return "updated"
+    return "hand-edited"
+
+
+def _ensure_operating_md(paths: JournalPaths) -> None:
+    """Write or refresh the journal's OPERATING.md on ``journal new``
+    (:func:`refresh_operating_md`)."""
+    refresh_operating_md(paths.operating_md)
 
 
 def new_task(

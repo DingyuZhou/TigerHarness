@@ -390,85 +390,41 @@ moment its step ends, before any later compaction.)
 
 ## OPERATING.md — the protocol
 
-> **ℹ This is a synopsis.** The on-disk `OPERATING.md` (generated from
-> `operating_template.py`) is the authoritative, fuller contract — it
-> additionally covers the per-persona memory gates (`--driver` /
-> `--output` / `journal step-done`). See also
-> [`journal-instant-resume.md`](journal-instant-resume.md) for the
-> idle/busy/crashed classification. The summary below is kept in sync
-> with the shipped protocol (one task per drive, ADR 0014).
+`OPERATING.md` (rendered from `journal/operating_template.py`, about
+8 KB) is the contract any file-reading agent follows to drive the
+journal; the `drive-journal` skill is its checklist, and the file wins
+where they differ. It gives reasons rather than capitalised rules
+([ADR 0014](adr/0014-slim-harness-for-a-strong-model.md)) and covers:
 
-`OPERATING.md` is the instruction file: a vendor-neutral markdown
-contract that teaches *any* file-reading agent to drive the journal.
-It is the decoupling layer — Claude reads it via the driver skill, but
-so could a human or another vendor's agent. It specifies:
-
-- **Where state lives** — the journal path and folder conventions.
-- **How to read state** — the `status.json` schema and what each
-  `state` value means.
-- **The decision procedure**, run once per `drive-journal`
-  invocation (one task per drive):
-  1. **Lazy sweep** of `active/*/status.json` first:
-     a. Move any `done` task to `journal/done/` (the *previous*
-        invocation may have finished a task without archiving it).
-     b. Classify every `in_progress` task via the `session_ref` attach
-        token + the `owner` process: **idle** (detached — resumable
-        now), **busy** (attached, owner process running), or
-        **crashed** (attached, owner process gone).
-     c. Print the summary (`pending` / resumable / busy / crashed /
-        `blocked` counts) into the session.
-     d. **Cheap no-op fast path:** if every `in_progress` task is
-        **busy** and nothing is idle / crashed / pending, **stop the
-        invocation here** without reading task context or the rest of
-        `OPERATING.md`. A healthy live session already owns the work; a
-        frequent loop (every few minutes) is *designed* to no-op
-        cheaply at this point.
-  2. Pick the next actionable task — **exactly one**, in this
-     **priority order (finish before you start)**:
-     a. A **resumable** `in_progress` task → resume it: **idle** (clean
-        hand-off — resume **immediately**, no wait) or **crashed**
-        (rescue). Read the tail of `progress.md` and continue from
-        `next_action`; prefer the one updated longest ago.
-     b. **Else, if a *busy* `in_progress` task exists, do NOT start new
-        work — exit cleanly.** A live session owns it;
-        let it finish before any `pending` task begins (a later task
-        may depend on the one in flight).
-     c. **Else, start the oldest `pending` task.**
-     Then **claim atomically** with `tigerharness journal claim <id>`
-     (sets `session_ref` and `owner`, bumps `sessions`,
-     compare-and-set; a no-op when this session already holds it; at
-     the `max_sessions` cap it blocks the task instead). In a Slack-driven drive, pass `--driver
-     <persona>`. Skip `blocked` tasks; surface them so the human can
-     unblock. Skip **retired** tasks (`kind=workflow`, listed apart by
-     the sweep): never resumable, never pending, never busy.
-  3. Read its `task.md` (PRD) + `next_action` + the tail of
-     `progress.md`.
-  4. **Work the task continuously** — do the real work and append to
-     `progress.md` as you go. When a step's work belongs in a persona's
-     own memory (another persona's review, say), record it with
-     `journal step-done`. Keep going until **one** of the stop
-     conditions below fires. After a context compaction, re-read
-     `status.json` and the tail of `progress.md` before going on.
-  5. On stop, run `tigerharness journal release <id>` to detach (clears
-     `session_ref` → the task is **idle** and resumes instantly next
-     time). In a drive, pass the same `--driver` you used at claim:
-     a clean stop with work left → `--next-action "<note>"`; `done` →
-     `--state done --output <work-note.md>` (the assigned persona's work
-     note — built from the durable record, since a long session may have
-     compacted its early work away; it is the persona's main ingested
-     memory); blocked → `--state blocked --next-action "<why>"`.
-     `release` refreshes `updated_at`; the `sessions` counter was
-     already bumped at `claim` — do **not** bump it again.
-  6. **End the drive.** Do not re-sweep for another task; the next
-     drive picks it.
-- **Stop conditions** — exit the loop in step 4 when **any** of these
-  hold: the task is `done` per its acceptance criteria; a real blocker
-  needs a human or another agent (`blocked`); an Operator-only question
-  (park it as `needs_input`); or the human ends the session. Context
-  pressure is **not** a stop reason (see the rationale above).
-
-The committed `OPERATING.md` is the contract; the driver skill is thin
-sugar that says "read `OPERATING.md` and execute it."
+- **Where state lives** — `active/`, `needs_input/`, `done/`, and what
+  each task folder holds (`task.md`, `status.json`, `progress.md`,
+  `worklog/`, `artifacts/`).
+- **Task states** — `pending`, `in_progress` (split by the sweep into
+  idle, busy and crashed by the `owner` process; see
+  [journal-instant-resume.md](journal-instant-resume.md)), `blocked`,
+  `needs_input`, `done`; the `max_sessions` claim cap; retired
+  `kind=workflow` tasks.
+- **A drive**, six steps, one task: sweep; pick (an idle or crashed task
+  first, else stop if any task is busy, else the oldest pending task —
+  the order `journal due` mirrors); claim with `--driver`; read and adopt
+  the task's persona; work until done, blocked or an Operator question
+  (a compaction is not a stop: re-read `status.json` and `progress.md`);
+  release, notify, end.
+- **Commands that change a task** — `release` (with the done-note gate:
+  `--state done --output <note>`), `step-done`, `answer`, `abort`.
+- **Review** — one independent reviewer by default (a helper session
+  given the code, or `tigerharness ask codex`, see [ask.md](ask.md));
+  three for releases, migrations, and anything touching memory, auth or
+  money. Reviews are recorded with `step-done --step review`.
+- **Questions for the Operator** — decide by default
+  (`autonomy: judgement`), park the rest with `release --state
+  needs_input`, never wait in the session.
+- **Notify** — an unattended drive tells the Operator through the
+  `slack-notify` skill when a task is done, blocked or needs input;
+  answers come back through `needs_input/` and `journal answer`, since
+  Slack is becoming send-only.
+- **Billing** — inside the drive timer `claim` refuses (exit 2) when the
+  session would bill the API.
 
 ## Skills and CLI
 
@@ -479,7 +435,7 @@ work entirely inside Claude Code if you prefer.
 | Surface | CLI | Skill | What it does |
 |---|---|---|---|
 | Scaffold | `tigerharness journal new --prd <file> [--title ...] [--persona ...]` | `journal-new` | Ingest a PRD, create `active/<task-id>/` with `task.md`, a seeded `status.json`, an empty `progress.md`, and `artifacts/`. |
-| Drive | — (skill only; the [drive timer](drive-timer.md) runs it on a schedule) | `drive-journal` | Lazy-sweep `active/`, then read `OPERATING.md` and work one task per the decision procedure above. |
+| Drive | — (skill only; the [drive timer](drive-timer.md) runs it on a schedule) | `drive-journal` | Lazy-sweep `active/`, then read `OPERATING.md` and work one task through the six steps of "A drive" above. |
 | Inspect | `tigerharness journal list` / `status` | — | Print the journal state as a table / JSON. Read-only; the sweep that *acts* (archive, flag) happens only inside `drive-journal`. |
 
 The driver has no CLI form on purpose: a drive is an agent session
@@ -516,10 +472,15 @@ an upgrade reaches them without clobbering local edits:
   rule (e.g. `memories/*/.compact-staging/`) reaches teams scaffolded
   before it existed. (`--refresh-skills` is the old spelling, still
   accepted, and now does both.)
-- `OPERATING.md` refreshes on the next `tigerharness journal new`: the
-  scaffolder's `_ensure_operating_md` rewrites an on-disk file that
-  matches a prior shipped template (`_PRIOR_OPERATING_HASHES`) to the
-  current one, and leaves a hand-edited file alone.
+- `OPERATING.md` refreshes on the same `init --refresh`, and on the next
+  `tigerharness journal new`: `scaffold.refresh_operating_md` rewrites an
+  on-disk file that matches a prior shipped template
+  (`_PRIOR_OPERATING_HASHES`) to the current one, and leaves a
+  hand-edited file alone (`init --refresh` names it).
+- `AGENTS.md` is the team's file and is never rewritten whole. A passage
+  a release changed (`init._AGENTS_MD_PASSAGES`) is replaced only where
+  the team's file still holds the shipped text exactly; a reworded one is
+  named for a person to update.
 
 ## The lazy sweep (built into the driver)
 
@@ -602,7 +563,7 @@ run-through, not stop-and-yield. Serial and human-paced — by design.
 ### How serial execution is enforced
 
 Serial means **one task at a time**, and since ADR 0014 also one task
-per invocation. The decision procedure picks exactly **one** task at
+per invocation. A drive (see "A drive" above) picks exactly **one** task at
 step 2, drives it to its stop condition at steps 3–5, and ends the
 drive at step 6; the next drive picks the next one.
 
