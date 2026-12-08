@@ -817,6 +817,70 @@ def cmd_sweep(args: argparse.Namespace) -> int:
     return 0
 
 
+#: ``journal due`` exit codes, chosen for systemd's ``ExecCondition=``:
+#: 1-254 skip the run quietly, 255 marks the unit failed (so the drive
+#: timer's failure note fires). Any other failure must not exit 1 by
+#: accident, which is why :func:`cmd_due` catches everything.
+DUE_YES = 0
+DUE_NO = 1
+DUE_REFUSED = 255
+
+
+def cmd_due(args: argparse.Namespace) -> int:
+    """Is there work a drive should start on? The drive timer's gate.
+
+    Read-only: the sweep runs with ``read_only=True`` (nothing archived,
+    no schedule materialized) and no directory is created. Actionable
+    tasks and deferred-inbox entries count, as they did for the autodrive
+    probe; busy, blocked and needs-input tasks do not.
+
+    Exit 0 when there is work, 1 when there is none, 255 when the journal
+    cannot be read or when there is work but a session here would bill the
+    API (:func:`tigerharness.billing.api_billing_sources`, checked against
+    the current directory, which is where the drive's session starts).
+    """
+    from tigerharness.billing import api_billing_sources
+
+    paths = _paths_from_args(args)
+    try:
+        if paths.root.exists() and not paths.root.is_dir():
+            raise NotADirectoryError(f"{paths.root} is not a directory")
+        result = sweep(paths, read_only=True)
+        deferred = list_deferred(paths)
+    except Exception as exc:  # any failure must exit 255, never 1
+        print(f"journal due: cannot read the journal at {paths.root}: "
+              f"{type(exc).__name__}: {exc}", file=sys.stderr)
+        return DUE_REFUSED
+    actionable = [s.id for s in result.actionable()]
+    work = bool(actionable or deferred)
+    billing = api_billing_sources(Path.cwd()) if work else []
+    code = DUE_REFUSED if billing else DUE_YES if work else DUE_NO
+    if args.format == "json":
+        print(json.dumps({
+            "due": code == DUE_YES,
+            "exit": code,
+            "summary": result.to_summary(),
+            "actionable": actionable,
+            "deferred": deferred,
+            "busy": [s.id for s in result.in_progress_busy],
+            "malformed": [m.task_id for m in result.malformed],
+            "api_billing": billing,
+        }, indent=2))
+        return code
+    if billing:
+        print("journal due: work is waiting, but a session here would bill "
+              "the API, so no drive starts. Found: " + "; ".join(billing),
+              file=sys.stderr)
+    elif work:
+        print(f"due: {', '.join(actionable + deferred)}")
+    else:
+        print(f"nothing due. {result.to_summary()}")
+    for m in result.malformed:
+        print(f"journal due: malformed task {m.task_id}: {m.error}",
+              file=sys.stderr)
+    return code
+
+
 def _lane_entry(
     team_root: Path | None, driver: str, owner: str | None,
 ) -> dict[str, Any]:
@@ -2278,6 +2342,17 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     sw.set_defaults(func=cmd_sweep)
+
+    du = sub.add_parser(
+        "due",
+        help=(
+            "Read-only check for the drive timer: exit 0 when a drive has "
+            "work, 1 when it has none, 255 when the journal cannot be read "
+            "or a session here would bill the API."
+        ),
+    )
+    du.add_argument("--format", choices=["text", "json"], default="text")
+    du.set_defaults(func=cmd_due)
 
     cl = sub.add_parser(
         "claim",

@@ -25,6 +25,9 @@ Code v2.1.300:
   as ``<team>-...`` instead of ``<hostname>-...``.
 - An explicit ``PATH``: a systemd user unit gets only ``/usr/bin:/bin``,
   which hides ``claude``, ``git``, ``uv`` and friends from the sessions.
+  The team's own ``tigerharness`` folder (:func:`team_bin_dir`) closes
+  it, so skills can run ``tigerharness journal ...`` from a phone session
+  while ``python3`` still resolves to the system one.
 - ``TIGERHARNESS_RC_UNIT=<unit>``: every session the server spawns
   inherits it, so a command run *from a phone session* knows it lives
   inside the unit. Restarting or stopping that unit would kill the
@@ -43,6 +46,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -143,6 +147,57 @@ def service_path(current_path: str, claude_bin: Path) -> str:
         entries.append(entry)
     entries += ["/usr/bin", "/bin"]
     return os.pathsep.join(dict.fromkeys(entries))
+
+
+def _which_tigerharness() -> str | None:
+    """``tigerharness`` on this process's PATH. A function, so the suite can
+    keep the host's own install out of every unit (``tests/conftest.py``)."""
+    return shutil.which("tigerharness")
+
+
+def _is_throwaway(bin_dir: Path) -> bool:
+    """A folder that may vanish under a unit: the Nix store, a temp dir,
+    or a tool cache (``uvx`` and ``pipx run`` install under ``.cache``)."""
+    text = str(bin_dir)
+    temp = tempfile.gettempdir().rstrip("/") + "/"
+    return (
+        text.startswith("/nix/store/")
+        or (text + "/").startswith(temp)
+        or ".cache" in bin_dir.parts
+    )
+
+
+def team_bin_dir(
+    team_dir: Path, *, which: Callable[[], str | None] | None = None,
+) -> Path | None:
+    """The folder holding the team's ``tigerharness``, or None.
+
+    ``<team>/.venv/bin`` first, then ``<team>/../.venv/bin`` (one venv for
+    every team under a shared root), then the folder of the
+    ``tigerharness`` on PATH unless it is a throwaway one
+    (:func:`_is_throwaway`), which a unit would outlive.
+    """
+    for venv in (team_dir / ".venv", team_dir.parent / ".venv"):
+        exe = venv / "bin" / "tigerharness"
+        if exe.is_file() and os.access(exe, os.X_OK):
+            return exe.parent
+    found = (which or _which_tigerharness)()
+    if found:
+        bin_dir = Path(found).absolute().parent
+        if not _is_throwaway(bin_dir):
+            return bin_dir
+    return None
+
+
+def path_with_bin_dir(path_env: str, bin_dir: Path | None) -> str:
+    """*path_env* with *bin_dir* appended last, once.
+
+    Last on purpose: the folder is a virtualenv's ``bin``, and anywhere
+    earlier its ``python3`` would shadow the system one for every session.
+    """
+    if bin_dir is None or str(bin_dir) in path_env.split(os.pathsep):
+        return path_env
+    return os.pathsep.join([path_env, str(bin_dir)]) if path_env else str(bin_dir)
 
 
 def _check_value(value: str) -> str:
@@ -300,7 +355,8 @@ def install(
     within about four hours) -- unless this very command runs inside that
     unit, where the restart is deferred. A reinstall keeps the installed
     unit's PATH unless *path_env* is given, so running it from another
-    shell is not a change.
+    shell is not a change; it only appends the team's ``tigerharness``
+    folder when that is missing (:func:`path_with_bin_dir`).
     """
     team_dir = team_dir.resolve()
     unit_dir = unit_dir or default_unit_dir()
@@ -348,6 +404,9 @@ def install(
     if path_env is None:
         kept = read_unit_path_env(target) if target.exists() else None
         path_env = kept or service_path(os.environ.get("PATH", ""), claude_bin)
+        # A unit installed before team_bin_dir existed gains it here, and
+        # that line is its only change.
+        path_env = path_with_bin_dir(path_env, team_bin_dir(team_dir))
     try:
         text = render_unit(team_dir=team_dir, claude_bin=claude_bin,
                            path_env=path_env)
@@ -464,7 +523,10 @@ def main(argv: list[str] | None = None) -> int:
         claude_bin = claude_bin.absolute()
         print(render_unit(
             team_dir=team_dir, claude_bin=claude_bin,
-            path_env=service_path(os.environ.get("PATH", ""), claude_bin),
+            path_env=path_with_bin_dir(
+                service_path(os.environ.get("PATH", ""), claude_bin),
+                team_bin_dir(team_dir),
+            ),
         ), end="")
         print(f"# would be saved as {default_unit_dir() / unit_name(team_dir)}",
               file=sys.stderr)

@@ -339,6 +339,12 @@ tigerharness journal sweep --format json
 tigerharness journal sweep --stuck-timeout 600
 tigerharness journal sweep --driver Ayako   # lane view: [mine] / not yours
 
+# Read-only "should a drive start?" check, the drive timer's gate:
+# exit 0 work is due, 1 nothing is, 255 the journal is unreadable or a
+# session here would bill the API (docs/drive-timer.md).
+tigerharness journal due
+tigerharness journal due --format json
+
 # Drive lanes (ADR 0012): with --driver, claim and step-done refuse work
 # whose owner persona runs on another vendor/model lane (exit 3, nothing
 # changed); --any-lane is the deliberate override. step-done --driver

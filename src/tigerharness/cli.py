@@ -5,6 +5,7 @@ Dispatches to sub-package CLIs:
     tigerharness tiger-memory <subcommand>
     tigerharness journal <subcommand>
     tigerharness remote-control <subcommand>
+    tigerharness drive-timer <subcommand>
 """
 
 from __future__ import annotations
@@ -39,6 +40,9 @@ def main(argv: list[str] | None = None) -> int:
     elif cmd in ("remote-control", "remote_control", "rc"):
         from .remote_control import main as rc_main
         return rc_main(rest)
+    elif cmd in ("drive-timer", "drive_timer", "dt"):
+        from .drive_timer import main as dt_main
+        return dt_main(rest)
     elif cmd in ("autodrive", "ad"):
         from .autodrive.cli import main as autodrive_main
         return autodrive_main(rest)
@@ -74,6 +78,7 @@ def _usage() -> None:
     print("  journal (j)        File-based subscription backend (Phase 1)")
     print("  autodrive (ad)     Periodically drive the journal (agent SDK)")
     print("  remote-control (rc) Always-on Remote Control server per team")
+    print("  drive-timer (dt)   Work the journal on a systemd timer (claude -p)")
     print()
     print("Usage: tigerharness <sub-command> [args...]")
 

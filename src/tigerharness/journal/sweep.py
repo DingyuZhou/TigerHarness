@@ -230,8 +230,15 @@ def sweep(
     *,
     stuck_timeout_sec: int | None = None,
     now: str | None = None,
+    read_only: bool = False,
 ) -> SweepResult:
     """Run one sweep over ``paths.active`` and return the classification.
+
+    ``read_only=True`` classifies without writing anything: no schedule
+    definition is materialized and a ``done`` task is skipped, not
+    archived (it is not actionable either way). ``journal due`` uses it,
+    because it runs every few minutes from a systemd timer and must stay
+    a pure check.
 
     Side effects: archives any ``state=done`` task. **No other writes** --
     and that is a contract now, not a convenience. Crash classification
@@ -253,12 +260,13 @@ def sweep(
     # from a schedule shows up in this very sweep's pending list (the
     # drive that triggered it can claim it immediately). The
     # materializer never raises -- the sweep is the drive's front door.
-    from tigerharness.journal.schedule import materialize_due
-    mat = materialize_due(
-        paths, now=ts_now, stuck_timeout_sec=timeout,
-    )
-    result.schedule_materialized = mat.materialized
-    result.schedule_malformed = mat.malformed
+    if not read_only:
+        from tigerharness.journal.schedule import materialize_due
+        mat = materialize_due(
+            paths, now=ts_now, stuck_timeout_sec=timeout,
+        )
+        result.schedule_materialized = mat.materialized
+        result.schedule_malformed = mat.malformed
 
     for task_id in paths.list_active_ids():
         status_path = paths.status_json(task_id)
@@ -283,6 +291,8 @@ def sweep(
             )
 
         if status.state is State.DONE:
+            if read_only:
+                continue
             # Archive: move active/<id>/ -> done/<id>/.
             try:
                 paths.archive(task_id)

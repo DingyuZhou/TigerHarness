@@ -40,6 +40,7 @@ plain `claude -p` subprocess (a persona may run on `codex exec` instead —
 | Bring an existing team current (refresh bundled skills, the `.agents/skills` symlink, `.gitignore`) | [README](../README.md#bundled-agent-skills-claude-code--codex) (`tigerharness init --refresh`) |
 | Make the queue self-driving (scheduling starts the daemon, draining stops it) | [adr/0010](adr/0010-self-driving-journal.md), [autodrive.md](autodrive.md) |
 | Open sessions in a team from your phone (an always-on Remote Control server per team) | [remote-control.md](remote-control.md) |
+| Work the journal on a schedule with a systemd timer (`drive-timer`, gated by `journal due`; replaces autodrive), or see why a drive did not start | [drive-timer.md](drive-timer.md) |
 | See where the harness is heading (the 1.0 slim-down: Remote Control, native agent memory, a drive timer) | [adr/0014](adr/0014-slim-harness-for-a-strong-model.md) |
 | Read past design decisions | [adr/](adr/) (0001 workflow-runner, 0002 phase 2, 0003 remove legacy runners, 0004 bridge idle compaction, 0005 pydantic-ai, 0006 incremental memory sweep, 0007 topic-store revamp, 0008 team event log, 0009 remove single-tenant bridge, 0010 self-driving journal, 0011 model vendors per persona, 0012 drive lanes, 0013 Slack drives as a team setting, 0014 a slim harness for a strong model) |
 
@@ -70,7 +71,7 @@ plain `claude -p` subprocess (a persona may run on `codex exec` instead —
   app (Claude Code or Codex, per persona), billing a monthly subscription instead of token-metered API. The
   legacy API-billed runners were removed ([adr/0003](adr/0003-remove-legacy-runners.md)).
 - **Journal.** Scaffolds single-persona tasks (`kind=task`) and multi-persona
-  workflows (`kind=workflow`) from team playbooks; **20 CLI verbs** cover the
+  workflows (`kind=workflow`) from team playbooks; **21 CLI verbs** cover the
   lifecycle (incl. the `defer`/`materialize` deferred-inbox pair and
   team-pinned, provenance-stamped scheduling). Workflows compile in-session
   via a drafter/two-critic loop over mechanical Tier-1 validators, then walk

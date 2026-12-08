@@ -228,11 +228,28 @@ SESSION_ENV_VARS = (
     "VIRTUAL_ENV",
 )
 
+#: The drive timer's family (ADR 0014). ``TIGERHARNESS_DRIVE_UNIT`` is set
+#: by a team's drive unit in every drive session; ambient, it makes
+#: ``drive_timer.remove`` and ``dismiss`` refuse. The two API-key variables
+#: are what ``billing.api_billing_sources`` looks for: ambient in a dev
+#: shell, they would turn every "work is due" answer into a billing
+#: refusal. ``SERVICE_RESULT`` / ``EXIT_CODE`` / ``EXIT_STATUS`` are what
+#: systemd hands ``drive-timer report``; ambient, a test of the default
+#: environment would report a failure that never happened.
+DRIVE_ENV_VARS = (
+    "TIGERHARNESS_DRIVE_UNIT",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "SERVICE_RESULT",
+    "EXIT_CODE",
+    "EXIT_STATUS",
+)
+
 #: Everything the autouse fixture unsets.
 SCRUBBED_ENV_VARS = (
     BRIDGE_ENV_VARS + JOURNAL_RAIL_ENV_VARS + AUTODRIVE_ENV_VARS + TLS_ENV_VARS
     + PATH_ROOT_ENV_VARS + BRIDGE_FEATURE_ENV_VARS + TUNING_ENV_VARS
-    + SESSION_ENV_VARS
+    + SESSION_ENV_VARS + DRIVE_ENV_VARS
 )
 
 #: ---------------------------------------------------------------------------
@@ -365,6 +382,14 @@ def sandbox_systemd_user(
     ``dismiss`` passes by default) is sandboxed too, so no test reads the
     real unit directory. The returned list holds each recorded argv. Tests that check
     the calls themselves pass ``runner=`` and ``unit_dir=`` explicitly.
+    ``tigerharness.drive_timer`` reaches all of this through the module,
+    so it is covered too.
+
+    The ``tigerharness`` on this process's PATH (the checkout's own venv,
+    under ``uv run``) is hidden as well: ``remote_control.team_bin_dir``
+    would otherwise bake it into every unit a test writes, and a test's
+    result would depend on how the suite was started. Tests of that lookup
+    pass ``which=``.
     """
     import subprocess
 
@@ -390,4 +415,21 @@ def sandbox_systemd_user(
     monkeypatch.setattr(remote_control, "default_unit_dir", _unit_dir)
     monkeypatch.setattr(remote_control, "_systemctl", _record)
     monkeypatch.setattr(remote_control, "_have_systemctl", lambda: True)
+    monkeypatch.setattr(remote_control, "_which_tigerharness", lambda: None)
     return calls
+
+
+@pytest.fixture(autouse=True)
+def sandbox_claude_home(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory,
+) -> "Path":
+    """Autouse: ``billing.api_billing_sources`` never reads the real
+    ``~/.claude/settings.json``. Its default home becomes an empty per-test
+    folder, so an ``apiKeyHelper`` on the host cannot turn a "work is due"
+    test into a billing refusal. Returned, for tests that write settings
+    there; an explicit ``home=`` still wins."""
+    from tigerharness import billing
+
+    home = tmp_path_factory.mktemp("claude-home")
+    monkeypatch.setattr(billing, "_default_home", lambda: home)
+    return home

@@ -45,6 +45,7 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .vendors import (
     DEFAULT_VENDOR,
@@ -52,6 +53,9 @@ from .vendors import (
     VENDOR_CLIS,
     normalize_vendor,
 )
+
+if TYPE_CHECKING:  # pragma: no cover
+    from . import drive_timer
 
 log = logging.getLogger("tigerharness.init")
 
@@ -2295,6 +2299,54 @@ def _maybe_install_remote_control(
         )
 
 
+def _maybe_install_drive_timer(
+    team_dir: Path, args: argparse.Namespace,
+) -> None:
+    """Install a new team's drive timer only when asked (ADR 0014).
+
+    Opt-in, unlike Remote Control: the timer spends subscription quota
+    unattended and runs ``claude -p`` with bypassPermissions, so ``--yes``
+    leaves it off and the interactive question defaults to no. A failure
+    is reported and never fails ``init``.
+    """
+    from . import drive_timer
+
+    hint = (
+        f"`{_command_prefix()}tigerharness drive-timer install "
+        f"--team-dir {shlex.quote(str(team_dir))}`"
+    )
+    wanted = args.drive_timer
+    if wanted is None and not args.yes:
+        try:
+            wanted = _prompt_yes_no(
+                "\nWork this team's journal on a timer (unattended `claude "
+                "-p` drives with bypassPermissions, on your subscription)?",
+                default=False,
+            )
+        except (EOFError, KeyboardInterrupt):
+            wanted = False
+    if not wanted:
+        print(f"\nDrive timer off -- turn it on later with {hint}.")
+        return
+    result = drive_timer.install(team_dir)
+    print()
+    for line in result.messages:
+        print(("  " if result.ok else "  warning: ") + line)
+    if not result.ok:
+        print(f"  The team was created; re-run {hint} once that is fixed.")
+
+
+def _refresh_drive_timer(team_dir: Path) -> drive_timer.Result | None:
+    """``--refresh``: re-render the drive units this team already owns,
+    keeping their settings; never install new ones, and never start a
+    timer the Operator stopped. None when the team has no drive timer."""
+    from . import drive_timer
+
+    if not drive_timer.owned_units(team_dir):
+        return None
+    return drive_timer.install(team_dir, start=False)
+
+
 def _format_path(p: Path, base: Path) -> str:
     """Format *p* relative to *base* when possible, else as-is."""
     try:
@@ -2436,6 +2488,20 @@ def main(argv: list[str] | None = None) -> int:
         "--no-remote-control", dest="remote_control", action="store_false",
         help="For a NEW team: skip the Remote Control server.",
     )
+    dt_group = parser.add_mutually_exclusive_group()
+    dt_group.add_argument(
+        "--drive-timer", dest="drive_timer", action="store_true",
+        default=None,
+        help="For a NEW team: install the drive timer, which works the "
+             "journal with unattended `claude -p` drives (systemd user "
+             "units, Linux). Off by default, and --yes does not turn it "
+             "on: it spends subscription quota and runs with "
+             "bypassPermissions.",
+    )
+    dt_group.add_argument(
+        "--no-drive-timer", dest="drive_timer", action="store_false",
+        help="For a NEW team: skip the drive timer without asking.",
+    )
     parser.add_argument(
         "--refresh",
         action="store_true",
@@ -2448,7 +2514,9 @@ def main(argv: list[str] | None = None) -> int:
              ".agents/skills: the symlink Codex discovers skills through "
              "is recreated if missing. The hard-limits guard: installed if "
              "missing, refreshed if it is an unmodified earlier ship, left "
-             "alone if hand-edited. Idempotent.",
+             "alone if hand-edited. The drive timer: its units are "
+             "re-rendered with their settings kept, only if the team "
+             "already has one. Idempotent.",
     )
     parser.add_argument(
         "--refresh-skills",
@@ -2479,8 +2547,14 @@ def main(argv: list[str] | None = None) -> int:
         guard = install_hard_limits_hook(team_dir)
         guard_path = _format_path(team_dir / HARD_LIMITS_HOOK, search_root)
         settings_note = _hard_limits_settings_note(team_dir)
+        timer = _refresh_drive_timer(team_dir)
+        timer_quiet = timer is None or (timer.ok and not timer.changed)
+        if not timer_quiet:
+            print("Drive timer:" if timer.ok else "Drive timer (warning):")
+            for line in timer.messages:
+                print(f"  {line}")
         if (not sync.changed and not gi.changed and link is None
-                and guard in ("current", "hand-edited")):
+                and guard in ("current", "hand-edited") and timer_quiet):
             where = _format_path(team_dir, search_root)
             if settings_note:
                 # Files are current, but the operator still has a step.
@@ -2625,6 +2699,7 @@ def main(argv: list[str] | None = None) -> int:
     # personas.yaml is also rewritten when a persona joins a team.)
     if (team_dir / "charter" / "README.md") in created:
         _maybe_install_remote_control(team_dir, args)
+        _maybe_install_drive_timer(team_dir, args)
 
     # Interactive prompt for Slack user IDs when we just generated a
     # multi-bridge fragment. Skip in --yes mode (scripted callers) and

@@ -10,8 +10,9 @@ import pytest
 from tigerharness import remote_control as rc
 from tigerharness.cli import main as cli_main
 
-# Captured at import, before the autouse sandbox replaces it.
+# Captured at import, before the autouse sandbox replaces them.
 _REAL_HAVE_SYSTEMCTL = rc._have_systemctl
+_REAL_WHICH_TIGERHARNESS = rc._which_tigerharness
 
 
 def _team(tmp_path: Path, name: str = "Shohoku") -> Path:
@@ -508,3 +509,107 @@ def test_cli_install_failure_goes_to_stderr(
     assert rc.main(["install", "--team-dir", str(tmp_path), "--force"]) == 1
     out, err = capsys.readouterr()
     assert "not a team root" in err and "Open the Claude app" not in out
+
+
+# ---------------------------------------------------------------- team bin dir
+
+
+def _exe(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("#!/bin/sh\n")
+    path.chmod(0o755)
+    return path
+
+
+def test_team_bin_dir_prefers_the_team_venv(tmp_path: Path) -> None:
+    team = _team(tmp_path)
+    _exe(tmp_path / ".venv" / "bin" / "tigerharness")
+    own = _exe(team / ".venv" / "bin" / "tigerharness")
+    assert rc.team_bin_dir(team, which=lambda: "/opt/bin/tigerharness") == own.parent
+
+
+def test_team_bin_dir_then_the_shared_root_venv(tmp_path: Path) -> None:
+    team = _team(tmp_path)
+    (team / ".venv" / "bin").mkdir(parents=True)
+    (team / ".venv" / "bin" / "tigerharness").write_text("")  # not executable
+    shared = _exe(tmp_path / ".venv" / "bin" / "tigerharness")
+    assert rc.team_bin_dir(team, which=lambda: None) == shared.parent
+
+
+@pytest.mark.parametrize("found, expected", [
+    ("/opt/th/bin/tigerharness", "/opt/th/bin"),
+    ("/nix/store/abc-th/bin/tigerharness", None),
+    ("/home/u/.cache/uv/archive-v0/x/bin/tigerharness", None),
+    (None, None),
+])
+def test_team_bin_dir_falls_back_to_path(tmp_path: Path, found: str | None,
+                                         expected: str | None) -> None:
+    got = rc.team_bin_dir(_team(tmp_path), which=lambda: found)
+    assert got == (Path(expected) if expected else None)
+
+
+def test_team_bin_dir_skips_a_temp_dir_install(tmp_path: Path) -> None:
+    import tempfile
+    found = str(Path(tempfile.gettempdir()) / "venv-x" / "bin" / "tigerharness")
+    assert rc.team_bin_dir(_team(tmp_path), which=lambda: found) is None
+
+
+def test_team_bin_dir_default_lookup_is_sandboxed(tmp_path: Path) -> None:
+    assert rc.team_bin_dir(_team(tmp_path)) is None
+
+
+def test_which_tigerharness_reads_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rc.shutil, "which", lambda name: f"/x/bin/{name}")
+    assert _REAL_WHICH_TIGERHARNESS() == "/x/bin/tigerharness"
+
+
+@pytest.mark.parametrize("path_env, bin_dir, expected", [
+    ("/a:/usr/bin", None, "/a:/usr/bin"),
+    ("/a:/usr/bin", Path("/v/bin"), "/a:/usr/bin:/v/bin"),
+    ("/a:/v/bin:/usr/bin", Path("/v/bin"), "/a:/v/bin:/usr/bin"),
+    ("", Path("/v/bin"), "/v/bin"),
+])
+def test_path_with_bin_dir(path_env: str, bin_dir: Path | None, expected: str) -> None:
+    assert rc.path_with_bin_dir(path_env, bin_dir) == expected
+
+
+def test_install_adds_the_team_bin_dir_last(
+    tmp_path: Path, linux: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    team, claude = _team(tmp_path), _claude(tmp_path)
+    th = _exe(team / ".venv" / "bin" / "tigerharness")
+    monkeypatch.setenv("PATH", "/opt/bin")
+    res = rc.install(team, claude_bin=claude, unit_dir=tmp_path / "u",
+                     runner=Recorder(), linger_dir=tmp_path, user="x")
+    assert (f'Environment="PATH={claude.parent}:/opt/bin:/usr/bin:/bin:'
+            f'{th.parent}"') in res.unit_path.read_text()
+
+
+def test_upgrade_changes_only_the_path_line(
+    tmp_path: Path, linux: None,
+) -> None:
+    """A unit written before team_bin_dir existed gains the folder on its
+    next install, and nothing else about it changes."""
+    team, units, claude = _team(tmp_path), tmp_path / "units", _claude(tmp_path)
+    kw = dict(claude_bin=claude, unit_dir=units, linger_dir=tmp_path, user="x")
+    rc.install(team, path_env="/old:/usr/bin", runner=Recorder(), **kw)
+    before = (units / "claude-rc-shohoku.service").read_text()
+    th = _exe(team / ".venv" / "bin" / "tigerharness")
+    run = Recorder()
+    res = rc.install(team, runner=run, **kw)
+    after = res.unit_path.read_text()
+    assert res.changed and run.calls[-1] == ["restart", "claude-rc-shohoku.service"]
+    assert after == before.replace('PATH=/old:/usr/bin"',
+                                   f'PATH=/old:/usr/bin:{th.parent}"')
+    run = Recorder()
+    assert not rc.install(team, runner=run, **kw).changed
+    assert run.calls[-1][0] == "start"
+
+
+def test_cli_show_includes_the_team_bin_dir(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    team = _team(tmp_path)
+    th = _exe(team / ".venv" / "bin" / "tigerharness")
+    assert rc.main(["show", "--team-dir", str(team), "--claude", "/opt/claude"]) == 0
+    assert f':{th.parent}"' in capsys.readouterr().out

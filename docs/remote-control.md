@@ -39,12 +39,15 @@ For the server to start at boot without logging in, run
 | `--no-create-session-in-dir` | Otherwise each restart adds an empty session to the app's list. |
 | `--remote-control-session-name-prefix <team>` | Sessions are listed as `<team>-...`, not `<hostname>-...`. |
 | `Restart=always`, back-off 10 s to 1 min | The server exits after about 10 minutes offline by design; this brings it back. systemd resets the back-off only on a manual start, so the ceiling is kept low. |
-| `Environment="PATH=..."` | A user unit gets only `/usr/bin:/bin`, which would hide `claude`, `git`, `uv` from sessions. The PATH is captured at install time, minus `/nix/store` and virtualenv entries. |
+| `Environment="PATH=..."` | A user unit gets only `/usr/bin:/bin`, which would hide `claude`, `git`, `uv` from sessions. The PATH is captured at install time, minus `/nix/store` and virtualenv entries. The folder holding the team's `tigerharness` comes last (`<team>/.venv/bin`, else `<team>/../.venv/bin`, else the one on PATH unless it is a throwaway cache), so skills can run `tigerharness journal ...` from a phone session while `python3` stays the system one. |
 | `~/.local/bin/claude` (not resolved) | The native installer moves this link on update, so the unit follows new versions. |
 | `Environment=TIGERHARNESS_RC_UNIT=<unit>` | Every phone session inherits it. A command run from a phone session knows it lives inside the unit: `install` writes the change but defers the restart (it would end the session), and `remove`/`dismiss` refuse. Run those from a terminal. |
 
 A reinstall keeps the installed unit's PATH, so running `install` from a
-different shell is not a change and does not restart the server.
+different shell is not a change and does not restart the server. The one
+exception: a unit written before the `tigerharness` folder was added gains
+it on its next `install`. That line is the only change, and the server
+restarts once to pick it up (deferred when run from a phone session).
 
 The unit belongs to a team by content: its `WorkingDirectory=` is the team
 root (the last assignment, absolute paths only). Two teams with the same
@@ -60,8 +63,8 @@ These come from Claude Code and cannot be changed:
   than about 4 hours. After a longer outage, start new sessions; the old
   transcripts stay on this machine.
 - Push notifications come only from inside a Remote Control session. Work
-  that runs unattended (the journal drive) still reaches you through Slack
-  `notify`.
+  that runs unattended (the [drive timer](drive-timer.md)) still reaches you
+  through Slack `notify`.
 - While a session is connected, its transcript is also stored on Anthropic's
   servers. The machine opens no inbound ports and only connects out over
   HTTPS.

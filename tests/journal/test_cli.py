@@ -2601,3 +2601,128 @@ class TestSlackDrivesTeamSetting:
         assert slack_drives_allowed(tmp_path / "solo" / "journal") is False
         monkeypatch.setenv(self.KNOB, "yes")
         assert slack_drives_allowed(tmp_path / "solo" / "journal") is True
+
+
+# ---------------------------------------------------------------------------
+# due (the drive timer's ExecCondition gate, ADR 0014)
+# ---------------------------------------------------------------------------
+
+class TestDue:
+    """``journal due``: 0 work, 1 none, 255 unreadable or would bill the API.
+
+    Every test runs in its own empty cwd: ``due`` checks the cwd's
+    ``.claude`` settings, which is where the drive's session starts."""
+
+    @pytest.fixture(autouse=True)
+    def _cwd(self, tmp_path, monkeypatch):
+        cwd = tmp_path / "cwd"
+        cwd.mkdir()
+        monkeypatch.chdir(cwd)
+        return cwd
+
+    def _due(self, journal_dir, *extra):
+        return main(["--journal-dir", str(journal_dir), "due", *extra])
+
+    def test_missing_journal_is_nothing_due_and_creates_nothing(
+        self, journal_dir, capsys,
+    ):
+        assert self._due(journal_dir) == 1
+        assert "nothing due" in capsys.readouterr().out
+        assert not journal_dir.exists()
+
+    def test_pending_task_is_due(self, journal_dir, capsys):
+        _seed(JournalPaths(root=journal_dir), "p1")
+        assert self._due(journal_dir) == 0
+        assert capsys.readouterr().out.strip() == "due: p1"
+
+    def test_done_task_is_left_in_place_and_not_due(self, journal_dir):
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "d1", state=State.DONE)
+        assert self._due(journal_dir) == 1
+        assert (paths.active / "d1").is_dir()
+        assert not (paths.done / "d1").exists()
+
+    def test_busy_or_blocked_is_not_due(self, journal_dir):
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "b1", state=State.BLOCKED)
+        _seed(paths, "ip", state=State.IN_PROGRESS, session_ref="held",
+              updated_at="2999-01-01T00:00:00Z")
+        _seed(paths, "p1")  # waits behind the busy task
+        assert self._due(journal_dir) == 1
+
+    def test_deferred_entry_is_due(self, journal_dir, capsys):
+        paths = JournalPaths(root=journal_dir)
+        (paths.deferred / "20261208-ask").mkdir(parents=True)
+        assert self._due(journal_dir) == 0
+        assert "20261208-ask" in capsys.readouterr().out
+
+    def test_schedules_are_not_materialized(self, journal_dir, monkeypatch):
+        import tigerharness.journal.schedule as schedule
+
+        def _boom(*a, **k):
+            raise AssertionError("due must not materialize schedules")
+
+        monkeypatch.setattr(schedule, "materialize_due", _boom)
+        _seed(JournalPaths(root=journal_dir), "p1")
+        assert self._due(journal_dir) == 0
+
+    def test_work_with_an_api_key_is_refused(self, journal_dir, monkeypatch,
+                                             capsys):
+        _seed(JournalPaths(root=journal_dir), "p1")
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-secret-value")
+        assert self._due(journal_dir) == 255
+        out, err = capsys.readouterr()
+        assert "would bill the API" in err
+        assert "environment: ANTHROPIC_API_KEY" in err
+        assert "sk-secret-value" not in out + err
+
+    def test_settings_in_the_cwd_count(self, journal_dir, _cwd, capsys):
+        _seed(JournalPaths(root=journal_dir), "p1")
+        (_cwd / ".claude").mkdir()
+        (_cwd / ".claude" / "settings.json").write_text(
+            '{"env": {"ANTHROPIC_AUTH_TOKEN": "t"}}')
+        assert self._due(journal_dir) == 255
+        assert "env.ANTHROPIC_AUTH_TOKEN" in capsys.readouterr().err
+
+    def test_no_work_ignores_billing(self, journal_dir, monkeypatch):
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+        assert self._due(journal_dir) == 1
+
+    def test_journal_that_is_a_file_is_unreadable(self, tmp_path, capsys):
+        root = tmp_path / "journal"
+        root.write_text("not a folder")
+        assert self._due(root) == 255
+        assert "cannot read the journal" in capsys.readouterr().err
+
+    def test_any_error_exits_255_not_1(self, journal_dir, monkeypatch, capsys):
+        _seed(JournalPaths(root=journal_dir), "p1")
+        monkeypatch.setenv("TIGERHARNESS_JOURNAL_STUCK_TIMEOUT", "soon")
+        assert self._due(journal_dir) == 255
+        assert "must be an integer" in capsys.readouterr().err
+
+    def test_malformed_tasks_are_named_but_do_not_block(self, journal_dir,
+                                                        capsys):
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "p1")
+        (paths.active / "bad").mkdir()
+        (paths.active / "bad" / "status.json").write_text("{not")
+        assert self._due(journal_dir) == 0
+        assert "malformed task bad" in capsys.readouterr().err
+
+    @pytest.mark.parametrize("key, expected", [(None, 0), ("k", 255)])
+    def test_json(self, journal_dir, monkeypatch, capsys, key, expected):
+        _seed(JournalPaths(root=journal_dir), "p1")
+        if key:
+            monkeypatch.setenv("ANTHROPIC_API_KEY", key)
+        assert self._due(journal_dir, "--format", "json") == expected
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["exit"] == expected
+        assert payload["due"] is (expected == 0)
+        assert payload["actionable"] == ["p1"]
+        assert payload["api_billing"] == (
+            ["environment: ANTHROPIC_API_KEY"] if key else [])
+
+    def test_json_when_idle(self, journal_dir, capsys):
+        assert self._due(journal_dir, "--format", "json") == 1
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["due"] is False and payload["actionable"] == []
