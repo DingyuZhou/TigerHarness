@@ -1,0 +1,16 @@
+{
+  "id": "20260613-105749-task-full-shape-2c3d4e5f",
+  "title": "Task full shape",
+  "kind": "task",
+  "state": "done",
+  "persona": "Builder",
+  "sessions": 3,
+  "max_sessions": 3,
+  "created_at": "2026-06-13T10:57:49Z",
+  "updated_at": "2026-06-13T11:18:38Z",
+  "next_action": "",
+  "session_ref": null,
+  "early_exit": false,
+  "autonomy": "ask",
+  "journal_root": "/srv/teams/Example/journal"
+}

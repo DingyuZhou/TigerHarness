@@ -149,45 +149,6 @@ def test_current_template_matches_the_current_hash_manifest():
     )
 
 
-def test_graph_walk_step_file_describes_both_halves():
-    """A compiled step file has frontmatter AND a body -- the drafter's
-    per-step instructions, landed below the closing `---`. Graph-walk
-    step 1 must send the seat there.
-
-    This test used to pin the opposite ("It carries no instructions."),
-    which was accurate then: the parser dropped every body, so a seat
-    that believed its step file briefed it read eleven lines of
-    frontmatter and invented the rest. The channel exists now and the
-    failure mode inverts -- a seat that skips the body reinvents work
-    the compile already specified. Pin three things: the body is named,
-    the seat is sent to it, and the surrounding sources stay named for
-    the tasks compiled before bodies existed."""
-    # Scope to step 1 itself: every source below is named elsewhere in
-    # the document too, so a document-wide search would pass even after
-    # step 1 stopped mentioning any of them.
-    after = OPERATING_MD.split(
-        "1. **Adopt the step's persona and read the step file.**", 1,
-    )
-    assert len(after) == 2, "graph-walk step 1 heading is gone"
-    step1 = after[1].split("2. **End the turn at the gate", 1)[0]
-
-    # Substrings only -- no line breaks or indentation, which would pin
-    # prose wrapping this module deliberately leaves free.
-    assert "Below the closing `---`" in step1
-    assert "this step's per-run instructions" in step1
-    # The pre-bodies fallback, which live journals still need.
-    assert "compiled before bodies existed" in step1
-    # The surrounding sources, named where the seat is told to look.
-    # Names only -- the parentheticals wrap.
-    for source in (
-        "`playbook_snapshot.md`",
-        "`task_brief.md`",
-        "`artifacts/`",
-        "`worklog/`",
-    ):
-        assert source in step1, f"graph-walk step 1 no longer names {source}"
-
-
 @pytest.mark.parametrize(
     "pre_edit",
     [
@@ -223,8 +184,9 @@ def test_per_persona_memory_gates_documented():
     - claim takes --driver (attribution + double-count suppression); the
       drive thread_ts flows automatically via TIGERHARNESS_SLACK_THREAD_TS,
       with --drive-thread retained as an explicit override;
-    - a kind=task `done` requires --output (the note is the ticket);
-    - a kind=workflow walk advances via `journal step-done`;
+    - a `done` requires --output (the note is the ticket);
+    - a step's note goes to a persona's memory via `journal step-done`,
+      with --persona for a step another persona did;
     - the worklog is named as the per-persona memory record.
     """
     text = OPERATING_MD
@@ -236,6 +198,7 @@ def test_per_persona_memory_gates_documented():
     assert "--drive-thread" in text
     assert "--output" in text
     assert "journal step-done" in text
+    assert "--persona" in text
     assert "[bridge-context]" in text
     assert "worklog" in text.lower()
     # The "note is the ticket" enforcement phrasing must survive edits --
@@ -251,6 +214,21 @@ _RETIRED_CLI = (
     "journal defer",
     "journal materialize",
     "journal schedule",
+    # The workflow compiler and its verbs (C6).
+    "--kind workflow",
+    "--playbook",
+    "--task-brief",
+    "--brief-file",
+    "--captain",
+    "journal compile-context",
+    "journal compile-prompts",
+    "journal validate-graph",
+    "journal land-compile",
+    "journal compile-fail",
+    "journal compile-retry",
+    "journal append-steps",
+    "journal validate-personas",
+    "--verdict APPROVE",
 )
 
 
@@ -260,3 +238,21 @@ def test_no_retired_cli_is_taught(needle):
     assert needle not in OPERATING_MD
     for skill in sorted(_bundled_skills_dir().glob("*/SKILL.md")):
         assert needle not in skill.read_text(encoding="utf-8"), skill
+
+
+def test_retired_workflow_tasks_are_named_with_their_way_out():
+    """A journal upgraded from 0.6.x may still hold kind=workflow tasks.
+    The contract must say what the driver sees (a *retired* bucket it never
+    picks) and the two ways out (0.6.2 or ``journal abort``), or a drive
+    that meets one is left guessing."""
+    assert "**retired**" in OPERATING_MD
+    assert "0.6.2" in OPERATING_MD
+    assert "journal abort" in OPERATING_MD
+
+
+def test_no_workflow_sub_protocols_remain():
+    """C6 removed the compiler; the sub-protocols that drove it must not
+    survive in the contract a drive reads."""
+    for heading in ("## Compile sub-protocol", "## Graph-walk sub-protocol",
+                    "## Step-append sub-protocol"):
+        assert heading not in OPERATING_MD

@@ -23,13 +23,11 @@
 
 ## Why a new state instead of reusing `blocked`
 
-`blocked` already has an owner: a failed workflow compile sets
-`state=blocked` + `compile_phase=failed` and **deliberately keeps the
-task in `active/`** for the Operator to inspect / `compile-retry` /
-`abort`. Overloading `blocked` to also mean "parked, waiting on an
-Operator answer" — and moving those tasks to a tray — would entangle the
-compile-fail flow and blur two different meanings ("this is broken" vs
-"the ball is in your court").
+`blocked` already has a meaning: "needs human attention", and a blocked
+task **deliberately stays in `active/`** for the Operator to inspect.
+Overloading `blocked` to also mean "parked, waiting on an Operator
+answer" — and moving those tasks to a tray — would blur two different
+meanings ("this is broken" vs "the ball is in your court").
 
 So this feature adds a dedicated, isolated state:
 
@@ -39,8 +37,7 @@ So this feature adds a dedicated, isolated state:
   has a defined question channel, a defined answer channel, and a defined
   re-entry verb.
 
-`blocked` keeps its exact current meaning and behaviour. Nothing about
-compile-fail changes.
+`blocked` keeps its exact current meaning and behaviour.
 
 ## The round-trip
 
@@ -150,6 +147,14 @@ The Operator-run re-entry verb (the missing inverse of park).
   `"Operator answered -- read questions.md and continue"`.
 - Moves `needs_input/<id>/` -> `active/<id>/`.
 
+### Closing a parked task without answering: `journal abort <task-id>`
+
+If the answer is "don't do this", `journal abort <id> [--reason TEXT]`
+closes the task straight from the tray: it sets `state=done`, clears
+`session_ref`, writes a postmortem `next_action` (with the reason), and
+moves `needs_input/<id>/` -> `done/<id>/` whole, `questions.md`
+included. It works the same on a task in `active/`.
+
 ## The sweep learns the tray
 
 `sweep` gains a `needs_input` count surfaced in `to_summary()` (e.g.
@@ -157,7 +162,9 @@ The Operator-run re-entry verb (the missing inverse of park).
 actionable — they are out of the active queue by virtue of living in a
 different tray, so the cascade physically cannot pick them up (no "skip"
 logic needed). The count is purely informational, so the Operator sees at
-a glance how many tasks are waiting on them.
+a glance how many tasks are waiting on them. (A retired `kind=workflow`
+task parked in the tray by an older tigerharness is counted under
+"retired" instead.)
 
 ## Driver protocol (OPERATING.md + drive-journal skill)
 
@@ -197,5 +204,5 @@ The behavioural contract — the part that actually fixes the pain:
   verb only).
 - No machine-validated answer schema (friendly markdown; trust the
   Operator).
-- No change to `blocked` semantics or the compile-fail flow.
+- No change to `blocked` semantics.
 - No new notification transport — reuses `slack-notify`.

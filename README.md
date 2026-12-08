@@ -16,26 +16,26 @@ management.
 | Package | Description |
 |---|---|
 | `tigerharness.agent_sdk` | Backend-agnostic agent SDK. Same caller code, swappable runtimes: the `claude -p` subprocess backend and the `codex exec` subprocess backend (OpenAI's Codex CLI), with a shared typed event/retry/error model. Both are subscription-billed CLIs; the API-key SDK backends were removed in [ADR 0014](docs/adr/0014-slim-harness-for-a-strong-model.md). Which one a persona runs on is declared per persona in `configs/personas.yaml` (`vendor: claude \| chatgpt`, with a team default) — see [ADR 0011](docs/adr/0011-model-vendors-per-persona.md). |
-| `tigerharness.journal` | **File-based subscription backend.** Routes agent work through the interactive agent app (Claude Code or Codex, per persona) so it counts against a monthly subscription instead of token-billed API. Single-persona tasks (`kind=task`) and multi-persona workflows (`kind=workflow`) compiled in-session by a drafter/two-critic loop over mechanical validators, then walked through gates that enforce step order and write persona-stamped worklog notes (the per-persona memory rail). Crash-safe by lease: tasks classify idle/busy/crashed and a fresh session resumes a crashed walk at the same step. Team-pinned scheduling: every task records the journal root it was scheduled into (provenance), scheduling verbs refuse to fall back silently to the per-user journal, and the sweep flags misplaced tasks. 18 CLI verbs under `journal`. See [docs/journal.md](docs/journal.md), [docs/journal-workflow-mode.md](docs/journal-workflow-mode.md), [docs/journal-instant-resume.md](docs/journal-instant-resume.md). |
+| `tigerharness.journal` | **File-based subscription backend.** Routes agent work through the interactive agent app (Claude Code or Codex, per persona) so it counts against a monthly subscription instead of token-billed API. Single-persona tasks (`kind=task`) from a PRD, worked through gates (`claim` / `release` / `step-done`) that write persona-stamped worklog notes (the per-persona memory rail) and refuse to mark work done without one; `abort` closes a task without finishing it. Crash-safe by lease: tasks classify idle/busy/crashed and a fresh session resumes an idle or crashed task from its `next_action`. Team-pinned scheduling: every task records the journal root it was scheduled into (provenance), `journal new` refuses to fall back silently to the per-user journal, and the sweep flags misplaced tasks. 10 CLI verbs under `journal`. The multi-persona `kind=workflow` was removed in [ADR 0014](docs/adr/0014-slim-harness-for-a-strong-model.md); an old journal's workflow tasks are listed as retired and never driven. See [docs/journal.md](docs/journal.md), [docs/journal-instant-resume.md](docs/journal-instant-resume.md). |
 | `tigerharness.drive_timer` | **Journal drive timer.** `tigerharness drive-timer install` adds a systemd user timer per team. Every few minutes it runs `tigerharness journal due`, a read-only check that costs a file walk; when work is due it starts one `claude -p` session that runs the `drive-journal` skill. Off by default. It refuses to drive when a session would bill the API. Replaces the autodrive daemon ([ADR 0014](docs/adr/0014-slim-harness-for-a-strong-model.md)). See [docs/drive-timer.md](docs/drive-timer.md). |
 | `tigerharness.slack_bridge` | Slack Socket Mode bridge. Forwards DMs to each persona's vendor backend (`claude -p` or `codex exec`, resolved from `configs/personas.yaml`) and posts replies back to the thread. See [docs/slack-bridge.md](docs/slack-bridge.md). |
 | `tigerharness.tiger_memory` | Persistent **bounded** agent memory: three self-pruning stores (skills/must_remember/topics) projected into an index-only session-start briefing, with forgetting via staged compaction ([ADR 0007](docs/adr/0007-topic-store-revamp.md)). Includes the team-wide sweep protocol (`sweep-plan`/`sweep-done`/`sweep-complete`/`sweep-release` under a lease, watermark, and per-wake cap), a lazy team event log ([ADR 0008](docs/adr/0008-team-event-log.md)), and subscription-rail staging (`plan`, `ingest-extraction`/`ingest-staged`) so memory extraction bills to the subscription. Sources: Claude Code transcripts (`claude_code`), Codex session rollouts (`codex`), Slack threads and journal worklogs; a team sweep can be restricted to one vendor/model lane (`sweep-plan --lane-of`). See [docs/tiger-memory.md](docs/tiger-memory.md), [docs/tiger-memory-sweep-protocol.md](docs/tiger-memory-sweep-protocol.md). |
 
 ## Bundled agent skills (Claude Code + Codex)
 
-`tigerharness init` installs six skills into a new team's
+`tigerharness init` installs five skills into a new team's
 `.claude/skills/` — one vendor-neutral copy that Claude Code reads there
 and Codex reads through the `.agents/skills` symlink: `drive-journal`
-(the subscription drive loop), `journal-new` (task/workflow
-scaffolding), `sweep-memory` (the team-wide memory sweep), `slack-notify`
-(proactive Slack messages), `workflow-append-steps` (runtime
-graph extension), and `tigerharness-basics` (how to operate the team
-itself: the CLI, the file layout, recruiting personas, creating
-workflows). Refreshes are hash-aware: a skill that still
+(the subscription drive loop), `journal-new` (task scaffolding),
+`sweep-memory` (the team-wide memory sweep), `slack-notify`
+(proactive Slack messages), and `tigerharness-basics` (how to operate
+the team itself: the CLI, the file layout, recruiting personas).
+Refreshes are hash-aware: a skill that still
 matches a previously shipped version is updated in place, while a
 hand-edited skill is left alone (`src/tigerharness/init.py`). A retired
-skill (`journal-autodrive`) is deleted on refresh only if it matches a
-shipped version; otherwise `init` leaves it and says so.
+skill (`journal-autodrive`, `workflow-append-steps`) is deleted on
+refresh only if it matches a shipped version; otherwise `init` leaves it
+and says so.
 
 ## Installation
 
@@ -145,7 +145,7 @@ tigers/
 │   ├── settings.json             # wires TIGERHARNESS_PERSONAS_CONFIG
 │   └── skills/                   # bundled skills (drive-journal, journal-new,
 │                                 #   slack-notify, sweep-memory,
-│                                 #   workflow-append-steps, tigerharness-basics)
+│                                 #   tigerharness-basics)
 ├── .agents/
 │   └── skills -> ../.claude/skills   # symlink: Codex discovers the same skills
 ├── configs/

@@ -76,6 +76,8 @@ log = logging.getLogger("tigerharness.init")
 # are ``<date> (<commit>): <subject>`` of the ship that produced the hash.
 _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
     "drive-journal": {
+        # 2026-12-08 (cb92c92, phase 4 C5): still taught kind=workflow (compile, graph walk)
+        "b82fbffb6d0357ca96429cfe0aaae5fece11cd27b957919c9cf5a9438cbd9af7",
         # 2026-12-08 (36b1b5e, phase 4 C4): lanes gone; still taught defer / materialize / schedule
         "6ab413107a821b4f02398a0b5f7da2ac034798d71c49e5f2fdb177d43e622eb3",
         # 2026-12-08 (c043ace, phase 4 C2): drive lanes still taught (ADR 0012) -- pre C4 lane removal
@@ -152,6 +154,8 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "e882a7820610975b9bbd24d0594dc0f5fd89d3db5557ec0a1208869476f37e10",
     },
     "journal-new": {
+        # 2026-12-08 (cb92c92, phase 4 C5): still taught --kind workflow and playbooks
+        "f711f1ceb4050cb4c3ffe1bc50f6ca1b8d3f7fb3ee6baadfc6ceb79737959f7c",
         # 2026-12-08 (c043ace, phase 4 C2): still taught `journal defer` and the deferred inbox
         "e0e759aca96e3b9f8539ffa2bfce86763d3bf803b14cbe8d8b48619e6b2e99c6",
         # 2026-09-13 (e81cb3c, shipped v0.6.0-v0.6.2): pre ADR 0014 -- still taught autodrive / the Slack rail
@@ -199,6 +203,8 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "cca9e089f6f7609654a4bc63cba75763b8ee49c03021c7edfd84f96ddb834795",
     },
     "tigerharness-basics": {
+        # 2026-12-08 (cb92c92, phase 4 C5): still taught --kind workflow and the compile verbs
+        "487c1ac5eb35ff51d227b75cde6505e322b3a5b9392a76f101e434328b515cab",
         # 2026-12-08 (36b1b5e, phase 4 C4): lanes gone; still taught defer / materialize / schedule
         "e3ebd0e8b0d0b45925399a44040b99cb94f62836baf9d7309e3c28e809b1daec",
         # 2026-12-08 (c043ace, phase 4 C2): drive lanes still taught (ADR 0012) -- pre C4 lane removal
@@ -311,14 +317,6 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         #   hash) is auto-refreshed forward for existing teams.
         "f00bcf6f6420935269dce6006f475c98312fe72e6826abc86823c9edf3a7af33",
     },
-    "workflow-append-steps": {
-        # 2026-06 (prior ship): workflow-append-steps before the vendor-neutral wording
-        "cd95580475094b10cf5cd8fcd3d080a2e97221c83d22384d9049d29b6e9a8ea5",
-        # 2026-08-14 (drafter split escape): mitsui: pre-escape ship -- the
-        #   bundle section taught no way to put a literal `## step:` line in
-        #   a body, so a body documenting the format split the bundle.
-        "865e597d2624b68c1440e101bf7fe77ad0e11e07f7f45561cab9f199be4c596e",
-    },
 }
 
 # Bundled skills that no longer ship, keyed by skill dir name, with every
@@ -360,6 +358,17 @@ _RETIRED_SKILLS: dict[str, set[str]] = {
         #   first commit of the skill, before v0.4.0.
         "554299f3638407803f291ae892f840c77b51a9cd1099df2a6d274a0e4fd0de8f",
     },
+    "workflow-append-steps": {
+        # 2026-09-13 (ce7c31b, shipped v0.6.0-v0.6.2): the last ship,
+        #   retired with the workflow compiler in ADR 0014.
+        "231e5ad5fb3f75be6590455824887fc2a58e1340a14255b0e7a3c29b39228e14",
+        # 2026-08-14 (bce4d22): mitsui: let a step body carry a literal
+        #   '## step:' line -- before the vendor-neutral wording.
+        "cd95580475094b10cf5cd8fcd3d080a2e97221c83d22384d9049d29b6e9a8ea5",
+        # 2026-06-04 (106860d): anzai: bundle journal skills -- the first
+        #   bundled ship, before the '## step:' escape.
+        "865e597d2624b68c1440e101bf7fe77ad0e11e07f7f45561cab9f199be4c596e",
+    },
 }
 
 # Last-shipped manifest: skill dir name -> sha256 of the CURRENT bundled
@@ -369,12 +378,11 @@ _RETIRED_SKILLS: dict[str, set[str]] = {
 # _PRIOR_SKILL_HASHES (so existing teams auto-refresh) and (ii) update the
 # entry here to the new hash.
 _CURRENT_SKILL_HASHES: dict[str, str] = {
-    "drive-journal": "b82fbffb6d0357ca96429cfe0aaae5fece11cd27b957919c9cf5a9438cbd9af7",
-    "journal-new": "f711f1ceb4050cb4c3ffe1bc50f6ca1b8d3f7fb3ee6baadfc6ceb79737959f7c",
+    "drive-journal": "8091e224a0a141202104b2096eff2edfbb387c0458fe2d46b013328595061ea3",
+    "journal-new": "2da5e8df1251e5a162c761d913d6f0382113fa649f745be98e4c5f3c1e816a64",
     "slack-notify": "1d6e910cf773bc5d6506cd0ac2ced8429ab5b9a8c49ca79fc5b437eae4210173",
     "sweep-memory": "3e2c65cacce527906abad7526137c41face09c809274b56789fe7f5c42792c81",
-    "tigerharness-basics": "487c1ac5eb35ff51d227b75cde6505e322b3a5b9392a76f101e434328b515cab",
-    "workflow-append-steps": "231e5ad5fb3f75be6590455824887fc2a58e1340a14255b0e7a3c29b39228e14",
+    "tigerharness-basics": "73807e9e0f88d59dce2ef48482abfe0562abc784310100f897d978ff991468f9",
 }
 
 
@@ -1207,10 +1215,9 @@ def _scaffold_claude_dir(team_dir: Path) -> list[Path]:
 
     - ``TIGERHARNESS_PERSONAS_CONFIG`` wired up automatically, so
       tigerharness components find the team's personas.
-    - the bundled skills -- all six in ``_CURRENT_SKILL_HASHES``:
+    - the bundled skills -- all five in ``_CURRENT_SKILL_HASHES``:
       ``drive-journal``, ``journal-new``, ``sweep-memory``,
-      ``slack-notify``, ``workflow-append-steps``,
-      ``tigerharness-basics`` -- so agents know how to drive the
+      ``slack-notify``, ``tigerharness-basics`` -- so agents know how to drive the
       journal, run the memory sweep, send Slack messages, and operate
       their own team.
 

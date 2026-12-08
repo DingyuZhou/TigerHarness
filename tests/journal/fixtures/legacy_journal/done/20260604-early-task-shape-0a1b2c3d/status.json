@@ -1,0 +1,13 @@
+{
+  "id": "20260604-early-task-shape-0a1b2c3d",
+  "title": "Early task shape",
+  "kind": "task",
+  "state": "done",
+  "persona": "Lead",
+  "sessions": 5,
+  "max_sessions": 5,
+  "created_at": "2026-06-04T19:37:04Z",
+  "updated_at": "2026-06-05T01:42:02Z",
+  "next_action": "DONE. Invented note.",
+  "session_ref": null
+}

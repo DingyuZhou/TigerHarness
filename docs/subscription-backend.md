@@ -15,26 +15,19 @@
 
 ## Details
 
-A file-based, human-driven execution model that runs agent work —
-single-persona tasks and multi-persona workflows alike — through an
-**interactive** agent session (Claude Code or Codex, per the persona's
+A file-based, human-driven execution model that runs agent work through
+an **interactive** agent session (Claude Code or Codex, per the persona's
 vendor), so the work counts against a monthly subscription instead of
 token-billed API usage.
 
-> **Status:** Phase 1 + Phase 1.5 shipped; Phase 2 partially shipped.
-> Phase 1 (journal + scaffolder + `drive-journal` skill with the
-> lazy sweep, `kind=task`) shipped in PR #25 (`7d6b9f8` on main).
-> Phase 1.5 (`kind=workflow` via in-session compile, the seven new
-> compile-side CLIs, the OPERATING.md compile sub-protocol) shipped
-> in PR #26 (`155128f` on main). Phase 2 add-ons -- `journal
-> compile-retry`, configurable compile-time persona roster, the
-> hardcode cleanups -- are shipping on the current closeout branch.
-> Still deferred: the TIGERHARNESS_RUNNER_BACKEND runner-config
-> switch, folder unification (`task_journal/` + `workflow_journal/`),
-> and the api-backed runner deletion sweep (see the closeout
-> follow-ups section near the end). User-facing summary lives in
-> [`docs/journal.md`](journal.md); workflow-mode details in
-> [`docs/journal-workflow-mode.md`](journal-workflow-mode.md).
+> **Status:** Phase 1 (journal + scaffolder + `drive-journal` skill
+> with the lazy sweep, `kind=task`) shipped in PR #25 (`7d6b9f8` on
+> main). Phase 1.5 added `kind=workflow` (an in-session compile from a
+> team playbook, then a graph walk) in PR #26 (`155128f` on main);
+> [ADR 0014](adr/0014-slim-harness-for-a-strong-model.md) removed it.
+> The Phase 2 runner-config switch never shipped (see "Configuration"
+> below). User-facing summary lives in [`docs/journal.md`](journal.md),
+> including what an old journal's workflow tasks do now.
 >
 > **Per-persona memory (2026-06-08).** Journal-driven work now feeds
 > **each persona's own** tiger-memory store, not just the driver's, via
@@ -109,22 +102,10 @@ human stops it — then writes its state back.
    `drive-journal` resumes it **immediately**, with no heartbeat wait;
    a **crashed** task (owner went silent) is rescued the same way.
 
-Single-persona work (the legacy iterative runner's niche) and multi-persona work
-(the workflow-runner's niche) both belong here in principle. The
-distinction between the two is not steps-vs-no-steps — both can take
-many steps. It is **orchestration**: a legacy iterative job was a single
-persona working a PRD freely, with no pre-defined step graph; a
-workflow-runner job is a pre-compiled multi-persona graph where each
-node names the persona and contract for that step.
-
-**Phase 1 scope:** `kind=task` only. `kind=workflow` shipped in
-Phase 1.5 (see [`journal-workflow-mode.md`](journal-workflow-mode.md))
--- the field is in the schema, the scaffolder pre-flights compile
-personas, and the driver runs an in-session compile (Anzai drafter +
-Akagi / Ayako critics) before walking `orchestration.json`. Task
-mode and workflow mode share the same `journal/active/` layout, the
-same sweep, and the same `OPERATING.md` protocol; the kind dispatch
-happens at step 4 of the driver loop.
+Every task is `kind=task`: one assigned persona working a PRD freely,
+with no pre-defined step graph. (`kind=workflow`, a pre-compiled
+multi-persona graph, shipped in Phase 1.5 and was removed by ADR 0014;
+see [`journal.md`](journal.md#retired-workflow-tasks).)
 
 ### What goes in `task.md`
 
@@ -186,15 +167,8 @@ teams/<Team>/journal/
             worklog/          # per-turn, persona-attributed notes -- the per-persona memory record (gates-only writer)
             artifacts/        # whatever the task produces or references
     done/
-        <task-id>/            # finished tasks moved here by the next drive-journal sweep (worklog/ travels with it)
+        <task-id>/            # finished tasks moved here by the next drive-journal sweep, or by `journal abort` (worklog/ travels with it)
 ```
-
-This is the `kind=task` shape. A `kind=workflow` task instead carries
-`task_brief.md` + `playbook_snapshot.md` (in place of `task.md`), a
-`compile/` workspace while compiling, and `orchestration.json` + `steps/`
-once the graph lands — see
-[`journal-workflow-mode.md`](journal-workflow-mode.md) and
-[`journal.md`](journal.md).
 
 `<task-id>` format:
 `<YYYYMMDD>-<HHmmSS>-<short-slug>-<8-char-uuid>`, e.g.
@@ -255,20 +229,23 @@ is a "would you like its edit history" call, not a correctness one.
 |---|---|---|---|
 | `id` | string | scaffolder | `<YYYYMMDD>-<HHmmSS>-<slug>-<uuid8>` (UTC; legacy date-only ids remain valid). `slug` = ASCII-lowercase-hyphen slugified `--title` (or first H1 of the PRD), max 40 chars. `uuid8` = 8 hex chars from `secrets.token_hex(4)`. On collision the scaffolder regenerates the uuid once then hard-errors. Path-safety enforced (no `/`, no `..`, no hidden-file prefix). |
 | `title` | string, required | scaffolder | Human label. Source: `--title` arg, else first H1 of the PRD, else `"task"`. |
-| `kind` | enum: `"task"` (Phase 1) or `"workflow"` (Phase 1.5+) | scaffolder | Phase 1 ships `task`; Phase 1.5 added `workflow` -- see [`journal-workflow-mode.md`](journal-workflow-mode.md). |
+| `kind` | enum: `"task"`; `"workflow"` still loads | scaffolder | Every new task is `task`. `workflow` (Phase 1.5, removed by ADR 0014) marks a **retired** task from an older journal: the sweep lists it apart, never actionable or busy, and `claim` / `step-done` / `release` / `answer` refuse it (only `abort` rewrites it) -- see [`journal.md`](journal.md#retired-workflow-tasks). |
 | `persona` | string, required for `kind=task` | scaffolder | The persona this task is assigned to (must exist in the team's persona registry). |
 | `state` | enum: `pending` / `in_progress` / `blocked` / `needs_input` / `done` | driver / sweep | See state-transition table below. `needs_input` = parked on an Operator question; lives in the `needs_input/` tray, never actionable until answered (see [`journal-operator-questions.md`](journal-operator-questions.md)). |
-| `sessions` / `max_sessions` | int / int (default `3` task / `10` workflow) | driver / scaffolder | How many `drive-journal` invocations the task has consumed, and a soft ceiling. Each invocation counts as one session regardless of how much work happens inside it. When `sessions >= max_sessions` the budget is spent: the driver marks the task `done` if complete, else `blocked` (raise the cap or close it). `journal claim` self-heals an at-cap task by blocking it rather than running past the cap. |
+| `sessions` / `max_sessions` | int / int (default `3`) | driver / scaffolder | How many `drive-journal` invocations the task has consumed, and a soft ceiling. Each invocation counts as one session regardless of how much work happens inside it. When `sessions >= max_sessions` the budget is spent: the driver marks the task `done` if complete, else `blocked` (raise the cap or close it). `journal claim` self-heals an at-cap task by blocking it rather than running past the cap. |
 | `created_at` | ISO 8601 UTC | scaffolder | Set once at creation, never updated. Used by the sweep summary for the "age" display. |
 | `updated_at` | ISO 8601 UTC | driver | **Heartbeat.** Bumped on every `progress.md` append (OPERATING.md requires ≤10 min between appends during active work). Consulted **only** to tell a *busy* attached task from a *crashed* one: an `in_progress` task whose `session_ref` is set shows up **crashed** once `updated_at` is older than `stuck_timeout` (default 1800s = 30 min). A *detached* task (`session_ref=null`) is **idle** regardless of heartbeat age. See [`journal-instant-resume.md`](journal-instant-resume.md). |
 | `next_action` | string | driver | The handoff note. Lets a resuming session pick up without re-reasoning the whole `progress.md` — this is what makes the journal the memory, not the vendor's session. |
 | `session_ref` | string \| null | `journal claim` / `release` | **Attach token.** Set (an opaque id) while a session is actively driving the task; `null` when detached (cleanly handed off, or never claimed). This is what distinguishes a *busy* task (a live session owns it — the soft lease) from an *idle* one (resumable immediately, no heartbeat wait). `journal claim` sets it atomically at pickup; `journal release` clears it on a clean stop. See [`journal-instant-resume.md`](journal-instant-resume.md). |
-| `compile_pending` | bool (`kind=workflow` only) | scaffolder / `land-compile` | `true` at scaffold; flipped to `false` (the visibility gate) once the compile lands the graph. Absent for `kind=task`. See [`journal-workflow-mode.md`](journal-workflow-mode.md). |
-| `compile_phase` | enum (`kind=workflow` only): `pending` / `drafting` / `tier1_pre` / `critiquing` / `tier1_post` / `complete` / `failed` | compile sub-protocol | The compile sub-state machine. Absent for `kind=task`. |
-| `playbook_name` | string, required for `kind=workflow` | scaffolder | Bare name of the playbook the workflow was compiled from. Rejected for `kind=task`. |
 | `early_exit` | bool (default `false`) | scaffolder | When `false`, the driver runs the full `max_sessions` budget ("N iterations = exactly N"); when `true`, it may mark `done` as soon as acceptance criteria are met. Set via `journal new --early-exit`. See [`journal-instant-resume.md`](journal-instant-resume.md). |
-| `schedule_def` | string (optional, legacy) | 0.6.x scheduler | Present only on a task a `schedule/` definition materialized before [ADR 0014](adr/0014-slim-harness-for-a-strong-model.md) removed schedules: the definition id. Still loaded and kept; nothing sets it now. |
-| `schedule_due` | string (optional, legacy) | 0.6.x scheduler | The due timestamp (ISO UTC) that materialization satisfied. Legacy, like `schedule_def`. |
+
+Legacy keys: an older tigerharness also wrote `compile_pending`,
+`compile_phase` and `playbook_name` (on `kind=workflow` tasks) and
+`schedule_def` / `schedule_due` (on tasks a recurring schedule
+created). [ADR 0014](adr/0014-slim-harness-for-a-strong-model.md)
+removed both features. These keys are accepted on read, so an old
+`status.json` still loads, and dropped the next time the status is
+rewritten; nothing sets them now.
 
 Three fields carry the design: `session_ref` (the **attach signal** —
 is a live session driving this right now?), `updated_at` (the
@@ -300,12 +277,13 @@ bookkeeping or human-facing labels.
 | `in_progress` | `needs_input` | driver | an Operator decision the driver cannot make itself; **park instead of stalling the turn** | `journal release --state needs_input --question <file>` appends to `questions.md`, detaches, and moves `active/<id>/` → `needs_input/<id>/`. See [`journal-operator-questions.md`](journal-operator-questions.md) |
 | `needs_input` | `in_progress` | Operator | the Operator answered in `questions.md` and reopened the task | `journal answer <id>` flips to `in_progress` detached (= idle, resumes immediately), stamps `next_action`, and moves `needs_input/<id>/` → `active/<id>/` |
 | `blocked` | `in_progress` | human | manual edit of `status.json` to clear the blocker | `next_action` rewritten by the human to point the next session at the resolution |
+| any but `done` | `done` | human | `journal abort <id> [--reason TEXT]`: close the task without finishing it | `session_ref` cleared, `next_action` = a postmortem ("Aborted by `tigerharness journal abort` (was state=X, kind=Y). Reason: ..."), and the whole folder moved from `active/` or `needs_input/` to `done/` at once. Refuses an already-done task, or one whose id is already in `done/` |
 
 Phase 1 deliberately does **not** model a `failed` terminal state.
-"Failed" in v1 means "the human gave up" — they edit `state=done`
-with a `next_action` recording the postmortem and move on. A real
-unrecoverable-error state can land in a later phase if the journal
-grows to need it.
+"Failed" means "the human gave up": `journal abort` marks the task
+`done` with a `next_action` recording the postmortem, and they move on.
+A real unrecoverable-error state can land in a later phase if the
+journal grows to need it.
 
 Writes to `status.json` must be **atomic** (write to a temp file, then
 rename) so an interrupted session never leaves a half-written state
@@ -379,9 +357,9 @@ records** instead of the raw transcript:
   journal gate, which writes one markdown file under
   `active/<task-id>/worklog/NNNN-<persona>-<step>.md`. The frontmatter
   `persona` is **stamped by code** — from `status.json`'s assigned
-  persona (`kind=task`) or the compiled step file / `compile_personas`
-  map (`kind=workflow`) — never typed free-hand, so attribution can't
-  be wrong. *The note is the ticket to advance:* the gate refuses to
+  persona, or the roster persona `step-done --persona` names (aliases
+  resolve; a name off the roster is refused) — never typed free-hand,
+  so attribution can't be wrong. *The note is the ticket to advance:* the gate refuses to
   move the work forward without a non-empty note, so a persona's memory
   of the work it did can't go missing.
 - **The gates.** `journal claim --driver <p>` writes a thin "I drove
@@ -389,11 +367,12 @@ records** instead of the raw transcript:
   `thread_ts` is read automatically from the `TIGERHARNESS_SLACK_THREAD_TS`
   env var the bridge stamps on every turn (an explicit `--drive-thread
   <ts>` still wins if passed). `journal release --driver <p> --state done
-  --output <note>` files the assigned persona's work note (`kind=task`).
-  `journal step-done --task ... --step ... --verdict ... --output
-  <note>` files each step persona's note and advances the graph walk
-  (`kind=workflow`). `land-compile` normalizes the saved compile rounds
-  into per-persona worklog entries. The vendor-neutral details live in
+  --output <note>` files the assigned persona's work note.
+  `journal step-done --task ... --step ... --output <note> [--persona
+  <P>] [--verdict pass|fail|n/a]` files one finished step's note
+  mid-task, under the assigned persona or `<P>` (another persona's
+  independent review, say), and appends one `progress.md` line; it
+  changes no state. The vendor-neutral details live in
   `OPERATING.md` (next section) and
   [`per-persona-journal-memory.md`](per-persona-journal-memory.md).
 - **Double-count suppression.** At `claim`, the drive's Slack
@@ -417,22 +396,20 @@ never a missing or mis-attributed one. Note **prose quality** is not
 enforced (code can guarantee a note exists and is correctly attributed,
 not that it is well-written).
 
-**Cascade × compaction caveat.** A `kind=task`'s worklog note is written
-**once, at `done`**, so it is the assigned persona's *only* ingested
-memory of the whole task. Because the cascade-first protocol relies on
-auto-compaction across a long task, the driver must build that note from
-the **durable record** (`progress.md` + `artifacts/`), not from
-possibly-compacted in-context memory. (`kind=workflow` is unaffected:
-`step-done` writes each step's note immediately, before any later
-compaction.)
+**Cascade × compaction caveat.** A task's done note is written **once,
+at `done`**, so it is the assigned persona's main ingested memory of the
+whole task. Because the cascade-first protocol relies on auto-compaction
+across a long task, the driver must build that note from the **durable
+record** (`progress.md` + `artifacts/`), not from possibly-compacted
+in-context memory. (A `step-done` note is unaffected: it is written the
+moment its step ends, before any later compaction.)
 
 ## OPERATING.md — the protocol
 
 > **ℹ This is a synopsis.** The on-disk `OPERATING.md` (generated from
 > `operating_template.py`) is the authoritative, fuller contract — it
 > additionally covers the per-persona memory gates (`--driver` /
-> `--output` / `journal step-done`) and the compile / graph-walk
-> sub-protocols. See also
+> `--output` / `journal step-done`). See also
 > [`journal-instant-resume.md`](journal-instant-resume.md) for the
 > idle/busy/crashed classification. The summary below is kept in sync
 > with the shipped protocol (cascade-first redesign, 2026-06-08).
@@ -478,26 +455,25 @@ so could a human or another vendor's agent. It specifies:
      (sets `session_ref`, bumps `sessions`, refreshes the heartbeat,
      compare-and-set). In a Slack-driven drive, pass `--driver
      <persona>`. Skip `blocked` tasks; surface them so the human can
-     unblock.
+     unblock. Skip **retired** tasks (`kind=workflow`, listed apart by
+     the sweep): never resumable, never pending, never busy.
   3. Read its `task.md` (PRD) + `next_action` + the tail of
      `progress.md`.
   4. **Work the task continuously** — do the real work, append to
      `progress.md`, and refresh `updated_at` as a heartbeat (≥ every
-     ~10 min) as you go. For `kind=workflow`, advance the graph walk
-     via `journal step-done` (the gate routes and records each step's
-     per-persona worklog note; don't follow edges by hand). Keep going
-     until **one** of the stop conditions below fires.
+     ~10 min) as you go. When a step's work belongs in a persona's own
+     memory (another persona's review, say), record it with `journal
+     step-done`. Keep going until **one** of the stop conditions below
+     fires.
   5. On stop, run `tigerharness journal release <id>` to detach (clears
      `session_ref` → the task is **idle** and resumes instantly next
      time). In a drive, pass the same `--driver` you used at claim:
-     a clean stop with work left → `--next-action "<note>"`; a
-     `kind=task` `done` → `--state done --output <work-note.md>` (the
-     assigned persona's work note — built from the durable record, since
-     a long cascade may have compacted earlier sessions; it is the
-     persona's only ingested memory); a `kind=workflow` `done` →
-     `--state done` (the per-step notes are the record); blocked or
-     `sessions >= max_sessions` → `--state blocked --next-action
-     "<why>"`. `release` refreshes `updated_at`; the `sessions` counter
+     a clean stop with work left → `--next-action "<note>"`; `done` →
+     `--state done --output <work-note.md>` (the assigned persona's work
+     note — built from the durable record, since a long cascade may have
+     compacted earlier sessions; it is the persona's main ingested
+     memory); blocked or `sessions >= max_sessions` → `--state blocked
+     --next-action "<why>"`. `release` refreshes `updated_at`; the `sessions` counter
      was already bumped at `claim` — do **not** bump it again.
   6. **Cascade — the hard loop, the driver's whole job.** Immediately
      loop back to step 1 **in the same turn** and continue: a task you
@@ -588,6 +564,10 @@ the routine session.** Responsibilities:
   - **crashed** (attached + `updated_at` older than `stuck_timeout`):
     the owner wedged or went silent. Reclaimable by the next step-2
     rescue.
+- List **retired** tasks apart: an older journal's unfinished
+  `kind=workflow` tasks, from `active/` or `needs_input/`, whatever
+  their state. They are never actionable and never count as busy, so
+  they neither start nor block a drive.
 - Summarize what's actionable: e.g. *"2 pending, 1 resumable, 1 busy
   (owned by a live session), 1 crashed (no heartbeat 40m), 1 blocked
   awaiting your review."* The summary lands in the same
@@ -644,18 +624,10 @@ it.
    on disk
    regardless.
 
-For multi-persona work — i.e. a pre-defined workflow graph — the
-session adopts the persona named by the current node, works that node
-continuously until its stop condition (typically: handoff needed to a
-different persona), records the handoff in `next_action`, and either
-continues in-session under the new persona or hands off to the next
-`drive-journal` invocation. For single-persona work — a task with no
-pre-orchestration — the session just stays in one persona and drives
-the PRD forward across however many steps the task takes, again
-running continuously until `done`, blocked, or stopped. Persona
-handoff is a natural stop condition; everything short of one (or the
-other stop conditions above) is run-through, not stop-and-yield.
-Serial and human-paced — by design.
+The session stays in the task's persona and drives the PRD forward
+across however many steps the task takes, running continuously until
+`done`, blocked, or stopped; everything short of a stop condition is
+run-through, not stop-and-yield. Serial and human-paced — by design.
 
 ### How serial execution is enforced
 

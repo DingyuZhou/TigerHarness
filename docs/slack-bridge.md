@@ -296,8 +296,8 @@ journal work. Journal work follows two rules here (rails and billing:
 schedule a journal task from Slack, the persona does the minimum:
 
 1. Collect the brief — the Operator's message verbatim plus only what
-   the `journal-new` skill itself requires (title, kind, playbook,
-   persona).
+   the `journal-new` skill itself requires (a short title and the
+   owning persona).
 2. Run exactly ONE scaffold command (`tigerharness journal new ...`).
    The scaffolder is deliberately LLM-free pure Python — scheduling is
    cheap and must stay that way.

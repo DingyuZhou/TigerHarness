@@ -110,25 +110,21 @@ src/tigerharness/
                              docs has an unconstructed adapter, auto_memory none
         summarizers/         Summarizer backends (anthropic, mock)
         templates/           Briefing README template
-    journal/                 File-based subscription backend (kind=task + kind=workflow)
-        cli.py               18 verbs: new / list / status / sweep / due / claim / release /
-                             step-done / answer / abort / ... (see `journal --help`)
-        compile_cli.py       Compile subcommands (compile-context ... validate-personas)
-        models.py            status.json schema + state machine
-        scaffold.py          Task / workflow scaffolding
-        sweep.py             Lazy sweep (archive + idle/busy/crashed classify)
+    journal/                 File-based subscription backend (kind=task)
+        cli.py               10 verbs: new / list / status / sweep / due / claim / release /
+                             answer / step-done / abort (see `journal --help`)
+        models.py            status.json schema + state machine (old kind=workflow loads as retired)
+        scaffold.py          Task scaffolding + persona roster / alias helpers
+        sweep.py             Lazy sweep (archive + idle/busy/crashed/retired classify)
         drive_sessions.py    Registry of drive sessions (memory double-count suppression)
         paths.py             Journal root resolution (team root / TIGERHARNESS_JOURNAL_DIR)
-        walk.py              Workflow graph-walk state
         worklog.py           Persona-stamped worklog notes
         operating_template.py  OPERATING.md contract shipped into each journal
-        wfcore/              Workflow compile core (models, drafter, critique
-                             prompts, Tier-1 validators, trailer parser)
 tests/
     agent_sdk/               Agent SDK tests (incl. test_codex_exec.py)
     slack_bridge/            Slack bridge tests
     tiger_memory/            Tiger memory tests
-    journal/                 Journal backend tests (incl. wfcore/)
+    journal/                 Journal backend tests
     test_drive_timer*.py     Drive timer tests
     test_vendors.py          Vendor / policy resolution tests
     test_init.py             Scaffolder tests
@@ -148,7 +144,6 @@ docs/
     agent_sdk.md             Agent SDK reference (backends, per-persona vendors)
     drive-timer.md           The journal drive timer (+ the billing guard)
     journal.md               Journal / subscription backend, end to end
-    journal-workflow-mode.md kind=workflow compile + graph walk
     journal-instant-resume.md  How a crashed / idle task resumes
     journal-operator-questions.md  Parking a task on an Operator question
     subscription-backend.md  Rails / billing + the status.json schema

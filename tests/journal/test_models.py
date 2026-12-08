@@ -7,7 +7,8 @@ import json
 import pytest
 
 from tigerharness.journal.models import (
-    CompilePhase,
+    _LEGACY_KEYS,
+    RETIRED_KINDS,
     JournalModelError,
     State,
     Status,
@@ -44,18 +45,12 @@ class TestStatusNew:
         assert s.persona == "Mitsui"
 
     def test_new_only_builds_kind_task(self):
-        """Status.new is the task-mode constructor; workflow tasks must
-        be built via Status.new_workflow (their persona / compile_pending
-        / compile_phase semantics differ enough that a shared
-        constructor would be confusing). Phase 1.5 expanded the
-        supported kinds; this asserts the per-constructor split."""
-        with pytest.raises(JournalModelError) as exc:
-            Status.new(
-                id="x", title="t", persona="P",
-                kind="workflow",
-                now="2026-06-02T08:00:00Z",
-            )
-        assert "new_workflow" in str(exc.value)
+        """Status.new takes no kind: everything it builds is kind=task,
+        the only kind this version runs (ADR 0014 removed workflow)."""
+        s = Status.new(id="x", title="t", persona="P")
+        assert s.kind == "task" and not s.retired
+        with pytest.raises(TypeError):
+            Status.new(id="x", title="t", persona="P", kind="workflow")
 
     def test_blank_title_rejected(self):
         with pytest.raises(JournalModelError):
@@ -149,30 +144,14 @@ class TestJsonRoundTrip:
             Status.from_dict(s)
 
     def test_from_dict_rejects_unsupported_kind(self):
-        """Phase 1.5 accepts ``task`` and ``workflow`` only -- anything
-        else is rejected by ``from_dict`` so a hand-edited
-        ``status.json`` cannot bypass the scope gate."""
+        """``task``, plus the retired ``workflow`` an older version wrote,
+        are the only kinds -- anything else is rejected by ``from_dict``
+        so a hand-edited ``status.json`` cannot bypass the scope gate."""
         s = self._make().to_dict()
         s["kind"] = "lab-notebook"  # not in {task, workflow}
         with pytest.raises(JournalModelError) as exc:
             Status.from_dict(s)
         assert "lab-notebook" in str(exc.value)
-
-    def test_from_dict_rejects_kind_task_with_compile_fields(self):
-        """A task-mode status.json must not carry the workflow-only
-        ``compile_pending`` / ``compile_phase`` keys."""
-        s = self._make().to_dict()
-        s["compile_pending"] = False
-        with pytest.raises(JournalModelError) as exc:
-            Status.from_dict(s)
-        assert "compile_pending is rejected for kind=task" in str(exc.value)
-
-    def test_from_dict_rejects_kind_task_with_compile_phase(self):
-        s = self._make().to_dict()
-        s["compile_phase"] = "pending"
-        with pytest.raises(JournalModelError) as exc:
-            Status.from_dict(s)
-        assert "compile_phase is rejected for kind=task" in str(exc.value)
 
     def test_from_dict_rejects_negative_sessions(self):
         s = self._make().to_dict()
@@ -196,218 +175,91 @@ class TestJsonRoundTrip:
 
 
 # ---------------------------------------------------------------------------
-# kind=workflow constructor + schema gates (Phase 1.5)
+# Legacy keys and the retired kind=workflow (ADR 0014)
 # ---------------------------------------------------------------------------
 
-class TestWorkflowMode:
-    """Phase 1.5: ``Status.new_workflow`` + per-kind enforcement of
-    ``compile_pending`` and ``compile_phase`` in ``from_dict`` /
-    ``to_dict``."""
+def _workflow_dict(**over) -> dict:
+    """A kind=workflow status.json as 0.6.x wrote it (key order and value
+    types copied from a real journal; tests/journal/test_legacy_tasks.py
+    runs the CLI over a whole fixture journal of these)."""
+    d = {
+        "id": "20260613-074827-workflow-x-7b8c9d0e", "title": "W",
+        "kind": "workflow", "state": "done", "persona": "Lead",
+        "sessions": 1, "max_sessions": 10,
+        "created_at": "2026-06-13T07:48:27Z",
+        "updated_at": "2026-06-13T08:34:05Z", "next_action": "",
+        "session_ref": None, "early_exit": False, "autonomy": "ask",
+        "compile_pending": False, "compile_phase": "complete",
+        "journal_root": "/srv/teams/Example/journal",
+        "playbook_name": "default",
+    }
+    d.update(over)
+    return d
 
-    def test_new_workflow_happy_path(self):
-        s = Status.new_workflow(
-            id="w1",
-            title="Test workflow",
-            playbook_name="default",
-            captain="Akagi",
-            max_sessions=12,
-            now="2026-06-03T08:00:00Z",
-        )
-        assert s.kind == "workflow"
-        assert s.state is State.PENDING
-        assert s.persona == "Akagi"
-        assert s.sessions == 0
-        assert s.max_sessions == 12
-        assert s.compile_pending is True
-        assert s.compile_phase is CompilePhase.PENDING
 
-    def test_new_workflow_captain_none_allowed(self):
-        s = Status.new_workflow(
-            id="w1", title="Test", captain=None, playbook_name="default",
-        )
-        assert s.persona is None
-        assert s.compile_pending is True
-        assert s.compile_phase is CompilePhase.PENDING
+class TestLegacyKeys:
+    """Keys an older version wrote load and are dropped; none is ever
+    written back."""
 
-    def test_new_workflow_default_max_sessions(self):
-        """Default is 10 (not 5 as for tasks) so the in-session
-        compile has budget."""
-        s = Status.new_workflow(
-            id="w1", title="Test", playbook_name="default",
-        )
-        assert s.max_sessions == 10
+    def test_legacy_keys_are_the_removed_fields(self):
+        assert _LEGACY_KEYS == {
+            "compile_pending", "compile_phase", "playbook_name",
+            "schedule_def", "schedule_due",
+        }
 
-    def test_new_workflow_rejects_blank_title(self):
-        with pytest.raises(JournalModelError):
-            Status.new_workflow(id="w1", title="   ", playbook_name="default")
-
-    def test_new_workflow_rejects_blank_captain(self):
-        """``captain=""`` is wrong shape; should pass ``None`` to mean
-        'no captain'. We reject blank strings so a typo doesn't
-        silently produce a no-owner workflow."""
-        with pytest.raises(JournalModelError):
-            Status.new_workflow(id="w1", title="t", captain="   ", playbook_name="default")
-
-    def test_new_workflow_rejects_zero_max_sessions(self):
-        with pytest.raises(JournalModelError):
-            Status.new_workflow(id="w1", title="t", max_sessions=0, playbook_name="default")
-
-    def test_to_dict_emits_workflow_fields(self):
-        s = Status.new_workflow(id="w1", title="t", captain="Akagi", playbook_name="default")
-        d = s.to_dict()
-        assert d["kind"] == "workflow"
-        assert d["compile_pending"] is True
-        assert d["compile_phase"] == "pending"
-        assert d["persona"] == "Akagi"
-
-    def test_to_dict_suppresses_workflow_fields_for_task(self):
-        """Task-mode ``to_dict`` must NOT emit ``compile_pending`` /
-        ``compile_phase`` keys -- so a Phase 1 task status.json round-
-        trips byte-identical to its pre-Phase-1.5 shape."""
-        t = Status.new(id="t1", title="t", persona="P")
-        d = t.to_dict()
-        assert "compile_pending" not in d
-        assert "compile_phase" not in d
-
-    def test_workflow_json_round_trip(self):
-        s = Status.new_workflow(id="w1", title="t", captain="Akagi", playbook_name="default")
-        s2 = Status.from_json(s.to_json())
-        assert s == s2
-
-    def test_workflow_null_captain_round_trip(self):
-        s = Status.new_workflow(id="w1", title="t", captain=None, playbook_name="default")
-        s2 = Status.from_json(s.to_json())
-        assert s == s2
-        assert s2.persona is None
-
-    # ---- from_dict gates for workflow tasks ----
-
-    def _workflow_dict(self) -> dict:
-        s = Status.new_workflow(
-            id="w1", title="t", captain="Akagi",
-            playbook_name="default",
-            now="2026-06-03T08:00:00Z",
-        )
-        return s.to_dict()
-
-    def test_from_dict_rejects_workflow_missing_compile_pending(self):
-        d = self._workflow_dict()
-        del d["compile_pending"]
-        with pytest.raises(JournalModelError) as exc:
-            Status.from_dict(d)
-        assert "compile_pending is required for kind=workflow" in str(
-            exc.value
-        )
-
-    def test_from_dict_rejects_workflow_missing_compile_phase(self):
-        d = self._workflow_dict()
-        del d["compile_phase"]
-        with pytest.raises(JournalModelError) as exc:
-            Status.from_dict(d)
-        assert "compile_phase is required for kind=workflow" in str(
-            exc.value
-        )
-
-    def test_from_dict_rejects_invalid_compile_phase(self):
-        d = self._workflow_dict()
-        d["compile_phase"] = "neverexisted"
-        with pytest.raises(JournalModelError) as exc:
-            Status.from_dict(d)
-        assert "invalid compile_phase" in str(exc.value)
-
-    def test_from_dict_rejects_non_bool_compile_pending(self):
-        d = self._workflow_dict()
-        d["compile_pending"] = "yes"  # string, not bool
-        with pytest.raises(JournalModelError) as exc:
-            Status.from_dict(d)
-        assert "compile_pending must be a bool" in str(exc.value)
-
-    def test_from_dict_rejects_blank_captain(self):
-        d = self._workflow_dict()
-        d["persona"] = "   "
-        with pytest.raises(JournalModelError) as exc:
-            Status.from_dict(d)
-        assert "non-blank captain" in str(exc.value)
-
-    def test_from_dict_rejects_non_string_captain(self):
-        d = self._workflow_dict()
-        d["persona"] = 42
-        with pytest.raises(JournalModelError) as exc:
-            Status.from_dict(d)
-        assert "must be a string or null" in str(exc.value)
-
-    def test_from_dict_accepts_workflow_with_null_persona(self):
-        d = self._workflow_dict()
-        d["persona"] = None
+    @pytest.mark.parametrize("key", sorted(_LEGACY_KEYS))
+    def test_any_value_loads_on_a_task_and_is_dropped(self, key):
+        """The old per-kind gates (compile_* rejected on a task, bools and
+        enums checked on a workflow) are gone: a legacy key is accepted
+        whatever it holds, then dropped."""
+        d = Status.new(id="x", title="t", persona="P").to_dict()
+        d[key] = {"anything": ["at", "all"]}
         s = Status.from_dict(d)
+        assert key not in s.to_dict()
+        assert not hasattr(s, key)
+
+    def test_unknown_keys_still_raise(self):
+        d = _workflow_dict(bogus=1)
+        with pytest.raises(JournalModelError, match="unknown keys"):
+            Status.from_dict(d)
+
+
+class TestRetiredWorkflow:
+    def test_workflow_is_the_retired_kind(self):
+        assert RETIRED_KINDS == {"workflow"}
+
+    def test_loads_and_is_retired(self):
+        s = Status.from_dict(_workflow_dict())
+        assert s.kind == "workflow" and s.retired
+        assert s.persona == "Lead"
+        assert s.journal_root == "/srv/teams/Example/journal"
+
+    def test_rewrite_drops_the_workflow_fields(self):
+        out = Status.from_dict(_workflow_dict()).to_dict()
+        assert not set(out) & _LEGACY_KEYS
+        assert out["kind"] == "workflow"
+        assert Status.from_dict(out).retired
+
+    def test_null_persona_allowed_for_workflow(self):
+        """A workflow with no captain wrote persona: null."""
+        s = Status.from_dict(_workflow_dict(persona=None))
         assert s.persona is None
+        assert json.loads(s.to_json())["persona"] is None
 
-    # ---- Phase 2: playbook_name on Status ----
+    def test_pre_provenance_shape_loads(self):
+        d = _workflow_dict()
+        for key in ("autonomy", "journal_root"):
+            del d[key]
+        s = Status.from_dict(d)
+        assert (s.autonomy, s.journal_root) == ("ask", None)
 
-    def test_new_workflow_requires_playbook_name(self):
-        with pytest.raises(JournalModelError) as exc:
-            Status.new_workflow(
-                id="w1", title="t", captain="Akagi", playbook_name="",
-            )
-        assert "playbook_name" in str(exc.value)
+    def test_blank_persona_rejected(self):
+        with pytest.raises(JournalModelError, match="blank"):
+            Status.from_dict(_workflow_dict(persona="   "))
 
-    def test_new_workflow_rejects_whitespace_playbook_name(self):
-        with pytest.raises(JournalModelError):
-            Status.new_workflow(
-                id="w1", title="t", captain="Akagi", playbook_name="   ",
-            )
-
-    def test_new_workflow_strips_playbook_name(self):
-        s = Status.new_workflow(
-            id="w1", title="t", captain="Akagi",
-            playbook_name="  research-pass  ",
-        )
-        assert s.playbook_name == "research-pass"
-
-    def test_to_dict_emits_playbook_name_for_workflow(self):
-        s = Status.new_workflow(
-            id="w1", title="t", captain="Akagi", playbook_name="ml-eval",
-        )
-        d = s.to_dict()
-        assert d["playbook_name"] == "ml-eval"
-
-    def test_to_dict_suppresses_playbook_name_for_task(self):
-        t = Status.new(id="t1", title="t", persona="P").to_dict()
-        assert "playbook_name" not in t
-
-    def test_workflow_json_round_trip_preserves_playbook_name(self):
-        s = Status.new_workflow(
-            id="w1", title="t", captain="Akagi", playbook_name="ml-eval",
-        )
-        s2 = Status.from_json(s.to_json())
-        assert s2.playbook_name == "ml-eval"
-        assert s == s2
-
-    def test_from_dict_rejects_workflow_missing_playbook_name(self):
-        d = self._workflow_dict()
-        del d["playbook_name"]
-        with pytest.raises(JournalModelError) as exc:
-            Status.from_dict(d)
-        assert "playbook_name is required for kind=workflow" in str(exc.value)
-
-    def test_from_dict_rejects_blank_playbook_name_for_workflow(self):
-        d = self._workflow_dict()
-        d["playbook_name"] = "   "
-        with pytest.raises(JournalModelError):
-            Status.from_dict(d)
-
-    def test_from_dict_rejects_non_string_playbook_name_for_workflow(self):
-        d = self._workflow_dict()
-        d["playbook_name"] = 42
-        with pytest.raises(JournalModelError):
-            Status.from_dict(d)
-
-    def test_from_dict_rejects_playbook_name_for_task(self):
-        t = Status.new(id="t1", title="t", persona="P").to_dict()
-        t["playbook_name"] = "ml-eval"
-        with pytest.raises(JournalModelError) as exc:
-            Status.from_dict(t)
-        assert "playbook_name is rejected for kind=task" in str(exc.value)
+    def test_non_string_persona_rejected(self):
+        with pytest.raises(JournalModelError, match="must be a string"):
+            Status.from_dict(_workflow_dict(persona=42))
 
     def test_from_dict_rejects_non_string_persona_for_task(self):
         """Type validation on persona for kind=task -- a non-string
@@ -417,24 +269,22 @@ class TestWorkflowMode:
         s["persona"] = 42
         with pytest.raises(JournalModelError) as exc:
             Status.from_dict(s)
-        assert "must be a string for kind=task" in str(exc.value)
+        assert "must be a string" in str(exc.value)
 
     def test_from_dict_rejects_null_persona_for_task(self):
-        """A null persona on a kind=task entry is rejected -- only
-        kind=workflow allows a null captain."""
+        """A null persona on a kind=task entry is rejected -- only the
+        retired kind=workflow allowed a null captain."""
         s = Status.new(id="t1", title="t", persona="P").to_dict()
         s["persona"] = None
         with pytest.raises(JournalModelError) as exc:
             Status.from_dict(s)
-        assert "blank / null" in str(exc.value)
+        assert "required for kind=task" in str(exc.value)
 
-    def test_compile_phase_enum_values_are_seven(self):
-        """If anyone changes the CompilePhase enum, this test forces
-        the sub-protocol prose to be updated alongside."""
-        assert {p.value for p in CompilePhase} == {
-            "pending", "drafting", "tier1_pre", "critiquing",
-            "tier1_post", "complete", "failed",
-        }
+    def test_from_dict_rejects_blank_persona_for_task(self):
+        s = Status.new(id="t1", title="t", persona="P").to_dict()
+        s["persona"] = "  "
+        with pytest.raises(JournalModelError, match="blank"):
+            Status.from_dict(s)
 
 
 # ---------------------------------------------------------------------------
@@ -595,13 +445,6 @@ class TestEarlyExit:
         d.pop("early_exit")
         assert Status.from_dict(d).early_exit is False
 
-    def test_workflow_carries_early_exit(self):
-        s = Status.new_workflow(
-            id="x", title="t", playbook_name="default", early_exit=True,
-        )
-        assert s.early_exit is True
-        assert Status.from_json(s.to_json()).early_exit is True
-
 
 class TestAutonomy:
     """autonomy -- ask (default) vs judgement (yellow-light self-resolve)."""
@@ -618,12 +461,6 @@ class TestAutonomy:
         with pytest.raises(JournalModelError):
             Status.new(id="x", title="t", persona="P", autonomy="yolo")
 
-    def test_invalid_value_rejected_in_workflow_constructor(self):
-        with pytest.raises(JournalModelError):
-            Status.new_workflow(
-                id="x", title="t", playbook_name="default", autonomy="full",
-            )
-
     def test_legacy_status_without_field_defaults_ask(self):
         d = Status.new(id="x", title="t", persona="P").to_dict()
         d.pop("autonomy")
@@ -634,13 +471,6 @@ class TestAutonomy:
         d["autonomy"] = "maybe"
         with pytest.raises(JournalModelError):
             Status.from_dict(d)
-
-    def test_workflow_carries_autonomy(self):
-        s = Status.new_workflow(
-            id="x", title="t", playbook_name="default", autonomy="judgement",
-        )
-        assert s.autonomy == "judgement"
-        assert Status.from_json(s.to_json()).autonomy == "judgement"
 
 
 class TestLegacySessionRef:
@@ -664,15 +494,15 @@ class TestLegacySessionRef:
 class TestLegacyScheduleStamps:
     """Recurring schedules are gone (ADR 0014), but a task one of them
     materialized under 0.6.x still carries ``schedule_def`` /
-    ``schedule_due`` in its status.json. It must keep loading, and a
-    rewrite (claim, release) must not drop the stamps."""
+    ``schedule_due`` in its status.json. It must keep loading; a rewrite
+    (claim, release) drops the stamps, which nothing reads any more."""
 
-    def test_stamps_load_and_round_trip(self):
+    def test_stamps_load_and_are_dropped_on_rewrite(self):
         d = Status.new(id="x", title="t", persona="P").to_dict()
         d["schedule_def"] = "daily-digest"
         d["schedule_due"] = "2026-09-01T16:00:00Z"
         s = Status.from_json(json.dumps(d))
-        assert (s.schedule_def, s.schedule_due) == (
-            "daily-digest", "2026-09-01T16:00:00Z",
-        )
-        assert json.loads(s.to_json()) == d
+        out = json.loads(s.to_json())
+        assert "schedule_def" not in out and "schedule_due" not in out
+        del d["schedule_def"], d["schedule_due"]
+        assert out == d

@@ -1,0 +1,23 @@
+{
+  "task_id": "20261201-120000-workflow-parked-1f2a3b4c",
+  "team": "Example",
+  "playbook": "default",
+  "playbook_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "steps": [
+    "p0-plan"
+  ],
+  "entrypoint": "p0-plan",
+  "compiled_at": "2026-06-13T07:55:00Z",
+  "compiled_by": "Lead",
+  "edges": {
+    "p0-plan": {
+      "on_approve": "__done__",
+      "on_revise": "p0-plan",
+      "on_block": "__escalate__"
+    }
+  },
+  "workflow_config": {
+    "human_gate": false
+  },
+  "compile_critique_iters": 1
+}

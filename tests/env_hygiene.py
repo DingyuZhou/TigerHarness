@@ -60,8 +60,8 @@ PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src" / "tigerharness"
 #: SCREAMING_SNAKE_CASE with at least one underscore. The underscore is
 #: load-bearing: without it the pattern also matches the single-word
 #: all-caps dict keys used as record fields and marker names throughout
-#: ``tiger_memory`` and ``journal/wfcore`` (``KIND``, ``SUMMARY``,
-#: ``TOPIC``, ``TRIGGER``, ...), which would bury the real signal under
+#: ``tiger_memory`` (``KIND``, ``SUMMARY``, ``TOPIC``, ``TRIGGER``, ...),
+#: which would bury the real signal under
 #: dozens of entries that are obviously not environment variables. Every
 #: env var this package reads matches.
 ENV_NAME_SHAPE = re.compile(r"^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$")
@@ -71,9 +71,8 @@ def _all_literal_ids(tree: ast.Module) -> set[int]:
     """Node ids of strings inside a module-level ``__all__``.
 
     Those strings are Python *identifiers* being re-exported, not env var
-    names, and three of them already match :data:`ENV_NAME_SHAPE`
-    (``AKAGI_CRITIC_PROMPT_TEMPLATE``, ``AYAKO_CRITIC_PROMPT_TEMPLATE``,
-    ``DEFAULT_SESSIONS_PATH``). Excluding them structurally rather than
+    names, and some already match :data:`ENV_NAME_SHAPE`
+    (``DEFAULT_SESSIONS_PATH``). Excluding them structurally rather than
     naming them one by one matters for the guard's credibility: a
     contributor who exports a new SCREAMING_SNAKE constant should not be
     told they broke an environment-hygiene test, because the next thing

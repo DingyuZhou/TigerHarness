@@ -75,10 +75,12 @@ class WorklogEntry:
     """One worklog record: frontmatter fields + a markdown body.
 
     ``persona`` is the authoritative attribution -- it is stamped by the
-    CLI gate from ``status.json`` (kind=task) or ``orchestration.json``
-    (kind=workflow), never typed free-hand, so a turn cannot mis-file
-    its own memory. ``seq`` and ``path`` are populated on read or after a
-    write; they are not part of the frontmatter.
+    CLI gate: the task's assigned persona from ``status.json``, or the
+    roster persona ``journal step-done --persona`` names. ``kind`` is
+    ``task``; entries an older version wrote for a ``kind=workflow`` task
+    say ``workflow`` and still read the same way. ``seq`` and ``path``
+    are populated on read or after a write; they are not part of the
+    frontmatter.
     """
 
     task_id: str
@@ -299,8 +301,8 @@ def steps_with_entries(
     *,
     archived: bool = False,
 ) -> set[str]:
-    """Set of step ids that have at least one worklog entry for a task.
-    Used by the graph-walk completion-check backstop."""
+    """Set of step names that have at least one worklog entry for a
+    task."""
     return {
         e.step
         for e in list_entries(paths, task_id, archived=archived)

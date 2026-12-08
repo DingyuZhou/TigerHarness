@@ -1,13 +1,17 @@
-"""``tigerharness journal`` CLI: ``new`` / ``list`` / ``status`` / ``sweep``
-plus the Phase 1.5 compile subcommands (``compile-context``,
-``compile-prompts``, ``validate-graph``, ``land-compile``, ``abort``,
-``validate-personas``).
+"""``tigerharness journal`` CLI: queue (``new``), inspect (``list`` /
+``status`` / ``due``), drive (``sweep`` / ``claim`` / ``step-done`` /
+``release``), and close or reopen (``abort`` / ``answer``) journal tasks.
 
 Wired into ``tigerharness journal`` (or ``python -m
 tigerharness.journal``). The driver skill calls ``journal sweep`` as
 its first action -- so a journal-aware non-Claude agent could shell
-out to the same command. The compile subcommands are invoked from
-the in-session compile sub-protocol.
+out to the same command.
+
+``kind=workflow`` tasks and their compile verbs were removed by ADR
+0014. An older journal's workflow tasks still load: the sweep files them
+as retired, ``claim``, ``step-done``, ``release`` and ``answer`` refuse
+them (a rewrite would drop the keys tigerharness 0.6.2 needs to finish
+one), and ``abort`` closes them.
 """
 
 from __future__ import annotations
@@ -21,7 +25,6 @@ import secrets
 import sys
 from pathlib import Path
 
-from tigerharness.journal.compile_cli import build_subparsers as _build_compile_subparsers
 from tigerharness.journal.models import (
     JournalModelError,
     State,
@@ -35,13 +38,11 @@ from tigerharness.journal.paths import (
 )
 from tigerharness.journal.scaffold import (
     JournalScaffoldError,
-    MissingPersonaError,
+    _normalize_persona_key,
     _write_atomic,
     new_task,
-    new_workflow_task,
+    read_team_alias_map,
     resolve_default_persona,
-    resolve_playbook_default_captain,
-    resolve_team_root,
     validate_personas,
 )
 from tigerharness.journal.sweep import (
@@ -49,7 +50,7 @@ from tigerharness.journal.sweep import (
     stuck_timeout_from_env,
     sweep,
 )
-from tigerharness.journal import drive_sessions, walk, worklog
+from tigerharness.journal import drive_sessions, worklog
 from tigerharness.billing import billing_check
 from tigerharness.drive_timer import INSIDE_ENV as DRIVE_UNIT_ENV
 
@@ -64,23 +65,31 @@ def _paths_from_args(args: argparse.Namespace) -> JournalPaths:
     return JournalPaths(root=root)
 
 
+def _retired_refusal(status: Status, verb: str) -> str:
+    """The message ``claim``, ``step-done``, ``release`` and ``answer``
+    give for a task of a kind this version no longer runs
+    (``models.RETIRED_KINDS``). They refuse rather than rewrite it: the
+    rewrite would drop the compile keys 0.6.2 needs to load it."""
+    return (
+        f"task {status.id!r} is kind={status.kind}, which this tigerharness "
+        f"no longer runs (ADR 0014 removed the workflow compiler); "
+        f"refusing to {verb}. To finish it, drive it with tigerharness "
+        f"0.6.2, the last release that runs kind=workflow "
+        f"(pip install 'tigerharness==0.6.2'). To close it unfinished, run "
+        f"`tigerharness journal abort {status.id}`."
+    )
+
+
 # ---------------------------------------------------------------------------
 # new
 # ---------------------------------------------------------------------------
 
 def cmd_new(args: argparse.Namespace) -> int:
-    """Scaffold a task or workflow per ``--kind``. The two paths share
-    no logic beyond input reading -- task mode wraps ``new_task``,
-    workflow mode wraps ``new_workflow_task`` (which validates the
-    team's compile-time personas and then writes the brief + playbook
-    snapshot + status.json)."""
+    """Scaffold a ``kind=task`` from a PRD (``new_task``)."""
     guard_rc = _refuse_xdg_fallback_for_scheduling(args)
     if guard_rc is not None:
         return guard_rc
-    paths = _paths_from_args(args)
-    if args.kind == "workflow":
-        return _cmd_new_workflow(args, paths)
-    return _cmd_new_task(args, paths)
+    return _cmd_new_task(args, _paths_from_args(args))
 
 
 def _refuse_xdg_fallback_for_scheduling(
@@ -110,17 +119,7 @@ def _refuse_xdg_fallback_for_scheduling(
 
 def _cmd_new_task(args: argparse.Namespace, paths: JournalPaths) -> int:
     if not args.prd:
-        print(
-            "error: --prd is required for --kind task",
-            file=sys.stderr,
-        )
-        return 2
-    if args.playbook or args.task_brief or args.brief_file:
-        print(
-            "error: --playbook / --task-brief / --brief-file are "
-            "workflow-only flags; use --kind workflow",
-            file=sys.stderr,
-        )
+        print("error: --prd is required", file=sys.stderr)
         return 2
     persona = args.persona
     persona_came_from_default = False
@@ -128,8 +127,7 @@ def _cmd_new_task(args: argparse.Namespace, paths: JournalPaths) -> int:
     team_root = cwd if (cwd / "configs" / "personas.yaml").is_file() else None
     if not persona:
         # Fall back to the team's default_persona from personas.yaml
-        # if available. The team root is the cwd convention (same
-        # discovery rule the workflow-mode scaffolder uses below).
+        # if available. The team root is the cwd convention.
         if team_root is not None:
             default = resolve_default_persona(team_root)
             if default:
@@ -137,9 +135,8 @@ def _cmd_new_task(args: argparse.Namespace, paths: JournalPaths) -> int:
                 persona_came_from_default = True
         if not persona:
             print(
-                "error: --persona is required for --kind task (no "
-                "default_persona configured in the team's "
-                "configs/personas.yaml)",
+                "error: --persona is required (no default_persona "
+                "configured in the team's configs/personas.yaml)",
                 file=sys.stderr,
             )
             return 2
@@ -176,8 +173,7 @@ def _cmd_new_task(args: argparse.Namespace, paths: JournalPaths) -> int:
             persona=persona,
             paths=paths,
             title=args.title,
-            kind=args.kind,
-            max_sessions=args.max_sessions if args.max_sessions is not None else 3,
+            max_sessions=args.max_sessions,
             early_exit=args.early_exit,
             autonomy=args.autonomy,
             slug=args.slug,
@@ -196,113 +192,6 @@ def _cmd_new_task(args: argparse.Namespace, paths: JournalPaths) -> int:
     print(
         "Open Claude Code and invoke the `drive-journal` skill to "
         "start working it."
-    )
-    return 0
-
-
-def _cmd_new_workflow(args: argparse.Namespace, paths: JournalPaths) -> int:
-    """Workflow-mode scaffolder. Validates flags, resolves the team
-    root + playbook path, reads the brief (inline or from file), runs
-    the persona pre-flight, and writes the workflow-mode artifacts."""
-    if args.prd:
-        print(
-            "error: --prd is task-only; for --kind workflow use "
-            "--task-brief or --brief-file",
-            file=sys.stderr,
-        )
-        return 2
-    if not args.playbook:
-        print(
-            "error: --playbook is required for --kind workflow",
-            file=sys.stderr,
-        )
-        return 2
-    if args.task_brief and args.brief_file:
-        print(
-            "error: --task-brief and --brief-file are mutually exclusive",
-            file=sys.stderr,
-        )
-        return 2
-    if not args.task_brief and not args.brief_file:
-        print(
-            "error: --task-brief or --brief-file is required for "
-            "--kind workflow",
-            file=sys.stderr,
-        )
-        return 2
-    if args.persona:
-        print(
-            "error: --persona is task-only; for --kind workflow use "
-            "--captain (the optional accountable owner)",
-            file=sys.stderr,
-        )
-        return 2
-
-    # Read brief.
-    if args.task_brief:
-        brief_text = args.task_brief
-    else:
-        brief_path = Path(args.brief_file).expanduser()
-        if not brief_path.exists():
-            print(
-                f"error: brief file not found: {brief_path}",
-                file=sys.stderr,
-            )
-            return 2
-        brief_text = brief_path.read_text(encoding="utf-8")
-
-    # Resolve team + playbook.
-    team_root = resolve_team_root(args.team)
-    playbook_path = team_root / "workflow" / f"{args.playbook}.md"
-    if not playbook_path.is_file():
-        print(
-            f"error: playbook {args.playbook}.md not found under "
-            f"{team_root / 'workflow'}/ (looked for {playbook_path})",
-            file=sys.stderr,
-        )
-        return 2
-    playbook_text = playbook_path.read_text(encoding="utf-8")
-
-    # If --captain wasn't passed, fall back to the playbook's
-    # `default_captain:` (HTML-comment YAML block). Alias-resolved
-    # through the team's personas.yaml.
-    captain = args.captain
-    if captain is None:
-        captain = resolve_playbook_default_captain(playbook_text, team_root)
-
-    try:
-        result = new_workflow_task(
-            brief_text=brief_text,
-            playbook_text=playbook_text,
-            playbook_name=args.playbook,
-            team_root=team_root,
-            paths=paths,
-            title=args.title,
-            captain=captain,
-            max_sessions=args.max_sessions if args.max_sessions is not None else 10,
-            early_exit=args.early_exit,
-            autonomy=args.autonomy,
-            slug=args.slug,
-        )
-    except MissingPersonaError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 2
-    except (JournalScaffoldError, JournalModelError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 2
-
-    print(f"Scaffolded: {result.task_id}")
-    print(f"  title:        {result.status.title}")
-    print(f"  kind:         {result.status.kind}")
-    print(f"  captain:      {result.status.persona or '(none)'}")
-    print(f"  playbook:     {args.playbook}")
-    print(f"  team_root:    {team_root}")
-    print(f"  max_sessions: {result.status.max_sessions}")
-    print(f"  task_dir:     {result.task_dir}")
-    print()
-    print(
-        "Open Claude Code and invoke the `drive-journal` skill to "
-        "start the compile + walk."
     )
     return 0
 
@@ -336,12 +225,8 @@ def cmd_list(args: argparse.Namespace) -> int:
         rows.append(status)
 
     if args.format == "json":
-        # Use Status.to_dict() (NOT dataclasses.asdict) so the per-kind
-        # contract is preserved: task rows must NOT carry
-        # compile_pending / compile_phase, and workflow rows must.
-        # dataclasses.asdict ignores to_dict and would emit defaults
-        # for missing fields, producing JSON that cannot round-trip
-        # through Status.from_json.
+        # Status.to_dict() (not dataclasses.asdict) so each row has the
+        # exact on-disk shape and round-trips through Status.from_json.
         print(json.dumps(
             {
                 "active": [s.to_dict() for s in rows],
@@ -364,16 +249,18 @@ def cmd_list(args: argparse.Namespace) -> int:
         f"{'-'*12}  -----"
     )
     for s in rows:
-        state_cell = s.state.value
-        # For workflows, surface compile state inline: a workflow that's
-        # state=pending but compile_pending=True is meaningfully different
-        # from one whose graph is already compiled.
-        if s.kind == "workflow" and s.compile_phase is not None:
-            state_cell = f"{s.state.value}/{s.compile_phase.value}"
         persona_cell = s.persona if s.persona else "(none)"
         print(
-            f"{s.id:40}  {state_cell:12}  {s.kind:8}  "
+            f"{s.id:40}  {s.state.value:12}  {s.kind:8}  "
             f"{persona_cell:12}  {s.title}"
+        )
+    retired = [s.id for s in rows if s.retired and s.state is not State.DONE]
+    if retired:
+        print()
+        print(
+            f"Retired (kind=workflow; this version cannot run them): "
+            f"{len(retired)}. Finish one with tigerharness 0.6.2, or close "
+            f"it with `tigerharness journal abort <id>`."
         )
     if malformed:
         print()
@@ -433,6 +320,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
             "in_progress_busy": [s.id for s in result.in_progress_busy],
             "in_progress_crashed": [s.id for s in result.in_progress_crashed],
             "blocked": [s.id for s in result.blocked],
+            "retired": [s.id for s in result.retired],
             "malformed": [
                 {"task_id": m.task_id, "error": m.error}
                 for m in result.malformed
@@ -470,6 +358,14 @@ def cmd_sweep(args: argparse.Namespace) -> int:
         print("Blocked (need human attention):")
         for s in result.blocked:
             print(f"  - {s.id}  {s.title}")
+    if result.retired:
+        print()
+        print(
+            "Retired (kind=workflow; never picked -- finish with "
+            "tigerharness 0.6.2, or close with `journal abort <id>`):"
+        )
+        for s in result.retired:
+            print(f"  - {s.id}  [{s.state.value}]  {s.title}")
     if result.malformed:
         print()
         print("Malformed status.json (sweep skipped these):")
@@ -727,6 +623,13 @@ def cmd_answer(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
+    if status.retired:
+        # As release: a rewrite would strand it for tigerharness 0.6.2.
+        log.warning("answer refused: %s is a retired kind=%s task",
+                    task_id, status.kind)
+        print(f"error: {_retired_refusal(status, 'answer')}",
+              file=sys.stderr)
+        return 1
     if status.state is not State.NEEDS_INPUT:
         print(
             f"error: task {task_id!r} is in needs_input/ but "
@@ -802,6 +705,11 @@ def cmd_claim(args: argparse.Namespace) -> int:
         print(f"error: no task with id {args.task_id!r} in {paths.active}",
               file=sys.stderr)
         return 1
+    if status.retired:
+        log.warning("claim refused: %s is a retired kind=%s task",
+                    args.task_id, status.kind)
+        print(f"error: {_retired_refusal(status, 'claim')}", file=sys.stderr)
+        return 1
     try:
         timeout = (args.stuck_timeout if args.stuck_timeout is not None
                    else stuck_timeout_from_env())
@@ -853,9 +761,9 @@ def cmd_claim(args: argparse.Namespace) -> int:
         status.session_ref = None
         status.next_action = (
             f"hit session cap ({status.sessions}/{status.max_sessions}); "
-            f"re-scaffold with a higher --max-sessions, or `journal abort` "
-            f"(workflow) / close the task (there is no raise-cap CLI for an "
-            f"existing task)"
+            f"re-scaffold with a higher --max-sessions, or close it with "
+            f"`journal abort` (there is no raise-cap CLI for an existing "
+            f"task)"
         )
         status.updated_at = _utcnow_iso()
         _write_status_atomic(paths, status)
@@ -991,6 +899,14 @@ def cmd_release(args: argparse.Namespace) -> int:
         print(f"error: no task with id {args.task_id!r} in {paths.active}",
               file=sys.stderr)
         return 1
+    if status.retired:
+        # Rewriting it would drop the compile keys tigerharness 0.6.2
+        # needs to load it, closing the one way to finish it.
+        log.warning("release refused: %s is a retired kind=%s task",
+                    args.task_id, status.kind)
+        print(f"error: {_retired_refusal(status, 'release')}",
+              file=sys.stderr)
+        return 1
     if status.state is State.DONE:
         # Don't resurrect a terminal task. `release` is the driver's
         # in_progress -> exit transition; a done task is awaiting archive,
@@ -1022,18 +938,6 @@ def cmd_release(args: argparse.Namespace) -> int:
             and status.kind == "task"
             and new_state is State.DONE):
         rc = _write_task_work_entry(paths, status, args.output)
-        if rc != 0:
-            return rc
-
-    # Completion gate for kind=workflow (drive context only). Marking a
-    # workflow DONE requires the graph walk to have reached __done__ --
-    # i.e. every step that ran left its persona-attributed worklog entry
-    # via `journal step-done`. The per-step notes ARE the gate; --output
-    # is task-only. Refusal happens before any state mutation.
-    if (getattr(args, "driver", None)
-            and status.kind == "workflow"
-            and new_state is State.DONE):
-        rc = _check_workflow_walk_complete(paths, status)
         if rc != 0:
             return rc
 
@@ -1090,77 +994,59 @@ def cmd_release(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
-# step-done  (kind=workflow graph-walk gate)
+# step-done  (one step's note, in a persona's memory)
 # See docs/per-persona-journal-memory.md.
 # ---------------------------------------------------------------------------
 
-def _load_orchestration(paths: JournalPaths, task_id: str):
-    """Load + parse a workflow's orchestration.json. Returns the
-    ``Orchestration`` on success or a human-readable error string. The
-    wfcore import is lazy (mirrors the compile CLIs) so the
-    pure-task journal paths never pull it in."""
-    from tigerharness.journal.wfcore.models import (
-        Orchestration,
-        WorkflowModelError,
-    )
+def _team_root_of(paths: JournalPaths) -> Path | None:
+    """The team folder that owns this journal (``<team>/journal/``), or
+    None when the journal does not sit in one."""
+    candidate = paths.root.parent
+    return candidate if (candidate / "configs" / "personas.yaml").is_file() else None
 
-    orch_path = paths.task_dir(task_id) / "orchestration.json"
-    try:
-        data = json.loads(orch_path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return (
-            f"no orchestration.json for {task_id!r}; the graph is not "
-            "landed (run the compile sub-protocol first)"
+
+def _step_persona(paths: JournalPaths, status: Status,
+                  given: str | None) -> tuple[str | None, str]:
+    """Who a step note is filed under, as ``(persona, error)``.
+
+    No ``--persona``: the task's assigned persona. A ``--persona`` is
+    resolved through the team roster, aliases included, so the entry
+    carries the canonical name the memory store is keyed by; a name the
+    roster does not know is refused, because its note would land in a
+    store nobody reads. Outside a team folder there is no roster to check
+    against, and the name is taken as given."""
+    if given is None:
+        return status.persona, ""
+    name = given.strip()
+    if not name:
+        return None, "--persona cannot be blank"
+    team_root = _team_root_of(paths)
+    if team_root is None:
+        return name, ""
+    aliases = read_team_alias_map(team_root)
+    canonical = aliases.get(_normalize_persona_key(name))
+    if canonical is None:
+        return None, (
+            f"--persona {name!r} is not on the roster in "
+            f"{team_root / 'configs' / 'personas.yaml'}; its note would "
+            f"land in a memory store nobody reads"
         )
-    except (OSError, json.JSONDecodeError) as exc:
-        return f"cannot read orchestration.json for {task_id!r}: {exc}"
-    try:
-        return Orchestration.from_dict(data)
-    except WorkflowModelError as exc:
-        return f"orchestration.json for {task_id!r} is malformed: {exc}"
-
-
-def _read_step_persona_role(
-    paths: JournalPaths, task_id: str, step_id: str,
-) -> tuple[str | None, str | None]:
-    """Read ``(persona, role)`` from a compiled step file. Returns
-    ``(None, None)`` and prints an error on failure. Reuses the compile
-    machinery's step-file reader (yaml-backed) -- acceptable because
-    step-done is workflow-only, which already requires the compile
-    path. The persona/role come from the compiled file, never from a
-    flag, so a turn cannot mis-file its own memory."""
-    from tigerharness.journal.compile_cli import _read_existing_step
-
-    task_dir = paths.task_dir(task_id)
-    try:
-        step = _read_existing_step(task_dir, step_id)
-    except Exception as exc:  # ValueError / WorkflowModelError / OSError
-        print(
-            f"error: cannot read step file for {step_id!r}: {exc}",
-            file=sys.stderr,
-        )
-        return None, None
-    return step.persona, step.role
+    return canonical, ""
 
 
 def cmd_step_done(args: argparse.Namespace) -> int:
-    """Advance a kind=workflow graph walk by one step (the per-step gate).
+    """Record one finished step of a ``kind=task``: write the step's note
+    as a worklog entry and add one line to ``progress.md``.
 
-    The workflow analogue of the kind=task release gate: a step turn
-    cannot advance the walk without leaving the acting persona's worklog
-    entry. The persona/role are read from the compiled step file
-    (``steps/<id>.md``), never typed free-hand, so a turn can't mis-file
-    its own memory. The walk cursor in ``walk.json`` is validated
-    in-order, so a session can't skip a step or fabricate progress.
+    The worklog entry is what tiger-memory ingests, filed under the task's
+    assigned persona, or under ``--persona`` when another persona did the
+    step (an independent review, say). The note is the ticket: a missing
+    or empty ``--output`` refuses. Nothing else moves -- no state change,
+    no heartbeat, no hand-off; the task stays claimed by this session.
 
-    Flow: validate kind=workflow + compile_phase=complete + (optional)
-    session-ref; require a non-empty ``--output`` (the note is the
-    ticket); load orchestration.json + walk.json (lazy-init the cursor to
-    the entrypoint on the first call); verify ``--step`` is the expected
-    current step and the walk isn't already terminal; resolve the edge
-    target for ``--verdict``; read the step's persona/role; write the
-    worklog entry FIRST (so a crash can't advance without a note), then
-    advance the cursor.
+    Refuses a retired ``kind=workflow`` task, a task this session does not
+    hold (``--session-ref``), and a task that is not ``in_progress`` (the
+    worklog's single writer is the session holding the claim).
     """
     paths = _paths_from_args(args)
     status = _read_status_or_none(paths, args.task)
@@ -1168,226 +1054,181 @@ def cmd_step_done(args: argparse.Namespace) -> int:
         print(f"error: no task with id {args.task!r} in {paths.active}",
               file=sys.stderr)
         return 1
-    if status.kind != "workflow":
-        print(
-            f"error: step-done is workflow-only; task {status.id!r} is "
-            f"kind={status.kind} (use `release` for a kind=task).",
-            file=sys.stderr,
-        )
+    if status.retired:
+        log.warning("step-done refused: %s is a retired kind=%s task",
+                    status.id, status.kind)
+        print(f"error: {_retired_refusal(status, 'record a step')}",
+              file=sys.stderr)
         return 1
-    from tigerharness.journal.models import CompilePhase
-    if status.compile_phase != CompilePhase.COMPLETE:
-        phase = status.compile_phase.value if status.compile_phase else "n/a"
+    if status.state is not State.IN_PROGRESS:
         print(
-            f"error: task {status.id!r} is compile_phase={phase}; step-done "
-            "needs a landed graph (compile_phase=complete).",
+            f"error: task {status.id!r} is {status.state.value}; step-done "
+            f"records work on a claimed (in_progress) task. Claim it first.",
             file=sys.stderr,
         )
         return 1
     if args.session_ref is not None and status.session_ref != args.session_ref:
         print(
             f"error: --session-ref {args.session_ref!r} does not match the "
-            f"current holder {status.session_ref!r}; refusing to advance.",
+            f"current holder {status.session_ref!r}; refusing to record.",
             file=sys.stderr,
         )
         return 1
+    step = args.step.strip()
+    if not step:
+        print("error: --step cannot be blank", file=sys.stderr)
+        return 2
+    persona, error = _step_persona(paths, status, args.persona)
+    if persona is None:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
 
-    # The note is the ticket: require a non-empty --output before any
-    # walk mutation. (--output is argparse-required, so it is never None.)
+    # The note is the ticket: no note, no entry. (--output is
+    # argparse-required, so it is never None.)
     try:
         output_text = Path(args.output).read_text(encoding="utf-8")
     except OSError as exc:
         print(
-            f"error: cannot read --output {args.output!r}: {exc}. Refusing "
-            "to advance.",
+            f"error: cannot read --output {args.output!r}: {exc}. Nothing "
+            "recorded.",
             file=sys.stderr,
         )
         return 1
     if not output_text.strip():
-        log.warning("step-done refused: %s empty note (the note is the ticket)", args.step)
+        log.warning("step-done refused: %s empty note (the note is the ticket)", step)
         print(
             f"error: --output {args.output!r} is empty; the step note "
-            "cannot be blank. Refusing to advance.",
+            "cannot be blank. Nothing recorded.",
             file=sys.stderr,
         )
         return 1
 
-    orch_or_err = _load_orchestration(paths, status.id)
-    if isinstance(orch_or_err, str):
-        print(f"error: {orch_or_err}", file=sys.stderr)
-        return 1
-    orchestration = orch_or_err
-    if args.step not in orchestration.steps:
-        print(
-            f"error: step {args.step!r} is not in the compiled graph "
-            f"({sorted(orchestration.steps)}).",
-            file=sys.stderr,
-        )
-        return 1
-
-    # Load or lazy-init the walk cursor.
-    try:
-        state = walk.read(paths, status.id)
-    except (OSError, json.JSONDecodeError) as exc:
-        print(
-            f"error: cannot read walk.json for {status.id}: {exc}. Refusing "
-            "to advance.",
-            file=sys.stderr,
-        )
-        return 1
-    if state is None:
-        state = walk.initial(status.id, orchestration.entrypoint)
-
-    if state.current in walk.SENTINELS:
-        log.warning("step-done refused: walk already terminal at %s", state.current)
-        print(
-            f"error: walk already terminal (current={state.current!r}); "
-            "refusing further step-done.",
-            file=sys.stderr,
-        )
-        return 1
-    if args.step != state.current:
-        log.warning("step-done refused: out-of-order (walk at %s, got %s)",
-                    state.current, args.step)
-        print(
-            f"error: out-of-order step: the walk is at {state.current!r} but "
-            f"--step is {args.step!r}; drive the current step (or check the "
-            "graph).",
-            file=sys.stderr,
-        )
-        return 1
-
-    edge = orchestration.edges.get(args.step)
-    if edge is None:
-        print(
-            f"error: the compiled graph has no edges for step {args.step!r}; "
-            "orchestration.json may be malformed.",
-            file=sys.stderr,
-        )
-        return 1
-    next_step = {
-        "APPROVE": edge.on_approve,
-        "REVISE": edge.on_revise,
-        "BLOCK": edge.on_block,
-    }[args.verdict]
-
-    persona, role = _read_step_persona_role(paths, status.id, args.step)
-    if persona is None:
-        return 1  # _read_step_persona_role printed the error
-
-    # Write the worklog entry FIRST (the note is the ticket); only then
-    # advance the cursor. If the worklog write fails we do NOT advance, so
-    # the session retries the same step rather than losing the note. The
-    # reverse window (note written, advance fails) at worst duplicates a
-    # note on retry -- preferable to a missed one.
+    ended_at = _utcnow_iso()
     try:
         stamped = worklog.write_entry(paths, worklog.WorklogEntry(
             task_id=status.id,
             persona=persona,
-            step=args.step,
-            kind="workflow",
-            role=role,
+            step=step,
+            kind="task",
             objective=status.title,
             verdict=args.verdict,
-            ended_at=_utcnow_iso(),
+            ended_at=ended_at,
             body=output_text,
         ))
     except OSError as exc:
         print(
-            f"error: could not write worklog entry for step {args.step!r}: "
-            f"{exc}. Walk not advanced.",
+            f"error: could not write the worklog entry for step {step!r}: "
+            f"{exc}. Nothing recorded.",
             file=sys.stderr,
         )
         return 1
 
-    new_state = walk.advance(
-        state, step=args.step, verdict=args.verdict, next_step=next_step,
+    # One line in the task's narrative log, after the note: the note is
+    # what memory needs, so a failure here warns rather than fails -- a
+    # retry would write the note twice.
+    verdict = f" ({args.verdict})" if args.verdict else ""
+    line = (
+        f"- {ended_at} step-done `{step}`{verdict} by {persona}: "
+        f"worklog/{stamped.path.name}\n"
     )
-    walk.write(paths, new_state)
-
-    # Advancing the walk IS progress, so it must refresh the heartbeat. The
-    # cursor lives in walk.json (Status rejects the field), so without this
-    # a workflow runs for hours -- every step landing a worklog entry --
-    # while `status.updated_at` stays frozen at the last claim. Past
-    # `stuck_timeout_sec` the sweep then calls a healthy, working task
-    # *crashed*, and whatever drives the queue tries to rescue it out from
-    # under the session that owns it.
-    # Deliberately after the advance and non-fatal: the step is already
-    # recorded, so a failure here must not fail the command and trigger a
-    # retry that duplicates the worklog note. Logged loudly instead --
-    # a silent miss re-opens exactly the bug above.
     try:
-        status.updated_at = _utcnow_iso()
-        _write_status_atomic(paths, status)
+        with paths.progress_md(status.id).open("a", encoding="utf-8") as fh:
+            fh.write(line)
     except OSError as exc:
-        log.warning(
-            "step-done: walk advanced but the heartbeat refresh failed "
-            "for %s (%s); the task may read as crashed once it is "
-            "older than the stuck timeout", status.id, exc,
+        log.warning("step-done: note written but progress.md append failed "
+                    "for %s: %s", status.id, exc)
+        print(
+            f"warning: the note is recorded ({stamped.path}), but the "
+            f"progress.md line could not be appended: {exc}",
+            file=sys.stderr,
         )
 
-    terminal = next_step in walk.SENTINELS
-    if getattr(args, "format", "text") == "json":
+    if args.format == "json":
         print(json.dumps({
             "task_id": status.id,
-            "step": args.step,
-            "verdict": args.verdict,
+            "step": step,
             "persona": persona,
-            "role": role,
-            "next": next_step,
-            "terminal": terminal,
-            "driver": getattr(args, "driver", None),
+            "verdict": args.verdict,
             "worklog_seq": stamped.seq,
             "worklog_path": str(stamped.path),
         }, indent=2))
     else:
-        log.info("step-done: %s verdict=%s persona=%s next=%s",
-                 args.step, args.verdict, persona, next_step)
-        print(f"step-done: {args.step} ({args.verdict}) by {persona}")
+        log.info("step-done: %s %s by %s", status.id, step, persona)
+        print(f"step-done: {step}{verdict} by {persona}")
         print(f"  worklog: {stamped.path}")
-        if next_step == walk.DONE:
-            print("  next: __done__ (walk complete -- release --state done)")
-        elif next_step == walk.ESCALATE:
-            print(
-                "  next: __escalate__ (escalated -- release --state blocked)"
-            )
-        else:
-            print(f"  next: {next_step}")
     return 0
 
 
-def _check_workflow_walk_complete(
-    paths: JournalPaths, status: Status,
-) -> int:
-    """Backstop for marking a kind=workflow done in a drive: the graph
-    walk must have reached ``__done__`` (every step that ran left its
-    persona-attributed worklog entry via step-done). Returns 0 to allow,
-    non-zero to refuse (with the error already printed) so a workflow
-    can't be closed with steps' memory unrecorded."""
+# ---------------------------------------------------------------------------
+# abort  (close a task without finishing it)
+# ---------------------------------------------------------------------------
+
+def cmd_abort(args: argparse.Namespace) -> int:
+    """Close a task without finishing it: mark it ``done`` with a
+    postmortem ``next_action`` and move it to ``done/``.
+
+    Any kind -- including a retired ``kind=workflow`` task, for which this
+    is the way out -- from ``active/`` or the ``needs_input/`` tray. The
+    task folder moves whole, so ``worklog/``, ``artifacts/`` and a
+    workflow's ``compile/`` stay there for inspection. Refuses a task that
+    is already ``done``.
+    """
+    paths = _paths_from_args(args)
+    task_id = args.task_id
     try:
-        state = walk.read(paths, status.id)
-    except (OSError, json.JSONDecodeError) as exc:
+        candidates = (
+            (paths.task_dir(task_id), paths.archive),
+            (paths.needs_input_dir(task_id), paths.archive_parked),
+        )
+    except JournalPathError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    found = [(d, move) for d, move in candidates if (d / "status.json").is_file()]
+    if not found:
         print(
-            f"error: cannot read walk.json for {status.id}: {exc}. Refusing "
-            "to mark done.",
+            f"error: no task with id {task_id!r} in {paths.active} or "
+            f"{paths.needs_input}",
             file=sys.stderr,
         )
         return 1
-    if state is None:
+    task_dir, move = found[0]
+    try:
+        status = Status.from_json(
+            (task_dir / "status.json").read_text(encoding="utf-8"))
+    except (JournalModelError, OSError) as exc:
+        print(f"error: cannot read {task_dir / 'status.json'}: {exc}",
+              file=sys.stderr)
+        return 1
+    if status.state is State.DONE:
+        print(f"error: task {status.id} is already done; nothing to abort",
+              file=sys.stderr)
+        return 1
+    if (paths.done / status.id).exists():
+        # Checked before the write: a refused abort changes nothing,
+        # rather than leaving a done task stranded in its tray.
         print(
-            "error: workflow has no walk state (no `journal step-done` calls "
-            "yet); refusing to mark done. Drive the graph to __done__ first.",
+            f"error: cannot abort {status.id}: {paths.done / status.id} "
+            "already exists (refusing to overwrite history)",
             file=sys.stderr,
         )
         return 1
-    if state.current != walk.DONE:
-        print(
-            f"error: workflow walk is at {state.current!r}, not __done__; "
-            "refusing to mark done. Finish the remaining steps via `journal "
-            "step-done`, or release --state blocked to escalate.",
-            file=sys.stderr,
-        )
+
+    reason = f" Reason: {args.reason.strip()}" if (args.reason or "").strip() else ""
+    status.next_action = (
+        f"Aborted by `tigerharness journal abort` (was state="
+        f"{status.state.value}, kind={status.kind}).{reason}"
+    )
+    status.state = State.DONE
+    status.session_ref = None
+    status.updated_at = _utcnow_iso()
+    _write_atomic(task_dir / "status.json", status.to_json())
+    try:
+        new_path = move(status.id)
+    except JournalPathError as exc:
+        print(f"error: archive failed: {exc}", file=sys.stderr)
         return 1
+    log.info("aborted %s -> %s", status.id, new_path)
+    print(f"aborted + archived: {status.id} -> {new_path}")
     return 0
 
 
@@ -1400,11 +1241,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="journal",
         description=(
-            "Journal CLI for the subscription backend (Phase 1 + "
-            "Phase 1.5 + Phase 2 + Phase 3). "
-            "kind=task and kind=workflow; in-session compile with "
-            "drafter + critic loop; compile-retry + append-steps for "
-            "runtime extension. See docs/journal.md."
+            "Journal CLI for the subscription backend: queue, drive and "
+            "close kind=task work. See docs/journal.md."
         ),
     )
     p.add_argument(
@@ -1419,79 +1257,30 @@ def build_parser() -> argparse.ArgumentParser:
 
     n = sub.add_parser(
         "new",
-        help=(
-            "Scaffold a new task or workflow. Use --kind task (default) "
-            "with --prd + --persona for task mode, OR --kind workflow "
-            "with --playbook + --task-brief/--brief-file for workflow "
-            "mode."
-        ),
+        help="Scaffold a new task from a PRD (--prd, --persona).",
     )
     n.add_argument(
-        "--kind", default="task", choices=["task", "workflow"],
+        "--kind", default="task", choices=["task"],
         help=(
-            "Task mode (single persona, free-form PRD) or workflow mode "
-            "(multi-persona, compiled from a team playbook). Default: "
-            "task."
+            "Always task (the default). kind=workflow was removed by "
+            "ADR 0014; tigerharness 0.6.2 is the last release with it."
         ),
     )
-    # Task-mode flags
     n.add_argument(
         "--prd", default="",
-        help=(
-            "Path to the PRD / brief markdown file. Required for "
-            "--kind task; forbidden for --kind workflow."
-        ),
+        help="Path to the PRD / brief markdown file. Required.",
     )
     n.add_argument(
         "--persona", default="",
         help=(
-            "The persona this task is assigned to. Required for "
-            "--kind task; forbidden for --kind workflow (use --captain "
-            "instead)."
-        ),
-    )
-    # Workflow-mode flags
-    n.add_argument(
-        "--playbook", default="",
-        help=(
-            "Bare playbook name (resolves to "
-            "teams/<team>/workflow/<name>.md). Required for "
-            "--kind workflow."
-        ),
-    )
-    n.add_argument(
-        "--team", default="Shohoku",
-        help=(
-            "Team whose playbook + persona registry to use. Default: "
-            "Shohoku. (Workflow mode only.)"
-        ),
-    )
-    n.add_argument(
-        "--task-brief", default="",
-        help=(
-            "Inline brief text for --kind workflow; mutually exclusive "
-            "with --brief-file."
-        ),
-    )
-    n.add_argument(
-        "--brief-file", default="",
-        help=(
-            "Path to a brief markdown file for --kind workflow; "
-            "mutually exclusive with --task-brief."
-        ),
-    )
-    n.add_argument(
-        "--captain", default=None,
-        help=(
-            "Optional accountable owner shown in `journal list`. "
-            "Workflow mode only -- per-step personas come from the "
-            "compiled graph. May be omitted for a no-captain workflow."
+            "The persona this task is assigned to. Defaults to the team's "
+            "default_persona in configs/personas.yaml."
         ),
     )
     # Common flags
     n.add_argument(
         "--title", default="",
-        help="Human label. Defaults to the first H1 of the brief/PRD.",
+        help="Human label. Defaults to the first H1 of the PRD.",
     )
     n.add_argument(
         "--slug", default="",
@@ -1501,12 +1290,8 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     n.add_argument(
-        "--max-sessions", type=int, default=None,
-        help=(
-            "Soft ceiling on drive-journal invocations. Default 3 for "
-            "task mode and 10 for workflow mode (kind-specific default "
-            "kicks in only when --max-sessions is unset)."
-        ),
+        "--max-sessions", type=int, default=3,
+        help="Soft ceiling on drive-journal invocations. Default 3.",
     )
     n.add_argument(
         "--early-exit", action="store_true", default=False,
@@ -1705,52 +1490,58 @@ def build_parser() -> argparse.ArgumentParser:
     sd = sub.add_parser(
         "step-done",
         help=(
-            "Advance a kind=workflow graph walk by one step: write the "
-            "acting persona's worklog entry (persona/role read from the "
-            "compiled step file) and move the walk cursor to the verdict's "
-            "edge target. The per-step counterpart to the kind=task release "
-            "completion gate."
+            "Record one finished step of a claimed task: write the step's "
+            "note as a worklog entry (the assigned persona's, or "
+            "--persona's) and add one line to progress.md. Changes no "
+            "state."
         ),
     )
     sd.add_argument("--task", required=True)
     sd.add_argument(
         "--step", required=True,
-        help=(
-            "The step id just completed. Must be the walk's current step "
-            "(the entrypoint on the first call); out-of-order is refused."
-        ),
-    )
-    sd.add_argument(
-        "--verdict", required=True, choices=["APPROVE", "REVISE", "BLOCK"],
-        help=(
-            "Routing verdict; selects the edge "
-            "(on_approve / on_revise / on_block) to the next step."
-        ),
+        help="A short name for the step, e.g. 'review' or 'tests'.",
     )
     sd.add_argument(
         "--output", required=True,
         help=(
-            "Path to the acting persona's step note (markdown). Required "
-            "and must be non-empty: the note is the ticket to advance. "
-            "Written to that persona's memory as the worklog entry."
+            "Path to the step note (markdown). Required and must be "
+            "non-empty: the note is the ticket. Written to the persona's "
+            "memory as a worklog entry."
         ),
+    )
+    sd.add_argument(
+        "--persona", default=None,
+        help=(
+            "The persona who did the step, when it is not the task's "
+            "assigned persona (an independent review, say). Must be on "
+            "the team roster; aliases resolve to the canonical name."
+        ),
+    )
+    sd.add_argument(
+        "--verdict", default=None, choices=["pass", "fail", "n/a"],
+        help="The step's outcome, recorded with the note. Optional.",
     )
     sd.add_argument(
         "--session-ref", default=None,
-        help="If given, must match the current holder before advancing.",
-    )
-    sd.add_argument(
-        "--driver", default=None,
-        help=(
-            "Persona this drive runs as. Recorded only: --format json "
-            "echoes it as 'driver'. The step's persona always comes from "
-            "the compiled step file."
-        ),
+        help="If given, must match the current holder before recording.",
     )
     sd.add_argument("--format", choices=["text", "json"], default="text")
     sd.set_defaults(func=cmd_step_done)
 
-    _build_compile_subparsers(sub)
+    ab = sub.add_parser(
+        "abort",
+        help=(
+            "Close a task without finishing it: mark it done with a "
+            "postmortem note and move it to done/. Any kind, from active/ "
+            "or needs_input/."
+        ),
+    )
+    ab.add_argument("task_id")
+    ab.add_argument(
+        "--reason", default=None,
+        help="Why, recorded in the task's next_action.",
+    )
+    ab.set_defaults(func=cmd_abort)
 
     return p
 

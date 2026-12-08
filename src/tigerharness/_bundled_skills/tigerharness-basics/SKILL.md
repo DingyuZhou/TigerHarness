@@ -1,6 +1,6 @@
 ---
 name: tigerharness-basics
-description: The basics of operating a tigerharness team -- what each `tigerharness` CLI sub-command does (init, dismiss, journal, tiger-memory, slack-bridge, remote-control, drive-timer), the team file structure init scaffolds (what is source-of-truth vs generated), how to recruit a new persona onto an existing team, and how a workflow task is created from a playbook. Use when someone asks "how do I add a persona / team member", "what does tigerharness init do", "where do playbooks live", "what is this folder for", "how do I update the bundled skills", or any other how-does-my-own-team-work question.
+description: The basics of operating a tigerharness team -- what each `tigerharness` CLI sub-command does (init, dismiss, journal, tiger-memory, slack-bridge, remote-control, drive-timer), the team file structure init scaffolds (what is source-of-truth vs generated), and how to recruit a new persona onto an existing team. Use when someone asks "how do I add a persona / team member", "what does tigerharness init do", "what is this folder for", "how do I update the bundled skills", or any other how-does-my-own-team-work question.
 ---
 
 # tigerharness-basics
@@ -69,8 +69,8 @@ upgrading tigerharness:
   missing, refreshes any skill whose on-disk content still matches a
   previously shipped version, and leaves hand-edited skills untouched
   (delete one to re-adopt the shipped version). A skill that no longer
-  ships (e.g. `journal-autodrive`) is deleted if unedited, and left in
-  place with a note if edited. Also recreates the `.agents/skills`
+  ships (`journal-autodrive`, `workflow-append-steps`) is deleted if
+  unedited, and left in place with a note if edited. Also recreates the `.agents/skills`
   symlink (how Codex finds the same files) if missing.
 - **`.gitignore`** — appends any line from the shipped template the
   team doesn't have yet, with the comment that explains it.
@@ -105,18 +105,20 @@ state falls back to `~/.local/state/tigerharness-journal`).
 Queueing and inspection (safe to run by hand):
 
     tigerharness journal new --kind task --title "..." --prd brief.md --persona <Name>
-    tigerharness journal new --kind workflow --title "..." --playbook <name> --brief-file brief.md --team <Team>
     tigerharness journal list
     tigerharness journal status <task-id>
-    tigerharness journal validate-personas <Team>
+    tigerharness journal abort <task-id> --reason "..."   # close it unfinished
 
 Other sub-commands exist (`sweep`, `claim`, `release`, `step-done`,
-`answer`, the `compile-*` family, `validate-graph`, `land-compile`,
-`append-steps`, `abort`, `due`) —
-those belong to the **driver**: the `drive-journal` skill runs them as
+`answer`, `due`) — those belong to the **driver**: the `drive-journal` skill runs them as
 part of its protocol, and `journal/OPERATING.md` (written on first use)
 is the full contract. Don't hand-run gate commands outside a drive;
 scaffold with the `journal-new` skill, drive with `drive-journal`.
+
+Every task is `kind=task`, assigned to one persona. The old
+`kind=workflow` tasks (compiled from a playbook) were removed by ADR
+0014: the sweep lists any left over as **retired**, and `journal abort`
+closes one (tigerharness 0.6.2 can still finish one).
 
 Any session may drive, Slack-triggered ones included; the session's
 own vendor does the work, whoever owns the task. Inside the drive
@@ -205,7 +207,7 @@ maintained by the tooling.
   `TIGERHARNESS_PERSONAS_CONFIG` for every session.
 - `.claude/skills/<name>/SKILL.md` — the bundled skills
   (`drive-journal`, `journal-new`, `slack-notify`,
-  `workflow-append-steps`, `tigerharness-basics`, `sweep-memory`).
+  `tigerharness-basics`, `sweep-memory`).
   Generated; refreshed by `--refresh`; hand-edits preserved.
 - `.agents/skills` — a symlink to `.claude/skills`, so Codex (which
   discovers skills under `.agents/skills/`) reads the very same files.
@@ -214,11 +216,6 @@ maintained by the tooling.
 - `memories/<Name>/` — per-persona tiger-memory config + store.
 - `journal/` — NOT scaffolded by init: created on first journal use at
   the team root (then holds `OPERATING.md`, `active/`, `done/`).
-- `workflow/` — also NOT scaffolded, but its location is fixed, not a
-  style choice: `journal new --kind workflow --playbook <name>`
-  resolves the bare name to `<team-root>/workflow/<name>.md` (and
-  rejects path-like values). Create the folder when you write your
-  first playbook.
 
 ## Recruiting a new persona
 
@@ -239,34 +236,4 @@ maintained by the tooling.
    `default_model` only while on the team's `default_vendor`.
 4. Verify what the recruit produced: `personas/<NewName>/prompt.md`
    exists and is filled in, and `configs/personas.yaml` has the new
-   row with the right `prompt_file`. (`journal validate-personas` is
-   NOT this check — it is the workflow-compile preflight; see the
-   next walkthrough.)
-
-## Creating a workflow task
-
-0. Precondition — the compile roles must exist. Compiling a workflow
-   uses three personas (drafter + two critics); the role -> persona
-   mapping comes from `configs/workflow.yaml` and **defaults to
-   Anzai/Akagi/Ayako**. A team without personas of those names must
-   either recruit them or write `configs/workflow.yaml` mapping the
-   roles onto its own roster (keys: `compile_personas.drafter` /
-   `.akagi` / `.ayako`). Preflight check:
-   `tigerharness journal validate-personas <Team>` — exit 0 prints
-   the resolved mapping; exit 1 lists which prompts are missing.
-   Skip this and `journal new --kind workflow` refuses with the same
-   missing-personas error.
-1. Write (or pick) a playbook — the markdown file describing the
-   phases and seats your team runs. It must live at
-   `<team-root>/workflow/<name>.md`: the scaffolder resolves the bare
-   playbook name against that folder and rejects path-like values.
-2. Write the task brief as a markdown file.
-3. Scaffold with the `journal-new` skill, or directly:
-   `tigerharness journal new --kind workflow --title "..."
-   --playbook <name> --brief-file <brief.md> --team <Team>`.
-4. A `kind=task` (single persona, no playbook) takes `--prd <file>`
-   and `--persona <Name>` instead.
-5. The scaffolder is LLM-free and cheap. Execution happens later: an
-   interactive session invokes the `drive-journal` skill, which
-   compiles the playbook into a step graph and walks it persona by
-   persona. You never drive tasks via the CLI.
+   row with the right `prompt_file`.

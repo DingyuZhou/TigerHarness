@@ -42,15 +42,6 @@ NO_LOGGER_BY_AUDIT = {
     "tigerharness.journal.models",        # dataclasses + (de)serialization
     "tigerharness.journal.operating_template",  # template text constant
     "tigerharness.journal.paths",         # pure path resolution
-    "tigerharness.journal.wfcore",        # re-exports
-    "tigerharness.journal.wfcore.critique",   # pure prompt builders
-    "tigerharness.journal.wfcore.drafter",    # pure prompt/parse (raises)
-    "tigerharness.journal.wfcore.ids",        # pure validators
-    "tigerharness.journal.wfcore.models",     # dataclasses
-    "tigerharness.journal.wfcore.pipeline",   # pure assembly
-    "tigerharness.journal.wfcore.trailer",    # pure parser
-    "tigerharness.journal.wfcore.validators", # pure validators (results
-                                              # logged by compile_cli)
     "tigerharness.slack_bridge",          # re-exports
     "tigerharness.slack_bridge.config",   # pure primitives (BridgeConfig,
                                           # trigger normalize, redact_token);

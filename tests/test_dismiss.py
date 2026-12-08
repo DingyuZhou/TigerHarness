@@ -31,7 +31,6 @@ from tigerharness.dismiss import (
     _prompt_yes_no,
     _read_default_persona,
     _read_env_files_from_unit,
-    _read_persona_aliases,
     _read_lanes_from_index,
     _read_state_dir,
     _remove_lane_from_index,
@@ -962,53 +961,6 @@ class TestPersonaPlanGapAudit:
         )
         assert plan.kind == "persona"
 
-    def test_workflow_yaml_direct_hit_reminds(self, tmp_path: Path) -> None:
-        team_dir = _make_team(tmp_path, "tigers", ["ayako", "anzai"])
-        (team_dir / "configs" / "workflow.yaml").write_text(
-            "compile_personas:\n  ayako: anzai\n"
-        )
-        plan = build_persona_plan(
-            team="tigers", persona="anzai", teams_root=tmp_path,
-        )
-        assert any(
-            "compile_personas" in r for r in plan.manual_reminders
-        )
-
-    def test_workflow_yaml_alias_hit_reminds(self, tmp_path: Path) -> None:
-        team_dir = _make_team(tmp_path, "tigers", ["ayako", "anzai"])
-        yaml_path = team_dir / "configs" / "personas.yaml"
-        yaml_path.write_text(yaml_path.read_text().replace(
-            "  - name: anzai\n",
-            "  - name: anzai\n    aliases: [anzai, Coach]\n",
-        ))
-        (team_dir / "configs" / "workflow.yaml").write_text(
-            "compile_personas:\n  drafter: Coach\n"
-        )
-        plan = build_persona_plan(
-            team="tigers", persona="anzai", teams_root=tmp_path,
-        )
-        assert any("Coach" in r for r in plan.manual_reminders)
-
-    def test_workflow_yaml_absent_or_clean_no_reminder(
-        self, tmp_path: Path,
-    ) -> None:
-        team_dir = _make_team(tmp_path, "tigers", ["ayako", "anzai"])
-        plan = build_persona_plan(
-            team="tigers", persona="anzai", teams_root=tmp_path,
-        )
-        assert not any(
-            "compile_personas" in r for r in plan.manual_reminders
-        )
-        (team_dir / "configs" / "workflow.yaml").write_text(
-            "compile_personas:\n  drafter: ayako\n"
-        )
-        plan = build_persona_plan(
-            team="tigers", persona="anzai", teams_root=tmp_path,
-        )
-        assert not any(
-            "compile_personas" in r for r in plan.manual_reminders
-        )
-
     def test_active_task_assignment_reminds(self, tmp_path: Path) -> None:
         team_dir = _make_team(tmp_path, "tigers", ["ayako", "anzai"])
         tdir = team_dir / "journal" / "active" / "20260611-x-abc"
@@ -1024,19 +976,6 @@ class TestPersonaPlanGapAudit:
             team="tigers", persona="anzai", teams_root=tmp_path,
         )
         assert any("20260611-x-abc" in r for r in plan.manual_reminders)
-
-    def test_workflow_yaml_unreadable_returns_empty(
-        self, tmp_path: Path,
-    ) -> None:
-        # OSError branch: a directory where the file should be.
-        team_dir = _make_team(tmp_path, "tigers", ["ayako", "anzai"])
-        (team_dir / "configs" / "workflow.yaml").mkdir()
-        plan = build_persona_plan(
-            team="tigers", persona="anzai", teams_root=tmp_path,
-        )
-        assert not any(
-            "compile_personas" in r for r in plan.manual_reminders
-        )
 
     def test_active_task_other_persona_not_listed(
         self, tmp_path: Path,
@@ -2799,13 +2738,3 @@ class TestSpacedNames:
         out = _remove_lane_from_index(index, "Tiger Team")
         assert "Tiger Team" not in out
         assert "  - shohoku\n" in out
-
-    def test_read_persona_aliases_spaced(self) -> None:
-        yaml_text = (
-            "personas:\n"
-            "  - name: Chuan Ying\n"
-            "    aliases: [Chuan, 'C Y']\n"
-        )
-        assert _read_persona_aliases(yaml_text, "Chuan Ying") == [
-            "Chuan", "C Y",
-        ]

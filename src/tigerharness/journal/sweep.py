@@ -11,7 +11,9 @@ side-effecting only in two precise ways:
 
 It classifies each ``in_progress`` task as **idle** (detached --
 ``session_ref`` cleared), **busy** (attached + heartbeat fresh within
-the stuck-timeout), or **crashed** (attached + heartbeat stale).
+the stuck-timeout), or **crashed** (attached + heartbeat stale). A task
+of a kind this version no longer runs (``kind=workflow``, ADR 0014) is
+filed as **retired** whatever its state, short of ``done``.
 That's it. The sweep does NOT mutate ``status.json``; the
 classification is advisory. The driver may then pick up a **crashed**
 task as a rescue (and at that point the driver bumps ``sessions`` and
@@ -98,6 +100,12 @@ class SweepResult:
       surfaced for visibility but are never actionable -- the Operator
       reopens them with ``journal answer``. See
       ``docs/journal-operator-questions.md``.
+    - ``retired``: unfinished tasks of a kind this version no longer
+      runs (``kind=workflow``; see ``models.RETIRED_KINDS``), from
+      ``active/`` or the ``needs_input/`` tray. Never actionable, never
+      busy: nothing here can finish them, so they neither start nor block
+      a drive. tigerharness 0.6.2 finishes one; ``journal abort`` closes
+      one.
     - ``malformed``: task directories whose ``status.json`` failed to
       parse (the sweep does not bail; the driver decides what to do).
     """
@@ -109,6 +117,7 @@ class SweepResult:
     in_progress_crashed: list[Status] = field(default_factory=list)
     blocked: list[Status] = field(default_factory=list)
     needs_input: list[Status] = field(default_factory=list)
+    retired: list[Status] = field(default_factory=list)
     malformed: list[MalformedEntry] = field(default_factory=list)
     # Provenance check (2026-06 multiroot fix): tasks whose recorded
     # ``journal_root`` doesn't match the root they sit in -- a task
@@ -157,6 +166,8 @@ class SweepResult:
             f"{len(self.blocked)} blocked",
             f"{len(self.needs_input)} needs-input",
         ]
+        if self.retired:
+            parts.append(f"{len(self.retired)} retired")
         if self.archived:
             parts.append(f"archived {len(self.archived)} done")
         if self.malformed:
@@ -282,6 +293,13 @@ def sweep(
                 ))
             continue
 
+        if status.retired:
+            # Nothing in this version can run it. Filed apart before the
+            # state checks so it is neither picked nor counted as busy: a
+            # busy retired task would hold back every pending task forever.
+            result.retired.append(status)
+            continue
+
         if status.state is State.BLOCKED:
             result.blocked.append(status)
             continue
@@ -362,6 +380,9 @@ def sweep(
             result.malformed.append(
                 MalformedEntry(task_id=task_id, error=str(exc))
             )
+            continue
+        if status.retired:
+            result.retired.append(status)
             continue
         result.needs_input.append(status)
 

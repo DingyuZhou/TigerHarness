@@ -17,7 +17,7 @@
 - **Must-not-miss:** `tigerharness init` is a **scaffolder, not an
   installer**. It writes files and stops. Everything that makes a team
   *live* — Slack tokens, the bridge index, the ops-log channel, the drive
-  timer, the `workflow/` playbook directory — is a separate deliberate step below.
+  timer — is a separate deliberate step below.
   A team that only ran `init` is a directory, not a team.
 - **The 10 stages:** prerequisites → `init` → `configs/` → prompts + charter
   → Slack app + lane → ops-log channel → drive timer → journal scaffold + the
@@ -66,9 +66,8 @@ The extras are declared under `[project.optional-dependencies]` in
 - the multi-lane bridge loader, which does not degrade: `_load_yaml` raises
   `SystemExit` telling you to install it (`slack_bridge/multi.py:100-104`). That
   blocks **Stage 4**, not Stage 8;
-- `notify`'s config read (`slack_bridge/notify.py:119`), the journal's roster
-  and alias reads (`journal/scaffold.py:438` and its siblings), and workflow
-  compilation (`journal/compile_cli.py:784`).
+- `notify`'s config read (`slack_bridge/notify.py:119`), and the journal's
+  roster and alias reads (`journal/scaffold.py:362` and its siblings).
 
 Treat it as required.
 
@@ -192,8 +191,7 @@ errors. If you have already done it, the tell is a team directory whose name
 appears twice in the path.
 
 **So: run the `--team` form from the teams root (the parent), or pass
-`--team-dir` explicitly.** `TIGERHARNESS_TEAMS_DIR` does not protect you here
-— it is read by the journal, not by `init`.
+`--team-dir` explicitly.**
 
 #### The flags that matter on day one
 
@@ -249,15 +247,14 @@ idempotent, and both skipped entirely under `--no-multi-team`.
 **Know these by name.** The bundled skills are the team's capability surface,
 and a team that does not know a skill exists never uses it — that is Inkstone
 symptom #1 in one sentence. `_CURRENT_SKILL_HASHES` is the manifest; it ships
-**six**:
+**five**:
 
 | Skill | What it is for |
 |---|---|
 | `drive-journal` | the driver — claim a task, work it, cascade the queue (Stage 7) |
-| `journal-new` | schedule a task or workflow into the queue (Stage 7) |
+| `journal-new` | schedule a task into the queue (Stage 7) |
 | `sweep-memory` | run the team-wide memory sweep (Stage 8) |
 | `slack-notify` | send a proactive Slack message or file (Stage 4) |
-| `workflow-append-steps` | extend a compiled workflow's step graph |
 | `tigerharness-basics` | orientation for a persona new to the harness |
 
 Read them in `.claude/skills/<name>/SKILL.md` after `init`. Stage 9's
@@ -274,14 +271,6 @@ so Claude Code loads the same content automatically.
 
 This list is the difference between a scaffolded directory and a live team.
 
-- **`workflow/`** — the playbook directory. `journal new --kind workflow`
-  resolves a playbook as `<team-root>/workflow/<name>.md` and **exits with an
-  error if the file is not there**. No playbook directory means no workflow
-  tasks. See Stage 7.
-- **`configs/workflow.yaml`** — optional; only needed to override the
-  `compile_personas` role→persona map. Without it the defaults in
-  `COMPILE_PERSONAS` apply: `Anzai` (drafter), `Akagi`, `Ayako`. Those three
-  personas must **exist on disk** before a workflow task can compile.
 - **Slack tokens.** The `.env` is a *template*. Real `SLACK_APP_TOKEN` /
   `SLACK_BOT_TOKEN` values are Stage 4.
 - **The ops-log channel.** Never set by `init`. Stage 5 — this is Inkstone
@@ -318,10 +307,11 @@ explains how to recover.
 
 ### Stage 2 — `configs/`
 
-**Up to six files, up to five of which `init` wrote for you.** The count
-depends on your flags: `configs/.env` is written unless `--no-slack`
+**Up to five files, all of them written by `init`.** The count depends on
+your flags: `configs/.env` is written unless `--no-slack`
 (`init.py:1443-1447`), and `configs/slack-bridge.yaml` is written on the
-multi-team path (Stage 1). Only `configs/workflow.yaml` is never scaffolded.
+multi-team path (Stage 1). (A `configs/workflow.yaml` from an older team is
+no longer read by anything; see Stage 7.)
 
 - **`configs/personas.yaml`** — the roster, plus the `default_persona` field
   the session bootstrap reads. Each entry may carry an `aliases:` list; the
@@ -378,8 +368,6 @@ multi-team path (Stage 1). Only `configs/workflow.yaml` is never scaffolded.
   `TIGER_MEMORY_CLI` live here too. Written unless `--no-slack`.
 - **`configs/slack-bridge.yaml`** — the per-team bridge lane fragment, written
   on the multi-team path. Stage 4.
-- **`configs/workflow.yaml`** — optional, not scaffolded. Only to override
-  `compile_personas`.
 
 **Verify** the project path actually resolved rather than landing as a
 placeholder:
@@ -424,9 +412,9 @@ open `personas/<Persona>/prompt.md` and confirm it describes a *specific* role
 with explicit read/write boundaries. A team whose prompts are still templates
 will *run*, and will behave generically. Nothing will ever tell you.
 
-Two things in this stage **are** checkable, and both are worth running:
+One thing in this stage **is** checkable, and it is worth running:
 
-**1. The charter still has its TODOs.** `init` seeds `charter/README.md` with
+**The charter still has its TODOs.** `init` seeds `charter/README.md` with
 four `TODO` markers; `--goal` replaces exactly one of them (the Mission
 blockquote), leaving three:
 
@@ -437,43 +425,6 @@ grep -c TODO charter/README.md    # 4 = charter untouched; 3 = --goal only; 0 = 
 Any non-zero count means the team's single entry-point doc is still partly
 scaffold. This matters more than it looks: `AGENTS.md`/`CLAUDE.md` point every
 persona at the charter first, so an unfilled `TODO` is read by every session.
-
-**2. The compile trio may not exist yet — and this bites at first workflow.**
-Workflow compilation needs three personas (roles `drafter`/`akagi`/`ayako`).
-`init` does **not** write `configs/workflow.yaml`, so `resolve_compile_personas`
-falls back to its **built-in defaults** — Anzai / Akagi / Ayako — names your new
-team almost certainly does not have. They are defaults, not a hard-coded
-requirement: `configs/workflow.yaml` remaps the three roles onto your own
-personas, aliases included (Stage 7):
-
-```bash
-tigerharness journal validate-personas .
-```
-
-On a team scaffolded as `--persona Scout`, that exits **1**:
-
-```
-missing prompt.md for: ['Akagi', 'Anzai', 'Ayako'] (under /path/to/Team)
-  akagi: Akagi <- MISSING
-  ayako: Ayako <- MISSING
-  drafter: Anzai <- MISSING
-```
-
-It is a **file-existence check only** (`is_file()` and non-zero size), scoped
-to the compile trio — it says nothing about prompt quality and does not look at
-your other personas. But exit 0 here is the difference between a workflow task
-that compiles and one that crashes mid-compile after scaffolding. Fix it either
-way: create those three personas, or map the roles onto personas you do have in
-`configs/workflow.yaml`:
-
-```yaml
-compile_personas:
-  drafter: Scout
-  akagi:   Scout
-  ayako:   Scout
-```
-
-Skip this only if the team will never run `kind=workflow` tasks.
 
 ### Stage 4 — Slack app and bridge lane registration
 
@@ -832,58 +783,24 @@ tigerharness-journal`; else `~/.local/state/tigerharness-journal`.
 
 **Run journal commands from the team root.** From anywhere else the root
 resolves to the XDG fallback and the work lands in a journal nobody reads.
-`resolve_team_journal_root` raises `JournalRootRefusal` rather than silently
-falling back when a team context is supplied — a loud failure you should
-prefer, so pass `--team` / `--team-dir`, or set `TIGERHARNESS_JOURNAL_DIR`.
-`TIGERHARNESS_TEAMS_DIR` overrides the teams directory in `resolve_team_root`.
+`journal new` refuses that fallback (exit 2, naming the cwd) unless you pass
+`--journal-dir` or set `TIGERHARNESS_JOURNAL_DIR` — a loud failure you should
+prefer.
 
 #### Getting work into the queue
 
 ```bash
-# single-persona task from a PRD
+# a task for one persona, from a PRD
 uv run tigerharness journal new --kind task --persona <Persona> --prd <brief.md>
-
-# multi-persona workflow from a playbook
-uv run tigerharness journal new --kind workflow --playbook <name> \
-    --task-brief "<the ask>"
 ```
 
-Other `new` flags: `--brief-file`, `--captain`, `--team`, `--title`, `--slug`,
-`--max-sessions`, `--early-exit`, `--autonomy` (`ask` | `judgement`).
-
-`--kind workflow` reads `<team-root>/workflow/<playbook>.md` and **exits with
-an error if that file does not exist** — `init` does not create `workflow/`,
-so create it and add at least one playbook before promising the team workflow
-mode.
-
-Playbook names are validated against `^[A-Za-z0-9][A-Za-z0-9._-]*$`
-(`_PLAYBOOK_NAME_RE`, `scaffold.py:174`), so a path like `../../etc` is
-rejected. Note **where**: the check is inside `new_workflow_task`
-(`scaffold.py:823-827`), *after* `_cmd_new_workflow` has already built the path
-and stat'd it (`journal/cli.py:329-337`) — so a name with a separator fails the
-file-not-found check first. Either way it is exit 2 with nothing scaffolded, but
-the error you see may not be the one you expect.
-
-Before any disk write, `new_workflow_task` calls `validate_personas` on the
-union of the compile-role personas and the persona names referenced in the
-playbook, raising `MissingPersonaError` when any is missing. Nothing is
-scaffolded on failure.
-
-**The compile trio is no longer hard-coded.** `_required_workflow_personas`
-(`scaffold.py:714-726`) takes the **team-configured** compile-role personas plus
-any playbook reference that matches your roster — including aliases, resolved
-before the intersection, so a playbook addressing a persona by nickname is still
-recognised. Names the playbook mentions that are *not* in the roster are treated
-as English prose, not as persona typos. `configs/workflow.yaml` is the override
-(`compile_cli.py:1367-1372`); Anzai / Akagi / Ayako are only the **defaults**.
-So the fix for a fresh team is a three-line `workflow.yaml` naming your own
-personas — not renaming people to match ours. Pre-flight it:
-
-```bash
-uv run tigerharness journal validate-personas <Team>
-```
-
-Note this is a **`journal` sub-verb**, not a top-level command.
+Other `new` flags: `--title`, `--slug`, `--max-sessions`, `--early-exit`,
+`--autonomy` (`ask` | `judgement`). `--kind` accepts only `task`: multi-persona
+workflow tasks (`--kind workflow`, compiled from a `workflow/<playbook>.md`
+playbook) were removed by ADR 0014, and nothing reads `workflow/` or
+`configs/workflow.yaml` any more. A step another persona does inside a task
+(an independent review, say) goes into that persona's memory through
+`journal step-done --persona` during the drive.
 
 From Slack, a big ask is queued with the same `journal new --kind task` (the
 journal-new skill's "Stay lean" section). `journal defer`, `journal
@@ -903,15 +820,18 @@ set): it refuses with exit 2 and changes nothing. Outside the unit, `claim`
 does not check billing.
 
 Driving verbs: `sweep` (archive done, classify in-progress as idle / busy /
-crashed), `claim`, `release`, `step-done` for workflow graph walks, and `answer`
-to reopen a task parked on an Operator question. Their full flag sets are
-larger than the two or three each that used to be listed here:
+crashed), `claim`, `release`, `step-done` to file one finished step's note
+(under the assigned persona, or another roster persona via `--persona`),
+`answer` to reopen a task parked on an Operator question, and `abort` to close
+a task without finishing it. Their full flag sets are larger than the two or
+three each that used to be listed here:
 
 | Verb | Flags |
 |---|---|
 | `claim` | `--format`, `--stuck-timeout`, `--driver`, `--drive-thread` |
 | `release` | `--session-ref`, `--driver`, `--state`, `--output`, `--next-action`, `--question` |
-| `step-done` | `--task`, `--step`, `--verdict`, `--output`, `--session-ref`, `--driver`, `--format` |
+| `step-done` | `--task`, `--step`, `--output`, `--persona`, `--verdict`, `--session-ref`, `--format` |
+| `abort` | `--reason` |
 
 #### `--driver` is the drive's memory label
 
@@ -920,8 +840,8 @@ persona's thin "I drove this" worklog entry and, with
 `TIGERHARNESS_SLACK_THREAD_TS` set, registers the drive's Slack thread so
 tiger-memory does not also ingest the drive transcript. On `release` it turns
 on the completion gate: marking a `kind=task` done then needs `--output`, the
-assigned persona's work note. `sweep` and `step-done` accept it and only echo
-it in `--format json`.
+assigned persona's work note. `sweep` accepts it and only echoes it in
+`--format json`; `step-done` has no `--driver`.
 
 It no longer decides which work a drive may take. The drive lanes of ADR 0012
 (the sweep's `[mine]` view, `claim` exit 3, `--any-lane`, the `handoff:` cue)
@@ -1109,7 +1029,10 @@ rest are the same class.
    (`init.py:2296`, helper `ensure_agents_skills_link` `:1231-1264`, documented
    in `--refresh`'s own help at `:2267-2269`). That last one matters for any
    team scaffolded before the symlink shipped: without it a Codex persona has no
-   skills at all (Stage 1). It does **not** touch `personas.yaml`, `.env`,
+   skills at all (Stage 1). It also deletes a retired skill
+   (`journal-autodrive`, `workflow-append-steps`) when the team's copy matches
+   a version tigerharness shipped, and leaves an edited copy in place with a
+   note. It does **not** touch `personas.yaml`, `.env`,
    prompts, the charter, or an existing `.claude/settings.json`.
    `--refresh-skills` is a retained alias that now syncs `.gitignore` too.
    Idempotent:
@@ -1133,7 +1056,7 @@ rest are the same class.
 
 ### Stage 10 — Is the team actually alive?
 
-Run all **nine** from the team root. Every one of them can fail.
+Run all **eight** from the team root. Every one of them can fail.
 
 | # | Check | Command | Alive looks like |
 |---|---|---|---|
@@ -1144,8 +1067,7 @@ Run all **nine** from the team root. Every one of them can fail.
 | 5 | **Drive timer known** | `tigerharness drive-timer status --team-dir .` | `settings:`, `timer:` and `last drive:` lines, the timer `active` with a `next` time (Stage 6) |
 | 6 | **Queue reachable** | `tigerharness journal list` (or `sweep` inside a drive) | counts matching what you scaffolded |
 | 7 | Memory healthy | `tiger-memory ... check` | exit status 0 (**not** `doctor` — see Stage 8) |
-| 8 | **Compile roles resolve** | `tigerharness journal validate-personas .` | exit 0 + `ok: ... has all of [...]` — and if it fails, the fix is `configs/workflow.yaml`, not renaming people (Stage 7) |
-| 9 | **Vendor CLI present** | `grep -E '^default_vendor\|^default_model' configs/personas.yaml` then `command -v claude` / `command -v codex` | the CLI named by your `default_vendor` resolves to a path |
+| 8 | **Vendor CLI present** | `grep -E '^default_vendor\|^default_model' configs/personas.yaml` then `command -v claude` / `command -v codex` | the CLI named by your `default_vendor` resolves to a path |
 
 Checks 4, 5 and 6 are the three that were silently false on Inkstone. If you
 verify nothing else, verify those.
@@ -1157,13 +1079,7 @@ should say `active` and name a `next` time.
 **Check 6 is the one that is not read-only, so this row names `list` first.**
 See the note below.
 
-**Check 8 fails on every freshly scaffolded team** that has not been told which
-personas compile workflows — it is the one here that costs you a crashed task
-rather than a missing feature. The names it asks for are *defaults*, so write a
-three-line `configs/workflow.yaml` mapping `drafter` / `akagi` / `ayako` onto
-your own personas (Stage 7).
-
-**Check 9 is new, and it is a day-one silent failure.** A team whose
+**Check 8 is new, and it is a day-one silent failure.** A team whose
 `default_vendor` names a vendor whose CLI is not installed scaffolds perfectly
 and then cannot drive anything: `init` only *warns* about the missing CLI
 (Stage 0), and every later symptom looks like something else. `claude` is the CLI
@@ -1187,15 +1103,16 @@ its `vendor:` never took effect, or pyyaml is missing (Stage 0).
 Audited from source in both directions, **re-measured at v0.6.1** rather than
 carried over, then updated for the autodrive removal (ADR 0014): its six
 knobs, `TIGERHARNESS_JOURNAL_SLACK_DRIVES` and `XDG_RUNTIME_DIR` went, and the
-unit markers `TIGERHARNESS_RC_UNIT` and `TIGERHARNESS_DRIVE_UNIT` came in. A
-forward grep for `TIGERHARNESS_[A-Z0-9_]*` over `src/` now yields
-**25 tokens**, of which **one is not a variable**:
+unit markers `TIGERHARNESS_RC_UNIT` and `TIGERHARNESS_DRIVE_UNIT` came in; and
+for the workflow compiler's removal, which took `TIGERHARNESS_TEAMS_DIR` with
+it. A forward grep for `TIGERHARNESS_[A-Z0-9_]*` over `src/` now yields
+**24 tokens**, of which **one is not a variable**:
 
 - `TIGERHARNESS_IDLE_COMPACT_` — a string literal split across two source lines
   inside a log message (`idle_compact.py:78-79`).
 
 It has **zero** exact-quoted occurrences, which is the test. So the real
-count is **24 prefixed variables**, and a forward grep alone still
+count is **23 prefixed variables**, and a forward grep alone still
 **under-reports**, because setup-critical variables do not carry the prefix at
 all (`SLACK_*`, `TIGER_MEMORY_*`, `SSL_CERT_FILE`, `XDG_*`).
 
@@ -1233,7 +1150,6 @@ do not set it by hand.
 | `SSL_CERT_FILE` | `notify.py` | **required for `notify`** on hosts needing an explicit CA |
 | `TIGERHARNESS_SLACK_ENV` | `notify.py` | **required** when `.env` is not in the default location |
 | `TIGERHARNESS_JOURNAL_DIR` | `journal/paths.py` | optional; pins the journal root |
-| `TIGERHARNESS_TEAMS_DIR` | `journal/scaffold.py` | optional; overrides teams dir in `resolve_team_root` |
 | `TIGERHARNESS_JOURNAL_STUCK_TIMEOUT` | `journal/sweep.py` | optional; default 1800s |
 | `TIGER_MEMORY_CONFIG` | `tiger_memory/config.py` | optional; else pass `--config` |
 | `TIGERHARNESS_LOG_LEVEL` | `_logging.py` | optional; CLIs only — the bridge daemon ignores it |
@@ -1259,10 +1175,10 @@ do not set it by hand.
 | `TIGERHARNESS_SLACK_CATCHUP_MAX_AGE_S` | `reconnect.py:270` | optional; default 3600.0 |
 | `TIGERHARNESS_SLACK_CATCHUP_MAX_MESSAGES` | `reconnect.py:273` | optional; default 50 |
 
-**34 rows, and none of them is dead** — every one resolves to a live read in
+**33 rows, and none of them is dead** — every one resolves to a live read in
 `src/`; each non-prefixed row was checked by name as well. The arithmetic
-closes, which is the point of re-measuring: **24 prefixed rows** here versus
-the **24 real prefixed variables** the forward grep found, plus 10 that carry
+closes, which is the point of re-measuring: **23 prefixed rows** here versus
+the **23 real prefixed variables** the forward grep found, plus 10 that carry
 no prefix. If those two numbers ever disagree again, the table is behind the
 code. The `reconnect.py` rows include **opt-outs that default `True`**, which
 is worth noticing: the watchdog and the catch-up are already on, so the thing
@@ -1273,6 +1189,6 @@ you set them for is turning them *off*.
 - [README](../README.md) — install and the team layout.
 - [slack-bridge.md](slack-bridge.md) — lanes, ops-log, idle compaction.
 - [drive-timer.md](drive-timer.md) — the drive timer and the billing guard.
-- [journal.md](journal.md) and [journal-workflow-mode.md](journal-workflow-mode.md).
+- [journal.md](journal.md) — the journal end to end.
 - [subscription-backend.md](subscription-backend.md) — rails and billing.
 - [tiger-memory.md](tiger-memory.md) + [tiger-memory-sweep-protocol.md](tiger-memory-sweep-protocol.md).

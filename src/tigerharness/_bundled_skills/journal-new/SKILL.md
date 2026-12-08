@@ -1,21 +1,20 @@
 ---
 name: journal-new
-description: Scaffold a new journal task -- either kind=task (single persona from a PRD) or kind=workflow (multi-persona compiled from a team playbook). Use when the user asks to "create a task", "start a journal entry", "scaffold a PRD as a journal task", "compile a workflow", "scaffold a workflow run from a playbook", or hands over a markdown brief they want tracked in the file-based subscription backend. ALSO use when an ask arriving in chat is too big for the turn it arrived in -- more than one working session, several files, or another persona's hands -- because that ask belongs in the queue, not inline. Wraps `tigerharness journal new ...`.
+description: Scaffold a new journal task (kind=task -- one assigned persona, from a PRD). Use when the user asks to "create a task", "start a journal entry", "scaffold a PRD as a journal task", or hands over a markdown brief they want tracked in the file-based subscription backend. ALSO use when an ask arriving in chat is too big for the turn it arrived in -- more than one working session, several files, or another persona's hands -- because that ask belongs in the queue, not inline. Wraps `tigerharness journal new ...`.
 ---
 
 # journal-new
 
 Skill for the **subscription backend's** scaffolder. Creates a new
-journal task -- either single-persona (`kind=task`) or multi-persona
-(`kind=workflow`) -- on disk under `journal/active/<task-id>/`. The
-`drive-journal` skill then drives the task from there.
+journal task (`kind=task`, assigned to one persona) on disk under
+`journal/active/<task-id>/`. The `drive-journal` skill then drives the
+task from there.
 
 The subscription backend runs work through the *interactive* agent app
 (Claude Code or Codex) instead of a programmatic headless driver
 (`claude -p` / `codex exec`; rails and billing:
 `docs/subscription-backend.md`). See `docs/journal.md`
-for the architecture and `docs/journal-workflow-mode.md` for the
-workflow-mode details.
+for the architecture.
 
 ## The defer test -- when an ask is too big for the turn
 
@@ -55,13 +54,13 @@ the real work has a better home inside a drive. So do the minimum:
    tigerharness journal new --kind task --prd <prd.md> \
        --title "..." [--persona <Name>]
 
-   No playbook read, no LLM. The work itself happens later, inside
+   No LLM. The work itself happens later, inside
    `drive-journal`.
 3. Reply with the task id — one short message.
 4. STOP.
 
 Forbidden on this rail: repo exploration, file reads beyond this
-skill's own needs, design work, claiming, driving, compile turns.
+skill's own needs, design work, claiming, driving.
 (Memory sweeps are no longer on this list: the `sweep-memory` skill's
 Slack-bootstrap flow -- notify-first, split gate -- governs them, and a
 Slack session runs it when triggered.)
@@ -77,31 +76,27 @@ Trigger when the user asks anything like:
 - "scaffold this PRD as a journal task"
 - "create a journal entry for ..."
 - "start a new task for <persona>"
-- "compile this workflow" / "scaffold a workflow from the playbook"
-- "run this playbook on <brief>"
 - hands over a markdown brief and says "track this"
 
-Decide between **task mode** and **workflow mode** by the user's
-framing:
+Every task is `kind=task`: one assigned persona, one PRD. The old
+`kind=workflow` (multi-persona, compiled from a team playbook) was
+removed by tigerharness ADR 0014. For work that needs other personas,
+assign the task to the owner and have the PRD name the other parts; a
+step another persona does (an independent review, say) lands in that
+persona's memory through `journal step-done --persona <P>` during the
+drive.
 
-- One persona, one PRD, free-form work -> task mode (`--kind task`).
-- Multi-persona work driven by a team playbook (`teams/<team>/workflow/<name>.md`)
-  -> workflow mode (`--kind workflow`).
-
-If the user already has a PRD or brief file on disk: read its path.
-If they gave it inline in the message: write it to a temp file first
-(e.g. `/tmp/<short-name>.md`), then pass that path -- OR for workflow
-mode, use `--task-brief` to pass the text inline.
+If the user already has a PRD file on disk: read its path. If they
+gave it inline in the message: write it to a temp file first (e.g.
+`/tmp/<short-name>.md`), then pass that path.
 
 ## The verbatim Operator-message section (MANDATORY)
 
-Every PRD (`kind=task`) and every brief (`kind=workflow`) this skill
-scaffolds MUST end with an "Operator's original message (verbatim)"
-section. This is the relay-drift guard: the persona working the task
+Every PRD this skill scaffolds MUST end with an "Operator's original
+message (verbatim)" section. This is the relay-drift guard: the persona working the task
 weeks later reads what the Operator actually said, not a paraphrase
-of a paraphrase. If the PRD/brief you were handed lacks the section,
-ADD it before scaffolding (appending to the file or the inline brief
-text); do not scaffold without it.
+of a paraphrase. If the PRD you were handed lacks the section, ADD it
+before scaffolding (append it to the file); do not scaffold without it.
 
 Copy-paste template:
 
@@ -135,7 +130,7 @@ Origin: <e.g. "follow-up drafted in task <id>'s artifacts" /
 standing authorization <where>">.
 ```
 
-## How to invoke -- task mode (`kind=task`)
+## How to invoke
 
 ```bash
 tigerharness journal new \
@@ -146,7 +141,7 @@ tigerharness journal new \
     [--max-sessions 3]
 ```
 
-`--kind task` is the default; you can omit it for backwards-compat.
+`--kind task` is the default and the only kind; you can omit it.
 
 Required args:
 
@@ -175,101 +170,21 @@ Optional:
   each as a `Decision:` entry in progress.md and the final work note.
   Red-light rules are never overridable; low-confidence decisions
   still escalate. Boundary defined in `charter/README.md` ("Autonomy
-  levels for detached work"). Works for both kinds.
+  levels for detached work").
 - `--slug` -- override the slug portion of the task id.
-
-## How to invoke -- workflow mode (`kind=workflow`)
-
-```bash
-tigerharness journal new \
-    --kind workflow \
-    --playbook <bare-name> \
-    --task-brief "<inline brief text>" \
-    [--team Shohoku] \
-    [--captain <persona-name>] \
-    [--title "<human label>"] \
-    [--max-sessions 10]
-```
-
-Or with a brief file:
-
-```bash
-tigerharness journal new \
-    --kind workflow \
-    --playbook <bare-name> \
-    --brief-file <path-to-brief.md> \
-    [--team Shohoku] \
-    [--captain <persona-name>]
-```
-
-Required args:
-
-- `--playbook` -- bare playbook name; resolves to
-  `teams/<team>/workflow/<name>.md`.
-- `--task-brief` OR `--brief-file` -- exactly one of these. Inline
-  brief text or a path to a markdown brief file.
-
-Optional:
-
-- `--team` -- which team's playbook + persona registry to use.
-  Default: `Shohoku`.
-- `--captain` -- accountable owner shown in `journal list` (the
-  per-step personas come from the compiled graph, not this field).
-  Default: none. **Falls back to `default_captain:` in the playbook's
-  HTML-comment YAML metadata block if present**, so a team-standard
-  playbook can declare its owner once instead of every scaffold
-  needing to pass `--captain`.
-- `--title` -- explicit human label. Defaults to the first H1 of the
-  brief, then `"workflow"` if none.
-- `--max-sessions` -- soft ceiling. Default 10 for workflow mode
-  (vs 3 for task mode).
-- `--slug` -- override the slug portion of the task id.
-
-The scaffolder pre-flights the team's compile-time personas AND
-every persona referenced in the playbook prose; it fails fast (exit
-code 2) with a clear error if any prompt is missing.
-
-The compile-time personas play three roles: `drafter` (writes the
-steps bundle), `akagi` (execution-mechanics critic), `ayako` (QA
-critic). The default mapping is `drafter=Anzai`, `akagi=Akagi`,
-`ayako=Ayako`. Teams can override this via
-`teams/<team>/configs/workflow.yaml`:
-
-```yaml
-compile_personas:
-  drafter: Sakuragi      # any persona from configs/personas.yaml
-  akagi:   Rukawa
-  ayako:   Mitsui
-```
-
-Partial overrides are fine -- unset roles fall back to the default.
-Run `tigerharness journal validate-personas <team>` to confirm the
-mapping resolves cleanly before scaffolding.
-
-The actual compile (drafter + critic loop) is **deferred to the
-first `drive-journal` invocation** by design -- the scaffolder does
-no LLM work and incurs no API billing. `compile_pending=true` on
-status.json signals the driver to run the compile sub-protocol
-described in `<journal>/OPERATING.md` before walking the graph.
 
 ## After scaffolding
 
-The command prints the new task id, the task_dir path, and (for
-workflow mode) the playbook + team. Report these back to the user so
-they can `cd` to inspect.
+The command prints the new task id and the task_dir path. Report these
+back to the user so they can `cd` to inspect.
 
 Tell the user: invoke the `drive-journal` skill in their interactive
 session to start working the task. (Don't drive it yourself unless
 they ask -- the scaffolder's job ends at task creation.)
 
-For workflow mode, also remind the user that the first drive will
-run the in-session compile (drafter + critic loop) before any
-graph-walking happens. Round-by-round progress is appended to
-`compile/round-NN-*.md` files in the task directory.
-
 ## What gets created
 
-For **task mode**, in `<journal>/active/<task-id>/`:
+In `<journal>/active/<task-id>/`:
 
 - `task.md` -- the PRD verbatim (including the mandatory
   "Operator's original message (verbatim)" section).
@@ -278,19 +193,6 @@ For **task mode**, in `<journal>/active/<task-id>/`:
 - `progress.md` -- empty starter file with a single H1.
 - `artifacts/` -- empty subdirectory the task fills as it works.
 
-For **workflow mode**, in `<journal>/active/<task-id>/`:
-
-- `task_brief.md` -- the brief verbatim (including the mandatory
-  "Operator's original message (verbatim)" section).
-- `playbook_snapshot.md` -- the team playbook as it was at scaffold
-  time (frozen here so a later playbook edit doesn't invalidate the
-  task mid-flight).
-- `status.json` -- seeded with `state=pending`, `sessions=0`,
-  `kind=workflow`, `compile_pending=true`, `compile_phase=pending`,
-  the captain (if any) / title / max_sessions.
-- `progress.md` -- empty starter file with a single H1.
-- `artifacts/` -- empty subdirectory.
-
 On first use the scaffolder also lands a canonical `OPERATING.md` at
 the journal root -- the vendor-neutral protocol the driver reads.
 
@@ -298,8 +200,5 @@ the journal root -- the vendor-neutral protocol the driver reads.
 
 - **Editing existing tasks.** This skill only creates. Status updates
   are driven by `drive-journal`.
-- **Compile-time API calls.** The scaffolder is pure Python; the
-  compile is deferred to the in-session driver per `OPERATING.md`'s
-  compile sub-protocol.
-- **Step-append at runtime** (extending a workflow's graph after
-  initial compile). That's a separate skill: `workflow-append-steps`.
+- **Model calls.** The scaffolder is pure Python; the work happens
+  later, inside a `drive-journal` session.

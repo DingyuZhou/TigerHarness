@@ -2,8 +2,8 @@
 
 ## At a glance
 - **What:** how journal work becomes per-persona memory — the gates
-  (`claim`/`release`/`step-done`/`land-compile`) write persona-stamped
-  worklog notes; tiger-memory ingests those, not the raw drive transcript.
+  (`claim`/`release`/`step-done`) write persona-stamped worklog notes;
+  tiger-memory ingests those, not the raw drive transcript.
 - **When you need it:** understanding `--driver`/`--output`, why the worklog
   is the memory rail, or why a drive doesn't double-count its transcript.
 - **Must-not-miss:** the worklog note is the attribution record — never
@@ -20,6 +20,16 @@ memory across the roster. Live-verified 2026-06-08: a real bridge turn
 carries `TIGERHARNESS_SLACK_THREAD_TS` into the agent's subprocess env
 (the harness-enforced suppression transport), and both lanes register
 cleanly on restart.
+
+**Update (2026-12-08):** [ADR 0014](adr/0014-slim-harness-for-a-strong-model.md)
+removed `kind=workflow`, and with it this design's workflow half: the
+compile-round worklog entries (`land-compile`), the graph-walk
+`step-done` gate, and the `release` completion-check that backed it.
+`journal step-done` survives in a new, `kind=task` shape (see §2).
+Worklog entries an older version wrote with `kind: "workflow"` still
+read. The sections below describe what is live; the phasing trail keeps
+the original commits.
+
 Author: Anzai (Shohoku)
 Related: [`subscription-backend.md`](subscription-backend.md),
 [`tiger-memory.md`](tiger-memory.md),
@@ -44,8 +54,9 @@ personally did.
 ## Goals
 
 - A persona's journal work lands in **that persona's** memory store.
-- Applies to **both** task kinds: `kind=task` (one assigned persona)
-  and `kind=workflow` (many personas). Both are journal-driven.
+- Applies to every journal task: the assigned persona's work, and a
+  step another persona does inside the task (an independent review,
+  say).
 - The driver keeps only a **very thin** trace — one line per task
   actually driven or rescued. No memory at all for no-op iterations
   (empty queue, busy-only exit) — those are cron-like noise.
@@ -62,14 +73,15 @@ personally did.
 
 ## Decisions (from the brainstorm)
 
-1. **Scope:** both `kind=task` and `kind=workflow`.
+1. **Scope:** both `kind=task` and `kind=workflow` (ADR 0014 later
+   removed `kind=workflow`).
 2. **Driver share:** very thin — only real tasks driven/rescued;
    nothing for no-op sweeps.
 3. **Protocol changes:** allowed where they make enforcement easier and
    more robust.
 4. **Enforcement principle:** *the note is the ticket to advance.* The
-   journal CLI that moves the workflow forward writes (and verifies)
-   the note and refuses to advance without it.
+   journal CLI that moves the work forward writes (and verifies) the
+   note and refuses to advance without it.
 
 ## Architecture overview
 
@@ -100,24 +112,15 @@ tiger-memory config + store. Today only Anzai & Ayako have them.
 
 ## The enforcement principle (load-bearing)
 
-> A persona turn ends by handing its output to a journal CLI gate.
+> A persona's work ends by handing its note to a journal CLI gate.
 > The gate writes the worklog entry — **stamping the persona itself,
-> from the orchestration/compile mapping, so the name can never be
-> wrong** — and only then returns permission / the next step. No
-> output → the gate fails → the turn cannot advance.
+> from `status.json`'s assigned persona or the team roster, so the name
+> can never be wrong** — and only then records the work. No note → the
+> gate refuses → the work is not recorded.
 
-Today this already exists for **compile** rounds: you cannot start the
-next round without handing your written work to `validate-graph` /
-`compile-prompts`. The gap is the **graph-walk** (routing is currently
-"soft" — the session reads `orchestration.json` and follows edges
-itself, with no per-step CLI) and **kind=task** work (only `claim` /
-`release` gate it). We close both gaps.
-
-A determined in-session agent could still bypass a soft gate by reading
-`orchestration.json` directly, so we add a **backstop**: `release
---state done` (and the sweep's archival) verifies every executed step
-has a worklog entry and refuses to mark the task done otherwise. Gate +
-completion-check together make a missing note practically impossible.
+For a task the gates are `release --state done --output <note>` (the
+assigned persona's note for the whole task) and `step-done --output
+<note>` (one finished step's note, mid-task).
 
 ## Components
 
@@ -135,20 +138,20 @@ YAML frontmatter + body (the turn's narrative output):
 ```yaml
 ---
 task_id: <id>
-kind: task | workflow
-persona: Rukawa          # stamped by code, from the step→persona map
-role: <role>
-step: <step-id | "task-work" | "compile-draft" | "compile-akagi" | ...>
+kind: task               # "workflow" on entries an older version wrote
+persona: Rukawa          # stamped by code: the assigned persona, or step-done --persona
+role: driver             # driver entry only
+step: <"drive" | "task-work" | the step-done --step name>
 objective: <one line>
-verdict: APPROVE | REVISE | BLOCK   # workflow turns only
+verdict: pass | fail | n/a   # step-done only, optional
+reason: new | resume | rescue   # driver entry only
 started_at / ended_at
 ---
 <the turn's substantive output: what was done, decided, produced>
 ```
 
 Rationale for files (vs a single `worklog.jsonl`): human-readable,
-drill-down friendly, mirrors the existing `compile/round-NN-*.md`
-style, trivial to write atomically per turn.
+drill-down friendly, trivial to write atomically per turn.
 
 ### 2. Write path (harness code)
 
@@ -165,23 +168,18 @@ style, trivial to write atomically per turn.
   Its memory role is the **completion gate** (drive context only, i.e.
   `--driver` given): a `kind=task` `--state done` **requires** a
   non-empty `--output <note>` (the assigned persona's work note, stamped
-  with `status.persona`) and refuses otherwise; a `kind=workflow`
-  `--state done` requires the graph walk to have reached `__done__`
-  (every executed step left its `step-done` note). Refusals happen
-  before any state change, so the task stays resumable.
-- **Graph-walk gate — NEW CLI** `journal step-done`:
-  `--task <id> --step <id> --output <path> --verdict <APPROVE|REVISE|BLOCK>`.
-  It (a) validates the step is current, (b) reads `persona`/`role` from
-  `orchestration.json` for that step, (c) writes the worklog entry
-  stamped with that persona, (d) returns the next step id (follows
-  `on_approve`/`on_revise`/`on_block`, or `__done__`/`__escalate__`),
-  (e) refuses (non-zero) if `--output` is missing/empty. The graph-walk
-  sub-protocol is updated so the session learns the next step **only**
-  from this CLI.
-- **Compile:** emit normalized worklog entries from the round outputs
-  already saved (`compile/round-NN-<role>.md`), mapping role→persona via
-  `compile_personas`. Likely folded into `compile-prompts` /
-  `land-compile` so no extra step.
+  with `status.persona`) and refuses otherwise. Refusals happen before
+  any state change, so the task stays resumable.
+- **Step gate** `journal step-done --task <id> --step <name> --output
+  <path> [--persona <P>] [--verdict pass|fail|n/a] [--session-ref R]`:
+  records one finished step of a claimed (`in_progress`) task. It writes
+  one worklog entry, stamped with the task's assigned persona or with
+  `--persona` (resolved through the roster, aliases included; a name
+  off the roster is refused), and appends one line to `progress.md`. It
+  refuses a missing or empty `--output`, and changes no state: no
+  heartbeat, no hand-off. It takes no `--driver`. Use it when a step's
+  work belongs in a persona's own memory, such as another persona's
+  independent review.
 
 ### 3. Ingestion path (memory code)
 
@@ -321,9 +319,9 @@ real requirements are Phase 0 (the persona has a store) and the
    (simple; no coupling to the registry).
 4. **`kind=task` assigned persona:** the task's work is filed under the
    task's **assigned persona** regardless of who drove it (the driver
-   need not formally adopt it). The `step-done`/`release` gate stamps
-   from `status.json`'s assigned-persona field — confirm the field
-   exists; add it at scaffold time if missing.
+   need not formally adopt it). The `release` gate, and `step-done`
+   without `--persona`, stamp from `status.json`'s assigned-persona
+   field.
 
 ## Known limitations (v1)
 
@@ -332,24 +330,19 @@ real requirements are Phase 0 (the persona has a store) and the
   is skipped). Dedicated drive sessions are the norm — accepted for v1.
 - **Note quality not enforced:** code guarantees existence + correct
   attribution, not richness.
-- **Soft-gate residual:** an agent could bypass the graph-walk gate by
-  reading `orchestration.json` directly; the `release --state done`
-  completion-check is the backstop.
-- **`kind=task` note × compaction:** a `kind=task`'s worklog note is
-  written **once, at `done`**, and is the assigned persona's *only*
-  ingested memory of the task (`progress.md` is never ingested). Under
-  the cascade-first drive protocol a long task may auto-compact across
-  many sessions before that note is written, so the driver must build it
-  from the **durable record** (`progress.md` + `artifacts/`), not from
-  possibly-compacted in-context memory. (`kind=workflow` is unaffected —
-  `step-done` writes each step's note immediately.) The canonical
-  `OPERATING.md` and the `drive-journal` skill carry this instruction.
+- **Done note × compaction:** a task's done note is written **once, at
+  `done`**, and is the assigned persona's main ingested memory of the
+  task (`progress.md` is never ingested). Under the cascade-first drive
+  protocol a long task may auto-compact across many sessions before that
+  note is written, so the driver must build it from the **durable
+  record** (`progress.md` + `artifacts/`), not from possibly-compacted
+  in-context memory. (A `step-done` note is unaffected: it is written the
+  moment its step ends.) The canonical `OPERATING.md` and the
+  `drive-journal` skill carry this instruction.
 
 ## Testing
 
-- Unit: worklog write/parse; `step-done` routing + refusal on empty
-  output; `release` completion-check; `JournalWorklogAdapter`
-  discovery/attribution/grouping; registry skip in
-  `claude_transcript`.
-- Integration: a synthetic `kind=workflow` drive produces N persona
-  stores + a thin driver trace; a no-op sweep produces nothing.
+- Unit: worklog write/parse; `step-done` attribution (`--persona`,
+  aliases, off-roster refusal) + refusal on empty output; the `release`
+  done gate; `JournalWorklogAdapter` discovery/attribution/grouping;
+  registry skip in `claude_transcript`.

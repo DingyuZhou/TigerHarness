@@ -68,9 +68,9 @@ For the timer to run without you logged in, run
 2. `ExecCondition` runs `tigerharness journal due`, a read-only check of
    whether a drive would claim a task now. It follows the `drive-journal`
    skill: an idle or crashed task is resumed even while another task is busy,
-   a pending task waits while any task is busy, and blocked and needs-input
-   tasks never count. A leftover `deferred/` inbox or `schedule/` folder
-   from 0.6.x is not read.
+   a pending task waits while any task is busy, and blocked, needs-input
+   and retired (`kind=workflow`) tasks never count, not even as busy. A
+   leftover `deferred/` inbox or `schedule/` folder from 0.6.x is not read.
    - exit 0: a drive would claim something, so the drive starts;
    - exit 10: it would not, so the run is skipped quietly;
    - exit 255: the journal cannot be read, or there is work but a session

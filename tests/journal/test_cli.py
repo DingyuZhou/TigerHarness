@@ -29,70 +29,26 @@ def _seed(paths: JournalPaths, task_id: str, **over) -> None:
     paths.status_json(task_id).write_text(s.to_json())
 
 
-def _sf(id, persona, role, on_approve, on_revise, on_block):
-    """A minimal valid StepFrontmatter for graph seeding."""
-    from tigerharness.journal.wfcore.models import StepFrontmatter
-    return StepFrontmatter(
-        id=id, persona=persona, role=role,
-        on_approve=on_approve, on_revise=on_revise, on_block=on_block,
-        max_iters=3, timeout_sec=600,
-    )
-
-
-def _seed_workflow_graph(
-    paths: JournalPaths, task_id: str, steps, entrypoint,
-    *, state=State.IN_PROGRESS, session_ref="tok",
-):
-    """Seed a fully-landed kind=workflow task: status.json
-    (compile_phase=complete), orchestration.json, and one steps/<id>.md
-    per step. ``steps`` is a list of StepFrontmatter; edges are derived
-    from each step's own routing triple.
-
-    Goes through land-compile's own ``_render_step_file`` rather than
-    rendering the frontmatter by hand, so a step carrying a ``body``
-    lands here in exactly the shape a compiled task has on disk. A
-    hand-rolled frontmatter-only render drifts silently the moment the
-    file format grows a part."""
-    from tigerharness.journal.compile_cli import _render_step_file
-    from tigerharness.journal.models import CompilePhase
-    from tigerharness.journal.wfcore.models import (
-        Orchestration,
-        WorkflowConfig,
-    )
+def _seed_workflow(paths: JournalPaths, task_id: str, *,
+                   tray: str = "active", **over) -> Path:
+    """Write a status.json in the shape tigerharness <= 0.6.2 left for a
+    ``kind=workflow`` task, legacy compile keys included. This version
+    reads it as a retired task; it can no longer build one."""
+    data = {
+        "id": task_id, "title": "Old workflow", "kind": "workflow",
+        "state": "pending", "persona": "Akagi", "sessions": 0,
+        "max_sessions": 10, "created_at": "2026-06-02T08:00:00Z",
+        "updated_at": "2026-06-02T08:00:00Z", "next_action": "",
+        "session_ref": None, "compile_pending": False,
+        "compile_phase": "complete", "playbook_name": "default",
+    }
+    data.update(over)
     paths.ensure()
-    tdir = paths.active / task_id
-    (tdir / "steps").mkdir(parents=True, exist_ok=True)
-    st = Status.new_workflow(
-        id=task_id, title=f"WF {task_id}", playbook_name="default",
-    )
-    st.state = state
-    st.session_ref = session_ref
-    st.compile_pending = False
-    st.compile_phase = CompilePhase.COMPLETE
-    paths.status_json(task_id).write_text(st.to_json())
-    for sf in steps:
-        (tdir / "steps" / f"{sf.id}.md").write_text(_render_step_file(sf))
-    orch = Orchestration(
-        task_id=task_id, team="Shohoku", playbook="default",
-        playbook_sha256="0" * 64,
-        steps=[sf.id for sf in steps], entrypoint=entrypoint,
-        compiled_at="2026-06-02T08:00:00Z", compiled_by="Anzai",
-        edges={sf.id: sf.edges for sf in steps},
-        workflow_config=WorkflowConfig(human_gate=False),
-    )
-    (tdir / "orchestration.json").write_text(
-        json.dumps(orch.to_dict(), indent=2) + "\n"
-    )
-
-
-def _linear_steps():
-    """A 2-step linear graph: plan(Akagi) -> build(Rukawa) -> __done__.
-    REVISE self-loops; BLOCK escalates."""
-    return [
-        _sf("plan", "Akagi", "planner", "build", "plan", "__escalate__"),
-        _sf("build", "Rukawa", "developer", "__done__", "build",
-            "__escalate__"),
-    ]
+    task_dir = getattr(paths, tray) / task_id
+    task_dir.mkdir(parents=True, exist_ok=True)
+    sj = task_dir / "status.json"
+    sj.write_text(json.dumps(data, indent=2) + "\n")
+    return sj
 
 
 def _note(tmp_path, text="Did the step; notes here.\n", name="note.md"):
@@ -195,21 +151,32 @@ class TestCmdNew:
         assert rc == 2
         assert "not found" in capsys.readouterr().err
 
+    @pytest.mark.parametrize("kind", ["lab-notebook", "workflow"])
     def test_unsupported_kind_returns_2(
-        self, tmp_path, journal_dir, capsys,
+        self, tmp_path, journal_dir, capsys, kind,
     ):
-        """argparse rejects arbitrary --kind values. Phase 1.5 accepts
-        only `task` and `workflow`; anything else exits 2 from argparse
-        with the choices-error on stderr."""
+        """argparse rejects every --kind but `task`: kind=workflow went
+        with the compiler (ADR 0014), and the help says where it lives
+        on."""
         prd = tmp_path / "b.md"
         prd.write_text("# T\nb\n")
         with pytest.raises(SystemExit) as exc:
             main([
                 "--journal-dir", str(journal_dir),
                 "new", "--prd", str(prd), "--persona", "P",
-                "--kind", "lab-notebook",
+                "--kind", kind,
             ])
         assert exc.value.code == 2
+        assert "invalid choice" in capsys.readouterr().err
+
+    def test_kind_task_still_accepted(self, tmp_path, journal_dir):
+        """Skills and scripts pass --kind task; it stays valid."""
+        prd = tmp_path / "b.md"
+        prd.write_text("# T\nb\n")
+        assert main([
+            "--journal-dir", str(journal_dir), "new", "--kind", "task",
+            "--prd", str(prd), "--persona", "P",
+        ]) == 0
 
     def test_explicit_title_propagates(
         self, tmp_path, journal_dir, capsys,
@@ -241,18 +208,21 @@ class TestCmdNew:
         assert rc == 2
         assert "persona" in capsys.readouterr().err.lower()
 
-    def test_task_mode_rejects_workflow_only_flags(
-        self, tmp_path, journal_dir, capsys,
+    @pytest.mark.parametrize("flag", [
+        "--playbook", "--task-brief", "--brief-file", "--captain", "--team",
+    ])
+    def test_workflow_flags_are_gone(
+        self, tmp_path, journal_dir, capsys, flag,
     ):
         prd = tmp_path / "b.md"
         prd.write_text("# T\nb\n")
-        rc = main([
-            "--journal-dir", str(journal_dir),
-            "new", "--prd", str(prd), "--persona", "P",
-            "--playbook", "default",
-        ])
-        assert rc == 2
-        assert "workflow-only" in capsys.readouterr().err
+        with pytest.raises(SystemExit) as exc:
+            main([
+                "--journal-dir", str(journal_dir),
+                "new", "--prd", str(prd), "--persona", "P", flag, "x",
+            ])
+        assert exc.value.code == 2
+        assert "unrecognized arguments" in capsys.readouterr().err
 
     def test_task_mode_requires_prd(self, journal_dir, capsys):
         rc = main([
@@ -443,273 +413,6 @@ class TestCmdNew:
 
 
 # ---------------------------------------------------------------------------
-# new --kind workflow
-# ---------------------------------------------------------------------------
-
-class TestCmdNewWorkflow:
-    """Workflow-mode scaffolder tests. We import the helper that builds a
-    team root + persona prompts from test_workflow_scaffold to stay
-    consistent with the rest of Phase 1.5."""
-
-    @pytest.fixture
-    def team_root(self, tmp_path, monkeypatch):
-        from tests.journal.test_workflow_scaffold import _make_team
-        root = _make_team(tmp_path)
-        monkeypatch.chdir(root)
-        # Drop the playbook in the canonical location.
-        (root / "workflow").mkdir()
-        (root / "workflow" / "default.md").write_text(
-            "# default\n\nAnzai drafts. Akagi reviews. Ayako reviews.\n",
-        )
-        return root
-
-    def test_workflow_happy_path_inline_brief(
-        self, team_root, journal_dir, capsys,
-    ):
-        rc = main([
-            "--journal-dir", str(journal_dir),
-            "new", "--kind", "workflow",
-            "--playbook", "default",
-            "--task-brief", "Inline brief body.",
-        ])
-        assert rc == 0
-        out = capsys.readouterr().out
-        assert "Scaffolded:" in out
-        assert "kind:         workflow" in out
-        assert "captain:      (none)" in out
-        # task_dir landed
-        paths = JournalPaths(root=journal_dir)
-        assert paths.list_active_ids()
-
-    def test_workflow_uses_playbook_default_captain_when_omitted(
-        self, team_root, journal_dir, capsys,
-    ):
-        """If the playbook has `default_captain:` in an HTML-comment
-        YAML block and the CLI omits --captain, the playbook default
-        wins."""
-        (team_root / "workflow" / "default.md").write_text(
-            "# default\n\n"
-            "<!--\n"
-            "default_captain: Mitsui\n"
-            "-->\n\n"
-            "Anzai drafts. Akagi reviews. Ayako reviews.\n",
-        )
-        rc = main([
-            "--journal-dir", str(journal_dir),
-            "new", "--kind", "workflow",
-            "--playbook", "default",
-            "--task-brief", "B",
-        ])
-        assert rc == 0, capsys.readouterr().err
-        assert "captain:      Mitsui" in capsys.readouterr().out
-
-    def test_workflow_explicit_captain_overrides_playbook_default(
-        self, team_root, journal_dir, capsys,
-    ):
-        """An explicit --captain wins over playbook default_captain."""
-        (team_root / "workflow" / "default.md").write_text(
-            "<!--\ndefault_captain: Mitsui\n-->\n\n"
-            "Anzai drafts. Akagi reviews. Ayako reviews.\n",
-        )
-        rc = main([
-            "--journal-dir", str(journal_dir),
-            "new", "--kind", "workflow",
-            "--playbook", "default",
-            "--task-brief", "B",
-            "--captain", "Akagi",
-        ])
-        assert rc == 0
-        assert "captain:      Akagi" in capsys.readouterr().out
-
-    def test_workflow_playbook_default_captain_resolves_alias(
-        self, team_root, journal_dir, capsys,
-    ):
-        """If the playbook says `default_captain: Mumu` and Mumu
-        aliases Kogure, the scaffolded task carries Kogure."""
-        # Set up Kogure with Mumu alias on the team.
-        (team_root / "configs" / "personas.yaml").write_text(
-            "personas:\n"
-            "  - name: Anzai\n"
-            "  - name: Akagi\n"
-            "  - name: Ayako\n"
-            "  - name: Mitsui\n"
-            "  - name: Kogure\n"
-            "    aliases: [Mumu]\n"
-        )
-        (team_root / "personas" / "Kogure").mkdir(parents=True)
-        (team_root / "personas" / "Kogure" / "prompt.md").write_text("hi\n")
-        (team_root / "workflow" / "default.md").write_text(
-            "<!--\ndefault_captain: Mumu\n-->\n\n"
-            "Anzai drafts. Akagi reviews. Ayako reviews.\n",
-        )
-        rc = main([
-            "--journal-dir", str(journal_dir),
-            "new", "--kind", "workflow",
-            "--playbook", "default",
-            "--task-brief", "B",
-        ])
-        assert rc == 0, capsys.readouterr().err
-        assert "captain:      Kogure" in capsys.readouterr().out
-
-    def test_workflow_brief_file(
-        self, tmp_path, team_root, journal_dir, capsys,
-    ):
-        bf = tmp_path / "brief.md"
-        bf.write_text("# Title\nFrom file.\n")
-        rc = main([
-            "--journal-dir", str(journal_dir),
-            "new", "--kind", "workflow",
-            "--playbook", "default",
-            "--brief-file", str(bf),
-            "--captain", "Mitsui",
-        ])
-        assert rc == 0
-        assert "captain:      Mitsui" in capsys.readouterr().out
-
-    def test_workflow_rejects_prd(self, journal_dir, capsys):
-        rc = main([
-            "--journal-dir", str(journal_dir),
-            "new", "--kind", "workflow",
-            "--prd", "/some/prd.md",
-        ])
-        assert rc == 2
-        assert "--prd is task-only" in capsys.readouterr().err
-
-    def test_workflow_requires_playbook(self, journal_dir, capsys):
-        rc = main([
-            "--journal-dir", str(journal_dir),
-            "new", "--kind", "workflow",
-            "--task-brief", "B",
-        ])
-        assert rc == 2
-        assert "--playbook is required" in capsys.readouterr().err
-
-    def test_workflow_brief_mutually_exclusive(
-        self, tmp_path, journal_dir, capsys,
-    ):
-        bf = tmp_path / "b.md"
-        bf.write_text("x")
-        rc = main([
-            "--journal-dir", str(journal_dir),
-            "new", "--kind", "workflow",
-            "--playbook", "default",
-            "--task-brief", "B", "--brief-file", str(bf),
-        ])
-        assert rc == 2
-        assert "mutually exclusive" in capsys.readouterr().err
-
-    def test_workflow_brief_required(self, journal_dir, capsys):
-        rc = main([
-            "--journal-dir", str(journal_dir),
-            "new", "--kind", "workflow",
-            "--playbook", "default",
-        ])
-        assert rc == 2
-        assert "--task-brief or --brief-file is required" in \
-            capsys.readouterr().err
-
-    def test_workflow_rejects_persona(self, journal_dir, capsys):
-        rc = main([
-            "--journal-dir", str(journal_dir),
-            "new", "--kind", "workflow",
-            "--playbook", "default", "--task-brief", "B",
-            "--persona", "P",
-        ])
-        assert rc == 2
-        assert "--persona is task-only" in capsys.readouterr().err
-
-    def test_workflow_brief_file_not_found(
-        self, journal_dir, team_root, capsys,
-    ):
-        rc = main([
-            "--journal-dir", str(journal_dir),
-            "new", "--kind", "workflow",
-            "--playbook", "default",
-            "--brief-file", "/no/such/file.md",
-        ])
-        assert rc == 2
-        assert "brief file not found" in capsys.readouterr().err
-
-    def test_workflow_playbook_not_found(
-        self, journal_dir, team_root, capsys,
-    ):
-        rc = main([
-            "--journal-dir", str(journal_dir),
-            "new", "--kind", "workflow",
-            "--playbook", "no-such-playbook",
-            "--task-brief", "B",
-        ])
-        assert rc == 2
-        assert "playbook no-such-playbook.md not found" in \
-            capsys.readouterr().err
-
-    def test_workflow_missing_persona_returns_2(
-        self, tmp_path, monkeypatch, journal_dir, capsys,
-    ):
-        """If the team is missing one of the compile personas, the pre-flight
-        in new_workflow_task raises MissingPersonaError which the CLI
-        catches separately for a clean exit 2."""
-        from tests.journal.test_workflow_scaffold import _make_team
-        from tigerharness.journal.scaffold import COMPILE_PERSONAS
-        partial = list(COMPILE_PERSONAS)
-        partial.remove("Akagi")
-        root = _make_team(tmp_path, personas=partial)
-        monkeypatch.chdir(root)
-        (root / "workflow").mkdir()
-        (root / "workflow" / "default.md").write_text(
-            "# default\nAnzai drafts.\n",
-        )
-        rc = main([
-            "--journal-dir", str(journal_dir),
-            "new", "--kind", "workflow",
-            "--playbook", "default", "--task-brief", "B",
-        ])
-        assert rc == 2
-        err = capsys.readouterr().err
-        assert "missing" in err.lower() and "Akagi" in err
-
-    def test_workflow_scaffold_error_returns_2(
-        self, team_root, journal_dir, capsys,
-    ):
-        """A blank --captain (whitespace-only) -> Status.new_workflow
-        rejects via JournalModelError, which the CLI surfaces."""
-        rc = main([
-            "--journal-dir", str(journal_dir),
-            "new", "--kind", "workflow",
-            "--playbook", "default", "--task-brief", "B",
-            "--captain", "   ",
-        ])
-        assert rc == 2
-        assert "captain" in capsys.readouterr().err.lower()
-
-    def test_workflow_max_sessions_default_is_10(
-        self, team_root, journal_dir, capsys,
-    ):
-        """--max-sessions left at the task default of 5 is treated as
-        'unset' and bumped to 10 for workflow mode."""
-        rc = main([
-            "--journal-dir", str(journal_dir),
-            "new", "--kind", "workflow",
-            "--playbook", "default", "--task-brief", "B",
-        ])
-        assert rc == 0
-        out = capsys.readouterr().out
-        assert "max_sessions: 10" in out
-
-    def test_workflow_max_sessions_explicit_passes_through(
-        self, team_root, journal_dir, capsys,
-    ):
-        rc = main([
-            "--journal-dir", str(journal_dir),
-            "new", "--kind", "workflow",
-            "--playbook", "default", "--task-brief", "B",
-            "--max-sessions", "7",
-        ])
-        assert rc == 0
-        assert "max_sessions: 7" in capsys.readouterr().out
-
-
-# ---------------------------------------------------------------------------
 # list
 # ---------------------------------------------------------------------------
 
@@ -753,72 +456,51 @@ class TestCmdList:
         # Task kind shown in its own column.
         assert "task" in out
 
-    def test_renders_workflow_row(self, journal_dir, capsys):
-        """Workflow row shows kind=workflow, compile phase appended to
-        STATE, and (none) when captain is omitted."""
-        from tigerharness.journal.models import CompilePhase
+    def test_retired_workflow_row_and_note(self, journal_dir, capsys):
+        """An old kind=workflow task still lists (kind column, (none)
+        for a null captain), and a note says this version cannot run it
+        and how to finish or close it."""
         paths = JournalPaths(root=journal_dir)
-        paths.ensure()
-        (paths.active / "20260602-w-33333333").mkdir(exist_ok=True)
-        s = Status(
-            id="20260602-w-33333333",
-            title="WF",
-            kind="workflow",
-            persona=None,
-            state=State.PENDING,
-            sessions=0,
-            max_sessions=10,
-            created_at="2026-06-02T08:00:00Z",
-            updated_at="2026-06-02T08:00:00Z",
-            next_action="",
-            session_ref=None,
-            compile_pending=True,
-            compile_phase=CompilePhase.DRAFTING,
-            playbook_name="default",
-        )
-        paths.status_json("20260602-w-33333333").write_text(s.to_json())
+        _seed_workflow(paths, "20260602-w-33333333", persona=None,
+                       compile_phase="drafting", compile_pending=True)
+        _seed(paths, "20260602-a-11111111")
         rc = main(["--journal-dir", str(journal_dir), "list"])
         assert rc == 0
         out = capsys.readouterr().out
         assert "20260602-w-33333333" in out
         assert "workflow" in out
-        assert "pending/drafting" in out
         assert "(none)" in out
+        assert "drafting" not in out  # compile phase is no longer shown
+        assert "Retired (kind=workflow; this version cannot run them): 1" in out
+        assert "tigerharness 0.6.2" in out
+        assert "journal abort <id>" in out
 
-    def test_json_renders_workflow_compile_fields(
-        self, journal_dir, capsys,
-    ):
-        from tigerharness.journal.models import CompilePhase
+    def test_done_workflow_gets_no_retired_note(self, journal_dir, capsys):
+        """A DONE workflow still in active/ (sweep archives it next) is
+        listed but not counted as needing a way out."""
         paths = JournalPaths(root=journal_dir)
-        paths.ensure()
-        (paths.active / "20260602-w-44444444").mkdir(exist_ok=True)
-        s = Status(
-            id="20260602-w-44444444",
-            title="WF",
-            kind="workflow",
-            persona="Mitsui",
-            state=State.PENDING,
-            sessions=0,
-            max_sessions=10,
-            created_at="2026-06-02T08:00:00Z",
-            updated_at="2026-06-02T08:00:00Z",
-            next_action="",
-            session_ref=None,
-            compile_pending=True,
-            compile_phase=CompilePhase.PENDING,
-            playbook_name="default",
-        )
-        paths.status_json("20260602-w-44444444").write_text(s.to_json())
+        _seed_workflow(paths, "20260602-w-33333333", state="done")
+        rc = main(["--journal-dir", str(journal_dir), "list"])
+        assert rc == 0
+        out = capsys.readouterr().out
+        assert "20260602-w-33333333" in out
+        assert "Retired" not in out
+
+    def test_json_drops_legacy_compile_fields(self, journal_dir, capsys):
+        """JSON rows are Status.to_dict(): legacy compile keys are read
+        and dropped, never echoed."""
+        paths = JournalPaths(root=journal_dir)
+        _seed_workflow(paths, "20260602-w-44444444", compile_pending=True,
+                       compile_phase="pending")
         rc = main([
             "--journal-dir", str(journal_dir),
             "list", "--format", "json",
         ])
         assert rc == 0
-        payload = json.loads(capsys.readouterr().out)
-        row = payload["active"][0]
+        row = json.loads(capsys.readouterr().out)["active"][0]
         assert row["kind"] == "workflow"
-        assert row["compile_pending"] is True
-        assert row["compile_phase"] == "pending"
+        for key in ("compile_pending", "compile_phase", "playbook_name"):
+            assert key not in row
 
     def test_renders_json(self, journal_dir, capsys):
         paths = JournalPaths(root=journal_dir)
@@ -833,11 +515,7 @@ class TestCmdList:
         row = payload["active"][0]
         assert row["id"] == "20260602-a-11111111"
         assert payload["malformed"] == []
-        # Phase 1.5 contract: kind=task JSON must NOT carry the
-        # workflow-only compile fields, so the row round-trips through
-        # Status.from_dict (which rejects compile_pending on task).
-        assert "compile_pending" not in row
-        assert "compile_phase" not in row
+        assert Status.from_dict(row).id == "20260602-a-11111111"
 
     def test_malformed_surfaced(self, journal_dir, capsys):
         paths = JournalPaths(root=journal_dir).ensure()
@@ -867,45 +545,23 @@ class TestCmdStatus:
         assert rc == 0
         payload = json.loads(capsys.readouterr().out)
         assert payload["id"] == "20260602-a-11111111"
-        # Task statuses must not leak workflow-only compile fields.
-        assert "compile_pending" not in payload
-        assert "compile_phase" not in payload
 
-    def test_json_round_trip_workflow(self, journal_dir, capsys):
-        """`journal status` output for a kind=workflow task must be
-        consumable by `Status.from_json` -- i.e. must carry both
-        compile_pending and compile_phase, and must NOT omit them."""
-        from tigerharness.journal.models import CompilePhase, Status
+    def test_retired_workflow_status_round_trips(self, journal_dir, capsys):
+        """`journal status` on an old kind=workflow task prints a JSON
+        that parses back into the same Status, legacy keys dropped."""
         paths = JournalPaths(root=journal_dir)
-        paths.ensure()
-        (paths.active / "20260602-w-55555555").mkdir(exist_ok=True)
-        s = Status(
-            id="20260602-w-55555555",
-            title="WF",
-            kind="workflow",
-            persona="Mitsui",
-            state=State.PENDING,
-            sessions=0,
-            max_sessions=10,
-            created_at="2026-06-02T08:00:00Z",
-            updated_at="2026-06-02T08:00:00Z",
-            next_action="",
-            session_ref=None,
-            compile_pending=True,
-            compile_phase=CompilePhase.PENDING,
-            playbook_name="default",
-        )
-        paths.status_json("20260602-w-55555555").write_text(s.to_json())
+        _seed_workflow(paths, "20260602-w-55555555", compile_pending=True,
+                       compile_phase="pending")
         rc = main([
             "--journal-dir", str(journal_dir),
             "status", "20260602-w-55555555",
         ])
         assert rc == 0
-        # Round-trip: the printed JSON parses back into an identical Status.
-        round_tripped = Status.from_json(capsys.readouterr().out)
+        out = capsys.readouterr().out
+        assert "compile_phase" not in out
+        round_tripped = Status.from_json(out)
         assert round_tripped.kind == "workflow"
-        assert round_tripped.compile_pending is True
-        assert round_tripped.compile_phase == CompilePhase.PENDING
+        assert round_tripped.retired
 
     def test_unknown_task_returns_1(self, journal_dir, capsys):
         # Ensure structure exists so missing-id is what we test, not
@@ -986,6 +642,33 @@ class TestCmdSweep:
         assert rc == 0
         out = capsys.readouterr().out
         assert "Busy" in out and "b1" in out
+
+    def test_retired_workflows_listed_apart_never_actionable(
+        self, journal_dir, capsys,
+    ):
+        """Old kind=workflow tasks -- busy, idle or parked -- go in their
+        own section with the way out, and never into actionable/busy."""
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "p1", state=State.PENDING)
+        _seed_workflow(paths, "wf-busy", state="in_progress",
+                       session_ref="held", updated_at="2999-01-01T00:00:00Z")
+        _seed_workflow(paths, "wf-parked", tray="needs_input",
+                       state="needs_input")
+        rc = main(["--journal-dir", str(journal_dir), "sweep"])
+        assert rc == 0
+        out = capsys.readouterr().out
+        assert "2 retired" in out
+        assert "Retired (kind=workflow; never picked" in out
+        assert "wf-busy  [in_progress]  Old workflow" in out
+        assert "wf-parked  [needs_input]  Old workflow" in out
+        assert "Busy" not in out
+        rc = main(["--journal-dir", str(journal_dir), "sweep",
+                   "--format", "json"])
+        assert rc == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert sorted(payload["retired"]) == ["wf-busy", "wf-parked"]
+        assert payload["actionable"] == ["p1"]
+        assert payload["in_progress_busy"] == []
 
     def test_bad_env_stuck_timeout_returns_2(
         self, journal_dir, capsys, monkeypatch,
@@ -1163,29 +846,43 @@ class TestCmdClaimRelease:
         s = Status.from_json(paths.status_json("t1").read_text())
         assert s.state is State.DONE  # not resurrected
 
-    def test_claim_then_release_workflow_preserves_compile_state(self, journal_dir):
-        # claim does the workflow pickup (in_progress + attach + sessions),
-        # leaving compile_pending intact; release detaches without touching it.
+    def test_claim_refuses_retired_workflow(self, journal_dir, capsys):
+        """claim refuses an old kind=workflow task, names the release
+        that can still run it and the abort that closes it, and writes
+        nothing -- the status bytes stay identical."""
         paths = JournalPaths(root=journal_dir)
-        paths.ensure()
-        (paths.active / "wf1").mkdir()
-        st = Status.new_workflow(id="wf1", title="W", playbook_name="default")
-        paths.status_json("wf1").write_text(st.to_json())
+        sj = _seed_workflow(paths, "wf1")
+        before = sj.read_bytes()
+        rc = main(["--journal-dir", str(journal_dir), "claim", "wf1",
+                   "--driver", "Anzai"])
+        assert rc == 1
+        err = capsys.readouterr().err
+        assert "kind=workflow" in err
+        assert "tigerharness==0.6.2" in err
+        assert "journal abort wf1" in err
+        assert sj.read_bytes() == before
+        assert worklog.list_entries(paths, "wf1") == []
 
-        assert main(["--journal-dir", str(journal_dir), "claim", "wf1"]) == 0
-        s = Status.from_json(paths.status_json("wf1").read_text())
-        assert s.state is State.IN_PROGRESS
-        assert s.session_ref is not None      # attached
-        assert s.sessions == 1                # bumped
-        assert s.compile_pending is True      # compile state untouched
-        assert s.kind == "workflow"
-
-        assert main(["--journal-dir", str(journal_dir), "release", "wf1",
-                     "--next-action", "resume compile"]) == 0
-        s = Status.from_json(paths.status_json("wf1").read_text())
-        assert s.session_ref is None          # detached -> idle/resumable
-        assert s.state is State.IN_PROGRESS
-        assert s.compile_pending is True      # still mid-compile
+    @pytest.mark.parametrize("argv", [
+        ["release", "wf1", "--state", "blocked", "--next-action", "stuck"],
+        ["release", "wf1", "--state", "done", "--driver", "Anzai"],
+        ["release", "wf1"],
+    ])
+    def test_release_refuses_a_retired_workflow(self, journal_dir, capsys,
+                                                argv):
+        """release would rewrite the status and drop the compile keys
+        0.6.2 needs to load it -- closing the way to finish it -- so it
+        refuses, bytes untouched, no worklog entry."""
+        paths = JournalPaths(root=journal_dir)
+        sj = _seed_workflow(paths, "wf1", state="in_progress", sessions=1,
+                            session_ref="old-holder")
+        before = sj.read_bytes()
+        assert main(["--journal-dir", str(journal_dir), *argv]) == 1
+        err = capsys.readouterr().err
+        assert "refusing to release" in err
+        assert "journal abort wf1" in err
+        assert sj.read_bytes() == before
+        assert worklog.list_entries(paths, "wf1") == []
 
     def test_claim_unknown_task_errors(self, journal_dir, capsys):
         rc = main(["--journal-dir", str(journal_dir), "claim", "nope"])
@@ -1486,19 +1183,6 @@ class TestClaimDriverWorklog:
         [e] = worklog.list_entries(paths, "t1")
         assert e.reason == "rescue"
 
-    def test_workflow_claim_records_driver_entry(self, journal_dir):
-        paths = JournalPaths(root=journal_dir)
-        paths.ensure()
-        (paths.active / "wf1").mkdir()
-        st = Status.new_workflow(id="wf1", title="W", playbook_name="default")
-        paths.status_json("wf1").write_text(st.to_json())
-        rc = main(["--journal-dir", str(journal_dir), "claim", "wf1",
-                   "--driver", "Anzai"])
-        assert rc == 0
-        [e] = worklog.list_entries(paths, "wf1")
-        assert e.kind == "workflow"
-        assert e.reason == "new"
-
     def test_worklog_write_failure_is_warned_not_fatal(
         self, journal_dir, capsys, monkeypatch,
     ):
@@ -1725,21 +1409,6 @@ class TestReleaseTaskCompletionGate:
         assert s.state is State.DONE
         assert worklog.list_entries(paths, "t1") == []
 
-    def test_workflow_done_not_gated_by_output(self, journal_dir):
-        # The kind=task --output gate must NOT fire for workflows (their
-        # per-step notes come from step-done). A workflow done is instead
-        # gated on the walk having reached __done__ (Phase 1c) -- so seed
-        # a completed walk and confirm done succeeds with no --output.
-        from tigerharness.journal import walk
-        paths = JournalPaths(root=journal_dir)
-        _seed_workflow_graph(paths, "wf1", _linear_steps(), "plan")
-        walk.write(paths, walk.WalkState(task_id="wf1", current="__done__"))
-        rc = main(["--journal-dir", str(journal_dir), "release", "wf1",
-                   "--state", "done", "--driver", "Anzai"])
-        assert rc == 0
-        s = Status.from_json(paths.status_json("wf1").read_text())
-        assert s.state is State.DONE
-
     def test_full_drive_cycle_two_entries(self, journal_dir, tmp_path):
         # claim (driver trace) + release done (assignee work note) leave
         # two correctly-attributed entries for the one task.
@@ -1758,429 +1427,332 @@ class TestReleaseTaskCompletionGate:
 
 
 # ---------------------------------------------------------------------------
-# Phase 1c: step-done graph-walk gate
+# step-done: one step's note, filed in a persona's memory (ADR 0014 shape)
 # ---------------------------------------------------------------------------
 
+_STEP_ROSTER = """\
+default_persona: Ayako
+personas:
+  - name: Ayako
+  - name: Akagi
+    aliases: [Gori]
+"""
+
+
 class TestStepDone:
-    """``journal step-done`` writes the acting persona's worklog entry
-    (attributed from the compiled step file) and advances the walk cursor
-    in-order. The per-step counterpart to the kind=task release gate."""
+    """``journal step-done --task ID --step NAME --output FILE
+    [--persona P] [--verdict pass|fail|n/a]`` writes one worklog entry
+    and one progress.md line on a claimed kind=task, and nothing else."""
 
-    def _run(self, journal_dir, task, step, verdict, output, **extra):
-        argv = ["--journal-dir", str(journal_dir), "step-done",
-                "--task", task, "--step", step, "--verdict", verdict,
-                "--output", output]
-        for k, v in extra.items():
-            argv += [f"--{k.replace('_', '-')}", v]
-        return main(argv)
+    @pytest.fixture
+    def team(self, tmp_path):
+        """A team folder whose journal/ is the journal under test, so
+        --persona resolves against its roster."""
+        team = tmp_path / "team"
+        (team / "configs").mkdir(parents=True)
+        (team / "configs" / "personas.yaml").write_text(_STEP_ROSTER)
+        return team
 
-    def test_writes_persona_entry_and_advances(self, journal_dir, tmp_path):
-        from tigerharness.journal import walk
+    def _claimed(self, journal_dir, task_id="t1", persona="Ayako"):
         paths = JournalPaths(root=journal_dir)
-        _seed_workflow_graph(paths, "wf1", _linear_steps(), "plan")
-        rc = self._run(journal_dir, "wf1", "plan", "APPROVE",
-                       _note(tmp_path))
-        assert rc == 0
-        [e] = worklog.list_entries(paths, "wf1")
-        assert e.persona == "Akagi"          # from the step file, not a flag
-        assert e.role == "planner"
-        assert e.step == "plan"
-        assert e.kind == "workflow"
-        assert e.verdict == "APPROVE"
+        _seed(paths, task_id, state=State.IN_PROGRESS, sessions=1,
+              persona=persona, session_ref="me")
+        return paths
+
+    def _run(self, journal_dir, output, *extra, task="t1", step="review"):
+        return main(["--journal-dir", str(journal_dir), "step-done",
+                     "--task", task, "--step", step, "--output", output,
+                     *extra])
+
+    def test_default_persona_is_the_assignee(self, journal_dir, tmp_path,
+                                             capsys):
+        paths = self._claimed(journal_dir)
+        before = paths.status_json("t1").read_bytes()
+        assert self._run(journal_dir, _note(tmp_path)) == 0
+        [e] = worklog.list_entries(paths, "t1")
+        assert (e.persona, e.step, e.kind) == ("Ayako", "review", "task")
+        assert e.objective == "Task t1"
+        assert e.verdict is None
+        assert e.ended_at
         assert "Did the step" in e.body
-        # cursor moved to the on_approve target
-        assert walk.read(paths, "wf1").current == "build"
+        # No state, no heartbeat, no hand-off: status.json is untouched.
+        assert paths.status_json("t1").read_bytes() == before
+        progress = paths.progress_md("t1").read_text()
+        assert progress.count("\n") == 1
+        assert "step-done `review` by Ayako: worklog/0001-ayako-review.md" \
+            in progress
+        out = capsys.readouterr().out
+        assert "step-done: review by Ayako" in out
+        assert "0001-ayako-review.md" in out
 
-    def test_reads_a_body_carrying_step_file(self, journal_dir, tmp_path):
-        """The shape land-compile writes for every task compiled since
-        step files gained bodies. The gate takes persona/role from
-        between the first two delimiters, so instruction text below them
-        -- which may itself contain a bare ``---`` line -- must not
-        disturb the read or leak into the worklog attribution."""
-        from tigerharness.journal import walk
-        paths = JournalPaths(root=journal_dir)
-        steps = _linear_steps()
-        for sf in steps:
-            sf.body = (
-                f"Instructions for {sf.id}.\n\n"
-                "A second paragraph, and a bare delimiter below.\n"
-                "---\n"
-                "persona: NotThisOne\n"
-            )
-        _seed_workflow_graph(paths, "wf1", steps, "plan")
-        rc = self._run(journal_dir, "wf1", "plan", "APPROVE",
-                       _note(tmp_path))
+    def test_persona_alias_is_canonicalized(self, team, tmp_path, capsys):
+        journal_dir = team / "journal"
+        paths = self._claimed(journal_dir)
+        rc = self._run(journal_dir, _note(tmp_path), "--persona", " gori ",
+                       "--verdict", "pass", "--format", "json")
         assert rc == 0
-        [e] = worklog.list_entries(paths, "wf1")
-        assert e.persona == "Akagi"      # the frontmatter, not the body
-        assert e.role == "planner"
-        assert walk.read(paths, "wf1").current == "build"
+        data = json.loads(capsys.readouterr().out)
+        assert data["persona"] == "Akagi"
+        assert data["verdict"] == "pass"
+        assert data["step"] == "review"
+        assert data["task_id"] == "t1"
+        assert data["worklog_seq"] == 1
+        assert data["worklog_path"].endswith("0001-akagi-review.md")
+        [e] = worklog.list_entries(paths, "t1")
+        assert (e.persona, e.verdict) == ("Akagi", "pass")
+        assert "(pass) by Akagi" in paths.progress_md("t1").read_text()
 
-    def test_advancing_the_walk_refreshes_the_heartbeat(
-        self, journal_dir, tmp_path,
-    ):
-        """Regression for the false-crash incident: the walk cursor lives
-        in walk.json, so a long workflow used to leave status.updated_at
-        frozen at the last claim. Past the stuck timeout the sweep called
-        a healthy task crashed and autodrive fired a rescue drive on top
-        of the live session -- every interval, until the box OOM'd.
-        Advancing the walk IS progress and must stamp the heartbeat."""
-        paths = JournalPaths(root=journal_dir)
-        _seed_workflow_graph(paths, "wf1", _linear_steps(), "plan")
-        stale = "2026-01-01T00:00:00Z"
-        st = Status.from_json(paths.status_json("wf1").read_text())
-        st.updated_at = stale
-        paths.status_json("wf1").write_text(st.to_json())
-        assert self._run(journal_dir, "wf1", "plan", "APPROVE",
-                         _note(tmp_path)) == 0
-        after = Status.from_json(paths.status_json("wf1").read_text())
-        assert after.updated_at > stale
-        # Only the heartbeat moved -- step-done must not disturb the rest.
-        assert after.state is st.state
-        assert after.session_ref == st.session_ref
-        assert after.sessions == st.sessions
+    def test_unknown_persona_is_refused(self, team, tmp_path, capsys):
+        journal_dir = team / "journal"
+        paths = self._claimed(journal_dir)
+        rc = self._run(journal_dir, _note(tmp_path), "--persona", "Mitsui")
+        assert rc == 2
+        err = capsys.readouterr().err
+        assert "'Mitsui' is not on the roster" in err
+        assert "personas.yaml" in err
+        assert worklog.list_entries(paths, "t1") == []
 
-    def test_heartbeat_refresh_failure_is_logged_not_fatal(
-        self, journal_dir, tmp_path, monkeypatch, caplog,
-    ):
-        """The step is already recorded by the time the refresh runs, so a
-        write failure must not fail the command -- a non-zero exit would
-        invite a retry that duplicates the worklog entry. Loud warning
-        instead: a silent miss re-opens the false-crash bug."""
-        from tigerharness.journal import cli as journal_cli
-        from tigerharness.journal import walk
-        paths = JournalPaths(root=journal_dir)
-        _seed_workflow_graph(paths, "wf1", _linear_steps(), "plan")
-        monkeypatch.setattr(
-            journal_cli, "_write_status_atomic",
-            lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")),
-        )
-        with caplog.at_level(logging.WARNING):
-            rc = self._run(journal_dir, "wf1", "plan", "APPROVE",
-                           _note(tmp_path))
-        assert rc == 0
-        assert walk.read(paths, "wf1").current == "build"
-        assert len(worklog.list_entries(paths, "wf1")) == 1
-        assert "heartbeat refresh failed" in caplog.text
-        assert "disk full" in caplog.text
+    @pytest.mark.parametrize("blank", ["", "  "])
+    def test_blank_persona_is_refused(self, journal_dir, tmp_path, capsys,
+                                      blank):
+        paths = self._claimed(journal_dir)
+        rc = self._run(journal_dir, _note(tmp_path), "--persona", blank)
+        assert rc == 2
+        assert "--persona cannot be blank" in capsys.readouterr().err
+        assert worklog.list_entries(paths, "t1") == []
 
-    def test_json_output(self, journal_dir, tmp_path, capsys):
-        paths = JournalPaths(root=journal_dir)
-        _seed_workflow_graph(paths, "wf1", _linear_steps(), "plan")
-        rc = self._run(journal_dir, "wf1", "plan", "APPROVE",
-                       _note(tmp_path), format="json")
-        assert rc == 0
-        payload = json.loads(capsys.readouterr().out)
-        assert payload["next"] == "build"
-        assert payload["terminal"] is False
-        assert payload["persona"] == "Akagi"
-        assert payload["worklog_seq"] == 1
+    def test_no_team_root_takes_the_name_as_given(self, journal_dir,
+                                                  tmp_path):
+        paths = self._claimed(journal_dir)
+        assert self._run(journal_dir, _note(tmp_path),
+                         "--persona", "Rukawa") == 0
+        [e] = worklog.list_entries(paths, "t1")
+        assert e.persona == "Rukawa"
 
-    def test_revise_self_loops_then_approves(self, journal_dir, tmp_path):
-        from tigerharness.journal import walk
-        paths = JournalPaths(root=journal_dir)
-        _seed_workflow_graph(paths, "wf1", _linear_steps(), "plan")
-        assert self._run(journal_dir, "wf1", "plan", "REVISE",
-                         _note(tmp_path, name="r1.md")) == 0
-        # REVISE routes plan -> plan; cursor stays, entry recorded.
-        assert walk.read(paths, "wf1").current == "plan"
-        assert len(worklog.list_entries(paths, "wf1")) == 1
-        assert self._run(journal_dir, "wf1", "plan", "APPROVE",
-                         _note(tmp_path, name="r2.md")) == 0
-        assert walk.read(paths, "wf1").current == "build"
-        assert len(worklog.list_entries(paths, "wf1")) == 2
+    def test_blank_step_is_refused(self, journal_dir, tmp_path, capsys):
+        paths = self._claimed(journal_dir)
+        assert self._run(journal_dir, _note(tmp_path), step="  ") == 2
+        assert "--step cannot be blank" in capsys.readouterr().err
+        assert worklog.list_entries(paths, "t1") == []
 
-    def test_walk_to_done_terminal(self, journal_dir, tmp_path, capsys):
-        from tigerharness.journal import walk
-        paths = JournalPaths(root=journal_dir)
-        _seed_workflow_graph(paths, "wf1", _linear_steps(), "plan")
-        assert self._run(journal_dir, "wf1", "plan", "APPROVE",
-                         _note(tmp_path, name="a.md")) == 0
-        rc = self._run(journal_dir, "wf1", "build", "APPROVE",
-                       _note(tmp_path, name="b.md"))
-        assert rc == 0
-        assert walk.read(paths, "wf1").current == "__done__"
-        assert "walk complete" in capsys.readouterr().out
+    def test_empty_note_is_refused(self, journal_dir, tmp_path, capsys):
+        paths = self._claimed(journal_dir)
+        assert self._run(journal_dir, _note(tmp_path, text=" \n")) == 1
+        assert "is empty" in capsys.readouterr().err
+        assert worklog.list_entries(paths, "t1") == []
+        assert not paths.progress_md("t1").exists()
 
-    def test_block_escalates(self, journal_dir, tmp_path, capsys):
-        from tigerharness.journal import walk
-        paths = JournalPaths(root=journal_dir)
-        _seed_workflow_graph(paths, "wf1", _linear_steps(), "plan")
-        rc = self._run(journal_dir, "wf1", "plan", "BLOCK", _note(tmp_path))
-        assert rc == 0
-        assert walk.read(paths, "wf1").current == "__escalate__"
-        assert "escalated" in capsys.readouterr().out
-
-    def test_out_of_order_refused(self, journal_dir, tmp_path, capsys):
-        paths = JournalPaths(root=journal_dir)
-        _seed_workflow_graph(paths, "wf1", _linear_steps(), "plan")
-        # The walk hasn't started; entrypoint is plan, so build is wrong.
-        rc = self._run(journal_dir, "wf1", "build", "APPROVE",
-                       _note(tmp_path))
-        assert rc == 1
-        assert "out-of-order" in capsys.readouterr().err
-        assert worklog.list_entries(paths, "wf1") == []
-
-    def test_unknown_step_refused(self, journal_dir, tmp_path, capsys):
-        paths = JournalPaths(root=journal_dir)
-        _seed_workflow_graph(paths, "wf1", _linear_steps(), "plan")
-        rc = self._run(journal_dir, "wf1", "ghost", "APPROVE",
-                       _note(tmp_path))
-        assert rc == 1
-        assert "not in the compiled graph" in capsys.readouterr().err
-
-    def test_terminal_walk_refuses_further(
-        self, journal_dir, tmp_path, capsys,
-    ):
-        from tigerharness.journal import walk
-        paths = JournalPaths(root=journal_dir)
-        _seed_workflow_graph(paths, "wf1", _linear_steps(), "plan")
-        walk.write(paths, walk.WalkState(task_id="wf1", current="__done__"))
-        rc = self._run(journal_dir, "wf1", "plan", "APPROVE",
-                       _note(tmp_path))
-        assert rc == 1
-        assert "already terminal" in capsys.readouterr().err
-
-    def test_empty_output_refused(self, journal_dir, tmp_path, capsys):
-        paths = JournalPaths(root=journal_dir)
-        _seed_workflow_graph(paths, "wf1", _linear_steps(), "plan")
-        rc = self._run(journal_dir, "wf1", "plan", "APPROVE",
-                       _note(tmp_path, "   \n"))
-        assert rc == 1
-        assert "empty" in capsys.readouterr().err
-        assert worklog.list_entries(paths, "wf1") == []
-
-    def test_unreadable_output_refused(self, journal_dir, tmp_path, capsys):
-        paths = JournalPaths(root=journal_dir)
-        _seed_workflow_graph(paths, "wf1", _linear_steps(), "plan")
-        rc = self._run(journal_dir, "wf1", "plan", "APPROVE",
-                       str(tmp_path / "nope.md"))
-        assert rc == 1
+    def test_unreadable_note_is_refused(self, journal_dir, tmp_path, capsys):
+        paths = self._claimed(journal_dir)
+        assert self._run(journal_dir, str(tmp_path / "missing.md")) == 1
         assert "cannot read --output" in capsys.readouterr().err
+        assert worklog.list_entries(paths, "t1") == []
 
-    def test_non_workflow_refused(self, journal_dir, tmp_path, capsys):
+    @pytest.mark.parametrize("state", [State.PENDING, State.BLOCKED,
+                                       State.DONE])
+    def test_unclaimed_task_is_refused(self, journal_dir, tmp_path, capsys,
+                                       state):
         paths = JournalPaths(root=journal_dir)
-        _seed(paths, "t1", state=State.IN_PROGRESS)
-        rc = self._run(journal_dir, "t1", "plan", "APPROVE", _note(tmp_path))
-        assert rc == 1
-        assert "workflow-only" in capsys.readouterr().err
+        _seed(paths, "t1", state=state)
+        assert self._run(journal_dir, _note(tmp_path)) == 1
+        assert "Claim it first" in capsys.readouterr().err
+        assert worklog.list_entries(paths, "t1") == []
 
-    def test_not_landed_refused(self, journal_dir, tmp_path, capsys):
-        from tigerharness.journal.models import CompilePhase
-        paths = JournalPaths(root=journal_dir)
-        paths.ensure()
-        (paths.active / "wf1").mkdir()
-        st = Status.new_workflow(id="wf1", title="W", playbook_name="default")
-        st.state = State.IN_PROGRESS
-        st.compile_phase = CompilePhase.DRAFTING
-        paths.status_json("wf1").write_text(st.to_json())
-        rc = self._run(journal_dir, "wf1", "plan", "APPROVE", _note(tmp_path))
+    def test_session_ref_mismatch_is_refused(self, journal_dir, tmp_path,
+                                             capsys):
+        paths = self._claimed(journal_dir)
+        rc = self._run(journal_dir, _note(tmp_path), "--session-ref", "other")
         assert rc == 1
-        assert "compile_phase=drafting" in capsys.readouterr().err
+        assert "does not match the current holder" in capsys.readouterr().err
+        assert worklog.list_entries(paths, "t1") == []
 
-    def test_no_such_task(self, journal_dir, tmp_path, capsys):
-        rc = self._run(journal_dir, "ghost", "plan", "APPROVE",
-                       _note(tmp_path))
-        assert rc == 1
+    def test_session_ref_match_records(self, journal_dir, tmp_path):
+        paths = self._claimed(journal_dir)
+        assert self._run(journal_dir, _note(tmp_path),
+                         "--session-ref", "me") == 0
+        assert len(worklog.list_entries(paths, "t1")) == 1
+
+    def test_unknown_task(self, journal_dir, tmp_path, capsys):
+        JournalPaths(root=journal_dir).ensure()
+        assert self._run(journal_dir, _note(tmp_path), task="nope") == 1
         assert "no task" in capsys.readouterr().err
 
-    def test_session_ref_mismatch_refused(
-        self, journal_dir, tmp_path, capsys,
-    ):
+    def test_retired_workflow_is_refused(self, journal_dir, tmp_path, capsys):
         paths = JournalPaths(root=journal_dir)
-        _seed_workflow_graph(paths, "wf1", _linear_steps(), "plan",
-                             session_ref="real")
-        rc = self._run(journal_dir, "wf1", "plan", "APPROVE",
-                       _note(tmp_path), session_ref="stray")
-        assert rc == 1
-        assert "does not match" in capsys.readouterr().err
+        sj = _seed_workflow(paths, "wf1", state="in_progress", sessions=1,
+                            session_ref="me")
+        before = sj.read_bytes()
+        assert self._run(journal_dir, _note(tmp_path), task="wf1") == 1
+        err = capsys.readouterr().err
+        assert "refusing to record a step" in err
+        assert "tigerharness==0.6.2" in err
+        assert "journal abort wf1" in err
+        assert sj.read_bytes() == before
+        assert not paths.worklog("wf1").exists()
 
-    def test_session_ref_match_allows(self, journal_dir, tmp_path):
-        paths = JournalPaths(root=journal_dir)
-        _seed_workflow_graph(paths, "wf1", _linear_steps(), "plan",
-                             session_ref="real")
-        rc = self._run(journal_dir, "wf1", "plan", "APPROVE",
-                       _note(tmp_path), session_ref="real")
-        assert rc == 0
+    def test_bad_verdict_is_an_argparse_error(self, journal_dir, tmp_path,
+                                              capsys):
+        self._claimed(journal_dir)
+        with pytest.raises(SystemExit) as exc:
+            self._run(journal_dir, _note(tmp_path), "--verdict", "APPROVE")
+        assert exc.value.code == 2
 
-    def test_missing_orchestration_refused(
-        self, journal_dir, tmp_path, capsys,
-    ):
-        from tigerharness.journal.models import CompilePhase
-        paths = JournalPaths(root=journal_dir)
-        paths.ensure()
-        (paths.active / "wf1").mkdir()
-        st = Status.new_workflow(id="wf1", title="W", playbook_name="default")
-        st.state = State.IN_PROGRESS
-        st.compile_pending = False
-        st.compile_phase = CompilePhase.COMPLETE
-        paths.status_json("wf1").write_text(st.to_json())
-        rc = self._run(journal_dir, "wf1", "plan", "APPROVE", _note(tmp_path))
-        assert rc == 1
-        assert "no orchestration.json" in capsys.readouterr().err
+    @pytest.mark.parametrize("flag", ["--driver", "--any-lane"])
+    def test_driver_and_lane_flags_are_gone(self, journal_dir, tmp_path,
+                                            capsys, flag):
+        """The note's owner is --persona (or the assignee); the driving
+        session's identity belongs to claim/release, not here."""
+        self._claimed(journal_dir)
+        with pytest.raises(SystemExit) as exc:
+            self._run(journal_dir, _note(tmp_path), flag, "Anzai")
+        assert exc.value.code == 2
 
-    def test_malformed_orchestration_refused(
-        self, journal_dir, tmp_path, capsys,
-    ):
-        paths = JournalPaths(root=journal_dir)
-        _seed_workflow_graph(paths, "wf1", _linear_steps(), "plan")
-        (paths.active / "wf1" / "orchestration.json").write_text("{bad")
-        rc = self._run(journal_dir, "wf1", "plan", "APPROVE", _note(tmp_path))
-        assert rc == 1
-        assert "cannot read orchestration.json" in capsys.readouterr().err
-
-    def test_invalid_orchestration_shape_refused(
-        self, journal_dir, tmp_path, capsys,
-    ):
-        paths = JournalPaths(root=journal_dir)
-        _seed_workflow_graph(paths, "wf1", _linear_steps(), "plan")
-        # Valid JSON, invalid Orchestration (entrypoint not in steps).
-        (paths.active / "wf1" / "orchestration.json").write_text(
-            json.dumps({"task_id": "wf1", "steps": ["plan"],
-                        "entrypoint": "ghost"})
-        )
-        rc = self._run(journal_dir, "wf1", "plan", "APPROVE", _note(tmp_path))
-        assert rc == 1
-        assert "malformed" in capsys.readouterr().err
-
-    def test_corrupt_walk_json_refused(self, journal_dir, tmp_path, capsys):
-        paths = JournalPaths(root=journal_dir)
-        _seed_workflow_graph(paths, "wf1", _linear_steps(), "plan")
-        paths.walk_json("wf1").write_text("{not json")
-        rc = self._run(journal_dir, "wf1", "plan", "APPROVE", _note(tmp_path))
-        assert rc == 1
-        assert "cannot read walk.json" in capsys.readouterr().err
-
-    def test_step_file_unreadable_refused(
-        self, journal_dir, tmp_path, capsys,
-    ):
-        paths = JournalPaths(root=journal_dir)
-        _seed_workflow_graph(paths, "wf1", _linear_steps(), "plan")
-        (paths.active / "wf1" / "steps" / "plan.md").unlink()
-        rc = self._run(journal_dir, "wf1", "plan", "APPROVE", _note(tmp_path))
-        assert rc == 1
-        assert "cannot read step file" in capsys.readouterr().err
-
-    def test_no_edges_for_step_refused(self, journal_dir, tmp_path, capsys):
-        paths = JournalPaths(root=journal_dir)
-        _seed_workflow_graph(paths, "wf1", _linear_steps(), "plan")
-        # Strip the edges map (valid Orchestration: edges may be a subset
-        # of steps). step-done can then find no route for the step.
-        orch_path = paths.active / "wf1" / "orchestration.json"
-        data = json.loads(orch_path.read_text())
-        data["edges"] = {}
-        orch_path.write_text(json.dumps(data))
-        rc = self._run(journal_dir, "wf1", "plan", "APPROVE", _note(tmp_path))
-        assert rc == 1
-        assert "no edges for step" in capsys.readouterr().err
-
-    def test_worklog_write_failure_does_not_advance(
+    def test_worklog_write_failure_records_nothing(
         self, journal_dir, tmp_path, capsys, monkeypatch,
     ):
-        from tigerharness.journal import walk
-        paths = JournalPaths(root=journal_dir)
-        _seed_workflow_graph(paths, "wf1", _linear_steps(), "plan")
+        paths = self._claimed(journal_dir)
 
         def _boom(*a, **k):
             raise OSError("disk full")
 
         monkeypatch.setattr(worklog, "write_entry", _boom)
-        rc = self._run(journal_dir, "wf1", "plan", "APPROVE", _note(tmp_path))
-        assert rc == 1
-        assert "could not write worklog" in capsys.readouterr().err
-        # Walk not advanced -- no cursor written at all.
-        assert walk.read(paths, "wf1") is None
+        assert self._run(journal_dir, _note(tmp_path)) == 1
+        assert "could not write the worklog entry" in capsys.readouterr().err
+        assert not paths.progress_md("t1").exists()
 
+    def test_progress_append_failure_only_warns(
+        self, journal_dir, tmp_path, capsys,
+    ):
+        """The note is what memory needs; a progress.md that cannot be
+        appended to warns instead of failing (a retry would write the
+        note twice)."""
+        paths = self._claimed(journal_dir)
+        paths.progress_md("t1").mkdir()  # a directory cannot be opened
+        assert self._run(journal_dir, _note(tmp_path)) == 0
+        captured = capsys.readouterr()
+        assert "progress.md line could not be appended" in captured.err
+        assert "step-done: review by Ayako" in captured.out
+        assert len(worklog.list_entries(paths, "t1")) == 1
 
-class TestReleaseWorkflowGate:
-    """Marking a kind=workflow DONE in a drive requires the walk to have
-    reached __done__: every step that ran left its memory via step-done."""
-
-    def test_done_with_complete_walk_allowed(self, journal_dir):
-        from tigerharness.journal import walk
-        paths = JournalPaths(root=journal_dir)
-        _seed_workflow_graph(paths, "wf1", _linear_steps(), "plan")
-        walk.write(paths, walk.WalkState(task_id="wf1", current="__done__"))
-        rc = main(["--journal-dir", str(journal_dir), "release", "wf1",
-                   "--state", "done", "--driver", "Anzai"])
-        assert rc == 0
-        s = Status.from_json(paths.status_json("wf1").read_text())
-        assert s.state is State.DONE
-
-    def test_done_refused_when_walk_incomplete(self, journal_dir, capsys):
-        from tigerharness.journal import walk
-        paths = JournalPaths(root=journal_dir)
-        _seed_workflow_graph(paths, "wf1", _linear_steps(), "plan")
-        walk.write(paths, walk.WalkState(task_id="wf1", current="build"))
-        rc = main(["--journal-dir", str(journal_dir), "release", "wf1",
-                   "--state", "done", "--driver", "Anzai"])
-        assert rc == 1
-        assert "not __done__" in capsys.readouterr().err
-        s = Status.from_json(paths.status_json("wf1").read_text())
-        assert s.state is State.IN_PROGRESS
-
-    def test_done_refused_when_no_walk(self, journal_dir, capsys):
-        paths = JournalPaths(root=journal_dir)
-        _seed_workflow_graph(paths, "wf1", _linear_steps(), "plan")
-        rc = main(["--journal-dir", str(journal_dir), "release", "wf1",
-                   "--state", "done", "--driver", "Anzai"])
-        assert rc == 1
-        assert "no walk state" in capsys.readouterr().err
-
-    def test_done_refused_when_walk_corrupt(self, journal_dir, capsys):
-        paths = JournalPaths(root=journal_dir)
-        _seed_workflow_graph(paths, "wf1", _linear_steps(), "plan")
-        paths.walk_json("wf1").write_text("{bad")
-        rc = main(["--journal-dir", str(journal_dir), "release", "wf1",
-                   "--state", "done", "--driver", "Anzai"])
-        assert rc == 1
-        assert "cannot read walk.json" in capsys.readouterr().err
-
-    def test_blocked_not_gated(self, journal_dir):
-        # Escalation (release --state blocked) needs no walk-complete: the
-        # steps that ran already left their notes via step-done.
-        paths = JournalPaths(root=journal_dir)
-        _seed_workflow_graph(paths, "wf1", _linear_steps(), "plan")
-        rc = main(["--journal-dir", str(journal_dir), "release", "wf1",
-                   "--state", "blocked", "--driver", "Anzai"])
-        assert rc == 0
-        s = Status.from_json(paths.status_json("wf1").read_text())
-        assert s.state is State.BLOCKED
-
-    def test_no_driver_done_not_gated(self, journal_dir):
-        # The plain subscription backend (no --driver) keeps its behaviour:
-        # no walk-complete requirement, no worklog side-effect.
-        paths = JournalPaths(root=journal_dir)
-        _seed_workflow_graph(paths, "wf1", _linear_steps(), "plan")
-        rc = main(["--journal-dir", str(journal_dir), "release", "wf1",
-                   "--state", "done"])
-        assert rc == 0
-        s = Status.from_json(paths.status_json("wf1").read_text())
-        assert s.state is State.DONE
-
-    def test_full_workflow_walk_then_done(self, journal_dir, tmp_path):
-        # End-to-end: claim (driver trace) -> step plan -> step build ->
-        # release done. Memory: 1 driver entry + 2 step entries, each
-        # attributed to the right persona.
-        paths = JournalPaths(root=journal_dir)
-        _seed_workflow_graph(paths, "wf1", _linear_steps(), "plan",
-                             state=State.PENDING, session_ref=None)
-        assert main(["--journal-dir", str(journal_dir), "claim", "wf1",
-                     "--driver", "Anzai"]) == 0
-        assert main(["--journal-dir", str(journal_dir), "step-done",
-                     "--task", "wf1", "--step", "plan", "--verdict",
-                     "APPROVE", "--output", _note(tmp_path, name="p.md")]) == 0
-        assert main(["--journal-dir", str(journal_dir), "step-done",
-                     "--task", "wf1", "--step", "build", "--verdict",
-                     "APPROVE", "--output", _note(tmp_path, name="b.md")]) == 0
-        assert main(["--journal-dir", str(journal_dir), "release", "wf1",
-                     "--state", "done", "--driver", "Anzai"]) == 0
-        entries = worklog.list_entries(paths, "wf1")
-        assert [(e.persona, e.step) for e in entries] == [
-            ("Anzai", "drive"),
-            ("Akagi", "plan"),
-            ("Rukawa", "build"),
+    def test_two_steps_two_entries(self, journal_dir, tmp_path):
+        paths = self._claimed(journal_dir)
+        assert self._run(journal_dir, _note(tmp_path), step="draft") == 0
+        assert self._run(journal_dir, _note(tmp_path), "--verdict", "fail",
+                         step="check") == 0
+        entries = worklog.list_entries(paths, "t1")
+        assert [(e.seq, e.step, e.verdict) for e in entries] == [
+            (1, "draft", None), (2, "check", "fail"),
         ]
+        assert len(paths.progress_md("t1").read_text().splitlines()) == 2
+
+
+# ---------------------------------------------------------------------------
+# abort: close a task without finishing it
+# ---------------------------------------------------------------------------
+
+class TestAbort:
+    def _abort(self, journal_dir, task_id, *extra):
+        return main(["--journal-dir", str(journal_dir), "abort", task_id,
+                     *extra])
+
+    def test_aborts_an_active_task_with_reason(self, journal_dir, capsys):
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t1", state=State.IN_PROGRESS, session_ref="held",
+              sessions=1)
+        (paths.task_dir("t1") / "artifacts").mkdir()
+        (paths.task_dir("t1") / "artifacts" / "x.txt").write_text("keep")
+        assert self._abort(journal_dir, "t1", "--reason", " superseded ") == 0
+        assert "aborted + archived: t1 ->" in capsys.readouterr().out
+        assert not paths.task_dir("t1").exists()
+        done = paths.task_dir("t1", archived=True)
+        assert (done / "artifacts" / "x.txt").read_text() == "keep"
+        s = Status.from_json((done / "status.json").read_text())
+        assert s.state is State.DONE
+        assert s.session_ref is None
+        assert s.next_action == (
+            "Aborted by `tigerharness journal abort` (was state=in_progress, "
+            "kind=task). Reason: superseded"
+        )
+
+    def test_aborts_a_parked_task_without_reason(self, journal_dir):
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t1", state=State.IN_PROGRESS)
+        paths.status_json("t1").write_text(
+            paths.status_json("t1").read_text().replace(
+                '"in_progress"', '"needs_input"'))
+        paths.park("t1")
+        assert self._abort(journal_dir, "t1", "--reason", "  ") == 0
+        assert not paths.needs_input_dir("t1").exists()
+        s = Status.from_json(
+            paths.status_json("t1", archived=True).read_text())
+        assert s.state is State.DONE
+        assert s.next_action.endswith("(was state=needs_input, kind=task).")
+
+    def test_aborts_a_retired_workflow_with_its_legacy_files(
+        self, journal_dir,
+    ):
+        paths = JournalPaths(root=journal_dir)
+        _seed_workflow(paths, "wf1", state="in_progress", sessions=2,
+                       session_ref="old")
+        (paths.task_dir("wf1") / "compile").mkdir()
+        (paths.task_dir("wf1") / "compile" / "graph.json").write_text("{}")
+        assert self._abort(journal_dir, "wf1") == 0
+        done = paths.task_dir("wf1", archived=True)
+        assert (done / "compile" / "graph.json").read_text() == "{}"
+        raw = (done / "status.json").read_text()
+        assert "compile_phase" not in raw
+        assert "kind=workflow" in Status.from_json(raw).next_action
+
+    def test_already_done_is_refused(self, journal_dir, capsys):
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t1", state=State.DONE)
+        before = paths.status_json("t1").read_bytes()
+        assert self._abort(journal_dir, "t1") == 1
+        assert "already done" in capsys.readouterr().err
+        assert paths.status_json("t1").read_bytes() == before
+
+    def test_missing_task(self, journal_dir, capsys):
+        JournalPaths(root=journal_dir).ensure()
+        assert self._abort(journal_dir, "nope") == 1
+        assert "no task with id 'nope'" in capsys.readouterr().err
+
+    def test_unsafe_id(self, journal_dir, capsys):
+        assert self._abort(journal_dir, "../escape") == 1
+        assert "unsafe task id" in capsys.readouterr().err
+
+    def test_malformed_status(self, journal_dir, capsys):
+        paths = JournalPaths(root=journal_dir).ensure()
+        (paths.active / "bad").mkdir()
+        (paths.active / "bad" / "status.json").write_text("{not json")
+        assert self._abort(journal_dir, "bad") == 1
+        assert "cannot read" in capsys.readouterr().err
+        assert (paths.active / "bad").is_dir()
+
+    def test_done_collision_refused_before_any_write(self, journal_dir,
+                                                     capsys):
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t1", state=State.PENDING)
+        paths.task_dir("t1", archived=True).mkdir(parents=True)
+        before = paths.status_json("t1").read_bytes()
+        assert self._abort(journal_dir, "t1") == 1
+        assert "refusing to overwrite history" in capsys.readouterr().err
+        assert paths.status_json("t1").read_bytes() == before
+
+    def test_archive_failure_reported(self, journal_dir, capsys,
+                                      monkeypatch):
+        from tigerharness.journal.paths import JournalPathError
+
+        def _boom(self, task_id):
+            raise JournalPathError("raced")
+
+        monkeypatch.setattr(JournalPaths, "archive", _boom)
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t1", state=State.PENDING)
+        assert self._abort(journal_dir, "t1") == 1
+        assert "archive failed: raced" in capsys.readouterr().err
+        # Left done in active/: the next sweep archives it.
+        s = Status.from_json(paths.status_json("t1").read_text())
+        assert s.state is State.DONE
 
 
 class TestClaimBillingGuard:
@@ -2291,7 +1863,7 @@ class TestClaimBillingGuard:
 # ---------------------------------------------------------------------------
 # --driver after the drive lanes were removed (ADR 0014): it still names the
 # persona whose memory a claim/release attributes, and is only recorded by
-# sweep and step-done. No verb gates work on the owner persona's vendor.
+# sweep. No verb gates work on the owner persona's vendor.
 # ---------------------------------------------------------------------------
 
 _MIXED_ROSTER = """\
@@ -2369,63 +1941,12 @@ class TestDriverWithoutLanes:
         assert main(["--journal-dir", str(journal_dir), "claim", "t1",
                      "--driver", "Ayako"]) == 0
 
-    @pytest.mark.parametrize("verb", [
-        ["claim", "t1"],
-        ["step-done", "--task", "t1", "--step", "s", "--verdict", "APPROVE",
-         "--output", "n.md"],
-    ])
-    def test_any_lane_is_gone(self, journal_dir, capsys, verb):
+    def test_any_lane_is_gone(self, journal_dir, capsys):
         with pytest.raises(SystemExit) as exc:
-            main(["--journal-dir", str(journal_dir), *verb, "--any-lane"])
+            main(["--journal-dir", str(journal_dir), "claim", "t1",
+                  "--any-lane"])
         assert exc.value.code == 2
         assert "unrecognized arguments: --any-lane" in capsys.readouterr().err
-
-    def _wf(self, journal_dir):
-        paths = JournalPaths(root=journal_dir)
-        steps = [
-            _sf("plan", "Akagi", "planner", "build", "plan", "__escalate__"),
-            _sf("build", "Rukawa", "developer", "__done__", "build", "__escalate__"),
-        ]
-        _seed_workflow_graph(paths, "wf1", steps, "plan")
-        return paths
-
-    def test_step_done_records_any_persona_and_echoes_the_driver(
-        self, team, journal_dir, tmp_path, capsys,
-    ):
-        from tigerharness.journal import walk as _walk
-        paths = self._wf(journal_dir)
-        note = _note(tmp_path)
-        rc = main([
-            "--journal-dir", str(journal_dir), "step-done", "--task", "wf1",
-            "--step", "plan", "--verdict", "APPROVE", "--output", note,
-            "--driver", "Akagi",
-        ])
-        assert rc == 0
-        out = capsys.readouterr().out
-        assert "handoff" not in out and "lane" not in out
-        # Rukawa's step (another vendor) driven by Akagi: recorded, advanced.
-        rc = main([
-            "--journal-dir", str(journal_dir), "step-done", "--task", "wf1",
-            "--step", "build", "--verdict", "APPROVE", "--output", note,
-            "--driver", "Akagi", "--format", "json",
-        ])
-        assert rc == 0
-        data = json.loads(capsys.readouterr().out)
-        assert data["persona"] == "Rukawa" and data["driver"] == "Akagi"
-        assert data["next"] == "__done__" and "handoff" not in data
-        assert _walk.read(paths, "wf1").current == "__done__"
-
-    def test_step_done_without_driver_echoes_none(
-        self, team, journal_dir, tmp_path, capsys,
-    ):
-        self._wf(journal_dir)
-        rc = main([
-            "--journal-dir", str(journal_dir), "step-done", "--task", "wf1",
-            "--step", "plan", "--verdict", "APPROVE", "--output",
-            _note(tmp_path), "--format", "json",
-        ])
-        assert rc == 0
-        assert json.loads(capsys.readouterr().out)["driver"] is None
 
 
 @pytest.mark.parametrize("verb", ["defer", "materialize", "schedule"])

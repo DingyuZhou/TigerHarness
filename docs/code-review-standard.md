@@ -4,8 +4,8 @@ The bar every change must clear before it merges. It applies to all
 contributors — Shohoku team personas and external contributors alike.
 Reviewers cite findings by section number ("standard §2: missing
 regression test"); authors are expected to have checked their own work
-against every section before requesting review. Workflow QA gates and
-review playbooks cite this document as the single source of truth.
+against every section before requesting review. QA reviews and review
+checklists cite this document as the single source of truth.
 
 Severity vocabulary used in verdicts: **blocker** (must fix before
 merge), **should-fix** (fix before merge unless explicitly waived),
@@ -54,7 +54,7 @@ this change and would maintain it."
    (`tiger-memory card-check` over-bound). New commands keep this shape
    and document any code above `2`.
 3. Error messages name the thing that failed and the path to fix it
-   ("no active workflow task with id X at <path>"), not just the
+   ("no task with id X in <path>"), not just the
    failure.
 
 ## §4 Atomicity and concurrent state

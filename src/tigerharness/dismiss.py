@@ -379,55 +379,6 @@ def _remove_persona_entry_from_yaml(yaml_text: str, persona: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _read_persona_aliases(yaml_text: str, persona: str) -> list[str]:
-    """Return the alias list for ``persona`` from personas.yaml text.
-
-    Light-touch line parser matching the init-scaffolded shape
-    (``- name: X`` then an optional ``aliases: [a, b]`` inside the
-    entry). Returns [] when the entry or alias list is absent --
-    callers treat aliases as best-effort enrichment, never as a gate.
-    """
-    aliases: list[str] = []
-    in_entry = False
-    for line in yaml_text.splitlines():
-        m = re.match(r"^\s*-\s*name\s*:\s*(.+?)\s*$", line)
-        if m:
-            in_entry = m.group(1).strip("'\"") == persona
-            continue
-        if in_entry:
-            am = re.match(r"^\s*aliases\s*:\s*\[(.*)\]\s*$", line)
-            if am:
-                aliases = [
-                    a.strip().strip("'\"")
-                    for a in am.group(1).split(",") if a.strip()
-                ]
-                break
-    return aliases
-
-
-def _workflow_yaml_mentions(
-    workflow_path: Path, names: list[str],
-) -> list[str]:
-    """Names from ``names`` referenced in configs/workflow.yaml's
-    ``compile_personas`` mapping (value position). Best-effort line
-    scan; [] when the file is absent."""
-    if not workflow_path.exists():
-        return []
-    hits: list[str] = []
-    try:
-        text = workflow_path.read_text(encoding="utf-8")
-    except OSError:
-        return []
-    for line in text.splitlines():
-        stripped = line.split("#", 1)[0]
-        m = re.match(r"^\s*(drafter|akagi|ayako)\s*:\s*(.+?)\s*$", stripped)
-        if m:
-            value = m.group(2).strip("'\"")
-            if value in names and value not in hits:
-                hits.append(value)
-    return hits
-
-
 def _active_tasks_assigned_to(team_dir: Path, persona: str) -> list[str]:
     """Task ids under <team>/journal/active/ whose status.json assigns
     ``persona``. Read-only, tolerant of malformed entries."""
@@ -851,19 +802,6 @@ def build_persona_plan(
         ),)
 
     manual_reminders: list[str] = []
-    # Dangling compile_personas mapping (direct name or alias) would
-    # make the next workflow scaffold's preflight fail -- choosing the
-    # replacement is a human call, so remind rather than auto-edit.
-    alias_names = [persona] + _read_persona_aliases(yaml_text, persona)
-    workflow_path = team_dir / "configs" / "workflow.yaml"
-    wf_hits = _workflow_yaml_mentions(workflow_path, alias_names)
-    if wf_hits:
-        hit_list = ", ".join(wf_hits)
-        manual_reminders.append(
-            f"configs/workflow.yaml's compile_personas references "
-            f"{hit_list} -- repoint those roles or the next workflow "
-            f"scaffold preflight will fail."
-        )
     # Active journal tasks assigned to the persona become zombies (the
     # done-gate still stamps the dead name; its memory store is gone).
     # The journal layer owns its state machine -- remind, never edit.

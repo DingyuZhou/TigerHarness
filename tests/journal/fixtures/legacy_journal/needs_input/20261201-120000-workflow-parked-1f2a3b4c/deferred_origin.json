@@ -1,0 +1,13 @@
+{
+  "id": "20261201-120000-workflow-parked-1f2a3b4c",
+  "title": "Example workflow",
+  "team": "Example",
+  "playbook": "default",
+  "requester": "U000EXAMPLE",
+  "thread_ts": "1700000000.000100",
+  "channel": "D000EXAMPLE",
+  "kind": "workflow",
+  "persona": "Lead",
+  "created_at": "2026-06-13T07:48:27Z",
+  "journal_root": "/srv/teams/Example/journal"
+}

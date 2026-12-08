@@ -21,7 +21,7 @@ plain `claude -p` subprocess (a persona may run on `codex exec` instead —
 | Stand up a **brand-new team** from zero to fully operational, step by step, with a verification per step | [new-team-setup.md](new-team-setup.md) |
 | Contribute / commit conventions / the review standard | [CONTRIBUTING](../CONTRIBUTING.md), [code-review-standard.md](code-review-standard.md) |
 | Understand the journal (subscription backend) end to end | [journal.md](journal.md) |
-| Run a multi-persona **workflow** (compile + graph walk) | [journal-workflow-mode.md](journal-workflow-mode.md) |
+| Handle an old journal's `kind=workflow` tasks (the workflow compiler was removed; they are listed as retired and never driven) | [journal.md](journal.md#retired-workflow-tasks), [adr/0014](adr/0014-slim-harness-for-a-strong-model.md) |
 | Know how a crashed/idle task resumes | [journal-instant-resume.md](journal-instant-resume.md) |
 | Park a task on an Operator question instead of blocking the drive | [journal-operator-questions.md](journal-operator-questions.md) |
 | Understand rails/billing + `status.json` | [subscription-backend.md](subscription-backend.md) |
@@ -65,13 +65,16 @@ plain `claude -p` subprocess (a persona may run on `codex exec` instead —
   subscription backend that routes agent work through the interactive agent
   app (Claude Code or Codex, per persona), billing a monthly subscription instead of token-metered API. The
   legacy API-billed runners were removed ([adr/0003](adr/0003-remove-legacy-runners.md)).
-- **Journal.** Scaffolds single-persona tasks (`kind=task`) and multi-persona
-  workflows (`kind=workflow`) from team playbooks; **18 CLI verbs** cover the
-  lifecycle (incl. team-pinned, provenance-stamped scheduling). Workflows compile in-session
-  via a drafter/two-critic loop over mechanical Tier-1 validators, then walk
-  step by step through gates that enforce order, require a per-step work note,
-  and stamp each note with its persona. A heartbeat lease classifies tasks
-  idle/busy/crashed; a fresh session resumes a crashed walk at the same step.
+- **Journal.** Scaffolds single-persona tasks (`kind=task`) from a PRD;
+  **10 CLI verbs** cover the lifecycle (incl. team-pinned,
+  provenance-stamped scheduling). The gates (`claim`, `release`,
+  `step-done`) write persona-stamped worklog notes and refuse to record
+  finished work without one; `abort` closes a task without finishing
+  it. A heartbeat lease classifies tasks idle/busy/crashed; a fresh
+  session resumes an idle or crashed task from its `next_action`. The
+  multi-persona `kind=workflow` was removed
+  ([adr/0014](adr/0014-slim-harness-for-a-strong-model.md)); an old
+  journal's unfinished workflow tasks are listed as retired.
 - **Slack bridge.** One Socket-Mode bridge serves 1..N teams (lanes), forwards
   DMs/@mentions to personas, posts replies in-thread, persists
   thread→session; a `notify` CLI sends proactive text/file messages.
@@ -85,9 +88,9 @@ plain `claude -p` subprocess (a persona may run on `codex exec` instead —
   who-did-what ([adr/0008](adr/0008-team-event-log.md)). Design:
   [DESIGN-memory.md](DESIGN-memory.md),
   [adr/0007](adr/0007-topic-store-revamp.md).
-- **Team tooling.** `tigerharness init` scaffolds a team and installs six
+- **Team tooling.** `tigerharness init` scaffolds a team and installs five
   bundled skills (drive-journal, journal-new, slack-notify,
-  sweep-memory, workflow-append-steps, tigerharness-basics) -- one folder,
+  sweep-memory, tigerharness-basics) -- one folder,
   worded for every vendor, that Claude Code reads at `.claude/skills` and
   Codex through the `.agents/skills` symlink -- hash-aware so hand-edited
   skills are never overwritten; `dismiss` tears down. `agent_sdk`

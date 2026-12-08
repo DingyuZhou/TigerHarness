@@ -2,33 +2,28 @@
 
 ## At a glance
 - **What:** the journal backend's concepts + task lifecycle — `kind=task`
-  (single-persona) and `kind=workflow` (multi-persona), scheduled → driven →
-  done on the subscription rail.
-- **When you need it:** the big picture and the task lifecycle. For workflow
-  compile/walk see [journal-workflow-mode.md](journal-workflow-mode.md); for
+  (one assigned persona), scheduled → driven → done on the subscription
+  rail.
+- **When you need it:** the big picture and the task lifecycle. For
   rails/billing + `status.json` see [subscription-backend.md](subscription-backend.md);
-  for crash/idle resume see [journal-instant-resume.md](journal-instant-resume.md).
+  for crash/idle resume see [journal-instant-resume.md](journal-instant-resume.md);
+  for an old journal's `kind=workflow` tasks see
+  [Retired workflow tasks](#retired-workflow-tasks).
 - **Must-not-miss:** any session may drive, a Slack-bridge one included.
   The one guard is billing: `journal due`, and `claim` inside the drive
   timer's unit, refuse when a session would bill the API
   ([drive-timer.md](drive-timer.md#billing-guard)).
 
-File-based, human-driven subscription backend (Phase 1 + Phase 1.5 + Phase 2 + Phase 3).
+File-based, human-driven subscription backend.
 
-> **Status:** Phase 1 + Phase 1.5 + Phase 2 (closeout) + Phase 3
-> step-append shipped. Phase 1 covers single-persona tasks
-> (`kind=task`, PR #25 / `7d6b9f8`). Phase 1.5 adds multi-persona
-> workflow tasks (`kind=workflow`, PR #26 / `155128f`) compiled
-> in-session from a team playbook -- zero API billing, the
-> interactive session itself adopts the drafter and critic personas
-> and shells out only to pure-Python validators. Phase 2 added
-> `journal compile-retry`, a configurable compile-time persona
-> roster, and an end-to-end scripted compile driver integration
-> suite. Phase 3 added `journal append-steps` for runtime graph
-> extension. Both kinds share the same scaffolder, sweep, list, and
-> `OPERATING.md` protocol -- the protocol switches on `status.kind`
-> at the work step. 100% line + branch coverage across the journal
-> package.
+> **Status:** Phase 1 (single-persona tasks, `kind=task`, PR #25 /
+> `7d6b9f8`) is the journal today. Phases 1.5-3 added multi-persona
+> workflow tasks (`kind=workflow`, compiled in-session from a team
+> playbook, then walked step by step); [ADR
+> 0014](adr/0014-slim-harness-for-a-strong-model.md) removed them. An
+> old journal's workflow tasks still load; see
+> [Retired workflow tasks](#retired-workflow-tasks). 100% line + branch
+> coverage across the journal package.
 
 ## What it does
 
@@ -75,24 +70,15 @@ Driver (`drive-journal` skill, interactive session)
 <journal>/
   OPERATING.md                # vendor-neutral protocol (installed by scaffolder)
   active/
-    <task-id>/                # kind=task layout
+    <task-id>/
       task.md                 # the PRD verbatim
       status.json             # the state machine (single source of truth)
       progress.md             # append-only log, human + AI readable
+      worklog/                # persona-stamped work notes (written only by the gates)
       artifacts/              # whatever the task produces
-
-    <task-id>/                # kind=workflow layout
-      task_brief.md           # the brief verbatim
-      playbook_snapshot.md    # the team playbook at scaffold time
-      status.json             # adds compile_pending + compile_phase
-      progress.md
-      artifacts/
-      compile/                # in-flight compile workspace (round files, transcript)
-      orchestration.json      # post-compile: the compiled graph (atomically promoted)
-      steps/                  # post-compile: one frontmatter file per graph step
-      compile_critique.md     # post-compile: full critic transcript
   done/
     <task-id>/                # finished tasks moved here by the next drive-journal sweep
+                              # (or straight away by `journal abort`)
   needs_input/
     <task-id>/                # tasks PARKED on an Operator question (questions.md);
                               # out of the actionable queue until `journal answer <id>`
@@ -194,55 +180,12 @@ scaffolder less typey:
       aliases: [Mumu, Kogure-senpai, 木暮]
   ```
 
-  Then `journal new --persona Mumu` finds Kogure's prompt.md, the
-  playbook prose "Mumu reviews" counts as a real persona reference
-  for compile-time validation, and a `workflow.yaml` override like
-  `compile_personas: { ayako: Mumu }` correctly resolves to
-  Kogure.
+  Then `default_persona: Mumu` would resolve to Kogure, and
+  `journal step-done --persona Mumu` files its note under Kogure.
 
   Conflict policy: canonical names always win over alias entries
   (regardless of file order); among colliding aliases, last-defined
   wins.
-
-## Team-level workflow config (`configs/workflow.yaml`, optional)
-
-For `kind=workflow` tasks a team may override which personas play
-the three compile-time roles:
-
-```yaml
-compile_personas:
-  drafter: Anzai     # default; the steps-bundle author
-  akagi:   Akagi     # default; execution-mechanics critic
-  ayako:   Mumu      # alias of Kogure on this team -- QA critic
-```
-
-All three keys are optional; absent keys fall back to
-`Anzai`/`Akagi`/`Ayako`. Names resolve through the alias map above.
-A missing yaml file means "all defaults."
-
-## Playbook-level defaults (HTML-comment YAML)
-
-A playbook can declare metadata in a multi-line HTML comment:
-
-```markdown
-# My playbook
-
-<!--
-default_captain: Mitsui
--->
-
-## Roles
-...
-```
-
-Recognised keys (whitelisted; unknown keys are dropped silently):
-
-- **`default_captain: <name>`** -- accountable owner used when
-  `journal new --kind workflow` omits `--captain`. Resolved through
-  aliases.
-
-Single-line comments like `<!-- foo: bar -->` are treated as
-narrative prose and ignored.
 
 ## Usage
 
@@ -250,7 +193,7 @@ narrative prose and ignored.
 # Scaffold a new task from a PRD (kind=task -- single persona).
 # --persona is optional when the team's personas.yaml declares
 # `default_persona:` (see "Team-level defaults" above).
-# --max-sessions defaults to 3 for kind=task, 10 for kind=workflow.
+# --max-sessions defaults to 3.
 # --early-exit (default off) lets the driver stop the moment the task
 # is done; with it off, the driver runs the full --max-sessions budget
 # ("N iterations = exactly N").
@@ -260,30 +203,8 @@ tigerharness journal new \
     --max-sessions 5 \
     --early-exit
 
-# Scaffold a new workflow task (kind=workflow -- multi-persona,
-# compiled from a team playbook). Either --task-brief or --brief-file
-# supplies the brief. --captain is optional and falls back to the
-# playbook's `default_captain:` HTML-comment YAML if present.
-tigerharness journal new \
-    --kind workflow \
-    --playbook default \
-    --task-brief "Ship the feature" \
-    --captain Mitsui
-
-# Compile-side CLIs (called from a drive-journal session per
-# OPERATING.md's compile sub-protocol; pure Python, no API billing).
-tigerharness journal compile-context <task-id>
-tigerharness journal compile-prompts --task <id> --kind drafter|akagi|ayako ...
-tigerharness journal validate-graph --task <id> --draft <path>
-tigerharness journal land-compile   --task <id> --draft <path> --transcript <path> --rounds <N>
-tigerharness journal compile-fail   <task-id> --reason "<postmortem>"
-tigerharness journal compile-retry  <task-id>           # Phase 2: reset a failed compile + retry
-tigerharness journal append-steps   --task <id> --new-bundle <path>  # Phase 3: extend a landed graph
-tigerharness journal abort          <task-id>
-tigerharness journal validate-personas <team>
-
 # Quick read-only inspect (no archives, no flags).
-tigerharness journal list           # table format -- new KIND column
+tigerharness journal list           # table format, with a KIND column
 tigerharness journal list --format json
 tigerharness journal status <task-id>
 
@@ -306,8 +227,21 @@ tigerharness journal due --format json
 tigerharness journal claim <task-id> --driver Ayako
 # Inside the drive timer's unit (TIGERHARNESS_DRIVE_UNIT set), claim also
 # refuses with exit 2, changing nothing, when a session would bill the API.
-tigerharness journal step-done --task <id> --step <id> --verdict APPROVE \
-    --output note.md --driver Ayako
+
+# Record one finished step of a claimed (in_progress) task: the note at
+# --output becomes a worklog entry filed under the assigned persona, or
+# under --persona when another persona did the step, such as an
+# independent review (a roster name or alias; anything else is refused).
+# Appends one progress.md line and changes no state: no heartbeat, no
+# hand-off. No --driver flag.
+tigerharness journal step-done --task <id> --step review \
+    --output note.md --persona Akagi --verdict pass
+
+# Close a task without finishing it, any kind, from active/ or
+# needs_input/: state done, session_ref cleared, a postmortem
+# next_action, and the whole folder moved to done/. Refuses a task
+# that is already done.
+tigerharness journal abort <task-id> --reason "superseded"
 ```
 
 The driver is **skill-only by design**: there is no
@@ -319,19 +253,44 @@ The driver is **skill-only by design**: there is no
 
 See the field-by-field table and state-transition rules in
 [`subscription-backend.md` — "status.json — the heart"](subscription-backend.md).
-Phase 1.5 adds three workflow-only fields to that schema:
+One more field is documented here:
 
 | Field | Type | When | Meaning |
 |---|---|---|---|
-| `kind` | `"task"` \| `"workflow"` | always | Selects the protocol branch at step 4. |
-| `compile_pending` | `bool` | workflow only | `true` until `land-compile` flips it. The driver runs the compile sub-protocol while this is `true`. |
-| `compile_phase` | enum | workflow only | One of `pending`, `drafting`, `tier1_pre`, `critiquing`, `tier1_post`, `complete`, `failed`. |
-| `journal_root` | str \| absent | both kinds | Provenance: the journal root the task was scaffolded into, stamped at every scheduling write point. The sweep flags a task whose recorded root != where it sits as MISPLACED; tasks predating the field (absent) are reported placement-unknown, never guessed. |
+| `journal_root` | str \| absent | every task | Provenance: the journal root the task was scaffolded into, stamped at every scheduling write point. The sweep flags a task whose recorded root != where it sits as MISPLACED; tasks predating the field (absent) are reported placement-unknown, never guessed. |
 
-For workflows, `persona` becomes the optional `--captain` (the
-accountable owner shown in `journal list`); per-step personas come
-from the compiled `orchestration.json` graph. The full design lives
-in [`journal-workflow-mode.md`](journal-workflow-mode.md).
+## Retired workflow tasks
+
+`kind=workflow` (multi-persona work compiled in-session from a team
+playbook into a step graph, then walked step by step) was removed by
+[ADR 0014](adr/0014-slim-harness-for-a-strong-model.md). Its verbs went
+with it (`compile-context`, `compile-prompts`, `validate-graph`,
+`land-compile`, `compile-fail`, `compile-retry`, `append-steps`,
+`validate-personas`), and `journal new --kind` now accepts only `task`.
+Nothing reads a team's `workflow/<playbook>.md` files or
+`configs/workflow.yaml` any more; a team may keep them, but they are
+inert. For work that needs another persona, assign the task to its
+owner and record the other persona's part with `step-done --persona`.
+
+A journal written by an older tigerharness keeps working:
+
+- A `status.json` with `kind: "workflow"` still loads. Keys this version
+  no longer uses (`compile_pending`, `compile_phase`, `playbook_name`,
+  and the schedule stamps `schedule_def` / `schedule_due`) are accepted
+  on read and dropped the next time the status is rewritten.
+- An unfinished workflow task is **retired**. `journal sweep` lists it in
+  its own "Retired" section (the `"retired"` key in `--format json`); it
+  is never actionable and never counts as busy, so `journal due` and the
+  drive-journal pick order ignore it. `journal list` shows it, with a
+  note under the table.
+- `journal claim`, `step-done`, `release` and `answer` refuse it (exit
+  1), so this version never rewrites it: a rewrite drops the compile
+  keys that 0.6.2 needs to load it. To finish one, drive it with
+  tigerharness 0.6.2, the last release that runs `kind=workflow`
+  (`pip install 'tigerharness==0.6.2'`). To close it unfinished, run
+  `journal abort <id>`.
+- Done workflow tasks in `done/`, and their worklog entries (frontmatter
+  `kind: "workflow"`), still read.
 
 ## Skills
 
@@ -340,15 +299,16 @@ team's `.claude/skills/` by `tigerharness init` (with `.agents/skills`
 symlinked to the same folder so Codex discovers them too).
 
 - `journal-new/` — scaffolder skill (CLI form is the primary; the skill
-  is a thin wrapper). Teaches both `kind=task` and `kind=workflow` modes.
+  is a thin wrapper).
 - `drive-journal/` — driver skill (skill-only, no CLI form).
-- `workflow-append-steps/` — Phase 3 step-append skill for extending a
-  landed graph at runtime. Wraps `journal append-steps`.
 
 The driver skill points the interactive session at the on-disk
-`OPERATING.md` for the canonical protocol, which now includes the
-compile sub-protocol (Phase 1.5) and the step-append sub-protocol
-(Phase 3).
+`OPERATING.md` for the canonical protocol.
+
+The `workflow-append-steps` skill was retired with the workflow
+compiler. `tigerharness init --refresh` deletes a team's copy only if it
+matches a version tigerharness shipped; a hand-edited copy is left in
+place, and `init` says so.
 
 ## OPERATING.md
 
@@ -375,6 +335,3 @@ on subsequent runs — once you've edited it, it's yours.
 
 - [`subscription-backend.md`](subscription-backend.md) — the Phase 1
   design.
-- [`journal-workflow-mode.md`](journal-workflow-mode.md) — the
-  Phase 1.5 design: `kind=workflow`, the compile sub-protocol, the
-  persona-switching mechanic.

@@ -53,6 +53,9 @@ around it.
    finish before any `pending` task begins — a later fire resumes it once it
    goes idle or crashed);
    (c) **else** the oldest **pending** task.
+   **Retired** tasks (old `kind=workflow`, listed apart by the sweep) never
+   count -- not resumable, not busy, not pending: this version cannot run
+   them (tigerharness 0.6.2 can; `journal abort <id>` closes one).
    **Claim it atomically:** `tigerharness journal claim <id>` *before*
    working (sets `session_ref`, bumps `sessions`, refreshes the heartbeat,
    compare-and-set). Claim's exit codes mean different things: **1** =
@@ -75,8 +78,7 @@ around it.
 
 3. **Load the procedure + context** (reached only when there's real work).
    Read `<journal>/OPERATING.md` for the full procedure, **then** the
-   task's context: `task.md` (or `task_brief.md` + `playbook_snapshot.md`
-   for `kind=workflow`), `status.json.next_action`, and the tail of
+   task's context: `task.md`, `status.json.next_action`, and the tail of
    `progress.md`.
 
    Then **adopt the assigned persona WITH its memory**: read
@@ -87,14 +89,13 @@ around it.
    its briefing. History references work you don't recognise? Consult
    `memories/team/events.md`, then persona-attributed worklogs.
 
-4. **Work the task continuously** per OPERATING.md — branch on
-   `status.kind` (for `kind=workflow`, follow the compile / graph-walk
-   sub-protocols *in OPERATING.md*: in a **graph walk**, end each step at
-   the `tigerharness journal step-done --task <id> --step <id> --verdict
-   <V> --output <note>` gate — it writes that step persona's worklog entry
-   and prints the next step, so do **not** follow the edges by hand; in
-   the **compile** sub-protocol, `land-compile` records its own per-round
-   worklogs). **Heartbeat** every ~10 min of work (append to
+4. **Work the task continuously** per OPERATING.md. When a step's work
+   belongs in a persona's own memory (another persona's independent
+   review, say), record it with `tigerharness journal step-done --task
+   <id> --step <name> --output <note> [--persona <P>] [--verdict
+   pass|fail|n/a]` — it writes that persona's worklog entry (default: the
+   assigned persona) and one `progress.md` line, and changes no state.
+   **Heartbeat** every ~10 min of work (append to
    `progress.md` + refresh `updated_at`), so a concurrent loop correctly
    sees you as *busy*. Stop the session only on a real **stop condition**:
    task `done` *and* `early_exit=true`; a real blocker; or the human ends
@@ -106,17 +107,15 @@ around it.
    `--state done`; blocked or `sessions >= max_sessions` →
    `--state blocked --next-action "<why>"`.
    **In a drive, pass the same `--driver <your-persona>` you used at
-   claim** — it activates the completion gates: a **`kind=task` done** needs
+   claim** — it activates the completion gate: a **done** needs
    `--state done --output <work-note.md>` (the assigned persona's work note;
    the gate REFUSES `done` without a non-empty `--output` — **the note is
    the ticket**). Build that note from the **durable record**
    (`progress.md` + `artifacts/`), not in-context memory — it's written
    once at the end, a long cascade may have **compacted** earlier sessions
    away, and tiger-memory ingests only `worklog/` (never `progress.md`), so
-   this note is the persona's *only* memory of the task. A **`kind=workflow`
-   done** needs `--state done` with **no `--output`** (the per-step
-   `step-done` notes are the record, and the walk must have reached
-   `__done__`). Outside a drive, omit `--driver` (no gate, no `--output`).
+   this note is the persona's main memory of the task. Outside a drive,
+   omit `--driver` (no gate, no `--output`).
    **Hit an Operator-only question/decision you can't resolve? PARK, don't
    stall:** write the question to a file and `release <id> --driver <p>
    --state needs_input --question <file>` — it appends to the task's
@@ -210,8 +209,7 @@ drive is "done".
 seems to contradict it, **OPERATING.md wins** (it shipped with this
 specific journal; this skill is generic guidance). Common reminders the
 full contract spells out: don't skip the sweep; never work a *busy* task;
-one task at a time; use `claim`/`release` (never hand-edit state); the
-in-session compile spawns no headless CLI (API budget zero). In a drive, mark
-`done` only through the gate (`kind=task` → `release --state done --output
-<note>`; `kind=workflow` → walk to `__done__` via `step-done`) and never
-hand-write `worklog/` — the gate stamps each entry's persona attribution.
+one task at a time; use `claim`/`release` (never hand-edit state). In a
+drive, mark `done` only through the gate (`release --state done --output
+<note>`) and never hand-write `worklog/` — the gates stamp each entry's
+persona attribution.

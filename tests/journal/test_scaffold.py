@@ -16,7 +16,6 @@ from tigerharness.journal.scaffold import (
     _write_atomic,
     new_task,
     read_team_alias_map,
-    read_team_roster,
 )
 
 
@@ -145,14 +144,14 @@ class TestNewTask:
         with pytest.raises(JournalScaffoldError):
             new_task(prd_text="   ", persona="P", paths=paths)
 
-    def test_unsupported_kind_rejected(self, paths):
-        with pytest.raises(JournalScaffoldError):
-            new_task(
-                prd_text="# T\nb\n",
-                persona="P",
-                paths=paths,
-                kind="workflow",
-            )
+    def test_scaffolds_kind_task_only(self, paths):
+        """kind=workflow is gone (ADR 0014): new_task takes no kind, and
+        what it writes is always a kind=task."""
+        result = new_task(prd_text="# T\nb\n", persona="P", paths=paths)
+        assert result.status.kind == "task"
+        with pytest.raises(TypeError):
+            new_task(prd_text="# T\nb\n", persona="P", paths=paths,
+                     kind="workflow")
 
     def test_blank_persona_rejected_via_model(self, paths):
         """Even though scaffold doesn't validate persona directly, the
@@ -265,21 +264,10 @@ class TestNewTask:
 
 
 class TestSpacedPersonaResolution:
-    """Persona/captain resolution with space-containing names."""
-
-    def test_read_team_roster_spaced_name(self, tmp_path: Path) -> None:
-        cfg_dir = tmp_path / "configs"
-        cfg_dir.mkdir(parents=True)
-        (cfg_dir / "personas.yaml").write_text(
-            "personas:\n"
-            "  - name: Chuan Ying\n"
-            "  - name: Ayako\n",
-            encoding="utf-8",
-        )
-        assert read_team_roster(tmp_path) == {"Chuan Ying", "Ayako"}
+    """Persona resolution with space-containing names."""
 
     def test_normalize_key_collapses_spaces(self) -> None:
-        # --persona/--captain matching is case- and separator-
+        # --persona matching is case- and separator-
         # insensitive; spaces normalize to hyphens like underscores do.
         assert _normalize_persona_key("Chuan Ying") == "chuan-ying"
         assert (

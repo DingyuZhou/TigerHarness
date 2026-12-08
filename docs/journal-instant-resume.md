@@ -70,6 +70,7 @@ Candidate mechanism (to verify at implementation):
 | `in_progress` | yes | stale, but a task-dir file changed within `stuck_timeout` | **busy** (heartbeat lag, proof of life) | skip — wait one more sweep |
 | `pending` | — | — | new | start only if nothing `in_progress` |
 | `blocked` | — | — | blocked | skip, surface |
+| any but `done`, `kind=workflow` | — | — | **retired** (an older journal's task; this version cannot run it) | skip, surface; never counts as busy |
 
 The 30-minute `stuck_timeout` is consulted **only** for the "attached"
 rows — i.e. only to tell *busy* from *crashed*. Detached tasks never
@@ -174,7 +175,6 @@ update.
    by design; `flock` is the upgrade path if real concurrency emerges.
 3. **`max_sessions` sizing:** task default lowered to **3**; raise
    per-task with `--max-sessions N` (e.g. "do this in 10 iterations").
-   Workflow default stays 10 (compile budget).
 4. **Self-relaunch:** not built — a driver spawning its own
    continuation would route work through the API/CLI and defeat the
    subscription model. Instead the driver runs a task's sessions

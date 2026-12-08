@@ -6,11 +6,6 @@ Legacy ids minted before the time component existed
 (``<YYYYMMDD>-<slug>-<uuid8>``) remain fully valid: nothing parses the
 timestamp back out of an id, so old and new formats coexist in one
 journal with no migration.
-
-Mirrors ``wfcore.ids`` in spirit but lives in its own module so
-the journal package has no dependency on the workflow-runner: this
-backend should keep working even if the workflow-runner is renamed,
-deleted, or reorganised.
 """
 
 from __future__ import annotations

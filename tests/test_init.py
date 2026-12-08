@@ -2017,16 +2017,22 @@ class TestRefreshSkills:
         sync = _init.install_bundled_skills(tmp_path / "tigers")
         assert target.is_file() and not sync.retired_removed
 
-    def test_retired_autodrive_skill_covers_its_last_ship(self):
-        """``journal-autodrive`` left the bundle in ADR 0014. Its last
+    @pytest.mark.parametrize("name, last_ship", [
+        # e8c4aae, the last ship (v0.6.0-v0.6.2)
+        ("journal-autodrive",
+         "7d0a00959dd208f66a685fd7515f114b181a5000ba7b5f1f8fc9b4e5be35a7c6"),
+        # ce7c31b, the last ship (v0.6.0-v0.6.2); Shohoku's copy is this one
+        ("workflow-append-steps",
+         "231e5ad5fb3f75be6590455824887fc2a58e1340a14255b0e7a3c29b39228e14"),
+    ])
+    def test_retired_skill_covers_its_last_ship(self, name, last_ship):
+        """Both skills left the bundle in ADR 0014 (autodrive in C2, the
+        workflow step-append skill with the compiler in C6). Each last
         shipped hash must be retirable, and a retired skill must not also
         be bundled or tracked as current/prior."""
         import tigerharness.init as _init
 
-        assert (
-            "7d0a00959dd208f66a685fd7515f114b181a5000ba7b5f1f8fc9b4e5be35a7c6"
-            in _init._RETIRED_SKILLS["journal-autodrive"]
-        )
+        assert last_ship in _init._RETIRED_SKILLS[name]
         bundled = set(_init.bundled_skill_hashes())
         for name in _init._RETIRED_SKILLS:
             assert name not in bundled
@@ -2389,20 +2395,31 @@ class TestBundledDriveJournalSkill:
         text = self._bundled("drive-journal").read_text(encoding="utf-8")
         assert "--driver" in text          # attribution at claim/release
         assert "--output" in text          # the note is the ticket (done gate)
-        assert "journal step-done" in text  # graph-walk gate
+        assert "journal step-done" in text  # a step's note, mid-task
         # --driver must appear at the claim step, not only at release --
         # claim happens before OPERATING.md is read. Anchor on the claim
         # command itself: the billing note near the top names the verb too.
         claim_idx = text.index("tigerharness journal claim <id>")
         assert "--driver" in text[claim_idx:claim_idx + 600]
 
-    def test_step_done_scoped_to_graph_walk_not_compile(self):
-        """`step-done` is the graph-walk gate; the compile sub-protocol uses
-        `land-compile`. The skill must not imply step-done drives a compile
-        round (it would mislead a driver in compile_pending=true)."""
+    def test_step_done_taught_in_its_new_shape(self):
+        """C6 removed the graph walk: step-done records one step's note for
+        a kind=task, attributed with --persona when another persona did it.
+        The skill must teach that shape, not the old --verdict APPROVE edge
+        router or the compile verbs."""
         text = self._bundled("drive-journal").read_text(encoding="utf-8")
-        assert "graph walk" in text.lower()
-        assert "land-compile" in text
+        assert "--persona <P>" in text
+        assert "pass|fail|n/a" in text
+        assert "land-compile" not in text
+        assert "graph walk" not in text.lower()
+
+    def test_retired_workflow_tasks_never_picked(self):
+        """The pick order must say retired (old kind=workflow) tasks never
+        count, or a drive reading the sweep could stall on one -- and
+        journal due, which mirrors this order, would disagree with it."""
+        text = self._bundled("drive-journal").read_text(encoding="utf-8")
+        assert "**Retired** tasks" in text
+        assert "not resumable, not busy, not pending" in text
 
 
 # Canonical invocation anchors for the tigerharness-basics skill. ONE
@@ -2419,7 +2436,6 @@ _BASICS_SKILL_ANCHORS = [
     "`tigerharness slack-bridge` (alias: `sb`)",
     "`--refresh`",
     "## Recruiting a new persona",
-    "## Creating a workflow task",
 ]
 
 
@@ -2450,28 +2466,16 @@ class TestBundledBasicsSkill:
         assert "journal-new" in text
         assert "skill-only" in text
 
-    def test_playbook_described_as_bare_name(self):
-        """--playbook takes a BARE name resolving to
-        <team-root>/workflow/<name>.md; the CLI rejects path-like
-        values (journal/cli.py + scaffold.py's name regex). The skill
-        must not re-teach the path variant (b2 defense finding)."""
+    def test_workflow_mode_not_taught(self):
+        """ADR 0014 removed kind=workflow; the basics skill must not send a
+        team to the playbook folder or the compile preflight, and must say
+        what happens to the workflow tasks an older journal still holds."""
         text = self._text()
-        assert "name-or-path" not in text
-        assert "workflow/<name>.md" in text
-
-    def test_validate_personas_taught_correctly(self):
-        """validate-personas requires a positional team and checks the
-        COMPILE-role personas, not the whole roster -- taught wrong, a
-        fresh team concludes its successful recruit failed (b2
-        user-perspective finding: the bare invocation exits 2, and the
-        'roster check' reading exits 1 on any fresh team)."""
-        text = self._text()
-        assert "validate-personas <Team>" in text
-        assert "every roster entry" not in text
-        # The workflow walkthrough must carry its precondition: the
-        # compile roles (default Anzai/Akagi/Ayako) have to exist.
-        assert "Anzai/Akagi/Ayako" in text
-        assert "compile_personas" in text
+        assert "--kind workflow" not in text
+        assert "validate-personas" not in text
+        assert "workflow/<name>.md" not in text
+        assert "retired" in text
+        assert "journal abort" in text
 
 
 # ---------------------------------------------------------------------------

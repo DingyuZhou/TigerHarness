@@ -266,10 +266,10 @@ class TestSweep:
     def test_stale_heartbeat_but_fresh_files_is_busy_not_crashed(
         self, paths,
     ):
-        """The false-crash regression: a workflow task advances its walk
-        cursor (walk.json) on every step but only refreshes status.json
-        at session boundaries. Under load a *healthy* task therefore
-        carries a heartbeat older than the stuck timeout. Classifying it
+        """The false-crash regression: a working session writes its
+        files (progress, artifacts, worklog notes) on every step but
+        refreshes status.json only at heartbeats. Under load a *healthy*
+        task therefore carries a heartbeat older than the stuck timeout. Classifying it
         crashed makes the sweep actionable, which makes autodrive fire a
         rescue drive on top of the live one -- every interval. Files on
         disk are the second opinion: recent writes mean somebody is home.
@@ -550,3 +550,78 @@ class TestSweepNeedsInput:
         assert [s.id for s in result.pending] == ["p1"]
         assert [s.id for s in result.needs_input] == ["parked-1"]
         assert [s.id for s in result.actionable()] == ["p1"]
+
+
+# ---------------------------------------------------------------------------
+# retired kinds (ADR 0014): an old kind=workflow is listed, never run
+# ---------------------------------------------------------------------------
+
+def _write_workflow(root, task_id: str, **over) -> None:
+    """A status.json as tigerharness <= 0.6.2 wrote it for a workflow,
+    legacy compile keys and all."""
+    import json
+    data = {
+        "id": task_id, "title": f"WF {task_id}", "kind": "workflow",
+        "state": "pending", "persona": None, "sessions": 0,
+        "max_sessions": 10, "created_at": "2026-06-26T08:00:00Z",
+        "updated_at": "2026-06-26T08:00:00Z", "next_action": "",
+        "session_ref": None, "compile_pending": True,
+        "compile_phase": "pending", "playbook_name": "default",
+    }
+    data.update(over)
+    (root / task_id).mkdir(parents=True)
+    (root / task_id / "status.json").write_text(json.dumps(data))
+
+
+class TestSweepRetired:
+    NOW = "2026-06-26T09:00:00Z"
+
+    @pytest.fixture
+    def paths(self, tmp_path):
+        return JournalPaths(root=tmp_path).ensure()
+
+    @pytest.mark.parametrize("over", [
+        {},
+        {"state": "in_progress", "sessions": 1},                 # idle
+        {"state": "in_progress", "sessions": 1,
+         "session_ref": "tok", "updated_at": "2026-06-26T08:59:00Z"},  # busy
+        {"state": "in_progress", "sessions": 1, "session_ref": "tok"},  # stale
+        {"state": "blocked"},
+    ], ids=["pending", "idle", "busy", "crashed", "blocked"])
+    def test_every_live_state_is_retired_and_never_actionable(
+        self, paths, over,
+    ):
+        _write_workflow(paths.active, "wf1", **over)
+        result = sweep(paths, stuck_timeout_sec=300, now=self.NOW)
+        assert [s.id for s in result.retired] == ["wf1"]
+        assert result.actionable() == []
+        for bucket in (result.pending, result.in_progress_idle,
+                       result.in_progress_busy, result.in_progress_crashed,
+                       result.blocked, result.needs_input):
+            assert bucket == []
+        assert "1 retired" in result.to_summary()
+
+    def test_a_busy_workflow_does_not_hold_back_pending_work(self, paths):
+        _write_workflow(paths.active, "wf1", state="in_progress",
+                        sessions=1, session_ref="tok",
+                        updated_at="2026-06-26T08:59:00Z")
+        _write_status(paths, "p1", state=State.PENDING)
+        result = sweep(paths, stuck_timeout_sec=300, now=self.NOW)
+        assert [s.id for s in result.actionable()] == ["p1"]
+
+    def test_a_done_workflow_is_archived_like_any_task(self, paths):
+        _write_workflow(paths.active, "wf1", state="done")
+        result = sweep(paths, stuck_timeout_sec=300, now=self.NOW)
+        assert result.archived == ["wf1"]
+        assert result.retired == []
+        assert (paths.done / "wf1" / "status.json").is_file()
+
+    def test_a_parked_workflow_is_retired_not_needs_input(self, paths):
+        _write_workflow(paths.needs_input, "wf1", state="needs_input",
+                        sessions=1)
+        result = sweep(paths, stuck_timeout_sec=300, now=self.NOW)
+        assert [s.id for s in result.retired] == ["wf1"]
+        assert result.needs_input == []
+
+    def test_summary_omits_retired_when_none(self, paths):
+        assert "retired" not in sweep(paths, now=self.NOW).to_summary()

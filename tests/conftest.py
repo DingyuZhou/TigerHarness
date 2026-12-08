@@ -99,13 +99,11 @@ TLS_ENV_VARS = (
 #: become harmless no-ops.
 #:
 #: ``XDG_STATE_HOME`` is the second rung of the same journal resolver
-#: (and of ``slack_bridge/persistence.py``); ``TIGERHARNESS_TEAMS_DIR``
-#: redirects ``journal/scaffold.py``'s persona preflight;
+#: (and of ``slack_bridge/persistence.py``);
 #: ``TIGER_MEMORY_CONFIG`` makes ``tiger_memory/config.py:load_config()``
 #: load a real config file where the tests expect it to raise.
 PATH_ROOT_ENV_VARS = (
     "TIGERHARNESS_JOURNAL_DIR",
-    "TIGERHARNESS_TEAMS_DIR",
     "TIGER_MEMORY_CONFIG",
     "XDG_STATE_HOME",
 )
@@ -234,7 +232,6 @@ NOT_ENV_VAR_LITERALS = {
     "DATA_THROUGH": "doctor table column header (tiger_memory/inspect_tools.py)",
     "DONE_AT": "doctor table column header (tiger_memory/inspect_tools.py)",
     "MUST_REMEMBER": "doctor table column header (tiger_memory/inspect_tools.py)",
-    "PARSE_ERROR": "Literal discriminator on a trailer parse result",
 }
 
 #: Scrubbed names that do **not** appear in the package source, kept on

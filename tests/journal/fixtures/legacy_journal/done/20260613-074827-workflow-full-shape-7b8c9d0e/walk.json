@@ -1,0 +1,14 @@
+{
+  "task_id": "20260613-074827-workflow-full-shape-7b8c9d0e",
+  "current": "__done__",
+  "started_at": "2026-06-13T08:00:00Z",
+  "updated_at": "2026-06-13T08:30:00Z",
+  "history": [
+    {
+      "step": "p0-plan",
+      "verdict": "APPROVE",
+      "next": "__done__",
+      "at": "2026-06-13T08:30:00Z"
+    }
+  ]
+}

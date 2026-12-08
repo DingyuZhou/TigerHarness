@@ -19,7 +19,7 @@ whose thread_ts is registered. See
 yaml-free, tolerant
 -------------------
 Plain JSON (stdlib ``json``), so the core journal install works without
-the ``[memory]`` extra -- mirrors ``journal.walk`` / ``journal.worklog``.
+the ``[memory]`` extra -- mirrors ``journal.worklog``.
 The reader is deliberately *tolerant*: any error (missing file, corrupt
 JSON, wrong shape) yields the empty set, i.e. "suppress nothing." That
 fails in the safe direction -- a degraded registry causes at worst a
@@ -61,7 +61,7 @@ _REGISTRY_TTL_DAYS = 30
 def _write_atomic(path: Path, content: str) -> None:
     """Write *content* to *path* via a same-dir temp file + rename, so a
     reader never sees a half-written file even if we are SIGKILLed
-    mid-write. Mirrors ``journal.walk._write_atomic`` (the journal package
+    mid-write. Mirrors ``journal.worklog._write_atomic`` (the journal package
     keeps a per-module copy rather than a shared util)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = tempfile.NamedTemporaryFile(
