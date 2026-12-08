@@ -16,18 +16,6 @@ have the package.
 - Post a chart, CSV, or screenshot the agent just generated.
 - Post a follow-up inside an existing Slack thread (route via `--thread`).
 
-## Reading the `[bridge-context]` block
-
-When the slack-bridge forwards a message to an agent, it appends:
-
-```
-[bridge-context]
-slack_thread_ts: 1778702517.507109
-slack_channel: D012ABCDEF
-```
-
-Use `--thread <slack_thread_ts>` to route follow-ups into the same thread.
-
 ## Send a text DM
 
 ```bash

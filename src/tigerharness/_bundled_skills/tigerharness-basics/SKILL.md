@@ -26,9 +26,7 @@ Run `tigerharness --help` for the list:
 - `tigerharness ask` — send one prompt to another vendor's CLI (an
   independent review from Codex, say) and print the answer.
 - `tigerharness tiger-memory` (alias: `tm`) — per-persona memory.
-- `tigerharness notify` — send Slack messages from a session (also
-  reachable as `tigerharness slack-bridge`, alias `sb`, which phase 5
-  retires).
+- `tigerharness notify` — send Slack messages from a session.
 
 ## `tigerharness init`
 
@@ -41,7 +39,7 @@ every prompt has a flag:
 Other flags: `--team-dir`, `--goal` (the team's mission sentence),
 `--traits` (the persona's starting traits), `--vendor` / `--model` (a new
 team's default vendor, `claude` or `chatgpt`, and model), `--no-memory`,
-`--no-slack`, `--multi-team` / `--no-multi-team`, `--remote-control` /
+`--no-slack` (no `configs/.env` for the notify token), `--remote-control` /
 `--no-remote-control` (on by default with `--yes`), and `--drive-timer` /
 `--no-drive-timer` (off unless asked for, even with `--yes`, because it
 spends subscription quota unattended). Running `init` against an existing
@@ -75,7 +73,9 @@ byte-identical to a version tigerharness shipped:
   render. A refresh that cannot re-render them exits non-zero.
 - **leftovers** of removed features (`TIGERHARNESS_AUTODRIVE_*` keys in
   `configs/.env`, workflow playbooks, `journal/deferred/` entries, a live
-  autodrive daemon) are named, one line each, and never touched.
+  autodrive daemon, and the retired Slack bridge's files, `.env` keys and
+  `slack-bridge-*.service` unit) are named, one line each, and never
+  touched.
 
 ## `tigerharness dismiss`
 
@@ -195,5 +195,4 @@ Kept by the tooling:
 2. Write the persona's `prompt.md`: identity, role, boundaries.
 3. Edit the roster row: description, aliases, and `vendor:` / `model:`
    only if the recruit should differ from the team default.
-4. Check that `prompt.md` is filled in and the roster row points at it
-   (`prompt_file`).
+4. Check that `prompt.md` is filled in.

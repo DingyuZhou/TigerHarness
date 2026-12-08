@@ -266,6 +266,14 @@ _RETIRED_CLI = (
     "--verdict APPROVE",
     "--early-exit",
     "--stuck-timeout",
+    # The inbound Slack bridge (phase 5): its CLI and the block it
+    # appended to every forwarded message.
+    "tigerharness slack-bridge",
+    "tigerharness sb ",
+    "compact-idle",
+    "gen-service",
+    "[bridge-context]",
+    "--multi-team",
 )
 
 

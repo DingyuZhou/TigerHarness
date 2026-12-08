@@ -76,6 +76,8 @@ log = logging.getLogger("tigerharness.init")
 # are ``<date> (<commit>): <subject>`` of the ship that produced the hash.
 _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
     "drive-journal": {
+        # 2026-12-08 (0684ee8, phase 4 review fixes): the idle tail still ran `slack-bridge compact-idle`
+        "147a2ce0fa91162440fb392c80f4cdf6206483e0d853bf12243b35848191998d",
         # 2026-12-08 (d0fba88, phase 4 C9): before the review fixes (python -m notify, unknown-owner busy, claim exits, timer-run memory tail)
         "b15794bfa53896f799d3d1b67ecc85323b4aafd37925cd36a750126ec6cb6015",
         # 2026-12-08 (bb2fec8, phase 4 C7): one task per drive, before the C9 diet (no review or notify rule yet)
@@ -200,6 +202,8 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "f9667640cda40128909f86f25f2d4d78b51c5986545c38bf337b25e1cc443d1d",
     },
     "slack-notify": {
+        # 2026-12-08 (0684ee8, phase 4 review fixes): still taught the bridge's [bridge-context] block
+        "70ba231943899b9b1f69df833fb915c5ba0c5afaee3126bf5bed78ae700ca7fb",
         # 2026-12-08 (ce7c31b): still taught python -m tigerharness.slack_bridge.notify and the Slack-inbox deferred_origin.json sidecar
         "1d6e910cf773bc5d6506cd0ac2ced8429ab5b9a8c49ca79fc5b437eae4210173",
         # 2026-06 (prior ship): slack-notify before the vendor-neutral wording
@@ -215,6 +219,8 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "cca9e089f6f7609654a4bc63cba75763b8ee49c03021c7edfd84f96ddb834795",
     },
     "tigerharness-basics": {
+        # 2026-12-08 (0684ee8, phase 4 review fixes): still taught the `sb` alias, --multi-team and `prompt_file`
+        "56afbf521c572ae119eceede52147ad5ce524165e734e1181c02cd064f16f2f8",
         # 2026-12-08 (d0fba88, phase 4 C9): OPERATING.md "never created here", sb text, the old billing list
         "f1796028510d8995fc1476801956b3a0212544726aa332ded5f9b7e9811fc588",
         # 2026-12-08 (4620122, phase 4 C6): before the C9 rewrite (no ask; --refresh did not cover OPERATING.md or AGENTS.md)
@@ -270,6 +276,8 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "0e4a149557ccb0453f47e9cc4e4020d2a834e0a72084aab12faed82ee77ef63d",
     },
     "sweep-memory": {
+        # 2026-12-08 (0684ee8, phase 4 review fixes): still had the Slack-bootstrap trigger and `slack-bridge compact-idle`
+        "e9e763d84eb2981848158bca02c7d85df7d3faece5dafe290fbb43c6931b97d6",
         # 2026-12-08 (c043ace, phase 4 C2): still said a drive-timer run reaches the idle-maintenance tail
         "3e2c65cacce527906abad7526137c41face09c809274b56789fe7f5c42792c81",
         # 2026-09-13 (e8c4aae, shipped v0.6.0-v0.6.2): pre ADR 0014 -- still taught autodrive / the Slack rail
@@ -396,11 +404,11 @@ _RETIRED_SKILLS: dict[str, set[str]] = {
 # _PRIOR_SKILL_HASHES (so existing teams auto-refresh) and (ii) update the
 # entry here to the new hash.
 _CURRENT_SKILL_HASHES: dict[str, str] = {
-    "drive-journal": "147a2ce0fa91162440fb392c80f4cdf6206483e0d853bf12243b35848191998d",
+    "drive-journal": "4fef2e91e5834f67ae57951e2a5858c1332a163960c2d00d982e3480f84b450a",
     "journal-new": "8a7c9e80bbb53ae6cdbe021a4391973e2db6f29785ec4eedb552c3b418b433fb",
-    "slack-notify": "70ba231943899b9b1f69df833fb915c5ba0c5afaee3126bf5bed78ae700ca7fb",
-    "sweep-memory": "e9e763d84eb2981848158bca02c7d85df7d3faece5dafe290fbb43c6931b97d6",
-    "tigerharness-basics": "56afbf521c572ae119eceede52147ad5ce524165e734e1181c02cd064f16f2f8",
+    "slack-notify": "01679d6416868483c872173ff4d9fd38850cd3d03ba171f4def6a2e809254088",
+    "sweep-memory": "4476204178cc5946e670b4bf6262b986af2d8ee67cd187fd80f402bf225fe91e",
+    "tigerharness-basics": "b52d75cda169c480c076060c4f8457ba68231fc3baef901a7390903955c815c4",
 }
 
 

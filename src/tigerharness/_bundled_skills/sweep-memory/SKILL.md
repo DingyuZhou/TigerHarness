@@ -1,6 +1,6 @@
 ---
 name: sweep-memory
-description: Keep the whole team's tiger-memory fresh. Runs at every sweep trigger -- the first Slack message of a new thread (the bridge's Slack-bootstrap flow), persona-session bootstrap, the idle-maintenance tail of a drive someone asked for, or an explicit "sweep memory" / "refresh team memory" / "rebuild memories" ask. Claims a team-wide sweep under the split gate (the calling persona's un-swept transcripts -- completed ones, or a still-active session past the active-slice threshold -- bypass the staleness floor; every other persona keeps it), then extracts each target persona's new transcripts into their three bounded memory stores via constrained helper sessions (sub-agents) -- never an inline headless CLI (`claude -p` / `codex exec`). A cheap no-op when nothing is pending, so firing on every trigger is safe.
+description: Keep the whole team's tiger-memory fresh. Runs at every sweep trigger -- persona-session bootstrap, the idle-maintenance tail of a drive someone asked for, or an explicit "sweep memory" / "refresh team memory" / "rebuild memories" ask. Claims a team-wide sweep under the split gate (the calling persona's un-swept transcripts -- completed ones, or a still-active session past the active-slice threshold -- bypass the staleness floor; every other persona keeps it), then extracts each target persona's new transcripts into their three bounded memory stores via constrained helper sessions (sub-agents) -- never an inline headless CLI (`claude -p` / `codex exec`). A cheap no-op when nothing is pending, so firing on every trigger is safe.
 ---
 
 # sweep-memory
@@ -25,23 +25,18 @@ skill is the driver over the non-AI gating CLIs (`sweep-plan` /
 `plan` / `ingest-staged` / `compact-plan` / `compact-apply` / `rebuild`
 CLIs.
 
-## When to use this skill (the five triggers)
+## When to use this skill (the three triggers)
 
 One gate rule serves every trigger (see "The split gate" below); what
 differs per trigger is only the UX:
 
-- **First Slack message of a NEW thread** -- the bridge's first turn of
-  a new session. The bridge's first-turn injection names your persona
-  and points here; a resumed thread/session gets no injection and no
-  bootstrap sweep -- by design. Notify-first + split-mode: see "The
-  Slack-bootstrap flow" below.
-- **Persona-session bootstrap** -- any persona conversation start. No
-  notify needed (the terminal shows the work); split-mode is optional
-  when requested work is waiting.
+- **Persona-session bootstrap** -- any persona conversation start. The
+  terminal shows the work; split-mode is optional when requested work
+  is waiting.
 - **A drive's idle-maintenance tail** (the `drive-journal` skill): when
   a drive someone asked for ends with nothing actionable and nothing
-  busy, it invokes this skill before stopping. No notify; sequential
-  processing is fine. A drive-timer run never gets here (the timer
+  busy, it invokes this skill before stopping. Sequential processing
+  is fine. A drive-timer run never gets here (the timer
   starts a drive only when work is due), so there is no unattended
   sweep until tiger-memory retires.
 - **An explicit ask** -- "sweep memory", "refresh team memory",
@@ -76,8 +71,6 @@ supply the inputs):
 
 **Own-persona resolution, per trigger** (pass it as `--own-persona`):
 
-- Slack bridge -> the persona the bridge injection names
-  (`state.persona`).
 - drive-journal -> the drive's `--driver` persona.
 - Interactive persona session -> the adopted persona.
 - A session with NO persona identity -> omit `--own-persona`: the
@@ -93,26 +86,6 @@ slice crosses the active-slice threshold, and even then staging cuts at
 a completed-turn boundary and holds the live tail turn back -- but pass
 the uuid when you have it.
 
-## The Slack-bootstrap flow (notify-first)
-
-For the Slack trigger only, the in-thread UX is part of the contract:
-
-1. Run `sweep-plan` (step 1 below) with `--own-persona <the persona
-   the bridge injection names>`.
-2. `ran == false` -> say nothing about sweeping; just do the requested
-   work (the silent cases above).
-3. `ran == true` -> post ONE short in-thread heads-up BEFORE any sweep
-   work runs (notify-first), then follow split-mode ordering (step 1's
-   ordering rule): own persona's freshness half (extract -> glue ->
-   rebuild) blocking, compaction and the other personas in the
-   background behind the requested work. Branch the wording on the
-   JSON's `scope`:
-   - `"own-only"` -> e.g. "Catching up my memory from recent sessions
-     before I answer -- one moment."
-   - `"team"` -> e.g. "Refreshing team memory (mine first, the rest in
-     the background) -- one moment."
-   One message; no progress spam afterwards.
-
 ## The executor rule (load-bearing -- do not get this wrong)
 
 - The executor for every extraction is a **helper session** (sub-agent): it
@@ -125,10 +98,8 @@ For the Slack trigger only, the in-thread UX is part of the contract:
   management -- no isolation guarantee, no oversight, no resumability.
 - Only an *agent session* (interactive, or an agentic drive) can spawn
   a helper session. A plain daemon
-  process (e.g. the slack-bridge itself) cannot -- which is why every
-  trigger routes the sweep INTO a session: the bridge injects the
-  bootstrap instruction into the persona session's first turn rather
-  than sweeping in the daemon.
+  process cannot -- which is why every trigger routes the sweep INTO a
+  session rather than sweeping in a daemon.
 
 ## Paths and the `tiger-memory` invocation
 
@@ -187,7 +158,7 @@ processes, so a big backlog spreads across several triggers instead of
 making one user wait -- your own persona, when pending, is never counted
 against the cap. When `remaining > 0`, the rest resume on the next wake.
 
-For `<stable-token>`, prefer a durable id tied to this session/thread (so
+For `<stable-token>`, prefer a durable id tied to this session (so
 a resume can re-steal its own claim). If you have none, omit `--token` --
 a random uuid is minted; a crashed claim is reclaimable after the lease
 anyway.
@@ -207,8 +178,8 @@ It prints JSON:
   team claim gets `busy` too -- accepted, the lease is short and the
   next trigger retries.
 - `ran == true` -> you hold the claim. `targets` is the persona list to
-  process **this wake**. Branch notify wording and split-mode dispatch
-  on **`scope`**, never on inferred target composition:
+  process **this wake**. Branch split-mode dispatch on **`scope`**,
+  never on inferred target composition:
   - `scope: "team"` -- the team floor was due. If `own.pending` is
     true, your own persona is `targets[0]` (floor-exempt); the
     `--max-personas` cap applied to the others.
@@ -221,8 +192,8 @@ It prints JSON:
     fallback -- plain team-floor behavior).
 
   **Ordering vs. the requested work (split-mode).** When the trigger
-  fired inside a conversation with real requested work waiting (a Slack
-  thread, an interactive ask), only the FRESHNESS half of YOUR OWN
+  fired inside a conversation with real requested work waiting (an
+  interactive ask), only the FRESHNESS half of YOUR OWN
   persona's target blocks the requested work -- your own un-swept
   transcripts are exactly the memory that work needs, and that half is
   short (typically one stack). Run own 2a -> 2b -> 2c, then 2e
@@ -260,8 +231,7 @@ $TM --config memories/P/tiger-memory.config.yaml sweep-plan \
 when P has pending sources and answers `not_due` otherwise (skip P).
 Then run steps 2 and 3 for that claim exactly as below (P is the single
 target; `sweep-complete` leaves the team watermark untouched). When
-every named persona is done, run `tigerharness slack-bridge
-compact-idle` once and stop.
+every named persona is done, stop.
 
 ### 2. Per target persona: stage -> extract in stacks -> glue
 

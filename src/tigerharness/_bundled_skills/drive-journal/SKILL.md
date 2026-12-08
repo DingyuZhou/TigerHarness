@@ -132,11 +132,7 @@ only when `journal due` finds work, so an unattended run never sees an
 empty queue and never sweeps memory. Until tiger-memory retires, memory
 is swept only from sessions a person starts.
 
-When step 1 found nothing actionable and nothing busy, run two cheap,
-self-gating chores before stopping, and skip both when anything is busy:
-
-1. `tigerharness slack-bridge compact-idle` compacts heavy, quiet Slack
-   threads, and only when the team opted in.
-2. The `sweep-memory` skill refreshes the team's memory and is a no-op
-   when fresh. If it claims a sweep, finish or release it as that skill
-   says.
+When step 1 found nothing actionable and nothing busy, run the
+`sweep-memory` skill before stopping; skip it when anything is busy. It
+refreshes the team's memory and is a cheap no-op when the memory is
+fresh. If it claims a sweep, finish or release it as that skill says.
