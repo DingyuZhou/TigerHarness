@@ -832,18 +832,23 @@ three each that used to be listed here:
 |---|---|
 | `claim` | `--format`, `--driver`, `--drive-thread` |
 | `release` | `--session-ref`, `--driver`, `--state`, `--output`, `--next-action`, `--question` |
-| `step-done` | `--task`, `--step`, `--output`, `--persona`, `--verdict`, `--session-ref`, `--format` |
+| `step-done` | `--task`, `--step`, `--output`, `--persona`, `--verdict`, `--session-ref`, `--format` (and `--driver`, accepted and ignored) |
 | `abort` | `--reason` |
 
 #### `--driver` is the drive's memory label
 
-`--driver <P>` names the persona the drive runs as. On `claim` it writes that
+`--driver <P>` names the persona the drive runs as. It resolves through the
+roster and its aliases exactly like `step-done --persona`, so the entry lands
+under the canonical name: an unknown name is refused (exit 2), and when the
+roster cannot be read (PyYAML missing, a malformed `personas.yaml`) the name
+is taken as given with a warning. On `claim` it writes that
 persona's thin "I drove this" worklog entry and, with
 `TIGERHARNESS_SLACK_THREAD_TS` set, registers the drive's Slack thread so
 tiger-memory does not also ingest the drive transcript. On `release` it turns
 on the completion gate: marking a `kind=task` done then needs `--output`, the
 assigned persona's work note. `sweep` accepts it and only echoes it in
-`--format json`; `step-done` has no `--driver`.
+`--format json`; `step-done` accepts it and ignores it, for older AGENTS.md
+copies that pass it everywhere.
 
 It no longer decides which work a drive may take. The drive lanes of ADR 0012
 (the sweep's `[mine]` view, `claim` exit 3, `--any-lane`, the `handoff:` cue)

@@ -68,16 +68,25 @@ For the timer to run without you logged in, run
 2. `ExecCondition` runs `tigerharness journal due`, a read-only check of
    whether a drive would claim a task now. It follows the `drive-journal`
    skill: an idle or crashed task is resumed even while another task is busy
-   (busy: the session that claimed it is still running; crashed: that
-   session's process is gone), a pending task waits while any task is busy,
-   and blocked, needs-input
-   and retired (`kind=workflow`) tasks never count, not even as busy. A
-   leftover `deferred/` inbox or `schedule/` folder from 0.6.x is not read.
+   (busy: the session that claimed it is still running, or that cannot be
+   checked from here; crashed: that session's process is gone), a pending
+   task waits while any task is busy, and blocked, needs-input, retired
+   (`kind=workflow`) and at-the-claim-cap tasks never count, not even as
+   busy. A leftover `deferred/` inbox or `schedule/` folder from 0.6.x is
+   not read.
    - exit 0: a drive would claim something, so the drive starts;
    - exit 10: it would not, so the run is skipped quietly;
-   - exit 255: the journal cannot be read, or there is work but a session
-     here would not run on the subscription (see the billing guard below).
-     The unit fails.
+   - exit 255: something needs a person, and the unit fails:
+     - the journal cannot be read;
+     - a task entry cannot be read or is invalid: its `status.json` does
+       not parse, or names another task than its folder. No drive starts
+       until it is fixed or removed, since nothing can tell what it holds;
+     - there is work, but a session here would not run on the
+       subscription (see the billing guard below);
+     - pending work waits behind a busy task that has not been written for
+       six hours. Its session still runs, or cannot be checked, so nothing
+       takes it over; if it was abandoned (a long-lived VS Code session
+       that moved on), run `tigerharness journal release <id>`.
 
    `due` runs inside a small `/bin/sh` wrapper that turns exactly 10 into a
    skip and **every other non-zero code into 255**. systemd treats any
@@ -96,10 +105,13 @@ For the timer to run without you logged in, run
    once a day for each kind of failure, and records what it sent in
    `journal/.drive-timer.json`. A failed gate (systemd's `exit-code` with no
    `EXIT_CODE`) is told apart by running the same check again in-process:
-   `gate:journal` (the journal cannot be read), `gate:billing` (a key or
-   provider was found, or the check could not be done), or `gate:binary`
+   `gate:journal` (the journal cannot be read), `gate:malformed` (a task
+   entry cannot be read or is invalid), `gate:billing` (a key or provider
+   was found, or the check could not be done), `gate:stale` (pending work
+   stalled behind a busy task unwritten for six hours), or `gate:binary`
    (the check passes here, so the gate's own tigerharness is broken or too
-   old). Each has its own once-a-day slot, so one cannot hide another. A
+   old). The first reason found is the key; the note names every one.
+   Each key has its own once-a-day slot, so one cannot hide another. A
    failed drive is keyed by result and exit status (`exit-code:1`,
    `signal:TERM`, `timeout:TERM`).
 
@@ -175,3 +187,22 @@ To move a team over:
    skill: a copy that matches a shipped version is deleted, a hand-edited
    one is left in place and reported.
 5. Run `tigerharness drive-timer install --team-dir <team-root>`.
+
+## Rolling back
+
+To go back to tigerharness 0.6.2 and its autodrive:
+
+1. Stop drives: `tigerharness drive-timer remove --team-dir <team-root>`
+   (from a terminal, not from inside a drive).
+2. **Release every `in_progress` task** with this version:
+   `tigerharness journal list` shows them, and `tigerharness journal
+   release <id>` detaches each, crashed ones included. A claim records an
+   `owner` key that 0.6.2 rejects, so a task that is still claimed does not
+   load there, and 0.6.2's sweep reports it as malformed. Released,
+   blocked, answered and aborted tasks carry no `owner` key.
+3. Pin the old version (`pip install 'tigerharness==0.6.2'`, or the
+   team's equivalent), restore the `TIGERHARNESS_AUTODRIVE_*` lines in
+   `configs/.env`, and run `tigerharness autodrive start`.
+
+The `journal/.locks/` folder this version leaves behind is harmless to
+0.6.2, which never reads it.

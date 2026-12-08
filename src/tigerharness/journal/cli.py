@@ -19,17 +19,22 @@ from __future__ import annotations
 import logging
 
 import argparse
+import contextlib
 import json
 import os
 import secrets
 import sys
+import time
 from pathlib import Path
+from typing import Callable
 
+from tigerharness.journal.lock import task_lock
 from tigerharness.journal.models import (
     JournalModelError,
     State,
     Status,
     _utcnow_iso,
+    read_status,
 )
 from tigerharness.journal.paths import (
     JournalPathError,
@@ -45,7 +50,7 @@ from tigerharness.journal.scaffold import (
     resolve_default_persona,
     validate_personas,
 )
-from tigerharness.journal.sweep import in_progress_class, sweep
+from tigerharness.journal.sweep import age_text, in_progress_class, sweep
 from tigerharness.journal import drive_sessions, owner as _owner, worklog
 from tigerharness.billing import billing_check
 from tigerharness.drive_timer import INSIDE_ENV as DRIVE_UNIT_ENV
@@ -196,10 +201,111 @@ def _cmd_new_task(args: argparse.Namespace, paths: JournalPaths) -> int:
 # ---------------------------------------------------------------------------
 
 def _read_status_or_none(paths: JournalPaths, task_id: str) -> Status | None:
+    """The task's status, or None when it is missing, unreadable or
+    invalid (an ``id`` that is not its folder's name included)."""
     try:
-        return Status.from_json(paths.status_json(task_id).read_text())
+        return read_status(paths.status_json(task_id), task_id)
     except (JournalModelError, OSError, JournalPathError):
         return None
+
+
+def _load_task(paths: JournalPaths, task_id: str) -> Status | None:
+    """The task in ``active/``, or None after printing why not: no such
+    task, or a status.json that cannot be read or is invalid. Every
+    command that changes a task refuses an invalid one rather than act on
+    what it says."""
+    try:
+        path = paths.status_json(task_id)
+    except JournalPathError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return None
+    if not path.is_file():
+        print(f"error: no task with id {task_id!r} in {paths.active}",
+              file=sys.stderr)
+        return None
+    try:
+        return read_status(path, task_id)
+    except (JournalModelError, OSError) as exc:
+        log.warning("task %s is unreadable or invalid: %s", task_id, exc)
+        print(f"error: task {task_id!r} cannot be read or is invalid "
+              f"({path}): {exc}", file=sys.stderr)
+        return None
+
+
+def _run_locked(paths: JournalPaths, task_id: str,
+                body: Callable[[], int]) -> int:
+    """Run *body* holding the task's lock (:mod:`.lock`), so its read,
+    checks and write cannot interleave with another command's. Exit 1,
+    changing nothing, when the lock cannot be had: an unsafe id, no
+    journal, or another command holding it past the wait."""
+    with contextlib.ExitStack() as stack:
+        try:
+            stack.enter_context(task_lock(paths, task_id))
+        except JournalPathError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        return body()
+
+
+def _team_root_of(paths: JournalPaths) -> Path | None:
+    """The team folder that owns this journal (``<team>/journal/``), or
+    None when the journal does not sit in one."""
+    candidate = paths.root.parent
+    return candidate if (candidate / "configs" / "personas.yaml").is_file() else None
+
+
+def _resolve_persona(paths: JournalPaths, given: str,
+                     flag: str) -> tuple[str | None, str]:
+    """A persona named on the command line, as ``(canonical, "")``, or
+    ``(None, error)``.
+
+    The name is resolved through the team roster, aliases included, so a
+    worklog entry carries the canonical name the memory store is keyed
+    by; a name the roster does not know is refused, because its note
+    would land in a store nobody reads. Outside a team folder there is no
+    roster, and the name is taken as given. So it is, with a warning,
+    when the roster cannot be read (PyYAML missing, or a malformed
+    ``personas.yaml``): refusing every name then would stop every drive
+    over a problem the drive cannot fix."""
+    name = given.strip()
+    if not name:
+        return None, f"{flag} cannot be blank"
+    team_root = _team_root_of(paths)
+    if team_root is None:
+        return name, ""
+    roster = team_root / "configs" / "personas.yaml"
+    aliases = read_team_alias_map(team_root)
+    if not aliases:
+        log.warning("cannot read the roster in %s; %s %r taken as given",
+                    roster, flag, name)
+        print(
+            f"warning: cannot read the roster in {roster} (PyYAML missing, "
+            f"or the file is malformed or lists nobody); taking {flag} "
+            f"{name!r} as given",
+            file=sys.stderr,
+        )
+        return name, ""
+    canonical = aliases.get(_normalize_persona_key(name))
+    if canonical is None:
+        return None, (
+            f"{flag} {name!r} is not on the roster in {roster}; its note "
+            f"would land in a memory store nobody reads"
+        )
+    return canonical, ""
+
+
+def _resolve_driver(args: argparse.Namespace, paths: JournalPaths) -> int:
+    """Canonicalize ``args.driver`` in place (:func:`_resolve_persona`):
+    0, or 2 after printing why the name is refused. No ``--driver`` (or an
+    empty one) is left alone."""
+    if not getattr(args, "driver", None):
+        return 0
+    name, error = _resolve_persona(paths, args.driver, "--driver")
+    if name is None:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    args.driver = name
+    return 0
 
 
 def cmd_list(args: argparse.Namespace) -> int:
@@ -271,13 +377,8 @@ def cmd_list(args: argparse.Namespace) -> int:
 
 def cmd_status(args: argparse.Namespace) -> int:
     paths = _paths_from_args(args)
-    status = _read_status_or_none(paths, args.task_id)
+    status = _load_task(paths, args.task_id)
     if status is None:
-        print(
-            f"error: no task with id {args.task_id!r} in "
-            f"{paths.active}",
-            file=sys.stderr,
-        )
         return 1
     print(json.dumps(status.to_dict(), indent=2))
     return 0
@@ -289,13 +390,17 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 def cmd_sweep(args: argparse.Namespace) -> int:
     paths = _paths_from_args(args)
+    # --driver is recorded, nothing more: the JSON names the persona this
+    # drive runs as, resolved through the roster like claim's. It once
+    # drove the lane view (ADR 0012), which ADR 0014 removed; the flag
+    # stays so a drive that still passes it keeps working.
+    rc = _resolve_driver(args, paths)
+    if rc:
+        return rc
+    driver = getattr(args, "driver", None)
     paths.ensure()
     result = sweep(paths)
-
-    # --driver is recorded, nothing more: the JSON names the persona this
-    # drive runs as. It once drove the lane view (ADR 0012), which ADR 0014
-    # removed; the flag stays so a drive that still passes it keeps working.
-    driver = getattr(args, "driver", None)
+    now = time.time()
 
     if args.format == "json":
         payload = {
@@ -305,6 +410,10 @@ def cmd_sweep(args: argparse.Namespace) -> int:
             "in_progress_idle": [s.id for s in result.in_progress_idle],
             "in_progress_busy": [s.id for s in result.in_progress_busy],
             "in_progress_crashed": [s.id for s in result.in_progress_crashed],
+            "owner_unknown": result.owner_unknown,
+            "busy_age": {s.id: age_text(s, now)
+                         for s in result.in_progress_busy},
+            "at_cap": [s.id for s in result.at_cap],
             "blocked": [s.id for s in result.blocked],
             "retired": [s.id for s in result.retired],
             "malformed": [
@@ -338,9 +447,25 @@ def cmd_sweep(args: argparse.Namespace) -> int:
         print()
         print("Busy (LEAVE ALONE -- a live session owns these):")
         for s in result.in_progress_busy:
-            # Busy means the owner is alive, so it is set.
+            # Busy means the owner is alive or uncheckable, so it is set.
             print(f"  - {s.id}  {s.title}  "
-                  f"(held by {_owner.describe(s.owner)})")
+                  f"(held by {_owner.describe(s.owner)}; last written "
+                  f"{age_text(s, now)} ago)")
+            if s.id in result.owner_unknown:
+                print(
+                    f"      cannot tell whether that process still runs "
+                    f"(another pid namespace, or /proc hides it), so it is "
+                    f"never taken over automatically. If its session is "
+                    f"gone, the Operator can run `tigerharness journal "
+                    f"release {s.id}`."
+                )
+    if result.at_cap:
+        print()
+        print("At the claim cap (not picked: the next claim would only "
+              "block them; a person decides):")
+        for s in result.at_cap:
+            print(f"  - {s.id}  [{s.state.value}]  {s.title}  "
+                  f"({s.sessions}/{s.max_sessions} claims)")
     if result.blocked:
         print()
         print("Blocked (need human attention):")
@@ -379,10 +504,11 @@ def cmd_sweep(args: argparse.Namespace) -> int:
 def cmd_due(args: argparse.Namespace) -> int:
     """Would a drive claim a task now? The drive timer's gate.
 
-    Exit 0 when it would, 10 when it would not, 255 when the journal cannot
-    be read or when there is work but a session here would not run on the
-    subscription (:mod:`tigerharness.journal.due` has the rule and the
-    reasons). Read-only.
+    Exit 0 when it would, 10 when it would not, 255 when something needs a
+    person: the journal or a task entry cannot be read, there is work but a
+    session here would not run on the subscription, or pending work waits
+    behind a busy task that has not been written for six hours
+    (:mod:`tigerharness.journal.due` has the rules). Read-only.
     """
     from tigerharness.journal import due
 
@@ -396,23 +522,19 @@ def cmd_due(args: argparse.Namespace) -> int:
             "actionable": c.actionable,
             "busy": c.busy,
             "malformed": [tid for tid, _ in c.malformed],
+            "stale": [tid for tid, _ in c.stale],
+            "problems": c.problems(),
             "api_billing": list(c.billing.sources),
             "billing_unchecked": list(c.billing.unchecked),
             "error": c.error,
         }, indent=2))
         return c.code
-    if c.error:
-        print(f"journal due: cannot read the journal at {paths.root}: "
-              f"{c.error}", file=sys.stderr)
-    elif c.billing:
-        print("journal due: work is waiting, but no drive starts. "
-              + c.billing.describe(), file=sys.stderr)
-    elif c.actionable:
-        print(f"due: {', '.join(c.actionable)}")
-    else:
-        print(f"nothing due. {c.summary}")
-    for tid, error in c.malformed:
-        print(f"journal due: malformed task {tid}: {error}", file=sys.stderr)
+    problems = c.problems()
+    for problem in problems:
+        print(f"journal due ({paths.root}): {problem}", file=sys.stderr)
+    if not problems:
+        print(f"due: {', '.join(c.actionable)}" if c.actionable
+              else f"nothing due. {c.summary}")
     return c.code
 
 
@@ -589,6 +711,14 @@ def _append_question_block(
 
 
 def cmd_answer(args: argparse.Namespace) -> int:
+    """``journal answer`` under the task's lock: see
+    :func:`_answer_locked`."""
+    paths = _paths_from_args(args)
+    return _run_locked(paths, args.task_id,
+                       lambda: _answer_locked(args, paths))
+
+
+def _answer_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     """Re-enter a task parked in ``needs_input/`` after the Operator has
     answered (the inverse of ``release --state needs_input``).
 
@@ -598,14 +728,11 @@ def cmd_answer(args: argparse.Namespace) -> int:
     the default ``read questions.md`` pointer), and moves the task back to
     ``active/``. Refuses if the task is not parked, is in the wrong state,
     or an ``active/<id>`` already exists."""
-    paths = _paths_from_args(args)
     task_id = args.task_id
     try:
-        status = Status.from_json(
-            (paths.needs_input_dir(task_id) / "status.json")
-            .read_text(encoding="utf-8")
-        )
-    except (JournalModelError, OSError, JournalPathError) as exc:
+        status = read_status(paths.needs_input_dir(task_id) / "status.json",
+                             task_id)
+    except (JournalModelError, OSError) as exc:
         print(
             f"error: no parked task {task_id!r} in needs_input/: {exc}",
             file=sys.stderr,
@@ -654,26 +781,34 @@ def cmd_answer(args: argparse.Namespace) -> int:
 
 
 def cmd_claim(args: argparse.Namespace) -> int:
-    """Atomically claim a task for this session (the pickup).
+    """Claim a task for this session (the pickup), compare-and-set.
 
     Claimable = ``pending`` (start), or ``in_progress`` that is *idle*
     (detached) or *crashed* (the process that claimed it is gone). A
-    *busy* task -- its owner process is alive -- is refused, unless that
-    owner is this session: claiming a task you already hold changes
-    nothing and succeeds, so a drive that lost track (after a context
-    compaction, say) can simply claim again.
+    *busy* task -- its owner process is alive, or cannot be checked -- is
+    refused, unless that owner is this session (same process and same
+    session id): claiming a task you already hold changes nothing and
+    succeeds, so a drive that lost track (after a context compaction, say)
+    can simply claim again.
 
     Each real claim is one attempt: ``sessions`` counts them, and a task
     that has had ``max_sessions`` claims without finishing is moved to
     ``blocked`` instead of claimed again.
 
-    On success: set ``session_ref`` to a fresh token, record this
-    session's process as ``owner`` (:mod:`tigerharness.journal.owner`),
-    flip to ``in_progress``, bump ``sessions``, refresh ``updated_at``,
-    write atomically, then re-read and confirm our token won
-    (compare-and-set).
+    The read, every check and the write happen under the task's lock
+    (:mod:`tigerharness.journal.lock`), so of two sessions claiming at
+    once exactly one wins and the other sees the task busy. On success:
+    set ``session_ref`` to a fresh token, record this session as
+    ``owner`` (:mod:`tigerharness.journal.owner`), flip to
+    ``in_progress``, bump ``sessions``, refresh ``updated_at``. A session
+    whose own identity cannot be established is refused: a claim nobody
+    could check would read as crashed to every other drive.
     """
-    # Billing guard -- runs FIRST, before any status read or mutation, so a
+    paths = _paths_from_args(args)
+    rc = _resolve_driver(args, paths)
+    if rc:
+        return rc
+    # Billing guard -- runs before any status read or mutation, so a
     # refused claim provably changes nothing. Inside the drive timer's unit
     # (``TIGERHARNESS_DRIVE_UNIT`` is set) nobody chose how the session
     # bills, and an unattended drive is only worth running on the
@@ -684,7 +819,6 @@ def cmd_claim(args: argparse.Namespace) -> int:
     # which runs inside it, sees what the drive really has. Outside the unit
     # a person started the session and chose how it bills, so nothing is
     # checked.
-    paths = _paths_from_args(args)
     unit = os.environ.get(DRIVE_UNIT_ENV)
     if unit:
         billing = billing_check(Path.cwd())
@@ -698,10 +832,55 @@ def cmd_claim(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 2
-    status = _read_status_or_none(paths, args.task_id)
+    me, why = _owner.identify()
+    if me is None:
+        log.warning("claim refused: %s: no owner identity (%s)",
+                    args.task_id, why)
+        print(
+            f"error: claim refused: cannot identify the session claiming "
+            f"{args.task_id} ({why}). Another drive could not tell whether "
+            f"this session still runs, so the claim would not hold. Claim "
+            f"from a host where /proc is readable.",
+            file=sys.stderr,
+        )
+        return 1
+    return _run_locked(paths, args.task_id,
+                       lambda: _claim_locked(args, paths, me))
+
+
+def _busy_refusal(status: Status, me: _owner.Owner, klass: str) -> str:
+    """Why a busy task cannot be claimed by *me*: a sentence for stderr."""
+    held = status.owner
+    assert held is not None  # busy and unknown both have an owner
+    release = (f"`tigerharness journal release {status.id}` detaches it by "
+               f"hand")
+    if (held.pid, held.starttime, held.boot_id) == (
+            me.pid, me.starttime, me.boot_id):
+        return (
+            f"task is held by another session of the same process "
+            f"({_owner.describe(held)}; this session is "
+            f"{me.session_id or 'unnamed'}). Not claimable while that "
+            f"session holds it; {release}."
+        )
+    if klass == "unknown":
+        return (
+            f"task is held by {_owner.describe(held)}, and whether that "
+            f"process still runs cannot be checked from here (another pid "
+            f"namespace, or /proc hides it). It is never taken over "
+            f"automatically; if its session is gone, {release}."
+        )
+    return (
+        f"task is busy -- a live session holds it "
+        f"({_owner.describe(held)}, session_ref={status.session_ref!r}). "
+        f"Not claimable while that process runs; {release}."
+    )
+
+
+def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
+                  me: _owner.Owner) -> int:
+    """:func:`cmd_claim` under the task's lock."""
+    status = _load_task(paths, args.task_id)
     if status is None:
-        print(f"error: no task with id {args.task_id!r} in {paths.active}",
-              file=sys.stderr)
         return 1
     if status.retired:
         log.warning("claim refused: %s is a retired kind=%s task",
@@ -714,28 +893,21 @@ def cmd_claim(args: argparse.Namespace) -> int:
         print(f"error: task is {status.state.value}; not claimable",
               file=sys.stderr)
         return 1
-    me = _owner.current_owner()
     # Why this pickup, for the driver's thin worklog entry (written only
     # with --driver).
     claim_reason = "new"
     if status.state is State.IN_PROGRESS:
         klass = in_progress_class(status)
-        if klass == "busy":
+        if klass in ("busy", "unknown"):
             if status.owner == me:
                 # Already ours: not a new attempt, so nothing changes.
                 log.info("claim: %s already held by this session", status.id)
                 _print_claim(args, status, already_held=True)
                 return 0
-            log.warning("claim refused: %s busy (held by live %s)",
-                        args.task_id, _owner.describe(status.owner))
-            print(
-                f"error: task is busy -- a live session holds it "
-                f"({_owner.describe(status.owner)}, session_ref="
-                f"{status.session_ref!r}). Not claimable while that process "
-                f"runs; `tigerharness journal release {status.id}` detaches "
-                f"it by hand.",
-                file=sys.stderr,
-            )
+            log.warning("claim refused: %s %s (held by %s)", args.task_id,
+                        klass, _owner.describe(status.owner))
+            print(f"error: {_busy_refusal(status, me, klass)}",
+                  file=sys.stderr)
             return 1
         claim_reason = "resume" if klass == "idle" else "rescue"
 
@@ -766,14 +938,6 @@ def cmd_claim(args: argparse.Namespace) -> int:
         )
         return 1
 
-    if me is None:
-        log.warning("claim: %s gets no owner (no readable /proc)", status.id)
-        print(
-            "warning: could not identify this session's process (no "
-            "readable /proc); other drives will see this task as crashed "
-            "and may take it over.",
-            file=sys.stderr,
-        )
     token = secrets.token_hex(8)
     status.state = State.IN_PROGRESS
     status.session_ref = token
@@ -781,22 +945,6 @@ def cmd_claim(args: argparse.Namespace) -> int:
     status.sessions += 1
     status.updated_at = _utcnow_iso()
     _write_status_atomic(paths, status)
-
-    # Compare-and-set check: re-read and confirm our token is on disk. If
-    # a concurrent claim won the last write we see a different token and
-    # back off. This is NOT a full mutex -- a tight write/read/write/read
-    # interleaving can still let two claims both believe they won. The
-    # design accepts that for the low-concurrency interactive model;
-    # flock is the upgrade path (see docs/journal-instant-resume.md).
-    confirm = _read_status_or_none(paths, args.task_id)
-    if confirm is None or confirm.session_ref != token:
-        log.warning("claim lost: %s taken by a concurrent session", args.task_id)
-        print(
-            "error: claim lost -- another session claimed this task "
-            "concurrently. Re-sweep and pick again.",
-            file=sys.stderr,
-        )
-        return 1
 
     # Drive context only: leave the thin driver trace. No --driver (the
     # plain subscription backend) -> no worklog side-effect at all.
@@ -844,7 +992,9 @@ def cmd_claim(args: argparse.Namespace) -> int:
 
 def _print_claim(args: argparse.Namespace, status: Status, *,
                  already_held: bool) -> None:
-    """Report a successful claim, fresh or one this session already held."""
+    """Report a successful claim, fresh or one this session already held.
+    Either way this session is the owner, so ``owner`` is set."""
+    assert status.owner is not None
     if getattr(args, "format", "text") == "json":
         print(json.dumps({
             "task_id": status.id,
@@ -852,7 +1002,7 @@ def _print_claim(args: argparse.Namespace, status: Status, *,
             "sessions": status.sessions,
             "max_sessions": status.max_sessions,
             "kind": status.kind,
-            "owner": status.owner.to_dict() if status.owner else None,
+            "owner": status.owner.to_dict(),
             "already_held": already_held,
         }, indent=2))
         return
@@ -863,8 +1013,7 @@ def _print_claim(args: argparse.Namespace, status: Status, *,
     print(f"  session_ref: {status.session_ref}")
     print(f"  sessions:    {status.sessions}/{status.max_sessions}")
     print(f"  kind:        {status.kind}")
-    held_by = _owner.describe(status.owner) if status.owner else "unknown"
-    print(f"  owner:       {held_by}")
+    print(f"  owner:       {_owner.describe(status.owner)}")
 
 
 def _origin_thread_line(task_dir: Path) -> str | None:
@@ -896,6 +1045,17 @@ def _origin_thread_line(task_dir: Path) -> str | None:
 
 
 def cmd_release(args: argparse.Namespace) -> int:
+    """``journal release`` under the task's lock: see
+    :func:`_release_locked`."""
+    paths = _paths_from_args(args)
+    rc = _resolve_driver(args, paths)
+    if rc:
+        return rc
+    return _run_locked(paths, args.task_id,
+                       lambda: _release_locked(args, paths))
+
+
+def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     """Release this session's hold on a task (the hand-off / stop).
 
     Clears ``session_ref`` and ``owner`` (detach) so the next session can
@@ -907,11 +1067,8 @@ def cmd_release(args: argparse.Namespace) -> int:
     If ``--session-ref`` is given it must match the current holder, so a
     stray release can't detach someone else's live task.
     """
-    paths = _paths_from_args(args)
-    status = _read_status_or_none(paths, args.task_id)
+    status = _load_task(paths, args.task_id)
     if status is None:
-        print(f"error: no task with id {args.task_id!r} in {paths.active}",
-              file=sys.stderr)
         return 1
     if status.retired:
         # Rewriting it would drop the compile keys tigerharness 0.6.2
@@ -1013,43 +1170,25 @@ def cmd_release(args: argparse.Namespace) -> int:
 # See docs/per-persona-journal-memory.md.
 # ---------------------------------------------------------------------------
 
-def _team_root_of(paths: JournalPaths) -> Path | None:
-    """The team folder that owns this journal (``<team>/journal/``), or
-    None when the journal does not sit in one."""
-    candidate = paths.root.parent
-    return candidate if (candidate / "configs" / "personas.yaml").is_file() else None
-
-
 def _step_persona(paths: JournalPaths, status: Status,
                   given: str | None) -> tuple[str | None, str]:
-    """Who a step note is filed under, as ``(persona, error)``.
-
-    No ``--persona``: the task's assigned persona. A ``--persona`` is
-    resolved through the team roster, aliases included, so the entry
-    carries the canonical name the memory store is keyed by; a name the
-    roster does not know is refused, because its note would land in a
-    store nobody reads. Outside a team folder there is no roster to check
-    against, and the name is taken as given."""
+    """Who a step note is filed under, as ``(persona, error)``: the task's
+    assigned persona, or ``--persona`` resolved through the roster
+    (:func:`_resolve_persona`)."""
     if given is None:
         return status.persona, ""
-    name = given.strip()
-    if not name:
-        return None, "--persona cannot be blank"
-    team_root = _team_root_of(paths)
-    if team_root is None:
-        return name, ""
-    aliases = read_team_alias_map(team_root)
-    canonical = aliases.get(_normalize_persona_key(name))
-    if canonical is None:
-        return None, (
-            f"--persona {name!r} is not on the roster in "
-            f"{team_root / 'configs' / 'personas.yaml'}; its note would "
-            f"land in a memory store nobody reads"
-        )
-    return canonical, ""
+    return _resolve_persona(paths, given, "--persona")
 
 
 def cmd_step_done(args: argparse.Namespace) -> int:
+    """``journal step-done`` under the task's lock: see
+    :func:`_step_done_locked`."""
+    paths = _paths_from_args(args)
+    return _run_locked(paths, args.task,
+                       lambda: _step_done_locked(args, paths))
+
+
+def _step_done_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     """Record one finished step of a ``kind=task``: write the step's note
     as a worklog entry and add one line to ``progress.md``.
 
@@ -1063,11 +1202,8 @@ def cmd_step_done(args: argparse.Namespace) -> int:
     hold (``--session-ref``), and a task that is not ``in_progress`` (the
     worklog's single writer is the session holding the claim).
     """
-    paths = _paths_from_args(args)
-    status = _read_status_or_none(paths, args.task)
+    status = _load_task(paths, args.task)
     if status is None:
-        print(f"error: no task with id {args.task!r} in {paths.active}",
-              file=sys.stderr)
         return 1
     if status.retired:
         log.warning("step-done refused: %s is a retired kind=%s task",
@@ -1179,6 +1315,14 @@ def cmd_step_done(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 
 def cmd_abort(args: argparse.Namespace) -> int:
+    """``journal abort`` under the task's lock: see
+    :func:`_abort_locked`."""
+    paths = _paths_from_args(args)
+    return _run_locked(paths, args.task_id,
+                       lambda: _abort_locked(args, paths))
+
+
+def _abort_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     """Close a task without finishing it: mark it ``done`` with a
     postmortem ``next_action`` and move it to ``done/``.
 
@@ -1187,20 +1331,15 @@ def cmd_abort(args: argparse.Namespace) -> int:
     task folder moves whole, so ``worklog/``, ``artifacts/`` and a
     workflow's ``compile/`` stay there for inspection. Refuses a task that
     is already ``done``, and a task a live session holds (*busy*) unless
-    the caller is that session: closing it under a running session would
-    leave that session working on a task that is gone. ``release``
-    detaches one by hand first.
+    the caller is that session, or one whose holder cannot be checked:
+    closing it under a running session would leave that session working on
+    a task that is gone. ``release`` detaches one by hand first.
     """
-    paths = _paths_from_args(args)
-    task_id = args.task_id
-    try:
-        candidates = (
-            (paths.task_dir(task_id), paths.archive),
-            (paths.needs_input_dir(task_id), paths.archive_parked),
-        )
-    except JournalPathError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 1
+    task_id = args.task_id  # a safe id: the lock refused any other
+    candidates = (
+        (paths.task_dir(task_id), paths.archive),
+        (paths.needs_input_dir(task_id), paths.archive_parked),
+    )
     found = [(d, move) for d, move in candidates if (d / "status.json").is_file()]
     if not found:
         print(
@@ -1211,8 +1350,7 @@ def cmd_abort(args: argparse.Namespace) -> int:
         return 1
     task_dir, move = found[0]
     try:
-        status = Status.from_json(
-            (task_dir / "status.json").read_text(encoding="utf-8"))
+        status = read_status(task_dir / "status.json", task_id)
     except (JournalModelError, OSError) as exc:
         print(f"error: cannot read {task_dir / 'status.json'}: {exc}",
               file=sys.stderr)
@@ -1222,15 +1360,16 @@ def cmd_abort(args: argparse.Namespace) -> int:
               file=sys.stderr)
         return 1
     if (status.state is State.IN_PROGRESS
-            and in_progress_class(status) == "busy"
+            and in_progress_class(status) in ("busy", "unknown")
             and status.owner != _owner.current_owner()):
-        log.warning("abort refused: %s held by live %s", status.id,
+        log.warning("abort refused: %s held by %s", status.id,
                     _owner.describe(status.owner))
         print(
-            f"error: task {status.id} is held by a live session "
-            f"({_owner.describe(status.owner)}); refusing to abort it under "
-            f"that session. Let it finish or stop it, or detach it with "
-            f"`tigerharness journal release {status.id}`, then abort.",
+            f"error: task {status.id} is held by a session that is running, "
+            f"or cannot be checked ({_owner.describe(status.owner)}); "
+            f"refusing to abort it under that session. Let it finish or "
+            f"stop it, or detach it with `tigerharness journal release "
+            f"{status.id}`, then abort.",
             file=sys.stderr,
         )
         return 1
@@ -1364,8 +1503,10 @@ def build_parser() -> argparse.ArgumentParser:
     sw.add_argument(
         "--driver", default=None,
         help=(
-            "Persona this drive runs as. Recorded only: --format json "
-            "echoes it as 'driver'. The sweep is the same with or without it."
+            "Persona this drive runs as, resolved through the roster like "
+            "claim's (an unknown name is refused). Recorded only: --format "
+            "json echoes it as 'driver'. The sweep is the same with or "
+            "without it."
         ),
     )
     sw.set_defaults(func=cmd_sweep)
@@ -1375,20 +1516,26 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Read-only check for the drive timer: would a drive claim a "
             "task now? Exit 0 yes; 10 no (the only code the drive unit "
-            "treats as a quiet skip); 255 the journal cannot be read, or "
-            "there is work but a session here would bill the API or the "
-            "billing check could not be done. Any other code is an error."
+            "treats as a quiet skip); 255 something needs a person: the "
+            "journal or a task entry cannot be read, work waits but a "
+            "session here would bill the API (or that could not be "
+            "checked), or pending work waits behind a busy task unwritten "
+            "for 6 hours. Any other code is an error."
         ),
         description=(
             "Would a drive claim a task now? Mirrors the drive-journal "
             "skill: an idle or crashed task is resumed even while another "
-            "is busy; a pending task waits while any task is busy. Exit "
-            "codes: 0 work is due; 10 nothing is due; 255 the journal "
-            "cannot be read, or there is work but a session here would "
+            "is busy; a pending task waits while any task is busy; a task "
+            "at its claim cap never counts. Exit codes: 0 work is due; 10 "
+            "nothing is due; 255 the journal cannot be read; a task entry "
+            "cannot be read or is invalid (bad JSON, or an id that is not "
+            "its folder's name); there is work but a session here would "
             "bill the API (an API key, apiKeyHelper, a cloud-provider "
             "switch, or a Console key in .claude.json) or a settings file "
-            "could not be checked. The drive unit skips quietly only on "
-            "10; every other non-zero code fails the unit and DMs the "
+            "could not be checked; or pending work waits behind a busy "
+            "task that has not been written for 6 hours (release it if its "
+            "session is gone). The drive unit skips quietly only on 10; "
+            "every other non-zero code fails the unit and DMs the "
             "Operator. Read-only."
         ),
     )
@@ -1401,8 +1548,9 @@ def build_parser() -> argparse.ArgumentParser:
             "Atomically claim a task for this session (the pickup): set "
             "session_ref and owner, flip to in_progress, bump sessions. "
             "Resumes an idle/crashed task or starts a pending one; refuses "
-            "one a live session holds (a no-op when that is this session); "
-            "blocks one at its max_sessions cap."
+            "one a live (or uncheckable) session holds (a no-op when that "
+            "is this session); blocks one at its max_sessions cap; refuses "
+            "when this session's own process cannot be identified."
         ),
     )
     cl.add_argument("task_id")
@@ -1410,10 +1558,11 @@ def build_parser() -> argparse.ArgumentParser:
     cl.add_argument(
         "--driver", default=None,
         help=(
-            "Persona name of the drive-journal session. When given, a "
-            "thin driver worklog entry (the 'I drove this' record) is "
-            "written to that persona's memory. Omit for the plain "
-            "subscription backend (no worklog side-effect)."
+            "Persona name of the drive-journal session, resolved through "
+            "the team roster and its aliases (an unknown name is refused, "
+            "exit 2). When given, a thin driver worklog entry (the 'I drove "
+            "this' record) is written to that persona's memory. Omit for "
+            "the plain subscription backend (no worklog side-effect)."
         ),
     )
     cl.add_argument(
@@ -1466,10 +1615,11 @@ def build_parser() -> argparse.ArgumentParser:
     rl.add_argument(
         "--driver", default=None,
         help=(
-            "Persona name of the drive-journal session. Enables the "
-            "per-persona memory side-effects: marking a kind=task done "
-            "then requires --output (the assigned persona's work note). "
-            "Omit for the plain subscription backend."
+            "Persona name of the drive-journal session, resolved through "
+            "the team roster like claim's. Enables the per-persona memory "
+            "side-effects: marking a kind=task done then requires --output "
+            "(the assigned persona's work note). Omit for the plain "
+            "subscription backend."
         ),
     )
     rl.add_argument(
@@ -1540,6 +1690,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="If given, must match the current holder before recording.",
     )
     sd.add_argument("--format", choices=["text", "json"], default="text")
+    sd.add_argument(
+        "--driver", default=None,
+        help=(
+            "Accepted and ignored, as sweep records it and nothing more: "
+            "older AGENTS.md copies pass it to every journal command. The "
+            "note is filed under --persona or the task's persona."
+        ),
+    )
     sd.set_defaults(func=cmd_step_done)
 
     ab = sub.add_parser(

@@ -812,11 +812,14 @@ def _gate_failure(team_dir: Path) -> tuple[str, str]:
     """Why the gate failed: its dedupe key and a sentence for the note.
 
     systemd does not say what the gate printed, so the same read-only check
-    runs again here, in this process: an unreadable journal
-    (``gate:journal``), a session that would not run on the subscription
-    (``gate:billing``), or neither, which leaves the gate's own
-    tigerharness, broken or too old (``gate:binary``). Each class has its
-    own key, so one failure cannot hide another for a day.
+    runs again here, in this process. The key is the first reason found,
+    in this order: an unreadable journal (``gate:journal``), a task entry
+    that cannot be read or is invalid (``gate:malformed``), a session that
+    would not run on the subscription (``gate:billing``), pending work
+    stalled behind a busy task unwritten for six hours (``gate:stale``),
+    or none of these, which leaves the gate's own tigerharness, broken or
+    too old (``gate:binary``). Each class has its own key, so one failure
+    cannot hide another for a day, and the note names every reason found.
     """
     from .billing import billing_check
     from .journal.due import check
@@ -828,10 +831,18 @@ def _gate_failure(team_dir: Path) -> tuple[str, str]:
         return "gate:journal", (
             f"`journal due` cannot read the journal at {journal}: "
             f"{due.error}.")
+    # Billing is checked again even when nothing is due now: the gate may
+    # have seen work that a drive since finished.
     billing = due.billing or billing_check(team_dir)
-    if billing:
-        return "gate:billing", (
-            f"`journal due` refuses to start drives. {billing.describe()}")
+    problems = due.problems()
+    if billing and not due.billing:
+        problems.append(billing.describe())
+    why = ("`journal due` refuses to start drives: "
+           + " ".join(p.rstrip(".") + "." for p in problems))
+    for key, found in (("gate:malformed", due.malformed),
+                       ("gate:billing", billing), ("gate:stale", due.stale)):
+        if found:
+            return key, why
     return "gate:binary", (
         "The same check passes when run here, so the tigerharness the gate "
         "runs is broken or too old. The log shows its error; then run "

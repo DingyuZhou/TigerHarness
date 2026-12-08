@@ -73,8 +73,12 @@ def _run(paths: JournalPaths, *argv: str) -> int:
 
 
 def _snapshot(root: Path) -> dict[str, bytes]:
+    """Every task file under *root*. The per-task lock files under
+    ``.locks/`` are left out: every command that may change a task takes
+    its lock first, so a refusal still creates one, and it holds nothing."""
     return {str(p.relative_to(root)): p.read_bytes()
-            for p in sorted(root.rglob("*")) if p.is_file()}
+            for p in sorted(root.rglob("*"))
+            if p.is_file() and p.relative_to(root).parts[0] != ".locks"}
 
 
 # ---------------------------------------------------------------------------

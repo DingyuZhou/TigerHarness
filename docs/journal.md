@@ -219,17 +219,23 @@ tigerharness journal sweep
 tigerharness journal sweep --format json
 
 # Read-only "would a drive claim a task now?" check, the drive timer's
-# gate: exit 0 work is due, 10 nothing is, 255 the journal is unreadable
-# or a session here would bill the API (docs/drive-timer.md).
+# gate: exit 0 work is due, 10 nothing is, 255 something needs a person:
+# the journal or a task entry is unreadable or invalid, a session here
+# would bill the API, or pending work waits behind a busy task unwritten
+# for six hours (docs/drive-timer.md).
 tigerharness journal due
 tigerharness journal due --format json
 
-# --driver names the persona this drive runs as: claim writes its "I
-# drove this" worklog trace and release's done gate files the work note.
-# Any session takes any task, whatever vendor the owner persona runs on.
-# claim records this session's process as the task's owner; it refuses a
-# task another live session holds, succeeds without change on one this
-# session already holds, and blocks one at its max_sessions cap.
+# --driver names the persona this drive runs as (resolved through the
+# roster and its aliases; an unknown name is refused): claim writes its
+# "I drove this" worklog trace and release's done gate files the work
+# note. Any session takes any task, whatever vendor the owner persona
+# runs on. claim holds the task's lock while it reads, checks and writes,
+# and records this session's process and session id as the owner; it
+# refuses a task another live (or uncheckable) session holds, succeeds
+# without change on one this session already holds, blocks one at its
+# max_sessions cap, and refuses outright when this session cannot be
+# identified (no readable /proc).
 tigerharness journal claim <task-id> --driver Ayako
 # Inside the drive timer's unit (TIGERHARNESS_DRIVE_UNIT set), claim also
 # refuses with exit 2, changing nothing, when a session would bill the API.
@@ -239,7 +245,8 @@ tigerharness journal claim <task-id> --driver Ayako
 # under --persona when another persona did the step, such as an
 # independent review (a roster name or alias; anything else is refused).
 # Appends one progress.md line and changes no state: no hand-off.
-# No --driver flag.
+# --driver is accepted and ignored. A note is never overwritten: a number
+# a parallel step-done took moves this one to the next.
 tigerharness journal step-done --task <id> --step review \
     --output note.md --persona Akagi --verdict pass
 
@@ -332,10 +339,11 @@ edited it, it is yours, and `init --refresh` says so.
 
 ## Non-goals
 
-- **Parallelism.** A single human drives serially. Concurrent drivers
-  are explicitly out of scope. The `session_ref` attach token plus the
-  claiming process (`owner`) act as the lease; see [`subscription-backend.md` — "How serial execution is
-  enforced"](subscription-backend.md) for the race-window discussion.
+- **Parallelism.** A drive works one task. Concurrent drivers are not a
+  goal, but they are safe: the `session_ref` attach token plus the
+  claiming process (`owner`) act as the lease, and a per-task lock makes
+  `claim` a real compare-and-set; see [`subscription-backend.md` — "How
+  serial execution is enforced"](subscription-backend.md).
 - **Replacing the api backend.** The legacy api-backed runners were
   removed outright ([ADR 0003](adr/0003-remove-legacy-runners.md)); the
   journal is the only rail, and the planned per-task config switch never

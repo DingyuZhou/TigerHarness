@@ -153,11 +153,17 @@ TUNING_ENV_VARS = (
 #: phone session; ambient, it makes ``remote_control.install`` defer
 #: restarts and ``remove``/``dismiss`` refuse (ADR 0014). ``VIRTUAL_ENV``
 #: (set by ``uv run`` and any activated venv) is dropped from the PATH that
-#: ``remote_control.service_path`` bakes into a unit.
+#: ``remote_control.service_path`` bakes into a unit. ``CLAUDE_PID`` and
+#: ``CLAUDE_CODE_SESSION_ID`` name the session's ``claude`` process and the
+#: session itself in every Claude Code shell; ``journal.owner`` records
+#: them in a claim's owner, so ambient they would make a claim's owner
+#: depend on who runs the suite.
 SESSION_ENV_VARS = (
     "CLAUDE_PROJECT_DIR",
     "TIGERHARNESS_RC_UNIT",
     "VIRTUAL_ENV",
+    "CLAUDE_PID",
+    "CLAUDE_CODE_SESSION_ID",
 )
 
 #: The drive timer's family (ADR 0014). ``TIGERHARNESS_DRIVE_UNIT`` is set

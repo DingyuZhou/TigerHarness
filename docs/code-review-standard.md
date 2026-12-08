@@ -61,7 +61,8 @@ this change and would maintain it."
 
 1. Mutations of shared on-disk state use the established patterns:
    atomic write (write-temp-then-rename, as in `tiger_memory/store.py`)
-   and compare-and-set re-read (as in `journal claim`). New ad-hoc
+   and compare-and-set under a lock (as in `journal claim`, which holds
+   the task's `flock` across its read, checks and write). New ad-hoc
    read-modify-write of shared files is a blocker.
 2. Anything two processes can touch concurrently (journal status,
    memory stores, thread maps) is reviewed for the second writer, not

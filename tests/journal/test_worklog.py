@@ -185,6 +185,51 @@ class TestWriteEntry:
         assert stamped.seq == 42
         assert stamped.path.name == "0042-rukawa-task-work.md"
 
+    def test_a_taken_number_moves_on_and_overwrites_nothing(
+        self, paths: JournalPaths, monkeypatch,
+    ):
+        """L-3: a parallel writer took the number between our scan and our
+        write. The note it wrote stays; ours takes the next number."""
+        wl = paths.worklog(TASK_ID)
+        wl.mkdir(parents=True, exist_ok=True)
+        rival = wl / "0001-rukawa-task-work.md"
+        real_next = worklog._next_seq
+        calls = []
+
+        def racing_next(d):
+            seq = real_next(d)
+            if not calls:
+                rival.write_text("the other writer's note\n")
+            calls.append(seq)
+            return seq
+
+        monkeypatch.setattr(worklog, "_next_seq", racing_next)
+        stamped = worklog.write_entry(paths, _entry())
+        assert calls == [1, 2]
+        assert stamped.seq == 2
+        assert rival.read_text() == "the other writer's note\n"
+        assert stamped.path.read_text().startswith("---\n")
+        assert sorted(p.name for p in wl.iterdir()) == [
+            "0001-rukawa-task-work.md", "0002-rukawa-task-work.md"]
+
+    def test_a_taken_explicit_number_raises(self, paths: JournalPaths):
+        worklog.write_entry(paths, _entry(seq=7))
+        with pytest.raises(FileExistsError):
+            worklog.write_entry(paths, _entry(seq=7, body="second"))
+        [e] = worklog.list_entries(paths, TASK_ID)
+        assert e.body != "second\n"
+        assert not [p for p in paths.worklog(TASK_ID).iterdir()
+                    if p.name.endswith(".tmp")]
+
+    def test_gives_up_after_the_bound(self, paths: JournalPaths,
+                                      monkeypatch):
+        def always_taken(path, content):
+            raise FileExistsError(path)
+
+        monkeypatch.setattr(worklog, "_write_new", always_taken)
+        with pytest.raises(FileExistsError, match="no free worklog number"):
+            worklog.write_entry(paths, _entry())
+
     def test_next_seq_on_missing_dir_is_one(self, tmp_path: Path):
         assert worklog._next_seq(tmp_path / "does-not-exist") == 1
 

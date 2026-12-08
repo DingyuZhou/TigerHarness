@@ -1006,6 +1006,44 @@ def test_report_gate_journal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     assert "cannot read the journal" in slack.sent[0]
 
 
+def test_report_gate_malformed(tmp_path: Path,
+                               monkeypatch: pytest.MonkeyPatch) -> None:
+    """C-7: a task entry that cannot be read fails the gate, and the note
+    says which, ahead of any other reason found."""
+    team = _team(tmp_path)
+    _pending(team)
+    bad = team / "journal" / "active" / "bad"
+    bad.mkdir()
+    (bad / "status.json").write_text("{not")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+    slack = FakeSlack()
+    res = dt.report(team, env=_gate_failed(), notifier=lambda: slack)
+    assert "(gate:malformed)" in res.messages[0]
+    assert "task bad cannot be read or is invalid" in slack.sent[0]
+    assert "environment: ANTHROPIC_API_KEY" in slack.sent[0]  # named too
+
+
+def test_report_gate_stale(tmp_path: Path, sandbox_proc) -> None:
+    """J-1: pending work stalled behind a busy task unwritten for hours."""
+    from tigerharness.journal.models import State, Status
+    from tigerharness.journal.paths import JournalPaths
+
+    team = _team(tmp_path)
+    _pending(team)
+    paths = JournalPaths(root=team / "journal")
+    (paths.active / "held").mkdir()
+    paths.status_json("held").write_text(Status(
+        id="held", title="H", kind="task", persona="P",
+        state=State.IN_PROGRESS, sessions=1, max_sessions=3,
+        created_at="2026-12-01T00:00:00Z", updated_at="2026-12-01T00:00:00Z",
+        session_ref="tok", owner=sandbox_proc.other(pid=4242)).to_json())
+    slack = FakeSlack()
+    res = dt.report(team, env=_gate_failed(), notifier=lambda: slack)
+    assert "(gate:stale)" in res.messages[0]
+    assert "task held is busy and has not been written for" in slack.sent[0]
+    assert "tigerharness journal release held" in slack.sent[0]
+
+
 def test_report_gate_classes_do_not_hide_each_other(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

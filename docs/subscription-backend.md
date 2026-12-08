@@ -223,7 +223,9 @@ is a "would you like its edit history" call, not a correctness one.
   "next_action": "Resume step 2; last blocker was the missing schema",
   "session_ref": "3f9a1c0be2d47a65",
   "owner": {"pid": 48210, "starttime": 9182734,
-            "boot_id": "8b705ca9-542b-4cbc-ba93-b1e38dcd327c"}
+            "boot_id": "8b705ca9-542b-4cbc-ba93-b1e38dcd327c",
+            "pidns": "pid:[4026531836]", "uid": 1000,
+            "session_id": "d919fbe6-38ff-42fd-8e69-85a3ad930b12"}
 }
 ```
 
@@ -239,7 +241,7 @@ is a "would you like its edit history" call, not a correctness one.
 | `updated_at` | ISO 8601 UTC | the journal CLI | When the status last changed (claim, release, answer, abort). Not a liveness signal: the sweep orders resumable tasks by it, oldest first, and nothing else reads it. |
 | `next_action` | string | driver | The handoff note. Lets a resuming session pick up without re-reasoning the whole `progress.md` — this is what makes the journal the memory, not the vendor's session. |
 | `session_ref` | string \| null | `journal claim` / `release` | **Attach token.** Set (an opaque id) while a session is actively driving the task; `null` when detached (cleanly handed off, or never claimed). `journal claim` sets it atomically at pickup; `journal release` clears it on a clean stop. See [`journal-instant-resume.md`](journal-instant-resume.md). |
-| `owner` | object, absent when none | `journal claim` / `release` | The claiming session's process: `pid`, `starttime` (field 22 of `/proc/<pid>/stat`) and `boot_id`. An attached task is **busy** while that process runs and **crashed** once it is gone; an attached task with no `owner` (claimed before ADR 0014) is crashed. Cleared with `session_ref`, and left out of the file then, so a released task still loads in tigerharness 0.6.2. See [`journal-instant-resume.md`](journal-instant-resume.md). |
+| `owner` | object, absent when none | `journal claim` / `release` | The claiming session's process: `pid`, `starttime` (field 22 of `/proc/<pid>/stat`), `boot_id`, `pidns` (its pid namespace) and `uid`, plus `session_id` (`$CLAUDE_CODE_SESSION_ID`) when the session has one. An attached task is **busy** while that process runs, or while nobody here can check it, and **crashed** once it is gone; an attached task with no `owner` (claimed before ADR 0014) is crashed. Cleared with `session_ref`, and left out of the file then, so a released task still loads in tigerharness 0.6.2 (release every claimed task before rolling back). See [`journal-instant-resume.md`](journal-instant-resume.md). |
 
 Legacy keys: an older tigerharness also wrote `compile_pending`,
 `compile_phase` and `playbook_name` (on `kind=workflow` tasks),
@@ -288,15 +290,14 @@ Writes to `status.json` must be **atomic** (write to a temp file, then
 rename) so an interrupted session never leaves a half-written state
 file.
 
-There is deliberately **no hard lock.** Parallelism is a non-goal and a
-single human drives serially. The **lease** is `session_ref` (the
-attach token a session sets at `claim` and clears at `release`) plus
-`owner` (the claiming process): together they answer idle (detached) /
-busy (attached, process running) / crashed (attached, process gone) — see
-[`journal-instant-resume.md`](journal-instant-resume.md). `claim` is an
-atomic compare-and-set on `session_ref`, so two concurrent drivers can't
-both grab a task; a hard lock can still be added if concurrent drivers
-ever become real (see Non-goals).
+The **lease** is `session_ref` (the attach token a session sets at
+`claim` and clears at `release`) plus `owner` (the claiming process):
+together they answer idle (detached) / busy (attached, process running
+or uncheckable) / crashed (attached, process gone) — see
+[`journal-instant-resume.md`](journal-instant-resume.md). Every command
+that changes a task holds that task's lock (`journal/.locks/<id>.lock`,
+`flock`) across its read, checks and write, so `claim` is a real
+compare-and-set: two concurrent drivers can't both grab a task.
 
 
 ### Why one invocation runs one task to completion
@@ -577,21 +578,22 @@ declines to start a `pending` one and exits cleanly — a later task
 may depend on the one in flight.
 
 What prevents two invocations from clobbering each other on the same
-task: the **`session_ref` attach token** as a soft lease, enforced by
-`journal claim`. `claim` is an atomic **compare-and-set** on
-`session_ref` — it re-reads and refuses if another session set the
-token first ("busy" / "claim lost"), so two concurrent drivers can't
-both own a task. The sweep classifies an attached task whose `owner`
+task: the **`session_ref` attach token** as the lease, enforced by
+`journal claim` under the task's lock. `claim` is a **compare-and-set**
+on `session_ref`: it reads, checks and writes while holding the lock, so
+the second of two concurrent drivers finds the task busy and is
+refused. The sweep classifies an attached task whose `owner`
 process still runs as **busy** (step 2 leaves it alone); a cleanly
 **idle** (detached) task is the one available to resume, and a
 **crashed** one (attached, owner process gone) is reclaimable. The
 owner only distinguishes busy from crashed — `session_ref` is the
 lease itself.
 
-The doc deliberately omits an explicit *hard* lock (cut from the MVP):
-`claim`'s compare-and-set already closes the double-owner race for the
-serial single-human workflow. A dedicated file lock / `lease.json` is
-a Phase 2 hardening only if concurrent drivers ever become real.
+The MVP left the hard lock out and relied on a re-read after the write.
+An independent review showed two simultaneous claimers both winning (20
+times in 60), because each re-read only its own write; ADR 0014's review
+fixes added the per-task `flock`, held by `claim`, `release`, `answer`,
+`abort` and `step-done` alike.
 
 ## Configuration (Phase 2 — abandoned)
 

@@ -28,6 +28,7 @@ import datetime as _dt
 import enum
 import json
 from dataclasses import asdict, dataclass
+from pathlib import Path
 from typing import Any
 
 from tigerharness.journal.owner import Owner, OwnerError
@@ -97,6 +98,20 @@ class JournalModelError(ValueError):
     """Raised on invalid Status field values (bad state, malformed
     timestamp, unsupported kind, ...). Distinct from generic ValueError
     so callers can pattern-match the journal layer specifically."""
+
+
+def parse_utc(ts: object) -> _dt.datetime | None:
+    """A journal timestamp (``2026-06-02T08:00:00Z``) as an aware UTC
+    datetime, or None when it does not parse."""
+    if not isinstance(ts, str):
+        return None
+    try:
+        parsed = _dt.datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=_dt.timezone.utc)
+    return parsed
 
 
 def _utcnow_iso() -> str:
@@ -228,6 +243,8 @@ class Status:
             d.pop("journal_root", None)
         if self.owner is None:
             d.pop("owner", None)
+        else:
+            d["owner"] = self.owner.to_dict()
         return d
 
     def to_json(self, *, indent: int = 2) -> str:
@@ -353,3 +370,27 @@ class Status:
                 f"status.json must be a JSON object; got {type(data).__name__}"
             )
         return cls.from_dict(data)
+
+
+def read_status(path: Path, task_id: str) -> Status:
+    """Read and validate the ``status.json`` at *path* for the task whose
+    folder is named *task_id*.
+
+    The ``id`` inside the file must be the folder's name: every command
+    finds a task by its folder and then trusts the file, so a copied or
+    hand-edited status.json naming another task would make a claim, a
+    release or an abort act on one task while reporting another. Such a
+    file is invalid, like any other schema error. Raises
+    :class:`JournalModelError` (invalid) or ``OSError`` (unreadable).
+    """
+    try:
+        text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise JournalModelError(f"status.json is not UTF-8: {exc}") from exc
+    status = Status.from_json(text)
+    if status.id != task_id:
+        raise JournalModelError(
+            f"status.json says id {status.id!r}, but its folder is "
+            f"{task_id!r}"
+        )
+    return status

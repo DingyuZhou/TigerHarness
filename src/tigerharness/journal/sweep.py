@@ -11,16 +11,21 @@ plain Python -- and side-effecting only in two precise ways:
 
 It classifies each ``in_progress`` task as **idle** (detached --
 ``session_ref`` cleared), **busy** (attached, and the process that
-claimed it is still running), or **crashed** (attached, and that process
-is gone -- or the claim predates ADR 0014 and names no process). A task
-of a kind this version no longer runs (``kind=workflow``, ADR 0014) is
-filed as **retired** whatever its state, short of ``done``.
+claimed it is still running, or nobody can tell whether it is), or
+**crashed** (attached, and that process is gone -- or the claim predates
+ADR 0014 and names no process). A task of a kind this version no longer
+runs (``kind=workflow``, ADR 0014) is filed as **retired** whatever its
+state, short of ``done``. A pending, idle or crashed task that has had
+``max_sessions`` claims is filed **at the claim cap**: the next claim
+would only block it, so it is not offered to a drive.
 That's it. The sweep does NOT mutate ``status.json``; the
 classification is advisory. The driver may then pick up a **crashed**
 task as a rescue (``journal claim`` records the new owner).
 
 Liveness is a fact about a process, not a timeout: see
-:mod:`tigerharness.journal.owner`.
+:mod:`tigerharness.journal.owner`. A busy task whose owner cannot be
+checked (another pid namespace, ``hidepid``) is never taken over
+automatically; the Operator releases it.
 """
 
 from __future__ import annotations
@@ -35,6 +40,8 @@ from tigerharness.journal.models import (
     JournalModelError,
     State,
     Status,
+    parse_utc,
+    read_status,
 )
 from tigerharness.journal.paths import JournalPaths
 
@@ -48,9 +55,12 @@ def in_progress_class(status: Status, *, proc_root: Path | None = None) -> str:
       off, answered, or never claimed. Resumable **immediately**.
     - ``"busy"``    -- attached, and its owner process is alive: a live
       session holds it. Do not touch.
+    - ``"unknown"`` -- attached, and whether its owner still runs cannot
+      be checked from here (:attr:`owner.Liveness.UNKNOWN`). Treated as
+      busy everywhere; only the Operator takes it over (``journal
+      release``).
     - ``"crashed"`` -- attached, and its owner is gone, or there is no
-      owner to check (a claim made before ADR 0014, or on a host without
-      ``/proc``). Resumable (rescue).
+      owner to check (a claim made before ADR 0014). Resumable (rescue).
 
     Raises ``JournalModelError`` on any other state (the caller gates on
     ``state``)."""
@@ -60,9 +70,39 @@ def in_progress_class(status: Status, *, proc_root: Path | None = None) -> str:
         )
     if status.session_ref is None:
         return "idle"
-    if status.owner is not None and _owner.is_alive(status.owner, proc_root):
-        return "busy"
-    return "crashed"
+    if status.owner is None:
+        return "crashed"
+    return {
+        _owner.Liveness.ALIVE: "busy",
+        _owner.Liveness.UNKNOWN: "unknown",
+        _owner.Liveness.DEAD: "crashed",
+    }[_owner.is_alive(status.owner, proc_root)]
+
+
+def at_claim_cap(status: Status) -> bool:
+    """True when the next claim would block the task instead of taking
+    it: it has had ``max_sessions`` claims."""
+    return status.sessions >= status.max_sessions
+
+
+def age_seconds(status: Status, now: float) -> float | None:
+    """Seconds since the task's ``updated_at`` (its last write), or None
+    when that does not parse."""
+    updated = parse_utc(status.updated_at)
+    return None if updated is None else now - updated.timestamp()
+
+
+def age_text(status: Status, now: float) -> str:
+    """``3h12m``-style age of the last write, for people."""
+    age = age_seconds(status, now)
+    if age is None:
+        return "unknown age"
+    minutes = max(int(age // 60), 0)
+    if minutes < 60:
+        return f"{minutes}m"
+    if minutes < 48 * 60:
+        return f"{minutes // 60}h{minutes % 60:02d}m"
+    return f"{minutes // (24 * 60)}d"
 
 
 @dataclass
@@ -88,7 +128,11 @@ class SweepResult:
       (``session_ref is None``) -- cleanly handed off, resumable
       **immediately**. The instant-resume class.
     - ``in_progress_busy``: ``in_progress`` + a session attached whose
-      owner process is alive -- a live session owns it; do not touch.
+      owner process is alive, or cannot be checked -- do not touch.
+    - ``owner_unknown``: the ids among ``in_progress_busy`` whose owner
+      cannot be checked (:func:`in_progress_class` ``"unknown"``). Never
+      taken over automatically; the Operator can ``journal release``
+      one.
     - ``in_progress_crashed``: ``in_progress`` + a session attached whose
       owner is gone (or unrecorded) -- reclaimable (rescue).
     - ``blocked``: needs human attention.
@@ -97,6 +141,10 @@ class SweepResult:
       surfaced for visibility but are never actionable -- the Operator
       reopens them with ``journal answer``. See
       ``docs/journal-operator-questions.md``.
+    - ``at_cap``: pending, idle or crashed tasks that have had
+      ``max_sessions`` claims (:func:`at_claim_cap`). Not actionable: the
+      next claim would only move them to ``blocked``. A person raises
+      the cap or closes them.
     - ``retired``: unfinished tasks of a kind this version no longer
       runs (``kind=workflow``; see ``models.RETIRED_KINDS``), from
       ``active/`` or the ``needs_input/`` tray. Never actionable, never
@@ -112,6 +160,8 @@ class SweepResult:
     in_progress_idle: list[Status] = field(default_factory=list)
     in_progress_busy: list[Status] = field(default_factory=list)
     in_progress_crashed: list[Status] = field(default_factory=list)
+    owner_unknown: list[str] = field(default_factory=list)
+    at_cap: list[Status] = field(default_factory=list)
     blocked: list[Status] = field(default_factory=list)
     needs_input: list[Status] = field(default_factory=list)
     retired: list[Status] = field(default_factory=list)
@@ -162,6 +212,8 @@ class SweepResult:
             f"{len(self.blocked)} blocked",
             f"{len(self.needs_input)} needs-input",
         ]
+        if self.at_cap:
+            parts.append(f"{len(self.at_cap)} at the claim cap")
         if self.retired:
             parts.append(f"{len(self.retired)} retired")
         if self.archived:
@@ -194,7 +246,7 @@ def sweep(
     for task_id in paths.list_active_ids():
         status_path = paths.status_json(task_id)
         try:
-            status = Status.from_json(status_path.read_text())
+            status = read_status(status_path, task_id)
         except (JournalModelError, OSError) as exc:
             result.malformed.append(
                 MalformedEntry(task_id=task_id, error=str(exc))
@@ -249,17 +301,28 @@ def sweep(
             continue
 
         if status.state is State.PENDING:
-            result.pending.append(status)
+            if at_claim_cap(status):
+                result.at_cap.append(status)
+            else:
+                result.pending.append(status)
             continue
 
         # state is IN_PROGRESS by elimination (the enum has 4 values).
         klass = in_progress_class(status, proc_root=proc_root)
         log.info("sweep: %s classified %s", task_id, klass)
-        {
-            "idle": result.in_progress_idle,
-            "busy": result.in_progress_busy,
-            "crashed": result.in_progress_crashed,
-        }[klass].append(status)
+        if klass in ("busy", "unknown"):
+            # A live (or uncheckable) holder: busy, cap or no cap. Its own
+            # session may re-claim it without counting an attempt.
+            result.in_progress_busy.append(status)
+            if klass == "unknown":
+                result.owner_unknown.append(task_id)
+        elif at_claim_cap(status):
+            result.at_cap.append(status)
+        else:
+            {
+                "idle": result.in_progress_idle,
+                "crashed": result.in_progress_crashed,
+            }[klass].append(status)
 
     # Scan the needs_input/ tray (parked tasks awaiting an Operator
     # answer). They are out of the active queue -- surfaced for
@@ -268,7 +331,7 @@ def sweep(
     for task_id in paths.list_needs_input_ids():
         status_path = paths.needs_input_dir(task_id) / "status.json"
         try:
-            status = Status.from_json(status_path.read_text())
+            status = read_status(status_path, task_id)
         except (JournalModelError, OSError) as exc:
             result.malformed.append(
                 MalformedEntry(task_id=task_id, error=str(exc))

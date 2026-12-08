@@ -293,7 +293,19 @@ class TestRetiredWorkflow:
 # owner -- the process holding a claim
 # ---------------------------------------------------------------------------
 
-OWNER = Owner(pid=4242, starttime=700, boot_id="b00t")
+OWNER = Owner(pid=4242, starttime=700, boot_id="b00t", pidns="pid:[1]",
+              uid=1000)
+_GOOD = {"pid": 4242, "starttime": 700, "boot_id": "b", "pidns": "pid:[1]",
+         "uid": 1000}
+
+
+def _owner(**over):
+    d = dict(_GOOD)
+    d.update(over)
+    return {k: v for k, v in d.items() if v is not _DROP}
+
+
+_DROP = object()
 
 
 class TestOwnerField:
@@ -302,8 +314,18 @@ class TestOwnerField:
         s.owner = OWNER
         out = s.to_dict()
         assert out["owner"] == {"pid": 4242, "starttime": 700,
-                                "boot_id": "b00t"}
+                                "boot_id": "b00t", "pidns": "pid:[1]",
+                                "uid": 1000}
         assert Status.from_json(s.to_json()) == s
+
+    def test_session_id_round_trips_and_is_left_out_when_none(self):
+        from dataclasses import replace
+        s = Status.new(id="x", title="t", persona="P")
+        s.owner = replace(OWNER, session_id="d919fbe6")
+        assert s.to_dict()["owner"]["session_id"] == "d919fbe6"
+        assert Status.from_json(s.to_json()) == s
+        s.owner = OWNER
+        assert "session_id" not in s.to_dict()["owner"]
 
     def test_none_is_left_out_of_the_file(self):
         """So a task nobody holds still loads in tigerharness 0.6.2, which
@@ -316,14 +338,23 @@ class TestOwnerField:
     @pytest.mark.parametrize("bad", [
         "4242",
         {"pid": 4242, "starttime": 700},
-        {"pid": 4242, "starttime": 700, "boot_id": "b", "comm": "claude"},
-        {"pid": "4242", "starttime": 700, "boot_id": "b"},
-        {"pid": True, "starttime": 700, "boot_id": "b"},
-        {"pid": 0, "starttime": 700, "boot_id": "b"},
-        {"pid": 4242, "starttime": -1, "boot_id": "b"},
-        {"pid": 4242, "starttime": 7.5, "boot_id": "b"},
-        {"pid": 4242, "starttime": 700, "boot_id": " "},
-        {"pid": 4242, "starttime": 700, "boot_id": 1},
+        # an owner from before pidns and uid were recorded
+        {"pid": 4242, "starttime": 700, "boot_id": "b"},
+        _owner(pidns=_DROP),
+        _owner(uid=_DROP),
+        _owner(comm="claude"),
+        _owner(pid="4242"),
+        _owner(pid=True),
+        _owner(pid=0),
+        _owner(starttime=-1),
+        _owner(starttime=7.5),
+        _owner(boot_id=" "),
+        _owner(boot_id=1),
+        _owner(pidns=""),
+        _owner(uid=-1),
+        _owner(uid=False),
+        _owner(session_id=""),
+        _owner(session_id=7),
     ])
     def test_a_bad_owner_is_a_model_error(self, bad):
         d = Status.new(id="x", title="t", persona="P").to_dict()
@@ -404,3 +435,53 @@ class TestLegacyScheduleStamps:
         assert "schedule_def" not in out and "schedule_due" not in out
         del d["schedule_def"], d["schedule_due"]
         assert out == d
+
+
+# ---------------------------------------------------------------------------
+# read_status / parse_utc
+# ---------------------------------------------------------------------------
+
+class TestReadStatus:
+    def test_reads_a_task_in_its_own_folder(self, tmp_path):
+        from tigerharness.journal.models import read_status
+        p = tmp_path / "status.json"
+        p.write_text(Status.new(id="t1", title="t", persona="P").to_json())
+        assert read_status(p, "t1").id == "t1"
+
+    def test_an_id_that_is_not_the_folders_is_invalid(self, tmp_path):
+        """C-8: a copied status.json would make every command act on one
+        task while reporting another."""
+        from tigerharness.journal.models import read_status
+        p = tmp_path / "status.json"
+        p.write_text(Status.new(id="t1", title="t", persona="P").to_json())
+        with pytest.raises(JournalModelError, match="its folder is 't2'"):
+            read_status(p, "t2")
+
+    def test_not_utf8_is_invalid_not_a_crash(self, tmp_path):
+        from tigerharness.journal.models import read_status
+        p = tmp_path / "status.json"
+        p.write_bytes(b"\xff\xfe{}")
+        with pytest.raises(JournalModelError, match="not UTF-8"):
+            read_status(p, "t1")
+
+    def test_missing_is_an_os_error(self, tmp_path):
+        from tigerharness.journal.models import read_status
+        with pytest.raises(OSError):
+            read_status(tmp_path / "status.json", "t1")
+
+
+class TestParseUtc:
+    @pytest.mark.parametrize("text, epoch", [
+        ("2026-06-02T08:00:00Z", 1780387200),
+        ("2026-06-02T08:00:00+00:00", 1780387200),
+        ("2026-06-02T08:00:00", 1780387200),       # naive: read as UTC
+        ("2026-06-02T10:00:00+02:00", 1780387200),
+    ])
+    def test_parses(self, text, epoch):
+        from tigerharness.journal.models import parse_utc
+        assert parse_utc(text).timestamp() == epoch
+
+    @pytest.mark.parametrize("value", ["yesterday", "", None, 1780387200])
+    def test_unparseable_is_none(self, value):
+        from tigerharness.journal.models import parse_utc
+        assert parse_utc(value) is None

@@ -22,7 +22,8 @@ plain `claude -p` subprocess (a persona may run on `codex exec` instead —
 | Contribute / commit conventions / the review standard | [CONTRIBUTING](../CONTRIBUTING.md), [code-review-standard.md](code-review-standard.md) |
 | Understand the journal (subscription backend) end to end | [journal.md](journal.md) |
 | Handle an old journal's `kind=workflow` tasks (the workflow compiler was removed; they are listed as retired and never driven) | [journal.md](journal.md#retired-workflow-tasks), [adr/0014](adr/0014-slim-harness-for-a-strong-model.md) |
-| Know how a crashed/idle task resumes, how a busy one is told apart (the claiming process, not a heartbeat), and why a drive works one task | [journal-instant-resume.md](journal-instant-resume.md) |
+| Know how a crashed/idle task resumes, how a busy one is told apart (the claiming process and session, not a heartbeat; an owner that cannot be checked is never taken over), why two claimers never both win (a per-task lock), and why a drive works one task | [journal-instant-resume.md](journal-instant-resume.md) |
+| Free a task an abandoned session still holds (`journal due` exits 255 when pending work waits six hours behind it) | [journal-instant-resume.md](journal-instant-resume.md#classification) (`tigerharness journal release <id>`) |
 | Park a task on an Operator question instead of blocking the drive | [journal-operator-questions.md](journal-operator-questions.md) |
 | Understand rails/billing + `status.json` | [subscription-backend.md](subscription-backend.md) |
 | Queue a big ask from Slack (`journal new --kind task`; the deferred inbox and recurring schedules were removed) | [journal.md](journal.md#configuration), [adr/0014](adr/0014-slim-harness-for-a-strong-model.md) |
@@ -40,6 +41,7 @@ plain `claude -p` subprocess (a persona may run on `codex exec` instead —
 | Know what the journal contract (`OPERATING.md`) says: the six steps of a drive, the review rule (one independent reviewer by default, three for releases, migrations, memory, auth or money), and when a drive notifies | [journal.md](journal.md#operatingmd), [subscription-backend.md](subscription-backend.md#operatingmd--the-protocol) |
 | Open sessions in a team from your phone (an always-on Remote Control server per team) | [remote-control.md](remote-control.md) |
 | Work the journal on a schedule with a systemd timer (`drive-timer`, gated by `journal due`; replaces autodrive), see why a drive did not start, or move a team off autodrive | [drive-timer.md](drive-timer.md) |
+| Roll back to tigerharness 0.6.2 (release every claimed task first: 0.6.2 rejects the `owner` key) | [drive-timer.md](drive-timer.md#rolling-back) |
 | Get a second opinion from another vendor (`tigerharness ask codex review.md`: an independent review from Codex, read-only by default, refuses when the CLI would bill the API) | [ask.md](ask.md) |
 | See where the harness is heading (the 1.0 slim-down: Remote Control, native agent memory, a drive timer) | [adr/0014](adr/0014-slim-harness-for-a-strong-model.md) |
 | Read past design decisions | [adr/](adr/) (0001 workflow-runner, 0002 phase 2, 0003 remove legacy runners, 0004 bridge idle compaction, 0005 pydantic-ai, 0006 incremental memory sweep, 0007 topic-store revamp, 0008 team event log, 0009 remove single-tenant bridge, 0010 self-driving journal, 0011 model vendors per persona, 0012 drive lanes, 0013 Slack drives as a team setting, 0014 a slim harness for a strong model) |

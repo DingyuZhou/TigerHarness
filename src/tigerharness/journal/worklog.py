@@ -25,12 +25,15 @@ identical values.
 
 Concurrency
 -----------
-A task's worklog directory has a single writer at a time: only the
-session currently holding the task's ``session_ref`` (the claim) writes
-entries, and the claim is a compare-and-set hand-off. Sequence numbers
-are therefore allocated ``max(existing)+1`` without a lock; the
-``os.replace`` write is still crash-atomic so a reader never observes a
-half-written file.
+A note is never overwritten. Its sequence number is ``max(existing)+1``,
+and two writers can pick the same one: two helper sessions of one drive
+each running ``step-done``, say. So each note is created exclusively,
+like ``O_EXCL``: the content goes to a temporary file in the same folder,
+which is then hard-linked to its final name. ``link(2)`` fails when the
+name exists, and the writer that lost takes the next number. A reader
+never sees a half-written note, because the name appears only once the
+content is complete. Two notes with the same number but different
+persona or step names do not collide; both are kept, in name order.
 """
 
 from __future__ import annotations
@@ -169,12 +172,15 @@ def parse(text: str) -> tuple[dict, str]:
 # write
 # ---------------------------------------------------------------------------
 
-def _write_atomic(path: Path, content: str) -> None:
-    """Write *content* to *path* via a same-dir temp file + rename, so a
-    reader never sees a half-written file even if we are SIGKILLed
-    mid-write. Mirrors ``scaffold._write_atomic`` (the journal package
-    keeps a per-module copy rather than a shared util)."""
-    path.parent.mkdir(parents=True, exist_ok=True)
+#: How many sequence numbers a writer tries before giving up. Each try
+#: loses only to a note another writer created in the meantime.
+_MAX_TRIES = 50
+
+
+def _write_new(path: Path, content: str) -> None:
+    """Create *path* holding *content*, or raise ``FileExistsError`` if it
+    exists; never replace it. The content is complete before the name
+    appears (a same-folder temp file, fsynced, then hard-linked)."""
     tmp = tempfile.NamedTemporaryFile(
         mode="w",
         encoding="utf-8",
@@ -188,12 +194,9 @@ def _write_atomic(path: Path, content: str) -> None:
         tmp.flush()
         os.fsync(tmp.fileno())
         tmp.close()
-        os.replace(tmp.name, path)
+        os.link(tmp.name, path)
     finally:
-        try:
-            os.unlink(tmp.name)
-        except FileNotFoundError:
-            pass  # replaced successfully
+        os.unlink(tmp.name)
 
 
 def _next_seq(worklog_dir: Path) -> int:
@@ -216,19 +219,31 @@ def write_entry(
     """Write *entry* as the next worklog file for its task and return a
     copy stamped with the allocated ``seq`` and ``path``.
 
-    Sequence is auto-allocated unless ``entry.seq`` is already set (the
-    caller takes responsibility for collisions in that case). The
-    filename embeds slugified ``persona`` and ``step`` as a readable
-    handle; the frontmatter holds the authoritative values.
+    Sequence is auto-allocated unless ``entry.seq`` is already set. The
+    note is created exclusively (see "Concurrency" above): an
+    auto-allocated number taken by a parallel writer moves on to the next
+    one, and a caller-chosen number that is taken raises
+    ``FileExistsError``. The filename embeds slugified ``persona`` and
+    ``step`` as a readable handle; the frontmatter holds the
+    authoritative values.
     """
     worklog_dir = paths.worklog(entry.task_id, archived=archived)
     worklog_dir.mkdir(parents=True, exist_ok=True)
-    seq = entry.seq if entry.seq is not None else _next_seq(worklog_dir)
-    filename = f"{seq:04d}-{slugify(entry.persona)}-{slugify(entry.step)}.md"
-    target = worklog_dir / filename
-    stamped = replace(entry, seq=seq, path=target)
-    _write_atomic(target, render(stamped))
-    return stamped
+    handle = f"{slugify(entry.persona)}-{slugify(entry.step)}.md"
+    for _ in range(_MAX_TRIES):
+        seq = entry.seq if entry.seq is not None else _next_seq(worklog_dir)
+        target = worklog_dir / f"{seq:04d}-{handle}"
+        stamped = replace(entry, seq=seq, path=target)
+        try:
+            _write_new(target, render(stamped))
+            return stamped
+        except FileExistsError:
+            if entry.seq is not None:
+                raise
+            log.info("worklog: %s was taken by a parallel writer; trying "
+                     "the next number", target.name)
+    raise FileExistsError(
+        f"no free worklog number in {worklog_dir} after {_MAX_TRIES} tries")
 
 
 # ---------------------------------------------------------------------------

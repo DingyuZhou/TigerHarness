@@ -73,7 +73,8 @@ def _attached(owner: Owner | None) -> Status:
 
 class TestInProgressClass:
     def test_detached_is_idle_whatever_the_owner(self, sandbox_proc):
-        st = _attached(Owner(pid=999, starttime=1, boot_id="gone"))
+        st = _attached(Owner(pid=999, starttime=1, boot_id="gone",
+                             pidns="pid:[1]", uid=0))
         st.session_ref = None
         assert in_progress_class(st) == "idle"
 
@@ -93,8 +94,8 @@ class TestInProgressClass:
 
     def test_owner_from_an_earlier_boot_is_crashed(self, sandbox_proc):
         live = sandbox_proc.other()
-        before_reboot = Owner(pid=live.pid, starttime=live.starttime,
-                              boot_id="an-earlier-boot")
+        from dataclasses import replace
+        before_reboot = replace(live, boot_id="an-earlier-boot")
         assert in_progress_class(_attached(before_reboot)) == "crashed"
 
     def test_zombie_owner_is_crashed(self, sandbox_proc):
@@ -313,7 +314,7 @@ class TestSweep:
         sj.write_text(json.dumps(data))
         result = sweep(paths)
         assert [m.task_id for m in result.malformed] == ["bad-owner"]
-        assert "owner must have exactly" in result.malformed[0].error
+        assert "owner must have pid, starttime" in result.malformed[0].error
         assert [s.id for s in result.pending] == ["p1"]
 
     def test_legacy_in_progress_without_session_ref_key_is_idle(self, paths):
