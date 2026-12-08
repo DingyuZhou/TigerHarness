@@ -23,6 +23,17 @@ Do these with 0.6.x still installed. On 1.0 the bridge unit cannot start
 (`python -m tigerharness.slack_bridge` no longer exists), so systemd would
 restart it in a loop.
 
+**An editable install upgrades when its checkout changes.** If the team's
+venv installs a tigerharness checkout in editable mode, merging the 1.0
+branch into that checkout, or checking it out, *is* the upgrade: the
+running bridge's next restart already loads 1.0. Stop and remove the
+bridge unit (step 1) before you merge. To tell, look at the venv's
+`tigerharness-*.dist-info/direct_url.json`: `"dir_info": {"editable": true}`
+means editable. `uv pip show tigerharness` (or `pip show tigerharness`),
+run with the team venv's Python, prints an `Editable project location:`
+line naming the checkout for an editable install, and no such line
+otherwise.
+
 1. Stop the bridge unit for the teams root and remove it:
 
    ```bash
@@ -32,11 +43,15 @@ restart it in a loop.
    systemctl --user daemon-reload
    ```
 
-2. In each team, move the first `allowed_user_ids` entry of
-   `configs/slack-bridge.yaml` into `SLACK_ALLOWED_USER_IDS` in
-   `configs/.env`, then delete `configs/slack-bridge.yaml`. Until you do,
-   notify keeps DMing that file's first id, ahead of the `.env` list as
-   it did under the bridge, and logs that this is deprecated.
+2. In each team, copy the first `allowed_user_ids` entry of
+   `configs/slack-bridge.yaml` into `configs/.env` as the **first** entry
+   of `SLACK_ALLOWED_USER_IDS` (notify DMs the first id of that list),
+   then delete `configs/slack-bridge.yaml`. Until you do, and only while
+   pyyaml is installed, notify keeps DMing that file's first id ahead of
+   the `.env` list, as it did under the bridge, and logs at INFO that this
+   is deprecated. A bare install (no pyyaml) skips the file, logging that
+   at DEBUG, and DMs the `.env` list's first id instead.
+   `SLACK_CEO_USER_ID`, when set, beats both.
 3. Delete the root's `slack-bridge.yaml` (the lane index) and
    `multi-bridge.env`.
 4. Remove `SLACK_APP_TOKEN`, `SLACK_NOTIFY_CHANNEL` and `TIGER_MEMORY_CLI`
@@ -55,11 +70,18 @@ restart it in a loop.
 
 - `tigerharness init --refresh --team-dir <team>` prints one note per
   bridge leftover it still finds: the lane file, the root's index and env
-  file, the `.env` keys above, and any `slack-bridge-*.service` unit whose
-  `EnvironmentFile` resolves into the teams root. It changes none of them.
-- `tigerharness dismiss` no longer tears a bridge down. It names the same
-  leftovers (and the lane's state directory) in its reminder, and still
-  removes the team's Remote Control and drive-timer units.
+  file, the `.env` keys above, and any `slack-bridge-*.service` unit that
+  serves the teams root (the team's parent folder). A unit serves the
+  root when its `EnvironmentFile`, or the bridges-config that file names
+  (`TIGERHARNESS_BRIDGES_CONFIG`), resolves inside the root. A relative
+  bridges-config resolves against the unit's own `WorkingDirectory`, and
+  the unit's `<unit>.d/*.conf` drop-ins count. It changes none of them.
+- `tigerharness dismiss` no longer tears a bridge down. Dismissing a team,
+  its reminder names what it finds for the root: the root index's lane for this team, that
+  lane's state directory, the root's `multi-bridge.env`, and the bridge
+  units that serve the root (matched as above). It does not name the
+  team's lane file or `.env` keys, which go with the team folder. It
+  still removes the team's Remote Control and drive-timer units.
 
 ### Rolling back
 

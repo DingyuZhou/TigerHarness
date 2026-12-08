@@ -11,7 +11,10 @@ lane's state directory, the root's ``multi-bridge.env``, and any
 and names them in one reminder that points at the migration note. A unit
 is matched by CONTENT, not name (the 2026-06-12 cross-root incident
 class): it belongs to this root only when its EnvironmentFile, or the
-bridges-config that file names, resolves inside the root.
+bridges-config that file names, resolves inside the root. A relative
+bridges-config resolves against the unit's own ``WorkingDirectory=``,
+as the bridge did, never against the caller's cwd; the unit's
+``<unit>.d/*.conf`` drop-ins count too.
 
 The Slack app on ``api.slack.com`` is **out of scope** -- the command
 prints a reminder for the user to delete it by hand.
@@ -80,7 +83,10 @@ _STATE_DIR_LINE_RE = re.compile(
     r"^state_dir\s*:\s*(.+?)\s*(?:\s#.*)?$"
 )
 _PERSONA_ENTRY_START_RE = re.compile(r"^  - name:\s*(.+?)\s*(?:\s#.*)?$")
-_ENV_FILE_LINE_RE = re.compile(r"^EnvironmentFile\s*=\s*(.+?)\s*(?:\s#.*)?$")
+# Both allow an empty value: an empty ``EnvironmentFile=`` resets the list
+# (systemd semantics), and an empty WorkingDirectory clears it.
+_ENV_FILE_LINE_RE = re.compile(r"^EnvironmentFile\s*=\s*(.*?)\s*(?:\s#.*)?$")
+_WORKDIR_LINE_RE = re.compile(r"^WorkingDirectory\s*=\s*(.*?)\s*(?:\s#.*)?$")
 
 # Generous enough for a unit's stop to drain (the retired bridge's
 # template allowed 120s, which set this ceiling) before our
@@ -238,25 +244,72 @@ def _has_persona_entry(yaml_text: str, persona: str) -> bool:
     return re.search(pattern, yaml_text, re.MULTILINE) is not None
 
 
-def _read_env_files_from_unit(unit_path: Path) -> list[Path]:
-    """Parse all ``EnvironmentFile=`` paths out of a systemd unit.
-
-    The retired gen-service template wrote exactly one such line, but a
-    user who customized it (or wrote the unit by hand) may have moved the
-    file elsewhere, so ownership reads the unit itself rather than
-    assuming ``<teams-root>/multi-bridge.env``.
+def _unit_lines_with_dropins(unit_path: Path) -> list[str]:
+    """The setting lines of *unit_path*, then of each ``<unit>.d/*.conf``
+    drop-in in file-name order: the order systemd applies them, so a later
+    line overrides (``WorkingDirectory=``) or extends (``EnvironmentFile=``)
+    an earlier one. Comment lines (``#`` or ``;``) are dropped. A missing
+    unit yields nothing. An unreadable unit or drop-in raises OSError, and
+    the caller then skips the unit: without every file, ownership cannot
+    be told, and a unit that cannot be told is not this root's.
     """
     if not unit_path.exists():
         return []
+    files = [unit_path, *sorted(
+        (unit_path.parent / f"{unit_path.name}.d").glob("*.conf"))]
+    lines: list[str] = []
+    for path in files:
+        for raw_line in path.read_text(encoding="utf-8").splitlines():
+            stripped = raw_line.strip()
+            if stripped and not stripped.startswith(("#", ";")):
+                lines.append(stripped)
+    return lines
+
+
+def _unit_path_value(raw: str) -> str:
+    """A path setting's value as systemd reads it: surrounding quotes
+    dropped, the leading ``-`` ("ignore if missing") dropped, and ``%%``
+    turned back into ``%``."""
+    value = _unquote(_unquote(raw.strip()).removeprefix("-"))
+    return value.replace("%%", "%")
+
+
+def _read_env_files_from_unit(unit_path: Path) -> list[Path]:
+    """Every ``EnvironmentFile=`` path of a systemd unit and its drop-ins.
+
+    The retired gen-service template wrote exactly one such line, but a
+    user who customized it (or wrote the unit by hand) may have moved the
+    file elsewhere or added one in a drop-in, so ownership reads the unit
+    itself rather than assuming ``<teams-root>/multi-bridge.env``. As in
+    systemd, a leading ``-`` marks the file optional, an empty assignment
+    resets the list, and a relative path is refused (it never counts).
+    """
     paths: list[Path] = []
-    for raw_line in unit_path.read_text(encoding="utf-8").splitlines():
-        stripped = raw_line.strip()
-        if stripped.startswith("#"):
+    for line in _unit_lines_with_dropins(unit_path):
+        m = _ENV_FILE_LINE_RE.match(line)
+        if not m:
             continue
-        m = _ENV_FILE_LINE_RE.match(stripped)
-        if m:
-            paths.append(Path(m.group(1)).expanduser())
+        value = _unit_path_value(m.group(1))
+        if not value:
+            paths = []
+            continue
+        path = Path(value).expanduser()
+        if path.is_absolute():
+            paths.append(path)
     return paths
+
+
+def _read_working_directory_from_unit(unit_path: Path) -> Path | None:
+    """The unit's ``WorkingDirectory=`` (the last assignment across the
+    unit and its drop-ins wins), or None when it has none or it is not an
+    absolute path. A relative bridges-config resolves against it."""
+    value = ""
+    for line in _unit_lines_with_dropins(unit_path):
+        m = _WORKDIR_LINE_RE.match(line)
+        if m:
+            value = _unit_path_value(m.group(1))
+    path = Path(value).expanduser() if value else None
+    return path if path is not None and path.is_absolute() else None
 
 
 def _resolves_inside(path: Path | None, root: Path) -> bool:
@@ -273,12 +326,21 @@ def _resolves_inside(path: Path | None, root: Path) -> bool:
         return False
 
 
-def _read_bridges_config_from_env(env_path: Path) -> Path | None:
+def _read_bridges_config_from_env(
+    env_path: Path, working_dir: Path | None,
+) -> Path | None:
     """Pull ``TIGERHARNESS_BRIDGES_CONFIG=...`` out of a multi-bridge
     env file, or None when the file is missing/unreadable or the
     variable is absent. Secondary ownership signal for dismiss: an env
     file parked outside a teams-root can still point its bridge at a
     config INSIDE one.
+
+    A relative value is what the bridge opened from its own cwd, the
+    unit's *working_dir* (the real tiger-teams ``multi-bridge.env`` holds
+    ``TIGERHARNESS_BRIDGES_CONFIG=slack-bridge.yaml``). It resolves there,
+    never against this process's cwd: run from inside another root, that
+    would name the other root's live bridge as this one's. With no
+    *working_dir* the value is None, so the unit is not this root's.
     """
     try:
         text = env_path.read_text(encoding="utf-8")
@@ -290,8 +352,12 @@ def _read_bridges_config_from_env(env_path: Path) -> Path | None:
             continue
         if stripped.startswith("TIGERHARNESS_BRIDGES_CONFIG="):
             value = stripped.split("=", 1)[1].strip().strip("'\"")
-            if value:
-                return Path(value).expanduser()
+            if not value:
+                continue
+            path = Path(value).expanduser()
+            if path.is_absolute():
+                return path
+            return working_dir / path if working_dir is not None else None
     return None
 
 
@@ -299,7 +365,10 @@ def bridge_units_of_root(root: Path, unit_dir: Path) -> list[Path]:
     """The retired Slack bridge's ``slack-bridge-*.service`` units that
     serve *root*: those whose EnvironmentFile, or the bridges-config that
     env file names, resolves inside *root*. A unit whose config resolves
-    elsewhere is another root's bridge and is never reported.
+    elsewhere is another root's bridge and is never reported. The unit's
+    drop-ins count, and a relative bridges-config resolves against the
+    unit's WorkingDirectory (see :func:`_read_bridges_config_from_env`),
+    so the answer does not depend on where the caller runs.
 
     The glob needs the ``-`` after ``slack-bridge``, so the single-tenant
     ``slack-bridge.service`` (ADR 0009) is never matched: it cannot be
@@ -314,11 +383,13 @@ def bridge_units_of_root(root: Path, unit_dir: Path) -> list[Path]:
     for unit_path in candidates:
         try:
             env_paths = _read_env_files_from_unit(unit_path)
+            working_dir = _read_working_directory_from_unit(unit_path)
         except OSError:
             continue
         if any(
             _resolves_inside(p, root)
-            or _resolves_inside(_read_bridges_config_from_env(p), root)
+            or _resolves_inside(
+                _read_bridges_config_from_env(p, working_dir), root)
             for p in env_paths
         ):
             owned.append(unit_path)

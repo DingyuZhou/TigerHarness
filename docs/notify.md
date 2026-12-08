@@ -73,11 +73,13 @@ into a dict and never writes to `os.environ`, so a send does not leak the
 team's other secrets into child processes.
 
 **Deprecated lane file.** While `configs/slack-bridge.yaml` (the retired
-bridge's lane file, relative to where notify runs) lists `allowed_user_ids`,
-its first entry is the DM target, ahead of `SLACK_ALLOWED_USER_IDS`, as it
-was under the bridge; only `SLACK_CEO_USER_ID` beats it. Each send that
-uses it logs at INFO that it is deprecated. Move the id into
-`SLACK_ALLOWED_USER_IDS` and delete the file.
+bridge's lane file, relative to where notify runs) lists `allowed_user_ids`
+and pyyaml is installed, its first entry is the DM target, ahead of
+`SLACK_ALLOWED_USER_IDS`, as it was under the bridge; only
+`SLACK_CEO_USER_ID` beats it. Each send that uses it logs at INFO that it
+is deprecated. A bare install (no pyyaml) skips the file, logging that at
+DEBUG. Make the id the first entry of `SLACK_ALLOWED_USER_IDS` and delete
+the file.
 
 **TLS trust** goes `SSL_CERT_FILE`, then `certifi` if it is installed,
 then the interpreter default. A bundle that is missing or unreadable logs

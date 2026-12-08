@@ -1474,16 +1474,30 @@ class TestOwnershipHelpers:
             "TIGERHARNESS_BRIDGES_CONFIG=\n"   # empty value -> keep looking
             "TIGERHARNESS_BRIDGES_CONFIG='/x/y.yaml'\n"
         )
-        assert dismiss_mod._read_bridges_config_from_env(env) == Path("/x/y.yaml")
+        assert dismiss_mod._read_bridges_config_from_env(env, None) == Path("/x/y.yaml")
 
     def test_read_bridges_config_absent_or_unreadable(
         self, tmp_path: Path,
     ) -> None:
         missing = tmp_path / "missing.env"
-        assert dismiss_mod._read_bridges_config_from_env(missing) is None
+        assert dismiss_mod._read_bridges_config_from_env(missing, None) is None
         other = tmp_path / "other.env"
         other.write_text("SOMETHING_ELSE=1\n")
-        assert dismiss_mod._read_bridges_config_from_env(other) is None
+        assert dismiss_mod._read_bridges_config_from_env(other, None) is None
+
+
+    def test_relative_bridges_config_resolves_against_working_dir(
+        self, tmp_path: Path,
+    ) -> None:
+        """The real tiger-teams ``multi-bridge.env`` names its config
+        relative to the bridge's cwd; with no WorkingDirectory there is no
+        such cwd, so the value names nothing."""
+        env = tmp_path / "multi-bridge.env"
+        env.write_text("TIGERHARNESS_BRIDGES_CONFIG=slack-bridge.yaml\n")
+        workdir = tmp_path / "root"
+        assert dismiss_mod._read_bridges_config_from_env(env, workdir) == (
+            workdir / "slack-bridge.yaml")
+        assert dismiss_mod._read_bridges_config_from_env(env, None) is None
 
 
 class TestReadEnvFilesFromUnit:
@@ -1523,6 +1537,210 @@ class TestReadEnvFilesFromUnit:
         assert _read_env_files_from_unit(unit) == [
             Path("/etc/a.env"), Path("/etc/b.env"),
         ]
+
+
+    def test_optional_marker_and_quotes_are_dropped(
+        self, tmp_path: Path,
+    ) -> None:
+        unit = tmp_path / "x.service"
+        unit.write_text(
+            "EnvironmentFile=-/etc/a.env\n"
+            'EnvironmentFile="-/etc/b%%.env"\n'
+        )
+        assert _read_env_files_from_unit(unit) == [
+            Path("/etc/a.env"), Path("/etc/b%.env"),
+        ]
+
+    def test_relative_paths_never_count(self, tmp_path: Path) -> None:
+        """systemd refuses a relative EnvironmentFile; resolving one
+        against this process's cwd would tie the unit to wherever the
+        command happens to run."""
+        unit = tmp_path / "x.service"
+        unit.write_text("EnvironmentFile=multi-bridge.env\n")
+        assert _read_env_files_from_unit(unit) == []
+
+    def test_drop_ins_extend_and_reset_in_name_order(
+        self, tmp_path: Path,
+    ) -> None:
+        unit = tmp_path / "x.service"
+        unit.write_text("EnvironmentFile=/etc/unit.env\n")
+        dropins = tmp_path / "x.service.d"
+        dropins.mkdir()
+        (dropins / "20-more.conf").write_text(
+            "[Service]\n; a comment\nEnvironmentFile=/etc/more.env\n")
+        (dropins / "10-reset.conf").write_text(
+            "[Service]\nEnvironmentFile=\nEnvironmentFile=/etc/first.env\n")
+        # systemd reads only *.conf; a backup beside them is ignored.
+        (dropins / "30-old.conf.bak").write_text(
+            "EnvironmentFile=/etc/old.env\n")
+        assert _read_env_files_from_unit(unit) == [
+            Path("/etc/first.env"), Path("/etc/more.env"),
+        ]
+
+    def test_working_directory_last_assignment_wins(
+        self, tmp_path: Path,
+    ) -> None:
+        read = dismiss_mod._read_working_directory_from_unit
+        unit = tmp_path / "x.service"
+        assert read(unit) is None  # no unit at all
+        unit.write_text("WorkingDirectory=-/srv/a\n")
+        assert read(unit) == Path("/srv/a")
+        dropins = tmp_path / "x.service.d"
+        dropins.mkdir()
+        (dropins / "cwd.conf").write_text("WorkingDirectory=\"/srv/b\"\n")
+        assert read(unit) == Path("/srv/b")
+        (dropins / "cwd.conf").write_text("WorkingDirectory=relative\n")
+        assert read(unit) is None
+        (dropins / "cwd.conf").write_text("WorkingDirectory=\n")
+        assert read(unit) is None
+
+    def test_unreadable_drop_in_raises(
+        self, tmp_path: Path, monkeypatch,
+    ) -> None:
+        unit = tmp_path / "x.service"
+        unit.write_text("EnvironmentFile=/etc/a.env\n")
+        dropins = tmp_path / "x.service.d"
+        dropins.mkdir()
+        (dropins / "env.conf").write_text("EnvironmentFile=/etc/b.env\n")
+        real_read = Path.read_text
+
+        def _denied(self, *a, **k):
+            if self.name == "env.conf":
+                raise PermissionError(13, "denied")
+            return real_read(self, *a, **k)
+
+        monkeypatch.setattr(Path, "read_text", _denied)
+        with pytest.raises(OSError):
+            _read_env_files_from_unit(unit)
+
+
+class TestBridgeUnitsOfRootCrossRoot:
+    """H1 (phase 5 review): a relative bridges-config resolves against the
+    unit's WorkingDirectory, never the caller's cwd -- running refresh or
+    dismiss from inside one root must not name another root's live bridge
+    (the 2026-06-12 cross-root incident class)."""
+
+    @staticmethod
+    def _real_layout(root: Path, unit_dir: Path, name: str,
+                     workdir: str | None = "root") -> Path:
+        """The real tiger-teams layout: the unit's EnvironmentFile is the
+        root's ``multi-bridge.env``, which names its config relatively."""
+        root.mkdir(parents=True, exist_ok=True)
+        (root / "slack-bridge.yaml").write_text("lanes:\n  - x\n")
+        env = root / "multi-bridge.env"
+        env.write_text("TIGERHARNESS_BRIDGES_CONFIG=slack-bridge.yaml\n")
+        unit_dir.mkdir(parents=True, exist_ok=True)
+        unit = unit_dir / name
+        cwd_line = f"WorkingDirectory={root}\n" if workdir == "root" else ""
+        unit.write_text(f"[Service]\n{cwd_line}EnvironmentFile={env}\n")
+        return unit
+
+    def test_cwd_inside_another_root_names_only_the_own_unit(
+        self, tmp_path: Path, monkeypatch,
+    ) -> None:
+        units = tmp_path / "units"
+        mine_root = tmp_path / "tiger-teams"
+        theirs_root = tmp_path / "my-teams"
+        mine = self._real_layout(mine_root, units, "slack-bridge-tt-1.service")
+        theirs = self._real_layout(
+            theirs_root, units, "slack-bridge-mt-2.service")
+        for cwd in (mine_root, theirs_root, tmp_path):
+            monkeypatch.chdir(cwd)
+            assert dismiss_mod.bridge_units_of_root(mine_root, units) == [mine]
+            assert dismiss_mod.bridge_units_of_root(
+                theirs_root, units) == [theirs]
+
+    def test_parked_env_file_with_relative_config(
+        self, tmp_path: Path, monkeypatch,
+    ) -> None:
+        """An env file parked outside every root ties its unit to a root
+        only through the config it names: relative, that is the unit's
+        WorkingDirectory; with none, the unit belongs to no root, wherever
+        the caller stands."""
+        units = tmp_path / "units"
+        units.mkdir()
+        root = tmp_path / "root"
+        root.mkdir()
+        other = tmp_path / "other"
+        other.mkdir()
+        parked = tmp_path / "parked.env"
+        parked.write_text("TIGERHARNESS_BRIDGES_CONFIG=slack-bridge.yaml\n")
+        unit = units / "slack-bridge-x-1.service"
+        unit.write_text(f"WorkingDirectory={other}\nEnvironmentFile={parked}\n")
+        monkeypatch.chdir(root)
+        assert dismiss_mod.bridge_units_of_root(root, units) == []
+        assert dismiss_mod.bridge_units_of_root(other, units) == [unit]
+        unit.write_text(f"EnvironmentFile={parked}\n")
+        assert dismiss_mod.bridge_units_of_root(root, units) == []
+        assert dismiss_mod.bridge_units_of_root(other, units) == []
+
+    def test_optional_environment_file_is_read(self, tmp_path: Path) -> None:
+        units = tmp_path / "units"
+        units.mkdir()
+        root = tmp_path / "root"
+        root.mkdir()
+        unit = units / "slack-bridge-r-1.service"
+        unit.write_text(f"EnvironmentFile=-{root}/multi-bridge.env\n")
+        assert dismiss_mod.bridge_units_of_root(root, units) == [unit]
+
+    def test_drop_in_supplies_env_file_and_working_directory(
+        self, tmp_path: Path, monkeypatch,
+    ) -> None:
+        units = tmp_path / "units"
+        units.mkdir()
+        root = tmp_path / "root"
+        root.mkdir()
+        parked = tmp_path / "parked.env"
+        parked.write_text("TIGERHARNESS_BRIDGES_CONFIG=slack-bridge.yaml\n")
+        unit = units / "slack-bridge-r-1.service"
+        unit.write_text("[Service]\nExecStart=/venv/bin/python -m x\n")
+        assert dismiss_mod.bridge_units_of_root(root, units) == []
+        dropins = units / "slack-bridge-r-1.service.d"
+        dropins.mkdir()
+        (dropins / "env.conf").write_text(
+            f"[Service]\nEnvironmentFile={parked}\nWorkingDirectory={root}\n")
+        monkeypatch.chdir(tmp_path)
+        assert dismiss_mod.bridge_units_of_root(root, units) == [unit]
+
+    def test_unreadable_drop_in_skips_the_unit(
+        self, tmp_path: Path, monkeypatch,
+    ) -> None:
+        units = tmp_path / "units"
+        root = tmp_path / "root"
+        unit = self._real_layout(root, units, "slack-bridge-r-1.service")
+        dropins = units / "slack-bridge-r-1.service.d"
+        dropins.mkdir()
+        (dropins / "path.conf").write_text("[Service]\n")
+        real_read = Path.read_text
+
+        def _denied(self, *a, **k):
+            if self.name == "path.conf":
+                raise PermissionError(13, "denied")
+            return real_read(self, *a, **k)
+
+        assert dismiss_mod.bridge_units_of_root(root, units) == [unit]
+        monkeypatch.setattr(Path, "read_text", _denied)
+        assert dismiss_mod.bridge_units_of_root(root, units) == []
+
+    def test_dismiss_plan_from_inside_another_root(
+        self, tmp_path: Path, monkeypatch,
+    ) -> None:
+        """End to end: dismissing a team of one root while standing in
+        another root names only this root's unit."""
+        home = tmp_path / "home"
+        units = home / ".config" / "systemd" / "user"
+        mine_root = tmp_path / "teams"
+        theirs_root = tmp_path / "my-teams"
+        mine_root.mkdir()
+        _make_team(mine_root, "shohoku", ["ayako"])
+        mine = self._real_layout(mine_root, units, "slack-bridge-t-1.service")
+        theirs = self._real_layout(
+            theirs_root, units, "slack-bridge-m-2.service")
+        monkeypatch.chdir(theirs_root)
+        plan = build_team_plan(team="shohoku", teams_root=mine_root, home=home)
+        joined = "\n".join(plan.manual_reminders)
+        assert f"unit {mine.name}" in joined
+        assert theirs.name not in joined
 
 
 class TestPlanUsesUnitEnvFile:

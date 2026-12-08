@@ -3325,6 +3325,39 @@ class TestRefreshBridgeLeftovers:
                          f"Stop, disable and remove it (docs/migrating-to-1.0.md "
                          f"in the tigerharness repo)."]
 
+    def test_refresh_from_inside_another_root_names_only_its_own_unit(
+        self, tmp_path: Path, monkeypatch,
+    ):
+        """H1 (phase 5 review), the real tiger-teams layout: each root's
+        ``multi-bridge.env`` says ``TIGERHARNESS_BRIDGES_CONFIG=slack-bridge.yaml``
+        (relative to the unit's WorkingDirectory). Refreshing a team of one
+        root must not name the other root's bridge, wherever it runs from:
+        standing in the refreshed root used to resolve the other unit's
+        relative config into it."""
+        from tigerharness.init import leftover_notes
+        home = tmp_path / "home"
+        unit_dir = home / ".config" / "systemd" / "user"
+        unit_dir.mkdir(parents=True)
+        units = {}
+        for name in ("tiger-teams", "my-teams"):
+            root = tmp_path / name
+            (root / "team" / "configs").mkdir(parents=True)
+            env = root / "multi-bridge.env"
+            env.write_text("TIGERHARNESS_BRIDGES_CONFIG=slack-bridge.yaml\n")
+            units[name] = unit_dir / f"slack-bridge-{name}-1.service"
+            units[name].write_text(f"[Service]\nWorkingDirectory={root}\n"
+                                   f"EnvironmentFile=-{env}\n")
+        for cwd in ("tiger-teams", "my-teams"):
+            monkeypatch.chdir(tmp_path / cwd)
+            notes = leftover_notes(tmp_path / "tiger-teams" / "team", home=home)
+            unit_notes = [n for n in notes
+                          if "runs the retired Slack bridge" in n]
+            assert unit_notes == [
+                f"note: {units['tiger-teams']} runs the retired Slack bridge "
+                f"for {tmp_path / 'tiger-teams'}, which this tigerharness no "
+                f"longer has. Stop, disable and remove it "
+                f"(docs/migrating-to-1.0.md in the tigerharness repo)."]
+
     def test_unreadable_units_are_no_note(self, tmp_path: Path, monkeypatch):
         from tigerharness import dismiss
         from tigerharness.init import leftover_notes

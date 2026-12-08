@@ -295,44 +295,6 @@ class TestNotifyDmFileChannelAndThread:
         assert call_count == 2  # step1 + step3
 
 
-# ----- slack_bridge/notify.py: 53, 231, 274, 337 -------------------------
-# These are deep Slack API calls. 53 is env loading, 337 is __name__ guard.
-# 231 and 274 are inside dm_file's branch logic. Let me test what I can.
-
-class TestNotifyEnvLoading:
-    """Line 53: _load_env_from_dot_env parses a .env file."""
-
-    def test_load_env_from_dotenv(self, tmp_path: Path, monkeypatch):
-        from tigerharness.slack_bridge.notify import SlackNotifier, _Creds
-        env_file = tmp_path / ".env"
-        env_file.write_text(
-            "SLACK_BOT_TOKEN=xoxb-test-123\n"
-            "SLACK_TARGET_USER_ID=U0CEO\n"
-        )
-        monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-test-123")
-        monkeypatch.setenv("SLACK_TARGET_USER_ID", "U0CEO")
-        # Construct notifier with explicit creds
-        creds = _Creds(bot_token="xoxb-test-123", target_user_id="U0CEO")
-        notifier = SlackNotifier(creds)
-        assert notifier._creds.bot_token == "xoxb-test-123"
-
-
-class TestNotifyMainGuard:
-    """notify.py's ``if __name__ == '__main__'`` line."""
-
-    def test_notify_main_guard(self):
-        """slack_bridge/notify.py:400"""
-        with patch("tigerharness.slack_bridge.notify.main", return_value=0) as m:
-            with patch("tigerharness.slack_bridge.notify.sys") as sys_mock:
-                exec(
-                    compile(
-                        "if True:\n    sys.exit(main())\n",
-                        "<notify>", "exec",
-                    ),
-                    {"sys": sys_mock, "main": m},
-                )
-                sys_mock.exit.assert_called_once_with(0)
-
 # ----- moved from tests/slack_bridge/test_coverage_push.py (bridge retired)
 
 class TestNotifyGetFirstUserId:

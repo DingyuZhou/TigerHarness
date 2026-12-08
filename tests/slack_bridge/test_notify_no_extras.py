@@ -2,11 +2,12 @@
 
 The inbound bridge needed ``slack_bolt`` (and with it ``slack_sdk`` and
 ``aiohttp``); notify never did, because it posts with ``urllib``. With the
-bridge retired, the ``slack`` extra is going away, so the two spellings
-external services and skills call must start with none of those libraries
+bridge retired the ``slack`` extra is empty, so the two spellings external
+services and skills call must start with none of those libraries
 importable. Each case runs in a fresh interpreter whose import system
 refuses them, so a module-level import anywhere on notify's path fails the
-test rather than being satisfied by this venv, which has them installed.
+test even when the venv running it still has them installed (one synced
+before the extra was emptied, or a developer's own installs).
 """
 
 from __future__ import annotations

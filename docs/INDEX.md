@@ -41,7 +41,7 @@ plain `claude -p` subprocess (a persona may run on `codex exec` instead —
 | Open sessions in a team from your phone (an always-on Remote Control server per team) | [remote-control.md](remote-control.md) |
 | Work the journal on a schedule with a systemd timer (`drive-timer`, gated by `journal due`; replaces autodrive), see why a drive did not start (`gate:*` keys, `gate:unknown` included), what a hand-edited unit means (the render stamp), or move a team off autodrive | [drive-timer.md](drive-timer.md) |
 | Roll back to tigerharness 0.6.2 (release every claimed task first: 0.6.2 rejects the `owner` key) | [drive-timer.md](drive-timer.md#rolling-back) |
-| Move a 0.6.x team to 1.0: retire the inbound Slack bridge (stop its unit, remove its files and `.env` keys, keep the bot token for notify) and see which CLI forms changed (`sb text` is `notify text`; `init --multi-team` is gone) | [migrating-to-1.0.md](migrating-to-1.0.md) |
+| Move a 0.6.x team to 1.0: retire the inbound Slack bridge (stop its unit, before merging when the team venv is an editable install; remove its files and `.env` keys, keep the bot token for notify) and see which CLI forms changed (`sb text` is `notify text`; `init --multi-team` is gone) | [migrating-to-1.0.md](migrating-to-1.0.md) |
 | Get a second opinion from another vendor (`tigerharness ask codex review.md`: an independent review from Codex, read-only by default (a read-only Claude call also loses its edit tools), refuses when the CLI would bill the API, a Codex API-key login in `auth.json` included) | [ask.md](ask.md) |
 | See where the harness is heading (the 1.0 slim-down: Remote Control, native agent memory, a drive timer) | [adr/0014](adr/0014-slim-harness-for-a-strong-model.md) |
 | Read past design decisions | [adr/](adr/) (0001 workflow-runner, 0002 phase 2, 0003 remove legacy runners, 0004 bridge idle compaction, 0005 pydantic-ai, 0006 incremental memory sweep, 0007 topic-store revamp, 0008 team event log, 0009 remove single-tenant bridge, 0010 self-driving journal, 0011 model vendors per persona, 0012 drive lanes, 0013 Slack drives as a team setting, 0014 a slim harness for a strong model) |
@@ -63,7 +63,8 @@ plain `claude -p` subprocess (a persona may run on `codex exec` instead —
   to the team by content: the Remote Control and drive units whose
   `WorkingDirectory` is the team root. The retired bridge's units are never
   touched, only reported, and only when their config resolves inside the
-  root (the 2026-06-12 incident class). See
+  root (the 2026-06-12 incident class); a relative config resolves against
+  the unit's `WorkingDirectory`, never the caller's cwd. See
   [migrating-to-1.0.md](migrating-to-1.0.md#after-you-upgrade).
 - **Per-persona memory rail** — journal work is attributed via persona-stamped
   worklog notes, not the raw transcript. See
