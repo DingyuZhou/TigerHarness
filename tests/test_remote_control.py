@@ -10,6 +10,9 @@ import pytest
 from tigerharness import remote_control as rc
 from tigerharness.cli import main as cli_main
 
+# Captured at import, before the autouse sandbox replaces it.
+_REAL_HAVE_SYSTEMCTL = rc._have_systemctl
+
 
 def _team(tmp_path: Path, name: str = "Shohoku") -> Path:
     team = tmp_path / name
@@ -96,6 +99,17 @@ def test_find_claude_none(tmp_path: Path) -> None:
 # ---------------------------------------------------------------- PATH
 
 
+def test_service_path_drops_virtualenvs(tmp_path: Path,
+                                        monkeypatch: pytest.MonkeyPatch) -> None:
+    venv = tmp_path / "venv"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "pyvenv.cfg").write_text("")
+    monkeypatch.setenv("VIRTUAL_ENV", "/home/u/.virtualenvs/x")
+    got = rc.service_path(f"{venv}/bin:/home/u/.virtualenvs/x/bin:/opt/bin",
+                          Path("/c/claude"))
+    assert got.split(os.pathsep) == ["/c", "/opt/bin", "/usr/bin", "/bin"]
+
+
 def test_service_path_filters_and_orders() -> None:
     current = os.pathsep.join([
         "/nix/store/abc-coreutils/bin",   # garbage-collected on NixOS
@@ -126,11 +140,26 @@ def test_render_unit_contents(tmp_path: Path) -> None:
             "--no-create-session-in-dir "
             "--remote-control-session-name-prefix shohoku\n") in text
     assert "Restart=always\n" in text
-    assert "RestartMaxDelaySec=300\n" in text
+    assert "RestartMaxDelaySec=60\n" in text
+    assert "Environment=TIGERHARNESS_RC_UNIT=claude-rc-shohoku.service\n" in text
     assert "StartLimitIntervalSec=0\n" in text
     assert "WantedBy=default.target\n" in text
     assert "--spawn=worktree" not in text
     assert "journalctl --user -u claude-rc-shohoku" in text
+
+
+def test_render_unit_escapes_specifiers(tmp_path: Path) -> None:
+    text = rc.render_unit(team_dir=tmp_path / "a%b", claude_bin=Path("/c$/claude"),
+                          path_env="/p%x")
+    assert "WorkingDirectory=" + str(tmp_path) + "/a%%b\n" in text
+    assert 'Environment="PATH=/p%%x"' in text
+    assert "ExecStart=/c$$/claude remote-control" in text
+
+
+@pytest.mark.parametrize("bad", ['/a"b', "/a\\b", "/a\nExecStartPre=/bin/evil"])
+def test_render_unit_rejects_breakout(bad: str) -> None:
+    with pytest.raises(ValueError, match="cannot put"):
+        rc.render_unit(team_dir=Path(bad), claude_bin=Path("/c"), path_env="/p")
 
 
 def test_render_unit_quotes_a_spaced_claude_path(tmp_path: Path) -> None:
@@ -142,13 +171,32 @@ def test_render_unit_quotes_a_spaced_claude_path(tmp_path: Path) -> None:
 # ---------------------------------------------------------------- ownership
 
 
-def test_read_working_directory(tmp_path: Path) -> None:
+@pytest.mark.parametrize("body, expected", [
+    ('WorkingDirectory="/srv/a"\n', "/srv/a"),
+    ("WorkingDirectory=-/srv/a\n", "/srv/a"),
+    ("WorkingDirectory=/srv/a\nWorkingDirectory=/srv/b\n", "/srv/b"),
+    ("WorkingDirectory=Shohoku\n", None),      # relative: fail closed
+    ("WorkingDirectory=~/x\n", None),
+    ("WorkingDirectory=\n", None),
+    ("ExecStart=/bin/true\n", None),
+])
+def test_read_working_directory(tmp_path: Path, body: str, expected: str | None) -> None:
     unit = tmp_path / "u.service"
-    unit.write_text('[Service]\nWorkingDirectory="~/x"\n')
-    assert rc.read_working_directory(unit) == (Path.home() / "x").resolve()
-    unit.write_text("[Service]\nExecStart=/bin/true\n")
-    assert rc.read_working_directory(unit) is None
+    unit.write_text("[Service]\n" + body)
+    got = rc.read_working_directory(unit)
+    assert got == (Path(expected).resolve() if expected else None)
+
+
+def test_read_working_directory_missing_file(tmp_path: Path) -> None:
     assert rc.read_working_directory(tmp_path / "missing.service") is None
+
+
+def test_read_unit_path_env(tmp_path: Path) -> None:
+    unit = tmp_path / "u.service"
+    unit.write_text('[Service]\nEnvironment="PATH=/a%%b:/c"\n')
+    assert rc.read_unit_path_env(unit) == "/a%b:/c"
+    unit.write_text("[Service]\n")
+    assert rc.read_unit_path_env(unit) is None
 
 
 def test_owned_units_by_content_not_name(tmp_path: Path) -> None:
@@ -196,6 +244,78 @@ def test_install_unchanged_does_not_restart(tmp_path: Path, linux: None) -> None
     assert res.ok and not res.changed
     assert run.calls[-1] == ["start", "claude-rc-shohoku.service"]
     assert any("linger is off for nobody" in m for m in res.messages)
+
+
+def test_reinstall_keeps_the_installed_path(tmp_path: Path, linux: None,
+                                            monkeypatch: pytest.MonkeyPatch) -> None:
+    """A reinstall from another shell (another PATH) is not a change."""
+    team, units, claude = _team(tmp_path), tmp_path / "units", _claude(tmp_path)
+    kw = dict(claude_bin=claude, unit_dir=units, linger_dir=tmp_path, user="x")
+    monkeypatch.setenv("PATH", "/first/bin")
+    rc.install(team, runner=Recorder(), **kw)
+    monkeypatch.setenv("PATH", "/second/bin")
+    run = Recorder()
+    res = rc.install(team, runner=run, **kw)
+    assert not res.changed and run.calls[-1][0] == "start"
+    assert "/first/bin" in res.unit_path.read_text()
+
+
+def test_install_inside_own_unit_defers_restart(
+    tmp_path: Path, linux: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    team, units, claude = _team(tmp_path), tmp_path / "units", _claude(tmp_path)
+    kw = dict(claude_bin=claude, unit_dir=units, linger_dir=tmp_path, user="x")
+    rc.install(team, path_env="/old", runner=Recorder(), **kw)
+    monkeypatch.setenv("TIGERHARNESS_RC_UNIT", "claude-rc-shohoku.service")
+    run = Recorder()
+    res = rc.install(team, path_env="/new", runner=run, **kw)
+    assert res.ok and res.changed
+    assert [c[0] for c in run.calls] == ["daemon-reload", "enable"]
+    assert any("restart deferred" in m for m in res.messages)
+
+
+def test_install_refuses_a_second_server_for_the_team(tmp_path: Path, linux: None) -> None:
+    team, units = _team(tmp_path), tmp_path / "units"
+    units.mkdir()
+    (units / "claude-rc-shohoku-old.service").write_text(f"WorkingDirectory={team}\n")
+    run = Recorder()
+    res = rc.install(team, claude_bin=_claude(tmp_path), path_env="/p",
+                     unit_dir=units, runner=run)
+    assert not res.ok and "already served by claude-rc-shohoku-old.service" in res.messages[0]
+    assert run.calls == [] and not (units / "claude-rc-shohoku.service").exists()
+
+
+def test_install_write_failure(tmp_path: Path, linux: None) -> None:
+    blocker = tmp_path / "units"
+    blocker.write_text("a file where the unit dir should be")
+    res = rc.install(_team(tmp_path), claude_bin=_claude(tmp_path), path_env="/p",
+                     unit_dir=blocker, runner=Recorder())
+    assert not res.ok and "could not write" in res.messages[-1]
+
+
+def test_install_without_systemctl(tmp_path: Path, linux: None,
+                                   monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rc, "_have_systemctl", lambda: False)
+    res = rc.install(_team(tmp_path))
+    assert not res.ok and "systemctl not found" in res.messages[0]
+
+
+def test_have_systemctl_reflects_which(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rc.shutil, "which", lambda _: None)
+    assert _REAL_HAVE_SYSTEMCTL() is False
+    monkeypatch.setattr(rc.shutil, "which", lambda _: "/bin/systemctl")
+    assert _REAL_HAVE_SYSTEMCTL() is True
+
+
+@pytest.mark.parametrize("exc", [FileNotFoundError("systemctl"),
+                                 subprocess.TimeoutExpired("systemctl", 60)])
+def test_runner_exceptions_become_failures(tmp_path: Path, linux: None,
+                                           exc: Exception) -> None:
+    def _boom(args: list[str]) -> subprocess.CompletedProcess[str]:
+        raise exc
+    res = rc.install(_team(tmp_path), claude_bin=_claude(tmp_path), path_env="/p",
+                     unit_dir=tmp_path / "u", runner=_boom)
+    assert not res.ok and "could not run" in res.messages[-1]
 
 
 def test_install_changed_restarts(tmp_path: Path, linux: None) -> None:
@@ -302,6 +422,31 @@ def test_remove_owned_units(tmp_path: Path) -> None:
     assert run.calls == [["stop", mine.name], ["disable", mine.name],
                          ["daemon-reload"]]
     assert any("not enabled" in m for m in res.messages)
+
+
+def test_remove_keeps_a_unit_that_would_not_stop(tmp_path: Path) -> None:
+    team = _team(tmp_path)
+    units = tmp_path / "units"
+    units.mkdir()
+    mine = units / "claude-rc-shohoku.service"
+    mine.write_text(f"WorkingDirectory={team}\n")
+    run = Recorder(fail={"stop": (1, "", "no bus")})
+    res = rc.remove(team, unit_dir=units, runner=run)
+    assert mine.exists() and not res.changed and not res.ok
+    assert ["disable", mine.name] not in run.calls
+    assert any("kept" in m for m in res.messages)
+
+
+def test_remove_refuses_from_inside(tmp_path: Path,
+                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    team = _team(tmp_path)
+    units = tmp_path / "units"
+    units.mkdir()
+    (units / "claude-rc-shohoku.service").write_text(f"WorkingDirectory={team}\n")
+    monkeypatch.setenv("TIGERHARNESS_RC_UNIT", "claude-rc-shohoku.service")
+    run = Recorder()
+    res = rc.remove(team, unit_dir=units, runner=run)
+    assert not res.ok and run.calls == [] and "from a terminal" in res.messages[0]
 
 
 def test_remove_nothing(tmp_path: Path) -> None:

@@ -138,6 +138,23 @@ class TestDismiss:
         assert kinds[-1] == "daemon_reload"
         assert kinds.count("remove_unit_file") == 2
 
+    def test_refuses_from_inside_the_teams_own_unit(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        home = tmp_path / "home"
+        unit_dir = rc.default_unit_dir(home)
+        unit_dir.mkdir(parents=True)
+        root = tmp_path / "teams"
+        root.mkdir()
+        _make_team(root, "shohoku", ["ayako"])
+        (unit_dir / "claude-rc-shohoku.service").write_text(
+            f"[Service]\nWorkingDirectory={root / 'shohoku'}\n")
+        monkeypatch.setenv("TIGERHARNESS_RC_UNIT", "claude-rc-shohoku.service")
+        with pytest.raises(ValueError, match="from a terminal"):
+            build_team_plan(team="shohoku", teams_root=root, home=home)
+        monkeypatch.setenv("TIGERHARNESS_RC_UNIT", "claude-rc-other.service")
+        assert build_team_plan(team="shohoku", teams_root=root, home=home)
+
     def test_no_rc_unit_no_actions(self, tmp_path: Path) -> None:
         root = tmp_path / "teams"
         root.mkdir()

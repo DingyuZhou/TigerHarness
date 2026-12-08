@@ -677,8 +677,18 @@ def build_team_plan(
     # The team's Remote Control server (ADR 0014). Ownership is by
     # content -- the unit's WorkingDirectory is this team root -- so a
     # same-named unit serving another root is never touched.
-    from .remote_control import default_unit_dir, owned_units
+    from .remote_control import INSIDE_ENV, default_unit_dir, owned_units
     rc_units = owned_units(team_dir, default_unit_dir(home))
+    inside = os.environ.get(INSIDE_ENV)
+    if inside and inside in {u.name for u in rc_units}:
+        # A phone session runs inside the unit: the blocking stop would
+        # kill this very process before disable/remove ever ran, leaving
+        # the unit enabled and back at the next boot.
+        raise ValueError(
+            f"this session runs under {inside}, which dismissing "
+            f"{team!r} would stop halfway through. Run dismiss from a "
+            f"terminal instead."
+        )
     for unit_path in rc_units:
         service_actions.extend([
             ServiceAction(

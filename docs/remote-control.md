@@ -23,7 +23,7 @@ skips it. `tigerharness dismiss` removes it with the team.
 
 - Run `claude` once in the team root and accept the "trust this folder"
   prompt. Until then the server exits with "Workspace not trusted" and the
-  unit keeps retrying, backing off to every 5 minutes. Once you accept, it
+  unit keeps retrying, backing off to once a minute. Once you accept, it
   comes up on its own.
 - Be signed in with the normal claude.ai login (`claude auth login`). API
   keys and `CLAUDE_CODE_OAUTH_TOKEN` cannot start Remote Control.
@@ -38,13 +38,19 @@ For the server to start at boot without logging in, run
 | `--spawn=same-dir` | Every session works in the live team root. `worktree` would split `journal/` and memory across copies. |
 | `--no-create-session-in-dir` | Otherwise each restart adds an empty session to the app's list. |
 | `--remote-control-session-name-prefix <team>` | Sessions are listed as `<team>-...`, not `<hostname>-...`. |
-| `Restart=always`, back-off 10 s to 5 min | The server exits after about 10 minutes offline by design; this brings it back. |
+| `Restart=always`, back-off 10 s to 1 min | The server exits after about 10 minutes offline by design; this brings it back. systemd resets the back-off only on a manual start, so the ceiling is kept low. |
 | `Environment="PATH=..."` | A user unit gets only `/usr/bin:/bin`, which would hide `claude`, `git`, `uv` from sessions. The PATH is captured at install time, minus `/nix/store` and virtualenv entries. |
 | `~/.local/bin/claude` (not resolved) | The native installer moves this link on update, so the unit follows new versions. |
+| `Environment=TIGERHARNESS_RC_UNIT=<unit>` | Every phone session inherits it. A command run from a phone session knows it lives inside the unit: `install` writes the change but defers the restart (it would end the session), and `remove`/`dismiss` refuse. Run those from a terminal. |
+
+A reinstall keeps the installed unit's PATH, so running `install` from a
+different shell is not a change and does not restart the server.
 
 The unit belongs to a team by content: its `WorkingDirectory=` is the team
-root. Two teams with the same folder name in different roots would want the
-same unit name; `install` refuses that and says so (`--force` repoints it).
+root (the last assignment, absolute paths only). Two teams with the same
+folder name in different roots would want the same unit name; `install`
+refuses that (`--force` repoints it). It also refuses when another unit
+already serves the team, since two servers on one folder would compete.
 
 ## Limits worth knowing
 

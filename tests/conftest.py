@@ -214,10 +214,22 @@ TUNING_ENV_VARS = (
     "TIGERHARNESS_LOG_LEVEL",
 )
 
+#: Session markers, ambient in the very sessions that run this suite.
+#: ``TIGERHARNESS_RC_UNIT`` is set by a team's Remote Control unit in every
+#: phone session; ambient, it makes ``remote_control.install`` defer
+#: restarts and ``remove``/``dismiss`` refuse (ADR 0014). ``VIRTUAL_ENV``
+#: (set by ``uv run`` and any activated venv) is dropped from the PATH that
+#: ``remote_control.service_path`` bakes into a unit.
+SESSION_ENV_VARS = (
+    "TIGERHARNESS_RC_UNIT",
+    "VIRTUAL_ENV",
+)
+
 #: Everything the autouse fixture unsets.
 SCRUBBED_ENV_VARS = (
     BRIDGE_ENV_VARS + JOURNAL_RAIL_ENV_VARS + AUTODRIVE_ENV_VARS + TLS_ENV_VARS
     + PATH_ROOT_ENV_VARS + BRIDGE_FEATURE_ENV_VARS + TUNING_ENV_VARS
+    + SESSION_ENV_VARS
 )
 
 #: ---------------------------------------------------------------------------
@@ -346,7 +358,9 @@ def sandbox_systemd_user(
     per-test temp dir (an explicit ``home=`` still wins, which is how the
     dismiss tests point it at their own fake home), and the implicit
     ``systemctl`` becomes a recorder that succeeds without running
-    anything. The returned list holds each recorded argv. Tests that check
+    anything, and is reported present. ``home=Path.home()`` (what
+    ``dismiss`` passes by default) is sandboxed too, so no test reads the
+    real unit directory. The returned list holds each recorded argv. Tests that check
     the calls themselves pass ``runner=`` and ``unit_dir=`` explicitly.
     """
     import subprocess
@@ -357,8 +371,12 @@ def sandbox_systemd_user(
     sandbox = tmp_path_factory.mktemp("systemd-user")
     real_unit_dir = remote_control.default_unit_dir
 
+    from pathlib import Path
+
     def _unit_dir(home=None):
-        return real_unit_dir(home) if home is not None else sandbox
+        if home is None or Path(home) == Path.home():
+            return sandbox
+        return real_unit_dir(home)
 
     def _record(args: list[str]) -> "subprocess.CompletedProcess[str]":
         calls.append(list(args))
@@ -368,4 +386,5 @@ def sandbox_systemd_user(
 
     monkeypatch.setattr(remote_control, "default_unit_dir", _unit_dir)
     monkeypatch.setattr(remote_control, "_systemctl", _record)
+    monkeypatch.setattr(remote_control, "_have_systemctl", lambda: True)
     return calls
