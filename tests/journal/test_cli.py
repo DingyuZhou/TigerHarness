@@ -1716,7 +1716,7 @@ class TestStepDone:
     def test_default_persona_is_the_assignee(self, journal_dir, tmp_path,
                                              capsys):
         paths = self._claimed(journal_dir)
-        before = paths.status_json("t1").read_bytes()
+        before = json.loads(paths.status_json("t1").read_text())
         assert self._run(journal_dir, _note(tmp_path)) == 0
         [e] = worklog.list_entries(paths, "t1")
         assert (e.persona, e.step, e.kind) == ("Ayako", "review", "task")
@@ -1724,8 +1724,11 @@ class TestStepDone:
         assert e.verdict is None
         assert e.ended_at
         assert "Did the step" in e.body
-        # No state, no heartbeat, no hand-off: status.json is untouched.
-        assert paths.status_json("t1").read_bytes() == before
+        # No state, no heartbeat, no hand-off: only updated_at moves, to
+        # the step's own time.
+        after = json.loads(paths.status_json("t1").read_text())
+        assert after["updated_at"] == e.ended_at != before["updated_at"]
+        assert {**after, "updated_at": None} == {**before, "updated_at": None}
         progress = paths.progress_md("t1").read_text()
         assert progress.count("\n") == 1
         assert "step-done `review` by Ayako: worklog/0001-ayako-review.md" \
@@ -1889,6 +1892,46 @@ class TestStepDone:
         assert "step-done: review by Ayako" in captured.out
         assert len(worklog.list_entries(paths, "t1")) == 1
 
+    def test_a_task_with_recent_steps_is_not_stale(
+        self, journal_dir, tmp_path, sandbox_proc,
+    ):
+        """M1: journal due measures a busy task's age from updated_at, so
+        a task whose session keeps recording steps never trips the
+        six-hour alert, however long ago it was claimed."""
+        from tigerharness.journal import due as _due
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t1", state=State.IN_PROGRESS, sessions=1,
+              persona="Ayako", session_ref="me",
+              updated_at="2000-01-01T00:00:00Z",
+              owner=sandbox_proc.other(pid=4242))
+        _seed(paths, "p1")
+        before = _due.check(paths, tmp_path)
+        assert before.code == 255 and [t for t, _ in before.stale] == ["t1"]
+        assert self._run(journal_dir, _note(tmp_path)) == 0
+        after = _due.check(paths, tmp_path)
+        assert after.code == 10 and after.stale == []
+        assert after.busy == ["t1"]
+
+    def test_updated_at_write_failure_only_warns(
+        self, journal_dir, tmp_path, capsys, monkeypatch,
+    ):
+        """Like the progress line: the note is written, and a retry would
+        write it twice."""
+        from tigerharness.journal import cli as journal_cli
+
+        def _boom(*a, **k):
+            raise OSError("read-only")
+
+        paths = self._claimed(journal_dir)
+        before = paths.status_json("t1").read_bytes()
+        monkeypatch.setattr(journal_cli, "_write_status_atomic", _boom)
+        assert self._run(journal_dir, _note(tmp_path)) == 0
+        captured = capsys.readouterr()
+        assert "updated_at could not be refreshed: read-only" in captured.err
+        assert "step-done: review by Ayako" in captured.out
+        assert len(worklog.list_entries(paths, "t1")) == 1
+        assert paths.status_json("t1").read_bytes() == before
+
     def test_two_steps_two_entries(self, journal_dir, tmp_path):
         paths = self._claimed(journal_dir)
         assert self._run(journal_dir, _note(tmp_path), step="draft") == 0
@@ -1966,6 +2009,18 @@ class TestAbort:
             paths.status_json("t1", archived=True).read_text())
         assert s.state is State.DONE
         assert s.owner is None and s.session_ref is None
+
+    def test_a_journal_that_cannot_be_locked_exits_1_cleanly(
+        self, journal_dir, capsys,
+    ):
+        """L4: a lock file that cannot be created (read-only journal) is a
+        one-line error and exit 1, never a traceback."""
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t1")
+        (journal_dir / ".locks").write_text("not a folder")
+        assert self._abort(journal_dir, "t1") == 1
+        assert "error: cannot lock task 't1': " in capsys.readouterr().err
+        assert paths.status_json("t1").is_file()
 
     def test_aborts_a_parked_task_without_reason(self, journal_dir):
         paths = JournalPaths(root=journal_dir)
@@ -2663,7 +2718,31 @@ class TestDue:
         assert payload["actionable"] == ["p1"]
         assert payload["api_billing"] == (
             ["environment: ANTHROPIC_API_KEY"] if key else [])
+        assert payload["other_login"] == []
         assert payload["billing_unchecked"] == [] and payload["error"] is None
+
+    def test_json_names_another_login_apart(self, journal_dir, monkeypatch,
+                                            capsys):
+        """A login auth status shows that is not the subscription's is
+        listed as such, not as API billing."""
+        import subprocess
+
+        from tigerharness import billing
+
+        answer = ('{"loggedIn": true, "authMethod": "third_party", '
+                  '"apiProvider": "bedrock"}')
+        monkeypatch.setattr(
+            billing, "_run_auth_status",
+            lambda argv, cwd, timeout: subprocess.CompletedProcess(
+                argv, 0, answer, ""))
+        _seed(JournalPaths(root=journal_dir), "p1")
+        assert self._due(journal_dir, "--format", "json") == 255
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["api_billing"] == [] and payload["billing_unchecked"] == []
+        assert payload["other_login"] == [
+            "claude auth status: authMethod 'third_party', apiProvider "
+            "'bedrock' (not the claude.ai subscription login)"]
+        assert "not the claude.ai subscription login" in payload["problems"][0]
 
     def test_json_when_idle(self, journal_dir, capsys):
         assert self._due(journal_dir, "--format", "json") == 10

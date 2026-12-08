@@ -79,3 +79,17 @@ def test_no_journal_creates_nothing(tmp_path):
         with task_lock(paths, "t1"):
             pass  # pragma: no cover - never entered
     assert not paths.root.exists()
+
+
+@pytest.mark.parametrize("blocker", ["locks-dir-is-a-file", "lock-is-a-dir"])
+def test_a_lock_that_cannot_be_opened_is_a_journal_path_error(paths, blocker):
+    """L4: a read-only or damaged journal is a one-line refusal for the
+    callers (which report JournalPathError and exit 1), not a traceback
+    from mkdir or open."""
+    if blocker == "locks-dir-is-a-file":
+        (paths.root / lock.LOCK_DIR).write_text("not a folder")
+    else:
+        (paths.root / lock.LOCK_DIR / "t1.lock").mkdir(parents=True)
+    with pytest.raises(JournalPathError, match="cannot lock task 't1': "):
+        with task_lock(paths, "t1"):
+            pass  # pragma: no cover - never entered

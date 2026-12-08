@@ -5,7 +5,8 @@ read-only by ``journal due`` for the drive timer. It is **non-AI** --
 plain Python -- and side-effecting only in two precise ways:
 
 1. Archive any task whose ``state`` is ``done`` (move ``active/<id>``
-   to ``done/<id>``).
+   to ``done/<id>``), under the task's lock, skipping one another
+   command holds.
 2. Surface a structured summary so the driver can decide what to pick
    up next.
 
@@ -36,6 +37,7 @@ from pathlib import Path
 from dataclasses import dataclass, field
 
 from tigerharness.journal import owner as _owner
+from tigerharness.journal.lock import TaskLockTimeout, task_lock
 from tigerharness.journal.models import (
     JournalModelError,
     State,
@@ -223,6 +225,38 @@ class SweepResult:
         return "Journal: " + ", ".join(parts) + "."
 
 
+def _archive_done(paths: JournalPaths, task_id: str,
+                  result: SweepResult) -> None:
+    """Move a ``done`` task from ``active/`` to ``done/`` under its lock
+    (:mod:`tigerharness.journal.lock`).
+
+    ``journal abort`` writes ``done`` and then moves the task itself, both
+    under that lock; a sweep reading ``done`` in between and moving it too
+    would make one of the two moves fail. So the sweep waits for nobody: a
+    task whose lock is held is being changed right now and is left for
+    that command or the next sweep, and a task gone by the time the lock
+    is had was moved by the command that held it. Any other failure is
+    filed as malformed, so the driver still sees it.
+    """
+    try:
+        with task_lock(paths, task_id, wait_s=0):
+            if not paths.status_json(task_id).is_file():
+                log.info("sweep: %s left active/ while locked; nothing to "
+                         "archive", task_id)
+                return
+            paths.archive(task_id)
+    except TaskLockTimeout:
+        log.info("sweep: %s is locked by another command; not archived "
+                 "this time", task_id)
+        return
+    except Exception as exc:  # surfaced, never raised: the sweep goes on
+        result.malformed.append(MalformedEntry(
+            task_id=task_id, error=f"archive failed: {exc}"))
+        return
+    result.archived.append(task_id)
+    log.info("sweep: archived %s (done -> done/)", task_id)
+
+
 def sweep(
     paths: JournalPaths,
     *,
@@ -236,7 +270,9 @@ def sweep(
     because it runs every few minutes from a systemd timer and must stay
     a pure check.
 
-    Side effects: archives any ``state=done`` task. No other writes.
+    Side effects: archives any ``state=done`` task whose lock is free
+    (:func:`_archive_done`; taking it may create its lock file). No
+    other writes.
 
     ``proc_root`` is the ``/proc`` owners are checked against (a fake
     tree in tests; see :func:`in_progress_class`).
@@ -266,19 +302,8 @@ def sweep(
             )
 
         if status.state is State.DONE:
-            if read_only:
-                continue
-            # Archive: move active/<id>/ -> done/<id>/.
-            try:
-                paths.archive(task_id)
-                result.archived.append(task_id)
-                log.info("sweep: archived %s (done -> done/)", task_id)
-            except Exception as exc:  # pragma: no cover - defensive
-                # Surface as malformed-shaped so the driver still sees it.
-                result.malformed.append(MalformedEntry(
-                    task_id=task_id,
-                    error=f"archive failed: {exc}",
-                ))
+            if not read_only:
+                _archive_done(paths, task_id, result)
             continue
 
         if status.retired:

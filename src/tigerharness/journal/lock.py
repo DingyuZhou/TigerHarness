@@ -51,9 +51,10 @@ def task_lock(paths: JournalPaths, task_id: str, *,
     """Hold *task_id*'s lock for the ``with`` block.
 
     Raises :class:`~tigerharness.journal.paths.JournalPathError` for an
-    unsafe id or a journal root that does not exist (nothing to lock, and
-    nothing is created), and :class:`TaskLockTimeout` when the lock stays
-    taken for *wait_s* seconds (default :data:`WAIT_S`).
+    unsafe id, a journal root that does not exist (nothing to lock, and
+    nothing is created), or a lock file that cannot be created or opened
+    (a read-only journal, say), and :class:`TaskLockTimeout` when the lock
+    stays taken for *wait_s* seconds (default :data:`WAIT_S`).
     """
     if not is_safe_task_id(task_id):
         raise JournalPathError(f"unsafe task id {task_id!r}; refusing to lock")
@@ -61,9 +62,16 @@ def task_lock(paths: JournalPaths, task_id: str, *,
         raise JournalPathError(
             f"no task {task_id!r}: there is no journal at {paths.root}")
     lock_dir = paths.root / LOCK_DIR
-    lock_dir.mkdir(exist_ok=True)
-    fd = os.open(lock_dir / f"{task_id}.lock",
-                 os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o644)
+    try:
+        lock_dir.mkdir(exist_ok=True)
+        fd = os.open(lock_dir / f"{task_id}.lock",
+                     os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o644)
+    except OSError as exc:
+        # Callers report a JournalPathError as a one-line error and exit
+        # 1; an OSError would be a traceback in the middle of a drive.
+        log.warning("lock: cannot open the lock for %s: %s", task_id, exc)
+        raise JournalPathError(
+            f"cannot lock task {task_id!r}: {exc}") from exc
     try:
         deadline = time.monotonic() + (WAIT_S if wait_s is None else wait_s)
         while True:

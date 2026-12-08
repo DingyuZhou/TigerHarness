@@ -141,6 +141,12 @@ SESSION_ENV_VARS = (
 #: ``CLAUDE_CONFIG_DIR`` moves the user settings and
 #: ``.claude.json`` that check reads; ambient, it would point the check at
 #: the host's real files instead of the sandboxed home.
+#: ``CLAUDE_CODE_OAUTH_TOKEN`` (a ``claude setup-token`` token) decides
+#: whether an ``oauth_token`` login counts as the subscription; ambient, it
+#: would accept answers a test means to refuse.
+#: The ``billing.NON_PROVIDER_SWITCHES`` names are ``CLAUDE_CODE_USE_*``
+#: feature switches the check skips; the prefix scrub unsets them already,
+#: and they are listed so each literal is a recorded decision.
 #: ``SERVICE_RESULT`` / ``EXIT_CODE`` / ``EXIT_STATUS`` are what systemd
 #: hands ``drive-timer report``; ambient, a test of the default environment
 #: would report a failure that never happened.
@@ -150,6 +156,11 @@ DRIVE_ENV_VARS = (
     "ANTHROPIC_AUTH_TOKEN",
     "ANTHROPIC_PROFILE",
     "CLAUDE_CONFIG_DIR",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CODE_USE_NATIVE_FILE_SEARCH",
+    "CLAUDE_CODE_USE_POWERSHELL_TOOL",
+    "CLAUDE_CODE_USE_COWORK_PLUGINS",
+    "CLAUDE_CODE_USE_CCR_V2",
     "SERVICE_RESULT",
     "EXIT_CODE",
     "EXIT_STATUS",

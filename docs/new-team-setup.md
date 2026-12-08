@@ -483,13 +483,15 @@ the timer to run while you are logged out, run
 
 **Billing guard.** `journal due` exits 255 when there is work but a session
 would not run on the subscription: `claude auth status` in the team root
-does not show the claude.ai login; or an `ANTHROPIC_API_KEY`,
+does not show the claude.ai login (or a `claude setup-token` token from
+`CLAUDE_CODE_OAUTH_TOKEN`); or an `ANTHROPIC_API_KEY`,
 `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_PROFILE` or any `CLAUDE_CODE_USE_*`
-switch is set in the environment or in the `env` block of a Claude Code
-settings file (managed, project up to the git root, or user); an
+provider switch is set in the environment or in the `env` block of a Claude
+Code settings file (managed, project up to the git root, or user); an
 `apiKeyHelper` there; or a Console key (`primaryApiKey`) in
 `~/.claude.json`. A file it cannot parse, or an `auth status` that does
-not answer, stops the drive too ("the billing check could not be done").
+not answer or shows nobody logged in, stops the drive too ("the billing
+check could not be done").
 The unit then fails, and `drive-timer report` DMs the Operator, at most
 once a day for each kind of failure. Inside the unit, `journal claim`
 makes the same check, refuses with exit 2, and leaves

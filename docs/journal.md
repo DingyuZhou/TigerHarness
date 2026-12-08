@@ -244,7 +244,9 @@ tigerharness journal claim <task-id> --driver Ayako
 # --output becomes a worklog entry filed under the assigned persona, or
 # under --persona when another persona did the step, such as an
 # independent review (a roster name or alias; anything else is refused).
-# Appends one progress.md line and changes no state: no hand-off.
+# Appends one progress.md line and refreshes updated_at (so a task in
+# active work never trips due's six-hour stale alert); no state change,
+# no hand-off.
 # --driver is accepted and ignored. A note is never overwritten: a number
 # a parallel step-done took moves this one to the next.
 tigerharness journal step-done --task <id> --step review \

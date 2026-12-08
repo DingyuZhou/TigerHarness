@@ -527,6 +527,7 @@ def cmd_due(args: argparse.Namespace) -> int:
             "billing_refused": c.refused is not None,
             "problems": c.problems(),
             "api_billing": list(c.billing.sources),
+            "other_login": list(c.billing.login),
             "billing_unchecked": list(c.billing.unchecked),
             "error": c.error,
         }, indent=2))
@@ -1205,8 +1206,10 @@ def _step_done_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     The worklog entry is what tiger-memory ingests, filed under the task's
     assigned persona, or under ``--persona`` when another persona did the
     step (an independent review, say). The note is the ticket: a missing
-    or empty ``--output`` refuses. Nothing else moves -- no state change,
-    no hand-off; the task stays claimed by this session.
+    or empty ``--output`` refuses. The only status change is
+    ``updated_at``, so a task in active work never reads as stale to
+    ``journal due``. No state change, no hand-off; the task stays claimed
+    by this session.
 
     Refuses a retired ``kind=workflow`` task, a task this session does not
     hold (``--session-ref``), and a task that is not ``in_progress`` (the
@@ -1301,6 +1304,23 @@ def _step_done_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         print(
             f"warning: the note is recorded ({stamped.path}), but the "
             f"progress.md line could not be appended: {exc}",
+            file=sys.stderr,
+        )
+
+    # A step is a write to the task: ``journal due`` measures a busy
+    # task's age from ``updated_at``, and would call a task in active work
+    # stale six hours after its claim. Under the lock this command holds,
+    # so the read-modify-write cannot lose another command's change. A
+    # failure warns, like the progress line: the note is already written.
+    status.updated_at = ended_at
+    try:
+        _write_status_atomic(paths, status)
+    except OSError as exc:
+        log.warning("step-done: note written but updated_at not refreshed "
+                    "for %s: %s", status.id, exc)
+        print(
+            f"warning: the note is recorded ({stamped.path}), but the "
+            f"task's updated_at could not be refreshed: {exc}",
             file=sys.stderr,
         )
 

@@ -765,8 +765,8 @@ def test_install_refuses_when_the_guard_cannot_start(
     res = _install(tmp_path, team, run, path_env=str(empty))
     assert not res.ok and run.calls == []
     assert not (tmp_path / "units").exists()
-    assert (f"the team's hard-limits guard runs python3, which is not on the "
-            f"unit's PATH ({empty})") in res.messages[0]
+    assert (f"the team's hard-limits guard runs python3, which the unit "
+            f"cannot find or start (its PATH is {empty})") in res.messages[0]
     assert "bypassPermissions" in res.messages[0]
     _exe(empty / "python3")
     assert _install(tmp_path, team, path_env=str(empty)).ok
@@ -800,6 +800,99 @@ def test_guard_program_at_an_absolute_path(tmp_path: Path) -> None:
             {"command": f"{py} /g/hard-limits.py"},
             {"command": f"{py} /g/hard-limits.py || true"}]}]}}))
     assert _REAL_GUARD_CHECK(team, "") == []
+
+
+SCRIPT_HOOK = '"$CLAUDE_PROJECT_DIR"/.claude/hooks/hard-limits.py || true'
+
+
+def _script(team: Path, first_line: str | None, *, mode: int = 0o755) -> Path:
+    """The guard file a hook registered by path runs, with *first_line*
+    (None: the shipped file's docstring, no #! line)."""
+    path = team / ".claude" / "hooks" / "hard-limits.py"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    head = '"""guard"""' if first_line is None else first_line
+    path.write_text(head + "\nprint('ok')\n")
+    path.chmod(mode)
+    return path
+
+
+@pytest.mark.parametrize("hook", [
+    SCRIPT_HOOK,
+    "${CLAUDE_PROJECT_DIR}/.claude/hooks/hard-limits.py",
+    ".claude/hooks/hard-limits.py || true",
+])
+def test_a_hook_by_script_path_runs_its_shebang(tmp_path: Path,
+                                                hook: str) -> None:
+    """L4: a hook registered by the script's path starts through its #!
+    line: env's program must be on the unit's PATH, and env itself must
+    exist."""
+    team = _team(tmp_path)
+    env = _exe(tmp_path / "sys" / "env")
+    _guarded(team, hook)
+    _script(team, f"#!{env} -S python3 -u")
+    bin_dir = tmp_path / "unit-bin"
+    bin_dir.mkdir()
+    assert _REAL_GUARD_CHECK(team, str(bin_dir)) == ["python3"]
+    _exe(bin_dir / "python3")
+    assert _REAL_GUARD_CHECK(team, str(bin_dir)) == []
+    env.unlink()
+    assert _REAL_GUARD_CHECK(team, str(bin_dir)) == [str(env)]
+
+
+def test_a_hook_by_script_path_with_an_absolute_interpreter(
+    tmp_path: Path,
+) -> None:
+    team = _team(tmp_path)
+    _guarded(team, SCRIPT_HOOK)
+    py = tmp_path / "opt" / "python3"
+    _script(team, f"#! {py}")
+    assert _REAL_GUARD_CHECK(team, "") == [str(py)]
+    _exe(py)
+    assert _REAL_GUARD_CHECK(team, "") == []
+
+
+@pytest.mark.parametrize("first_line, mode", [
+    (None, 0o755),             # the shipped file: no #! line
+    ("#!", 0o755),             # names nothing
+    ("#!/usr/bin/env", 0o755),  # env with no program
+    ("#!/usr/bin/env -S", 0o755),
+    ("#!/usr/bin/python3", 0o644),  # not executable
+    ("missing", 0o755),
+])
+def test_a_hook_by_script_path_that_cannot_start(
+    tmp_path: Path, first_line: str | None, mode: int,
+) -> None:
+    team = _team(tmp_path)
+    script = team / ".claude" / "hooks" / "hard-limits.py"
+    _guarded(team, SCRIPT_HOOK)
+    if first_line != "missing":
+        _script(team, first_line, mode=mode)
+    assert _REAL_GUARD_CHECK(team, "/usr/bin:/bin") == [
+        f"{script} (not an executable file with a #! line)"]
+
+
+def test_the_same_unstartable_script_is_named_once(tmp_path: Path) -> None:
+    team = _team(tmp_path)
+    (team / ".claude").mkdir()
+    (team / ".claude" / "settings.json").write_text(json.dumps({"hooks": {
+        "PreToolUse": [{"hooks": [{"command": SCRIPT_HOOK},
+                                  {"command": SCRIPT_HOOK}]}]}}))
+    assert len(_REAL_GUARD_CHECK(team, "")) == 1
+
+
+def test_install_refuses_a_script_hook_that_cannot_start(
+    tmp_path: Path, linux: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(dt, "_guard_programs_missing", _REAL_GUARD_CHECK)
+    team = _team(tmp_path)
+    _guarded(team, SCRIPT_HOOK)
+    script = _script(team, None)
+    run = Recorder()
+    res = _install(tmp_path, team, run, path_env=str(tmp_path))
+    assert not res.ok and run.calls == []
+    assert (f"the team's hard-limits guard runs {script.resolve()} (not an "
+            f"executable file with a #! line), which the unit cannot find "
+            f"or start") in res.messages[0]
 
 
 def test_install_write_failure(tmp_path: Path, linux: None) -> None:

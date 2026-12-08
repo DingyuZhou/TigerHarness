@@ -4,12 +4,16 @@ The drive timer runs ``claude -p`` unattended, and that is only worth
 doing on the Operator's subscription. :func:`billing_check` answers in two
 halves, and a session must pass both:
 
-- **Positive: Claude Code says so.** ``claude auth status`` (run in the
-  team folder, with this process's environment) prints JSON. A session on
-  the subscription shows ``"loggedIn": true``, ``"authMethod":
-  "claude.ai"`` and ``"apiProvider": "firstParty"``; an auth token shows
-  ``oauth_token``, Bedrock ``third_party``/``bedrock``, and so on.
-  Anything else is a billing source, named by those two values. No
+- **Positive: Claude Code says so.** ``claude auth status --json`` (run
+  in the team folder, with this process's environment) prints JSON. A
+  session on the subscription shows ``"loggedIn": true``, ``"authMethod":
+  "claude.ai"`` and ``"apiProvider": "firstParty"``. ``oauth_token`` is
+  the subscription too when it comes from ``CLAUDE_CODE_OAUTH_TOKEN``
+  (``claude setup-token``, which needs a subscription), but ``auth
+  status`` shows the same for ``ANTHROPIC_AUTH_TOKEN``; so it counts only
+  while the first is set and the second is set nowhere this module looks.
+  Any other login (Bedrock ``third_party``/``bedrock``, ...) is not the
+  subscription login, named by those two values. Not logged in, no
   answer within :data:`AUTH_STATUS_TIMEOUT_S`, no JSON, or no ``claude``
   on ``PATH`` means the check could not be done.
 - **Negative: nothing overrides it.** ``auth status`` does not see
@@ -22,7 +26,8 @@ halves, and a session must pass both:
   folder from the team up to the git root, and the user's); and a Console
   API key it keeps in ``.claude.json``. Any ``CLAUDE_CODE_USE_*`` switch
   that is on counts, so a provider added after this was written is
-  caught too, and so does ``ANTHROPIC_PROFILE``.
+  caught too (:data:`NON_PROVIDER_SWITCHES`, feature switches of the
+  same shape, excepted), and so does ``ANTHROPIC_PROFILE``.
 
 ``auth status`` starts a process, so callers that only report (not
 refuse) skip it with ``auth=False``.
@@ -32,8 +37,9 @@ Two rules hold everywhere in this module:
 - **Names only.** A key's value is never put in a message, a log line or
   an exception. The result says *where* a key is, never what it is.
 - **Fail closed.** A file that exists but cannot be read or parsed cannot
-  rule out a key, and an ``auth status`` that does not answer cannot
-  vouch for the login, so either stops the drive too. They are reported
+  rule out a key, and an ``auth status`` that does not answer, or says
+  nobody is logged in, cannot vouch for the login, so either stops the
+  drive too. They are reported
   apart from the sources found (:attr:`BillingCheck.unchecked`): the
   check could not be done, which is not the same as "would bill the API".
 """
@@ -44,23 +50,41 @@ import logging
 import os
 import shutil
 import subprocess
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 log = logging.getLogger("tigerharness.billing")
 
+#: A bearer token for the API (or a gateway); ``claude auth status``
+#: reports it as ``oauth_token``, like a setup token
+#: (:func:`auth_status_sources`).
+AUTH_TOKEN_ENV = "ANTHROPIC_AUTH_TOKEN"
 #: API keys: with one of these Claude Code bills the API instead of the
 #: subscription. Read from the process environment, and from the ``env``
 #: block of each settings file (Claude Code exports that block into the
 #: session, where a systemd ``ExecCondition`` never sees it).
-API_KEY_ENV_VARS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+API_KEY_ENV_VARS = ("ANTHROPIC_API_KEY", AUTH_TOKEN_ENV)
+#: Where ``claude setup-token``'s long-lived subscription token goes; with
+#: it, ``claude auth status`` shows ``oauth_token``.
+SETUP_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
 #: Selects a named credential profile instead of the claude.ai login.
 PROFILE_ENV = "ANTHROPIC_PROFILE"
 #: Cloud providers: Claude Code runs on Bedrock, Vertex AI, Microsoft
 #: Foundry, Anthropic on AWS, ... when a ``CLAUDE_CODE_USE_<PROVIDER>``
 #: switch is on, and bills that account. Matched as a family.
 PROVIDER_ENV_PREFIX = "CLAUDE_CODE_USE_"
+#: Switches of the ``CLAUDE_CODE_USE_*`` shape that turn on a feature, not
+#: a provider (Claude Code 2.1.300), so they say nothing about billing.
+#: The family match exists to catch providers added later; without this
+#: set it would also refuse a drive over a file-search or plugin setting.
+#: Any name not listed still counts as a provider.
+NON_PROVIDER_SWITCHES = frozenset({
+    "CLAUDE_CODE_USE_NATIVE_FILE_SEARCH",
+    "CLAUDE_CODE_USE_POWERSHELL_TOOL",
+    "CLAUDE_CODE_USE_COWORK_PLUGINS",
+    "CLAUDE_CODE_USE_CCR_V2",
+})
 #: Moves Claude Code's own config (``settings.json`` and ``.claude.json``)
 #: out of ``~/.claude`` and ``~``.
 CONFIG_DIR_ENV = "CLAUDE_CONFIG_DIR"
@@ -73,6 +97,9 @@ MANAGED_DIR = Path("/etc/claude-code")
 AUTH_STATUS_TIMEOUT_S = 20.0
 #: What ``claude auth status`` shows for a session on the subscription.
 SUBSCRIPTION_AUTH = {"authMethod": "claude.ai", "apiProvider": "firstParty"}
+#: The ``authMethod`` a token shows (:data:`SETUP_TOKEN_ENV` or
+#: :data:`AUTH_TOKEN_ENV`).
+TOKEN_AUTH_METHOD = "oauth_token"
 
 #: Runs ``argv`` in ``cwd`` with a timeout, like :func:`subprocess.run`.
 AuthRunner = Callable[[list[str], Path, float],
@@ -85,25 +112,32 @@ class BillingCheck:
     on the subscription."""
 
     #: Where a key or a provider switch was found ("environment:
-    #: ANTHROPIC_API_KEY", "<file>: apiKeyHelper", "claude auth status:
-    #: ...").
+    #: ANTHROPIC_API_KEY", "<file>: apiKeyHelper").
     sources: tuple[str, ...] = ()
     #: What could not be checked, with the reason.
     unchecked: tuple[str, ...] = ()
+    #: The login ``claude auth status`` showed when it is not the claude.ai
+    #: subscription login. Apart from :attr:`sources`: a login Claude Code
+    #: reports is not known to be an API key.
+    login: tuple[str, ...] = ()
 
     def __bool__(self) -> bool:
-        return bool(self.sources or self.unchecked)
+        return bool(self.sources or self.login or self.unchecked)
 
     def items(self) -> list[str]:
-        return [*self.sources, *self.unchecked]
+        return [*self.sources, *self.login, *self.unchecked]
 
     def describe(self) -> str:
-        """One or two sentences for a person, values never included."""
+        """One to three sentences for a person, values never included."""
         parts = []
         if self.sources:
             parts.append(
                 "A session here would bill the API, not the subscription. "
                 "Found: " + "; ".join(self.sources) + ".")
+        if self.login:
+            parts.append(
+                "A session here would not run on the subscription: "
+                + "; ".join(self.login) + ".")
         if self.unchecked:
             parts.append(
                 "The billing check could not be done: "
@@ -187,6 +221,11 @@ def _is_on(value: object) -> bool:
     return str(value if value is not None else "").strip().lower() not in _OFF
 
 
+def _is_provider_switch(name: object) -> bool:
+    return (isinstance(name, str) and name.startswith(PROVIDER_ENV_PREFIX)
+            and name not in NON_PROVIDER_SWITCHES)
+
+
 def env_sources(env: object, where: str) -> list[str]:
     """The billing variables set in *env* (a mapping), as ``<where><NAME>``."""
     if not isinstance(env, Mapping):
@@ -194,9 +233,17 @@ def env_sources(env: object, where: str) -> list[str]:
     found = [f"{where}{name}" for name in (*API_KEY_ENV_VARS, PROFILE_ENV)
              if env.get(name)]
     found += [f"{where}{name}" for name in sorted(env)
-              if isinstance(name, str) and name.startswith(PROVIDER_ENV_PREFIX)
-              and _is_on(env[name])]
+              if _is_provider_switch(name) and _is_on(env[name])]
     return found
+
+
+def _tokens_set(env: object) -> set[str]:
+    """Which of :data:`SETUP_TOKEN_ENV` and :data:`AUTH_TOKEN_ENV` *env* (a
+    mapping, or anything else for none) sets to a non-empty value."""
+    if not isinstance(env, Mapping):
+        return set()
+    return {name for name in (SETUP_TOKEN_ENV, AUTH_TOKEN_ENV)
+            if env.get(name)}
 
 
 def _read_json(path: Path) -> tuple[object, str | None]:
@@ -215,12 +262,15 @@ def _read_json(path: Path) -> tuple[object, str | None]:
     return data, None
 
 
-def _settings_sources(path: Path) -> tuple[list[str], list[str]]:
+def _settings_sources(path: Path) -> tuple[list[str], list[str], set[str]]:
+    """``(sources, unchecked, tokens)`` of one settings file: *tokens* is
+    :func:`_tokens_set` of its ``env`` block."""
     data, why = _read_json(path)
     if not isinstance(data, dict):
-        return [], [why] if why else []
+        return [], [why] if why else [], set()
     found = [f"{path}: apiKeyHelper"] if data.get("apiKeyHelper") else []
-    return found + env_sources(data.get("env"), f"{path}: env."), []
+    env = data.get("env")
+    return found + env_sources(env, f"{path}: env."), [], _tokens_set(env)
 
 
 def _claude_json_sources(path: Path) -> tuple[list[str], list[str]]:
@@ -241,25 +291,36 @@ def _claude_path() -> str | None:
 def _run_auth_status(argv: list[str], cwd: Path,
                      timeout: float) -> "subprocess.CompletedProcess[str]":
     """The real runner: no shell, this process's environment, output
-    captured. A function, so the suite replaces it (``tests/conftest.py``);
+    captured, nothing on stdin (an unattended check must never wait for a
+    person). A function, so the suite replaces it (``tests/conftest.py``);
     tests never run a real ``claude``."""
     return subprocess.run(argv, cwd=cwd, capture_output=True, text=True,
-                          timeout=timeout, check=False)
+                          stdin=subprocess.DEVNULL, timeout=timeout,
+                          check=False)
 
 
 def auth_status_sources(
-    team_dir: Path, runner: AuthRunner | None = None,
+    team_dir: Path, runner: AuthRunner | None = None, *,
+    setup_token: bool = False,
 ) -> tuple[list[str], list[str]]:
-    """The positive half: ``(sources, unchecked)`` from ``claude auth
-    status`` run in *team_dir*. Prints only ``loggedIn``, ``authMethod``
-    and ``apiProvider``, which name a login and hold no secret."""
+    """The positive half: ``(login, unchecked)`` from ``claude auth status
+    --json`` run in *team_dir* (``--json`` is the default today, and asked
+    for so a change of default cannot turn the answer into text). Prints
+    only ``loggedIn``, ``authMethod`` and ``apiProvider``, which name a
+    login and hold no secret.
+
+    *setup_token* says :data:`SETUP_TOKEN_ENV` is set and
+    :data:`AUTH_TOKEN_ENV` is not, where :func:`billing_check` looks; only
+    then is an ``oauth_token`` login the subscription. Not logged in is
+    *unchecked*: nothing would run at all, which is not a login that bills
+    elsewhere."""
     label = "claude auth status"
     claude = _claude_path()
     if claude is None:
         return [], [f"{label} (claude is not on PATH)"]
     run = _run_auth_status if runner is None else runner
     try:
-        proc = run([claude, "auth", "status"], team_dir,
+        proc = run([claude, "auth", "status", "--json"], team_dir,
                    AUTH_STATUS_TIMEOUT_S)
     except subprocess.TimeoutExpired:
         return [], [f"{label} (no answer within "
@@ -272,12 +333,20 @@ def auth_status_sources(
         return [], [f"{label} (no JSON answer; exit {proc.returncode})"]
     if not isinstance(data, dict):
         return [], [f"{label} (not a JSON object; exit {proc.returncode})"]
-    logged_in = data.get("loggedIn") is True
-    if logged_in and all(data.get(k) == v for k, v in SUBSCRIPTION_AUTH.items()):
+    if data.get("loggedIn") is not True:
+        return [], [f"{label} (not logged in; exit {proc.returncode})"]
+    method, provider = data.get("authMethod"), data.get("apiProvider")
+    accepted = {SUBSCRIPTION_AUTH["authMethod"]}
+    if setup_token:
+        accepted.add(TOKEN_AUTH_METHOD)
+    if method in accepted and provider == SUBSCRIPTION_AUTH["apiProvider"]:
         return [], []
-    shown = ", ".join(f"{k} {data.get(k)!r}" for k in SUBSCRIPTION_AUTH)
-    state = "" if logged_in else ", not logged in"
-    return [f"{label}: {shown}{state}"], []
+    why = "not the claude.ai subscription login"
+    if method == TOKEN_AUTH_METHOD:
+        why += (f"; a token counts only from {SETUP_TOKEN_ENV} (claude "
+                f"setup-token), with {AUTH_TOKEN_ENV} set nowhere")
+    return [f"{label}: authMethod {method!r}, apiProvider {provider!r} "
+            f"({why})"], []
 
 
 def billing_check(
@@ -295,23 +364,32 @@ def billing_check(
     started by this process would look for its project settings (the drive
     unit's ``WorkingDirectory``). An empty variable or setting does not
     count, and neither does a provider switch set to ``0``/``false``:
-    Claude Code ignores those too. ``auth=False`` skips ``claude auth
-    status`` (for callers that report but never refuse). *runner* and
-    *managed_dir* are for tests.
+    Claude Code ignores those too. The environment and the settings
+    ``env`` blocks also decide whether an ``oauth_token`` login is the
+    subscription's setup token (:func:`auth_status_sources`).
+    ``auth=False`` skips ``claude auth status`` (for callers that report
+    but never refuse). *runner* and *managed_dir* are for tests.
     """
     team_dir = team_dir if team_dir is not None else Path.cwd()
     home = home if home is not None else _default_home()
     sources = env_sources(os.environ, "environment: ")
+    tokens = _tokens_set(os.environ)
     files, unchecked = settings_files(team_dir, home, managed_dir)
-    found_lists: Iterable[tuple[list[str], list[str]]] = (
-        *(_settings_sources(p) for p in files),
-        _claude_json_sources(claude_json(home)),
-        auth_status_sources(team_dir, runner) if auth else ([], []),
-    )
-    for found, why in found_lists:
+    for path in files:
+        found, why, in_file = _settings_sources(path)
         sources += found
         unchecked += why
-    result = BillingCheck(tuple(sources), tuple(unchecked))
+        tokens |= in_file
+    found, why = _claude_json_sources(claude_json(home))
+    sources += found
+    unchecked += why
+    login: list[str] = []
+    if auth:
+        setup_token = SETUP_TOKEN_ENV in tokens and AUTH_TOKEN_ENV not in tokens
+        login, why = auth_status_sources(team_dir, runner,
+                                         setup_token=setup_token)
+        unchecked += why
+    result = BillingCheck(tuple(sources), tuple(unchecked), tuple(login))
     if result:
         log.info("billing: a session in %s would not run on the "
                  "subscription: %s", team_dir, "; ".join(result.items()))

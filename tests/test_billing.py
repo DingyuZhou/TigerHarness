@@ -188,6 +188,28 @@ def test_provider_family_in_a_settings_env_block(tmp_path: Path) -> None:
     )
 
 
+@pytest.mark.parametrize("name", sorted(billing.NON_PROVIDER_SWITCHES))
+def test_feature_switches_are_not_providers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str,
+) -> None:
+    """The four CLAUDE_CODE_USE_* switches Claude Code 2.1.300 has that
+    choose no provider never refuse a drive, in the environment or a
+    settings file; a provider switch next to them still does."""
+    monkeypatch.setenv(name, "1")
+    _settings(tmp_path, {"env": {name: "1"}})
+    assert not _check(tmp_path, tmp_path / "home")
+    path = _settings(tmp_path, {"env": {name: "1",
+                                        "CLAUDE_CODE_USE_NEXT_CLOUD": "1"}})
+    assert _check(tmp_path, tmp_path / "home").sources == (
+        f"{path}: env.CLAUDE_CODE_USE_NEXT_CLOUD",)
+
+
+def test_non_provider_switches_are_exactly_the_four() -> None:
+    assert billing.NON_PROVIDER_SWITCHES == {
+        "CLAUDE_CODE_USE_NATIVE_FILE_SEARCH", "CLAUDE_CODE_USE_POWERSHELL_TOOL",
+        "CLAUDE_CODE_USE_COWORK_PLUGINS", "CLAUDE_CODE_USE_CCR_V2"}
+
+
 # --- project settings from the team folder up to the git root -------------
 
 def test_project_settings_up_to_the_git_root(tmp_path: Path) -> None:
@@ -290,8 +312,8 @@ def test_auth_status_runs_in_the_team_folder(
              "apiProvider": "firstParty", "email": "x@example.com"}), "")
 
     assert not billing.billing_check(tmp_path, tmp_path / "home", runner=run)
-    assert seen == [(["/sandbox/bin/claude", "auth", "status"], tmp_path,
-                     billing.AUTH_STATUS_TIMEOUT_S)]
+    assert seen == [(["/sandbox/bin/claude", "auth", "status", "--json"],
+                     tmp_path, billing.AUTH_STATUS_TIMEOUT_S)]
     assert sandbox_auth_status == []  # the injected runner, not the default
 
 
@@ -299,7 +321,8 @@ def test_the_sandboxed_default_runner_says_subscription(
     tmp_path: Path, sandbox_auth_status: list[list[str]],
 ) -> None:
     assert not billing.billing_check(tmp_path, tmp_path / "home")
-    assert sandbox_auth_status == [["/sandbox/bin/claude", "auth", "status"]]
+    assert sandbox_auth_status == [
+        ["/sandbox/bin/claude", "auth", "status", "--json"]]
 
 
 def test_auth_false_skips_auth_status(
@@ -309,29 +332,138 @@ def test_auth_false_skips_auth_status(
     assert sandbox_auth_status == []
 
 
-@pytest.mark.parametrize("answer, source", [
-    ({"loggedIn": True, "authMethod": "oauth_token", "apiProvider": "firstParty"},
-     "claude auth status: authMethod 'oauth_token', apiProvider 'firstParty'"),
+NOT_SUB = "not the claude.ai subscription login"
+TOKEN_HINT = ("; a token counts only from CLAUDE_CODE_OAUTH_TOKEN (claude "
+              "setup-token), with ANTHROPIC_AUTH_TOKEN set nowhere")
+TOKEN_ANSWER = {"loggedIn": True, "authMethod": "oauth_token",
+                "apiProvider": "firstParty"}
+
+
+@pytest.mark.parametrize("answer, login", [
+    (TOKEN_ANSWER,
+     "claude auth status: authMethod 'oauth_token', apiProvider 'firstParty' "
+     f"({NOT_SUB}{TOKEN_HINT})"),
     ({"loggedIn": True, "authMethod": "third_party", "apiProvider": "bedrock"},
-     "claude auth status: authMethod 'third_party', apiProvider 'bedrock'"),
+     "claude auth status: authMethod 'third_party', apiProvider 'bedrock' "
+     f"({NOT_SUB})"),
     ({"loggedIn": True, "authMethod": "third_party", "apiProvider": "anthropicAws"},
-     "claude auth status: authMethod 'third_party', apiProvider 'anthropicAws'"),
-    ({"loggedIn": False, "authMethod": "claude.ai", "apiProvider": "firstParty"},
-     "claude auth status: authMethod 'claude.ai', apiProvider 'firstParty', "
-     "not logged in"),
-    ({"loggedIn": "yes", "authMethod": "claude.ai", "apiProvider": "firstParty"},
-     "claude auth status: authMethod 'claude.ai', apiProvider 'firstParty', "
-     "not logged in"),
-    ({"loggedIn": False},
-     "claude auth status: authMethod None, apiProvider None, not logged in"),
+     "claude auth status: authMethod 'third_party', apiProvider "
+     f"'anthropicAws' ({NOT_SUB})"),
+    ({"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "vertex"},
+     f"claude auth status: authMethod 'claude.ai', apiProvider 'vertex' "
+     f"({NOT_SUB})"),
+    ({"loggedIn": True},
+     f"claude auth status: authMethod None, apiProvider None ({NOT_SUB})"),
 ])
 def test_auth_status_other_than_the_subscription(
-    tmp_path: Path, answer: dict, source: str,
+    tmp_path: Path, answer: dict, login: str,
 ) -> None:
+    """Another login is named as not the subscription login, never as an
+    API key: Claude Code reported a login, not where it bills."""
     found = billing.billing_check(tmp_path, tmp_path / "home",
                                   runner=_answer(json.dumps(answer)))
-    assert found.sources == (source,) and not found.unchecked
-    assert found.describe().startswith("A session here would bill the API")
+    assert found.login == (login,) and not found.sources
+    assert not found.unchecked and found.items() == [login]
+    text = found.describe()
+    assert text == f"A session here would not run on the subscription: {login}."
+    assert "API" not in text.replace("apiProvider", "")
+
+
+@pytest.mark.parametrize("answer", [
+    {"loggedIn": False, "authMethod": "claude.ai", "apiProvider": "firstParty"},
+    {"loggedIn": "yes", "authMethod": "claude.ai", "apiProvider": "firstParty"},
+    {"loggedIn": False},
+])
+def test_logged_out_is_unchecked_not_a_billing_source(
+    tmp_path: Path, answer: dict,
+) -> None:
+    found = billing.billing_check(tmp_path, tmp_path / "home",
+                                  runner=_answer(json.dumps(answer), 1))
+    assert found.unchecked == ("claude auth status (not logged in; exit 1)",)
+    assert found.sources == () and found.login == ()
+    assert found.describe().startswith("The billing check could not be done")
+    assert "would bill the API" not in found.describe()
+
+
+def test_setup_token_in_the_environment_is_the_subscription(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """claude setup-token needs a subscription; auth status shows its
+    CLAUDE_CODE_OAUTH_TOKEN as oauth_token."""
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", SECRET)
+    found = billing.billing_check(tmp_path, tmp_path / "home",
+                                  runner=_answer(json.dumps(TOKEN_ANSWER)))
+    assert not found and found.items() == []
+
+
+def test_setup_token_in_a_settings_env_block_is_the_subscription(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    _settings(home, {"env": {"CLAUDE_CODE_OAUTH_TOKEN": SECRET}})
+    found = billing.billing_check(tmp_path, home,
+                                  runner=_answer(json.dumps(TOKEN_ANSWER)))
+    assert not found
+
+
+@pytest.mark.parametrize("where", ["environment", "settings"])
+def test_an_auth_token_beside_the_setup_token_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str,
+) -> None:
+    """auth status shows ANTHROPIC_AUTH_TOKEN as oauth_token too, so with
+    it set anywhere the check looks the oauth_token login is not taken
+    for the subscription, and the variable is a source of its own."""
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", SECRET)
+    if where == "environment":
+        monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", SECRET)
+        source = "environment: ANTHROPIC_AUTH_TOKEN"
+    else:
+        path = _settings(tmp_path, {"env": {"ANTHROPIC_AUTH_TOKEN": SECRET}})
+        source = f"{path}: env.ANTHROPIC_AUTH_TOKEN"
+    found = billing.billing_check(tmp_path, tmp_path / "home",
+                                  runner=_answer(json.dumps(TOKEN_ANSWER)))
+    assert found.sources == (source,)
+    assert found.login == (
+        "claude auth status: authMethod 'oauth_token', apiProvider "
+        f"'firstParty' ({NOT_SUB}{TOKEN_HINT})",)
+    text = found.describe()
+    assert text.startswith("A session here would bill the API, not the "
+                           f"subscription. Found: {source}. A session here "
+                           "would not run on the subscription: ")
+    assert SECRET not in text
+
+
+def test_an_auth_token_alone_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", SECRET)
+    found = billing.billing_check(tmp_path, tmp_path / "home",
+                                  runner=_answer(json.dumps(TOKEN_ANSWER)))
+    assert found.sources == ("environment: ANTHROPIC_AUTH_TOKEN",)
+    assert len(found.login) == 1 and TOKEN_HINT in found.login[0]
+
+
+def test_an_empty_setup_token_does_not_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
+    _settings(tmp_path, {"env": {"CLAUDE_CODE_OAUTH_TOKEN": ""}})
+    found = billing.billing_check(tmp_path, tmp_path / "home",
+                                  runner=_answer(json.dumps(TOKEN_ANSWER)))
+    assert found.login and not found.sources
+
+
+def test_the_setup_token_does_not_accept_another_provider(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", SECRET)
+    answer = {"loggedIn": True, "authMethod": "oauth_token",
+              "apiProvider": "bedrock"}
+    found = billing.billing_check(tmp_path, tmp_path / "home",
+                                  runner=_answer(json.dumps(answer)))
+    assert found.login == (
+        "claude auth status: authMethod 'oauth_token', apiProvider "
+        f"'bedrock' ({NOT_SUB}{TOKEN_HINT})",)
 
 
 @pytest.mark.parametrize("stdout, code, why", [
@@ -387,6 +519,23 @@ def test_real_runner_captures_output_in_cwd(tmp_path: Path) -> None:
     proc = _REAL_RUN_AUTH_STATUS(
         [sys.executable, "-c", "import os; print(os.getcwd())"], tmp_path, 30.0)
     assert proc.returncode == 0 and proc.stdout.strip() == str(tmp_path)
+
+
+def test_real_runner_gives_no_stdin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unattended check never hands claude the caller's terminal or
+    pipe to wait on."""
+    seen: dict = {}
+
+    def run(argv, **kwargs):
+        seen.update(kwargs)
+        return subprocess.CompletedProcess(argv, 0, "{}", "")
+
+    monkeypatch.setattr(billing.subprocess, "run", run)
+    _REAL_RUN_AUTH_STATUS(["claude", "auth", "status", "--json"], tmp_path, 9.0)
+    assert seen["stdin"] is subprocess.DEVNULL
+    assert seen["cwd"] == tmp_path and seen["timeout"] == 9.0
 
 
 def test_real_runner_times_out(tmp_path: Path) -> None:

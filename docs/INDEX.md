@@ -51,7 +51,8 @@ plain `claude -p` subprocess (a persona may run on `codex exec` instead —
 - **Billing guard** — any session may drive the journal, a phone
   (Remote Control) one included. The one guard: `journal due` (exit 255), and `journal claim`
   inside the drive timer's unit (exit 2), refuse when `claude auth status`
-  does not show the claude.ai login, when a key, profile or provider switch
+  does not show the claude.ai login (or a `claude setup-token` token from
+  `CLAUDE_CODE_OAUTH_TOKEN`), when a key, profile or provider switch
   overrides it, or when either cannot be checked. A refused claim leaves
   `journal/.billing-refused`, which keeps `due` refusing for a day.
   The timer skips quietly only on `due`'s exit 10; every other failure DMs

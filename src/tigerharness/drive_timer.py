@@ -608,11 +608,37 @@ def _preflight(tigerharness_bin: Path, probe: Runner) -> str | None:
     return None
 
 
+def _shebang_programs(script: Path) -> list[str] | None:
+    """The programs *script*'s ``#!`` line starts: its interpreter, and
+    for ``/usr/bin/env [-S] NAME`` also NAME, which ``env`` looks up on
+    PATH. None when the script cannot be read or its first line names no
+    interpreter."""
+    try:
+        with script.open("rb") as fh:
+            first = fh.readline(512)
+    except OSError:
+        return None
+    words = (first[2:].decode("utf-8", "replace").split()
+             if first.startswith(b"#!") else [])
+    if not words:
+        return None
+    if Path(words[0]).name != "env":
+        return words[:1]
+    named = [w for w in words[1:] if not w.startswith("-") and "=" not in w]
+    return [words[0], named[0]] if named else None
+
+
 def _guard_programs_missing(team_dir: Path, path_env: str) -> list[str]:
-    """The programs the team's registered hard-limits hooks start
-    (``python3`` as shipped) that *path_env* does not find. Empty when no
-    guard is registered."""
-    from .init import _hard_limits_commands
+    """The programs the team's registered hard-limits hooks start that
+    *path_env* does not find. Empty when no guard is registered.
+
+    A hook runs ``python3 <script>`` as shipped. One registered by the
+    script's own path (``"$CLAUDE_PROJECT_DIR"/.claude/hooks/
+    hard-limits.py``) runs through the script's ``#!`` line, so what must
+    resolve is that line's interpreter; a script that is not executable or
+    has no such line is reported itself, since the shell cannot start it
+    either way."""
+    from .init import HARD_LIMITS_HOOK, _hard_limits_commands
 
     missing: list[str] = []
     for command in _hard_limits_commands(team_dir):
@@ -620,12 +646,25 @@ def _guard_programs_missing(team_dir: Path, path_env: str) -> list[str]:
             words = shlex.split(command)
         except ValueError:
             words = command.split()
-        program = words[0] if words else "python3"
-        found = (_is_executable(Path(program)) if os.path.isabs(program)
-                 else shutil.which(program, path=path_env))
-        if not found and program not in missing:
-            missing.append(program)
-    return missing
+        programs = [words[0] if words else "python3"]
+        if Path(programs[0]).name == HARD_LIMITS_HOOK.name:
+            # Relative to the hook's working directory: the team root,
+            # where the drive unit starts claude.
+            script = team_dir / (programs[0]
+                                 .replace("${CLAUDE_PROJECT_DIR}", str(team_dir))
+                                 .replace("$CLAUDE_PROJECT_DIR", str(team_dir)))
+            shebang = _shebang_programs(script)
+            if shebang is None or not _is_executable(script):
+                missing.append(f"{script} (not an executable file with a "
+                               f"#! line)")
+                continue
+            programs = shebang
+        for program in programs:
+            found = (_is_executable(Path(program)) if os.path.isabs(program)
+                     else shutil.which(program, path=path_env))
+            if not found:
+                missing.append(program)
+    return list(dict.fromkeys(missing))
 
 
 def _write(path: Path, text: str) -> None:
@@ -667,8 +706,9 @@ def install(
     only with *force*; with *refresh* (``init --refresh``) it is left as
     it is, with a note, and the result is still ok. When the team's
     hard-limits guard is registered, the unit's PATH must find the program
-    its hook runs (``python3``): a guard that cannot start lets every tool
-    call through, and the drive runs with ``bypassPermissions``.
+    its hook runs (``python3``, or the ``#!`` interpreter of a hook
+    registered by the script's path): a guard that cannot start lets every
+    tool call through, and the drive runs with ``bypassPermissions``.
     """
     team_dir = team_dir.resolve()
     unit_dir = unit_dir or rc.default_unit_dir()
@@ -720,10 +760,10 @@ def install(
     if missing:
         return result.fail(
             f"the team's hard-limits guard runs {', '.join(missing)}, which "
-            f"is not on the unit's PATH ({plan.path_env}). The guard would "
-            f"not start, so it would let every tool call through, and the "
-            f"drive runs with bypassPermissions. Put it on PATH and install "
-            f"again. Nothing was written.")
+            f"the unit cannot find or start (its PATH is {plan.path_env}). "
+            f"A guard that cannot start lets every tool call through, and "
+            f"the drive runs with bypassPermissions. Put it on PATH (or fix "
+            f"the hook) and install again. Nothing was written.")
 
     service, timer = plan.service, plan.timer
     try:

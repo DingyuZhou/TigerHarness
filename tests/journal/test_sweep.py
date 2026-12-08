@@ -287,6 +287,57 @@ class TestSweep:
         assert (paths.done / "d1").is_dir()
         assert (paths.done / "d2").is_dir()
 
+    def test_archive_skips_a_task_another_command_holds(self, paths):
+        """L3: ``abort`` writes done and then moves the task, under its
+        lock. A sweep in between waits for nobody and leaves the task to
+        it, so the two moves cannot race."""
+        from tigerharness.journal.lock import task_lock
+        _write_status(paths, "d1", state=State.DONE)
+        _write_status(paths, "d2", state=State.DONE)
+        with task_lock(paths, "d1"):
+            result = sweep(paths)
+            assert result.archived == ["d2"] and result.malformed == []
+            assert paths.list_active_ids() == ["d1"]
+            paths.archive("d1")  # the holder's own move succeeds
+        assert sweep(paths).archived == []
+
+    def test_archive_skips_a_task_moved_before_the_lock_was_had(
+        self, paths, monkeypatch,
+    ):
+        """Read as done, then moved by the command that held the lock: the
+        sweep finds nothing left to move and reports nothing."""
+        import contextlib
+        import sys
+
+        # The package re-exports the function under the module's name.
+        sweep_mod = sys.modules["tigerharness.journal.sweep"]
+
+        @contextlib.contextmanager
+        def held_until_moved(p, task_id, *, wait_s=None):
+            assert wait_s == 0
+            p.archive(task_id)  # the other command's move, then release
+            yield
+
+        _write_status(paths, "d1", state=State.DONE)
+        monkeypatch.setattr(sweep_mod, "task_lock", held_until_moved)
+        result = sweep(paths)
+        assert result.archived == [] and result.malformed == []
+        assert (paths.done / "d1").is_dir()
+
+    def test_archive_failure_is_surfaced_as_malformed(self, paths):
+        _write_status(paths, "d1", state=State.DONE)
+        (paths.done / "d1").mkdir(parents=True)
+        result = sweep(paths)
+        assert result.archived == []
+        [m] = result.malformed
+        assert m.task_id == "d1"
+        assert m.error.startswith("archive failed: cannot archive task 'd1'")
+
+    def test_read_only_sweep_takes_no_lock(self, paths):
+        _write_status(paths, "d1", state=State.DONE)
+        sweep(paths, read_only=True)
+        assert not (paths.root / ".locks").exists()
+
     def test_malformed_status_json_surfaced(self, paths):
         # A task dir with invalid JSON in status.json.
         (paths.active / "bad").mkdir()

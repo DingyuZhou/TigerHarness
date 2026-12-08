@@ -50,7 +50,13 @@ will run, and refuses if either fails: an old or broken tigerharness would
 fail every run. When the team's `.claude/settings.json` registers the
 hard-limits guard, `install` also refuses unless the program its hook runs
 (`python3`) is on the unit's PATH: the drive runs with `bypassPermissions`,
-and a guard that cannot start lets every tool call through.
+and a guard that cannot start lets every tool call through. A hook
+registered by the script's own path
+(`"$CLAUDE_PROJECT_DIR"/.claude/hooks/hard-limits.py`) starts through the
+script's `#!` line, so then the script must be executable and that line's
+interpreter must exist (an absolute path) or be on the unit's PATH (the
+program after `/usr/bin/env`). The shipped file has no `#!` line: register
+it as `python3 "<path>"`.
 
 `tigerharness init --drive-timer` installs it for a new team. It is **off by
 default**, and `--yes` does not turn it on: it spends subscription quota
@@ -100,7 +106,8 @@ For the timer to run without you logged in, run
        subscription, or a drive's claim was refused for that within the
        day (see the billing guard below);
      - pending work waits behind a busy task that has not been written for
-       six hours. Its session still runs, or cannot be checked, so nothing
+       six hours (a claim, a `step-done` and a release each write it). Its
+       session still runs, or cannot be checked, so nothing
        takes it over; if it was abandoned (a long-lived VS Code session
        that moved on), run `tigerharness journal release <id>`.
 
@@ -166,12 +173,18 @@ repoints it) and a second drive unit for the same team.
 `journal due` refuses (exit 255) when there is work and a session in the
 team root would not run on the subscription. Two checks, and both must pass:
 
-**Claude Code says so.** `claude auth status`, run in the team root, must
-answer `"loggedIn": true`, `"authMethod": "claude.ai"` and
-`"apiProvider": "firstParty"`. An auth token (`oauth_token`), Bedrock or
-Anthropic on AWS (`third_party`), or no login is a refusal, named by those
-two values. No `claude` on `PATH`, no answer within 20 seconds, or an answer
-that is not JSON means the check could not be done, which refuses too.
+**Claude Code says so.** `claude auth status --json`, run in the team root
+with no input, must answer `"loggedIn": true`, `"apiProvider":
+"firstParty"` and `"authMethod": "claude.ai"`. `"authMethod":
+"oauth_token"` passes too when the token is a `claude setup-token` one:
+`CLAUDE_CODE_OAUTH_TOKEN` is set (in the environment or a settings `env`
+block) and `ANTHROPIC_AUTH_TOKEN` is set nowhere the second check looks.
+`auth status` shows both tokens as `oauth_token`, and only the first needs a
+subscription. Any other login (Bedrock or Anthropic on AWS show
+`third_party`) is refused as not the claude.ai subscription login, named by
+those two values. Not logged in, no `claude` on `PATH`, no answer within 20
+seconds, or an answer that is not JSON means the check could not be done,
+which refuses too.
 
 **Nothing overrides it.** `auth status` misses some of what `claude -p`
 uses (with `ANTHROPIC_API_KEY` set it still says `claude.ai`), so these
@@ -181,7 +194,10 @@ are read directly, and any one refuses:
   the environment;
 - any `CLAUDE_CODE_USE_*` provider switch in the environment
   (`CLAUDE_CODE_USE_BEDROCK`, `_VERTEX`, `_FOUNDRY`, `_ANTHROPIC_AWS`, and
-  any added later; `0`, `false`, `no`, `off` and empty do not count);
+  any added later; `0`, `false`, `no`, `off` and empty do not count). Four
+  switches of that shape turn on a feature, not a provider, and are
+  skipped: `_NATIVE_FILE_SEARCH`, `_POWERSHELL_TOOL`, `_COWORK_PLUGINS`
+  and `_CCR_V2`;
 - `apiKeyHelper`, or any of the variables above in the `env` block, of
   every settings file Claude Code loads there: managed settings
   (`/etc/claude-code/managed-settings.json` and
