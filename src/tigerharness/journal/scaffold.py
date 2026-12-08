@@ -43,6 +43,10 @@ log = logging.getLogger("tigerharness.journal.scaffold")
 # (matching neither current nor a prior ship) is left untouched. **When
 # you change OPERATING_MD, append the OLD rendered content's sha256 here.**
 _PRIOR_OPERATING_HASHES = {
+    # 2026-12-08 (d0fba88, phase 4 C9): the first 8 KB contract, before the
+    # review fixes named unknown owners as busy, the claim's new exits, the
+    # stale-busy report, `tigerharness notify` and the billing marker.
+    "27936679bd38eac00368fd8dde68f5a3a6fca3012f90158a4f43895c57629b93",
     # 2026-12-08 (bb2fec8, phase 4 C7): the last long render (21 KB), with
     # the one-task drive and process-based crash detection, before C9 cut
     # it to the 8 KB contract with the review and notify rules.
@@ -150,7 +154,7 @@ _PRIOR_OPERATING_HASHES = {
 # value into _PRIOR_OPERATING_HASHES and roll it. It also gives every future
 # prior a provenance the suite itself pinned while that template was live.
 _CURRENT_OPERATING_HASH = (
-    "27936679bd38eac00368fd8dde68f5a3a6fca3012f90158a4f43895c57629b93"
+    "6d00e181d65095fcc6df830ae171e5e9121779f67bccc42c40cd907a82529da1"
 )
 
 

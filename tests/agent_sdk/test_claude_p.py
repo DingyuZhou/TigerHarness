@@ -54,6 +54,18 @@ from tests.agent_sdk._helpers import asyncio_test
 # =============================================================================
 
 
+class _PydanticV2Like:
+    """What ``_to_json_schema`` uses of a pydantic v2 model class: a
+    ``model_json_schema()`` classmethod returning a JSON Schema dict."""
+
+    @classmethod
+    def model_json_schema(cls) -> dict:
+        return {"type": "object", "title": "Out",
+                "properties": {"answer": {"type": "integer"},
+                               "confidence": {"type": "number"}},
+                "required": ["answer", "confidence"]}
+
+
 class TestToJsonSchema:
     def test_none_returns_none(self) -> None:
         assert _to_json_schema(None) is None
@@ -63,13 +75,9 @@ class TestToJsonSchema:
         assert _to_json_schema(s) is s
 
     def test_pydantic_v2_model(self) -> None:
-        from pydantic import BaseModel
-
-        class Out(BaseModel):
-            answer: int
-            confidence: float
-
-        schema = _to_json_schema(Out)
+        # A stand-in with pydantic v2's classmethod: pydantic is not a
+        # dependency (``uv sync --extra all`` does not install it).
+        schema = _to_json_schema(_PydanticV2Like)
         assert isinstance(schema, dict)
         assert schema["properties"]["answer"]["type"] == "integer"
 
@@ -276,17 +284,12 @@ class TestBuildArgv:
         assert json.loads(argv[i + 1]) == schema
 
     def test_output_schema_pydantic(self, cli_success: Path) -> None:
-        from pydantic import BaseModel
-
-        class Out(BaseModel):
-            n: int
-
-        cfg = AgentConfig(name="x", output_schema=Out)
+        cfg = AgentConfig(name="x", output_schema=_PydanticV2Like)
         argv = self._build(str(cli_success), cfg)
         import json
         i = argv.index("--json-schema")
         loaded = json.loads(argv[i + 1])
-        assert loaded["properties"]["n"]["type"] == "integer"
+        assert loaded["properties"]["answer"]["type"] == "integer"
 
     def test_builtin_tools_emit_both_flags(self, cli_success: Path) -> None:
         cfg = AgentConfig(

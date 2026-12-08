@@ -1,6 +1,6 @@
 ---
 name: tigerharness-basics
-description: The basics of operating a tigerharness team -- what each `tigerharness` CLI sub-command does (init, dismiss, journal, drive-timer, remote-control, ask, tiger-memory, slack-bridge), the team file structure init scaffolds (what is source of truth vs generated), and how to recruit a new persona onto an existing team. Use when someone asks "how do I add a persona / team member", "what does tigerharness init do", "what is this folder for", "how do I update the bundled skills", "how do I get a second opinion from Codex", or any other how-does-my-own-team-work question.
+description: The basics of operating a tigerharness team -- what each `tigerharness` CLI sub-command does (init, dismiss, journal, drive-timer, remote-control, ask, tiger-memory, notify), the team file structure init scaffolds (what is source of truth vs generated), and how to recruit a new persona onto an existing team. Use when someone asks "how do I add a persona / team member", "what does tigerharness init do", "what is this folder for", "how do I update the bundled skills", "how do I get a second opinion from Codex", or any other how-does-my-own-team-work question.
 ---
 
 # tigerharness-basics
@@ -26,8 +26,9 @@ Run `tigerharness --help` for the list:
 - `tigerharness ask` — send one prompt to another vendor's CLI (an
   independent review from Codex, say) and print the answer.
 - `tigerharness tiger-memory` (alias: `tm`) — per-persona memory.
-- `tigerharness slack-bridge` (alias: `sb`) — send Slack messages from
-  a session.
+- `tigerharness notify` — send Slack messages from a session (also
+  reachable as `tigerharness slack-bridge`, alias `sb`, which phase 5
+  retires).
 
 ## `tigerharness init`
 
@@ -59,14 +60,22 @@ byte-identical to a version tigerharness shipped:
   ones refreshed, edited ones left alone (delete one to take the shipped
   version). A skill that no longer ships is deleted if unedited, and
   named if edited.
-- **`journal/OPERATING.md`**: refreshed if unedited; never created here.
+- **`journal/OPERATING.md`**: refreshed if unedited, and written when the
+  team has a `journal/` without one (deleting an edited copy is how you
+  take the shipped one back). A refresh never creates `journal/` itself.
 - **`AGENTS.md`**: a passage a release changed is replaced only where your
   file holds the shipped text exactly; an edited one is named for you to
   update by hand.
 - **`.gitignore`**: missing shipped lines are appended; nothing is removed.
 - **the hard-limits guard** (`.claude/hooks/hard-limits.py`) is installed
-  or refreshed, the `.agents/skills` symlink is recreated, and the drive
-  timer's units are re-rendered if the team has them.
+  or refreshed, and the `.agents/skills` symlink is recreated.
+- **the drive timer's units**, if the team has them, are re-rendered
+  while unedited (their first line is a render stamp). An edited unit is
+  named and left alone; `drive-timer install --force` takes the new
+  render. A refresh that cannot re-render them exits non-zero.
+- **leftovers** of removed features (`TIGERHARNESS_AUTODRIVE_*` keys in
+  `configs/.env`, workflow playbooks, `journal/deferred/` entries, a live
+  autodrive daemon) are named, one line each, and never touched.
 
 ## `tigerharness dismiss`
 
@@ -107,10 +116,11 @@ which costs a file walk; only when work is due does it start one
 last result, `show` prints the units, `remove` deletes them. A failed
 drive sends the Operator a Slack DM.
 
-A drive refuses while the session would bill the API instead of the
-subscription (an API key, a Bedrock, Vertex or Foundry switch, or a
-Console login, in the environment or a settings file), because an
-unattended run is only worth paying for on the subscription.
+A drive refuses while the session would not run on the subscription:
+`claude auth status` must show the claude.ai login, and no API key,
+profile, `CLAUDE_CODE_USE_*` provider switch or Console key may override
+it from the environment or a settings file. An unattended run is only
+worth paying for on the subscription.
 
 ## `tigerharness remote-control` (alias: `rc`)
 
@@ -142,12 +152,12 @@ Each persona's memory under `memories/<Name>/`: three bounded stores
 
 The extraction and sweep commands are run by the `sweep-memory` skill.
 
-## `tigerharness slack-bridge` (alias: `sb`)
+## `tigerharness notify`
 
 Sends Slack messages from a session; the `slack-notify` skill wraps it:
 
-    tigerharness sb text "Build green, branch ready for review."
-    tigerharness sb file --file report.pdf --comment "Q2 numbers"
+    tigerharness notify text "Build green, branch ready for review."
+    tigerharness notify file --file report.pdf --comment "Q2 numbers"
 
 `--thread <ts>` replies in a thread; `--task <task-id>` threads it under
 a journal task's origin thread. Tokens come from `configs/.env`.

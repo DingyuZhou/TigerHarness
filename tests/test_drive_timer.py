@@ -11,8 +11,9 @@ from tigerharness import drive_timer as dt
 from tigerharness import remote_control as rc
 from tigerharness.cli import main as cli_main
 
-# Captured at import, before the autouse sandbox replaces it.
+# Captured at import, before the autouse sandbox replaces them.
 _REAL_PROBE = dt._probe
+_REAL_GUARD_CHECK = dt._guard_programs_missing
 
 
 def _team(tmp_path: Path, name: str = "Shohoku") -> Path:
@@ -628,12 +629,177 @@ def test_install_refuses_a_second_timer_for_the_team(tmp_path: Path, linux: None
     assert not res.ok and "already driven by claude-drive-old.service" in res.messages[0]
 
 
-def test_install_refuses_unreadable_installed_settings(tmp_path: Path, linux: None) -> None:
+@pytest.mark.parametrize("force", [False, True])
+def test_install_refuses_unreadable_installed_settings(
+    tmp_path: Path, linux: None, force: bool,
+) -> None:
+    """R-10: --force does not render fresh from defaults over a unit it
+    cannot read; that would drop its settings without a word."""
     team, units = _team(tmp_path), tmp_path / "units"
     units.mkdir()
-    (units / SERVICE).write_text(f"WorkingDirectory={team}\nExecStart=/c --max-turns x\n")
-    res = _install(tmp_path, team)
+    text = f"WorkingDirectory={team}\nExecStart=/c --max-turns x\n"
+    (units / SERVICE).write_text(text)
+    res = _install(tmp_path, team, force=force)
     assert not res.ok and "cannot read the installed settings" in res.messages[0]
+    assert (f"run `tigerharness drive-timer remove --team-dir {team.resolve()}` "
+            f"and install again") in res.messages[0]
+    assert "--force does not reset it" in res.messages[0]
+    assert (units / SERVICE).read_text() == text
+
+
+# ---------------------------------------------------------------- stamps
+
+
+def test_units_carry_a_render_stamp(tmp_path: Path, linux: None) -> None:
+    """R-2: the first line is the sha256 of the rest."""
+    import hashlib
+
+    team = _team(tmp_path)
+    assert _install(tmp_path, team).ok
+    for name in (SERVICE, TIMER):
+        text = (tmp_path / "units" / name).read_text()
+        first, _, body = text.partition("\n")
+        assert first == dt.STAMP_PREFIX + hashlib.sha256(body.encode()).hexdigest()
+        assert dt.stamp_matches(text)
+        assert not dt.stamp_matches(text.replace("[Unit]", "[Unit] "))
+    assert not dt.stamp_matches("")
+    assert not dt.stamp_matches(dt.STAMP_PREFIX + "abc")  # no body line
+    assert not dt.stamp_matches("[Unit]\nDescription=x\n")
+
+
+def test_an_unreadable_unit_counts_as_edited(tmp_path: Path) -> None:
+    assert not dt._edited_by_hand(tmp_path / "missing.service")
+    (tmp_path / "dir.service").mkdir()
+    assert dt._edited_by_hand(tmp_path / "dir.service")
+    (tmp_path / "bad.service").write_bytes(b"\xff\xfe")
+    assert dt._edited_by_hand(tmp_path / "bad.service")
+
+
+@pytest.mark.parametrize("change", [
+    ("--permission-mode bypassPermissions", "--permission-mode acceptEdits"),
+    ("--output-format json", "--output-format stream-json"),
+    ("--name drive-shohoku", "--name drive-other"),
+    ("Nice=10\n", "Nice=10\nCPUQuota=50%%\n"),
+    ("TimeoutStartSec=4h", "TimeoutStartSec=8h"),
+])
+def test_reinstall_refuses_any_hand_edit_unless_forced(
+    tmp_path: Path, linux: None, change: tuple[str, str],
+) -> None:
+    """R-2: a changed fixed flag or an extra line is an edit too, not only
+    a flag the generator does not know (the stamp is the test)."""
+    team = _team(tmp_path)
+    _install(tmp_path, team)
+    service = tmp_path / "units" / SERVICE
+    edited = service.read_text().replace(*change)
+    service.write_text(edited)
+    run = Recorder()
+    res = _install(tmp_path, team, run)
+    assert not res.ok and run.calls == [] and service.read_text() == edited
+    assert (f"{SERVICE} was edited by hand (its render stamp does not "
+            f"match)") in res.messages[0]
+    assert "Pass --force to overwrite it" in res.messages[0]
+    assert _install(tmp_path, team, run, force=True).ok
+    assert dt.stamp_matches(service.read_text())
+
+
+def test_reinstall_names_both_edited_units(tmp_path: Path, linux: None) -> None:
+    team = _team(tmp_path)
+    _install(tmp_path, team)
+    for name in (SERVICE, TIMER):
+        path = tmp_path / "units" / name
+        path.write_text(path.read_text() + "# mine\n")
+    res = _install(tmp_path, team)
+    assert f"{SERVICE} and {TIMER} were edited by hand" in res.messages[0]
+
+
+def test_refresh_leaves_edited_units_with_a_note(tmp_path: Path, linux: None) -> None:
+    team = _team(tmp_path)
+    _install(tmp_path, team)
+    for name in (SERVICE, TIMER):
+        path = tmp_path / "units" / name
+        path.write_text(path.read_text() + "# mine\n")
+    run = Recorder()
+    res = _install(tmp_path, team, run, start=False, refresh=True)
+    assert res.ok and not res.changed and run.calls == []
+    assert res.messages == [
+        f"left {SERVICE} and {TIMER} unchanged: edited by hand (or written "
+        f"before tigerharness stamped its units), so a refresh does not "
+        f"overwrite it. To take the new render, run `tigerharness "
+        f"drive-timer install --force --team-dir {team.resolve()}`; that "
+        f"drops the edit."]
+
+
+def test_refresh_rerenders_an_unedited_older_render(tmp_path: Path, linux: None) -> None:
+    team = _team(tmp_path)
+    _install(tmp_path, team)
+    timer = tmp_path / "units" / TIMER
+    body = timer.read_text().partition("\n")[2].replace("30s", "1s")
+    timer.write_text(dt._stamped(body))
+    res = _install(tmp_path, team, start=False, refresh=True)
+    assert res.ok and res.changed and "AccuracySec=30s" in timer.read_text()
+
+
+# ---------------------------------------------------------------- guard PATH
+
+
+def _guarded(team: Path, command: str) -> None:
+    (team / ".claude").mkdir(exist_ok=True)
+    (team / ".claude" / "settings.json").write_text(json.dumps({"hooks": {
+        "PreToolUse": [{"matcher": "Bash", "hooks": [
+            {"type": "command", "command": command}]}]}}))
+
+
+HOOK = 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/hard-limits.py" || true'
+
+
+def test_install_refuses_when_the_guard_cannot_start(
+    tmp_path: Path, linux: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R-14: the guard fails open, and the drive bypasses permissions."""
+    monkeypatch.setattr(dt, "_guard_programs_missing", _REAL_GUARD_CHECK)
+    team = _team(tmp_path)
+    _guarded(team, HOOK)
+    empty = tmp_path / "empty-bin"
+    empty.mkdir()
+    run = Recorder()
+    res = _install(tmp_path, team, run, path_env=str(empty))
+    assert not res.ok and run.calls == []
+    assert not (tmp_path / "units").exists()
+    assert (f"the team's hard-limits guard runs python3, which is not on the "
+            f"unit's PATH ({empty})") in res.messages[0]
+    assert "bypassPermissions" in res.messages[0]
+    _exe(empty / "python3")
+    assert _install(tmp_path, team, path_env=str(empty)).ok
+
+
+def test_no_guard_no_python_check(tmp_path: Path, linux: None,
+                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(dt, "_guard_programs_missing", _REAL_GUARD_CHECK)
+    team = _team(tmp_path)
+    assert _install(tmp_path, team, path_env=str(tmp_path / "nothing")).ok
+
+
+@pytest.mark.parametrize("command, missing", [
+    ("/opt/py/bin/python3 /g/hard-limits.py", ["/opt/py/bin/python3"]),
+    ("python3 '/g/hard-limits.py || true", ["python3"]),  # unbalanced quote
+    ("py9 /g/hard-limits.py", ["py9"]),
+])
+def test_guard_program_forms(tmp_path: Path, command: str,
+                             missing: list[str]) -> None:
+    team = _team(tmp_path)
+    _guarded(team, command)
+    assert _REAL_GUARD_CHECK(team, str(tmp_path / "nothing")) == missing
+
+
+def test_guard_program_at_an_absolute_path(tmp_path: Path) -> None:
+    team = _team(tmp_path)
+    py = _exe(tmp_path / "opt" / "python3")
+    (team / ".claude").mkdir()
+    (team / ".claude" / "settings.json").write_text(json.dumps({"hooks": {
+        "PreToolUse": [{"hooks": [
+            {"command": f"{py} /g/hard-limits.py"},
+            {"command": f"{py} /g/hard-limits.py || true"}]}]}}))
+    assert _REAL_GUARD_CHECK(team, "") == []
 
 
 def test_install_write_failure(tmp_path: Path, linux: None) -> None:
@@ -953,17 +1119,86 @@ def _pending(team: Path) -> None:
         session_ref=None).to_json())
 
 
+def _installed_unit(tmp_path: Path, team: Path) -> Path:
+    """The team's service in the sandboxed unit folder, as install writes
+    it; returns the tigerharness its gate runs."""
+    th = _th(tmp_path)
+    (rc.default_unit_dir() / SERVICE).write_text(dt.render_service(
+        team_dir=team.resolve(), claude_bin=_claude(tmp_path),
+        tigerharness_bin=th, path_env="/p", settings=dt.DriveSettings()))
+    return th
+
+
 @pytest.mark.parametrize("env", [_gate_failed(),
                                  _gate_failed(EXIT_CODE="", EXIT_STATUS="")])
 def test_report_gate_binary(tmp_path: Path, env: dict[str, str]) -> None:
-    """The gate failed, yet the same check passes in-process: the gate's
-    own tigerharness is the problem."""
+    """R-12: the gate failed, the same check passes in-process, and the
+    gate's own tigerharness fails its --help check: that is the problem."""
     team = _team(tmp_path)
+    th = _installed_unit(tmp_path, team)
     slack = FakeSlack()
-    res = dt.report(team, env=env, now=1.0, notifier=lambda: slack)
+    probe = Probe(code=1, err="Traceback\nImportError: no module x\n")
+    res = dt.report(team, env=env, now=1.0, notifier=lambda: slack,
+                    probe=probe)
     assert res.ok and "(gate:binary)" in res.messages[0]
     assert f"the gate of {SERVICE} failed, so no drive ran" in slack.sent[0]
     assert "broken or too old" in slack.sent[0]
+    assert "`tigerharness journal due --help` failed (exit 1): " \
+        "ImportError: no module x" in slack.sent[0]
+    assert probe.calls == [[str(th), "journal", "due", "--help"]]
+
+
+@pytest.mark.parametrize("err, said", [
+    ("journal due: something new went wrong\nmore\n",
+     " Run here, the gate's command said: journal due: something new "
+     "went wrong"),
+    ("", ""),
+])
+def test_report_gate_unknown(tmp_path: Path, err: str, said: str) -> None:
+    """R-12: the gate's tigerharness answers --help, so it is not blamed:
+    the cause is unknown, with the first stderr line of the gate's own
+    command when there is one."""
+    team = _team(tmp_path)
+    th = _installed_unit(tmp_path, team)
+    slack = FakeSlack()
+    probe = Probe(code=0, err=err)
+    res = dt.report(team, env=_gate_failed(), now=1.0,
+                    notifier=lambda: slack, probe=probe)
+    assert "(gate:unknown)" in res.messages[0]
+    assert "broken or too old" not in slack.sent[0]
+    assert ("answers --help, so the cause is not known." + said
+            + " The log shows the gate's own error.") in slack.sent[0]
+    assert probe.calls[-1] == [str(th), "journal", "--journal-dir",
+                               str(team.resolve() / "journal"), "due"]
+
+
+def test_report_gate_unknown_when_the_gate_cannot_rerun(tmp_path: Path) -> None:
+    team = _team(tmp_path)
+    _installed_unit(tmp_path, team)
+
+    class _Half(Probe):
+        def __call__(self, argv):
+            if argv[-1] == "due":
+                raise OSError("gone")
+            return super().__call__(argv)
+
+    slack = FakeSlack()
+    dt.report(team, env=_gate_failed(), notifier=lambda: slack, probe=_Half())
+    assert "the cause is not known. The log shows" in slack.sent[0]
+
+
+@pytest.mark.parametrize("unit", [None, "ExecCondition=/bin/sh -c 'x\n"])
+def test_report_gate_unknown_without_a_readable_unit(
+    tmp_path: Path, unit: str | None,
+) -> None:
+    team = _team(tmp_path)
+    if unit is not None:
+        (rc.default_unit_dir() / SERVICE).write_text("[Service]\n" + unit)
+    slack = FakeSlack()
+    res = dt.report(team, env=_gate_failed(), notifier=lambda: slack)
+    assert "(gate:unknown)" in res.messages[0]
+    assert ("which tigerharness the gate runs cannot be read from "
+            f"{rc.default_unit_dir() / SERVICE}") in slack.sent[0]
 
 
 @pytest.mark.parametrize("work", [True, False])
@@ -1085,7 +1320,7 @@ def test_report_gate_classes_do_not_hide_each_other(
     res = dt.report(team, env=_gate_failed(), now=3.0, notifier=lambda: slack)
     assert len(slack.sent) == 2 and "already reported today" in res.messages[0]
     state = json.loads((team / "journal" / ".drive-timer.json").read_text())
-    assert state == {"sent": {"gate:binary": 1.0, "gate:billing": 2.0}}
+    assert state == {"sent": {"gate:unknown": 1.0, "gate:billing": 2.0}}
 
 
 def test_report_without_slack_is_not_recorded(tmp_path: Path) -> None:
@@ -1139,7 +1374,7 @@ def test_cli_show(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
                      "--claude", "/c/claude", "--tigerharness", str(th),
                      "--model", "opus", "--interval", "12"]) == 0
     out, err = capsys.readouterr()
-    assert out.startswith(f"# {rc.default_unit_dir() / SERVICE}\n[Unit]")
+    assert out.startswith(f"# {rc.default_unit_dir() / SERVICE}\n{dt.STAMP_PREFIX}")
     assert "--model opus" in out and "OnUnitInactiveSec=12min" in out
     assert f"{th.parent}\"" in out
     assert "# settings: model opus" in err

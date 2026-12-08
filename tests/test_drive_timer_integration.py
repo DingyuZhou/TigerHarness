@@ -143,7 +143,10 @@ class TestRefresh:
         team = tmp_path / "tigers"
         assert dt.install(team, settings=dt.DriveSettings(max_turns=8)).ok
         timer = rc.default_unit_dir() / TIMER
-        timer.write_text(timer.read_text().replace("AccuracySec=30s", "AccuracySec=1s"))
+        # What an older release rendered: a different body, its own stamp.
+        body = timer.read_text().partition("\n")[2]
+        timer.write_text(dt._stamped(body.replace("AccuracySec=30s",
+                                                  "AccuracySec=1s")))
         sandbox_systemd_user.clear()
         capsys.readouterr()
         assert self._refresh(tmp_path) == 0
@@ -166,11 +169,38 @@ class TestRefresh:
         capsys.readouterr()
         monkeypatch.setattr(dt, "_probe", lambda argv: subprocess.CompletedProcess(
             argv, 1, "", "Traceback ...\nImportError: boom\n"))
-        assert self._refresh(tmp_path) == 0
+        assert self._refresh(tmp_path) == 1  # R-11
         out = capsys.readouterr().out
-        assert "Drive timer (warning):" in out and "ImportError: boom" in out
+        assert "Drive timer (failed):" in out and "ImportError: boom" in out
         assert "Nothing to do" not in out
         assert _service().read_text() == service and sandbox_systemd_user == []
+
+    @pytest.mark.parametrize("edit", ["edited", "unstamped"])
+    def test_a_hand_edited_unit_is_left_with_a_note(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+        sandbox_systemd_user: list[list[str]], edit: str,
+    ) -> None:
+        """R-2: a unit whose stamp does not match is the Operator's now.
+        A unit from before stamps counts as edited too."""
+        assert init_main(_argv(tmp_path, "--yes", "--drive-timer")) == 0
+        team = (tmp_path / "tigers").resolve()
+        service = _service()
+        text = service.read_text()
+        if edit == "edited":
+            text = text.replace("TimeoutStartSec=4h", "TimeoutStartSec=8h")
+        else:
+            text = text.partition("\n")[2]
+        service.write_text(text)
+        sandbox_systemd_user.clear()
+        capsys.readouterr()
+        assert self._refresh(tmp_path) == 0
+        out = capsys.readouterr().out
+        assert "Drive timer:" in out and "Nothing to do" not in out
+        assert (f"left {SERVICE} unchanged: edited by hand (or written "
+                f"before tigerharness stamped its units)") in out
+        assert (f"`tigerharness drive-timer install --force --team-dir "
+                f"{team}`") in out
+        assert service.read_text() == text and sandbox_systemd_user == []
 
     def test_keeps_the_installed_binaries(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
@@ -189,6 +219,36 @@ class TestRefresh:
         assert self._refresh(tmp_path) == 0
         assert "Nothing to do" in capsys.readouterr().out
         assert _service().read_text() == before
+
+
+class TestPercentInTheTeamPath:
+    """R-9: the units escape `%` as `%%`; ownership reads it back, so a
+    team under a folder with `%` in its name keeps its units through a
+    refresh and a dismiss."""
+
+    def test_refresh_and_dismiss(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+        sandbox_systemd_user: list[list[str]],
+    ) -> None:
+        root = tmp_path / "50%off"
+        (root / ".venv" / "bin").mkdir(parents=True)
+        (root / ".venv" / "bin" / "tigerharness").symlink_to(
+            tmp_path / ".venv" / "bin" / "tigerharness")
+        assert init_main(_argv(root, "--yes", "--drive-timer")) == 0
+        team = (root / "tigers").resolve()
+        assert "WorkingDirectory=" + str(team).replace("%", "%%") \
+            in _service().read_text()
+        assert rc.read_working_directory(_service()) == team
+        assert dt.owned_units(team) == [rc.default_unit_dir() / TIMER,
+                                        _service()]
+        capsys.readouterr()
+        assert init_main(["--dir", str(root), "--refresh",
+                          "--team-dir", str(team)]) == 0
+        assert "Nothing to do" in capsys.readouterr().out
+        plan = build_team_plan(team="tigers", teams_root=root)
+        assert [s.target for s in plan.service_actions
+                if s.kind == "remove_unit_file"] == [
+            str(rc.default_unit_dir() / TIMER), str(_service())]
 
 
 class TestDismiss:

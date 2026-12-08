@@ -100,7 +100,7 @@ Per-lane `.env` file keys (the fragment's `env:` path, default
 > - **Multi-lane bridge** (`TIGERHARNESS_BRIDGES_CONFIG`): when a lane
 >   fragment omits `allowed_user_ids`, the lane env file must supply the
 >   canonical `SLACK_ALLOWED_USER_IDS`.
-> - **`notify` CLI** (`python -m tigerharness.slack_bridge.notify`): reads
+> - **`notify` CLI** (`tigerharness notify`): reads
 >   canonical `SLACK_ALLOWED_USER_IDS` first, then falls back to the legacy
 >   `ALLOWED_SLACK_USER_IDS` (the migration aid for older `.env` files —
 >   the removed single-tenant loader was the only legacy-only reader).
@@ -128,12 +128,19 @@ For agents to send proactive messages:
 
 ```bash
 # Text DM
-python -m tigerharness.slack_bridge.notify text "Hello" --thread 1234.5678
+tigerharness notify text "Hello" --thread 1234.5678
 
 # File upload
-python -m tigerharness.slack_bridge.notify file --file /tmp/chart.png \
+tigerharness notify file --file /tmp/chart.png \
     --comment "Results" --thread 1234.5678
 ```
+
+`tigerharness notify` is the spelling skills use: a drive the drive timer
+starts has `tigerharness` on its PATH, but a bare `python` there may not
+have this package. `python -m tigerharness.slack_bridge.notify` takes the
+same arguments and keeps working for services that call it;
+`tigerharness slack-bridge text|file` does too until phase 5 retires that
+command.
 
 ## Graceful shutdown
 

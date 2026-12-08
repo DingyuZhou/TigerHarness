@@ -25,27 +25,42 @@ Options for `install` and `show`:
 | `--max-budget-usd N` | none | A dollar cap per drive. `none` clears it. |
 | `--max-turns N` | none | A turn cap per drive. `none` clears it. |
 | `--claude PATH`, `--tigerharness PATH` | the installed unit's, else found for you | The binaries the units run. |
-| `--force` (install) | off | Repoint a same-named unit that drives another folder, and drop flags added to the unit's `ExecStart` by hand. |
+| `--force` (install) | off | Repoint a same-named unit that drives another folder, and overwrite units edited by hand (flags added to `ExecStart` included). |
 
 A reinstall keeps everything the installed units carry that you do not name:
 the settings, the PATH, and the `claude` and `tigerharness` paths. So it never
 drops a cap by accident, and `init --refresh` run from another shell or venv
 does not repoint the units. `--max-turns none` (or `--model none`,
-`--max-budget-usd none`) clears one setting. A flag someone added to the
-service's `ExecStart` by hand makes `install` refuse and name it; `--force`
-drops it.
+`--max-budget-usd none`) clears one setting.
+
+Each unit's first line is a render stamp,
+`# tigerharness-render: <sha256 of the rest of the file>`. A unit whose stamp
+does not match was edited by hand: a changed `--permission-mode`, `-p` text
+or `--name`, an added line, a flag added to `ExecStart`. `install` then
+refuses and says so (naming any added flags); `--force` overwrites the edit.
+A unit written before stamps counts as edited. A unit `install` cannot read
+at all (a quote that does not close, an interval not in minutes) is refused
+even with `--force`, because rendering fresh from defaults would drop its cap,
+model or binaries without a word: run `drive-timer remove` and install again
+with the settings you want.
 
 Before it writes anything, `install` runs `<tigerharness> journal due --help`
 and `<tigerharness> drive-timer report --help` with the tigerharness the units
 will run, and refuses if either fails: an old or broken tigerharness would
-fail every run.
+fail every run. When the team's `.claude/settings.json` registers the
+hard-limits guard, `install` also refuses unless the program its hook runs
+(`python3`) is on the unit's PATH: the drive runs with `bypassPermissions`,
+and a guard that cannot start lets every tool call through.
 
 `tigerharness init --drive-timer` installs it for a new team. It is **off by
 default**, and `--yes` does not turn it on: it spends subscription quota
 unattended and runs `claude` with `bypassPermissions`. `init --refresh`
 re-renders the units of a team that already has them, keeping their
-settings and binaries and running the same preflight; it never installs them
-and never starts a timer you stopped.
+settings and binaries and running the same checks; it never installs them
+and never starts a timer you stopped. A unit edited by hand is left as it
+is, with a note naming it and `drive-timer install --force` as the way to
+take the new render. When the re-render fails (a check refused), the
+refresh exits 1.
 `tigerharness dismiss` removes them with the team.
 
 To pause drives without removing anything:
@@ -82,7 +97,8 @@ For the timer to run without you logged in, run
        not parse, or names another task than its folder. No drive starts
        until it is fixed or removed, since nothing can tell what it holds;
      - there is work, but a session here would not run on the
-       subscription (see the billing guard below);
+       subscription, or a drive's claim was refused for that within the
+       day (see the billing guard below);
      - pending work waits behind a busy task that has not been written for
        six hours. Its session still runs, or cannot be checked, so nothing
        takes it over; if it was abandoned (a long-lived VS Code session
@@ -95,7 +111,11 @@ For the timer to run without you logged in, run
    skip every run and nobody would be told.
 3. `claude -p "Use the drive-journal skill: ..."` claims one task and works
    it until it is done, blocked or needs input, then stops: one task per
-   run. The skill notifies the Operator itself. If the run dies without
+   run. The skill notifies the Operator itself, through `tigerharness
+   notify` (the unit's PATH has `tigerharness`; a bare `python` there may
+   not have the package). A run never reaches the skill's idle-maintenance
+   tail, since it starts only when work is due: until tiger-memory retires,
+   memory is swept only in sessions a person starts. If the run dies without
    releasing the task (a crash, or the four-hour cap), the `claude` process
    it ran in is gone, so the next run sees the task as crashed and resumes
    it at once. A task that has been claimed `max_sessions` times (default 5)
@@ -106,11 +126,15 @@ For the timer to run without you logged in, run
    `journal/.drive-timer.json`. A failed gate (systemd's `exit-code` with no
    `EXIT_CODE`) is told apart by running the same check again in-process:
    `gate:journal` (the journal cannot be read), `gate:malformed` (a task
-   entry cannot be read or is invalid), `gate:billing` (a key or provider
-   was found, or the check could not be done), `gate:stale` (pending work
-   stalled behind a busy task unwritten for six hours), or `gate:binary`
-   (the check passes here, so the gate's own tigerharness is broken or too
-   old). The first reason found is the key; the note names every one.
+   entry cannot be read or is invalid), `gate:billing` (the login is not
+   the subscription, a key or provider was found, the check could not be
+   done, or `journal/.billing-refused` is recent), or `gate:stale` (pending
+   work stalled behind a busy task unwritten for six hours). When the check
+   passes here, the gate's own tigerharness (read from the unit) is run with
+   the install checks: `gate:binary` when it fails them (the note quotes
+   the error), else `gate:unknown`, with the first stderr line of the
+   gate's command run here, if any. The first reason found is the key; the
+   note names every one.
    Each key has its own once-a-day slot, so one cannot hide another. A
    failed drive is keyed by result and exit status (`exit-code:1`,
    `signal:TERM`, `timeout:TERM`).

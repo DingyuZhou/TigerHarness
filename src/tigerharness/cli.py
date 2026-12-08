@@ -7,6 +7,13 @@ Dispatches to sub-package CLIs:
     tigerharness remote-control <subcommand>
     tigerharness drive-timer <subcommand>
     tigerharness ask <vendor> [PROMPT_FILE|-]
+    tigerharness notify text|file ...
+
+``notify`` is the stable spelling the skills teach: a drive started by the
+drive timer runs with the unit's PATH, where the ``tigerharness`` script
+resolves but a bare ``python`` may not have this package. The module path
+(``python -m tigerharness.slack_bridge.notify``) keeps working for the
+services that call it.
 """
 
 from __future__ import annotations
@@ -47,6 +54,9 @@ def main(argv: list[str] | None = None) -> int:
     elif cmd == "ask":
         from .ask import main as ask_main
         return ask_main(rest)
+    elif cmd == "notify":
+        from .slack_bridge.notify import main as notify_main
+        return notify_main(rest)
     elif cmd in ("slack-bridge", "slack_bridge", "sb"):
         # Sub-dispatch:
         #   slack-bridge gen-service ...  -> render a systemd user unit
@@ -80,6 +90,7 @@ def _usage() -> None:
     print("  remote-control (rc) Always-on Remote Control server per team")
     print("  drive-timer (dt)   Work the journal on a systemd timer (claude -p)")
     print("  ask                One prompt to codex or claude; answer on stdout")
+    print("  notify             Slack DM or file upload (text|file)")
     print()
     print("Usage: tigerharness <sub-command> [args...]")
 

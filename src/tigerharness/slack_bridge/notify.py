@@ -673,7 +673,7 @@ def main(argv: list[str] | None = None) -> int:
     from tigerharness._logging import configure_cli_logging
     configure_cli_logging(default="INFO")
     p = argparse.ArgumentParser(
-        prog="tigerharness.slack_bridge.notify",
+        prog="tigerharness notify",
         description="DM a user or upload a file to a Slack thread.",
     )
     sub = p.add_subparsers(dest="cmd", required=True)

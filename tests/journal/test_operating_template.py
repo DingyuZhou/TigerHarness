@@ -160,11 +160,13 @@ def test_notify_rule():
 
 
 def test_billing_rule_names_every_source_billing_checks():
-    """billing.py checks API keys, the three cloud-provider switches and a
-    Console key; the contract names them in general terms."""
+    """billing.py asks `claude auth status` and checks API keys, the
+    profile, the provider-switch family and a Console key; the contract
+    names them in general terms, and the marker a refusal leaves."""
     assert "`journal claim` refuses with exit 2" in FLAT
-    for word in ("API key", "Bedrock", "Vertex", "Foundry", "Console login",
-                 "cannot be checked"):
+    for word in ("`claude auth status`", "API key", "profile",
+                 "provider switch", "Console key", "cannot be checked",
+                 "journal/.billing-refused"):
         assert word in FLAT, word
 
 

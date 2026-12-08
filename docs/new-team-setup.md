@@ -41,7 +41,7 @@ extras for the features you intend to turn on** — Slack in particular.
 actually runs your personas. Since 0.6.0 each persona runs on a *vendor*
 (ADR 0011): `claude` needs the `claude` CLI, `chatgpt` needs `codex`
 (`vendors.py:93-96`). `init` warns when the vendor you pick has no CLI
-installed (`init.py:2022-2029`) — it does not fail, so the team scaffolds fine
+installed (`init.init`, right after `create_team`) — it does not fail, so the team scaffolds fine
 and then cannot drive anything. Install the CLI for whichever vendor you name in
 Stage 1, and both if the team will be mixed. **Where to get them, and the
 cold-boot `PATH` trap that bites under systemd, are in the
@@ -148,14 +148,15 @@ older transcripts:
 
 1. `Which model vendor should this team use by default?` — a menu whose
    options carry literal backticks, ``claude (runs `claude`)`` /
-   ``chatgpt (runs `codex`)``, default the first (`init.py:1979-1986`).
+   ``chatgpt (runs `codex`)``, default the first (`init._vendor_choices`,
+   asked in `init.init`).
 2. ``Default <vendor> model id (Enter for the `<cli>` CLI's own default)`` —
-   free text, Enter accepts the vendor CLI's default (`init.py:1989-1996`).
+   free text, Enter accepts the vendor CLI's default (`init.init`).
 
 Both are skipped by `--vendor` / `--model`, and both are skipped entirely on an
-**existing** team (they are gated on `is_new_team`), where `init` instead prints
-a stderr note telling you to edit `configs/personas.yaml`
-(`init.py:1971-1978`).
+**existing** team (they are gated on `is_new_team`), where `init`, if you passed
+`--vendor` / `--model`, instead prints a stderr note telling you to edit
+`configs/personas.yaml` (`init.init`).
 
 ```bash
 cd <teams-root>
@@ -170,16 +171,17 @@ What happens next depends entirely on which flags you passed, and the trap is
 that **the form this runbook prescribes above is the dangerous one.**
 
 `discover_teams` is consulted in exactly one case: when `--team` *and*
-`--team-dir` are both absent (`init.py:1869-1870`). Then you get the team
+`--team-dir` are both absent (`init.init`'s team-selection step). Then you get the team
 picker, and because it treats any directory containing
 `configs/personas.yaml` as a team, a bare interactive `init` run **from inside
 an existing team folder lists that team first, at `default_idx=0`**, and
-choosing it sets `final_team_dir = existing[idx]` (`init.py:1880-1883`) — it
+choosing it sets `final_team_dir = existing[idx]` (same step) — it
 **cleanly extends** the team you are standing in. That path is safe.
 
 The nesting comes from `--team`. With `--team <Team>` and no `--team-dir`,
 `discover_teams` is never called at all; the code takes
-`final_team_dir = (root / team).resolve()` (`init.py:1903`). Run that from
+`final_team_dir = (root / team).resolve()` (the `--team`-only branch of
+`init.init`'s team-selection step). Run that from
 inside `<Team>/` and `root` is `<Team>/`, so you get **`<Team>/<Team>/`** — a
 nested team with its own `configs/personas.yaml` listing only the new persona,
 while the outer team's roster stays exactly as it was.
@@ -202,9 +204,9 @@ appears twice in the path.
 | `--team-dir` | explicit team directory (default `<search-root>/<team>`) |
 | `--dir` | where to search for existing teams (default `.`) |
 | `--goal` | seeds the charter's Mission section with the Operator's words |
-| `--vendor` | a **new** team's `default_vendor`: `claude` or `chatgpt`; skips the vendor prompt, and `--yes` takes `claude` (`init.py:2246-2252`) |
-| `--model` | a **new** team's `default_model` for that vendor; blank means the vendor CLI's own default (`init.py:2253-2258`) |
-| `--refresh-skills` | alias for `--refresh`, kept for older scripts — note it now syncs `.gitignore` too (`init.py:2271-2276`) |
+| `--vendor` | a **new** team's `default_vendor`: `claude` or `chatgpt`; skips the vendor prompt, and `--yes` takes `claude` (parsed in `init.main`, applied in `init.init`) |
+| `--model` | a **new** team's `default_model` for that vendor; blank means the vendor CLI's own default (parsed in `init.main`, applied in `init.init`) |
+| `--refresh-skills` | alias for `--refresh`, kept for older scripts — note it now syncs `.gitignore` too (`init.main`'s refresh branch, which prints a note saying so) |
 | `--traits` | recorded **verbatim** in `prompt.md` for the persona to expand later |
 | `--multi-team` | create the top-level `slack-bridge.yaml` index — **say yes** (Stage 4) |
 | `--no-multi-team` | skip the index; the bridge then needs one created by hand |
@@ -230,17 +232,17 @@ Team-level, via `create_team`: `.gitignore`, `configs/personas.yaml`,
 
 **Plus `.agents/skills`, which is easy to miss and load-bearing.**
 `_scaffold_claude_dir` also creates the symlink
-`<team>/.agents/skills -> ../.claude/skills` (`init.py:1216`, helper
-`ensure_agents_skills_link` `init.py:1231-1264`). That symlink is **Codex's
+`<team>/.agents/skills -> ../.claude/skills` (helper
+`init.ensure_agents_skills_link`). That symlink is **Codex's
 only door to the team's skills** — Claude Code reads `.claude/skills`
 directly, Codex reads `.agents/skills`. It can fail quietly: if something
 non-symlink already sits at that path, or the symlink cannot be created, the
-helper logs a warning and returns `None` (`init.py:1247-1253`), and a Codex
+helper logs a warning and returns `None`, and a Codex
 persona then simply has no skills. Stage 9's `--refresh` recreates it.
 
 **And in multi-team mode, two more files.** When the top-level
-`slack-bridge.yaml` index exists, `_maybe_register_slack_bridge_lane`
-(`init.py:1717-1748`) writes the per-team fragment
+`slack-bridge.yaml` index exists, `init._maybe_register_slack_bridge_lane`
+writes the per-team fragment
 `configs/slack-bridge.yaml` and appends the team to that index — both
 idempotent, and both skipped entirely under `--no-multi-team`.
 
@@ -309,7 +311,7 @@ explains how to recover.
 
 **Up to five files, all of them written by `init`.** The count depends on
 your flags: `configs/.env` is written unless `--no-slack`
-(`init.py:1443-1447`), and `configs/slack-bridge.yaml` is written on the
+(`init.create_team`), and `configs/slack-bridge.yaml` is written on the
 multi-team path (Stage 1). (A `configs/workflow.yaml` from an older team is
 no longer read by anything; see Stage 7.)
 
@@ -320,10 +322,10 @@ no longer read by anything; see Stage 7.)
 
   **It also carries the team's vendor policy, and this is the file where
   ADR 0011 lives.** A new team's header gets a `default_vendor` /
-  `default_model` block (`_PERSONAS_YAML_VENDOR_BLOCK`, `init.py:519-532`), and
+  `default_model` block (`init._PERSONAS_YAML_VENDOR_BLOCK`), and
   every persona entry gets two commented hints,
   `# vendor: default   # claude | chatgpt | default` and `# model: default`
-  (`_PERSONA_ENTRY`, `init.py:551-560`). Uncomment them to move one persona off
+  (`init._PERSONA_ENTRY`). Uncomment them to move one persona off
   the team default. The rules, read in `vendors.py`:
 
   - `default_vendor` is `claude` unless you said otherwise
@@ -338,25 +340,26 @@ no longer read by anything; see Stage 7.)
   - The parse path is `read_personas_yaml` (`vendors.py:183-219`) ->
     `team_default_policy` (`:246-276`) -> `resolve_model_policy` (`:279-325`).
 
-  **Scaffolded for a NEW team only** (`init.py:2013-2021`). On an existing team
-  `init` prints a stderr note instead (`init.py:1971-1978`) — so a team created
+  **Scaffolded for a NEW team only** (`init.create_team`, which `init.init`
+  calls only when `is_new_team`). On an existing team `init` ignores
+  `--vendor` / `--model` with a stderr note instead (`init.init`) — so a team created
   before 0.6.0 has no vendor block and you add it by hand.
 - **`configs/repos.yaml`** — the path-indirection map, written by
   `_scaffold_repos_yaml`. Prose and config reference paths relative to the
   team root; this file is the single place a machine-specific layout is
   recorded, which is what makes a team folder portable between machines.
-  `_detect_project_dir` auto-captures a nearby TigerHarness checkout: it walks
+  `init._detect_project_dir` auto-captures a nearby TigerHarness checkout: it walks
   up from the team dir at most 3 levels and, at each level, scans the
   *immediate child directories* of the **parent**, skipping the directory it
-  came from (`init.py:1097`, `:1107`), for a `pyproject.toml` matching
+  came from, for a `pyproject.toml` matching
   `re.search(r'^name\s*=\s*"tigerharness"', text, MULTILINE|IGNORECASE)`
-  (`init.py:1117-1120`) — first hit in sorted order winning. Two consequences
+  — first hit in sorted order winning. Two consequences
   worth knowing: the test is **case-insensitive and not scoped to the
   `[project]` table**, so a `name = "TigerHarness"` anywhere in the file
   matches; and because the current directory is excluded, **a checkout sitting
   inside the team folder is never found**. When nothing matches it writes a
   **placeholder**, never a silent guess, *and* prints a stderr hint
-  (`init.py:1148-1152`) — a louder signal at run time than the grep-for-`#`
+  (`init._scaffold_repos_yaml`) — a louder signal at run time than the grep-for-`#`
   check below. A captured path is written
   **relative to the team root**, not absolute; that is what makes the team
   folder portable between machines, so a relative value here is correct and
@@ -389,8 +392,8 @@ Absolute versus relative is not the signal — relative is the norm. A
 still-commented `project:` means every persona instruction that says "the
 project" points nowhere.
 
-The file `init` writes is not just that one line: it carries a four-line
-comment header and a `team_root: .` key as well (`init.py:1153-1161`), so a
+The file `init` writes is not just that one line: it carries a five-line
+comment header and a `team_root: .` key as well (`init._scaffold_repos_yaml`), so a
 `cat` that shows only `project:` means someone edited it down.
 
 ### Stage 3 — Persona prompts and the charter
@@ -459,7 +462,7 @@ not optional.
 `None` or `[]` falls back to `SLACK_ALLOWED_USER_IDS` in the lane's env file,
 and if *that* is empty too `load_multi` **raises** (`multi.py:374-383`). Note
 `init` scaffolds the fragment with `allowed_user_ids: []` and a TODO
-(`init.py:934`), which the loader treats exactly as absent — so a freshly
+(`init._SLACK_BRIDGE_FRAGMENT_TEMPLATE`), which the loader treats exactly as absent — so a freshly
 scaffolded lane will not start until you fill one of the two. Whatever you
 supply is then validated by `_validate_allowed_user_ids` (`multi.py:142-156`):
 a **non-empty list** of non-empty strings, each starting with `U` or `W`.
@@ -1030,45 +1033,86 @@ rest are the same class.
    the exit status is a real signal for creds and delivery, and no signal at all
    for which trust store you ended up on. → verify by sending yourself one real
    message and *reading the log as well as the exit code*:
-   `uv run tigerharness slack-bridge text "setup check"`.
+   `uv run tigerharness notify text "setup check"`.
 5. **Scaffold-time-only writes never refresh an existing team.** `init` writes
    with `_write_if_missing`, so a team scaffolded months ago does not gain
-   newly-shipped files. `init --refresh` is the escape hatch: it installs
-   missing bundled skills, refreshes any skill still byte-identical to a
-   previously-shipped version, **leaves hand-edited skills untouched**, appends
-   missing lines to `.gitignore` (append-only — nothing is removed or
-   rewritten), **and recreates the `.agents/skills` symlink when it is missing**
-   (`init.py:2296`, helper `ensure_agents_skills_link` `:1231-1264`, documented
-   in `--refresh`'s own help at `:2267-2269`). That last one matters for any
-   team scaffolded before the symlink shipped: without it a Codex persona has no
-   skills at all (Stage 1). It also deletes a retired skill
-   (`journal-autodrive`, `workflow-append-steps`) when the team's copy matches
-   a version tigerharness shipped, and leaves an edited copy in place with a
-   note. The journal's `OPERATING.md` gets the same treatment (refreshed while
-   unedited, written if the journal has none, never creating a journal), and
-   `AGENTS.md` has each changed passage replaced only where it still reads
-   exactly as shipped; a reworded one is named. It does **not** touch
-   `personas.yaml`, `.env`,
-   prompts, the charter, or an existing `.claude/settings.json`.
-   `--refresh-skills` is a retained alias that now syncs `.gitignore` too.
-   Idempotent:
+   newly-shipped files. `init --refresh` is the escape hatch (the
+   `if args.refresh or args.refresh_skills:` branch of `init.main`). This is
+   everything it touches:
+
+   - **Bundled skills** in `.claude/skills/` (`init.install_bundled_skills`):
+     a missing one is installed, one still byte-identical to a
+     previously-shipped version (`_PRIOR_SKILL_HASHES`) is refreshed, and
+     **a hand-edited one is left untouched** and listed. A retired skill
+     (`journal-autodrive`, `workflow-append-steps`; `init._retire_skills`) is
+     deleted when the team's copy matches a version tigerharness shipped; an
+     edited copy is left in place and named.
+   - **`.gitignore`** (`init.sync_gitignore`): every missing shipped line is
+     appended under a
+     ``# --- added by `tigerharness init --refresh` (shipped template) ---``
+     header. Append-only: nothing is removed or rewritten.
+   - **`journal/OPERATING.md`** (`init.refresh_journal_operating_md`):
+     refreshed while it is an unedited shipped version, written when the team
+     has a `journal/` without one, left alone with a note when edited. It
+     never creates `journal/`.
+   - **`AGENTS.md`** (`init.refresh_agents_md`): a passage a release changed
+     is replaced only where the file still holds the shipped text exactly; a
+     reworded one is named for you to update by hand.
+   - **The `.agents/skills` symlink** is recreated when it is missing
+     (`init.ensure_agents_skills_link`; `--refresh`'s own help says so too).
+     That matters for any team scaffolded before the symlink shipped: without
+     it a Codex persona has no skills at all (Stage 1).
+   - **The hard-limits guard** `.claude/hooks/hard-limits.py`
+     (`init.install_hard_limits_hook`): installed if missing, refreshed if it
+     is an unedited earlier ship, left alone if hand-edited. When
+     `.claude/settings.json` does not register it, or registers it without
+     `|| true`, a note prints the entry or command to put there
+     (`init._hard_limits_settings_note`). `init` never rewrites
+     `settings.json` itself.
+   - **The drive timer's units, only if the team already has them**
+     (`init._refresh_drive_timer`, which calls
+     `drive_timer.install(team_dir, start=False, refresh=True)`): re-rendered
+     keeping their settings and the `claude` and `tigerharness` they run. A
+     stopped timer is never started (a running one whose unit changed gets a
+     `try-restart`). A unit edited by hand is left alone, with a note naming
+     it and `tigerharness drive-timer install --force` as the way to take the
+     new render (that drops the edit). "Edited" means its first-line render
+     stamp, `# tigerharness-render: <sha256>`, does not match; a unit written
+     before stamps counts as edited. **If the re-render fails** (for example
+     the preflight of the team's `tigerharness` fails, or the guard's
+     `python3` is not on the unit's `PATH`), the refresh prints
+     `Drive timer (failed):` with the reason and **exits 1**.
+   - **Leftover notes** (`init.leftover_notes`), one line each, nothing
+     changed: `TIGERHARNESS_AUTODRIVE_*` and
+     `TIGERHARNESS_JOURNAL_SLACK_DRIVES` keys in `configs/.env` (names only,
+     never values), `configs/workflow.yaml`, playbooks in `workflow/*.md`,
+     entries in `journal/deferred/`, and a `journal/.autodrive.json` naming a
+     pid that is still running.
+
+   It does **not** touch `personas.yaml`, `.env`, prompts, the charter, or
+   `.claude/settings.json`. `--refresh-skills` is a retained alias that now
+   syncs `.gitignore` too (and prints a note saying so). Idempotent:
 
    ```bash
    uv run tigerharness init --refresh --team <Team>
    ```
 
-   Expected when current — and note the real line is longer than the prefix
-   this runbook used to quote (`init.py:2298-2302`):
+   Expected when current (the no-op path of that branch):
 
    ```
    Nothing to do -- bundled skills and .gitignore are already up to date under <team>/.
    ```
 
-   It may be followed by ` (N hand-edited skill(s) left unchanged.)`
-   (`init.py:2303-2307`). And the no-op branch is gated on `link is None` as
-   well (`init.py:2297`), so **a team missing its `.agents/skills` symlink will
-   not print "Nothing to do"** even when every skill is current — it will report
-   the work it did instead. Do not read that as drift.
+   It may be followed by ` (N hand-edited skill(s) left unchanged.)`. When
+   `.claude/settings.json` still lacks the guard (or its `|| true`), the line
+   reads `Bundled skills and .gitignore are already up to date under <team>/;
+   the settings.json step below is left.` instead, with the settings note after
+   it. Any leftover notes print above it. And the no-op path is gated on
+   nothing above having been written and the drive timer having nothing to
+   report, the symlink included (`link is None`), so **a team missing its
+   `.agents/skills` symlink will not print "Nothing to do"** even when every
+   skill is current — it will report the work it did instead. Do not read
+   that as drift.
 
 ### Stage 10 — Is the team actually alive?
 

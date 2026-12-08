@@ -61,8 +61,10 @@ show the queue and one task.
   - **idle**: `session_ref` is null. A session released it with work
     left; resume it now.
   - **busy**: `session_ref` is set and the `owner` process (the agent
-    session that claimed it) still runs. Leave it alone however long it
-    has been quiet: there is no heartbeat to keep fresh.
+    session that claimed it) still runs, or cannot be checked. Leave it
+    alone however long it has been quiet: there is no heartbeat to keep
+    fresh. Once one has held pending work back for six hours, `journal
+    due` reports it; only a person releases it.
   - **crashed**: `session_ref` is set but the owner process is gone, or
     the claim predates `owner`. Its session died without releasing;
     resume it now.
@@ -100,8 +102,9 @@ finds work; a person starts one by asking for the `drive-journal` skill.
    The claim is atomic (compare-and-set): it sets `session_ref`, records
    this session's process as `owner` and counts the attempt.
    Re-claiming a task you hold changes nothing. Exit 1: another session
-   holds it (sweep again, or stop), or the claim cap moved it to
-   `blocked`. Exit 2: see "Billing".
+   holds it (sweep again, or stop), the claim cap moved it to
+   `blocked`, or this session cannot be identified. Exit 2: `--driver`
+   is not on the roster, or see "Billing".
 4. **Read and adopt.** Read `task.md`, `next_action`, the tail of
    `progress.md`, and any answer in `questions.md`. Then work as the
    task's `persona`: read its prompt (`personas/<persona>/prompt.md`)
@@ -175,9 +178,9 @@ When you resume, read the `**Answer:**` in `questions.md` first.
 
 When a drive is unattended (the drive timer, or a session left to run
 on its own), tell the Operator when a task is done, blocked, or needs
-input: use the `slack-notify` skill with `--task <task-id>`, so the
-message lands in the task's origin thread when it has one (`release`
-prints it). Say the task id, the outcome, and what you need. Questions
+input: `tigerharness notify text "<message>" --task <task-id>` (the
+`slack-notify` skill), so the message lands in the task's origin thread
+when it has one (`release` prints it). Say the task id, the outcome, and what you need. Questions
 themselves go through `needs_input/` and `journal answer`, not a Slack
 reply, because Slack is becoming send-only. Without Slack, the
 `needs_input/` folder is the signal.
@@ -185,9 +188,10 @@ reply, because Slack is becoming send-only. Without Slack, the
 ## Billing
 
 An unattended drive is only worth running on the subscription. Inside
-the drive timer, `journal claim` refuses with exit 2, changing nothing,
-when the session would bill the API instead: an API key, a Bedrock,
-Vertex or Foundry switch, or a Console login, found in the environment
-or a settings file, or a settings file that cannot be checked. Stop and
-report the refusal; fixing it is the Operator's call.
+the drive timer, `journal claim` refuses with exit 2, leaving the task
+as it was, when the session would not run on it: `claude auth status`
+shows another login, an API key, profile, provider switch or Console key
+overrides it, or something cannot be checked. The refusal writes
+`journal/.billing-refused`, so the timer starts no drive for a day and
+tells the Operator. Stop and report it; fixing it is the Operator's call.
 """

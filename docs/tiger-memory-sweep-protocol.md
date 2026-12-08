@@ -27,9 +27,11 @@ compacts any surface that has gone over its must-compact bound.
 ## When it runs
 
 At every sweep trigger: the **first Slack message of a new thread** (the
-bridge's first-turn injection), **persona-session bootstrap**, a drive's
-**idle-maintenance tail**, or an explicit
-"sweep memory" ask. Any human contact with any teammate becomes the
+bridge's first-turn injection), **persona-session bootstrap**, the
+**idle-maintenance tail** of a drive someone asked for, or an explicit
+"sweep memory" ask. A drive-timer run never reaches that tail (the timer
+starts a drive only when `journal due` finds work), so nothing sweeps
+memory unattended until tiger-memory retires. Any human contact with any teammate becomes the
 heartbeat that keeps the *whole roster* fresh (B3). Gating is the
 **split gate**: the calling session's own persona sweeps whenever it has
 un-swept source content that staging would extract — a completed

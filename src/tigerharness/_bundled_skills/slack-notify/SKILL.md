@@ -5,7 +5,10 @@ description: Send a Slack message (text or file) from an agent on any vendor (Cl
 
 # slack-notify
 
-Procedural skill for any agent (Claude Code, Codex, ...) to message a user via the notify CLI.
+Procedural skill for any agent (Claude Code, Codex, ...) to message a user via
+`tigerharness notify`. Use that spelling: a drive the timer starts runs with
+the unit's PATH, where `tigerharness` resolves but a bare `python` may not
+have the package.
 
 ## When to use this skill
 
@@ -28,41 +31,35 @@ Use `--thread <slack_thread_ts>` to route follow-ups into the same thread.
 ## Send a text DM
 
 ```bash
-python -m tigerharness.slack_bridge.notify text "Your message here"
+tigerharness notify text "Your message here"
 
 # Into a specific thread:
-python -m tigerharness.slack_bridge.notify text "<message>" \
+tigerharness notify text "<message>" \
     --thread 1778702517.507109
 ```
 
-## Journal-task notifies: `--task` (route to the origin thread)
+## Journal-task notifies: `--task`
 
-A journal task materialized from the Slack inbox carries the Operator's
-origin thread in its `deferred_origin.json` sidecar (`thread_ts`, plus
-`channel` on newer sidecars). For a completion / park / progress notify
-about such a task, pass the task id instead of copying thread ids:
+For a completion, park or progress notify about a journal task, pass the
+task id:
 
 ```bash
-python -m tigerharness.slack_bridge.notify text "<message>" \
-    --task <journal-task-id>
+tigerharness notify text "<message>" --task <journal-task-id>
 ```
 
-`--task` resolves the sidecar (looking in `active/`, `done/`, then
-`needs_input/` under the journal root) and threads the message into the
-recorded origin thread + channel. Precedence: explicit `--thread` /
-`--channel` override `--task`; a task without a recorded origin falls
-back to the top-level operator DM with a logged warning. `journal
-release` prints an `origin thread:` line whenever a task has one -- if
-you see it, use `--task`.
+A task that has a Slack origin thread on record (`journal release` prints
+an `origin thread:` line for it) gets the message in that thread; any
+other task falls back to the operator DM, with a logged warning. An
+explicit `--thread` / `--channel` overrides `--task`.
 
 ## Upload a file
 
 ```bash
-python -m tigerharness.slack_bridge.notify file --file /tmp/chart.png \
+tigerharness notify file --file /tmp/chart.png \
     --comment "Chart caption"
 
 # Into a specific thread:
-python -m tigerharness.slack_bridge.notify file --file /tmp/chart.png \
+tigerharness notify file --file /tmp/chart.png \
     --thread 1778702517.507109 --comment "as requested"
 ```
 

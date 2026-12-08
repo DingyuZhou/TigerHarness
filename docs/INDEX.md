@@ -37,10 +37,10 @@ plain `claude -p` subprocess (a persona may run on `codex exec` instead —
 | Put a persona (or the whole team) on ChatGPT via `codex exec` instead of Claude | [adr/0011](adr/0011-model-vendors-per-persona.md), [slack-bridge.md](slack-bridge.md#per-persona-model-vendors), [agent_sdk.md](agent_sdk.md#choosing-a-backend-per-persona-model-vendors) |
 | Understand which vendor does a journal task (the driving session's own; drive lanes, `claim` exit 3 and `--any-lane` were removed) | [adr/0014](adr/0014-slim-harness-for-a-strong-model.md), [adr/0012](adr/0012-drive-lanes.md) (history) |
 | Ingest a Codex persona's sessions into memory, or sweep one vendor/model lane | [tiger-memory.md](tiger-memory.md), [tiger-memory-sweep-protocol.md](tiger-memory-sweep-protocol.md), [adr/0012](adr/0012-drive-lanes.md) |
-| Bring an existing team current (refresh bundled skills, the journal's `OPERATING.md`, changed `AGENTS.md` passages, the `.agents/skills` symlink, `.gitignore`; edited files are kept) | [README](../README.md#bundled-agent-skills-claude-code--codex) (`tigerharness init --refresh`), [subscription-backend.md](subscription-backend.md#skills-and-cli) |
+| Bring an existing team current (refresh bundled skills, the journal's `OPERATING.md`, changed `AGENTS.md` passages, the `.agents/skills` symlink, `.gitignore`, the hard-limits guard, the drive timer's units; edited files are kept, leftovers of removed features are named, and a failed unit re-render exits 1) | [README](../README.md#bundled-agent-skills-claude-code--codex) (`tigerharness init --refresh`), [subscription-backend.md](subscription-backend.md#skills-and-cli), [new-team-setup.md](new-team-setup.md) (the full list) |
 | Know what the journal contract (`OPERATING.md`) says: the six steps of a drive, the review rule (one independent reviewer by default, three for releases, migrations, memory, auth or money), and when a drive notifies | [journal.md](journal.md#operatingmd), [subscription-backend.md](subscription-backend.md#operatingmd--the-protocol) |
 | Open sessions in a team from your phone (an always-on Remote Control server per team) | [remote-control.md](remote-control.md) |
-| Work the journal on a schedule with a systemd timer (`drive-timer`, gated by `journal due`; replaces autodrive), see why a drive did not start, or move a team off autodrive | [drive-timer.md](drive-timer.md) |
+| Work the journal on a schedule with a systemd timer (`drive-timer`, gated by `journal due`; replaces autodrive), see why a drive did not start (`gate:*` keys, `gate:unknown` included), what a hand-edited unit means (the render stamp), or move a team off autodrive | [drive-timer.md](drive-timer.md) |
 | Roll back to tigerharness 0.6.2 (release every claimed task first: 0.6.2 rejects the `owner` key) | [drive-timer.md](drive-timer.md#rolling-back) |
 | Get a second opinion from another vendor (`tigerharness ask codex review.md`: an independent review from Codex, read-only by default (a read-only Claude call also loses its edit tools), refuses when the CLI would bill the API, a Codex API-key login in `auth.json` included) | [ask.md](ask.md) |
 | See where the harness is heading (the 1.0 slim-down: Remote Control, native agent memory, a drive timer) | [adr/0014](adr/0014-slim-harness-for-a-strong-model.md) |
@@ -86,7 +86,9 @@ plain `claude -p` subprocess (a persona may run on `codex exec` instead —
   journal's unfinished workflow tasks are listed as retired.
 - **Slack bridge.** One Socket-Mode bridge serves 1..N teams (lanes), forwards
   DMs/@mentions to personas, posts replies in-thread, persists
-  thread→session; a `notify` CLI sends proactive text/file messages.
+  thread→session; `tigerharness notify text|file` sends proactive messages
+  (the spelling skills use; `python -m tigerharness.slack_bridge.notify`
+  still works) ([slack-bridge.md](slack-bridge.md#notify-cli)).
 - **Tiger-memory.** Per-persona memory as **three bounded, self-pruning
   stores** (skills / must_remember / topics): in-persona extraction turns
   finished sessions into store entries, staged compaction merges / tightens /
@@ -107,8 +109,8 @@ plain `claude -p` subprocess (a persona may run on `codex exec` instead —
   runtimes, chosen per persona through
   `configs/personas.yaml` ([adr/0011](adr/0011-model-vendors-per-persona.md)).
   `drive-timer` installs a systemd timer that drives the journal through
-  `claude -p`; an idle check costs a file walk instead of a model session
-  ([drive-timer.md](drive-timer.md)).
+  `claude -p`; an idle check costs a file walk instead of a model session,
+  so a timer run never sweeps memory ([drive-timer.md](drive-timer.md)).
 - **Logs.** Every CLI reads `TIGERHARNESS_LOG_LEVEL` (default WARNING; `notify` runs at INFO) via one
   helper; one named logger per module; `tests/test_logging_audit.py` enforces
   coverage.

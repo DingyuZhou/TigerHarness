@@ -311,13 +311,16 @@ def read_working_directory(unit_path: Path) -> Path | None:
 
     The last assignment wins, as in systemd. Only an absolute path counts
     (a leading ``-`` is systemd's "ignore if missing" mark); anything
-    else is None, so ownership checks fail closed.
+    else is None, so ownership checks fail closed. ``%%`` is turned back
+    into ``%``, undoing :func:`_spec`, so a team folder with a ``%`` in
+    its path still owns its units.
     """
     value = None
     for line in _unit_lines(unit_path):
         m = _WORKDIR_LINE_RE.match(line.strip())
         if m:
             value = m.group(1).strip().strip('"').removeprefix("-")
+    value = value.replace("%%", "%") if value else value
     if not value or not os.path.isabs(value):
         return None
     return Path(value).resolve()

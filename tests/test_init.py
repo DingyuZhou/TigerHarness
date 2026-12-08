@@ -2433,7 +2433,7 @@ _BASICS_SKILL_ANCHORS = [
     "`tigerharness dismiss`",
     "`tigerharness journal` (alias: `j`)",
     "`tigerharness tiger-memory` (alias: `tm`)",
-    "`tigerharness slack-bridge` (alias: `sb`)",
+    "`tigerharness notify`",
     "`--refresh`",
     "## Recruiting a new persona",
 ]
@@ -3586,6 +3586,27 @@ class TestRefreshAgentsMd:
                           "`--driver` flag (a\nlaunch-time argument), so ...\n")
         assert refresh_agents_md(team).stale == ["the --driver paragraph"]
 
+    def test_the_teams_own_words_draw_no_note(self, tmp_path: Path):
+        """R-8: the topic words of a removed passage, in the team's own
+        text, are not the passage."""
+        from tigerharness.init import _AGENTS_MD, refresh_agents_md
+        team = tmp_path / "t"
+        self._write(team, _AGENTS_MD.format(team="t") + (
+            "\n## History\n\nWe ran autodrive until December; each "
+            "persona had a drive lane then.\n"))
+        assert refresh_agents_md(team).stale == []
+
+    def test_the_old_passages_wrapped_otherwise_are_named(self, tmp_path):
+        from tigerharness.init import refresh_agents_md
+        team = tmp_path / "t"
+        self._write(team, (
+            "drive **drive lane**: refuse other-lane work (exit 3;\n"
+            "`--any-lane`\n   overrides).\nmeans these; autodrive is the\n"
+            "Operator-sanctioned exception.\n"))
+        assert refresh_agents_md(team).stale == [
+            "the drive-lane rules (removed in ADR 0014)",
+            "the headless-CLI rule and autodrive (removed in ADR 0014)"]
+
     def test_team_text_outside_the_passages_is_kept(self, tmp_path: Path):
         from tigerharness.init import refresh_agents_md
         team = tmp_path / "t"
@@ -3696,10 +3717,104 @@ class TestRefreshJournalContract:
         from tigerharness.init import _AGENTS_MD
         team = self._team(tmp_path, capsys)
         text = _AGENTS_MD.format(team="tigers") + (
-            "\nRemember: autodrive runs every 10 minutes here.\n")
+            "\nRemember: autodrive is the Operator-sanctioned exception "
+            "here.\n")
         (team / "AGENTS.md").write_text(text, encoding="utf-8")
         out = self._refresh(tmp_path, capsys)
         assert (team / "AGENTS.md").read_text(encoding="utf-8") == text
         assert "Nothing to do" in out
         assert ("note: tigers/AGENTS.md still has the headless-CLI rule and "
                 "autodrive (removed in ADR 0014), reworded") in out
+
+
+class TestRefreshLeftovers:
+    """R-13: ``init --refresh`` names what the removed features left
+    behind, one line each, and changes none of it."""
+
+    def _team(self, tmp_path: Path, capsys) -> Path:
+        assert main(["--dir", str(tmp_path), "--persona", "chief",
+                     "--team", "tigers", "--yes"]) == 0
+        capsys.readouterr()
+        return tmp_path / "tigers"
+
+    def _refresh(self, tmp_path: Path, capsys) -> str:
+        assert main(["--dir", str(tmp_path), "--refresh"]) == 0
+        return capsys.readouterr().out
+
+    def test_a_clean_team_has_none(self, tmp_path: Path, capsys):
+        from tigerharness.init import leftover_notes
+        team = self._team(tmp_path, capsys)
+        assert leftover_notes(team) == []
+        assert "note:" not in self._refresh(tmp_path, capsys)
+
+    def test_every_leftover_is_named(self, tmp_path: Path, capsys,
+                                     sandbox_proc):
+        team = self._team(tmp_path, capsys)
+        env = team / "configs" / ".env"
+        env.write_text(
+            "SLACK_BOT_TOKEN=xoxb-secret\n"
+            "TIGERHARNESS_AUTODRIVE_INTERVAL=600\n"
+            "export TIGERHARNESS_AUTODRIVE_AUTOSTART=1\n"
+            "# TIGERHARNESS_AUTODRIVE_OLD=1\n"
+            "TIGERHARNESS_JOURNAL_SLACK_DRIVES=1\n"
+            "TIGERHARNESS_AUTODRIVE_INTERVAL=300\n", encoding="utf-8")
+        (team / "configs" / "workflow.yaml").write_text("steps: []\n")
+        (team / "workflow").mkdir()
+        (team / "workflow" / "release.md").write_text("# r\n")
+        (team / "workflow" / "review.md").write_text("# r\n")
+        deferred = team / "journal" / "deferred"
+        (deferred / "20261201-ask").mkdir(parents=True)
+        live = sandbox_proc.other(pid=4242)
+        (team / "journal" / ".autodrive.json").write_text(
+            json.dumps({"pid": live.pid, "in_flight": 0}))
+        before = env.read_bytes()
+        out = self._refresh(tmp_path, capsys)
+        assert ("note: configs/.env still sets "
+                "TIGERHARNESS_AUTODRIVE_INTERVAL, "
+                "TIGERHARNESS_AUTODRIVE_AUTOSTART, "
+                "TIGERHARNESS_JOURNAL_SLACK_DRIVES; nothing reads them") in out
+        assert "TIGERHARNESS_AUTODRIVE_OLD" not in out
+        assert "600" not in out and "xoxb" not in out
+        assert "note: configs/workflow.yaml is left over" in out
+        assert "note: workflow/ holds 2 playbook(s)" in out
+        assert "note: journal/deferred/ holds 1 entry;" in out
+        assert (f"note: journal/.autodrive.json names pid {live.pid}, which "
+                f"is still running") in out
+        assert env.read_bytes() == before
+        assert (deferred / "20261201-ask").is_dir()
+
+    @pytest.mark.parametrize("state", [
+        None, "{half", '{"pid": null}', '{"pid": true}', '{"pid": -3}',
+        '["pid"]', '{"pid": 4343}'])
+    def test_an_autodrive_state_without_a_live_pid_is_quiet(
+        self, tmp_path: Path, sandbox_proc, state,
+    ):
+        from tigerharness.init import leftover_notes
+        team = tmp_path / "t"
+        (team / "journal").mkdir(parents=True)
+        sandbox_proc.other(pid=4343)
+        sandbox_proc.kill(4343)
+        if state is not None:
+            (team / "journal" / ".autodrive.json").write_text(state)
+        assert leftover_notes(team) == []
+
+    def test_an_unreadable_folder_is_no_note(self, tmp_path: Path,
+                                             monkeypatch):
+        from tigerharness import init as _init
+        (tmp_path / "workflow").mkdir()
+
+        def _denied(self, pattern):
+            raise PermissionError(13, "denied")
+
+        monkeypatch.setattr(Path, "glob", _denied)
+        assert _init._listing(tmp_path / "workflow", "*.md") == []
+
+    def test_deferred_entries_are_counted(self, tmp_path: Path):
+        from tigerharness.init import leftover_notes
+        deferred = tmp_path / "journal" / "deferred"
+        (deferred / "a").mkdir(parents=True)
+        (deferred / "b").mkdir()
+        assert leftover_notes(tmp_path) == [
+            "note: journal/deferred/ holds 2 entries; the inbox is retired "
+            "and no drive reads it. Make each a task (`tigerharness journal "
+            "new`), then delete it."]

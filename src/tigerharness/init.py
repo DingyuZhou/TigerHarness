@@ -76,6 +76,8 @@ log = logging.getLogger("tigerharness.init")
 # are ``<date> (<commit>): <subject>`` of the ship that produced the hash.
 _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
     "drive-journal": {
+        # 2026-12-08 (d0fba88, phase 4 C9): before the review fixes (python -m notify, unknown-owner busy, claim exits, timer-run memory tail)
+        "b15794bfa53896f799d3d1b67ecc85323b4aafd37925cd36a750126ec6cb6015",
         # 2026-12-08 (bb2fec8, phase 4 C7): one task per drive, before the C9 diet (no review or notify rule yet)
         "fd168e9f0a73fa8904fc1df0e6f86fc2748c5a09193c44e5cb53233582b08476",
         # 2026-12-08 (4620122, phase 4 C6): still taught the heartbeat, early_exit and the session cascade
@@ -198,6 +200,8 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "f9667640cda40128909f86f25f2d4d78b51c5986545c38bf337b25e1cc443d1d",
     },
     "slack-notify": {
+        # 2026-12-08 (ce7c31b): still taught python -m tigerharness.slack_bridge.notify and the Slack-inbox deferred_origin.json sidecar
+        "1d6e910cf773bc5d6506cd0ac2ced8429ab5b9a8c49ca79fc5b437eae4210173",
         # 2026-06 (prior ship): slack-notify before the vendor-neutral wording
         "bc182b0f0dc5e07f3e7fa3506b3b1658d63fbedfb4e5d69c2cb7e6ad97767a99",
         # 2026-08-11 (wrong-thread notify fix): miyagi: pre --task ship --
@@ -211,6 +215,8 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "cca9e089f6f7609654a4bc63cba75763b8ee49c03021c7edfd84f96ddb834795",
     },
     "tigerharness-basics": {
+        # 2026-12-08 (d0fba88, phase 4 C9): OPERATING.md "never created here", sb text, the old billing list
+        "f1796028510d8995fc1476801956b3a0212544726aa332ded5f9b7e9811fc588",
         # 2026-12-08 (4620122, phase 4 C6): before the C9 rewrite (no ask; --refresh did not cover OPERATING.md or AGENTS.md)
         "73807e9e0f88d59dce2ef48482abfe0562abc784310100f897d978ff991468f9",
         # 2026-12-08 (cb92c92, phase 4 C5): still taught --kind workflow and the compile verbs
@@ -264,6 +270,8 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "0e4a149557ccb0453f47e9cc4e4020d2a834e0a72084aab12faed82ee77ef63d",
     },
     "sweep-memory": {
+        # 2026-12-08 (c043ace, phase 4 C2): still said a drive-timer run reaches the idle-maintenance tail
+        "3e2c65cacce527906abad7526137c41face09c809274b56789fe7f5c42792c81",
         # 2026-09-13 (e8c4aae, shipped v0.6.0-v0.6.2): pre ADR 0014 -- still taught autodrive / the Slack rail
         "fed46d260479de281cc1c324ad98cb594943176064683f5a00de62481b2212cd",
         # 2026-09-13 (ccb4510): anzai: memory sweeps per lane -- pre review-pass wording
@@ -388,11 +396,11 @@ _RETIRED_SKILLS: dict[str, set[str]] = {
 # _PRIOR_SKILL_HASHES (so existing teams auto-refresh) and (ii) update the
 # entry here to the new hash.
 _CURRENT_SKILL_HASHES: dict[str, str] = {
-    "drive-journal": "b15794bfa53896f799d3d1b67ecc85323b4aafd37925cd36a750126ec6cb6015",
+    "drive-journal": "147a2ce0fa91162440fb392c80f4cdf6206483e0d853bf12243b35848191998d",
     "journal-new": "8a7c9e80bbb53ae6cdbe021a4391973e2db6f29785ec4eedb552c3b418b433fb",
-    "slack-notify": "1d6e910cf773bc5d6506cd0ac2ced8429ab5b9a8c49ca79fc5b437eae4210173",
-    "sweep-memory": "3e2c65cacce527906abad7526137c41face09c809274b56789fe7f5c42792c81",
-    "tigerharness-basics": "f1796028510d8995fc1476801956b3a0212544726aa332ded5f9b7e9811fc588",
+    "slack-notify": "70ba231943899b9b1f69df833fb915c5ba0c5afaee3126bf5bed78ae700ca7fb",
+    "sweep-memory": "e9e763d84eb2981848158bca02c7d85df7d3faece5dafe290fbb43c6931b97d6",
+    "tigerharness-basics": "56afbf521c572ae119eceede52147ad5ce524165e734e1181c02cd064f16f2f8",
 }
 
 
@@ -784,6 +792,8 @@ capabilities, not products. When a skill says:
 # it. Where the shipped text is gone but the marker (a few words, matched
 # however the lines are wrapped) is still there, the team reworded a
 # passage that is now wrong, and the refresh names it for a person to fix.
+# A marker is a phrase only the old passage says, never a bare topic word:
+# the team's own text may name the topic too.
 # When you change a passage of ``_AGENTS_MD`` that has shipped, add a row
 # here; the test that replays every row against the 0.6.2 render holds the
 # current template to it.
@@ -806,7 +816,9 @@ _AGENTS_MD_PASSAGES: tuple[tuple[str, str, str, str], ...] = (
         "  `step-done --driver <you>` refuse other-lane work (exit 3; `--any-lane`\n"
         "  overrides).\n",
         "  persona entry may override with its own `vendor:` / `model:`).\n",
-        "drive lane",
+        # The removed flag, not "drive lane": a team's own text may still
+        # say that, and would draw a false note on every refresh.
+        "`--any-lane`",
     ),
     (
         "the Slack-drives knob (removed in ADR 0014)",
@@ -822,7 +834,8 @@ _AGENTS_MD_PASSAGES: tuple[tuple[str, str, str, str], ...] = (
         "  these; autodrive is the Operator-sanctioned exception.\n",
         "  The team's drive timer (`tigerharness drive-timer`) runs the\n"
         "  `drive-journal` skill in one.\n",
-        "autodrive",
+        # Not "autodrive" alone: a team's own notes may mention it.
+        "autodrive is the Operator-sanctioned exception",
     ),
 )
 
@@ -995,6 +1008,13 @@ memories/*/.last-sweep-report.json
 # leading slash matters: it pins this to the ROOT journal/ only, so the
 # per-persona memories/*/journal/ stays tracked.
 /journal/
+# Machine-local drive state inside that journal, ignored on its own too, so
+# a team that tracks its journal (a `!/journal/` negation) still never
+# commits it: the drive timer's sent-note record, the billing-refusal
+# marker (it names this machine's unit), and the per-task lock files.
+/journal/.drive-timer.json
+/journal/.billing-refused
+/journal/.locks/
 # memories/*/archive/ and memories/*/journal/ are version-controlled (they
 # hold the memory summaries). .gitkeep files inside them ensure the empty
 # dirs are tracked.
@@ -2527,13 +2547,89 @@ def _maybe_install_drive_timer(
 def _refresh_drive_timer(team_dir: Path) -> drive_timer.Result | None:
     """``--refresh``: re-render the drive units this team already owns,
     keeping their settings and the claude and tigerharness they run (not
-    whichever this shell finds); never install new ones, and never start a
-    timer the Operator stopped. None when the team has no drive timer."""
+    whichever this shell finds); never install new ones, never start a
+    timer the Operator stopped, and never overwrite a unit edited by hand
+    (a note says how to take the new render). None when the team has no
+    drive timer."""
     from . import drive_timer
 
     if not drive_timer.owned_units(team_dir):
         return None
-    return drive_timer.install(team_dir, start=False)
+    return drive_timer.install(team_dir, start=False, refresh=True)
+
+
+#: ``configs/.env`` keys nothing reads since ADR 0014: the autodrive
+#: family (by prefix) and the Slack-drives switch.
+_RETIRED_ENV_PREFIX = "TIGERHARNESS_AUTODRIVE_"
+_RETIRED_ENV_KEYS = ("TIGERHARNESS_JOURNAL_SLACK_DRIVES",)
+_ENV_KEY_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
+
+
+def _autodrive_pid(path: Path) -> int | None:
+    """The pid ``journal/.autodrive.json`` names when that process still
+    runs (read from ``/proc``, never signalled), else None."""
+    from .journal import owner
+
+    try:
+        pid = json.loads(path.read_text(encoding="utf-8")).get("pid")
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return None
+    return pid if (owner.PROC_ROOT / str(pid)).is_dir() else None
+
+
+def _listing(folder: Path, pattern: str) -> list[Path]:
+    """*folder*'s entries matching *pattern*; none when it is missing or
+    cannot be read (a note is not worth failing a refresh over)."""
+    try:
+        return sorted(folder.glob(pattern)) if folder.is_dir() else []
+    except OSError:
+        return []
+
+
+def leftover_notes(team_dir: Path) -> list[str]:
+    """One line per leftover of the features ADR 0014 removed, for
+    ``init --refresh`` to print. Nothing is read from a value or changed:
+    ``.env`` keys are named, never shown."""
+    notes: list[str] = []
+    try:
+        env_lines = (team_dir / "configs" / ".env").read_text(
+            encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        env_lines = []
+    keys = [m.group(1) for m in map(_ENV_KEY_RE.match, env_lines) if m]
+    retired = list(dict.fromkeys(
+        k for k in keys
+        if k.startswith(_RETIRED_ENV_PREFIX) or k in _RETIRED_ENV_KEYS))
+    if retired:
+        notes.append(f"note: configs/.env still sets {', '.join(retired)}; "
+                     f"nothing reads them since the drive timer replaced "
+                     f"autodrive. Delete those lines.")
+    if (team_dir / "configs" / "workflow.yaml").is_file():
+        notes.append("note: configs/workflow.yaml is left over; workflow "
+                     "tasks are retired and nothing reads it. Delete it "
+                     "when you no longer need it.")
+    playbooks = _listing(team_dir / "workflow", "*.md")
+    if playbooks:
+        notes.append(f"note: workflow/ holds {len(playbooks)} playbook(s) "
+                     f"nothing reads any more (workflow tasks are retired). "
+                     f"Turn any you still use into a task brief, then "
+                     f"delete them.")
+    entries = _listing(team_dir / "journal" / "deferred", "*")
+    if entries:
+        notes.append(f"note: journal/deferred/ holds {len(entries)} "
+                     f"entr{'y' if len(entries) == 1 else 'ies'}; the inbox "
+                     f"is retired and no drive reads it. Make each a task "
+                     f"(`tigerharness journal new`), then delete it.")
+    pid = _autodrive_pid(team_dir / "journal" / ".autodrive.json")
+    if pid is not None:
+        notes.append(f"note: journal/.autodrive.json names pid {pid}, which "
+                     f"is still running: the old autodrive daemon may still "
+                     f"drive this journal. Stop it with the old version "
+                     f"(`tigerharness autodrive stop`) before the drive "
+                     f"timer runs.")
+    return notes
 
 
 def _format_path(p: Path, base: Path) -> str:
@@ -2751,11 +2847,16 @@ def main(argv: list[str] | None = None) -> int:
         guard_path = _format_path(team_dir / HARD_LIMITS_HOOK, search_root)
         settings_note = _hard_limits_settings_note(team_dir)
         timer = _refresh_drive_timer(team_dir)
-        timer_quiet = timer is None or (timer.ok and not timer.changed)
+        timer_quiet = timer is None or (timer.ok and not timer.changed
+                                        and not timer.messages)
+        # R-11: a refresh that could not re-render the units is a failure.
+        refresh_rc = 0 if timer is None or timer.ok else 1
         if not timer_quiet:
-            print("Drive timer:" if timer.ok else "Drive timer (warning):")
+            print("Drive timer:" if timer.ok else "Drive timer (failed):")
             for line in timer.messages:
                 print(f"  {line}")
+        for note in leftover_notes(team_dir):
+            print(note)
         if (not sync.changed and not gi.changed and link is None
                 and operating not in ("created", "updated")
                 and not agents.replaced
@@ -2780,7 +2881,7 @@ def main(argv: list[str] | None = None) -> int:
             print(msg)
             _print_contract_notes(team_dir, search_root, operating, agents)
             _print_guard_notes(guard, guard_path, settings_note)
-            return 0
+            return refresh_rc
         if guard == "created":
             print(f"Installed the hard-limits guard: {guard_path}")
         elif guard == "updated":
@@ -2842,7 +2943,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  {label}")
         _print_contract_notes(team_dir, search_root, operating, agents)
         _print_guard_notes(guard, guard_path, settings_note)
-        return 0
+        return refresh_rc
 
     search_root = Path(args.dir).resolve()
 

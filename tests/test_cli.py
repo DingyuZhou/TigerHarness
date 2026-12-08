@@ -86,3 +86,28 @@ def test_autodrive_is_gone(capsys):
     assert main(["ad", "status"]) == 2
     main(["--help"])
     assert "autodrive" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("argv", [
+    ["notify", "text", "hello", "--task", "t1"],
+    ["notify", "file", "--file", "/tmp/x.png", "--comment", "c"],
+])
+def test_notify_dispatches_to_the_notify_cli(argv):
+    """R-1: `tigerharness notify` is the spelling the skills teach; it is
+    the notify module's own main with the same arguments."""
+    with patch("tigerharness.slack_bridge.notify.main",
+               return_value=0) as notify_main:
+        assert main(argv) == 0
+    notify_main.assert_called_once_with(argv[1:])
+
+
+def test_notify_usage_names_the_cli(capsys):
+    with pytest.raises(SystemExit):
+        main(["notify"])
+    assert "usage: tigerharness notify" in capsys.readouterr().err
+    assert "notify  " in _help_text(capsys)
+
+
+def _help_text(capsys) -> str:
+    main(["--help"])
+    return capsys.readouterr().out

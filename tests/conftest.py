@@ -248,9 +248,11 @@ EXEMPT_ENV_VARS = {
         "diagnostic label in a where= default, not a read",
     # Retired with the Slack rail (ADR 0014). It survives only as text:
     # the shipped AGENTS.md passage ``init --refresh`` looks for and
-    # replaces (``init._AGENTS_MD_PASSAGES``). Nothing reads it.
+    # replaces (``init._AGENTS_MD_PASSAGES``), and the leftover ``.env``
+    # key that refresh names (``init.leftover_notes``, reading the file,
+    # never os.environ). Nothing reads its value.
     "TIGERHARNESS_JOURNAL_SLACK_DRIVES":
-        "quoted in a retired AGENTS.md passage init.py replaces, never read",
+        "matched as text (AGENTS.md passage, leftover .env key), never read",
 }
 
 #: Literals that match the env-var *shape* but are not environment variables.
@@ -325,6 +327,11 @@ def sandbox_systemd_user(
     writes a unit (its preflight). The default runner becomes one that
     succeeds without running anything, so a test's fake binary is never
     executed; tests of the preflight pass ``probe=``.
+
+    ``install`` also refuses when the team's hard-limits hook program
+    (``python3``) is not on the unit's PATH, which is derived from this
+    process's PATH. Whether that finds one depends on the host, so the
+    check finds nothing missing here; its tests call the real one.
     """
     import subprocess
 
@@ -355,6 +362,8 @@ def sandbox_systemd_user(
         drive_timer, "_probe",
         lambda argv: subprocess.CompletedProcess(argv, 0, "", ""),
     )
+    monkeypatch.setattr(drive_timer, "_guard_programs_missing",
+                        lambda team_dir, path_env: [])
     return calls
 
 

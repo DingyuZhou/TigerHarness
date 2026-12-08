@@ -1,6 +1,6 @@
 ---
 name: sweep-memory
-description: Keep the whole team's tiger-memory fresh. Runs at every sweep trigger -- the first Slack message of a new thread (the bridge's Slack-bootstrap flow), persona-session bootstrap, a drive's idle-maintenance tail, or an explicit "sweep memory" / "refresh team memory" / "rebuild memories" ask. Claims a team-wide sweep under the split gate (the calling persona's un-swept transcripts -- completed ones, or a still-active session past the active-slice threshold -- bypass the staleness floor; every other persona keeps it), then extracts each target persona's new transcripts into their three bounded memory stores via constrained helper sessions (sub-agents) -- never an inline headless CLI (`claude -p` / `codex exec`). A cheap no-op when nothing is pending, so firing on every trigger is safe.
+description: Keep the whole team's tiger-memory fresh. Runs at every sweep trigger -- the first Slack message of a new thread (the bridge's Slack-bootstrap flow), persona-session bootstrap, the idle-maintenance tail of a drive someone asked for, or an explicit "sweep memory" / "refresh team memory" / "rebuild memories" ask. Claims a team-wide sweep under the split gate (the calling persona's un-swept transcripts -- completed ones, or a still-active session past the active-slice threshold -- bypass the staleness floor; every other persona keeps it), then extracts each target persona's new transcripts into their three bounded memory stores via constrained helper sessions (sub-agents) -- never an inline headless CLI (`claude -p` / `codex exec`). A cheap no-op when nothing is pending, so firing on every trigger is safe.
 ---
 
 # sweep-memory
@@ -39,9 +39,11 @@ differs per trigger is only the UX:
   notify needed (the terminal shows the work); split-mode is optional
   when requested work is waiting.
 - **A drive's idle-maintenance tail** (the `drive-journal` skill): when
-  a drive -- including a drive-timer run -- ends with nothing actionable
-  and nothing busy, it invokes this skill before stopping. No notify;
-  sequential processing is fine.
+  a drive someone asked for ends with nothing actionable and nothing
+  busy, it invokes this skill before stopping. No notify; sequential
+  processing is fine. A drive-timer run never gets here (the timer
+  starts a drive only when work is due), so there is no unattended
+  sweep until tiger-memory retires.
 - **An explicit ask** -- "sweep memory", "refresh team memory",
   "rebuild memories". The split gate still applies by default; a forced
   full-team sweep regardless of the floor is a separate, explicit ask.
@@ -121,8 +123,8 @@ For the Slack trigger only, the in-thread UX is part of the contract:
   `codex exec`): a shelled-out model
   process runs outside the session's supervision and context
   management -- no isolation guarantee, no oversight, no resumability.
-- Only an *agent session* (interactive, or an agentic drive such as a
-  drive-timer run) can spawn a helper session. A plain daemon
+- Only an *agent session* (interactive, or an agentic drive) can spawn
+  a helper session. A plain daemon
   process (e.g. the slack-bridge itself) cannot -- which is why every
   trigger routes the sweep INTO a session: the bridge injects the
   bootstrap instruction into the persona session's first turn rather

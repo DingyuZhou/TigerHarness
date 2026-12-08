@@ -19,10 +19,12 @@ Run journal commands from the team root, where the journal is `journal/`.
 
 `tigerharness journal sweep` archives done tasks and sorts each
 `in_progress` task into **idle** (released with work left: resume it),
-**busy** (the session that claimed it still runs: leave it) or
-**crashed** (that session is gone: resume it). If nothing is idle,
-crashed or pending, stop; when the queue is empty, run the
-idle-maintenance tail below first.
+**busy** (the session that claimed it still runs, or its liveness cannot
+be checked: leave it) or **crashed** (that session is gone: resume it).
+Nothing takes a busy task over; when one holds pending work back for six
+hours, `journal due` reports it and a person runs `journal release <id>`.
+If nothing is idle, crashed or pending, stop; when the queue is empty,
+run the idle-maintenance tail below first.
 
 ## 2. Pick one task
 
@@ -48,11 +50,14 @@ and makes the task busy to every other drive. `--driver` is the persona
 this session runs as (the team's `default_persona` when nobody named
 one); it records who drove. Claiming a task you already hold is a no-op.
 
-- Exit 1: another session won it (sweep and pick again, or stop), or the
-  claim cap moved it to `blocked` (report that).
-- Exit 2: inside the drive timer, this session would bill the API instead
-  of the subscription. Stop and report it; the setup is the Operator's to
-  fix.
+- Exit 1: another session won it (sweep and pick again, or stop), the
+  claim cap moved it to `blocked` (report that), or this session cannot
+  be identified as an owner (report that; nothing was claimed).
+- Exit 2: `--driver` names no roster persona; or, inside the drive timer,
+  this session would bill the API instead of the subscription. That
+  refusal also leaves `journal/.billing-refused`, which stops the timer's
+  next drives and tells the Operator. Stop and report it; the setup is the
+  Operator's to fix.
 
 Then read `<journal>/OPERATING.md`, the task's `task.md`, `next_action` in
 `status.json`, the tail of `progress.md`, and any `**Answer:**` in
@@ -110,7 +115,7 @@ When nobody is watching (the drive timer, or a session left to run on its
 own), tell the Operator the task is done, blocked or needs input, through
 the `slack-notify` skill:
 
-    python -m tigerharness.slack_bridge.notify text \
+    tigerharness notify text \
         "<task-id>: <outcome>. <what you need, if anything>" --task <id>
 
 `--task` threads it under the task's Slack origin thread when one is
@@ -121,6 +126,11 @@ Then say what happened in a line or two and end the turn, without
 sweeping again.
 
 ## Idle-maintenance tail (queue empty)
+
+Only a drive someone asked for gets here: the drive timer starts a drive
+only when `journal due` finds work, so an unattended run never sees an
+empty queue and never sweeps memory. Until tiger-memory retires, memory
+is swept only from sessions a person starts.
 
 When step 1 found nothing actionable and nothing busy, run two cheap,
 self-gating chores before stopping, and skip both when anything is busy:
