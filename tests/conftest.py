@@ -331,3 +331,41 @@ def scrub_bridge_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Autouse: scrub the Slack + autodrive env families before every test
     (a no-op in a clean env)."""
     scrub_env(monkeypatch)
+
+
+
+@pytest.fixture(autouse=True)
+def sandbox_systemd_user(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory,
+) -> list[list[str]]:
+    """Autouse: the suite never writes a real unit or runs real ``systemctl``.
+
+    ``tigerharness.remote_control`` writes units under
+    ``~/.config/systemd/user`` and runs ``systemctl --user``, and ``init``
+    calls it for every new team. Here the implicit unit directory becomes a
+    per-test temp dir (an explicit ``home=`` still wins, which is how the
+    dismiss tests point it at their own fake home), and the implicit
+    ``systemctl`` becomes a recorder that succeeds without running
+    anything. The returned list holds each recorded argv. Tests that check
+    the calls themselves pass ``runner=`` and ``unit_dir=`` explicitly.
+    """
+    import subprocess
+
+    from tigerharness import remote_control
+
+    calls: list[list[str]] = []
+    sandbox = tmp_path_factory.mktemp("systemd-user")
+    real_unit_dir = remote_control.default_unit_dir
+
+    def _unit_dir(home=None):
+        return real_unit_dir(home) if home is not None else sandbox
+
+    def _record(args: list[str]) -> "subprocess.CompletedProcess[str]":
+        calls.append(list(args))
+        return subprocess.CompletedProcess(
+            ["systemctl", "--user", *args], 0, "", ""
+        )
+
+    monkeypatch.setattr(remote_control, "default_unit_dir", _unit_dir)
+    monkeypatch.setattr(remote_control, "_systemctl", _record)
+    return calls

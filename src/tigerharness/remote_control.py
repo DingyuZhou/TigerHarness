@@ -1,0 +1,398 @@
+"""An always-on Claude Code Remote Control server per team (ADR 0014).
+
+``claude remote-control`` serves one folder to the claude.ai and Claude
+mobile apps: the Operator opens a session on the phone and it runs on
+this machine, in the team root, with the team's own settings. This
+module installs it as a systemd *user* unit so it starts at boot (with
+``loginctl enable-linger``) and comes back whenever it exits. The server
+quits on its own after about ten minutes offline, and nothing in Claude
+Code can change that, so ``Restart=always`` is what keeps it up.
+
+One unit per team, named ``claude-rc-<team>.service``. Ownership is
+decided by content, never by name: a unit belongs to a team when its
+``WorkingDirectory=`` resolves to that team root. That is what
+:func:`owned_units` checks, and what ``tigerharness dismiss`` uses (the
+cross-root rule from the 2026-06-12 bridge incident).
+
+Choices baked into the unit, all verified on 2026-12-07/08 with Claude
+Code v2.1.300:
+
+- ``--spawn=same-dir``: every phone session works in the live team root.
+  ``worktree`` would split ``journal/`` and memory across copies.
+- ``--no-create-session-in-dir``: without it, every restart pre-creates
+  an empty session in the app's list.
+- ``--remote-control-session-name-prefix <team>``: sessions are listed
+  as ``<team>-...`` instead of ``<hostname>-...``.
+- An explicit ``PATH``: a systemd user unit gets only ``/usr/bin:/bin``,
+  which hides ``claude``, ``git``, ``uv`` and friends from the sessions.
+
+Linux only. The server needs the normal claude.ai login on this machine
+(API keys and ``CLAUDE_CODE_OAUTH_TOKEN`` cannot start Remote Control).
+"""
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import re
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+log = logging.getLogger("tigerharness.remote_control")
+
+UNIT_PREFIX = "claude-rc-"
+_WORKDIR_LINE_RE = re.compile(r"^WorkingDirectory\s*=\s*(.+?)\s*$")
+_SYSTEMCTL_TIMEOUT_S = 60.0
+
+Runner = Callable[[list[str]], "subprocess.CompletedProcess[str]"]
+
+
+def _is_linux() -> bool:
+    return sys.platform.startswith("linux")
+
+
+def _systemctl(  # pragma: no cover - replaced by a refusal in the suite
+    args: list[str],
+) -> "subprocess.CompletedProcess[str]":
+    """Run ``systemctl --user <args>``. The suite replaces this with a
+    refusal (``tests/conftest.py``), so a test can never touch the real
+    user manager; tests that exercise the calls pass ``runner=``."""
+    return subprocess.run(
+        ["systemctl", "--user", *args],
+        check=False, capture_output=True, text=True,
+        timeout=_SYSTEMCTL_TIMEOUT_S,
+    )
+
+
+def default_unit_dir(home: Path | None = None) -> Path:
+    return (home or Path.home()) / ".config" / "systemd" / "user"
+
+
+def unit_slug(team_dir: Path) -> str:
+    """Lower-case, unit-safe form of the team folder's name."""
+    slug = re.sub(r"[^a-z0-9_.-]+", "-", team_dir.name.lower()).strip("-.")
+    return slug or "team"
+
+
+def unit_name(team_dir: Path) -> str:
+    return f"{UNIT_PREFIX}{unit_slug(team_dir)}.service"
+
+
+def find_claude(
+    *, home: Path | None = None,
+    which: Callable[[str], str | None] = shutil.which,
+) -> Path | None:
+    """The ``claude`` the unit should run.
+
+    The native installer's ``~/.local/bin/claude`` comes first: it is a
+    symlink the installer moves on every update, so the unit keeps
+    running the current version. It is deliberately *not* resolved.
+    Otherwise the first ``claude`` on ``PATH``.
+    """
+    native = (home or Path.home()) / ".local" / "bin" / "claude"
+    if native.exists() and os.access(native, os.X_OK):
+        return native
+    found = which("claude")
+    return Path(found) if found else None
+
+
+def service_path(current_path: str, claude_bin: Path) -> str:
+    """The ``PATH`` to bake into the unit.
+
+    ``claude``'s own directory first, then the caller's ``PATH`` minus
+    entries that would go stale or surprise a session: relative entries,
+    ``/nix/store/...`` paths (garbage-collected on NixOS) and virtualenv
+    ``bin`` directories (they would shadow the system ``python``).
+    ``/usr/bin`` and ``/bin`` close the list so it is never empty.
+    """
+    entries = [str(claude_bin.parent)]
+    for entry in current_path.split(os.pathsep):
+        if (
+            not entry
+            or not os.path.isabs(entry)
+            or entry.startswith("/nix/store/")
+            or "/.venv/" in entry + "/"
+        ):
+            continue
+        entries.append(entry.rstrip("/") or "/")
+    entries += ["/usr/bin", "/bin"]
+    seen: set[str] = set()
+    out: list[str] = []
+    for entry in entries:
+        if entry not in seen:
+            seen.add(entry)
+            out.append(entry)
+    return os.pathsep.join(out)
+
+
+def render_unit(
+    *, team_dir: Path, claude_bin: Path, path_env: str,
+) -> str:
+    """The unit text, with every path absolute so ``cat`` reads cleanly."""
+    slug = unit_slug(team_dir)
+    name = unit_name(team_dir).removesuffix(".service")
+    # systemd splits ExecStart on whitespace and honours double quotes.
+    exe = f'"{claude_bin}"' if " " in str(claude_bin) else str(claude_bin)
+    return f"""\
+[Unit]
+Description=Claude Code Remote Control server for team {team_dir.name} ({team_dir})
+After=network-online.target
+Wants=network-online.target
+# Never stop retrying: the server exits after ~10 minutes offline by
+# design, and a long outage must not leave it dead once the network is back.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory={team_dir}
+Environment="PATH={path_env}"
+# same-dir: phone sessions work in the live team root (never worktree,
+# which splits journal/ and memory across copies). No pre-created session,
+# so a restart does not add an empty session to the app's list.
+ExecStart={exe} remote-control --spawn=same-dir --no-create-session-in-dir --remote-control-session-name-prefix {slug}
+Restart=always
+# Back off from 10 s to 5 min while it keeps failing (an untrusted folder,
+# a logged-out machine), so a fixed cause is picked up without log spam.
+# systemd < 254 ignores the two Steps keys and retries every 10 s.
+RestartSec=10
+RestartSteps=6
+RestartMaxDelaySec=300
+# Logs: journalctl --user -u {name}
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target
+"""
+
+
+def read_working_directory(unit_path: Path) -> Path | None:
+    """The unit's ``WorkingDirectory=``, resolved, or None."""
+    try:
+        text = unit_path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        m = _WORKDIR_LINE_RE.match(line.strip())
+        if m:
+            value = m.group(1).strip().strip('"')
+            return Path(value).expanduser().resolve()
+    return None
+
+
+def owned_units(team_dir: Path, unit_dir: Path) -> list[Path]:
+    """Every ``claude-rc-*.service`` whose WorkingDirectory is *team_dir*."""
+    team = team_dir.resolve()
+    return [
+        p for p in sorted(unit_dir.glob(f"{UNIT_PREFIX}*.service"))
+        if read_working_directory(p) == team
+    ]
+
+
+@dataclass
+class Result:
+    """What :func:`install` or :func:`remove` did, for the CLI to report."""
+    ok: bool
+    unit_path: Path | None = None
+    changed: bool = False
+    messages: list[str] = field(default_factory=list)
+
+
+def _run(runner: Runner, args: list[str], result: Result) -> bool:
+    proc = runner(args)
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()
+        result.messages.append(
+            f"systemctl --user {' '.join(args)} failed "
+            f"(exit {proc.returncode}){': ' + detail if detail else ''}"
+        )
+        result.ok = False
+        return False
+    return True
+
+
+def _is_team_root(team_dir: Path) -> bool:
+    return (team_dir / "configs" / "personas.yaml").is_file()
+
+
+def install(
+    team_dir: Path,
+    *,
+    claude_bin: Path | None = None,
+    path_env: str | None = None,
+    unit_dir: Path | None = None,
+    runner: Runner | None = None,
+    force: bool = False,
+    linger_dir: Path = Path("/var/lib/systemd/linger"),
+    user: str | None = None,
+) -> Result:
+    """Write, enable and start the team's unit. Idempotent.
+
+    An unchanged unit that is already installed is left running, so live
+    phone sessions are not cut. A changed unit is restarted; the
+    restarted server restores its sessions (within about four hours).
+    """
+    team_dir = team_dir.resolve()
+    runner = runner or _systemctl
+    unit_dir = unit_dir or default_unit_dir()
+    result = Result(ok=True)
+    if not _is_linux():
+        result.ok = False
+        result.messages.append(
+            f"Remote Control units are systemd user units (Linux); this is "
+            f"{sys.platform!r}. Run `claude remote-control --spawn=same-dir` "
+            f"in {team_dir} under your own service manager instead."
+        )
+        return result
+    if not _is_team_root(team_dir):
+        result.ok = False
+        result.messages.append(
+            f"{team_dir} is not a team root (no configs/personas.yaml)."
+        )
+        return result
+    claude_bin = claude_bin or find_claude()
+    if claude_bin is None:
+        result.ok = False
+        result.messages.append(
+            "claude not found (looked in ~/.local/bin and on PATH). "
+            "Install Claude Code, or pass --claude PATH."
+        )
+        return result
+    if path_env is None:
+        path_env = service_path(os.environ.get("PATH", ""), claude_bin)
+
+    target = unit_dir / unit_name(team_dir)
+    result.unit_path = target
+    if target.exists():
+        current_owner = read_working_directory(target)
+        if current_owner != team_dir and not force:
+            result.ok = False
+            result.messages.append(
+                f"{target.name} already serves {current_owner}, not "
+                f"{team_dir}. Two teams share a folder name; rename one, "
+                f"or pass --force to repoint this unit."
+            )
+            return result
+    text = render_unit(team_dir=team_dir, claude_bin=claude_bin,
+                       path_env=path_env)
+    previous = target.read_text(encoding="utf-8") if target.exists() else None
+    result.changed = previous != text
+    if result.changed:
+        unit_dir.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(target.name + ".tmp")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, target)
+        result.messages.append(f"wrote {target}")
+    name = target.name
+    if not _run(runner, ["daemon-reload"], result):
+        return result
+    if not _run(runner, ["enable", name], result):
+        return result
+    verb = "restart" if result.changed and previous is not None else "start"
+    if not _run(runner, [verb, name], result):
+        return result
+    result.messages.append(
+        f"{name} enabled and {'restarted' if verb == 'restart' else 'running'}"
+    )
+    user = user or os.environ.get("USER") or Path.home().name
+    if not (linger_dir / user).exists():
+        result.messages.append(
+            f"note: linger is off for {user}, so the server runs only while "
+            f"you are logged in. `sudo loginctl enable-linger {user}` starts "
+            f"it at boot."
+        )
+    return result
+
+
+def remove(
+    team_dir: Path,
+    *,
+    unit_dir: Path | None = None,
+    runner: Runner | None = None,
+) -> Result:
+    """Stop, disable and delete every unit this team owns (by content)."""
+    team_dir = team_dir.resolve()
+    runner = runner or _systemctl
+    unit_dir = unit_dir or default_unit_dir()
+    result = Result(ok=True)
+    units = owned_units(team_dir, unit_dir)
+    if not units:
+        result.messages.append(f"no Remote Control unit serves {team_dir}")
+        return result
+    for unit in units:
+        # stop/disable failures (unit never enabled, manager hiccup) must
+        # not keep the file around: report them and carry on.
+        _run(runner, ["stop", unit.name], result)
+        _run(runner, ["disable", unit.name], result)
+        unit.unlink(missing_ok=True)
+        result.changed = True
+        result.messages.append(f"removed {unit}")
+    _run(runner, ["daemon-reload"], result)
+    return result
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="tigerharness remote-control",
+        description=(
+            "Run an always-on Claude Code Remote Control server for a team "
+            "as a systemd user unit, so the Operator can open sessions in "
+            "the team root from the Claude app (ADR 0014)."
+        ),
+    )
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    for name, help_text in (
+        ("install", "write, enable and start the team's unit (idempotent)"),
+        ("show", "print the unit install would write, change nothing"),
+        ("remove", "stop, disable and delete the team's unit"),
+    ):
+        p = sub.add_parser(name, help=help_text)
+        p.add_argument("--team-dir", default=".", type=Path,
+                       help="the team root (default: current directory)")
+        if name != "remove":
+            p.add_argument("--claude", default=None, type=Path,
+                           help="the claude binary (default: "
+                                "~/.local/bin/claude, else PATH)")
+        if name == "install":
+            p.add_argument("--force", action="store_true",
+                           help="repoint a same-named unit that serves "
+                                "another folder")
+    args = parser.parse_args(argv)
+    team_dir = args.team_dir.resolve()
+
+    if args.cmd == "show":
+        claude_bin = args.claude or find_claude()
+        if claude_bin is None:
+            print("error: claude not found; pass --claude PATH",
+                  file=sys.stderr)
+            return 1
+        print(render_unit(
+            team_dir=team_dir, claude_bin=claude_bin,
+            path_env=service_path(os.environ.get("PATH", ""), claude_bin),
+        ), end="")
+        print(f"# would be saved as {default_unit_dir() / unit_name(team_dir)}",
+              file=sys.stderr)
+        return 0
+
+    if args.cmd == "install":
+        result = install(team_dir, claude_bin=args.claude, force=args.force)
+    else:
+        result = remove(team_dir)
+    stream = sys.stdout if result.ok else sys.stderr
+    for line in result.messages:
+        print(line, file=stream)
+    if args.cmd == "install" and result.ok:
+        print(
+            "Open the Claude app -> Code, and pick this machine to start a "
+            "session in the team folder. A brand-new folder may need one "
+            f"`claude` run in {team_dir} first, to accept the trust prompt.",
+        )
+    return 0 if result.ok else 1
+
+
+if __name__ == "__main__":  # pragma: no cover
+    sys.exit(main())

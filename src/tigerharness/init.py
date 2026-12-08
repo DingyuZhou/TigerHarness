@@ -2130,6 +2130,50 @@ def _auto_init_tiger_memory(mem_cfg: Path) -> None:
 # CLI entry point
 # ---------------------------------------------------------------------------
 
+def _maybe_install_remote_control(
+    team_dir: Path, args: argparse.Namespace,
+) -> None:
+    """Install a new team's Remote Control unit unless declined.
+
+    An explicit flag wins; ``--yes`` means install; otherwise ask, with
+    yes as the default. A failure is reported and never fails ``init``:
+    the team exists either way, and ``tigerharness remote-control
+    install`` can be re-run.
+    """
+    from . import remote_control
+
+    wanted = args.remote_control
+    if wanted is None:
+        if args.yes:
+            wanted = True
+        else:
+            try:
+                wanted = _prompt_yes_no(
+                    "\nRun an always-on Remote Control server for this team "
+                    "(open sessions here from the Claude app)?",
+                    default=True,
+                )
+            except (EOFError, KeyboardInterrupt):
+                wanted = False
+    if not wanted:
+        print(
+            "\nRemote Control skipped -- add it later with "
+            f"`{_command_prefix()}tigerharness remote-control install "
+            f"--team-dir {shlex.quote(str(team_dir))}`."
+        )
+        return
+    result = remote_control.install(team_dir)
+    print()
+    for line in result.messages:
+        print(("  " if result.ok else "  warning: ") + line)
+    if not result.ok:
+        print(
+            "  The team was created; re-run "
+            f"`{_command_prefix()}tigerharness remote-control install "
+            f"--team-dir {shlex.quote(str(team_dir))}` once that is fixed."
+        )
+
+
 def _format_path(p: Path, base: Path) -> str:
     """Format *p* relative to *base* when possible, else as-is."""
     try:
@@ -2258,6 +2302,18 @@ def main(argv: list[str] | None = None) -> int:
         help="A NEW team's default model id for its vendor (blank = the "
              "vendor CLI's own default). Skips the prompt. Written to "
              "configs/personas.yaml as `default_model`.",
+    )
+    rc_group = parser.add_mutually_exclusive_group()
+    rc_group.add_argument(
+        "--remote-control", dest="remote_control", action="store_true",
+        default=None,
+        help="For a NEW team: install its always-on Remote Control server "
+             "(a systemd user unit, Linux) without asking. This is the "
+             "default with --yes.",
+    )
+    rc_group.add_argument(
+        "--no-remote-control", dest="remote_control", action="store_false",
+        help="For a NEW team: skip the Remote Control server.",
     )
     parser.add_argument(
         "--refresh",
@@ -2421,6 +2477,13 @@ def main(argv: list[str] | None = None) -> int:
     print(f"\nCreated {len(created)} item(s) under {_format_path(team_dir, search_root)}/:")
     for p in created:
         print(f"  {_format_path(p, search_root)}")
+
+    # A NEW team gets its always-on Remote Control server (ADR 0014), so
+    # the Operator can open sessions in it from the phone right away.
+    # (The charter is the "this run created the team" signal, as below;
+    # personas.yaml is also rewritten when a persona joins a team.)
+    if (team_dir / "charter" / "README.md") in created:
+        _maybe_install_remote_control(team_dir, args)
 
     # Interactive prompt for Slack user IDs when we just generated a
     # multi-bridge fragment. Skip in --yes mode (scripted callers) and

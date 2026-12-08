@@ -674,6 +674,35 @@ def build_team_plan(
                     f"hand."
                 )
 
+    # The team's Remote Control server (ADR 0014). Ownership is by
+    # content -- the unit's WorkingDirectory is this team root -- so a
+    # same-named unit serving another root is never touched.
+    from .remote_control import default_unit_dir, owned_units
+    rc_units = owned_units(team_dir, default_unit_dir(home))
+    for unit_path in rc_units:
+        service_actions.extend([
+            ServiceAction(
+                "stop_disable_unit",
+                unit_path.name,
+                f"stop & disable {unit_path.name} (Remote Control server)",
+            ),
+            ServiceAction(
+                "remove_unit_file",
+                str(unit_path),
+                f"remove unit file {unit_path}",
+            ),
+        ])
+    if rc_units:
+        # One reload, after every unit file is gone.
+        service_actions[:] = [
+            a for a in service_actions if a.kind != "daemon_reload"
+        ]
+        service_actions.append(ServiceAction(
+            "daemon_reload",
+            "",
+            "run `systemctl --user daemon-reload`",
+        ))
+
     # The global/XDG journal root is shared across teams -- never
     # auto-delete it on a team dismissal; remind so the operator can
     # prune team-specific tasks by hand if any landed there.

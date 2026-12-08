@@ -4,6 +4,7 @@ Dispatches to sub-package CLIs:
     tigerharness slack-bridge <subcommand>
     tigerharness tiger-memory <subcommand>
     tigerharness journal <subcommand>
+    tigerharness remote-control <subcommand>
 """
 
 from __future__ import annotations
@@ -35,6 +36,9 @@ def main(argv: list[str] | None = None) -> int:
     elif cmd in ("journal", "j"):
         from .journal.cli import main as journal_main
         return journal_main(rest)
+    elif cmd in ("remote-control", "remote_control", "rc"):
+        from .remote_control import main as rc_main
+        return rc_main(rest)
     elif cmd in ("autodrive", "ad"):
         from .autodrive.cli import main as autodrive_main
         return autodrive_main(rest)
@@ -69,6 +73,7 @@ def _usage() -> None:
     print("  slack-bridge (sb)  Slack notify CLI")
     print("  journal (j)        File-based subscription backend (Phase 1)")
     print("  autodrive (ad)     Periodically drive the journal (agent SDK)")
+    print("  remote-control (rc) Always-on Remote Control server per team")
     print()
     print("Usage: tigerharness <sub-command> [args...]")
 

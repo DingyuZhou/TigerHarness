@@ -2606,6 +2606,7 @@ class TestMainPromptsForUserIds:
         # Bypass tiger-memory init subprocess; we said no memory anyway.
         with patch("tigerharness.init.subprocess.run"):
             rc = main([
+                "--no-remote-control",
                 "--dir", str(tmp_path),
                 "--persona", "ayako",
                 "--team", "shohoku",
@@ -2627,6 +2628,7 @@ class TestMainPromptsForUserIds:
         monkeypatch.setattr(builtins, "input", lambda _: next(responses))
         with patch("tigerharness.init.subprocess.run"):
             rc = main([
+                "--no-remote-control",
                 "--dir", str(tmp_path),
                 "--persona", "ayako",
                 "--team", "shohoku",
@@ -2679,6 +2681,7 @@ class TestMultiTeamEnvTemplate:
         monkeypatch.setattr(builtins, "input", lambda _: next(responses))
         with patch("tigerharness.init.subprocess.run"):
             rc = main([
+                "--no-remote-control",
                 "--dir", str(tmp_path),
                 "--persona", "ayako",
                 "--team", "shohoku",
@@ -2906,6 +2909,7 @@ class TestSlackOptionalAndInitExtras:
         ])
         monkeypatch.setattr(builtins, "input", lambda _: next(responses))
         rc = main([
+            "--no-remote-control",
             "--dir", str(tmp_path),
             "--persona", "chief", "--team", "tigers",
             "--no-multi-team",
@@ -3024,6 +3028,7 @@ class TestSpacedNames:
             init_mod, "_prompt_text", lambda *a, **k: "Chuan Ying"
         )
         rc = main([
+            "--no-remote-control",
             "--dir", str(tmp_path),
             "--team", "tigers",
             "--no-memory", "--no-slack", "--no-multi-team",
