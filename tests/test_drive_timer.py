@@ -385,7 +385,8 @@ def test_render_path() -> None:
     # The watcher creates nothing: MakeDirectory= rebuilt a team folder that
     # was moved or deleted, and a start condition on the team left the
     # watcher off after the folder came back. systemd watches a missing
-    # folder through its parents instead, and install makes active/.
+    # folder through its parents instead, and counts its appearing as a
+    # change.
     assert not [s for s in lines if s.startswith(("MakeDirectory", "Condition"))]
     # No [Install]: the timer's Wants= starts it, so nothing enables it.
     assert "[Install]" not in text and "WantedBy" not in text

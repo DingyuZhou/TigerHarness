@@ -782,7 +782,7 @@ def install(
     result = Result(ok=True)
     if not rc._is_linux():
         return result.fail(
-            f"the drive timer is a pair of systemd user units (Linux); this "
+            f"the drive timer is three systemd user units (Linux); this "
             f"is {sys.platform!r}."
         )
     if runner is None:
