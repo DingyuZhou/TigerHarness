@@ -418,6 +418,22 @@ class TestNewTask:
         assert (result.task_dir / "task.md").read_text() == "# Split\nbody\n"
         assert not any((paths.root / scaffold_mod.STAGING_DIR).iterdir())
 
+    def test_other_rename_errors_are_not_built_in_place(
+        self, paths, monkeypatch,
+    ):
+        """Only EXDEV means no rename can reach active/; any other error
+        is reported, not worked around."""
+        from tigerharness.journal import scaffold as scaffold_mod
+
+        def rename(src, dst):
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+        monkeypatch.setattr(scaffold_mod.os, "rename", rename)
+        with pytest.raises(JournalScaffoldError, match="Input/output error"):
+            new_task(prd_text="# Io\nbody\n", persona="P", paths=paths)
+        assert not any(paths.active.iterdir())
+        assert not any((paths.root / scaffold_mod.STAGING_DIR).iterdir())
+
     def test_a_failed_build_in_place_leaves_nothing_behind(
         self, paths, monkeypatch,
     ):

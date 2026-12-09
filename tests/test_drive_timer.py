@@ -10,6 +10,7 @@ import pytest
 from tigerharness import drive_timer as dt
 from tigerharness import remote_control as rc
 from tigerharness.cli import main as cli_main
+from tigerharness.journal.operating_template import OPERATING_MD
 
 # Captured at import, before the autouse sandbox replaces them.
 _REAL_PROBE = dt._probe
@@ -380,19 +381,19 @@ def test_render_path() -> None:
     lines = text.splitlines()
     assert dt.stamp_matches(text)
     assert lines.index(f"PartOf={TIMER}") < lines.index("[Path]")
-    # MakeDirectory= must never rebuild a team folder that was moved or
-    # deleted: the watcher starts only while the team folder is there.
-    assert lines.index("ConditionPathIsDirectory=/t/Shohoku") < lines.index("[Path]")
-    for line in (f"Unit={SERVICE}", "PathChanged=/t/Shohoku/journal/active",
-                 "MakeDirectory=yes"):
+    for line in (f"Unit={SERVICE}", "PathChanged=/t/Shohoku/journal/active"):
         assert lines.index(line) > lines.index("[Path]")
+    # The watcher creates nothing: MakeDirectory= rebuilt a team folder that
+    # was moved or deleted, and a start condition on the team left the
+    # watcher off after the folder came back. systemd watches a missing
+    # folder through its parents instead, and install makes active/.
+    assert not [s for s in lines if s.startswith(("MakeDirectory", "Condition"))]
     # No [Install]: the timer's Wants= starts it, so nothing enables it.
     assert "[Install]" not in text and "WantedBy" not in text
 
 
 def test_render_path_escapes_specifiers() -> None:
     text = dt.render_path(team_dir=Path("/t/My 50% Team"))
-    assert "ConditionPathIsDirectory=/t/My 50%% Team\n" in text
     assert "PathChanged=/t/My 50%% Team/journal/active\n" in text
     assert "for team My 50%% Team as soon" in text
     with pytest.raises(ValueError):
@@ -443,6 +444,10 @@ def test_install_fresh(tmp_path: Path, linux: None) -> None:
     assert not list((tmp_path / "units").glob("*.tmp"))
     assert run.calls == [["daemon-reload"], ["enable", "--now", TIMER],
                          ["start", WATCHER]]
+    # The journal is set up as the first `journal new` would.
+    for tray in ("active", "done", "needs_input"):
+        assert (team / "journal" / tray).is_dir()
+    assert (team / "journal" / "OPERATING.md").read_text() == OPERATING_MD
     assert res.messages[-1] == (
         f"{TIMER} enabled: it checks the journal 2 minutes after it starts "
         f"and 10 min after each run ends, and {WATCHER} starts a check as "
@@ -450,6 +455,51 @@ def test_install_fresh(tmp_path: Path, linux: None) -> None:
         f"model the CLI default, budget uncapped, turns uncapped, every 10 "
         f"min after a run ends.")
     assert not any("linger" in m for m in res.messages)
+
+
+def test_install_makes_the_watched_folder_before_any_unit_starts(
+    tmp_path: Path, linux: None,
+) -> None:
+    """systemd re-watches a folder that appears while the watcher runs too
+    late for the first task renamed into it, so install makes active/ in
+    the team root it has just checked, before the watcher starts."""
+    team = _team(tmp_path)
+    active = team / "journal" / "active"
+    seen: list[bool] = []
+
+    class Run(Recorder):
+        def __call__(self, args: list[str]) -> subprocess.CompletedProcess[str]:
+            seen.append(active.is_dir())
+            return super().__call__(args)
+
+    assert _install(tmp_path, team, Run()).ok
+    assert seen and all(seen)
+
+
+def test_install_leaves_an_existing_journal_alone(
+    tmp_path: Path, linux: None,
+) -> None:
+    team = _team(tmp_path)
+    (team / "journal" / "active").mkdir(parents=True)
+    contract = team / "journal" / "OPERATING.md"
+    contract.write_text("the team's own edit\n")
+    assert _install(tmp_path, team).ok
+    assert contract.read_text() == "the team's own edit\n"
+    assert sorted(p.name for p in (team / "journal").iterdir()) == [
+        "OPERATING.md", "active"]
+
+
+def test_install_that_cannot_set_up_the_journal_writes_nothing(
+    tmp_path: Path, linux: None,
+) -> None:
+    team = _team(tmp_path)
+    (team / "journal").write_text("not a folder")
+    run = Recorder()
+    res = _install(tmp_path, team, run)
+    assert not res.ok and run.calls == []
+    assert (f"could not set up {team.resolve()}/journal, whose active/ the "
+            f"watcher watches") in res.messages[-1]
+    assert not (tmp_path / "units").exists()
 
 
 def test_install_unchanged_and_linger_note(tmp_path: Path, linux: None) -> None:
@@ -637,10 +687,10 @@ def test_a_changed_watcher_restarts_only_if_it_runs(
     _install(tmp_path, team)
     watcher = tmp_path / "units" / WATCHER
     watcher.write_text(dt._stamped(
-        watcher.read_text().partition("\n")[2].replace("MakeDirectory=yes\n", "")))
+        watcher.read_text().partition("\n")[2].replace(f"PartOf={TIMER}\n", "")))
     run = Recorder()
     res = _install(tmp_path, team, run, start=False, refresh=True)
-    assert res.ok and res.changed and "MakeDirectory=yes" in watcher.read_text()
+    assert res.ok and res.changed and f"PartOf={TIMER}" in watcher.read_text()
     assert run.calls == [["daemon-reload"], ["try-restart", WATCHER]]
 
 
@@ -1626,7 +1676,7 @@ def test_cli_show(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
         assert out.count(f"# {rc.default_unit_dir() / name}\n") == 1
     assert f"\n\n# {rc.default_unit_dir() / TIMER}\n" in out
     assert f"\n\n# {rc.default_unit_dir() / WATCHER}\n" in out
-    assert out.endswith("MakeDirectory=yes\n")
+    assert out.endswith(f"PathChanged={team.resolve()}/journal/active\n")
     assert "--model opus" in out and "OnUnitInactiveSec=12min" in out
     assert f"{th.parent}\"" in out
     assert "# settings: model opus" in err

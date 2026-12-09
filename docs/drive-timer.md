@@ -202,9 +202,10 @@ shows it failed, and the timer goes on.
 
 The timer is still needed: a crash writes nothing, a release with work
 left writes inside the task's folder, and a task that lands while a drive
-runs is dropped by the watcher. In Shohoku's 31 archived tasks, 16 of the
-34 drives their worklogs record (a claim writes one note, with its
-reason) were resumes, which only the timer starts. The
+runs is dropped by the watcher. On 2026-12-09, Shohoku's 32 archived tasks
+of kind `task` (the 65 older workflow runs left out) recorded 34 drives in
+their worklogs (a claim writes one note, with its reason), and 16 of them
+were resumes, which only the timer starts. The
 default interval stays 10 minutes: a check that finds nothing costs about
 0.07 seconds of CPU and no model session, so a longer interval saves
 nothing measurable and only delays those resumes, while a shorter one
@@ -226,12 +227,15 @@ buys little now that new tasks and answers start at once.
 | `Environment=TIGERHARNESS_DRIVE_UNIT=<service>` | The drive's session and every command it runs know they live inside the unit. `remove` and `dismiss` refuse there, since stopping the service would end them halfway; run them from a terminal. |
 
 The timer has `Wants=claude-drive-<team>.path`, and the watcher, which has
-no `[Install]` section, has `PartOf=claude-drive-<team>.timer`,
-`PathChanged=<team>/journal/active` and `MakeDirectory=yes` (it creates
-`journal/active/` if the team has none yet). It also has
-`ConditionPathIsDirectory=<team>`: when the team folder was moved or
-deleted, the watcher stays off instead of rebuilding the old path, which
-would hide that the team is gone (`status` warns about it).
+no `[Install]` section, has `PartOf=claude-drive-<team>.timer` and
+`PathChanged=<team>/journal/active`. It creates nothing: systemd watches a
+missing folder through its parents, so when the team folder is moved or
+deleted the watcher waits without rebuilding the old path (which would hide
+that the team is gone; `status` warns about it), and it works again as soon
+as the team is back. `install` sets up a team's journal when it has none
+(`active/`, `done/`, `needs_input/` and `OPERATING.md`, as the first
+`journal new` would), because systemd starts watching a folder that
+appears later too late to see the first task land in it.
 
 The units belong to a team by content: the service's `WorkingDirectory=` is
 the team root, and the timer and the watcher go with the service of the
