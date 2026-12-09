@@ -184,6 +184,10 @@ drive the rename starts finds a complete task. Before the watcher it
 created the folder first and wrote `status.json` last, and a gate that read
 `active/` in between would have seen no task and skipped. A crash can leave
 a half-built folder in `.new/`; nothing reads it, and it can be deleted.
+When `active/` is on another filesystem than the journal (a symlink or a
+mount), no rename reaches it, so `journal new` builds the task there in
+place, `status.json` last, as it did before: the gate the watcher wakes may
+skip, and the timer picks the task up.
 
 What systemd does around a run was checked on systemd 262 with throwaway
 units: a change starts the gate about 40 ms later; a change made while a
@@ -198,8 +202,9 @@ shows it failed, and the timer goes on.
 
 The timer is still needed: a crash writes nothing, a release with work
 left writes inside the task's folder, and a task that lands while a drive
-runs is dropped by the watcher. Of the 34 task drives in Shohoku's
-journal history, 16 were resumes, which only the timer starts. The
+runs is dropped by the watcher. In Shohoku's 31 archived tasks, 16 of the
+34 drives their worklogs record (a claim writes one note, with its
+reason) were resumes, which only the timer starts. The
 default interval stays 10 minutes: a check that finds nothing costs about
 0.07 seconds of CPU and no model session, so a longer interval saves
 nothing measurable and only delays those resumes, while a shorter one
@@ -222,8 +227,11 @@ buys little now that new tasks and answers start at once.
 
 The timer has `Wants=claude-drive-<team>.path`, and the watcher, which has
 no `[Install]` section, has `PartOf=claude-drive-<team>.timer`,
-`PathChanged=<team>/journal/active` and `MakeDirectory=yes` (it creates the
-folder if the journal has none yet).
+`PathChanged=<team>/journal/active` and `MakeDirectory=yes` (it creates
+`journal/active/` if the team has none yet). It also has
+`ConditionPathIsDirectory=<team>`: when the team folder was moved or
+deleted, the watcher stays off instead of rebuilding the old path, which
+would hide that the team is gone (`status` warns about it).
 
 The units belong to a team by content: the service's `WorkingDirectory=` is
 the team root, and the timer and the watcher go with the service of the

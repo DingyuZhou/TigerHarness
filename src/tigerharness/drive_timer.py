@@ -435,6 +435,9 @@ Description=Start the journal drive for team {rc._spec(team_dir.name)} as soon a
 # stopping or restarting the timer does the same to it: the timer is the
 # one switch for the team's drives.
 PartOf={timer_name(team_dir)}
+# MakeDirectory= below would rebuild a team folder that was moved or
+# deleted, hiding that it is gone; without the team, the watcher stays off.
+ConditionPathIsDirectory={rc._spec(str(team_dir))}
 
 [Path]
 Unit={service_name(team_dir)}

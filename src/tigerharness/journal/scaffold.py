@@ -25,6 +25,7 @@ playbook) was removed by ADR 0014.
 
 from __future__ import annotations
 
+import errno
 import logging
 
 import hashlib
@@ -356,6 +357,11 @@ def _publish(paths: JournalPaths, task_id: str, task_dir: Path,
     failure removes the half-built folder and raises
     :class:`JournalScaffoldError`; a crash can leave one in ``.new/``,
     where nothing reads it.
+
+    When ``active/`` is on another filesystem (a symlink or a mount), no
+    rename reaches it, and the task is built in place as before the
+    watcher, ``status.json`` last: the gate the watcher wakes may see no
+    task yet and skip, and the timer picks the task up.
     """
     staging_root = paths.root / STAGING_DIR
     staging = staging_root / f"{task_id}.{secrets.token_hex(4)}"
@@ -367,20 +373,38 @@ def _publish(paths: JournalPaths, task_id: str, task_dir: Path,
         # Nothing of ours to clean up: a folder already there is not ours.
         raise JournalScaffoldError(f"{where}: {exc}") from exc
     try:
-        (staging / "artifacts").mkdir()
-        _write_atomic(staging / "task.md", prd_text)
-        # progress.md is a single H1 starter; not atomic because a torn
-        # write is harmless (worst case: empty file).
-        (staging / "progress.md").write_text(
-            f"# Progress: {task_id}\n\n", encoding="utf-8",
-        )
-        _write_atomic(staging / "status.json", status.to_json())
+        _fill(staging, task_id, prd_text, status)
         # rename(2) refuses a destination folder that is not empty, so a
         # task minted twice in the same instant cannot merge into one.
         os.rename(staging, task_dir)
+        return
     except OSError as exc:
         shutil.rmtree(staging, ignore_errors=True)
+        if exc.errno != errno.EXDEV:
+            raise JournalScaffoldError(f"{where}: {exc}") from exc
+    try:
+        # Not exist_ok: a folder already there is another task's.
+        task_dir.mkdir()
+    except OSError as exc:
         raise JournalScaffoldError(f"{where}: {exc}") from exc
+    try:
+        _fill(task_dir, task_id, prd_text, status)
+    except OSError as exc:
+        shutil.rmtree(task_dir, ignore_errors=True)
+        raise JournalScaffoldError(f"{where}: {exc}") from exc
+
+
+def _fill(folder: Path, task_id: str, prd_text: str, status: Status) -> None:
+    """Write a new task's files into *folder*, ``status.json`` last: it is
+    what makes a task in ``active/`` visible (paths.list_active_ids)."""
+    (folder / "artifacts").mkdir()
+    _write_atomic(folder / "task.md", prd_text)
+    # progress.md is a single H1 starter; not atomic because a torn write
+    # is harmless (worst case: empty file).
+    (folder / "progress.md").write_text(
+        f"# Progress: {task_id}\n\n", encoding="utf-8",
+    )
+    _write_atomic(folder / "status.json", status.to_json())
 
 
 # ---------------------------------------------------------------------------

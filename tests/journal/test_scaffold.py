@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 from pathlib import Path
@@ -380,6 +381,77 @@ class TestNewTask:
             new_task(prd_text="# Full\nbody\n", persona="P", paths=paths)
         assert not any(paths.active.iterdir())
         assert not any((paths.root / scaffold_mod.STAGING_DIR).iterdir())
+
+    @staticmethod
+    def _active_on_another_filesystem(monkeypatch, scaffold_mod, before=None):
+        """No rename reaches active/ from .new/ (a symlink or mount)."""
+        real_rename = os.rename
+
+        def rename(src, dst):
+            if Path(src).parent.name == scaffold_mod.STAGING_DIR:
+                if before:
+                    before(Path(dst))
+                raise OSError(errno.EXDEV, os.strerror(errno.EXDEV))
+            real_rename(src, dst)
+
+        monkeypatch.setattr(scaffold_mod.os, "rename", rename)
+
+    def test_active_on_another_filesystem_builds_in_place(
+        self, paths, monkeypatch,
+    ):
+        """`journal new` worked there before the staging folder, so it
+        builds the task in place as it used to, status.json last."""
+        from tigerharness.journal import scaffold as scaffold_mod
+        self._active_on_another_filesystem(monkeypatch, scaffold_mod)
+        real_write = scaffold_mod._write_atomic
+        seen = []
+
+        def write(path, content):
+            if path.name == "status.json" and path.parent.parent == paths.active:
+                seen.append(sorted(p.name for p in path.parent.iterdir()))
+            real_write(path, content)
+
+        monkeypatch.setattr(scaffold_mod, "_write_atomic", write)
+        result = new_task(prd_text="# Split\nbody\n", persona="P", paths=paths)
+        assert seen == [["artifacts", "progress.md", "task.md"]]
+        assert paths.list_active_ids() == [result.task_id]
+        assert (result.task_dir / "task.md").read_text() == "# Split\nbody\n"
+        assert not any((paths.root / scaffold_mod.STAGING_DIR).iterdir())
+
+    def test_a_failed_build_in_place_leaves_nothing_behind(
+        self, paths, monkeypatch,
+    ):
+        from tigerharness.journal import scaffold as scaffold_mod
+        self._active_on_another_filesystem(monkeypatch, scaffold_mod)
+        real_write = scaffold_mod._write_atomic
+
+        def write(path, content):
+            if path.name == "status.json" and path.parent.parent == paths.active:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            real_write(path, content)
+
+        monkeypatch.setattr(scaffold_mod, "_write_atomic", write)
+        with pytest.raises(JournalScaffoldError, match="No space left"):
+            new_task(prd_text="# Full\nbody\n", persona="P", paths=paths)
+        assert not any(paths.active.iterdir())
+        assert not any((paths.root / scaffold_mod.STAGING_DIR).iterdir())
+
+    def test_a_build_in_place_never_merges_into_another_task(
+        self, paths, monkeypatch,
+    ):
+        from tigerharness.journal import scaffold as scaffold_mod
+
+        def first_one_wins(task_dir):
+            task_dir.mkdir()
+            (task_dir / "status.json").write_text("the other task")
+
+        self._active_on_another_filesystem(
+            monkeypatch, scaffold_mod, before=first_one_wins)
+        with pytest.raises(JournalScaffoldError, match="File exists"):
+            new_task(prd_text="# Twice\nbody\n", persona="P", paths=paths)
+        (other,) = paths.active.iterdir()
+        assert [p.name for p in other.iterdir()] == ["status.json"]
+        assert (other / "status.json").read_text() == "the other task"
 
 
 class TestSpacedPersonaResolution:

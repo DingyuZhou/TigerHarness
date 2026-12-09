@@ -380,6 +380,9 @@ def test_render_path() -> None:
     lines = text.splitlines()
     assert dt.stamp_matches(text)
     assert lines.index(f"PartOf={TIMER}") < lines.index("[Path]")
+    # MakeDirectory= must never rebuild a team folder that was moved or
+    # deleted: the watcher starts only while the team folder is there.
+    assert lines.index("ConditionPathIsDirectory=/t/Shohoku") < lines.index("[Path]")
     for line in (f"Unit={SERVICE}", "PathChanged=/t/Shohoku/journal/active",
                  "MakeDirectory=yes"):
         assert lines.index(line) > lines.index("[Path]")
@@ -389,6 +392,7 @@ def test_render_path() -> None:
 
 def test_render_path_escapes_specifiers() -> None:
     text = dt.render_path(team_dir=Path("/t/My 50% Team"))
+    assert "ConditionPathIsDirectory=/t/My 50%% Team\n" in text
     assert "PathChanged=/t/My 50%% Team/journal/active\n" in text
     assert "for team My 50%% Team as soon" in text
     with pytest.raises(ValueError):
