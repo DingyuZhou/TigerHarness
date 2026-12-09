@@ -234,22 +234,12 @@ ignored anyway.
 
 ## Coming from autodrive
 
-`tigerharness autodrive` and every `TIGERHARNESS_AUTODRIVE_*` knob are gone.
-To move a team over:
-
-1. Before upgrading, stop the old daemon with the old version:
-   `tigerharness autodrive stop`. The command does not exist after the
-   upgrade.
-2. Also before upgrading, empty `journal/deferred/`: materialize each entry
-   with the old version (`tigerharness journal materialize <id>`). The new
-   version has no `defer`, `materialize` or `schedule`, and reads neither
-   `deferred/` nor `schedule/`, so a leftover entry is never worked.
-3. Delete the `TIGERHARNESS_AUTODRIVE_*` lines (and
-   `TIGERHARNESS_JOURNAL_SLACK_DRIVES`) from `configs/.env`.
-4. Run `tigerharness init --refresh`. It retires the `journal-autodrive`
-   skill: a copy that matches a shipped version is deleted, a hand-edited
-   one is left in place and reported.
-5. Run `tigerharness drive-timer install --team-dir <team-root>`.
+The drive timer replaces `tigerharness autodrive` and its
+`TIGERHARNESS_AUTODRIVE_*` settings. Stop the daemon with 0.6.x
+(`tigerharness autodrive stop`) and drain `journal/deferred/` *before*
+upgrading, since 1.0 has neither command; then install the timer. The
+full order, with the checks that prove the timer works, is in
+[migrating-to-1.0.md](migrating-to-1.0.md) (steps 1 and 8).
 
 ## Rolling back
 

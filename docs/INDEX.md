@@ -14,7 +14,8 @@ Remote Control server per team, Slack notify, and a notebook per persona
 |---|---|
 | Install, see the team layout, choose extras | [README](../README.md) |
 | Stand up a **new team**, step by step, with a check per step | [new-team-setup.md](new-team-setup.md) |
-| Move a **0.6.x team** to 1.0 (the order to stop things in, memory export, `init --refresh` and its notes, the drive timer, Remote Control, rollback, the CLI that changed, the 1.0 release notes) | [migrating-to-1.0.md](migrating-to-1.0.md) |
+| Move a **0.6.x team** to 1.0, start to finish: what to stop before upgrading and why, memory export and curation, `init --refresh` and what to do with each note, the agent files and charter, the drive timer, Remote Control, rollback, the CLI that changed | [migrating-to-1.0.md](migrating-to-1.0.md) |
+| Read the 1.0.0 release notes (there is no CHANGELOG; releases are on GitHub) | [migrating-to-1.0.md](migrating-to-1.0.md#release-notes-tigerharness-100) |
 | Understand the journal: tasks from queue to done, the verbs, the worklog | [journal.md](journal.md) |
 | Know the `status.json` fields, the state transitions and the `OPERATING.md` contract | [subscription-backend.md](subscription-backend.md) |
 | Know how a crashed or idle task resumes, how a busy one is told apart (the claiming process and session), and why two claimers never both win | [journal-instant-resume.md](journal-instant-resume.md) |
