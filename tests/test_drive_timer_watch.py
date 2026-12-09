@@ -83,8 +83,8 @@ class Watch:
 
 @pytest.fixture
 def team(tmp_path: Path) -> Path:
-    """A team root whose journal/active/ exists, as ``drive-timer
-    install`` leaves it."""
+    """A team root whose journal/active/ exists, as the first
+    ``journal new`` leaves it."""
     team = tmp_path / "team"
     (team / "configs").mkdir(parents=True)
     (team / "configs" / "personas.yaml").write_text(

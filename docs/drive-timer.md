@@ -229,13 +229,11 @@ buys little now that new tasks and answers start at once.
 The timer has `Wants=claude-drive-<team>.path`, and the watcher, which has
 no `[Install]` section, has `PartOf=claude-drive-<team>.timer` and
 `PathChanged=<team>/journal/active`. It creates nothing: systemd watches a
-missing folder through its parents, so when the team folder is moved or
-deleted the watcher waits without rebuilding the old path (which would hide
-that the team is gone; `status` warns about it), and it works again as soon
-as the team is back. `install` sets up a team's journal when it has none
-(`active/`, `done/`, `needs_input/` and `OPERATING.md`, as the first
-`journal new` would), because systemd starts watching a folder that
-appears later too late to see the first task land in it.
+missing folder through its parents and counts its appearing as a change.
+So a new team's first `journal new`, which creates the journal, starts a
+drive at once; when the team folder is moved or deleted, the watcher waits
+without rebuilding the old path (which would hide that the team is gone;
+`status` warns about it); and it works again as soon as the team is back.
 
 The units belong to a team by content: the service's `WorkingDirectory=` is
 the team root, and the timer and the watcher go with the service of the

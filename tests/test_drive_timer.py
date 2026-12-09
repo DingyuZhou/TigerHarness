@@ -10,7 +10,6 @@ import pytest
 from tigerharness import drive_timer as dt
 from tigerharness import remote_control as rc
 from tigerharness.cli import main as cli_main
-from tigerharness.journal.operating_template import OPERATING_MD
 
 # Captured at import, before the autouse sandbox replaces them.
 _REAL_PROBE = dt._probe
@@ -444,10 +443,10 @@ def test_install_fresh(tmp_path: Path, linux: None) -> None:
     assert not list((tmp_path / "units").glob("*.tmp"))
     assert run.calls == [["daemon-reload"], ["enable", "--now", TIMER],
                          ["start", WATCHER]]
-    # The journal is set up as the first `journal new` would.
-    for tray in ("active", "done", "needs_input"):
-        assert (team / "journal" / tray).is_dir()
-    assert (team / "journal" / "OPERATING.md").read_text() == OPERATING_MD
+    # It creates no journal: the first `journal new` does, and the watcher
+    # sees that first task land (systemd watches a missing folder through
+    # its parents and fires when it appears).
+    assert not (team / "journal").exists()
     assert res.messages[-1] == (
         f"{TIMER} enabled: it checks the journal 2 minutes after it starts "
         f"and 10 min after each run ends, and {WATCHER} starts a check as "
@@ -455,51 +454,6 @@ def test_install_fresh(tmp_path: Path, linux: None) -> None:
         f"model the CLI default, budget uncapped, turns uncapped, every 10 "
         f"min after a run ends.")
     assert not any("linger" in m for m in res.messages)
-
-
-def test_install_makes_the_watched_folder_before_any_unit_starts(
-    tmp_path: Path, linux: None,
-) -> None:
-    """systemd re-watches a folder that appears while the watcher runs too
-    late for the first task renamed into it, so install makes active/ in
-    the team root it has just checked, before the watcher starts."""
-    team = _team(tmp_path)
-    active = team / "journal" / "active"
-    seen: list[bool] = []
-
-    class Run(Recorder):
-        def __call__(self, args: list[str]) -> subprocess.CompletedProcess[str]:
-            seen.append(active.is_dir())
-            return super().__call__(args)
-
-    assert _install(tmp_path, team, Run()).ok
-    assert seen and all(seen)
-
-
-def test_install_leaves_an_existing_journal_alone(
-    tmp_path: Path, linux: None,
-) -> None:
-    team = _team(tmp_path)
-    (team / "journal" / "active").mkdir(parents=True)
-    contract = team / "journal" / "OPERATING.md"
-    contract.write_text("the team's own edit\n")
-    assert _install(tmp_path, team).ok
-    assert contract.read_text() == "the team's own edit\n"
-    assert sorted(p.name for p in (team / "journal").iterdir()) == [
-        "OPERATING.md", "active"]
-
-
-def test_install_that_cannot_set_up_the_journal_writes_nothing(
-    tmp_path: Path, linux: None,
-) -> None:
-    team = _team(tmp_path)
-    (team / "journal").write_text("not a folder")
-    run = Recorder()
-    res = _install(tmp_path, team, run)
-    assert not res.ok and run.calls == []
-    assert (f"could not set up {team.resolve()}/journal, whose active/ the "
-            f"watcher watches") in res.messages[-1]
-    assert not (tmp_path / "units").exists()
 
 
 def test_install_unchanged_and_linger_note(tmp_path: Path, linux: None) -> None:

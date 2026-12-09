@@ -443,7 +443,9 @@ Unit={service_name(team_dir)}
 # inside a task folder start nothing, and neither does a change made while
 # a drive runs: the timer catches those. No MakeDirectory=: it would rebuild
 # a team folder that was moved or deleted. A missing folder is watched
-# through its parents, so the watcher works again once the team is back.
+# through its parents, and its appearing counts as a change, so the first
+# `journal new` of a new journal starts a drive, and the watcher works
+# again once a moved team is back.
 PathChanged={rc._spec(str(watched_dir(team_dir)))}
 """)
 
@@ -766,8 +768,6 @@ def install(
     a timer the Operator stopped. Restarting the timer starts the watcher
     (the timer ``Wants=`` it), so a refresh that adds the watcher to a
     team installed without one turns it on exactly when the timer runs.
-    A team with no ``journal/active/`` gets its journal set up first, as
-    the first ``journal new`` would: the watcher creates nothing.
 
     A unit edited by hand (its render stamp does not match) is overwritten
     only with *force*; with *refresh* (``init --refresh``) it is left as
@@ -831,20 +831,6 @@ def install(
             f"A guard that cannot start lets every tool call through, and "
             f"the drive runs with bypassPermissions. Put it on PATH (or fix "
             f"the hook) and install again. Nothing was written.")
-    # The watcher creates nothing, and systemd re-watches a folder that
-    # appears while it runs too late for the first task renamed into it:
-    # set a missing journal up here, in the team root checked above, as
-    # the first `journal new` would. An existing one is left alone.
-    if not watched_dir(team_dir).is_dir():
-        from .journal.paths import JournalPaths
-        from .journal.scaffold import refresh_operating_md
-        journal = JournalPaths(root=team_dir / "journal")
-        try:
-            refresh_operating_md(journal.ensure().operating_md)
-        except OSError as exc:
-            return result.fail(
-                f"could not set up {journal.root}, whose active/ the watcher "
-                f"watches: {exc}. No unit was written.")
 
     service, timer, watcher = plan.service, plan.timer, plan.path
     try:
