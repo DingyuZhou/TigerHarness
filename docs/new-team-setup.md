@@ -22,7 +22,7 @@
   A team that only ran `init` is a directory, not a team.
 - **The 10 stages:** prerequisites → `init` → `configs/` → prompts + charter
   → Slack notify → Remote Control → drive timer → journal scaffold + the
-  drive rail → tiger-memory → the final "is it alive?" checklist.
+  drive rail → persona notebooks → the final "is it alive?" checklist.
 
 > **How to read a verification.** Every step ends with a command and the
 > output that proves it worked. Where a feature's failure mode is *silence*,
@@ -35,8 +35,8 @@
 ### Stage 0 — Prerequisites and install
 
 Python 3.11+ and [`uv`](https://docs.astral.sh/uv/). TigerHarness has zero
-hard dependencies; every integration is an optional extra, so **install the
-extras for the features you intend to turn on** — memory in particular.
+hard dependencies; its one useful extra is `all`, so **install
+`tigerharness[all]`**.
 
 **You also need at least one vendor CLI on `PATH`**, because that is what
 actually runs your personas. Since 0.6.0 each persona runs on a *vendor*
@@ -55,18 +55,19 @@ The extras are declared under `[project.optional-dependencies]` in
 | Extra | Turns on |
 |---|---|
 | `slack` | nothing since 1.0: kept empty so old install commands work; `notify` (Stage 4) needs no extra |
-| `memory` | **pyyaml — effectively mandatory, see below** |
-| `all` | all of the above |
+| `all` | **pyyaml — effectively mandatory, see below** |
 
-**`memory` is not a Stage 8 extra.** Its only content is pyyaml
-(`pyproject.toml:32-34`), and pyyaml gates far more than tiger-memory's config:
+The `memory` extra went with tiger-memory in 1.0
+([migrating-to-1.0.md](migrating-to-1.0.md)). `all`'s only content is pyyaml,
+and pyyaml gates:
 
 - per-persona vendor/model resolution — without it `read_personas_yaml` logs a
   warning and returns `None`, so **every persona silently resolves to the
   built-in vendor `claude`** (`vendors.py:200-208`);
 - `notify`'s read of the retired bridge's lane file (deprecated; see
   [notify.md](notify.md)), and the journal's roster and alias reads
-  (`journal/scaffold.py:362` and its siblings).
+  (`journal/scaffold.py:362` and its siblings);
+- `tigerharness memory export`, which reads a 0.6.x team's old memory stores.
 
 Treat it as required.
 
@@ -74,12 +75,10 @@ Treat it as required.
 (`agent_sdk/factory.py`): `claude_p` and `codex_exec`. Both are stdlib-only
 subprocess backends, so the whole `chatgpt` half of per-persona vendors needs
 just the `codex` CLI on `PATH`. The `anthropic` extra and its `anthropic_sdk`
-backend were removed in ADR 0014; nothing on the shipped rails used them (even
-the summarizer *named* "anthropic", `tiger_memory/summarizers/anthropic.py`,
-calls `get_backend("claude_p")`).
+backend were removed in ADR 0014; nothing on the shipped rails used them.
 
-A team that will use memory wants `[memory]` (or `[all]`, the same today).
-Install bare and Stage 8 fails later, at import time, instead of here.
+Install bare and every persona quietly runs on `claude` (above) instead of
+failing here.
 
 The Operator decides where the team lives. Two roots matter and they are
 **not** the same directory:
@@ -105,16 +104,16 @@ Then confirm the CLI resolves:
 uv run tigerharness --help
 ```
 
-Expected: the sub-command list — `init`, `dismiss`, `tiger-memory (tm)`,
-`journal (j)`, `remote-control (rc)`, `drive-timer (dt)`, `ask`, `notify`.
+Expected: the sub-command list — `init`, `dismiss`, `journal (j)`,
+`remote-control (rc)`, `drive-timer (dt)`, `ask`, `notify`, `memory export`.
 If `tigerharness` is not found, nothing below will work; fix this first.
 
 That list is the whole of `_usage()` in `cli.py`, and it is complete for
 what it claims — but the dispatcher behind it is a hand-rolled string match,
 not argparse, so it accepts a few spellings `--help` never mentions:
-underscore aliases (`tiger_memory`, `remote_control`, `drive_timer`).
+underscore aliases (`remote_control`, `drive_timer`).
 Anything else exits **2** with `unknown command:` and the usage block,
-including the retired `slack-bridge` and `sb`.
+including the retired `slack-bridge`, `sb`, `tiger-memory` and `tm`.
 
 **Optional:** set `TIGERHARNESS_LOG_LEVEL` (read in `_logging.py`, valid
 values `CRITICAL` / `ERROR` / `WARNING` / `INFO` / `DEBUG`) to `INFO` for the
@@ -194,10 +193,9 @@ appears twice in the path.
 | `--vendor` | a **new** team's `default_vendor`: `claude` or `chatgpt`; skips the vendor prompt, and `--yes` takes `claude` (parsed in `init.main`, applied in `init.init`) |
 | `--model` | a **new** team's `default_model` for that vendor; blank means the vendor CLI's own default (parsed in `init.main`, applied in `init.init`) |
 | `--refresh-skills` | alias for `--refresh`, kept for older scripts — note it now syncs `.gitignore` too (`init.main`'s refresh branch, which prints a note saying so) |
-| `--traits` | recorded **verbatim** in `prompt.md` for the persona to expand later |
+| `--traits` | recorded **verbatim** in the agent file for the persona to expand later |
 | `--no-slack` | skip the Slack `.env` template (notify's bot token, Stage 4) |
 | `--no-remote-control` | skip the team's Remote Control server (Stage 5); installed by default |
-| `--no-memory` | skip the per-persona tiger-memory config |
 | `--drive-timer` | install the journal drive timer (Stage 6); off by default, and `--yes` does not turn it on |
 | `--yes` / `-y` | accept defaults non-interactively |
 | `--refresh` | **not** a persona step — see Stage 9 |
@@ -209,7 +207,7 @@ persona's own first session.
 #### What it creates
 
 Team-level, via `create_team`: `.gitignore`, `configs/personas.yaml`,
-`configs/tiger-memory.defaults.yaml`, `configs/.env` (unless `--no-slack`),
+`configs/.env` (unless `--no-slack`),
 `configs/repos.yaml`, `skills/README.md`, `charter/README.md`,
 `knowledge/README.md`, `AGENTS.md`, `CLAUDE.md`, and `.claude/` — which holds
 `settings.json` (carrying `TIGERHARNESS_PERSONAS_CONFIG` pointed at
@@ -241,9 +239,10 @@ symptom #1 in one sentence. `_CURRENT_SKILL_HASHES` is the manifest; it ships
 Read them in `.claude/skills/<name>/SKILL.md` after `init`. Stage 9's
 `--refresh` keeps them current without clobbering hand edits.
 
-Per-persona, via `add_persona`: `personas/<Persona>/prompt.md`, an appended
-entry in `configs/personas.yaml`, and
-`memories/<Persona>/tiger-memory.config.yaml` (unless `--no-memory`).
+Per-persona, via `add_persona`: the agent file `.claude/agents/<Persona>.md`
+and an appended entry in `configs/personas.yaml` (Stage 8). For the default
+persona, `init` also points `autoMemoryDirectory` in
+`.claude/settings.local.json` at its notebook.
 
 `AGENTS.md` is the vendor-neutral session bootstrap; `CLAUDE.md` imports it
 so Claude Code loads the same content automatically.
@@ -274,15 +273,14 @@ ls -a configs/ && cat configs/personas.yaml
 **`-a` is load-bearing**: `configs/.env` is a dotfile, so a plain `ls configs/`
 never lists it and you would conclude it is missing.
 
-Expected: `personas.yaml`, `repos.yaml`, `tiger-memory.defaults.yaml` and
-`.env`. Your persona should be listed in `personas.yaml`, and on a new team so should
+Expected: `personas.yaml`, `repos.yaml` and `.env`. Your persona should be listed in `personas.yaml`, and on a new team so should
 `default_vendor` / `default_model` (Stage 2). If `personas.yaml` is missing,
 the directory is not a team and every later `journal` command will resolve
 somewhere else.
 
 ### Stage 2 — `configs/`
 
-**Up to four files, all of them written by `init`.** The count depends on
+**Up to three files, all of them written by `init`.** The count depends on
 your flags: `configs/.env` is written unless `--no-slack`
 (`init.create_team`). (A `configs/workflow.yaml` from an older team is
 no longer read by anything; see Stage 7.)
@@ -336,8 +334,6 @@ no longer read by anything; see Stage 7.)
   **relative to the team root**, not absolute; that is what makes the team
   folder portable between machines, so a relative value here is correct and
   is not the failure mode.
-- **`configs/tiger-memory.defaults.yaml`** — team-wide memory defaults.
-  Stage 8.
 - **`configs/.env`** — the Slack bot token and the user id `notify` DMs
   (Stage 4). Written unless `--no-slack`.
 
@@ -580,21 +576,20 @@ three each that used to be listed here:
 
 | Verb | Flags |
 |---|---|
-| `claim` | `--format`, `--driver`, `--drive-thread` |
+| `claim` | `--format`, `--driver` |
 | `release` | `--session-ref`, `--driver`, `--state`, `--output`, `--next-action`, `--question` |
 | `step-done` | `--task`, `--step`, `--output`, `--persona`, `--verdict`, `--session-ref`, `--format` (and `--driver`, accepted and ignored) |
 | `abort` | `--reason` |
 
-#### `--driver` is the drive's memory label
+#### `--driver` records who drove
 
 `--driver <P>` names the persona the drive runs as. It resolves through the
 roster and its aliases exactly like `step-done --persona`, so the entry lands
 under the canonical name: an unknown name is refused (exit 2), and when the
 roster cannot be read (PyYAML missing, a malformed `personas.yaml`) the name
 is taken as given with a warning. On `claim` it writes that
-persona's thin "I drove this" worklog entry and, with
-`TIGERHARNESS_SLACK_THREAD_TS` set, registers the drive's Slack thread so
-tiger-memory does not also ingest the drive transcript. On `release` it turns
+persona's thin "I drove this" worklog entry
+([journal.md](journal.md#the-worklog)). On `release` it turns
 on the completion gate: marking a `kind=task` done then needs `--output`, the
 assigned persona's work note. `sweep` accepts it and only echoes it in
 `--format json`; `step-done` accepts it and ignores it, for older AGENTS.md
@@ -623,120 +618,36 @@ sweep that reports `0 pending` after a successful `new` means the two commands
 resolved *different journal roots* — re-read the resolution order above. This
 is the check that would have caught "work never entered the queue."
 
-### Stage 8 — tiger-memory bootstrap and the sweep
+### Stage 8 — Persona notebooks
 
-Per-persona memory is what lets a persona carry knowledge across sessions.
+Each persona keeps what it learns in a **notebook**, Claude Code's own agent
+memory: the folder `.claude/agent-memory/<Persona>/`, committed with the
+team, whose `MEMORY.md` index loads at session start
+([native-personas.md](native-personas.md)). There is no store to build and
+no background job; the persona writes its notebook as it works.
 
-`init` already did most of this: `add_persona` writes
-`memories/<Persona>/tiger-memory.config.yaml`, and `_auto_init_tiger_memory`
-then runs `tiger-memory init` as a subprocess to create the store and the
-initial briefing. That subprocess is **non-fatal on failure** — so a memory
-store can be quietly missing on a team that otherwise looks fine. Verify
-rather than assume.
-
-Every `tiger-memory` command needs a config: pass `--config <path>` or set
-`TIGER_MEMORY_CONFIG`. Note the prefix is `TIGER_MEMORY_`, **not**
-`TIGERHARNESS_` — a `TIGERHARNESS_*` grep will never surface it. Unset and
-unpassed raises `ConfigError`.
-
-The team-wide sweep is gated so that firing it often is cheap. `sweep-plan`
-claims the sweep under a soft lease; the gate is a staleness floor
-(`sweep.floor_hours`, default `DEFAULT_STALENESS_FLOOR_HOURS` = 24.0), a
-per-wake persona cap (`sweep.max_personas`, default `DEFAULT_MAX_PERSONAS` =
-3) and a lease (`sweep.lease_seconds`, default `DEFAULT_LEASE_SECONDS` =
-1800.0). State lives in `SWEEP_STATE_FILENAME` = `.tiger-memory-sweep.json`.
-
-**`sweep-plan` has three outcomes, not two**: `claimed`, `not_due` (inside the
-floor with no own-persona sources — the cheap common case), or `busy` (someone
-else holds the lease) — `sweep.py:171-183`. Only the first hands you a claim.
-
-Each claim then ends in `sweep-complete` or `sweep-release`, and
-**`sweep-complete` advances the team watermark only for a `scope: "team"`
-claim.** An `own-only` run deliberately leaves it untouched
-(`sweep.py:269-276`, `:317-323`), because bumping it would silently postpone the
-team's floor-due sweep by a whole window every time one persona's sources fired.
-`sweep-complete` is also **refused** — returning `False`, changing nothing — on
-a claim-token mismatch, or while roster personas are still pending, unless
-`force` is passed (`sweep.py:288-289` for the token check, `:294-315` for the
-pending-persona refusal). So "I ran sweep-complete" is not the
-same as "the watermark moved"; a team whose sweeps never seem to go quiet is
-worth checking here first.
-
-`rebuild` regenerates a persona's session-start briefing — `README.md`,
-`MANIFEST.md`, `UNPROCESSED.md`, `must_remember.md`, `skill_index.md`,
-`topic_index.md`, plus `skills/` and `topics/` detail files. It is **pure local
-computation with no model or API call**, so it is always safe to run standalone
-to refresh a briefing that has drifted behind the store.
-
-It is not, however, *purely* a regeneration, and two side effects are worth
-knowing before you reach for it:
-
-- It writes a hidden `.fingerprint` over the store files
-  (`FINGERPRINT_NAME`, `briefing.py:48`, written at `:115-117`). That is how a
-  later rebuild can skip when nothing changed. Being hidden, it does not
-  disturb the `ls` check below.
-- It runs `check_all(cfg, store, fix=True)` first
-  (`lifecycle.py:1342-1343`, inside `rebuild` at `:1312-1353`) and logs a
-  warning naming any store it repaired. So a `rebuild` can quietly fix
-  mechanical drift — good, but it means a store that "was fine after rebuild"
-  may have been repaired rather than found clean. Read the log.
+`init` made the two pieces that load it (Stage 1): the agent file, whose
+`memory: project` line loads the notebook when the persona runs as a
+subagent, and, for the default persona, which runs as the main session,
+`autoMemoryDirectory` in the machine-local `.claude/settings.local.json`.
+That setting is per machine and gitignored, so a fresh clone of the team
+needs `init --refresh` (Stage 9) to set it again.
 
 **Verify:**
 
 ```bash
-uv run tigerharness tiger-memory --config memories/<Persona>/tiger-memory.config.yaml check
-uv run tigerharness tiger-memory --config memories/<Persona>/tiger-memory.config.yaml doctor
+grep -n '^memory:' .claude/agents/*.md
+grep -n autoMemoryDirectory .claude/settings.local.json
 ```
 
-**`check` is the pass/fail gate: expect exit 0**, meaning all three stores
-parse. `check --fix` repairs mechanical drift and quarantines anything it
-cannot repair to `<store>.rejected.md`.
+Expected: `memory: project` in every agent file, and `autoMemoryDirectory`
+set to the absolute path of `.claude/agent-memory/<default persona>`. The
+notebook folder itself may not exist yet; it appears with the persona's first
+note.
 
-**`doctor` is a report, not a gate — read its `FLAGS:` section, do not gate
-on its exit status.** `doctor_report` collects every anomaly into one `flags`
-list and `_cmd_doctor` exits 1 whenever that list is non-empty, so **a
-correctly built team exits 1 on day one and keeps exiting 1 forever.** Two
-flags are expected rather than wrong:
-
-- `<Persona>: never swept (no done_at recorded)` — unavoidable on a
-  brand-new team, which by definition has never swept. It clears after the
-  first sweep.
-- `topic slug collision: <slug> across <Persona>, <Persona>` — two personas
-  independently owning a topic of the same name. Normal and desirable on any
-  team that has worked together; the reference team carries 22 of these while
-  perfectly healthy.
-
-These are the flags that mean something is actually wrong:
-
-- `<Persona>: briefing missing (run rebuild)` — fix with `rebuild`.
-- `<Persona>: rejected file(s): ...` — content `check --fix` could not
-  repair; open the `.rejected.md` file.
-- `<Persona>: <store> over_overflow (<n> chars, max <m>)` — a store past its
-  bound that compaction has not yet reclaimed.
-- `<Persona>: config error (...)` — that persona's config does not load.
-- `<Persona>: last compact-apply left still_over: <stores>`
-  (`inspect_tools.py:322-326`) — the previous compaction ran and did **not**
-  get the named store back under its bound. Distinct from `over_overflow`: that
-  one says a store is too big, this one says the thing meant to fix it already
-  tried and failed.
-
-One format correction, since the collision flag is the one you will see most:
-the slug field is **every distinct spelling joined by `/`**, not a single slug.
-Entries are grouped by `_norm_slug` (`inspect_tools.py:283`, grouped at
-`:372-374`, rendered `:383-386`), so a real line can read
-`topic slug collision: drive-lanes/Drive-Lanes across Akagi, Anzai` — which is
-two personas *and* two spellings, and still expected.
-
-Then confirm the briefing a persona actually reads at session start exists:
-
-```bash
-ls memories/<Persona>/briefing/
-```
-
-Expected: `README.md`, `must_remember.md`, `skill_index.md`, `topic_index.md`,
-`MANIFEST.md`, `UNPROCESSED.md`, and the `skills/` + `topics/` directories. If
-this directory is missing, `_auto_init_tiger_memory` failed silently — run
-`tiger-memory init` by hand.
+A team coming from 0.6.x copies its tiger-memory stores into the notebooks
+once with `tigerharness memory export`
+([migrating-to-1.0.md](migrating-to-1.0.md#retire-tiger-memory)).
 
 ### Stage 9 — Traps that fail quietly
 
@@ -830,7 +741,11 @@ went with the Slack bridge in 1.0.)
      team's `configs/slack-bridge.yaml`, the parent's `slack-bridge.yaml`
      and `multi-bridge.env`, the `.env` keys `SLACK_APP_TOKEN`,
      `SLACK_NOTIFY_CHANNEL` and `TIGER_MEMORY_CLI`, and any
-     `slack-bridge-*.service` unit whose config resolves into the parent
+     `slack-bridge-*.service` unit whose config resolves into the parent;
+     and what tiger-memory left: `memories/`,
+     `configs/tiger-memory.defaults.yaml`, `journal/.drive-sessions.json`,
+     SessionStart hooks or settings `env` entries that name it or its sweep,
+     and each `personas/<Name>/prompt.md` that now has an agent file
      ([migrating-to-1.0.md](migrating-to-1.0.md)).
 
    It does **not** touch `personas.yaml`, `.env`, prompts, the charter, or
@@ -870,7 +785,7 @@ Run all **eight** from the team root. Every one of them can fail.
 | 4 | Phone reaches the team | `systemctl --user status claude-rc-<Team>` | `active (running)` (Stage 5) |
 | 5 | **Drive timer known** | `tigerharness drive-timer status --team-dir .` | `settings:`, `timer:` and `last drive:` lines, the timer `active` with a `next` time (Stage 6) |
 | 6 | **Queue reachable** | `tigerharness journal list` (or `sweep` inside a drive) | counts matching what you scaffolded |
-| 7 | Memory healthy | `tiger-memory ... check` | exit status 0 (**not** `doctor` — see Stage 8) |
+| 7 | Notebooks load | `grep -n autoMemoryDirectory .claude/settings.local.json` | the default persona's notebook path (Stage 8) |
 | 8 | **Vendor CLI present** | `grep -E '^default_vendor\|^default_model' configs/personas.yaml` then `command -v claude` / `command -v codex` | the CLI named by your `default_vendor` resolves to a path |
 
 Checks 5 and 6 are the two that stay silent when they fail (the third
@@ -904,13 +819,14 @@ carries its own `vendor:`. A persona you put on `chatgpt` that still runs
 
 ### Appendix — environment variable inventory
 
-Audited from source, **re-measured for the Slack bridge's retirement**
-(ADR 0014). The bridge took its tokens, lane, watchdog, catch-up,
-idle-compaction, progress-channel and attachment variables with it, as the
-earlier 1.0 work took autodrive's knobs, `TIGERHARNESS_JOURNAL_SLACK_DRIVES`
-and `TIGERHARNESS_TEAMS_DIR`. A forward grep for `TIGERHARNESS_[A-Z0-9_]*`
-over `src/` now yields **10 tokens**, of which **three are never read from
-the environment**:
+Audited from source, **re-measured for tiger-memory's retirement**
+(ADR 0014). tiger-memory took `TIGER_MEMORY_CONFIG` and the journal's
+`TIGERHARNESS_SLACK_THREAD_TS` with it; the Slack bridge took its tokens,
+lane, watchdog, catch-up, idle-compaction, progress-channel and attachment
+variables, as the earlier 1.0 work took autodrive's knobs,
+`TIGERHARNESS_JOURNAL_SLACK_DRIVES` and `TIGERHARNESS_TEAMS_DIR`. A forward
+grep for `TIGERHARNESS_[A-Z0-9_]*` over `src/` now yields **9 tokens**, of
+which **three are never read from the environment**:
 
 - `TIGERHARNESS_AUTODRIVE_` — a prefix `init --refresh` matches to name
   leftover `.env` keys;
@@ -919,9 +835,9 @@ the environment**:
 - `TIGERHARNESS_BRIDGES_CONFIG` — read out of an old bridge unit's env file
   by `dismiss` and `init --refresh` to tell which root that unit served.
 
-So the real count is **7 prefixed variables**, and a forward grep alone still
+So the real count is **6 prefixed variables**, and a forward grep alone still
 **under-reports**, because setup-facing variables do not all carry the prefix
-(`SLACK_*`, `TIGER_MEMORY_CONFIG`, `SSL_CERT_FILE`, `XDG_STATE_HOME`).
+(`SLACK_*`, `SSL_CERT_FILE`, `XDG_STATE_HOME`).
 
 There are **three** read mechanisms:
 
@@ -950,9 +866,7 @@ do not set it by hand.
 | `SSL_CERT_FILE` | `notify.py` | **required for `notify`** on hosts needing an explicit CA |
 | `TIGERHARNESS_SLACK_ENV` | `notify.py` | **required** when `.env` is not in the default location |
 | `TIGERHARNESS_JOURNAL_DIR` | `journal/paths.py` | optional; pins the journal root |
-| `TIGER_MEMORY_CONFIG` | `tiger_memory/config.py` | optional; else pass `--config` |
 | `TIGERHARNESS_LOG_LEVEL` | `_logging.py` | optional; every CLI |
-| `TIGERHARNESS_SLACK_THREAD_TS` | `journal/cli.py` | optional; `claim`'s fallback for `--drive-thread`. Only the retired bridge set it |
 | `TIGERHARNESS_RC_UNIT` | `remote_control.py`, `dismiss.py` | **set for you** by the Remote Control unit; `remove` and `dismiss` refuse inside it |
 | `TIGERHARNESS_DRIVE_UNIT` | `drive_timer.py`, `dismiss.py`, `journal/cli.py` | **set for you** by the drive unit; `remove` and `dismiss` refuse inside it, and `claim` checks billing there (Stage 6) |
 | `TIGERHARNESS_PERSONAS_CONFIG` | written by `init.py` | **set for you** in `.claude/settings.json` |
@@ -960,8 +874,8 @@ do not set it by hand.
 | `ALLOWED_SLACK_USER_IDS` | `notify.py` | legacy alias; prefer `SLACK_ALLOWED_USER_IDS` |
 | `XDG_STATE_HOME` | `journal/paths.py` | environment-supplied; read, never set by you |
 
-**14 rows, and none of them is dead**: the **7 prefixed rows** match the
-**7 real prefixed variables** the forward grep found, plus 7 that carry no
+**12 rows, and none of them is dead**: the **6 prefixed rows** match the
+**6 real prefixed variables** the forward grep found, plus 6 that carry no
 prefix. If those two numbers ever disagree again, the table is behind the
 code.
 
@@ -973,4 +887,4 @@ code.
 - [drive-timer.md](drive-timer.md) — the drive timer and the billing guard.
 - [journal.md](journal.md) — the journal end to end.
 - [subscription-backend.md](subscription-backend.md) — rails and billing.
-- [tiger-memory.md](tiger-memory.md) + [tiger-memory-sweep-protocol.md](tiger-memory-sweep-protocol.md).
+- [native-personas.md](native-personas.md) — agent files and notebooks.

@@ -3,7 +3,8 @@
 tigerharness 1.0 slims the harness down for a strong model
 ([ADR 0014](adr/0014-slim-harness-for-a-strong-model.md)). This note is the
 team-side cutover for a team on 0.6.x. It grows with the 1.0 work: today it
-covers retiring the inbound Slack bridge and the CLI that went with it.
+covers retiring the inbound Slack bridge and tiger-memory, and the CLI that
+went with them.
 
 ## Retire the inbound Slack bridge
 
@@ -85,6 +86,68 @@ otherwise.
 Release every claimed journal task first, then pin `tigerharness==0.6.2`,
 regenerate the bridge unit with 0.6.2's `tigerharness slack-bridge
 gen-service`, and restore the files above from git or a backup.
+
+## Retire tiger-memory
+
+**What goes:** the `tiger_memory` package and its CLI (`tigerharness
+tiger-memory`, `tm`, the `tiger-memory` script): the bounded stores, the
+session-start briefing, the team sweep, `doctor`, `pin` and `forget`, the
+team event log, and the drive-thread registry that kept a drive's
+transcript from being read twice. `init --no-memory` and the `[memory]`
+extra go with it.
+
+**What replaces it:** each persona's notebook,
+`.claude/agent-memory/<Name>/`, which is Claude Code's own agent memory
+([native-personas.md](native-personas.md)). The journal's worklog stays
+as the record of who did what ([journal.md](journal.md#the-worklog)).
+
+### Before you upgrade
+
+With 0.6.x still installed, stop whatever runs tiger-memory on its own,
+because on 1.0 the command is gone and each run can only fail:
+
+1. A systemd unit, timer or cron job that runs `tiger-memory` (a
+   `doctor` check, say): stop, disable and remove it.
+2. A SessionStart hook that starts a memory sweep, in the team's
+   `.claude/settings.json` or `settings.local.json`, and the script it
+   runs. Remove both. Remove a `TIGER_MEMORY_CONFIG` (or other
+   tiger-memory) entry from the same files' `env` too.
+
+### After you upgrade
+
+1. Export each persona's stores into its notebook, then curate the result
+   ([native-personas.md](native-personas.md#exporting-a-tiger-memory-store)).
+   The export reads the store files itself, so it works on 1.0. It never
+   writes into a non-empty folder: for a persona that already has a
+   notebook, export with `--out` somewhere else and merge by hand.
+
+   ```bash
+   tigerharness memory export --dry-run
+   tigerharness memory export
+   ```
+
+2. Run `tigerharness init --refresh --team-dir <team>`. It writes each
+   persona's agent file from its `prompt.md`, sets `autoMemoryDirectory`,
+   and names every tiger-memory leftover it finds, changing none:
+   `journal/.drive-sessions.json`, `memories/`,
+   `configs/tiger-memory.defaults.yaml`, a SessionStart hook or `env`
+   entry that names tiger-memory or a sweep, and each
+   `personas/<Name>/prompt.md` whose persona now has an agent file.
+3. Once the notebooks are curated, delete the leftovers: `git rm -r
+   memories/`, `configs/tiger-memory.defaults.yaml` and
+   `journal/.drive-sessions.json`. Trim each agent file to what the
+   persona needs, then delete its `personas/<Name>/` folder.
+4. A charter that `init` wrote before 1.0 still sends each persona to its
+   briefing in `memories/<persona>/briefing/`. `init` never rewrites a
+   charter, so point that step at the persona's notebook by hand.
+
+### Rolling back
+
+Release every claimed journal task first (0.6.2 rejects the `owner`
+key), then pin `tigerharness[memory]==0.6.2`, restore `memories/` and
+the hook from git, and turn the units back on. The export only added
+files, so the stores are as they were; notes saved to a notebook since
+are not copied back.
 
 ## CLI and config that changed
 

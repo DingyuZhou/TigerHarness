@@ -1146,7 +1146,7 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
 
 # ---------------------------------------------------------------------------
 # step-done  (one step's note, filed under the persona who did it)
-# See docs/per-persona-journal-memory.md.
+# See docs/journal.md ("The worklog").
 # ---------------------------------------------------------------------------
 
 def _step_persona(paths: JournalPaths, status: Status,

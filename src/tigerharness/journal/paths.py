@@ -136,8 +136,8 @@ class JournalPaths:
         """Per-turn worklog directory for a task. Holds the
         persona-attributed ``NNNN-<persona>-<step>.md`` entries, each
         persona's record of the work it did (see ``journal.worklog`` and
-        ``docs/per-persona-journal-memory.md``). Survives archival
-        because it hangs off ``task_dir``."""
+        "The worklog" in ``docs/journal.md``). Survives archival because
+        it hangs off ``task_dir``."""
         return self.task_dir(task_id, archived=archived) / "worklog"
 
     # ---- ensure / inspect ----

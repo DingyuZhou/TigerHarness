@@ -120,9 +120,7 @@ For the timer to run without you logged in, run
    it until it is done, blocked or needs input, then stops: one task per
    run. The skill notifies the Operator itself, through `tigerharness
    notify` (the unit's PATH has `tigerharness`; a bare `python` there may
-   not have the package). A run never reaches the skill's idle-maintenance
-   tail, since it starts only when work is due: until tiger-memory retires,
-   memory is swept only in sessions a person starts. If the run dies without
+   not have the package). If the run dies without
    releasing the task (a crash, or the four-hour cap), the `claude` process
    it ran in is gone, so the next run sees the task as crashed and resumes
    it at once. A task that has been claimed `max_sessions` times (default 5)

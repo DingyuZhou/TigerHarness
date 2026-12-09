@@ -5,8 +5,8 @@ Each persona turn during a journal drive leaves one markdown file:
     active/<task-id>/worklog/NNNN-<persona>-<step>.md   (-> done/ on archive)
 
 That file is the record of the journal work each persona personally did
--- not the driver's -- filed under that persona. See
-``docs/per-persona-journal-memory.md``. The frontmatter carries the
+-- not the driver's -- filed under that persona. See "The worklog" in
+``docs/journal.md``. The frontmatter carries the
 authoritative attribution (``persona``); the filename is a
 human-friendly handle.
 

@@ -9,7 +9,7 @@ SDK backends (`anthropic_sdk` over `claude-agent-sdk`, and the
 [ADR 0014](adr/0014-slim-harness-for-a-strong-model.md).
 
 `tigerharness.agent_sdk` is the foundation the other sub-packages build
-on: `ask` and `tiger_memory` run agents
+on: `ask` runs agents
 through it rather than shelling out to `claude` directly.
 
 ## Concept
@@ -172,8 +172,8 @@ personas:
 
 A persona inherits the team's vendor and model when it says nothing; a
 persona that switches vendor and names no model gets that vendor CLI's
-own default (a model id belongs to one vendor). `ask` and the memory
-sweep's vendor restriction resolve through this module. Design and the known
+own default (a model id belongs to one vendor). `ask` and `init`'s
+per-persona vendor note resolve through this module. Design and the known
 limits: [adr/0011](adr/0011-model-vendors-per-persona.md).
 
 ## Error and retry model
@@ -214,5 +214,4 @@ result = await run_with_retry(backend, cfg, prompt, session=session,
 - `src/tigerharness/agent_sdk/README.md` and
   `agent_sdk/docs/agent_sdk_comparison.md` — design rationale and the
   cross-backend feature comparison.
-- [`ask.md`](ask.md),
-  [`tiger-memory.md`](tiger-memory.md) — consumers of this SDK.
+- [`ask.md`](ask.md) — the consumer of this SDK.

@@ -4,7 +4,8 @@
 - **What:** the journal backend's concepts + task lifecycle — `kind=task`
   (one assigned persona), scheduled → driven → done on the subscription
   rail.
-- **When you need it:** the big picture and the task lifecycle. For
+- **When you need it:** the big picture and the task lifecycle, and what
+  a drive records for each persona ([The worklog](#the-worklog)). For
   rails/billing + `status.json` see [subscription-backend.md](subscription-backend.md);
   for crash/idle resume see [journal-instant-resume.md](journal-instant-resume.md);
   for an old journal's `kind=workflow` tasks see
@@ -12,7 +13,8 @@
 - **Must-not-miss:** any session may drive, a phone (Remote Control) one included.
   The one guard is billing: `journal due`, and `claim` inside the drive
   timer's unit, refuse when a session would bill the API
-  ([drive-timer.md](drive-timer.md#billing-guard)).
+  ([drive-timer.md](drive-timer.md#billing-guard)). Never hand-write
+  `worklog/`: the gates stamp each note with its persona.
 
 File-based, human-driven subscription backend.
 
@@ -264,6 +266,88 @@ The driver is **skill-only by design**: there is no
 `tigerharness journal drive` CLI. A drive is an agent session running the
 `drive-journal` skill, either one you start or the
 [drive timer](drive-timer.md)'s `claude -p`.
+
+## The worklog
+
+Each task keeps a record of who did what in `worklog/`, one markdown
+note per piece of work, filed under the persona who did it. The note
+records the work in the journal; what a persona should remember across
+tasks goes in its own notebook (`.claude/agent-memory/<Name>/`,
+[native-personas.md](native-personas.md)), which the drive saves to
+itself.
+
+**The note is the ticket to advance.** A persona's work ends by handing
+its note to the journal command that moves the work forward. That
+command writes the note, stamping the persona itself (from
+`status.json`'s assigned persona, or the roster persona `step-done
+--persona` names), and only then records the work. No note, or an empty
+one: the command refuses and nothing changes. Code guarantees that a
+note exists and is filed under the right persona; it cannot make the
+note well written.
+
+The commands that write one:
+
+- **`claim --driver <P>`**: a thin "I drove this" note under the driver,
+  written once per real claim (a new task, a resume or a rescue of a
+  crashed one). A drive that finds nothing to claim leaves nothing.
+  Without `--driver` the claim writes no note. Best-effort: a disk error
+  warns and the claim stands.
+- **`release --driver <P> --state done --output <note>`**: the assigned
+  persona's note for the whole task. With `--driver`, marking a
+  `kind=task` done needs a non-empty `--output`, and a refusal happens
+  before any state change, so the task stays resumable.
+- **`step-done --task <id> --step <name> --output <note> [--persona <P>]
+  [--verdict pass|fail|n/a]`**: one finished step of a claimed task,
+  filed under the assigned persona or under `--persona` when another
+  persona did it (an independent review, say). It appends one line to
+  `progress.md` and changes no state.
+
+`--driver` and `--persona` resolve through the roster and its aliases
+([Team-level defaults](#team-level-defaults-configspersonasyaml)), so a
+note carries the canonical name: a name off the roster is refused (exit
+2), and when the roster cannot be read (PyYAML missing, a malformed
+`personas.yaml`) the name is taken as given, with a warning. A task's
+work is filed under its **assigned persona** whoever drove it.
+
+**Write the done note from the record.** The done note is written once,
+at the end, and a long task may have compacted its context more than
+once by then. Build the note from `progress.md`, `artifacts/` and the
+worklog, not from what the session still remembers. (A `step-done` note
+is written the moment its step ends.) `OPERATING.md` and the
+`drive-journal` skill say the same.
+
+**Format.** One file per note, kept when the task moves to `done/`:
+
+```
+active/<task-id>/worklog/NNNN-<persona>-<step>.md
+```
+
+```yaml
+---
+task_id: <id>
+kind: task               # "workflow" on entries an older version wrote
+persona: Rukawa          # stamped by code
+role: driver             # the driver's note only
+step: <"drive" | "task-work" | the step-done --step name>
+objective: <one line>
+verdict: pass            # step-done only, optional: pass | fail | n/a
+reason: new              # the driver's note only: new | resume | rescue
+started_at: ...          # or ended_at
+---
+<what was done, decided, produced>
+```
+
+The frontmatter is one `key: <JSON value>` line per field, a subset of
+YAML that the standard library's `json` reads, so the journal needs no
+PyYAML. `NNNN` is the next free number. A note is never overwritten: a
+writer that finds its name taken moves on to the next number.
+
+Before 1.0 tiger-memory read these notes into each persona's memory
+store, and `claim --drive-thread` recorded the drive's Slack thread in
+`journal/.drive-sessions.json` so the drive's transcript was not read
+twice. Both went with tiger-memory in
+[ADR 0014](adr/0014-slim-harness-for-a-strong-model.md);
+`init --refresh` names a leftover registry.
 
 ## status.json schema
 

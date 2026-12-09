@@ -29,11 +29,14 @@ token-billed API usage.
 > below). User-facing summary lives in [`docs/journal.md`](journal.md),
 > including what an old journal's workflow tasks do now.
 >
-> **Per-persona memory (2026-06-08).** Journal-driven work now feeds
-> **each persona's own** tiger-memory store, not just the driver's, via
-> per-turn worklog records written by the journal gates. See the
-> "Per-persona memory" section below and the design doc
-> [`per-persona-journal-memory.md`](per-persona-journal-memory.md).
+> **The worklog (2026-06-08).** The journal gates write per-turn,
+> persona-stamped worklog records, so each persona's work is filed under
+> that persona, not the driver. Until 1.0 tiger-memory read them into each
+> persona's memory store; since [ADR
+> 0014](adr/0014-slim-harness-for-a-strong-model.md) they are the record of
+> the work, and a persona keeps what it learns in its own notebook. See
+> [The worklog](#the-worklog) below and
+> [journal.md](journal.md#the-worklog).
 
 ## Why this exists
 
@@ -158,13 +161,12 @@ separate process, cron job, or systemd unit.
 ```
 teams/<Team>/journal/
     OPERATING.md              # the protocol (committed, vendor-neutral)
-    .drive-sessions.json      # drive-session registry: thread_ts -> task; tells tiger-memory to skip a drive's fat transcript
     active/
         <task-id>/
             task.md           # your PRD, verbatim
             status.json       # the state machine (single source of truth)
             progress.md       # append-only log, human + AI readable
-            worklog/          # per-turn, persona-attributed notes -- the per-persona memory record (gates-only writer)
+            worklog/          # per-turn, persona-attributed notes -- each persona's record of the work (gates-only writer)
             artifacts/        # whatever the task produces or references
     done/
         <task-id>/            # finished tasks moved here by the next drive-journal sweep, or by `journal abort` (worklog/ travels with it)
@@ -188,9 +190,8 @@ until the Operator answers (see
 `journal/` is a **runtime artifact**, not git-tracked source (the same
 treatment `task_journal/` and `workflow_journal/` get). The shipped
 team `.gitignore` therefore excludes the whole tray with a single
-root-anchored `/journal/` — the leading slash matters, because it pins
-the rule to the team-root queue and leaves the per-persona
-`memories/*/journal/` (memory summaries, version-controlled) tracked.
+root-anchored `/journal/` — the leading slash pins the rule to the
+team-root queue, not any other folder named `journal/`.
 
 `OPERATING.md` is the one file in there that is protocol rather than
 runtime, and the intent has always been to commit it. The shipped rule
@@ -316,9 +317,9 @@ radius to one task.)
 **Context pressure is not a stop reason.** The agent compacts the
 context on its own when it fills. After a compaction the driver re-reads
 the task's `status.json` and the tail of `progress.md` -- the durable
-record -- rather than trusting the summary. (Compaction is safe for
-*memory* too — provided a `kind=task` done-note is assembled from the
-durable record; see [Per-persona memory](#per-persona-memory-the-worklog).)
+record -- rather than trusting the summary. (Compaction is safe for the
+worklog too, provided a `kind=task` done note is assembled from the
+durable record; see [The worklog](#the-worklog).)
 
 This matters because the subscription model rewards long, productive
 interactive sessions, not many short ones. Splitting a task into
@@ -330,51 +331,30 @@ steps of work. Liveness is not a field the driver maintains: `claim`
 records the session's process as `owner`, and a later sweep checks
 whether it still runs.
 
-## Per-persona memory (the worklog)
+## The worklog
 
-A drive runs entirely inside **one** interactive session, which adopts
-each persona in-session via the four-line preamble. Left alone,
-tiger-memory would attribute that whole transcript to a single owner —
-so a specialist's work would land in the **driver's** store, never its
-own. The fix is to drive memory off the journal's **structured
-records** instead of the raw transcript:
+A drive runs entirely inside **one** interactive session, which works
+as each persona in turn. Its transcript cannot say who did what, so the
+journal records it in **structured records** instead:
 
-- **Worklog.** Every persona turn ends by handing its output to a
-  journal gate, which writes one markdown file under
+- **Worklog.** A persona's work ends by handing its note to a journal
+  gate, which writes one markdown file under
   `active/<task-id>/worklog/NNNN-<persona>-<step>.md`. The frontmatter
   `persona` is **stamped by code** — from `status.json`'s assigned
   persona, or the roster persona `step-done --persona` names (aliases
   resolve; a name off the roster is refused) — never typed free-hand,
-  so attribution can't be wrong. *The note is the ticket to advance:* the gate refuses to
-  move the work forward without a non-empty note, so a persona's memory
-  of the work it did can't go missing.
+  so attribution can't be wrong. *The note is the ticket to advance:*
+  the gate refuses to move the work forward without a non-empty note,
+  so the record of the work can't go missing.
 - **The gates.** `journal claim --driver <p>` writes a thin "I drove
-  this" trace to the driver's store and registers the drive — the drive's
-  `thread_ts` is read from the `TIGERHARNESS_SLACK_THREAD_TS` env var
-  when it is set (only the retired Slack bridge set it, per turn); an
-  explicit `--drive-thread <ts>` still wins if passed. `journal release --driver <p> --state done
-  --output <note>` files the assigned persona's work note.
+  this" note under the driver. `journal release --driver <p> --state
+  done --output <note>` files the assigned persona's work note.
   `journal step-done --task ... --step ... --output <note> [--persona
   <P>] [--verdict pass|fail|n/a]` files one finished step's note
   mid-task, under the assigned persona or `<P>` (another persona's
   independent review, say), and appends one `progress.md` line; it
-  changes no state. The vendor-neutral details live in
-  `OPERATING.md` (next section) and
-  [`per-persona-journal-memory.md`](per-persona-journal-memory.md).
-- **Double-count suppression.** At `claim`, the drive's Slack
-  `thread_ts` — from `--drive-thread` or `TIGERHARNESS_SLACK_THREAD_TS`,
-  which the retired Slack bridge set per turn so the agent never copied it
-  by hand — is recorded to `journal/.drive-sessions.json`. tiger-memory's
-  `claude_transcript` and `codex_transcript` adapters read that registry
-  and **skip** a registered drive's transcript — the worklog already owns that content,
-  so the driver doesn't *also* get a fat summary of the whole drive.
-- **Ingestion.** A `journal_worklog` tiger-memory source discovers
-  `*/worklog/*.md` under the journal root, groups them per `(task,
-  persona)`, and feeds the existing summarize → ingest machinery. It
-  reads **only** `worklog/` — `progress.md` is the narrative/continuity
-  log and is **never** ingested. Each journal-working persona needs a
-  tiger-memory config + store listing that source (the roster
-  prerequisite).
+  changes no state. The vendor-neutral details live in `OPERATING.md`
+  (next section) and [journal.md](journal.md#the-worklog).
 
 The enforcement lives in **harness code**, not a prompt: a turn that
 skips its note simply cannot advance. The worst case is a *thin* note,
@@ -382,12 +362,19 @@ never a missing or mis-attributed one. Note **prose quality** is not
 enforced (code can guarantee a note exists and is correctly attributed,
 not that it is well-written).
 
-**Compaction caveat.** A task's done note is written **once,
-at `done`**, so it is the assigned persona's main ingested memory of the
-whole task. Because a long task runs through auto-compaction, the driver
-must build that note from the **durable record** (`progress.md` + `artifacts/`), not from possibly-compacted
-in-context memory. (A `step-done` note is unaffected: it is written the
-moment its step ends, before any later compaction.)
+**Compaction caveat.** A task's done note is written **once, at
+`done`**, so it is the assigned persona's main record of the whole task.
+Because a long task runs through auto-compaction, the driver must build
+that note from the **durable record** (`progress.md`, `artifacts/` and
+the worklog), not from possibly-compacted in-context memory. (A
+`step-done` note is unaffected: it is written the moment its step ends,
+before any later compaction.)
+
+Before 1.0 tiger-memory read these notes into each persona's store, and
+`claim` recorded the drive's Slack thread in `journal/.drive-sessions.json`
+(from `--drive-thread` or `TIGERHARNESS_SLACK_THREAD_TS`) so the drive's
+transcript was not read twice. Both went with tiger-memory in [ADR
+0014](adr/0014-slim-harness-for-a-strong-model.md).
 
 ## OPERATING.md — the protocol
 
@@ -474,7 +461,7 @@ an upgrade reaches them without clobbering local edits:
   version to the current one, and **leaves hand-edited skills
   untouched**. The same command tops up the team's `.gitignore`
   **append-only** from the shipped template, so a newly-shipped safety
-  rule (e.g. `memories/*/.compact-staging/`) reaches teams scaffolded
+  rule (e.g. `.claude/settings.local.json`) reaches teams scaffolded
   before it existed. (`--refresh-skills` is the old spelling, still
   accepted, and now does both.)
 - `OPERATING.md` refreshes on the same `init --refresh`, and on the next

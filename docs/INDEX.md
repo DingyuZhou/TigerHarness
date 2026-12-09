@@ -8,7 +8,8 @@ TigerHarness (Python 3.11+, MIT; version per the PyPI badge in the
 [README](../README.md)) is a vendor-agnostic agent harness (Claude Code or
 OpenAI Codex per persona): teams of named AI
 personas run against real codebases with iterative execution, Slack
-notifications, and persistent per-persona memory. Zero hard dependencies —
+notifications, and a notebook per persona (Claude Code's agent memory).
+Zero hard dependencies —
 every integration is an optional extra; the default execution backend is a
 plain `claude -p` subprocess (a persona may run on `codex exec` instead —
 [adr/0011](adr/0011-model-vendors-per-persona.md)).
@@ -27,23 +28,20 @@ plain `claude -p` subprocess (a persona may run on `codex exec` instead —
 | Park a task on an Operator question instead of blocking the drive | [journal-operator-questions.md](journal-operator-questions.md) |
 | Understand rails/billing + `status.json` | [subscription-backend.md](subscription-backend.md) |
 | Queue a big ask (`journal new --kind task`; the deferred inbox and recurring schedules were removed) | [journal.md](journal.md#configuration), [adr/0014](adr/0014-slim-harness-for-a-strong-model.md) |
-| Understand per-persona memory from journal work (the worklog rail) | [per-persona-journal-memory.md](per-persona-journal-memory.md) |
+| See what a drive records for each persona: the worklog notes `claim --driver`, `release --state done --output` and `step-done` file, why the note is the ticket to advance, and its format | [journal.md](journal.md#the-worklog) |
 | Send a Slack DM, channel message or file (`tigerharness notify`; bot token + user id in `configs/.env`) | [notify.md](notify.md) |
 | Move each persona's tiger-memory store into a native agent-memory notebook (`tigerharness memory export`: one time, no model call, never overwrites a non-empty folder, warns when `MEMORY.md` passes 200 lines or 25 KB), see what a notebook looks like, or curate an export | [native-personas.md](native-personas.md) |
 | Know what `init` writes for a persona (its agent file `.claude/agents/<Name>.md`, written once and never rewritten; `autoMemoryDirectory` merged into `.claude/settings.local.json`, left alone with a note when it names another folder or cannot be parsed), how `init --refresh` makes agent files from `prompt.md`, or what dismissing a persona removes | [native-personas.md](native-personas.md#agent-files-from-init) |
-| Use tiger-memory (the three bounded stores, CLI, config) | [tiger-memory.md](tiger-memory.md) |
-| Understand the memory design (stores + staged compaction, the rationale) | [DESIGN-memory.md](DESIGN-memory.md) |
-| Run the team-wide memory sweep | [tiger-memory-sweep-protocol.md](tiger-memory-sweep-protocol.md) |
+| Find tiger-memory (the bounded stores, the sweep, the briefing): retired in 1.0 with its CLI and docs; a team exports its stores with `memory export`, and the design lives on in the ADRs and git history | [migrating-to-1.0.md](migrating-to-1.0.md#retire-tiger-memory), [adr/0014](adr/0014-slim-harness-for-a-strong-model.md), [adr/0007](adr/0007-topic-store-revamp.md) (history) |
 | Use the backend-agnostic agent SDK | [agent_sdk.md](agent_sdk.md) |
 | Put a persona (or the whole team) on ChatGPT via `codex exec` instead of Claude | [adr/0011](adr/0011-model-vendors-per-persona.md), [agent_sdk.md](agent_sdk.md#choosing-a-backend-per-persona-model-vendors) |
 | Understand which vendor does a journal task (the driving session's own; drive lanes, `claim` exit 3 and `--any-lane` were removed) | [adr/0014](adr/0014-slim-harness-for-a-strong-model.md), [adr/0012](adr/0012-drive-lanes.md) (history) |
-| Ingest a Codex persona's sessions into memory, or sweep one vendor/model lane | [tiger-memory.md](tiger-memory.md), [tiger-memory-sweep-protocol.md](tiger-memory-sweep-protocol.md), [adr/0012](adr/0012-drive-lanes.md) |
 | Bring an existing team current (refresh bundled skills, the journal's `OPERATING.md`, changed `AGENTS.md` passages, the `.agents/skills` symlink, `.gitignore`, the hard-limits guard, the drive timer's units; write missing agent files from `prompt.md` and set `autoMemoryDirectory`; edited files are kept, leftovers of removed features are named, and a failed unit re-render exits 1) | [README](../README.md#bundled-agent-skills-claude-code--codex) (`tigerharness init --refresh`), [subscription-backend.md](subscription-backend.md#skills-and-cli), [new-team-setup.md](new-team-setup.md) (the full list) |
 | Know what the journal contract (`OPERATING.md`) says: the six steps of a drive, the review rule (one independent reviewer by default, three for releases, migrations, memory, auth or money), and when a drive notifies | [journal.md](journal.md#operatingmd), [subscription-backend.md](subscription-backend.md#operatingmd--the-protocol) |
 | Open sessions in a team from your phone (an always-on Remote Control server per team) | [remote-control.md](remote-control.md) |
 | Work the journal on a schedule with a systemd timer (`drive-timer`, gated by `journal due`; replaces autodrive), see why a drive did not start (`gate:*` keys, `gate:unknown` included), what a hand-edited unit means (the render stamp), or move a team off autodrive | [drive-timer.md](drive-timer.md) |
 | Roll back to tigerharness 0.6.2 (release every claimed task first: 0.6.2 rejects the `owner` key) | [drive-timer.md](drive-timer.md#rolling-back) |
-| Move a 0.6.x team to 1.0: retire the inbound Slack bridge (stop its unit, before merging when the team venv is an editable install; remove its files and `.env` keys, keep the bot token for notify) and see which CLI forms changed (`sb text` is `notify text`; `init --multi-team`, `init --no-memory`, `tigerharness tiger-memory`, the `[memory]` extra and `claim --drive-thread` are gone; `init --refresh` names tiger-memory's leftovers) | [migrating-to-1.0.md](migrating-to-1.0.md) |
+| Move a 0.6.x team to 1.0: retire the inbound Slack bridge (stop its unit, before merging when the team venv is an editable install; remove its files and `.env` keys, keep the bot token for notify), retire tiger-memory (stop what runs it, export the stores, delete the leftovers `init --refresh` names) and see which CLI forms changed (`sb text` is `notify text`; `init --multi-team`, `init --no-memory`, `tigerharness tiger-memory`, the `[memory]` extra and `claim --drive-thread` are gone; `init --refresh` names tiger-memory's leftovers) | [migrating-to-1.0.md](migrating-to-1.0.md) |
 | Get a second opinion from another vendor (`tigerharness ask codex review.md`: an independent review from Codex, read-only by default (a read-only Claude call also loses its edit tools), refuses when the CLI would bill the API, a Codex API-key login in `auth.json` included) | [ask.md](ask.md) |
 | See where the harness is heading (the 1.0 slim-down: Remote Control, native agent memory, a drive timer) | [adr/0014](adr/0014-slim-harness-for-a-strong-model.md) |
 | Read past design decisions | [adr/](adr/) (0001 workflow-runner, 0002 phase 2, 0003 remove legacy runners, 0004 bridge idle compaction, 0005 pydantic-ai, 0006 incremental memory sweep, 0007 topic-store revamp, 0008 team event log, 0009 remove single-tenant bridge, 0010 self-driving journal, 0011 model vendors per persona, 0012 drive lanes, 0013 Slack drives as a team setting, 0014 a slim harness for a strong model) |
@@ -68,9 +66,10 @@ plain `claude -p` subprocess (a persona may run on `codex exec` instead —
   root (the 2026-06-12 incident class); a relative config resolves against
   the unit's `WorkingDirectory`, never the caller's cwd. See
   [migrating-to-1.0.md](migrating-to-1.0.md#after-you-upgrade).
-- **Per-persona memory rail** — journal work is attributed via persona-stamped
-  worklog notes, not the raw transcript. See
-  [per-persona-journal-memory.md](per-persona-journal-memory.md).
+- **Worklog attribution** — journal work is recorded in persona-stamped
+  worklog notes that only the gates write (`claim --driver`, `release
+  --state done --output`, `step-done`); never hand-write `worklog/`. See
+  [journal.md](journal.md#the-worklog).
 
 ## At a glance (the rest of the system)
 
@@ -98,16 +97,13 @@ plain `claude -p` subprocess (a persona may run on `codex exec` instead —
   retired in 1.0; phone sessions use
   [Remote Control](remote-control.md), and a 0.6.x team cuts over with
   [migrating-to-1.0.md](migrating-to-1.0.md).
-- **Tiger-memory.** Per-persona memory as **three bounded, self-pruning
-  stores** (skills / must_remember / topics): in-persona extraction turns
-  finished sessions into store entries, staged compaction merges / tightens /
-  forgets when a surface overflows, and a Python-rebuilt, index-only briefing
-  (must_remember + skill index + topic index) is read at session start. A
-  team-wide sweep protocol keeps a roster fresh on the subscription rail
-  under a lease, watermark, and per-wake cap; a lazy team event log records
-  who-did-what ([adr/0008](adr/0008-team-event-log.md)). Design:
-  [DESIGN-memory.md](DESIGN-memory.md),
-  [adr/0007](adr/0007-topic-store-revamp.md).
+- **Memory.** Each persona keeps a notebook,
+  `.claude/agent-memory/<Name>/`: Claude Code's own agent memory, whose
+  `MEMORY.md` index loads at session start (the default persona's through
+  `autoMemoryDirectory`). tiger-memory, its bounded stores, sweep and
+  briefing, was retired in 1.0; `tigerharness memory export` moves a
+  team's stores into notebooks once ([native-personas.md](native-personas.md),
+  [adr/0014](adr/0014-slim-harness-for-a-strong-model.md)).
 - **Team tooling.** `tigerharness init` scaffolds a team and installs four
   bundled skills (drive-journal, journal-new, slack-notify,
   tigerharness-basics) -- one folder,
@@ -118,8 +114,8 @@ plain `claude -p` subprocess (a persona may run on `codex exec` instead —
   runtimes, chosen per persona through
   `configs/personas.yaml` ([adr/0011](adr/0011-model-vendors-per-persona.md)).
   `drive-timer` installs a systemd timer that drives the journal through
-  `claude -p`; an idle check costs a file walk instead of a model session,
-  so a timer run never sweeps memory ([drive-timer.md](drive-timer.md)).
+  `claude -p`; an idle check costs a file walk instead of a model session
+  ([drive-timer.md](drive-timer.md)).
 - **Logs.** Every CLI reads `TIGERHARNESS_LOG_LEVEL` (default WARNING; `notify` runs at INFO) via one
   helper; one named logger per module; `tests/test_logging_audit.py` enforces
   coverage.

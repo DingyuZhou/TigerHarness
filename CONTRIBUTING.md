@@ -18,10 +18,10 @@ uv run pytest
 uv run pytest --cov=tigerharness --cov-report=term-missing
 
 # Single module
-uv run pytest tests/tiger_memory/test_lifecycle_full.py -v
+uv run pytest tests/journal/test_worklog.py -v
 ```
 
-Coverage threshold: **100%** line + branch (enforced in `pyproject.toml`'s `[tool.coverage.report] fail_under = 100`). Current: **100.00%** (3,800+ tests).
+Coverage threshold: **100%** line + branch (enforced in `pyproject.toml`'s `[tool.coverage.report] fail_under = 100`). Current: **100.00%** (2,600+ tests).
 
 > **Trap:** plain `uv run pytest` does NOT enforce the floor -- the
 > gate only fires with `--cov` (second command above). A green plain
@@ -31,8 +31,8 @@ Coverage threshold: **100%** line + branch (enforced in `pyproject.toml`'s `[too
 > **Env-independent:** the suite is safe to run from inside an agent
 > session or a drive -- a top-level `tests/conftest.py` autouse fixture
 > scrubs the env vars a session may carry (`SCRUBBED_ENV_VARS`: Slack
-> credentials, `TIGERHARNESS_SLACK_THREAD_TS`, the drive and Remote
-> Control unit markers, ...) before each test, so you get CI's clean
+> credentials, the drive and Remote Control unit markers, ...) before
+> each test, so you get CI's clean
 > result without any manual `env -u ...` dance.
 
 ## Code review
@@ -49,13 +49,15 @@ by section ("standard §2").
 ```
 src/tigerharness/
     __init__.py              Top-level package
-    cli.py                   Unified CLI entry point (init / dismiss / journal / tiger-memory / remote-control / drive-timer / ask / notify)
+    cli.py                   Unified CLI entry point (init / dismiss / journal / remote-control / drive-timer / ask / notify / memory export)
     init.py                  Project scaffolding (tigerharness init; --refresh brings a team current)
     dismiss.py               Symmetric teardown (tigerharness dismiss)
     drive_timer.py           Journal drive timer: systemd units gated by `journal due` (ADR 0014)
     billing.py               Finds what would make a Claude Code session bill the API
     vendors.py               Model vendors (ADR 0011): vendor -> backend/CLI map and
                              per-persona vendor/model resolution from configs/personas.yaml
+    memory_export.py         `tigerharness memory export`: 0.6.x tiger-memory stores ->
+                             native agent-memory notebooks (ADR 0014)
     _logging.py              Logging setup (TIGERHARNESS_LOG_LEVEL); tests/test_logging_audit.py enforces its use
     py.typed                 PEP 561 type stub marker
     _bundled_skills/         The SKILL.md set `tigerharness init` installs
@@ -70,49 +72,18 @@ src/tigerharness/
     slack_bridge/            Outbound Slack only (the inbound bridge retired in ADR 0014)
         notify.py            Outbound DM/file CLI (`tigerharness notify`)
         notify_health.py     Transport-health sidecar for notify
-    tiger_memory/            Persistent bounded memory (3 stores: skills / must_remember / topics)
-        cli.py               CLI (init, rebuild, pin, migrate-to-topics, state, plan, ingest-*,
-                             build-reduce-prompts, compact-*, card-check, team-events-compact-*,
-                             sweep-*, check, search, forget, doctor)
-        config.py            YAML config loader + validation
-        lifecycle.py         Extraction -> ingest core + fresh-start rebuild
-        bounded_store.py     Bounded-store engine + forget guard
-        entries.py           Entry schemas (skill / must_remember / topic)
-        briefing.py          Session-start briefing assembly
-        compaction.py        Staged compaction for the three bounded stores
-        indexes.py           Index + detail renderers (skills / topics)
-        skills.py            Skill-importance scoring
-        ranking.py           Recency / date-math helpers for keep-ranking
-        prefilter.py         Transcript pre-filter
-        executor.py          In-session sub-agent write-back to the stores
-        cursor.py            Per-session incremental-sweep cursors
-        sweep.py             Team-sweep gating (non-AI bookkeeping; per-lane restriction)
-        state.py             State snapshot payload (tiger-memory state)
-        check.py             Store-format validation gate
-        inspect_tools.py     Operator read/fix loop (search / forget / doctor)
-        team_events.py       Team-wide event log (lazy, self-compacting)
-        migrate_topics.py    One-off migration to the topic-store model
-        store.py             On-disk layout + atomic write + locking
-        frontmatter.py       YAML frontmatter parser/writer
-        sources/             Source adapters: claude_code + codex (shared base _transcripts.py),
-                             journal_worklog; slack_thread rides the claude_code adapter;
-                             docs has an unconstructed adapter, auto_memory none
-        summarizers/         Summarizer backends (anthropic, mock)
-        templates/           Briefing README template
     journal/                 File-based subscription backend (kind=task)
         cli.py               10 verbs: new / list / status / sweep / due / claim / release /
                              answer / step-done / abort (see `journal --help`)
         models.py            status.json schema + state machine (old kind=workflow loads as retired)
         scaffold.py          Task scaffolding + persona roster / alias helpers
         sweep.py             Lazy sweep (archive + idle/busy/crashed/retired classify)
-        drive_sessions.py    Registry of drive sessions (memory double-count suppression)
         paths.py             Journal root resolution (team root / TIGERHARNESS_JOURNAL_DIR)
         worklog.py           Persona-stamped worklog notes
         operating_template.py  OPERATING.md contract shipped into each journal
 tests/
     agent_sdk/               Agent SDK tests (incl. test_codex_exec.py)
     slack_bridge/            Notify tests
-    tiger_memory/            Tiger memory tests
     journal/                 Journal backend tests
     test_drive_timer*.py     Drive timer tests
     test_vendors.py          Vendor / policy resolution tests
@@ -130,18 +101,15 @@ docs/
     overall.md               Redirect stub to INDEX.md
     agent_sdk.md             Agent SDK reference (backends, per-persona vendors)
     drive-timer.md           The journal drive timer (+ the billing guard)
-    journal.md               Journal / subscription backend, end to end
+    journal.md               Journal / subscription backend, end to end (+ the worklog)
     journal-instant-resume.md  How a crashed / idle task resumes
     journal-operator-questions.md  Parking a task on an Operator question
     subscription-backend.md  Rails / billing + the status.json schema
-    per-persona-journal-memory.md  The persona-stamped worklog memory rail
     notify.md                Outbound Slack: `tigerharness notify`
     migrating-to-1.0.md      Team-side cutover from 0.6.x
-    tiger-memory.md          Bounded memory stores, CLI, config
-    tiger-memory-sweep-protocol.md  The team-wide memory sweep
-    DESIGN-memory.md         Memory design rationale
+    native-personas.md       Agent files, notebooks, and `memory export`
     code-review-standard.md  The review standard
-    adr/                     Architecture Decision Records 0001-0013
+    adr/                     Architecture Decision Records 0001-0014
                              (annotated list in docs/INDEX.md)
 ```
 
@@ -161,24 +129,16 @@ bundled skill changes (a bundled-skill edit also rolls its hash in
 
 ```bash
 rm -rf examples/tigers && tmp=$(mktemp -d) \
-  && uv run tigerharness init --team tigers --persona chief --yes --dir "$tmp" \
-  && uv run tigerharness init --team tigers --persona scout --yes --dir "$tmp" \
-  && for p in chief scout; do \
-       uv run tigerharness tiger-memory --config "$tmp/tigers/memories/$p/tiger-memory.config.yaml" init; done \
+  && uv run tigerharness init --team tigers --persona chief --yes --no-remote-control --dir "$tmp" \
+  && uv run tigerharness init --team tigers --persona scout --yes --no-remote-control --dir "$tmp" \
   && cp -a "$tmp/tigers" examples/tigers \
-  && sed -i 's#^\(    project_path: \).*#\1~/.claude/projects/<encoded-team-root>/#' \
-       examples/tigers/memories/*/tiger-memory.config.yaml \
   && git add -A examples/tigers
 ```
 
-Two deliberate deviations from a raw scaffold, both in that recipe: the
-memory store is initialized by hand (init's own auto-init is
-intermittently flaky -- see the README's known limitations), which is
-what leaves the tracked `memories/<persona>/journal/.gitkeep`; and
-`project_path` -- a machine-specific encoding of the team root -- is
-rewritten to a placeholder. `init` does not seed a `journal_worklog`
-source; teams add one per `docs/per-persona-journal-memory.md`.
-The nested `.gitignore` keeps the generated `configs/.env` out of git.
+`--no-remote-control` keeps the recipe from installing a Remote Control
+unit on your machine (the drive timer is off by default). The nested
+`.gitignore` keeps the generated `configs/.env` and the machine-local
+`.claude/settings.local.json` out of git.
 The standalone files next to it (`tiger-memory.config.yaml`,
 `env.example`) are hand-maintained
 references.
@@ -193,8 +153,8 @@ references.
 6. Run `uv run pytest --cov=tigerharness --cov-report=term-missing` and verify coverage.
 7. A new **model vendor** is registered in `src/tigerharness/vendors.py`
    (`VENDOR_BACKENDS`, the alias map, `VENDOR_CLIS`) with its backend under
-   `src/tigerharness/agent_sdk/backends/`; everything else (the memory
-   sweep's vendor restriction, `init`'s vendor menu) resolves through
+   `src/tigerharness/agent_sdk/backends/`; everything else (`ask`,
+   `init`'s vendor menu and per-persona vendor note) resolves through
    that module.
 
 ## Adding a custom persona
@@ -210,9 +170,9 @@ tigerharness journal new --kind task --persona analyst --prd brief.md
 
 The team folder structure is documented in the [README](README.md) and
 in `examples/tigers/`. Each persona lives at
-`<team>/personas/<name>/prompt.md` (edit this) with optional memory
-config at `<team>/memories/<name>/tiger-memory.config.yaml`. The
-generated `<team>/configs/personas.yaml` is the team registry (the
+`<team>/.claude/agents/<name>.md` (edit this) and keeps its notebook in
+`<team>/.claude/agent-memory/<name>/` (see `docs/native-personas.md`).
+The generated `<team>/configs/personas.yaml` is the team registry (the
 yaml shape is documented in its own preamble comment).
 
 `init` also writes `<team>/configs/repos.yaml` -- the team's
@@ -226,14 +186,6 @@ checked-in team repo works on any machine. Existing teams adopt
 `repos.yaml` automatically the next time `init` adds a persona;
 already-absolute `settings.json` env values are yours to relativize
 by hand (init never rewrites user-owned settings).
-
-## Adding a custom memory backend
-
-Tiger-memory's summarizer is pluggable:
-
-1. Subclass `tigerharness.tiger_memory.summarizers.base.Summarizer`.
-2. Implement `summarize(prompt, max_words) -> str` and `cost_estimate_usd(...)`.
-3. Register in `_build_summarizer()` in `lifecycle.py` (or propose a plugin hook).
 
 ## Code style
 
@@ -263,9 +215,8 @@ tigerharness journal --help
 # Slack notify
 tigerharness notify --help
 
-# Tiger memory
-tiger-memory --help
-# or: python -m tigerharness.tiger_memory.cli --help
+# Memory export (0.6.x tiger-memory stores -> notebooks)
+tigerharness memory export --help
 ```
 
 ## Building
@@ -334,7 +285,7 @@ We follow SemVer compatible-release semantics (`~=0.1.2` allows
 - **Minor** (`0.x.0`) — new sub-packages, new CLI verbs, backwards-
   compatible feature work that downstream pins (`~=0.x.0`) won't catch.
 - **Major** (`x.0.0`) — breaking changes to the CLI surface, generated
-  layouts, or persona/memory config schemas.
+  layouts, or persona config schemas.
 
 ### Re-running a failed release
 
