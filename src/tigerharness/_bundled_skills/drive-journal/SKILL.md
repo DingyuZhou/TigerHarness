@@ -23,8 +23,7 @@ Run journal commands from the team root, where the journal is `journal/`.
 be checked: leave it) or **crashed** (that session is gone: resume it).
 Nothing takes a busy task over; when one holds pending work back for six
 hours, `journal due` reports it and a person runs `journal release <id>`.
-If nothing is idle, crashed or pending, stop; when the queue is empty,
-run the idle-maintenance tail below first.
+If nothing is idle, crashed or pending, stop.
 
 ## 2. Pick one task
 
@@ -61,9 +60,13 @@ one); it records who drove. Claiming a task you already hold is a no-op.
 
 Then read `<journal>/OPERATING.md`, the task's `task.md`, `next_action` in
 `status.json`, the tail of `progress.md`, and any `**Answer:**` in
-`questions.md`. Work as the task's persona: read
-`personas/<persona>/prompt.md` and its memory briefing
-(`memories/<persona>/briefing/README.md`).
+`questions.md`. Work as the task's persona: read its agent file
+(`.claude/agents/<persona>.md`) and its notebook's index
+(`.claude/agent-memory/<persona>/MEMORY.md`), opening the notes it links
+when they bear on the task. Save what the work teaches that persona into
+its own notebook. The auto memory loaded at session start is the team's
+default persona's notebook: write there only when that is the task's
+persona.
 
 ## 4. Work
 
@@ -71,7 +74,8 @@ Work until the task is done by its acceptance criteria, a blocker needs a
 person, or a decision needs the Operator. Append to `progress.md` as you
 go: it is the record the next session resumes from.
 
-- **A step that belongs in another persona's memory**, such as a review:
+- **Work another persona did**, such as a review, recorded under its
+  name:
 
       tigerharness journal step-done --task <id> --step <name> \
           --output <note.md> [--persona <P>] [--verdict pass|fail|n/a]
@@ -99,7 +103,7 @@ Release with the same `--driver` you claimed with:
   --next-action "<where to pick up>"`. The task becomes idle and the next
   drive resumes it.
 - done: `tigerharness journal release <id> --driver <p> --state done
-  --output <note.md>`. The note is the task persona's memory of the work,
+  --output <note.md>`. The note is the task persona's record of the work,
   so the gate refuses `done` without it. Write it from `progress.md`,
   `artifacts/` and the worklog, not from the conversation, which may
   have lost early work to compaction.
@@ -124,15 +128,3 @@ recorded, and sends a DM otherwise. The question itself lives in
 
 Then say what happened in a line or two and end the turn, without
 sweeping again.
-
-## Idle-maintenance tail (queue empty)
-
-Only a drive someone asked for gets here: the drive timer starts a drive
-only when `journal due` finds work, so an unattended run never sees an
-empty queue and never sweeps memory. Until tiger-memory retires, memory
-is swept only from sessions a person starts.
-
-When step 1 found nothing actionable and nothing busy, run the
-`sweep-memory` skill before stopping; skip it when anything is busy. It
-refreshes the team's memory and is a cheap no-op when the memory is
-fresh. If it claims a sweep, finish or release it as that skill says.

@@ -43,7 +43,7 @@ persona, which a hand edit cannot do.
     compaction it is how you, or the next drive, find your place.
   - `worklog/` -- one note per finished piece of work, stamped with the
     persona who did it. Only `claim`, `release` and `step-done` write
-    here; tiger-memory files each note in that persona's memory.
+    here.
   - `artifacts/` -- what the task produces.
 - `needs_input/<task-id>/` -- tasks parked on an Operator question,
   with the question in `questions.md`.
@@ -107,8 +107,9 @@ finds work; a person starts one by asking for the `drive-journal` skill.
    is not on the roster, or see "Billing".
 4. **Read and adopt.** Read `task.md`, `next_action`, the tail of
    `progress.md`, and any answer in `questions.md`. Then work as the
-   task's `persona`: read its prompt (`personas/<persona>/prompt.md`)
-   and its memory briefing (`memories/<persona>/briefing/README.md`).
+   task's `persona`: read its agent file (`.claude/agents/<persona>.md`)
+   and its notebook's index (`.claude/agent-memory/<persona>/MEMORY.md`),
+   and save what the work teaches it into that notebook.
 5. **Work until a stop:** the task is done by its acceptance criteria,
    a blocker needs a person, or a decision needs the Operator. Append to
    `progress.md` as you go.
@@ -129,18 +130,17 @@ finds work; a person starts one by asking for the `drive-journal` skill.
   - work left: `--next-action "<where to pick up>"`. The task stays
     `in_progress` and idle, and the next drive resumes it.
   - done: `--state done --output <note.md>`. The note is the task
-    persona's record of the work and goes into that persona's memory,
-    so the gate refuses `done` without it. Build it from `progress.md`,
-    `artifacts/` and the worklog rather than from the conversation:
-    early work may have been compacted away.
+    persona's record of the work, so the gate refuses `done` without
+    it. Build it from `progress.md`, `artifacts/` and the worklog rather
+    than from the conversation: early work may have been compacted away.
   - blocked: `--state blocked --next-action "<why>"`.
   - parked: `--state needs_input --question <question.md>` (see
     "Questions for the Operator").
 - `tigerharness journal step-done --task <task-id> --step <name>
   --output <note.md> [--persona <P>] [--verdict pass|fail|n/a]` files
   one finished step under persona `<P>` (default: the task's persona)
-  and adds one line to `progress.md`. It changes no state. Use it for
-  work that belongs in another persona's memory, such as a review.
+  and adds one line to `progress.md`. It changes no state. Use it to
+  record work another persona did, such as a review.
 - `tigerharness journal answer <task-id>` (run by the Operator) moves a
   parked task back to `active/` as idle.
 - `tigerharness journal abort <task-id> --reason "<why>"` closes a task

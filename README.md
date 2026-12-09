@@ -24,17 +24,17 @@ management.
 
 ## Bundled agent skills (Claude Code + Codex)
 
-`tigerharness init` installs five skills into a new team's
+`tigerharness init` installs four skills into a new team's
 `.claude/skills/` — one vendor-neutral copy that Claude Code reads there
 and Codex reads through the `.agents/skills` symlink: `drive-journal`
 (the subscription drive loop), `journal-new` (task scaffolding),
-`sweep-memory` (the team-wide memory sweep), `slack-notify`
-(proactive Slack messages), and `tigerharness-basics` (how to operate
-the team itself: the CLI, the file layout, recruiting personas).
+`slack-notify` (proactive Slack messages), and `tigerharness-basics`
+(how to operate the team itself: the CLI, the file layout, recruiting
+personas).
 Refreshes are hash-aware: a skill that still
 matches a previously shipped version is updated in place, while a
 hand-edited skill is left alone (`src/tigerharness/init.py`). A retired
-skill (`journal-autodrive`, `workflow-append-steps`) is deleted on
+skill (`journal-autodrive`, `workflow-append-steps`, `sweep-memory`) is deleted on
 refresh only if it matches a shipped version; otherwise `init` leaves it
 and says so. `tigerharness init --refresh` treats the journal's
 `OPERATING.md` the same way, and replaces a changed `AGENTS.md` passage
@@ -145,8 +145,7 @@ tigers/
 ├── .claude/
 │   ├── settings.json             # wires TIGERHARNESS_PERSONAS_CONFIG
 │   └── skills/                   # bundled skills (drive-journal, journal-new,
-│                                 #   slack-notify, sweep-memory,
-│                                 #   tigerharness-basics)
+│                                 #   slack-notify, tigerharness-basics)
 ├── .agents/
 │   └── skills -> ../.claude/skills   # symlink: Codex discovers the same skills
 ├── configs/
@@ -281,8 +280,8 @@ CFG=tigers/memories/chief/tiger-memory.config.yaml
 # 1. Initialize the memory store (per persona)
 tigerharness tiger-memory --config $CFG init
 
-# 2. Rebuild the session-start briefing (no model call; the in-session
-#    `sweep-memory` skill does the actual extraction)
+# 2. Rebuild the session-start briefing (no model call; extraction was
+#    the `sweep-memory` skill, retired in ADR 0014)
 tigerharness tiger-memory --config $CFG rebuild
 
 # 3. Search memory

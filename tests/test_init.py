@@ -1886,12 +1886,19 @@ class TestRefreshSkills:
         # ce7c31b, the last ship (v0.6.0-v0.6.2); Shohoku's copy is this one
         ("workflow-append-steps",
          "231e5ad5fb3f75be6590455824887fc2a58e1340a14255b0e7a3c29b39228e14"),
+        # 34a1609, the last commit on this branch to carry it
+        ("sweep-memory",
+         "4476204178cc5946e670b4bf6262b986af2d8ee67cd187fd80f402bf225fe91e"),
+        # e8c4aae, the last release (v0.6.0-v0.6.2); Shohoku's copy is this one
+        ("sweep-memory",
+         "fed46d260479de281cc1c324ad98cb594943176064683f5a00de62481b2212cd"),
     ])
     def test_retired_skill_covers_its_last_ship(self, name, last_ship):
-        """Both skills left the bundle in ADR 0014 (autodrive in C2, the
-        workflow step-append skill with the compiler in C6). Each last
-        shipped hash must be retirable, and a retired skill must not also
-        be bundled or tracked as current/prior."""
+        """These skills left the bundle in ADR 0014 (autodrive in C2, the
+        workflow step-append skill with the compiler in C6, sweep-memory
+        with tiger-memory in C6.3). Each last shipped hash must be
+        retirable, and a retired skill must not also be bundled or tracked
+        as current/prior."""
         import tigerharness.init as _init
 
         assert last_ship in _init._RETIRED_SKILLS[name]
@@ -2283,6 +2290,29 @@ class TestBundledDriveJournalSkill:
         assert "**Retired** tasks" in text
         assert "not resumable, not busy, not pending" in text
 
+    def test_no_bundled_text_relies_on_tiger_memory(self):
+        """ADR 0014 (C6.3): a drive loads the task persona from its agent
+        file and notebook, and nothing sends a session to tiger-memory, its
+        briefing, or the retired sweep. The basics skill may name the
+        store only to say how to leave it (`memory export`)."""
+        from tigerharness.journal.operating_template import OPERATING_MD
+
+        skills = Path(self._bundled("drive-journal")).parent.parent
+        texts = {p.parent.name: p.read_text(encoding="utf-8")
+                 for p in sorted(skills.glob("*/SKILL.md"))}
+        texts["OPERATING.md"] = OPERATING_MD
+        assert "sweep-memory" not in texts
+        for name, text in texts.items():
+            for gone in ("sweep-memory", "tigerharness tiger-memory",
+                         "briefing", "idle-maintenance", "compact-idle",
+                         "memories/"):
+                assert gone not in text, f"{name} still says {gone!r}"
+            if name != "tigerharness-basics":
+                assert "tiger-memory" not in text, name
+        for name in ("drive-journal", "OPERATING.md"):
+            assert ".claude/agents/<persona>.md" in texts[name], name
+            assert ".claude/agent-memory/<persona>/MEMORY.md" in texts[name], name
+
 
 # Canonical invocation anchors for the tigerharness-basics skill. ONE
 # home for these strings (the SKILL.md is authored against this list):
@@ -2294,7 +2324,9 @@ _BASICS_SKILL_ANCHORS = [
     "`tigerharness init`",
     "`tigerharness dismiss`",
     "`tigerharness journal` (alias: `j`)",
-    "`tigerharness tiger-memory` (alias: `tm`)",
+    # Not `tigerharness tiger-memory`: ADR 0014 retires it, and the skill
+    # teaches only the one-off export to the native notebooks.
+    "`tigerharness memory export`",
     "`tigerharness notify`",
     "`--refresh`",
     "## Recruiting a new persona",
@@ -3042,7 +3074,7 @@ class TestRefreshAgentsMd:
         result = refresh_agents_md(team)
         assert path.read_text(encoding="utf-8") == _AGENTS_MD.format(
             team="Shohoku")
-        assert len(result.replaced) == 6
+        assert len(result.replaced) == 7
         assert result.stale == []
 
     def test_every_passage_lands_in_the_current_template(self):
@@ -3082,7 +3114,7 @@ class TestRefreshAgentsMd:
         path = self._write(team, text)
         result = refresh_agents_md(team)
         assert result.stale == ["the Slack-drives knob (removed in ADR 0014)"]
-        assert len(result.replaced) == 5
+        assert len(result.replaced) == 6
         after = path.read_text(encoding="utf-8")
         assert "Slack-spawned sessions may drive here" in after
         assert "drive lane" not in after
@@ -3243,7 +3275,7 @@ class TestRefreshJournalContract:
         out = self._refresh(tmp_path, capsys)
         assert (team / "AGENTS.md").read_text(encoding="utf-8") == (
             _AGENTS_MD.format(team="tigers"))
-        assert "Updated 6 unedited passage(s) of tigers/AGENTS.md" in out
+        assert "Updated 7 unedited passage(s) of tigers/AGENTS.md" in out
         assert "  the drive-lane rules (removed in ADR 0014)" in out
 
     def test_reworded_agents_md_passage_is_named(

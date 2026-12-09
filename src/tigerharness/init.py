@@ -78,6 +78,8 @@ log = logging.getLogger("tigerharness.init")
 # are ``<date> (<commit>): <subject>`` of the ship that produced the hash.
 _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
     "drive-journal": {
+        # 2026-12-08 (34a1609, phase 5 C5.1): still read prompt.md and the tiger-memory briefing, and ran the sweep-memory idle tail
+        "4fef2e91e5834f67ae57951e2a5858c1332a163960c2d00d982e3480f84b450a",
         # 2026-12-08 (0684ee8, phase 4 review fixes): the idle tail still ran `slack-bridge compact-idle`
         "147a2ce0fa91162440fb392c80f4cdf6206483e0d853bf12243b35848191998d",
         # 2026-12-08 (d0fba88, phase 4 C9): before the review fixes (python -m notify, unknown-owner busy, claim exits, timer-run memory tail)
@@ -164,6 +166,8 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "e882a7820610975b9bbd24d0594dc0f5fd89d3db5557ec0a1208869476f37e10",
     },
     "journal-new": {
+        # 2026-12-08 (d0fba88, phase 4 C9): said step-done reaches another persona's (tiger-)memory
+        "8a7c9e80bbb53ae6cdbe021a4391973e2db6f29785ec4eedb552c3b418b433fb",
         # 2026-12-08 (bb2fec8, phase 4 C7): kind=task only, before the C9 diet (MANDATORY / forbidden-list wording)
         "ac9b3fd891adeb986c502e63aeb37d77ccffcdb4a2e7beae0ae9fb167adc1b95",
         # 2026-12-08 (4620122, phase 4 C6): still taught --early-exit and max_sessions as a session budget
@@ -221,6 +225,8 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "cca9e089f6f7609654a4bc63cba75763b8ee49c03021c7edfd84f96ddb834795",
     },
     "tigerharness-basics": {
+        # 2026-12-08 (34a1609, phase 5 C5.1): still taught prompt.md personas and the tiger-memory CLI
+        "b52d75cda169c480c076060c4f8457ba68231fc3baef901a7390903955c815c4",
         # 2026-12-08 (0684ee8, phase 4 review fixes): still taught the `sb` alias, --multi-team and `prompt_file`
         "56afbf521c572ae119eceede52147ad5ce524165e734e1181c02cd064f16f2f8",
         # 2026-12-08 (d0fba88, phase 4 C9): OPERATING.md "never created here", sb text, the old billing list
@@ -277,7 +283,62 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         # 2026-06-12 (4033e04): miyagi: add tigerharness-basics bundled skill + init ...
         "0e4a149557ccb0453f47e9cc4e4020d2a834e0a72084aab12faed82ee77ef63d",
     },
+}
+
+# Bundled skills that no longer ship, keyed by skill dir name, with every
+# version of their SKILL.md that did ship (current and prior). On
+# ``tigerharness init --refresh`` a team's copy is deleted only when it
+# hashes to one of these, i.e. the team never edited it; an edited copy
+# stays where it is, and the refresh names it ("retired, left in place").
+# When you retire a skill, move its ``_CURRENT_SKILL_HASHES`` value and its
+# whole ``_PRIOR_SKILL_HASHES`` set here, then delete its folder.
+_RETIRED_SKILLS: dict[str, set[str]] = {
+    "journal-autodrive": {
+        # 2026-09-13 (e8c4aae): the last ship, retired with the autodrive
+        #   daemon in ADR 0014 (the drive timer replaces it).
+        "7d0a00959dd208f66a685fd7515f114b181a5000ba7b5f1f8fc9b4e5be35a7c6",
+        # 2026-09-13 (ccb4510): anzai: memory sweeps per lane -- pre review-pass wording
+        "7289adb0b91b38706c1f9a1ce637c5be9dda2eb136709f33a025b71c859aab17",
+        # 2026-09-13 (6627029): anzai: drive lanes -- journal work runs on its owner persona's vendor
+        "e1858cd442c9c871326765603f82361578f909f0039bc75f0394011c47600711",
+        # 2026-09-13 (ce7c31b): anzai: one skill folder for every vendor; runtime glossary; neutral wording
+        "03de44b374f59f2d827a20dd8e7bfa2678199aeb79d2b93c7fab0b954f93d7bb",
+        # 2026-09-13 (29eb227): anzai: add the codex_exec backend and per-persona model vendors
+        "8f5bc76583b076615b517ffccffdd4a53e766e98256a80f1247c68a92d977a74",
+        # 2026-08-12 (a9fef88): anzai: inherit SLACK_NOTIFY_CHANNEL for autodrive notifications
+        "94d59329ee4456cc7f8bfb1fe6c63be23fb1a5a88f2664d4c2fa19c1bedb13f2",
+        # 2026-08-12 (notify-channel inheritance, ADR 0010 amendment): anzai:
+        #   pre SLACK_NOTIFY_CHANNEL fallback -- documented a channel chain
+        #   that stopped at the autodrive-only key, so a reader following it
+        #   would still conclude a team-wide ops channel is not inherited.
+        "02e3b943e6257fabd148d184864e4b174e4394b8b709a9aca9a19009f001f7fc",
+        # 2026-08-12 (self-driving journal, ADR 0010): anzai: pre auto-stop
+        #   ship -- described a daemon that fires forever and told the reader
+        #   to prefer `stop`, which is now wrong advice for a self-stopping
+        #   daemon (a drained-queue exit would read as a crash).
+        "de0b080bf182a5dd74a7cd59d45edfe692c4e385daa57bc98ba3156c8a7c9034",
+        # 2026-06-25 (initial ship): anzai: autodrive daemon skill, pre the
+        #   notifications + one-per-team rewrite.
+        "5271f7d54ad66c2c9c1d4449305d01dff682531def965b3260ddaa4221fac0c3",
+        # 2026-06-25 (a05c154): anzai: add `tigerharness autodrive` -- the
+        #   first commit of the skill, before v0.4.0.
+        "554299f3638407803f291ae892f840c77b51a9cd1099df2a6d274a0e4fd0de8f",
+    },
+    "workflow-append-steps": {
+        # 2026-09-13 (ce7c31b, shipped v0.6.0-v0.6.2): the last ship,
+        #   retired with the workflow compiler in ADR 0014.
+        "231e5ad5fb3f75be6590455824887fc2a58e1340a14255b0e7a3c29b39228e14",
+        # 2026-08-14 (bce4d22): mitsui: let a step body carry a literal
+        #   '## step:' line -- before the vendor-neutral wording.
+        "cd95580475094b10cf5cd8fcd3d080a2e97221c83d22384d9049d29b6e9a8ea5",
+        # 2026-06-04 (106860d): anzai: bundle journal skills -- the first
+        #   bundled ship, before the '## step:' escape.
+        "865e597d2624b68c1440e101bf7fe77ad0e11e07f7f45561cab9f199be4c596e",
+    },
     "sweep-memory": {
+        # 2026-12-08 (34a1609, phase 5 C5.1): the last ship, retired with
+        #   tiger-memory in ADR 0014 (agent files and notebooks replace it).
+        "4476204178cc5946e670b4bf6262b986af2d8ee67cd187fd80f402bf225fe91e",
         # 2026-12-08 (0684ee8, phase 4 review fixes): still had the Slack-bootstrap trigger and `slack-bridge compact-idle`
         "e9e763d84eb2981848158bca02c7d85df7d3faece5dafe290fbb43c6931b97d6",
         # 2026-12-08 (c043ace, phase 4 C2): still said a drive-timer run reaches the idle-maintenance tail
@@ -347,58 +408,6 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
     },
 }
 
-# Bundled skills that no longer ship, keyed by skill dir name, with every
-# version of their SKILL.md that did ship (current and prior). On
-# ``tigerharness init --refresh`` a team's copy is deleted only when it
-# hashes to one of these, i.e. the team never edited it; an edited copy
-# stays where it is, and the refresh names it ("retired, left in place").
-# When you retire a skill, move its ``_CURRENT_SKILL_HASHES`` value and its
-# whole ``_PRIOR_SKILL_HASHES`` set here, then delete its folder.
-_RETIRED_SKILLS: dict[str, set[str]] = {
-    "journal-autodrive": {
-        # 2026-09-13 (e8c4aae): the last ship, retired with the autodrive
-        #   daemon in ADR 0014 (the drive timer replaces it).
-        "7d0a00959dd208f66a685fd7515f114b181a5000ba7b5f1f8fc9b4e5be35a7c6",
-        # 2026-09-13 (ccb4510): anzai: memory sweeps per lane -- pre review-pass wording
-        "7289adb0b91b38706c1f9a1ce637c5be9dda2eb136709f33a025b71c859aab17",
-        # 2026-09-13 (6627029): anzai: drive lanes -- journal work runs on its owner persona's vendor
-        "e1858cd442c9c871326765603f82361578f909f0039bc75f0394011c47600711",
-        # 2026-09-13 (ce7c31b): anzai: one skill folder for every vendor; runtime glossary; neutral wording
-        "03de44b374f59f2d827a20dd8e7bfa2678199aeb79d2b93c7fab0b954f93d7bb",
-        # 2026-09-13 (29eb227): anzai: add the codex_exec backend and per-persona model vendors
-        "8f5bc76583b076615b517ffccffdd4a53e766e98256a80f1247c68a92d977a74",
-        # 2026-08-12 (a9fef88): anzai: inherit SLACK_NOTIFY_CHANNEL for autodrive notifications
-        "94d59329ee4456cc7f8bfb1fe6c63be23fb1a5a88f2664d4c2fa19c1bedb13f2",
-        # 2026-08-12 (notify-channel inheritance, ADR 0010 amendment): anzai:
-        #   pre SLACK_NOTIFY_CHANNEL fallback -- documented a channel chain
-        #   that stopped at the autodrive-only key, so a reader following it
-        #   would still conclude a team-wide ops channel is not inherited.
-        "02e3b943e6257fabd148d184864e4b174e4394b8b709a9aca9a19009f001f7fc",
-        # 2026-08-12 (self-driving journal, ADR 0010): anzai: pre auto-stop
-        #   ship -- described a daemon that fires forever and told the reader
-        #   to prefer `stop`, which is now wrong advice for a self-stopping
-        #   daemon (a drained-queue exit would read as a crash).
-        "de0b080bf182a5dd74a7cd59d45edfe692c4e385daa57bc98ba3156c8a7c9034",
-        # 2026-06-25 (initial ship): anzai: autodrive daemon skill, pre the
-        #   notifications + one-per-team rewrite.
-        "5271f7d54ad66c2c9c1d4449305d01dff682531def965b3260ddaa4221fac0c3",
-        # 2026-06-25 (a05c154): anzai: add `tigerharness autodrive` -- the
-        #   first commit of the skill, before v0.4.0.
-        "554299f3638407803f291ae892f840c77b51a9cd1099df2a6d274a0e4fd0de8f",
-    },
-    "workflow-append-steps": {
-        # 2026-09-13 (ce7c31b, shipped v0.6.0-v0.6.2): the last ship,
-        #   retired with the workflow compiler in ADR 0014.
-        "231e5ad5fb3f75be6590455824887fc2a58e1340a14255b0e7a3c29b39228e14",
-        # 2026-08-14 (bce4d22): mitsui: let a step body carry a literal
-        #   '## step:' line -- before the vendor-neutral wording.
-        "cd95580475094b10cf5cd8fcd3d080a2e97221c83d22384d9049d29b6e9a8ea5",
-        # 2026-06-04 (106860d): anzai: bundle journal skills -- the first
-        #   bundled ship, before the '## step:' escape.
-        "865e597d2624b68c1440e101bf7fe77ad0e11e07f7f45561cab9f199be4c596e",
-    },
-}
-
 # Last-shipped manifest: skill dir name -> sha256 of the CURRENT bundled
 # SKILL.md, recomputed and checked by tests/test_skill_hash_guard.py. A
 # mismatch there means a bundled SKILL.md was edited without rolling this
@@ -406,11 +415,10 @@ _RETIRED_SKILLS: dict[str, set[str]] = {
 # _PRIOR_SKILL_HASHES (so existing teams auto-refresh) and (ii) update the
 # entry here to the new hash.
 _CURRENT_SKILL_HASHES: dict[str, str] = {
-    "drive-journal": "4fef2e91e5834f67ae57951e2a5858c1332a163960c2d00d982e3480f84b450a",
-    "journal-new": "8a7c9e80bbb53ae6cdbe021a4391973e2db6f29785ec4eedb552c3b418b433fb",
+    "drive-journal": "80fc0deaff3b5894e6775e3c19d7f506801214d7ba11f8662eda328a43bdb060",
+    "journal-new": "4eef6c89f802f99fb85c64ae2956aae993be287edda841b7a437c59c9736ed2d",
     "slack-notify": "01679d6416868483c872173ff4d9fd38850cd3d03ba171f4def6a2e809254088",
-    "sweep-memory": "4476204178cc5946e670b4bf6262b986af2d8ee67cd187fd80f402bf225fe91e",
-    "tigerharness-basics": "b52d75cda169c480c076060c4f8457ba68231fc3baef901a7390903955c815c4",
+    "tigerharness-basics": "bcc41de5c0d0b04be3e9f0c806e084704d2846dfba2a874eb5eea75ac40f304d",
 }
 
 
@@ -793,7 +801,7 @@ manual -- before substantive work. Other key locations:
   team's default model vendor (`default_vendor` / `default_model`; a
   persona entry may override with its own `vendor:` / `model:`).
 - **`.claude/skills/<name>/SKILL.md`** -- the team's skills (drive-journal,
-  journal-new, sweep-memory, ...), written once for every vendor.
+  journal-new, slack-notify, ...), written once for every vendor.
   Claude Code discovers them there; `.agents/skills` is a symlink to the
   same folder so Codex discovers the very same files. Any other agent
   reads a skill's `SKILL.md` directly whenever its description matches
@@ -907,6 +915,14 @@ _AGENTS_MD_PASSAGES: tuple[tuple[str, str, str, str], ...] = (
         "  (off by default: then Slack schedules, never drives).\n",
         "  hand-edit journal state.\n",
         "TIGERHARNESS_JOURNAL_SLACK_DRIVES",
+    ),
+    (
+        "the skills line (sweep-memory retired in ADR 0014)",
+        "- **`.claude/skills/<name>/SKILL.md`** -- the team's skills (drive-journal,\n"
+        "  journal-new, sweep-memory, ...), written once for every vendor.\n",
+        "- **`.claude/skills/<name>/SKILL.md`** -- the team's skills (drive-journal,\n"
+        "  journal-new, slack-notify, ...), written once for every vendor.\n",
+        "journal-new, sweep-memory",
     ),
     (
         "the headless-CLI rule and autodrive (removed in ADR 0014)",
@@ -1347,11 +1363,10 @@ def _scaffold_claude_dir(team_dir: Path) -> list[Path]:
 
     - ``TIGERHARNESS_PERSONAS_CONFIG`` wired up automatically, so
       tigerharness components find the team's personas.
-    - the bundled skills -- all five in ``_CURRENT_SKILL_HASHES``:
-      ``drive-journal``, ``journal-new``, ``sweep-memory``,
-      ``slack-notify``, ``tigerharness-basics`` -- so agents know how to drive the
-      journal, run the memory sweep, send Slack messages, and operate
-      their own team.
+    - the bundled skills -- all four in ``_CURRENT_SKILL_HASHES``:
+      ``drive-journal``, ``journal-new``, ``slack-notify``,
+      ``tigerharness-basics`` -- so agents know how to drive the journal,
+      send Slack messages, and operate their own team.
 
     Skills are read from the ``_bundled_skills/`` directory shipped
     inside the tigerharness package. If a skill file already exists on

@@ -101,8 +101,8 @@ tigerharness journal new --prd <brief.md> \
 
 A task that needs other personas is still one task: assign the owner,
 and let the brief name the parts others do. Their work, such as an
-independent review, reaches their memory through `journal step-done
---persona <P>` during the drive.
+independent review, is recorded under their name through `journal
+step-done --persona <P>` during the drive.
 
 ## What it creates
 

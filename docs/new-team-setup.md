@@ -229,13 +229,12 @@ persona then simply has no skills. Stage 9's `--refresh` recreates it.
 **Know these by name.** The bundled skills are the team's capability surface,
 and a team that does not know a skill exists never uses it — that is Inkstone
 symptom #1 in one sentence. `_CURRENT_SKILL_HASHES` is the manifest; it ships
-**five**:
+**four** (ADR 0014 retired `sweep-memory` with tiger-memory):
 
 | Skill | What it is for |
 |---|---|
 | `drive-journal` | the driver — claim one task, work it, release it (Stage 7) |
 | `journal-new` | schedule a task into the queue (Stage 7) |
-| `sweep-memory` | run the team-wide memory sweep (Stage 8) |
 | `slack-notify` | send a proactive Slack message or file (Stage 4) |
 | `tigerharness-basics` | orientation for a persona new to the harness |
 

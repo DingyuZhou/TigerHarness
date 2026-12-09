@@ -108,9 +108,9 @@ plain `claude -p` subprocess (a persona may run on `codex exec` instead —
   who-did-what ([adr/0008](adr/0008-team-event-log.md)). Design:
   [DESIGN-memory.md](DESIGN-memory.md),
   [adr/0007](adr/0007-topic-store-revamp.md).
-- **Team tooling.** `tigerharness init` scaffolds a team and installs five
+- **Team tooling.** `tigerharness init` scaffolds a team and installs four
   bundled skills (drive-journal, journal-new, slack-notify,
-  sweep-memory, tigerharness-basics) -- one folder,
+  tigerharness-basics) -- one folder,
   worded for every vendor, that Claude Code reads at `.claude/skills` and
   Codex through the `.agents/skills` symlink -- hash-aware so hand-edited
   skills are never overwritten; `dismiss` tears down. `agent_sdk`

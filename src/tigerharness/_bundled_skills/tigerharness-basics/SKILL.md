@@ -1,6 +1,6 @@
 ---
 name: tigerharness-basics
-description: The basics of operating a tigerharness team -- what each `tigerharness` CLI sub-command does (init, dismiss, journal, drive-timer, remote-control, ask, tiger-memory, notify), the team file structure init scaffolds (what is source of truth vs generated), and how to recruit a new persona onto an existing team. Use when someone asks "how do I add a persona / team member", "what does tigerharness init do", "what is this folder for", "how do I update the bundled skills", "how do I get a second opinion from Codex", or any other how-does-my-own-team-work question.
+description: The basics of operating a tigerharness team -- what each `tigerharness` CLI sub-command does (init, dismiss, journal, drive-timer, remote-control, ask, memory export, notify), the team file structure init scaffolds (what is source of truth vs generated), where a persona and its memory live, and how to recruit a new persona onto an existing team. Use when someone asks "how do I add a persona / team member", "what does tigerharness init do", "what is this folder for", "how do I update the bundled skills", "how do I get a second opinion from Codex", or any other how-does-my-own-team-work question.
 ---
 
 # tigerharness-basics
@@ -25,20 +25,22 @@ Run `tigerharness --help` for the list:
   Remote Control server, so the Claude apps can open sessions here.
 - `tigerharness ask` — send one prompt to another vendor's CLI (an
   independent review from Codex, say) and print the answer.
-- `tigerharness tiger-memory` (alias: `tm`) — per-persona memory.
+- `tigerharness memory export` — move a persona's old tiger-memory store
+  into its notebook, once.
 - `tigerharness notify` — send Slack messages from a session.
 
 ## `tigerharness init`
 
-Scaffolds a team folder and a persona in it. Interactive by default;
-every prompt has a flag:
+Scaffolds a team folder and a persona in it: the persona's agent file
+(below) and its row in the roster. Interactive by default; every prompt
+has a flag:
 
     tigerharness init --team <Team> --persona <Name> --dir <teams-root>
     tigerharness init -y      # defaults: team "tigers", persona "assistant"
 
 Other flags: `--team-dir`, `--goal` (the team's mission sentence),
 `--traits` (the persona's starting traits), `--vendor` / `--model` (a new
-team's default vendor, `claude` or `chatgpt`, and model), `--no-memory`,
+team's default vendor, `claude` or `chatgpt`, and model),
 `--no-slack` (no `configs/.env` for the notify token), `--remote-control` /
 `--no-remote-control` (on by default with `--yes`), and `--drive-timer` /
 `--no-drive-timer` (off unless asked for, even with `--yes`, because it
@@ -64,6 +66,13 @@ byte-identical to a version tigerharness shipped:
 - **`AGENTS.md`**: a passage a release changed is replaced only where your
   file holds the shipped text exactly; an edited one is named for you to
   update by hand.
+- **agent files**: a roster persona that still has only
+  `personas/<Name>/prompt.md` gets `.claude/agents/<Name>.md` made from
+  it. An agent file that exists is never rewritten.
+- **`autoMemoryDirectory`** in `.claude/settings.local.json` is set to the
+  default persona's notebook when absent. The file is merged, never
+  rewritten; another value, or a file that does not parse, is named and
+  left alone.
 - **`.gitignore`**: missing shipped lines are appended; nothing is removed.
 - **the hard-limits guard** (`.claude/hooks/hard-limits.py`) is installed
   or refreshed, and the `.agents/skills` symlink is recreated.
@@ -80,8 +89,9 @@ byte-identical to a version tigerharness shipped:
 ## `tigerharness dismiss`
 
 Walks you through picking a team or persona, shows the removal plan, and
-asks before deleting anything. `--dry-run` prints the plan and deletes
-nothing; try it first. `--dir` is the teams root.
+asks before deleting anything. A persona goes with its agent file and
+notebook. `--dry-run` prints the plan and deletes nothing; try it first.
+`--dir` is the teams root.
 
 ## `tigerharness journal` (alias: `j`)
 
@@ -140,17 +150,22 @@ and prints the answer on stdout and the cost on stderr. Read-only unless
 (`OPENAI_API_KEY` or `CODEX_API_KEY` for codex). The journal's
 `OPERATING.md` says when a task needs an independent reviewer.
 
-## `tigerharness tiger-memory` (alias: `tm`)
+## A persona and its memory
 
-Each persona's memory under `memories/<Name>/`: three bounded stores
-(skills, must_remember, topics) and a small session-start briefing
-(`briefing/README.md`). Common commands:
+A persona is its agent file, `.claude/agents/<Name>.md`: who it is and
+how it works. Its memory is its notebook, `.claude/agent-memory/<Name>/`,
+committed with the team: `MEMORY.md` is the index, and the note files it
+links hold the details. A persona running as a subagent loads its
+notebook itself (`memory: project`). The main session runs as the
+team's `default_persona` and loads that persona's notebook through
+`autoMemoryDirectory`, which `init` sets in the machine-local
+`.claude/settings.local.json`.
 
-    tigerharness tm --config memories/<Name>/tiger-memory.config.yaml rebuild
-    tigerharness tm --config ... pin "Operator prefers tabular diffs" --kind preference
-    tigerharness tm --config ... state
-
-The extraction and sweep commands are run by the `sweep-memory` skill.
+Save what a future session needs and cannot get from the repo: the
+Operator's preferences and decisions, with the reason, and lessons that
+cost something. When you work as another persona, save into that
+persona's notebook. A team moving from tiger-memory runs
+`tigerharness memory export` once and curates the result.
 
 ## `tigerharness notify`
 
@@ -172,27 +187,32 @@ Yours to edit (source of truth):
   team's default vendor and model (a persona row may override them).
 - `configs/repos.yaml` — where the team root and the project repo live.
 - `configs/.env` — Slack tokens and team settings (gitignored).
-- `personas/<Name>/prompt.md` — each persona's operating prompt.
+- `.claude/agents/<Name>.md` — each persona's agent file: written once
+  by `init`, then yours.
+- `.claude/agent-memory/<Name>/` — each persona's notebook.
 - `charter/README.md`, `knowledge/` — the team's manual and references.
 - `skills/` — the team's own skills.
 
 Kept by the tooling:
 
 - `.claude/settings.json` — created once, then never rewritten.
+- `.claude/settings.local.json` — this machine's settings (gitignored);
+  `init` adds `autoMemoryDirectory` there.
 - `.claude/skills/<name>/SKILL.md` — the bundled skills. `.agents/skills`
   links to the same folder so Codex finds them.
 - `.claude/hooks/hard-limits.py` — the guard that blocks force-pushes,
   pushes to `main`, blanket `git add` and the like.
-- `memories/<Name>/` — tiger-memory config and stores.
 - `journal/` — created on first `journal new`, with `OPERATING.md`.
 
 ## Recruiting a new persona
 
 1. From the teams root: `tigerharness init --team <Team> --persona
-   <NewName> --dir .`. It creates `personas/<NewName>/prompt.md` (a
-   template), `memories/<NewName>/tiger-memory.config.yaml`, and the
-   roster row in `configs/personas.yaml`.
-2. Write the persona's `prompt.md`: identity, role, boundaries.
+   <NewName> --dir .`. The name is one word (letters, digits, `-`, `_`).
+   It creates `.claude/agents/<NewName>.md` (a template) and the roster
+   row in `configs/personas.yaml`.
+2. Write the agent file's body: identity, role, boundaries. Keep its
+   `description` saying when to use the persona, since Claude Code picks
+   a subagent by it.
 3. Edit the roster row: description, aliases, and `vendor:` / `model:`
    only if the recruit should differ from the team default.
-4. Check that `prompt.md` is filled in.
+4. The notebook starts empty; the persona fills it as it works.
