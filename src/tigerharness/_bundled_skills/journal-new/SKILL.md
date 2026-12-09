@@ -21,7 +21,8 @@ an ask, check its shape:
 
 Any one of the three is enough; importance and difficulty do not matter.
 On a team with a drive timer (`tigerharness drive-timer`), `journal new`
-is the trigger: the next timer check, within minutes, starts a drive.
+is the trigger: its watcher starts a drive within seconds (while a drive
+is running, the timer starts the next one minutes after it ends).
 Say which it was, e.g. "Queued as `20261208-1030-refactor-x`: too big for
 a chat turn; the drive timer will pick it up."
 

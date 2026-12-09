@@ -16,6 +16,7 @@ from .test_dismiss import _make_team
 
 SERVICE = "claude-drive-tigers.service"
 TIMER = "claude-drive-tigers.timer"
+WATCHER = "claude-drive-tigers.path"
 
 
 @pytest.fixture(autouse=True)
@@ -239,7 +240,10 @@ class TestPercentInTheTeamPath:
         assert "WorkingDirectory=" + str(team).replace("%", "%%") \
             in _service().read_text()
         assert rc.read_working_directory(_service()) == team
-        assert dt.owned_units(team) == [rc.default_unit_dir() / TIMER,
+        assert ("PathChanged=" + str(team).replace("%", "%%") + "/journal/active"
+                in (rc.default_unit_dir() / WATCHER).read_text())
+        assert dt.owned_units(team) == [rc.default_unit_dir() / WATCHER,
+                                        rc.default_unit_dir() / TIMER,
                                         _service()]
         capsys.readouterr()
         assert init_main(["--dir", str(root), "--refresh",
@@ -248,6 +252,7 @@ class TestPercentInTheTeamPath:
         plan = build_team_plan(team="tigers", teams_root=root)
         assert [s.target for s in plan.service_actions
                 if s.kind == "remove_unit_file"] == [
+            str(rc.default_unit_dir() / WATCHER),
             str(rc.default_unit_dir() / TIMER), str(_service())]
 
 
@@ -272,6 +277,25 @@ class TestDismiss:
         theirs.write_text(f"[Service]\nWorkingDirectory={root / 'sai'}\n")
         plan = build_team_plan(team="shohoku", teams_root=root, home=home)
         assert [(s.kind, s.target) for s in plan.service_actions] == [
+            ("stop_disable_unit", timer.name),
+            ("remove_unit_file", str(timer)),
+            ("stop_disable_unit", service.name),
+            ("remove_unit_file", str(service)),
+            ("daemon_reload", ""),
+        ]
+
+    def test_owned_units_go_watcher_and_timer_first(self, tmp_path: Path) -> None:
+        home, unit_dir, root = self._units(tmp_path)
+        service = unit_dir / "claude-drive-shohoku.service"
+        service.write_text(f"[Service]\nWorkingDirectory={root / 'shohoku'}\n")
+        timer = unit_dir / "claude-drive-shohoku.timer"
+        timer.write_text("[Timer]\n")
+        watcher = unit_dir / "claude-drive-shohoku.path"
+        watcher.write_text("[Path]\n")
+        plan = build_team_plan(team="shohoku", teams_root=root, home=home)
+        assert [(s.kind, s.target) for s in plan.service_actions] == [
+            ("stop_disable_unit", watcher.name),
+            ("remove_unit_file", str(watcher)),
             ("stop_disable_unit", timer.name),
             ("remove_unit_file", str(timer)),
             ("stop_disable_unit", service.name),

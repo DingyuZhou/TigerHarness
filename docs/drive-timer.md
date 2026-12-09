@@ -1,9 +1,10 @@
 # Drive timer: work the journal on a schedule
 
 A drive timer works a team's journal without anyone at the keyboard. A
-systemd user timer checks the journal every few minutes, and when there is
-actionable work it starts one `claude -p` session in the team root that runs
-the `drive-journal` skill. It replaces the autodrive daemon
+watcher on `journal/active/` checks the journal as soon as a task lands
+there, a systemd user timer checks it every few minutes, and when there is
+actionable work either starts one `claude -p` session in the team root that
+runs the `drive-journal` skill. It replaces the autodrive daemon
 ([ADR 0014](adr/0014-slim-harness-for-a-strong-model.md)).
 
 ## Install, check, remove
@@ -11,7 +12,7 @@ the `drive-journal` skill. It replaces the autodrive daemon
 ```bash
 tigerharness drive-timer install --team-dir <team-root>   # idempotent
 tigerharness drive-timer show    --team-dir <team-root>   # print the units, change nothing
-tigerharness drive-timer status  --team-dir <team-root>   # next run, last result, last note, notify health
+tigerharness drive-timer status  --team-dir <team-root>   # next run, watcher, last result, last note, notify health
 tigerharness drive-timer remove  --team-dir <team-root>
 journalctl --user -u claude-drive-<team>
 ```
@@ -63,19 +64,26 @@ default**, and `--yes` does not turn it on: it spends subscription quota
 unattended and runs `claude` with `bypassPermissions`. `init --refresh`
 re-renders the units of a team that already has them, keeping their
 settings and binaries and running the same checks; it never installs them
-and never starts a timer you stopped. A unit edited by hand is left as it
+and never starts a timer you stopped. On a team installed before the
+watcher (tigerharness 0.7.0) it adds the watcher, which starts with the
+timer if the timer is running and stays off with it if not. A unit edited
+by hand is left as it
 is, with a note naming it and `drive-timer install --force` as the way to
 take the new render. When the re-render fails (a check refused), the
 refresh exits 1.
 `tigerharness dismiss` removes them with the team.
 
 To pause drives without removing anything:
-`systemctl --user stop claude-drive-<team>.timer`. `start` resumes.
+`systemctl --user stop claude-drive-<team>.timer`. That stops the watcher
+too, and `start` resumes both: the timer is the one switch. To keep the
+schedule but not the watcher, stop `claude-drive-<team>.path` alone; a
+timer restart or a reinstall starts it again.
 
 `status` reads the next run from `systemctl --user list-timers` (the timer
-is monotonic, so `NextElapseUSecRealtime` is always empty), and warns when
-the folder the units run in no longer exists, since every drive would then
-fail to start.
+is monotonic, so `NextElapseUSecRealtime` is always empty), shows the
+watcher's state (or that it is not installed), and warns when the folder
+the units run in no longer exists, since every drive would then fail to
+start.
 
 **Before the first run:** run `claude` once in the team root and accept the
 "trust this folder" prompt, and be signed in with the normal claude.ai login.
@@ -84,8 +92,10 @@ For the timer to run without you logged in, run
 
 ## How a run goes
 
-1. The timer fires 2 minutes after it starts (at install, or at boot), then
-   `--interval` minutes after each run ends.
+1. The watcher starts the service as soon as a task folder appears in
+   `journal/active/` (a new task, an answered question) or leaves it; see
+   [The watcher](#the-watcher). The timer fires 2 minutes after it starts
+   (at install, or at boot), then `--interval` minutes after each run ends.
 2. `ExecCondition` runs `tigerharness journal due`, a read-only check of
    whether a drive would claim a task now. It follows the `drive-journal`
    skill: an idle or crashed task is resumed even while another task is busy
@@ -147,11 +157,60 @@ For the timer to run without you logged in, run
 Runs never overlap: systemd does not start a service that is still running,
 and the interval counts from the end of the last run.
 
+## The watcher
+
+`claude-drive-<team>.path` watches `journal/active/` with
+`PathChanged=`. systemd starts the service on any change to that folder's
+own entries: a folder created, deleted or renamed in or out. What the
+journal commands change there:
+
+| Command | Changes `active/`? | The gate then |
+|---|---|---|
+| `journal new` | yes: the finished task is renamed in | runs a drive |
+| `journal answer` | yes: the task moves back from `needs_input/` | runs a drive |
+| `release --state needs_input` (a park), `sweep` archiving a done task, `abort` | yes: the task moves out | skips, unless other work is due |
+| `claim`, `step-done`, `release` with work left, `--state done` or `--state blocked` | no: they write inside the task's folder | (nothing starts) |
+
+So a drive cannot start the next one: everything it writes either changes
+nothing the watcher sees or leaves nothing due. A release with work left
+must not fire, because the gate would say due and the task would restart
+at once; the timer resumes it. `tests/test_drive_timer_watch.py` proves
+the table with the same inotify watch systemd uses (the mask of
+`PathChanged=`) on a real journal.
+
+`journal new` builds the task in `journal/.new/` and renames it into
+`active/` as its last step, with `OPERATING.md` already in place, so the
+drive the rename starts finds a complete task. Before the watcher it
+created the folder first and wrote `status.json` last, and a gate that read
+`active/` in between would have seen no task and skipped. A crash can leave
+a half-built folder in `.new/`; nothing reads it, and it can be deleted.
+
+What systemd does around a run was checked on systemd 262 with throwaway
+units: a change starts the gate about 40 ms later; a change made while a
+drive runs starts no second run (the timer picks that task up after the
+drive ends); a skip leaves the watcher waiting, with no loop. Five quick
+skips in ten seconds (tasks created while a busy task holds the queue)
+would trip systemd's default start limit, fail the service, and stop the
+watcher until someone restarted it, so the service sets
+`StartLimitIntervalSec=0`. The watcher keeps systemd's own trigger limit;
+if a runaway script ever trips that, only the watcher stops, `status`
+shows it failed, and the timer goes on.
+
+The timer is still needed: a crash writes nothing, a release with work
+left writes inside the task's folder, and a task that lands while a drive
+runs is dropped by the watcher. Of the 34 task drives in Shohoku's
+journal history, 16 were resumes, which only the timer starts. The
+default interval stays 10 minutes: a check that finds nothing costs about
+0.07 seconds of CPU and no model session, so a longer interval saves
+nothing measurable and only delays those resumes, while a shorter one
+buys little now that new tasks and answers start at once.
+
 ## What the units do
 
 | Setting | Why |
 |---|---|
 | `Type=oneshot`, `TimeoutStartSec=4h` | One drive per run; four hours is the hard cap. |
+| `StartLimitIntervalSec=0` | Two triggers start the service; a burst of quick skips must not fail it (see [The watcher](#the-watcher)). |
 | `Nice=10` | A drive yields the CPU to interactive work. |
 | `ExecCondition=/bin/sh -c '...' drive-gate <tigerharness> <team>/journal` | Runs `journal due` through the wrapper above. An idle queue costs a file walk, never a model session. The journal is named explicitly, so an environment variable in the user manager cannot point it elsewhere. |
 | `ExecStopPost=-/bin/sh -c '...' drive-report <tigerharness> <team>` | Runs `drive-timer report`. Both scripts take the paths as arguments, so no path is parsed by the shell, and tigerharness stays out of the executable slot, where systemd refuses a path with a quote in it (a team folder named `O'Neil`). The `claude` path is the executable of `ExecStart`, so it must not hold a quote; `install` says so. |
@@ -161,8 +220,14 @@ and the interval counts from the end of the last run.
 | `Environment="PATH=..."` | As for [Remote Control](remote-control.md): the install-time PATH minus `/nix/store` and virtualenv entries, with the team's `tigerharness` folder last. |
 | `Environment=TIGERHARNESS_DRIVE_UNIT=<service>` | The drive's session and every command it runs know they live inside the unit. `remove` and `dismiss` refuse there, since stopping the service would end them halfway; run them from a terminal. |
 
+The timer has `Wants=claude-drive-<team>.path`, and the watcher, which has
+no `[Install]` section, has `PartOf=claude-drive-<team>.timer`,
+`PathChanged=<team>/journal/active` and `MakeDirectory=yes` (it creates the
+folder if the journal has none yet).
+
 The units belong to a team by content: the service's `WorkingDirectory=` is
-the team root, and the timer goes with the service of the same name.
+the team root, and the timer and the watcher go with the service of the
+same name.
 `install` refuses a same-named unit that drives another folder (`--force`
 repoints it) and a second drive unit for the same team.
 
@@ -260,5 +325,5 @@ To go back to tigerharness 0.6.2 and its autodrive:
    the `TIGERHARNESS_AUTODRIVE_*` lines in `configs/.env` and run
    `tigerharness autodrive start` with 0.6.2.
 
-The `journal/.locks/` folder this version leaves behind is harmless to
-0.6.2, which never reads it.
+The `journal/.locks/` and `journal/.new/` folders this version leaves
+behind are harmless to 0.6.2, which never reads them.

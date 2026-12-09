@@ -316,7 +316,8 @@ is gone. Run `init --refresh` again: it names anything still left.
 ### 8. Install the drive timer
 
 The drive timer replaces autodrive: a systemd user timer that runs
-`journal due` (a file walk) every few minutes and starts one `claude -p`
+`journal due` (a file walk) every few minutes, and a watcher that runs it
+as soon as a task lands in `journal/active/`, start one `claude -p`
 drive only when a task is actionable
 ([drive-timer.md](drive-timer.md)).
 
@@ -340,11 +341,11 @@ Then prove it in two runs:
    <team>` shows `last drive:` as `exec-condition`: the gate found nothing
    and no session started.
 2. **One trivial task.** Queue a task whose brief asks for something small
-   and checkable (append a line to a scratch file), wait for the next run
-   (or start it now with `systemctl --user start claude-drive-<slug>.service`),
-   and check that `journal list` no longer shows it, its folder is in
-   `journal/done/` with a `worklog/` note, and the Operator got the
-   `notify` DM.
+   and checkable (append a line to a scratch file). The watcher starts a
+   drive within seconds (`journalctl --user -u claude-drive-<slug>` shows
+   it start). When it ends, check that `journal list` no longer shows the
+   task, its folder is in `journal/done/` with a `worklog/` note, and the
+   Operator got the `notify` DM.
 
 ### 9. Remote Control
 
@@ -383,7 +384,7 @@ without one is refused). Release or finish the task afterwards.
 | Guard registered | `grep -c hard-limits .claude/settings.json` | `1` |
 | Notebook loads | `cat .claude/settings.local.json` | `autoMemoryDirectory` naming the default persona's notebook |
 | Gate | `uv run tigerharness journal due; echo $?` | `10` on an idle queue, `0` with work |
-| Timer | `uv run tigerharness drive-timer status --team-dir .` | `timer:` `active` with a `next` time |
+| Timer | `uv run tigerharness drive-timer status --team-dir .` | `timer:` `active` with a `next` time, and `watcher:` `active (waiting, ...)` |
 | Notify | `uv run tigerharness notify text "0.7 check"; echo $?` | the DM, `0` |
 | Phone | `systemctl --user status claude-rc-<slug>` | `active (running)` |
 
@@ -507,9 +508,10 @@ that are not ready.
   Operator can open sessions in the team folder from the Claude app.
   `init` offers it for every new team.
 - `tigerharness drive-timer install|show|remove|status|report` and
-  `tigerharness journal due`: work the journal on a systemd timer. An
-  idle check costs a file walk; a drive is one `claude -p` session on one
-  task; failures DM the Operator. Off by default.
+  `tigerharness journal due`: work the journal on a systemd timer, and at
+  once when a task lands (a watcher on `journal/active/`). An idle check
+  costs a file walk; a drive is one `claude -p` session on one task;
+  failures DM the Operator. Off by default.
 - A billing guard: unattended drives refuse to run when a session would
   bill the API instead of the claude.ai subscription.
 - A hard-limits guard, `.claude/hooks/hard-limits.py`, run by Claude Code
