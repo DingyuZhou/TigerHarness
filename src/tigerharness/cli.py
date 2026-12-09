@@ -1,7 +1,6 @@
 """Top-level CLI entry point for tigerharness.
 
 Dispatches to sub-package CLIs:
-    tigerharness tiger-memory <subcommand>
     tigerharness journal <subcommand>
     tigerharness remote-control <subcommand>
     tigerharness drive-timer <subcommand>
@@ -15,7 +14,8 @@ resolves but a bare ``python`` may not have this package. The module path
 (``python -m tigerharness.slack_bridge.notify``) keeps working for the
 services that call it. The ``slack-bridge`` / ``sb`` command went with the
 inbound bridge (ADR 0014, phase 5); its ``text`` / ``file`` forms are
-``notify``'s.
+``notify``'s. ``tiger-memory`` / ``tm`` went with tiger-memory (phase
+6); ``memory export`` moves an old store into a native notebook.
 """
 
 from __future__ import annotations
@@ -41,9 +41,6 @@ def main(argv: list[str] | None = None) -> int:
     elif cmd == "dismiss":
         from .dismiss import main as dismiss_main
         return dismiss_main(rest)
-    elif cmd in ("tiger-memory", "tiger_memory", "tm"):
-        from .tiger_memory.cli import main as tm_main
-        return tm_main(rest)
     elif cmd in ("journal", "j"):
         from .journal.cli import main as journal_main
         return journal_main(rest)
@@ -77,7 +74,6 @@ def _usage() -> None:
     print("Sub-commands:")
     print("  init               Scaffold a new project (personas, .env, config)")
     print("  dismiss            Interactively tear down a team or persona")
-    print("  tiger-memory (tm)  Persistent memory management")
     print("  journal (j)        File-based subscription backend (Phase 1)")
     print("  remote-control (rc) Always-on Remote Control server per team")
     print("  drive-timer (dt)   Work the journal on a systemd timer (claude -p)")

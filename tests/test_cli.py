@@ -14,7 +14,7 @@ def test_help(capsys):
     assert ret == 0
     out = capsys.readouterr().out
     assert "journal (j)" in out  # the runner arm is gone (ADR 0003)
-    assert "tiger-memory" in out
+    assert "memory export" in out
     assert "journal" in out
 
 
@@ -28,15 +28,19 @@ def test_empty_args(capsys):
     assert ret == 0
 
 
-def test_tiger_memory_dispatch():
-    # tiger-memory also requires subcommand
-    with pytest.raises(SystemExit):
-        main(["tiger-memory"])
-
-
-def test_tiger_memory_alias():
-    with pytest.raises(SystemExit):
-        main(["tm"])
+@pytest.mark.parametrize("argv", [
+    ["tiger-memory", "--help"],
+    ["tiger_memory", "sweep-status"],
+    ["tm", "--config", "c.yaml", "pin", "x"],
+])
+def test_tiger_memory_is_gone(argv, capsys):
+    """Phase 6 retired tiger-memory: `tiger-memory` / `tm` are unknown,
+    and the help no longer lists them. `memory export` reads an old store
+    into a native notebook."""
+    assert main(argv) == 2
+    assert "unknown command" in capsys.readouterr().err
+    main(["--help"])
+    assert "tiger-memory (tm)" not in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("argv", [

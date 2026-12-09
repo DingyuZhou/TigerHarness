@@ -17,22 +17,18 @@ from tigerharness.init import (
     _gitignore_groups,
     _scaffold_repos_yaml,
     _append_persona_to_yaml,
-    _auto_init_tiger_memory,
     _command_prefix,
     _format_path,
     _prompt_choice,
     _prompt_optional_text,
     _prompt_text,
     _prompt_yes_no,
-    _render_memory_config,
     _scaffold_claude_dir,
     _validate_name,
     _write_if_missing,
     add_persona,
     create_team,
-    detect_claude_project_path,
     discover_teams,
-    expected_claude_project_path,
     init,
     list_personas_in_team,
     main,
@@ -189,91 +185,6 @@ class TestListPersonasInTeam:
 
 
 # ---------------------------------------------------------------------------
-# Claude project path detection
-# ---------------------------------------------------------------------------
-
-class TestDetectClaudeProjectPath:
-    def test_returns_path_when_exists(self, tmp_path: Path):
-        # Fake $HOME with a transcripts dir for tmp_path/myproject
-        fake_home = tmp_path / "home"
-        proj = tmp_path / "myproject"
-        proj.mkdir()
-        encoded = str(proj.resolve()).replace("/", "-")
-        transcripts = fake_home / ".claude" / "projects" / encoded
-        transcripts.mkdir(parents=True)
-        result = detect_claude_project_path(proj, home=fake_home)
-        assert result == transcripts
-
-    def test_returns_none_when_missing(self, tmp_path: Path):
-        fake_home = tmp_path / "home"
-        fake_home.mkdir()
-        proj = tmp_path / "myproject"
-        proj.mkdir()
-        assert detect_claude_project_path(proj, home=fake_home) is None
-
-    def test_returns_none_when_home_missing(self, tmp_path: Path):
-        proj = tmp_path / "myproject"
-        proj.mkdir()
-        assert detect_claude_project_path(
-            proj, home=tmp_path / "nonexistent-home"
-        ) is None
-
-
-class TestRenderMemoryConfig:
-    def test_writes_expected_path_when_dir_doesnt_exist_yet(
-        self, tmp_path: Path
-    ):
-        """No claude transcripts dir yet -> still writes the REAL
-        expected path (not a placeholder), so the user doesn't have
-        to come back and edit it once the bridge dispatches."""
-        fake_home = tmp_path / "home"
-        fake_home.mkdir()
-        proj = tmp_path / "tigers"
-        proj.mkdir()
-        cfg = _render_memory_config(
-            persona="chief", team="tigers",
-            project_root=proj, home=fake_home,
-        )
-        encoded = str(proj.resolve()).replace("/", "-")
-        # The REAL expected path appears, not the old placeholder.
-        assert encoded in cfg
-        assert "-home-user-myproject" not in cfg  # never use the placeholder
-        assert "name: chief" in cfg
-
-    def test_fills_in_detected_path(self, tmp_path: Path):
-        fake_home = tmp_path / "home"
-        proj = tmp_path / "tigers"
-        proj.mkdir()
-        encoded = str(proj.resolve()).replace("/", "-")
-        transcripts = fake_home / ".claude" / "projects" / encoded
-        transcripts.mkdir(parents=True)
-
-        cfg = _render_memory_config(
-            persona="chief", team="tigers",
-            project_root=proj, home=fake_home,
-        )
-        assert str(transcripts) in cfg
-
-    def test_no_bridge_source_or_persona_filter(self, tmp_path: Path):
-        """The bridge's per-persona filter and its ``slack_thread`` source
-        (threads.json) went with the bridge (phase 5): every persona gets
-        the plain claude_code + codex sources."""
-        fake_home = tmp_path / "home"
-        proj = tmp_path / "shohoku"
-        proj.mkdir()
-        cfg = _render_memory_config(
-            persona="ayako", team="shohoku",
-            project_root=proj, home=fake_home,
-        )
-        assert "persona: ayako" not in cfg
-        assert "kind: slack_thread" not in cfg
-        assert "slack-bridge" not in cfg
-        assert "kind: claude_code" in cfg and "kind: codex" in cfg
-        # placeholder text should NOT appear
-        assert "-home-user-myproject" not in cfg
-
-
-# ---------------------------------------------------------------------------
 # create_team
 # ---------------------------------------------------------------------------
 
@@ -302,8 +213,8 @@ class TestCreateTeam:
         assert "TIGERHARNESS_PERSONAS_CONFIG" in settings_text
         # Skills copied from package
         assert (team / ".claude" / "skills" / "slack-notify" / "SKILL.md").exists()
-        # gitignore excludes secrets and the runner's working journal,
-        # but NOT archive/journal (those are git-tracked memory summaries).
+        # gitignore excludes secrets, the task queue's runtime state and
+        # this machine's settings; the notebooks stay committed.
         gi_text = (team / ".gitignore").read_text()
         # Compare *pattern* lines, not raw text: the comments legitimately
         # mention paths that must stay tracked, so a substring check on the
@@ -313,28 +224,22 @@ class TestCreateTeam:
             if line and not line.startswith("#")
         }
         assert "configs/.env" in gi_rules
-        # Both transient staging dirs are excluded (they embed raw
-        # transcripts) -- sweep's and idle compaction's.
-        assert "memories/*/.sweep-staging/" in gi_rules
-        assert "memories/*/.compact-staging/" in gi_rules
-        # The team-root task queue is runtime state; the leading slash keeps
-        # the per-persona memory journals out of it.
+        # The team-root task queue is runtime state; the leading slash pins
+        # the rule to the root journal/.
         assert "/journal/" in gi_rules
-        assert "memories/*/journal/.state.json" in gi_rules
-        # ...but the memory archive/journal themselves stay git-tracked.
-        assert "memories/*/archive/" not in gi_rules
-        assert "memories/*/journal/" not in gi_rules
+        assert ".claude/settings.local.json" in gi_rules
+        # tiger-memory retired (ADR 0014): no memories/ rules, no store
+        # defaults, and the notebooks are committed.
+        assert not [r for r in gi_rules if r.startswith("memories/")]
+        assert ".claude/agent-memory/" not in gi_rules
+        assert not (team / "configs" / "tiger-memory.defaults.yaml").exists()
+        assert not (team / "memories").exists()
         # personas.yaml header references team name
         assert "Team: tigers" in (team / "configs" / "personas.yaml").read_text()
-        # tiger-memory defaults created
-        assert (team / "configs" / "tiger-memory.defaults.yaml").exists()
-        defaults_text = (team / "configs" / "tiger-memory.defaults.yaml").read_text()
-        assert "summarizer:" in defaults_text
-        assert "claude-sonnet-4-6" in defaults_text
-        # Base paths (9: gitignore, personas.yaml, mem defaults, .env,
-        # skills README, charter README, knowledge README, AGENTS.md,
-        # CLAUDE.md) + settings.json + 2 skills = 12.
-        assert len(created) >= 12
+        # Base paths (8: gitignore, personas.yaml, .env, skills README,
+        # charter README, knowledge README, AGENTS.md, CLAUDE.md) +
+        # settings.json + 2 skills = 11.
+        assert len(created) >= 11
 
     def test_entry_point_files_wired(self, tmp_path: Path):
         """AGENTS.md is the vendor-neutral entry point; CLAUDE.md imports
@@ -411,28 +316,34 @@ class TestCreateTeam:
         kb = (team / "knowledge" / "README.md").read_text()
         assert "../charter/" in kb
 
-    def test_first_read_order_project_before_briefing(
+    def test_first_read_order_project_before_notebook(
         self, tmp_path: Path,
     ):
         """The charter's first-read checklist puts the project's own
-        README before the persona's tiger-memory briefing. A new
-        persona needs to orient on the project first; briefings are
-        most useful once that context is established."""
+        README before the persona's notebook. A new persona needs to
+        orient on the project first; its notes are most useful once that
+        context is established. Nothing points at tiger-memory."""
         team = tmp_path / "tigers"
         create_team(team, include_slack=False)
         charter = (team / "charter" / "README.md").read_text()
+        knowledge = (team / "knowledge" / "README.md").read_text()
         # Anchor on a substring unique to each step so the test pins
         # the ORDER, not just the existence of each line.
         project_idx = charter.find("project repo's top-level `README.md`")
-        briefing_idx = charter.find(
-            "briefing at `../memories/<persona>/briefing/README.md`"
+        notebook_idx = charter.find(
+            "`../.claude/agent-memory/<persona>/MEMORY.md`"
         )
         assert project_idx > 0, "project README step missing from charter"
-        assert briefing_idx > 0, "briefing step missing from charter"
-        assert project_idx < briefing_idx, (
-            "first-read checklist has briefing before project README "
+        assert notebook_idx > 0, "notebook step missing from charter"
+        assert project_idx < notebook_idx, (
+            "first-read checklist has the notebook before project README "
             "-- new personas should orient on the project first"
         )
+        for text in (charter, knowledge):
+            assert "tiger-memory" not in text
+            assert "briefing" not in text
+            assert "memories/" not in text
+        assert "`../.claude/agent-memory/<persona>/`" in knowledge
 
     def test_idempotent(self, tmp_path: Path):
         team = tmp_path / "tigers"
@@ -468,7 +379,7 @@ class TestScaffoldClaudeDir:
         (team / "configs" / "personas.yaml").write_text(
             "personas_dir: ../personas\npersonas: []\n"
         )
-        add_persona(team, "newbie", include_memory=False)
+        add_persona(team, "newbie")
         assert (team / "configs" / "repos.yaml").exists()
 
     def test_repos_yaml_detection_hit(self, tmp_path: Path):
@@ -839,29 +750,21 @@ class TestAppendPersonaToYaml:
 
 
 class TestAddPersona:
-    def test_creates_agent_file_memory_and_registers(self, tmp_path: Path):
+    def test_creates_agent_file_and_registers(self, tmp_path: Path):
         team = tmp_path / "tigers"
         create_team(team, include_slack=False)
-        created = add_persona(team, "chief", include_memory=True)
+        created = add_persona(team, "chief")
         agent = team / ".claude" / "agents" / "chief.md"
         assert agent.exists()
-        # ADR 0014: the agent file is the persona; no prompt.md any more.
+        # ADR 0014: the agent file is the persona; no prompt.md, and no
+        # tiger-memory store (its notebook is .claude/agent-memory/chief/).
         assert not (team / "personas").exists()
-        assert (team / "memories" / "chief" / "tiger-memory.config.yaml").exists()
+        assert not (team / "memories").exists()
         # registry updated
         text = (team / "configs" / "personas.yaml").read_text()
         assert "- name: chief" in text
-        # all 3 paths returned (agent file, memory, yaml updated)
-        assert created == [
-            agent, team / "memories" / "chief" / "tiger-memory.config.yaml",
-            team / "configs" / "personas.yaml"]
-
-    def test_skip_memory(self, tmp_path: Path):
-        team = tmp_path / "tigers"
-        create_team(team, include_slack=False)
-        add_persona(team, "scout", include_memory=False)
-        assert not (team / "memories" / "scout" / "tiger-memory.config.yaml").exists()
-        assert (team / ".claude" / "agents" / "scout.md").exists()
+        # both paths returned (agent file, yaml updated)
+        assert created == [agent, team / "configs" / "personas.yaml"]
 
     def test_agent_file_front_matter(self, tmp_path: Path):
         """The first persona is the team default: its description is the
@@ -870,9 +773,9 @@ class TestAddPersona:
         import yaml as _yaml
         team = tmp_path / "tigers"
         create_team(team, include_slack=False)
-        add_persona(team, "chief", include_memory=False,
+        add_persona(team, "chief",
                     description='the boss: says "go"')
-        add_persona(team, "scout", include_memory=False)
+        add_persona(team, "scout")
 
         def front(name: str) -> dict:
             text = (team / ".claude" / "agents" / f"{name}.md").read_text()
@@ -898,7 +801,7 @@ class TestAddPersona:
         runs at the team root."""
         team = tmp_path / "tigers"
         create_team(team, include_slack=False)
-        add_persona(team, "chief", include_memory=False)
+        add_persona(team, "chief")
         body = (team / ".claude" / "agents" / "chief.md").read_text()
         assert "Before you start work" in body
         assert "`charter/README.md`" in body
@@ -913,15 +816,15 @@ class TestAddPersona:
     def test_raises_when_persona_exists(self, tmp_path: Path):
         team = tmp_path / "tigers"
         create_team(team, include_slack=False)
-        add_persona(team, "chief", include_memory=False)
+        add_persona(team, "chief")
         with pytest.raises(ValueError, match="already exists"):
-            add_persona(team, "chief", include_memory=False)
+            add_persona(team, "chief")
 
     def test_custom_description(self, tmp_path: Path):
         team = tmp_path / "tigers"
         create_team(team, include_slack=False)
         add_persona(
-            team, "chief", include_memory=False,
+            team, "chief",
             description="the boss",
         )
         assert 'description: "the boss"' in (team / "configs" / "personas.yaml").read_text()
@@ -929,7 +832,7 @@ class TestAddPersona:
     def test_default_description(self, tmp_path: Path):
         team = tmp_path / "tigers"
         create_team(team, include_slack=False)
-        add_persona(team, "scout", include_memory=False)
+        add_persona(team, "scout")
         text = (team / "configs" / "personas.yaml").read_text()
         assert 'description: "scout on team tigers"' in text
 
@@ -941,7 +844,7 @@ class TestAddPersona:
         (team / "personas" / "chief").mkdir(parents=True)
         (team / "personas" / "chief" / "prompt.md").write_text("old\n")
         with pytest.raises(ValueError, match="init --refresh"):
-            add_persona(team, "chief", include_memory=False)
+            add_persona(team, "chief")
         assert not (team / ".claude" / "agents" / "chief.md").exists()
 
     def test_raises_on_a_dangling_agent_file_link(self, tmp_path: Path):
@@ -951,47 +854,37 @@ class TestAddPersona:
         agents.mkdir(parents=True)
         (agents / "chief.md").symlink_to(tmp_path / "nowhere.md")
         with pytest.raises(ValueError, match="already exists"):
-            add_persona(team, "chief", include_memory=False)
+            add_persona(team, "chief")
 
     def test_refuses_a_spaced_name(self, tmp_path: Path):
         """A direct caller gets the same rule as the CLI."""
         with pytest.raises(ValueError, match="no spaces"):
-            add_persona(tmp_path / "tigers", "Chuan Ying",
-                        include_memory=False)
+            add_persona(tmp_path / "tigers", "Chuan Ying")
         assert not (tmp_path / "tigers").exists()
 
     def test_works_without_pre_created_team(self, tmp_path: Path):
         """add_persona creates the personas.yaml even when team scaffold is absent."""
         team = tmp_path / "tigers"
         # No create_team call -- add_persona handles fresh dir.
-        created = add_persona(team, "chief", include_memory=False)
+        created = add_persona(team, "chief")
         assert (team / ".claude" / "agents" / "chief.md").exists()
         assert (team / "configs" / "personas.yaml").exists()
         # agent file + yaml + backfilled repos.yaml = 3 paths
         assert len(created) == 3
         assert (team / "configs" / "repos.yaml").exists()
 
-    def test_partial_recovery_memory_and_yaml_present(self, tmp_path: Path):
-        """If memory cfg and yaml entry exist but the agent file does not,
-        add_persona creates only the agent file (idempotent on memory +
-        yaml)."""
+    def test_partial_recovery_yaml_present(self, tmp_path: Path):
+        """If the yaml entry exists but the agent file does not,
+        add_persona creates only the agent file (idempotent on yaml)."""
         team = tmp_path / "tigers"
         create_team(team, include_slack=False)
-        # Pre-create the memory config
-        mem = team / "memories" / "chief" / "tiger-memory.config.yaml"
-        mem.parent.mkdir(parents=True)
-        mem.write_text("# preexisting\n")
         # Pre-add the yaml entry
         yp = team / "configs" / "personas.yaml"
         yp.write_text(yp.read_text() + "  - name: chief\n    cwd: .\n")
 
-        created = add_persona(team, "chief", include_memory=True)
+        created = add_persona(team, "chief")
         # Only the agent file was newly created
-        assert (team / ".claude" / "agents" / "chief.md") in created
-        assert mem not in created
-        assert yp not in created
-        # Memory file untouched (still contains the preexisting marker)
-        assert "# preexisting" in mem.read_text()
+        assert created == [team / ".claude" / "agents" / "chief.md"]
 
 
 # ---------------------------------------------------------------------------
@@ -1074,7 +967,6 @@ class TestInitNonInteractive:
         team_dir, persona, created = init(
             persona="chief",
             team="tigers",
-            include_memory=True,
             include_slack=True,
             search_root=tmp_path,
         )
@@ -1083,26 +975,25 @@ class TestInitNonInteractive:
         assert (team_dir / ".claude" / "agents" / "chief.md").exists()
         assert (team_dir / "configs" / "personas.yaml").exists()
         assert (team_dir / "configs" / ".env").exists()
-        assert (team_dir / "memories" / "chief" / "tiger-memory.config.yaml").exists()
+        # tiger-memory retired (ADR 0014): no store, no store config.
+        assert not (team_dir / "memories").exists()
+        assert not (team_dir / "configs" / "tiger-memory.defaults.yaml").exists()
         assert created
 
-    def test_no_memory_no_slack(self, tmp_path: Path):
+    def test_no_slack(self, tmp_path: Path):
         team_dir, _, _ = init(
             persona="scout",
             team="tigers",
-            include_memory=False,
             include_slack=False,
             search_root=tmp_path,
         )
         assert not (team_dir / "configs" / ".env").exists()
-        assert not (team_dir / "memories" / "scout" / "tiger-memory.config.yaml").exists()
         assert (team_dir / ".claude" / "agents" / "scout.md").exists()
 
     def test_adds_to_existing_team(self, tmp_path: Path):
         init(
             persona="chief",
             team="tigers",
-            include_memory=False,
             include_slack=False,
             search_root=tmp_path,
         )
@@ -1110,7 +1001,6 @@ class TestInitNonInteractive:
         team_dir, _, _ = init(
             persona="scout",
             team="tigers",
-            include_memory=False,
             include_slack=False,
             search_root=tmp_path,
         )
@@ -1124,7 +1014,7 @@ class TestInitNonInteractive:
         none of them, not even as a commented hint."""
         team_dir, _, _ = init(
             persona="chief", team="tigers",
-            include_memory=False, include_slack=False,
+            include_slack=False,
             search_root=tmp_path,
         )
         text = (team_dir / "configs" / "personas.yaml").read_text()
@@ -1136,24 +1026,6 @@ class TestInitNonInteractive:
         readme = (team_dir / "skills" / "README.md").read_text()
         assert "add_dirs" not in readme
 
-    def test_auto_detects_claude_project_path(self, tmp_path: Path):
-        """When ~/.claude/projects/<encoded>/ exists, fill it in."""
-        fake_home = tmp_path / "home"
-        # Pre-create transcripts dir for the team root
-        team_root = (tmp_path / "tigers").resolve()
-        encoded = str(team_root).replace("/", "-")
-        transcripts = fake_home / ".claude" / "projects" / encoded
-        transcripts.mkdir(parents=True)
-
-        team_dir, _, _ = init(
-            persona="chief", team="tigers",
-            include_memory=True, include_slack=False,
-            search_root=tmp_path, home=fake_home,
-        )
-        mem = (team_dir / "memories" / "chief" / "tiger-memory.config.yaml").read_text()
-        assert str(transcripts) in mem
-        assert "Auto-detected" in mem
-
     def test_slack_prompt_skipped_when_env_exists(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ):
@@ -1161,13 +1033,14 @@ class TestInitNonInteractive:
         # Seed team with .env
         init(
             persona="chief", team="tigers",
-            include_memory=False, include_slack=True,
+            include_slack=True,
             search_root=tmp_path,
         )
-        # Now add scout interactively: only memory should be asked.
-        # If slack were re-asked, this iter would run dry and raise StopIteration.
-        answers = iter(["n"])  # memory: no
-        monkeypatch.setattr(builtins, "input", lambda _: next(answers))
+        # Now add scout interactively: nothing is asked (no memory
+        # question since tiger-memory retired; slack is not re-asked).
+        def _no_prompt(prompt):
+            raise AssertionError(f"unexpected prompt: {prompt}")
+        monkeypatch.setattr(builtins, "input", _no_prompt)
         team_dir, _, _ = init(
             persona="scout", team="tigers",
             search_root=tmp_path,
@@ -1180,7 +1053,6 @@ class TestInitNonInteractive:
         init(
             persona="chief",
             team="tigers",
-            include_memory=False,
             include_slack=False,
             search_root=tmp_path,
         )
@@ -1188,7 +1060,6 @@ class TestInitNonInteractive:
         team_dir, _, _ = init(
             persona="scout",
             team="tigers",
-            include_memory=False,
             include_slack=True,
             search_root=tmp_path,
         )
@@ -1198,7 +1069,6 @@ class TestInitNonInteractive:
         init(
             persona="chief",
             team="tigers",
-            include_memory=False,
             include_slack=False,
             search_root=tmp_path,
         )
@@ -1206,7 +1076,6 @@ class TestInitNonInteractive:
             init(
                 persona="chief",
                 team="tigers",
-                include_memory=False,
                 include_slack=False,
                 search_root=tmp_path,
             )
@@ -1216,7 +1085,6 @@ class TestInitNonInteractive:
         team_dir, _, _ = init(
             persona="chief",
             team_dir=custom,
-            include_memory=False,
             include_slack=False,
             search_root=tmp_path,
         )
@@ -1230,7 +1098,6 @@ class TestInitNonInteractive:
             persona="chief",
             team="tigers",
             team_dir=custom,
-            include_memory=False,
             include_slack=False,
             search_root=tmp_path,
         )
@@ -1247,20 +1114,18 @@ class TestInitInteractive:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ):
         """Interactive prompts in order: persona name -> team name ->
-        slack y/n -> memory y/n. The multi-team question went with the
-        bridge (phase 5)."""
+        slack y/n. The multi-team question went with the bridge (phase 5),
+        the memory question with tiger-memory (phase 6): the answers run
+        out if anything else is asked."""
         answers = iter([
             "chief",     # persona name
             "tigers",    # team name (new)
             "y",         # slack? yes
-            "y",         # memory? yes
         ])
         monkeypatch.setattr(builtins, "input", lambda _: next(answers))
-        # Mock the tiger-memory init subprocess so this test doesn't try
-        # to invoke the real CLI (which would need the venv).
-        with patch("tigerharness.init.subprocess.run"):
-            team_dir, persona, created = init(search_root=tmp_path)
+        team_dir, persona, created = init(search_root=tmp_path)
         assert persona == "chief"
+        assert not (team_dir / "memories").exists()
         assert team_dir.name == "tigers"
         assert (team_dir / ".claude" / "agents" / "chief.md").exists()
         # No bridge index or lane file, whatever the Slack answer.
@@ -1274,7 +1139,6 @@ class TestInitInteractive:
         init(
             persona="scout",
             team="tigers",
-            include_memory=False,
             include_slack=False,
             search_root=tmp_path,
         )
@@ -1282,7 +1146,6 @@ class TestInitInteractive:
             "chief",     # persona name
             "1",         # choose first existing team
             "n",         # slack? no
-            "n",         # memory? no
         ])
         monkeypatch.setattr(builtins, "input", lambda _: next(answers))
         team_dir, persona, _ = init(search_root=tmp_path)
@@ -1298,7 +1161,6 @@ class TestInitInteractive:
         init(
             persona="scout",
             team="tigers",
-            include_memory=False,
             include_slack=False,
             search_root=tmp_path,
         )
@@ -1307,7 +1169,6 @@ class TestInitInteractive:
             "2",         # choose "Create new team"
             "lions",     # new team name
             "n",         # slack? no
-            "n",         # memory? no
         ])
         monkeypatch.setattr(builtins, "input", lambda _: next(answers))
         team_dir, _, _ = init(search_root=tmp_path)
@@ -1369,24 +1230,33 @@ class TestMain:
         assert "Created" in out
         assert (tmp_path / "tigers" / ".claude" / "agents" / "chief.md").exists()
         assert (tmp_path / "tigers" / "configs" / ".env").exists()
-        assert (tmp_path / "tigers" / "memories" / "chief" / "tiger-memory.config.yaml").exists()
+        assert not (tmp_path / "tigers" / "memories").exists()
 
-    def test_no_memory_no_slack_flags(self, tmp_path: Path):
+    def test_no_slack_flag(self, tmp_path: Path):
         rc = main([
             "--dir", str(tmp_path),
             "--persona", "scout",
             "--team", "tigers",
-            "--no-memory",
             "--no-slack",
             "--yes",
         ])
         assert rc == 0
         assert not (tmp_path / "tigers" / "configs" / ".env").exists()
-        assert not (tmp_path / "tigers" / "memories" / "scout").exists()
+
+    def test_no_memory_flag_is_gone(self, tmp_path: Path, capsys):
+        """Phase 6 retired tiger-memory, and with it `--no-memory`: a
+        usage error now (an accepted break, listed in
+        docs/migrating-to-1.0.md)."""
+        with pytest.raises(SystemExit) as exc:
+            main(["--dir", str(tmp_path), "--persona", "scout",
+                  "--team", "tigers", "--no-memory", "--yes"])
+        assert exc.value.code == 2
+        assert "unrecognized arguments: --no-memory" in capsys.readouterr().err
+        assert not (tmp_path / "tigers").exists()
 
     def test_yes_without_persona_defaults_to_assistant(self, tmp_path: Path):
         rc = main(["--dir", str(tmp_path), "--team", "tigers", "--yes",
-                   "--no-memory", "--no-slack"])
+                   "--no-slack"])
         assert rc == 0
         assert (tmp_path / "tigers" / ".claude" / "agents" / "assistant.md"
                 ).exists()
@@ -1411,13 +1281,13 @@ class TestMain:
             "--dir", str(tmp_path),
             "--persona", "scout",
             "--team", "tigers",
-            "--yes", "--no-memory", "--no-slack",
+            "--yes", "--no-slack",
         ])
         # Now without --team
         rc = main([
             "--dir", str(tmp_path),
             "--persona", "chief",
-            "--yes", "--no-memory", "--no-slack",
+            "--yes", "--no-slack",
         ])
         assert rc == 0
         assert (tmp_path / "tigers" / ".claude" / "agents" / "chief.md").exists()
@@ -1524,12 +1394,8 @@ class TestMain:
         assert "tigers/charter/README.md" in out
         assert "Mission" in out
         assert "tigers/configs/.env" in out
-        # Memory config gets the auto-init treatment now -- "review",
-        # not "set sources.project_path" or "Initialize memory".
-        assert "tigers/memories/chief/tiger-memory.config.yaml" in out
-        # `tigerharness tiger-memory init` is no longer in the next-steps
-        # because we auto-run it in PR8's UX pass.
-        assert "tiger-memory --config" not in out
+        # tiger-memory retired (ADR 0014): no memory config to review.
+        assert "tiger-memory" not in out and "memories/" not in out
         assert "TIGERHARNESS_PERSONAS_CONFIG=tigers/configs/personas.yaml" in out
         assert "journal new --kind task --persona chief" in out
 
@@ -1570,10 +1436,7 @@ class TestMain:
     ):
         """In a `uv add` install, `tigerharness` is in .venv/bin (off PATH).
         The "To run tasks" snippet must prefix the runnable command with
-        `uv run` so copy-paste from the user's shell actually works.
-
-        (The `tiger-memory init` line is no longer printed -- auto-run
-        in PR8's UX pass -- so we only check the journal snippet.)"""
+        `uv run` so copy-paste from the user's shell actually works."""
         from tigerharness import init as init_mod
         monkeypatch.setattr(init_mod.shutil, "which", lambda name: None)
         main([
@@ -1608,8 +1471,7 @@ class TestMain:
             "--yes",
         ])
         out = capsys.readouterr().out
-        # `tigerharness tiger-memory init` line is no longer printed
-        # (auto-run in PR8); the journal scaffold is the Next Steps hint.
+        # The journal scaffold is the Next Steps hint.
         assert "tigerharness journal new --kind task --persona chief" in out
         assert "uv run tigerharness" not in out
 
@@ -1617,9 +1479,9 @@ class TestMain:
         self, tmp_path: Path, capsys: pytest.CaptureFixture
     ):
         """Skipping --no-slack must not leave a gap in the numbered list.
-
-        Memory auto-init in PR8 removed the separate 'Initialize memory'
-        step; the review hint is now a single optional step."""
+        On a fresh team scaffold that leaves two steps: edit the agent
+        file, customize the seeded charter (tiger-memory's optional
+        review step went with it in phase 6)."""
         main([
             "--dir", str(tmp_path),
             "--persona", "chief",
@@ -1628,36 +1490,11 @@ class TestMain:
             "--yes",
         ])
         out = capsys.readouterr().out
-        # With slack skipped, memory still on, and the
-        # team freshly scaffolded (so the charter customization nudge
-        # fires), we expect:
-        #   1. Edit prompt
-        #   2. Customize charter
-        #   3. (Optional) review memory config
-        # No "4." and no missing slot.
-        assert "  1. Edit" in out
-        assert "  2. Customize" in out
-        assert "  3. (Optional)" in out
-        assert "  4." not in out
-        # And no .env step (it was skipped)
-        assert "Fill in" not in out
-
-    def test_next_steps_minimal_when_no_memory_no_slack(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture
-    ):
-        """Memory + Slack off, on a fresh team scaffold -- two steps:
-        edit the persona prompt, customize the seeded charter."""
-        main([
-            "--dir", str(tmp_path),
-            "--persona", "chief",
-            "--team", "tigers",
-            "--no-slack", "--no-memory",
-            "--yes",
-        ])
-        out = capsys.readouterr().out
         assert "  1. Edit" in out
         assert "  2. Customize" in out
         assert "  3." not in out
+        # And no .env step (it was skipped)
+        assert "Fill in" not in out
 
     def test_nothing_to_do_branch(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
@@ -2095,27 +1932,27 @@ class TestSyncGitignore:
 
     def test_refresh_appends_only_missing_rules(self, tmp_path: Path):
         """The real regression: a team scaffolded before
-        `memories/*/.compact-staging/` shipped never saw it, because the
+        `.claude/settings.local.json` shipped never saw it, because the
         old code only wrote .gitignore when absent."""
         gi = tmp_path / ".gitignore"
         gi.write_text(
             "# my own rule\n"
             "scratch/\n"
             "configs/.env\n"
-            "memories/*/.sweep-staging/\n"
+            "/journal/\n"
         )
         result = sync_gitignore(tmp_path, refresh=True)
         assert result.created is False
-        assert "memories/*/.compact-staging/" in result.appended
+        assert ".claude/settings.local.json" in result.appended
         # Already-present rules are not re-appended.
         assert "configs/.env" not in result.appended
-        assert "memories/*/.sweep-staging/" not in result.appended
+        assert "/journal/" not in result.appended
         text = gi.read_text()
         # The team's own rule survives, in place, first.
         assert text.startswith("# my own rule\nscratch/\n")
         # The append block is marked and carries the explaining comment.
         assert _GITIGNORE_APPEND_HEADER in text
-        assert "never commit them" in text
+        assert "saves permission answers there" in text
         # Every shipped rule now present.
         assert self._rules(_write_template(tmp_path)) <= self._rules(gi)
 
@@ -2193,8 +2030,8 @@ class TestRefreshSyncsGitignore:
         assert rc == 0
         out = capsys.readouterr().out
         assert "Appended" in out
-        assert "memories/*/.compact-staging/" in out
-        assert "memories/*/.compact-staging/" in (team / ".gitignore").read_text()
+        assert ".claude/settings.local.json" in out
+        assert ".claude/settings.local.json" in (team / ".gitignore").read_text()
 
     def test_refresh_skills_alias_also_syncs_and_warns(
         self, tmp_path: Path, capsys: pytest.CaptureFixture,
@@ -2206,7 +2043,7 @@ class TestRefreshSyncsGitignore:
         assert rc == 0
         out = capsys.readouterr().out
         assert "note: --refresh-skills now syncs .gitignore too" in out
-        assert "memories/*/.compact-staging/" in (team / ".gitignore").read_text()
+        assert "/journal/.locks/" in (team / ".gitignore").read_text()
 
     def test_no_deprecation_note_for_refresh(
         self, tmp_path: Path, capsys: pytest.CaptureFixture,
@@ -2385,7 +2222,7 @@ class TestGeneratedConfigLoads:
         import yaml as _yaml
         team_dir, _, _ = init(
             persona="chief", team="tigers",
-            include_memory=False, include_slack=False,
+            include_slack=False,
             search_root=tmp_path,
         )
         data = _yaml.safe_load(
@@ -2410,12 +2247,12 @@ class TestGeneratedConfigLoads:
         import yaml as _yaml
         team_dir, _, _ = init(
             persona="chief", team="tigers",
-            include_memory=False, include_slack=False,
+            include_slack=False,
             search_root=tmp_path,
         )
         init(
             persona="scout", team="tigers",
-            include_memory=False, include_slack=False,
+            include_slack=False,
             search_root=tmp_path,
         )
         data = _yaml.safe_load(
@@ -2432,20 +2269,6 @@ class TestGeneratedConfigLoads:
         assert settings["autoMemoryDirectory"].endswith(
             "/.claude/agent-memory/chief")
 
-class TestExpectedClaudeProjectPath:
-    """``expected_claude_project_path`` always returns a path, even when
-    the encoded dir doesn't exist yet (Claude Code hasn't run there)."""
-
-    def test_returns_encoded_path_for_nonexistent_dir(self, tmp_path: Path):
-        fake_home = tmp_path / "home"
-        proj = tmp_path / "fresh-team"
-        proj.mkdir()
-        result = expected_claude_project_path(proj, home=fake_home)
-        encoded = str(proj.resolve()).replace("/", "-")
-        assert result == fake_home / ".claude" / "projects" / encoded
-        assert not result.exists()
-
-
 class TestPromptOptionalText:
     def test_empty_input_returns_empty(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(builtins, "input", lambda _: "")
@@ -2454,69 +2277,6 @@ class TestPromptOptionalText:
     def test_returns_stripped_input(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(builtins, "input", lambda _: "  hello  ")
         assert _prompt_optional_text("q") == "hello"
-
-
-class TestAutoInitTigerMemory:
-    """``_auto_init_tiger_memory`` spawns a subprocess to run
-    ``tiger-memory init`` for a freshly-generated config. Failures are
-    non-fatal (warn + continue) so a missing CLI doesn't break the
-    main init flow."""
-
-    def test_runs_subprocess_with_correct_args(self, tmp_path: Path):
-        from unittest.mock import patch as _patch, MagicMock
-        cfg = tmp_path / "mem.yaml"
-        cfg.write_text("agent: {name: x, role: x}\n")
-        with _patch(
-            "tigerharness.init.subprocess.run",
-            return_value=MagicMock(returncode=0),
-        ) as run_mock:
-            _auto_init_tiger_memory(cfg)
-        run_mock.assert_called_once()
-        cmd = run_mock.call_args[0][0]
-        assert "tigerharness" in cmd
-        assert "tiger-memory" in cmd
-        assert "init" in cmd
-        assert str(cfg) in cmd
-
-    def test_subprocess_failure_logs_warning_doesnt_raise(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture,
-    ):
-        from unittest.mock import patch as _patch
-        import subprocess
-        cfg = tmp_path / "mem.yaml"
-        cfg.write_text("x")
-        with _patch(
-            "tigerharness.init.subprocess.run",
-            side_effect=subprocess.CalledProcessError(1, cmd=["x"]),
-        ):
-            _auto_init_tiger_memory(cfg)  # should not raise
-        err = capsys.readouterr().err
-        assert "warning:" in err
-        assert "auto-init" in err
-
-    def test_timeout_is_caught(self, tmp_path: Path, capsys: pytest.CaptureFixture):
-        from unittest.mock import patch as _patch
-        import subprocess
-        cfg = tmp_path / "mem.yaml"
-        cfg.write_text("x")
-        with _patch(
-            "tigerharness.init.subprocess.run",
-            side_effect=subprocess.TimeoutExpired(cmd=["x"], timeout=30),
-        ):
-            _auto_init_tiger_memory(cfg)
-        assert "warning:" in capsys.readouterr().err
-
-    def test_oserror_is_caught(self, tmp_path: Path, capsys: pytest.CaptureFixture):
-        """e.g. command not found"""
-        from unittest.mock import patch as _patch
-        cfg = tmp_path / "mem.yaml"
-        cfg.write_text("x")
-        with _patch(
-            "tigerharness.init.subprocess.run",
-            side_effect=OSError("No such file"),
-        ):
-            _auto_init_tiger_memory(cfg)
-        assert "warning:" in capsys.readouterr().err
 
 
 # ---------------------------------------------------------------------------
@@ -2532,7 +2292,7 @@ class TestSlackOptionalAndInitExtras:
         rc = main([
             "--dir", str(tmp_path),
             "--persona", "chief", "--team", "tigers",
-            "--no-slack", "--no-memory", "--yes",
+            "--no-slack", "--yes",
         ])
         assert rc == 0
         team = tmp_path / "tigers"
@@ -2572,7 +2332,7 @@ class TestSlackOptionalAndInitExtras:
         rc = main([
             "--dir", str(tmp_path),
             "--persona", "chief", "--team", "tigers",
-            "--no-slack", "--no-memory", "--yes",
+            "--no-slack", "--yes",
         ])
         assert rc == 0
         assert "Slack skipped" not in capsys.readouterr().out
@@ -2587,7 +2347,7 @@ class TestSlackOptionalAndInitExtras:
         rc = main([
             "--dir", str(tmp_path),
             "--persona", "chief", "--team", "tigers",
-            "--no-memory", "--yes",
+            "--yes",
         ])
         assert rc == 0
         out = capsys.readouterr().out
@@ -2610,7 +2370,7 @@ class TestSlackOptionalAndInitExtras:
         rc = main([
             "--dir", str(tmp_path),
             "--persona", "chief", "--team", "tigers",
-            "--no-slack", "--no-memory", "--yes",
+            "--no-slack", "--yes",
             "--goal", "Ship the v1 data pipeline by August.",
         ])
         assert rc == 0
@@ -2625,7 +2385,7 @@ class TestSlackOptionalAndInitExtras:
         rc = main([
             "--dir", str(tmp_path),
             "--persona", "chief", "--team", "tigers",
-            "--no-slack", "--no-memory", "--yes",
+            "--no-slack", "--yes",
             "--traits", "Stoic, dry humor, allergic to scope creep.",
         ])
         assert rc == 0
@@ -2640,7 +2400,7 @@ class TestSlackOptionalAndInitExtras:
         rc = main([
             "--dir", str(tmp_path),
             "--persona", "chief", "--team", "tigers",
-            "--no-slack", "--no-memory", "--yes",
+            "--no-slack", "--yes",
         ])
         assert rc == 0
         prompt = (
@@ -2659,7 +2419,7 @@ class TestSlackOptionalAndInitExtras:
         rc = main([
             "--dir", str(tmp_path),
             "--persona", "chief", "--team", "tigers",
-            "--no-slack", "--no-memory", "--yes",
+            "--no-slack", "--yes",
         ])
         assert rc == 0
 
@@ -2691,7 +2451,7 @@ class TestSpacedNames:
             "--no-drive-timer",
             "--dir", str(tmp_path),
             "--team", "tigers",
-            "--no-memory", "--no-slack",
+            "--no-slack",
             "--vendor", "claude", "--model", "",
         ])
         assert rc == 1
@@ -2705,7 +2465,7 @@ class TestSpacedNames:
             "--dir", str(tmp_path),
             "--persona", "ayako",
             "--team", "Tiger Team",
-            "--no-memory", "--no-slack", "--yes",
+            "--no-slack", "--yes",
         ])
         assert rc == 0
         assert (
@@ -2726,7 +2486,7 @@ class TestSpacedNames:
             "--dir", str(tmp_path),
             "--persona", "ayako",
             "--team-dir", str(team_dir),
-            "--no-memory", "--no-slack", "--yes",
+            "--no-slack", "--yes",
         ])
         assert rc == 0
         assert (team_dir / ".claude" / "agents" / "ayako.md").exists()
@@ -2740,7 +2500,7 @@ class TestSpacedNames:
             "--dir", str(tmp_path),
             "--persona", "ayako",
             "--team-dir", str(team_dir),
-            "--no-memory", "--no-slack", "--yes",
+            "--no-slack", "--yes",
         ])
         assert rc != 0
         assert "invalid team name" in capsys.readouterr().err
@@ -2757,7 +2517,7 @@ class TestSpacedNames:
             "--dir", str(tmp_path),
             "--persona", "chief",
             "--team", "tigers",
-            "--no-memory", "--no-slack", "--yes",
+            "--no-slack", "--yes",
         ])
         assert rc == 0
         out = capsys.readouterr().out
@@ -2797,7 +2557,7 @@ class TestTeamVendorBlock:
     def test_persona_entry_carries_vendor_hints(self, tmp_path: Path):
         team = tmp_path / "tigers"
         create_team(team, include_slack=False)
-        add_persona(team, "chief", include_memory=False)
+        add_persona(team, "chief")
         text = (team / "configs" / "personas.yaml").read_text()
         assert "    # vendor: default" in text
         assert "    # model: default" in text
@@ -2805,7 +2565,7 @@ class TestTeamVendorBlock:
     def test_fresh_yaml_from_add_persona_gets_the_block(self, tmp_path: Path):
         team = tmp_path / "tigers"
         team.mkdir()
-        add_persona(team, "chief", include_memory=False)
+        add_persona(team, "chief")
         text = (team / "configs" / "personas.yaml").read_text()
         assert "default_persona: chief\n" in text
         assert "default_vendor: claude\n" in text
@@ -2821,7 +2581,7 @@ class TestTeamVendorBlock:
         monkeypatch.setattr(init_mod.shutil, "which", lambda _name: None)
         rc = main([
             "--dir", str(tmp_path), "--team", "tigers", "--persona", "chief",
-            "--yes", "--no-slack", "--no-memory",
+            "--yes", "--no-slack",
             "--vendor", "ChatGPT", "--model", "gpt-6-astra",
         ])
         assert rc == 0
@@ -2834,7 +2594,7 @@ class TestTeamVendorBlock:
     def test_main_rejects_unknown_vendor(self, tmp_path: Path, capsys: pytest.CaptureFixture):
         rc = main([
             "--dir", str(tmp_path), "--team", "tigers", "--persona", "chief",
-            "--yes", "--no-slack", "--no-memory", "--vendor", "gemini",
+            "--yes", "--no-slack", "--vendor", "gemini",
         ])
         assert rc == 1
         assert "unknown model vendor 'gemini'" in capsys.readouterr().err
@@ -2855,7 +2615,7 @@ class TestTeamVendorBlock:
         monkeypatch.setattr(builtins, "input", _input)
         rc = main([
             "--dir", str(tmp_path), "--team", "tigers", "--persona", "chief",
-            "--no-slack", "--no-memory",
+            "--no-slack",
         ])
         assert rc == 0
         text = (tmp_path / "tigers" / "configs" / "personas.yaml").read_text()
@@ -2870,7 +2630,7 @@ class TestTeamVendorBlock:
         monkeypatch.setattr(builtins, "input", lambda _: next(answers))
         rc = main([
             "--dir", str(tmp_path), "--team", "tigers", "--persona", "scout",
-            "--no-slack", "--no-memory",
+            "--no-slack",
         ])
         assert rc == 0
         text = (team / "configs" / "personas.yaml").read_text()
@@ -2954,7 +2714,7 @@ class TestAgentsSkillsLink:
         create_team(team, include_slack=False)
         rc = main([
             "--dir", str(tmp_path), "--team", "tigers", "--persona", "scout",
-            "--yes", "--no-slack", "--no-memory", "--vendor", "chatgpt",
+            "--yes", "--no-slack", "--vendor", "chatgpt",
         ])
         assert rc == 0
         assert "--vendor/--model are ignored" in capsys.readouterr().err
@@ -2973,7 +2733,7 @@ class TestVendorCliWarningIsHostIndependent:
         monkeypatch.setattr(init_mod.shutil, "which", lambda name: f"/opt/bin/{name}")
         rc = main([
             "--dir", str(tmp_path), "--team", "tigers", "--persona", "chief",
-            "--yes", "--no-slack", "--no-memory",
+            "--yes", "--no-slack",
         ])
         assert rc == 0
         assert "is not on PATH" not in capsys.readouterr().err

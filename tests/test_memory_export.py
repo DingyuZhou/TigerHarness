@@ -13,7 +13,6 @@ import io
 import json
 import shutil
 from pathlib import Path
-from textwrap import dedent
 
 import pytest
 import yaml
@@ -233,81 +232,6 @@ class TestFixtureTeam:
         b = {p.relative_to(tmp_path / "b"): p.read_bytes()
              for p in (tmp_path / "b").rglob("*") if p.is_file()}
         assert len(a) == 7 and a == b
-
-
-class TestRoundTripWithTigerMemory:
-    """The export's own reader against tiger-memory's writer and loader.
-    tiger_memory is deleted in C6.4: drop this class then."""
-
-    @staticmethod
-    def _bounded(tmp_path: Path, root: Path):
-        from tigerharness.tiger_memory.bounded_store import BoundedStore
-        from tigerharness.tiger_memory.config import load_config
-        from tigerharness.tiger_memory.store import Store
-        cfg_path = tmp_path / "cfg.yaml"
-        cfg_path.write_text(dedent(f"""\
-            agent:
-              name: Chief
-              role: r
-            store:
-              root: {root}
-            sources:
-              - kind: claude_code
-                project_path: {tmp_path}/p/
-            summarizer:
-              backend: anthropic
-              model: m
-              prompts: default/v1
-            """))
-        cfg = load_config(cfg_path)
-        # Store(root) directly: load_config appends the agent name.
-        return BoundedStore(cfg, Store(root))
-
-    def test_reads_what_bounded_store_writes(self, tmp_path):
-        from tigerharness.tiger_memory.entries import (
-            MustRememberEntry, SkillEntry, TopicEntry,
-        )
-        now = "2026-06-17T00:00:00Z"
-        bounded = self._bounded(tmp_path, tmp_path / "store")
-        mr = MustRememberEntry(
-            text=f"Body with the separator\n{SEP}\non a line.",
-            created_at=now, last_used=now, source="pin",
-            kind="operator_explicit", repeat_count=4)
-        skill = SkillEntry(
-            text="Do it.", created_at=now, last_used=now, source="compact",
-            name="A skill: with a colon", trigger="when 'quoted'",
-            procedure="Step one,\nstep two.", usage_count=3)
-        topic = TopicEntry(
-            text="## 2026-06-17\n- fact", created_at=now, last_used=now,
-            source="extract", name="Some topic", summary="A summary.",
-            touch_count=2)
-        bounded.save_atomic("must_remember", [mr])
-        bounded.save_atomic("skills", [skill])
-        bounded.save_atomic("topics", [topic])
-        journal = tmp_path / "store" / "journal"
-        got = {s: mx.read_store(journal / f"{s}.md", s, yaml).entries
-               for s in mx.STORES}
-        (m,), (k,), (t,) = got["must_remember"], got["skills"], got["topics"]
-        assert (m.id, m.text, m.kind, m.repeat_count, m.source) == (
-            mr.id, mr.text, "operator_explicit", 4, "pin")
-        assert (k.name, k.trigger, k.procedure, k.usage_count, k.text) == (
-            skill.name, skill.trigger, skill.procedure, 3, "Do it.")
-        assert (t.slug, t.summary, t.touch_count, t.text) == (
-            "some-topic", "A summary.", 2, "## 2026-06-17\n- fact")
-        assert m.created_at == now and k.last_used == now
-
-    def test_agrees_with_bounded_store_load_on_the_fixture(self, team, tmp_path):
-        journal = team / "memories" / "Chief" / "journal"
-        bounded = self._bounded(tmp_path, journal.parent)
-        for store in mx.STORES:
-            theirs = bounded.load(store)
-            ours = mx.read_store(journal / f"{store}.md", store, yaml)
-            assert ours.skipped == 0
-            assert [(e.id, e.text) for e in ours.entries] == [
-                (e.id, e.text) for e in theirs]
-            if store == "must_remember":
-                assert [e.kind for e in ours.entries] == [
-                    e.kind for e in theirs]
 
 
 # ---------------------------------------------------------------------------

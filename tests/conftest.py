@@ -91,12 +91,10 @@ TLS_ENV_VARS = (
 #: ``delenv`` calls across six files; this scrubs it once, and those calls
 #: become harmless no-ops.
 #:
-#: ``XDG_STATE_HOME`` is the second rung of the same journal resolver;
-#: ``TIGER_MEMORY_CONFIG`` makes ``tiger_memory/config.py:load_config()``
-#: load a real config file where the tests expect it to raise.
+#: ``XDG_STATE_HOME`` is the second rung of the same journal resolver.
+#: (``TIGER_MEMORY_CONFIG`` went with ``tiger_memory``: ADR 0014, phase 6.)
 PATH_ROOT_ENV_VARS = (
     "TIGERHARNESS_JOURNAL_DIR",
-    "TIGER_MEMORY_CONFIG",
     "XDG_STATE_HOME",
 )
 
@@ -232,9 +230,6 @@ EXEMPT_ENV_VARS = {
 #: :func:`tests.env_hygiene.env_name_literals`; these are the rest, each a
 #: string used as data.
 NOT_ENV_VAR_LITERALS = {
-    "DATA_THROUGH": "doctor table column header (tiger_memory/inspect_tools.py)",
-    "DONE_AT": "doctor table column header (tiger_memory/inspect_tools.py)",
-    "MUST_REMEMBER": "doctor table column header (tiger_memory/inspect_tools.py)",
     "PROMPT_FILE": "argparse metavar of the prompt argument (ask.py)",
 }
 

@@ -59,12 +59,9 @@ otherwise.
    token and turn Socket Mode off. Keep the bot token: notify posts with
    it, and needs only the `chat:write`, `im:write` and `files:write`
    scopes.
-5. Leave `~/.local/state/slack-bridge/<team>/` for now: tiger-memory reads
-   its `threads.json` until tiger-memory itself retires. Delete it after
-   that. A persona's `tiger-memory.config.yaml` may keep its
-   `slack_thread` source and `persona:` filters: they still attribute the
-   sessions the bridge recorded, and sessions started after it stops have
-   no bridge record, so those filters treat them as unattributed.
+5. Delete `~/.local/state/slack-bridge/<team>/` once you no longer need
+   it: only the bridge and tiger-memory read its `threads.json`, and 1.0
+   has neither. Until you upgrade, a 0.6.x tiger-memory may still read it.
 
 ### After you upgrade
 
@@ -103,3 +100,6 @@ gen-service`, and restore the files above from git or a backup.
 | `dismiss` of a persona removes `personas/<N>/` and `memories/<N>/` | it also removes `.claude/agents/<N>.md` and the notebooks `.claude/agent-memory/<N>/` and `.claude/agent-memory-local/<N>/` |
 | the `sweep-memory` skill; drives that read `prompt.md` and the tiger-memory briefing | `sweep-memory` is retired: `init --refresh` deletes a copy that matches a shipped version and leaves an edited one with a note. `drive-journal` and `OPERATING.md` load the task persona from its agent file and its notebook's `MEMORY.md`, and save into that notebook |
 | `[slack]` extra: `slack-bolt`, `aiohttp`, `python-dotenv` | empty, so `tigerharness[slack]` still installs; notify uses the standard library. `[all]` is now just `pyyaml` |
+| `tigerharness tiger-memory ...` / `tm ...`, and the `tiger-memory` console script | gone with tiger-memory: no sweep, briefing, `doctor`, `pin` or `forget`. `tigerharness memory export` copies each persona's stores into its notebook once ([native-personas.md](native-personas.md#exporting-a-tiger-memory-store)); a unit or cron that runs `tiger-memory` fails until you remove it |
+| `tigerharness init --no-memory` | gone: init writes no tiger-memory config at all (no `memories/<N>/tiger-memory.config.yaml`, no `configs/tiger-memory.defaults.yaml`, no `memories/` rules in a new `.gitignore`), so there is nothing to skip. A script that passes it gets a usage error (exit 2) |
+| `[memory]` extra | gone; `[all]` carries PyYAML, which `memory export` and the roster reader need. `pip install 'tigerharness[memory]'` installs the package without it, with a warning |

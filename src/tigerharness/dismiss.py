@@ -686,10 +686,11 @@ def build_persona_plan(
         )
 
     # Everything the persona owns in the team, where it exists: its agent
-    # file and notebooks (ADR 0014), and the prompt folder and tiger-memory
-    # store of the older layout. Each must resolve inside the team: a
-    # symlink out of it would make the removal reach another tree (or, for
-    # a folder, fail half-way), so the whole plan is refused instead.
+    # file and notebooks (ADR 0014), and the prompt folder and memory
+    # store (``memories/<Name>/``) a team made before 1.0 may still have.
+    # Each must resolve inside the team: a symlink out of it would make
+    # the removal reach another tree (or, for a folder, fail half-way), so
+    # the whole plan is refused instead.
     candidates = (
         (team_dir / ".claude" / "agents" / f"{persona}.md",
          "persona agent file"),
@@ -699,7 +700,7 @@ def build_persona_plan(
          "persona notebook kept on this machine only (memory: local)"),
         (persona_dir, "persona prompt directory"),
         (team_dir / "memories" / persona,
-         "persona memory store (archive, journal, briefing, cache)"),
+         "persona memory store from before 1.0 (memories/<Name>/)"),
     )
     removals: list[FileRemoval] = []
     for path, description in candidates:

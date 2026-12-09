@@ -42,11 +42,6 @@ Limitations
 -----------
 - User-defined Python tools (``AgentConfig.tools``) and approval callbacks
   raise ``BackendNotImplementedError``, as in ``claude_p``.
-- Codex sessions live under ``$CODEX_HOME/sessions`` (``~/.codex`` by
-  default); the tiger-memory ``claude_transcript`` source does not read
-  them, so a Codex-driven persona's Slack turns are not yet ingested
-  into its memory from the transcript rail (the journal worklog rail is
-  unaffected).
 """
 
 from __future__ import annotations

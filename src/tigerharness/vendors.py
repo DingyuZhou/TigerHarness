@@ -40,8 +40,8 @@ Resolution, per persona (:func:`resolve_model_policy`):
    team's default may name the other's.
 
 Every consumer resolves through this module (``init`` and ``ask`` for
-the vendor names, the memory sweep's vendor restriction), so the mapping
-is defined once.
+the vendor names, ``init``'s per-persona vendor note), so the mapping is
+defined once.
 
 The reader is tolerant in the same way the journal's roster readers are
 (``journal.scaffold``): a missing file or a stripped install without
@@ -284,8 +284,7 @@ def resolve_model_policy(
 ) -> ModelPolicy:
     """Resolve the vendor + model *persona* runs on (module docstring
     rules). ``data`` lets a caller that already parsed personas.yaml
-    (the memory sweep, over every persona) avoid re-reading it per
-    persona.
+    (``init``, over every persona) avoid re-reading it per persona.
 
     A ``None`` persona, or one absent from the roster, gets the team
     default.

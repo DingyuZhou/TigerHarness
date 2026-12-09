@@ -458,7 +458,9 @@ def test_extractor_reads_every_form():
     ("tigerharness ask codex --writable x", "tigerharness ask: no option --writable"),
     ("tigerharness autodrive start", "unknown command: autodrive"),
     ("tigerharness slack-bridge compact-idle", "unknown command: slack-bridge"),
-    ("tigerharness tm --config c.yaml frob", "tiger-memory: no sub-command frob"),
+    ("tigerharness tm --config c.yaml pin x", "unknown command: tm"),
+    ("tigerharness memory export --kind x",
+     "tigerharness memory export: no option --kind"),
 ])
 def test_guard_catches_a_wrong_command(command, error, monkeypatch):
     assert error in command_errors(command, monkeypatch)
@@ -468,7 +470,7 @@ def test_guard_catches_a_wrong_command(command, error, monkeypatch):
     "tigerharness --help",
     "tigerharness journal",
     "tigerharness init -y",
-    "tigerharness tm --config c.yaml pin \"x\" --kind preference",
+    "tigerharness memory export --dry-run --persona Ayako --out /tmp/x",
     "tigerharness journal release <id> --state=done",
     "tigerharness notify text \"hi\" --thread 1.2",
     "tigerharness drive-timer install --interval 10",
@@ -481,7 +483,7 @@ def test_guard_accepts_real_commands(command, monkeypatch):
 #: parser; their sub-parsers are walked from there.
 _ENTRY_POINTS = (
     ["init"], ["dismiss"], ["journal"], ["drive-timer"], ["remote-control"],
-    ["ask", "codex"], ["tiger-memory"], ["notify", "text"],
+    ["ask", "codex"], ["memory"], ["notify", "text"],
 )
 
 

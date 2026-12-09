@@ -58,12 +58,11 @@ from pathlib import Path
 PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src" / "tigerharness"
 
 #: SCREAMING_SNAKE_CASE with at least one underscore. The underscore is
-#: load-bearing: without it the pattern also matches the single-word
-#: all-caps dict keys used as record fields and marker names throughout
-#: ``tiger_memory`` (``KIND``, ``SUMMARY``, ``TOPIC``, ``TRIGGER``, ...),
-#: which would bury the real signal under
-#: dozens of entries that are obviously not environment variables. Every
-#: env var this package reads matches.
+#: load-bearing: without it the pattern also matches single-word all-caps
+#: strings used as record fields and marker names (the retired
+#: ``tiger_memory`` had dozens: ``KIND``, ``SUMMARY``, ``TOPIC``, ...),
+#: which would bury the real signal under entries that are obviously not
+#: environment variables. Every env var this package reads matches.
 ENV_NAME_SHAPE = re.compile(r"^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$")
 
 

@@ -27,16 +27,15 @@ dependencies = []  # the agent_sdk backends are subprocess CLIs (claude -p, code
 # Empty since the inbound Slack bridge retired (ADR 0014): notify sends
 # with the standard library. Kept so `tigerharness[slack]` still installs.
 slack = []
-memory = [
-    "pyyaml>=6.0",
-]
+# PyYAML reads the team roster (configs/personas.yaml) and, for `memory
+# export`, old tiger-memory stores. The `memory` extra went with
+# tiger-memory (ADR 0014).
 all = [
     "pyyaml>=6.0",
 ]
 
 [project.scripts]
 tigerharness = "tigerharness.cli:main"
-tiger-memory = "tigerharness.tiger_memory.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/DingyuZhou/TigerHarness"

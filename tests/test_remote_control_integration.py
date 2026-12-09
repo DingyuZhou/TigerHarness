@@ -27,7 +27,7 @@ def _unit() -> Path:
 
 def _argv(tmp_path: Path, *extra: str) -> list[str]:
     return ["--dir", str(tmp_path), "--team", "tigers", "--persona", "chief",
-            "--no-slack", "--no-memory", *extra]
+            "--no-slack", *extra]
 
 
 class TestInit:

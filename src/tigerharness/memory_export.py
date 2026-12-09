@@ -32,9 +32,9 @@ skipped and reported; every file is created with ``O_EXCL``, and
 ``MEMORY.md`` last, so a write that fails part-way leaves no index that
 would load half a notebook.
 
-The store format is read here with PyYAML directly, not through
-``tiger_memory``: that package is deleted later in phase 6, and the
-export must keep working for teams that move after it is gone.
+The store format is read here with PyYAML directly: the
+``tiger_memory`` package that wrote it was deleted in phase 6, and the
+export keeps working for teams that move after it is gone.
 
 Exit codes: 0 every persona exported, skipped or empty; 1 ``memories/``,
 a store or a persona folder could not be read or written (the rest is
@@ -75,9 +75,9 @@ DIRECTIVE_CAP = 120
 #: ``init`` uses for native agent files).
 _NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
-# The store file format (tiger_memory.bounded_store): entries separated by
-# a whole line holding the sentinel; a body line that equals the sentinel
-# is written with a leading backslash.
+# The store file format (tigerharness 0.6.x, tiger_memory.bounded_store):
+# entries separated by a whole line holding the sentinel; a body line that
+# equals the sentinel is written with a leading backslash.
 _ENTRY_SEP = "<!-- tiger-memory-entry -->"
 _SEP_LINE_RE = re.compile(rf"(?m)^{re.escape(_ENTRY_SEP)}[ \t]*$\n?")
 _SEP_ESCAPE = "\\"

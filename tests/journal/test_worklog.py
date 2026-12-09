@@ -1,10 +1,9 @@
 """Tests for ``tigerharness.journal.worklog``: the per-turn,
 persona-attributed worklog records that feed per-persona memory.
 
-Coverage intent: render/parse round-trip (incl. against the real
-yaml-backed ``tiger_memory.frontmatter`` parser, to prove the
-hand-rolled yaml-free output is also valid standard YAML), atomic
-write + sequence allocation, read-back, and the completion-check
+Coverage intent: render/parse round-trip (incl. against PyYAML, to
+prove the hand-rolled yaml-free output is also valid standard YAML),
+atomic write + sequence allocation, read-back, and the completion-check
 inspection helpers.
 """
 
@@ -104,12 +103,10 @@ class TestRenderParse:
 
     def test_output_is_valid_standard_yaml(self):
         """The hand-rolled yaml-free renderer must emit frontmatter that a
-        real YAML parser reads identically -- otherwise the Phase 2
-        memory adapter (which may use yaml) would disagree with the core
-        completion-check (which uses our parser)."""
-        tm_frontmatter = pytest.importorskip(
-            "tigerharness.tiger_memory.frontmatter"
-        )
+        real YAML parser reads identically: a note is markdown a person or
+        another tool may read with any YAML reader, and must say the same
+        thing to it as to the completion-check (which uses our parser)."""
+        yaml = pytest.importorskip("yaml")
         original = _entry(
             role="Developer",
             objective='tricky: value with "quotes", commas, and 漢字',
@@ -119,9 +116,10 @@ class TestRenderParse:
         )
         rendered = worklog.render(original)
         fm_ours, body_ours = worklog.parse(rendered)
-        fm_yaml, body_yaml = tm_frontmatter.parse(rendered)
-        assert fm_ours == fm_yaml
-        assert body_ours == body_yaml
+        head, sep, rest = rendered[len("---\n"):].partition("\n---\n")
+        assert sep
+        assert fm_ours == yaml.safe_load(head)
+        assert body_ours == rest.removeprefix("\n")
 
     def test_parse_no_frontmatter(self):
         fm, body = worklog.parse("just a body, no frontmatter\n")
@@ -153,9 +151,8 @@ class TestRenderParse:
         assert fm["objective"] == "bareword"
 
     def test_parse_strips_one_leading_blank_line_from_body(self):
-        # A blank line between the closing delim and the body is dropped
-        # (mirrors tiger_memory.frontmatter), so the body starts at real
-        # content.
+        # A blank line between the closing delim and the body is dropped,
+        # so the body starts at real content.
         fm, body = worklog.parse('---\ntask_id: "x"\n---\n\nreal body\n')
         assert fm == {"task_id": "x"}
         assert body == "real body\n"

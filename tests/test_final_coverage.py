@@ -1,36 +1,7 @@
-"""Final coverage push — targeting the last reachable uncovered lines across
-multiple modules. Each class documents which line(s) it targets.
-"""
+"""The package builds: ``uv build`` makes one wheel."""
 from __future__ import annotations
 
-import json
-import os
-import tempfile
 from pathlib import Path
-from textwrap import dedent
-from unittest.mock import MagicMock, patch
-from uuid import uuid4
-
-import pytest
-
-
-# ----- tiger_memory/store.py: 245-246, 267-269 (lock cleanup edges) -------
-
-class TestStoreLockCleanupEdge:
-    """Lines 245-246: lock_path.unlink FileNotFoundError during release."""
-
-    def test_lock_unlink_fnfe_on_release(self, tmp_path: Path):
-        from tigerharness.tiger_memory.store import Store
-        store = Store(tmp_path / "mem")
-        store.init_layout()
-        lock_path = tmp_path / "lock"
-
-        # Acquire lock normally
-        with store.lock(lock_path, timeout_minutes=1) as got:
-            assert got is True
-            # Delete the lock file while held (simulating a race)
-            lock_path.unlink()
-        # Should not raise — the finally block swallows FNFE
 
 
 # ----- verify uv build works (Priority 3) --------------------------------
@@ -51,3 +22,18 @@ class TestBuildWorks:
         whl_files = list(tmp_path.glob("*.whl"))
         assert len(whl_files) == 1
         assert "tigerharness" in whl_files[0].name
+        # tiger-memory retired in ADR 0014 (phase 6): no console script,
+        # no package, no `memory` extra in the wheel.
+        import zipfile
+        with zipfile.ZipFile(whl_files[0]) as whl:
+            names = whl.namelist()
+            info = next(n for n in names if n.endswith(".dist-info/METADATA"))
+            scripts = next(n for n in names
+                           if n.endswith(".dist-info/entry_points.txt"))
+            metadata = whl.read(info).decode()
+            entry_points = whl.read(scripts).decode()
+        assert "tigerharness = tigerharness.cli:main" in entry_points
+        assert "tiger-memory" not in entry_points
+        assert not [n for n in names if "/tiger_memory/" in n]
+        assert "Provides-Extra: all" in metadata
+        assert "Provides-Extra: memory" not in metadata

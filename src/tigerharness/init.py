@@ -14,21 +14,16 @@ with this layout::
             agents/<persona>.md              -- the persona: its agent file
             agent-memory/<persona>/          -- its notebook (Claude Code agent memory)
             settings.local.json              -- autoMemoryDirectory (machine-local, gitignored)
-        memories/
-            <persona>/
-                tiger-memory.config.yaml     -- per-persona memory config
-                # store data (archive/, journal/, briefing/) accumulates
-                # in this directory at runtime.
 
 `tigerharness init` walks the user through:
     1. Pick a persona name.
     2. Pick an existing team (auto-discovered from the cwd) or create one.
-    3. Generate templates: agent file, memory config, notify .env, registry.
+    3. Generate templates: agent file, notify .env, registry.
 
 Non-interactive use::
 
     tigerharness init --persona chief --team tigers --yes
-    tigerharness init --persona scout --team tigers --no-memory --no-slack
+    tigerharness init --persona scout --team tigers --no-slack
 """
 from __future__ import annotations
 
@@ -42,7 +37,6 @@ import json
 import re
 import shlex
 import shutil
-import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass, field
@@ -585,8 +579,7 @@ SLACK_ALLOWED_USER_IDS=U0123ABCDEF
 
 _PERSONAS_YAML_PREAMBLE = """\
 # Team: {team}
-# Personas registry for tigerharness (journal, init, dismiss, the memory
-# sweep).
+# Personas registry for tigerharness (journal, init, dismiss).
 #
 # Load this file by pointing the env var at it (absolute or relative path):
 #     export TIGERHARNESS_PERSONAS_CONFIG='path/to/{team}/configs/personas.yaml'
@@ -618,8 +611,7 @@ _PERSONAS_YAML_VENDOR_BLOCK = """\
 # `chatgpt` runs `codex exec` (OpenAI Codex). A blank model means the
 # vendor CLI's own default model; a persona inherits `default_model`
 # only while it is on the team's `default_vendor` (a model id belongs
-# to one vendor). Read by the memory sweep's per-vendor restriction
-# (ADR 0012).
+# to one vendor).
 default_vendor: {vendor}
 default_model: "{model}"
 
@@ -648,84 +640,6 @@ _PERSONA_ENTRY = """\
     # vendor: default   # claude | chatgpt | default (the team's default_vendor)
     # model: default    # a model id, or default (= default_model while on the team's vendor, else the vendor CLI's own)
 """
-
-_MEMORY_DEFAULTS_TEMPLATE = """\
-# Team-level tiger-memory defaults (team '{team}').
-# Shared by all personas. Per-persona configs inherit these values;
-# any key a persona sets in its own tiger-memory.config.yaml wins.
-# Docs: https://github.com/DingyuZhou/TigerHarness/blob/main/docs/tiger-memory.md
-
-summarizer:
-  backend: anthropic
-  model: claude-sonnet-4-6
-  prompts: default/v1
-
-rebuild:
-  idle_threshold_hours: 1
-  rebuild_timeout_minutes: 60
-
-# Team-sweep gating (package defaults shown; floor 12 keeps memory at
-# most ~half a day stale for a single-operator team).
-sweep:
-  floor_hours: 24
-  max_personas: 3
-
-# Team-wide event log (ADR 0008): a lazy, dated who-did-what ledger at
-# memories/team/events.md, appended by every persona's sweep ingest.
-# These are the package defaults -- spelled out so team-level tuning is
-# a one-line edit. All lengths are characters.
-memory:
-  team_events:
-    enabled: true
-    recent_days: 30        # daily sections younger than this never compact
-    year_after_days: 400   # a month folds into its year this long after year end
-    month_max_chars: 1200  # target size of one folded month section
-    year_max_chars: 1000   # target size of one folded year section
-    max_length: 40000      # size backstop over the FOLDED tiers (month+year
-                           # sections only; the daily window is exempt)
-    overflow_limit: 50000  # (hysteresis: backstop trims only at/over this)
-"""
-
-_MEMORY_CONFIG_TEMPLATE = """\
-# tiger-memory config for persona '{persona}' (team '{team}').
-# Shared settings (summarizer, rebuild, etc.) are inherited from
-# configs/tiger-memory.defaults.yaml. Override any key here to
-# customize this persona.
-# Docs: https://github.com/DingyuZhou/TigerHarness/blob/main/docs/tiger-memory.md
-
-agent:
-  name: {persona}
-  role: "A helpful assistant on team {team}."
-
-store:
-  # Memory store lives in this directory (memories/{persona}/).
-  root: .
-
-sources:
-{sources_block}\
-rebuild:
-  lock_path: /tmp/tiger-memory-{team}-{persona}.lock
-"""
-
-_PROJECT_PATH_DETECTED_COMMENT = (
-    "    # ^ Auto-detected: Claude Code transcripts dir for this team.\n"
-    "    #   Override if this persona reads from a different project.\n"
-)
-_PROJECT_PATH_EXPECTED_COMMENT = (
-    "    # ^ Where Claude Code WILL write transcripts for this team.\n"
-    "    #   The dir is created on the first claude_p dispatch.\n"
-)
-# The Codex counterpart of the claude_code source: sessions a persona on
-# `vendor: chatgpt` runs land under ~/.codex/sessions (a global tree), so
-# `cwd: auto` keeps only the sessions opened in this team root. Harmless
-# on a team with no Codex personas (the tree is simply empty).
-_CODEX_SOURCE_COMMENT = (
-    "  - kind: codex\n"
-    "    # OpenAI Codex sessions (`codex exec`, personas on vendor: chatgpt).\n"
-    "    # `cwd: auto` = only sessions opened in this team root.\n"
-    "    sessions_path: ~/.codex/sessions\n"
-    "    cwd: auto\n"
-)
 
 _SKILLS_README = """\
 # Team skills
@@ -986,8 +900,8 @@ team. Read this first; everything else follows from here.
 ## Permissions and boundaries
 
 - Allowed write zones for every persona on this team:
-  - This team folder (your own configs, knowledge, charter, memories,
-    prompts, skills).
+  - This team folder (your own configs, knowledge, charter, agent
+    files, notebooks, skills).
   - TODO: the project repo this team owns.
 - Everything else is read-only unless the Operator explicitly
   authorizes it in a session.
@@ -1010,8 +924,9 @@ Start at `../knowledge/INDEX.md` (or `../knowledge/README.md` if no
 index exists yet) and drill into the topic you need -- don't load
 the whole base eagerly.
 
-If tiger-memory is set up for this team, each persona also has its
-own persistent memory under `../memories/<persona>/briefing/`.
+Each persona also keeps its own notebook,
+`../.claude/agent-memory/<persona>/`: what it learned working here that
+the repo does not already record.
 
 ## First-read checklist for new personas
 
@@ -1021,8 +936,9 @@ Before any substantive work, every persona reads (in order):
 2. `../knowledge/INDEX.md` (or `../knowledge/README.md`).
 3. The owned project repo's top-level `README.md` for context on
    the work the team actually does.
-4. Their own briefing at `../memories/<persona>/briefing/README.md`
-   if tiger-memory is enabled. The briefing is most useful once you
+4. Their own notebook's index,
+   `../.claude/agent-memory/<persona>/MEMORY.md` (the default
+   persona's loads at session start). It is most useful once you
    already know what the team is and what it works on.
 
 ## Updating this charter
@@ -1070,7 +986,7 @@ Top-down, with a clear entry point:
 - Team governance -- mission, scope, permissions, and conventions
   live in `../charter/`, not here. Knowledge is reference material;
   the charter is the operating manual.
-- Personal memory -- use `../memories/<persona>/`.
+- Personal memory -- use your notebook, `../.claude/agent-memory/<persona>/`.
 - Source code -- use the project repo.
 - Stale content -- prune aggressively.
 """
@@ -1078,31 +994,9 @@ Top-down, with a clear entry point:
 _GITIGNORE = """\
 # Tigerharness team -- secrets and runtime state
 configs/.env
-memories/*/briefing/
-memories/*/cache/
-memories/*/state.json
-# Transient staging dirs: the prompts / summary cards / manifests that the
-# in-session memory sweep and the between-task idle compaction stage and then
-# consume (each run rmtrees + rebuilds its dir). They embed raw transcript
-# content -- never commit them.
-memories/*/.sweep-staging/
-memories/*/.compact-staging/
-# Machine-local store state, living INSIDE the memory journal: operator_id,
-# rebuild timestamps, cost counters. Never share it -- the operator id is what
-# keeps concurrent writers collision-free. The path is deliberately specific:
-# memories/*/journal/ itself IS version-controlled (see below).
-memories/*/journal/.state.json
-# Live coordination state, mutated by every sweep -- committing it lets a
-# branch merge/revert resurrect an old claim or roll cursors back. The
-# store files, not these, are the durable ledger (a cursor rollback only
-# re-processes, never skips).
-memories/.tiger-memory-sweep.json
-memories/*/.sweep-cursors.json
-memories/*/.last-sweep-report.json
-# The team-root journal/ is the subscription-backend task queue: status.json
-# heartbeats, progress.md, worklog/, locks -- runtime state, not source. The
-# leading slash matters: it pins this to the ROOT journal/ only, so the
-# per-persona memories/*/journal/ stays tracked.
+# The team-root journal/ is the subscription-backend task queue: status.json,
+# progress.md, worklog/, locks -- runtime state, not source. The leading
+# slash pins this to the ROOT journal/ only.
 /journal/
 # Machine-local drive state inside that journal, ignored on its own too, so
 # a team that tracks its journal (a `!/journal/` negation) still never
@@ -1117,9 +1011,6 @@ memories/*/.last-sweep-report.json
 # (.claude/agent-memory/) are committed; a `memory: local` agent's are not.
 .claude/settings.local.json
 .claude/agent-memory-local/
-# memories/*/archive/ and memories/*/journal/ are version-controlled (they
-# hold the memory summaries). .gitkeep files inside them ensure the empty
-# dirs are tracked.
 """
 
 # Marker printed above a block appended by ``init --refresh``, so a reader
@@ -1228,38 +1119,6 @@ def list_personas_in_team(team_dir: Path) -> list[str]:
     names = {p.stem for p in _listing(team_dir / ".claude" / "agents", "*.md")}
     names.update(p.name for p in _listing(team_dir / "personas", "*"))
     return sorted(n for n in names if persona_file(team_dir, n) is not None)
-
-
-def detect_claude_project_path(
-    project_root: Path, *, home: Path | None = None
-) -> Path | None:
-    """Locate the Claude Code transcripts directory for *project_root*.
-
-    Claude Code stores per-project transcripts under
-    ``~/.claude/projects/<encoded>/`` where ``<encoded>`` is the
-    absolute project path with ``/`` replaced by ``-``. Returns the
-    directory if it exists, else None.
-    """
-    abs_root = project_root.resolve()
-    encoded = str(abs_root).replace("/", "-")
-    candidate = (home or Path.home()) / ".claude" / "projects" / encoded
-    return candidate if candidate.is_dir() else None
-
-
-def expected_claude_project_path(
-    project_root: Path, *, home: Path | None = None
-) -> Path:
-    """Compute where Claude Code WILL write transcripts for *project_root*,
-    whether or not the directory exists yet.
-
-    Useful when scaffolding a fresh team: the agent hasn't run yet, so
-    the encoded dir doesn't exist, but we know exactly where it will
-    appear once the first session runs there. Writing the
-    real path now means the user never has to come back and edit it.
-    """
-    abs_root = project_root.resolve()
-    encoded = str(abs_root).replace("/", "-")
-    return (home or Path.home()) / ".claude" / "projects" / encoded
 
 
 # ---------------------------------------------------------------------------
@@ -1712,14 +1571,14 @@ def sync_gitignore(team_dir: Path, *, refresh: bool = False) -> GitignoreSync:
     explains it. Nothing is removed, reordered, or rewritten -- the team's
     own rules and its edits to shipped rules both survive untouched. This
     is what lets a team scaffolded months ago pick up a newly-shipped
-    safety rule (e.g. ``memories/*/.compact-staging/``) from the same
+    safety rule (e.g. ``.claude/settings.local.json``) from the same
     command that refreshes its skills.
 
     Two consequences worth knowing:
 
     * A shipped pattern the team **deliberately deleted comes back**. Every
-      shipped pattern is a "never commit this" rule (secrets, raw-transcript
-      staging dirs, live coordination state), so restoring it is the safe
+      shipped pattern is a "never commit this" rule (secrets, machine-local
+      settings, live coordination state), so restoring it is the safe
       default; a team that genuinely wants one gone can follow it with a
       ``!`` negation, which append-only will never disturb.
     * Matching is verbatim on the stripped line, so a reworded equivalent
@@ -1845,13 +1704,6 @@ def create_team(
     ):
         created.append(pyaml)
 
-    mem_defaults = team_dir / "configs" / "tiger-memory.defaults.yaml"
-    if _write_if_missing(
-        mem_defaults,
-        _MEMORY_DEFAULTS_TEMPLATE.format(team=team_dir.name),
-    ):
-        created.append(mem_defaults)
-
     if include_slack:
         env = team_dir / "configs" / ".env"
         if _write_if_missing(env, _ENV_TEMPLATE):
@@ -1964,47 +1816,12 @@ def _append_persona_to_yaml(
     return True
 
 
-def _render_memory_config(
-    *, persona: str, team: str, project_root: Path,
-    home: Path | None = None,
-) -> str:
-    """Render the per-persona tiger-memory config.
-
-    Always produces a real project_path (auto-detected if the Claude
-    Code transcripts dir already exists, or computed-from-team-root if
-    not). The user never has to come back and fix a placeholder.
-    """
-    detected = detect_claude_project_path(project_root, home=home)
-    if detected is not None:
-        project_path = f"{detected}/"
-        comment = _PROJECT_PATH_DETECTED_COMMENT
-    else:
-        # Even when the transcripts dir doesn't exist yet, emit the
-        # correct expected path -- it'll exist as soon as the agent runs.
-        project_path = f"{expected_claude_project_path(project_root, home=home)}/"
-        comment = _PROJECT_PATH_EXPECTED_COMMENT
-
-    sources_block = (
-        f"  - kind: claude_code\n"
-        f"    project_path: {project_path}\n"
-        f"{comment}"
-        f"{_CODEX_SOURCE_COMMENT}"
-    )
-
-    return _MEMORY_CONFIG_TEMPLATE.format(
-        persona=persona, team=team,
-        sources_block=sources_block,
-    )
-
-
 def add_persona(
     team_dir: Path,
     persona: str,
     *,
-    include_memory: bool,
     description: str = "",
     traits: str = "",
-    home: Path | None = None,
 ) -> list[Path]:
     """Add a persona to a team. Returns paths created or updated.
 
@@ -2013,8 +1830,6 @@ def add_persona(
     rewritten; there is no ``prompt.md``. Its description tells Claude
     Code to use it only when it is named, unless it is the team's
     ``default_persona`` (the first persona of a new team).
-
-    *home* overrides ``~`` for Claude transcripts detection (testing).
 
     Raises ValueError if the persona already has a persona file (an agent
     file, or the ``prompt.md`` of an older team), or if its name cannot
@@ -2054,17 +1869,6 @@ def add_persona(
         is_default=team_default_persona(team_dir) == persona,
     ))
     created: list[Path] = [agent_path]
-
-    if include_memory:
-        mem_cfg = team_dir / "memories" / persona / "tiger-memory.config.yaml"
-        if _write_if_missing(
-            mem_cfg,
-            _render_memory_config(
-                persona=persona, team=team_dir.name,
-                project_root=team_dir, home=home,
-            ),
-        ):
-            created.append(mem_cfg)
 
     if yaml_changed:
         created.append(yaml_path)
@@ -2485,13 +2289,11 @@ def init(
     persona: str | None = None,
     team: str | None = None,
     team_dir: Path | None = None,
-    include_memory: bool | None = None,
     include_slack: bool | None = None,
     goal: str | None = None,
     traits: str | None = None,
     ask_extras: bool = False,
     search_root: Path | None = None,
-    home: Path | None = None,
     vendor: str | None = None,
     model: str | None = None,
 ) -> tuple[Path, str, list[Path]]:
@@ -2507,7 +2309,6 @@ def init(
     the vendor is asked interactively under the same *ask_extras* rule
     and defaults to ``claude`` otherwise. An existing team keeps its
     block untouched -- edit configs/personas.yaml to change it.
-    *home* overrides ``~`` for Claude transcripts auto-detect (testing).
     Returns ``(team_dir, persona, created_paths)``.
 
     Raises:
@@ -2571,16 +2372,11 @@ def init(
                 default=True,
             )
 
-    if include_memory is None:
-        include_memory = _prompt_yes_no(
-            f"Initialize tiger-memory for {persona}?", default=True
-        )
-
     # 4. create
     is_new_team = not (final_team_dir / "configs" / "personas.yaml").exists()
     # Team default model vendor: asked once, for a NEW team only, and
-    # written into personas.yaml where every consumer (the memory sweep's
-    # vendor restriction) reads it. --vendor / --model skip the prompt;
+    # written into personas.yaml (the per-persona vendor note reads it).
+    # --vendor / --model skip the prompt;
     # --yes (ask_extras=False) takes claude with no model pin.
     vendor_name = normalize_vendor(vendor, where="--vendor")
     if not is_new_team and (vendor_name is not None or model):
@@ -2646,9 +2442,7 @@ def init(
 
     for p in add_persona(
         final_team_dir, persona,
-        include_memory=include_memory,
         traits=traits or "",
-        home=home,
     ):
         if p not in created:
             created.append(p)
@@ -2663,49 +2457,7 @@ def init(
     if auto_memory.note():
         print(auto_memory.note(), file=sys.stderr)
 
-    # 5. Auto-init the persona's memory store, so the archive/journal/
-    # briefing dirs exist before the first session reads the briefing.
-    # Doing this here saves the user from running `tiger-memory init` by
-    # hand.
-    if include_memory:
-        mem_cfg = (
-            final_team_dir / "memories" / persona / "tiger-memory.config.yaml"
-        )
-        if mem_cfg.exists():
-            _auto_init_tiger_memory(mem_cfg)
-
     return final_team_dir, persona, created
-
-
-def _auto_init_tiger_memory(mem_cfg: Path) -> None:
-    """Run ``tiger-memory init`` via subprocess for *mem_cfg*.
-
-    Subprocess (not direct import) keeps init.py decoupled from
-    tiger-memory's lifecycle internals and means we use the exact
-    same code path users invoke by hand. Failures are logged but
-    non-fatal -- the user can always re-run `tiger-memory init`.
-    """
-    try:
-        subprocess.run(
-            [
-                sys.executable, "-m", "tigerharness", "tiger-memory",
-                "--config", str(mem_cfg), "init",
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
-        # Non-fatal: print a hint so the user can fix it manually.
-        # We use print not logging so this surfaces alongside the
-        # interactive scaffolder's other output.
-        print(
-            f"warning: auto-init of tiger-memory store failed "
-            f"({type(exc).__name__}); run by hand: "
-            f"tigerharness tiger-memory --config {mem_cfg} init",
-            file=sys.stderr,
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -2997,11 +2749,6 @@ def main(argv: list[str] | None = None) -> int:
         help="Custom team directory (default: <search-root>/<team>).",
     )
     parser.add_argument(
-        "--no-memory",
-        action="store_true",
-        help="Skip the per-persona tiger-memory config.",
-    )
-    parser.add_argument(
         "--no-slack",
         action="store_true",
         help="Skip the Slack .env template (the bot token "
@@ -3254,13 +3001,6 @@ def main(argv: list[str] | None = None) -> int:
     persona_kw = args.persona
     team_kw = args.team
     team_dir_kw = Path(args.team_dir).resolve() if args.team_dir else None
-    memory_kw: bool | None
-    if args.no_memory:
-        memory_kw = False
-    elif args.yes:
-        memory_kw = True
-    else:
-        memory_kw = None
     slack_kw: bool | None
     if args.no_slack:
         slack_kw = False
@@ -3282,7 +3022,6 @@ def main(argv: list[str] | None = None) -> int:
             persona=persona_kw,
             team=team_kw,
             team_dir=team_dir_kw,
-            include_memory=memory_kw,
             include_slack=slack_kw,
             goal=args.goal,
             traits=args.traits,
@@ -3365,16 +3104,6 @@ def main(argv: list[str] | None = None) -> int:
             f"{shlex.quote(team_dir.name)}` (answer yes to the Slack "
             "prompt), or create configs/.env from another team's "
             "template by hand"
-        )
-    mem_cfg = team_dir / "memories" / persona / "tiger-memory.config.yaml"
-    if mem_cfg.exists():
-        mem_rel = _format_path(mem_cfg, search_root)
-        # project_path is auto-detected (or filled with the expected path)
-        # and the memory store has been auto-init'd. Tell the user it's
-        # ready -- "review" is opt-in, not required.
-        steps.append(
-            f"(Optional) review {mem_rel} -- agent name/role, "
-            f"summarizer model, idle threshold"
         )
     for i, step in enumerate(steps, 1):
         print(f"  {i}. {step}")
