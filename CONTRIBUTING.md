@@ -117,7 +117,7 @@ docs/
     journal-operator-questions.md  Parking a task on an Operator question
     subscription-backend.md  Rails / billing + the status.json schema
     notify.md                Outbound Slack: `tigerharness notify`
-    migrating-to-1.0.md      Moving a 0.6.x team to 1.0 (+ the 1.0 release notes)
+    migrating-to-0.7.md      Moving a 0.6.x team to 0.7 (+ the 0.7 release notes)
     native-personas.md       Agent files, notebooks, and `memory export`
     code-review-standard.md  The review standard
     adr/                     Architecture Decision Records 0001-0014
@@ -272,26 +272,26 @@ wheel is built correctly — re-run the workflow after registering.
 # 1. Bump the version in pyproject.toml (the only place it lives:
 #    tigerharness.__version__ reads the installed metadata, and uv.lock
 #    is not tracked).
-$EDITOR pyproject.toml          # e.g. 1.0.0 -> 1.0.1
+$EDITOR pyproject.toml          # e.g. 0.7.0 -> 0.7.1
 
 # 2. Commit the bump on a branch, open + merge a PR, then on main:
 git checkout main && git pull --ff-only
 
 # 3. Tag the merge commit. The tag name must match `v*`.
-git tag -a v1.0.1 -m "v1.0.1 -- short summary"
-git push origin v1.0.1
+git tag -a v0.7.1 -m "v0.7.1 -- short summary"
+git push origin v0.7.1
 
 # 4. Watch the workflow:
 # https://github.com/DingyuZhou/TigerHarness/actions/workflows/release.yml
 
 # 5. Once green, confirm on PyPI:
-curl -fsS https://pypi.org/pypi/tigerharness/1.0.1/json >/dev/null && echo OK
+curl -fsS https://pypi.org/pypi/tigerharness/0.7.1/json >/dev/null && echo OK
 ```
 
 Release notes go in the GitHub Release for the tag (pyproject's
 `Changelog` URL points there); there is no CHANGELOG file. A release that
-needs team-side steps also gets a migration doc, as 1.0 did
-([docs/migrating-to-1.0.md](docs/migrating-to-1.0.md)).
+needs team-side steps also gets a migration doc, as 0.7 did
+([docs/migrating-to-0.7.md](docs/migrating-to-0.7.md)).
 
 The workflow takes ~1-2 minutes. After it lands, downstream consumers
 can bump with `uv lock --upgrade-package tigerharness` (or
@@ -299,14 +299,18 @@ can bump with `uv lock --upgrade-package tigerharness` (or
 
 ### Versioning policy
 
-SemVer. A downstream pin of `~=1.0` allows any `1.x`; `~=1.0.0` allows
-only `1.0.x`.
+SemVer, in its 0.x form: tigerharness has not reached 1.0, so the minor
+number is the one that breaks. A downstream pin of `~=0.7.0` allows only
+`0.7.x`, which is the safe pin; `~=0.7` would also take a breaking 0.8.
 
-- **Patch** (`1.0.x`): bug fixes, doc improvements.
-- **Minor** (`1.x.0`): new commands, flags or sub-packages that change
-  nothing existing.
-- **Major** (`x.0.0`): breaking changes to the CLI surface, the generated
-  team layout, `status.json`, or the roster schema.
+- **Patch** (`0.7.x`): bug fixes, doc improvements, and new commands,
+  flags or sub-packages that change nothing existing.
+- **Minor** (`0.x.0`): breaking changes to the CLI surface, the
+  generated team layout, `status.json`, or the roster schema. A minor
+  release that needs team-side steps gets a migration doc.
+- **1.0.0** waits until the CLI surface has run live long enough that
+  the Operator is ready to promise it; from then on the usual rules
+  apply (major breaks, minor adds, patch fixes).
 
 ### Re-running a failed release
 

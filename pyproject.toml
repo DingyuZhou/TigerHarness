@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "TigerHarness"
-version = "1.0.0"
+version = "0.7.0"
 description = "Run a team of Claude Code personas from one folder: a durable task journal, a systemd drive timer, Remote Control, Slack notify, and a notebook per persona."
 readme = "README.md"
 license = "MIT"

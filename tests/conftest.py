@@ -197,7 +197,7 @@ SCRUBBED_ENV_VARS = (
 #: be inert padding that implies a protection that is not there.
 EXEMPT_ENV_VARS = {
     # Never read. 0.6.x ``init`` wrote it into a team's
-    # ``.claude/settings.json`` env; 1.0 writes it nowhere, and it survives
+    # ``.claude/settings.json`` env; 0.7 writes it nowhere, and it survives
     # only as the settings ``env`` key ``init --refresh`` names as a
     # leftover (``init._PERSONAS_CONFIG_KEY``, matched in the file, never
     # os.environ). Ambient on an old team's box and harmless there.

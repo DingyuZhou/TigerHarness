@@ -1249,7 +1249,7 @@ class TestMain:
     def test_no_memory_flag_is_gone(self, tmp_path: Path, capsys):
         """Phase 6 retired tiger-memory, and with it `--no-memory`: a
         usage error now (an accepted break, listed in
-        docs/migrating-to-1.0.md)."""
+        docs/migrating-to-0.7.md)."""
         with pytest.raises(SystemExit) as exc:
             main(["--dir", str(tmp_path), "--persona", "scout",
                   "--team", "tigers", "--no-memory", "--yes"])
@@ -1268,7 +1268,7 @@ class TestMain:
     def test_multi_team_flags_are_gone(self, tmp_path: Path, capsys, flag):
         """Phase 5 retired the bridge, and with it multi-team mode: both
         flags are usage errors now (an accepted break, listed in
-        docs/migrating-to-1.0.md)."""
+        docs/migrating-to-0.7.md)."""
         with pytest.raises(SystemExit) as exc:
             main(["--dir", str(tmp_path), "--persona", "scout",
                   "--team", "tigers", flag, "--yes"])
@@ -3313,7 +3313,7 @@ class TestRefreshMemoryLeftovers:
             "for this team: tigermemory-doctor.service, "
             "tigermemory-doctor.timer. What they run is gone; disable the "
             "timer, then remove the units and the script they run "
-            "(docs/migrating-to-1.0.md in the tigerharness repo).",
+            "(docs/migrating-to-0.7.md in the tigerharness repo).",
             "note: personas/<Name>/prompt.md is left over for chief, scout: "
             "each has its agent file (.claude/agents/<Name>.md), which is "
             "what loads now. Trim the agent file to what the persona needs, "
@@ -3427,7 +3427,7 @@ class TestRefreshBridgeLeftovers:
         assert f"note: {mine} runs the retired Slack bridge for {tmp_path}" in out
         assert theirs.name not in out
         assert "xapp" not in out and "C0OPS" not in out and "/bin/tm" not in out
-        assert "docs/migrating-to-1.0.md" in out
+        assert "docs/migrating-to-0.7.md" in out
         assert {p: p.read_bytes() for p in before} == before
         assert theirs.exists()
         assert not [c for c in sandbox_systemd_user
@@ -3451,7 +3451,7 @@ class TestRefreshBridgeLeftovers:
         notes = leftover_notes(team, home=home)
         assert notes == [f"note: {unit} runs the retired Slack bridge for "
                          f"{root}, which this tigerharness no longer has. "
-                         f"Stop, disable and remove it (docs/migrating-to-1.0.md "
+                         f"Stop, disable and remove it (docs/migrating-to-0.7.md "
                          f"in the tigerharness repo)."]
 
     def test_refresh_from_inside_another_root_names_only_its_own_unit(
@@ -3485,7 +3485,7 @@ class TestRefreshBridgeLeftovers:
                 f"note: {units['tiger-teams']} runs the retired Slack bridge "
                 f"for {tmp_path / 'tiger-teams'}, which this tigerharness no "
                 f"longer has. Stop, disable and remove it "
-                f"(docs/migrating-to-1.0.md in the tigerharness repo)."]
+                f"(docs/migrating-to-0.7.md in the tigerharness repo)."]
 
     def test_unreadable_units_are_no_note(self, tmp_path: Path, monkeypatch):
         from tigerharness import dismiss

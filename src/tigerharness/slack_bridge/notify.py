@@ -681,8 +681,8 @@ def main(argv: list[str] | None = None) -> int:
 
     task_help = (
         "Journal task id: thread the message into the Slack thread the "
-        "task came from. Only a task made from a Slack message before 1.0 "
-        "recorded one (1.0 records none); any other task goes to the "
+        "task came from. Only a task made from a Slack message before 0.7 "
+        "recorded one (0.7 records none); any other task goes to the "
         "default DM, with a warning. --thread/--channel override it."
     )
 

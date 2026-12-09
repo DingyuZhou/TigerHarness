@@ -8,8 +8,8 @@
   skill or a service, or working out why a message never arrived.
 - **Must-not-miss:** notify needs only `SLACK_BOT_TOKEN` and a user id,
   read from the team's `configs/.env`. The inbound Slack bridge was retired
-  in 1.0 ([ADR 0014](adr/0014-slim-harness-for-a-strong-model.md)); a
-  0.6.x team removes it with [migrating-to-1.0.md](migrating-to-1.0.md).
+  in 0.7 ([ADR 0014](adr/0014-slim-harness-for-a-strong-model.md)); a
+  0.6.x team removes it with [migrating-to-0.7.md](migrating-to-0.7.md).
   Phone sessions use [Remote Control](remote-control.md).
 
 ## Send

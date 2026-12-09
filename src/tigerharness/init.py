@@ -763,7 +763,7 @@ _AGENTS_MD_PASSAGES: tuple[tuple[str, str, str, str], ...] = (
         # Not a release: a live team's trial text. Shohoku's AGENTS.md
         # during the native-persona trial (ADR 0014 phase 3) loaded a
         # "native" persona from its agent file and a "legacy" one from
-        # prompt.md and the briefing; a refresh after 1.0 would leave that
+        # prompt.md and the briefing; a refresh after 0.7 would leave that
         # beside the native-only rule. It also says the persona-loading
         # row's marker (the old prompt.md path); once it is replaced, that
         # row draws no note.
@@ -2737,7 +2737,7 @@ _RETIRED_ENV_KEYS = ("TIGERHARNESS_JOURNAL_SLACK_DRIVES",)
 _BRIDGE_ENV_KEYS = ("SLACK_APP_TOKEN", "SLACK_NOTIFY_CHANNEL", "TIGER_MEMORY_CLI")
 #: Where a leftover note points for retiring the bridge, the tiger-memory
 #: doctor and the rest by hand.
-_MIGRATION_DOC = "docs/migrating-to-1.0.md in the tigerharness repo"
+_MIGRATION_DOC = "docs/migrating-to-0.7.md in the tigerharness repo"
 _ENV_KEY_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
 
 
@@ -2860,7 +2860,7 @@ _JOURNAL_SWEEP_RE = re.compile(
 #: A settings ``env`` key tiger-memory read (``TIGER_MEMORY_CONFIG``,
 #: ``TIGER_MEMORY_CLI``, ...). Keys, never values: a value is the team's.
 _MEMORY_ENV_KEY_RE = re.compile(r"^TIGER_?MEMORY", re.IGNORECASE)
-#: A settings ``env`` key 0.6.x ``init`` wrote that nothing reads in 1.0:
+#: A settings ``env`` key 0.6.x ``init`` wrote that nothing reads in 0.7:
 #: tigerharness finds the roster from the team folder.
 _PERSONAS_CONFIG_KEY = "TIGERHARNESS_PERSONAS_CONFIG"
 

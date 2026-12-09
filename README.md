@@ -12,7 +12,7 @@ OpenAI Codex can be called in for a second opinion.
 
 > **Docs:** [`docs/INDEX.md`](docs/INDEX.md) routes you to the right doc in
 > one hop. Setting up a team? [`docs/new-team-setup.md`](docs/new-team-setup.md).
-> Moving a 0.6.x team? [`docs/migrating-to-1.0.md`](docs/migrating-to-1.0.md).
+> Moving a 0.6.x team? [`docs/migrating-to-0.7.md`](docs/migrating-to-0.7.md).
 
 ## What's in the box
 
@@ -220,7 +220,7 @@ session.
 | `TIGERHARNESS_SLACK_ENV` | environment | `./.env`, then `./configs/.env` | The `.env` file `notify` reads |
 | `TIGERHARNESS_JOURNAL_DIR` | environment | the team folder's `journal/` when run from a team folder, else `$XDG_STATE_HOME/tigerharness-journal` | Overrides the journal root |
 | `TIGERHARNESS_LOG_LEVEL` | environment | `WARNING` (`notify`: `INFO`) | Log level for every tigerharness CLI |
-| `TIGERHARNESS_PERSONAS_CONFIG` | `.claude/settings.json` of a 0.6.x team | (none) | Read by nothing: tigerharness finds the roster from the team folder. 0.6.x `init` wrote it; 1.0 does not, and `init --refresh` names it for you to delete |
+| `TIGERHARNESS_PERSONAS_CONFIG` | `.claude/settings.json` of a 0.6.x team | (none) | Read by nothing: tigerharness finds the roster from the team folder. 0.6.x `init` wrote it; 0.7 does not, and `init --refresh` names it for you to delete |
 
 ## Examples
 

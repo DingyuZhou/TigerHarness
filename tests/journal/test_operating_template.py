@@ -461,7 +461,7 @@ def test_extractor_reads_every_form():
         "    python -m tigerharness.slack_bridge.notify text \"hi\" --task x\n"
         "The `tigerharness` CLI; a bare `--state done` is not a command.\n"
         "Run `cd t && uv run tigerharness journal due; echo $?`, or\n"
-        "`uvx --from 'tigerharness[all]==1.0.0' tigerharness memory export`;\n"
+        "`uvx --from 'tigerharness[all]==0.7.0' tigerharness memory export`;\n"
         "`pip show tigerharness` and `my-tigerharness list` run no CLI.\n"
     )
     assert taught_commands(text) == [
@@ -565,7 +565,7 @@ _NAMED_AS_GONE = frozenset({
 })
 
 #: The migration page runs 0.6.x commands before the upgrade, when rolling
-#: back and in its table of what changed; these sections run on 1.0.
+#: back and in its table of what changed; these sections run on 0.7.
 _RUNS_ON_1_0 = ("## Upgrade", "## After you upgrade", "## Release notes")
 
 
@@ -578,7 +578,7 @@ def _documents() -> list[Path]:
 def documented_text(doc: Path) -> str:
     """The part of *doc* whose commands must run on this version."""
     text = doc.read_text(encoding="utf-8")
-    if doc.name != "migrating-to-1.0.md":
+    if doc.name != "migrating-to-0.7.md":
         return text
     return "".join(part for part in re.split(r"(?m)^(?=## )", text)
                    if part.startswith(_RUNS_ON_1_0))
@@ -611,7 +611,7 @@ def test_the_docs_teach_commands():
     """The extractor finds commands in the docs that teach the CLI, so a
     change to it cannot pass the guard above by finding none."""
     for name in ("README.md", "new-team-setup.md", "journal.md",
-                 "migrating-to-1.0.md"):
+                 "migrating-to-0.7.md"):
         doc = next(d for d in _documents() if d.name == name)
         assert taught_commands(documented_text(doc)), name
 
@@ -627,7 +627,7 @@ def test_named_as_gone_is_still_named():
 
 def test_migration_page_checks_only_what_runs_on_1_0():
     text = documented_text(next(d for d in _documents()
-                                if d.name == "migrating-to-1.0.md"))
+                                if d.name == "migrating-to-0.7.md"))
     assert "## After you upgrade" in text
     assert "## Release notes" in text
     assert "## Before you upgrade" not in text

@@ -137,7 +137,7 @@ big ask with the same `journal new --kind task` a terminal uses (the
 journal-new skill's "Stay lean" section). There is no separate inbox and
 no recurring schedule; a 0.6.x team empties its `journal/deferred/` and
 `journal/schedule/` before upgrading
-([migrating-to-1.0.md](migrating-to-1.0.md#before-you-upgrade)).
+([migrating-to-0.7.md](migrating-to-0.7.md#before-you-upgrade)).
 
 **Scheduling starts nothing.** `journal new` and `answer` only write the
 queue. To have queued work driven while nobody is at the keyboard,
@@ -328,7 +328,7 @@ and the state transitions are in
 
 ## Retired workflow tasks
 
-tigerharness 1.0 runs only `kind=task`: `journal new --kind` accepts
+tigerharness 0.7 runs only `kind=task`: `journal new --kind` accepts
 only `task`, and nothing reads a team's `workflow/<playbook>.md` files or
 `configs/workflow.yaml` (a team may keep them; they are inert). For work
 that needs another persona, assign the task to its owner and record the

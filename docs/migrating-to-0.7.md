@@ -1,6 +1,6 @@
-# Migrating a team to tigerharness 1.0
+# Migrating a team to tigerharness 0.7
 
-This is the runbook for moving a team from tigerharness 0.6.x to 1.0. 1.0
+This is the runbook for moving a team from tigerharness 0.6.x to 0.7. 0.7
 keeps the journal, Slack `notify` and `init`, and replaces what a strong
 model and today's Claude Code do natively: the inbound Slack bridge gives
 way to Remote Control, tiger-memory to each persona's notebook (Claude
@@ -8,7 +8,7 @@ Code's agent memory), the autodrive daemon to a systemd drive timer, and
 workflow tasks to plain tasks. The reasons are in
 [ADR 0014](adr/0014-slim-harness-for-a-strong-model.md); what changed is
 listed at the end, under [CLI and config that changed](#cli-and-config-that-changed)
-and the [1.0.0 release notes](#release-notes-tigerharness-100).
+and the [0.7.0 release notes](#release-notes-tigerharness-070).
 
 Read the whole page before you start. Placeholders: `<teams-root>` is the
 folder that holds your team folders (and, for a scoped install, the venv);
@@ -17,9 +17,9 @@ folder that holds your team folders (and, for a scoped install, the venv);
 ## At a glance
 
 1. **Before you upgrade**, with 0.6.x still installed, finish this
-   checklist. Its steps use commands that 1.0 no longer has, and the
-   units they stop would fail in a loop on 1.0. On an editable install,
-   merging or checking out 1.0 *is* the upgrade
+   checklist. Its steps use commands that 0.7 no longer has, and the
+   units they stop would fail in a loop on 0.7. On an editable install,
+   merging or checking out 0.7 *is* the upgrade
    ([how to tell](#is-the-install-editable-then-merging-is-upgrading)),
    so the whole list comes before that.
    - [ ] Autodrive stopped in each team (`tigerharness autodrive stop`),
@@ -57,9 +57,9 @@ back needs them.
 ### Is the install editable? Then merging is upgrading
 
 If the team's venv installs a tigerharness checkout in editable mode,
-merging 1.0 into that checkout, or checking it out, *is* the upgrade: the
+merging 0.7 into that checkout, or checking it out, *is* the upgrade: the
 next process that imports tigerharness (a bridge restart, an autodrive
-tick, a SessionStart hook) loads 1.0. Do every step in this section
+tick, a SessionStart hook) loads 0.7. Do every step in this section
 before you merge.
 
 To tell, run `uv pip show tigerharness` (or `pip show tigerharness`) with
@@ -70,8 +70,8 @@ the team venv's Python: an editable install prints an
 
 ### 1. Stop drives and drain the journal
 
-1.0 records which process holds a task (an `owner` key) and reads a 0.6.x
-claim, which has none, as crashed. A drive on 1.0 would therefore take
+0.7 records which process holds a task (an `owner` key) and reads a 0.6.x
+claim, which has none, as crashed. A drive on 0.7 would therefore take
 over a task that a 0.6.x session is still working, so nothing may be
 driving when you upgrade.
 
@@ -81,26 +81,26 @@ driving when you upgrade.
 2. Let any running drive finish, or end it. Then check
    `tigerharness journal list`: release each `in_progress` task with
    `tigerharness journal release <id>` so none is attached.
-3. Empty `journal/deferred/`. 1.0 has no deferred inbox and never reads
+3. Empty `journal/deferred/`. 0.7 has no deferred inbox and never reads
    it. Materialize each entry with 0.6.x
    (`tigerharness journal materialize <id>`), or note its request and
    queue it as a task with `journal new` after the upgrade. An entry
-   deferred as a workflow materializes into a workflow task, which 1.0
+   deferred as a workflow materializes into a workflow task, which 0.7
    retires, so either finish that task on 0.6.x or re-queue the request
    as a task.
 4. Recurring schedules go too: list them with
    `tigerharness journal schedule list` and set up any you still need
-   another way. 1.0 does not read `journal/schedule/`.
+   another way. 0.7 does not read `journal/schedule/`.
 5. Finish unfinished workflow tasks on 0.6.x if you want them done. On
-   1.0 they are listed as retired, never driven, and `journal abort <id>`
+   0.7 they are listed as retired, never driven, and `journal abort <id>`
    closes them ([journal.md](journal.md#retired-workflow-tasks)).
 
 ### 2. Retire the Slack bridge
 
-1.0 keeps sending (`tigerharness notify text|file`, and
+0.7 keeps sending (`tigerharness notify text|file`, and
 `python -m tigerharness.slack_bridge.notify` for services that call the
 module) and drops the inbound Socket Mode bridge. Its unit runs
-`python -m tigerharness.slack_bridge`, which 1.0 does not have, so
+`python -m tigerharness.slack_bridge`, which 0.7 does not have, so
 systemd would restart it in a loop.
 
 1. Stop and remove the bridge unit that serves the teams root:
@@ -130,7 +130,7 @@ systemd would restart it in a loop.
 
 ### 3. Stop everything that runs tiger-memory
 
-1.0 has no `tiger-memory` command, so anything that runs it fails on
+0.7 has no `tiger-memory` command, so anything that runs it fails on
 every run.
 
 1. Units, timers and cron jobs. The doctor check runs as
@@ -159,13 +159,13 @@ every run.
 `.claude/agent-memory/<Name>/`. It reads the files itself and calls no
 model, so it works the same before or after the upgrade; doing it now,
 with the sweep stopped, means the stores no longer change underneath it
-and every persona has a notebook the moment 1.0 runs. To use 1.0's
-exporter before installing 1.0:
+and every persona has a notebook the moment 0.7 runs. To use 0.7's
+exporter before installing 0.7:
 
 ```bash
 cd <team>
-uvx --from 'tigerharness[all]==1.0.0' tigerharness memory export --dry-run
-uvx --from 'tigerharness[all]==1.0.0' tigerharness memory export
+uvx --from 'tigerharness[all]==0.7.0' tigerharness memory export --dry-run
+uvx --from 'tigerharness[all]==0.7.0' tigerharness memory export
 ```
 
 After the upgrade the same commands are `tigerharness memory export`.
@@ -185,12 +185,12 @@ near-duplicates; treat topic notes as history
 
 ## Upgrade
 
-- **A pinned install:** `uv add 'tigerharness[all]==1.0.0'` in the teams
+- **A pinned install:** `uv add 'tigerharness[all]==0.7.0'` in the teams
   root (or edit the pin and run `uv sync`); with pip,
-  `pip install -U 'tigerharness[all]==1.0.0'`. The `[memory]` and
+  `pip install -U 'tigerharness[all]==0.7.0'`. The `[memory]` and
   `[anthropic]` extras are gone; pip warns about them and installs
   without them.
-- **An editable install:** merge or check out 1.0 in the checkout, then
+- **An editable install:** merge or check out 0.7 in the checkout, then
   run `uv sync` in the teams root so the venv drops the bridge's
   dependencies and the `tiger-memory` script (`ls .venv/bin/tiger-memory`
   should then find nothing).
@@ -221,7 +221,7 @@ prints a note for everything it would not do itself. What to do with each:
 |---|---|
 | a retired skill was left in place | you edited it; delete it once you no longer need it |
 | `AGENTS.md` still has a passage, reworded | edit it by hand (step 6) |
-| `journal/OPERATING.md` was edited | delete it and refresh again to take 1.0's, then re-apply any edit you still want |
+| `journal/OPERATING.md` was edited | delete it and refresh again to take 0.7's, then re-apply any edit you still want |
 | `.claude/settings.json` does not run the guard (it prints the entry) | add that entry under `hooks.PreToolUse`; until you do, the hard limits do not apply. `init` never edits `settings.json` |
 | a persona name is not one word, or has no prompt to start from | write its agent file by hand, or rename it in the roster |
 | another file in `.claude/agents/` already looks like a persona's (its file name or `name:` contains the persona's name or a roster alias), so no `<Name>.md` was written | rename that file to `.claude/agents/<Name>.md` and add `memory: project` to its front matter, or merge the two by hand. The match is loose: a file that only happens to contain the name (`listed.md` for a persona `Li`) also counts, so check the file it names |
@@ -234,7 +234,7 @@ prints a note for everything it would not do itself. What to do with each:
 | a settings file sets `TIGER_MEMORY_*` or `TIGERHARNESS_PERSONAS_CONFIG` in its `env` | delete those entries: nothing reads them |
 | the user unit folder holds the tiger-memory doctor's units for this team | step 3 was missed: disable the timer, then remove the units and the script they run |
 | a leftover of the bridge, tiger-memory, autodrive or workflows | delete it (step 7) |
-| `journal/.autodrive.json` names a pid that is still running | the old daemon still runs (step 1 was missed): `kill <pid>`, since 1.0 has no `autodrive stop`, before the drive timer starts |
+| `journal/.autodrive.json` names a pid that is still running | the old daemon still runs (step 1 was missed): `kill <pid>`, since 0.7 has no `autodrive stop`, before the drive timer starts |
 | `journal/deferred/` holds entries | queue each as a task with `journal new`, then delete it |
 
 The refresh changes none of the leftovers, never touches `personas.yaml`,
@@ -248,7 +248,7 @@ until you edit them.
 
 - **`AGENTS.md`.** Where a note named a reworded passage, update it by
   hand, using `examples/tigers/AGENTS.md` in the tigerharness repository
-  (1.0's template) as the model. It must tell a session to load a persona
+  (0.7's template) as the model. It must tell a session to load a persona
   from its agent file and its notebook's `MEMORY.md`, and must no longer
   mention the briefing, the sweep, Slack drives or lanes.
 - **The agent files.** Each body is the persona's old `prompt.md`, less
@@ -262,7 +262,7 @@ until you edit them.
 - **The charter.** `init` never rewrites a charter, and one written by
   0.6.x sends each persona to `memories/<persona>/briefing/`. In
   `charter/README.md` replace the "Using team knowledge" sentence about
-  memory and checklist item 4 with 1.0's wording:
+  memory and checklist item 4 with 0.7's wording:
 
   ```markdown
   Each persona also keeps its own notebook,
@@ -306,7 +306,7 @@ rest.
 Also delete from `configs/.env` the `TIGERHARNESS_AUTODRIVE_*` and
 `TIGERHARNESS_JOURNAL_SLACK_DRIVES` lines (nothing reads them), and, if
 you no longer want them, `configs/workflow.yaml` and `workflow/` (inert in
-1.0). The old `memories/` rules in `.gitignore` can go once `memories/`
+0.7). The old `memories/` rules in `.gitignore` can go once `memories/`
 is gone. Run `init --refresh` again: it names anything still left.
 
 ### 8. Install the drive timer
@@ -344,7 +344,7 @@ Then prove it in two runs:
 
 ### 9. Remote Control
 
-1.0 adds an always-on Remote Control server per team, so the Operator can
+0.7 adds an always-on Remote Control server per team, so the Operator can
 open sessions in the team folder from the Claude app
 ([remote-control.md](remote-control.md)):
 
@@ -380,20 +380,20 @@ without one is refused). Release or finish the task afterwards.
 | Notebook loads | `cat .claude/settings.local.json` | `autoMemoryDirectory` naming the default persona's notebook |
 | Gate | `uv run tigerharness journal due; echo $?` | `10` on an idle queue, `0` with work |
 | Timer | `uv run tigerharness drive-timer status --team-dir .` | `timer:` `active` with a `next` time |
-| Notify | `uv run tigerharness notify text "1.0 check"; echo $?` | the DM, `0` |
+| Notify | `uv run tigerharness notify text "0.7 check"; echo $?` | the DM, `0` |
 | Phone | `systemctl --user status claude-rc-<slug>` | `active (running)` |
 
 ## Rolling back
 
 To go back to 0.6.2:
 
-1. **Release every claimed task first, with 1.0.** `tigerharness journal
+1. **Release every claimed task first, with 0.7.** `tigerharness journal
    list` shows them; `tigerharness journal release <id>` detaches each,
    crashed ones included. A claim records an `owner` key that 0.6.2
    rejects, so a task still claimed does not load there (0.6.2's sweep
    reports it as malformed). Released, blocked, answered and aborted tasks
    carry no `owner`.
-2. Stop 1.0's drives from a terminal:
+2. Stop 0.7's drives from a terminal:
    `tigerharness drive-timer remove --team-dir <team>`. A Remote Control
    server can stay (0.6.2 does not manage it; `remote-control remove`
    takes it away).
@@ -414,7 +414,7 @@ To go back to 0.6.2:
 
      `uv sync` reinstalls the package, which brings back the
      `tiger-memory` script and the bridge's dependencies.
-4. Restore the team files 1.0 changed, from the team repository's last
+4. Restore the team files 0.7 changed, from the team repository's last
    commit before the upgrade:
 
    ```bash
@@ -429,7 +429,7 @@ To go back to 0.6.2:
    and `.gitignore`; `:!.claude/agent-memory` keeps the notebooks as they
    are now, so nothing saved to them since is lost. `journal/OPERATING.md`
    is gitignored, so git cannot restore it, and 0.6.2 never replaces a
-   copy it did not ship; the next two lines delete 1.0's and write
+   copy it did not ship; the next two lines delete 0.7's and write
    0.6.2's (0.6.2 would otherwise write it only on the next
    `journal new`). The refresh, run with 0.6.2, brings the skills and
    `.gitignore` to 0.6.2's.
@@ -455,7 +455,7 @@ them. `journal/.locks/` is never read by 0.6.2.
 
 ## CLI and config that changed
 
-| 0.6.x | 1.0 |
+| 0.6.x | 0.7 |
 |---|---|
 | `tigerharness autodrive start\|stop\|status` (alias `ad`), `TIGERHARNESS_AUTODRIVE_*` in `configs/.env` | `tigerharness drive-timer install\|show\|remove\|status`; its settings are install flags (`--interval`, `--model`, `--max-budget-usd`, `--max-turns`) |
 | (none) | `tigerharness journal due`: the timer's read-only gate; exit 0 work is due, 10 nothing is, 255 a person is needed |
@@ -482,12 +482,12 @@ them. `journal/.locks/` is never read by 0.6.2.
 | `agent_sdk` backends `anthropic_sdk`, `openai_sdk` | gone (they bill per token); `claude_p` and `codex_exec` remain |
 | `status.json` | gains `owner`; `compile_*`, `playbook_name`, `schedule_*`, `early_exit` and the heartbeat fields are read and dropped on the next write |
 
-## Release notes: tigerharness 1.0.0
+## Release notes: tigerharness 0.7.0
 
-These are the notes for the v1.0.0 GitHub Release; tigerharness keeps no
+These are the notes for the v0.7.0 GitHub Release; tigerharness keeps no
 CHANGELOG file.
 
-tigerharness 1.0 is a smaller harness for a stronger model. It keeps what
+tigerharness 0.7 is a smaller harness for a stronger model. It keeps what
 no model supplies on its own (durable task state, human control, an
 independent check, a way to reach the Operator) and hands the rest to
 Claude Code. The source shrank from about 38,500 lines to about 17,000.

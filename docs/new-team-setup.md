@@ -9,7 +9,7 @@
 - **Who:** a persona (or you) runs the commands; the Operator supplies the
   goal, the Slack token, the claude.ai login, and the decision to let a
   timer drive the journal.
-- **Coming from 0.6.x?** Use [migrating-to-1.0.md](migrating-to-1.0.md).
+- **Coming from 0.6.x?** Use [migrating-to-0.7.md](migrating-to-0.7.md).
 
 ## 1. Install
 
@@ -302,8 +302,8 @@ uv run tigerharness init --refresh --team-dir <team-folder>
 ```
 
 Upgrading from 0.6.x? Finish the
-[before-you-upgrade checklist](migrating-to-1.0.md#at-a-glance) before
-you install or merge 1.0; this refresh is that page's step 5.
+[before-you-upgrade checklist](migrating-to-0.7.md#at-a-glance) before
+you install or merge 0.7; this refresh is that page's step 5.
 
 It brings shipped files current and keeps your edits:
 

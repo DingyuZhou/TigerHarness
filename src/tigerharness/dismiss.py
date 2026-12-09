@@ -684,7 +684,7 @@ def build_team_plan(
             "the retired Slack bridge still has these for this root, and "
             "dismiss no longer tears it down: " + "; ".join(bridge)
             + ". Stop the bridge and remove them by hand as "
-            "docs/migrating-to-1.0.md describes."
+            "docs/migrating-to-0.7.md describes."
         )
 
     # The team's Remote Control server (ADR 0014). Ownership is by
@@ -828,7 +828,7 @@ def build_persona_plan(
 
     # Everything the persona owns in the team, where it exists: its agent
     # file and notebooks (ADR 0014), and the prompt folder and memory
-    # store (``memories/<Name>/``) a team made before 1.0 may still have.
+    # store (``memories/<Name>/``) a team made before 0.7 may still have.
     # Each must be the team's own path, reached without a symlink: a link
     # out of the team would make the removal reach another tree (or, for a
     # folder, fail half-way), and a linked folder on the way could point
@@ -843,7 +843,7 @@ def build_persona_plan(
          "persona notebook kept on this machine only (memory: local)"),
         (persona_dir, "persona prompt directory"),
         (team_dir / "memories" / persona,
-         "persona memory store from before 1.0 (memories/<Name>/)"),
+         "persona memory store from before 0.7 (memories/<Name>/)"),
     )
     removals: list[FileRemoval] = []
     for path, description in candidates:

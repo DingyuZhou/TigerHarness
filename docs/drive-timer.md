@@ -237,9 +237,9 @@ ignored anyway.
 The drive timer replaces `tigerharness autodrive` and its
 `TIGERHARNESS_AUTODRIVE_*` settings. Stop the daemon with 0.6.x
 (`tigerharness autodrive stop`) and drain `journal/deferred/` *before*
-upgrading, since 1.0 has neither command; then install the timer. The
+upgrading, since 0.7 has neither command; then install the timer. The
 full order, with the checks that prove the timer works, is in
-[migrating-to-1.0.md](migrating-to-1.0.md) (steps 1 and 8).
+[migrating-to-0.7.md](migrating-to-0.7.md) (steps 1 and 8).
 
 ## Rolling back
 
@@ -254,7 +254,7 @@ To go back to tigerharness 0.6.2 and its autodrive:
    load there, and 0.6.2's sweep reports it as malformed. Released,
    blocked, answered and aborted tasks carry no `owner` key.
 3. Put 0.6.2 back and restore the team files, as
-   [migrating-to-1.0.md](migrating-to-1.0.md#rolling-back) lays out (a
+   [migrating-to-0.7.md](migrating-to-0.7.md#rolling-back) lays out (a
    PyPI install pins `tigerharness[all]==0.6.2`; an editable one checks
    the old code out, since a pin changes nothing there). Then restore
    the `TIGERHARNESS_AUTODRIVE_*` lines in `configs/.env` and run

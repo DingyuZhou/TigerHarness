@@ -160,17 +160,20 @@ is running.
 4. Journal slim-down and the drive timer.
 5. Retire the inbound bridge, after the overlap.
 6. Retire `tiger_memory`, once the trial passes.
-7. Docs, migration note, 1.0.0, then move `my-teams` to 1.0.
+7. Docs, migration note, 0.7.0, then move `my-teams` to 0.7.
+   (Amended 2026-12-09: this step first said 1.0.0. The Operator chose
+   to stay on 0.x until the harness has run live for a while.)
 
 ## Consequences
 
 - About 24K of 38.5K source lines go, and tests shrink with them. The
-  CLI surface changes incompatibly, hence 1.0.0.
+  CLI surface changes incompatibly, hence a new minor version, 0.7.0:
+  on 0.x a minor bump is the breaking one.
 - The claude.ai account becomes the security boundary for phone access;
   the Slack allowlist goes with the bridge. Turn on two-factor login.
 - Phone sessions run with the folder's own settings. That is why the
   hard limits move into `.claude/settings.json` and a hook.
 - "Who did what" comes from git history (commit prefixes) and journal
   progress notes, not the team event log.
-- Teams on 0.x keep working on 0.6.2 until they move. 1.0 ships a
+- Teams on 0.6.x keep working on 0.6.2 until they move. 0.7 ships a
   one-time memory export so a team can migrate.

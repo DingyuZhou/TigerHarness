@@ -357,7 +357,7 @@ class TestBuildTeamPlan:
         assert f"{index.resolve()} still lists lane 'shohoku'" in reminder
         assert f"its state for this team at {state}" in reminder
         assert f"{(tmp_path / 'multi-bridge.env').resolve()}" in reminder
-        assert "docs/migrating-to-1.0.md" in reminder
+        assert "docs/migrating-to-0.7.md" in reminder
         assert "dismiss no longer tears it down" in reminder
 
     def test_last_lane_keeps_the_index(self, tmp_path: Path) -> None:

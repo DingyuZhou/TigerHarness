@@ -14,8 +14,8 @@ Remote Control server per team, Slack notify, and a notebook per persona
 |---|---|
 | Install, see the team layout, choose extras | [README](../README.md) |
 | Stand up a **new team**, step by step, with a check per step | [new-team-setup.md](new-team-setup.md) |
-| Move a **0.6.x team** to 1.0, start to finish: the before-you-upgrade checklist and why each item comes first, memory export and curation, `init --refresh` and what to do with each note, the agent files and charter, deleting the leftovers (tracked and gitignored), the drive timer, Remote Control, rollback for a PyPI or editable install, every CLI break | [migrating-to-1.0.md](migrating-to-1.0.md) |
-| Read the 1.0.0 release notes (there is no CHANGELOG; releases are on GitHub) | [migrating-to-1.0.md](migrating-to-1.0.md#release-notes-tigerharness-100) |
+| Move a **0.6.x team** to 0.7, start to finish: the before-you-upgrade checklist and why each item comes first, memory export and curation, `init --refresh` and what to do with each note, the agent files and charter, deleting the leftovers (tracked and gitignored), the drive timer, Remote Control, rollback for a PyPI or editable install, every CLI break | [migrating-to-0.7.md](migrating-to-0.7.md) |
+| Read the 0.7.0 release notes (there is no CHANGELOG; releases are on GitHub) | [migrating-to-0.7.md](migrating-to-0.7.md#release-notes-tigerharness-070) |
 | Understand the journal: tasks from queue to done, the verbs, the worklog | [journal.md](journal.md) |
 | Know the `status.json` fields, the state transitions and the `OPERATING.md` contract | [subscription-backend.md](subscription-backend.md) |
 | Know how a crashed or idle task resumes, how a busy one is told apart (the claiming process and session), and why two claimers never both win | [journal-instant-resume.md](journal-instant-resume.md) |
@@ -30,7 +30,7 @@ Remote Control server per team, Slack notify, and a notebook per persona
 | Get a second opinion from another vendor (`tigerharness ask codex review.md`) | [ask.md](ask.md) |
 | Use the backend-agnostic agent SDK, or pick a backend per persona | [agent_sdk.md](agent_sdk.md) |
 | Contribute: setup, tests, the commit and review rules, cutting a release (the version lives only in `pyproject.toml`) | [CONTRIBUTING](../CONTRIBUTING.md), [code-review-standard.md](code-review-standard.md) |
-| Know why the harness is shaped this way | [adr/0014](adr/0014-slim-harness-for-a-strong-model.md) (the 1.0 slim-down) and the earlier [adr/](adr/) |
+| Know why the harness is shaped this way | [adr/0014](adr/0014-slim-harness-for-a-strong-model.md) (the 0.7 slim-down) and the earlier [adr/](adr/) |
 
 ## Must-not-miss rules
 
@@ -45,15 +45,15 @@ Remote Control server per team, Slack notify, and a notebook per persona
   venv installs a tigerharness checkout in editable mode, merging into that
   checkout is the deploy. Stop the old autodrive, the Slack bridge unit,
   the tiger-memory doctor's timer and the SessionStart sweep hook, and
-  export the memory stores, *before* merging 1.0, or they restart into
+  export the memory stores, *before* merging 0.7, or they restart into
   code that no longer exists. Then `uv sync`, which removes the stale
   `tiger-memory` script. See the checklist in
-  [migrating-to-1.0.md](migrating-to-1.0.md#at-a-glance).
+  [migrating-to-0.7.md](migrating-to-0.7.md#at-a-glance).
 - **Release every claimed task before rolling back to 0.6.2.** A claim
   records an `owner` key that 0.6.2 rejects, so a claimed task does not
   load there. An editable install rolls back by checking out the old
   code, not by pinning a version. See
-  [migrating-to-1.0.md](migrating-to-1.0.md#rolling-back).
+  [migrating-to-0.7.md](migrating-to-0.7.md#rolling-back).
 - **Phone sessions run in the live team folder with its own settings.**
   Remote Control uses `--spawn=same-dir`, never `worktree`, which would
   split `journal/` and the notebooks across copies. The hard limits live
@@ -107,4 +107,4 @@ pydantic-ai, 0006 incremental memory sweep, 0007 topic-store revamp, 0008
 team event log, 0009 remove single-tenant bridge, 0010 self-driving
 journal, 0011 model vendors per persona, 0012 drive lanes, 0013 Slack
 drives as a team setting, 0014 a slim harness for a strong model); many
-describe features 1.0 removed, so read them as history.
+describe features 0.7 removed, so read them as history.
