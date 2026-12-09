@@ -92,6 +92,27 @@ def _install(tmp_path: Path, team: Path, run: Recorder | None = None,
 
 SERVICE = "claude-drive-shohoku.service"
 TIMER = "claude-drive-shohoku.timer"
+WATCHER = "claude-drive-shohoku.path"
+
+#: The timer as tigerharness 0.7.0 rendered it, before the watcher: the
+#: live Shohoku unit's bytes, team path aside.
+TIMER_0_7_0 = dt._stamped("""\
+[Unit]
+Description=Start the journal drive for team Shohoku on a schedule
+
+[Timer]
+Unit=claude-drive-shohoku.service
+# The first check comes soon after the timer starts (at boot, or install);
+# each later one comes a fixed time after the last run ended, so drives
+# never overlap.
+OnActiveSec=2min
+OnUnitInactiveSec=10min
+AccuracySec=30s
+Persistent=false
+
+[Install]
+WantedBy=timers.target
+""")
 
 
 # ---------------------------------------------------------------- settings
@@ -213,6 +234,8 @@ def test_read_settings_refuses_hand_edits(tmp_path: Path, service_body: str,
 def test_names() -> None:
     assert dt.service_name(Path("/t/Sai Team")) == "claude-drive-sai-team.service"
     assert dt.timer_name(Path("/t/Sai Team")) == "claude-drive-sai-team.timer"
+    assert dt.path_name(Path("/t/Sai Team")) == "claude-drive-sai-team.path"
+    assert dt.watched_dir(Path("/t/Sai Team")) == Path("/t/Sai Team/journal/active")
 
 
 def test_render_service_contents(tmp_path: Path) -> None:
@@ -223,6 +246,9 @@ def test_render_service_contents(tmp_path: Path) -> None:
         settings=dt.DriveSettings())
     lines = text.splitlines()
     assert "Type=oneshot" in lines
+    # No start limit: with systemd's default, five quick gate skips in ten
+    # seconds fail the unit and stop the watcher for good.
+    assert lines.index("StartLimitIntervalSec=0") < lines.index("[Service]")
     assert f"WorkingDirectory={team}" in lines
     assert 'Environment="PATH=/c:/usr/bin:/v/bin"' in lines
     assert f"Environment=TIGERHARNESS_DRIVE_UNIT={SERVICE}" in lines
@@ -345,17 +371,45 @@ def test_render_timer() -> None:
     for line in (f"Unit={SERVICE}", "OnActiveSec=2min", "OnUnitInactiveSec=25min",
                  "AccuracySec=30s", "Persistent=false", "WantedBy=timers.target"):
         assert line in lines
+    # Starting the timer starts the watcher.
+    assert lines.index(f"Wants={WATCHER}") < lines.index("[Timer]")
+
+
+def test_render_path() -> None:
+    text = dt.render_path(team_dir=Path("/t/Shohoku"))
+    lines = text.splitlines()
+    assert dt.stamp_matches(text)
+    assert lines.index(f"PartOf={TIMER}") < lines.index("[Path]")
+    for line in (f"Unit={SERVICE}", "PathChanged=/t/Shohoku/journal/active"):
+        assert lines.index(line) > lines.index("[Path]")
+    # The watcher creates nothing: MakeDirectory= rebuilt a team folder that
+    # was moved or deleted, and a start condition on the team left the
+    # watcher off after the folder came back. systemd watches a missing
+    # folder through its parents instead, and counts its appearing as a
+    # change.
+    assert not [s for s in lines if s.startswith(("MakeDirectory", "Condition"))]
+    # No [Install]: the timer's Wants= starts it, so nothing enables it.
+    assert "[Install]" not in text and "WantedBy" not in text
+
+
+def test_render_path_escapes_specifiers() -> None:
+    text = dt.render_path(team_dir=Path("/t/My 50% Team"))
+    assert "PathChanged=/t/My 50%% Team/journal/active\n" in text
+    assert "for team My 50%% Team as soon" in text
+    with pytest.raises(ValueError):
+        dt.render_path(team_dir=Path('/t/Bad"Name'))
 
 
 # ---------------------------------------------------------------- ownership
 
 
-def test_owned_by_content_timer_first(tmp_path: Path) -> None:
+def test_owned_by_content_triggers_first(tmp_path: Path) -> None:
     team, other = _team(tmp_path), _team(tmp_path, "Other")
     units = tmp_path / "units"
     units.mkdir()
     (units / SERVICE).write_text(f"WorkingDirectory={team}\n")
     (units / TIMER).write_text("[Timer]\n")
+    (units / WATCHER).write_text("[Path]\n")
     (units / "claude-drive-renamed.service").write_text(f"WorkingDirectory={team}\n")
     (units / "claude-drive-other.service").write_text(f"WorkingDirectory={other}\n")
     (units / "claude-drive-other.timer").write_text("[Timer]\n")
@@ -363,7 +417,7 @@ def test_owned_by_content_timer_first(tmp_path: Path) -> None:
     assert [p.name for p in dt.owned_services(team, units)] == [
         "claude-drive-renamed.service", SERVICE]
     assert [p.name for p in dt.owned_units(team, units)] == [
-        "claude-drive-renamed.service", TIMER, SERVICE]
+        "claude-drive-renamed.service", WATCHER, TIMER, SERVICE]
 
 
 def test_current_settings(tmp_path: Path) -> None:
@@ -386,9 +440,20 @@ def test_install_fresh(tmp_path: Path, linux: None) -> None:
     assert res.ok and res.changed and res.unit_path == tmp_path / "units" / SERVICE
     assert (tmp_path / "units" / SERVICE).exists()
     assert (tmp_path / "units" / TIMER).exists()
+    assert (tmp_path / "units" / WATCHER).exists()
     assert not list((tmp_path / "units").glob("*.tmp"))
-    assert run.calls == [["daemon-reload"], ["enable", "--now", TIMER]]
-    assert any("checks the journal 2 minutes after it starts" in m for m in res.messages)
+    assert run.calls == [["daemon-reload"], ["enable", "--now", TIMER],
+                         ["start", WATCHER]]
+    # It creates no journal: the first `journal new` does, and the watcher
+    # sees that first task land (systemd watches a missing folder through
+    # its parents and fires when it appears).
+    assert not (team / "journal").exists()
+    assert res.messages[-1] == (
+        f"{TIMER} enabled: it checks the journal 2 minutes after it starts "
+        f"and 10 min after each run ends, and {WATCHER} starts a check as "
+        f"soon as a task lands in {team.resolve()}/journal/active. Settings: "
+        f"model the CLI default, budget uncapped, turns uncapped, every 10 "
+        f"min after a run ends.")
     assert not any("linger" in m for m in res.messages)
 
 
@@ -399,7 +464,8 @@ def test_install_unchanged_and_linger_note(tmp_path: Path, linux: None) -> None:
     res = _install(tmp_path, team, run, user="nobody")
     assert res.ok and not res.changed
     assert not any(m.startswith("wrote") for m in res.messages)
-    assert run.calls == [["daemon-reload"], ["enable", "--now", TIMER]]
+    assert run.calls == [["daemon-reload"], ["enable", "--now", TIMER],
+                         ["start", WATCHER]]
     assert any("linger is off for nobody" in m for m in res.messages)
 
 
@@ -523,7 +589,7 @@ def test_timer_change_restarts_only_a_running_timer(tmp_path: Path, linux: None)
     res = _install(tmp_path, team, run, settings=dt.DriveSettings(interval_min=30))
     assert res.changed
     assert run.calls == [["daemon-reload"], ["enable", "--now", TIMER],
-                         ["try-restart", TIMER]]
+                         ["start", WATCHER], ["try-restart", TIMER]]
     assert res.messages[0] == f"wrote {tmp_path / 'units' / TIMER}"
 
 
@@ -548,13 +614,50 @@ def test_refresh_mode_never_starts(tmp_path: Path, linux: None) -> None:
     assert run.calls == [["daemon-reload"], ["try-restart", TIMER]]
 
 
+def test_refresh_adds_the_watcher_to_a_team_installed_without_one(
+    tmp_path: Path, linux: None,
+) -> None:
+    """A team installed by 0.7.0 has a service and a timer. A refresh adds
+    the watcher and restarts the changed timer only if it runs, which
+    starts the watcher through the timer's Wants=; a stopped timer stays
+    stopped, and so does the watcher."""
+    team = _team(tmp_path)
+    _install(tmp_path, team)
+    units = tmp_path / "units"
+    (units / WATCHER).unlink()
+    (units / TIMER).write_text(TIMER_0_7_0)
+    run = Recorder()
+    res = _install(tmp_path, team, run, start=False, refresh=True)
+    assert res.ok and res.changed
+    assert res.messages == [f"wrote {units / TIMER}", f"wrote {units / WATCHER}"]
+    assert f"Wants={WATCHER}" in (units / TIMER).read_text()
+    assert dt.stamp_matches((units / WATCHER).read_text())
+    assert run.calls == [["daemon-reload"], ["try-restart", TIMER]]
+
+
+def test_a_changed_watcher_restarts_only_if_it_runs(
+    tmp_path: Path, linux: None,
+) -> None:
+    team = _team(tmp_path)
+    _install(tmp_path, team)
+    watcher = tmp_path / "units" / WATCHER
+    watcher.write_text(dt._stamped(
+        watcher.read_text().partition("\n")[2].replace(f"PartOf={TIMER}\n", "")))
+    run = Recorder()
+    res = _install(tmp_path, team, run, start=False, refresh=True)
+    assert res.ok and res.changed and f"PartOf={TIMER}" in watcher.read_text()
+    assert run.calls == [["daemon-reload"], ["try-restart", WATCHER]]
+
+
 def test_install_from_inside_the_drive_is_allowed(
     tmp_path: Path, linux: None, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("TIGERHARNESS_DRIVE_UNIT", SERVICE)
     run = Recorder()
     assert _install(tmp_path, _team(tmp_path), run).ok
-    assert not any(c[0] in ("stop", "start", "restart") for c in run.calls)
+    # It starts the watcher, never the service it runs inside.
+    assert not any(c[0] in ("stop", "restart") or SERVICE in c for c in run.calls)
+    assert ["start", WATCHER] in run.calls
 
 
 def test_install_refuses_non_linux(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -656,7 +759,7 @@ def test_units_carry_a_render_stamp(tmp_path: Path, linux: None) -> None:
 
     team = _team(tmp_path)
     assert _install(tmp_path, team).ok
-    for name in (SERVICE, TIMER):
+    for name in (SERVICE, TIMER, WATCHER):
         text = (tmp_path / "units" / name).read_text()
         first, _, body = text.partition("\n")
         assert first == dt.STAMP_PREFIX + hashlib.sha256(body.encode()).hexdigest()
@@ -702,14 +805,33 @@ def test_reinstall_refuses_any_hand_edit_unless_forced(
     assert dt.stamp_matches(service.read_text())
 
 
-def test_reinstall_names_both_edited_units(tmp_path: Path, linux: None) -> None:
+def test_reinstall_names_every_edited_unit(tmp_path: Path, linux: None) -> None:
     team = _team(tmp_path)
     _install(tmp_path, team)
-    for name in (SERVICE, TIMER):
+    for name in (SERVICE, TIMER, WATCHER):
         path = tmp_path / "units" / name
         path.write_text(path.read_text() + "# mine\n")
     res = _install(tmp_path, team)
-    assert f"{SERVICE} and {TIMER} were edited by hand" in res.messages[0]
+    assert f"{SERVICE}, {TIMER} and {WATCHER} were edited by hand" in res.messages[0]
+
+
+def test_reinstall_refuses_an_edited_watcher_unless_forced(
+    tmp_path: Path, linux: None,
+) -> None:
+    team = _team(tmp_path)
+    _install(tmp_path, team)
+    watcher = tmp_path / "units" / WATCHER
+    edited = watcher.read_text().replace("journal/active", "journal")
+    watcher.write_text(edited)
+    run = Recorder()
+    res = _install(tmp_path, team, run)
+    assert not res.ok and run.calls == [] and watcher.read_text() == edited
+    assert f"{WATCHER} was edited by hand" in res.messages[0]
+    res = _install(tmp_path, team, run, start=False, refresh=True)
+    assert res.ok and not res.changed and watcher.read_text() == edited
+    assert res.messages[0].startswith(f"left {WATCHER} unchanged")
+    assert _install(tmp_path, team, run, force=True).ok
+    assert "journal/active\n" in watcher.read_text()
 
 
 def test_refresh_leaves_edited_units_with_a_note(tmp_path: Path, linux: None) -> None:
@@ -907,7 +1029,7 @@ def test_install_render_failure(tmp_path: Path, linux: None) -> None:
     assert not res.ok and "cannot put" in res.messages[-1]
 
 
-@pytest.mark.parametrize("verb", ["daemon-reload", "enable", "try-restart"])
+@pytest.mark.parametrize("verb", ["daemon-reload", "enable", "start", "try-restart"])
 def test_install_stops_at_first_systemctl_failure(tmp_path: Path, linux: None,
                                                   verb: str) -> None:
     team = _team(tmp_path)
@@ -930,7 +1052,8 @@ def test_install_defaults_from_environment(
     monkeypatch.delenv("USER", raising=False)
     res = dt.install(team, linger_dir=tmp_path)
     assert res.ok and res.unit_path.parent == rc.default_unit_dir()
-    assert sandbox_systemd_user == [["daemon-reload"], ["enable", "--now", TIMER]]
+    assert sandbox_systemd_user == [["daemon-reload"], ["enable", "--now", TIMER],
+                                    ["start", WATCHER]]
     assert any(f"linger is off for {Path.home().name}" in m for m in res.messages)
 
 
@@ -957,6 +1080,21 @@ def test_remove_timer_first(tmp_path: Path) -> None:
     assert res.changed and not res.ok  # disable failed, files still removed
     assert run.calls == [["stop", TIMER], ["stop", SERVICE], ["disable", TIMER],
                          ["disable", SERVICE], ["daemon-reload"]]
+
+
+def test_remove_watcher_first(tmp_path: Path) -> None:
+    team = _team(tmp_path)
+    service, timer = _owned_pair(tmp_path, team)
+    watcher = tmp_path / "units" / WATCHER
+    watcher.write_text("[Path]\n")
+    run = Recorder()
+    res = dt.remove(team, unit_dir=tmp_path / "units", runner=run)
+    assert res.ok and res.changed
+    assert not (service.exists() or timer.exists() or watcher.exists())
+    assert run.calls == [["stop", WATCHER], ["stop", TIMER], ["stop", SERVICE],
+                         ["disable", WATCHER], ["disable", TIMER],
+                         ["disable", SERVICE], ["daemon-reload"]]
+    assert f"removed {watcher}" in res.messages
 
 
 def test_remove_a_service_without_timer(tmp_path: Path) -> None:
@@ -1035,6 +1173,8 @@ def test_status_lines(tmp_path: Path) -> None:
             in text)
     assert "last note:    timeout: at " in text
     assert "notify_failures:   2 (last T)" in text
+    assert ("watcher:      not installed, so a new task waits for the timer. "
+            "`tigerharness drive-timer install` adds it.") in text
     assert "warning" not in text
     assert run.calls[0][:2] == ["show", TIMER]
     assert "--property=NextElapseUSecRealtime" not in run.calls[0]
@@ -1095,9 +1235,25 @@ def test_status_warns_when_the_team_folder_is_gone(tmp_path: Path) -> None:
         f"warning:      the unit's WorkingDirectory {team} no longer exists")
 
 
+def test_status_shows_the_watcher(tmp_path: Path) -> None:
+    team = _team(tmp_path)
+    _owned_pair(tmp_path, team)
+    (tmp_path / "units" / WATCHER).write_text("[Path]\n")
+    run = Recorder(show={
+        WATCHER: "ActiveState=failed\nSubState=failed\n"
+                 "Result=unit-start-limit-hit\n"})
+    res = dt.status(team, unit_dir=tmp_path / "units", runner=run)
+    assert (f"watcher:      {WATCHER} failed (failed, result "
+            f"unit-start-limit-hit), watching {team.resolve()}/journal/active"
+            ) in res.messages
+    assert ["show", WATCHER, "--property=ActiveState", "--property=SubState",
+            "--property=Result"] in run.calls
+
+
 def test_status_survives_systemctl_and_settings_trouble(tmp_path: Path) -> None:
     team = _team(tmp_path)
     service, _ = _owned_pair(tmp_path, team)
+    (tmp_path / "units" / WATCHER).write_text("[Path]\n")
     service.write_text(f"WorkingDirectory={team}\nExecStart=/c --max-turns x\n")
 
     def _runner(args: list[str]) -> subprocess.CompletedProcess[str]:
@@ -1111,6 +1267,8 @@ def test_status_survives_systemctl_and_settings_trouble(tmp_path: Path) -> None:
     assert "settings:     unreadable" in text
     assert f"show {TIMER} could not run" in text
     assert f"show {SERVICE} failed (exit 3)" in text
+    assert f"show {WATCHER} failed (exit 3)" in text
+    assert "watcher:" not in text
 
 
 def test_status_defaults(tmp_path: Path, sandbox_systemd_user: list[list[str]]) -> None:
@@ -1468,6 +1626,12 @@ def test_cli_show(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
                      "--model", "opus", "--interval", "12"]) == 0
     out, err = capsys.readouterr()
     assert out.startswith(f"# {rc.default_unit_dir() / SERVICE}\n{dt.STAMP_PREFIX}")
+    # Each unit once, a blank line between them, none after the last.
+    for name in (SERVICE, TIMER, WATCHER):
+        assert out.count(f"# {rc.default_unit_dir() / name}\n") == 1
+    assert f"\n\n# {rc.default_unit_dir() / TIMER}\n" in out
+    assert f"\n\n# {rc.default_unit_dir() / WATCHER}\n" in out
+    assert out.endswith(f"PathChanged={team.resolve()}/journal/active\n")
     assert "--model opus" in out and "OnUnitInactiveSec=12min" in out
     assert f"{th.parent}\"" in out
     assert "# settings: model opus" in err

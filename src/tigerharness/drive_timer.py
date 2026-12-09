@@ -1,12 +1,19 @@
 """A drive timer per team: work the journal on a schedule (ADR 0014).
 
-This replaces the autodrive daemon with two systemd *user* units:
+This replaces the autodrive daemon with three systemd *user* units:
 
 - ``claude-drive-<team>.service``, a oneshot that runs one ``claude -p``
   session in the team root with the ``drive-journal`` skill;
 - ``claude-drive-<team>.timer``, which starts that service two minutes
   after the timer starts, then a fixed interval (10 minutes by default)
-  after each run ends.
+  after each run ends;
+- ``claude-drive-<team>.path``, the watcher, which starts the service as
+  soon as a task folder appears in ``journal/active/`` (``journal new``,
+  ``journal answer``) or leaves it. It has no ``[Install]`` section: the
+  timer ``Wants=`` it and it is ``PartOf=`` the timer, so the timer stays
+  the one switch. Writes inside a task folder (a claim, a release with
+  work left) and a crash change nothing it watches, and a change made
+  while a drive runs starts no second run; the timer catches those.
 
 ``tigerharness journal due`` gates every start, through a small
 ``/bin/sh`` wrapper (:data:`GATE_SCRIPT`). ``due`` exits 10 when no drive
@@ -21,8 +28,11 @@ any exit from 1 to 254 as a skip, and a broken tigerharness would skip every
 run in silence. Success is silent: the skill itself notifies on done,
 blocked or needs input.
 
-Drives never overlap: a timer does not start a service that is still
+Drives never overlap: neither trigger starts a service that is still
 running, and ``OnUnitInactiveSec`` counts from the end of the last run.
+The service has no start rate limit (``StartLimitIntervalSec=0``): with
+systemd's default, five quick gate skips in ten seconds (a few tasks
+queued behind a busy one) fail the service and kill the watcher for good.
 ``TimeoutStartSec=4h`` caps one drive. There is no budget cap unless one is
 given at install time; the Operator runs drives uncapped by design.
 
@@ -288,6 +298,15 @@ def timer_name(team_dir: Path) -> str:
     return f"{UNIT_PREFIX}{rc.unit_slug(team_dir)}.timer"
 
 
+def path_name(team_dir: Path) -> str:
+    return f"{UNIT_PREFIX}{rc.unit_slug(team_dir)}.path"
+
+
+def watched_dir(team_dir: Path) -> Path:
+    """The folder the watcher watches: the journal's ``active/``."""
+    return team_dir / "journal" / "active"
+
+
 _arg = rc._exec_word
 
 
@@ -357,6 +376,10 @@ def render_service(
 Description=Journal drive for team {rc._spec(team_dir.name)} (one claude -p session)
 After=network-online.target
 Wants=network-online.target
+# Two triggers start this service, and a quick burst of gate skips (tasks
+# queued behind a busy one) would trip systemd's default start limit,
+# failing this unit and stopping the watcher for good.
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
@@ -385,6 +408,8 @@ def render_timer(*, team_dir: Path, settings: DriveSettings) -> str:
     return _stamped(f"""\
 [Unit]
 Description=Start the journal drive for team {rc._spec(team_dir.name)} on a schedule
+# The watcher starts and stops with this timer (it is PartOf= the timer).
+Wants={path_name(team_dir)}
 
 [Timer]
 Unit={service_name(team_dir)}
@@ -401,6 +426,30 @@ WantedBy=timers.target
 """)
 
 
+def render_path(*, team_dir: Path) -> str:
+    """The watcher's text. Raises ValueError as :func:`render_service`."""
+    return _stamped(f"""\
+[Unit]
+Description=Start the journal drive for team {rc._spec(team_dir.name)} as soon as a task lands
+# Starting the timer starts this watcher (the timer Wants= it), and
+# stopping or restarting the timer does the same to it: the timer is the
+# one switch for the team's drives.
+PartOf={timer_name(team_dir)}
+
+[Path]
+Unit={service_name(team_dir)}
+# A task folder created in, moved into or moved out of active/ starts the
+# service, whose gate (`journal due`) decides whether a drive runs. Writes
+# inside a task folder start nothing, and neither does a change made while
+# a drive runs: the timer catches those. No MakeDirectory=: it would rebuild
+# a team folder that was moved or deleted. A missing folder is watched
+# through its parents, and its appearing counts as a change, so the first
+# `journal new` of a new journal starts a drive, and the watcher works
+# again once a moved team is back.
+PathChanged={rc._spec(str(watched_dir(team_dir)))}
+""")
+
+
 # ---------------------------------------------------------------- ownership
 
 
@@ -413,13 +462,20 @@ def owned_services(team_dir: Path, unit_dir: Path) -> list[Path]:
     ]
 
 
+def _triggers_then(service: Path) -> list[Path]:
+    """*service*'s watcher and timer that exist, then *service*: the order
+    to stop them in, so none can start a drive once it is stopping."""
+    return [u for u in (service.with_suffix(".path"),
+                        service.with_suffix(".timer")) if u.exists()] + [service]
+
+
 def owned_units(team_dir: Path, unit_dir: Path | None = None) -> list[Path]:
-    """The team's drive units: each owned service, preceded by its timer
-    when one exists, so stopping them in order cannot start a new drive."""
+    """The team's drive units: each owned service, preceded by its watcher
+    and its timer when they exist, so stopping them in order cannot start
+    a new drive."""
     units: list[Path] = []
     for service in owned_services(team_dir, unit_dir or rc.default_unit_dir()):
-        timer = service.with_suffix(".timer")
-        units += [timer, service] if timer.exists() else [service]
+        units += _triggers_then(service)
     return units
 
 
@@ -462,6 +518,7 @@ class _LeftAlone(Exception):
 class _Plan:
     service: Path
     timer: Path
+    path: Path
     #: Where the claude path came from: "given", "installed" or "found".
     claude_from: str
     settings: DriveSettings
@@ -476,6 +533,7 @@ class _Plan:
                 tigerharness_bin=self.tigerharness_bin,
                 path_env=self.path_env, settings=self.settings),
             self.timer: render_timer(team_dir=team_dir, settings=self.settings),
+            self.path: render_path(team_dir=team_dir),
         }
 
 
@@ -497,6 +555,7 @@ def _plan(
     """
     service = unit_dir / service_name(team_dir)
     timer = unit_dir / timer_name(team_dir)
+    path = unit_dir / path_name(team_dir)
     owner = rc.read_working_directory(service) if service.exists() else team_dir
     if owner != team_dir and not force:
         raise _Refused(
@@ -512,10 +571,10 @@ def _plan(
     installed = DriveSettings()
     claude0 = th0 = None
     if owned:
-        edited = [p.name for p in (service, timer) if _edited_by_hand(p)]
+        edited = [p.name for p in (service, timer, path) if _edited_by_hand(p)]
         if edited and refresh:
             raise _LeftAlone(
-                f"left {' and '.join(edited)} unchanged: edited by hand (or "
+                f"left {_and(edited)} unchanged: edited by hand (or "
                 f"written before tigerharness stamped its units), so a "
                 f"refresh does not overwrite it. To take the new render, run "
                 f"`tigerharness drive-timer install --force --team-dir "
@@ -540,7 +599,7 @@ def _plan(
                 f"reset it: that would drop its settings silently).") from None
         if edited and not force:
             raise _Refused(
-                f"{' and '.join(edited)} {'were' if len(edited) > 1 else 'was'} "
+                f"{_and(edited)} {'were' if len(edited) > 1 else 'was'} "
                 f"edited by hand (its render stamp does not match), and a "
                 f"reinstall would overwrite the edit. Pass --force to "
                 f"overwrite it, or remove the units and install again.")
@@ -567,10 +626,15 @@ def _plan(
             kept or rc.service_path(os.environ.get("PATH", ""), claude_bin),
             tigerharness_bin.parent)
     return _Plan(
-        service=service, timer=timer, claude_from=claude_from,
+        service=service, timer=timer, path=path, claude_from=claude_from,
         settings=installed if settings is None else settings,
         claude_bin=claude_bin, tigerharness_bin=tigerharness_bin,
         path_env=path_env)
+
+
+def _and(names: list[str]) -> str:
+    """``a``, ``a and b``, ``a, b and c``."""
+    return " and ".join(filter(None, (", ".join(names[:-1]), names[-1])))
 
 
 def _is_executable(path: Path) -> bool:
@@ -689,7 +753,8 @@ def install(
     linger_dir: Path = Path("/var/lib/systemd/linger"),
     user: str | None = None,
 ) -> Result:
-    """Write both units and, with *start*, enable and start the timer.
+    """Write the three units and, with *start*, enable and start the timer
+    and start the watcher.
 
     Idempotent. It never starts or stops the service, so it is safe from
     inside a drive. A reinstall keeps what the installed units carry unless
@@ -698,9 +763,11 @@ def install(
     the binaries. A hand-added ``ExecStart`` flag makes it refuse unless
     *force*. Before writing anything it runs the tigerharness the units
     will run (:data:`PREFLIGHT`, through *probe*) and refuses if that
-    fails. A changed timer is restarted only if it is running
+    fails. A changed timer or watcher is restarted only if it is running
     (``try-restart``), so ``start=False`` (``init --refresh``) never wakes
-    a timer the Operator stopped.
+    a timer the Operator stopped. Restarting the timer starts the watcher
+    (the timer ``Wants=`` it), so a refresh that adds the watcher to a
+    team installed without one turns it on exactly when the timer runs.
 
     A unit edited by hand (its render stamp does not match) is overwritten
     only with *force*; with *refresh* (``init --refresh``) it is left as
@@ -715,7 +782,7 @@ def install(
     result = Result(ok=True)
     if not rc._is_linux():
         return result.fail(
-            f"the drive timer is a pair of systemd user units (Linux); this "
+            f"the drive timer is three systemd user units (Linux); this "
             f"is {sys.platform!r}."
         )
     if runner is None:
@@ -765,10 +832,10 @@ def install(
             f"the drive runs with bypassPermissions. Put it on PATH (or fix "
             f"the hook) and install again. Nothing was written.")
 
-    service, timer = plan.service, plan.timer
+    service, timer, watcher = plan.service, plan.timer, plan.path
     try:
-        timer_existed = timer.exists()
-        timer_changed = False
+        existed = {u for u in (timer, watcher) if u.exists()}
+        changed: set[Path] = set()
         for path, text in plan.texts(team_dir).items():
             previous = path.read_text(encoding="utf-8") if path.exists() else None
             if previous == text:
@@ -776,22 +843,28 @@ def install(
             unit_dir.mkdir(parents=True, exist_ok=True)
             _write(path, text)
             result.changed = True
-            timer_changed |= path == timer
+            changed.add(path)
             result.messages.append(f"wrote {path}")
     except (OSError, ValueError) as exc:
         return result.fail(f"could not write {service.name}: {exc}")
 
     if (start or result.changed) and not rc._run(runner, ["daemon-reload"], result):
         return result
-    if start and not rc._run(runner, ["enable", "--now", timer.name], result):
+    if start and not (rc._run(runner, ["enable", "--now", timer.name], result)
+                      and rc._run(runner, ["start", watcher.name], result)):
         return result
-    if (timer_changed and timer_existed
-            and not rc._run(runner, ["try-restart", timer.name], result)):
-        return result
+    # The watcher first: restarting the timer restarts it anyway (PartOf=).
+    for unit in (watcher, timer):
+        if (unit in changed and unit in existed
+                and not rc._run(runner, ["try-restart", unit.name], result)):
+            return result
     if start:
         result.messages.append(
             f"{timer.name} enabled: it checks the journal 2 minutes after it "
-            f"starts, then {plan.settings.describe()}."
+            f"starts and {plan.settings.interval_min} min after each run "
+            f"ends, and {watcher.name} starts a check as soon as a task lands "
+            f"in {watched_dir(team_dir)}. Settings: "
+            f"{plan.settings.describe()}."
         )
         user = user or os.environ.get("USER") or Path.home().name
         if not (linger_dir / user).exists():
@@ -811,9 +884,10 @@ def remove(
 ) -> Result:
     """Stop, disable and delete this team's drive units (by content).
 
-    The timer goes first, so it cannot start a drive halfway through. A
-    running drive is stopped; its task stays resumable. A unit that fails
-    to stop keeps both files, so a later ``remove`` can still find it.
+    The watcher and the timer go first, so neither can start a drive
+    halfway through. A running drive is stopped; its task stays
+    resumable. A unit that fails to stop keeps every file, so a later
+    ``remove`` can still find it.
     """
     team_dir = team_dir.resolve()
     runner = runner or rc._systemctl
@@ -829,12 +903,13 @@ def remove(
             f"command halfway. Run remove from a terminal."
         )
     for service in services:
-        units = [u for u in (service.with_suffix(".timer"), service) if u.exists()]
+        units = _triggers_then(service)
         if not all(rc._run(runner, ["stop", u.name], result) for u in units):
             result.messages.append(f"kept {service}: a drive may still run")
             continue
         for unit in units:
-            # A disable failure (never enabled) must not keep the file.
+            # A disable failure (never enabled, or the watcher, which has
+            # no [Install] section) must not keep the file.
             rc._run(runner, ["disable", unit.name], result)
             unit.unlink(missing_ok=True)
             result.messages.append(f"removed {unit}")
@@ -888,9 +963,9 @@ def _next_run(runner: Runner, timer: str, result: Result) -> str:
 def status(
     team_dir: Path, *, unit_dir: Path | None = None, runner: Runner | None = None,
 ) -> Result:
-    """The timer's next run, the last drive's result, the last failure
-    note, and the Slack notifier's health. Warns when the team folder the
-    units run in is gone."""
+    """The timer's next run, the watcher's state, the last drive's result,
+    the last failure note, and the Slack notifier's health. Warns when the
+    team folder the units run in is gone."""
     from .slack_bridge.notify_health import status_lines
 
     team_dir = team_dir.resolve()
@@ -902,6 +977,7 @@ def status(
         return result.fail(f"no drive timer serves {team_dir}")
     service = services[0]
     timer = service.with_suffix(".timer")
+    watcher = service.with_suffix(".path")
     lines = result.messages
     if not team_dir.is_dir():
         lines.append(
@@ -917,6 +993,18 @@ def status(
         lines.append(f"timer:        {timer.name} {t.get('ActiveState', '?')}, "
                      f"next {_next_run(runner, timer.name, result)}, "
                      f"last {t.get('LastTriggerUSec') or 'never'}")
+    if not watcher.exists():
+        lines.append(f"watcher:      not installed, so a new task waits for "
+                     f"the timer. `tigerharness drive-timer install` adds it.")
+    else:
+        w = _show(runner, watcher.name, ["ActiveState", "SubState", "Result"],
+                  result)
+        if w:
+            lines.append(f"watcher:      {watcher.name} "
+                         f"{w.get('ActiveState', '?')} "
+                         f"({w.get('SubState', '?')}, result "
+                         f"{w.get('Result', '?')}), watching "
+                         f"{watched_dir(team_dir)}")
     s = _show(runner, service.name, ["ActiveState", "Result", "ExecMainStatus",
                                      "InactiveEnterTimestamp"], result)
     if s:
@@ -1150,9 +1238,9 @@ def _show_cmd(args: argparse.Namespace, team_dir: Path,
     except (_Refused, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    for path, text in texts.items():
+    for i, (path, text) in enumerate(texts.items()):
         print(f"# {path}")
-        print(text, end="" if path == plan.timer else "\n")
+        print(text, end="" if i == len(texts) - 1 else "\n")
     print(f"# settings: {settings.describe()}", file=sys.stderr)
     return 0
 
@@ -1161,17 +1249,19 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="tigerharness drive-timer",
         description=(
-            "Work a team's journal on a schedule: a systemd user timer that "
-            "starts one `claude -p` drive whenever `journal due` finds "
-            "actionable work (ADR 0014)."
+            "Work a team's journal unattended: a systemd user timer, and a "
+            "watcher on journal/active/, that start one `claude -p` drive "
+            "whenever `journal due` finds actionable work (ADR 0014)."
         ),
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
     for name, help_text in (
-        ("install", "write both units, enable and start the timer (idempotent)"),
+        ("install", "write the units, enable and start the timer and the "
+                    "watcher (idempotent)"),
         ("show", "print the units install would write, change nothing"),
         ("remove", "stop, disable and delete the team's drive units"),
-        ("status", "the next run, the last drive's result, notify health"),
+        ("status", "the next run, the watcher, the last drive's result, "
+                   "notify health"),
         ("report", "ExecStopPost hook: DM the Operator about a failed drive"),
     ):
         p = sub.add_parser(name, help=help_text)

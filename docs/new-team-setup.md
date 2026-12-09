@@ -201,11 +201,14 @@ sessions as `<team>-...` ([remote-control.md](remote-control.md)).
 
 ## 6. The drive timer (opt-in)
 
-The drive timer works the journal while nobody is at the keyboard. Every
-ten minutes by default a systemd user timer runs `tigerharness journal
-due`, a read-only check that costs a file walk; when a task is actionable
-it starts one `claude -p` session in the team folder that runs the
-`drive-journal` skill on that task.
+The drive timer works the journal while nobody is at the keyboard. A
+watcher on `journal/active/` (a systemd path unit) runs `tigerharness
+journal due` as soon as a task lands there, and a systemd user timer runs
+it every ten minutes by default, for resumes and crashed runs; `due` is a
+read-only check that costs a file walk. When a task is actionable it
+starts one `claude -p` session in the team folder that runs the
+`drive-journal` skill on that task
+([drive-timer.md](drive-timer.md#the-watcher)).
 
 It is off by default, and `--yes` leaves it off: it spends subscription
 quota unattended and runs `claude` with `bypassPermissions`. Turning it on
@@ -231,8 +234,9 @@ Pause with `systemctl --user stop claude-drive-<team>.timer` (`start`
 resumes); remove with `tigerharness drive-timer remove`.
 
 **Check,** from the team folder: `uv run tigerharness drive-timer status
---team-dir .` prints `settings:`, `timer:` and `last drive:` lines, with
-`timer:` `active` and a `next` time (without a timer: `no drive timer
+--team-dir .` prints `settings:`, `timer:`, `watcher:` and `last drive:`
+lines, with `timer:` `active` and a `next` time, and `watcher:` `active
+(waiting, ...)` (without a timer: `no drive timer
 serves ...`, exit 1). `uv run tigerharness journal due; echo $?` prints 0
 when work is due, 10 when nothing is (the only quiet skip), 255 when a
 person is needed; on an empty queue, 10.

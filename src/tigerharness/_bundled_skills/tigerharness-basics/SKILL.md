@@ -19,8 +19,8 @@ Run `tigerharness --help` for the list:
 - `tigerharness dismiss` — tear down a team or one persona, interactively.
 - `tigerharness journal` (alias: `j`) — the task queue: tasks as folders
   under `journal/`.
-- `tigerharness drive-timer` (alias: `dt`) — a systemd user timer that
-  works the journal unattended through `claude -p`.
+- `tigerharness drive-timer` (alias: `dt`) — a systemd user timer and
+  watcher that work the journal unattended through `claude -p`.
 - `tigerharness remote-control` (alias: `rc`) — the team's always-on
   Remote Control server, so the Claude apps can open sessions here.
 - `tigerharness ask` — send one prompt to another vendor's CLI (an
@@ -117,13 +117,15 @@ one, and tigerharness 0.6.2 can still run one.
 
 ## `tigerharness drive-timer` (alias: `dt`)
 
-`install` writes a systemd user service and timer for the team. Ten
-minutes after each run ends (`--interval`), the timer runs
-`tigerharness journal due`,
-which costs a file walk; only when work is due does it start one
-`claude -p` session running `drive-journal`. Options: `--model`,
-`--max-budget-usd`, `--max-turns`. `status` shows the next run and the
-last result, `show` prints the units, `remove` deletes them. A failed
+`install` writes a systemd user service, timer and watcher for the
+team. The watcher runs `tigerharness journal due` as soon as a task lands
+in `journal/active/` (a new task, an answered question), and the timer
+ten minutes after each run ends (`--interval`), which also resumes
+released or crashed tasks. The check costs a file walk; only when work
+is due does it start one `claude -p` session running `drive-journal`.
+Options: `--model`, `--max-budget-usd`, `--max-turns`. `status` shows the
+next run, the watcher and the last result, `show` prints the units,
+`remove` deletes them; stopping the timer stops the watcher too. A failed
 drive sends the Operator a Slack DM.
 
 A drive refuses while the session would not run on the subscription:

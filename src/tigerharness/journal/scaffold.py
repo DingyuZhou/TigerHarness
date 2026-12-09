@@ -14,17 +14,25 @@ PRD, plus the persona helpers it and the CLI share.
 It also lands ``OPERATING.md`` at the journal root on first use so the
 driver can read the vendor-neutral protocol.
 
+The task is built in ``journal/.new/`` and moved into ``active/`` with one
+rename, its last step, so ``active/`` never holds a half-built task. The
+drive timer's watcher (a systemd path unit on ``active/``) starts a drive
+on that change, and the drive must find the task complete.
+
 The workflow-mode scaffolder (``kind=workflow``, compiled from a team
 playbook) was removed by ADR 0014.
 """
 
 from __future__ import annotations
 
+import errno
 import logging
 
 import hashlib
 import os
 import re
+import secrets
+import shutil
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,6 +43,10 @@ from tigerharness.journal.operating_template import OPERATING_MD
 from tigerharness.journal.paths import JournalPaths
 
 log = logging.getLogger("tigerharness.journal.scaffold")
+
+#: Where ``journal new`` builds a task before renaming it into ``active/``.
+#: Inside the journal root, so the rename stays on one filesystem.
+STAGING_DIR = ".new"
 
 # sha256 of *prior shipped* OPERATING.md templates. On scaffold, an
 # on-disk OPERATING.md byte-identical to one of these (an unmodified
@@ -324,30 +336,75 @@ def new_task(
             f"could not build status.json: {exc}"
         ) from exc
 
-    task_dir = paths.task_dir(task_id)
-    task_dir.mkdir(parents=True, exist_ok=True)
-    paths.artifacts(task_id).mkdir(parents=True, exist_ok=True)
-
-    # Write order matters: ``status.json`` must land LAST. The sweep's
-    # visibility gate is ``status.json.is_file()`` (paths.list_active_ids),
-    # so a SIGKILL or crash between writes must not leave a half-built
-    # task visible to the driver. By the time status.json exists on
-    # disk, task.md and progress.md already exist.
-    _write_atomic(paths.task_md(task_id), prd_text)
-    # progress.md is a single H1 starter; not atomic because torn write
-    # is harmless (worst case: empty file), and it lands before
-    # status.json so the driver's later append targets a real file.
-    paths.progress_md(task_id).write_text(
-        f"# Progress: {task_id}\n\n", encoding="utf-8",
-    )
-    # OPERATING.md is at the journal root, not the task dir -- order
-    # vs. status.json doesn't matter for task visibility, but it should
-    # exist before any drive-journal session reads it.
+    # OPERATING.md is at the journal root. It lands before the task does:
+    # the drive timer's watcher may start a drive the moment the task
+    # appears in active/, and that drive reads OPERATING.md first.
     _ensure_operating_md(paths)
-    # Finally: the status.json that makes the task visible to the sweep.
-    _write_atomic(paths.status_json(task_id), status.to_json())
+    task_dir = paths.task_dir(task_id)
+    _publish(paths, task_id, task_dir, prd_text, status)
 
     return ScaffoldResult(task_id=task_id, task_dir=task_dir, status=status)
+
+
+def _publish(paths: JournalPaths, task_id: str, task_dir: Path,
+             prd_text: str, status: Status) -> None:
+    """Build the task in ``journal/.new/`` and rename it to *task_dir*.
+
+    The rename is the only change ``active/`` sees, so a reader there
+    (the sweep, ``journal due``, the drive timer's watcher) finds either
+    no task or a complete one: ``task.md``, ``progress.md``,
+    ``artifacts/`` and the ``status.json`` that makes it visible. A
+    failure removes the half-built folder and raises
+    :class:`JournalScaffoldError`; a crash can leave one in ``.new/``,
+    where nothing reads it.
+
+    When ``active/`` is on another filesystem (a symlink or a mount), no
+    rename reaches it, and the task is built in place as before the
+    watcher, ``status.json`` last: the gate the watcher wakes may see no
+    task yet and skip, and the timer picks the task up.
+    """
+    staging_root = paths.root / STAGING_DIR
+    staging = staging_root / f"{task_id}.{secrets.token_hex(4)}"
+    where = f"could not create task {task_id} in {paths.active}"
+    try:
+        staging_root.mkdir(exist_ok=True)
+        staging.mkdir()
+    except OSError as exc:
+        # Nothing of ours to clean up: a folder already there is not ours.
+        raise JournalScaffoldError(f"{where}: {exc}") from exc
+    try:
+        _fill(staging, task_id, prd_text, status)
+        # rename(2) refuses a destination folder that is not empty, so a
+        # task minted twice in the same instant cannot merge into one.
+        os.rename(staging, task_dir)
+        return
+    except OSError as exc:
+        shutil.rmtree(staging, ignore_errors=True)
+        if exc.errno != errno.EXDEV:
+            raise JournalScaffoldError(f"{where}: {exc}") from exc
+    try:
+        # Not exist_ok: a folder already there is another task's.
+        task_dir.mkdir()
+    except OSError as exc:
+        raise JournalScaffoldError(f"{where}: {exc}") from exc
+    try:
+        _fill(task_dir, task_id, prd_text, status)
+    except OSError as exc:
+        shutil.rmtree(task_dir, ignore_errors=True)
+        raise JournalScaffoldError(f"{where}: {exc}") from exc
+
+
+def _fill(folder: Path, task_id: str, prd_text: str, status: Status) -> None:
+    """Write a new task's files into *folder*, ``status.json`` last: it is
+    what makes a task in ``active/`` visible (paths.list_active_ids)."""
+    (folder / "artifacts").mkdir()
+    _write_atomic(folder / "task.md", prd_text)
+    # progress.md is a single H1 starter; not atomic because a torn write
+    # is harmless (worst case: empty file).
+    (folder / "progress.md").write_text(
+        f"# Progress: {task_id}\n\n", encoding="utf-8",
+    )
+    _write_atomic(folder / "status.json", status.to_json())
 
 
 # ---------------------------------------------------------------------------

@@ -161,6 +161,8 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "e882a7820610975b9bbd24d0594dc0f5fd89d3db5557ec0a1208869476f37e10",
     },
     "journal-new": {
+        # 2026-12-08 (27fdb43, phase 6 C6.3): said the next timer check, within minutes, starts a drive (before the watcher)
+        "4eef6c89f802f99fb85c64ae2956aae993be287edda841b7a437c59c9736ed2d",
         # 2026-12-08 (d0fba88, phase 4 C9): said step-done reaches another persona's (tiger-)memory
         "8a7c9e80bbb53ae6cdbe021a4391973e2db6f29785ec4eedb552c3b418b433fb",
         # 2026-12-08 (bb2fec8, phase 4 C7): kind=task only, before the C9 diet (MANDATORY / forbidden-list wording)
@@ -220,6 +222,8 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "cca9e089f6f7609654a4bc63cba75763b8ee49c03021c7edfd84f96ddb834795",
     },
     "tigerharness-basics": {
+        # 2026-12-09 (7414e92): the drive timer as a service and timer only, before the watcher
+        "38652e3f709a71cc8183de4469a00f9ebdb3f5aa44e24786191dd8f47689fabe",
         # 2026-12-08 (aeffc80, phase 6 review fixes 3/3): still taught `init --model` and a model on the roster row
         "61c93c7808d54bc0e149131a416ca92a03767af9f07b7e1f60b1c41eea4b5bdf",
         # 2026-12-08 (27fdb43, phase 6 C6.3): recruiting said to edit the roster's description, which no agent file reads after init
@@ -415,9 +419,9 @@ _RETIRED_SKILLS: dict[str, set[str]] = {
 # entry here to the new hash.
 _CURRENT_SKILL_HASHES: dict[str, str] = {
     "drive-journal": "80fc0deaff3b5894e6775e3c19d7f506801214d7ba11f8662eda328a43bdb060",
-    "journal-new": "4eef6c89f802f99fb85c64ae2956aae993be287edda841b7a437c59c9736ed2d",
+    "journal-new": "6b15ba51151ebaace3842bbc48973089c8d1708765cb633fb73bc1cdbcff21db",
     "slack-notify": "01679d6416868483c872173ff4d9fd38850cd3d03ba171f4def6a2e809254088",
-    "tigerharness-basics": "38652e3f709a71cc8183de4469a00f9ebdb3f5aa44e24786191dd8f47689fabe",
+    "tigerharness-basics": "657753891b15e75b1bc243d5a21b7208b2af428577dbfd0e0bccc4a3dc5d8fd1",
 }
 
 

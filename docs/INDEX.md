@@ -4,7 +4,7 @@ Start here. This routes you to the one doc that answers your question.
 
 TigerHarness (Python 3.11+, Linux, MIT; version per the PyPI badge in the
 [README](../README.md)) turns a folder into a team of Claude Code personas:
-a file-based task journal, a systemd timer that works it, an always-on
+a file-based task journal, a systemd timer and watcher that work it, an always-on
 Remote Control server per team, Slack notify, and a notebook per persona
 (Claude Code's agent memory). It has no required dependencies.
 
@@ -22,7 +22,7 @@ Remote Control server per team, Slack notify, and a notebook per persona
 | Free a task an abandoned session still holds (`tigerharness journal release <id>`) | [journal-instant-resume.md](journal-instant-resume.md#classification) |
 | Park a task on an Operator question instead of blocking the drive | [journal-operator-questions.md](journal-operator-questions.md) |
 | Handle an old journal's `kind=workflow` tasks (listed as retired, never driven) | [journal.md](journal.md#retired-workflow-tasks) |
-| Work the journal on a schedule (`drive-timer`, gated by `journal due`), see why a drive did not start, or what the billing guard checks | [drive-timer.md](drive-timer.md) |
+| Work the journal unattended (`drive-timer`: a timer, and a watcher that starts a drive as soon as a task lands, both gated by `journal due`), see why a drive did not start, or what the billing guard checks | [drive-timer.md](drive-timer.md) |
 | Open sessions in a team from your phone (Remote Control) | [remote-control.md](remote-control.md) |
 | Send a Slack DM, channel message or file (`tigerharness notify`) | [notify.md](notify.md) |
 | Know what a persona is (its agent file), how `init --refresh` makes one from a `prompt.md` (and when it will not), how its notebook loads, or export a 0.6.x tiger-memory store into notebooks (`tigerharness memory export`) | [native-personas.md](native-personas.md) |
@@ -76,9 +76,10 @@ Remote Control server per team, Slack notify, and a notebook per persona
   while that process runs and crashed once it is gone. A drive works one
   task, and the next drive resumes an idle or crashed one from its
   `next_action`. A per-task lock makes `claim` a real compare-and-set.
-- **Drive timer.** A systemd timer per team runs `journal due` (a file
-  walk) and starts one `claude -p` drive only when a task is actionable.
-  Off by default.
+- **Drive timer.** Per team, a systemd timer every few minutes, and a
+  watcher on `journal/active/` as soon as a task lands or an answer comes
+  back, run `journal due` (a file walk) and start one `claude -p` drive
+  only when a task is actionable. Off by default.
 - **Remote Control.** One always-on server per team, so the Operator can
   open sessions in the team folder from the Claude app.
 - **Personas and memory.** A persona is its agent file,
