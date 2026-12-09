@@ -43,6 +43,9 @@ log = logging.getLogger("tigerharness.journal.scaffold")
 # (matching neither current nor a prior ship) is left untouched. **When
 # you change OPERATING_MD, append the OLD rendered content's sha256 here.**
 _PRIOR_OPERATING_HASHES = {
+    # 2026-12-08 (27fdb43, phase 6 C6.3): the render that said Slack "is
+    # becoming send-only", before the phase 6 review fixes said it is.
+    "c639fe11a7a6b05509400dd7d3ecf52c4783e539ab8e6c30cf29f691c16791fa",
     # 2026-12-08 (0684ee8, phase 4 review fixes): the last render that sent
     # a drive to the tiger-memory briefing and said the worklog went into
     # tiger-memory, before agent files and notebooks replaced both (C6.3).
@@ -158,7 +161,7 @@ _PRIOR_OPERATING_HASHES = {
 # value into _PRIOR_OPERATING_HASHES and roll it. It also gives every future
 # prior a provenance the suite itself pinned while that template was live.
 _CURRENT_OPERATING_HASH = (
-    "c639fe11a7a6b05509400dd7d3ecf52c4783e539ab8e6c30cf29f691c16791fa"
+    "4d543fdd6fbca10c6c35fe6aca3bd0f6d75105c1774334a8b58ea0993947f18f"
 )
 
 

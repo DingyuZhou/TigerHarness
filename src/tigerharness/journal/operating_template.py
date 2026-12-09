@@ -180,10 +180,10 @@ When a drive is unattended (the drive timer, or a session left to run
 on its own), tell the Operator when a task is done, blocked, or needs
 input: `tigerharness notify text "<message>" --task <task-id>` (the
 `slack-notify` skill), so the message lands in the task's origin thread
-when it has one (`release` prints it). Say the task id, the outcome, and what you need. Questions
-themselves go through `needs_input/` and `journal answer`, not a Slack
-reply, because Slack is becoming send-only. Without Slack, the
-`needs_input/` folder is the signal.
+when it has one (`release` prints it). Say the task id, the outcome, and
+what you need. Questions themselves go through `needs_input/` and
+`journal answer`, not a Slack reply: Slack is send-only, and nothing reads
+a reply there. Without Slack, the `needs_input/` folder is the signal.
 
 ## Billing
 

@@ -12,6 +12,7 @@ from unittest.mock import patch
 import pytest
 
 from tigerharness.init import (
+    HARD_LIMITS_HOOK_ENTRY,
     _GITIGNORE,
     _GITIGNORE_APPEND_HEADER,
     _gitignore_groups,
@@ -210,7 +211,9 @@ class TestCreateTeam:
         # .claude/ directory scaffolded
         assert (team / ".claude" / "settings.json").exists()
         settings_text = (team / ".claude" / "settings.json").read_text()
-        assert "TIGERHARNESS_PERSONAS_CONFIG" in settings_text
+        # No env: nothing reads TIGERHARNESS_PERSONAS_CONFIG any more.
+        assert "TIGERHARNESS_PERSONAS_CONFIG" not in settings_text
+        assert "env" not in json.loads(settings_text)
         # Skills copied from package
         assert (team / ".claude" / "skills" / "slack-notify" / "SKILL.md").exists()
         # gitignore excludes secrets, the task queue's runtime state and
@@ -364,10 +367,10 @@ class TestScaffoldClaudeDir:
         assert settings.exists()
         assert settings in created
         text = settings.read_text()
-        assert "TIGERHARNESS_PERSONAS_CONFIG" in text
-        # Team-root-relative on purpose (T6 portability): the same
-        # checked-in settings file must work on every machine.
-        assert '"configs/personas.yaml"' in text
+        assert json.loads(text) == {
+            "hooks": {"PreToolUse": [HARD_LIMITS_HOOK_ENTRY]}}
+        # Nothing machine-specific (T6 portability): the same checked-in
+        # settings file must work on every machine.
         assert "myteam" not in text
 
     def test_add_persona_backfills_repos_yaml(self, tmp_path: Path):
@@ -1396,8 +1399,30 @@ class TestMain:
         assert "tigers/configs/.env" in out
         # tiger-memory retired (ADR 0014): no memory config to review.
         assert "tiger-memory" not in out and "memories/" not in out
-        assert "TIGERHARNESS_PERSONAS_CONFIG=tigers/configs/personas.yaml" in out
-        assert "journal new --kind task --persona chief" in out
+        # F-1: the commands work as printed: cd into the team (absolute
+        # here, since the team is not below the working directory), then
+        # journal new; no env var to export.
+        assert ("  To run tasks (the journal), from the team folder:\n"
+                f"    cd {tmp_path / 'tigers'}\n") in out
+        assert "export" not in out and "PERSONAS_CONFIG" not in out
+        assert "journal new --persona chief --prd <brief.md>" in out
+
+    def test_next_steps_work_as_printed(self, tmp_path: Path, capsys,
+                                        monkeypatch):
+        from tigerharness.journal.cli import main as journal_main
+        monkeypatch.chdir(tmp_path)
+        assert main(["--persona", "chief", "--team", "tigers",
+                     "--yes"]) == 0
+        lines = capsys.readouterr().out.splitlines()
+        cd = lines.index("    cd tigers")
+        command = lines[cd + 1].split("journal ", 1)[1].split()
+        brief = tmp_path / "brief.md"
+        brief.write_text("# First task\n")
+        command[command.index("<brief.md>")] = str(brief)
+        monkeypatch.chdir(tmp_path / "tigers")
+        assert journal_main(command) == 0
+        assert len(list((tmp_path / "tigers" / "journal" / "active"
+                         ).iterdir())) == 1
 
     def test_next_steps_charter_nudge_only_on_first_scaffold(
         self, tmp_path: Path, capsys: pytest.CaptureFixture
@@ -1446,7 +1471,7 @@ class TestMain:
             "--yes",
         ])
         out = capsys.readouterr().out
-        assert "uv run tigerharness journal new --kind task --persona chief" in out
+        assert "uv run tigerharness journal new --persona chief" in out
         # Every `tigerharness <subcommand>` invocation must be prefixed.
         assert (
             out.count("tigerharness journal new")
@@ -1472,7 +1497,7 @@ class TestMain:
         ])
         out = capsys.readouterr().out
         # The journal scaffold is the Next Steps hint.
-        assert "tigerharness journal new --kind task --persona chief" in out
+        assert "tigerharness journal new --persona chief" in out
         assert "uv run tigerharness" not in out
 
     def test_next_steps_numbering_is_sequential_no_gaps(
@@ -2459,8 +2484,9 @@ class TestSpacedNames:
         assert not (tmp_path / "tigers").exists()
 
     def test_spaced_team_scaffolds_and_quotes_paths(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture,
+        self, tmp_path: Path, capsys: pytest.CaptureFixture, monkeypatch,
     ):
+        monkeypatch.chdir(tmp_path)
         rc = main([
             "--dir", str(tmp_path),
             "--persona", "ayako",
@@ -2472,9 +2498,9 @@ class TestSpacedNames:
             tmp_path / "Tiger Team" / ".claude" / "agents" / "ayako.md"
         ).exists()
         out = capsys.readouterr().out
-        # The export line embeds a path containing the spaced team
-        # name; it must arrive shell-quoted.
-        assert "export TIGERHARNESS_PERSONAS_CONFIG='Tiger Team/" in out
+        # The cd line embeds the spaced team name; it must arrive
+        # shell-quoted.
+        assert "    cd 'Tiger Team'\n" in out
 
     def test_team_dir_basename_with_space_accepted(self, tmp_path: Path):
         # --team-dir derives the team name from an existing folder's
@@ -2506,13 +2532,14 @@ class TestSpacedNames:
         assert "invalid team name" in capsys.readouterr().err
 
     def test_golden_unspaced_output_unchanged(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture,
+        self, tmp_path: Path, capsys: pytest.CaptureFixture, monkeypatch,
     ):
         """Regression lock: for space-free names the printed snippets
         are byte-identical to the pre-spaces behavior -- shlex.quote
         leaves shell-safe strings unquoted, so legacy users see no
         change. Golden lines captured from the pre-change output.
         """
+        monkeypatch.chdir(tmp_path)
         rc = main([
             "--dir", str(tmp_path),
             "--persona", "chief",
@@ -2521,10 +2548,7 @@ class TestSpacedNames:
         ])
         assert rc == 0
         out = capsys.readouterr().out
-        assert (
-            "export TIGERHARNESS_PERSONAS_CONFIG="
-            "tigers/configs/personas.yaml\n"
-        ) in out
+        assert "    cd tigers\n" in out
         assert "--persona chief --prd <brief.md>" in out
 
 
@@ -2820,6 +2844,12 @@ capabilities, not products. When a skill says:
 """
 
 
+#: Shohoku's AGENTS.md as the native-persona trial left it (P-3).
+_SHOHOKU_TRIAL_AGENTS_MD = (
+    Path(__file__).resolve().parent / "fixtures" / "agents_md"
+    / "shohoku-trial.md").read_text(encoding="utf-8")
+
+
 class TestRefreshAgentsMd:
     def _write(self, team: Path, text: str) -> Path:
         team.mkdir(parents=True, exist_ok=True)
@@ -2888,6 +2918,37 @@ class TestRefreshAgentsMd:
         self._write(team, "Adopting a persona does not set the journal "
                           "`--driver` flag (a\nlaunch-time argument), so ...\n")
         assert refresh_agents_md(team).stale == ["the --driver paragraph"]
+
+    def test_the_trial_passages_of_a_live_team_are_replaced(
+        self, tmp_path: Path,
+    ):
+        """P-3: Shohoku's AGENTS.md as the native-persona trial left it
+        (the v0.6.2 file plus the trial's loading rule, --driver sentence
+        and its own Slack-drives line) comes out native-only, with one
+        note: the Slack-drives line is the team's own decision."""
+        from tigerharness.init import _AGENTS_MD, refresh_agents_md
+        team = tmp_path / "Shohoku"
+        path = self._write(team, _SHOHOKU_TRIAL_AGENTS_MD)
+        result = refresh_agents_md(team)
+        after = path.read_text(encoding="utf-8")
+        assert result.stale == ["the Slack-drives knob (removed in ADR 0014)"]
+        assert len(result.replaced) == 6
+        for gone in ("Legacy persona", "briefing", "prompt.md",
+                     "tiger-memory", "launch-time", "trial"):
+            assert gone not in after, gone
+        current = _AGENTS_MD.format(team="Shohoku")
+        start = current.index("**Loading a persona.**")
+        end = current.index("## The operating manual")
+        assert current[start:end] in after
+        assert "\"hi 彩子\"" in after  # the team's own line stays
+
+    def test_no_marker_is_in_the_current_template(self):
+        """A marker the current template says would name a passage that
+        was already replaced (markers are checked after every row)."""
+        from tigerharness.init import _AGENTS_MD, _AGENTS_MD_PASSAGES
+        flat = " ".join(_AGENTS_MD.split())
+        for label, _, _, marker in _AGENTS_MD_PASSAGES:
+            assert marker not in flat, label
 
     def test_a_legacy_persona_rule_is_named(self, tmp_path: Path):
         """The native-persona trial's own AGENTS.md (Shohoku, phase 3)
@@ -3184,24 +3245,38 @@ class TestRefreshMemoryLeftovers:
             {"hooks": [{"type": "command",
                         "command": "tigerharness journal sweep"}]},
         ]
-        data["env"]["TIGER_MEMORY_CONFIG"] = "/secret/path.yaml"
-        data["env"]["NOTES_DIR"] = "memories/chief/tiger-memory.config.yaml"
+        # Keys, not values (D-4): NOTES_DIR names tiger-memory only in its
+        # value, so it is the team's business.
+        data["env"] = {"TIGER_MEMORY_CONFIG": "/secret/path.yaml",
+                       "NOTES_DIR": "memories/chief/tiger-memory.config.yaml",
+                       "TIGERHARNESS_PERSONAS_CONFIG": "configs/personas.yaml"}
         settings.write_text(json.dumps(data))
         local = team / ".claude" / "settings.local.json"
         local_data = json.loads(local.read_text())
+        # One hook at a time (D-4): "echo keep" shares a group with the
+        # doctor hook and is not named with it.
         local_data["hooks"] = {"SessionStart": [
             self._SWEEP_HOOK,
-            {"hooks": [{"type": "command", "command": "tiger-memory doctor"}]},
+            {"hooks": [{"type": "command", "command": "echo keep"},
+                       {"type": "command", "command": "tiger-memory doctor"}]},
         ]}
         local_data["env"] = {"TIGER_MEMORY_CLI": "/bin/tm",
                              "TIGERHARNESS_SWEEP_FLOOR": "12", "KEEP": "1"}
         local.write_text(json.dumps(local_data))
+        from tigerharness import remote_control
+        unit_dir = remote_control.default_unit_dir()
+        (unit_dir / "tigermemory-doctor.service").write_text(
+            f"[Service]\nWorkingDirectory={team}\n"
+            f"ExecStart={team}/scripts/doctor_cron.py\n")
+        (unit_dir / "tigermemory-doctor.timer").write_text(
+            "[Timer]\nOnCalendar=daily\n")
         for name in ("chief", "scout"):
             _prompt(team, name, f"You are {name}.\n")
         (team / ".claude" / "agents" / "scout.md").write_text("x\n")
         _prompt(team, "ghost", "No agent file yet.\n")
         files = [registry, store, defaults, settings, local,
-                 *sorted((team / "personas").rglob("*.md"))]
+                 *sorted((team / "personas").rglob("*.md")),
+                 *sorted(unit_dir.iterdir())]
         before = {f: f.read_bytes() for f in files}
         assert main(["--dir", str(tmp_path), "--refresh"]) == 0
         out = capsys.readouterr().out
@@ -3216,18 +3291,29 @@ class TestRefreshMemoryLeftovers:
             "curate the result, then delete memories/.",
             "note: configs/tiger-memory.defaults.yaml is left over; only "
             "tiger-memory read it. Delete it.",
-            "note: .claude/settings.json has 1 SessionStart hook entry "
-            "naming tiger-memory or its sweep, both retired; it can only "
-            "fail now. Remove it and any script it runs.",
-            "note: .claude/settings.json sets TIGER_MEMORY_CONFIG, NOTES_DIR "
-            "in its env for tiger-memory, which is retired; nothing reads "
-            "them. Delete those entries.",
-            "note: .claude/settings.local.json has 2 SessionStart hook "
-            "entries naming tiger-memory or its sweep, both retired; each "
-            "can only fail now. Remove them and any script they run.",
-            "note: .claude/settings.local.json sets TIGER_MEMORY_CLI, "
-            "TIGERHARNESS_SWEEP_FLOOR in its env for tiger-memory, which is "
-            "retired; nothing reads them. Delete those entries.",
+            "note: .claude/settings.json has 1 SessionStart hook naming "
+            "tiger-memory or its sweep (group 1 hook 1), both retired; it "
+            "can only fail now. Remove that hook and any script it runs; "
+            "any other hook in the same group stays.",
+            "note: .claude/settings.json sets TIGER_MEMORY_CONFIG in its env "
+            "for tiger-memory, which is retired; nothing reads it. Delete "
+            "that entry.",
+            "note: .claude/settings.json sets TIGERHARNESS_PERSONAS_CONFIG in "
+            "its env; nothing reads it (tigerharness finds the roster in the "
+            "team folder). Delete that entry.",
+            "note: .claude/settings.local.json has 2 SessionStart hooks "
+            "naming tiger-memory or its sweep (group 1 hook 1, group 2 hook "
+            "2), both retired; each can only fail now. Remove those hooks "
+            "and any script they run; any other hook in the same group "
+            "stays.",
+            "note: .claude/settings.local.json sets TIGER_MEMORY_CLI in its "
+            "env for tiger-memory, which is retired; nothing reads it. "
+            "Delete that entry.",
+            f"note: {unit_dir} holds the retired tiger-memory doctor's units "
+            "for this team: tigermemory-doctor.service, "
+            "tigermemory-doctor.timer. What they run is gone; disable the "
+            "timer, then remove the units and the script they run "
+            "(docs/migrating-to-1.0.md in the tigerharness repo).",
             "note: personas/<Name>/prompt.md is left over for chief, scout: "
             "each has its agent file (.claude/agents/<Name>.md), which is "
             "what loads now. Trim the agent file to what the persona needs, "
@@ -3236,7 +3322,7 @@ class TestRefreshMemoryLeftovers:
             "roster persona; a refresh leaves it as it is.",
         ]
         for secret in ("/secret/path.yaml", "/bin/tm", "secret skill",
-                       "sweep-bootstrap", "171.99"):
+                       "sweep-bootstrap", "171.99", "doctor_cron"):
             assert secret not in out
         assert {f: f.read_bytes() for f in files} == before
 
@@ -3257,7 +3343,15 @@ class TestRefreshMemoryLeftovers:
         '"tigerharness journal sweep --format json"}]}]}}',
         '{"hooks": {"PreToolUse": [{"hooks": [{"command": "sweep.sh"}]}]}}',
         '{"env": ["TIGER_MEMORY_CONFIG"]}',
-        '{"env": {"TIGERHARNESS_PERSONAS_CONFIG": "configs/personas.yaml"}}',
+        # D-4: env is judged by key, never by value.
+        '{"env": {"NOTES": "memories/x/tiger-memory.config.yaml", '
+        '"SWEEP_EVERY": "12"}}',
+        # D-4: the journal's own sweep, with flags or by its alias j.
+        '{"hooks": {"SessionStart": [{"hooks": [{"command": '
+        '"tigerharness journal --journal-dir journal sweep --format json"}, '
+        '{"command": "uv run tigerharness j sweep"}, '
+        '{"command": "python -m tigerharness.journal sweep"}]}]}}',
+        '{"hooks": {"SessionStart": [{"matcher": "sweep", "hooks": "x"}]}}',
     ])
     def test_settings_without_memory_entries_are_quiet(
         self, tmp_path: Path, text: str,

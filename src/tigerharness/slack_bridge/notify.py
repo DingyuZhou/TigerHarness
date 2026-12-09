@@ -680,10 +680,10 @@ def main(argv: list[str] | None = None) -> int:
     sub = p.add_subparsers(dest="cmd", required=True)
 
     task_help = (
-        "Journal task id: thread the message into the task's recorded "
-        "origin thread (deferred_origin.json). Explicit --thread/"
-        "--channel override it; a task without a recorded origin falls "
-        "back to the default DM with a warning."
+        "Journal task id: thread the message into the Slack thread the "
+        "task came from. Only a task made from a Slack message before 1.0 "
+        "recorded one (1.0 records none); any other task goes to the "
+        "default DM, with a warning. --thread/--channel override it."
     )
 
     t = sub.add_parser("text", help="Send a text DM.")

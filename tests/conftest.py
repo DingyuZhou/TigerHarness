@@ -196,12 +196,13 @@ SCRUBBED_ENV_VARS = (
 #: because no code path reads them from ``os.environ``. Scrubbing them would
 #: be inert padding that implies a protection that is not there.
 EXEMPT_ENV_VARS = {
-    # Written, never read. ``init.py`` emits it into the team's generated
-    # ``.claude/settings.json`` so the *agent harness* injects it into
-    # persona sessions; no ``src/`` path reads it back. Ambient on this
-    # team's box and harmless there for exactly that reason.
+    # Never read. 0.6.x ``init`` wrote it into a team's
+    # ``.claude/settings.json`` env; 1.0 writes it nowhere, and it survives
+    # only as the settings ``env`` key ``init --refresh`` names as a
+    # leftover (``init._PERSONAS_CONFIG_KEY``, matched in the file, never
+    # os.environ). Ambient on an old team's box and harmless there.
     "TIGERHARNESS_PERSONAS_CONFIG":
-        "written into generated settings.json, never read by src/",
+        "settings.json env key init --refresh names as a leftover, never read",
     # Retired with the Slack rail (ADR 0014). It survives only as text:
     # the shipped AGENTS.md passage ``init --refresh`` looks for and
     # replaces (``init._AGENTS_MD_PASSAGES``), and the leftover ``.env``

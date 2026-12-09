@@ -1,8 +1,6 @@
 # Team: tigers
-# Personas registry for tigerharness (journal, init, dismiss).
-#
-# Load this file by pointing the env var at it (absolute or relative path):
-#     export TIGERHARNESS_PERSONAS_CONFIG='path/to/tigers/configs/personas.yaml'
+# Personas registry for tigerharness (journal, init, dismiss), which finds
+# it from the team folder.
 #
 # Schema: top-level `default_persona`, `default_vendor` and
 # `default_model`, then a `personas:` list; each entry has `name`, an

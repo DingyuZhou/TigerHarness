@@ -82,7 +82,7 @@ when the vendor's CLI is not on `PATH`.
 ├── CLAUDE.md                  # imports AGENTS.md for Claude Code
 ├── .gitignore                 # secrets and machine-local state
 ├── .claude/
-│   ├── settings.json          # TIGERHARNESS_PERSONAS_CONFIG + the hard-limits hook
+│   ├── settings.json          # the hard-limits hook
 │   ├── settings.local.json    # autoMemoryDirectory (machine-local, gitignored)
 │   ├── hooks/hard-limits.py   # the hard-limits guard
 │   ├── agents/<Name>.md       # the persona: its agent file
@@ -311,13 +311,19 @@ It brings shipped files current and keeps your edits:
   the `.agents/skills` link recreated. If `settings.json` does not
   register the guard, a note prints the entry (it never edits that file);
 - an agent file for each roster persona with only an old
-  `personas/<Name>/prompt.md`, and `autoMemoryDirectory` if absent;
+  `personas/<Name>/prompt.md` (none when another file in
+  `.claude/agents/` already looks like that persona's; see
+  [native-personas.md](native-personas.md#agent-files-from-init)), and
+  `autoMemoryDirectory` if absent;
 - the drive timer's units, if the team has them, settings kept; a unit
   edited by hand is named instead. A failed re-render exits 1.
 
 It prints a note for each leftover of a removed feature (the old Slack
-bridge, tiger-memory, autodrive) and changes none. It never touches
-`personas.yaml`, `.env`, the charter or existing agent files.
+bridge and its units, tiger-memory's stores, hooks, settings keys and
+doctor units, autodrive, the unread `TIGERHARNESS_PERSONAS_CONFIG`) and
+changes none of them: names only, never values. It never touches
+`personas.yaml`, `.env`, the charter or existing agent files, and runs no
+`systemctl` unless the team already has drive-timer units to re-render.
 
 **Check:** a second run prints `Nothing to do -- bundled skills and
 .gitignore are already up to date`, or names the one step left for you.

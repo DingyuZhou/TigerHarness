@@ -139,7 +139,7 @@ tigers/
 ├── CLAUDE.md                      # imports AGENTS.md so Claude Code loads it
 ├── .gitignore                     # secrets and machine-local state
 ├── .claude/
-│   ├── settings.json              # TIGERHARNESS_PERSONAS_CONFIG + the hard-limits hook
+│   ├── settings.json              # the hard-limits hook
 │   ├── settings.local.json        # autoMemoryDirectory (machine-local, gitignored)
 │   ├── hooks/hard-limits.py       # denies force-pushes, pushes to main, blanket adds, ...
 │   ├── agents/
@@ -220,7 +220,7 @@ session.
 | `TIGERHARNESS_SLACK_ENV` | environment | `./.env`, then `./configs/.env` | The `.env` file `notify` reads |
 | `TIGERHARNESS_JOURNAL_DIR` | environment | the team folder's `journal/` when run from a team folder, else `$XDG_STATE_HOME/tigerharness-journal` | Overrides the journal root |
 | `TIGERHARNESS_LOG_LEVEL` | environment | `WARNING` (`notify`: `INFO`) | Log level for every tigerharness CLI |
-| `TIGERHARNESS_PERSONAS_CONFIG` | `.claude/settings.json` | `configs/personas.yaml` | Written by `init`; tigerharness itself finds the roster from the team folder and does not read it |
+| `TIGERHARNESS_PERSONAS_CONFIG` | `.claude/settings.json` of a 0.6.x team | (none) | Read by nothing: tigerharness finds the roster from the team folder. 0.6.x `init` wrote it; 1.0 does not, and `init --refresh` names it for you to delete |
 
 ## Examples
 

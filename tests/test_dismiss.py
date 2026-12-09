@@ -677,6 +677,46 @@ class TestPersonaPlanNative:
             build_persona_plan(
                 team="shohoku", persona="sakuragi", teams_root=tmp_path)
 
+    def test_a_linked_parent_inside_the_team_is_refused(
+        self, tmp_path: Path,
+    ) -> None:
+        """X-1: agent-memory-local -> agent-memory/ayako keeps sakuragi's
+        local notebook path inside the team while it is really a folder of
+        ayako's: removing it would delete another persona's notes."""
+        team_dir = _make_team(tmp_path, "shohoku", ["ayako", "sakuragi"])
+        theirs = team_dir / ".claude" / "agent-memory" / "ayako" / "sakuragi"
+        theirs.mkdir(parents=True)
+        (theirs / "MEMORY.md").write_text("ayako's own folder\n")
+        (team_dir / ".claude" / "agent-memory-local").symlink_to(
+            team_dir / ".claude" / "agent-memory" / "ayako",
+            target_is_directory=True)
+        with pytest.raises(ValueError, match="sits under one"):
+            build_persona_plan(
+                team="shohoku", persona="sakuragi", teams_root=tmp_path)
+        assert (theirs / "MEMORY.md").exists()
+
+    def test_plainly_inside(self, tmp_path: Path) -> None:
+        from tigerharness.dismiss import _plainly_inside
+        team = tmp_path / "t"
+        (team / "a").mkdir(parents=True)
+        assert _plainly_inside(team / "a", team)
+        assert not _plainly_inside(tmp_path / "elsewhere", team)
+        (team / "loop").symlink_to(team / "loop")
+        assert not _plainly_inside(team / "loop", team)
+
+    def test_a_path_that_cannot_be_resolved_is_refused(
+        self, tmp_path: Path, monkeypatch,
+    ) -> None:
+        from tigerharness.dismiss import _plainly_inside
+        team = tmp_path / "t"
+        (team / "a").mkdir(parents=True)
+
+        def denied(self, strict=False):
+            raise PermissionError(13, "denied")
+
+        monkeypatch.setattr(Path, "resolve", denied)
+        assert not _plainly_inside(team / "a", team)
+
     def test_agent_file_symlink_is_refused_even_inside(
         self, tmp_path: Path,
     ) -> None:
@@ -2701,3 +2741,85 @@ class TestSpacedNames:
         index = tmp_path / "slack-bridge.yaml"
         index.write_text("lanes:\n  - Tiger Team\n  - shohoku\n")
         assert _read_lanes_from_index(index) == ["Tiger Team", "shohoku"]
+
+
+class TestMemoryDoctorUnits:
+    """D-5: the retired tiger-memory doctor's units are tied to a team by
+    content, as the bridge's are: WorkingDirectory or an ExecStart path in
+    the team, drop-ins counted, relative paths against WorkingDirectory."""
+
+    def _unit(self, unit_dir: Path, name: str, body: str) -> Path:
+        unit_dir.mkdir(parents=True, exist_ok=True)
+        path = unit_dir / name
+        path.write_text(body)
+        return path
+
+    def test_the_teams_units_and_no_others(self, tmp_path: Path,
+                                           monkeypatch) -> None:
+        from tigerharness.dismiss import memory_doctor_units_of
+        team = tmp_path / "root" / "Shohoku"
+        other = tmp_path / "root" / "Sai"
+        for t in (team, other):
+            (t / "scripts").mkdir(parents=True)
+        wd = tmp_path / "wd"
+        wd.mkdir()
+        units = tmp_path / "units"
+        mine = [
+            self._unit(units, "tigermemory-doctor.service",
+                       f"[Service]\nWorkingDirectory={team}\n"
+                       f"ExecStart={team}/scripts/doctor_cron.py\n"),
+            self._unit(units, "tigermemory-doctor-exec.service",
+                       f"[Service]\nWorkingDirectory={wd}\n"
+                       f"ExecStart=-/usr/bin/python3 {team}/scripts/d.py\n"),
+            self._unit(units, "tigermemory-doctor-rel.service",
+                       f"[Service]\nWorkingDirectory={wd}\n"
+                       f"ExecStart=python3 ../root/Shohoku/scripts/d.py\n"),
+            self._unit(units, "tigermemory-doctor-opt.service",
+                       f"[Service]\nExecStart=/bin/tm doctor "
+                       f"--config={team}/x.yaml\n"),
+            self._unit(units, "tigermemory-doctor-quote.service",
+                       f"[Service]\nExecStart=/bin/sh -c 'run {team}/x\n"),
+        ]
+        theirs = [
+            self._unit(units, "tigermemory-doctor-sai.service",
+                       f"[Service]\nWorkingDirectory={other}\n"
+                       f"ExecStart={other}/scripts/doctor_cron.py\n"),
+            # Relative and no WorkingDirectory: never resolved against the
+            # caller's cwd, even when that is the team.
+            self._unit(units, "tigermemory-doctor-nowd.service",
+                       "[Service]\nExecStart=scripts/doctor_cron.py\n"),
+            # An empty ExecStart= resets the list, as in systemd.
+            self._unit(units, "tigermemory-doctor-reset.service",
+                       f"[Service]\nExecStart={team}/old.py\nExecStart=\n"
+                       f"ExecStart=/bin/true\n"),
+            self._unit(units, "tigermemory-doctor-sai.timer",
+                       "[Timer]\nOnCalendar=daily\n"),
+        ]
+        # A drop-in moves this one into the team.
+        moved = self._unit(units, "tigermemory-doctor-moved.service",
+                           f"[Service]\nWorkingDirectory={other}\n")
+        self._unit(units / "tigermemory-doctor-moved.service.d", "x.conf",
+                   f"[Service]\nWorkingDirectory={team}\n")
+        timers = [
+            self._unit(units, "tigermemory-doctor.timer",
+                       "[Timer]\nOnCalendar=daily\n"),
+            self._unit(units, "tigermemory-doctor-renamed.timer",
+                       "[Timer]\nUnit=\"tigermemory-doctor-exec.service\"\n"),
+        ]
+        (units / "tigermemory-doctor-dir.service").mkdir()  # unreadable
+        (units / "tigermemory-doctor-dir.timer").mkdir()
+        monkeypatch.chdir(team)
+        found = memory_doctor_units_of(team, units)
+        assert sorted(found) == sorted([*mine, moved, *timers])
+        assert not set(theirs) & set(found)
+
+    def test_a_unit_dir_that_cannot_be_listed(self, tmp_path: Path,
+                                              monkeypatch) -> None:
+        from tigerharness.dismiss import memory_doctor_units_of
+
+        def denied(self, pattern):
+            raise PermissionError(13, "denied")
+
+        assert memory_doctor_units_of(tmp_path, tmp_path / "none") == []
+        monkeypatch.setattr(Path, "glob", denied)
+        assert memory_doctor_units_of(tmp_path, tmp_path) == []

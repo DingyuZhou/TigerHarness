@@ -573,10 +573,8 @@ SLACK_ALLOWED_USER_IDS=U0123ABCDEF
 
 _PERSONAS_YAML_PREAMBLE = """\
 # Team: {team}
-# Personas registry for tigerharness (journal, init, dismiss).
-#
-# Load this file by pointing the env var at it (absolute or relative path):
-#     export TIGERHARNESS_PERSONAS_CONFIG='path/to/{team}/configs/personas.yaml'
+# Personas registry for tigerharness (journal, init, dismiss), which finds
+# it from the team folder.
 #
 # Schema: top-level `default_persona`, `default_vendor` and
 # `default_model`, then a `personas:` list; each entry has `name`, an
@@ -741,10 +739,11 @@ capabilities, not products. When a skill says:
 # -- so ``init --refresh`` (:func:`refresh_agents_md`) swaps a passage only
 # where the file holds the shipped text exactly, which means nobody edited
 # it. Where the shipped text is gone but the marker (a few words, matched
-# however the lines are wrapped) is still there, the team reworded a
-# passage that is now wrong, and the refresh names it for a person to fix.
-# A marker is a phrase only the old passage says, never a bare topic word:
-# the team's own text may name the topic too.
+# however the lines are wrapped, once every row has been replaced) is still
+# there, the team reworded a passage that is now wrong, and the refresh
+# names it for a person to fix. A marker is a phrase only the old passage
+# says, never a bare topic word: the team's own text may name the topic
+# too.
 # When you change a passage of ``_AGENTS_MD`` that has shipped, add a row
 # here; the test that replays every row against the 0.6.2 render holds the
 # current template to it.
@@ -759,8 +758,57 @@ _AGENTS_MD_PASSAGES: tuple[tuple[str, str, str, str], ...] = (
         "each persona's operating",
     ),
     (
-        # After the roster row: the marker is the old path itself, which
-        # the roster sentence says too, so that one must be gone first.
+        # Not a release: a live team's trial text. Shohoku's AGENTS.md
+        # during the native-persona trial (ADR 0014 phase 3) loaded a
+        # "native" persona from its agent file and a "legacy" one from
+        # prompt.md and the briefing; a refresh after 1.0 would leave that
+        # beside the native-only rule. It also says the persona-loading
+        # row's marker (the old prompt.md path); once it is replaced, that
+        # row draws no note.
+        "the native-persona trial's loading rule (a live team's trial "
+        "text, ADR 0014 phase 3)",
+        "**Loading a persona.** Two kinds exist while the slim-harness trial runs\n"
+        "(tigerharness ADR 0014, phase 3):\n"
+        "\n"
+        "- **Native persona** -- `.claude/agents/<Name>.md` exists (today: Ayako).\n"
+        "  Read that file. Its memory is `.claude/agent-memory/<Name>/`: read\n"
+        "  `MEMORY.md` there, and save new memories into that folder. The default\n"
+        "  persona's `MEMORY.md` is already in context, because\n"
+        "  `autoMemoryDirectory` (in the machine-local\n"
+        "  `.claude/settings.local.json`) points auto memory at it. Skip the\n"
+        "  tiger-memory briefing for a native persona; it is the fallback if the\n"
+        "  trial fails, not a second source.\n"
+        "- **Legacy persona** -- everyone else. Read `personas/<Name>/prompt.md`\n"
+        "  and the memory briefing `memories/<Name>/briefing/README.md`, and do the\n"
+        "  prompt's session-start duties. Also read\n"
+        "  `.claude/agent-memory/<Name>/MEMORY.md` if it exists: notes saved since\n"
+        "  the trial began live there.\n"
+        "\n"
+        "Each persona keeps its own notebook. The auto memory loaded at session\n"
+        "start belongs to the default persona: when you are someone else, read it\n"
+        "as their notes and write nothing into it. Save a new memory as yourself\n"
+        "into `.claude/agent-memory/<YourName>/` (create it with a `MEMORY.md`\n"
+        "index if missing); it becomes your native memory later.\n",
+        "**Loading a persona.** Read its agent file, `.claude/agents/<Name>.md`,\n"
+        "and its notebook's index, `.claude/agent-memory/<Name>/MEMORY.md`; open\n"
+        "the notes the index links when they bear on the work. The default\n"
+        "persona's `MEMORY.md` is already in context: `autoMemoryDirectory`, in\n"
+        "the machine-local `.claude/settings.local.json`, points Claude Code's\n"
+        "auto memory at that persona's notebook.\n"
+        "\n"
+        "Each persona keeps its own notebook. The auto memory loaded at session\n"
+        "start belongs to the default persona: when you are someone else, read it\n"
+        "as their notes and write nothing into it. Save a new memory as yourself,\n"
+        "into `.claude/agent-memory/<YourName>/` (create it with a `MEMORY.md`\n"
+        "index if it is missing).\n",
+        # Only the trial said this; a reworded trial passage is still named
+        # by the persona-loading row below, through the prompt.md path.
+        "Two kinds exist while the slim-harness trial runs",
+    ),
+    (
+        # The marker is the old path itself, which the roster sentence and
+        # the trial's loading rule say too; markers are checked after their
+        # rows replace them.
         # Any `personas/<Name>/prompt.md` still left in the file is a rule
         # that loads a persona the retired way (a team's own reworded
         # rule, the native-persona trial's "legacy persona" branch).
@@ -793,6 +841,21 @@ _AGENTS_MD_PASSAGES: tuple[tuple[str, str, str, str], ...] = (
         "into `.claude/agent-memory/<YourName>/` (create it with a `MEMORY.md`\n"
         "index if it is missing).\n",
         "`personas/<Name>/prompt.md`",
+    ),
+    (
+        # Not a release: the same trial's --driver sentence (Shohoku, ADR
+        # 0014 phase 3), which says the --driver row's marker too. Its own
+        # marker is also in the 0.6.2 sentence, which that row replaces,
+        # so only this sentence draws a note for it.
+        "the native-persona trial's --driver sentence (a live team's trial "
+        "text, ADR 0014 phase 3)",
+        "Adopting a persona does not set the journal `--driver` flag (a\n"
+        "launch-time argument), so tiger-memory attribution still routes exactly\n"
+        "as the launcher configured it.\n",
+        "Adopting a persona here sets voice and role. When you drive the journal,\n"
+        "pass that persona's name as `--driver` to `journal claim` and `release`,\n"
+        "so the drive is recorded as that persona's.\n",
+        "as the launcher configured it",
     ),
     (
         "the --driver paragraph",
@@ -1013,12 +1076,6 @@ _GITIGNORE_APPEND_HEADER = (
     "# --- added by `tigerharness init --refresh` (shipped template) ---"
 )
 
-# .claude/settings.json -- env vars that Claude Code injects into agent
-# subprocesses. The persona registry path is seeded here for every new
-# team. There is NO mid-task auto-compaction: a drive that nears the
-# context ceiling checkpoints to progress.md + next_action and hands
-# off; instant-resume picks the task back up.
-
 # ---------------------------------------------------------------------------
 # Name validation
 # ---------------------------------------------------------------------------
@@ -1209,13 +1266,15 @@ def _scaffold_claude_dir(team_dir: Path) -> list[Path]:
     """Create ``.claude/settings.json`` and ``.claude/skills/`` for a team.
 
     Claude Code reads ``.claude/settings.json`` from the project root
-    to inject env vars into ``claude -p`` subprocesses, and discovers
-    skills from ``.claude/skills/<name>/SKILL.md``; Codex discovers the
-    same files through the ``.agents/skills`` symlink. Scaffolding these
-    at ``tigerharness init`` time means every new team gets:
+    (its hooks, its env), and discovers skills from
+    ``.claude/skills/<name>/SKILL.md``; Codex discovers the same files
+    through the ``.agents/skills`` symlink. Scaffolding these at
+    ``tigerharness init`` time means every new team gets:
 
-    - ``TIGERHARNESS_PERSONAS_CONFIG`` wired up automatically, so
-      tigerharness components find the team's personas.
+    - the hard-limits guard, registered as a ``PreToolUse`` hook. (No
+      ``env``: tigerharness finds the roster from the team folder, so the
+      ``TIGERHARNESS_PERSONAS_CONFIG`` 0.6.x wrote here is read by nothing,
+      and ``init --refresh`` names it as a leftover.)
     - the bundled skills -- all four in ``_CURRENT_SKILL_HASHES``:
       ``drive-journal``, ``journal-new``, ``slack-notify``,
       ``tigerharness-basics`` -- so agents know how to drive the journal,
@@ -1230,18 +1289,12 @@ def _scaffold_claude_dir(team_dir: Path) -> list[Path]:
     created: list[Path] = []
 
     # settings.json: create fresh for a new team; an existing file is
-    # left exactly as-is (we never rewrite an operator's settings).
-    # Team-root-relative on purpose: Claude Code launches sessions at
-    # the team root, and tigerharness components resolve the env var
-    # against the cwd -- so the same checked-in settings file works on
+    # left exactly as-is (we never rewrite an operator's settings). It
+    # holds nothing machine-specific, so the checked-in file works on
     # every machine (T6 portability convention).
-    personas_cfg_rel = "configs/personas.yaml"
     settings_path = team_dir / ".claude" / "settings.json"
     if not settings_path.exists():
         settings: dict = {
-            "env": {
-                "TIGERHARNESS_PERSONAS_CONFIG": personas_cfg_rel,
-            },
             "hooks": {"PreToolUse": [HARD_LIMITS_HOOK_ENTRY]},
         }
         settings_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1640,12 +1693,15 @@ def refresh_agents_md(team_dir: Path) -> AgentsMdSync:
             log.warning("refresh: cannot read %s: %s", path, exc)
         return result
     new = text
-    for label, shipped, current, marker in _AGENTS_MD_PASSAGES:
+    for label, shipped, current, _ in _AGENTS_MD_PASSAGES:
         if shipped in new:
             new = new.replace(shipped, current, 1)
             result.replaced.append(label)
-        elif marker in " ".join(new.split()):  # however the team wrapped it
-            result.stale.append(label)
+    # Markers are looked for once every passage that could be replaced
+    # was, so a marker that only a replaced passage said draws no note.
+    flat = " ".join(new.split())  # however the team wrapped it
+    result.stale = [label for label, _, _, marker in _AGENTS_MD_PASSAGES
+                    if label not in result.replaced and marker in flat]
     if new != text:
         path.write_text(new, encoding="utf-8")
     return result
@@ -2086,6 +2142,9 @@ def sync_auto_memory_directory(team_dir: Path) -> AutoMemorySync:
     file that cannot be read or parsed, is a symlink, changes while being
     merged, or already names another folder is left exactly as it is.
     """
+    # A Claude Code write landing after _replace_file's last re-read and
+    # before its rename is lost; that window is microseconds wide, and the
+    # re-read just before the rename is the accepted guard (review X-2).
     path = team_dir / SETTINGS_LOCAL
     default = team_default_persona(team_dir)
     if default is None or not _AGENT_NAME_RE.fullmatch(default):
@@ -2674,8 +2733,9 @@ _RETIRED_ENV_KEYS = ("TIGERHARNESS_JOURNAL_SLACK_DRIVES",)
 #: 5): its Socket Mode token, its ops channel and the tiger-memory binary
 #: its lanes ran. Named by a refresh, never shown.
 _BRIDGE_ENV_KEYS = ("SLACK_APP_TOKEN", "SLACK_NOTIFY_CHANNEL", "TIGER_MEMORY_CLI")
-#: Where a leftover note points for retiring the bridge by hand.
-_BRIDGE_DOC = "docs/migrating-to-1.0.md in the tigerharness repo"
+#: Where a leftover note points for retiring the bridge, the tiger-memory
+#: doctor and the rest by hand.
+_MIGRATION_DOC = "docs/migrating-to-1.0.md in the tigerharness repo"
 _ENV_KEY_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
 
 
@@ -2745,7 +2805,7 @@ def leftover_notes(team_dir: Path, *, home: Path | None = None) -> list[str]:
                      f"(`tigerharness autodrive stop`) before the drive "
                      f"timer runs.")
     notes.extend(_bridge_leftover_notes(team_dir, keys, home=home))
-    notes.extend(_memory_leftover_notes(team_dir))
+    notes.extend(_memory_leftover_notes(team_dir, home=home))
     return notes
 
 
@@ -2772,7 +2832,7 @@ def _bridge_leftover_notes(
         if (root / name).is_file():
             notes.append(f"note: {root / name} is the retired Slack bridge's "
                          f"{what}; nothing reads it. Delete it once the "
-                         f"bridge is stopped ({_BRIDGE_DOC}).")
+                         f"bridge is stopped ({_MIGRATION_DOC}).")
     bridge_keys = [k for k in dict.fromkeys(env_keys) if k in _BRIDGE_ENV_KEYS]
     if bridge_keys:
         revoke = (" Revoke the app-level token in Slack too."
@@ -2783,30 +2843,75 @@ def _bridge_leftover_notes(
     for unit in bridge_units_of_root(root, remote_control.default_unit_dir(home)):
         notes.append(f"note: {unit} runs the retired Slack bridge for "
                      f"{root}, which this tigerharness no longer has. Stop, "
-                     f"disable and remove it ({_BRIDGE_DOC}).")
+                     f"disable and remove it ({_MIGRATION_DOC}).")
     return notes
 
 
-#: Text in a settings hook or ``env`` entry that marks it as tiger-memory's:
-#: the package or its config variable, or a sweep that is not the journal's.
+#: Text in a SessionStart hook that marks it as tiger-memory's: the package,
+#: or a sweep that is not the journal's.
 _MEMORY_SETTING_RE = re.compile(r"tiger[-_ ]?memory|sweep", re.IGNORECASE)
-_JOURNAL_SWEEP_RE = re.compile(r"journal\s+sweep", re.IGNORECASE)
+#: The journal's own ``sweep`` (``journal`` or its alias ``j`` as a command
+#: word, any flags, then ``sweep``, within one command of a command line):
+#: the task queue's command, not the memory sweep.
+_JOURNAL_SWEEP_RE = re.compile(
+    r"(?<![\w/-])(?:j|journal)(?=\s)[^;&|\n]*?\bsweep\b", re.IGNORECASE)
+#: A settings ``env`` key tiger-memory read (``TIGER_MEMORY_CONFIG``,
+#: ``TIGER_MEMORY_CLI``, ...). Keys, never values: a value is the team's.
+_MEMORY_ENV_KEY_RE = re.compile(r"^TIGER_?MEMORY", re.IGNORECASE)
+#: A settings ``env`` key 0.6.x ``init`` wrote that nothing reads in 1.0:
+#: tigerharness finds the roster from the team folder.
+_PERSONAS_CONFIG_KEY = "TIGERHARNESS_PERSONAS_CONFIG"
 
 
-def _mentions_memory(value: object) -> bool:
-    """Whether *value* (a settings entry, read as JSON text) names
-    tiger-memory or its sweep. ``journal sweep`` is the task queue's own
-    command, not the memory sweep, so it does not count."""
-    text = _JOURNAL_SWEEP_RE.sub("", json.dumps(value))
+def _mentions_memory(hook: object) -> bool:
+    """Whether one SessionStart *hook* (read as JSON text) names
+    tiger-memory or its sweep. The journal's own ``sweep`` does not
+    count (:data:`_JOURNAL_SWEEP_RE`)."""
+    text = _JOURNAL_SWEEP_RE.sub("", json.dumps(hook, ensure_ascii=False))
     return bool(_MEMORY_SETTING_RE.search(text))
 
 
-def _memory_leftover_notes(team_dir: Path) -> list[str]:
+def _memory_hooks(starts: list) -> list[str]:
+    """Where each SessionStart hook naming tiger-memory sits, as "group G
+    hook H" (1-based), judged one hook at a time so a note never takes an
+    unrelated hook of the same group with it. A group without a list of
+    hooks runs nothing and is passed over."""
+    found: list[str] = []
+    for g, group in enumerate(starts, 1):
+        hooks = group.get("hooks") if isinstance(group, dict) else None
+        if isinstance(hooks, list):
+            found += [f"group {g} hook {h}" for h, hook in enumerate(hooks, 1)
+                      if _mentions_memory(hook)]
+    return found
+
+
+def _settings_files(team_dir: Path) -> list[tuple[str, dict]]:
+    """The team's ``.claude/settings.json`` and ``settings.local.json``
+    that read as JSON objects, by file name; the others are passed over (a
+    note is not worth failing a refresh over)."""
+    found: list[tuple[str, dict]] = []
+    for name in ("settings.json", "settings.local.json"):
+        try:
+            data = json.loads((team_dir / ".claude" / name).read_text(
+                encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict):
+            found.append((name, data))
+    return found
+
+
+def _memory_leftover_notes(team_dir: Path, *,
+                           home: Path | None = None) -> list[str]:
     """Retired tiger-memory's leftovers (phase 6): the drive-thread
     registry, the stores under ``memories/``, the team defaults file, a
-    SessionStart hook or settings ``env`` entry that runs or configures it,
-    and each ``personas/<Name>/prompt.md`` an agent file has replaced.
-    Read-only, like every leftover note: names, never values."""
+    SessionStart hook or settings ``env`` key that runs or configures it,
+    the doctor's systemd user units for this team, and each
+    ``personas/<Name>/prompt.md`` an agent file has replaced. Read-only,
+    like every leftover note: names, never values."""
+    from . import remote_control
+    from .dismiss import memory_doctor_units_of
+
     notes: list[str] = []
     if (team_dir / "journal" / ".drive-sessions.json").is_file():
         notes.append("note: journal/.drive-sessions.json is the retired "
@@ -2821,36 +2926,44 @@ def _memory_leftover_notes(team_dir: Path) -> list[str]:
     if (team_dir / "configs" / "tiger-memory.defaults.yaml").is_file():
         notes.append("note: configs/tiger-memory.defaults.yaml is left "
                      "over; only tiger-memory read it. Delete it.")
-    for name in ("settings.json", "settings.local.json"):
-        try:
-            data = json.loads((team_dir / ".claude" / name).read_text(
-                encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if not isinstance(data, dict):
-            continue
+    for name, data in _settings_files(team_dir):
         hooks = data.get("hooks")
         starts = hooks.get("SessionStart") if isinstance(hooks, dict) else None
-        if isinstance(starts, list):
-            count = sum(1 for entry in starts if _mentions_memory(entry))
-            if count:
-                one = count == 1
-                notes.append(
-                    f"note: .claude/{name} has {count} SessionStart hook "
-                    f"entr{'y' if one else 'ies'} naming tiger-memory or its "
-                    f"sweep, both retired; {'it' if one else 'each'} can only "
-                    f"fail now. Remove {'it' if one else 'them'} and any "
-                    f"script {'it runs' if one else 'they run'}.")
+        where = _memory_hooks(starts) if isinstance(starts, list) else []
+        if where:
+            one = len(where) == 1
+            notes.append(
+                f"note: .claude/{name} has {len(where)} SessionStart "
+                f"hook{'' if one else 's'} naming tiger-memory or its sweep "
+                f"({', '.join(where)}), both retired; "
+                f"{'it' if one else 'each'} can only fail now. Remove "
+                f"{'that hook' if one else 'those hooks'} and any script "
+                f"{'it runs' if one else 'they run'}; any other hook in "
+                f"the same group stays.")
         env = data.get("env")
-        if isinstance(env, dict):
-            keys = [k for k, v in env.items() if _mentions_memory([k, v])]
-            if keys:
-                one = len(keys) == 1
-                notes.append(
-                    f"note: .claude/{name} sets {', '.join(keys)} in its "
-                    f"env for tiger-memory, which is retired; nothing reads "
-                    f"{'it' if one else 'them'}. Delete "
-                    f"{'that entry' if one else 'those entries'}.")
+        keys = ([k for k in env if isinstance(k, str)
+                 and _MEMORY_ENV_KEY_RE.match(k)]
+                if isinstance(env, dict) else [])
+        if keys:
+            one = len(keys) == 1
+            notes.append(
+                f"note: .claude/{name} sets {', '.join(keys)} in its "
+                f"env for tiger-memory, which is retired; nothing reads "
+                f"{'it' if one else 'them'}. Delete "
+                f"{'that entry' if one else 'those entries'}.")
+        if isinstance(env, dict) and _PERSONAS_CONFIG_KEY in env:
+            notes.append(
+                f"note: .claude/{name} sets {_PERSONAS_CONFIG_KEY} in its "
+                f"env; nothing reads it (tigerharness finds the roster in "
+                f"the team folder). Delete that entry.")
+    unit_dir = remote_control.default_unit_dir(home)
+    doctor = memory_doctor_units_of(team_dir, unit_dir)
+    if doctor:
+        notes.append(
+            f"note: {unit_dir} holds the retired tiger-memory doctor's "
+            f"units for this team: {', '.join(sorted(u.name for u in doctor))}"
+            f". What they run is gone; disable the timer, then remove the "
+            f"units and the script they run ({_MIGRATION_DOC}).")
     replaced = [p.parent.name
                 for p in _listing(team_dir / "personas", "*/prompt.md")
                 if agent_file_path(team_dir, p.parent.name).is_file()]
@@ -3293,17 +3406,15 @@ def main(argv: list[str] | None = None) -> int:
     for i, step in enumerate(steps, 1):
         print(f"  {i}. {step}")
 
-    personas_cfg = team_dir / "configs" / "personas.yaml"
     print()
-    print("  To run tasks (subscription journal backend):")
+    print("  To run tasks (the journal), from the team folder:")
     # Names and paths may contain spaces; quote anything a user will
-    # copy-paste into a shell.
+    # copy-paste into a shell. The journal is found from the working
+    # directory, so the cd is what makes the command work; the path is
+    # relative to where init ran, or absolute when the team is not below.
+    print(f"    cd {shlex.quote(_format_path(team_dir, Path.cwd()))}")
     print(
-        f"    export TIGERHARNESS_PERSONAS_CONFIG="
-        f"{shlex.quote(_format_path(personas_cfg, search_root))}"
-    )
-    print(
-        f"    {prefix}tigerharness journal new --kind task "
+        f"    {prefix}tigerharness journal new "
         f"--persona {shlex.quote(persona)} --prd <brief.md>"
     )
     return 0

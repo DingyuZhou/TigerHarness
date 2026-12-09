@@ -45,6 +45,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -89,6 +90,11 @@ _PERSONA_ENTRY_START_RE = re.compile(r"^  - name:\s*(.+?)\s*(?:\s#.*)?$")
 # (systemd semantics), and an empty WorkingDirectory clears it.
 _ENV_FILE_LINE_RE = re.compile(r"^EnvironmentFile\s*=\s*(.*?)\s*(?:\s#.*)?$")
 _WORKDIR_LINE_RE = re.compile(r"^WorkingDirectory\s*=\s*(.*?)\s*(?:\s#.*)?$")
+# No trailing-comment handling: ``#`` inside a command line is an argument.
+_EXEC_START_LINE_RE = re.compile(r"^ExecStart\s*=\s*(.*?)\s*$")
+_TIMER_UNIT_LINE_RE = re.compile(r"^Unit\s*=\s*(.*?)\s*(?:\s#.*)?$")
+#: ``ExecStart=`` prefixes that change how the command runs, not what it is.
+_EXEC_PREFIX_CHARS = "-@:+!"
 
 # Generous enough for a unit's stop to drain (the retired bridge's
 # template allowed 120s, which set this ceiling) before our
@@ -328,6 +334,33 @@ def _resolves_inside(path: Path | None, root: Path) -> bool:
         return False
 
 
+def _plainly_inside(path: Path, team_dir: Path) -> bool:
+    """True iff *path* is ``team_dir / <relative>`` reached without a
+    symlink: no component from *team_dir* down to *path* itself is one,
+    and *path* resolves to exactly ``team_dir.resolve() / <relative>``.
+    :func:`_resolves_inside` alone is not enough for a removal: a linked
+    parent (``agent-memory-local -> agent-memory/Other``) keeps the
+    target inside the team while pointing it at another persona's files.
+
+    The check runs when the plan is built. Swapping a symlink in between
+    the preview and the removal is a local attacker's move, outside
+    dismiss's threat model (accidents in the Operator's own folder).
+    """
+    try:
+        relative = path.relative_to(team_dir)
+    except ValueError:
+        return False
+    here = team_dir
+    for part in relative.parts:
+        here = here / part
+        if here.is_symlink():
+            return False
+    try:
+        return path.resolve() == team_dir.resolve() / relative
+    except OSError:
+        return False
+
+
 def _read_bridges_config_from_env(
     env_path: Path, working_dir: Path | None,
 ) -> Path | None:
@@ -395,6 +428,80 @@ def bridge_units_of_root(root: Path, unit_dir: Path) -> list[Path]:
             for p in env_paths
         ):
             owned.append(unit_path)
+    return owned
+
+
+def _exec_start_paths(unit_path: Path, working_dir: Path | None) -> list[Path]:
+    """Every path an ``ExecStart=`` line of *unit_path* (or a drop-in)
+    names: each word with a ``/`` in it (an ``--opt=value`` word counts by
+    its value), the executable's special prefixes (``-@:+!``) dropped. As
+    for a relative bridges-config, a relative path resolves against the
+    unit's *working_dir*, never this process's cwd, and counts for nothing
+    without one. An empty ``ExecStart=`` resets the list, as in systemd.
+    """
+    paths: list[Path] = []
+    for line in _unit_lines_with_dropins(unit_path):
+        m = _EXEC_START_LINE_RE.match(line)
+        if not m:
+            continue
+        if not m.group(1):
+            paths = []
+            continue
+        try:
+            words = shlex.split(m.group(1))
+        except ValueError:  # an unbalanced quote: read it word by word
+            words = m.group(1).split()
+        words[0] = words[0].lstrip(_EXEC_PREFIX_CHARS)
+        for word in words:
+            if word.startswith("-") and "=" in word:
+                word = word.split("=", 1)[1]
+            if "/" not in word:
+                continue
+            path = Path(word.replace("%%", "%"))
+            if path.is_absolute():
+                paths.append(path)
+            elif working_dir is not None:
+                paths.append(working_dir / path)
+    return paths
+
+
+def memory_doctor_units_of(team_dir: Path, unit_dir: Path) -> list[Path]:
+    """The retired tiger-memory doctor's units that serve *team_dir*: each
+    ``tigermemory-doctor*.service`` whose WorkingDirectory, or a path its
+    ExecStart names, resolves inside the team, then each
+    ``tigermemory-doctor*.timer`` whose service (its ``Unit=``, else the
+    service of the same name) is one of those. Ownership is read as
+    :func:`bridge_units_of_root` reads it: drop-ins count, a relative path
+    resolves against the unit's WorkingDirectory, and a unit that cannot
+    be read is not the team's. Read-only; ``init --refresh`` names them.
+    """
+    try:
+        services = sorted(unit_dir.glob("tigermemory-doctor*.service"))
+        timers = sorted(unit_dir.glob("tigermemory-doctor*.timer"))
+    except OSError:
+        return []
+    owned: list[Path] = []
+    for unit_path in services:
+        try:
+            working_dir = _read_working_directory_from_unit(unit_path)
+            paths = _exec_start_paths(unit_path, working_dir)
+        except OSError:
+            continue
+        if any(_resolves_inside(p, team_dir) for p in [working_dir, *paths]):
+            owned.append(unit_path)
+    names = {p.name for p in owned}
+    for timer in timers:
+        try:
+            lines = _unit_lines_with_dropins(timer)
+        except OSError:
+            continue
+        service = f"{timer.stem}.service"
+        for line in lines:
+            m = _TIMER_UNIT_LINE_RE.match(line)
+            if m and m.group(1):
+                service = _unquote(m.group(1))
+        if service in names:
+            owned.append(timer)
     return owned
 
 
@@ -722,9 +829,11 @@ def build_persona_plan(
     # Everything the persona owns in the team, where it exists: its agent
     # file and notebooks (ADR 0014), and the prompt folder and memory
     # store (``memories/<Name>/``) a team made before 1.0 may still have.
-    # Each must resolve inside the team: a symlink out of it would make
-    # the removal reach another tree (or, for a folder, fail half-way), so
-    # the whole plan is refused instead.
+    # Each must be the team's own path, reached without a symlink: a link
+    # out of the team would make the removal reach another tree (or, for a
+    # folder, fail half-way), and a linked folder on the way could point
+    # it at another persona's files inside the team, so the whole plan is
+    # refused instead.
     candidates = (
         (team_dir / ".claude" / "agents" / f"{persona}.md",
          "persona agent file"),
@@ -740,11 +849,11 @@ def build_persona_plan(
     for path, description in candidates:
         if not (path.exists() or path.is_symlink()):
             continue
-        if path.is_symlink() or not _resolves_inside(path, team_dir):
+        if not _plainly_inside(path, team_dir):
             raise ValueError(
-                f"{path} is a symlink or leads outside team {team!r}, so "
-                f"dismiss will not remove it. Remove or replace it by hand, "
-                f"then re-run dismiss."
+                f"{path} is a symlink, sits under one, or leads outside "
+                f"team {team!r}, so dismiss will not remove it. Remove or "
+                f"replace the link by hand, then re-run dismiss."
             )
         removals.append(FileRemoval(path, description))
 
