@@ -1,5 +1,15 @@
 {
-  "env": {
-    "TIGERHARNESS_PERSONAS_CONFIG": "configs/personas.yaml"
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/hard-limits.py\" || true"
+          }
+        ]
+      }
+    ]
   }
 }

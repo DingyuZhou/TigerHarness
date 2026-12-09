@@ -2,12 +2,14 @@
 
 Backend-agnostic agent SDK. One declarative config and one backend
 interface, so caller code stays identical when you swap the runtime
-underneath it (a `claude -p` subprocess or a `codex exec` subprocess
-today; Anthropic's `claude-agent-sdk` or OpenAI's `openai-agents` by
-changing a single string).
+underneath it (a `claude -p` subprocess or a `codex exec` subprocess, by
+changing a single string). Both are subscription-billed CLIs. The API-key
+SDK backends (`anthropic_sdk` over `claude-agent-sdk`, and the
+`openai_sdk` stub) were removed in
+[ADR 0014](adr/0014-slim-harness-for-a-strong-model.md).
 
 `tigerharness.agent_sdk` is the foundation the other sub-packages build
-on: `slack_bridge` and `tiger_memory` run agents
+on: `ask` runs agents
 through it rather than shelling out to `claude` directly.
 
 ## Concept
@@ -50,8 +52,6 @@ Built-in registrations:
 |---|---|---|
 | `claude_p` | `ClaudePBackend` — spawns `claude -p` as a subprocess | Always registered; requires the Claude Code CLI on `PATH`. |
 | `codex_exec` | `CodexExecBackend` — spawns `codex exec --json` as a subprocess (OpenAI's Codex CLI, ChatGPT-subscription billed) | Always registered; requires the Codex CLI (`codex`) on `PATH`, signed in via `codex login`. |
-| `anthropic_sdk` | `AnthropicSDKBackend` — wraps Anthropic's official `claude-agent-sdk` | Requires the `[anthropic]` extra (`pip install 'tigerharness[anthropic]'`). |
-| `openai_sdk` | `OpenAISDKBackend` — stub | **Planned.** Will wrap `openai-agents` when implemented. |
 
 Each built-in factory imports its backend module lazily, so the SDK
 never pays the import cost (or fails to import) for a backend you aren't
@@ -157,24 +157,25 @@ so a config written for `claude_p` runs unchanged:
 
 A team does not call `get_backend` by hand. `tigerharness.vendors` maps a
 human-facing **vendor** name to a backend — `claude` → `claude_p`,
-`chatgpt` → `codex_exec` — and resolves, per persona, the vendor and
-model declared in the team's `configs/personas.yaml`:
+`chatgpt` → `codex_exec` — and resolves, per persona, the vendor
+declared in the team's `configs/personas.yaml`:
 
 ```yaml
 default_vendor: claude        # team default: claude | chatgpt
-default_model: ""             # team default model; blank = the CLI's own
 
 personas:
   - name: Rukawa
     vendor: chatgpt           # this persona's override (optional)
-    model: gpt-6-astra        # this persona's override (optional)
 ```
 
-A persona inherits the team's vendor and model when it says nothing; a
-persona that switches vendor and names no model gets that vendor CLI's
-own default (a model id belongs to one vendor). The Slack bridge, autodrive
-and idle compaction all resolve through this module. Design and the known
-limits: [adr/0011](adr/0011-model-vendors-per-persona.md).
+A persona inherits the team's vendor when it names none. `ask` and
+`init`'s per-persona vendor note resolve through this module. The roster
+names no model since 0.7: a persona's model is the `model:` line of its
+agent file
+([native-personas.md](native-personas.md#which-model-a-persona-uses)),
+and `ask --model` picks one for a single call. Design and the known
+limits: [adr/0011](adr/0011-model-vendors-per-persona.md) (written when
+the roster still carried a model).
 
 ## Error and retry model
 
@@ -214,5 +215,4 @@ result = await run_with_retry(backend, cfg, prompt, session=session,
 - `src/tigerharness/agent_sdk/README.md` and
   `agent_sdk/docs/agent_sdk_comparison.md` — design rationale and the
   cross-backend feature comparison.
-- [`slack-bridge.md`](slack-bridge.md),
-  [`tiger-memory.md`](tiger-memory.md) — consumers of this SDK.
+- [`ask.md`](ask.md) — the consumer of this SDK.

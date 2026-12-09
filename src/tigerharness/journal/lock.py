@@ -1,0 +1,91 @@
+"""One task's lock: every command that changes a task's status holds it.
+
+``journal claim`` reads a task, decides whether it may take it, and
+writes it back. Two claimers that both read ``pending`` before either
+wrote would both take it, and a re-read after the write cannot rule that
+out (each re-reads its own write). So the read, the checks and the write
+happen under one exclusive lock per task, and ``release``, ``answer``,
+``abort`` and ``step-done`` take the same lock, so none of them
+interleaves with a claim or with each other.
+
+The lock is ``flock(2)`` on ``<journal>/.locks/<task-id>.lock``. It sits
+outside the task folder because the folder moves between trays
+(``active/``, ``needs_input/``, ``done/``) and every command must meet on
+the same file whichever tray it found the task in. The file is never
+deleted: unlinking a lock file lets a waiter lock a file nobody else will
+open again. The kernel drops the lock when its holder exits, so a crash
+never leaves a task locked.
+
+Waiting is bounded (:data:`WAIT_S`): the critical sections are a few
+file operations, so a lock held for longer means a stopped process, and
+the command fails with a message rather than hang a drive.
+"""
+from __future__ import annotations
+
+import fcntl
+import logging
+import os
+import time
+from contextlib import contextmanager
+from typing import Iterator
+
+from tigerharness.journal.ids import is_safe_task_id
+from tigerharness.journal.paths import JournalPathError, JournalPaths
+
+log = logging.getLogger("tigerharness.journal.lock")
+
+#: The folder under the journal root that holds the lock files.
+LOCK_DIR = ".locks"
+#: How long a command waits for another to finish with the task.
+WAIT_S = 30.0
+_POLL_S = 0.05
+
+
+class TaskLockTimeout(JournalPathError):
+    """Another process held the task's lock for longer than :data:`WAIT_S`."""
+
+
+@contextmanager
+def task_lock(paths: JournalPaths, task_id: str, *,
+              wait_s: float | None = None) -> Iterator[None]:
+    """Hold *task_id*'s lock for the ``with`` block.
+
+    Raises :class:`~tigerharness.journal.paths.JournalPathError` for an
+    unsafe id, a journal root that does not exist (nothing to lock, and
+    nothing is created), or a lock file that cannot be created or opened
+    (a read-only journal, say), and :class:`TaskLockTimeout` when the lock
+    stays taken for *wait_s* seconds (default :data:`WAIT_S`).
+    """
+    if not is_safe_task_id(task_id):
+        raise JournalPathError(f"unsafe task id {task_id!r}; refusing to lock")
+    if not paths.root.is_dir():
+        raise JournalPathError(
+            f"no task {task_id!r}: there is no journal at {paths.root}")
+    lock_dir = paths.root / LOCK_DIR
+    try:
+        lock_dir.mkdir(exist_ok=True)
+        fd = os.open(lock_dir / f"{task_id}.lock",
+                     os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o644)
+    except OSError as exc:
+        # Callers report a JournalPathError as a one-line error and exit
+        # 1; an OSError would be a traceback in the middle of a drive.
+        log.warning("lock: cannot open the lock for %s: %s", task_id, exc)
+        raise JournalPathError(
+            f"cannot lock task {task_id!r}: {exc}") from exc
+    try:
+        deadline = time.monotonic() + (WAIT_S if wait_s is None else wait_s)
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                pass
+            if time.monotonic() >= deadline:
+                log.warning("lock: %s still locked after the wait", task_id)
+                raise TaskLockTimeout(
+                    f"task {task_id!r} is locked by another journal command "
+                    f"that has not finished; try again")
+            time.sleep(_POLL_S)
+        yield
+    finally:
+        os.close(fd)  # closing the descriptor releases the lock

@@ -1,0 +1,17 @@
+{
+  "id": "20260610-workflow-no-captain-5f6a7b8c",
+  "title": "Workflow no captain",
+  "kind": "workflow",
+  "state": "done",
+  "persona": null,
+  "sessions": 1,
+  "max_sessions": 10,
+  "created_at": "2026-06-10T13:35:53Z",
+  "updated_at": "2026-06-10T13:56:51Z",
+  "next_action": "",
+  "session_ref": null,
+  "early_exit": false,
+  "compile_pending": false,
+  "compile_phase": "complete",
+  "playbook_name": "deep-think"
+}

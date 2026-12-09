@@ -1,14 +1,20 @@
 """Interactive teardown of a team or persona.
 
-Removes filesystem state, edits the multi-team index (if present), and
-- for the *last* team in a multi-team setup - stops & disables the
-root's slack-bridge systemd user unit and deletes its env file + the
-multi-team index. The owning unit is found by CONTENT, not name: the
-scan glob is broad (``slack-bridge-*.service``) so it covers the
-current per-root ``slack-bridge-<root>-<hash>.service``, the older
-``slack-bridge-multi-<root>-<hash>.service``, and the legacy global
-``slack-bridge-multi.service`` alike; ownership is then decided by which
-root each unit's config resolves into.
+Removes filesystem state, and stops and removes the team's own Remote
+Control and drive-timer units.
+
+The inbound Slack bridge was retired in ADR 0014 (phase 5), so dismiss
+no longer tears it down. It still **detects** what an older install left
+for this root -- a lane in the root ``slack-bridge.yaml`` index, the
+lane's state directory, the root's ``multi-bridge.env``, and any
+``slack-bridge-*.service`` unit whose config resolves inside the root --
+and names them in one reminder that points at the migration note. A unit
+is matched by CONTENT, not name (the 2026-06-12 cross-root incident
+class): it belongs to this root only when its EnvironmentFile, or the
+bridges-config that file names, resolves inside the root. A relative
+bridges-config resolves against the unit's own ``WorkingDirectory=``,
+as the bridge did, never against the caller's cwd; the unit's
+``<unit>.d/*.conf`` drop-ins count too.
 
 The Slack app on ``api.slack.com`` is **out of scope** -- the command
 prints a reminder for the user to delete it by hand.
@@ -36,8 +42,10 @@ from __future__ import annotations
 import logging
 
 import argparse
+import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -46,6 +54,7 @@ from pathlib import Path
 from typing import Callable
 
 from .init import discover_teams, list_personas_in_team
+from .journal.scaffold import persona_file
 
 log = logging.getLogger("tigerharness.dismiss")
 
@@ -54,9 +63,8 @@ log = logging.getLogger("tigerharness.dismiss")
 # All value-line regexes terminate with an optional ``# ...`` trailing
 # comment so a hand-edited row like ``- shohoku  # primary lane`` or
 # ``state_dir: ~/state/x  # custom`` is still parsed. Without the
-# tolerance the line silently fails to match -- the lane stays in the
-# index, state_dir cleanup is skipped, the default_persona refusal
-# check misses, etc.
+# tolerance the line silently fails to match -- a bridge lane goes
+# unreported, the default_persona refusal check misses, etc.
 # Mirror of init._NAME_RE: space-separated words of [A-Za-z0-9_-],
 # each starting with an alphanumeric (single internal spaces only).
 _NAME_RE = re.compile(
@@ -70,7 +78,6 @@ _LANE_LINE_RE = re.compile(r"^\s*-\s*(.+?)\s*(?:\s#.*)?$")
 _DEFAULT_PERSONA_LINE_RE = re.compile(
     r"^default_persona\s*:\s*(.+?)\s*(?:\s#.*)?$"
 )
-_LEGACY_PERSONA_LINE_RE = re.compile(r"^persona\s*:\s*(.+?)\s*(?:\s#.*)?$")
 # state_dir uses ``.+?`` because the value can contain spaces (e.g.
 # ``~/My Folder/state``). Anchor the trailing-comment match with a
 # whitespace-required boundary so a literal ``#`` inside a path
@@ -79,10 +86,18 @@ _STATE_DIR_LINE_RE = re.compile(
     r"^state_dir\s*:\s*(.+?)\s*(?:\s#.*)?$"
 )
 _PERSONA_ENTRY_START_RE = re.compile(r"^  - name:\s*(.+?)\s*(?:\s#.*)?$")
-_ENV_FILE_LINE_RE = re.compile(r"^EnvironmentFile\s*=\s*(.+?)\s*(?:\s#.*)?$")
+# Both allow an empty value: an empty ``EnvironmentFile=`` resets the list
+# (systemd semantics), and an empty WorkingDirectory clears it.
+_ENV_FILE_LINE_RE = re.compile(r"^EnvironmentFile\s*=\s*(.*?)\s*(?:\s#.*)?$")
+_WORKDIR_LINE_RE = re.compile(r"^WorkingDirectory\s*=\s*(.*?)\s*(?:\s#.*)?$")
+# No trailing-comment handling: ``#`` inside a command line is an argument.
+_EXEC_START_LINE_RE = re.compile(r"^ExecStart\s*=\s*(.*?)\s*$")
+_TIMER_UNIT_LINE_RE = re.compile(r"^Unit\s*=\s*(.*?)\s*(?:\s#.*)?$")
+#: ``ExecStart=`` prefixes that change how the command runs, not what it is.
+_EXEC_PREFIX_CHARS = "-@:+!"
 
-# Must exceed the unit template's `TimeoutStopSec=120` so a legitimate
-# 120s drain has room to complete and report success before our
+# Generous enough for a unit's stop to drain (the retired bridge's
+# template allowed 120s, which set this ceiling) before our
 # subprocess.run gives up and surfaces a spurious timeout. The
 # connection-to-systemd timeout for a broken systemd is on the order
 # of seconds, not minutes, so the high ceiling here only matters in
@@ -172,48 +187,17 @@ def _read_lanes_from_index(index_path: Path) -> list[str]:
     return lanes
 
 
-def _remove_lane_from_index(index_text: str, team: str) -> str:
-    """Strip ``  - <team>`` from the lanes list in a slack-bridge.yaml
-    index. Lines outside the ``lanes:`` block are preserved verbatim,
-    so an entry that happens to share a name with another YAML list
-    elsewhere can't be misidentified.
+def _read_default_persona(yaml_path: Path) -> str | None:
+    """Return the top-level ``default_persona`` from *yaml_path* (the
+    team's personas.yaml), or None when the file doesn't exist or the
+    field is absent.
     """
-    out_lines: list[str] = []
-    in_lanes = False
-    for line in index_text.splitlines(keepends=True):
-        stripped = line.lstrip()
-        if line.startswith("lanes:"):
-            in_lanes = True
-            out_lines.append(line)
-            continue
-        # A non-indented non-comment line ends the lanes block.
-        if (
-            in_lanes
-            and line
-            and not line[0].isspace()
-            and not stripped.startswith("#")
-        ):
-            in_lanes = False
-        if in_lanes:
-            m = _LANE_LINE_RE.match(line.rstrip("\n"))
-            if m and _unquote(m.group(1)) == team:
-                continue
-        out_lines.append(line)
-    return "".join(out_lines)
-
-
-def _read_default_persona(fragment_path: Path) -> str | None:
-    """Return ``default_persona`` from a per-team slack-bridge fragment,
-    or None when the file doesn't exist or the field is absent.
-    Accepts the legacy ``persona:`` field name as a fallback.
-    """
-    if not fragment_path.exists():
+    if not yaml_path.exists():
         return None
-    for raw_line in fragment_path.read_text(encoding="utf-8").splitlines():
+    for raw_line in yaml_path.read_text(encoding="utf-8").splitlines():
         if raw_line.strip().startswith("#"):
             continue
-        m = _DEFAULT_PERSONA_LINE_RE.match(raw_line) \
-            or _LEGACY_PERSONA_LINE_RE.match(raw_line)
+        m = _DEFAULT_PERSONA_LINE_RE.match(raw_line)
         if m:
             return _unquote(m.group(1).strip())
     return None
@@ -226,10 +210,9 @@ def _read_state_dir(
     with ``~`` expanded and -- when *base* is supplied -- relative
     paths resolved against *base*.
 
-    Init writes absolute paths, but the bridge's loader resolves
+    Old inits wrote absolute paths, but the bridge's loader resolved
     relative ones against the fragment's team directory; mirroring
-    that here keeps dismiss in lockstep with the bridge so a hand-
-    edited relative ``state_dir`` doesn't escape cleanup.
+    that here reports the directory the bridge really used.
 
     Returns None if the field is absent or the file is missing.
     """
@@ -269,26 +252,72 @@ def _has_persona_entry(yaml_text: str, persona: str) -> bool:
     return re.search(pattern, yaml_text, re.MULTILINE) is not None
 
 
-def _read_env_files_from_unit(unit_path: Path) -> list[Path]:
-    """Parse all ``EnvironmentFile=`` paths out of a systemd unit.
-
-    The gen-service template writes exactly one such line, but a user
-    who customized via ``gen-service --env-file ...`` (or by hand) may
-    have moved the file elsewhere -- relying on the hardcoded
-    ``<teams-root>/multi-bridge.env`` default leaks it. This reads the
-    unit-of-truth.
+def _unit_lines_with_dropins(unit_path: Path) -> list[str]:
+    """The setting lines of *unit_path*, then of each ``<unit>.d/*.conf``
+    drop-in in file-name order: the order systemd applies them, so a later
+    line overrides (``WorkingDirectory=``) or extends (``EnvironmentFile=``)
+    an earlier one. Comment lines (``#`` or ``;``) are dropped. A missing
+    unit yields nothing. An unreadable unit or drop-in raises OSError, and
+    the caller then skips the unit: without every file, ownership cannot
+    be told, and a unit that cannot be told is not this root's.
     """
     if not unit_path.exists():
         return []
+    files = [unit_path, *sorted(
+        (unit_path.parent / f"{unit_path.name}.d").glob("*.conf"))]
+    lines: list[str] = []
+    for path in files:
+        for raw_line in path.read_text(encoding="utf-8").splitlines():
+            stripped = raw_line.strip()
+            if stripped and not stripped.startswith(("#", ";")):
+                lines.append(stripped)
+    return lines
+
+
+def _unit_path_value(raw: str) -> str:
+    """A path setting's value as systemd reads it: surrounding quotes
+    dropped, the leading ``-`` ("ignore if missing") dropped, and ``%%``
+    turned back into ``%``."""
+    value = _unquote(_unquote(raw.strip()).removeprefix("-"))
+    return value.replace("%%", "%")
+
+
+def _read_env_files_from_unit(unit_path: Path) -> list[Path]:
+    """Every ``EnvironmentFile=`` path of a systemd unit and its drop-ins.
+
+    The retired gen-service template wrote exactly one such line, but a
+    user who customized it (or wrote the unit by hand) may have moved the
+    file elsewhere or added one in a drop-in, so ownership reads the unit
+    itself rather than assuming ``<teams-root>/multi-bridge.env``. As in
+    systemd, a leading ``-`` marks the file optional, an empty assignment
+    resets the list, and a relative path is refused (it never counts).
+    """
     paths: list[Path] = []
-    for raw_line in unit_path.read_text(encoding="utf-8").splitlines():
-        stripped = raw_line.strip()
-        if stripped.startswith("#"):
+    for line in _unit_lines_with_dropins(unit_path):
+        m = _ENV_FILE_LINE_RE.match(line)
+        if not m:
             continue
-        m = _ENV_FILE_LINE_RE.match(stripped)
-        if m:
-            paths.append(Path(m.group(1)).expanduser())
+        value = _unit_path_value(m.group(1))
+        if not value:
+            paths = []
+            continue
+        path = Path(value).expanduser()
+        if path.is_absolute():
+            paths.append(path)
     return paths
+
+
+def _read_working_directory_from_unit(unit_path: Path) -> Path | None:
+    """The unit's ``WorkingDirectory=`` (the last assignment across the
+    unit and its drop-ins wins), or None when it has none or it is not an
+    absolute path. A relative bridges-config resolves against it."""
+    value = ""
+    for line in _unit_lines_with_dropins(unit_path):
+        m = _WORKDIR_LINE_RE.match(line)
+        if m:
+            value = _unit_path_value(m.group(1))
+    path = Path(value).expanduser() if value else None
+    return path if path is not None and path.is_absolute() else None
 
 
 def _resolves_inside(path: Path | None, root: Path) -> bool:
@@ -305,12 +334,48 @@ def _resolves_inside(path: Path | None, root: Path) -> bool:
         return False
 
 
-def _read_bridges_config_from_env(env_path: Path) -> Path | None:
+def _plainly_inside(path: Path, team_dir: Path) -> bool:
+    """True iff *path* is ``team_dir / <relative>`` reached without a
+    symlink: no component from *team_dir* down to *path* itself is one,
+    and *path* resolves to exactly ``team_dir.resolve() / <relative>``.
+    :func:`_resolves_inside` alone is not enough for a removal: a linked
+    parent (``agent-memory-local -> agent-memory/Other``) keeps the
+    target inside the team while pointing it at another persona's files.
+
+    The check runs when the plan is built. Swapping a symlink in between
+    the preview and the removal is a local attacker's move, outside
+    dismiss's threat model (accidents in the Operator's own folder).
+    """
+    try:
+        relative = path.relative_to(team_dir)
+    except ValueError:
+        return False
+    here = team_dir
+    for part in relative.parts:
+        here = here / part
+        if here.is_symlink():
+            return False
+    try:
+        return path.resolve() == team_dir.resolve() / relative
+    except OSError:
+        return False
+
+
+def _read_bridges_config_from_env(
+    env_path: Path, working_dir: Path | None,
+) -> Path | None:
     """Pull ``TIGERHARNESS_BRIDGES_CONFIG=...`` out of a multi-bridge
     env file, or None when the file is missing/unreadable or the
     variable is absent. Secondary ownership signal for dismiss: an env
     file parked outside a teams-root can still point its bridge at a
     config INSIDE one.
+
+    A relative value is what the bridge opened from its own cwd, the
+    unit's *working_dir* (the real tiger-teams ``multi-bridge.env`` holds
+    ``TIGERHARNESS_BRIDGES_CONFIG=slack-bridge.yaml``). It resolves there,
+    never against this process's cwd: run from inside another root, that
+    would name the other root's live bridge as this one's. With no
+    *working_dir* the value is None, so the unit is not this root's.
     """
     try:
         text = env_path.read_text(encoding="utf-8")
@@ -322,27 +387,145 @@ def _read_bridges_config_from_env(env_path: Path) -> Path | None:
             continue
         if stripped.startswith("TIGERHARNESS_BRIDGES_CONFIG="):
             value = stripped.split("=", 1)[1].strip().strip("'\"")
-            if value:
-                return Path(value).expanduser()
+            if not value:
+                continue
+            path = Path(value).expanduser()
+            if path.is_absolute():
+                return path
+            return working_dir / path if working_dir is not None else None
     return None
 
 
-def _is_safe_state_dir(state_dir: Path, team: str) -> bool:
-    """Defense in depth before ``rmtree``-ing a path that came out of a
-    user-edited YAML file.
+def bridge_units_of_root(root: Path, unit_dir: Path) -> list[Path]:
+    """The retired Slack bridge's ``slack-bridge-*.service`` units that
+    serve *root*: those whose EnvironmentFile, or the bridges-config that
+    env file names, resolves inside *root*. A unit whose config resolves
+    elsewhere is another root's bridge and is never reported. The unit's
+    drop-ins count, and a relative bridges-config resolves against the
+    unit's WorkingDirectory (see :func:`_read_bridges_config_from_env`),
+    so the answer does not depend on where the caller runs.
 
-    Init's template writes ``state_dir: ~/.local/state/slack-bridge/<team>``
-    -- the last path component matches the team name. We require that
-    invariant: if the user re-pointed state_dir at something else (root
-    of $HOME, ``/tmp``, the actual team dir), refuse to auto-delete it
-    and emit a manual reminder instead. The team operator can still
-    nuke it by hand; we just won't do it on their behalf without that
-    "this is shaped like a state directory" signal.
+    The glob needs the ``-`` after ``slack-bridge``, so the single-tenant
+    ``slack-bridge.service`` (ADR 0009) is never matched: it cannot be
+    attributed to one root. Read-only; a unit dir that cannot be listed
+    yields nothing. ``init --refresh`` uses this for its leftover notes.
     """
-    resolved = state_dir.resolve()
-    if len(resolved.parts) < 4:
-        return False
-    return resolved.name == team
+    try:
+        candidates = sorted(unit_dir.glob("slack-bridge-*.service"))
+    except OSError:
+        return []
+    owned: list[Path] = []
+    for unit_path in candidates:
+        try:
+            env_paths = _read_env_files_from_unit(unit_path)
+            working_dir = _read_working_directory_from_unit(unit_path)
+        except OSError:
+            continue
+        if any(
+            _resolves_inside(p, root)
+            or _resolves_inside(
+                _read_bridges_config_from_env(p, working_dir), root)
+            for p in env_paths
+        ):
+            owned.append(unit_path)
+    return owned
+
+
+def _exec_start_paths(unit_path: Path, working_dir: Path | None) -> list[Path]:
+    """Every path an ``ExecStart=`` line of *unit_path* (or a drop-in)
+    names: each word with a ``/`` in it (an ``--opt=value`` word counts by
+    its value), the executable's special prefixes (``-@:+!``) dropped. As
+    for a relative bridges-config, a relative path resolves against the
+    unit's *working_dir*, never this process's cwd, and counts for nothing
+    without one. An empty ``ExecStart=`` resets the list, as in systemd.
+    """
+    paths: list[Path] = []
+    for line in _unit_lines_with_dropins(unit_path):
+        m = _EXEC_START_LINE_RE.match(line)
+        if not m:
+            continue
+        if not m.group(1):
+            paths = []
+            continue
+        try:
+            words = shlex.split(m.group(1))
+        except ValueError:  # an unbalanced quote: read it word by word
+            words = m.group(1).split()
+        words[0] = words[0].lstrip(_EXEC_PREFIX_CHARS)
+        for word in words:
+            if word.startswith("-") and "=" in word:
+                word = word.split("=", 1)[1]
+            if "/" not in word:
+                continue
+            path = Path(word.replace("%%", "%"))
+            if path.is_absolute():
+                paths.append(path)
+            elif working_dir is not None:
+                paths.append(working_dir / path)
+    return paths
+
+
+def memory_doctor_units_of(team_dir: Path, unit_dir: Path) -> list[Path]:
+    """The retired tiger-memory doctor's units that serve *team_dir*: each
+    ``tigermemory-doctor*.service`` whose WorkingDirectory, or a path its
+    ExecStart names, resolves inside the team, then each
+    ``tigermemory-doctor*.timer`` whose service (its ``Unit=``, else the
+    service of the same name) is one of those. Ownership is read as
+    :func:`bridge_units_of_root` reads it: drop-ins count, a relative path
+    resolves against the unit's WorkingDirectory, and a unit that cannot
+    be read is not the team's. Read-only; ``init --refresh`` names them.
+    """
+    try:
+        services = sorted(unit_dir.glob("tigermemory-doctor*.service"))
+        timers = sorted(unit_dir.glob("tigermemory-doctor*.timer"))
+    except OSError:
+        return []
+    owned: list[Path] = []
+    for unit_path in services:
+        try:
+            working_dir = _read_working_directory_from_unit(unit_path)
+            paths = _exec_start_paths(unit_path, working_dir)
+        except OSError:
+            continue
+        if any(_resolves_inside(p, team_dir) for p in [working_dir, *paths]):
+            owned.append(unit_path)
+    names = {p.name for p in owned}
+    for timer in timers:
+        try:
+            lines = _unit_lines_with_dropins(timer)
+        except OSError:
+            continue
+        service = f"{timer.stem}.service"
+        for line in lines:
+            m = _TIMER_UNIT_LINE_RE.match(line)
+            if m and m.group(1):
+                service = _unquote(m.group(1))
+        if service in names:
+            owned.append(timer)
+    return owned
+
+
+def _bridge_leftovers(
+    team: str, team_dir: Path, teams_root: Path, unit_dir: Path,
+) -> list[str]:
+    """What the retired Slack bridge left for *team* and its root, one
+    phrase each, for the team plan's reminder. Nothing is changed."""
+    found: list[str] = []
+    index_path = (teams_root / "slack-bridge.yaml").resolve()
+    if team in _read_lanes_from_index(index_path):
+        found.append(f"{index_path} still lists lane '{team}'")
+    fragment_path = team_dir / "configs" / "slack-bridge.yaml"
+    # Relative state_dir resolved against team_dir, as the bridge's lane
+    # loader did.
+    state_dir = _read_state_dir(fragment_path, base=team_dir)
+    if state_dir is not None and state_dir.exists():
+        found.append(f"its state for this team at {state_dir}")
+    multi_env = teams_root / "multi-bridge.env"
+    if multi_env.exists():
+        found.append(f"the root's env file {multi_env.resolve()}")
+    for unit_path in bridge_units_of_root(teams_root, unit_dir):
+        found.append(f"unit {unit_path.name}")
+    return found
 
 
 def _remove_persona_entry_from_yaml(yaml_text: str, persona: str) -> str:
@@ -379,55 +562,6 @@ def _remove_persona_entry_from_yaml(yaml_text: str, persona: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _read_persona_aliases(yaml_text: str, persona: str) -> list[str]:
-    """Return the alias list for ``persona`` from personas.yaml text.
-
-    Light-touch line parser matching the init-scaffolded shape
-    (``- name: X`` then an optional ``aliases: [a, b]`` inside the
-    entry). Returns [] when the entry or alias list is absent --
-    callers treat aliases as best-effort enrichment, never as a gate.
-    """
-    aliases: list[str] = []
-    in_entry = False
-    for line in yaml_text.splitlines():
-        m = re.match(r"^\s*-\s*name\s*:\s*(.+?)\s*$", line)
-        if m:
-            in_entry = m.group(1).strip("'\"") == persona
-            continue
-        if in_entry:
-            am = re.match(r"^\s*aliases\s*:\s*\[(.*)\]\s*$", line)
-            if am:
-                aliases = [
-                    a.strip().strip("'\"")
-                    for a in am.group(1).split(",") if a.strip()
-                ]
-                break
-    return aliases
-
-
-def _workflow_yaml_mentions(
-    workflow_path: Path, names: list[str],
-) -> list[str]:
-    """Names from ``names`` referenced in configs/workflow.yaml's
-    ``compile_personas`` mapping (value position). Best-effort line
-    scan; [] when the file is absent."""
-    if not workflow_path.exists():
-        return []
-    hits: list[str] = []
-    try:
-        text = workflow_path.read_text(encoding="utf-8")
-    except OSError:
-        return []
-    for line in text.splitlines():
-        stripped = line.split("#", 1)[0]
-        m = re.match(r"^\s*(drafter|akagi|ayako)\s*:\s*(.+?)\s*$", stripped)
-        if m:
-            value = m.group(2).strip("'\"")
-            if value in names and value not in hits:
-                hits.append(value)
-    return hits
-
-
 def _active_tasks_assigned_to(team_dir: Path, persona: str) -> list[str]:
     """Task ids under <team>/journal/active/ whose status.json assigns
     ``persona``. Read-only, tolerant of malformed entries."""
@@ -446,6 +580,39 @@ def _active_tasks_assigned_to(team_dir: Path, persona: str) -> list[str]:
     return hits
 
 
+def _auto_memory_reminder(team_dir: Path, persona: str) -> str:
+    """A reminder when the machine-local ``autoMemoryDirectory`` points at
+    *persona*'s notebook, which the dismissal removes: the main session
+    would then load no notebook (or a stale one, if the folder comes
+    back). "" otherwise, or when the settings cannot be read. The file is
+    never edited here; ``init`` merges it, and only when the key is
+    absent."""
+    from .init import (
+        AUTO_MEMORY_KEY, SETTINGS_LOCAL, _same_folder, team_default_persona,
+    )
+
+    try:
+        data = json.loads((team_dir / SETTINGS_LOCAL).read_text(
+            encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    value = data.get(AUTO_MEMORY_KEY) if isinstance(data, dict) else None
+    notebooks = (team_dir / ".claude" / "agent-memory" / persona,
+                 team_dir / ".claude" / "agent-memory-local" / persona)
+    if not (isinstance(value, str)
+            and any(_same_folder(value, n) for n in notebooks)):
+        return ""
+    default = team_default_persona(team_dir)
+    target = (f"the default persona's notebook, "
+              f"{team_dir / '.claude' / 'agent-memory' / default}"
+              if default and default != persona
+              else "the default persona's notebook")
+    return (f"{SETTINGS_LOCAL.as_posix()} points {AUTO_MEMORY_KEY} at "
+            f"{persona}'s notebook, which this removes. Point it at {target} "
+            f"(or delete the key and run `tigerharness init --refresh`, "
+            f"which sets it).")
+
+
 def build_team_plan(
     *,
     team: str,
@@ -457,16 +624,9 @@ def build_team_plan(
     Raises ValueError when the team doesn't exist or the name is
     syntactically invalid.
 
-    Known limitation: only multi-team bridge units are handled --
-    those matching ``slack-bridge-*.service`` (the current per-root
-    ``slack-bridge-<root>-<hash>``, the older
-    ``slack-bridge-multi-<root>-<hash>``, and the legacy global
-    ``slack-bridge-multi.service``). A single-tenant
-    ``slack-bridge.service`` (from the single-tenant mode removed by
-    ADR 0009) predates the layout this tool scaffolds,
-    cannot be attributed to one team safely, and is left untouched
-    (audit T9, deliberate) -- the scan glob's trailing ``-`` excludes
-    it by construction.
+    The retired Slack bridge is detected, never torn down: its lane,
+    state, env file and units for this root are named in one reminder
+    (:func:`_bridge_leftovers`).
     """
     team = team.strip()
     if not _NAME_RE.fullmatch(team):
@@ -482,12 +642,8 @@ def build_team_plan(
         )
 
     home = home or Path.home()
-    index_path = (teams_root / "slack-bridge.yaml").resolve()
     fragment_path = team_dir / "configs" / "slack-bridge.yaml"
-    # Relative state_dir resolves against team_dir, matching
-    # slack_bridge.multi._build_lane's behavior.
-    state_dir = _read_state_dir(fragment_path, base=team_dir)
-    lanes = _read_lanes_from_index(index_path)
+    from .remote_control import INSIDE_ENV, default_unit_dir, owned_units
 
     removals: list[FileRemoval] = [
         FileRemoval(
@@ -505,23 +661,6 @@ def build_team_plan(
             f"any unpushed commits will be lost. Push or back up "
             f"before confirming."
         )
-    if state_dir is not None and state_dir.exists():
-        if _is_safe_state_dir(state_dir, team):
-            removals.append(FileRemoval(
-                state_dir,
-                "bridge runtime state (threads.json, etc.)",
-            ))
-        else:
-            # User pointed state_dir at something that doesn't look like
-            # a per-team state directory. Refuse to delete it; punt to
-            # the operator.
-            manual_reminders.append(
-                f"state_dir at {state_dir} doesn't look like a per-team "
-                f"state directory (expected last component '{team}'). "
-                f"Refusing to auto-delete -- remove it by hand if "
-                f"appropriate."
-            )
-
     edits: list[FileEdit] = []
     service_actions: list[ServiceAction] = []
 
@@ -538,141 +677,77 @@ def build_team_plan(
             "from the CLI)."
         )
 
-    if index_path.exists() and team in lanes:
-        new_index = _remove_lane_from_index(
-            index_path.read_text(encoding="utf-8"), team
+    bridge = _bridge_leftovers(
+        team, team_dir, teams_root, default_unit_dir(home))
+    if bridge:
+        manual_reminders.append(
+            "the retired Slack bridge still has these for this root, and "
+            "dismiss no longer tears it down: " + "; ".join(bridge)
+            + ". Stop the bridge and remove them by hand as "
+            "docs/migrating-to-0.7.md describes."
         )
-        remaining = [other for other in lanes if other != team]
-        if remaining:
-            edits.append(FileEdit(
-                index_path,
-                f"remove lane '{team}' from {index_path.name}",
-                new_index,
-            ))
-        else:
-            # Last team of THIS root -- multi-bridge teardown, scoped
-            # to this root only. The unit name is no longer assumed:
-            # one machine may run several roots' bridges under several
-            # naming schemes -- the current per-root
-            # `slack-bridge-<root>-<hash>.service`, the older
-            # `slack-bridge-multi-<root>-<hash>.service`, and the legacy
-            # global `slack-bridge-multi.service`. So the scan glob is
-            # deliberately broad (`slack-bridge-*.service`) and we
-            # DISCOVER ownership by content -- a unit belongs to this
-            # root iff its EnvironmentFile (or the bridges-config that
-            # env file points at) resolves inside *teams_root*. A unit
-            # whose config resolves elsewhere is another root's bridge:
-            # refuse it by name, never touch it. (This containment is
-            # the fix for the 2026-06-12 incident where dismissing the
-            # last team of one root deleted another root's env file
-            # and unit.) The glob requires the trailing `-` after
-            # `slack-bridge`, so the legacy SINGLE-TENANT
-            # `slack-bridge.service` (audit T9) is NOT swept in.
-            removals.append(FileRemoval(
-                index_path,
-                "multi-bridge index (no lanes remain)",
-            ))
-            unit_dir = home / ".config" / "systemd" / "user"
-            candidates = sorted(unit_dir.glob("slack-bridge-*.service"))
-            owned_units: list[Path] = []
-            excluded: list[str] = []
-            env_removals: list[Path] = []
-            for unit_path in candidates:
-                env_paths = _read_env_files_from_unit(unit_path)
-                inside = [
-                    p for p in env_paths
-                    if _resolves_inside(p, teams_root)
-                    or _resolves_inside(
-                        _read_bridges_config_from_env(p), teams_root
-                    )
-                ]
-                if not inside:
-                    targets = (
-                        ", ".join(str(p) for p in env_paths)
-                        if env_paths else "no EnvironmentFile lines"
-                    )
-                    excluded.append(
-                        f"{unit_path.name} (config resolves outside "
-                        f"{teams_root}: {targets})"
-                    )
-                    continue
-                owned_units.append(unit_path)
-                for p in env_paths:
-                    if not p.exists():
-                        continue
-                    if _resolves_inside(p, teams_root):
-                        if p not in env_removals:
-                            env_removals.append(p)
-                    else:
-                        # Owned unit, env file parked outside the
-                        # root: never delete across the boundary.
-                        manual_reminders.append(
-                            f"unit {unit_path.name} references env "
-                            f"file {p} OUTSIDE {teams_root} -- not "
-                            f"auto-deleted; remove it by hand if "
-                            f"appropriate."
-                        )
-            # The canonical default env file lives inside this root by
-            # construction -- clean it up whether or not any unit was
-            # matched (an index without an installed service, or a
-            # unit that never referenced it, still leaves it behind).
-            multi_env = teams_root / "multi-bridge.env"
-            if multi_env.exists() and multi_env.resolve() not in {
-                p.resolve() for p in env_removals
-            }:
-                env_removals.append(multi_env)
-            for p in env_removals:
-                removals.append(FileRemoval(
-                    p,
-                    "multi-bridge env file (inside this root)",
-                ))
-            for unit_path in owned_units:
-                service_actions.extend([
-                    ServiceAction(
-                        "stop_disable_unit",
-                        unit_path.name,
-                        f"stop & disable {unit_path.name}",
-                    ),
-                    ServiceAction(
-                        "remove_unit_file",
-                        str(unit_path),
-                        f"remove unit file {unit_path}",
-                    ),
-                ])
-                manual_reminders.append(
-                    f"journalctl entries for "
-                    f"{unit_path.name.removesuffix('.service')} remain "
-                    f"on disk. Run `journalctl --user --vacuum-time=1s "
-                    f"--unit={unit_path.name.removesuffix('.service')}` "
-                    f"if you want them removed."
-                )
-            if owned_units:
-                service_actions.append(ServiceAction(
-                    "daemon_reload",
-                    "",
-                    "run `systemctl --user daemon-reload`",
-                ))
-            elif candidates:
-                # Units exist but none belong to this root: say so
-                # loudly (never silent) -- an operator-renamed unit
-                # outside the scan glob would otherwise keep running
-                # against a deleted index.
-                manual_reminders.append(
-                    "no multi-bridge unit owned by this root was "
-                    "found; scanned "
-                    + ", ".join(c.name for c in candidates)
-                    + " under " + str(unit_dir) + " and excluded: "
-                    + "; ".join(excluded)
-                    + ". If this root's bridge runs under another "
-                    "unit name, stop and remove it by hand."
-                )
-            else:
-                manual_reminders.append(
-                    f"no slack-bridge-*.service unit files found "
-                    f"under {unit_dir}; if this root's bridge runs "
-                    f"under a custom unit name, stop and remove it by "
-                    f"hand."
-                )
+
+    # The team's Remote Control server (ADR 0014). Ownership is by
+    # content -- the unit's WorkingDirectory is this team root -- so a
+    # same-named unit serving another root is never touched.
+    rc_units = owned_units(team_dir, default_unit_dir(home))
+    inside = os.environ.get(INSIDE_ENV)
+    if inside and inside in {u.name for u in rc_units}:
+        # A phone session runs inside the unit: the blocking stop would
+        # kill this very process before disable/remove ever ran, leaving
+        # the unit enabled and back at the next boot.
+        raise ValueError(
+            f"this session runs under {inside}, which dismissing "
+            f"{team!r} would stop halfway through. Run dismiss from a "
+            f"terminal instead."
+        )
+    for unit_path in rc_units:
+        service_actions.extend([
+            ServiceAction(
+                "stop_disable_unit",
+                unit_path.name,
+                f"stop & disable {unit_path.name} (Remote Control server)",
+            ),
+            ServiceAction(
+                "remove_unit_file",
+                str(unit_path),
+                f"remove unit file {unit_path}",
+            ),
+        ])
+    # The team's drive timer (ADR 0014), owned the same way: the service's
+    # WorkingDirectory is this team root, and its timer goes with it.
+    # Timer first, so it cannot start a drive while the service is removed.
+    from . import drive_timer
+    drive_units = drive_timer.owned_units(team_dir, default_unit_dir(home))
+    inside = os.environ.get(drive_timer.INSIDE_ENV)
+    if inside and inside in {u.name for u in drive_units}:
+        # A drive session runs inside the service: stopping it would kill
+        # this very process halfway, as for the Remote Control unit.
+        raise ValueError(
+            f"this session runs under {inside}, which dismissing "
+            f"{team!r} would stop halfway through. Run dismiss from a "
+            f"terminal instead."
+        )
+    for unit_path in drive_units:
+        service_actions.extend([
+            ServiceAction(
+                "stop_disable_unit",
+                unit_path.name,
+                f"stop & disable {unit_path.name} (drive timer)",
+            ),
+            ServiceAction(
+                "remove_unit_file",
+                str(unit_path),
+                f"remove unit file {unit_path}",
+            ),
+        ])
+    if rc_units or drive_units:
+        # One reload, after every unit file is gone.
+        service_actions.append(ServiceAction(
+            "daemon_reload",
+            "",
+            "run `systemctl --user daemon-reload`",
+        ))
 
     # The global/XDG journal root is shared across teams -- never
     # auto-delete it on a team dismissal; remind so the operator can
@@ -706,7 +781,7 @@ def build_persona_plan(
     """Build a dismissal plan for one persona inside a team.
 
     Refuses (ValueError) when the persona is the team's only persona, or
-    when the persona is the team's bridge ``default_persona`` -- in both
+    when it is the team's ``default_persona`` in personas.yaml -- in both
     cases the user must take an explicit prior step.
     """
     team = team.strip()
@@ -723,10 +798,11 @@ def build_persona_plan(
         raise ValueError(f"team {team!r} not found under {teams_root}")
 
     persona_dir = team_dir / "personas" / persona
-    if not (persona_dir / "prompt.md").exists():
+    if persona_file(team_dir, persona) is None:
         raise ValueError(
-            f"persona {persona!r} not found in team {team!r} "
-            f"(expected {persona_dir}/prompt.md)"
+            f"persona {persona!r} not found in team {team!r} (expected "
+            f"{team_dir / '.claude' / 'agents' / persona}.md or "
+            f"{persona_dir}/prompt.md)"
         )
 
     rest = [p for p in list_personas_in_team(team_dir) if p != persona]
@@ -737,16 +813,7 @@ def build_persona_plan(
             f"to remove the whole team, or add another persona first."
         )
 
-    fragment_path = team_dir / "configs" / "slack-bridge.yaml"
-    default = _read_default_persona(fragment_path)
-    if default == persona:
-        raise ValueError(
-            f"persona {persona!r} is team {team!r}'s default_persona "
-            f"in {fragment_path}. Pick a new default first (edit that "
-            f"file), then re-run dismiss."
-        )
-
-    # Same refusal for the JOURNAL default: personas.yaml's top-level
+    # The journal default: personas.yaml's top-level
     # ``default_persona`` is what ``journal new`` falls back to when
     # --persona is omitted (and what hand-started sessions bootstrap
     # as). Dismissing it would leave both pointing at a ghost.
@@ -759,15 +826,36 @@ def build_persona_plan(
             f"that file), then re-run dismiss."
         )
 
-    removals: list[FileRemoval] = [
-        FileRemoval(persona_dir, "persona prompt directory"),
-    ]
-    mem_dir = team_dir / "memories" / persona
-    if mem_dir.exists():
-        removals.append(FileRemoval(
-            mem_dir,
-            "persona memory store (archive, journal, briefing, cache)",
-        ))
+    # Everything the persona owns in the team, where it exists: its agent
+    # file and notebooks (ADR 0014), and the prompt folder and memory
+    # store (``memories/<Name>/``) a team made before 0.7 may still have.
+    # Each must be the team's own path, reached without a symlink: a link
+    # out of the team would make the removal reach another tree (or, for a
+    # folder, fail half-way), and a linked folder on the way could point
+    # it at another persona's files inside the team, so the whole plan is
+    # refused instead.
+    candidates = (
+        (team_dir / ".claude" / "agents" / f"{persona}.md",
+         "persona agent file"),
+        (team_dir / ".claude" / "agent-memory" / persona,
+         "persona notebook (agent memory, committed with the team)"),
+        (team_dir / ".claude" / "agent-memory-local" / persona,
+         "persona notebook kept on this machine only (memory: local)"),
+        (persona_dir, "persona prompt directory"),
+        (team_dir / "memories" / persona,
+         "persona memory store from before 0.7 (memories/<Name>/)"),
+    )
+    removals: list[FileRemoval] = []
+    for path, description in candidates:
+        if not (path.exists() or path.is_symlink()):
+            continue
+        if not _plainly_inside(path, team_dir):
+            raise ValueError(
+                f"{path} is a symlink, sits under one, or leads outside "
+                f"team {team!r}, so dismiss will not remove it. Remove or "
+                f"replace the link by hand, then re-run dismiss."
+            )
+        removals.append(FileRemoval(path, description))
 
     edits: tuple[FileEdit, ...] = ()
     # personas.yaml is guaranteed to exist (validated above).
@@ -785,19 +873,6 @@ def build_persona_plan(
         ),)
 
     manual_reminders: list[str] = []
-    # Dangling compile_personas mapping (direct name or alias) would
-    # make the next workflow scaffold's preflight fail -- choosing the
-    # replacement is a human call, so remind rather than auto-edit.
-    alias_names = [persona] + _read_persona_aliases(yaml_text, persona)
-    workflow_path = team_dir / "configs" / "workflow.yaml"
-    wf_hits = _workflow_yaml_mentions(workflow_path, alias_names)
-    if wf_hits:
-        hit_list = ", ".join(wf_hits)
-        manual_reminders.append(
-            f"configs/workflow.yaml's compile_personas references "
-            f"{hit_list} -- repoint those roles or the next workflow "
-            f"scaffold preflight will fail."
-        )
     # Active journal tasks assigned to the persona become zombies (the
     # done-gate still stamps the dead name; its memory store is gone).
     # The journal layer owns its state machine -- remind, never edit.
@@ -809,6 +884,9 @@ def build_persona_plan(
             f"{task_list}. Reassign or finish them first (the journal "
             f"CLI owns that state; dismiss will not touch it)."
         )
+    notebook_note = _auto_memory_reminder(team_dir, persona)
+    if notebook_note:
+        manual_reminders.append(notebook_note)
     # Prose mentions (roster, knowledge) are curation, not teardown --
     # remind only when the team actually keeps such docs.
     if (team_dir / "charter" / "roster.md").exists() or (
@@ -919,14 +997,12 @@ def execute_plan(
     for action in plan.service_actions:
         try:
             if action.kind == "stop_disable_unit":
-                # Blocking stop: we're about to delete the unit's
-                # state_dir + env file, and a racing bridge process can
-                # still hold open handles on them. systemd's drain
-                # budget (TimeoutStopSec=120 in the gen-service
-                # template) bounds how long this can take. The
-                # `dismiss-from-inside-the-bridge` deadlock scenario
-                # isn't realistic for this command -- type-the-team-
-                # name confirmation is interactive, not Slack-DM-able.
+                # Blocking stop: we're about to delete the team folder
+                # the unit runs in, and a racing process can still hold
+                # open handles there. The unit's stop budget bounds how
+                # long this can take. A session running inside the unit
+                # is refused at plan time (INSIDE_ENV), so this never
+                # stops its own caller.
                 run_subprocess(
                     [
                         "systemctl", "--user",
@@ -965,7 +1041,7 @@ def execute_plan(
             continue
         # Atomic write: tmp + os.replace. A SIGKILL between the write
         # and the replace leaves the original file untouched, so a
-        # half-applied dismiss can't corrupt the multi-bridge index.
+        # half-applied dismiss can't corrupt personas.yaml.
         # If os.replace fails (permissions, cross-device, etc.) we
         # must remove the orphan tmp so a retry isn't blocked by
         # leftover state.
@@ -1039,7 +1115,7 @@ def _pick_target(
     out("What would you like to dismiss? "
         "(type 'q' to abort at any prompt)")
     out("  1) An entire team "
-        "(removes all personas, configs, memory, bridge lane)")
+        "(removes all personas, configs, memory, its units)")
     out("  2) A single persona "
         "(keeps the team and other personas)")
     while True:
@@ -1139,9 +1215,8 @@ def main(argv: list[str] | None = None) -> int:
         prog="tigerharness dismiss",
         description=(
             "Interactively dismiss (destroy) a team or persona. "
-            "DESTRUCTIVE: removes files, edits configs, and (for the "
-            "last team in a multi-team setup) stops the slack-bridge-"
-            "multi systemd user unit."
+            "DESTRUCTIVE: removes files, edits configs, and stops and "
+            "removes the team's Remote Control and drive-timer units."
         ),
     )
     parser.add_argument(

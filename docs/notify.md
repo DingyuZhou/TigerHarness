@@ -1,0 +1,103 @@
+# notify: send to Slack
+
+## At a glance
+- **What:** the one Slack feature tigerharness keeps. A persona, a drive
+  or an outside service sends a DM, a channel message or a file. Nothing
+  listens for replies.
+- **When you need it:** setting up a team's bot token, sending from a
+  skill or a service, or working out why a message never arrived.
+- **Must-not-miss:** notify needs only `SLACK_BOT_TOKEN` and a user id,
+  read from the team's `configs/.env`. The inbound Slack bridge was retired
+  in 0.7 ([ADR 0014](adr/0014-slim-harness-for-a-strong-model.md)); a
+  0.6.x team removes it with [migrating-to-0.7.md](migrating-to-0.7.md).
+  Phone sessions use [Remote Control](remote-control.md).
+
+## Send
+
+```bash
+# Text DM to the team's user
+tigerharness notify text "Build finished"
+
+# Reply in a thread, or post to a channel instead of the DM
+tigerharness notify text "Done" --thread 1234.5678
+tigerharness notify text "Deploy at 5" --channel C0123456789
+
+# File upload with a caption
+tigerharness notify file --file /tmp/chart.png --comment "Results"
+```
+
+`python -m tigerharness.slack_bridge.notify text|file` takes the same
+arguments. Skills use `tigerharness notify`, because a drive the drive
+timer starts has `tigerharness` on its `PATH` while a bare `python` there
+may not have this package. External services (systemd units, crons) that
+already call the module form keep working; the module path is why the
+package is still named `slack_bridge`.
+
+`--task <id>` threads the message into the task's recorded origin, read
+from the `deferred_origin.json` sidecar only the retired `journal
+materialize` wrote, so it serves tasks made before the upgrade. Without
+one it logs a warning and sends the plain DM. `--thread` and `--channel`
+always win.
+
+Exit codes: **0** sent, **1** Slack refused the send or the network
+failed (the log line says why), **2** no token or no user id was found.
+
+From Python, `SlackNotifier.try_load()` returns a notifier (or `None` when
+creds are incomplete) with `dm_text`, `post_text` (returns the message
+`ts`) and `dm_file`.
+
+## Configure
+
+The Slack app needs a bot user with three scopes: `chat:write`,
+`im:write` and `files:write`. No Socket Mode, no app-level token. Install
+it to the workspace and copy the Bot User OAuth Token (`xoxb-`).
+
+`tigerharness init` writes the template into `configs/.env` (skip it with
+`--no-slack`):
+
+| Key | Purpose |
+|---|---|
+| `SLACK_BOT_TOKEN` | the bot token notify posts with |
+| `SLACK_ALLOWED_USER_IDS` | comma-separated Slack user ids; the first is the DM target |
+| `SLACK_CEO_USER_ID` | optional; overrides the DM target, the lane file below included |
+| `ALLOWED_SLACK_USER_IDS` | legacy spelling, read after `SLACK_ALLOWED_USER_IDS` |
+| `SSL_CERT_FILE` | optional CA bundle for hosts that need one |
+
+**Where the file comes from.** Notify parses the first file that exists
+of `$TIGERHARNESS_SLACK_ENV`, `./.env`, `./configs/.env` and a `.env`
+inside the installed `tigerharness` package, and stops there: later files are never merged
+in. Run it from the team root, or set `TIGERHARNESS_SLACK_ENV` to the
+team's `configs/.env` (that one variable cannot come from the file). A
+value in the process environment beats the file. Notify reads the file
+into a dict and never writes to `os.environ`, so a send does not leak the
+team's other secrets into child processes.
+
+**Deprecated lane file.** While `configs/slack-bridge.yaml` (the retired
+bridge's lane file, relative to where notify runs) lists `allowed_user_ids`
+and pyyaml is installed, its first entry is the DM target, ahead of
+`SLACK_ALLOWED_USER_IDS`, as it was under the bridge; only
+`SLACK_CEO_USER_ID` beats it. Each send that uses it logs at INFO that it
+is deprecated. A bare install (no pyyaml) skips the file, logging that at
+DEBUG. Make the id the first entry of `SLACK_ALLOWED_USER_IDS` and delete
+the file.
+
+**TLS trust** goes `SSL_CERT_FILE`, then `certifi` if it is installed,
+then the interpreter default. A bundle that is missing or unreadable logs
+a WARNING and falls through to the next rung, so a send can succeed on a
+trust store you did not intend. Read the log, not only the exit code.
+
+Notify uses only the standard library (`urllib`). It needs no extra;
+pyyaml is used only to read the deprecated lane file above.
+
+## When nothing arrives
+
+- Run `tigerharness notify text "check"` from the team root and read the
+  exit code and the log line.
+- Every send records its result in `.notify_health.json` in the
+  journal root (the team's `journal/` when notify runs there).
+  `tigerharness drive-timer status` prints `notify_failures:` and
+  `notify_last_error:` while sends are failing, and nothing once one
+  succeeds.
+- A 2 with a token in `configs/.env` usually means notify ran from another
+  directory and found a different file (or none). Set
+  `TIGERHARNESS_SLACK_ENV`.

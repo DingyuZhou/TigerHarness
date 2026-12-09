@@ -25,16 +25,13 @@ from tigerharness.dismiss import (
     ServiceAction,
     _format_path,
     _has_persona_entry,
-    _is_safe_state_dir,
     _maybe_abort,
     _pick_target,
     _prompt_yes_no,
     _read_default_persona,
     _read_env_files_from_unit,
-    _read_persona_aliases,
     _read_lanes_from_index,
     _read_state_dir,
-    _remove_lane_from_index,
     _remove_persona_entry_from_yaml,
     _unquote,
     build_persona_plan,
@@ -64,6 +61,8 @@ def _make_team(
     *,
     with_slack_env: bool = False,
     with_fragment: str | None = None,  # "default_persona" or "legacy" or None
+    # (the fragment is the retired bridge's configs/slack-bridge.yaml,
+    # left by an older init; dismiss only reports it)
     fragment_state_dir: str | None = None,
     default_persona_value: str | None = None,
 ) -> Path:
@@ -74,12 +73,10 @@ def _make_team(
     """
     team_dir = teams_root / team
     (team_dir / "configs").mkdir(parents=True)
-    yaml_text = "personas_dir: ../personas\n\npersonas:\n"
+    yaml_text = "personas:\n"
     for p in personas:
         yaml_text += (
             f"  - name: {p}\n"
-            f"    cwd: ..\n"
-            f"    prompt_file: {p}/prompt\n"
             f'    description: "{p}"\n'
         )
     (team_dir / "configs" / "personas.yaml").write_text(yaml_text)
@@ -194,39 +191,6 @@ class TestReadLanesFromIndex:
         assert _read_lanes_from_index(index) == ["shohoku", "tigers"]
 
 
-class TestRemoveLaneFromIndex:
-    def test_removes_named_lane_preserves_rest(self) -> None:
-        text = "lanes:\n  - shohoku\n  - tigers\n  - bulls\n"
-        out = _remove_lane_from_index(text, "tigers")
-        assert out == "lanes:\n  - shohoku\n  - bulls\n"
-
-    def test_idempotent_when_lane_absent(self) -> None:
-        text = "lanes:\n  - shohoku\n"
-        assert _remove_lane_from_index(text, "tigers") == text
-
-    def test_does_not_touch_bullets_outside_lanes(self) -> None:
-        text = (
-            "lanes:\n"
-            "  - shohoku\n"
-            "other:\n"
-            "  - tigers\n"  # NOT a lane: must not be removed
-        )
-        out = _remove_lane_from_index(text, "tigers")
-        assert "other:\n  - tigers\n" in out
-
-    def test_preserves_comments_in_lanes_block(self) -> None:
-        text = (
-            "lanes:\n"
-            "  # comment about shohoku\n"
-            "  - shohoku\n"
-            "  - tigers\n"
-        )
-        out = _remove_lane_from_index(text, "shohoku")
-        assert "# comment about shohoku" in out
-        assert "  - shohoku\n" not in out
-        assert "  - tigers\n" in out
-
-
 class TestReadDefaultPersona:
     def test_returns_none_when_file_missing(self, tmp_path: Path) -> None:
         assert _read_default_persona(tmp_path / "nope.yaml") is None
@@ -236,10 +200,14 @@ class TestReadDefaultPersona:
         frag.write_text("default_persona: ayako\nallowed_user_ids: []\n")
         assert _read_default_persona(frag) == "ayako"
 
-    def test_reads_legacy_persona_field(self, tmp_path: Path) -> None:
+    def test_legacy_fragment_persona_field_is_not_read(
+        self, tmp_path: Path,
+    ) -> None:
+        """``persona:`` was the bridge fragment's old spelling; personas.yaml
+        never had it, and the fragment refusal went with the bridge."""
         frag = tmp_path / "frag.yaml"
         frag.write_text("# legacy fragment\npersona: ayako\n")
-        assert _read_default_persona(frag) == "ayako"
+        assert _read_default_persona(frag) is None
 
     def test_returns_none_when_field_absent(self, tmp_path: Path) -> None:
         frag = tmp_path / "frag.yaml"
@@ -344,432 +312,126 @@ class TestBuildTeamPlan:
         # Slack reminder is present (env file existed)
         assert any("api.slack.com" in r for r in plan.manual_reminders)
 
-    def test_multi_team_with_remaining_lanes_edits_index(
+    # -- the retired Slack bridge: detected and named, never torn down --
+
+    @staticmethod
+    def _unit(home: Path, name: str, env_file: Path) -> Path:
+        unit_dir = home / ".config" / "systemd" / "user"
+        unit_dir.mkdir(parents=True, exist_ok=True)
+        unit = unit_dir / name
+        unit.write_text(f"[Service]\nEnvironmentFile={env_file}\n")
+        return unit
+
+    @staticmethod
+    def _bridge_reminder(plan) -> str:
+        hits = [r for r in plan.manual_reminders
+                if "retired Slack bridge" in r]
+        assert len(hits) <= 1
+        return hits[0] if hits else ""
+
+    def test_bridge_files_are_reported_not_touched(
         self, tmp_path: Path
     ) -> None:
+        """A lane in the index, the lane's state dir and the root's env
+        file are named in one reminder; none is edited or removed, and
+        nothing but the team folder goes."""
+        state = tmp_path / "state" / "shohoku"
         _make_team(
             tmp_path, "shohoku", ["ayako"],
             with_slack_env=True, with_fragment="default_persona",
-            fragment_state_dir=str(tmp_path / "state" / "shohoku"),
+            fragment_state_dir=str(state),
         )
-        _make_team(
-            tmp_path, "tigers", ["sai"],
-            with_slack_env=True, with_fragment="default_persona",
-        )
-        (tmp_path / "state" / "shohoku").mkdir(parents=True)
-        (tmp_path / "state" / "shohoku" / "threads.json").write_text("{}")
-        _write_index(tmp_path, ["shohoku", "tigers"])
+        _make_team(tmp_path, "tigers", ["sai"], with_slack_env=True)
+        state.mkdir(parents=True)
+        index = _write_index(tmp_path, ["shohoku", "tigers"])
+        (tmp_path / "multi-bridge.env").write_text("X=1\n")
 
         plan = build_team_plan(
-            team="shohoku", teams_root=tmp_path,
-            home=tmp_path / "home",
+            team="shohoku", teams_root=tmp_path, home=tmp_path / "home",
         )
-        # Index gets EDITED, not removed (other lanes remain)
-        assert len(plan.edits) == 1
-        assert plan.edits[0].path.name == "slack-bridge.yaml"
-        assert "tigers" in plan.edits[0].new_content
-        assert "shohoku" not in plan.edits[0].new_content
-        # State dir is in removals
-        rm_paths = [r.path for r in plan.removals]
-        assert (tmp_path / "state" / "shohoku") in rm_paths
-        # No service actions (other lanes still need the bridge)
-        assert plan.service_actions == ()
-
-    def test_multi_team_last_team_full_teardown(self, tmp_path: Path) -> None:
-        home = tmp_path / "home"
-        unit_dir = home / ".config" / "systemd" / "user"
-        unit_dir.mkdir(parents=True)
-        # Realistic gen-service output: the unit references this
-        # root's env file -- under content-based discovery, that
-        # reference is what makes it THIS root's unit.
-        (unit_dir / "slack-bridge-multi.service").write_text(
-            f"[Unit]\n[Service]\n"
-            f"EnvironmentFile={tmp_path}/multi-bridge.env\n"
-        )
-        _make_team(
-            tmp_path, "shohoku", ["ayako"],
-            with_slack_env=True, with_fragment="default_persona",
-        )
-        _write_index(tmp_path, ["shohoku"])
-        (tmp_path / "multi-bridge.env").write_text(
-            "TIGERHARNESS_BRIDGES_CONFIG=...\n"
-        )
-
-        plan = build_team_plan(
-            team="shohoku", teams_root=tmp_path, home=home,
-        )
-        rm_paths = [r.path for r in plan.removals]
-        # Index and env file are removed (not edited)
+        assert [r.path for r in plan.removals] == [
+            (tmp_path / "shohoku").resolve()]
         assert plan.edits == ()
-        assert tmp_path / "slack-bridge.yaml" in [p.resolve() for p in rm_paths]
-        assert tmp_path / "multi-bridge.env" in rm_paths
-        # Systemd teardown actions are present in stable order:
-        # stop_disable_unit -> remove_unit_file -> daemon_reload
-        kinds = [s.kind for s in plan.service_actions]
-        assert kinds == [
-            "stop_disable_unit", "remove_unit_file", "daemon_reload",
-        ]
-        # Journalctl reminder is added
-        assert any("journalctl" in r for r in plan.manual_reminders)
-
-    def test_last_team_never_touches_another_roots_bridge(
-        self, tmp_path: Path
-    ) -> None:
-        """The 2026-06-12 incident, as a regression test: dismissing
-        the last lane of root B must not name, stop, or delete
-        anything belonging to root A -- and the refusal is loud."""
-        home = tmp_path / "home"
-        unit_dir = home / ".config" / "systemd" / "user"
-        unit_dir.mkdir(parents=True)
-        root_a = tmp_path / "teams"
-        root_a.mkdir()
-        (root_a / "multi-bridge.env").write_text(
-            f"TIGERHARNESS_BRIDGES_CONFIG={root_a}/slack-bridge.yaml\n"
-        )
-        # The legacy global unit name, owned by root A.
-        (unit_dir / "slack-bridge-multi.service").write_text(
-            f"[Service]\nEnvironmentFile={root_a}/multi-bridge.env\n"
-        )
-        root_b = tmp_path / "my-teams"
-        root_b.mkdir()
-        _make_team(
-            root_b, "inkstone", ["scribe"],
-            with_slack_env=True, with_fragment="default_persona",
-        )
-        _write_index(root_b, ["inkstone"])
-
-        plan = build_team_plan(
-            team="inkstone", teams_root=root_b, home=home,
-        )
-        rm_paths = [r.path.resolve() for r in plan.removals]
-        # Root A's env file survives; root A's unit is untouched.
-        assert (root_a / "multi-bridge.env").resolve() not in rm_paths
         assert plan.service_actions == ()
-        # The refusal is loud and names what was scanned + excluded.
-        joined = "\n".join(plan.manual_reminders)
-        assert "slack-bridge-multi.service" in joined
-        assert str(root_b) in joined
-        # Root B's own index still gets cleaned up.
-        assert (root_b / "slack-bridge.yaml").resolve() in rm_paths
+        reminder = self._bridge_reminder(plan)
+        assert f"{index.resolve()} still lists lane 'shohoku'" in reminder
+        assert f"its state for this team at {state}" in reminder
+        assert f"{(tmp_path / 'multi-bridge.env').resolve()}" in reminder
+        assert "docs/migrating-to-0.7.md" in reminder
+        assert "dismiss no longer tears it down" in reminder
 
-    def test_last_team_matches_per_root_unit_and_spares_others(
+    def test_last_lane_keeps_the_index(self, tmp_path: Path) -> None:
+        _make_team(tmp_path, "shohoku", ["ayako"], with_slack_env=True)
+        index = _write_index(tmp_path, ["shohoku"])
+        plan = build_team_plan(
+            team="shohoku", teams_root=tmp_path, home=tmp_path / "home",
+        )
+        assert index.resolve() not in [r.path.resolve() for r in plan.removals]
+        assert "still lists lane 'shohoku'" in self._bridge_reminder(plan)
+
+    def test_root_units_are_reported_never_stopped(
         self, tmp_path: Path
     ) -> None:
-        """Two roots, two per-root units: dismissal tears down only
-        the operated root's unit; ownership via env-file location."""
+        """Every scheme the bridge's units used is found by CONTENT; none
+        is stopped, disabled or removed. Another root's unit and the
+        single-tenant unit are not even named (the 2026-06-12 class)."""
         home = tmp_path / "home"
-        unit_dir = home / ".config" / "systemd" / "user"
-        unit_dir.mkdir(parents=True)
-        root_a = tmp_path / "teams"
-        root_a.mkdir()
-        (root_a / "multi-bridge.env").write_text(
-            "TIGERHARNESS_BRIDGES_CONFIG=x\n"
-        )
-        (unit_dir / "slack-bridge-multi-teams-abc123.service").write_text(
-            f"[Service]\nEnvironmentFile={root_a}/multi-bridge.env\n"
-        )
-        root_b = tmp_path / "my-teams"
-        root_b.mkdir()
-        _make_team(
-            root_b, "inkstone", ["scribe"],
-            with_slack_env=True, with_fragment="default_persona",
-        )
-        _write_index(root_b, ["inkstone"])
-        (root_b / "multi-bridge.env").write_text(
-            "TIGERHARNESS_BRIDGES_CONFIG=y\n"
-        )
-        (unit_dir / "slack-bridge-multi-my-teams-def456.service").write_text(
-            f"[Service]\nEnvironmentFile={root_b}/multi-bridge.env\n"
-        )
-
-        plan = build_team_plan(
-            team="inkstone", teams_root=root_b, home=home,
-        )
-        rm_paths = [r.path.resolve() for r in plan.removals]
-        assert (root_b / "multi-bridge.env").resolve() in rm_paths
-        assert (root_a / "multi-bridge.env").resolve() not in rm_paths
-        targets = [s.target for s in plan.service_actions]
-        assert "slack-bridge-multi-my-teams-def456.service" in targets
-        assert not any("teams-abc123" in t for t in targets)
-        unit_removals = [
-            s.target for s in plan.service_actions
-            if s.kind == "remove_unit_file"
+        root = tmp_path / "teams"
+        root.mkdir()
+        other = tmp_path / "my-teams"
+        other.mkdir()
+        _make_team(root, "shohoku", ["ayako"], with_slack_env=True)
+        mine = [
+            self._unit(home, "slack-bridge-multi.service",
+                       root / "multi-bridge.env"),
+            self._unit(home, "slack-bridge-multi-teams-abc.service",
+                       root / "multi-bridge.env"),
+            self._unit(home, "slack-bridge-teams-def.service",
+                       root / "custom.env"),
         ]
-        assert unit_removals == [
-            str(unit_dir / "slack-bridge-multi-my-teams-def456.service")
-        ]
+        theirs = self._unit(home, "slack-bridge-my-teams-123.service",
+                            other / "multi-bridge.env")
+        single = self._unit(home, "slack-bridge.service",
+                            root / "multi-bridge.env")
 
-    def test_last_team_discovers_new_scheme_unit(
+        plan = build_team_plan(team="shohoku", teams_root=root, home=home)
+        assert not [a for a in plan.service_actions
+                    if "slack-bridge" in a.target]
+        reminder = self._bridge_reminder(plan)
+        for unit in mine:
+            assert f"unit {unit.name}" in reminder
+            assert unit.exists()
+        assert theirs.name not in reminder
+        assert f"unit {single.name}" not in reminder
+
+    def test_unit_owned_through_its_bridges_config(
         self, tmp_path: Path
     ) -> None:
-        """After the `multi-` rename, a current-scheme
-        slack-bridge-<root>-<hash>.service owned by this root is still
-        found by the broadened glob and torn down by content."""
+        """An env file parked outside the root still ties its unit to the
+        root when the bridges-config it names lives inside."""
         home = tmp_path / "home"
-        unit_dir = home / ".config" / "systemd" / "user"
-        unit_dir.mkdir(parents=True)
-        _make_team(
-            tmp_path, "shohoku", ["ayako"],
-            with_slack_env=True, with_fragment="default_persona",
-        )
-        _write_index(tmp_path, ["shohoku"])
-        (tmp_path / "multi-bridge.env").write_text(
-            "TIGERHARNESS_BRIDGES_CONFIG=x\n"
-        )
-        # Current naming scheme: no `multi-` infix.
-        (unit_dir / "slack-bridge-teams-abc123.service").write_text(
-            f"[Service]\nEnvironmentFile={tmp_path}/multi-bridge.env\n"
-        )
+        root = tmp_path / "teams"
+        root.mkdir()
+        _make_team(root, "shohoku", ["ayako"])
+        parked = tmp_path / "parked.env"
+        parked.write_text(
+            f"TIGERHARNESS_BRIDGES_CONFIG={root}/slack-bridge.yaml\n")
+        unit = self._unit(home, "slack-bridge-x-1.service", parked)
+        plan = build_team_plan(team="shohoku", teams_root=root, home=home)
+        assert f"unit {unit.name}" in self._bridge_reminder(plan)
+        assert parked.exists()
 
-        plan = build_team_plan(
-            team="shohoku", teams_root=tmp_path, home=home,
-        )
-        targets = [s.target for s in plan.service_actions]
-        assert "slack-bridge-teams-abc123.service" in targets
-        assert (tmp_path / "multi-bridge.env") in [
-            r.path for r in plan.removals
-        ]
-
-    def test_old_scheme_unit_dismissed_while_foreign_root_spared(
-        self, tmp_path: Path
-    ) -> None:
-        """Backward-compat regression in the 2026-06-12 INCIDENT SHAPE.
-
-        One unit_dir holds two units: an OLD
-        `slack-bridge-multi-<root>-<hash>.service` owned by THIS (operated)
-        root, and a current-scheme unit owned by ANOTHER root. A single
-        plan-build must tear down the owned old-scheme unit AND its in-root
-        env file WHILE leaving the foreign root's unit and env file
-        untouched -- the two directions proven together, since testing them
-        in isolation can both pass while the mixed case regresses.
-        """
+    def test_no_bridge_no_reminder(self, tmp_path: Path) -> None:
         home = tmp_path / "home"
-        unit_dir = home / ".config" / "systemd" / "user"
-        unit_dir.mkdir(parents=True)
-        # Foreign root A -- must be spared entirely. Current scheme name.
-        root_a = tmp_path / "teams"
-        root_a.mkdir()
-        (root_a / "multi-bridge.env").write_text(
-            "TIGERHARNESS_BRIDGES_CONFIG=a\n"
-        )
-        (unit_dir / "slack-bridge-teams-aaa111.service").write_text(
-            f"[Service]\nEnvironmentFile={root_a}/multi-bridge.env\n"
-        )
-        # Operated root B owns a unit under the OLD `multi-` scheme.
-        root_b = tmp_path / "my-teams"
-        root_b.mkdir()
-        _make_team(
-            root_b, "inkstone", ["scribe"],
-            with_slack_env=True, with_fragment="default_persona",
-        )
-        _write_index(root_b, ["inkstone"])
-        (root_b / "multi-bridge.env").write_text(
-            "TIGERHARNESS_BRIDGES_CONFIG=b\n"
-        )
-        (unit_dir / "slack-bridge-multi-my-teams-bbb222.service").write_text(
-            f"[Service]\nEnvironmentFile={root_b}/multi-bridge.env\n"
-        )
-
-        plan = build_team_plan(
-            team="inkstone", teams_root=root_b, home=home,
-        )
-        rm_paths = [r.path.resolve() for r in plan.removals]
-        targets = [s.target for s in plan.service_actions]
-        # Owned OLD-scheme unit + its in-root env file are torn down.
-        assert "slack-bridge-multi-my-teams-bbb222.service" in targets
-        assert (root_b / "multi-bridge.env").resolve() in rm_paths
-        # Foreign root's unit + env file are untouched (the incident).
-        assert not any("teams-aaa111" in t for t in targets)
-        assert (root_a / "multi-bridge.env").resolve() not in rm_paths
-
-    def test_operated_root_named_multi_is_discovered_by_content(
-        self, tmp_path: Path
-    ) -> None:
-        """A root whose basename starts with 'multi' produces a unit named
-        slack-bridge-multi-<root>-<hash>.service -- the same SHAPE as the
-        legacy scheme. dismiss must still tear it down for ITS root by
-        content (it never parses the basename out of the name), and must
-        still spare a foreign root's unit of the same shape."""
-        home = tmp_path / "home"
-        unit_dir = home / ".config" / "systemd" / "user"
-        unit_dir.mkdir(parents=True)
-        # Foreign root, also 'multi'-shaped name -- must be spared.
-        root_a = tmp_path / "multi-teams"
-        root_a.mkdir()
-        (root_a / "multi-bridge.env").write_text(
-            "TIGERHARNESS_BRIDGES_CONFIG=a\n"
-        )
-        (unit_dir / "slack-bridge-multi-teams-aaa111.service").write_text(
-            f"[Service]\nEnvironmentFile={root_a}/multi-bridge.env\n"
-        )
-        # Operated root, ALSO 'multi'-shaped name.
-        root_b = tmp_path / "multi-inkstone"
-        root_b.mkdir()
-        _make_team(
-            root_b, "inkstone", ["scribe"],
-            with_slack_env=True, with_fragment="default_persona",
-        )
-        _write_index(root_b, ["inkstone"])
-        (root_b / "multi-bridge.env").write_text(
-            "TIGERHARNESS_BRIDGES_CONFIG=b\n"
-        )
-        (unit_dir / "slack-bridge-multi-inkstone-bbb222.service").write_text(
-            f"[Service]\nEnvironmentFile={root_b}/multi-bridge.env\n"
-        )
-
-        plan = build_team_plan(
-            team="inkstone", teams_root=root_b, home=home,
-        )
-        rm_paths = [r.path.resolve() for r in plan.removals]
-        targets = [s.target for s in plan.service_actions]
-        assert "slack-bridge-multi-inkstone-bbb222.service" in targets
-        assert (root_b / "multi-bridge.env").resolve() in rm_paths
-        assert not any("multi-teams-aaa111" in t for t in targets)
-        assert (root_a / "multi-bridge.env").resolve() not in rm_paths
-
-    def test_single_tenant_unit_not_swept_by_broadened_glob(
-        self, tmp_path: Path
-    ) -> None:
-        """The broadened `slack-bridge-*.service` glob must NOT match the
-        legacy single-tenant `slack-bridge.service` (no trailing `-`), even
-        when its env resolves inside the operated root -- it predates the
-        multi-team layout and stays untouched (audit T9)."""
-        home = tmp_path / "home"
-        unit_dir = home / ".config" / "systemd" / "user"
-        unit_dir.mkdir(parents=True)
-        _make_team(
-            tmp_path, "shohoku", ["ayako"],
-            with_slack_env=True, with_fragment="default_persona",
-        )
-        _write_index(tmp_path, ["shohoku"])
-        (tmp_path / "multi-bridge.env").write_text(
-            "TIGERHARNESS_BRIDGES_CONFIG=x\n"
-        )
-        # Single-tenant unit whose env points inside this root.
-        (unit_dir / "slack-bridge.service").write_text(
-            f"[Service]\nEnvironmentFile={tmp_path}/multi-bridge.env\n"
-        )
-
-        plan = build_team_plan(
-            team="shohoku", teams_root=tmp_path, home=home,
-        )
-        # Not discovered, not torn down, not named anywhere as a target.
-        assert plan.service_actions == ()
-        assert not any(
-            "slack-bridge.service" in s.target for s in plan.service_actions
-        )
-        # And the operator is told plainly that nothing matched.
-        assert any(
-            "no slack-bridge-*.service unit files found" in r
-            for r in plan.manual_reminders
-        )
-
-    def test_owned_unit_with_outside_env_file_is_not_cross_deleted(
-        self, tmp_path: Path
-    ) -> None:
-        """A unit owned via its bridges-config (env file parked outside
-        the root) is stopped, but the outside env file is never
-        deleted -- manual reminder instead."""
-        home = tmp_path / "home"
-        unit_dir = home / ".config" / "systemd" / "user"
-        unit_dir.mkdir(parents=True)
-        root_b = tmp_path / "my-teams"
-        root_b.mkdir()
-        _make_team(
-            root_b, "inkstone", ["scribe"],
-            with_slack_env=True, with_fragment="default_persona",
-        )
-        _write_index(root_b, ["inkstone"])
-        outside_env = tmp_path / "elsewhere.env"
-        outside_env.write_text(
-            f"TIGERHARNESS_BRIDGES_CONFIG={root_b}/slack-bridge.yaml\n"
-        )
-        (unit_dir / "slack-bridge-multi-custom.service").write_text(
-            f"[Service]\nEnvironmentFile={outside_env}\n"
-        )
-
-        plan = build_team_plan(
-            team="inkstone", teams_root=root_b, home=home,
-        )
-        rm_paths = [r.path.resolve() for r in plan.removals]
-        assert outside_env.resolve() not in rm_paths
-        targets = [s.target for s in plan.service_actions]
-        assert "slack-bridge-multi-custom.service" in targets
-        assert any(str(outside_env) in r for r in plan.manual_reminders)
-
-    def test_owned_unit_with_missing_env_file_skips_removal(
-        self, tmp_path: Path
-    ) -> None:
-        """A unit owned via bridges-config whose env path no longer
-        exists: unit is torn down, nothing scheduled for the dead
-        path."""
-        home = tmp_path / "home"
-        unit_dir = home / ".config" / "systemd" / "user"
-        unit_dir.mkdir(parents=True)
-        root_b = tmp_path / "my-teams"
-        root_b.mkdir()
-        _make_team(
-            root_b, "inkstone", ["scribe"],
-            with_slack_env=True, with_fragment="default_persona",
-        )
-        _write_index(root_b, ["inkstone"])
-        gone_env = root_b / "multi-bridge.env"  # never created
-        (unit_dir / "slack-bridge-multi-x.service").write_text(
-            f"[Service]\nEnvironmentFile={gone_env}\n"
-        )
-        plan = build_team_plan(
-            team="inkstone", teams_root=root_b, home=home,
-        )
-        rm_paths = [r.path.resolve() for r in plan.removals]
-        assert gone_env.resolve() not in rm_paths
-        assert "slack-bridge-multi-x.service" in [
-            s.target for s in plan.service_actions
-        ]
-
-    def test_last_team_no_candidate_units_is_loud(
-        self, tmp_path: Path
-    ) -> None:
-        """Zero unit files at all: the canonical env file is still
-        cleaned and the operator is told nothing was found."""
-        home = tmp_path / "home"
-        home.mkdir()
-        _make_team(
-            tmp_path, "shohoku", ["ayako"],
-            with_slack_env=True, with_fragment="default_persona",
-        )
-        _write_index(tmp_path, ["shohoku"])
-        (tmp_path / "multi-bridge.env").write_text(
-            "TIGERHARNESS_BRIDGES_CONFIG=x\n"
-        )
-
-        plan = build_team_plan(
-            team="shohoku", teams_root=tmp_path, home=home,
-        )
-        rm_paths = [r.path for r in plan.removals]
-        assert tmp_path / "multi-bridge.env" in rm_paths
-        assert plan.service_actions == ()
-        assert any(
-            "no slack-bridge-*.service unit files found" in r
-            for r in plan.manual_reminders
-        )
-
-    def test_multi_team_last_team_without_unit_skips_service_actions(
-        self, tmp_path: Path
-    ) -> None:
-        home = tmp_path / "home"
-        home.mkdir()
-        _make_team(
-            tmp_path, "shohoku", ["ayako"],
-            with_slack_env=True, with_fragment="default_persona",
-        )
-        _write_index(tmp_path, ["shohoku"])
-
-        plan = build_team_plan(
-            team="shohoku", teams_root=tmp_path, home=home,
-        )
-        assert plan.service_actions == ()
-        # No journalctl reminder when there was no unit to stop
-        assert not any("journalctl" in r for r in plan.manual_reminders)
+        _make_team(tmp_path, "shohoku", ["ayako"], with_slack_env=True)
+        # A state_dir that does not exist is nothing to report.
+        _make_team(tmp_path, "tigers", ["sai"],
+                   with_fragment="default_persona",
+                   fragment_state_dir=str(tmp_path / "gone"))
+        plan = build_team_plan(team="shohoku", teams_root=tmp_path, home=home)
+        assert self._bridge_reminder(plan) == ""
+        plan = build_team_plan(team="tigers", teams_root=tmp_path, home=home)
+        assert self._bridge_reminder(plan) == ""
 
     def test_team_without_slack_skips_slack_reminder(
         self, tmp_path: Path
@@ -784,8 +446,8 @@ class TestBuildTeamPlan:
         self, tmp_path: Path
     ) -> None:
         # An index file can exist (created by a sibling team) yet not
-        # reference this team -- in which case dismissing this team must
-        # neither edit the index nor remove it.
+        # reference this team -- in which case dismissing this team
+        # neither edits nor removes it, nor names a lane for it.
         _make_team(tmp_path, "shohoku", ["ayako"], with_slack_env=True)
         _make_team(tmp_path, "tigers", ["sai"], with_slack_env=True)
         _write_index(tmp_path, ["tigers"])
@@ -798,6 +460,7 @@ class TestBuildTeamPlan:
             p.path.name == "slack-bridge.yaml" for p in plan.removals
         )
         assert not index_in_removals
+        assert "still lists lane" not in "\n".join(plan.manual_reminders)
 
 
 # ---------------------------------------------------------------------------
@@ -838,16 +501,20 @@ class TestBuildPersonaPlan:
                 team="shohoku", persona="ayako", teams_root=tmp_path,
             )
 
-    def test_refuses_default_persona_in_fragment(self, tmp_path: Path) -> None:
+    def test_bridge_fragment_default_no_longer_refuses(
+        self, tmp_path: Path,
+    ) -> None:
+        """The bridge fragment's ``default_persona`` refusal went with
+        the bridge (phase 5); only personas.yaml's default refuses."""
         _make_team(
             tmp_path, "shohoku", ["ayako", "sakuragi"],
             with_fragment="default_persona",
             default_persona_value="ayako",
         )
-        with pytest.raises(ValueError, match="default_persona"):
-            build_persona_plan(
-                team="shohoku", persona="ayako", teams_root=tmp_path,
-            )
+        plan = build_persona_plan(
+            team="shohoku", persona="ayako", teams_root=tmp_path,
+        )
+        assert plan.target_name == "shohoku/ayako"
 
     def test_happy_path_single_tenant(self, tmp_path: Path) -> None:
         _make_team(tmp_path, "shohoku", ["ayako", "sakuragi"])
@@ -920,6 +587,211 @@ class TestBuildPersonaPlan:
         assert not mem_in_removals
 
 
+class TestPersonaPlanNative:
+    """ADR 0014: a persona is its agent file and notebook. Dismissing one
+    removes ``.claude/agents/<N>.md`` and ``.claude/agent-memory/<N>/``
+    (and a ``memory: local`` notebook), lists them in the dry-run, and
+    refuses any of them that is a symlink or leads outside the team."""
+
+    def _native(self, team_dir: Path, name: str) -> None:
+        agents = team_dir / ".claude" / "agents"
+        agents.mkdir(parents=True, exist_ok=True)
+        (agents / f"{name}.md").write_text(f"---\nname: {name}\n---\n")
+        for folder in ("agent-memory", "agent-memory-local"):
+            notebook = team_dir / ".claude" / folder / name
+            notebook.mkdir(parents=True)
+            (notebook / "MEMORY.md").write_text("# notes\n")
+
+    def test_native_persona_files_are_planned_and_previewed(
+        self, tmp_path: Path,
+    ) -> None:
+        team_dir = _make_team(tmp_path, "shohoku", ["ayako", "sakuragi"])
+        self._native(team_dir, "sakuragi")
+        plan = build_persona_plan(
+            team="shohoku", persona="sakuragi", teams_root=tmp_path)
+        rm = [r.path for r in plan.removals]
+        assert rm == [
+            team_dir / ".claude" / "agents" / "sakuragi.md",
+            team_dir / ".claude" / "agent-memory" / "sakuragi",
+            team_dir / ".claude" / "agent-memory-local" / "sakuragi",
+            team_dir / "personas" / "sakuragi",
+            team_dir / "memories" / "sakuragi",
+        ]
+        preview = render_preview(plan, teams_root=tmp_path)
+        assert "shohoku/.claude/agents/sakuragi.md" in preview
+        assert "shohoku/.claude/agent-memory/sakuragi" in preview
+        assert "persona notebook" in preview
+
+    def test_a_native_only_persona_is_dismissed(self, tmp_path: Path) -> None:
+        """No prompt.md, no tiger-memory store: only the native files."""
+        team_dir = _make_team(tmp_path, "shohoku", ["ayako"])
+        self._native(team_dir, "haruko")
+        (team_dir / "configs" / "personas.yaml").write_text(
+            (team_dir / "configs" / "personas.yaml").read_text()
+            + "  - name: haruko\n")
+        plan = build_persona_plan(
+            team="shohoku", persona="haruko", teams_root=tmp_path)
+        assert [r.path.name for r in plan.removals] == [
+            "haruko.md", "haruko", "haruko"]
+        assert execute_plan(plan, out=lambda s: None) == 0
+        assert not (team_dir / ".claude" / "agents" / "haruko.md").exists()
+        assert not (team_dir / ".claude" / "agent-memory" / "haruko").exists()
+        assert "haruko" not in (
+            team_dir / "configs" / "personas.yaml").read_text()
+        assert (team_dir / "personas" / "ayako" / "prompt.md").exists()
+
+    def test_last_native_persona_is_refused(self, tmp_path: Path) -> None:
+        team_dir = _make_team(tmp_path, "shohoku", [])
+        self._native(team_dir, "ayako")
+        with pytest.raises(ValueError, match="only persona"):
+            build_persona_plan(
+                team="shohoku", persona="ayako", teams_root=tmp_path)
+
+    def test_notebook_linked_outside_the_team_is_refused(
+        self, tmp_path: Path,
+    ) -> None:
+        team_dir = _make_team(tmp_path, "shohoku", ["ayako", "sakuragi"])
+        outside = tmp_path / "elsewhere"
+        outside.mkdir()
+        (outside / "MEMORY.md").write_text("not the team's\n")
+        link = team_dir / ".claude" / "agent-memory" / "sakuragi"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(outside, target_is_directory=True)
+        with pytest.raises(ValueError, match="outside team 'shohoku'"):
+            build_persona_plan(
+                team="shohoku", persona="sakuragi", teams_root=tmp_path)
+        assert (outside / "MEMORY.md").exists()
+
+    def test_notebook_folder_linked_away_is_refused(
+        self, tmp_path: Path,
+    ) -> None:
+        """A parent folder that leads out (agent-memory itself linked to a
+        shared drive) is outside too, though the last part is no link."""
+        team_dir = _make_team(tmp_path, "shohoku", ["ayako", "sakuragi"])
+        shared = tmp_path / "shared"
+        (shared / "sakuragi").mkdir(parents=True)
+        (team_dir / ".claude").mkdir()
+        (team_dir / ".claude" / "agent-memory").symlink_to(
+            shared, target_is_directory=True)
+        with pytest.raises(ValueError, match="leads outside"):
+            build_persona_plan(
+                team="shohoku", persona="sakuragi", teams_root=tmp_path)
+
+    def test_a_linked_parent_inside_the_team_is_refused(
+        self, tmp_path: Path,
+    ) -> None:
+        """X-1: agent-memory-local -> agent-memory/ayako keeps sakuragi's
+        local notebook path inside the team while it is really a folder of
+        ayako's: removing it would delete another persona's notes."""
+        team_dir = _make_team(tmp_path, "shohoku", ["ayako", "sakuragi"])
+        theirs = team_dir / ".claude" / "agent-memory" / "ayako" / "sakuragi"
+        theirs.mkdir(parents=True)
+        (theirs / "MEMORY.md").write_text("ayako's own folder\n")
+        (team_dir / ".claude" / "agent-memory-local").symlink_to(
+            team_dir / ".claude" / "agent-memory" / "ayako",
+            target_is_directory=True)
+        with pytest.raises(ValueError, match="sits under one"):
+            build_persona_plan(
+                team="shohoku", persona="sakuragi", teams_root=tmp_path)
+        assert (theirs / "MEMORY.md").exists()
+
+    def test_plainly_inside(self, tmp_path: Path) -> None:
+        from tigerharness.dismiss import _plainly_inside
+        team = tmp_path / "t"
+        (team / "a").mkdir(parents=True)
+        assert _plainly_inside(team / "a", team)
+        assert not _plainly_inside(tmp_path / "elsewhere", team)
+        (team / "loop").symlink_to(team / "loop")
+        assert not _plainly_inside(team / "loop", team)
+
+    def test_a_path_that_cannot_be_resolved_is_refused(
+        self, tmp_path: Path, monkeypatch,
+    ) -> None:
+        from tigerharness.dismiss import _plainly_inside
+        team = tmp_path / "t"
+        (team / "a").mkdir(parents=True)
+
+        def denied(self, strict=False):
+            raise PermissionError(13, "denied")
+
+        monkeypatch.setattr(Path, "resolve", denied)
+        assert not _plainly_inside(team / "a", team)
+
+    def test_agent_file_symlink_is_refused_even_inside(
+        self, tmp_path: Path,
+    ) -> None:
+        team_dir = _make_team(tmp_path, "shohoku", ["ayako", "sakuragi"])
+        agents = team_dir / ".claude" / "agents"
+        agents.mkdir(parents=True)
+        (agents / "sakuragi.md").symlink_to(
+            team_dir / "personas" / "sakuragi" / "prompt.md")
+        with pytest.raises(ValueError, match="is a symlink"):
+            build_persona_plan(
+                team="shohoku", persona="sakuragi", teams_root=tmp_path)
+
+    @pytest.mark.parametrize("folder", ["agent-memory", "agent-memory-local"])
+    def test_auto_memory_on_the_dismissed_notebook_is_named(
+        self, tmp_path: Path, folder: str,
+    ) -> None:
+        """The default moved to ayako, but this machine's settings still
+        load sakuragi's notebook, which the dismissal removes."""
+        import json as _json
+        team_dir = _make_team(tmp_path, "shohoku", ["ayako", "sakuragi"])
+        self._native(team_dir, "sakuragi")
+        yaml_path = team_dir / "configs" / "personas.yaml"
+        yaml_path.write_text("default_persona: ayako\n" + yaml_path.read_text())
+        (team_dir / ".claude" / "settings.local.json").write_text(_json.dumps(
+            {"autoMemoryDirectory": str(team_dir / ".claude" / folder
+                                        / "sakuragi")}))
+        plan = build_persona_plan(
+            team="shohoku", persona="sakuragi", teams_root=tmp_path)
+        assert (
+            ".claude/settings.local.json points autoMemoryDirectory at "
+            "sakuragi's notebook, which this removes. Point it at the "
+            "default persona's notebook, "
+            f"{team_dir / '.claude' / 'agent-memory' / 'ayako'} (or delete "
+            "the key and run `tigerharness init --refresh`, which sets it)."
+        ) in plan.manual_reminders
+        settings = team_dir / ".claude" / "settings.local.json"
+        before = settings.read_bytes()
+        assert execute_plan(plan, out=lambda s: None) == 0
+        assert settings.read_bytes() == before  # named, never edited
+
+    def test_auto_memory_without_a_default_says_so_plainly(
+        self, tmp_path: Path, monkeypatch,
+    ) -> None:
+        import json as _json
+        from tigerharness import dismiss as dismiss_mod
+        team_dir = _make_team(tmp_path, "shohoku", ["ayako", "sakuragi"])
+        (team_dir / ".claude").mkdir()
+        (team_dir / ".claude" / "settings.local.json").write_text(_json.dumps(
+            {"autoMemoryDirectory": str(team_dir / ".claude"
+                                        / "agent-memory" / "sakuragi")}))
+        note = dismiss_mod._auto_memory_reminder(team_dir, "sakuragi")
+        assert "Point it at the default persona's notebook (or delete" in note
+
+    @pytest.mark.parametrize("text", [
+        None, "{oops", "[]", '{"autoMemoryDirectory": 5}',
+        '{"autoMemoryDirectory": "relative/sakuragi"}',
+        '{"autoMemoryDirectory": "/elsewhere/sakuragi"}',
+    ])
+    def test_auto_memory_elsewhere_draws_no_note(
+        self, tmp_path: Path, text: str | None,
+    ) -> None:
+        from tigerharness import dismiss as dismiss_mod
+        team_dir = _make_team(tmp_path, "shohoku", ["ayako", "sakuragi"])
+        if text is not None:
+            (team_dir / ".claude").mkdir()
+            (team_dir / ".claude" / "settings.local.json").write_text(text)
+        assert dismiss_mod._auto_memory_reminder(team_dir, "sakuragi") == ""
+
+    def test_not_found_names_both_files(self, tmp_path: Path) -> None:
+        _make_team(tmp_path, "shohoku", ["ayako"])
+        with pytest.raises(ValueError, match=r"agents/ghost\.md or "):
+            build_persona_plan(
+                team="shohoku", persona="ghost", teams_root=tmp_path)
+
+
 # ---------------------------------------------------------------------------
 # render_preview
 # ---------------------------------------------------------------------------
@@ -962,53 +834,6 @@ class TestPersonaPlanGapAudit:
         )
         assert plan.kind == "persona"
 
-    def test_workflow_yaml_direct_hit_reminds(self, tmp_path: Path) -> None:
-        team_dir = _make_team(tmp_path, "tigers", ["ayako", "anzai"])
-        (team_dir / "configs" / "workflow.yaml").write_text(
-            "compile_personas:\n  ayako: anzai\n"
-        )
-        plan = build_persona_plan(
-            team="tigers", persona="anzai", teams_root=tmp_path,
-        )
-        assert any(
-            "compile_personas" in r for r in plan.manual_reminders
-        )
-
-    def test_workflow_yaml_alias_hit_reminds(self, tmp_path: Path) -> None:
-        team_dir = _make_team(tmp_path, "tigers", ["ayako", "anzai"])
-        yaml_path = team_dir / "configs" / "personas.yaml"
-        yaml_path.write_text(yaml_path.read_text().replace(
-            "  - name: anzai\n",
-            "  - name: anzai\n    aliases: [anzai, Coach]\n",
-        ))
-        (team_dir / "configs" / "workflow.yaml").write_text(
-            "compile_personas:\n  drafter: Coach\n"
-        )
-        plan = build_persona_plan(
-            team="tigers", persona="anzai", teams_root=tmp_path,
-        )
-        assert any("Coach" in r for r in plan.manual_reminders)
-
-    def test_workflow_yaml_absent_or_clean_no_reminder(
-        self, tmp_path: Path,
-    ) -> None:
-        team_dir = _make_team(tmp_path, "tigers", ["ayako", "anzai"])
-        plan = build_persona_plan(
-            team="tigers", persona="anzai", teams_root=tmp_path,
-        )
-        assert not any(
-            "compile_personas" in r for r in plan.manual_reminders
-        )
-        (team_dir / "configs" / "workflow.yaml").write_text(
-            "compile_personas:\n  drafter: ayako\n"
-        )
-        plan = build_persona_plan(
-            team="tigers", persona="anzai", teams_root=tmp_path,
-        )
-        assert not any(
-            "compile_personas" in r for r in plan.manual_reminders
-        )
-
     def test_active_task_assignment_reminds(self, tmp_path: Path) -> None:
         team_dir = _make_team(tmp_path, "tigers", ["ayako", "anzai"])
         tdir = team_dir / "journal" / "active" / "20260611-x-abc"
@@ -1024,19 +849,6 @@ class TestPersonaPlanGapAudit:
             team="tigers", persona="anzai", teams_root=tmp_path,
         )
         assert any("20260611-x-abc" in r for r in plan.manual_reminders)
-
-    def test_workflow_yaml_unreadable_returns_empty(
-        self, tmp_path: Path,
-    ) -> None:
-        # OSError branch: a directory where the file should be.
-        team_dir = _make_team(tmp_path, "tigers", ["ayako", "anzai"])
-        (team_dir / "configs" / "workflow.yaml").mkdir()
-        plan = build_persona_plan(
-            team="tigers", persona="anzai", teams_root=tmp_path,
-        )
-        assert not any(
-            "compile_personas" in r for r in plan.manual_reminders
-        )
 
     def test_active_task_other_persona_not_listed(
         self, tmp_path: Path,
@@ -1796,32 +1608,16 @@ class TestHasPersonaEntry:
 
 
 # ---------------------------------------------------------------------------
-# B2 -- _is_safe_state_dir + plan integration
+# B2 -- a state_dir from a user-edited file is never deleted
 # ---------------------------------------------------------------------------
-
-class TestIsSafeStateDir:
-    def test_canonical_state_dir_is_safe(self, tmp_path: Path) -> None:
-        # tmp_path is plenty deep, last component will match the team.
-        sd = tmp_path / "state" / "slack-bridge" / "shohoku"
-        sd.mkdir(parents=True)
-        assert _is_safe_state_dir(sd, "shohoku") is True
-
-    def test_mismatched_name_is_unsafe(self, tmp_path: Path) -> None:
-        sd = tmp_path / "state" / "slack-bridge" / "tigers"
-        sd.mkdir(parents=True)
-        assert _is_safe_state_dir(sd, "shohoku") is False
-
-    def test_shallow_path_is_unsafe(self) -> None:
-        # depth < 4 -- even if the name matches, refuse.
-        assert _is_safe_state_dir(Path("/shohoku"), "shohoku") is False
-
 
 class TestPlanRefusesUnsafeStateDir:
     def test_unsafe_state_dir_skipped_with_reminder(
         self, tmp_path: Path
     ) -> None:
         # state_dir points OUTSIDE the canonical location and doesn't
-        # carry the team name. Plan must refuse to nuke it.
+        # carry the team name. dismiss deletes no bridge state now, so
+        # this one is only named.
         rogue = tmp_path / "elsewhere" / "important-stuff"
         rogue.mkdir(parents=True)
         (rogue / "data").write_text("x")
@@ -1838,7 +1634,7 @@ class TestPlanRefusesUnsafeStateDir:
         rm_paths = [r.path for r in plan.removals]
         assert rogue not in rm_paths
         assert any(
-            "doesn't look like a per-team state directory" in r
+            f"its state for this team at {rogue}" in r
             for r in plan.manual_reminders
         )
 
@@ -1883,16 +1679,30 @@ class TestOwnershipHelpers:
             "TIGERHARNESS_BRIDGES_CONFIG=\n"   # empty value -> keep looking
             "TIGERHARNESS_BRIDGES_CONFIG='/x/y.yaml'\n"
         )
-        assert dismiss_mod._read_bridges_config_from_env(env) == Path("/x/y.yaml")
+        assert dismiss_mod._read_bridges_config_from_env(env, None) == Path("/x/y.yaml")
 
     def test_read_bridges_config_absent_or_unreadable(
         self, tmp_path: Path,
     ) -> None:
         missing = tmp_path / "missing.env"
-        assert dismiss_mod._read_bridges_config_from_env(missing) is None
+        assert dismiss_mod._read_bridges_config_from_env(missing, None) is None
         other = tmp_path / "other.env"
         other.write_text("SOMETHING_ELSE=1\n")
-        assert dismiss_mod._read_bridges_config_from_env(other) is None
+        assert dismiss_mod._read_bridges_config_from_env(other, None) is None
+
+
+    def test_relative_bridges_config_resolves_against_working_dir(
+        self, tmp_path: Path,
+    ) -> None:
+        """The real tiger-teams ``multi-bridge.env`` names its config
+        relative to the bridge's cwd; with no WorkingDirectory there is no
+        such cwd, so the value names nothing."""
+        env = tmp_path / "multi-bridge.env"
+        env.write_text("TIGERHARNESS_BRIDGES_CONFIG=slack-bridge.yaml\n")
+        workdir = tmp_path / "root"
+        assert dismiss_mod._read_bridges_config_from_env(env, workdir) == (
+            workdir / "slack-bridge.yaml")
+        assert dismiss_mod._read_bridges_config_from_env(env, None) is None
 
 
 class TestReadEnvFilesFromUnit:
@@ -1934,111 +1744,257 @@ class TestReadEnvFilesFromUnit:
         ]
 
 
-class TestPlanUsesUnitEnvFile:
-    def test_env_file_from_unit_used_and_in_root_default_cleaned(
-        self, tmp_path: Path
+    def test_optional_marker_and_quotes_are_dropped(
+        self, tmp_path: Path,
     ) -> None:
-        # Unit references a custom env file inside the root; the
-        # canonical `multi-bridge.env` is also present. Full teardown
-        # of this root's bridge removes BOTH -- the custom one because
-        # the owned unit references it, the canonical one because it
-        # lives inside the operated root by construction and is this
-        # root's bridge debris either way. (Behavior change with the
-        # 2026-06 root-containment fix: the old plan left the stale
-        # default behind.)
+        unit = tmp_path / "x.service"
+        unit.write_text(
+            "EnvironmentFile=-/etc/a.env\n"
+            'EnvironmentFile="-/etc/b%%.env"\n'
+        )
+        assert _read_env_files_from_unit(unit) == [
+            Path("/etc/a.env"), Path("/etc/b%.env"),
+        ]
+
+    def test_relative_paths_never_count(self, tmp_path: Path) -> None:
+        """systemd refuses a relative EnvironmentFile; resolving one
+        against this process's cwd would tie the unit to wherever the
+        command happens to run."""
+        unit = tmp_path / "x.service"
+        unit.write_text("EnvironmentFile=multi-bridge.env\n")
+        assert _read_env_files_from_unit(unit) == []
+
+    def test_drop_ins_extend_and_reset_in_name_order(
+        self, tmp_path: Path,
+    ) -> None:
+        unit = tmp_path / "x.service"
+        unit.write_text("EnvironmentFile=/etc/unit.env\n")
+        dropins = tmp_path / "x.service.d"
+        dropins.mkdir()
+        (dropins / "20-more.conf").write_text(
+            "[Service]\n; a comment\nEnvironmentFile=/etc/more.env\n")
+        (dropins / "10-reset.conf").write_text(
+            "[Service]\nEnvironmentFile=\nEnvironmentFile=/etc/first.env\n")
+        # systemd reads only *.conf; a backup beside them is ignored.
+        (dropins / "30-old.conf.bak").write_text(
+            "EnvironmentFile=/etc/old.env\n")
+        assert _read_env_files_from_unit(unit) == [
+            Path("/etc/first.env"), Path("/etc/more.env"),
+        ]
+
+    def test_working_directory_last_assignment_wins(
+        self, tmp_path: Path,
+    ) -> None:
+        read = dismiss_mod._read_working_directory_from_unit
+        unit = tmp_path / "x.service"
+        assert read(unit) is None  # no unit at all
+        unit.write_text("WorkingDirectory=-/srv/a\n")
+        assert read(unit) == Path("/srv/a")
+        dropins = tmp_path / "x.service.d"
+        dropins.mkdir()
+        (dropins / "cwd.conf").write_text("WorkingDirectory=\"/srv/b\"\n")
+        assert read(unit) == Path("/srv/b")
+        (dropins / "cwd.conf").write_text("WorkingDirectory=relative\n")
+        assert read(unit) is None
+        (dropins / "cwd.conf").write_text("WorkingDirectory=\n")
+        assert read(unit) is None
+
+    def test_unreadable_drop_in_raises(
+        self, tmp_path: Path, monkeypatch,
+    ) -> None:
+        unit = tmp_path / "x.service"
+        unit.write_text("EnvironmentFile=/etc/a.env\n")
+        dropins = tmp_path / "x.service.d"
+        dropins.mkdir()
+        (dropins / "env.conf").write_text("EnvironmentFile=/etc/b.env\n")
+        real_read = Path.read_text
+
+        def _denied(self, *a, **k):
+            if self.name == "env.conf":
+                raise PermissionError(13, "denied")
+            return real_read(self, *a, **k)
+
+        monkeypatch.setattr(Path, "read_text", _denied)
+        with pytest.raises(OSError):
+            _read_env_files_from_unit(unit)
+
+
+class TestBridgeUnitsOfRootCrossRoot:
+    """H1 (phase 5 review): a relative bridges-config resolves against the
+    unit's WorkingDirectory, never the caller's cwd -- running refresh or
+    dismiss from inside one root must not name another root's live bridge
+    (the 2026-06-12 cross-root incident class)."""
+
+    @staticmethod
+    def _real_layout(root: Path, unit_dir: Path, name: str,
+                     workdir: str | None = "root") -> Path:
+        """The real tiger-teams layout: the unit's EnvironmentFile is the
+        root's ``multi-bridge.env``, which names its config relatively."""
+        root.mkdir(parents=True, exist_ok=True)
+        (root / "slack-bridge.yaml").write_text("lanes:\n  - x\n")
+        env = root / "multi-bridge.env"
+        env.write_text("TIGERHARNESS_BRIDGES_CONFIG=slack-bridge.yaml\n")
+        unit_dir.mkdir(parents=True, exist_ok=True)
+        unit = unit_dir / name
+        cwd_line = f"WorkingDirectory={root}\n" if workdir == "root" else ""
+        unit.write_text(f"[Service]\n{cwd_line}EnvironmentFile={env}\n")
+        return unit
+
+    def test_cwd_inside_another_root_names_only_the_own_unit(
+        self, tmp_path: Path, monkeypatch,
+    ) -> None:
+        units = tmp_path / "units"
+        mine_root = tmp_path / "tiger-teams"
+        theirs_root = tmp_path / "my-teams"
+        mine = self._real_layout(mine_root, units, "slack-bridge-tt-1.service")
+        theirs = self._real_layout(
+            theirs_root, units, "slack-bridge-mt-2.service")
+        for cwd in (mine_root, theirs_root, tmp_path):
+            monkeypatch.chdir(cwd)
+            assert dismiss_mod.bridge_units_of_root(mine_root, units) == [mine]
+            assert dismiss_mod.bridge_units_of_root(
+                theirs_root, units) == [theirs]
+
+    def test_parked_env_file_with_relative_config(
+        self, tmp_path: Path, monkeypatch,
+    ) -> None:
+        """An env file parked outside every root ties its unit to a root
+        only through the config it names: relative, that is the unit's
+        WorkingDirectory; with none, the unit belongs to no root, wherever
+        the caller stands."""
+        units = tmp_path / "units"
+        units.mkdir()
+        root = tmp_path / "root"
+        root.mkdir()
+        other = tmp_path / "other"
+        other.mkdir()
+        parked = tmp_path / "parked.env"
+        parked.write_text("TIGERHARNESS_BRIDGES_CONFIG=slack-bridge.yaml\n")
+        unit = units / "slack-bridge-x-1.service"
+        unit.write_text(f"WorkingDirectory={other}\nEnvironmentFile={parked}\n")
+        monkeypatch.chdir(root)
+        assert dismiss_mod.bridge_units_of_root(root, units) == []
+        assert dismiss_mod.bridge_units_of_root(other, units) == [unit]
+        unit.write_text(f"EnvironmentFile={parked}\n")
+        assert dismiss_mod.bridge_units_of_root(root, units) == []
+        assert dismiss_mod.bridge_units_of_root(other, units) == []
+
+    def test_optional_environment_file_is_read(self, tmp_path: Path) -> None:
+        units = tmp_path / "units"
+        units.mkdir()
+        root = tmp_path / "root"
+        root.mkdir()
+        unit = units / "slack-bridge-r-1.service"
+        unit.write_text(f"EnvironmentFile=-{root}/multi-bridge.env\n")
+        assert dismiss_mod.bridge_units_of_root(root, units) == [unit]
+
+    def test_drop_in_supplies_env_file_and_working_directory(
+        self, tmp_path: Path, monkeypatch,
+    ) -> None:
+        units = tmp_path / "units"
+        units.mkdir()
+        root = tmp_path / "root"
+        root.mkdir()
+        parked = tmp_path / "parked.env"
+        parked.write_text("TIGERHARNESS_BRIDGES_CONFIG=slack-bridge.yaml\n")
+        unit = units / "slack-bridge-r-1.service"
+        unit.write_text("[Service]\nExecStart=/venv/bin/python -m x\n")
+        assert dismiss_mod.bridge_units_of_root(root, units) == []
+        dropins = units / "slack-bridge-r-1.service.d"
+        dropins.mkdir()
+        (dropins / "env.conf").write_text(
+            f"[Service]\nEnvironmentFile={parked}\nWorkingDirectory={root}\n")
+        monkeypatch.chdir(tmp_path)
+        assert dismiss_mod.bridge_units_of_root(root, units) == [unit]
+
+    def test_unreadable_drop_in_skips_the_unit(
+        self, tmp_path: Path, monkeypatch,
+    ) -> None:
+        units = tmp_path / "units"
+        root = tmp_path / "root"
+        unit = self._real_layout(root, units, "slack-bridge-r-1.service")
+        dropins = units / "slack-bridge-r-1.service.d"
+        dropins.mkdir()
+        (dropins / "path.conf").write_text("[Service]\n")
+        real_read = Path.read_text
+
+        def _denied(self, *a, **k):
+            if self.name == "path.conf":
+                raise PermissionError(13, "denied")
+            return real_read(self, *a, **k)
+
+        assert dismiss_mod.bridge_units_of_root(root, units) == [unit]
+        monkeypatch.setattr(Path, "read_text", _denied)
+        assert dismiss_mod.bridge_units_of_root(root, units) == []
+
+    def test_dismiss_plan_from_inside_another_root(
+        self, tmp_path: Path, monkeypatch,
+    ) -> None:
+        """End to end: dismissing a team of one root while standing in
+        another root names only this root's unit."""
+        home = tmp_path / "home"
+        units = home / ".config" / "systemd" / "user"
+        mine_root = tmp_path / "teams"
+        theirs_root = tmp_path / "my-teams"
+        mine_root.mkdir()
+        _make_team(mine_root, "shohoku", ["ayako"])
+        mine = self._real_layout(mine_root, units, "slack-bridge-t-1.service")
+        theirs = self._real_layout(
+            theirs_root, units, "slack-bridge-m-2.service")
+        monkeypatch.chdir(theirs_root)
+        plan = build_team_plan(team="shohoku", teams_root=mine_root, home=home)
+        joined = "\n".join(plan.manual_reminders)
+        assert f"unit {mine.name}" in joined
+        assert theirs.name not in joined
+
+
+class TestPlanUsesUnitEnvFile:
+    """The unit's own EnvironmentFile lines decide ownership; no env file
+    is ever deleted now, owned or not."""
+
+    def _plan(self, tmp_path: Path, unit_text: str):
         home = tmp_path / "home"
         unit_dir = home / ".config" / "systemd" / "user"
         unit_dir.mkdir(parents=True)
+        (unit_dir / "slack-bridge-multi.service").write_text(unit_text)
+        _make_team(
+            tmp_path, "shohoku", ["ayako"],
+            with_slack_env=True, with_fragment="default_persona",
+        )
+        _write_index(tmp_path, ["shohoku"])
+        return build_team_plan(team="shohoku", teams_root=tmp_path, home=home)
+
+    def test_custom_and_default_env_files_are_kept(self, tmp_path: Path) -> None:
         custom_env = tmp_path / "custom-bridges.env"
         custom_env.write_text("TIGERHARNESS_BRIDGES_CONFIG=...\n")
         (tmp_path / "multi-bridge.env").write_text("# default, unused\n")
-        (unit_dir / "slack-bridge-multi.service").write_text(
-            f"EnvironmentFile={custom_env}\n"
-        )
-
-        _make_team(
-            tmp_path, "shohoku", ["ayako"],
-            with_slack_env=True, with_fragment="default_persona",
-        )
-        _write_index(tmp_path, ["shohoku"])
-
-        plan = build_team_plan(
-            team="shohoku", teams_root=tmp_path, home=home,
-        )
+        plan = self._plan(tmp_path, f"EnvironmentFile={custom_env}\n")
         rm_paths = [r.path for r in plan.removals]
-        assert custom_env in rm_paths
-        assert (tmp_path / "multi-bridge.env") in rm_paths
-
-    def test_falls_back_to_default_env_file_when_unit_absent(
-        self, tmp_path: Path
-    ) -> None:
-        # No unit file at all -- fall back to <teams-root>/multi-bridge.env.
-        home = tmp_path / "home"
-        home.mkdir()
-        (tmp_path / "multi-bridge.env").write_text("...")
-        _make_team(
-            tmp_path, "shohoku", ["ayako"],
-            with_slack_env=True, with_fragment="default_persona",
-        )
-        _write_index(tmp_path, ["shohoku"])
-
-        plan = build_team_plan(
-            team="shohoku", teams_root=tmp_path, home=home,
-        )
-        rm_paths = [r.path for r in plan.removals]
-        assert (tmp_path / "multi-bridge.env") in rm_paths
-
-    def test_unit_env_file_skipped_if_path_missing(
-        self, tmp_path: Path
-    ) -> None:
-        # Unit references an env file that doesn't exist on disk --
-        # just skip it (nothing to remove).
-        home = tmp_path / "home"
-        unit_dir = home / ".config" / "systemd" / "user"
-        unit_dir.mkdir(parents=True)
-        (unit_dir / "slack-bridge-multi.service").write_text(
-            "EnvironmentFile=/nonexistent.env\n"
-        )
-        _make_team(
-            tmp_path, "shohoku", ["ayako"],
-            with_slack_env=True, with_fragment="default_persona",
-        )
-        _write_index(tmp_path, ["shohoku"])
-
-        plan = build_team_plan(
-            team="shohoku", teams_root=tmp_path, home=home,
-        )
-        rm_paths = [r.path for r in plan.removals]
-        # Neither the nonexistent path nor (since the unit DID reference
-        # one) the default fallback is present.
-        assert Path("/nonexistent.env") not in rm_paths
+        assert custom_env not in rm_paths
         assert (tmp_path / "multi-bridge.env") not in rm_paths
+        joined = "\n".join(plan.manual_reminders)
+        assert "unit slack-bridge-multi.service" in joined
+        assert str((tmp_path / "multi-bridge.env").resolve()) in joined
 
-    def test_unit_with_duplicate_env_files_deduplicates(
-        self, tmp_path: Path
+    def test_unit_whose_env_file_is_elsewhere_is_not_named(
+        self, tmp_path: Path,
     ) -> None:
-        home = tmp_path / "home"
-        unit_dir = home / ".config" / "systemd" / "user"
-        unit_dir.mkdir(parents=True)
+        plan = self._plan(tmp_path, "EnvironmentFile=/nonexistent.env\n")
+        assert "slack-bridge-multi.service" not in "\n".join(
+            plan.manual_reminders)
+
+    def test_unit_with_duplicate_env_files_is_named_once(
+        self, tmp_path: Path,
+    ) -> None:
         env_file = tmp_path / "shared.env"
         env_file.write_text("...")
-        (unit_dir / "slack-bridge-multi.service").write_text(
-            f"EnvironmentFile={env_file}\n"
-            f"EnvironmentFile={env_file}\n"
+        plan = self._plan(
+            tmp_path,
+            f"EnvironmentFile={env_file}\nEnvironmentFile={env_file}\n",
         )
-        _make_team(
-            tmp_path, "shohoku", ["ayako"],
-            with_slack_env=True, with_fragment="default_persona",
-        )
-        _write_index(tmp_path, ["shohoku"])
-
-        plan = build_team_plan(
-            team="shohoku", teams_root=tmp_path, home=home,
-        )
-        env_removals = [
-            r for r in plan.removals if r.path == env_file
-        ]
-        assert len(env_removals) == 1
+        joined = "\n".join(plan.manual_reminders)
+        assert joined.count("unit slack-bridge-multi.service") == 1
+        assert env_file not in [r.path for r in plan.removals]
 
 
 # ---------------------------------------------------------------------------
@@ -2303,10 +2259,6 @@ class TestQuotedYamlInputs:
         frag.write_text('default_persona: "ayako"\n')
         assert _read_default_persona(frag) == "ayako"
 
-    def test_quoted_legacy_persona_detected(self, tmp_path: Path) -> None:
-        frag = tmp_path / "frag.yaml"
-        frag.write_text("persona: 'ayako'\n")
-        assert _read_default_persona(frag) == "ayako"
 
     def test_quoted_state_dir_path(self, tmp_path: Path) -> None:
         frag = tmp_path / "frag.yaml"
@@ -2321,29 +2273,20 @@ class TestQuotedYamlInputs:
         index.write_text('lanes:\n  - "shohoku"\n  - tigers\n')
         assert _read_lanes_from_index(index) == ["shohoku", "tigers"]
 
-    def test_quoted_lane_in_index_removable(self) -> None:
-        text = 'lanes:\n  - "shohoku"\n  - tigers\n'
-        out = _remove_lane_from_index(text, "shohoku")
-        # The literal `- "shohoku"` line is dropped despite the quotes;
-        # without _unquote the match would have missed and left it.
-        assert '"shohoku"' not in out
-        assert "  - tigers\n" in out
+    def test_quoted_lane_in_index_is_read(self, tmp_path: Path) -> None:
+        index = tmp_path / "slack-bridge.yaml"
+        index.write_text('lanes:\n  - "shohoku"\n  - tigers\n')
+        # Without _unquote the quoted lane would go unreported.
+        assert _read_lanes_from_index(index) == ["shohoku", "tigers"]
 
     def test_quoted_default_persona_blocks_persona_dismiss(
         self, tmp_path: Path,
     ) -> None:
-        # End-to-end regression: quoted default_persona must still trip
-        # the "can't dismiss the team's default" refusal.
-        _make_team(
-            tmp_path, "shohoku", ["ayako", "sakuragi"],
-            with_fragment="default_persona",
-        )
-        frag = tmp_path / "shohoku" / "configs" / "slack-bridge.yaml"
-        text = frag.read_text().replace(
-            "default_persona: ayako",
-            'default_persona: "ayako"',
-        )
-        frag.write_text(text)
+        # End-to-end regression: a quoted personas.yaml default_persona
+        # must still trip the "can't dismiss the team's default" refusal.
+        _make_team(tmp_path, "shohoku", ["ayako", "sakuragi"])
+        roster = tmp_path / "shohoku" / "configs" / "personas.yaml"
+        roster.write_text('default_persona: "ayako"\n' + roster.read_text())
         with pytest.raises(ValueError, match="default_persona"):
             build_persona_plan(
                 team="shohoku", persona="ayako", teams_root=tmp_path,
@@ -2379,10 +2322,9 @@ class TestRelativeStateDir:
     def test_team_plan_resolves_relative_state_dir(
         self, tmp_path: Path,
     ) -> None:
-        # state_dir relative to the team dir, with the team name as the
-        # leaf so the B2 safety check accepts it. The slack-bridge
-        # loader uses the same `_resolve(rel, team_dir)` convention --
-        # dismiss must agree.
+        # state_dir relative to the team dir. The slack-bridge loader
+        # used the same `_resolve(rel, team_dir)` convention, so the
+        # reminder must name the directory the bridge really used.
         _make_team(
             tmp_path, "shohoku", ["ayako"],
             with_slack_env=True, with_fragment="default_persona",
@@ -2400,7 +2342,9 @@ class TestRelativeStateDir:
             home=tmp_path / "home",
         )
         rm_paths = [r.path for r in plan.removals]
-        assert absolute_state.resolve() in rm_paths
+        assert absolute_state.resolve() not in rm_paths
+        reminder = "\n".join(plan.manual_reminders)
+        assert f"its state for this team at {absolute_state.resolve()}" in reminder
 
 
 # ---------------------------------------------------------------------------
@@ -2500,9 +2444,9 @@ class TestAtomicWriteFailureCleanup:
 
 class TestSystemctlTimeoutExceedsDrainBudget:
     def test_timeout_constant_exceeds_unit_drain_budget(self) -> None:
-        # Drain budget in services/slack-bridge-multi.service is 120s.
-        # Our subprocess timeout MUST exceed that or a clean drain
-        # races with our hangup.
+        # The retired bridge unit's drain budget (120s) set this floor;
+        # a stop that drains must finish before our timeout, or a clean
+        # drain races with our hangup.
         assert _SYSTEMCTL_TIMEOUT_S > 120.0
 
     def test_actual_systemctl_calls_pass_the_constant(
@@ -2606,11 +2550,10 @@ class TestTrailingComments:
         )
         assert _read_lanes_from_index(index) == ["shohoku", "tigers"]
 
-    def test_lane_line_with_comment_removable(self) -> None:
-        text = "lanes:\n  - shohoku  # primary\n  - tigers\n"
-        out = _remove_lane_from_index(text, "shohoku")
-        assert "shohoku" not in out
-        assert "  - tigers\n" in out
+    def test_lane_line_with_comment_is_read(self, tmp_path: Path) -> None:
+        index = tmp_path / "slack-bridge.yaml"
+        index.write_text("lanes:\n  - shohoku  # primary\n  - tigers\n")
+        assert _read_lanes_from_index(index) == ["shohoku", "tigers"]
 
     def test_default_persona_with_comment(self, tmp_path: Path) -> None:
         frag = tmp_path / "frag.yaml"
@@ -2794,18 +2737,89 @@ class TestSpacedNames:
         frag.write_text("default_persona: Chuan Ying  # coordinator\n")
         assert _read_default_persona(frag) == "Chuan Ying"
 
-    def test_lane_index_round_trip_spaced_team(self) -> None:
-        index = "lanes:\n  - Tiger Team\n  - shohoku\n"
-        out = _remove_lane_from_index(index, "Tiger Team")
-        assert "Tiger Team" not in out
-        assert "  - shohoku\n" in out
+    def test_lane_index_reads_spaced_team(self, tmp_path: Path) -> None:
+        index = tmp_path / "slack-bridge.yaml"
+        index.write_text("lanes:\n  - Tiger Team\n  - shohoku\n")
+        assert _read_lanes_from_index(index) == ["Tiger Team", "shohoku"]
 
-    def test_read_persona_aliases_spaced(self) -> None:
-        yaml_text = (
-            "personas:\n"
-            "  - name: Chuan Ying\n"
-            "    aliases: [Chuan, 'C Y']\n"
-        )
-        assert _read_persona_aliases(yaml_text, "Chuan Ying") == [
-            "Chuan", "C Y",
+
+class TestMemoryDoctorUnits:
+    """D-5: the retired tiger-memory doctor's units are tied to a team by
+    content, as the bridge's are: WorkingDirectory or an ExecStart path in
+    the team, drop-ins counted, relative paths against WorkingDirectory."""
+
+    def _unit(self, unit_dir: Path, name: str, body: str) -> Path:
+        unit_dir.mkdir(parents=True, exist_ok=True)
+        path = unit_dir / name
+        path.write_text(body)
+        return path
+
+    def test_the_teams_units_and_no_others(self, tmp_path: Path,
+                                           monkeypatch) -> None:
+        from tigerharness.dismiss import memory_doctor_units_of
+        team = tmp_path / "root" / "Shohoku"
+        other = tmp_path / "root" / "Sai"
+        for t in (team, other):
+            (t / "scripts").mkdir(parents=True)
+        wd = tmp_path / "wd"
+        wd.mkdir()
+        units = tmp_path / "units"
+        mine = [
+            self._unit(units, "tigermemory-doctor.service",
+                       f"[Service]\nWorkingDirectory={team}\n"
+                       f"ExecStart={team}/scripts/doctor_cron.py\n"),
+            self._unit(units, "tigermemory-doctor-exec.service",
+                       f"[Service]\nWorkingDirectory={wd}\n"
+                       f"ExecStart=-/usr/bin/python3 {team}/scripts/d.py\n"),
+            self._unit(units, "tigermemory-doctor-rel.service",
+                       f"[Service]\nWorkingDirectory={wd}\n"
+                       f"ExecStart=python3 ../root/Shohoku/scripts/d.py\n"),
+            self._unit(units, "tigermemory-doctor-opt.service",
+                       f"[Service]\nExecStart=/bin/tm doctor "
+                       f"--config={team}/x.yaml\n"),
+            self._unit(units, "tigermemory-doctor-quote.service",
+                       f"[Service]\nExecStart=/bin/sh -c 'run {team}/x\n"),
         ]
+        theirs = [
+            self._unit(units, "tigermemory-doctor-sai.service",
+                       f"[Service]\nWorkingDirectory={other}\n"
+                       f"ExecStart={other}/scripts/doctor_cron.py\n"),
+            # Relative and no WorkingDirectory: never resolved against the
+            # caller's cwd, even when that is the team.
+            self._unit(units, "tigermemory-doctor-nowd.service",
+                       "[Service]\nExecStart=scripts/doctor_cron.py\n"),
+            # An empty ExecStart= resets the list, as in systemd.
+            self._unit(units, "tigermemory-doctor-reset.service",
+                       f"[Service]\nExecStart={team}/old.py\nExecStart=\n"
+                       f"ExecStart=/bin/true\n"),
+            self._unit(units, "tigermemory-doctor-sai.timer",
+                       "[Timer]\nOnCalendar=daily\n"),
+        ]
+        # A drop-in moves this one into the team.
+        moved = self._unit(units, "tigermemory-doctor-moved.service",
+                           f"[Service]\nWorkingDirectory={other}\n")
+        self._unit(units / "tigermemory-doctor-moved.service.d", "x.conf",
+                   f"[Service]\nWorkingDirectory={team}\n")
+        timers = [
+            self._unit(units, "tigermemory-doctor.timer",
+                       "[Timer]\nOnCalendar=daily\n"),
+            self._unit(units, "tigermemory-doctor-renamed.timer",
+                       "[Timer]\nUnit=\"tigermemory-doctor-exec.service\"\n"),
+        ]
+        (units / "tigermemory-doctor-dir.service").mkdir()  # unreadable
+        (units / "tigermemory-doctor-dir.timer").mkdir()
+        monkeypatch.chdir(team)
+        found = memory_doctor_units_of(team, units)
+        assert sorted(found) == sorted([*mine, moved, *timers])
+        assert not set(theirs) & set(found)
+
+    def test_a_unit_dir_that_cannot_be_listed(self, tmp_path: Path,
+                                              monkeypatch) -> None:
+        from tigerharness.dismiss import memory_doctor_units_of
+
+        def denied(self, pattern):
+            raise PermissionError(13, "denied")
+
+        assert memory_doctor_units_of(tmp_path, tmp_path / "none") == []
+        monkeypatch.setattr(Path, "glob", denied)
+        assert memory_doctor_units_of(tmp_path, tmp_path) == []

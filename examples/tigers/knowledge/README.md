@@ -32,6 +32,6 @@ Top-down, with a clear entry point:
 - Team governance -- mission, scope, permissions, and conventions
   live in `../charter/`, not here. Knowledge is reference material;
   the charter is the operating manual.
-- Personal memory -- use `../memories/<persona>/`.
+- Personal memory -- use your notebook, `../.claude/agent-memory/<persona>/`.
 - Source code -- use the project repo.
 - Stale content -- prune aggressively.

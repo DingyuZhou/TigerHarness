@@ -4,33 +4,34 @@ Each persona turn during a journal drive leaves one markdown file:
 
     active/<task-id>/worklog/NNNN-<persona>-<step>.md   (-> done/ on archive)
 
-That file is the unit tiger-memory ingests so each persona gets its own
-memory of the journal work it personally did -- not the driver's. See
-``docs/per-persona-journal-memory.md``. The frontmatter carries the
+That file is the record of the journal work each persona personally did
+-- not the driver's -- filed under that persona. See "The worklog" in
+``docs/journal.md``. The frontmatter carries the
 authoritative attribution (``persona``); the filename is a
 human-friendly handle.
 
 Why a hand-rolled, yaml-free reader/writer
 ------------------------------------------
 The journal package is part of the *core* install and must keep working
-without the ``[memory]`` extra (the only thing that pulls in PyYAML).
-The other journal modules already import ``yaml`` lazily and degrade if
-it is missing; this module avoids the dependency entirely. It renders
-frontmatter as one ``key: <json-scalar>`` line per field -- a strict
-subset of YAML whose values are also valid JSON, so they round-trip
-with the stdlib ``json`` module alone. ``test_worklog`` additionally
-parses the output with the real (yaml-backed)
-``tiger_memory.frontmatter`` to prove an external YAML reader sees
-identical values.
+without PyYAML (the ``[all]`` extra). The other journal modules already
+import ``yaml`` lazily and degrade if it is missing; this module avoids
+the dependency entirely. It renders frontmatter as one
+``key: <json-scalar>`` line per field -- a strict subset of YAML whose
+values are also valid JSON, so they round-trip with the stdlib ``json``
+module alone. ``test_worklog`` additionally parses the output with
+PyYAML to prove an external YAML reader sees identical values.
 
 Concurrency
 -----------
-A task's worklog directory has a single writer at a time: only the
-session currently holding the task's ``session_ref`` (the claim) writes
-entries, and the claim is a compare-and-set hand-off. Sequence numbers
-are therefore allocated ``max(existing)+1`` without a lock; the
-``os.replace`` write is still crash-atomic so a reader never observes a
-half-written file.
+A note is never overwritten. Its sequence number is ``max(existing)+1``,
+and two writers can pick the same one: two helper sessions of one drive
+each running ``step-done``, say. So each note is created exclusively,
+like ``O_EXCL``: the content goes to a temporary file in the same folder,
+which is then hard-linked to its final name. ``link(2)`` fails when the
+name exists, and the writer that lost takes the next number. A reader
+never sees a half-written note, because the name appears only once the
+content is complete. Two notes with the same number but different
+persona or step names do not collide; both are kept, in name order.
 """
 
 from __future__ import annotations
@@ -75,10 +76,12 @@ class WorklogEntry:
     """One worklog record: frontmatter fields + a markdown body.
 
     ``persona`` is the authoritative attribution -- it is stamped by the
-    CLI gate from ``status.json`` (kind=task) or ``orchestration.json``
-    (kind=workflow), never typed free-hand, so a turn cannot mis-file
-    its own memory. ``seq`` and ``path`` are populated on read or after a
-    write; they are not part of the frontmatter.
+    CLI gate: the task's assigned persona from ``status.json``, or the
+    roster persona ``journal step-done --persona`` names. ``kind`` is
+    ``task``; entries an older version wrote for a ``kind=workflow`` task
+    say ``workflow`` and still read the same way. ``seq`` and ``path``
+    are populated on read or after a write; they are not part of the
+    frontmatter.
     """
 
     task_id: str
@@ -137,9 +140,8 @@ def _parse_value(raw: str):
 
 def parse(text: str) -> tuple[dict, str]:
     """Split frontmatter from body. Returns ``({}, text)`` if the text
-    has no leading ``---`` frontmatter block (mirrors
-    ``tiger_memory.frontmatter.parse`` so callers can treat them
-    interchangeably)."""
+    has no leading ``---`` frontmatter block. One blank line after the
+    closing ``---`` is dropped, so the body starts at real content."""
     lines = text.splitlines(keepends=True)
     if not lines or lines[0].rstrip("\r\n") != _FM_DELIM:
         return {}, text
@@ -167,12 +169,15 @@ def parse(text: str) -> tuple[dict, str]:
 # write
 # ---------------------------------------------------------------------------
 
-def _write_atomic(path: Path, content: str) -> None:
-    """Write *content* to *path* via a same-dir temp file + rename, so a
-    reader never sees a half-written file even if we are SIGKILLed
-    mid-write. Mirrors ``scaffold._write_atomic`` (the journal package
-    keeps a per-module copy rather than a shared util)."""
-    path.parent.mkdir(parents=True, exist_ok=True)
+#: How many sequence numbers a writer tries before giving up. Each try
+#: loses only to a note another writer created in the meantime.
+_MAX_TRIES = 50
+
+
+def _write_new(path: Path, content: str) -> None:
+    """Create *path* holding *content*, or raise ``FileExistsError`` if it
+    exists; never replace it. The content is complete before the name
+    appears (a same-folder temp file, fsynced, then hard-linked)."""
     tmp = tempfile.NamedTemporaryFile(
         mode="w",
         encoding="utf-8",
@@ -186,12 +191,9 @@ def _write_atomic(path: Path, content: str) -> None:
         tmp.flush()
         os.fsync(tmp.fileno())
         tmp.close()
-        os.replace(tmp.name, path)
+        os.link(tmp.name, path)
     finally:
-        try:
-            os.unlink(tmp.name)
-        except FileNotFoundError:
-            pass  # replaced successfully
+        os.unlink(tmp.name)
 
 
 def _next_seq(worklog_dir: Path) -> int:
@@ -214,19 +216,31 @@ def write_entry(
     """Write *entry* as the next worklog file for its task and return a
     copy stamped with the allocated ``seq`` and ``path``.
 
-    Sequence is auto-allocated unless ``entry.seq`` is already set (the
-    caller takes responsibility for collisions in that case). The
-    filename embeds slugified ``persona`` and ``step`` as a readable
-    handle; the frontmatter holds the authoritative values.
+    Sequence is auto-allocated unless ``entry.seq`` is already set. The
+    note is created exclusively (see "Concurrency" above): an
+    auto-allocated number taken by a parallel writer moves on to the next
+    one, and a caller-chosen number that is taken raises
+    ``FileExistsError``. The filename embeds slugified ``persona`` and
+    ``step`` as a readable handle; the frontmatter holds the
+    authoritative values.
     """
     worklog_dir = paths.worklog(entry.task_id, archived=archived)
     worklog_dir.mkdir(parents=True, exist_ok=True)
-    seq = entry.seq if entry.seq is not None else _next_seq(worklog_dir)
-    filename = f"{seq:04d}-{slugify(entry.persona)}-{slugify(entry.step)}.md"
-    target = worklog_dir / filename
-    stamped = replace(entry, seq=seq, path=target)
-    _write_atomic(target, render(stamped))
-    return stamped
+    handle = f"{slugify(entry.persona)}-{slugify(entry.step)}.md"
+    for _ in range(_MAX_TRIES):
+        seq = entry.seq if entry.seq is not None else _next_seq(worklog_dir)
+        target = worklog_dir / f"{seq:04d}-{handle}"
+        stamped = replace(entry, seq=seq, path=target)
+        try:
+            _write_new(target, render(stamped))
+            return stamped
+        except FileExistsError:
+            if entry.seq is not None:
+                raise
+            log.info("worklog: %s was taken by a parallel writer; trying "
+                     "the next number", target.name)
+    raise FileExistsError(
+        f"no free worklog number in {worklog_dir} after {_MAX_TRIES} tries")
 
 
 # ---------------------------------------------------------------------------
@@ -299,8 +313,8 @@ def steps_with_entries(
     *,
     archived: bool = False,
 ) -> set[str]:
-    """Set of step ids that have at least one worklog entry for a task.
-    Used by the graph-walk completion-check backstop."""
+    """Set of step names that have at least one worklog entry for a
+    task."""
     return {
         e.step
         for e in list_entries(paths, task_id, archived=archived)

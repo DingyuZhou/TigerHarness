@@ -4,12 +4,12 @@ build-backend = "hatchling.build"
 
 [project]
 name = "TigerHarness"
-version = "0.6.2"
-description = "A vendor-agnostic agent harness for Claude Code and OpenAI Codex: iterative task execution, Slack integration, and persistent memory management."
+version = "0.7.0"
+description = "Run a team of Claude Code personas from one folder: a durable task journal, a systemd drive timer, Remote Control, Slack notify, and a notebook per persona."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
-keywords = ["agent", "claude", "anthropic", "codex", "openai", "chatgpt", "slack", "harness", "memory"]
+keywords = ["agent", "harness", "claude", "claude-code", "anthropic", "codex", "openai", "journal", "remote-control", "systemd", "slack"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
@@ -21,35 +21,21 @@ classifiers = [
     "Topic :: Software Development :: Libraries :: Python Modules",
     "Typing :: Typed",
 ]
-dependencies = []  # agent_sdk is now a subpackage; backends are opt-in extras.
+dependencies = []  # the agent_sdk backends are subprocess CLIs (claude -p, codex exec); none needs an extra.
 
 [project.optional-dependencies]
-slack = [
-    "slack-bolt>=1.18,<2.0",
-    "aiohttp>=3.9",
-    "python-dotenv>=1.0",
-]
-memory = [
-    "pyyaml>=6.0",
-]
-# Pulls in Anthropic's official Claude Agent SDK for the anthropic_sdk
-# backend. Without this extra, only the `claude_p` and `codex_exec`
-# (subprocess) backends are functional; `get_backend("anthropic_sdk")`
-# raises a clear error telling users to install with this extra.
-anthropic = [
-    "claude-agent-sdk>=0.1.0",
-]
+# Empty since the inbound Slack bridge retired (ADR 0014): notify sends
+# with the standard library. Kept so `tigerharness[slack]` still installs.
+slack = []
+# PyYAML reads the team roster (configs/personas.yaml) and, for `memory
+# export`, old tiger-memory stores. The `memory` extra went with
+# tiger-memory (ADR 0014).
 all = [
-    "slack-bolt>=1.18,<2.0",
-    "aiohttp>=3.9",
-    "python-dotenv>=1.0",
     "pyyaml>=6.0",
-    "claude-agent-sdk>=0.1.0",
 ]
 
 [project.scripts]
 tigerharness = "tigerharness.cli:main"
-tiger-memory = "tigerharness.tiger_memory.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/DingyuZhou/TigerHarness"

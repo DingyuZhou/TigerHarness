@@ -30,16 +30,12 @@ from pathlib import Path
 
 import pytest
 
-from tigerharness.autodrive import cli as autodrive_cli
-from tigerharness.autodrive.settings import AUTOSTART_ENV, Settings
-
 from tests import conftest
 from tests.conftest import (
     EXEMPT_ENV_VARS,
     NOT_ENV_VAR_LITERALS,
     SCRUBBED_ENV_VARS,
     SCRUBBED_NOT_IN_SOURCE,
-    RealDaemonSpawnBlocked,
 )
 from tests.env_hygiene import (
     PACKAGE_ROOT,
@@ -52,12 +48,13 @@ from tests.env_hygiene import (
 #: in :mod:`tests.env_hygiene`. Without this the forward guard passes
 #: vacuously the moment the scan returns nothing -- a moved package root, a
 #: tightened regex, a swallowed parse error. A guard that cannot fail is
-#: worse than no guard, because it reads as evidence.
+#: worse than no guard, because it reads as evidence. Mechanism 2
+#: (``Settings.get``) has no sentinel: autodrive, its only user, was
+#: retired in ADR 0014.
 SCAN_SENTINELS = frozenset({
-    "TIGERHARNESS_JOURNAL_STUCK_TIMEOUT",   # direct os.environ.get
-    "TIGERHARNESS_JOURNAL_SLACK_DRIVES",    # Settings.flag indirection
-    "TIGERHARNESS_SLACK_WATCHDOG",          # from_env(env=None) indirection
-    "TIGERHARNESS_AUTODRIVE_AUTOSTART",     # module-level name constant
+    "TIGERHARNESS_JOURNAL_DIR",             # direct os.environ.get
+    "CLAUDE_PROJECT_DIR",                   # env=None -> os.environ indirection
+    "TIGERHARNESS_DRIVE_UNIT",              # module-level name constant
     "ALLOWED_SLACK_USER_IDS",               # tuple of candidate spellings
 })
 
@@ -181,19 +178,18 @@ class TestTheScanCannotQuietlyGoBlind:
     def test_suite_cwd_is_not_a_team_root(self):
         """The second contamination channel, which scrubbing cannot reach.
 
-        ``Settings.get`` reads ``os.environ`` **first, then the team's
-        ``configs/.env``**. The autouse fixture closes the first door only.
-        A suite whose cwd is a real team root reads that team's live knobs
-        through the second one with a pristine environment -- and
-        ``journal/paths.py:default_journal_root`` would resolve the team's
-        own ``journal/`` as well. Neither is something a scrub list can fix,
-        so assert the precondition that makes the scrub sufficient."""
+        From a team root, ``journal/paths.py:default_journal_root``
+        resolves the team's own live ``journal/``, and the notify helpers
+        find the team's ``configs/`` and its Slack credentials. The autouse
+        fixture scrubs the environment only; a cwd is not something a
+        scrub list can fix, so assert the precondition that makes the
+        scrub sufficient."""
         cwd = Path.cwd()
         assert not (cwd / "configs" / "personas.yaml").is_file(), (
-            f"pytest is running from inside a team root ({cwd}). Settings "
-            f"reads that team's configs/.env after os.environ, so its live "
-            f"knobs reach the suite through a channel the autouse env scrub "
-            f"cannot close. Run the suite from the package repo root."
+            f"pytest is running from inside a team root ({cwd}). The "
+            f"journal and notify helpers resolve that team's live files "
+            f"from the cwd, a channel the autouse env scrub cannot close. "
+            f"Run the suite from the package repo root."
         )
 
 
@@ -304,7 +300,8 @@ class TestRegistersAreWellFormed:
 
 class TestScrubActuallyHappens:
     """The registers above are bookkeeping; this is the runtime invariant.
-    Run from inside a bridge session or an autodrive drive -- which is the
+    Run from inside a drive or a session the retired bridge spawned --
+    which is the
     acceptance run -- these stay green only because the autouse fixture
     removed the variables."""
 
@@ -314,36 +311,6 @@ class TestScrubActuallyHappens:
             f"{var} leaked into the test env; the autouse scrub in "
             f"tests/conftest.py did not run or no longer lists it"
         )
-
-
-class TestRealDaemonSpawnGuardIsWired:
-    """``TIGERHARNESS_AUTODRIVE_AUTOSTART`` gets a stronger assertion than
-    scrubbing, because its consequence is worse than a flipped assertion:
-    real detached daemons that outlive pytest. The scrub removes the
-    trigger; ``block_real_daemon_spawn`` removes the capability. Only the
-    second one holds if the list is ever wrong again -- so prove it is
-    still wired, rather than trusting that it is."""
-
-    def test_autostart_reaching_the_spawn_raises_through_ensure_running(
-        self, tmp_path: Path,
-    ):
-        """The full incident arc: autostart on, ``ensure_running`` called
-        after a queue write, spawn reached. ``ensure_running`` catches every
-        ``Exception`` on purpose (a queued task must survive a daemon that
-        will not start), so this also proves the guard is *not* swallowed --
-        being caught and logged at WARNING is precisely how the leak stayed
-        invisible."""
-        settings = Settings(env={AUTOSTART_ENV: "1"})
-        assert settings.autostart, "sanity: the arc must actually be armed"
-        with pytest.raises(RealDaemonSpawnBlocked):
-            autodrive_cli.ensure_running(tmp_path / "journal", settings=settings)
-
-    def test_guard_is_not_an_exception_subclass(self):
-        """The property the arc above depends on, asserted directly so a
-        well-meaning ``class RealDaemonSpawnBlocked(Exception)`` is caught
-        here rather than by a fleet of orphaned daemons."""
-        assert not issubclass(RealDaemonSpawnBlocked, Exception)
-        assert issubclass(RealDaemonSpawnBlocked, BaseException)
 
 
 class TestNothingWritesTheProcessEnvironment:
@@ -368,8 +335,7 @@ class TestNothingWritesTheProcessEnvironment:
             f"sees it, every child spawned with {{**os.environ}} inherits "
             f"it, and monkeypatch cannot undo it. Parse config into a dict "
             f"and pass it explicitly -- see "
-            f"notify._read_slack_bridge_dotenv / _resolve_env, and "
-            f"multi._load_env_file."
+            f"notify._read_slack_bridge_dotenv / _resolve_env."
         )
 
     # As with the computed-read detector: this passes by finding nothing,

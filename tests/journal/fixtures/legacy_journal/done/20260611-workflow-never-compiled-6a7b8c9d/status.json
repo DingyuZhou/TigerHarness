@@ -1,0 +1,17 @@
+{
+  "id": "20260611-workflow-never-compiled-6a7b8c9d",
+  "title": "Workflow never compiled",
+  "kind": "workflow",
+  "state": "done",
+  "persona": "Lead",
+  "sessions": 0,
+  "max_sessions": 10,
+  "created_at": "2026-06-11T12:05:32Z",
+  "updated_at": "2026-06-11T12:05:32Z",
+  "next_action": "Aborted.",
+  "session_ref": null,
+  "early_exit": false,
+  "compile_pending": true,
+  "compile_phase": "pending",
+  "playbook_name": "pair"
+}

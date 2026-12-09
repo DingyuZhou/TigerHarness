@@ -8,9 +8,8 @@ doc.
 
 When you remove or rename a doc, repoint its citers in the SAME change; this
 guard holds you to it. ``ALLOWLIST`` holds references that are intentionally
-NOT repo-root docs (external Claude Agent SDK pages, the consumer-repo memory
-doc, agent_sdk's own local docs, and tiger-memory test fixtures) — add to it
-only for a genuinely external reference.
+NOT repo-root docs (external Claude Agent SDK pages and agent_sdk's own local
+docs) — add to it only for a genuinely external reference.
 """
 from __future__ import annotations
 
@@ -23,10 +22,6 @@ _INDEX_LINK_RE = re.compile(r"\]\(([A-Za-z0-9_./-]+\.md)(?:#[\w-]+)?\)")
 
 # References that legitimately do NOT resolve to a repo-root docs/ file.
 ALLOWLIST: frozenset = frozenset({
-    # consumer-repo doc (referenced from tiger_memory/__init__.py)
-    "docs/019_sai_memory_system.md",
-    # tiger-memory test fixtures: fake input paths, not real docs
-    "docs/001_test.md", "docs/design.md", "docs/readme.md",
     # agent_sdk's own local docs (live under src/.../agent_sdk/docs/)
     "docs/agent_sdk_comparison.md", "docs/HANDOFF.md",
     # external Claude Agent SDK doc pages (cited in the SDK comparison prose)
@@ -97,7 +92,7 @@ class TestNoDanglingDocRefs:
 
     def test_allowlisted_ref_is_not_flagged(self, tmp_path):
         f = tmp_path / "y.py"
-        f.write_text("see docs/019_sai_memory_system.md\n", encoding="utf-8")
+        f.write_text("see docs/agents.md\n", encoding="utf-8")
         assert dangling_doc_refs([f]) == []
 
 
@@ -116,6 +111,6 @@ class TestIndexCoverage:
     def test_unrouted_docs_detects_a_gap(self):
         # a doc absent from the INDEX link set is reported
         idx = "see [journal](journal.md)"
-        assert unrouted_docs(idx, {"journal.md", "tiger-memory.md"}) == {
-            "tiger-memory.md"
+        assert unrouted_docs(idx, {"journal.md", "notify.md"}) == {
+            "notify.md"
         }

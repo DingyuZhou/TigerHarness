@@ -125,7 +125,7 @@ class TestSweepFlagsMisplacement:
 
 
 class TestSchedulingGuard:
-    """`new` and `schedule add` refuse the silent XDG fallback."""
+    """`new` refuses the silent XDG fallback."""
 
     def test_new_refuses_from_non_team_cwd(
         self, tmp_path, monkeypatch, capsys
@@ -179,17 +179,3 @@ class TestSchedulingGuard:
         prd.write_text("# x\n")
         rc = main(["new", "--prd", str(prd), "--persona", "chief"])
         assert rc == 0
-
-    def test_schedule_add_refuses_from_non_team_cwd(
-        self, tmp_path, monkeypatch, capsys
-    ):
-        monkeypatch.delenv("TIGERHARNESS_JOURNAL_DIR", raising=False)
-        monkeypatch.chdir(tmp_path)
-        prd = tmp_path / "brief.md"
-        prd.write_text("# x\n")
-        rc = main([
-            "schedule", "add", "--title", "t", "--prd", str(prd),
-            "--persona", "chief", "--at", "09:00",
-        ])
-        assert rc == 2
-        assert "refusing to schedule" in capsys.readouterr().err

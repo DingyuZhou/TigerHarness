@@ -1,8 +1,7 @@
 """Backend that shells out to the Claude Code CLI in headless mode.
 
 Implements ``AgentBackend`` by spawning ``claude -p`` per call, exchanging
-newline-delimited JSON over stdin/stdout (the same wire format the official
-``claude-agent-sdk`` Python package uses).
+newline-delimited JSON over stdin/stdout (the CLI's stream-json format).
 
 Capabilities
 ------------
@@ -19,8 +18,7 @@ Capabilities
 Limitations
 -----------
 - User-defined Python tools (``AgentConfig.tools``) are NOT supported here.
-  Routing them in would require running an in-process MCP server, which is
-  what the ``anthropic_sdk`` backend is for.
+  Routing them in would require running an in-process MCP server.
 - Approval callbacks are NOT supported here for the same reason.
 
 Both unsupported features raise ``BackendNotImplementedError`` so callers
@@ -128,15 +126,15 @@ class ClaudePBackend:
         if config.tools:
             raise BackendNotImplementedError(
                 "claude_p backend does not support user-defined ToolSpecs. "
-                "Use the 'anthropic_sdk' backend (it can host Python tools "
-                "via MCP), or remove cfg.tools."
+                "Expose the tool through an MCP server in the CLI's "
+                "settings, or remove cfg.tools."
             )
         if approval is not None:
             raise BackendNotImplementedError(
                 "claude_p backend does not support approval callbacks. "
                 "Use cfg.extra={'permission_mode': 'acceptEdits'|'plan'|"
-                "'bypassPermissions'|'dontAsk'} for coarse policy, or switch "
-                "to the 'anthropic_sdk' backend for inline can_use_tool."
+                "'bypassPermissions'|'dontAsk'} for coarse policy, or a "
+                "PreToolUse hook in the CLI's settings for inline checks."
             )
 
         argv = self._build_argv(config, session)
@@ -144,8 +142,8 @@ class ClaudePBackend:
         seed_transcript = _input_to_transcript(prompt)
         # Per-call env, most-specific last: process env < backend env <
         # this call's ``cfg.extra["env"]``. The per-call layer is how a
-        # caller passes turn-scoped context (e.g. the slack bridge's
-        # ``TIGERHARNESS_SLACK_THREAD_TS``) into the subprocess without
+        # caller passes turn-scoped context (the retired Slack bridge
+        # passed a thread id this way) into the subprocess without
         # mutating the shared ``os.environ`` -- each subprocess gets its
         # own dict, so concurrent turns never race.
         call_env = config.extra.get("env") or {}
@@ -234,8 +232,8 @@ class ClaudePBackend:
                         f"BuiltinTool({b.name!r}, config=...) is not "
                         "supported by the claude_p backend. The Claude Code "
                         "CLI configures hosted tools through settings files, "
-                        "not flags. Use the 'anthropic_sdk' backend or pass "
-                        "your own --settings via cfg.extra['cli_args']."
+                        "not flags. Pass your own --settings via "
+                        "cfg.extra['cli_args']."
                     )
 
         # Permission mode

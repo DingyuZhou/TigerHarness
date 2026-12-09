@@ -1,120 +1,111 @@
 # TigerHarness docs — index
 
-Start here. This routes you to the one doc that answers your question, then
-each doc opens with an "At a glance" so you get the answer cheaply and only
-read `## Details` when you need to.
+Start here. This routes you to the one doc that answers your question.
 
-TigerHarness (Python 3.11+, MIT; version per the PyPI badge in the
-[README](../README.md)) is a vendor-agnostic agent harness (Claude Code or
-OpenAI Codex per persona): teams of named AI
-personas run against real codebases with iterative execution, Slack
-integration, and persistent per-persona memory. Zero hard dependencies —
-every integration is an optional extra; the default execution backend is a
-plain `claude -p` subprocess (a persona may run on `codex exec` instead —
-[adr/0011](adr/0011-model-vendors-per-persona.md)).
+TigerHarness (Python 3.11+, Linux, MIT; version per the PyPI badge in the
+[README](../README.md)) turns a folder into a team of Claude Code personas:
+a file-based task journal, a systemd timer that works it, an always-on
+Remote Control server per team, Slack notify, and a notebook per persona
+(Claude Code's agent memory). It has no required dependencies.
 
 ## Find your answer in one hop
 
 | I want to… | Read |
 |---|---|
-| Install / scaffold a team, see the layout, choose extras | [README](../README.md) |
-| Stand up a **brand-new team** from zero to fully operational, step by step, with a verification per step | [new-team-setup.md](new-team-setup.md) |
-| Contribute / commit conventions / the review standard | [CONTRIBUTING](../CONTRIBUTING.md), [code-review-standard.md](code-review-standard.md) |
-| Understand the journal (subscription backend) end to end | [journal.md](journal.md) |
-| Run a multi-persona **workflow** (compile + graph walk) | [journal-workflow-mode.md](journal-workflow-mode.md) |
-| Know how a crashed/idle task resumes | [journal-instant-resume.md](journal-instant-resume.md) |
+| Install, see the team layout, choose extras | [README](../README.md) |
+| Stand up a **new team**, step by step, with a check per step | [new-team-setup.md](new-team-setup.md) |
+| Move a **0.6.x team** to 0.7, start to finish: the before-you-upgrade checklist and why each item comes first, memory export and curation, `init --refresh` and what to do with each note, the agent files and charter, deleting the leftovers (tracked and gitignored), the drive timer, Remote Control, rollback for a PyPI or editable install, every CLI break | [migrating-to-0.7.md](migrating-to-0.7.md) |
+| Read the 0.7.0 release notes (there is no CHANGELOG; releases are on GitHub) | [migrating-to-0.7.md](migrating-to-0.7.md#release-notes-tigerharness-070) |
+| Understand the journal: tasks from queue to done, the verbs, the worklog | [journal.md](journal.md) |
+| Know the `status.json` fields, the state transitions and the `OPERATING.md` contract | [subscription-backend.md](subscription-backend.md) |
+| Know how a crashed or idle task resumes, how a busy one is told apart (the claiming process and session), and why two claimers never both win | [journal-instant-resume.md](journal-instant-resume.md) |
+| Free a task an abandoned session still holds (`tigerharness journal release <id>`) | [journal-instant-resume.md](journal-instant-resume.md#classification) |
 | Park a task on an Operator question instead of blocking the drive | [journal-operator-questions.md](journal-operator-questions.md) |
-| Schedule from Slack **cheaply**, or understand rails/billing + `status.json` | [subscription-backend.md](subscription-backend.md) |
-| Drive the journal queue automatically (the sanctioned exception; auto-start + auto-stop) | [autodrive.md](autodrive.md) |
-| Get Slack heartbeats + threaded drive summaries from the autodrive daemon (or mute them) | [autodrive-notifications.md](autodrive-notifications.md) |
-| Understand per-persona memory from journal work (the worklog rail) | [per-persona-journal-memory.md](per-persona-journal-memory.md) |
-| Set up / operate the Slack bridge (1..N lanes) | [slack-bridge.md](slack-bridge.md) |
-| See mid-flight progress for a long Slack turn in an ops-log channel | [slack-bridge.md](slack-bridge.md#turn-progress-heartbeats-ops-log) |
-| Use tiger-memory (the three bounded stores, CLI, config) | [tiger-memory.md](tiger-memory.md) |
-| Understand the memory design (stores + staged compaction, the rationale) | [DESIGN-memory.md](DESIGN-memory.md) |
-| Run the team-wide memory sweep | [tiger-memory-sweep-protocol.md](tiger-memory-sweep-protocol.md) |
-| Use the backend-agnostic agent SDK | [agent_sdk.md](agent_sdk.md) |
-| Put a persona (or the whole team) on ChatGPT via `codex exec` instead of Claude | [adr/0011](adr/0011-model-vendors-per-persona.md), [slack-bridge.md](slack-bridge.md#per-persona-model-vendors), [agent_sdk.md](agent_sdk.md#choosing-a-backend-per-persona-model-vendors) |
-| Understand which vendor does a journal task (drive lanes, `claim` exit 3, the `handoff:` cue) | [adr/0012](adr/0012-drive-lanes.md), [journal.md](journal.md#drive-lanes-which-vendor-does-the-work), [autodrive.md](autodrive.md#drive-lanes-one-drive-per-vendormodel-with-work-adr-0012) |
-| Ingest a Codex persona's sessions into memory, or sweep one vendor/model lane | [tiger-memory.md](tiger-memory.md), [tiger-memory-sweep-protocol.md](tiger-memory-sweep-protocol.md), [adr/0012](adr/0012-drive-lanes.md) |
-| Bring an existing team current (refresh bundled skills, the `.agents/skills` symlink, `.gitignore`) | [README](../README.md#bundled-agent-skills-claude-code--codex) (`tigerharness init --refresh`) |
-| Make the queue self-driving (scheduling starts the daemon, draining stops it) | [adr/0010](adr/0010-self-driving-journal.md), [autodrive.md](autodrive.md) |
-| Read past design decisions | [adr/](adr/) (0001 workflow-runner, 0002 phase 2, 0003 remove legacy runners, 0004 bridge idle compaction, 0005 pydantic-ai, 0006 incremental memory sweep, 0007 topic-store revamp, 0008 team event log, 0009 remove single-tenant bridge, 0010 self-driving journal, 0011 model vendors per persona, 0012 drive lanes, 0013 Slack drives as a team setting) |
+| Handle an old journal's `kind=workflow` tasks (listed as retired, never driven) | [journal.md](journal.md#retired-workflow-tasks) |
+| Work the journal on a schedule (`drive-timer`, gated by `journal due`), see why a drive did not start, or what the billing guard checks | [drive-timer.md](drive-timer.md) |
+| Open sessions in a team from your phone (Remote Control) | [remote-control.md](remote-control.md) |
+| Send a Slack DM, channel message or file (`tigerharness notify`) | [notify.md](notify.md) |
+| Know what a persona is (its agent file), how `init --refresh` makes one from a `prompt.md` (and when it will not), how its notebook loads, or export a 0.6.x tiger-memory store into notebooks (`tigerharness memory export`) | [native-personas.md](native-personas.md) |
+| Know which model a persona runs on (the session's, or its agent file's `model:`, `inherit` by default; the roster names none), or pin one | [native-personas.md](native-personas.md#which-model-a-persona-uses) |
+| Bring an existing team current (`tigerharness init --refresh`): what it changes, and the leftovers it only names | [new-team-setup.md](new-team-setup.md#9-keep-the-team-current-init---refresh) |
+| Get a second opinion from another vendor (`tigerharness ask codex review.md`) | [ask.md](ask.md) |
+| Use the backend-agnostic agent SDK, or pick a backend per persona | [agent_sdk.md](agent_sdk.md) |
+| Contribute: setup, tests, the commit and review rules, cutting a release (the version lives only in `pyproject.toml`) | [CONTRIBUTING](../CONTRIBUTING.md), [code-review-standard.md](code-review-standard.md) |
+| Know why the harness is shaped this way | [adr/0014](adr/0014-slim-harness-for-a-strong-model.md) (the 0.7 slim-down) and the earlier [adr/](adr/) |
 
-## Must-not-miss rules (one hop, never bury these)
+## Must-not-miss rules
 
-- **Slack rail rule** — a Slack-triggered session may SCHEDULE journal tasks;
-  whether it may DRIVE them is a **team setting**
-  (`TIGERHARNESS_JOURNAL_SLACK_DRIVES=1` in `configs/.env`; off by default,
-  and then Slack schedules, never drives). `journal claim` enforces it.
-  A `defer` may *wake* the autodrive daemon ([adr/0010](adr/0010-self-driving-journal.md))
-  either way. See [adr/0013](adr/0013-slack-drives-team-setting.md),
-  [subscription-backend.md](subscription-backend.md) and
-  [slack-bridge.md](slack-bridge.md#journal-tasks-over-slack-scheduling-discipline).
-- **Auto-start is safe only while each vendor CLI (`claude -p`, `codex exec`)
-  bills its subscription.** If that changes, set `TIGERHARNESS_AUTODRIVE_AUTOSTART=0` — no code change.
-  See [autodrive.md](autodrive.md).
-- **Cross-root dismiss safety** — `dismiss` tears down only the operated
-  root's bridge, scoped by content (the 2026-06-12 incident class). See
-  [slack-bridge.md](slack-bridge.md#the-bridge-one-process-1n-lanes).
-- **Per-persona memory rail** — journal work is attributed via persona-stamped
-  worklog notes, not the raw transcript. See
-  [per-persona-journal-memory.md](per-persona-journal-memory.md).
+- **Unattended drives are safe only while `claude -p` bills the
+  subscription.** The drive timer checks before every run: `journal due`
+  exits 255, and `journal claim` inside the timer's unit exits 2, when
+  `claude auth status` does not show the claude.ai login, when an API key,
+  profile or cloud-provider switch would override it, or when that cannot
+  be checked. Every failure except "nothing due" DMs the Operator. See
+  [drive-timer.md](drive-timer.md#billing-guard).
+- **An editable install upgrades when its checkout changes.** If a team's
+  venv installs a tigerharness checkout in editable mode, merging into that
+  checkout is the deploy. Stop the old autodrive, the Slack bridge unit,
+  the tiger-memory doctor's timer and the SessionStart sweep hook, and
+  export the memory stores, *before* merging 0.7, or they restart into
+  code that no longer exists. Then `uv sync`, which removes the stale
+  `tiger-memory` script. See the checklist in
+  [migrating-to-0.7.md](migrating-to-0.7.md#at-a-glance).
+- **Release every claimed task before rolling back to 0.6.2.** A claim
+  records an `owner` key that 0.6.2 rejects, so a claimed task does not
+  load there. An editable install rolls back by checking out the old
+  code, not by pinning a version. See
+  [migrating-to-0.7.md](migrating-to-0.7.md#rolling-back).
+- **Phone sessions run in the live team folder with its own settings.**
+  Remote Control uses `--spawn=same-dir`, never `worktree`, which would
+  split `journal/` and the notebooks across copies. The hard limits live
+  in `.claude/settings.json` and its `PreToolUse` hook so they hold there
+  too, and your claude.ai account is what guards access: turn on
+  two-factor login. See [remote-control.md](remote-control.md).
+- **Only the journal's gates write `worklog/`.** `claim --driver`,
+  `release --state done --output` and `step-done` stamp each note with its
+  persona and refuse to advance without one; a hand-written note breaks
+  that record. See [journal.md](journal.md#the-worklog).
+- **`dismiss` removes only what it can tie to the team by content:** the
+  Remote Control and drive-timer units whose `WorkingDirectory` is the team
+  folder. A 0.6.x Slack bridge unit is named, never removed.
 
-## At a glance (the rest of the system)
+## At a glance
 
-- **One execution rail.** `journal` is the execution path: a file-based
-  subscription backend that routes agent work through the interactive agent
-  app (Claude Code or Codex, per persona), billing a monthly subscription instead of token-metered API. The
-  legacy API-billed runners were removed ([adr/0003](adr/0003-remove-legacy-runners.md)).
-- **Journal.** Scaffolds single-persona tasks (`kind=task`) and multi-persona
-  workflows (`kind=workflow`) from team playbooks; **20 CLI verbs** cover the
-  lifecycle (incl. the `defer`/`materialize` deferred-inbox pair and
-  team-pinned, provenance-stamped scheduling). Workflows compile in-session
-  via a drafter/two-critic loop over mechanical Tier-1 validators, then walk
-  step by step through gates that enforce order, require a per-step work note,
-  and stamp each note with its persona. A heartbeat lease classifies tasks
-  idle/busy/crashed; a fresh session resumes a crashed walk at the same step.
-- **Slack bridge.** One Socket-Mode bridge serves 1..N teams (lanes), forwards
-  DMs/@mentions to personas, posts replies in-thread, persists
-  thread→session; a `notify` CLI sends proactive text/file messages.
-- **Tiger-memory.** Per-persona memory as **three bounded, self-pruning
-  stores** (skills / must_remember / topics): in-persona extraction turns
-  finished sessions into store entries, staged compaction merges / tightens /
-  forgets when a surface overflows, and a Python-rebuilt, index-only briefing
-  (must_remember + skill index + topic index) is read at session start. A
-  team-wide sweep protocol keeps a roster fresh on the subscription rail
-  under a lease, watermark, and per-wake cap; a lazy team event log records
-  who-did-what ([adr/0008](adr/0008-team-event-log.md)). Design:
-  [DESIGN-memory.md](DESIGN-memory.md),
-  [adr/0007](adr/0007-topic-store-revamp.md).
-- **Team tooling.** `tigerharness init` scaffolds a team and installs seven
-  bundled skills (drive-journal, journal-new, journal-autodrive, slack-notify,
-  sweep-memory, workflow-append-steps, tigerharness-basics) -- one folder,
-  worded for every vendor, that Claude Code reads at `.claude/skills` and
-  Codex through the `.agents/skills` symlink -- hash-aware so hand-edited
-  skills are never overwritten; `dismiss` tears down. `agent_sdk`
-  is a typed, backend-agnostic API over the `claude -p`, `codex exec`, and
-  Claude Agent SDK runtimes, chosen per persona through
-  `configs/personas.yaml` ([adr/0011](adr/0011-model-vendors-per-persona.md)).
-  `autodrive` periodically drives the journal queue via that SDK
-  (the Operator-authorized exception to the human-only drive rule —
-  [autodrive.md](autodrive.md)). Opt in with
-  `TIGERHARNESS_AUTODRIVE_AUTOSTART` and it becomes self-driving: scheduling
-  work starts it, a drained queue stops it, and an idle tick costs a file
-  walk instead of a model session ([adr/0010](adr/0010-self-driving-journal.md)).
-- **Logs.** Every CLI reads `TIGERHARNESS_LOG_LEVEL` (default WARNING; `notify` runs at INFO) via one
-  helper; one named logger per module; `tests/test_logging_audit.py` enforces
-  coverage.
+- **Journal.** `kind=task` work from a brief, ten verbs. `claim` records
+  the session's process as the owner; the sweep calls a claimed task busy
+  while that process runs and crashed once it is gone. A drive works one
+  task, and the next drive resumes an idle or crashed one from its
+  `next_action`. A per-task lock makes `claim` a real compare-and-set.
+- **Drive timer.** A systemd timer per team runs `journal due` (a file
+  walk) and starts one `claude -p` drive only when a task is actionable.
+  Off by default.
+- **Remote Control.** One always-on server per team, so the Operator can
+  open sessions in the team folder from the Claude app.
+- **Personas and memory.** A persona is its agent file,
+  `.claude/agents/<Name>.md`. Its notebook, `.claude/agent-memory/<Name>/`,
+  is Claude Code's agent memory; the default persona's loads in the main
+  session through `autoMemoryDirectory`.
+- **Slack is send-only.** `tigerharness notify text|file`, also callable as
+  `python -m tigerharness.slack_bridge.notify` for outside services.
+- **Hard limits.** `init` installs `.claude/hooks/hard-limits.py` and
+  registers it in `.claude/settings.json`; it denies force-pushes, pushes
+  to `main`, blanket adds, `--amend`, `--no-verify` and `sudo` in every
+  session in the team folder.
+- **Other vendors.** `tigerharness ask codex` sends one prompt to Codex
+  and prints the answer; `agent_sdk` is a typed API over the `claude -p`
+  and `codex exec` CLIs.
+- **Logs.** Every CLI reads `TIGERHARNESS_LOG_LEVEL` (default `WARNING`;
+  `notify` runs at `INFO`); every module has a named logger, which
+  `tests/test_logging_audit.py` enforces.
 
 ## Current reference vs history
 
-The docs above (plus README/CONTRIBUTING) are the **current reference**.
-Past design narratives and decisions live in [adr/](adr/) and the design
-record below; don't treat a design narrative as current behavior —
-`src/tigerharness/` is the ground truth.
-
-The superseded design narratives that used to live under `docs/history/`
-(the tiger-memory rework and the drive-journal redesign notes) were
-deleted on 2026-08-11; consult git history if you need them. The durable
-decisions they carried live on in [adr/](adr/) and the design docs above.
+The docs above, the README and CONTRIBUTING describe tigerharness as it
+is; `src/tigerharness/` is the ground truth where they differ. The
+[ADRs](adr/) record why it got this way (0001 workflow runner, 0002 its
+phase 2, 0003 remove legacy runners, 0004 bridge idle compaction, 0005
+pydantic-ai, 0006 incremental memory sweep, 0007 topic-store revamp, 0008
+team event log, 0009 remove single-tenant bridge, 0010 self-driving
+journal, 0011 model vendors per persona, 0012 drive lanes, 0013 Slack
+drives as a team setting, 0014 a slim harness for a strong model); many
+describe features 0.7 removed, so read them as history.

@@ -14,7 +14,7 @@ def test_help(capsys):
     assert ret == 0
     out = capsys.readouterr().out
     assert "journal (j)" in out  # the runner arm is gone (ADR 0003)
-    assert "tiger-memory" in out
+    assert "memory export" in out
     assert "journal" in out
 
 
@@ -28,38 +28,35 @@ def test_empty_args(capsys):
     assert ret == 0
 
 
-def test_tiger_memory_dispatch():
-    # tiger-memory also requires subcommand
-    with pytest.raises(SystemExit):
-        main(["tiger-memory"])
+@pytest.mark.parametrize("argv", [
+    ["tiger-memory", "--help"],
+    ["tiger_memory", "sweep-status"],
+    ["tm", "--config", "c.yaml", "pin", "x"],
+])
+def test_tiger_memory_is_gone(argv, capsys):
+    """Phase 6 retired tiger-memory: `tiger-memory` / `tm` are unknown,
+    and the help no longer lists them. `memory export` reads an old store
+    into a native notebook."""
+    assert main(argv) == 2
+    assert "unknown command" in capsys.readouterr().err
+    main(["--help"])
+    assert "tiger-memory (tm)" not in capsys.readouterr().out
 
 
-def test_tiger_memory_alias():
-    with pytest.raises(SystemExit):
-        main(["tm"])
-
-
-def test_slack_bridge_dispatch(monkeypatch):
-    # sb dispatches to notify CLI which requires a subcommand
-    monkeypatch.delenv("SLACK_BOT_TOKEN", raising=False)
-    with pytest.raises(SystemExit):
-        main(["sb"])
-
-
-def test_slack_bridge_gen_service_dispatch(monkeypatch, tmp_path, capsys):
-    """`tigerharness slack-bridge gen-service ...` routes to the
-    gen_service subcommand (not the notify CLI)."""
-    monkeypatch.chdir(tmp_path)
-    from unittest.mock import patch as _patch
-    with _patch(
-        "tigerharness.slack_bridge.gen_service._is_linux", return_value=True,
-    ):
-        rc = main(["sb", "gen-service"])
-    assert rc == 0
-    out = capsys.readouterr().out
-    # gen-service emits a systemd unit, not a notify error.
-    assert "[Unit]" in out
-    assert "tigerharness.slack_bridge" in out
+@pytest.mark.parametrize("argv", [
+    ["slack-bridge", "text", "hi"],
+    ["slack_bridge", "file", "--file", "x"],
+    ["sb", "gen-service"],
+    ["sb", "compact-idle"],
+])
+def test_slack_bridge_is_gone(argv, capsys):
+    """Phase 5 retired the inbound bridge: `slack-bridge` / `sb` and its
+    gen-service and compact-idle verbs are unknown, and the help no longer
+    lists them. `notify` carries the text/file forms."""
+    assert main(argv) == 2
+    assert "unknown command" in capsys.readouterr().err
+    main(["--help"])
+    assert "slack-bridge" not in capsys.readouterr().out
 
 
 def test_help_alias(capsys):
@@ -79,18 +76,35 @@ def test_journal_alias():
         main(["j"])
 
 
-def test_autodrive_dispatch(tmp_path):
-    """`tigerharness autodrive status` routes to the autodrive sub-CLI."""
-    ret = main(["autodrive", "status", "--journal-dir", str(tmp_path / "j")])
-    assert ret == 0
-
-
-def test_autodrive_alias(tmp_path):
-    ret = main(["ad", "status", "--journal-dir", str(tmp_path / "j")])
-    assert ret == 0
-
-
-def test_autodrive_help_listed(capsys):
+def test_autodrive_is_gone(capsys):
+    """ADR 0014 retired the autodrive daemon: the command and its alias are
+    unknown now, and the help no longer lists them."""
+    assert main(["autodrive", "status"]) == 2
+    assert main(["ad", "status"]) == 2
     main(["--help"])
-    out = capsys.readouterr().out
-    assert "autodrive (ad)" in out
+    assert "autodrive" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("argv", [
+    ["notify", "text", "hello", "--task", "t1"],
+    ["notify", "file", "--file", "/tmp/x.png", "--comment", "c"],
+])
+def test_notify_dispatches_to_the_notify_cli(argv):
+    """R-1: `tigerharness notify` is the spelling the skills teach; it is
+    the notify module's own main with the same arguments."""
+    with patch("tigerharness.slack_bridge.notify.main",
+               return_value=0) as notify_main:
+        assert main(argv) == 0
+    notify_main.assert_called_once_with(argv[1:])
+
+
+def test_notify_usage_names_the_cli(capsys):
+    with pytest.raises(SystemExit):
+        main(["notify"])
+    assert "usage: tigerharness notify" in capsys.readouterr().err
+    assert "notify  " in _help_text(capsys)
+
+
+def _help_text(capsys) -> str:
+    main(["--help"])
+    return capsys.readouterr().out

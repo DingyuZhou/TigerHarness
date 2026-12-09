@@ -8,8 +8,9 @@ See ``docs/subscription-backend.md`` for the design. Phase 1 ships:
 - The ``Status`` dataclass + state machine.
 - The scaffolder: create a task from a PRD.
 - The lazy sweep: classify ``in_progress`` tasks as idle / busy /
-  crashed (via the ``session_ref`` attach token + heartbeat), archive
-  ``done`` tasks, summarise what's actionable.
+  crashed (via the ``session_ref`` attach token + whether the claiming
+  process still runs, ``journal.owner``), archive ``done`` tasks,
+  summarise what's actionable.
 - A small CLI: ``new`` / ``list`` / ``status`` / ``sweep``.
 
 The driver (``drive-journal`` skill) is intentionally *not* a Python

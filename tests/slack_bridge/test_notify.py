@@ -528,11 +528,39 @@ class TestDotenvLoading:
 
 
 class TestResolveTargetUserIdFromYaml:
-    """In multi-team mode, the canonical user-id source is the team's
-    `configs/slack-bridge.yaml`. Notify's target-user resolution
-    consults that yaml between the explicit env override and the
-    allowlist env vars (`SLACK_ALLOWED_USER_IDS`, then the legacy
-    `ALLOWED_SLACK_USER_IDS`)."""
+    """The retired bridge's multi-team layout kept the user ids in the
+    team's `configs/slack-bridge.yaml`. Notify still consults that yaml,
+    deprecated, between the explicit env override and the allowlist env
+    vars (`SLACK_ALLOWED_USER_IDS`, then the legacy
+    `ALLOWED_SLACK_USER_IDS`), so a team that has not moved the id into
+    `configs/.env` keeps notifying the same person."""
+
+    def test_yaml_hit_logs_a_deprecation_at_info(
+        self, monkeypatch, tmp_path, caplog,
+    ):
+        import logging
+        from tigerharness.slack_bridge.notify import _resolve_target_user_id
+        configs = tmp_path / "configs"
+        configs.mkdir()
+        (configs / "slack-bridge.yaml").write_text(
+            "allowed_user_ids:\n  - U0YAML\n"
+        )
+        monkeypatch.chdir(tmp_path)
+        with caplog.at_level(logging.INFO, "tigerharness.slack_bridge.notify"):
+            assert _resolve_target_user_id() == "U0YAML"
+        [record] = [r for r in caplog.records if "deprecated" in r.getMessage()]
+        assert record.levelno == logging.INFO
+        assert "SLACK_ALLOWED_USER_IDS" in record.getMessage()
+        assert "slack-bridge.yaml" in record.getMessage()
+
+    def test_env_path_logs_no_deprecation(self, monkeypatch, tmp_path, caplog):
+        import logging
+        from tigerharness.slack_bridge.notify import _resolve_target_user_id
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("SLACK_ALLOWED_USER_IDS", "U0ENV")
+        with caplog.at_level(logging.DEBUG, "tigerharness.slack_bridge.notify"):
+            assert _resolve_target_user_id() == "U0ENV"
+        assert not [r for r in caplog.records if "deprecated" in r.getMessage()]
 
     @pytest.fixture(autouse=True)
     def _no_canonical_env(self, monkeypatch):
@@ -692,7 +720,7 @@ class TestResolveTargetUserIdFromYaml:
         # user can figure out what to do.
         joined = " ".join(rec.message for rec in caplog.records)
         assert "pyyaml" in joined.lower()
-        assert "tigerharness" in joined  # part of `pip install '...'`
+        assert "SLACK_ALLOWED_USER_IDS" in joined  # the way off the yaml
 
     def test_missing_pyyaml_logs_at_most_once(
         self, monkeypatch, tmp_path, caplog,

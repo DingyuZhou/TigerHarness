@@ -1,4 +1,4 @@
-"""Tests for ``tigerharness.vendors`` -- the vendor/model policy resolver."""
+"""Tests for ``tigerharness.vendors`` -- the per-persona vendor resolver."""
 
 from __future__ import annotations
 
@@ -15,12 +15,11 @@ from tigerharness.vendors import (
     DEFAULT_VENDOR,
     ModelPolicy,
     backend_for_vendor,
-    describe,
     is_vendor_name,
-    normalize_model,
     normalize_vendor,
     read_personas_yaml,
     resolve_model_policy,
+    roster_model_settings,
     team_default_policy,
     vendor_for_backend,
 )
@@ -65,13 +64,6 @@ class TestNames:
         with pytest.raises(ValueError, match="expected a vendor name string"):
             normalize_vendor(3)
 
-    def test_normalize_model(self) -> None:
-        assert normalize_model(" gpt-6-astra ") == "gpt-6-astra"
-        assert normalize_model("default") is None
-        assert normalize_model(None) is None
-        with pytest.raises(ValueError, match="expected a model id string"):
-            normalize_model(["x"])
-
     def test_backend_lookups(self) -> None:
         assert backend_for_vendor("claude") == CLAUDE_BACKEND == "claude_p"
         assert backend_for_vendor("chatgpt") == CODEX_BACKEND == "codex_exec"
@@ -86,11 +78,9 @@ class TestNames:
         assert not is_vendor_name("mine")
         assert not is_vendor_name(None)
 
-    def test_policy_cli_and_describe(self) -> None:
-        p = ModelPolicy(vendor="chatgpt", backend=CODEX_BACKEND, model="gpt-6-astra")
-        assert p.cli == "codex"
-        assert describe(p) == "chatgpt/gpt-6-astra"
-        assert describe(ModelPolicy("claude", CLAUDE_BACKEND, None)) == "claude"
+    def test_policy_cli(self) -> None:
+        assert ModelPolicy(vendor="chatgpt", backend=CODEX_BACKEND).cli == "codex"
+        assert ModelPolicy("claude", CLAUDE_BACKEND).cli == "claude"
 
 
 # ---------------------------------------------------------------------------
@@ -174,20 +164,21 @@ personas:
 class TestTeamDefault:
     def test_builtin_when_no_file(self, tmp_path: Path) -> None:
         p = team_default_policy(tmp_path)
-        assert p == ModelPolicy(DEFAULT_VENDOR, CLAUDE_BACKEND, None, "builtin")
+        assert p == ModelPolicy(DEFAULT_VENDOR, CLAUDE_BACKEND, "builtin")
 
     def test_builtin_when_no_root(self) -> None:
         assert team_default_policy(None).source == "builtin"
 
-    def test_team_vendor_and_model(self, tmp_path: Path) -> None:
+    def test_team_vendor(self, tmp_path: Path) -> None:
         _write(tmp_path, "default_vendor: chatgpt\ndefault_model: gpt-6-astra\n")
         p = team_default_policy(tmp_path)
-        assert p == ModelPolicy("chatgpt", CODEX_BACKEND, "gpt-6-astra", "team")
+        assert p == ModelPolicy("chatgpt", CODEX_BACKEND, "team")
 
-    def test_model_without_vendor_binds_to_builtin_vendor(self, tmp_path: Path) -> None:
-        _write(tmp_path, "default_model: claude-opus-5\n")
+    def test_a_model_alone_is_not_read(self, tmp_path: Path) -> None:
+        """0.7 reads no model from the roster, of any type."""
+        _write(tmp_path, "default_model: [not, a, string]\n")
         p = team_default_policy(tmp_path)
-        assert p == ModelPolicy("claude", CLAUDE_BACKEND, "claude-opus-5", "builtin")
+        assert p == ModelPolicy("claude", CLAUDE_BACKEND, "builtin")
 
     def test_blank_values_mean_unset(self, tmp_path: Path) -> None:
         _write(tmp_path, 'default_vendor: ""\ndefault_model: ""\n')
@@ -203,7 +194,7 @@ class TestTeamDefault:
         p = team_default_policy(tmp_path, data={"default_vendor": "chatgpt"})
         assert p.vendor == "chatgpt"
         p2 = team_default_policy(None, data={"default_model": "x"})
-        assert p2.model == "x"
+        assert p2.source == "builtin"
 
 
 class TestResolveModelPolicy:
@@ -212,31 +203,28 @@ class TestResolveModelPolicy:
         _write(tmp_path, _ROSTER.format(vendor="claude", model="claude-opus-5"))
         return tmp_path
 
-    def test_inherits_team_vendor_and_model(self, team: Path) -> None:
+    def test_inherits_team_vendor(self, team: Path) -> None:
         p = resolve_model_policy(team, "Ayako")
-        assert p == ModelPolicy("claude", CLAUDE_BACKEND, "claude-opus-5", "team")
+        assert p == ModelPolicy("claude", CLAUDE_BACKEND, "team")
 
-    def test_vendor_switch_without_model_gets_vendor_default(self, team: Path) -> None:
-        # The team's claude-opus-5 must NOT leak onto a codex persona.
+    def test_vendor_switch(self, team: Path) -> None:
         p = resolve_model_policy(team, "Rukawa")
-        assert p == ModelPolicy("chatgpt", CODEX_BACKEND, None, "persona")
+        assert p == ModelPolicy("chatgpt", CODEX_BACKEND, "persona")
+        assert resolve_model_policy(team, "Mitsui") == p
 
-    def test_vendor_switch_with_model(self, team: Path) -> None:
-        p = resolve_model_policy(team, "Mitsui")
-        assert p == ModelPolicy("chatgpt", CODEX_BACKEND, "gpt-6-astra", "persona")
-
-    def test_model_pin_on_team_vendor(self, team: Path) -> None:
+    def test_a_model_pin_changes_nothing(self, team: Path) -> None:
+        """A 0.6.x per-persona `model:` is not read: the vendor and its
+        source are the team's."""
         p = resolve_model_policy(team, "Kogure")
-        assert p == ModelPolicy("claude", CLAUDE_BACKEND, "claude-haiku-4-5", "persona")
+        assert p == ModelPolicy("claude", CLAUDE_BACKEND, "team")
 
     def test_literal_default_inherits(self, team: Path) -> None:
         p = resolve_model_policy(team, "Sakuragi")
-        assert p == ModelPolicy("claude", CLAUDE_BACKEND, "claude-opus-5", "team")
+        assert p == ModelPolicy("claude", CLAUDE_BACKEND, "team")
 
-    def test_same_vendor_as_team_inherits_team_model(self, team: Path) -> None:
-        # `vendor: claude` restated explicitly, no model: the team's model applies.
+    def test_same_vendor_as_team_is_the_personas_own(self, team: Path) -> None:
         p = resolve_model_policy(team, "Haruko")
-        assert p == ModelPolicy("claude", CLAUDE_BACKEND, "claude-opus-5", "persona")
+        assert p == ModelPolicy("claude", CLAUDE_BACKEND, "persona")
 
     def test_unknown_persona_gets_team_default(self, team: Path) -> None:
         assert resolve_model_policy(team, "Nobody").source == "team"
@@ -249,7 +237,7 @@ class TestResolveModelPolicy:
 
     def test_case_insensitive_and_alias_lookup(self, team: Path) -> None:
         assert resolve_model_policy(team, "mitsui").vendor == "chatgpt"
-        assert resolve_model_policy(team, "彩子").model == "claude-opus-5"
+        assert resolve_model_policy(team, "彩子").source == "team"
         assert resolve_model_policy(team, "ayako-san").vendor == "claude"
 
     def test_personas_not_a_list(self, tmp_path: Path) -> None:
@@ -266,13 +254,11 @@ class TestResolveModelPolicy:
         with pytest.raises(ValueError, match="persona 'Rukawa' vendor"):
             resolve_model_policy(tmp_path, "Rukawa")
 
-    def test_team_chatgpt_persona_claude_no_model(self, tmp_path: Path) -> None:
+    def test_team_chatgpt_persona_claude(self, tmp_path: Path) -> None:
         _write(tmp_path, _ROSTER.format(vendor="chatgpt", model="gpt-6-astra"))
         p = resolve_model_policy(tmp_path, "Haruko")
-        assert p == ModelPolicy("claude", CLAUDE_BACKEND, None, "persona")
-        # And the chatgpt personas inherit the team model when unpinned.
-        assert resolve_model_policy(tmp_path, "Rukawa").model == "gpt-6-astra"
-        assert resolve_model_policy(tmp_path, "Mitsui").model == "gpt-6-astra"
+        assert p == ModelPolicy("claude", CLAUDE_BACKEND, "persona")
+        assert resolve_model_policy(tmp_path, "Kogure").vendor == "chatgpt"
 
     def test_data_param_is_used_verbatim(self) -> None:
         data = {
@@ -280,8 +266,50 @@ class TestResolveModelPolicy:
             "personas": [{"name": "X", "model": "m1"}],
         }
         p = resolve_model_policy(None, "X", data=data)
-        assert p == ModelPolicy("chatgpt", CODEX_BACKEND, "m1", "persona")
+        assert p == ModelPolicy("chatgpt", CODEX_BACKEND, "team")
 
     def test_module_constants_agree(self) -> None:
         assert vendors.VENDOR_BACKENDS == {"claude": "claude_p", "chatgpt": "codex_exec"}
         assert vendors.VENDOR_CLIS == {"claude": "claude", "chatgpt": "codex"}
+
+
+# ---------------------------------------------------------------------------
+# The roster's unread model lines (0.7)
+# ---------------------------------------------------------------------------
+
+class TestRosterModelSettings:
+    def test_the_team_default_and_persona_pins(self) -> None:
+        import yaml
+        data = yaml.safe_load(_ROSTER.format(vendor="claude", model="claude-opus-5"))
+        assert roster_model_settings(data) == (True, ["Mitsui", "Kogure"])
+
+    @pytest.mark.parametrize("value", ['""', "default", "Default", "inherit", "team", "", "null"])
+    def test_an_unset_spelling_sets_nothing(self, value: str) -> None:
+        import yaml
+        data = yaml.safe_load(
+            f"default_model: {value}\npersonas:\n  - name: A\n    model: {value}\n")
+        assert roster_model_settings(data) == (False, [])
+
+    def test_shohokus_roster_sets_nothing(self) -> None:
+        """A blank default_model and only the commented hints (what a
+        0.6.x init wrote and Shohoku still has) draw no note."""
+        import yaml
+        data = yaml.safe_load(
+            'default_vendor: claude\ndefault_model: ""\npersonas:\n'
+            '  - name: Ayako\n    description: "x"\n'
+            '    # vendor: default\n    # model: default    # a model id\n')
+        assert roster_model_settings(data) == (False, [])
+
+    def test_any_other_value_counts(self) -> None:
+        data = {"default_model": 5, "personas": [
+            {"name": " Rukawa ", "model": ["a"]},
+            {"name": "", "model": "m"},
+            {"model": "m"},
+            "not-a-mapping",
+        ]}
+        assert roster_model_settings(data) == (True, ["Rukawa"])
+
+    def test_no_roster(self) -> None:
+        assert roster_model_settings(None) == (False, [])
+        assert roster_model_settings({}) == (False, [])
+        assert roster_model_settings({"personas": {}}) == (False, [])

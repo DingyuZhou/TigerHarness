@@ -15,8 +15,8 @@ team. Read this first; everything else follows from here.
 ## Permissions and boundaries
 
 - Allowed write zones for every persona on this team:
-  - This team folder (your own configs, knowledge, charter, memories,
-    prompts, skills).
+  - This team folder (your own configs, knowledge, charter, agent
+    files, notebooks, skills).
   - TODO: the project repo this team owns.
 - Everything else is read-only unless the Operator explicitly
   authorizes it in a session.
@@ -39,8 +39,9 @@ Start at `../knowledge/INDEX.md` (or `../knowledge/README.md` if no
 index exists yet) and drill into the topic you need -- don't load
 the whole base eagerly.
 
-If tiger-memory is set up for this team, each persona also has its
-own persistent memory under `../memories/<persona>/briefing/`.
+Each persona also keeps its own notebook,
+`../.claude/agent-memory/<persona>/`: what it learned working here that
+the repo does not already record.
 
 ## First-read checklist for new personas
 
@@ -50,8 +51,9 @@ Before any substantive work, every persona reads (in order):
 2. `../knowledge/INDEX.md` (or `../knowledge/README.md`).
 3. The owned project repo's top-level `README.md` for context on
    the work the team actually does.
-4. Their own briefing at `../memories/<persona>/briefing/README.md`
-   if tiger-memory is enabled. The briefing is most useful once you
+4. Their own notebook's index,
+   `../.claude/agent-memory/<persona>/MEMORY.md` (the default
+   persona's loads at session start). It is most useful once you
    already know what the team is and what it works on.
 
 ## Updating this charter

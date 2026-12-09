@@ -1,0 +1,220 @@
+"""Should a drive start? The drive timer's gate (ADR 0014).
+
+``tigerharness journal due`` runs as the drive unit's ``ExecCondition``,
+and ``drive-timer report`` re-runs the same check in-process to say why a
+gate failed. Both go through :func:`check`.
+
+Exit codes, chosen with the unit's gate wrapper in mind
+(:data:`tigerharness.drive_timer.GATE_SCRIPT`):
+
+- ``0`` (:data:`DUE_YES`): a drive would claim a task now;
+- ``10`` (:data:`DUE_NO`): it would not. The wrapper turns exactly this
+  code into a quiet skip;
+- ``255`` (:data:`DUE_REFUSED`): something needs a person. The wrapper
+  turns this, and *every other* code, into a failed unit, so a crash, a
+  usage error or a missing binary is never a quiet skip either. The
+  reasons, each named in :meth:`DueCheck.problems`:
+
+  - the journal cannot be read;
+  - a task entry cannot be read or is invalid (its ``status.json`` does
+    not parse, or names another task than its folder). A drive cannot
+    tell what such a task holds, so the queue is not trusted until it is
+    fixed;
+  - there is work, but a session here would not run on the subscription
+    (or that could not be checked);
+  - there is work, and a drive inside the timer refused its claim for
+    billing less than :data:`REFUSAL_TTL_S` ago (:func:`record_refusal`).
+    ``due`` runs as systemd's ``ExecCondition`` and cannot see what the
+    session sees (the ``env`` block of a settings file Claude Code loads),
+    so without the marker every run would start a session, be refused at
+    the claim, and end "successfully" in silence. The marker is ignored
+    once it is a day old, so a fixed setup recovers by itself;
+  - pending work waits behind a busy task whose last write is more than
+    :data:`STALE_AFTER_S` old. Its holder still runs (or cannot be
+    checked), so nothing takes it over; a long-lived process (the VS Code
+    extension's ``claude`` lives for days) that dropped the task without
+    releasing it would otherwise stall the queue in silence. The Operator
+    runs ``journal release`` once they know it is abandoned.
+
+"Would claim" mirrors the ``drive-journal`` skill (step 2) exactly, which is
+:meth:`SweepResult.actionable`: an idle or crashed task is resumed even
+while another task is busy; a pending task waits while any task is busy
+(held by a claiming process that still runs, or that cannot be checked:
+see :mod:`tigerharness.journal.owner`); blocked, needs-input, retired
+(``kind=workflow``) and at-the-claim-cap tasks never count, not even as
+busy. Nothing else is work: the deferred inbox and recurring schedules are
+gone (ADR 0014), so a leftover ``deferred/`` or ``schedule/`` folder is
+not read.
+
+Read-only by contract: the sweep runs with ``read_only=True`` and nothing
+is created, moved or touched.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from tigerharness.billing import BillingCheck, billing_check
+from tigerharness.journal.models import _utcnow_iso
+from tigerharness.journal.paths import JournalPaths
+from tigerharness.journal.scaffold import _write_atomic
+from tigerharness.journal.sweep import age_seconds, age_text, sweep
+
+log = logging.getLogger("tigerharness.journal.due")
+
+DUE_YES = 0
+DUE_NO = 10
+DUE_REFUSED = 255
+
+#: A busy task holding back pending work is reported once its last write
+#: is this old. A drive under the timer is capped at four hours, so only a
+#: session someone started by hand gets here.
+STALE_AFTER_S = 6 * 3600
+
+#: Written in the journal by a claim the billing guard refused inside the
+#: drive timer; read by :func:`check`.
+REFUSAL_MARKER = ".billing-refused"
+#: How long the marker stops drives.
+REFUSAL_TTL_S = 24 * 3600
+
+
+def record_refusal(paths: JournalPaths, billing: BillingCheck,
+                   unit: str) -> None:
+    """Leave the marker :func:`check` reads: when the claim was refused,
+    inside which unit, and the names of what was found (never a value:
+    :meth:`BillingCheck.items` holds places and names only). Best effort:
+    a marker that cannot be written must not hide the refusal itself, and
+    a journal that does not exist is not created for it."""
+    marker = paths.root / REFUSAL_MARKER
+    if not paths.root.is_dir():
+        log.warning("due: no journal at %s; billing refusal not recorded",
+                    paths.root)
+        return
+    body = json.dumps({"refused_at": _utcnow_iso(), "unit": unit,
+                       "reasons": billing.items()}, indent=2) + "\n"
+    try:
+        _write_atomic(marker, body)
+    except OSError as exc:
+        log.warning("due: could not write %s: %s", marker, exc)
+        return
+    log.warning("due: billing refusal recorded in %s", marker)
+
+
+def read_refusal(paths: JournalPaths, now: float) -> tuple[str, list[str]] | None:
+    """``(age, reasons)`` of a marker younger than :data:`REFUSAL_TTL_S`,
+    or None. Its age is the file's own mtime, so a marker whose content
+    cannot be read still counts (its reasons then say so)."""
+    marker = paths.root / REFUSAL_MARKER
+    try:
+        age = now - marker.stat().st_mtime
+    except OSError:
+        return None
+    if age >= REFUSAL_TTL_S:
+        return None
+    try:
+        reasons = json.loads(marker.read_text(encoding="utf-8"))["reasons"]
+        reasons = [str(r) for r in reasons]
+    except (OSError, ValueError, KeyError, TypeError):
+        reasons = [f"{marker} cannot be read"]
+    minutes = max(int(age // 60), 0)
+    return f"{minutes // 60}h{minutes % 60:02d}m", reasons
+
+
+@dataclass
+class DueCheck:
+    """What :func:`check` found."""
+
+    code: int
+    actionable: list[str] = field(default_factory=list)
+    busy: list[str] = field(default_factory=list)
+    #: (task id, error) for each task entry that could not be read or is
+    #: invalid.
+    malformed: list[tuple[str, str]] = field(default_factory=list)
+    #: (task id, age) for each busy task over :data:`STALE_AFTER_S` that
+    #: holds back pending work.
+    stale: list[tuple[str, str]] = field(default_factory=list)
+    summary: str = ""
+    billing: BillingCheck = field(default_factory=BillingCheck)
+    #: (age, reasons) of a recent claim refused for billing inside the
+    #: timer (:func:`read_refusal`); checked only when there is work.
+    refused: tuple[str, list[str]] | None = None
+    #: Why the journal could not be read; None when it could.
+    error: str | None = None
+
+    def problems(self) -> list[str]:
+        """One sentence per reason this check is :data:`DUE_REFUSED`, for
+        ``journal due`` and the drive timer's note. Names only, never a
+        key's value."""
+        if self.error:
+            return [f"cannot read the journal: {self.error}"]
+        out = [f"task {tid} cannot be read or is invalid: {error}. Fix or "
+               f"remove it; no drive starts until then"
+               for tid, error in self.malformed]
+        if self.billing:
+            out.append("work is waiting, but no drive starts. "
+                       + self.billing.describe())
+        if self.refused:
+            age, reasons = self.refused
+            out.append(
+                f"work is waiting, but a drive inside the timer refused its "
+                f"claim {age} ago because the session would not run on the "
+                f"subscription ({'; '.join(reasons)}). Fix that, then delete "
+                f"journal/{REFUSAL_MARKER}; it is ignored a day after the "
+                f"refusal")
+        for tid, age in self.stale:
+            out.append(
+                f"task {tid} is busy and has not been written for {age}, and "
+                f"pending work waits behind it. If its session is gone or "
+                f"has moved on, run `tigerharness journal release {tid}`; "
+                f"nothing takes it over automatically")
+        return out
+
+
+def check(paths: JournalPaths, cwd: Path, *,
+          now: float | None = None) -> DueCheck:
+    """Classify the journal at *paths* for a drive started in *cwd*.
+
+    Never raises: any failure to read the journal is a :data:`DUE_REFUSED`
+    answer with :attr:`DueCheck.error` set. Billing is checked (against
+    *cwd*, where the drive's session will look for settings) only when
+    there is work, so an idle queue never fails on it. *now* (epoch
+    seconds) is for tests.
+    """
+    try:
+        if paths.root.exists() and not paths.root.is_dir():
+            raise NotADirectoryError(f"{paths.root} is not a directory")
+        result = sweep(paths, read_only=True)
+    except Exception as exc:  # every failure must be 255, never a skip
+        log.warning("due: cannot read the journal at %s: %s", paths.root, exc)
+        return DueCheck(code=DUE_REFUSED,
+                        error=f"{type(exc).__name__}: {exc}")
+    now = time.time() if now is None else now
+    actionable = [s.id for s in result.actionable()]
+    stale: list[tuple[str, str]] = []
+    if not actionable and result.pending:
+        for s in result.in_progress_busy:
+            age = age_seconds(s, now)
+            if age is None or age > STALE_AFTER_S:
+                stale.append((s.id, age_text(s, now)))
+    billing = billing_check(cwd) if actionable else BillingCheck()
+    refused = read_refusal(paths, now) if actionable else None
+    malformed = [(m.task_id, m.error) for m in result.malformed]
+    if malformed or billing or refused or stale:
+        code = DUE_REFUSED
+    else:
+        code = DUE_YES if actionable else DUE_NO
+    log.info("due: exit %d (%d actionable, %d malformed, %d stale)",
+             code, len(actionable), len(malformed), len(stale))
+    return DueCheck(
+        code=code,
+        actionable=actionable,
+        busy=[s.id for s in result.in_progress_busy],
+        malformed=malformed,
+        stale=stale,
+        summary=result.to_summary(),
+        billing=billing,
+        refused=refused,
+    )

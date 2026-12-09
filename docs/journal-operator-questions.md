@@ -5,14 +5,14 @@
 - **What:** a drive that hits a genuine decision it cannot resolve alone
   **parks that one task** instead of stalling the turn. It writes the
   question to the task's `questions.md`, moves the task to a new
-  `journal/needs_input/` tray, and **cascades on** to the rest of the
-  queue. The Operator answers in `questions.md`, runs `journal answer
+  `journal/needs_input/` tray, and **ends the drive**; the next drive
+  takes the rest of the queue. The Operator answers in `questions.md`, runs `journal answer
   <id>`, and the task re-enters the active queue.
 - **Why:** before this, a drive that needed an Operator decision had two
   bad options: **stall the interactive thread** waiting for a reply
   (which blocks the whole Claude Code app), or `release --state blocked`
   into a state with no question channel, no answer channel, and **no verb
-  to reopen it**. Detached drives (autodrive / cron) had no way to ask at
+  to reopen it**. Detached drives (a timer or cron) had no way to ask at
   all. This makes "I need a human decision" a first-class, non-blocking,
   round-trippable event.
 - **Must-not-miss:** the driver **never blocks the turn** on an Operator
@@ -23,24 +23,21 @@
 
 ## Why a new state instead of reusing `blocked`
 
-`blocked` already has an owner: a failed workflow compile sets
-`state=blocked` + `compile_phase=failed` and **deliberately keeps the
-task in `active/`** for the Operator to inspect / `compile-retry` /
-`abort`. Overloading `blocked` to also mean "parked, waiting on an
-Operator answer" — and moving those tasks to a tray — would entangle the
-compile-fail flow and blur two different meanings ("this is broken" vs
-"the ball is in your court").
+`blocked` already has a meaning: "needs human attention", and a blocked
+task **deliberately stays in `active/`** for the Operator to inspect.
+Overloading `blocked` to also mean "parked, waiting on an Operator
+answer" — and moving those tasks to a tray — would blur two different
+meanings ("this is broken" vs "the ball is in your court").
 
 So this feature adds a dedicated, isolated state:
 
 - **`needs_input`** — a task voluntarily parked by the driver because it
   needs an Operator decision before it can proceed. It is **not
-  actionable** by the cascade (like `blocked`), but unlike `blocked` it
+  actionable** by a drive (like `blocked`), but unlike `blocked` it
   has a defined question channel, a defined answer channel, and a defined
   re-entry verb.
 
-`blocked` keeps its exact current meaning and behaviour. Nothing about
-compile-fail changes.
+`blocked` keeps its exact current meaning and behaviour.
 
 ## The round-trip
 
@@ -53,7 +50,7 @@ driver hits a genuine fork it cannot resolve from the brief + its judgment
    |       -> moves active/<id>/ -> needs_input/<id>/   (the visual signal)
    |       -> sets state=needs_input, detaches (session_ref=null)
    |  3. notify the Operator (slack-notify) -- MANDATORY when Slack is configured
-   |  4. CASCADE ON to the next actionable task   <-- the queue never waited
+   |  4. end the drive; the next drive takes the next task   <-- the queue never waits
    v
 Operator reads questions.md, writes the answer under the question
    |
@@ -68,7 +65,7 @@ resumes it, reads the answer in questions.md, and continues
 
 ### Why re-enter as `in_progress` (idle), not `pending`
 
-The task was mid-flight when it parked. The cascade's #1 priority is
+The task was mid-flight when it parked. A drive's #1 priority is
 "resume an idle `in_progress` task before starting any fresh `pending`
 one" (finish-before-you-start). Re-entering as `in_progress` idle means
 the Operator's answer is acted on **before** any new task begins, and the
@@ -150,22 +147,32 @@ The Operator-run re-entry verb (the missing inverse of park).
   `"Operator answered -- read questions.md and continue"`.
 - Moves `needs_input/<id>/` -> `active/<id>/`.
 
+### Closing a parked task without answering: `journal abort <task-id>`
+
+If the answer is "don't do this", `journal abort <id> [--reason TEXT]`
+closes the task straight from the tray: it sets `state=done`, clears
+`session_ref`, writes a postmortem `next_action` (with the reason), and
+moves `needs_input/<id>/` -> `done/<id>/` whole, `questions.md`
+included. It works the same on a task in `active/`.
+
 ## The sweep learns the tray
 
 `sweep` gains a `needs_input` count surfaced in `to_summary()` (e.g.
 `"2 needs-input"`). Tasks in `needs_input/` are **not** classified as
 actionable — they are out of the active queue by virtue of living in a
-different tray, so the cascade physically cannot pick them up (no "skip"
+different tray, so a drive physically cannot pick them up (no "skip"
 logic needed). The count is purely informational, so the Operator sees at
-a glance how many tasks are waiting on them.
+a glance how many tasks are waiting on them. (A retired `kind=workflow`
+task parked in the tray by an older tigerharness is counted under
+"retired" instead.)
 
 ## Driver protocol (OPERATING.md + drive-journal skill)
 
 The behavioural contract — the part that actually fixes the pain:
 
 1. **A drive never blocks the turn waiting on the Operator.** If you hit
-   a question/decision you cannot resolve, park the one task and cascade
-   on. The rest of the queue does not wait.
+   a question/decision you cannot resolve, park the one task and end the
+   drive. The rest of the queue does not wait: the next drive takes it.
 
 2. **Decide-and-document is the default; parking is the exception.** Most
    apparent "questions" in a drive should be resolved by making a
@@ -197,5 +204,5 @@ The behavioural contract — the part that actually fixes the pain:
   verb only).
 - No machine-validated answer schema (friendly markdown; trust the
   Operator).
-- No change to `blocked` semantics or the compile-fail flow.
+- No change to `blocked` semantics.
 - No new notification transport — reuses `slack-notify`.

@@ -8,26 +8,22 @@ with this layout::
         CLAUDE.md                            -- imports AGENTS.md for Claude Code
         configs/
             personas.yaml                    -- team's persona registry
-            .env                             -- slack tokens (optional, gitignored)
+            .env                             -- Slack notify token (optional, gitignored)
         skills/                              -- team-shared skills (.md)
-        personas/
-            <persona>/
-                prompt.md                    -- the persona's system prompt
-        memories/
-            <persona>/
-                tiger-memory.config.yaml     -- per-persona memory config
-                # store data (archive/, journal/, briefing/) accumulates
-                # in this directory at runtime.
+        .claude/
+            agents/<persona>.md              -- the persona: its agent file
+            agent-memory/<persona>/          -- its notebook (Claude Code agent memory)
+            settings.local.json              -- autoMemoryDirectory (machine-local, gitignored)
 
 `tigerharness init` walks the user through:
     1. Pick a persona name.
     2. Pick an existing team (auto-discovered from the cwd) or create one.
-    3. Generate templates: prompt, memory config, slack .env, registry.
+    3. Generate templates: agent file, notify .env, registry.
 
 Non-interactive use::
 
     tigerharness init --persona chief --team tigers --yes
-    tigerharness init --persona scout --team tigers --no-memory --no-slack
+    tigerharness init --persona scout --team tigers --no-slack
 """
 from __future__ import annotations
 
@@ -41,17 +37,22 @@ import json
 import re
 import shlex
 import shutil
-import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
+from ._create_once import create_once
 from .vendors import (
     DEFAULT_VENDOR,
     VENDOR_BACKENDS,
     VENDOR_CLIS,
     normalize_vendor,
 )
+
+if TYPE_CHECKING:  # pragma: no cover
+    from . import drive_timer
 
 log = logging.getLogger("tigerharness.init")
 
@@ -72,6 +73,24 @@ log = logging.getLogger("tigerharness.init")
 # are ``<date> (<commit>): <subject>`` of the ship that produced the hash.
 _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
     "drive-journal": {
+        # 2026-12-08 (34a1609, phase 5 C5.1): still read prompt.md and the tiger-memory briefing, and ran the sweep-memory idle tail
+        "4fef2e91e5834f67ae57951e2a5858c1332a163960c2d00d982e3480f84b450a",
+        # 2026-12-08 (0684ee8, phase 4 review fixes): the idle tail still ran `slack-bridge compact-idle`
+        "147a2ce0fa91162440fb392c80f4cdf6206483e0d853bf12243b35848191998d",
+        # 2026-12-08 (d0fba88, phase 4 C9): before the review fixes (python -m notify, unknown-owner busy, claim exits, timer-run memory tail)
+        "b15794bfa53896f799d3d1b67ecc85323b4aafd37925cd36a750126ec6cb6015",
+        # 2026-12-08 (bb2fec8, phase 4 C7): one task per drive, before the C9 diet (no review or notify rule yet)
+        "fd168e9f0a73fa8904fc1df0e6f86fc2748c5a09193c44e5cb53233582b08476",
+        # 2026-12-08 (4620122, phase 4 C6): still taught the heartbeat, early_exit and the session cascade
+        "8091e224a0a141202104b2096eff2edfbb387c0458fe2d46b013328595061ea3",
+        # 2026-12-08 (cb92c92, phase 4 C5): still taught kind=workflow (compile, graph walk)
+        "b82fbffb6d0357ca96429cfe0aaae5fece11cd27b957919c9cf5a9438cbd9af7",
+        # 2026-12-08 (36b1b5e, phase 4 C4): lanes gone; still taught defer / materialize / schedule
+        "6ab413107a821b4f02398a0b5f7da2ac034798d71c49e5f2fdb177d43e622eb3",
+        # 2026-12-08 (c043ace, phase 4 C2): drive lanes still taught (ADR 0012) -- pre C4 lane removal
+        "9d42fa716c6978dd870f4eda9189f73bec7b406fe2116c18a6cf0778f9dc8b98",
+        # 2026-09-13 (e81cb3c, shipped v0.6.0-v0.6.2): pre ADR 0014 -- still taught autodrive / the Slack rail
+        "db48c8b7acbc486b0dae0f6bbf0d86ac51d96a0ce7503510f0a94bc855c0e8cd",
         # 2026-09-13 (e8c4aae): anzai: review pass -- pre ADR 0013 (Slack drives as a team setting)
         "2e7dcae6003d420141bb15622c5a26184454e6679853fe03627b3cd201a06d76",
         # 2026-09-13 (ccb4510): anzai: memory sweeps per lane -- pre review-pass wording
@@ -141,32 +160,19 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         # 2026-06-04 (106860d): anzai: bundle journal skills + `tigerharness init --r...
         "e882a7820610975b9bbd24d0594dc0f5fd89d3db5557ec0a1208869476f37e10",
     },
-    "journal-autodrive": {
-        # 2026-09-13 (ccb4510): anzai: memory sweeps per lane -- pre review-pass wording
-        "7289adb0b91b38706c1f9a1ce637c5be9dda2eb136709f33a025b71c859aab17",
-        # 2026-09-13 (6627029): anzai: drive lanes -- journal work runs on its owner persona's vendor
-        "e1858cd442c9c871326765603f82361578f909f0039bc75f0394011c47600711",
-        # 2026-09-13 (ce7c31b): anzai: one skill folder for every vendor; runtime glossary; neutral wording
-        "03de44b374f59f2d827a20dd8e7bfa2678199aeb79d2b93c7fab0b954f93d7bb",
-        # 2026-09-13 (29eb227): anzai: add the codex_exec backend and per-persona model vendors
-        "8f5bc76583b076615b517ffccffdd4a53e766e98256a80f1247c68a92d977a74",
-        # 2026-08-12 (a9fef88): anzai: inherit SLACK_NOTIFY_CHANNEL for autodrive notifications
-        "94d59329ee4456cc7f8bfb1fe6c63be23fb1a5a88f2664d4c2fa19c1bedb13f2",
-        # 2026-08-12 (notify-channel inheritance, ADR 0010 amendment): anzai:
-        #   pre SLACK_NOTIFY_CHANNEL fallback -- documented a channel chain
-        #   that stopped at the autodrive-only key, so a reader following it
-        #   would still conclude a team-wide ops channel is not inherited.
-        "02e3b943e6257fabd148d184864e4b174e4394b8b709a9aca9a19009f001f7fc",
-        # 2026-08-12 (self-driving journal, ADR 0010): anzai: pre auto-stop
-        #   ship -- described a daemon that fires forever and told the reader
-        #   to prefer `stop`, which is now wrong advice for a self-stopping
-        #   daemon (a drained-queue exit would read as a crash).
-        "de0b080bf182a5dd74a7cd59d45edfe692c4e385daa57bc98ba3156c8a7c9034",
-        # 2026-06-25 (initial ship): anzai: autodrive daemon skill, pre the
-        #   notifications + one-per-team rewrite.
-        "5271f7d54ad66c2c9c1d4449305d01dff682531def965b3260ddaa4221fac0c3",
-    },
     "journal-new": {
+        # 2026-12-08 (d0fba88, phase 4 C9): said step-done reaches another persona's (tiger-)memory
+        "8a7c9e80bbb53ae6cdbe021a4391973e2db6f29785ec4eedb552c3b418b433fb",
+        # 2026-12-08 (bb2fec8, phase 4 C7): kind=task only, before the C9 diet (MANDATORY / forbidden-list wording)
+        "ac9b3fd891adeb986c502e63aeb37d77ccffcdb4a2e7beae0ae9fb167adc1b95",
+        # 2026-12-08 (4620122, phase 4 C6): still taught --early-exit and max_sessions as a session budget
+        "2da5e8df1251e5a162c761d913d6f0382113fa649f745be98e4c5f3c1e816a64",
+        # 2026-12-08 (cb92c92, phase 4 C5): still taught --kind workflow and playbooks
+        "f711f1ceb4050cb4c3ffe1bc50f6ca1b8d3f7fb3ee6baadfc6ceb79737959f7c",
+        # 2026-12-08 (c043ace, phase 4 C2): still taught `journal defer` and the deferred inbox
+        "e0e759aca96e3b9f8539ffa2bfce86763d3bf803b14cbe8d8b48619e6b2e99c6",
+        # 2026-09-13 (e81cb3c, shipped v0.6.0-v0.6.2): pre ADR 0014 -- still taught autodrive / the Slack rail
+        "426d575dbce6cfb1bce5c66946a2f20bc580123f8a46a2bbe2ed3562da5f72b2",
         # 2026-09-13 (e8c4aae): anzai: review pass -- pre ADR 0013 (Slack drives as a team setting)
         "0cc31c57a5fc20a3637c43c0d3b222b078c686f54b4ed4c2a7a74feb38705a27",
         # 2026-08 (prior ship): journal-new before the vendor-neutral wording
@@ -197,6 +203,10 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "f9667640cda40128909f86f25f2d4d78b51c5986545c38bf337b25e1cc443d1d",
     },
     "slack-notify": {
+        # 2026-12-08 (0684ee8, phase 4 review fixes): still taught the bridge's [bridge-context] block
+        "70ba231943899b9b1f69df833fb915c5ba0c5afaee3126bf5bed78ae700ca7fb",
+        # 2026-12-08 (ce7c31b): still taught python -m tigerharness.slack_bridge.notify and the Slack-inbox deferred_origin.json sidecar
+        "1d6e910cf773bc5d6506cd0ac2ced8429ab5b9a8c49ca79fc5b437eae4210173",
         # 2026-06 (prior ship): slack-notify before the vendor-neutral wording
         "bc182b0f0dc5e07f3e7fa3506b3b1658d63fbedfb4e5d69c2cb7e6ad97767a99",
         # 2026-08-11 (wrong-thread notify fix): miyagi: pre --task ship --
@@ -210,6 +220,26 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "cca9e089f6f7609654a4bc63cba75763b8ee49c03021c7edfd84f96ddb834795",
     },
     "tigerharness-basics": {
+        # 2026-12-08 (aeffc80, phase 6 review fixes 3/3): still taught `init --model` and a model on the roster row
+        "61c93c7808d54bc0e149131a416ca92a03767af9f07b7e1f60b1c41eea4b5bdf",
+        # 2026-12-08 (27fdb43, phase 6 C6.3): recruiting said to edit the roster's description, which no agent file reads after init
+        "bcc41de5c0d0b04be3e9f0c806e084704d2846dfba2a874eb5eea75ac40f304d",
+        # 2026-12-08 (34a1609, phase 5 C5.1): still taught prompt.md personas and the tiger-memory CLI
+        "b52d75cda169c480c076060c4f8457ba68231fc3baef901a7390903955c815c4",
+        # 2026-12-08 (0684ee8, phase 4 review fixes): still taught the `sb` alias, --multi-team and `prompt_file`
+        "56afbf521c572ae119eceede52147ad5ce524165e734e1181c02cd064f16f2f8",
+        # 2026-12-08 (d0fba88, phase 4 C9): OPERATING.md "never created here", sb text, the old billing list
+        "f1796028510d8995fc1476801956b3a0212544726aa332ded5f9b7e9811fc588",
+        # 2026-12-08 (4620122, phase 4 C6): before the C9 rewrite (no ask; --refresh did not cover OPERATING.md or AGENTS.md)
+        "73807e9e0f88d59dce2ef48482abfe0562abc784310100f897d978ff991468f9",
+        # 2026-12-08 (cb92c92, phase 4 C5): still taught --kind workflow and the compile verbs
+        "487c1ac5eb35ff51d227b75cde6505e322b3a5b9392a76f101e434328b515cab",
+        # 2026-12-08 (36b1b5e, phase 4 C4): lanes gone; still taught defer / materialize / schedule
+        "e3ebd0e8b0d0b45925399a44040b99cb94f62836baf9d7309e3c28e809b1daec",
+        # 2026-12-08 (c043ace, phase 4 C2): drive lanes still taught (ADR 0012) -- pre C4 lane removal
+        "6d6bdc56048b0a09eaedde96c4894fd47d31023f3e798cfbfcbf41d396864ed7",
+        # 2026-09-14 (20fb73f, shipped v0.6.1-v0.6.2): pre ADR 0014 -- still taught autodrive / the Slack rail
+        "0de43d39363f534913196a124bb7c676936ba526be8194ea387706137c12c65c",
         # 2026-09-14 (99f6eda): docs-currency wording, before the review pass
         # (lane-view sentence, autodrive in the frontmatter).
         "28be0a53999ee47a4e04ae04df850d3944d195505221502a18a1295824a7e8c8",
@@ -252,7 +282,68 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         # 2026-06-12 (4033e04): miyagi: add tigerharness-basics bundled skill + init ...
         "0e4a149557ccb0453f47e9cc4e4020d2a834e0a72084aab12faed82ee77ef63d",
     },
+}
+
+# Bundled skills that no longer ship, keyed by skill dir name, with every
+# version of their SKILL.md that did ship (current and prior). On
+# ``tigerharness init --refresh`` a team's copy is deleted only when it
+# hashes to one of these, i.e. the team never edited it; an edited copy
+# stays where it is, and the refresh names it ("retired, left in place").
+# When you retire a skill, move its ``_CURRENT_SKILL_HASHES`` value and its
+# whole ``_PRIOR_SKILL_HASHES`` set here, then delete its folder.
+_RETIRED_SKILLS: dict[str, set[str]] = {
+    "journal-autodrive": {
+        # 2026-09-13 (e8c4aae): the last ship, retired with the autodrive
+        #   daemon in ADR 0014 (the drive timer replaces it).
+        "7d0a00959dd208f66a685fd7515f114b181a5000ba7b5f1f8fc9b4e5be35a7c6",
+        # 2026-09-13 (ccb4510): anzai: memory sweeps per lane -- pre review-pass wording
+        "7289adb0b91b38706c1f9a1ce637c5be9dda2eb136709f33a025b71c859aab17",
+        # 2026-09-13 (6627029): anzai: drive lanes -- journal work runs on its owner persona's vendor
+        "e1858cd442c9c871326765603f82361578f909f0039bc75f0394011c47600711",
+        # 2026-09-13 (ce7c31b): anzai: one skill folder for every vendor; runtime glossary; neutral wording
+        "03de44b374f59f2d827a20dd8e7bfa2678199aeb79d2b93c7fab0b954f93d7bb",
+        # 2026-09-13 (29eb227): anzai: add the codex_exec backend and per-persona model vendors
+        "8f5bc76583b076615b517ffccffdd4a53e766e98256a80f1247c68a92d977a74",
+        # 2026-08-12 (a9fef88): anzai: inherit SLACK_NOTIFY_CHANNEL for autodrive notifications
+        "94d59329ee4456cc7f8bfb1fe6c63be23fb1a5a88f2664d4c2fa19c1bedb13f2",
+        # 2026-08-12 (notify-channel inheritance, ADR 0010 amendment): anzai:
+        #   pre SLACK_NOTIFY_CHANNEL fallback -- documented a channel chain
+        #   that stopped at the autodrive-only key, so a reader following it
+        #   would still conclude a team-wide ops channel is not inherited.
+        "02e3b943e6257fabd148d184864e4b174e4394b8b709a9aca9a19009f001f7fc",
+        # 2026-08-12 (self-driving journal, ADR 0010): anzai: pre auto-stop
+        #   ship -- described a daemon that fires forever and told the reader
+        #   to prefer `stop`, which is now wrong advice for a self-stopping
+        #   daemon (a drained-queue exit would read as a crash).
+        "de0b080bf182a5dd74a7cd59d45edfe692c4e385daa57bc98ba3156c8a7c9034",
+        # 2026-06-25 (initial ship): anzai: autodrive daemon skill, pre the
+        #   notifications + one-per-team rewrite.
+        "5271f7d54ad66c2c9c1d4449305d01dff682531def965b3260ddaa4221fac0c3",
+        # 2026-06-25 (a05c154): anzai: add `tigerharness autodrive` -- the
+        #   first commit of the skill, before v0.4.0.
+        "554299f3638407803f291ae892f840c77b51a9cd1099df2a6d274a0e4fd0de8f",
+    },
+    "workflow-append-steps": {
+        # 2026-09-13 (ce7c31b, shipped v0.6.0-v0.6.2): the last ship,
+        #   retired with the workflow compiler in ADR 0014.
+        "231e5ad5fb3f75be6590455824887fc2a58e1340a14255b0e7a3c29b39228e14",
+        # 2026-08-14 (bce4d22): mitsui: let a step body carry a literal
+        #   '## step:' line -- before the vendor-neutral wording.
+        "cd95580475094b10cf5cd8fcd3d080a2e97221c83d22384d9049d29b6e9a8ea5",
+        # 2026-06-04 (106860d): anzai: bundle journal skills -- the first
+        #   bundled ship, before the '## step:' escape.
+        "865e597d2624b68c1440e101bf7fe77ad0e11e07f7f45561cab9f199be4c596e",
+    },
     "sweep-memory": {
+        # 2026-12-08 (34a1609, phase 5 C5.1): the last ship, retired with
+        #   tiger-memory in ADR 0014 (agent files and notebooks replace it).
+        "4476204178cc5946e670b4bf6262b986af2d8ee67cd187fd80f402bf225fe91e",
+        # 2026-12-08 (0684ee8, phase 4 review fixes): still had the Slack-bootstrap trigger and `slack-bridge compact-idle`
+        "e9e763d84eb2981848158bca02c7d85df7d3faece5dafe290fbb43c6931b97d6",
+        # 2026-12-08 (c043ace, phase 4 C2): still said a drive-timer run reaches the idle-maintenance tail
+        "3e2c65cacce527906abad7526137c41face09c809274b56789fe7f5c42792c81",
+        # 2026-09-13 (e8c4aae, shipped v0.6.0-v0.6.2): pre ADR 0014 -- still taught autodrive / the Slack rail
+        "fed46d260479de281cc1c324ad98cb594943176064683f5a00de62481b2212cd",
         # 2026-09-13 (ccb4510): anzai: memory sweeps per lane -- pre review-pass wording
         "4731afd819b0a3fa3441da2d8e1faea595e2788870ff28f2b65ca7a7a80f7fe6",
         # 2026-09-13 (ce7c31b): anzai: one skill folder for every vendor; runtime glossary; neutral wording
@@ -314,14 +405,6 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         #   hash) is auto-refreshed forward for existing teams.
         "f00bcf6f6420935269dce6006f475c98312fe72e6826abc86823c9edf3a7af33",
     },
-    "workflow-append-steps": {
-        # 2026-06 (prior ship): workflow-append-steps before the vendor-neutral wording
-        "cd95580475094b10cf5cd8fcd3d080a2e97221c83d22384d9049d29b6e9a8ea5",
-        # 2026-08-14 (drafter split escape): mitsui: pre-escape ship -- the
-        #   bundle section taught no way to put a literal `## step:` line in
-        #   a body, so a body documenting the format split the bundle.
-        "865e597d2624b68c1440e101bf7fe77ad0e11e07f7f45561cab9f199be4c596e",
-    },
 }
 
 # Last-shipped manifest: skill dir name -> sha256 of the CURRENT bundled
@@ -331,13 +414,10 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
 # _PRIOR_SKILL_HASHES (so existing teams auto-refresh) and (ii) update the
 # entry here to the new hash.
 _CURRENT_SKILL_HASHES: dict[str, str] = {
-    "drive-journal": "db48c8b7acbc486b0dae0f6bbf0d86ac51d96a0ce7503510f0a94bc855c0e8cd",
-    "journal-autodrive": "7d0a00959dd208f66a685fd7515f114b181a5000ba7b5f1f8fc9b4e5be35a7c6",
-    "journal-new": "426d575dbce6cfb1bce5c66946a2f20bc580123f8a46a2bbe2ed3562da5f72b2",
-    "slack-notify": "1d6e910cf773bc5d6506cd0ac2ced8429ab5b9a8c49ca79fc5b437eae4210173",
-    "sweep-memory": "fed46d260479de281cc1c324ad98cb594943176064683f5a00de62481b2212cd",
-    "tigerharness-basics": "0de43d39363f534913196a124bb7c676936ba526be8194ea387706137c12c65c",
-    "workflow-append-steps": "231e5ad5fb3f75be6590455824887fc2a58e1340a14255b0e7a3c29b39228e14",
+    "drive-journal": "80fc0deaff3b5894e6775e3c19d7f506801214d7ba11f8662eda328a43bdb060",
+    "journal-new": "4eef6c89f802f99fb85c64ae2956aae993be287edda841b7a437c59c9736ed2d",
+    "slack-notify": "01679d6416868483c872173ff4d9fd38850cd3d03ba171f4def6a2e809254088",
+    "tigerharness-basics": "38652e3f709a71cc8183de4469a00f9ebdb3f5aa44e24786191dd8f47689fabe",
 }
 
 
@@ -379,10 +459,12 @@ class SkillSync:
     created: list[Path] = field(default_factory=list)        # newly written
     updated: list[Path] = field(default_factory=list)        # unmodified -> refreshed
     kept_handedited: list[Path] = field(default_factory=list)  # diverged -> left alone
+    retired_removed: list[Path] = field(default_factory=list)  # shipped copy -> deleted
+    retired_kept: list[Path] = field(default_factory=list)     # edited copy -> left alone
 
     @property
     def changed(self) -> list[Path]:
-        return self.created + self.updated
+        return self.created + self.updated + self.retired_removed
 
 
 @dataclass
@@ -411,31 +493,24 @@ _NAME_RE = re.compile(
 # Templates
 # ---------------------------------------------------------------------------
 
-_PERSONA_TEMPLATE = """\
+# The body of a new persona's agent file (``.claude/agents/<Name>.md``,
+# ADR 0014): who the persona is, where the team's rules live, and how it
+# keeps its notebook. The persona owns the file after init writes it, and
+# init never rewrites it, so this is only a starting point.
+_AGENT_BODY_TEMPLATE = """\
 You are {persona}, part of team {team}.
 
-Your job is to help the user accomplish their goals thoroughly and
+Your job is to help the Operator accomplish their goals thoroughly and
 present clear results.
 
-## Before you start work (read these first)
+## Before you start work
 
-These files set the team's mission, allowed write zones, and working
-conventions. Skip them and you'll drift, repeat work, or step
-outside scope. Read them before any substantive task:
-
-1. `../charter/README.md` -- the team's charter: mission, project
-   scope, permissions, working conventions, and how to use team
-   knowledge. This is the single entry point.
-2. `../knowledge/INDEX.md` (or `../knowledge/README.md` until an
-   INDEX exists) -- the team's curated reference base. Drill into
-   the specific topic you need; don't load the whole base eagerly.
-
-**Session-start gate:** before your first substantive reply in a new
-session, read `../memories/{persona}/briefing/README.md` (your
-persistent cross-session memory) and follow it -- do not answer
-questions about project state before you have. When memory shapes an
-answer, say so ("per my memory: ..."). The briefing pays off most once
-you've oriented on the team's charter and the project the team owns.
+Read `charter/README.md` before any substantive task: the team's
+mission, the folders you may write to, and its working conventions.
+Skip it and you will drift, repeat work, or step outside scope. The
+team's reference notes start at `knowledge/INDEX.md` (or
+`knowledge/README.md` until an index exists); read the topic you need,
+not the whole folder.
 
 ## Working style
 
@@ -444,63 +519,78 @@ you've oriented on the team's charter and the project the team owns.
 - Present findings as structured markdown with headers.
 - Flag uncertainty explicitly: "I'm not sure about X because..."
 
+## Your memory
+
+Your notebook is `.claude/agent-memory/{persona}/`, committed with the
+team. Save what a future session needs and cannot get from the repo: the
+Operator's preferences and decisions (with the reason), and lessons that
+cost something to learn. Don't save what git, the code or the docs
+already record. Correct or remove a note when it turns out wrong.
+
 ## Output format
 
 Use markdown. Start with a one-paragraph summary, then detail sections.
 End with "Next steps" if the work suggests follow-up.
 """
 
-_ENV_TEMPLATE = """\
-# Slack bridge environment variables (per-team .env, no-index mode).
-# Fill in your tokens from https://api.slack.com/apps
+# What marks a paragraph of ``personas/<Name>/prompt.md`` as a pointer to
+# the tiger-memory briefing: the session-start gate every release wrote
+# (v0.3.x to v0.6.2), and the reworded gates and "Cross-session memory"
+# paragraphs teams wrote themselves. An agent file made from a prompt
+# leaves out each blank-line-delimited paragraph that says either: the
+# briefing is gone, and a gate that sends a persona to it would make the
+# persona stall on a missing file at every session start.
+_BRIEFING_RE = re.compile(r"briefing/README\.md|memories/[^/\s]+/briefing")
+#: A paragraph break: a newline, then one or more blank lines (a CR
+#: counts as blank, so a prompt saved with CRLF line ends splits the same).
+_PARAGRAPH_BREAK_RE = re.compile(r"(\n(?:[ \t\r]*\n)+)")
 
-# Required: Slack app-level token (starts with xapp-)
-SLACK_APP_TOKEN=xapp-1-your-app-token
+#: The front matter of an agent file. The name and description are
+#: JSON-quoted (a JSON string is a valid YAML scalar), so a name such as
+#: ``123``, ``true`` or ``null`` stays a string, and any roster
+#: description, with its colons and quotes, stays one line Claude Code
+#: reads back intact. ``model: inherit`` runs the persona, when it is
+#: called as a subagent, on the model of the session that calls it.
+#: Written out because a file with no ``model:`` line would take
+#: ``CLAUDE_CODE_SUBAGENT_MODEL`` instead when that is set; the line is
+#: where a team pins a persona's model.
+_AGENT_FRONTMATTER = """\
+---
+name: {name}
+description: {description}
+model: inherit
+memory: project
+---
 
-# Required: Slack bot token (starts with xoxb-)
-SLACK_BOT_TOKEN=xoxb-your-bot-token
-
-# Required: comma-separated Slack user IDs allowed to interact
-SLACK_ALLOWED_USER_IDS=U0123ABCDEF
 """
 
-# Multi-team .env: tokens only. The allowlist lives in
-# `configs/slack-bridge.yaml`'s `allowed_user_ids` field -- one source
-# of truth in multi-team mode. The notify CLI also reads from there
-# (via cwd/configs/slack-bridge.yaml auto-discovery).
-_ENV_TEMPLATE_MULTI_TEAM = """\
-# Slack bridge environment variables (multi-team mode).
-# Fill in your tokens from https://api.slack.com/apps.
-# In this mode, the allowlist lives in configs/slack-bridge.yaml --
-# this file is for SECRETS only.
+#: What Claude Code accepts as an agent's name, and so the name of its
+#: file and notebook folder: one word of letters, digits, ``-`` and ``_``.
+_AGENT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 
-# Required: Slack app-level token (starts with xapp-)
-SLACK_APP_TOKEN=xapp-1-your-app-token
+_ENV_TEMPLATE = """\
+# Slack settings for `tigerharness notify` (this team's .env, gitignored).
+# Create a Slack app at https://api.slack.com/apps and install it with
+# the bot scopes chat:write, im:write and files:write.
 
 # Required: Slack bot token (starts with xoxb-)
 SLACK_BOT_TOKEN=xoxb-your-bot-token
+
+# Required: the Slack user ID notify DMs (comma-separated; the first wins)
+SLACK_ALLOWED_USER_IDS=U0123ABCDEF
 """
 
 _PERSONAS_YAML_PREAMBLE = """\
 # Team: {team}
-# Personas registry for tigerharness (journal, slack-bridge).
+# Personas registry for tigerharness (journal, init, dismiss), which finds
+# it from the team folder.
 #
-# Load this file by pointing the env var at it (absolute or relative path):
-#     export TIGERHARNESS_PERSONAS_CONFIG='path/to/{team}/configs/personas.yaml'
-#
-# `personas_dir`, `cwd`, and `extra.add_dirs` are resolved relative to
-# THIS FILE'S directory, not your cwd at load time, so the team folder
-# can be moved or invoked from anywhere.
-#
-# Convention used by `tigerharness init`:
-#   - `personas_dir: ../personas` -- prompts live next to this folder
-#   - `cwd: ..` on every persona  -- agents run from the team root
-#   - uncomment `extra.add_dirs: [../skills]` to expose team skills
-# Schema: top-level `personas_dir` + `personas:` list; each entry has
-# `name`, optional `aliases`, `cwd` (relative to this file), and
-# `prompt_file` (relative to personas_dir, `.md` appended).
-
-personas_dir: ../personas
+# Schema: top-level `default_persona` and `default_vendor`, then a
+# `personas:` list; each entry has `name`, an optional `aliases` list, a
+# `description`, and an optional `vendor:` override. A persona's agent
+# file is ../.claude/agents/<name>.md and its notebook
+# ../.claude/agent-memory/<name>/. Its model is not set here: see the
+# `model:` line of its agent file.
 
 """
 
@@ -513,21 +603,19 @@ default_persona: {persona}
 
 """
 
-# Team default model vendor + model (``tigerharness.vendors``). Written
-# into every new team's personas.yaml right after the preamble, from the
-# init-time vendor question (or --vendor/--model; --yes takes claude).
+# Team default model vendor (``tigerharness.vendors``). Written into
+# every new team's personas.yaml right after the preamble, from the
+# init-time vendor question (or --vendor; --yes takes claude). No model:
+# since 0.7 that is each agent file's `model:` line.
 _PERSONAS_YAML_VENDOR_BLOCK = """\
-# Team default model vendor + model. Every persona runs on these unless
-# its own entry sets `vendor:` / `model:` (see the commented hints on
-# each entry). Vendors: `claude` runs `claude -p` (Claude Code);
-# `chatgpt` runs `codex exec` (OpenAI Codex). A blank model means the
-# vendor CLI's own default model; a persona inherits `default_model`
-# only while it is on the team's `default_vendor` (a model id belongs
-# to one vendor). Read by the Slack bridge (per persona), autodrive (one
-# drive per vendor/model lane with work, ADR 0012 -- not just its
-# --driver), and idle compaction.
+# Team default model vendor: `claude` (Claude Code) or `chatgpt` (OpenAI
+# Codex). A persona's entry may set its own `vendor:` (see the commented
+# hint on each entry). Claude Code reads every persona's agent file;
+# for a persona on chatgpt, init says how to call Codex for it with
+# `tigerharness ask codex`. The model is not set here: an agent file's
+# `model: inherit` runs the persona on the calling session's model; to
+# pin one, edit that line in .claude/agents/<Name>.md.
 default_vendor: {vendor}
-default_model: "{model}"
 
 """
 
@@ -538,112 +626,30 @@ default_model: "{model}"
 _PERSONAS_YAML_HEADER = _PERSONAS_YAML_PREAMBLE + "personas:\n"
 
 
-def _personas_yaml_header(team: str, *, vendor: str, model: str) -> str:
+def _personas_yaml_header(team: str, *, vendor: str) -> str:
     """The fresh personas.yaml a new team starts from: preamble, the
-    team's default vendor/model block, then the empty roster."""
+    team's default vendor block, then the empty roster."""
     return (
         _PERSONAS_YAML_PREAMBLE.format(team=team)
-        + _PERSONAS_YAML_VENDOR_BLOCK.format(vendor=vendor, model=model)
+        + _PERSONAS_YAML_VENDOR_BLOCK.format(vendor=vendor)
         + "personas:\n"
     )
 
 
 _PERSONA_ENTRY = """\
   - name: {persona}
-    cwd: ..
-    prompt_file: {persona}/prompt
     description: "{description}"
     # vendor: default   # claude | chatgpt | default (the team's default_vendor)
-    # model: default    # a model id, or default (= default_model while on the team's vendor, else the vendor CLI's own)
-    # extra:
-    #   add_dirs: [../skills]   # uncomment to expose team-shared skills
 """
-
-_MEMORY_DEFAULTS_TEMPLATE = """\
-# Team-level tiger-memory defaults (team '{team}').
-# Shared by all personas. Per-persona configs inherit these values;
-# any key a persona sets in its own tiger-memory.config.yaml wins.
-# Docs: https://github.com/DingyuZhou/TigerHarness/blob/main/docs/tiger-memory.md
-
-summarizer:
-  backend: anthropic
-  model: claude-sonnet-4-6
-  prompts: default/v1
-
-rebuild:
-  idle_threshold_hours: 1
-  rebuild_timeout_minutes: 60
-
-# Team-sweep gating (package defaults shown; floor 12 keeps memory at
-# most ~half a day stale for a single-operator team).
-sweep:
-  floor_hours: 24
-  max_personas: 3
-
-# Team-wide event log (ADR 0008): a lazy, dated who-did-what ledger at
-# memories/team/events.md, appended by every persona's sweep ingest.
-# These are the package defaults -- spelled out so team-level tuning is
-# a one-line edit. All lengths are characters.
-memory:
-  team_events:
-    enabled: true
-    recent_days: 30        # daily sections younger than this never compact
-    year_after_days: 400   # a month folds into its year this long after year end
-    month_max_chars: 1200  # target size of one folded month section
-    year_max_chars: 1000   # target size of one folded year section
-    max_length: 40000      # size backstop over the FOLDED tiers (month+year
-                           # sections only; the daily window is exempt)
-    overflow_limit: 50000  # (hysteresis: backstop trims only at/over this)
-"""
-
-_MEMORY_CONFIG_TEMPLATE = """\
-# tiger-memory config for persona '{persona}' (team '{team}').
-# Shared settings (summarizer, rebuild, etc.) are inherited from
-# configs/tiger-memory.defaults.yaml. Override any key here to
-# customize this persona.
-# Docs: https://github.com/DingyuZhou/TigerHarness/blob/main/docs/tiger-memory.md
-
-agent:
-  name: {persona}
-  role: "A helpful assistant on team {team}."
-
-store:
-  # Memory store lives in this directory (memories/{persona}/).
-  root: .
-
-sources:
-{sources_block}\
-rebuild:
-  lock_path: /tmp/tiger-memory-{team}-{persona}.lock
-"""
-
-_PROJECT_PATH_DETECTED_COMMENT = (
-    "    # ^ Auto-detected: Claude Code transcripts dir for this team.\n"
-    "    #   Override if this persona reads from a different project.\n"
-)
-_PROJECT_PATH_EXPECTED_COMMENT = (
-    "    # ^ Where Claude Code WILL write transcripts for this team.\n"
-    "    #   The dir is created on the first claude_p dispatch.\n"
-)
-# The Codex counterpart of the claude_code source: sessions a persona on
-# `vendor: chatgpt` runs land under ~/.codex/sessions (a global tree), so
-# `cwd: auto` keeps only the sessions opened in this team root. Harmless
-# on a team with no Codex personas (the tree is simply empty).
-_CODEX_SOURCE_COMMENT = (
-    "  - kind: codex\n"
-    "    # OpenAI Codex sessions (`codex exec`, personas on vendor: chatgpt).\n"
-    "    # `cwd: auto` = only sessions opened in this team root.\n"
-    "    sessions_path: ~/.codex/sessions\n"
-    "    cwd: auto\n"
-)
 
 _SKILLS_README = """\
 # Team skills
 
-Drop team-shared skills here as `<skill-name>.md` files. Each persona
-in `../configs/personas.yaml` has a commented `extra.add_dirs` hint --
-uncomment it (per persona, or for the whole team) to expose this
-folder to that agent.
+Drop team-shared skills here as `<skill-name>.md` files. Sessions run
+from the team root, so every persona can read them. A skill the agent
+should find on its own belongs in `../.claude/skills/<name>/SKILL.md`
+instead, where Claude Code (and Codex, through `.agents/skills`) discover
+skills.
 """
 
 # AGENTS.md: the vendor-neutral agent bootstrap auto-loaded at session
@@ -663,8 +669,9 @@ personas. It is vendor-neutral: Claude Code loads it via `CLAUDE.md`
 `AGENTS.md` directly.
 
 {team} is a roster of named AI personas that collaborate on a shared
-project. The roster is in `configs/personas.yaml`; each persona's operating
-prompt is `personas/<Name>/prompt.md`.
+project. The roster is in `configs/personas.yaml`; each persona is its
+agent file, `.claude/agents/<Name>.md`, and keeps its own notebook in
+`.claude/agent-memory/<Name>/`.
 
 ## Which persona are you?
 
@@ -673,14 +680,29 @@ prompt is `personas/<Name>/prompt.md`.
   persona -- follow it and ignore the default below.
 - **Otherwise** -- a hand-started session with no persona identity -- adopt
   the team default before any substantive work: read the `default_persona`
-  field in `configs/personas.yaml`, open that persona's
-  `personas/<Name>/prompt.md`, and hold that role for the session.
-  `configs/personas.yaml` is the source of truth; if `default_persona`
-  changes, follow it.
+  field in `configs/personas.yaml`, load that persona (below), and hold
+  that role for the session. `configs/personas.yaml` is the source of
+  truth; if `default_persona` changes, follow it.
+- **If the Operator addresses another teammate by name** (or by one of its
+  `aliases` in `configs/personas.yaml`, as in "hi <Name>"), switch to that
+  persona for the rest of the conversation: load it the same way.
 
-Adopting a persona here sets **voice and role only**. It does not set the
-journal `--driver` flag (a launch-time argument), so tiger-memory
-attribution still routes exactly as the launcher configured it.
+**Loading a persona.** Read its agent file, `.claude/agents/<Name>.md`,
+and its notebook's index, `.claude/agent-memory/<Name>/MEMORY.md`; open
+the notes the index links when they bear on the work. The default
+persona's `MEMORY.md` is already in context: `autoMemoryDirectory`, in
+the machine-local `.claude/settings.local.json`, points Claude Code's
+auto memory at that persona's notebook.
+
+Each persona keeps its own notebook. The auto memory loaded at session
+start belongs to the default persona: when you are someone else, read it
+as their notes and write nothing into it. Save a new memory as yourself,
+into `.claude/agent-memory/<YourName>/` (create it with a `MEMORY.md`
+index if it is missing).
+
+Adopting a persona here sets voice and role. When you drive the journal,
+pass that persona's name as `--driver` to `journal claim` and `release`,
+so the drive is recorded as that persona's.
 
 ## The operating manual lives elsewhere
 
@@ -691,23 +713,19 @@ manual -- before substantive work. Other key locations:
 - **`knowledge/INDEX.md`** (or `knowledge/README.md` until an INDEX exists)
   -- the team's curated reference base.
 - **`configs/personas.yaml`** -- the roster, the default persona, and the
-  team's default model vendor (`default_vendor` / `default_model`; a
-  persona entry may override with its own `vendor:` / `model:`). A
-  persona's vendor + model is also its **drive lane**: `journal sweep
-  --driver <you>` marks work `[mine]` or not yours, and `claim` /
-  `step-done --driver <you>` refuse other-lane work (exit 3; `--any-lane`
-  overrides).
+  team's default model vendor (`default_vendor`: `claude` or `chatgpt`; a
+  persona entry may override with its own `vendor:`). A persona's model
+  is set in its agent file (`model:`); `inherit`, the default, is the
+  model of the session it works in or is called from.
 - **`.claude/skills/<name>/SKILL.md`** -- the team's skills (drive-journal,
-  journal-new, sweep-memory, ...), written once for every vendor.
+  journal-new, slack-notify, ...), written once for every vendor.
   Claude Code discovers them there; `.agents/skills` is a symlink to the
   same folder so Codex discovers the very same files. Any other agent
   reads a skill's `SKILL.md` directly whenever its description matches
   the task at hand.
 - A journal's **`OPERATING.md`** governs task/queue work; drive it through
   the `drive-journal` skill and `tigerharness journal` CLIs -- never
-  hand-edit journal state. Whether a Slack-spawned session may drive is
-  the team knob `TIGERHARNESS_JOURNAL_SLACK_DRIVES=1` in `configs/.env`
-  (off by default: then Slack schedules, never drives).
+  hand-edit journal state.
 
 ## Runtime glossary (the vendor-neutral words the skills use)
 
@@ -720,11 +738,196 @@ capabilities, not products. When a skill says:
   **`spawn_agent`** in Codex.
 - **headless CLI session**: an agent started non-interactively by a
   program -- **`claude -p`** (Claude Code) or **`codex exec`** (Codex).
-  The journal's "never drive from a headless CLI / cron / API" rule means
-  these; autodrive is the Operator-sanctioned exception.
+  The team's drive timer (`tigerharness drive-timer`) runs the
+  `drive-journal` skill in one.
 - **the agent app**: the interactive Claude Code or Codex session a human
   is sitting in -- the subscription rail.
 """
+
+# Passages of AGENTS.md that a release shipped and a later one changed:
+# (what it is, the shipped text, the current text, a marker). A team's
+# AGENTS.md is its own file -- init writes it once and never rewrites it
+# -- so ``init --refresh`` (:func:`refresh_agents_md`) swaps a passage only
+# where the file holds the shipped text exactly, which means nobody edited
+# it. Where the shipped text is gone but the marker (a few words, matched
+# however the lines are wrapped, once every row has been replaced) is still
+# there, the team reworded a passage that is now wrong, and the refresh
+# names it for a person to fix. A marker is a phrase only the old passage
+# says, never a bare topic word: the team's own text may name the topic
+# too.
+# When you change a passage of ``_AGENTS_MD`` that has shipped, add a row
+# here; the test that replays every row against the 0.6.2 render holds the
+# current template to it.
+_AGENTS_MD_PASSAGES: tuple[tuple[str, str, str, str], ...] = (
+    (
+        "the roster sentence (agent files replace prompt.md in ADR 0014)",
+        "project. The roster is in `configs/personas.yaml`; each persona's operating\n"
+        "prompt is `personas/<Name>/prompt.md`.\n",
+        "project. The roster is in `configs/personas.yaml`; each persona is its\n"
+        "agent file, `.claude/agents/<Name>.md`, and keeps its own notebook in\n"
+        "`.claude/agent-memory/<Name>/`.\n",
+        "each persona's operating",
+    ),
+    (
+        # Not a release: a live team's trial text. Shohoku's AGENTS.md
+        # during the native-persona trial (ADR 0014 phase 3) loaded a
+        # "native" persona from its agent file and a "legacy" one from
+        # prompt.md and the briefing; a refresh after 0.7 would leave that
+        # beside the native-only rule. It also says the persona-loading
+        # row's marker (the old prompt.md path); once it is replaced, that
+        # row draws no note.
+        "the native-persona trial's loading rule (a live team's trial "
+        "text, ADR 0014 phase 3)",
+        "**Loading a persona.** Two kinds exist while the slim-harness trial runs\n"
+        "(tigerharness ADR 0014, phase 3):\n"
+        "\n"
+        "- **Native persona** -- `.claude/agents/<Name>.md` exists (today: Ayako).\n"
+        "  Read that file. Its memory is `.claude/agent-memory/<Name>/`: read\n"
+        "  `MEMORY.md` there, and save new memories into that folder. The default\n"
+        "  persona's `MEMORY.md` is already in context, because\n"
+        "  `autoMemoryDirectory` (in the machine-local\n"
+        "  `.claude/settings.local.json`) points auto memory at it. Skip the\n"
+        "  tiger-memory briefing for a native persona; it is the fallback if the\n"
+        "  trial fails, not a second source.\n"
+        "- **Legacy persona** -- everyone else. Read `personas/<Name>/prompt.md`\n"
+        "  and the memory briefing `memories/<Name>/briefing/README.md`, and do the\n"
+        "  prompt's session-start duties. Also read\n"
+        "  `.claude/agent-memory/<Name>/MEMORY.md` if it exists: notes saved since\n"
+        "  the trial began live there.\n"
+        "\n"
+        "Each persona keeps its own notebook. The auto memory loaded at session\n"
+        "start belongs to the default persona: when you are someone else, read it\n"
+        "as their notes and write nothing into it. Save a new memory as yourself\n"
+        "into `.claude/agent-memory/<YourName>/` (create it with a `MEMORY.md`\n"
+        "index if missing); it becomes your native memory later.\n",
+        "**Loading a persona.** Read its agent file, `.claude/agents/<Name>.md`,\n"
+        "and its notebook's index, `.claude/agent-memory/<Name>/MEMORY.md`; open\n"
+        "the notes the index links when they bear on the work. The default\n"
+        "persona's `MEMORY.md` is already in context: `autoMemoryDirectory`, in\n"
+        "the machine-local `.claude/settings.local.json`, points Claude Code's\n"
+        "auto memory at that persona's notebook.\n"
+        "\n"
+        "Each persona keeps its own notebook. The auto memory loaded at session\n"
+        "start belongs to the default persona: when you are someone else, read it\n"
+        "as their notes and write nothing into it. Save a new memory as yourself,\n"
+        "into `.claude/agent-memory/<YourName>/` (create it with a `MEMORY.md`\n"
+        "index if it is missing).\n",
+        # Only the trial said this; a reworded trial passage is still named
+        # by the persona-loading row below, through the prompt.md path.
+        "Two kinds exist while the slim-harness trial runs",
+    ),
+    (
+        # The marker is the old path itself, which the roster sentence and
+        # the trial's loading rule say too; markers are checked after their
+        # rows replace them.
+        # Any `personas/<Name>/prompt.md` still left in the file is a rule
+        # that loads a persona the retired way (a team's own reworded
+        # rule, the native-persona trial's "legacy persona" branch).
+        "the persona-loading rule (agent files replace prompt.md in ADR 0014)",
+        "- **Otherwise** -- a hand-started session with no persona identity -- adopt\n"
+        "  the team default before any substantive work: read the `default_persona`\n"
+        "  field in `configs/personas.yaml`, open that persona's\n"
+        "  `personas/<Name>/prompt.md`, and hold that role for the session.\n"
+        "  `configs/personas.yaml` is the source of truth; if `default_persona`\n"
+        "  changes, follow it.\n",
+        "- **Otherwise** -- a hand-started session with no persona identity -- adopt\n"
+        "  the team default before any substantive work: read the `default_persona`\n"
+        "  field in `configs/personas.yaml`, load that persona (below), and hold\n"
+        "  that role for the session. `configs/personas.yaml` is the source of\n"
+        "  truth; if `default_persona` changes, follow it.\n"
+        "- **If the Operator addresses another teammate by name** (or by one of its\n"
+        "  `aliases` in `configs/personas.yaml`, as in \"hi <Name>\"), switch to that\n"
+        "  persona for the rest of the conversation: load it the same way.\n"
+        "\n"
+        "**Loading a persona.** Read its agent file, `.claude/agents/<Name>.md`,\n"
+        "and its notebook's index, `.claude/agent-memory/<Name>/MEMORY.md`; open\n"
+        "the notes the index links when they bear on the work. The default\n"
+        "persona's `MEMORY.md` is already in context: `autoMemoryDirectory`, in\n"
+        "the machine-local `.claude/settings.local.json`, points Claude Code's\n"
+        "auto memory at that persona's notebook.\n"
+        "\n"
+        "Each persona keeps its own notebook. The auto memory loaded at session\n"
+        "start belongs to the default persona: when you are someone else, read it\n"
+        "as their notes and write nothing into it. Save a new memory as yourself,\n"
+        "into `.claude/agent-memory/<YourName>/` (create it with a `MEMORY.md`\n"
+        "index if it is missing).\n",
+        "`personas/<Name>/prompt.md`",
+    ),
+    (
+        # Not a release: the same trial's --driver sentence (Shohoku, ADR
+        # 0014 phase 3), which says the --driver row's marker too. Its own
+        # marker is also in the 0.6.2 sentence, which that row replaces,
+        # so only this sentence draws a note for it.
+        "the native-persona trial's --driver sentence (a live team's trial "
+        "text, ADR 0014 phase 3)",
+        "Adopting a persona does not set the journal `--driver` flag (a\n"
+        "launch-time argument), so tiger-memory attribution still routes exactly\n"
+        "as the launcher configured it.\n",
+        "Adopting a persona here sets voice and role. When you drive the journal,\n"
+        "pass that persona's name as `--driver` to `journal claim` and `release`,\n"
+        "so the drive is recorded as that persona's.\n",
+        "as the launcher configured it",
+    ),
+    (
+        "the --driver paragraph",
+        "Adopting a persona here sets **voice and role only**. It does not set the\n"
+        "journal `--driver` flag (a launch-time argument), so tiger-memory\n"
+        "attribution still routes exactly as the launcher configured it.\n",
+        "Adopting a persona here sets voice and role. When you drive the journal,\n"
+        "pass that persona's name as `--driver` to `journal claim` and `release`,\n"
+        "so the drive is recorded as that persona's.\n",
+        "launch-time argument",
+    ),
+    (
+        "the drive-lane rules (removed in ADR 0014)",
+        "  persona entry may override with its own `vendor:` / `model:`). A\n"
+        "  persona's vendor + model is also its **drive lane**: `journal sweep\n"
+        "  --driver <you>` marks work `[mine]` or not yours, and `claim` /\n"
+        "  `step-done --driver <you>` refuse other-lane work (exit 3; `--any-lane`\n"
+        "  overrides).\n",
+        # The same lines also gave a persona entry a `model:`, so the
+        # current text carries 0.7's model sentence too; the row below
+        # takes the `default_model` out of the line before.
+        "  persona entry may override with its own `vendor:`). A persona's model\n"
+        "  is set in its agent file (`model:`); `inherit`, the default, is the\n"
+        "  model of the session it works in or is called from.\n",
+        # The removed flag, not "drive lane": a team's own text may still
+        # say that, and would draw a false note on every refresh.
+        "`--any-lane`",
+    ),
+    (
+        "the team's default model (each agent file's `model:` in 0.7)",
+        "  team's default model vendor (`default_vendor` / `default_model`; a\n",
+        "  team's default model vendor (`default_vendor`: `claude` or `chatgpt`; a\n",
+        # Not `default_model` alone: a team's own notes may name the key.
+        "`default_vendor` / `default_model`",
+    ),
+    (
+        "the Slack-drives knob (removed in ADR 0014)",
+        "  hand-edit journal state. Whether a Slack-spawned session may drive is\n"
+        "  the team knob `TIGERHARNESS_JOURNAL_SLACK_DRIVES=1` in `configs/.env`\n"
+        "  (off by default: then Slack schedules, never drives).\n",
+        "  hand-edit journal state.\n",
+        "TIGERHARNESS_JOURNAL_SLACK_DRIVES",
+    ),
+    (
+        "the skills line (sweep-memory retired in ADR 0014)",
+        "- **`.claude/skills/<name>/SKILL.md`** -- the team's skills (drive-journal,\n"
+        "  journal-new, sweep-memory, ...), written once for every vendor.\n",
+        "- **`.claude/skills/<name>/SKILL.md`** -- the team's skills (drive-journal,\n"
+        "  journal-new, slack-notify, ...), written once for every vendor.\n",
+        "journal-new, sweep-memory",
+    ),
+    (
+        "the headless-CLI rule and autodrive (removed in ADR 0014)",
+        "  The journal's \"never drive from a headless CLI / cron / API\" rule means\n"
+        "  these; autodrive is the Operator-sanctioned exception.\n",
+        "  The team's drive timer (`tigerharness drive-timer`) runs the\n"
+        "  `drive-journal` skill in one.\n",
+        # Not "autodrive" alone: a team's own notes may mention it.
+        "autodrive is the Operator-sanctioned exception",
+    ),
+)
 
 # CLAUDE.md: a thin pointer that imports AGENTS.md so Claude Code auto-loads
 # the same vendor-neutral source. All actual guidance lives in AGENTS.md.
@@ -777,8 +980,8 @@ team. Read this first; everything else follows from here.
 ## Permissions and boundaries
 
 - Allowed write zones for every persona on this team:
-  - This team folder (your own configs, knowledge, charter, memories,
-    prompts, skills).
+  - This team folder (your own configs, knowledge, charter, agent
+    files, notebooks, skills).
   - TODO: the project repo this team owns.
 - Everything else is read-only unless the Operator explicitly
   authorizes it in a session.
@@ -801,8 +1004,9 @@ Start at `../knowledge/INDEX.md` (or `../knowledge/README.md` if no
 index exists yet) and drill into the topic you need -- don't load
 the whole base eagerly.
 
-If tiger-memory is set up for this team, each persona also has its
-own persistent memory under `../memories/<persona>/briefing/`.
+Each persona also keeps its own notebook,
+`../.claude/agent-memory/<persona>/`: what it learned working here that
+the repo does not already record.
 
 ## First-read checklist for new personas
 
@@ -812,8 +1016,9 @@ Before any substantive work, every persona reads (in order):
 2. `../knowledge/INDEX.md` (or `../knowledge/README.md`).
 3. The owned project repo's top-level `README.md` for context on
    the work the team actually does.
-4. Their own briefing at `../memories/<persona>/briefing/README.md`
-   if tiger-memory is enabled. The briefing is most useful once you
+4. Their own notebook's index,
+   `../.claude/agent-memory/<persona>/MEMORY.md` (the default
+   persona's loads at session start). It is most useful once you
    already know what the team is and what it works on.
 
 ## Updating this charter
@@ -861,7 +1066,7 @@ Top-down, with a clear entry point:
 - Team governance -- mission, scope, permissions, and conventions
   live in `../charter/`, not here. Knowledge is reference material;
   the charter is the operating manual.
-- Personal memory -- use `../memories/<persona>/`.
+- Personal memory -- use your notebook, `../.claude/agent-memory/<persona>/`.
 - Source code -- use the project repo.
 - Stale content -- prune aggressively.
 """
@@ -869,35 +1074,23 @@ Top-down, with a clear entry point:
 _GITIGNORE = """\
 # Tigerharness team -- secrets and runtime state
 configs/.env
-memories/*/briefing/
-memories/*/cache/
-memories/*/state.json
-# Transient staging dirs: the prompts / summary cards / manifests that the
-# in-session memory sweep and the between-task idle compaction stage and then
-# consume (each run rmtrees + rebuilds its dir). They embed raw transcript
-# content -- never commit them.
-memories/*/.sweep-staging/
-memories/*/.compact-staging/
-# Machine-local store state, living INSIDE the memory journal: operator_id,
-# rebuild timestamps, cost counters. Never share it -- the operator id is what
-# keeps concurrent writers collision-free. The path is deliberately specific:
-# memories/*/journal/ itself IS version-controlled (see below).
-memories/*/journal/.state.json
-# Live coordination state, mutated by every sweep -- committing it lets a
-# branch merge/revert resurrect an old claim or roll cursors back. The
-# store files, not these, are the durable ledger (a cursor rollback only
-# re-processes, never skips).
-memories/.tiger-memory-sweep.json
-memories/*/.sweep-cursors.json
-memories/*/.last-sweep-report.json
-# The team-root journal/ is the subscription-backend task queue: status.json
-# heartbeats, progress.md, worklog/, locks -- runtime state, not source. The
-# leading slash matters: it pins this to the ROOT journal/ only, so the
-# per-persona memories/*/journal/ stays tracked.
+# The team-root journal/ is the subscription-backend task queue: status.json,
+# progress.md, worklog/, locks -- runtime state, not source. The leading
+# slash pins this to the ROOT journal/ only.
 /journal/
-# memories/*/archive/ and memories/*/journal/ are version-controlled (they
-# hold the memory summaries). .gitkeep files inside them ensure the empty
-# dirs are tracked.
+# Machine-local drive state inside that journal, ignored on its own too, so
+# a team that tracks its journal (a `!/journal/` negation) still never
+# commits it: the drive timer's sent-note record, the billing-refusal
+# marker (it names this machine's unit), and the per-task lock files.
+/journal/.drive-timer.json
+/journal/.billing-refused
+/journal/.locks/
+# This machine's Claude Code settings: init writes the absolute path of the
+# default persona's notebook there (autoMemoryDirectory), and Claude Code
+# saves permission answers there. The notebooks themselves
+# (.claude/agent-memory/) are committed; a `memory: local` agent's are not.
+.claude/settings.local.json
+.claude/agent-memory-local/
 """
 
 # Marker printed above a block appended by ``init --refresh``, so a reader
@@ -905,50 +1098,6 @@ memories/*/.last-sweep-report.json
 _GITIGNORE_APPEND_HEADER = (
     "# --- added by `tigerharness init --refresh` (shipped template) ---"
 )
-
-# .claude/settings.json -- env vars that Claude Code injects into agent
-# subprocesses. The persona registry path is seeded here for every new
-# team. There is NO mid-task auto-compaction: a drive that nears the
-# context ceiling checkpoints to progress.md + next_action and hands
-# off; instant-resume picks the task back up. The only proactive
-# compaction is the bridge's idle compaction (ADR 0004, between tasks),
-# configured per-lane in slack-bridge.yaml -- not here.
-
-# Multi-lane slack-bridge fragment. Generated only when a top-level
-# slack-bridge.yaml index exists in the search root -- i.e., the user
-# has opted into multi-team mode. See `multi.load_multi` for the loader.
-_SLACK_BRIDGE_FRAGMENT_TEMPLATE = """\
-# Multi-lane slack-bridge fragment for team '{team}'.
-# Loaded by tigerharness.slack_bridge.multi.load_multi() via the
-# top-level slack-bridge.yaml index.
-
-# Persona used when the user's first DM doesn't address a specific
-# team member. ANY persona in this team's configs/personas.yaml is
-# reachable -- a user can DM "Hi <name>" to talk to that member.
-# This default kicks in only when no name was addressed.
-default_persona: {persona}
-
-# Slack user IDs allowed to DM this team's bot. Required (non-empty list).
-# Find your user ID at api.slack.com/methods/users.list, or the Slack
-# app -> Profile -> ... menu -> Copy member ID.
-allowed_user_ids: []  # TODO: add at least one user ID before starting the bridge
-
-# Where this lane persists its thread -> session map. Must be unique
-# across lanes (the multi loader rejects duplicates).
-state_dir: ~/.local/state/slack-bridge/{team}
-
-# Optional overrides (defaults shown):
-# env: configs/.env
-# agent_cwd: .
-
-# Idle compaction (ADR 0004): when this lane's journal is idle and the
-# session's context is heavy, compact it between tasks so the next task
-# starts lean. On by default for new teams; set to false to opt this
-# lane out. The journal root auto-resolves to <team>/journal -- there
-# is no path to configure.
-idle_compact: true
-"""
-
 
 # ---------------------------------------------------------------------------
 # Name validation
@@ -960,11 +1109,15 @@ def _validate_name(value: str, *, kind: str) -> str:
     Folder names appear in paths, shell snippets, and YAML scalars.
     Accept space-separated words of ``[A-Za-z0-9_-]``, each starting
     with an alphanumeric -- i.e. single internal spaces are allowed,
-    leading/trailing/consecutive spaces are not.
+    leading/trailing/consecutive spaces are not. A persona name is one
+    word (no spaces): it names the persona's agent file, and Claude Code
+    takes an agent's name as one word.
     """
     v = (value or "").strip()
     if not v:
         raise ValueError(f"{kind} name cannot be empty")
+    if kind == "persona" and not _AGENT_NAME_RE.fullmatch(v):
+        raise ValueError(_persona_name_error(value))
     if not _NAME_RE.fullmatch(v):
         raise ValueError(
             f"invalid {kind} name {value!r}: use letters, digits, '-', "
@@ -1031,47 +1184,15 @@ def discover_teams(search_root: Path) -> list[Path]:
 
 
 def list_personas_in_team(team_dir: Path) -> list[str]:
-    """List persona names by scanning the team's personas/ directory."""
-    personas_dir = team_dir / "personas"
-    if not personas_dir.is_dir():
-        return []
-    return sorted(
-        child.name
-        for child in personas_dir.iterdir()
-        if child.is_dir() and (child / "prompt.md").exists()
-    )
+    """List the team's personas: every name with a persona file
+    (:func:`tigerharness.journal.scaffold.persona_file`), from its agent
+    files in ``.claude/agents/`` and the ``personas/<Name>/prompt.md``
+    folders an older team still has."""
+    from .journal.scaffold import persona_file
 
-
-def detect_claude_project_path(
-    project_root: Path, *, home: Path | None = None
-) -> Path | None:
-    """Locate the Claude Code transcripts directory for *project_root*.
-
-    Claude Code stores per-project transcripts under
-    ``~/.claude/projects/<encoded>/`` where ``<encoded>`` is the
-    absolute project path with ``/`` replaced by ``-``. Returns the
-    directory if it exists, else None.
-    """
-    abs_root = project_root.resolve()
-    encoded = str(abs_root).replace("/", "-")
-    candidate = (home or Path.home()) / ".claude" / "projects" / encoded
-    return candidate if candidate.is_dir() else None
-
-
-def expected_claude_project_path(
-    project_root: Path, *, home: Path | None = None
-) -> Path:
-    """Compute where Claude Code WILL write transcripts for *project_root*,
-    whether or not the directory exists yet.
-
-    Useful when scaffolding a fresh team: the agent hasn't run yet, so
-    the encoded dir doesn't exist, but we know exactly where it will
-    appear once the bridge dispatches its first message. Writing the
-    real path now means the user never has to come back and edit it.
-    """
-    abs_root = project_root.resolve()
-    encoded = str(abs_root).replace("/", "-")
-    return (home or Path.home()) / ".claude" / "projects" / encoded
+    names = {p.stem for p in _listing(team_dir / ".claude" / "agents", "*.md")}
+    names.update(p.name for p in _listing(team_dir / "personas", "*"))
+    return sorted(n for n in names if persona_file(team_dir, n) is not None)
 
 
 # ---------------------------------------------------------------------------
@@ -1168,19 +1289,19 @@ def _scaffold_claude_dir(team_dir: Path) -> list[Path]:
     """Create ``.claude/settings.json`` and ``.claude/skills/`` for a team.
 
     Claude Code reads ``.claude/settings.json`` from the project root
-    to inject env vars into ``claude -p`` subprocesses, and discovers
-    skills from ``.claude/skills/<name>/SKILL.md``; Codex discovers the
-    same files through the ``.agents/skills`` symlink. Scaffolding these
-    at ``tigerharness init`` time means every new team gets:
+    (its hooks, its env), and discovers skills from
+    ``.claude/skills/<name>/SKILL.md``; Codex discovers the same files
+    through the ``.agents/skills`` symlink. Scaffolding these at
+    ``tigerharness init`` time means every new team gets:
 
-    - ``TIGERHARNESS_PERSONAS_CONFIG`` wired up automatically, so
-      tigerharness components find the team's personas.
-    - the bundled skills -- all seven in ``_CURRENT_SKILL_HASHES``:
-      ``drive-journal``, ``journal-new``, ``journal-autodrive``,
-      ``sweep-memory``, ``slack-notify``, ``workflow-append-steps``,
-      ``tigerharness-basics`` -- so agents know how to drive the
-      journal, run the memory sweep, send Slack messages, and operate
-      their own team.
+    - the hard-limits guard, registered as a ``PreToolUse`` hook. (No
+      ``env``: tigerharness finds the roster from the team folder, so the
+      ``TIGERHARNESS_PERSONAS_CONFIG`` 0.6.x wrote here is read by nothing,
+      and ``init --refresh`` names it as a leftover.)
+    - the bundled skills -- all four in ``_CURRENT_SKILL_HASHES``:
+      ``drive-journal``, ``journal-new``, ``slack-notify``,
+      ``tigerharness-basics`` -- so agents know how to drive the journal,
+      send Slack messages, and operate their own team.
 
     Skills are read from the ``_bundled_skills/`` directory shipped
     inside the tigerharness package. If a skill file already exists on
@@ -1191,24 +1312,28 @@ def _scaffold_claude_dir(team_dir: Path) -> list[Path]:
     created: list[Path] = []
 
     # settings.json: create fresh for a new team; an existing file is
-    # left exactly as-is (we never rewrite an operator's settings).
-    # Team-root-relative on purpose: Claude Code launches sessions at
-    # the team root, and tigerharness components resolve the env var
-    # against the cwd -- so the same checked-in settings file works on
+    # left exactly as-is (we never rewrite an operator's settings). It
+    # holds nothing machine-specific, so the checked-in file works on
     # every machine (T6 portability convention).
-    personas_cfg_rel = "configs/personas.yaml"
     settings_path = team_dir / ".claude" / "settings.json"
     if not settings_path.exists():
         settings: dict = {
-            "env": {
-                "TIGERHARNESS_PERSONAS_CONFIG": personas_cfg_rel,
-            },
+            "hooks": {"PreToolUse": [HARD_LIMITS_HOOK_ENTRY]},
         }
         settings_path.parent.mkdir(parents=True, exist_ok=True)
         settings_path.write_text(
             json.dumps(settings, indent=2) + "\n", encoding="utf-8"
         )
         created.append(settings_path)
+
+    guard = install_hard_limits_hook(team_dir)
+    if guard in ("created", "updated"):
+        created.append(team_dir / HARD_LIMITS_HOOK)
+    elif guard == "hand-edited":
+        log.warning(
+            "%s differs from every shipped version; leaving it alone "
+            "(delete it to adopt the current one)", team_dir / HARD_LIMITS_HOOK,
+        )
 
     # Skills: copy from tigerharness package's _bundled_skills/ directory.
     # Each skill lives at _bundled_skills/<name>/SKILL.md, shipped as
@@ -1220,6 +1345,142 @@ def _scaffold_claude_dir(team_dir: Path) -> list[Path]:
         created.append(link)
 
     return created
+
+
+#: The team's hard-limits guard (ADR 0014): ``tigerharness.hard_limits``
+#: copied into the team and run by Claude Code before every Bash and
+#: file-edit call. Standard library only, so the system ``python3`` runs it.
+#: ``|| true``: a missing or broken guard file must not block every tool
+#: call (``python3 missing.py`` exits 2, and exit 2 blocks).
+HARD_LIMITS_HOOK = Path(".claude") / "hooks" / "hard-limits.py"
+HARD_LIMITS_HOOK_ENTRY: dict = {
+    "matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit",
+    "hooks": [{
+        "type": "command",
+        "command": 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/hard-limits.py" || true',
+    }],
+}
+
+# Every previously-shipped hard_limits.py, by sha256 (the same scheme as
+# _PRIOR_SKILL_HASHES): a team guard matching one of these was never
+# edited, so install and --refresh replace it with the current source; a
+# guard matching nothing is hand-edited and left alone. **When you change
+# hard_limits.py, append the OLD hash here and roll
+# _CURRENT_HARD_LIMITS_HASH** -- tests/test_hard_limits.py fails until you
+# do. Comments are ``<date> (<commit>): <subject>``.
+_PRIOR_HARD_LIMITS_HASHES: set[str] = {
+    # 2026-12-08 (caf2505): anzai: enforce team hard limits with a PreToolUse guard (phase 2)
+    "6aba5f2f5497ef3a0960acabeeeadc845d1e68de682e9dccc643de56dfb0a925",
+    # 2026-12-08 (a5f610e): anzai: parse shell like the shell in the hard-limits guard (phase 2)
+    "fe22dac7f78cd0345ded7764380a2b5e7e5bbf2f29f55b932c402ed9dbb30344",
+}
+#: sha256 of the current ``hard_limits.py``.
+_CURRENT_HARD_LIMITS_HASH = "4ebd5c1808f99059754d9b9647f92d3750de86d0adeca63f661e77c556c67f73"
+
+
+def install_hard_limits_hook(team_dir: Path) -> str:
+    """Bring the team's guard file current. Returns what happened:
+    ``"created"`` (it was missing), ``"updated"`` (it matched an earlier
+    ship, so it was replaced), ``"current"`` (already the shipped source)
+    or ``"hand-edited"`` (it matches no ship: left alone)."""
+    from . import hard_limits
+
+    source = Path(hard_limits.__file__).read_text(encoding="utf-8")
+    target = team_dir / HARD_LIMITS_HOOK
+    if target.exists():
+        on_disk = target.read_text(encoding="utf-8")
+        if on_disk == source:
+            return "current"
+        if _sha256_text(on_disk) not in _PRIOR_HARD_LIMITS_HASHES:
+            return "hand-edited"
+        status = "updated"
+    else:
+        status = "created"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(source, encoding="utf-8")
+    target.chmod(0o755)
+    return status
+
+
+def _hard_limits_commands(team_dir: Path) -> list[str]:
+    """The PreToolUse hook commands in ``.claude/settings.json`` that run
+    the guard. Anything malformed on the way reads as none."""
+    try:
+        settings = json.loads(
+            (team_dir / ".claude" / "settings.json").read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError):
+        return []
+
+    def pick(obj, key: str, kind: type):
+        value = obj.get(key) if isinstance(obj, dict) else None
+        return value if isinstance(value, kind) else kind()
+
+    entries = pick(pick(settings, "hooks", dict), "PreToolUse", list)
+    commands = [str(h.get("command", ""))
+                for e in entries for h in pick(e, "hooks", list)
+                if isinstance(h, dict)]
+    return [c for c in commands if "hard-limits.py" in c]
+
+
+def _hard_limits_settings_note(team_dir: Path) -> str:
+    """What the operator still has to change in ``.claude/settings.json``
+    for the guard ("" when nothing). init never rewrites that file."""
+    commands = _hard_limits_commands(team_dir)
+    if not commands:
+        return (
+            "note: .claude/settings.json does not run the hard-limits "
+            "guard yet. Add this to its \"hooks\" -> \"PreToolUse\" list:\n"
+            + json.dumps(HARD_LIMITS_HOOK_ENTRY, indent=2)
+        )
+    if not any(c.rstrip().endswith("|| true") for c in commands):
+        return (
+            "note: .claude/settings.json runs the hard-limits guard without "
+            "\"|| true\", so a missing guard file would block every tool "
+            "call. Change that hook's \"command\" to:\n  "
+            + HARD_LIMITS_HOOK_ENTRY["hooks"][0]["command"]
+        )
+    return ""
+
+
+def _print_guard_notes(guard: str, guard_path: str, settings_note: str) -> None:
+    """The ``--refresh`` lines that ask the operator to act on the guard."""
+    if guard == "hand-edited":
+        print(f"Left the hand-edited hard-limits guard unchanged (delete "
+              f"it to adopt the shipped version): {guard_path}")
+    if settings_note:
+        print(settings_note)
+
+
+def _print_contract_notes(
+    team_dir: Path, search_root: Path, operating: str, agents: "AgentsMdSync",
+) -> None:
+    """The ``--refresh`` lines for the two files it would not overwrite:
+    an edited OPERATING.md and reworded AGENTS.md passages."""
+    if operating == "hand-edited":
+        where = _format_path(team_dir / "journal" / "OPERATING.md", search_root)
+        print(f"note: {where} was edited, so it was left as it is (delete "
+              f"it and run --refresh again to take the shipped version)")
+    for label in agents.stale:
+        print(f"note: {_format_path(agents.path, search_root)} still has "
+              f"{label}, reworded, so it was not replaced; update it by hand")
+
+
+def _print_persona_notes(
+    agent_files: "AgentFileSync", auto_memory: "AutoMemorySync",
+) -> None:
+    """The ``--refresh`` lines about agent files it could not write and a
+    settings.local.json it would not change."""
+    for note in agent_files.notes:
+        print(note)
+    if auto_memory.note():
+        print(auto_memory.note())
+
+
+def hard_limits_registered(team_dir: Path) -> bool:
+    """Whether ``.claude/settings.json`` runs the guard as a PreToolUse
+    hook (the command before ``|| true`` was added counts too)."""
+    return bool(_hard_limits_commands(team_dir))
 
 
 #: Where Codex looks for a team's skills, relative to the team root, and
@@ -1279,10 +1540,17 @@ def install_bundled_skills(team_dir: Path, *, refresh: bool = False) -> SkillSyn
     matching neither the current nor any prior ship) is left untouched.
     Without ``refresh``, existing skills are never rewritten.
 
+    With ``refresh=True`` it also **retires** each skill in
+    ``_RETIRED_SKILLS``: a team copy that hashes to a shipped version is
+    deleted (with its folder, once empty), and an edited copy is left in
+    place and reported, since deleting it would lose the team's work.
+
     Called from :func:`create_team` (initial scaffold; ``refresh=False``)
     and the ``--refresh-skills`` CLI (``refresh=True``).
     """
     result = SkillSync()
+    if refresh:
+        _retire_skills(team_dir, result)
     pkg_skills_dir = Path(__file__).resolve().parent / "_bundled_skills"
     if not pkg_skills_dir.is_dir():
         return result
@@ -1306,6 +1574,26 @@ def install_bundled_skills(team_dir: Path, *, refresh: bool = False) -> SkillSyn
             else:
                 result.kept_handedited.append(dest)  # customized -> leave
     return result
+
+
+def _retire_skills(team_dir: Path, result: SkillSync) -> None:
+    """Delete the team's unedited copies of retired skills (see
+    ``_RETIRED_SKILLS``); record edited ones in ``result.retired_kept``."""
+    for name, shipped in sorted(_RETIRED_SKILLS.items()):
+        dest = team_dir / ".claude" / "skills" / name / "SKILL.md"
+        if not dest.is_file():
+            continue
+        if _sha256_text(dest.read_text(encoding="utf-8")) not in shipped:
+            log.info("retired skill %s was edited; left in place", dest)
+            result.retired_kept.append(dest)
+            continue
+        dest.unlink()
+        try:
+            dest.parent.rmdir()  # only when nothing else lives there
+        except OSError:
+            log.info("kept %s: it holds files besides SKILL.md", dest.parent)
+        log.info("removed retired skill %s", dest)
+        result.retired_removed.append(dest)
 
 
 def _gitignore_groups(text: str) -> list[tuple[list[str], list[str]]]:
@@ -1353,14 +1641,14 @@ def sync_gitignore(team_dir: Path, *, refresh: bool = False) -> GitignoreSync:
     explains it. Nothing is removed, reordered, or rewritten -- the team's
     own rules and its edits to shipped rules both survive untouched. This
     is what lets a team scaffolded months ago pick up a newly-shipped
-    safety rule (e.g. ``memories/*/.compact-staging/``) from the same
+    safety rule (e.g. ``.claude/settings.local.json``) from the same
     command that refreshes its skills.
 
     Two consequences worth knowing:
 
     * A shipped pattern the team **deliberately deleted comes back**. Every
-      shipped pattern is a "never commit this" rule (secrets, raw-transcript
-      staging dirs, live coordination state), so restoring it is the safe
+      shipped pattern is a "never commit this" rule (secrets, machine-local
+      settings, live coordination state), so restoring it is the safe
       default; a team that genuinely wants one gone can follow it with a
       ``!`` negation, which append-only will never disturb.
     * Matching is verbatim on the stripped line, so a reworded equivalent
@@ -1400,22 +1688,75 @@ def sync_gitignore(team_dir: Path, *, refresh: bool = False) -> GitignoreSync:
     return result
 
 
+@dataclass
+class AgentsMdSync:
+    """Outcome of :func:`refresh_agents_md`: the passages replaced, and
+    the reworded ones left for a person (both by description)."""
+
+    path: Path
+    replaced: list[str] = field(default_factory=list)
+    stale: list[str] = field(default_factory=list)
+
+
+def refresh_agents_md(team_dir: Path) -> AgentsMdSync:
+    """Replace each changed passage of the team's ``AGENTS.md`` that still
+    reads exactly as shipped (``_AGENTS_MD_PASSAGES``).
+
+    The file is the team's, so nothing else in it is touched, and a
+    passage the team reworded is never rewritten: it is reported in
+    ``stale`` when its marker shows it is still there. A missing or
+    unreadable file is left alone (``init`` writes it for a new team).
+    """
+    path = team_dir / "AGENTS.md"
+    result = AgentsMdSync(path=path)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        if path.exists():
+            log.warning("refresh: cannot read %s: %s", path, exc)
+        return result
+    new = text
+    for label, shipped, current, _ in _AGENTS_MD_PASSAGES:
+        if shipped in new:
+            new = new.replace(shipped, current, 1)
+            result.replaced.append(label)
+    # Markers are looked for once every passage that could be replaced
+    # was, so a marker that only a replaced passage said draws no note.
+    flat = " ".join(new.split())  # however the team wrapped it
+    result.stale = [label for label, _, _, marker in _AGENTS_MD_PASSAGES
+                    if label not in result.replaced and marker in flat]
+    if new != text:
+        path.write_text(new, encoding="utf-8")
+    return result
+
+
+def refresh_journal_operating_md(team_dir: Path) -> str:
+    """``init --refresh`` for the journal's contract: refresh the team's
+    ``journal/OPERATING.md`` only while it is an unedited shipped version
+    (:func:`tigerharness.journal.scaffold.refresh_operating_md`), and
+    write it when the journal has none (deleting an edited copy is how a
+    team takes the shipped one back). It never creates a journal:
+    ``"absent"`` when the team has no ``journal/`` yet."""
+    from tigerharness.journal.scaffold import refresh_operating_md
+    journal = team_dir / "journal"
+    return refresh_operating_md(
+        journal / "OPERATING.md", create=journal.is_dir())
+
+
 def create_team(
-    team_dir: Path, *, include_slack: bool, multi_team: bool = False,
+    team_dir: Path, *, include_slack: bool,
     initial_goal: str = "",
     default_vendor: str = DEFAULT_VENDOR,
-    default_model: str = "",
 ) -> list[Path]:
     """Create the empty scaffold for a team. Returns paths created.
 
-    *multi_team* selects which .env template to use: the multi-team
-    one carries tokens only (allowlist lives in the yaml fragment),
-    the no-index one bundles the allowlist via ``SLACK_ALLOWED_USER_IDS``
-    (the canonical spelling -- both the lane loader and notify read it).
+    *include_slack* writes ``configs/.env`` for ``tigerharness notify``:
+    the bot token and ``SLACK_ALLOWED_USER_IDS``, whose first id notify
+    DMs.
     *initial_goal* (optional, the Operator's words) seeds the charter's
-    Mission section instead of the TODO placeholder. *default_vendor* /
-    *default_model* seed personas.yaml's team-wide model vendor block
-    (``tigerharness.vendors``); the vendor must be a known name.
+    Mission section instead of the TODO placeholder. *default_vendor*
+    seeds personas.yaml's team-wide model vendor block
+    (``tigerharness.vendors``); it must be a known name.
     """
     created: list[Path] = []
     vendor = normalize_vendor(default_vendor, where="create_team default_vendor")
@@ -1429,23 +1770,13 @@ def create_team(
     pyaml = team_dir / "configs" / "personas.yaml"
     if _write_if_missing(
         pyaml,
-        _personas_yaml_header(
-            team_dir.name, vendor=vendor, model=(default_model or "").strip(),
-        ),
+        _personas_yaml_header(team_dir.name, vendor=vendor),
     ):
         created.append(pyaml)
 
-    mem_defaults = team_dir / "configs" / "tiger-memory.defaults.yaml"
-    if _write_if_missing(
-        mem_defaults,
-        _MEMORY_DEFAULTS_TEMPLATE.format(team=team_dir.name),
-    ):
-        created.append(mem_defaults)
-
     if include_slack:
         env = team_dir / "configs" / ".env"
-        template = _ENV_TEMPLATE_MULTI_TEAM if multi_team else _ENV_TEMPLATE
-        if _write_if_missing(env, template):
+        if _write_if_missing(env, _ENV_TEMPLATE):
             created.append(env)
 
     skills = team_dir / "skills" / "README.md"
@@ -1548,129 +1879,68 @@ def _append_persona_to_yaml(
     yaml_path.write_text(
         _PERSONAS_YAML_PREAMBLE.format(team=team_name)
         + _PERSONAS_YAML_DEFAULT_PERSONA_LINE.format(persona=persona)
-        + _PERSONAS_YAML_VENDOR_BLOCK.format(vendor=DEFAULT_VENDOR, model="")
+        + _PERSONAS_YAML_VENDOR_BLOCK.format(vendor=DEFAULT_VENDOR)
         + "personas:\n"
         + entry
     )
     return True
 
 
-def _render_memory_config(
-    *, persona: str, team: str, project_root: Path,
-    multi_team: bool = False,
-    home: Path | None = None,
-) -> str:
-    """Render the per-persona tiger-memory config.
-
-    Always produces a real project_path (auto-detected if the Claude
-    Code transcripts dir already exists, or computed-from-team-root if
-    not). The user never has to come back and fix a placeholder.
-
-    When *multi_team* is True (i.e. the slack-bridge multi-mode index
-    exists), also adds the ``persona:`` filter on the claude_code
-    source and a ``slack_thread`` source pointing at the bridge's
-    threads.json -- so the memory store ingests only this persona's
-    Slack conversations.
-    """
-    detected = detect_claude_project_path(project_root, home=home)
-    if detected is not None:
-        project_path = f"{detected}/"
-        comment = _PROJECT_PATH_DETECTED_COMMENT
-    else:
-        # Even when the transcripts dir doesn't exist yet, emit the
-        # correct expected path -- it'll exist as soon as the agent runs.
-        project_path = f"{expected_claude_project_path(project_root, home=home)}/"
-        comment = _PROJECT_PATH_EXPECTED_COMMENT
-
-    if multi_team:
-        sources_block = (
-            f"  - kind: claude_code\n"
-            f"    project_path: {project_path}\n"
-            f"{comment}"
-            f"    # Filter: only ingest threads where the bridge stored\n"
-            f"    # persona == \"{persona}\". Excludes other personas' threads\n"
-            f"    # and unattributed local `claude -p` sessions (strict mode).\n"
-            f"    persona: {persona}\n"
-            f"{_CODEX_SOURCE_COMMENT}"
-            f"    persona: {persona}\n"
-            f"  - kind: slack_thread\n"
-            f"    # The bridge's per-team state file -- provides the\n"
-            f"    # session_id -> (thread_ts, persona) reverse map used\n"
-            f"    # by the per-persona filters above.\n"
-            f"    threads_json: ~/.local/state/slack-bridge/{team}/threads.json\n"
-        )
-    else:
-        sources_block = (
-            f"  - kind: claude_code\n"
-            f"    project_path: {project_path}\n"
-            f"{comment}"
-            f"{_CODEX_SOURCE_COMMENT}"
-        )
-
-    return _MEMORY_CONFIG_TEMPLATE.format(
-        persona=persona, team=team,
-        sources_block=sources_block,
-    )
-
-
 def add_persona(
     team_dir: Path,
     persona: str,
     *,
-    include_memory: bool,
     description: str = "",
-    multi_team: bool = False,
     traits: str = "",
-    home: Path | None = None,
 ) -> list[Path]:
     """Add a persona to a team. Returns paths created or updated.
 
-    *home* overrides ``~`` for Claude transcripts detection (testing).
-    *multi_team* indicates the slack-bridge index exists -- when True,
-    the per-persona memory config is generated with the ``persona:``
-    filter + a ``slack_thread`` source pointing at the bridge's state.
+    The persona is its agent file, ``.claude/agents/<persona>.md``
+    (ADR 0014), written once from :data:`_AGENT_BODY_TEMPLATE` and never
+    rewritten; there is no ``prompt.md``. Its description tells Claude
+    Code to use it only when it is named, unless it is the team's
+    ``default_persona`` (the first persona of a new team).
 
-    Raises ValueError if the persona's prompt already exists.
+    Raises ValueError if the persona already has a persona file (an agent
+    file, or the ``prompt.md`` of an older team), or if its name cannot
+    name an agent file.
     """
-    persona_dir = team_dir / "personas" / persona
-    prompt_path = persona_dir / "prompt.md"
-    if prompt_path.exists():
+    from .journal.scaffold import persona_file
+
+    if not _AGENT_NAME_RE.fullmatch(persona):
+        raise ValueError(_persona_name_error(persona))
+    agent_path = agent_file_path(team_dir, persona)
+    existing = persona_file(team_dir, persona)
+    if existing is None and (agent_path.exists() or agent_path.is_symlink()):
+        existing = agent_path
+    if existing is not None:
+        hint = (" Run `tigerharness init --refresh` to make its agent file "
+                "from it." if existing.name == "prompt.md" else "")
         raise ValueError(
             f"persona {persona!r} already exists in team {team_dir.name!r} "
-            f"(prompt at {prompt_path}). Remove it to recreate."
+            f"({existing}). Remove it to recreate.{hint}"
         )
 
-    created: list[Path] = []
+    yaml_path = team_dir / "configs" / "personas.yaml"
+    desc = description or f"{persona} on team {team_dir.name}"
+    yaml_changed = _append_persona_to_yaml(
+        yaml_path, persona, desc, team_dir.name)
 
-    # prompt.md is guaranteed missing (asserted above).
-    prompt_path.parent.mkdir(parents=True, exist_ok=True)
-    prompt_text = _PERSONA_TEMPLATE.format(
-        persona=persona, team=team_dir.name,
-    )
+    body = _AGENT_BODY_TEMPLATE.format(persona=persona, team=team_dir.name)
     if traits.strip():
         # The Operator's words land VERBATIM; the polishing happens in
         # the persona's own first interactive session (subscription
         # rail) -- the scaffolder stays LLM-free by design.
-        prompt_text += _TRAITS_BLOCK_TEMPLATE.format(
+        body += _TRAITS_BLOCK_TEMPLATE.format(
             persona=persona, traits=traits.strip(),
         )
-    prompt_path.write_text(prompt_text, encoding="utf-8")
-    created.append(prompt_path)
+    _write_new_file(agent_path, render_agent_file(
+        persona, desc, body,
+        is_default=team_default_persona(team_dir) == persona,
+    ))
+    created: list[Path] = [agent_path]
 
-    if include_memory:
-        mem_cfg = team_dir / "memories" / persona / "tiger-memory.config.yaml"
-        if _write_if_missing(
-            mem_cfg,
-            _render_memory_config(
-                persona=persona, team=team_dir.name,
-                project_root=team_dir, multi_team=multi_team, home=home,
-            ),
-        ):
-            created.append(mem_cfg)
-
-    yaml_path = team_dir / "configs" / "personas.yaml"
-    desc = description or f"{persona} on team {team_dir.name}"
-    if _append_persona_to_yaml(yaml_path, persona, desc, team_dir.name):
+    if yaml_changed:
         created.append(yaml_path)
 
     # Existing teams adopt repos.yaml on re-init (b2 finding 1):
@@ -1685,68 +1955,485 @@ def add_persona(
 
 
 # ---------------------------------------------------------------------------
-# Multi-lane slack-bridge integration
+# Native personas: agent files and the default persona's notebook (ADR 0014)
 # ---------------------------------------------------------------------------
 
-def _append_lane_to_slack_bridge_index(
-    index_path: Path, team_name: str
-) -> bool:
-    """Append ``  - {team_name}\\n`` to the top-level slack-bridge.yaml
-    index. Idempotent. Returns True if the file was modified.
+#: The machine-local Claude Code settings file, relative to the team root.
+SETTINGS_LOCAL = Path(".claude") / "settings.local.json"
+#: The setting that points Claude Code's auto memory at a folder.
+AUTO_MEMORY_KEY = "autoMemoryDirectory"
 
-    Handles three pre-existing states of the index file:
-      - Has ``lanes:`` header + entries -> append new entry at the end.
-      - Has no ``lanes:`` header (empty / comments only) -> write the
-        header and the entry.
-      - Already contains the entry -> no-op.
+
+def agent_file_path(team_dir: Path, persona: str) -> Path:
+    """Where *persona*'s agent file lives in the team."""
+    return team_dir / ".claude" / "agents" / f"{persona}.md"
+
+
+def _persona_name_error(name: str) -> str:
+    return (
+        f"invalid persona name {name!r}: use one word of letters, digits, "
+        f"'-' and '_', starting with a letter or digit (it names the "
+        f"persona's agent file and notebook folder, so no spaces)"
+    )
+
+
+def _roster_aliases(persona: str, aliases: object) -> list[str]:
+    """The roster's ``aliases`` for *persona* worth naming: strings only,
+    each on one line, without the name itself or a repeat (both compared
+    case-insensitively)."""
+    seen = {persona.casefold()}
+    out: list[str] = []
+    for alias in aliases if isinstance(aliases, list) else []:
+        alias = " ".join(alias.split()) if isinstance(alias, str) else ""
+        if alias and alias.casefold() not in seen:
+            seen.add(alias.casefold())
+            out.append(alias)
+    return out
+
+
+def _agent_description(persona: str, description: str, *,
+                       is_default: bool, aliases: object = None) -> str:
+    """The agent file's description: the roster's, on one line. Claude
+    Code picks a subagent by its description, so every persona but the
+    default one says it is used only when named, by its name or any of
+    its roster aliases."""
+    desc = " ".join(description.split())
+    if is_default:
+        return desc
+    others = _roster_aliases(persona, aliases)
+    called = f"{persona} ({', '.join(others)})" if others else persona
+    lead = f"Use only when the Operator or a task names {called}."
+    return f"{lead} {desc}" if desc else lead
+
+
+def render_agent_file(
+    persona: str, description: str, body: str, *, is_default: bool,
+    aliases: object = None,
+) -> str:
+    """An agent file: front matter (a JSON-quoted ``name`` and
+    ``description``, ``model: inherit``, ``memory: project``), a blank
+    line, then *body*."""
+    description = json.dumps(
+        _agent_description(persona, description, is_default=is_default,
+                           aliases=aliases),
+        ensure_ascii=False,
+    )
+    head = _AGENT_FRONTMATTER.format(
+        name=json.dumps(persona, ensure_ascii=False), description=description)
+    return head + body if body.endswith("\n") else head + body + "\n"
+
+
+def _write_new_file(path: Path, text: str) -> None:
+    """Create *path* with *text*, whole or not at all; never replaces
+    anything already there (``FileExistsError``), so an agent file is
+    written exactly once (:func:`tigerharness._create_once.create_once`)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    create_once(path, text)
+
+
+_DEFAULT_PERSONA_LINE_RE = re.compile(
+    r"^default_persona[ \t]*:[ \t]*(.+?)[ \t]*(?:[ \t]#.*)?$", re.M)
+
+
+def team_default_persona(team_dir: Path) -> str | None:
+    """The team's ``default_persona``, resolved through the roster's
+    aliases; without PyYAML, the literal value of that line (init writes
+    it in that form), else None."""
+    from .journal.scaffold import resolve_default_persona
+
+    name = resolve_default_persona(team_dir)
+    if name is not None:
+        return name
+    try:
+        text = (team_dir / "configs" / "personas.yaml").read_text(
+            encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    m = _DEFAULT_PERSONA_LINE_RE.search(text)
+    if m is None:
+        return None
+    value = m.group(1)
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        value = value[1:-1]
+    return value.strip() or None
+
+
+def _vendor_note(team_dir: Path, persona: str,
+                 data: dict | None = None) -> str:
+    """A note when *persona* runs on a vendor other than Claude: Claude
+    Code loads its agent file, but that vendor is reached by calling it.
+    Empty when it runs on Claude or its vendor cannot be read."""
+    from .vendors import resolve_model_policy
+
+    try:
+        policy = resolve_model_policy(team_dir, persona, data=data)
+    except ValueError as exc:
+        return (f"note: {persona}'s vendor in configs/personas.yaml cannot "
+                f"be read ({exc}); its agent file was written anyway.")
+    if policy.vendor == DEFAULT_VENDOR:
+        return ""
+    return (f"note: {persona} runs on {policy.vendor} (configs/personas.yaml), "
+            f"but its agent file is read by Claude Code. To have "
+            f"{policy.vendor} do {persona}'s work, call it with "
+            f"`tigerharness ask codex <prompt.md>` and point the prompt at "
+            f".claude/agents/{persona}.md.")
+
+
+def roster_model_note(team_dir: Path) -> str:
+    """A note when the roster still sets a model (a 0.6.x
+    ``default_model`` or a persona's ``model:``), which nothing reads
+    since 0.7: a persona's model is its agent file's ``model:`` line.
+    Empty when no model is set, or the roster cannot be read (the
+    refresh and ``init`` say so elsewhere when that matters). Without
+    PyYAML it stays quiet rather than repeat the reader's warning, which
+    the vendor note and the agent-file pass already give."""
+    from .vendors import read_personas_yaml, roster_model_settings
+
+    try:
+        import yaml  # noqa: F401  (only to know the reader can run)
+        team, names = roster_model_settings(read_personas_yaml(team_dir))
+    except (ImportError, ValueError):
+        return ""
+    who = (["the team (`default_model`)"] if team else []) + names
+    if not who:
+        return ""
+    one = len(who) == 1
+    return (f"note: configs/personas.yaml sets a model for {', '.join(who)}; "
+            f"tigerharness 0.7 does not read {'it' if one else 'them'}. A "
+            f"persona uses the calling session's model (`model: inherit` in "
+            f"its agent file); to pin one, set `model:` in "
+            f".claude/agents/<Name>.md. Delete "
+            f"{'that line' if one else 'those lines'} from the roster.")
+
+
+@dataclass
+class AutoMemorySync:
+    """Outcome of :func:`sync_auto_memory_directory`. ``status`` is
+    ``added`` (the setting was written), ``current`` (already set to the
+    notebook), ``different`` (set to another folder: left alone),
+    ``unreadable`` (the file could not be read, parsed or replaced: left
+    alone) or ``no-default`` (no usable ``default_persona``)."""
+
+    path: Path
+    status: str
+    target: Path | None = None
+    detail: str = ""
+
+    def note(self) -> str:
+        """The line to print, or "" when there is nothing to say."""
+        where = SETTINGS_LOCAL.as_posix()
+        if self.status == "different":
+            return (f"note: {where} sets {AUTO_MEMORY_KEY} to {self.detail}, "
+                    f"not the default persona's notebook {self.target}; it "
+                    f"was left as it is. Change it by hand if the default "
+                    f"persona's memory should load there.")
+        if self.status == "unreadable":
+            return (f"note: {where} was left as it is ({self.detail}), so "
+                    f"{AUTO_MEMORY_KEY} is not set. Add "
+                    f"\"{AUTO_MEMORY_KEY}\": \"{self.target}\" to it by hand.")
+        if self.status == "no-default":
+            return (f"note: configs/personas.yaml names no default_persona "
+                    f"that can be read (or the name cannot name an agent), so "
+                    f"{AUTO_MEMORY_KEY} was not set in {where}; the default "
+                    f"persona's notebook will not load at session start.")
+        return ""
+
+
+class _ChangedUnderUs(Exception):
+    """The file changed between our read and our replace."""
+
+
+def _replace_file(path: Path, text: str, *, expected: str | None) -> None:
+    """Atomically make *path* hold *text* (same-folder temp file, then a
+    rename), keeping its permission bits. *expected* is what was read
+    before (None: no file); if the file no longer holds it, nothing is
+    replaced and :class:`_ChangedUnderUs` is raised, so a write Claude
+    Code made meanwhile is not lost."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.",
+                               suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        if expected is not None:
+            os.chmod(tmp, path.stat().st_mode & 0o7777)
+        try:
+            now: str | None = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            now = None
+        if now != expected:
+            raise _ChangedUnderUs
+        os.replace(tmp, path)
+    finally:
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
+
+
+def _same_folder(value: str, target: Path) -> bool:
+    """Whether a settings path value names *target* (``~`` expanded; a
+    relative value names nothing)."""
+    path = Path(os.path.expanduser(value))
+    return path.is_absolute() and path.resolve() == target.resolve()
+
+
+def sync_auto_memory_directory(team_dir: Path) -> AutoMemorySync:
+    """Point Claude Code's auto memory at the default persona's notebook.
+
+    The main session runs as the default persona without starting as an
+    agent (an agent's body would replace Claude Code's system prompt), so
+    its notebook loads through ``autoMemoryDirectory`` instead. The value
+    is an absolute path, so it lives in the machine-local
+    ``.claude/settings.local.json``. The file is merged, never clobbered:
+    the key is added when absent, and the rest of the file is kept. A
+    file that cannot be read or parsed, is a symlink, changes while being
+    merged, or already names another folder is left exactly as it is.
     """
-    needle = f"  - {team_name}\n"
-    content = index_path.read_text(encoding="utf-8")
-    if needle in content:
-        return False
-    if "lanes:" not in content:
-        if content and not content.endswith("\n"):
-            content += "\n"
-        content += "lanes:\n" + needle
-    else:
-        if not content.endswith("\n"):
-            content += "\n"
-        content += needle
-    index_path.write_text(content, encoding="utf-8")
-    return True
+    # A Claude Code write landing after _replace_file's last re-read and
+    # before its rename is lost; that window is microseconds wide, and the
+    # re-read just before the rename is the accepted guard (review X-2).
+    path = team_dir / SETTINGS_LOCAL
+    default = team_default_persona(team_dir)
+    if default is None or not _AGENT_NAME_RE.fullmatch(default):
+        return AutoMemorySync(path, "no-default")
+    target = team_dir.resolve() / ".claude" / "agent-memory" / default
+    result = AutoMemorySync(path, "unreadable", target)
+    if path.is_symlink():
+        result.detail = "it is a symlink"
+        return result
+    try:
+        before: str | None = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        before = None
+    except (OSError, UnicodeDecodeError) as exc:
+        result.detail = f"cannot read it: {exc}"
+        return result
+    try:
+        data = json.loads(before) if before is not None else {}
+    except ValueError as exc:
+        result.detail = f"not valid JSON: {exc}"
+        return result
+    if not isinstance(data, dict):
+        result.detail = "it is not a JSON object"
+        return result
+    value = data.get(AUTO_MEMORY_KEY)
+    if value is not None:
+        if isinstance(value, str) and _same_folder(value, target):
+            result.status = "current"
+        else:
+            result.status = "different"
+            result.detail = json.dumps(value, ensure_ascii=False)
+        return result
+    data[AUTO_MEMORY_KEY] = str(target)
+    try:
+        _replace_file(path, json.dumps(data, indent=2, ensure_ascii=False)
+                      + "\n", expected=before)
+    except _ChangedUnderUs:
+        result.detail = "it changed while being merged; run init again"
+        return result
+    except OSError as exc:
+        result.detail = f"cannot write it: {exc}"
+        return result
+    log.info("set %s in %s to %s", AUTO_MEMORY_KEY, path, target)
+    result.status = "added"
+    return result
 
 
-def _maybe_register_slack_bridge_lane(
-    search_root: Path, team_dir: Path, team: str, persona: str,
-    *, enabled: bool = True,
-) -> list[Path]:
-    """When multi-team mode is enabled AND the top-level
-    ``slack-bridge.yaml`` index exists in *search_root*, write the
-    per-team fragment (idempotent) and append the team to the index
-    (idempotent).
+@dataclass
+class AgentFileSync:
+    """Outcome of :func:`write_missing_agent_files`."""
 
-    *enabled* short-circuits the entire operation. This matters when an
-    index exists from a previous run but the caller explicitly opted
-    THIS team out (``--no-multi-team``): without ``enabled=False`` we'd
-    register the team as a lane while ``create_team`` / ``add_persona``
-    wrote unregistered no-index artifacts -- a half-and-half state the
-    bridge can't safely load.
+    created: list[Path] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+
+
+def _drop_briefing_paragraphs(text: str) -> tuple[str, int]:
+    """*text* without its paragraphs that send a persona to the
+    tiger-memory briefing (:data:`_BRIEFING_RE`), and how many went. A
+    paragraph is a run of lines between blank lines; the rest of the text
+    is kept byte for byte."""
+    parts = _PARAGRAPH_BREAK_RE.split(text)
+    kept: list[str] = []
+    dropped = 0
+    for i in range(0, len(parts), 2):
+        if _BRIEFING_RE.search(parts[i]):
+            dropped += 1
+        else:
+            kept.append(parts[i] + (parts[i + 1] if i + 1 < len(parts) else ""))
+    out = "".join(kept)
+    if _BRIEFING_RE.search(parts[-1]):
+        # The last paragraph went: end on the paragraph before it, not on
+        # the blank lines that separated the two.
+        out = out.rstrip() + "\n" if out.strip() else ""
+    return out, dropped
+
+
+def _agent_front_name(path: Path) -> str:
+    """The ``name`` in an agent file's front matter, "" when it has none
+    that can be read."""
+    try:
+        text = path.read_text(encoding="utf-8")
+        import yaml
+    except (OSError, UnicodeDecodeError, ImportError):
+        return ""
+    if not text.startswith("---\n"):
+        return ""
+    end = text.find("\n---", 3)
+    try:
+        data = yaml.safe_load(text[4:end]) if end > 0 else None
+    except (yaml.YAMLError, ValueError):
+        return ""
+    name = data.get("name") if isinstance(data, dict) else None
+    return name if isinstance(name, str) else ""
+
+
+def _same_persona(terms: list[str], keys: tuple[str, ...]) -> str:
+    """The first of *terms* (a persona's name and aliases) that one of an
+    agent file's *keys* (its file stem and front-matter name, casefolded)
+    contains, compared case-insensitively; "" when none does."""
+    for term in terms:
+        if any(term.casefold() in key for key in keys):
+            return term
+    return ""
+
+
+def write_missing_agent_files(team_dir: Path) -> AgentFileSync:
+    """``init --refresh``: give every roster persona that still has only
+    ``personas/<Name>/prompt.md`` an agent file made from it.
+
+    The body is the prompt, less each paragraph that points at the
+    tiger-memory briefing (:func:`_drop_briefing_paragraphs`; one note
+    counts them, for review). ``prompt.md`` itself is never changed. An
+    agent file that exists is never touched, and neither is a persona
+    that already has one under another name: an agent file in
+    ``.claude/agents/`` whose file name or front-matter ``name`` contains
+    the persona's name or a roster alias (case-insensitively) is taken
+    for that persona's, and a note suggests renaming or merging it
+    instead of writing a second. Agent files that match no roster persona
+    are listed in a note. A name that cannot name an agent file, a
+    persona with no prompt to start from, and a persona on another vendor
+    (the file is still written) each get a note. Needs PyYAML to read the
+    roster; without it, or with a roster that does not parse, nothing is
+    written and a note says why.
     """
-    if not enabled:
-        return []
-    index_path = search_root / "slack-bridge.yaml"
-    if not index_path.exists():
-        return []
-    created: list[Path] = []
-    fragment_path = team_dir / "configs" / "slack-bridge.yaml"
-    if _write_if_missing(
-        fragment_path,
-        _SLACK_BRIDGE_FRAGMENT_TEMPLATE.format(persona=persona, team=team),
-    ):
-        created.append(fragment_path)
-    if _append_lane_to_slack_bridge_index(index_path, team):
-        created.append(index_path)
-    return created
+    from .vendors import read_personas_yaml
+
+    result = AgentFileSync()
+    try:
+        data = read_personas_yaml(team_dir)
+    except ValueError as exc:
+        result.notes.append(f"note: no agent files were written: {exc}")
+        return result
+    entries = data.get("personas") if data else None
+    if not isinstance(entries, list):
+        if data is None:
+            result.notes.append(
+                "note: no agent files were written: configs/personas.yaml "
+                "could not be read as a roster (reading it needs PyYAML, "
+                "from tigerharness[all]).")
+        return result
+    default = team_default_persona(team_dir)
+    roster: list[tuple[str, dict]] = []
+    for entry in entries:
+        name = entry.get("name") if isinstance(entry, dict) else None
+        if isinstance(name, str) and name.strip():
+            roster.append((name.strip(), entry))
+    # The agent files already there, before this run writes any: each
+    # with the keys a persona's name is looked for in.
+    existing = {
+        path: tuple(k.casefold() for k in (path.stem, _agent_front_name(path))
+                    if k)
+        for path in _listing(team_dir / ".claude" / "agents", "*.md")
+    }
+    owners = {name.casefold() for name, _ in roster}
+    matched: set[Path] = set()
+    trimmed: list[str] = []
+    for name, entry in roster:
+        if not _AGENT_NAME_RE.fullmatch(name):
+            result.notes.append(
+                f"note: skipped persona {name!r}: an agent file's name may "
+                f"use only letters, digits, '-' and '_'. Rename the persona "
+                f"to give it one.")
+            continue
+        agent = agent_file_path(team_dir, name)
+        terms = [name, *_roster_aliases(name, entry.get("aliases"))]
+        # A file named for another roster persona is that persona's, not a
+        # copy of this one (Lin.md is not Li's).
+        found = [(path, term) for path, keys in existing.items()
+                 if path.stem.casefold() not in owners - {name.casefold()}
+                 and (term := _same_persona(terms, keys))]
+        matched.update(path for path, _ in found)
+        if agent.exists() or agent.is_symlink():
+            continue
+        if found:
+            files = ", ".join(f".claude/agents/{p.name}" for p, _ in found)
+            result.notes.append(
+                f"note: skipped {name}: {files} already looks like {name}'s "
+                f"agent file (its name contains {found[0][1]!r}), so no "
+                f".claude/agents/{name}.md was written beside it. Rename it "
+                f"to .claude/agents/{name}.md and add `memory: project` to "
+                f"its front matter, or merge the two by hand.")
+            continue
+        prompt = team_dir / "personas" / name / "prompt.md"
+        try:
+            text = prompt.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            result.notes.append(
+                f"note: {name} has no agent file and no "
+                f"personas/{name}/prompt.md to make one from; write "
+                f".claude/agents/{name}.md by hand.")
+            continue
+        except (OSError, UnicodeDecodeError) as exc:
+            result.notes.append(
+                f"note: {name}'s agent file was not written: cannot read "
+                f"personas/{name}/prompt.md ({exc}).")
+            continue
+        body, dropped = _drop_briefing_paragraphs(text)
+        whole = bool(dropped) and not body.strip()
+        if whole:
+            # The briefing is named in the prompt's only paragraph: an agent
+            # file with no body would be no persona at all, so copy it.
+            body, dropped = text, 0
+        description = entry.get("description")
+        if not isinstance(description, str):
+            description = f"{name} on team {team_dir.name}"
+        try:
+            _write_new_file(agent, render_agent_file(
+                name, description, body, is_default=name == default,
+                aliases=entry.get("aliases")))
+        except FileExistsError:
+            continue  # written meanwhile: never replace it
+        except OSError as exc:
+            result.notes.append(
+                f"note: could not write .claude/agents/{name}.md ({exc}).")
+            continue
+        log.info("wrote %s from %s", agent, prompt)
+        result.created.append(agent)
+        if dropped:
+            trimmed.append(f"{name}.md {dropped}")
+        if whole:
+            result.notes.append(
+                f"note: personas/{name}/prompt.md is one paragraph that "
+                f"names the tiger-memory briefing, so .claude/agents/"
+                f"{name}.md copies it whole; edit the briefing out by hand.")
+        vendor_note = _vendor_note(team_dir, name, data)
+        if vendor_note:
+            result.notes.append(vendor_note)
+    if trimmed:
+        result.notes.append(
+            f"note: the new agent files leave out each prompt paragraph that "
+            f"sent the persona to the retired tiger-memory briefing (removed: "
+            f"{', '.join(trimmed)}); review those files. Each "
+            f"personas/<Name>/prompt.md is unchanged.")
+    strays = sorted(p.name for p in existing if p not in matched)
+    if strays:
+        one = len(strays) == 1
+        result.notes.append(
+            f"note: .claude/agents/ also holds {', '.join(strays)}, which "
+            f"match{'es' if one else ''} no roster persona; a refresh leaves "
+            f"{'it as it is' if one else 'them as they are'}.")
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -1816,16 +2503,12 @@ def init(
     persona: str | None = None,
     team: str | None = None,
     team_dir: Path | None = None,
-    include_memory: bool | None = None,
     include_slack: bool | None = None,
-    include_multi_team: bool | None = None,
     goal: str | None = None,
     traits: str | None = None,
     ask_extras: bool = False,
     search_root: Path | None = None,
-    home: Path | None = None,
     vendor: str | None = None,
-    model: str | None = None,
 ) -> tuple[Path, str, list[Path]]:
     """Run the init flow.
 
@@ -1834,12 +2517,13 @@ def init(
     persona prompt's verbatim personality block. Both prompt
     interactively ONLY when *ask_extras* is True (main() sets it for
     interactive runs; direct callers/tests never see a prompt).
-    *vendor* / *model* seed a NEW team's default model vendor block in
-    personas.yaml (``claude`` or ``chatgpt``; the model may be blank);
-    the vendor is asked interactively under the same *ask_extras* rule
-    and defaults to ``claude`` otherwise. An existing team keeps its
-    block untouched -- edit configs/personas.yaml to change it.
-    *home* overrides ``~`` for Claude transcripts auto-detect (testing).
+    *vendor* seeds a NEW team's default model vendor in personas.yaml
+    (``claude`` or ``chatgpt``); it is asked interactively under the same
+    *ask_extras* rule and defaults to ``claude`` otherwise. An existing
+    team keeps its value untouched -- edit configs/personas.yaml to
+    change it. No model is asked for: each agent file says ``model:
+    inherit``, and an existing roster that still sets one gets a note
+    (:func:`roster_model_note`).
     Returns ``(team_dir, persona, created_paths)``.
 
     Raises:
@@ -1848,19 +2532,6 @@ def init(
     """
     root = (search_root or Path.cwd()).resolve()
     created: list[Path] = []
-
-    # 0. multi-team mode opt-in.
-    # When *include_multi_team* is True and no top-level slack-bridge.yaml
-    # index exists yet, touch it so `_maybe_register_slack_bridge_lane`
-    # downstream picks up the team. ``None`` (scripted-default) preserves
-    # the no-index default (no top-level slack-bridge.yaml is created);
-    # ``False`` is the explicit opt-out.
-    # Interactive prompting happens in `main()` so callers (tests,
-    # importing scripts) of `init()` don't hit stdin reads.
-    index_path = root / "slack-bridge.yaml"
-    if include_multi_team and not index_path.exists():
-        index_path.write_text("", encoding="utf-8")
-        created.append(index_path)
 
     # 1. persona name
     if persona is None:
@@ -1912,71 +2583,21 @@ def init(
             include_slack = False
         else:
             include_slack = _prompt_yes_no(
-                "Generate Slack-bridge .env template?", default=True
+                "Generate the Slack .env template (for notify)?",
+                default=True,
             )
-
-    # Multi-team mode is conditional on Slack -- no point asking a
-    # non-Slack user about a Slack feature. When include_multi_team is
-    # None (scripted default OR interactive-no-flag), gate the decision
-    # on whether Slack is going to be set up:
-    #   - No slack  -> no multi-team (deterministic, no prompt).
-    #   - Slack on  -> check existing index, else prompt.
-    # Callers can pass `include_multi_team=True` to force an opt-in
-    # even without Slack (advanced: pre-creating the index before
-    # Slack apps are ready).
-    if include_multi_team is None:
-        if not include_slack:
-            include_multi_team = False
-        elif index_path.exists():
-            include_multi_team = True
-        else:
-            try:
-                include_multi_team = _prompt_yes_no(
-                    "Enable multi-team Slack mode? (One bridge serves "
-                    "many teams; recommended)",
-                    default=True,
-                )
-            except (EOFError, KeyboardInterrupt):
-                # Re-raise so main()'s handler catches it like other
-                # interrupted prompts.
-                raise
-
-    if include_multi_team and not include_slack:
-        # Unusual but allowed: pre-creating the multi-team index before
-        # Slack apps are configured. Surface a warning so a typo doesn't
-        # silently land the user in a half-set-up state they can't run.
-        print(
-            "warning: --multi-team is on but --no-slack is set. The "
-            "index will be created, but the bridge can't run without "
-            "Slack tokens. Enable Slack later by filling in "
-            "configs/.env by hand, or by re-running init for this team "
-            "without --no-slack.",
-            file=sys.stderr,
-        )
-
-    if include_multi_team and not index_path.exists():
-        index_path.write_text("", encoding="utf-8")
-        created.append(index_path)
-
-    if include_memory is None:
-        include_memory = _prompt_yes_no(
-            f"Initialize tiger-memory for {persona}?", default=True
-        )
 
     # 4. create
     is_new_team = not (final_team_dir / "configs" / "personas.yaml").exists()
-    is_multi_team = include_multi_team
     # Team default model vendor: asked once, for a NEW team only, and
-    # written into personas.yaml where every consumer (bridge, autodrive,
-    # idle compaction) reads it. --vendor / --model skip the prompt;
-    # --yes (ask_extras=False) takes claude with no model pin.
+    # written into personas.yaml (the per-persona vendor note reads it).
+    # --vendor skips the prompt; --yes (ask_extras=False) takes claude.
     vendor_name = normalize_vendor(vendor, where="--vendor")
-    if not is_new_team and (vendor_name is not None or model):
+    if not is_new_team and vendor_name is not None:
         print(
-            f"note: team {team} already exists, so --vendor/--model are "
-            "ignored; its default vendor and model live in "
-            "configs/personas.yaml (edit `default_vendor` / `default_model` "
-            "there, or `vendor:` / `model:` on a persona entry).",
+            f"note: team {team} already exists, so --vendor is ignored; "
+            "its default vendor lives in configs/personas.yaml (edit "
+            "`default_vendor` there, or `vendor:` on a persona entry).",
             file=sys.stderr,
         )
     if vendor_name is None and is_new_team and ask_extras:
@@ -1989,14 +2610,6 @@ def init(
         vendor_name = choices[idx]
     if vendor_name is None:
         vendor_name = DEFAULT_VENDOR
-    if model is None and is_new_team and ask_extras:
-        try:
-            model = _prompt_optional_text(
-                f"Default {vendor_name} model id (Enter for the "
-                f"`{VENDOR_CLIS[vendor_name]}` CLI's own default)"
-            )
-        except (EOFError, OSError):
-            model = ""
     if goal is None and ask_extras and is_new_team:
         try:
             goal = _prompt_optional_text(
@@ -2017,118 +2630,397 @@ def init(
         created.extend(create_team(
             final_team_dir,
             include_slack=include_slack,
-            multi_team=is_multi_team,
             initial_goal=goal or "",
             default_vendor=vendor_name,
-            default_model=model or "",
         ))
         if shutil.which(VENDOR_CLIS[vendor_name]) is None:
             print(
                 f"warning: team {team} defaults to vendor {vendor_name!r} "
                 f"but its CLI `{VENDOR_CLIS[vendor_name]}` is not on PATH; "
-                "install it (and sign in) before running the bridge or "
-                "autodrive.",
+                "install it (and sign in) before a drive.",
                 file=sys.stderr,
             )
     elif include_slack:
-        env_template = _ENV_TEMPLATE_MULTI_TEAM if is_multi_team else _ENV_TEMPLATE
-        if _write_if_missing(env_path, env_template):
+        if _write_if_missing(env_path, _ENV_TEMPLATE):
             created.append(env_path)
 
-    # Memory config wiring depends on whether multi-team mode is on:
-    # when on, the per-persona memory config gets the ``persona:`` filter
-    # + slack_thread source so each persona's memory store only ingests
-    # threads belonging to that persona. (`is_multi_team` was already
-    # computed above in the create-team step.)
     for p in add_persona(
         final_team_dir, persona,
-        include_memory=include_memory,
-        multi_team=is_multi_team,
         traits=traits or "",
-        home=home,
     ):
         if p not in created:
             created.append(p)
-
-    # 5. multi-lane slack-bridge auto-registration. Gated on
-    # *include_multi_team* (and the index file's existence) so that
-    # `--no-multi-team` doesn't half-register a team into an existing
-    # multi-team index while writing unregistered no-index artifacts
-    # elsewhere.
-    for p in _maybe_register_slack_bridge_lane(
-        root, final_team_dir, team, persona,
-        enabled=bool(include_multi_team),
-    ):
-        if p not in created:
-            created.append(p)
-
-    # 6. Auto-init the persona's memory store. The bridge starts firing
-    # rebuilds on the very first thread, so the archive/journal/briefing
-    # dirs need to exist BEFORE the bridge dispatches anything. Doing
-    # this here saves the user from running `tiger-memory init` by hand.
-    if include_memory:
-        mem_cfg = (
-            final_team_dir / "memories" / persona / "tiger-memory.config.yaml"
-        )
-        if mem_cfg.exists():
-            _auto_init_tiger_memory(mem_cfg)
+    vendor_note = _vendor_note(final_team_dir, persona)
+    if vendor_note:
+        print(vendor_note, file=sys.stderr)
+    model_note = roster_model_note(final_team_dir)
+    if model_note:
+        print(model_note, file=sys.stderr)
+    # The default persona's notebook loads in the main session through
+    # autoMemoryDirectory (machine-local); a no-op once it is set.
+    auto_memory = sync_auto_memory_directory(final_team_dir)
+    if auto_memory.status == "added" and auto_memory.path not in created:
+        created.append(auto_memory.path)
+    if auto_memory.note():
+        print(auto_memory.note(), file=sys.stderr)
 
     return final_team_dir, persona, created
-
-
-def _inject_allowed_user_ids(fragment_path: Path, raw_csv: str) -> None:
-    """Replace the ``allowed_user_ids: []`` placeholder in *fragment_path*
-    with a real YAML list parsed from *raw_csv*. Idempotent: if the line
-    already has a populated list, this is a no-op."""
-    ids = [u.strip() for u in raw_csv.split(",") if u.strip()]
-    if not ids:
-        return
-    text = fragment_path.read_text(encoding="utf-8")
-    placeholder = (
-        "allowed_user_ids: []  "
-        "# TODO: add at least one user ID before starting the bridge"
-    )
-    if placeholder not in text:
-        return  # already populated or template diverged -- don't touch
-    yaml_list = "allowed_user_ids:\n" + "\n".join(f"  - {u}" for u in ids)
-    text = text.replace(placeholder, yaml_list)
-    fragment_path.write_text(text, encoding="utf-8")
-
-
-def _auto_init_tiger_memory(mem_cfg: Path) -> None:
-    """Run ``tiger-memory init`` via subprocess for *mem_cfg*.
-
-    Subprocess (not direct import) keeps init.py decoupled from
-    tiger-memory's lifecycle internals and means we use the exact
-    same code path users invoke by hand. Failures are logged but
-    non-fatal -- the user can always re-run `tiger-memory init`.
-    """
-    try:
-        subprocess.run(
-            [
-                sys.executable, "-m", "tigerharness", "tiger-memory",
-                "--config", str(mem_cfg), "init",
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
-        # Non-fatal: print a hint so the user can fix it manually.
-        # We use print not logging so this surfaces alongside the
-        # interactive scaffolder's other output.
-        print(
-            f"warning: auto-init of tiger-memory store failed "
-            f"({type(exc).__name__}); run by hand: "
-            f"tigerharness tiger-memory --config {mem_cfg} init",
-            file=sys.stderr,
-        )
 
 
 # ---------------------------------------------------------------------------
 # CLI entry point
 # ---------------------------------------------------------------------------
+
+def _maybe_install_remote_control(
+    team_dir: Path, args: argparse.Namespace,
+) -> None:
+    """Install a new team's Remote Control unit unless declined.
+
+    An explicit flag wins; ``--yes`` means install; otherwise ask, with
+    yes as the default. A failure is reported and never fails ``init``:
+    the team exists either way, and ``tigerharness remote-control
+    install`` can be re-run.
+    """
+    from . import remote_control
+
+    wanted = args.remote_control
+    if wanted is None:
+        if args.yes:
+            wanted = True
+        else:
+            try:
+                wanted = _prompt_yes_no(
+                    "\nRun an always-on Remote Control server for this team "
+                    "(open sessions here from the Claude app)?",
+                    default=True,
+                )
+            except (EOFError, KeyboardInterrupt):
+                wanted = False
+    if not wanted:
+        print(
+            "\nRemote Control skipped -- add it later with "
+            f"`{_command_prefix()}tigerharness remote-control install "
+            f"--team-dir {shlex.quote(str(team_dir))}`."
+        )
+        return
+    result = remote_control.install(team_dir)
+    print()
+    for line in result.messages:
+        print(("  " if result.ok else "  warning: ") + line)
+    if not result.ok:
+        print(
+            "  The team was created; re-run "
+            f"`{_command_prefix()}tigerharness remote-control install "
+            f"--team-dir {shlex.quote(str(team_dir))}` once that is fixed."
+        )
+
+
+def _maybe_install_drive_timer(
+    team_dir: Path, args: argparse.Namespace,
+) -> None:
+    """Install a new team's drive timer only when asked (ADR 0014).
+
+    Opt-in, unlike Remote Control: the timer spends subscription quota
+    unattended and runs ``claude -p`` with bypassPermissions, so ``--yes``
+    leaves it off and the interactive question defaults to no. A failure
+    is reported and never fails ``init``.
+    """
+    from . import drive_timer
+
+    hint = (
+        f"`{_command_prefix()}tigerharness drive-timer install "
+        f"--team-dir {shlex.quote(str(team_dir))}`"
+    )
+    wanted = args.drive_timer
+    if wanted is None and not args.yes:
+        try:
+            wanted = _prompt_yes_no(
+                "\nWork this team's journal on a timer (unattended `claude "
+                "-p` drives with bypassPermissions, on your subscription)?",
+                default=False,
+            )
+        except (EOFError, KeyboardInterrupt):
+            wanted = False
+    if not wanted:
+        print(f"\nDrive timer off -- turn it on later with {hint}.")
+        return
+    result = drive_timer.install(team_dir)
+    print()
+    for line in result.messages:
+        print(("  " if result.ok else "  warning: ") + line)
+    if not result.ok:
+        print(f"  The team was created; re-run {hint} once that is fixed.")
+
+
+def _refresh_drive_timer(team_dir: Path) -> drive_timer.Result | None:
+    """``--refresh``: re-render the drive units this team already owns,
+    keeping their settings and the claude and tigerharness they run (not
+    whichever this shell finds); never install new ones, never start a
+    timer the Operator stopped, and never overwrite a unit edited by hand
+    (a note says how to take the new render). None when the team has no
+    drive timer."""
+    from . import drive_timer
+
+    if not drive_timer.owned_units(team_dir):
+        return None
+    return drive_timer.install(team_dir, start=False, refresh=True)
+
+
+#: ``configs/.env`` keys nothing reads since ADR 0014: the autodrive
+#: family (by prefix) and the Slack-drives switch.
+_RETIRED_ENV_PREFIX = "TIGERHARNESS_AUTODRIVE_"
+_RETIRED_ENV_KEYS = ("TIGERHARNESS_JOURNAL_SLACK_DRIVES",)
+#: ``configs/.env`` keys only the retired inbound Slack bridge read (phase
+#: 5): its Socket Mode token, its ops channel and the tiger-memory binary
+#: its lanes ran. Named by a refresh, never shown.
+_BRIDGE_ENV_KEYS = ("SLACK_APP_TOKEN", "SLACK_NOTIFY_CHANNEL", "TIGER_MEMORY_CLI")
+#: Where a leftover note points for retiring the bridge, the tiger-memory
+#: doctor and the rest by hand.
+_MIGRATION_DOC = "docs/migrating-to-0.7.md in the tigerharness repo"
+_ENV_KEY_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
+
+
+def _autodrive_pid(path: Path) -> int | None:
+    """The pid ``journal/.autodrive.json`` names when that process still
+    runs (read from ``/proc``, never signalled), else None."""
+    from .journal import owner
+
+    try:
+        pid = json.loads(path.read_text(encoding="utf-8")).get("pid")
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return None
+    return pid if (owner.PROC_ROOT / str(pid)).is_dir() else None
+
+
+def _listing(folder: Path, pattern: str) -> list[Path]:
+    """*folder*'s entries matching *pattern*; none when it is missing or
+    cannot be read (a note is not worth failing a refresh over)."""
+    try:
+        return sorted(folder.glob(pattern)) if folder.is_dir() else []
+    except OSError:
+        return []
+
+
+def leftover_notes(team_dir: Path, *, home: Path | None = None) -> list[str]:
+    """One line per leftover of the features ADR 0014 removed (and of the
+    roster's model lines, :func:`roster_model_note`), for ``init
+    --refresh`` to print. Nothing is read from a value or changed: ``.env``
+    keys are named, never shown. *home* locates the systemd user
+    unit directory scanned for the retired bridge's units (testing)."""
+    notes: list[str] = []
+    try:
+        env_lines = (team_dir / "configs" / ".env").read_text(
+            encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        env_lines = []
+    keys = [m.group(1) for m in map(_ENV_KEY_RE.match, env_lines) if m]
+    retired = list(dict.fromkeys(
+        k for k in keys
+        if k.startswith(_RETIRED_ENV_PREFIX) or k in _RETIRED_ENV_KEYS))
+    if retired:
+        notes.append(f"note: configs/.env still sets {', '.join(retired)}; "
+                     f"nothing reads them since the drive timer replaced "
+                     f"autodrive. Delete those lines.")
+    if (team_dir / "configs" / "workflow.yaml").is_file():
+        notes.append("note: configs/workflow.yaml is left over; workflow "
+                     "tasks are retired and nothing reads it. Delete it "
+                     "when you no longer need it.")
+    playbooks = _listing(team_dir / "workflow", "*.md")
+    if playbooks:
+        notes.append(f"note: workflow/ holds {len(playbooks)} playbook(s) "
+                     f"nothing reads any more (workflow tasks are retired). "
+                     f"Turn any you still use into a task brief, then "
+                     f"delete them.")
+    entries = _listing(team_dir / "journal" / "deferred", "*")
+    if entries:
+        notes.append(f"note: journal/deferred/ holds {len(entries)} "
+                     f"entr{'y' if len(entries) == 1 else 'ies'}; the inbox "
+                     f"is retired and no drive reads it. Make each a task "
+                     f"(`tigerharness journal new`), then delete it.")
+    pid = _autodrive_pid(team_dir / "journal" / ".autodrive.json")
+    if pid is not None:
+        notes.append(f"note: journal/.autodrive.json names pid {pid}, which "
+                     f"is still running: the old autodrive daemon may still "
+                     f"drive this journal. Stop it with the old version "
+                     f"(`tigerharness autodrive stop`) before the drive "
+                     f"timer runs.")
+    notes.extend(_bridge_leftover_notes(team_dir, keys, home=home))
+    notes.extend(_memory_leftover_notes(team_dir, home=home))
+    model_note = roster_model_note(team_dir)
+    if model_note:
+        notes.append(model_note)
+    return notes
+
+
+def _bridge_leftover_notes(
+    team_dir: Path, env_keys: list[str], *, home: Path | None = None,
+) -> list[str]:
+    """The retired inbound Slack bridge's leftovers (phase 5): its lane
+    file in this team, the index and env file in the team's parent (the
+    bridge served every team of one root), its ``.env`` keys, and any
+    ``slack-bridge-*.service`` unit whose config resolves into that
+    parent. Read-only, like every leftover note."""
+    from . import remote_control
+    from .dismiss import bridge_units_of_root
+
+    notes: list[str] = []
+    if (team_dir / "configs" / "slack-bridge.yaml").is_file():
+        notes.append("note: configs/slack-bridge.yaml is the retired Slack "
+                     "bridge's lane file. Only notify's deprecated allowlist "
+                     "fallback still reads it: put the user id in "
+                     "SLACK_ALLOWED_USER_IDS in configs/.env, then delete it.")
+    root = team_dir.parent
+    for name, what in (("slack-bridge.yaml", "lane index"),
+                       ("multi-bridge.env", "environment file")):
+        if (root / name).is_file():
+            notes.append(f"note: {root / name} is the retired Slack bridge's "
+                         f"{what}; nothing reads it. Delete it once the "
+                         f"bridge is stopped ({_MIGRATION_DOC}).")
+    bridge_keys = [k for k in dict.fromkeys(env_keys) if k in _BRIDGE_ENV_KEYS]
+    if bridge_keys:
+        revoke = (" Revoke the app-level token in Slack too."
+                  if "SLACK_APP_TOKEN" in bridge_keys else "")
+        notes.append(f"note: configs/.env still sets {', '.join(bridge_keys)}; "
+                     f"only the retired Slack bridge read them. Delete those "
+                     f"lines.{revoke}")
+    for unit in bridge_units_of_root(root, remote_control.default_unit_dir(home)):
+        notes.append(f"note: {unit} runs the retired Slack bridge for "
+                     f"{root}, which this tigerharness no longer has. Stop, "
+                     f"disable and remove it ({_MIGRATION_DOC}).")
+    return notes
+
+
+#: Text in a SessionStart hook that marks it as tiger-memory's: the package,
+#: or a sweep that is not the journal's.
+_MEMORY_SETTING_RE = re.compile(r"tiger[-_ ]?memory|sweep", re.IGNORECASE)
+#: The journal's own ``sweep`` (``journal`` or its alias ``j`` as a command
+#: word, any flags, then ``sweep``, within one command of a command line):
+#: the task queue's command, not the memory sweep.
+_JOURNAL_SWEEP_RE = re.compile(
+    r"(?<![\w/-])(?:j|journal)(?=\s)[^;&|\n]*?\bsweep\b", re.IGNORECASE)
+#: A settings ``env`` key tiger-memory read (``TIGER_MEMORY_CONFIG``,
+#: ``TIGER_MEMORY_CLI``, ...). Keys, never values: a value is the team's.
+_MEMORY_ENV_KEY_RE = re.compile(r"^TIGER_?MEMORY", re.IGNORECASE)
+#: A settings ``env`` key 0.6.x ``init`` wrote that nothing reads in 0.7:
+#: tigerharness finds the roster from the team folder.
+_PERSONAS_CONFIG_KEY = "TIGERHARNESS_PERSONAS_CONFIG"
+
+
+def _mentions_memory(hook: object) -> bool:
+    """Whether one SessionStart *hook* (read as JSON text) names
+    tiger-memory or its sweep. The journal's own ``sweep`` does not
+    count (:data:`_JOURNAL_SWEEP_RE`)."""
+    text = _JOURNAL_SWEEP_RE.sub("", json.dumps(hook, ensure_ascii=False))
+    return bool(_MEMORY_SETTING_RE.search(text))
+
+
+def _memory_hooks(starts: list) -> list[str]:
+    """Where each SessionStart hook naming tiger-memory sits, as "group G
+    hook H" (1-based), judged one hook at a time so a note never takes an
+    unrelated hook of the same group with it. A group without a list of
+    hooks runs nothing and is passed over."""
+    found: list[str] = []
+    for g, group in enumerate(starts, 1):
+        hooks = group.get("hooks") if isinstance(group, dict) else None
+        if isinstance(hooks, list):
+            found += [f"group {g} hook {h}" for h, hook in enumerate(hooks, 1)
+                      if _mentions_memory(hook)]
+    return found
+
+
+def _settings_files(team_dir: Path) -> list[tuple[str, dict]]:
+    """The team's ``.claude/settings.json`` and ``settings.local.json``
+    that read as JSON objects, by file name; the others are passed over (a
+    note is not worth failing a refresh over)."""
+    found: list[tuple[str, dict]] = []
+    for name in ("settings.json", "settings.local.json"):
+        try:
+            data = json.loads((team_dir / ".claude" / name).read_text(
+                encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict):
+            found.append((name, data))
+    return found
+
+
+def _memory_leftover_notes(team_dir: Path, *,
+                           home: Path | None = None) -> list[str]:
+    """Retired tiger-memory's leftovers (phase 6): the drive-thread
+    registry, the stores under ``memories/``, the team defaults file, a
+    SessionStart hook or settings ``env`` key that runs or configures it,
+    the doctor's systemd user units for this team, and each
+    ``personas/<Name>/prompt.md`` an agent file has replaced. Read-only,
+    like every leftover note: names, never values."""
+    from . import remote_control
+    from .dismiss import memory_doctor_units_of
+
+    notes: list[str] = []
+    if (team_dir / "journal" / ".drive-sessions.json").is_file():
+        notes.append("note: journal/.drive-sessions.json is the retired "
+                     "drive-thread registry; nothing reads it since "
+                     "tiger-memory retired. Delete it.")
+    if (team_dir / "memories").is_dir():
+        notes.append("note: memories/ holds tiger-memory stores, which "
+                     "nothing reads any more. Copy each persona's into its "
+                     "notebook with `tigerharness memory export` (it never "
+                     "overwrites a notebook), curate the result, then delete "
+                     "memories/.")
+    if (team_dir / "configs" / "tiger-memory.defaults.yaml").is_file():
+        notes.append("note: configs/tiger-memory.defaults.yaml is left "
+                     "over; only tiger-memory read it. Delete it.")
+    for name, data in _settings_files(team_dir):
+        hooks = data.get("hooks")
+        starts = hooks.get("SessionStart") if isinstance(hooks, dict) else None
+        where = _memory_hooks(starts) if isinstance(starts, list) else []
+        if where:
+            one = len(where) == 1
+            notes.append(
+                f"note: .claude/{name} has {len(where)} SessionStart "
+                f"hook{'' if one else 's'} naming tiger-memory or its sweep "
+                f"({', '.join(where)}), both retired; "
+                f"{'it' if one else 'each'} can only fail now. Remove "
+                f"{'that hook' if one else 'those hooks'} and any script "
+                f"{'it runs' if one else 'they run'}; any other hook in "
+                f"the same group stays.")
+        env = data.get("env")
+        keys = ([k for k in env if isinstance(k, str)
+                 and _MEMORY_ENV_KEY_RE.match(k)]
+                if isinstance(env, dict) else [])
+        if keys:
+            one = len(keys) == 1
+            notes.append(
+                f"note: .claude/{name} sets {', '.join(keys)} in its "
+                f"env for tiger-memory, which is retired; nothing reads "
+                f"{'it' if one else 'them'}. Delete "
+                f"{'that entry' if one else 'those entries'}.")
+        if isinstance(env, dict) and _PERSONAS_CONFIG_KEY in env:
+            notes.append(
+                f"note: .claude/{name} sets {_PERSONAS_CONFIG_KEY} in its "
+                f"env; nothing reads it (tigerharness finds the roster in "
+                f"the team folder). Delete that entry.")
+    unit_dir = remote_control.default_unit_dir(home)
+    doctor = memory_doctor_units_of(team_dir, unit_dir)
+    if doctor:
+        notes.append(
+            f"note: {unit_dir} holds the retired tiger-memory doctor's "
+            f"units for this team: {', '.join(sorted(u.name for u in doctor))}"
+            f". What they run is gone; disable the timer, then remove the "
+            f"units and the script they run ({_MIGRATION_DOC}).")
+    replaced = [p.parent.name
+                for p in _listing(team_dir / "personas", "*/prompt.md")
+                if agent_file_path(team_dir, p.parent.name).is_file()]
+    if replaced:
+        notes.append(
+            f"note: personas/<Name>/prompt.md is left over for "
+            f"{', '.join(replaced)}: each has its agent file "
+            f"(.claude/agents/<Name>.md), which is what loads now. Trim the "
+            f"agent file to what the persona needs, then delete its "
+            f"personas/<Name>/ folder.")
+    return notes
+
 
 def _format_path(p: Path, base: Path) -> str:
     """Format *p* relative to *base* when possible, else as-is."""
@@ -2200,28 +3092,10 @@ def main(argv: list[str] | None = None) -> int:
         help="Custom team directory (default: <search-root>/<team>).",
     )
     parser.add_argument(
-        "--no-memory",
-        action="store_true",
-        help="Skip the per-persona tiger-memory config.",
-    )
-    parser.add_argument(
         "--no-slack",
         action="store_true",
-        help="Skip the Slack-bridge .env template.",
-    )
-    parser.add_argument(
-        "--multi-team",
-        action="store_true",
-        help="Enable multi-team Slack mode (creates the top-level "
-             "slack-bridge.yaml index). Skips the prompt.",
-    )
-    parser.add_argument(
-        "--no-multi-team",
-        action="store_true",
-        help="Skip multi-team Slack registration (no top-level "
-             "slack-bridge.yaml index; running the bridge requires "
-             "creating one later -- see docs/slack-bridge.md). "
-             "Skips the prompt.",
+        help="Skip the Slack .env template (the bot token "
+             "`tigerharness notify` sends with).",
     )
     parser.add_argument(
         "--yes", "-y",
@@ -2243,21 +3117,43 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--traits", default=None,
         help="The persona's initial personality traits -- recorded "
-             "verbatim in prompt.md with a first-session instruction "
-             "to expand them into a full prompt. Skips the prompt.",
+             "verbatim in its agent file (.claude/agents/<Name>.md) with "
+             "a first-session instruction to expand them into a full "
+             "prompt. Skips the prompt.",
     )
     parser.add_argument(
         "--vendor", default=None,
         help="A NEW team's default model vendor: claude (runs `claude -p`) "
              "or chatgpt (runs `codex exec`). Skips the prompt; --yes "
              "takes claude. Written to configs/personas.yaml as "
-             "`default_vendor`.",
+             "`default_vendor`. (No --model: a persona's model is the "
+             "`model:` line of its agent file, `inherit` by default.)",
     )
-    parser.add_argument(
-        "--model", default=None,
-        help="A NEW team's default model id for its vendor (blank = the "
-             "vendor CLI's own default). Skips the prompt. Written to "
-             "configs/personas.yaml as `default_model`.",
+    rc_group = parser.add_mutually_exclusive_group()
+    rc_group.add_argument(
+        "--remote-control", dest="remote_control", action="store_true",
+        default=None,
+        help="For a NEW team: install its always-on Remote Control server "
+             "(a systemd user unit, Linux) without asking. This is the "
+             "default with --yes.",
+    )
+    rc_group.add_argument(
+        "--no-remote-control", dest="remote_control", action="store_false",
+        help="For a NEW team: skip the Remote Control server.",
+    )
+    dt_group = parser.add_mutually_exclusive_group()
+    dt_group.add_argument(
+        "--drive-timer", dest="drive_timer", action="store_true",
+        default=None,
+        help="For a NEW team: install the drive timer, which works the "
+             "journal with unattended `claude -p` drives (systemd user "
+             "units, Linux). Off by default, and --yes does not turn it "
+             "on: it spends subscription quota and runs with "
+             "bypassPermissions.",
+    )
+    dt_group.add_argument(
+        "--no-drive-timer", dest="drive_timer", action="store_false",
+        help="For a NEW team: skip the drive timer without asking.",
     )
     parser.add_argument(
         "--refresh",
@@ -2269,7 +3165,22 @@ def main(argv: list[str] | None = None) -> int:
              "append any missing line from the shipped template "
              "(append-only -- nothing is removed or rewritten). "
              ".agents/skills: the symlink Codex discovers skills through "
-             "is recreated if missing. Idempotent.",
+             "is recreated if missing. The hard-limits guard: installed if "
+             "missing, refreshed if it is an unmodified earlier ship, left "
+             "alone if hand-edited. journal/OPERATING.md: refreshed if it "
+             "is an unmodified earlier ship, written if the journal has "
+             "none, left alone if edited. AGENTS.md: a passage a release "
+             "changed is replaced only where it still reads exactly as "
+             "shipped; a reworded one is named for you to update. Agent "
+             "files: a roster persona with only personas/<Name>/prompt.md "
+             "gets .claude/agents/<Name>.md made from it (never rewritten "
+             "once it exists). .claude/settings.local.json: "
+             "autoMemoryDirectory is set to the default persona's notebook "
+             "if absent (the file is merged; a different value or an "
+             "unparseable file is left alone, with a note). The "
+             "drive timer: its units are "
+             "re-rendered with their settings kept, only if the team "
+             "already has one. Idempotent.",
     )
     parser.add_argument(
         "--refresh-skills",
@@ -2281,9 +3192,11 @@ def main(argv: list[str] | None = None) -> int:
 
     # --refresh bypasses persona creation entirely. Resolve the target
     # team (the existing-team discovery flow), then bring its shipped
-    # files current: bundled skills + the .gitignore template. Both are
-    # non-destructive -- a hand-edited skill is left alone, and the
-    # .gitignore is only ever appended to.
+    # files current: bundled skills, the journal's OPERATING.md, changed
+    # AGENTS.md passages, the .gitignore template, the guard and the drive
+    # units. All are non-destructive -- an edited skill, OPERATING.md or
+    # AGENTS.md passage is left alone, and the .gitignore is only ever
+    # appended to.
     if args.refresh or args.refresh_skills:
         search_root = Path(args.dir).resolve()
         team_dir = _resolve_refresh_target(args, search_root)
@@ -2295,21 +3208,63 @@ def main(argv: list[str] | None = None) -> int:
                 "--refresh is the current spelling (same behavior)."
             )
         sync = install_bundled_skills(team_dir, refresh=True)
+        for p in sync.retired_kept:
+            print(f"note: retired, left in place: "
+                  f"{_format_path(p, search_root)} (this skill no longer "
+                  f"ships; your copy was edited, so delete it yourself when "
+                  f"you are done with it)")
         gi = sync_gitignore(team_dir, refresh=True)
+        operating = refresh_journal_operating_md(team_dir)
+        agents = refresh_agents_md(team_dir)
+        agent_files = write_missing_agent_files(team_dir)
+        auto_memory = sync_auto_memory_directory(team_dir)
         link = ensure_agents_skills_link(team_dir)
-        if not sync.changed and not gi.changed and link is None:
-            msg = (
-                f"Nothing to do -- bundled skills and .gitignore are "
-                f"already up to date under "
-                f"{_format_path(team_dir, search_root)}/."
-            )
+        guard = install_hard_limits_hook(team_dir)
+        guard_path = _format_path(team_dir / HARD_LIMITS_HOOK, search_root)
+        settings_note = _hard_limits_settings_note(team_dir)
+        timer = _refresh_drive_timer(team_dir)
+        timer_quiet = timer is None or (timer.ok and not timer.changed
+                                        and not timer.messages)
+        # R-11: a refresh that could not re-render the units is a failure.
+        refresh_rc = 0 if timer is None or timer.ok else 1
+        if not timer_quiet:
+            print("Drive timer:" if timer.ok else "Drive timer (failed):")
+            for line in timer.messages:
+                print(f"  {line}")
+        for note in leftover_notes(team_dir):
+            print(note)
+        if (not sync.changed and not gi.changed and link is None
+                and operating not in ("created", "updated")
+                and not agents.replaced and not agent_files.created
+                and auto_memory.status != "added"
+                and guard in ("current", "hand-edited") and timer_quiet):
+            where = _format_path(team_dir, search_root)
+            if settings_note:
+                # Files are current, but the operator still has a step.
+                msg = (
+                    f"Bundled skills and .gitignore are already up to date "
+                    f"under {where}/; the settings.json step below is left."
+                )
+            else:
+                msg = (
+                    f"Nothing to do -- bundled skills and .gitignore are "
+                    f"already up to date under {where}/."
+                )
             if sync.kept_handedited:
                 msg += (
                     f" ({len(sync.kept_handedited)} hand-edited skill(s) "
                     f"left unchanged.)"
                 )
             print(msg)
-            return 0
+            _print_contract_notes(team_dir, search_root, operating, agents)
+            _print_persona_notes(agent_files, auto_memory)
+            _print_guard_notes(guard, guard_path, settings_note)
+            return refresh_rc
+        if guard == "created":
+            print(f"Installed the hard-limits guard: {guard_path}")
+        elif guard == "updated":
+            print(f"Refreshed the unmodified hard-limits guard to the "
+                  f"current shipped version: {guard_path}")
         if sync.created:
             print(f"Installed {len(sync.created)} new skill(s):")
             for p in sync.created:
@@ -2327,6 +3282,11 @@ def main(argv: list[str] | None = None) -> int:
                 f"unchanged (delete to adopt the shipped version):"
             )
             for p in sync.kept_handedited:
+                print(f"  {_format_path(p, search_root)}")
+        if sync.retired_removed:
+            print(f"Removed {len(sync.retired_removed)} retired skill(s) "
+                  f"that no longer ship:")
+            for p in sync.retired_removed:
                 print(f"  {_format_path(p, search_root)}")
         if link is not None:
             print(
@@ -2346,20 +3306,39 @@ def main(argv: list[str] | None = None) -> int:
             )
             for pattern in gi.appended:
                 print(f"  {pattern}")
-        return 0
+        op_where = _format_path(team_dir / "journal" / "OPERATING.md",
+                                search_root)
+        if operating == "updated":
+            print(f"Refreshed the unmodified {op_where} to the current "
+                  f"shipped version")
+        elif operating == "created":
+            print(f"Wrote the shipped journal contract: {op_where}")
+        if agents.replaced:
+            print(f"Updated {len(agents.replaced)} unedited passage(s) of "
+                  f"{_format_path(agents.path, search_root)} to the current "
+                  f"shipped text:")
+            for label in agents.replaced:
+                print(f"  {label}")
+        if agent_files.created:
+            print(f"Wrote {len(agent_files.created)} agent file(s) from "
+                  f"personas/<Name>/prompt.md (written once: edit them; a "
+                  f"refresh never rewrites them):")
+            for p in agent_files.created:
+                print(f"  {_format_path(p, search_root)}")
+        if auto_memory.status == "added":
+            print(f"Set {AUTO_MEMORY_KEY} in "
+                  f"{_format_path(auto_memory.path, search_root)} to the "
+                  f"default persona's notebook: {auto_memory.target}")
+        _print_contract_notes(team_dir, search_root, operating, agents)
+        _print_persona_notes(agent_files, auto_memory)
+        _print_guard_notes(guard, guard_path, settings_note)
+        return refresh_rc
 
     search_root = Path(args.dir).resolve()
 
     persona_kw = args.persona
     team_kw = args.team
     team_dir_kw = Path(args.team_dir).resolve() if args.team_dir else None
-    memory_kw: bool | None
-    if args.no_memory:
-        memory_kw = False
-    elif args.yes:
-        memory_kw = True
-    else:
-        memory_kw = None
     slack_kw: bool | None
     if args.no_slack:
         slack_kw = False
@@ -2376,34 +3355,15 @@ def main(argv: list[str] | None = None) -> int:
             # prompting: first existing team, or "tigers" if none exist.
             team_kw = existing[0].name if existing else "tigers"
 
-    # Multi-team mode resolution: only honor explicit flags here; the
-    # interactive prompt (and the no-slack auto-skip) live in init() so
-    # the question is asked AFTER slack has been decided.
-    multi_team_kw: bool | None
-    if args.no_multi_team:
-        multi_team_kw = False
-    elif args.multi_team:
-        multi_team_kw = True
-    elif args.yes:
-        # --yes accepts the recommended default, but only if Slack is
-        # also being set up. `--yes --no-slack` opts out of both.
-        multi_team_kw = (slack_kw is not False)
-    else:
-        # Interactive: defer to init()'s slack-gated decision.
-        multi_team_kw = None
-
     try:
         team_dir, persona, created = init(
             persona=persona_kw,
             team=team_kw,
             team_dir=team_dir_kw,
-            include_memory=memory_kw,
             include_slack=slack_kw,
-            include_multi_team=multi_team_kw,
             goal=args.goal,
             traits=args.traits,
             vendor=args.vendor,
-            model=args.model,
             ask_extras=not args.yes,
             search_root=search_root,
         )
@@ -2422,27 +3382,20 @@ def main(argv: list[str] | None = None) -> int:
     for p in created:
         print(f"  {_format_path(p, search_root)}")
 
-    # Interactive prompt for Slack user IDs when we just generated a
-    # multi-bridge fragment. Skip in --yes mode (scripted callers) and
-    # when the fragment already existed (don't re-prompt). Empty input
-    # leaves the placeholder; user can fill it in later by hand.
-    sb_fragment = team_dir / "configs" / "slack-bridge.yaml"
-    if not args.yes and sb_fragment in created:
-        try:
-            ids_raw = _prompt_optional_text(
-                "\nSlack user IDs allowed to DM this bot "
-                "(comma-separated, blank to skip)"
-            )
-        except (EOFError, KeyboardInterrupt):
-            ids_raw = ""
-        if ids_raw:
-            _inject_allowed_user_ids(sb_fragment, ids_raw)
+    # A NEW team gets its always-on Remote Control server (ADR 0014), so
+    # the Operator can open sessions in it from the phone right away.
+    # (The charter is the "this run created the team" signal, as below;
+    # personas.yaml is also rewritten when a persona joins a team.)
+    if (team_dir / "charter" / "README.md") in created:
+        _maybe_install_remote_control(team_dir, args)
+        _maybe_install_drive_timer(team_dir, args)
 
     print()
     print("Next steps:")
     prefix = _command_prefix()
     steps: list[str] = [
-        f"Edit {_format_path(team_dir / 'personas' / persona / 'prompt.md', search_root)}"
+        f"Edit {_format_path(agent_file_path(team_dir, persona), search_root)}"
+        f" (the persona's agent file: init writes it once and never again)"
     ]
     # Charter customization. The seeded charter ships with TODOs for
     # mission + project repo; without a nudge users often don't realize
@@ -2462,22 +3415,22 @@ def main(argv: list[str] | None = None) -> int:
         # Slack app setup token by token instead of a bare "fill it in".
         env_rel = _format_path(env_path, search_root)
         steps.append(
-            f"Slack setup walkthrough for {env_rel}:\n"
+            f"Slack setup walkthrough for {env_rel} (`tigerharness "
+            f"notify` sends with it):\n"
             f"       a. Create (or open) your Slack app at "
             f"https://api.slack.com/apps\n"
-            f"       b. Enable Socket Mode (Settings -> Socket Mode) and "
-            f"generate an app-level token with `connections:write` -- "
-            f"that's SLACK_APP_TOKEN (starts `xapp-`)\n"
-            f"       c. OAuth & Permissions: add bot scopes `chat:write`, "
-            f"`im:history`, `im:read`, `im:write`, `files:read`, then "
-            f"install to your workspace -- the Bot User OAuth token is "
-            f"SLACK_BOT_TOKEN (starts `xoxb-`)\n"
-            f"       d. Paste both into {env_rel} (gitignored; never "
+            f"       b. OAuth & Permissions: add bot scopes `chat:write`, "
+            f"`im:write`, `files:write`, then install to your workspace "
+            f"-- the Bot User OAuth token is SLACK_BOT_TOKEN (starts "
+            f"`xoxb-`)\n"
+            f"       c. Put it and your Slack member ID "
+            f"(SLACK_ALLOWED_USER_IDS) into {env_rel} (gitignored; never "
             f"commit tokens)"
         )
     elif env_path.exists():
         steps.append(
-            f"Fill in {_format_path(env_path, search_root)} (Slack tokens)"
+            f"Fill in {_format_path(env_path, search_root)} (the Slack "
+            f"token notify sends with)"
         )
     elif not args.no_slack:
         # Interactive decline gets the how-to-enable-later pointer;
@@ -2489,37 +3442,18 @@ def main(argv: list[str] | None = None) -> int:
             "prompt), or create configs/.env from another team's "
             "template by hand"
         )
-    mem_cfg = team_dir / "memories" / persona / "tiger-memory.config.yaml"
-    if mem_cfg.exists():
-        mem_rel = _format_path(mem_cfg, search_root)
-        # project_path is auto-detected (or filled with the expected path)
-        # and the memory store has been auto-init'd. Tell the user it's
-        # ready -- "review" is opt-in, not required.
-        steps.append(
-            f"(Optional) review {mem_rel} -- agent name/role, "
-            f"summarizer model, idle threshold"
-        )
-    # Multi-lane slack-bridge: nudge the user to fill in the fragment.
-    sb_fragment = team_dir / "configs" / "slack-bridge.yaml"
-    if sb_fragment.exists():
-        steps.append(
-            f"Edit {_format_path(sb_fragment, search_root)} -- "
-            f"add allowed_user_ids before starting the multi-bridge"
-        )
     for i, step in enumerate(steps, 1):
         print(f"  {i}. {step}")
 
-    personas_cfg = team_dir / "configs" / "personas.yaml"
     print()
-    print("  To run tasks (subscription journal backend):")
+    print("  To run tasks (the journal), from the team folder:")
     # Names and paths may contain spaces; quote anything a user will
-    # copy-paste into a shell.
+    # copy-paste into a shell. The journal is found from the working
+    # directory, so the cd is what makes the command work; the path is
+    # relative to where init ran, or absolute when the team is not below.
+    print(f"    cd {shlex.quote(_format_path(team_dir, Path.cwd()))}")
     print(
-        f"    export TIGERHARNESS_PERSONAS_CONFIG="
-        f"{shlex.quote(_format_path(personas_cfg, search_root))}"
-    )
-    print(
-        f"    {prefix}tigerharness journal new --kind task "
+        f"    {prefix}tigerharness journal new "
         f"--persona {shlex.quote(persona)} --prd <brief.md>"
     )
     return 0

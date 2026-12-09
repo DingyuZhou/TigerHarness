@@ -64,102 +64,6 @@ class JournalPathError(ValueError):
     generic ValueError so callers can pattern-match the journal layer."""
 
 
-class JournalRootRefusal(RuntimeError):
-    """Team context exists, but resolution would land the work outside
-    that team's own ``journal/``. Loud by design: silently falling back
-    to the per-user XDG journal is how team-scheduled tasks got lost
-    (2026-06-12 incident). Callers map this to exit 2 with the message.
-    """
-
-    def __init__(self, *, cwd: Path, expected_root: Path, fix_hint: str):
-        self.cwd = cwd
-        self.expected_root = expected_root
-        self.fix_hint = fix_hint
-        super().__init__(
-            f"refusing to schedule outside the team's journal: cwd is "
-            f"{cwd}, the team's journal root is {expected_root}. "
-            f"{fix_hint}"
-        )
-
-
-def resolve_team_journal_root(
-    team: str | None = None,
-    team_dir: Path | None = None,
-) -> Path:
-    """The ONE team-pinning resolver (this task's plan, b0): given team
-    context, return the pinned ``<team-root>/journal`` -- or raise
-    :class:`JournalRootRefusal`. Never silently falls back to the XDG
-    state dir; cwd is evidence for error messages only.
-
-    ``team_dir`` (an explicit team root) wins over ``team`` (a name
-    resolved per the scaffolder's team-root rules). With NEITHER, this
-    function does not apply -- plain personal use keeps
-    :func:`default_journal_root`.
-    """
-    if team_dir is not None:
-        root = team_dir.expanduser()
-        if not _is_team_dir(root):
-            raise JournalRootRefusal(
-                cwd=Path.cwd(),
-                expected_root=root / "journal",
-                fix_hint=(
-                    "the --team-dir you passed has no "
-                    "configs/personas.yaml -- point it at a real team "
-                    "root."
-                ),
-            )
-        return root / "journal"
-    if team is None:
-        raise ValueError(
-            "resolve_team_journal_root needs team or team_dir"
-        )
-    # Late import: scaffold imports paths at module level; the reverse
-    # edge stays function-local to avoid the cycle.
-    from tigerharness.journal.scaffold import resolve_team_root
-    root = resolve_team_root(team)
-    cwd = Path.cwd()
-    if _is_team_dir(root) and root.resolve().name != team:
-        # The resolved directory's name doesn't match the requested
-        # team. Two distinct causes deserve two truthful messages
-        # (b2 defense finding: the old single message claimed a false
-        # cwd fact): either resolve_team_root's "cwd is a team root"
-        # convention matched a DIFFERENT team's folder, or the team
-        # NAME itself resolved to a directory named something else
-        # (e.g. a path-shaped name like "../outside/Victim" under
-        # TIGERHARNESS_TEAMS_DIR). Both refuse; each says what
-        # actually happened.
-        if root.resolve() == cwd.resolve():
-            hint = (
-                f"cwd is team {root.resolve().name!r}'s root, not "
-                f"{team!r}'s. Run from {team!r}'s own root, or pass "
-                f"--team-dir <path-to-{team}>."
-            )
-        else:
-            hint = (
-                f"team name {team!r} resolves to a directory named "
-                f"{root.resolve().name!r} ({root}) -- team names must "
-                f"match their directory. Pass --team-dir for unusual "
-                f"layouts."
-            )
-        raise JournalRootRefusal(
-            cwd=cwd,
-            expected_root=root / "journal",
-            fix_hint=hint,
-        )
-    if not _is_team_dir(root):
-        raise JournalRootRefusal(
-            cwd=cwd,
-            expected_root=root / "journal",
-            fix_hint=(
-                f"no team root found for {team!r} from {cwd} (looked "
-                f"for configs/personas.yaml at {root}). Run from the "
-                f"team's root, set TIGERHARNESS_TEAMS_DIR, or pass "
-                f"--team-dir."
-            ),
-        )
-    return root / "journal"
-
-
 @dataclass(frozen=True)
 class JournalPaths:
     """File layout for a single journal root.
@@ -182,22 +86,13 @@ class JournalPaths:
         return self.root / "done"
 
     @property
-    def deferred(self) -> Path:
-        """Deferred-task inbox (Phase 3 cheap Slack-side scheduling):
-        each entry is a verbatim conversation payload + a small JSON
-        sidecar, written by ``journal defer`` (API rail, LLM-free) and
-        turned into a real task by ``journal materialize`` inside a
-        drive (subscription rail)."""
-        return self.root / "deferred"
-
-    @property
     def needs_input(self) -> Path:
         """The ``needs_input/`` tray: tasks a driver parked because they
         need an Operator decision before proceeding. A task moves here
         (from ``active/``) via ``journal release --state needs_input``
         and back (to ``active/``) via ``journal answer``. Living in a
         separate tray keeps parked tasks out of the active queue --- the
-        cascade physically cannot pick them up --- and makes them visible
+        driver physically cannot pick them up --- and makes them visible
         at a glance (``ls journal/needs_input/``) even with Slack off. See
         ``docs/journal-operator-questions.md``."""
         return self.root / "needs_input"
@@ -205,18 +100,6 @@ class JournalPaths:
     @property
     def operating_md(self) -> Path:
         return self.root / "OPERATING.md"
-
-    @property
-    def drive_sessions_json(self) -> Path:
-        """Registry of journal *drive* sessions' Slack ``thread_ts`` values,
-        for tiger-memory double-count suppression. A top-level dotfile
-        under the journal root -- not per-task, because a single drive
-        session spans many tasks. Written best-effort at ``journal claim``;
-        read by the ``claude_transcript`` source adapter to skip a drive's
-        own transcript (the worklog already owns that content). See
-        ``journal.drive_sessions`` and
-        ``docs/per-persona-journal-memory.md`` (section 4)."""
-        return self.root / ".drive-sessions.json"
 
     # ---- per-task ----
 
@@ -251,22 +134,11 @@ class JournalPaths:
 
     def worklog(self, task_id: str, *, archived: bool = False) -> Path:
         """Per-turn worklog directory for a task. Holds the
-        persona-attributed ``NNNN-<persona>-<step>.md`` entries that
-        tiger-memory ingests (see ``journal.worklog`` and
-        ``docs/per-persona-journal-memory.md``). Survives archival
-        because it hangs off ``task_dir``."""
+        persona-attributed ``NNNN-<persona>-<step>.md`` entries, each
+        persona's record of the work it did (see ``journal.worklog`` and
+        "The worklog" in ``docs/journal.md``). Survives archival because
+        it hangs off ``task_dir``."""
         return self.task_dir(task_id, archived=archived) / "worklog"
-
-    def walk_json(self, task_id: str, *, archived: bool = False) -> Path:
-        """Graph-walk cursor sidecar for a kind=workflow task. Tracks the
-        step the walk is currently at so ``journal step-done`` can enforce
-        in-order advancement and the release completion-check can require
-        the walk reached ``__done__`` before a workflow is marked done.
-
-        A sidecar -- *not* status.json, whose schema rejects unknown keys
-        (see ``journal.models.Status.from_dict``). Survives archival
-        because it hangs off ``task_dir``. See ``journal.walk``."""
-        return self.task_dir(task_id, archived=archived) / "walk.json"
 
     # ---- ensure / inspect ----
 
@@ -323,6 +195,15 @@ class JournalPaths:
         return self._move_task(
             task_id, self.active, self.done, verb="archive",
             src_label="active/", dest_label="done/",
+        )
+
+    def archive_parked(self, task_id: str) -> Path:
+        """Move ``needs_input/<id>/`` straight to ``done/<id>/``: a parked
+        task closed by ``journal abort`` without an answer. Returns the
+        archived path. Same refusals as :meth:`archive`."""
+        return self._move_task(
+            task_id, self.needs_input, self.done, verb="archive",
+            src_label="needs_input/", dest_label="done/",
         )
 
     def park(self, task_id: str) -> Path:

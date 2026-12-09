@@ -1,0 +1,14 @@
+{
+  "task_id": "20261201-120000-workflow-parked-1f2a3b4c",
+  "current": "p0-plan",
+  "started_at": "2026-06-13T08:00:00Z",
+  "updated_at": "2026-06-13T08:30:00Z",
+  "history": [
+    {
+      "step": "p0-plan",
+      "verdict": "APPROVE",
+      "next": "p0-plan",
+      "at": "2026-06-13T08:30:00Z"
+    }
+  ]
+}

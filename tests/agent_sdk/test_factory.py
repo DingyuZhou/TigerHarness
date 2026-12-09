@@ -9,7 +9,6 @@ import pytest
 from tigerharness.agent_sdk import (
     AgentBackend,
     AgentSDKError,
-    BackendNotImplementedError,
     get_backend,
     list_backends,
     register_backend,
@@ -31,16 +30,14 @@ class TestGetBackend:
         assert isinstance(b, ClaudePBackend)
         assert b.cli == "/tmp/whatever"
 
-    def test_anthropic_sdk_constructs(self) -> None:
-        """anthropic_sdk is no longer a stub -- it instantiates as long as
-        ``claude-agent-sdk`` is installed (test env has it via the
-        ``anthropic`` optional extra)."""
-        backend = get_backend("anthropic_sdk")
-        assert type(backend).__name__ == "AnthropicSDKBackend"
-
-    def test_openai_sdk_stub_raises(self) -> None:
-        with pytest.raises(BackendNotImplementedError):
-            get_backend("openai_sdk")
+    @pytest.mark.parametrize("name", ["anthropic_sdk", "openai_sdk"])
+    def test_removed_sdk_backends_are_unknown(self, name: str) -> None:
+        """ADR 0014 removed the API-key SDK backends: asking for one is an
+        unknown-backend error that lists what is registered."""
+        with pytest.raises(AgentSDKError) as exc_info:
+            get_backend(name)
+        assert name in str(exc_info.value)
+        assert "codex_exec" in str(exc_info.value)
 
     def test_unknown_name_raises(self) -> None:
         with pytest.raises(AgentSDKError) as exc_info:
@@ -53,9 +50,8 @@ class TestGetBackend:
 class TestListBackends:
     def test_built_ins_present(self) -> None:
         names = list_backends()
-        assert "claude_p" in names
-        assert "anthropic_sdk" in names
-        assert "openai_sdk" in names
+        assert {"claude_p", "codex_exec"} <= set(names)
+        assert not {"anthropic_sdk", "openai_sdk"} & set(names)
 
     def test_sorted(self) -> None:
         names = list_backends()

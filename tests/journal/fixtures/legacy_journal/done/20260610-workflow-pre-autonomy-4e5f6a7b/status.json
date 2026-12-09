@@ -1,0 +1,17 @@
+{
+  "id": "20260610-workflow-pre-autonomy-4e5f6a7b",
+  "title": "Workflow pre autonomy",
+  "kind": "workflow",
+  "state": "done",
+  "persona": "Lead",
+  "sessions": 1,
+  "max_sessions": 5,
+  "created_at": "2026-06-10T07:39:03Z",
+  "updated_at": "2026-06-10T08:08:14Z",
+  "next_action": "",
+  "session_ref": null,
+  "early_exit": false,
+  "compile_pending": false,
+  "compile_phase": "complete",
+  "playbook_name": "default"
+}

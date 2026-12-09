@@ -1,0 +1,18 @@
+{
+  "id": "20260901-160000-scheduled-digest-3d4e5f6a",
+  "title": "Scheduled digest",
+  "kind": "task",
+  "state": "done",
+  "persona": "Builder",
+  "sessions": 1,
+  "max_sessions": 3,
+  "created_at": "2026-09-01T16:00:00Z",
+  "updated_at": "2026-09-01T16:20:00Z",
+  "next_action": "",
+  "session_ref": null,
+  "early_exit": true,
+  "autonomy": "ask",
+  "schedule_def": "daily-digest",
+  "schedule_due": "2026-09-01T16:00:00Z",
+  "journal_root": "/srv/teams/Example/journal"
+}

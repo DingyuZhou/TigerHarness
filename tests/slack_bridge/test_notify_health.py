@@ -2,31 +2,37 @@
 
 The loudness mechanism for the TLS incident: the notifier is the one
 subsystem whose failure cannot announce itself, so it records consecutive
-transport failures to a JSON sidecar and ``autodrive status`` prints them
-back -- where the operator already looks when he asks "why have I seen no
-heartbeats?".
+transport failures to a JSON sidecar and ``tigerharness drive-timer
+status`` prints them back -- where the operator already looks when he asks
+"why have I heard nothing?".
 
-The writer lives in ``slack_bridge`` and the reader in ``autodrive``, and
-``slack_bridge`` must not import ``autodrive``; the data travels
-writer -> file -> reader. The tests that matter most here are therefore
-the ones that pin *both halves to the same resolved root* in a single
-test -- two tests that each pass against their own idea of where the file
-lives would agree with each other and still not deliver a byte.
+The writer lives in ``slack_bridge`` and the reader in ``drive_timer``; the
+data travels writer -> file -> reader. The test that matters most here is
+therefore the one that pins *both halves to the same resolved root* in a
+single test -- two tests that each pass against their own idea of where the
+file lives would agree with each other and still not deliver a byte.
 """
 from __future__ import annotations
 
 import json
-import os
 import stat
 
 import pytest
 
-from tigerharness.autodrive import cli, runner
+from tigerharness import drive_timer
+from tigerharness import remote_control as rc
 from tigerharness.slack_bridge import notify_health
 
 
-def _args(argv):
-    return cli.build_parser().parse_args(argv)
+def _status_text(team) -> str:
+    """``drive-timer status`` for *team*, with a minimal pair of units in
+    the sandboxed unit dir (``tests/conftest.py``)."""
+    service = rc.default_unit_dir() / drive_timer.service_name(team)
+    service.write_text(f"[Service]\nWorkingDirectory={team}\n")
+    service.with_suffix(".timer").write_text("[Timer]\n")
+    res = drive_timer.status(team)
+    assert res.ok, res.messages
+    return "\n".join(res.messages)
 
 
 @pytest.fixture
@@ -49,35 +55,16 @@ def team_journal(tmp_path, monkeypatch):
 # Writer -> reader, end to end, at ONE resolved root
 # ---------------------------------------------------------------------------
 
-def test_writer_and_reader_meet_at_the_same_root(team_journal, capsys):
+def test_writer_and_reader_meet_at_the_same_root(team_journal):
     """The load-bearing test: a real ``record_transport`` failure written
-    through ``default_journal_root()`` is read back by a real
-    ``autodrive status`` through ``_resolve_journal_root``. No path is
-    hand-passed between the halves."""
+    through ``default_journal_root()`` from the team root (where a drive's
+    session runs) is read back by a real ``drive-timer status`` for that
+    team. No path is hand-passed between the halves."""
     notify_health.record_transport(False, error="ssl: CERTIFICATE_VERIFY_FAILED")
 
-    assert cli.cmd_status(_args(["status"])) == 0
-    out = capsys.readouterr().out
+    out = _status_text(team_journal.parent)
     assert "notify_failures:   1" in out
     assert "notify_last_error: ssl: CERTIFICATE_VERIFY_FAILED" in out
-
-
-def test_journal_dir_override_moves_the_sidecar_the_reader_reads(tmp_path, monkeypatch):
-    """The reader honours ``--journal-dir`` -- and reads the *driven*
-    journal, not the team-canonical lock anchor. A sidecar under the lock
-    root must NOT be picked up when the override points elsewhere."""
-    lock_root = tmp_path / "lock-journal"
-    driven = tmp_path / "driven-journal"
-    lock_root.mkdir()
-    driven.mkdir()
-    _write_sidecar(lock_root, count=9, error="wrong root")
-    _write_sidecar(driven, count=4, error="right root")
-
-    lines = notify_health.status_lines(
-        cli._resolve_journal_root(_args(["status", "--journal-dir", str(driven)]))
-    )
-    assert any("notify_failures:   4" in line for line in lines)
-    assert not any("wrong root" in line for line in lines)
 
 
 def _write_sidecar(root, *, count: int, error: str = "", updated_at: str = "T0") -> None:
@@ -203,62 +190,27 @@ def test_missing_updated_at_renders_unknown(tmp_path):
     ]
 
 
-def test_corrupt_sidecar_does_not_break_status(tmp_path, capsys):
+def test_corrupt_sidecar_does_not_break_status(team_journal):
     """``status`` must keep working -- a corrupt sidecar is a bad counter,
     not a broken command."""
-    journal = tmp_path / "journal"
-    journal.mkdir()
-    (journal / notify_health.SIDECAR_NAME).write_text("{{{", encoding="utf-8")
-    assert cli.cmd_status(_args(["status", "--journal-dir", str(journal)])) == 0
-    assert "stopped (no state file)" in capsys.readouterr().out
+    (team_journal / notify_health.SIDECAR_NAME).write_text("{{{", encoding="utf-8")
+    out = _status_text(team_journal.parent)
+    assert "settings:" in out and "notify_" not in out
 
 
 # ---------------------------------------------------------------------------
-# Where it surfaces in `autodrive status`
+# Where it surfaces in `drive-timer status`
 # ---------------------------------------------------------------------------
 
-def test_counter_prints_even_with_no_state_file(tmp_path, capsys):
-    """The incident's shape exactly: the operator sees no heartbeats and
-    runs ``status``. The daemon may well be stopped -- the notify counter
-    is rendered before that early return on purpose, because it belongs to
-    the notifier and not to daemon liveness."""
-    journal = tmp_path / "journal"
-    journal.mkdir()
-    _write_sidecar(journal, count=37, error="ssl: CERTIFICATE_VERIFY_FAILED")
-    assert cli.cmd_status(_args(["status", "--journal-dir", str(journal)])) == 0
-    out = capsys.readouterr().out
-    assert "stopped (no state file)" in out
-    assert "notify_failures:   37 (last T0)" in out
-    assert "notify_last_error: ssl: CERTIFICATE_VERIFY_FAILED" in out
-
-
-def test_counter_prints_alongside_a_running_daemon(tmp_path, capsys):
-    journal = tmp_path / "journal"
-    runner.write_state(
-        runner.state_path(journal),
-        {"pid": os.getpid(), "interval_seconds": 600, "tick_count": 0},
-    )
-    _write_sidecar(journal, count=5, error="ssl: boom")
-    assert cli.cmd_status(_args(["status", "--journal-dir", str(journal)])) == 0
-    out = capsys.readouterr().out
-    assert "autodrive: running" in out
-    assert "notify_failures:   5" in out
-
-
-def test_labels_do_not_collide_with_the_daemons_last_error(tmp_path, capsys):
-    """``cmd_status`` already prints ``last_error:`` for the daemon's own
-    field. The notify labels are distinct so an operator (or a grep) cannot
-    read a TLS failure as a drive failure."""
-    journal = tmp_path / "journal"
-    runner.write_state(
-        runner.state_path(journal),
-        {"pid": os.getpid(), "interval_seconds": 600, "last_error": "drive blew up"},
-    )
-    _write_sidecar(journal, count=5, error="ssl: boom")
-    cli.cmd_status(_args(["status", "--journal-dir", str(journal)]))
-    out = capsys.readouterr().out
-    assert "  last_error:   drive blew up" in out
-    assert "  notify_last_error: ssl: boom" in out
+def test_labels_do_not_collide_with_other_status_lines(team_journal):
+    """The notify labels are distinct (``notify_failures`` /
+    ``notify_last_error``) so an operator, or a grep, cannot read a TLS
+    failure as a drive failure."""
+    _write_sidecar(team_journal, count=5, error="ssl: boom")
+    out = _status_text(team_journal.parent)
+    assert "notify_failures:   5 (last T0)" in out
+    assert "notify_last_error: ssl: boom" in out
+    assert "\nlast_error" not in out
 
 
 # ---------------------------------------------------------------------------

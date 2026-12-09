@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 
-def test_slack_bridge_main_module_exists():
-    import importlib
-    spec = importlib.util.find_spec("tigerharness.slack_bridge.__main__")
+def test_notify_module_exists():
+    """External services run ``python -m tigerharness.slack_bridge.notify``."""
+    import importlib.util
+    spec = importlib.util.find_spec("tigerharness.slack_bridge.notify")
     assert spec is not None
 
 

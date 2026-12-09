@@ -1,4 +1,4 @@
-"""Model vendors: which agent CLI, and which model, a persona runs on.
+"""Model vendors: which agent CLI a persona runs on.
 
 A *vendor* is the human-facing name of an agentic CLI that the harness
 can drive through the :mod:`tigerharness.agent_sdk` registry. Two ship
@@ -21,27 +21,25 @@ Where the choice lives
 ``configs/personas.yaml`` carries it, next to the roster it applies to::
 
     default_vendor: claude        # team default: claude | chatgpt
-    default_model: ""             # team default model; blank = the CLI's own
 
     personas:
       - name: Rukawa
         vendor: chatgpt           # this persona's override (optional)
-        model: gpt-6-astra        # this persona's override (optional)
 
-Resolution, per persona (:func:`resolve_model_policy`):
+Resolution, per persona (:func:`resolve_model_policy`): the persona's own
+``vendor`` if set, else the team's ``default_vendor``, else ``claude``.
+The literal ``default`` (any case) and a blank value both mean "not set".
 
-1. ``vendor`` -- the persona's own value if set, else the team's
-   ``default_vendor``, else ``claude``. The literal ``default`` (any
-   case) and a blank value both mean "not set".
-2. ``model`` -- the persona's own value if set. Otherwise the team's
-   ``default_model`` **only when the persona runs on the team's vendor**;
-   a persona that switched vendor and named no model gets that vendor
-   CLI's own default, because a model id belongs to one vendor and the
-   team's default may name the other's.
+The model is not chosen here. Since 0.7 a persona's model is the
+``model:`` line of its agent file, ``.claude/agents/<Name>.md``
+(``inherit``, as ``init`` writes it: the model of the session that runs
+the persona). A 0.6.x roster's ``default_model`` and per-persona
+``model:`` lines are read only to say that nothing uses them
+(:func:`roster_model_settings`, for ``init``'s note).
 
-Every consumer resolves through this module (the Slack bridge per
-persona, autodrive for its driver persona, idle compaction to know
-which sessions speak ``/compact``), so the mapping is defined once.
+Every consumer resolves through this module (``init`` and ``ask`` for
+the vendor names, ``init``'s per-persona vendor note), so the mapping is
+defined once.
 
 The reader is tolerant in the same way the journal's roster readers are
 (``journal.scaffold``): a missing file or a stripped install without
@@ -98,16 +96,16 @@ VENDOR_CLIS: dict[str, str] = {
 
 @dataclass(frozen=True)
 class ModelPolicy:
-    """The resolved answer to "what does this persona run on?".
+    """The resolved answer to "which vendor does this persona run on?".
 
     ``source`` says which layer decided the vendor -- ``"persona"``,
-    ``"team"``, or ``"builtin"`` -- so a log line can show the Operator
-    *why* a session came up on a given vendor.
+    ``"team"``, or ``"builtin"`` -- so a note can show the Operator *why*
+    a persona resolved to a given vendor. There is no model: a persona's
+    model lives in its agent file (module docstring).
     """
 
     vendor: str
     backend: str
-    model: str | None
     source: str = "builtin"
 
     @property
@@ -137,17 +135,6 @@ def normalize_vendor(raw: object, *, where: str = "vendor") -> str | None:
             f"(aliases: {', '.join(sorted(_VENDOR_ALIASES))})."
         )
     return vendor
-
-
-def normalize_model(raw: object, *, where: str = "model") -> str | None:
-    """A model id string, or ``None`` when *raw* means "inherit"."""
-    if _is_unset(raw):
-        return None
-    if not isinstance(raw, str):
-        raise ValueError(
-            f"{where}: expected a model id string, got {type(raw).__name__}"
-        )
-    return raw.strip()
 
 
 def backend_for_vendor(vendor: str) -> str:
@@ -202,7 +189,7 @@ def read_personas_yaml(team_root: Path | None) -> dict[str, Any] | None:
         log.warning(
             "pyyaml is not installed; %s cannot be read, so every persona "
             "resolves to the built-in vendor %r. Install with "
-            "`pip install 'tigerharness[memory]'`.",
+            "`pip install 'tigerharness[all]'`.",
             path, DEFAULT_VENDOR,
         )
         return None
@@ -221,7 +208,7 @@ def read_personas_yaml(team_root: Path | None) -> dict[str, Any] | None:
 
 def _find_persona_entry(data: dict[str, Any], persona: str) -> dict[str, Any] | None:
     """The roster entry for *persona*: exact name, then case-insensitive
-    name, then any alias (same order the bridge's router accepts)."""
+    name, then any alias."""
     raw = data.get("personas")
     if not isinstance(raw, list):
         return None
@@ -246,34 +233,21 @@ def _find_persona_entry(data: dict[str, Any], persona: str) -> dict[str, Any] | 
 def team_default_policy(
     team_root: Path | None, *, data: dict[str, Any] | None = None
 ) -> ModelPolicy:
-    """The team-level default (top-level ``default_vendor`` /
-    ``default_model``), or the built-in default when unset."""
+    """The team-level default (top-level ``default_vendor``), or the
+    built-in default when unset."""
     if data is None:
         data = read_personas_yaml(team_root)
-    if not data:
-        return ModelPolicy(
-            vendor=DEFAULT_VENDOR,
-            backend=VENDOR_BACKENDS[DEFAULT_VENDOR],
-            model=None,
-            source="builtin",
-        )
-    where = f"{personas_yaml_path(team_root) if team_root else 'personas.yaml'}: default_vendor"
-    vendor = normalize_vendor(data.get("default_vendor"), where=where)
-    model = normalize_model(
-        data.get("default_model"), where=where.replace("default_vendor", "default_model")
-    )
+    vendor = None
+    if data:
+        where = f"{personas_yaml_path(team_root) if team_root else 'personas.yaml'}: default_vendor"
+        vendor = normalize_vendor(data.get("default_vendor"), where=where)
     if vendor is None:
-        # No team vendor set: a bare default_model would be a model id
-        # with no vendor to belong to. Bind it to the built-in vendor.
         return ModelPolicy(
             vendor=DEFAULT_VENDOR,
             backend=VENDOR_BACKENDS[DEFAULT_VENDOR],
-            model=model,
             source="builtin",
         )
-    return ModelPolicy(
-        vendor=vendor, backend=VENDOR_BACKENDS[vendor], model=model, source="team"
-    )
+    return ModelPolicy(vendor=vendor, backend=VENDOR_BACKENDS[vendor], source="team")
 
 
 def resolve_model_policy(
@@ -282,14 +256,12 @@ def resolve_model_policy(
     *,
     data: dict[str, Any] | None = None,
 ) -> ModelPolicy:
-    """Resolve the vendor + model *persona* runs on (module docstring
-    rules). ``data`` lets a caller that already parsed personas.yaml
-    (the bridge loader, an idle-compaction pass over many threads)
-    avoid re-reading it per persona.
+    """Resolve the vendor *persona* runs on (module docstring rules).
+    ``data`` lets a caller that already parsed personas.yaml (``init``,
+    over every persona) avoid re-reading it per persona.
 
     A ``None`` persona, or one absent from the roster, gets the team
-    default -- the same answer the no-identity autodrive fallback and a
-    pre-routing Slack thread would get.
+    default.
     """
     if data is None:
         data = read_personas_yaml(team_root)
@@ -304,27 +276,33 @@ def resolve_model_policy(
         f"persona {persona!r}"
     )
     own_vendor = normalize_vendor(entry.get("vendor"), where=f"{where} vendor")
-    own_model = normalize_model(entry.get("model"), where=f"{where} model")
     if own_vendor is None:
-        # Inherits the team vendor; may still pin its own model on it.
-        return ModelPolicy(
-            vendor=team.vendor,
-            backend=team.backend,
-            model=own_model if own_model is not None else team.model,
-            source="persona" if own_model is not None else team.source,
-        )
-    if own_model is None and own_vendor == team.vendor:
-        model = team.model
-    else:
-        model = own_model
+        return team
     return ModelPolicy(
-        vendor=own_vendor,
-        backend=VENDOR_BACKENDS[own_vendor],
-        model=model,
-        source="persona",
+        vendor=own_vendor, backend=VENDOR_BACKENDS[own_vendor], source="persona"
     )
 
 
-def describe(policy: ModelPolicy) -> str:
-    """One short token for logs: ``chatgpt/gpt-6-astra`` or ``claude``."""
-    return f"{policy.vendor}/{policy.model}" if policy.model else policy.vendor
+def roster_model_settings(data: dict[str, Any] | None) -> tuple[bool, list[str]]:
+    """Where a roster still sets a model, which nothing reads since 0.7:
+    whether the top-level ``default_model`` is set, and the names of the
+    persona entries with a ``model:`` of their own, in roster order.
+
+    A missing or blank value, ``default``, or another "not set" spelling
+    sets nothing, so a 0.6.x roster that never named a model (its
+    ``default_model: ""`` and the commented hints) draws no note. Any
+    other value counts, whatever its type: the line is unused either
+    way. An entry without a name is not a persona and is passed over.
+    """
+    if not data:
+        return False, []
+    team = not _is_unset(data.get("default_model"))
+    raw = data.get("personas")
+    names = [
+        entry["name"].strip()
+        for entry in (raw if isinstance(raw, list) else [])
+        if isinstance(entry, dict)
+        and isinstance(entry.get("name"), str) and entry["name"].strip()
+        and not _is_unset(entry.get("model"))
+    ]
+    return team, names

@@ -1,8 +1,10 @@
-"""caplog assertions for the five load-bearing log families.
+"""caplog assertions for the load-bearing log families.
 
 Per the logging-coverage plan: (i) journal gate refusals, (ii) sweep
 classifications, (iii) retry/backoff transitions, (iv) backend spawn
-nonzero-exit, (v) secret redaction. One assertion per family minimum;
+nonzero-exit. Family (v), secret redaction, was the bridge lane loader's
+token line and went with the bridge (phase 5). One assertion per family
+minimum;
 these are the lines a future debugging session greps for first, so
 the suite pins their existence and their logger names.
 """
@@ -33,9 +35,16 @@ def journal_task(tmp_path: Path) -> tuple[Path, str]:
     return jdir, task_id
 
 
-def test_family_i_gate_refusal_claim_busy(journal_task, caplog) -> None:
+def test_family_i_gate_refusal_claim_busy(
+    journal_task, caplog, sandbox_proc, monkeypatch,
+) -> None:
+    from tigerharness.journal import owner
+
     jdir, task_id = journal_task
     assert journal_main(["--journal-dir", str(jdir), "claim", task_id]) == 0
+    # A second session tries for it while the first still runs.
+    other = sandbox_proc.other()
+    monkeypatch.setattr(owner, "identify", lambda **_: (other, ""))
     with caplog.at_level(logging.WARNING, "tigerharness.journal.cli"):
         rc = journal_main(["--journal-dir", str(jdir), "claim", task_id])
     assert rc != 0
@@ -98,42 +107,3 @@ def test_family_iv_spawn_nonzero_exit(tmp_path, caplog) -> None:
         "exited nonzero" in r.message and "7" in r.getMessage()
         for r in caplog.records
     ), [r.getMessage() for r in caplog.records]
-
-
-def test_family_v_secret_redaction(tmp_path, caplog) -> None:
-    """The lane loader's token-confirmation line must never carry a full
-    secret -- only the redact_token() prefix/suffix rendering."""
-    from tigerharness.slack_bridge.multi import load_multi
-
-    bot = "xoxb-very-secret-token-value-123456"
-    app = "xapp-also-secret-token-value-654321"
-    team = tmp_path / "shohoku"
-    (team / "configs").mkdir(parents=True)
-    (team / "configs" / ".env").write_text(
-        f"SLACK_APP_TOKEN={app}\nSLACK_BOT_TOKEN={bot}\n"
-    )
-    persona = team / "personas" / "ayako"
-    persona.mkdir(parents=True)
-    (persona / "prompt.md").write_text("You are ayako.")
-    (team / "memories" / "ayako").mkdir(parents=True)
-    (team / "memories" / "ayako" / "tiger-memory.config.yaml").write_text(
-        "agent: {name: test}\n"
-    )
-    (team / "configs" / "personas.yaml").write_text(
-        "personas:\n  - name: ayako\n"
-    )
-    (team / "configs" / "slack-bridge.yaml").write_text(
-        "default_persona: ayako\n"
-        "allowed_user_ids:\n  - U0CEO\n"
-        f"state_dir: {tmp_path / 'state'}\n"
-    )
-    index = tmp_path / "slack-bridge.yaml"
-    index.write_text("lanes:\n  - shohoku\n")
-
-    with caplog.at_level(logging.INFO, "tigerharness.slack_bridge.multi"):
-        cfg = load_multi(index)
-    assert len(cfg.lanes) == 1
-    joined = " ".join(r.getMessage() for r in caplog.records)
-    assert "tokens loaded" in joined  # the confirmation line fired
-    assert bot not in joined and app not in joined
-    assert "xoxb-" in joined and "xapp-" in joined  # prefixes survive

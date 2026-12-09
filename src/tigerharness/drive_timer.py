@@ -1,0 +1,1234 @@
+"""A drive timer per team: work the journal on a schedule (ADR 0014).
+
+This replaces the autodrive daemon with two systemd *user* units:
+
+- ``claude-drive-<team>.service``, a oneshot that runs one ``claude -p``
+  session in the team root with the ``drive-journal`` skill;
+- ``claude-drive-<team>.timer``, which starts that service two minutes
+  after the timer starts, then a fixed interval (10 minutes by default)
+  after each run ends.
+
+``tigerharness journal due`` gates every start, through a small
+``/bin/sh`` wrapper (:data:`GATE_SCRIPT`). ``due`` exits 10 when no drive
+would claim anything, and the wrapper turns exactly that code into a quiet
+skip, so an idle queue costs a file walk and never a model session. Every
+other failure, whether ``due`` refusing with 255 (an unreadable journal, or a
+session that would bill the API), a crash, a usage error from an old
+tigerharness or a missing binary, becomes exit 255. The unit then fails,
+and ``ExecStopPost`` runs ``drive-timer report``, which DMs the Operator at
+most once a day per kind of failure. Without the wrapper systemd would treat
+any exit from 1 to 254 as a skip, and a broken tigerharness would skip every
+run in silence. Success is silent: the skill itself notifies on done,
+blocked or needs input.
+
+Drives never overlap: a timer does not start a service that is still
+running, and ``OnUnitInactiveSec`` counts from the end of the last run.
+``TimeoutStartSec=4h`` caps one drive. There is no budget cap unless one is
+given at install time; the Operator runs drives uncapped by design.
+
+The patterns are :mod:`tigerharness.remote_control`'s, and so are its
+helpers, called through the module so the suite's sandbox applies:
+ownership by content (the service belongs to the team whose root is its
+``WorkingDirectory``; the timer goes with the service of the same name),
+``--force`` to repoint a same-named unit, atomic writes, and the same
+escaping. ``TIGERHARNESS_DRIVE_UNIT=<service>`` is set in the service, so
+every command the drive runs knows it lives inside the unit: ``remove``
+and ``dismiss`` refuse there, because stopping the service would end them
+halfway. ``install`` is safe there: it never stops or starts the service.
+
+Linux only. The session needs the normal claude.ai login on this machine.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import logging
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Callable, Mapping
+
+from . import remote_control as rc
+
+log = logging.getLogger("tigerharness.drive_timer")
+
+UNIT_PREFIX = "claude-drive-"
+#: Set in the service, so it reaches the drive's session and every command
+#: that session runs.
+INSIDE_ENV = "TIGERHARNESS_DRIVE_UNIT"
+#: Set by systemd for ``ExecStopPost=`` (systemd.exec(5)).
+RESULT_ENV = "SERVICE_RESULT"
+EXIT_CODE_ENV = "EXIT_CODE"
+EXIT_STATUS_ENV = "EXIT_STATUS"
+
+PROMPT = (
+    "Use the drive-journal skill: claim one actionable task and work it "
+    "until it is done, blocked or needs input, then stop."
+)
+DEFAULT_INTERVAL_MIN = 10
+#: Service results that are not failures: a finished drive, and the quiet
+#: skip the gate wrapper asks for (``journal due`` exit 10 only).
+QUIET_RESULTS = frozenset({"success", "exec-condition"})
+STATE_FILE = ".drive-timer.json"
+NOTE_EVERY_S = 24 * 3600
+#: Install's value for "clear this setting" (``--max-turns none``).
+CLEAR = "none"
+
+#: The unit's gate. ``$1`` is the team's tigerharness, ``$2`` the journal.
+#: ``journal due`` exit 0 runs the drive; exit ``{skip}`` (``due.DUE_NO``)
+#: becomes 1, which systemd's ``ExecCondition=`` treats as a quiet skip;
+#: anything else, a crash or a missing binary included, becomes 255, which
+#: fails the unit so ``drive-timer report`` speaks up.
+GATE_SCRIPT = (
+    '"$1" journal --journal-dir "$2" due; c=$?; '
+    '[ "$c" -eq 0 ] && exit 0; [ "$c" -eq {skip} ] && exit 1; exit 255'
+)
+#: The unit's failure note. ``$1`` is the team's tigerharness, ``$2`` the
+#: team root.
+REPORT_SCRIPT = '"$1" drive-timer report --team-dir "$2"'
+#: Both scripts run under ``/bin/sh`` with the paths as arguments, never
+#: inside the script, so no path is parsed by the shell. It also keeps
+#: tigerharness out of the executable slot, where systemd refuses a path
+#: with a quote in it (a team folder named O'Neil, say).
+SHELL = "/bin/sh"
+#: ``$0`` of each script, so its errors name it.
+GATE_NAME = "drive-gate"
+REPORT_NAME = "drive-report"
+
+_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/\[\]-]*$")
+_BUDGET_RE = re.compile(r"^[0-9]+(\.[0-9]+)?$")
+_FLAG_FIELDS = {"--model": "model", "--max-budget-usd": "max_budget_usd",
+                "--max-turns": "max_turns"}
+#: Every ExecStart flag the generator writes, each with one value.
+_KNOWN_FLAGS = frozenset({"-p", "--permission-mode", "--output-format",
+                          "--name", *_FLAG_FIELDS})
+#: systemd's prefixes on an ``Exec*=`` executable (``-`` ignores failure).
+_EXEC_PREFIXES = "-@:+!"
+_PROBE_TIMEOUT_S = 60.0
+#: ``systemctl list-timers`` NEXT column: "Tue 2026-12-08 12:05:41 PST".
+#: The first line of every unit the generator writes, followed by the
+#: sha256 of the rest of the file. A unit whose stamp matches is exactly as
+#: rendered; anything else (an edit, or a unit from before stamps) is
+#: treated as edited by hand.
+STAMP_PREFIX = "# tigerharness-render: "
+
+_NEXT_RE = re.compile(r"^\s*(\w{3} \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \S+)\s")
+
+Runner = rc.Runner
+
+
+# ---------------------------------------------------------------- settings
+
+
+@dataclass(frozen=True)
+class DriveSettings:
+    """What the operator chose at install time. Validated on creation, so
+    nothing that reaches a unit line can break out of it."""
+
+    model: str | None = None
+    max_budget_usd: str | None = None
+    max_turns: int | None = None
+    interval_min: int = DEFAULT_INTERVAL_MIN
+
+    def __post_init__(self) -> None:
+        if self.model is not None and not _MODEL_RE.match(self.model):
+            raise ValueError(f"not a model name: {self.model!r}")
+        if self.max_budget_usd is not None and not (
+            _BUDGET_RE.match(self.max_budget_usd)
+            and float(self.max_budget_usd) > 0
+        ):
+            raise ValueError(
+                f"--max-budget-usd must be a positive number of dollars, "
+                f"not {self.max_budget_usd!r}"
+            )
+        if self.max_turns is not None and self.max_turns < 1:
+            raise ValueError(f"--max-turns must be 1 or more, not {self.max_turns}")
+        if self.interval_min < 1:
+            raise ValueError(
+                f"--interval must be 1 minute or more, not {self.interval_min}"
+            )
+
+    def describe(self) -> str:
+        return (
+            f"model {self.model or 'the CLI default'}, "
+            f"budget {'$' + self.max_budget_usd if self.max_budget_usd else 'uncapped'}, "
+            f"turns {self.max_turns or 'uncapped'}, "
+            f"every {self.interval_min} min after a run ends"
+        )
+
+
+class HandEdited(ValueError):
+    """An installed ``ExecStart=`` holds words the generator never writes.
+
+    A reinstall would drop them, so it refuses unless ``--force`` says to.
+    """
+
+    def __init__(self, service: Path, words: list[str]):
+        self.words = words
+        super().__init__(
+            f"{service.name} was edited by hand: its ExecStart has "
+            f"{' '.join(shlex.quote(w) for w in words)}, which the drive "
+            f"timer does not write"
+        )
+
+
+def _exec_line_value(lines: list[str], key: str) -> str | None:
+    """The last ``<key>=`` value, as systemd reads it (the last one wins)."""
+    pattern = re.compile(rf"^{key}\s*=\s*(.*?)\s*$")
+    value = None
+    for line in lines:
+        m = pattern.match(line.strip())
+        if m:
+            value = m.group(1)
+    return value
+
+
+def _exec_words(service: Path, key: str) -> list[str]:
+    """The words of the unit's ``<key>=`` line, unquoted and unescaped as
+    systemd does: ``%%`` everywhere, ``$$`` in the arguments only (no line:
+    no words). Raises ValueError when they do not parse (unbalanced
+    quotes: a hand edit)."""
+    value = _exec_line_value(rc._unit_lines(service), key)
+    if not value:
+        return []
+    try:
+        words = shlex.split(value.replace("%%", "%"))
+    except ValueError as exc:
+        raise ValueError(f"{key}= does not parse: {exc}") from None
+    return words[:1] + [w.replace("$$", "$") for w in words[1:]]
+
+
+def _parse_exec_start(service: Path) -> tuple[dict[str, str], list[str]]:
+    """The installed ``ExecStart=``: the value of each setting flag, and
+    every word the generator does not write. ``--flag value`` and
+    ``--flag=value`` both count; a flag with no value is ignored."""
+    words = _exec_words(service, "ExecStart")[1:]
+    values: dict[str, str] = {}
+    unknown: list[str] = []
+    i = 0
+    while i < len(words):
+        flag, eq, value = words[i].partition("=")
+        if words[i].startswith("--") and eq and flag in _KNOWN_FLAGS:
+            i += 1
+        elif words[i] in _KNOWN_FLAGS:
+            flag, value = words[i], ""
+            if i + 1 < len(words):
+                value = words[i + 1]
+            i += 2
+        else:
+            unknown.append(words[i])
+            i += 1
+            continue
+        if flag in _FLAG_FIELDS and value:
+            values[_FLAG_FIELDS[flag]] = value
+    return values, unknown
+
+
+def read_settings(
+    service: Path, timer: Path, *, allow_unknown: bool = False,
+) -> DriveSettings:
+    """The settings an installed pair of units carries.
+
+    Raises ValueError when a value is there but not one :class:`DriveSettings`
+    accepts, and :class:`HandEdited` (a ValueError) when ``ExecStart=``
+    holds words the generator does not write, unless *allow_unknown*. So a
+    reinstall never drops a cap or a hand-added flag silently.
+    """
+    found: dict[str, object] = {}
+    values, unknown = _parse_exec_start(service)
+    if unknown and not allow_unknown:
+        raise HandEdited(service, unknown)
+    found.update(values)
+    if "max_turns" in found:
+        found["max_turns"] = _int(found["max_turns"], "--max-turns")
+    interval = _exec_line_value(rc._unit_lines(timer), "OnUnitInactiveSec")
+    if interval is not None:
+        if not interval.endswith("min"):
+            raise ValueError(f"OnUnitInactiveSec={interval} is not in minutes")
+        found["interval_min"] = _int(interval.removesuffix("min"), "the interval")
+    return DriveSettings(**found)  # type: ignore[arg-type]
+
+
+def read_installed_bins(service: Path) -> tuple[Path | None, Path | None]:
+    """The ``claude`` and the ``tigerharness`` an installed service runs:
+    the executable of ``ExecStart=``, and the first argument after
+    :data:`GATE_NAME` in ``ExecCondition=``. None for a line that is
+    missing, not in the generator's shape, or not an absolute path.
+    Raises ValueError as :func:`_exec_words` does."""
+    start = _exec_words(service, "ExecStart")
+    claude = start[0].lstrip(_EXEC_PREFIXES) if start else ""
+    gate = _exec_words(service, "ExecCondition")
+    th = gate[4] if len(gate) > 4 and gate[3] == GATE_NAME else ""
+    return tuple(  # type: ignore[return-value]
+        Path(p) if os.path.isabs(p) else None for p in (claude, th))
+
+
+def _int(value: object, what: str) -> int:
+    try:
+        return int(str(value))
+    except ValueError:
+        raise ValueError(f"{what} is not a whole number: {value!r}") from None
+
+
+# ---------------------------------------------------------------- naming
+
+
+def service_name(team_dir: Path) -> str:
+    return f"{UNIT_PREFIX}{rc.unit_slug(team_dir)}.service"
+
+
+def timer_name(team_dir: Path) -> str:
+    return f"{UNIT_PREFIX}{rc.unit_slug(team_dir)}.timer"
+
+
+_arg = rc._exec_word
+
+
+def _sh(script: str, name: str, *args: Path) -> str:
+    """``/bin/sh -c '<script>' <name> <args>`` for an ``Exec*=`` line. The
+    scripts hold no ``'``, ``%`` or backslash, so single quotes suffice."""
+    words = " ".join(_arg(str(a)) for a in args)
+    return f"{SHELL} -c '{script.replace('$', '$$')}' {name} {words}"
+
+
+def gate_command(tigerharness_bin: Path, journal_dir: Path) -> str:
+    """The ``ExecCondition=`` command (:data:`GATE_SCRIPT`)."""
+    from .journal.due import DUE_NO
+
+    return _sh(GATE_SCRIPT.replace("{skip}", str(DUE_NO)), GATE_NAME,
+               tigerharness_bin, journal_dir)
+
+
+# ---------------------------------------------------------------- render
+
+
+def _digest(body: str) -> str:
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def _stamped(body: str) -> str:
+    """*body* under its render stamp (:data:`STAMP_PREFIX`)."""
+    return f"{STAMP_PREFIX}{_digest(body)}\n{body}"
+
+
+def stamp_matches(text: str) -> bool:
+    """Whether *text* is a unit exactly as the generator wrote it: its
+    first line is a render stamp, and the stamp is the sha256 of the rest."""
+    first, newline, body = text.partition("\n")
+    return (bool(newline) and first.startswith(STAMP_PREFIX)
+            and first.removeprefix(STAMP_PREFIX) == _digest(body))
+
+
+def _edited_by_hand(path: Path) -> bool:
+    """An existing unit file whose render stamp does not match (a file that
+    cannot be read counts as edited: nothing may overwrite it unasked)."""
+    try:
+        return not stamp_matches(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return False
+    except (OSError, UnicodeDecodeError):
+        return True
+
+
+def render_service(
+    *, team_dir: Path, claude_bin: Path, tigerharness_bin: Path,
+    path_env: str, settings: DriveSettings,
+) -> str:
+    """The service text. Raises ValueError for a path that cannot be
+    written into a unit (control characters, quotes, backslashes)."""
+    slug = rc.unit_slug(team_dir)
+    name = service_name(team_dir)
+    extra = ""
+    if settings.model:
+        extra += f" --model {_arg(settings.model)}"
+    if settings.max_budget_usd:
+        extra += f" --max-budget-usd {settings.max_budget_usd}"
+    if settings.max_turns:
+        extra += f" --max-turns {settings.max_turns}"
+    return _stamped(f"""\
+[Unit]
+Description=Journal drive for team {rc._spec(team_dir.name)} (one claude -p session)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory={rc._spec(str(team_dir))}
+Environment="PATH={rc._spec(path_env)}"
+Environment={INSIDE_ENV}={name}
+Nice=10
+# The hard cap on one drive. There is no budget cap unless one was given.
+TimeoutStartSec=4h
+# The gate. `journal due` exit 10 (nothing a drive would claim) skips the
+# run quietly. Any other failure (255 for an unreadable journal or a
+# session that would bill the API, a crash, an old or missing
+# tigerharness) becomes 255: the unit fails and the report below sends
+# the Operator a note.
+ExecCondition={gate_command(tigerharness_bin, team_dir / "journal")}
+ExecStart={rc._exec_path(str(claude_bin))} -p {_arg(PROMPT)} --permission-mode bypassPermissions --output-format json --name drive-{slug}{extra}
+ExecStopPost=-{_sh(REPORT_SCRIPT, REPORT_NAME, tigerharness_bin, team_dir)}
+# Logs: journalctl --user -u {name.removesuffix(".service")}
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier={name.removesuffix(".service")}
+""")
+
+
+def render_timer(*, team_dir: Path, settings: DriveSettings) -> str:
+    return _stamped(f"""\
+[Unit]
+Description=Start the journal drive for team {rc._spec(team_dir.name)} on a schedule
+
+[Timer]
+Unit={service_name(team_dir)}
+# The first check comes soon after the timer starts (at boot, or install);
+# each later one comes a fixed time after the last run ended, so drives
+# never overlap.
+OnActiveSec=2min
+OnUnitInactiveSec={settings.interval_min}min
+AccuracySec=30s
+Persistent=false
+
+[Install]
+WantedBy=timers.target
+""")
+
+
+# ---------------------------------------------------------------- ownership
+
+
+def owned_services(team_dir: Path, unit_dir: Path) -> list[Path]:
+    """Every ``claude-drive-*.service`` whose WorkingDirectory is *team_dir*."""
+    team = team_dir.resolve()
+    return [
+        p for p in sorted(unit_dir.glob(f"{UNIT_PREFIX}*.service"))
+        if rc.read_working_directory(p) == team
+    ]
+
+
+def owned_units(team_dir: Path, unit_dir: Path | None = None) -> list[Path]:
+    """The team's drive units: each owned service, preceded by its timer
+    when one exists, so stopping them in order cannot start a new drive."""
+    units: list[Path] = []
+    for service in owned_services(team_dir, unit_dir or rc.default_unit_dir()):
+        timer = service.with_suffix(".timer")
+        units += [timer, service] if timer.exists() else [service]
+    return units
+
+
+def current_settings(
+    team_dir: Path, unit_dir: Path | None = None, *, allow_unknown: bool = False,
+) -> DriveSettings:
+    """The installed settings of this team's drive units, or the defaults
+    when it has none. Raises ValueError as :func:`read_settings` does."""
+    team_dir = team_dir.resolve()
+    service = (unit_dir or rc.default_unit_dir()) / service_name(team_dir)
+    if rc.read_working_directory(service) != team_dir:
+        return DriveSettings()
+    return read_settings(service, service.with_suffix(".timer"),
+                         allow_unknown=allow_unknown)
+
+
+# ---------------------------------------------------------------- install
+
+
+class Result(rc.Result):
+    """What a command did, for the CLI to report."""
+
+    def fail(self, message: str) -> "Result":
+        self.ok = False
+        self.messages.append(message)
+        log.warning("drive-timer: %s", message)
+        return self
+
+
+class _Refused(Exception):
+    """A plan that cannot go ahead; the message says why and what to do."""
+
+
+class _LeftAlone(Exception):
+    """``init --refresh`` found hand-edited units and left them as they
+    are; the message says so and how to take the new render."""
+
+
+@dataclass(frozen=True)
+class _Plan:
+    service: Path
+    timer: Path
+    #: Where the claude path came from: "given", "installed" or "found".
+    claude_from: str
+    settings: DriveSettings
+    claude_bin: Path
+    tigerharness_bin: Path
+    path_env: str
+
+    def texts(self, team_dir: Path) -> dict[Path, str]:
+        return {
+            self.service: render_service(
+                team_dir=team_dir, claude_bin=self.claude_bin,
+                tigerharness_bin=self.tigerharness_bin,
+                path_env=self.path_env, settings=self.settings),
+            self.timer: render_timer(team_dir=team_dir, settings=self.settings),
+        }
+
+
+def _plan(
+    team_dir: Path, unit_dir: Path, *, settings: DriveSettings | None,
+    claude_bin: Path | None, tigerharness_bin: Path | None,
+    path_env: str | None, force: bool, refresh: bool = False,
+) -> _Plan:
+    """What :func:`install` would write, or :class:`_Refused`.
+
+    A reinstall keeps what the installed units carry unless the caller
+    names it: the settings, the PATH, and the ``claude`` and
+    ``tigerharness`` paths. So ``init --refresh``, run from any shell or
+    venv, re-renders the units with the binaries the Operator chose.
+
+    A unit whose render stamp does not match was edited by hand (or comes
+    from before stamps). With *refresh* that is :class:`_LeftAlone`;
+    otherwise a refusal unless *force*, which says to overwrite.
+    """
+    service = unit_dir / service_name(team_dir)
+    timer = unit_dir / timer_name(team_dir)
+    owner = rc.read_working_directory(service) if service.exists() else team_dir
+    if owner != team_dir and not force:
+        raise _Refused(
+            f"{service.name} already drives {owner or 'an unreadable folder'}, "
+            f"not {team_dir}. Two teams share a folder name; rename one, or "
+            f"pass --force to repoint this unit.")
+    others = [u.name for u in owned_services(team_dir, unit_dir) if u != service]
+    if others:
+        raise _Refused(
+            f"{team_dir} is already driven by {', '.join(others)}. Two "
+            f"timers on one journal would compete; remove that unit first.")
+    owned = service.exists() and owner == team_dir
+    installed = DriveSettings()
+    claude0 = th0 = None
+    if owned:
+        edited = [p.name for p in (service, timer) if _edited_by_hand(p)]
+        if edited and refresh:
+            raise _LeftAlone(
+                f"left {' and '.join(edited)} unchanged: edited by hand (or "
+                f"written before tigerharness stamped its units), so a "
+                f"refresh does not overwrite it. To take the new render, run "
+                f"`tigerharness drive-timer install --force --team-dir "
+                f"{team_dir}`; that drops the edit.")
+        try:
+            installed = read_settings(service, timer, allow_unknown=force)
+            claude0, th0 = read_installed_bins(service)
+        except HandEdited as exc:
+            raise _Refused(
+                f"{exc}. A reinstall would drop them. Pass --force to drop "
+                f"them, or remove the unit and install again.") from None
+        except ValueError as exc:
+            # R-10: --force does not render fresh from defaults here. That
+            # would drop, without a word, whatever cap, model, interval or
+            # binaries the unit carries; `remove` first makes the reset a
+            # visible choice, and install then takes the settings given.
+            raise _Refused(
+                f"cannot read the installed settings of {service.name}: "
+                f"{exc}. Fix the unit by hand, or run `tigerharness "
+                f"drive-timer remove --team-dir {team_dir}` and install "
+                f"again with the settings you want (--force does not "
+                f"reset it: that would drop its settings silently).") from None
+        if edited and not force:
+            raise _Refused(
+                f"{' and '.join(edited)} {'were' if len(edited) > 1 else 'was'} "
+                f"edited by hand (its render stamp does not match), and a "
+                f"reinstall would overwrite the edit. Pass --force to "
+                f"overwrite it, or remove the units and install again.")
+    claude_from = "given" if claude_bin else "installed" if claude0 else "found"
+    claude_bin = claude_bin or claude0 or rc.find_claude()
+    if claude_bin is None:
+        raise _Refused(
+            "claude not found (looked in ~/.local/bin and on PATH). "
+            "Install Claude Code, or pass --claude PATH.")
+    tigerharness_bin = tigerharness_bin or th0
+    if tigerharness_bin is None:
+        bin_dir = rc.team_bin_dir(team_dir)
+        if bin_dir is None:
+            raise _Refused(
+                f"the team's tigerharness was not found (looked in "
+                f"{team_dir}/.venv/bin, {team_dir.parent}/.venv/bin and on "
+                f"PATH). Pass --tigerharness PATH.")
+        tigerharness_bin = bin_dir / "tigerharness"
+    claude_bin = claude_bin.absolute()
+    tigerharness_bin = tigerharness_bin.absolute()
+    if path_env is None:
+        kept = rc.read_unit_path_env(service) if owned else None
+        path_env = rc.path_with_bin_dir(
+            kept or rc.service_path(os.environ.get("PATH", ""), claude_bin),
+            tigerharness_bin.parent)
+    return _Plan(
+        service=service, timer=timer, claude_from=claude_from,
+        settings=installed if settings is None else settings,
+        claude_bin=claude_bin, tigerharness_bin=tigerharness_bin,
+        path_env=path_env)
+
+
+def _is_executable(path: Path) -> bool:
+    return path.is_file() and os.access(path, os.X_OK)
+
+
+def _probe(argv: list[str]) -> "subprocess.CompletedProcess[str]":
+    """Run one preflight command. The suite replaces this with a recorder
+    that succeeds (``tests/conftest.py``), so no test runs a team's binary
+    by accident; tests that check the calls pass ``probe=``."""
+    return subprocess.run(
+        argv, check=False, capture_output=True, text=True,
+        stdin=subprocess.DEVNULL, timeout=_PROBE_TIMEOUT_S,
+    )
+
+
+#: What the units run with the team's tigerharness, checked before any unit
+#: is written: an old or broken one would fail every run.
+PREFLIGHT = (("journal", "due", "--help"), ("drive-timer", "report", "--help"))
+
+
+def _preflight(tigerharness_bin: Path, probe: Runner) -> str | None:
+    """Why *tigerharness_bin* cannot run the units' commands, or None."""
+    for args in PREFLIGHT:
+        argv = [str(tigerharness_bin), *args]
+        shown = " ".join(args)
+        try:
+            proc = probe(argv)
+        except (OSError, subprocess.SubprocessError) as exc:
+            return f"`tigerharness {shown}` could not run: {exc}"
+        if proc.returncode != 0:
+            tail = (proc.stderr or proc.stdout or "").strip().splitlines()
+            return (f"`tigerharness {shown}` failed (exit {proc.returncode})"
+                    f"{': ' + tail[-1] if tail else ''}")
+    return None
+
+
+def _shebang_programs(script: Path) -> list[str] | None:
+    """The programs *script*'s ``#!`` line starts: its interpreter, and
+    for ``/usr/bin/env [-S] NAME`` also NAME, which ``env`` looks up on
+    PATH. None when the script cannot be read or its first line names no
+    interpreter."""
+    try:
+        with script.open("rb") as fh:
+            first = fh.readline(512)
+    except OSError:
+        return None
+    words = (first[2:].decode("utf-8", "replace").split()
+             if first.startswith(b"#!") else [])
+    if not words:
+        return None
+    if Path(words[0]).name != "env":
+        return words[:1]
+    named = [w for w in words[1:] if not w.startswith("-") and "=" not in w]
+    return [words[0], named[0]] if named else None
+
+
+def _guard_programs_missing(team_dir: Path, path_env: str) -> list[str]:
+    """The programs the team's registered hard-limits hooks start that
+    *path_env* does not find. Empty when no guard is registered.
+
+    A hook runs ``python3 <script>`` as shipped. One registered by the
+    script's own path (``"$CLAUDE_PROJECT_DIR"/.claude/hooks/
+    hard-limits.py``) runs through the script's ``#!`` line, so what must
+    resolve is that line's interpreter; a script that is not executable or
+    has no such line is reported itself, since the shell cannot start it
+    either way."""
+    from .init import HARD_LIMITS_HOOK, _hard_limits_commands
+
+    missing: list[str] = []
+    for command in _hard_limits_commands(team_dir):
+        try:
+            words = shlex.split(command)
+        except ValueError:
+            words = command.split()
+        programs = [words[0] if words else "python3"]
+        if Path(programs[0]).name == HARD_LIMITS_HOOK.name:
+            # Relative to the hook's working directory: the team root,
+            # where the drive unit starts claude.
+            script = team_dir / (programs[0]
+                                 .replace("${CLAUDE_PROJECT_DIR}", str(team_dir))
+                                 .replace("$CLAUDE_PROJECT_DIR", str(team_dir)))
+            shebang = _shebang_programs(script)
+            if shebang is None or not _is_executable(script):
+                missing.append(f"{script} (not an executable file with a "
+                               f"#! line)")
+                continue
+            programs = shebang
+        for program in programs:
+            found = (_is_executable(Path(program)) if os.path.isabs(program)
+                     else shutil.which(program, path=path_env))
+            if not found:
+                missing.append(program)
+    return list(dict.fromkeys(missing))
+
+
+def _write(path: Path, text: str) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def install(
+    team_dir: Path,
+    *,
+    settings: DriveSettings | None = None,
+    claude_bin: Path | None = None,
+    tigerharness_bin: Path | None = None,
+    path_env: str | None = None,
+    unit_dir: Path | None = None,
+    runner: Runner | None = None,
+    probe: Runner | None = None,
+    force: bool = False,
+    start: bool = True,
+    refresh: bool = False,
+    linger_dir: Path = Path("/var/lib/systemd/linger"),
+    user: str | None = None,
+) -> Result:
+    """Write both units and, with *start*, enable and start the timer.
+
+    Idempotent. It never starts or stops the service, so it is safe from
+    inside a drive. A reinstall keeps what the installed units carry unless
+    the caller gives it (:func:`_plan`): *settings* None keeps the settings,
+    *path_env* None the PATH, and *claude_bin* / *tigerharness_bin* None
+    the binaries. A hand-added ``ExecStart`` flag makes it refuse unless
+    *force*. Before writing anything it runs the tigerharness the units
+    will run (:data:`PREFLIGHT`, through *probe*) and refuses if that
+    fails. A changed timer is restarted only if it is running
+    (``try-restart``), so ``start=False`` (``init --refresh``) never wakes
+    a timer the Operator stopped.
+
+    A unit edited by hand (its render stamp does not match) is overwritten
+    only with *force*; with *refresh* (``init --refresh``) it is left as
+    it is, with a note, and the result is still ok. When the team's
+    hard-limits guard is registered, the unit's PATH must find the program
+    its hook runs (``python3``, or the ``#!`` interpreter of a hook
+    registered by the script's path): a guard that cannot start lets every
+    tool call through, and the drive runs with ``bypassPermissions``.
+    """
+    team_dir = team_dir.resolve()
+    unit_dir = unit_dir or rc.default_unit_dir()
+    result = Result(ok=True)
+    if not rc._is_linux():
+        return result.fail(
+            f"the drive timer is a pair of systemd user units (Linux); this "
+            f"is {sys.platform!r}."
+        )
+    if runner is None:
+        if not rc._have_systemctl():
+            return result.fail(
+                "systemctl not found: this machine has no systemd user "
+                "manager to run the timer."
+            )
+        runner = rc._systemctl
+    if not rc._is_team_root(team_dir):
+        return result.fail(
+            f"{team_dir} is not a team root (no configs/personas.yaml)."
+        )
+    result.unit_path = unit_dir / service_name(team_dir)
+    try:
+        plan = _plan(team_dir, unit_dir, settings=settings,
+                     claude_bin=claude_bin, tigerharness_bin=tigerharness_bin,
+                     path_env=path_env, force=force, refresh=refresh)
+    except _Refused as exc:
+        return result.fail(str(exc))
+    except _LeftAlone as exc:
+        result.messages.append(str(exc))
+        log.info("drive-timer: %s", exc)
+        return result
+    if plan.claude_from == "installed" and not _is_executable(plan.claude_bin):
+        return result.fail(
+            f"the claude the unit runs, {plan.claude_bin}, is not an "
+            f"executable file any more. Pass --claude PATH.")
+    if not _is_executable(plan.tigerharness_bin):
+        # The unit's gate and its failure note both run it: a wrong path
+        # would fail every run.
+        return result.fail(
+            f"{plan.tigerharness_bin} is not an executable file. Pass "
+            f"--tigerharness PATH.")
+    why = _preflight(plan.tigerharness_bin, probe or _probe)
+    if why:
+        return result.fail(
+            f"{plan.tigerharness_bin} cannot run what the units need: {why}. "
+            f"It is too old or broken; upgrade the team's tigerharness, or "
+            f"pass --tigerharness PATH. Nothing was written.")
+    missing = _guard_programs_missing(team_dir, plan.path_env)
+    if missing:
+        return result.fail(
+            f"the team's hard-limits guard runs {', '.join(missing)}, which "
+            f"the unit cannot find or start (its PATH is {plan.path_env}). "
+            f"A guard that cannot start lets every tool call through, and "
+            f"the drive runs with bypassPermissions. Put it on PATH (or fix "
+            f"the hook) and install again. Nothing was written.")
+
+    service, timer = plan.service, plan.timer
+    try:
+        timer_existed = timer.exists()
+        timer_changed = False
+        for path, text in plan.texts(team_dir).items():
+            previous = path.read_text(encoding="utf-8") if path.exists() else None
+            if previous == text:
+                continue
+            unit_dir.mkdir(parents=True, exist_ok=True)
+            _write(path, text)
+            result.changed = True
+            timer_changed |= path == timer
+            result.messages.append(f"wrote {path}")
+    except (OSError, ValueError) as exc:
+        return result.fail(f"could not write {service.name}: {exc}")
+
+    if (start or result.changed) and not rc._run(runner, ["daemon-reload"], result):
+        return result
+    if start and not rc._run(runner, ["enable", "--now", timer.name], result):
+        return result
+    if (timer_changed and timer_existed
+            and not rc._run(runner, ["try-restart", timer.name], result)):
+        return result
+    if start:
+        result.messages.append(
+            f"{timer.name} enabled: it checks the journal 2 minutes after it "
+            f"starts, then {plan.settings.describe()}."
+        )
+        user = user or os.environ.get("USER") or Path.home().name
+        if not (linger_dir / user).exists():
+            result.messages.append(
+                f"note: linger is off for {user}, so the timer runs only "
+                f"while you are logged in. `sudo loginctl enable-linger "
+                f"{user}` starts it at boot."
+            )
+    return result
+
+
+def remove(
+    team_dir: Path,
+    *,
+    unit_dir: Path | None = None,
+    runner: Runner | None = None,
+) -> Result:
+    """Stop, disable and delete this team's drive units (by content).
+
+    The timer goes first, so it cannot start a drive halfway through. A
+    running drive is stopped; its task stays resumable. A unit that fails
+    to stop keeps both files, so a later ``remove`` can still find it.
+    """
+    team_dir = team_dir.resolve()
+    runner = runner or rc._systemctl
+    result = Result(ok=True)
+    services = owned_services(team_dir, unit_dir or rc.default_unit_dir())
+    if not services:
+        result.messages.append(f"no drive timer serves {team_dir}")
+        return result
+    inside = os.environ.get(INSIDE_ENV)
+    if inside in {s.name for s in services}:
+        return result.fail(
+            f"this session runs under {inside}; stopping it would end this "
+            f"command halfway. Run remove from a terminal."
+        )
+    for service in services:
+        units = [u for u in (service.with_suffix(".timer"), service) if u.exists()]
+        if not all(rc._run(runner, ["stop", u.name], result) for u in units):
+            result.messages.append(f"kept {service}: a drive may still run")
+            continue
+        for unit in units:
+            # A disable failure (never enabled) must not keep the file.
+            rc._run(runner, ["disable", unit.name], result)
+            unit.unlink(missing_ok=True)
+            result.messages.append(f"removed {unit}")
+        result.changed = True
+    rc._run(runner, ["daemon-reload"], result)
+    return result
+
+
+# ---------------------------------------------------------------- status
+
+
+def _show(runner: Runner, unit: str, props: list[str], result: Result) -> dict[str, str]:
+    args = ["show", unit, *(f"--property={p}" for p in props)]
+    try:
+        proc = runner(args)
+    except (OSError, subprocess.SubprocessError) as exc:
+        result.fail(f"systemctl --user show {unit} could not run: {exc}")
+        return {}
+    if proc.returncode != 0:
+        result.fail(f"systemctl --user show {unit} failed (exit {proc.returncode})")
+        return {}
+    return dict(
+        line.split("=", 1) for line in proc.stdout.splitlines() if "=" in line
+    )
+
+
+def _next_run(runner: Runner, timer: str, result: Result) -> str:
+    """The timer's next elapse, from the NEXT column of ``systemctl
+    list-timers``. ``show``'s ``NextElapseUSecRealtime`` is empty for a
+    monotonic timer such as this one (``OnUnitInactiveSec=``), so it
+    cannot be used."""
+    args = ["list-timers", "--all", timer, "--no-legend"]
+    try:
+        proc = runner(args)
+    except (OSError, subprocess.SubprocessError) as exc:
+        result.fail(f"systemctl --user list-timers could not run: {exc}")
+        return "unknown"
+    if proc.returncode != 0:
+        result.fail(f"systemctl --user list-timers failed (exit {proc.returncode})")
+        return "unknown"
+    for line in proc.stdout.splitlines():
+        if timer not in line.split():
+            continue
+        m = _NEXT_RE.match(line)
+        if m:
+            return m.group(1)
+        return "not scheduled" if line.split()[0] in ("-", "n/a") else "unknown"
+    return "not scheduled"
+
+
+def status(
+    team_dir: Path, *, unit_dir: Path | None = None, runner: Runner | None = None,
+) -> Result:
+    """The timer's next run, the last drive's result, the last failure
+    note, and the Slack notifier's health. Warns when the team folder the
+    units run in is gone."""
+    from .slack_bridge.notify_health import status_lines
+
+    team_dir = team_dir.resolve()
+    unit_dir = unit_dir or rc.default_unit_dir()
+    runner = runner or rc._systemctl
+    result = Result(ok=True)
+    services = owned_services(team_dir, unit_dir)
+    if not services:
+        return result.fail(f"no drive timer serves {team_dir}")
+    service = services[0]
+    timer = service.with_suffix(".timer")
+    lines = result.messages
+    if not team_dir.is_dir():
+        lines.append(
+            f"warning:      the unit's WorkingDirectory {team_dir} no longer "
+            f"exists, so every drive fails to start. Move the team back, or "
+            f"`drive-timer remove` and install from its new folder.")
+    try:
+        lines.append(f"settings:     {read_settings(service, timer).describe()}")
+    except ValueError as exc:
+        lines.append(f"settings:     unreadable ({exc})")
+    t = _show(runner, timer.name, ["ActiveState", "LastTriggerUSec"], result)
+    if t:
+        lines.append(f"timer:        {timer.name} {t.get('ActiveState', '?')}, "
+                     f"next {_next_run(runner, timer.name, result)}, "
+                     f"last {t.get('LastTriggerUSec') or 'never'}")
+    s = _show(runner, service.name, ["ActiveState", "Result", "ExecMainStatus",
+                                     "InactiveEnterTimestamp"], result)
+    if s:
+        lines.append(f"last drive:   {s.get('Result', '?')} "
+                     f"(exit {s.get('ExecMainStatus', '?')}, ended "
+                     f"{s.get('InactiveEnterTimestamp') or 'never'}), "
+                     f"now {s.get('ActiveState', '?')}")
+    sent = _read_state(team_dir)
+    if sent:
+        key, at = max(sent.items(), key=lambda kv: kv[1])
+        lines.append(f"last note:    {key} at "
+                     f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(at))}")
+    lines += [line.strip() for line in status_lines(team_dir / "journal")]
+    return result
+
+
+# ---------------------------------------------------------------- report
+
+
+def _state_path(team_dir: Path) -> Path:
+    return team_dir / "journal" / STATE_FILE
+
+
+def _read_state(team_dir: Path) -> dict[str, float]:
+    """When each kind of failure was last reported (epoch seconds). A
+    missing or damaged file reads as empty: the worst case is one more
+    note."""
+    try:
+        data = json.loads(_state_path(team_dir).read_text(encoding="utf-8"))
+        sent = data["sent"]
+        return {str(k): float(v) for k, v in sent.items()
+                if isinstance(v, (int, float))}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return {}
+
+
+def _gate_failure(team_dir: Path, unit: str,
+                  probe: Runner | None = None) -> tuple[str, str]:
+    """Why the gate failed: its dedupe key and a sentence for the note.
+
+    systemd does not say what the gate printed, so the same read-only check
+    runs again here, in this process. The key is the first reason found,
+    in this order: an unreadable journal (``gate:journal``), a task entry
+    that cannot be read or is invalid (``gate:malformed``), a session that
+    would not run on the subscription, or a drive's claim refused for that
+    within the day (``gate:billing``), pending work
+    stalled behind a busy task unwritten for six hours (``gate:stale``).
+    With none of these, :func:`_unexplained_gate` looks at the gate's own
+    tigerharness (``gate:binary`` or ``gate:unknown``). Each class has its
+    own key, so one failure cannot hide another for a day, and the note
+    names every reason found.
+    """
+    from .billing import billing_check
+    from .journal.due import check
+    from .journal.paths import JournalPaths
+
+    journal = team_dir / "journal"
+    due = check(JournalPaths(root=journal), team_dir)
+    if due.error:
+        return "gate:journal", (
+            f"`journal due` cannot read the journal at {journal}: "
+            f"{due.error}.")
+    # Billing is checked again even when nothing is due now: the gate may
+    # have seen work that a drive since finished.
+    billing = due.billing or billing_check(team_dir)
+    problems = due.problems()
+    if billing and not due.billing:
+        problems.append(billing.describe())
+    why = ("`journal due` refuses to start drives: "
+           + " ".join(p.rstrip(".") + "." for p in problems))
+    for key, found in (("gate:malformed", due.malformed),
+                       ("gate:billing", billing or due.refused),
+                       ("gate:stale", due.stale)):
+        if found:
+            return key, why
+    return _unexplained_gate(team_dir, unit, probe or _probe)
+
+
+def _unexplained_gate(team_dir: Path, unit: str,
+                      probe: Runner) -> tuple[str, str]:
+    """The gate failed, yet the same check passes in this process. Blame
+    the gate's own tigerharness (``gate:binary``) only when it really
+    fails the install-time check (:data:`PREFLIGHT`); otherwise the cause
+    is ``gate:unknown``, with the first line the gate's command prints on
+    stderr when run here."""
+    passes = "The same check passes when run here"
+    logs_say = "The log shows the gate's own error."
+    service = rc.default_unit_dir() / unit
+    try:
+        th = read_installed_bins(service)[1]
+    except ValueError:
+        th = None
+    if th is None:
+        return "gate:unknown", (
+            f"{passes}, and which tigerharness the gate runs cannot be read "
+            f"from {service}. {logs_say}")
+    why = _preflight(th, probe)
+    if why:
+        return "gate:binary", (
+            f"{passes}, but the tigerharness the gate runs is broken or too "
+            f"old: {why}. Run `tigerharness drive-timer install` with a "
+            f"working one.")
+    line = _first_stderr_line(
+        probe, [str(th), "journal", "--journal-dir",
+                str(team_dir / "journal"), "due"])
+    said = f" Run here, the gate's command said: {line}" if line else ""
+    return "gate:unknown", (
+        f"{passes}, and the gate's tigerharness ({th}) answers --help, so "
+        f"the cause is not known.{said} {logs_say}")
+
+
+def _first_stderr_line(probe: Runner, argv: list[str]) -> str:
+    """The first non-blank stderr line of *argv* run through *probe*, or
+    "" when there is none or it cannot run."""
+    try:
+        proc = probe(argv)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    lines = [ln.strip() for ln in (proc.stderr or "").splitlines() if ln.strip()]
+    return lines[0] if lines else ""
+
+
+def report(
+    team_dir: Path,
+    *,
+    env: Mapping[str, str] | None = None,
+    now: float | None = None,
+    notifier: Callable[[], object] | None = None,
+    probe: Runner | None = None,
+) -> Result:
+    """``ExecStopPost=``: tell the Operator when a drive did not end cleanly.
+
+    Reads ``SERVICE_RESULT``, ``EXIT_CODE`` and ``EXIT_STATUS``, which
+    systemd sets for this command. A finished drive or a quiet skip says
+    nothing. ``exit-code`` with no ``EXIT_CODE`` is the gate failing (the
+    main process never ran), classified by :func:`_gate_failure`; anything
+    else is the drive itself failing, keyed by result and exit status. Each
+    key sends one Slack DM through the ``notify`` helpers at most once a
+    day, recorded in ``journal/.drive-timer.json``. A note that could not
+    be sent is not recorded, so the next failure tries again.
+    """
+    from .billing import billing_check
+
+    env = os.environ if env is None else env
+    now = time.time() if now is None else now
+    team_dir = team_dir.resolve()
+    result = Result(ok=True)
+    kind = env.get(RESULT_ENV, "")
+    if not kind:
+        result.messages.append(
+            f"no {RESULT_ENV}: not run by systemd, nothing to report")
+        return result
+    if kind in QUIET_RESULTS:
+        result.messages.append(
+            "no drive: nothing was due" if kind == "exec-condition"
+            else "drive ended: success")
+        return result
+    code, exit_status = env.get(EXIT_CODE_ENV, ""), env.get(EXIT_STATUS_ENV, "")
+    unit = env.get(INSIDE_ENV) or service_name(team_dir)
+    logs = f"Logs: `journalctl --user -u {unit.removesuffix('.service')} -n 50`."
+    if kind == "exit-code" and not code:
+        key, why = _gate_failure(team_dir, unit, probe)
+        text = (f"Drive timer for team {team_dir.name}: the gate of {unit} "
+                f"failed, so no drive ran. {why} {logs}")
+    else:
+        key = f"{kind}:{exit_status}"
+        detail = " ".join(part for part in (code, exit_status) if part)
+        text = (f"Drive timer for team {team_dir.name}: {unit} did not end "
+                f"cleanly (result {kind}{', ' + detail if detail else ''}). "
+                f"{logs}")
+        # Only a hint here, so no `claude auth status` run after every
+        # failed drive.
+        billing = billing_check(team_dir, auth=False)
+        if billing:
+            text += " " + billing.describe()
+    sent = _read_state(team_dir)
+    if key in sent and now - sent[key] < NOTE_EVERY_S:
+        result.messages.append(f"drive failed ({key}); already reported today")
+        return result
+    if notifier is None:
+        from .slack_bridge.notify import SlackNotifier
+        notifier = SlackNotifier.try_load
+    backend = notifier()
+    if backend is None:
+        return result.fail(f"drive failed ({key}); no Slack credentials, "
+                           f"note not sent")
+    if not backend.dm_text(text):  # type: ignore[attr-defined]
+        return result.fail(f"drive failed ({key}); the Slack note failed")
+    sent[key] = now
+    try:
+        _state_path(team_dir).parent.mkdir(parents=True, exist_ok=True)
+        _write(_state_path(team_dir), json.dumps({"sent": sent}, indent=2) + "\n")
+    except OSError as exc:
+        result.messages.append(f"note sent, but not recorded: {exc}")
+        return result
+    result.messages.append(f"drive failed ({key}); the Operator was told")
+    return result
+
+
+# ---------------------------------------------------------------- CLI
+
+
+def _settings_from_args(args: argparse.Namespace, team_dir: Path) -> DriveSettings:
+    """The installed settings, with each flag given on the command line
+    replacing its one value; ``none`` clears a cap or the model. A
+    hand-added ExecStart flag is not judged here: :func:`install` refuses
+    it, naming it, unless ``--force``."""
+    given: dict[str, object] = {}
+    for name, value in (("model", args.model),
+                        ("max_budget_usd", args.max_budget_usd),
+                        ("max_turns", args.max_turns)):
+        if value is None:
+            continue
+        if value.strip().lower() == CLEAR:
+            given[name] = None
+        else:
+            given[name] = _int(value, "--max-turns") if name == "max_turns" else value
+    if args.interval is not None:
+        given["interval_min"] = args.interval
+    return replace(current_settings(team_dir, allow_unknown=True), **given)
+
+
+def _show_cmd(args: argparse.Namespace, team_dir: Path,
+              settings: DriveSettings) -> int:
+    unit_dir = rc.default_unit_dir()
+    try:
+        plan = _plan(team_dir, unit_dir, settings=settings,
+                     claude_bin=args.claude, tigerharness_bin=args.tigerharness,
+                     path_env=None, force=False)
+        texts = plan.texts(team_dir)
+    except (_Refused, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    for path, text in texts.items():
+        print(f"# {path}")
+        print(text, end="" if path == plan.timer else "\n")
+    print(f"# settings: {settings.describe()}", file=sys.stderr)
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="tigerharness drive-timer",
+        description=(
+            "Work a team's journal on a schedule: a systemd user timer that "
+            "starts one `claude -p` drive whenever `journal due` finds "
+            "actionable work (ADR 0014)."
+        ),
+    )
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    for name, help_text in (
+        ("install", "write both units, enable and start the timer (idempotent)"),
+        ("show", "print the units install would write, change nothing"),
+        ("remove", "stop, disable and delete the team's drive units"),
+        ("status", "the next run, the last drive's result, notify health"),
+        ("report", "ExecStopPost hook: DM the Operator about a failed drive"),
+    ):
+        p = sub.add_parser(name, help=help_text)
+        p.add_argument("--team-dir", default=".", type=Path,
+                       help="the team root (default: current directory)")
+        if name not in ("install", "show"):
+            continue
+        p.add_argument("--claude", default=None, type=Path,
+                       help="the claude binary (default: the installed "
+                            "unit's, else ~/.local/bin/claude, else PATH)")
+        p.add_argument("--tigerharness", default=None, type=Path,
+                       help="the tigerharness the unit runs (default: the "
+                            "installed unit's, else the team's .venv, its "
+                            "parent's, else PATH)")
+        p.add_argument("--model", default=None,
+                       help="the drive's model (default: the CLI's own; "
+                            "`none` clears it)")
+        p.add_argument("--max-budget-usd", default=None,
+                       help="a dollar cap per drive (default: none; `none` "
+                            "clears it)")
+        p.add_argument("--max-turns", default=None,
+                       help="a turn cap per drive (default: none; `none` "
+                            "clears it)")
+        p.add_argument("--interval", default=None, type=int,
+                       help=f"minutes from the end of one run to the next "
+                            f"check (default: {DEFAULT_INTERVAL_MIN})")
+        if name == "install":
+            p.add_argument("--force", action="store_true",
+                           help="repoint a same-named unit that drives "
+                                "another folder, and drop flags added to "
+                                "its ExecStart by hand")
+    args = parser.parse_args(argv)
+    team_dir = args.team_dir.resolve()
+
+    if args.cmd in ("install", "show"):
+        try:
+            settings = _settings_from_args(args, team_dir)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+    if args.cmd == "show":
+        return _show_cmd(args, team_dir, settings)
+
+    if args.cmd == "install":
+        result = install(team_dir, settings=settings, claude_bin=args.claude,
+                         tigerharness_bin=args.tigerharness, force=args.force)
+    elif args.cmd == "remove":
+        result = remove(team_dir)
+    elif args.cmd == "status":
+        result = status(team_dir)
+    else:
+        result = report(team_dir)
+    stream = sys.stdout if result.ok else sys.stderr
+    for line in result.messages:
+        print(line, file=stream)
+    return 0 if result.ok else 1
+
+
+if __name__ == "__main__":  # pragma: no cover
+    sys.exit(main())

@@ -7,8 +7,9 @@ personas. It is vendor-neutral: Claude Code loads it via `CLAUDE.md`
 `AGENTS.md` directly.
 
 tigers is a roster of named AI personas that collaborate on a shared
-project. The roster is in `configs/personas.yaml`; each persona's operating
-prompt is `personas/<Name>/prompt.md`.
+project. The roster is in `configs/personas.yaml`; each persona is its
+agent file, `.claude/agents/<Name>.md`, and keeps its own notebook in
+`.claude/agent-memory/<Name>/`.
 
 ## Which persona are you?
 
@@ -17,14 +18,29 @@ prompt is `personas/<Name>/prompt.md`.
   persona -- follow it and ignore the default below.
 - **Otherwise** -- a hand-started session with no persona identity -- adopt
   the team default before any substantive work: read the `default_persona`
-  field in `configs/personas.yaml`, open that persona's
-  `personas/<Name>/prompt.md`, and hold that role for the session.
-  `configs/personas.yaml` is the source of truth; if `default_persona`
-  changes, follow it.
+  field in `configs/personas.yaml`, load that persona (below), and hold
+  that role for the session. `configs/personas.yaml` is the source of
+  truth; if `default_persona` changes, follow it.
+- **If the Operator addresses another teammate by name** (or by one of its
+  `aliases` in `configs/personas.yaml`, as in "hi <Name>"), switch to that
+  persona for the rest of the conversation: load it the same way.
 
-Adopting a persona here sets **voice and role only**. It does not set the
-journal `--driver` flag (a launch-time argument), so tiger-memory
-attribution still routes exactly as the launcher configured it.
+**Loading a persona.** Read its agent file, `.claude/agents/<Name>.md`,
+and its notebook's index, `.claude/agent-memory/<Name>/MEMORY.md`; open
+the notes the index links when they bear on the work. The default
+persona's `MEMORY.md` is already in context: `autoMemoryDirectory`, in
+the machine-local `.claude/settings.local.json`, points Claude Code's
+auto memory at that persona's notebook.
+
+Each persona keeps its own notebook. The auto memory loaded at session
+start belongs to the default persona: when you are someone else, read it
+as their notes and write nothing into it. Save a new memory as yourself,
+into `.claude/agent-memory/<YourName>/` (create it with a `MEMORY.md`
+index if it is missing).
+
+Adopting a persona here sets voice and role. When you drive the journal,
+pass that persona's name as `--driver` to `journal claim` and `release`,
+so the drive is recorded as that persona's.
 
 ## The operating manual lives elsewhere
 
@@ -35,23 +51,19 @@ manual -- before substantive work. Other key locations:
 - **`knowledge/INDEX.md`** (or `knowledge/README.md` until an INDEX exists)
   -- the team's curated reference base.
 - **`configs/personas.yaml`** -- the roster, the default persona, and the
-  team's default model vendor (`default_vendor` / `default_model`; a
-  persona entry may override with its own `vendor:` / `model:`). A
-  persona's vendor + model is also its **drive lane**: `journal sweep
-  --driver <you>` marks work `[mine]` or not yours, and `claim` /
-  `step-done --driver <you>` refuse other-lane work (exit 3; `--any-lane`
-  overrides).
+  team's default model vendor (`default_vendor`: `claude` or `chatgpt`; a
+  persona entry may override with its own `vendor:`). A persona's model
+  is set in its agent file (`model:`); `inherit`, the default, is the
+  model of the session it works in or is called from.
 - **`.claude/skills/<name>/SKILL.md`** -- the team's skills (drive-journal,
-  journal-new, sweep-memory, ...), written once for every vendor.
+  journal-new, slack-notify, ...), written once for every vendor.
   Claude Code discovers them there; `.agents/skills` is a symlink to the
   same folder so Codex discovers the very same files. Any other agent
   reads a skill's `SKILL.md` directly whenever its description matches
   the task at hand.
 - A journal's **`OPERATING.md`** governs task/queue work; drive it through
   the `drive-journal` skill and `tigerharness journal` CLIs -- never
-  hand-edit journal state. Whether a Slack-spawned session may drive is
-  the team knob `TIGERHARNESS_JOURNAL_SLACK_DRIVES=1` in `configs/.env`
-  (off by default: then Slack schedules, never drives).
+  hand-edit journal state.
 
 ## Runtime glossary (the vendor-neutral words the skills use)
 
@@ -64,7 +76,7 @@ capabilities, not products. When a skill says:
   **`spawn_agent`** in Codex.
 - **headless CLI session**: an agent started non-interactively by a
   program -- **`claude -p`** (Claude Code) or **`codex exec`** (Codex).
-  The journal's "never drive from a headless CLI / cron / API" rule means
-  these; autodrive is the Operator-sanctioned exception.
+  The team's drive timer (`tigerharness drive-timer`) runs the
+  `drive-journal` skill in one.
 - **the agent app**: the interactive Claude Code or Codex session a human
   is sitting in -- the subscription rail.

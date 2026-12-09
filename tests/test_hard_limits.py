@@ -1,0 +1,898 @@
+"""Tests for the team hard-limits PreToolUse guard (ADR 0014)."""
+from __future__ import annotations
+
+import io
+import json
+import logging
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from tigerharness import hard_limits as hl
+from tigerharness import init as init_mod
+from tigerharness.init import (
+    HARD_LIMITS_HOOK, HARD_LIMITS_HOOK_ENTRY, hard_limits_registered,
+    install_hard_limits_hook, main as init_main,
+)
+
+#: Forbidden commands, spelled by concatenation: the guard under test is
+#: also live on the Bash calls of the session that edits this file.
+BLANKET = "git add " + "-A"
+PUSH_MAIN = "git push origin " + "main"
+NEW_TEAM = ["--yes", "--no-slack", "--no-remote-control"]
+
+
+@pytest.fixture
+def team(tmp_path: Path) -> Path:
+    root = tmp_path / "teams" / "Shohoku"
+    (root / "configs").mkdir(parents=True)
+    (root / "configs" / "repos.yaml").write_text(
+        "# where things live\n"
+        "team_root: .\n"
+        "project: ../../tigerharness  # the checkout\n"
+        "quoted: \"../../other\"\n"
+        "not a key line\n"
+    )
+    return root
+
+
+@pytest.fixture
+def on_branch(monkeypatch: pytest.MonkeyPatch):
+    def _set(branch: str | None) -> list[Path]:
+        seen: list[Path] = []
+
+        def _branch(repo: Path) -> str | None:
+            seen.append(repo)
+            return branch
+
+        monkeypatch.setattr(hl, "current_branch", _branch)
+        return seen
+    return _set
+
+
+def _check(command: str, denied: bool, on_branch, branch: str = "work/x") -> None:
+    on_branch(branch)
+    reason = hl.git_violation(command, Path("/r"))
+    assert (reason is not None) is denied, reason
+
+
+# ------------------------------------------------------------- git / shell
+
+
+@pytest.mark.parametrize("command", [
+    "git push --force origin work/x",
+    "git push -f",
+    "git push --force-with-lease=work/x origin work/x",
+    "git push --force-if-includes origin x",
+    "git push --mirror origin",
+    "git push origin +work/x",
+    PUSH_MAIN,
+    "git push origin HEAD:refs/heads/master",
+    BLANKET,
+    "git add --all",
+    "git add .",
+    "git add :/",
+    "git commit --no-verify -m x",
+    "git commit -n -m x",
+    "git push --no-verify origin work/x",
+    "git commit --amend --no-edit",
+    "sudo nixos-rebuild switch",
+    "cd repo && git add .",
+    "uv run pytest; " + PUSH_MAIN,
+    "FOO=1 /usr/bin/git -c user.name=x push origin main",
+    f"echo $({BLANKET})",
+])
+def test_denied(command: str, on_branch) -> None:
+    _check(command, True, on_branch)
+
+
+@pytest.mark.parametrize("command", [
+    "git push origin work/2026-12-08-x",
+    "git push origin main:work/copy",
+    "git push origin work/main feature/master-plan",
+    "git push --tags",
+    "git add src/a.py tests/test_a.py",
+    "git add ./src/file.py",
+    "git add 'my file.py' my\\ other.py",
+    "git commit -F msg.txt",
+    "git log -n 5",
+    "git status",
+    "git",
+    "ls -la && echo done",
+    "",
+    "   ;  ",
+    "git log --format='%h unbalanced",
+    f"rg '{BLANKET}' src && grep -rn 'git push --force' .",
+    f"echo \"{PUSH_MAIN}\" && echo sudo",
+])
+def test_allowed(command: str, on_branch) -> None:
+    _check(command, False, on_branch)
+
+
+@pytest.mark.parametrize("command, denied", [
+    # Heredoc bodies are data: a commit message may name a forbidden command.
+    (f"cat > m.txt <<'EOF'\nnever run `{BLANKET}` here\nEOF\ngit commit -F m.txt", False),
+    (f"cat <<-EOF > m\n\t{BLANKET}\n\tEOF\n", False),
+    (f"cat > m <<EOF\nbody\nEOF\n{BLANKET}", True),          # after the body
+    # A <<< here-string is not a heredoc: the next line is a command.
+    (f"cat <<<'EOF'\n{BLANKET}", True),
+    # Quotes are respected; unquoted substitution is not hidden.
+    (f'git commit -m "fix; {BLANKET}"', False),
+    (f"git commit -m 'x `{BLANKET}` y'", False),
+    (f"echo `{BLANKET}`", True),
+    (f"echo $({BLANKET})", True),
+    (f"git status > out.txt && {BLANKET}", True),
+    # Unbalanced quotes fall back to a plain split on the separators.
+    (f"echo 'oops ; {BLANKET}", True),
+    (f"echo 'oops\n{BLANKET}", True),
+    (f'echo "trailing backslash\\', False),
+])
+def test_shell_parsing(command: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+# Finding 1: a backslash-newline outside single quotes is a continuation.
+@pytest.mark.parametrize("command, denied", [
+    ("git push \\\n  origin main", True),
+    ("git push \\\n -f", True),
+    ("git push origin \\\n  work/x", False),
+    ("git pu\\\nsh origin ma\\\nin", True),         # mid-word
+    ("git push origin work/\\\nx", False),
+    ("git commit -m \"one \\\ntwo\"", False),
+    # Inside single quotes it is literal, and the newline is quoted.
+    (f"echo 'a \\\n{BLANKET}'", False),
+])
+def test_line_continuation(command: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+# Finding 2: HEAD and @ without a destination push the current branch.
+@pytest.mark.parametrize("command, branch, denied", [
+    ("git push origin HEAD", "main", True),
+    ("git push -u origin HEAD", "main", True),
+    ("git push origin @", "master", True),
+    ("git push origin refs/heads/main", "work/x", True),
+    ("git push origin HEAD:refs/heads/main", "work/x", True),
+    ("git push origin HEAD", "work/x", False),
+    ("git push origin HEAD:work/x", "main", False),
+    ("git push origin @:refs/heads/work/x", "main", False),
+])
+def test_head_refspecs(command: str, branch: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch, branch)
+
+
+# Finding 3: a push that takes its branch from HEAD after a switch.
+@pytest.mark.parametrize("command, denied", [
+    ("git checkout main && git merge --ff-only work/x && git push", True),
+    ("git switch main; git push origin", True),
+    ("git checkout -b tmp && git push -u origin HEAD", True),
+    ("git switch -c x\ngit push origin @", True),
+    ("git checkout --orphan z && git push", True),
+    ("bash -c 'git checkout main' && git push", True),
+    ("git checkout main && git push origin work/x", False),
+    ("git checkout -- file.py && git push", False),
+    ("git push && git checkout main", False),
+    ("git checkout main && git push --tags", False),
+])
+def test_switch_then_push(command: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+def test_switch_then_push_message(on_branch) -> None:
+    on_branch("work/x")
+    reason = hl.git_violation("git switch main && git push", Path("/r"))
+    assert "after switching branches" in reason
+
+
+# Finding 4: `#` starts a comment only at the start of a word, outside
+# quotes, and the newline after it still ends the command.
+@pytest.mark.parametrize("command, denied", [
+    (f"echo hi # note\n{BLANKET}", True),
+    (f"# just a comment\n{PUSH_MAIN}", True),
+    (f"echo a#b; {BLANKET}", True),
+    (f"echo hi # {BLANKET}", False),
+    (f"git status  # then {PUSH_MAIN}", False),
+    (f"echo 'a # b' \"#\" x\\# {BLANKET}", False),
+    ("echo ${#x} $# a#b", False),
+])
+def test_comments(command: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+# Finding 7: wrappers, keywords and assignments in front of a command.
+@pytest.mark.parametrize("command, denied", [
+    (f"then {PUSH_MAIN}", True),
+    ("do git add .", True),
+    (f"if {PUSH_MAIN}; then :; fi", True),
+    (f"while true; do {BLANKET}; done", True),
+    (f"! {PUSH_MAIN}", True),
+    (f"{{ {PUSH_MAIN}; }}", True),
+    (f"time -p {PUSH_MAIN}", True),
+    (f"nohup {PUSH_MAIN} &", True),
+    (f"command -p {PUSH_MAIN}", True),
+    (f"exec -a name {PUSH_MAIN}", True),
+    (f"builtin cd sub && {BLANKET}", True),
+    (f"env -i - -u HOME --unset=X --ignore-environment FOO=1 {PUSH_MAIN}", True),
+    (f"env -- {PUSH_MAIN}", True),
+    (f"timeout -s KILL -k 5 --preserve-status 10 {PUSH_MAIN}", True),
+    (f"timeout --signal=KILL --kill-after=3 --foreground -v 1m {PUSH_MAIN}", True),
+    (f"nice -n 5 {PUSH_MAIN}", True),
+    (f"nice -5 {PUSH_MAIN}", True),
+    (f"ionice -c 3 -n 7 {PUSH_MAIN}", True),
+    (f"stdbuf -oL -e 0 {PUSH_MAIN}", True),
+    (f"xargs -0 -I {{}} -n 1 -P 2 {PUSH_MAIN}", True),
+    (f"FOO=1 BAR+=2 env BAZ=3 nohup /usr/bin/{PUSH_MAIN}", True),
+    ("command -v sudo && command -V git", False),
+    ("nice -n 5 git push origin work/x", False),
+    ("timeout 10 git status", False),
+    ("echo then sudo", False),
+    ("xargs echo sudo", False),
+])
+def test_command_prefixes(command: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+# Finding 7: sudo and its kin, wherever they land after the prefixes.
+@pytest.mark.parametrize("command, denied", [
+    ("sudo ls", True),
+    ("FOO=1 sudo ls", True),
+    ("if true; then sudo ls; fi", True),
+    ("/run/wrappers/bin/sudo ls", True),
+    ("doas ls", True),
+    ("run0 ls", True),
+    ("pkexec ls", True),
+    ("env sudo ls", True),
+    ("find . | xargs sudo rm", True),
+    ("timeout 5 sudo ls", True),
+    ("echo x | sudo tee /etc/x", True),
+    ("echo sudo", False),
+    ("grep -rn sudo .", False),
+    ("rg 'sudo ls' docs", False),
+    ("man sudo", False),
+])
+def test_privilege(command: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+# Finding 7: a shell's -c string is checked as a command line.
+@pytest.mark.parametrize("command, denied", [
+    (f"bash -c '{BLANKET}'", True),
+    (f'sh -c "{PUSH_MAIN}"', True),
+    (f"bash -lc 'cd x && {PUSH_MAIN}'", True),
+    ("zsh -ec 'sudo ls'", True),
+    (f"/bin/bash -o pipefail -c -- '{BLANKET}'", True),
+    (f"dash +O x -xc '{BLANKET}'", True),
+    (f"bash -c 'bash -c \"{BLANKET}\"'", True),
+    ("bash script.sh", False),
+    ("bash -c 'git status'", False),
+    ("bash -x -- run.sh", False),
+    ("sh -c", False),
+    ("bash --norc -i", False),
+    (f"bash run.sh '{BLANKET}'", False),
+])
+def test_shell_c(command: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+def test_shell_c_keeps_cwd(on_branch) -> None:
+    seen = on_branch("main")
+    assert hl.git_violation("cd sub && bash -c 'git push'", Path("/r"))
+    assert seen == [Path("/r/sub")]
+
+
+# Finding 8: --all / --branches / --mirror push every branch, main too.
+@pytest.mark.parametrize("command, denied", [
+    ("git push --all", True),
+    ("git push --all origin", True),
+    ("git push origin --branches", True),
+    ("git push --mirror origin", True),
+    ("git push --tags", False),
+    ("git push origin --tags", False),
+    ("git push --follow-tags origin work/x", False),
+])
+def test_push_every_branch(command: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+# git accepts any unambiguous prefix of a long option.
+@pytest.mark.parametrize("command, denied", [
+    ("git commit --amen -m x", True),
+    ("git commit --am", True),
+    ("git commit --no-veri -m x", True),
+    ("git commit --no-verify=true -m x", True),
+    ("git commit --author=x -m y", False),
+    ("git push --forc origin work/x", True),
+    ("git push --force-w origin work/x", True),
+    ("git push --follow-tags origin work/x", False),
+    ("git push --no-veri origin work/x", True),
+    ("git push --al", True),
+    ("git push --mir origin", True),
+    ("git push --bra origin", True),
+    ("git push --atomic origin work/x", False),
+    ("git merge --no-veri work/x", True),
+    ("git add --al", True),
+    ("git add --upd", True),
+    ("git add --al src/a.py", False),
+    ("git add --verbose src/a.py", False),
+])
+def test_abbreviated_options(command: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+# Low: combined short flags are split.
+@pytest.mark.parametrize("command, denied", [
+    ("git push -fu origin work/x", True),
+    ("git push -uf origin work/x", True),
+    ("git add -vA", True),
+    ("git add -fA", True),
+    ("git commit -nm x", True),
+    ("git commit -vnm x", True),
+    ("git push -u origin work/x", False),
+    ("git add -v src/a.py", False),
+    ("git commit -vm 'x -n'", False),
+    ("git commit -mfix-n", False),
+    ("git commit -Snokey -m x src/a.py", False),
+    ("git commit -uno -m x", False),
+])
+def test_short_clusters(command: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+# Low: an option's value is neither a flag nor a positional.
+@pytest.mark.parametrize("command, branch, denied", [
+    ("git commit -m -n", "work/x", False),
+    ("git commit -m --amend", "work/x", False),
+    ("git commit --message --no-verify", "work/x", False),
+    ("git commit -F -n", "work/x", False),
+    ("git commit --author -a -m x", "work/x", False),
+    ("git commit --message=x -n", "work/x", True),
+    ("git push -o main origin work/x", "work/x", False),
+    ("git push --push-option main --repo origin work/x", "work/x", False),
+    ("git push -o ci.skip origin", "main", True),
+    ("git push --push-option ci.skip origin", "main", True),
+    ("git push --push-option=ci.skip origin", "main", True),
+    ("git push --repo origin", "main", True),
+    ("git push -o ci.skip origin work/x", "main", False),
+])
+def test_value_options(command: str, branch: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch, branch)
+
+
+# Low: git's own options before the subcommand.
+@pytest.mark.parametrize("command, denied", [
+    (f"git --git-dir .git --work-tree . push origin main", True),
+    ("git --namespace ns --config-env a.b=V push origin main", True),
+    ("git -c a=b --no-pager --bare push origin main", True),
+    ("git --git-dir .git --work-tree . status", False),
+    ("git -C push status", False),
+])
+def test_global_options(command: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+# Low: every spelling of a whole-tree add.
+@pytest.mark.parametrize("command, denied", [
+    ("git add .", True),
+    ("git add ./", True),
+    ("git add src/..", True),
+    ("git add ..", True),
+    ("git add ../..", True),
+    ("git add '*'", True),
+    ("git add :/", True),
+    ("git add :/.", True),
+    ("git add ':(top)'", True),
+    ("git add ':(top,icase).'", True),
+    ("git add -- .", True),
+    ("git add --all", True),
+    ("git add -u", True),
+    ("git add --update", True),
+    ("git add -- ':!secret'", True),     # exclude-only: adds everything else
+    ("git add ':(exclude)x'", True),
+    ("git stage -A", True),
+    (f"{BLANKET} -- .", True),
+    ("git add ./src/file.py", False),
+    ("git add -A src/newdir", False),
+    ("git add -u src/", False),
+    ("git add :/src/a.py", False),
+    ("git add ':(top)src'", False),
+    ("git add -- src ':!src/x'", False),
+    ("git add '*.py'", False),
+    ("git add -p", False),
+    ("git add --pathspec-from-file=list.txt -A", False),
+    ("git add --chmod +x run.sh", False),
+    ("git add", False),
+])
+def test_blanket_add(command: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+# Low: `commit -a` sweeps every modified tracked file, like a blanket add.
+@pytest.mark.parametrize("command, denied", [
+    ("git commit -a -m x", True),
+    ("git commit -am x", True),
+    ("git commit --all -m x", True),
+    ("git commit -m x .", True),
+    ("git commit -m x -- :/", True),
+    ("git commit -m x src/a.py", False),
+    ("git commit -F msg.txt", False),
+    ("git commit -m 'add -a flag'", False),
+])
+def test_commit_all(command: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+# Low: --no-verify only matters to the subcommands that run hooks.
+@pytest.mark.parametrize("command, denied", [
+    ("git commit --no-verify -m x", True),
+    ("git commit -n -m x", True),
+    ("git push --no-verify origin work/x", True),
+    ("git merge --no-verify work/x", True),
+    ("git rebase --no-verify main", True),
+    ("git am --no-verify p.patch", True),
+    ("git grep -e --no-verify", False),
+    ("git log --grep=--no-verify", False),
+    ("rg -- --no-verify", False),
+    ("git merge -n work/x", False),
+    ("git rebase main", False),
+])
+def test_no_verify_scope(command: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+# Low: a dry-run pushes nothing.
+@pytest.mark.parametrize("command, denied", [
+    ("git push -n", False),
+    ("git push --dry-run origin main", False),
+    ("git push --dry-run --force origin work/x", False),
+    ("git push -nf origin main", False),
+    ("git push", True),
+    ("git push --force origin work/x", True),
+])
+def test_dry_run(command: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch, "main")
+
+
+# Low: a redirect target is not a command, and a redirect does not end one.
+@pytest.mark.parametrize("command, branch, denied", [
+    ("cat > f <<<'sudo'", "work/x", False),
+    ("cat <<'EOF'\nx\nEOF", "work/x", False),
+    ("echo x > sudo", "work/x", False),
+    ("echo x 2> git && echo y &> sudo", "work/x", False),
+    ("make >> out.log 2>&1 && git status", "work/x", False),
+    ("echo x > f; sudo ls", "work/x", True),
+    ("cat < in.txt | sudo tee x", "work/x", True),
+    (f"2>/dev/null {PUSH_MAIN}", "work/x", True),
+    (f"{PUSH_MAIN} 2>&1", "work/x", True),
+    ("git push origin 2>&1", "main", True),
+    ("git push origin >&2", "main", True),
+    (f"diff <({PUSH_MAIN}) x", "work/x", True),
+])
+def test_redirects(command: str, branch: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch, branch)
+
+
+# Low: heredoc delimiters, the way the shell reads them.
+@pytest.mark.parametrize("command, denied", [
+    (f"cat <<EOF\n{BLANKET}\nEOF", False),
+    (f"cat <<'EOF'\n{BLANKET}\nEOF", False),
+    (f'cat <<"EOF"\n{BLANKET}\nEOF', False),
+    (f"cat << EOF\n{BLANKET}\nEOF", False),
+    (f'cat <<E"O"F\n{BLANKET}\nEOF', False),
+    (f"cat <<\\EOF\n{BLANKET}\nEOF", False),
+    (f"cat <<-EOF\n\t{BLANKET}\n\tEOF", False),
+    (f"cat <<EOF-X\nEOF\n{BLANKET}\nEOF-X", False),       # EOF alone is body
+    (f"cat <<EOF;echo x\n{BLANKET}\nEOF", False),
+    (f"cat <<A <<B\n{BLANKET}\nA\n{BLANKET}\nB", False),
+    (f"cat <<EOF\n{BLANKET}", False),                     # body to the end
+    (f"cat <<EOF-X\nbody\nEOF-X\n{BLANKET}", True),
+    (f"cat <<EOF\nbody\nEOF\n{BLANKET}", True),
+    (f"cat <<A <<B\na\nA\nb\nB\n{BLANKET}", True),
+    (f"cat <<-EOF\n\tx\n\tEOF\n{BLANKET}", True),
+    (f"cat <<\n{BLANKET}", True),                          # no delimiter
+    ("cat <<", False),
+    (f"cat <<'EOF\n{BLANKET}", False),                    # open quote
+])
+def test_heredoc_delimiters(command: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+# Low: `<<WORD` inside quotes is not a heredoc.
+@pytest.mark.parametrize("command, denied", [
+    (f"echo '<<EOF'\n{BLANKET}", True),
+    (f'echo "x <<EOF"\n{BLANKET}', True),
+    (f"git commit -m 'use <<EOF here'\n{BLANKET}\nEOF", True),
+    ("echo '<<EOF'\ngit status", False),
+])
+def test_heredoc_marker_in_quotes(command: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+COMMIT_MSG = (
+    "git commit -m \"$(cat <<'EOF'\n"
+    "Subject line\n"
+    "\n"
+    f"It's a \"quote\" ' and `{BLANKET}` and sudo and ) too\n"
+    "EOF\n"
+    ")\""
+)
+
+
+# Low: the everyday "$(cat <<'EOF' ... EOF)" commit message.
+@pytest.mark.parametrize("command, denied", [
+    (COMMIT_MSG, False),
+    (COMMIT_MSG + " && git status", False),
+    (COMMIT_MSG + f" && {BLANKET}", True),
+    # A substitution inside double quotes runs, so it is checked.
+    (f'git commit -m "$({BLANKET})"', True),
+    (f'git commit -m "fix `{BLANKET}` now"', True),
+    (f"git commit -m 'fix `{BLANKET}` now'", False),
+    (f'echo "$(echo "$({PUSH_MAIN})")"', True),
+    (f'echo "$(echo "`{PUSH_MAIN}`")"', True),
+    (f'echo "a \\`{BLANKET}\\` \\$({BLANKET}) \\"q\\" \\x"', False),
+    (f'echo "$(echo \'a)b\' "c)d" \\) $(( (1+2) )))"; {BLANKET}', True),
+    (f'echo "`echo \\`x\\``" "$((1<<2))"\n{BLANKET}', True),
+])
+def test_commit_message_heredoc(command: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+# Arithmetic `<<` is a shift, not a heredoc.
+@pytest.mark.parametrize("command, denied", [
+    (f"echo $((1<<2))\n{BLANKET}", True),
+    (f"(( x = 1 << 2 ))\n{BLANKET}", True),
+    ("echo $((1<<2)) && git status", False),
+    (f'x="$(cat <<<\'{BLANKET}\')"\ngit status', False),
+    (f'x="$(cat <<<\'EOF\')"\n{BLANKET}', True),
+])
+def test_arithmetic(command: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+def test_lexer_tokens() -> None:
+    assert hl._Lexer("a 'b c'd \"e\\\"f\" 2>x").run() == [
+        ("w", "a", []), ("w", "b cd", []), ("w", 'e"f', []),
+        ("op", ">", []), ("w", "x", []),
+    ]
+    assert hl._Lexer("echo 'open").run() is None
+    words, subs = hl._segments('git commit -m "$(date) `id`"')[0]
+    assert words == ["git", "commit", "-m", "$(date) `id`"]
+    assert subs == ["date", "id"]
+    # A nested substitution is found by checking the outer one.
+    assert hl._segments('echo "$(a "$(b)" "`c`")"')[0][1] == ['a "$(b)" "`c`"']
+
+
+def test_bare_push_on_main_is_denied_and_follows_cd_and_C(on_branch) -> None:
+    seen = on_branch("main")
+    assert "pushes main" in hl.git_violation("git push", Path("/r"))
+    assert "pushes main" in hl.git_violation(
+        "cd sub && git -C nested push origin", Path("/r"))
+    assert seen == [Path("/r"), Path("/r/sub/nested")]
+
+
+def test_bare_push_off_main_is_allowed(on_branch) -> None:
+    on_branch(None)
+    assert hl.git_violation("git push") is None
+
+
+def test_dangling_C_is_tolerated(on_branch) -> None:
+    on_branch("work/x")
+    assert hl.git_violation("git -C", Path("/r")) is None
+
+
+def test_current_branch_real_repo(tmp_path: Path) -> None:
+    subprocess.run(["git", "init", "-q", "-b", "trunk", str(tmp_path)], check=True)
+    assert hl.current_branch(tmp_path) == "trunk"
+    assert hl.current_branch(tmp_path / "missing") is None
+
+
+def test_current_branch_without_git(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _boom(*a, **k):
+        raise FileNotFoundError("git")
+    monkeypatch.setattr(hl.subprocess, "run", _boom)
+    assert hl.current_branch(Path("/r")) is None
+
+
+# ------------------------------------------------------------- write zones
+
+
+def test_write_zones(team: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "t"))
+    zones = hl.write_zones(team, tmp_path / "home")
+    assert team.resolve() in zones
+    assert (tmp_path / "tigerharness").resolve() in zones
+    assert (tmp_path / "other").resolve() in zones
+    assert (tmp_path / "home" / ".claude" / "projects").resolve() in zones
+    assert (tmp_path / "t").resolve() in zones
+    monkeypatch.delenv("TMPDIR")
+    assert Path("/tmp").resolve() in hl.write_zones(team, tmp_path)
+
+
+def test_write_zones_ignore_root_and_home(tmp_path: Path) -> None:
+    root = tmp_path / "team"
+    home = tmp_path / "home"
+    (root / "configs").mkdir(parents=True)
+    home.mkdir()
+    (root / "configs" / "repos.yaml").write_text(
+        f"everything: /\nhome: {home}\nalso_home: ../home/.\nproject: ../proj\n"
+    )
+    zones = hl.write_zones(root, home)
+    assert Path("/") not in zones
+    assert home.resolve() not in zones
+    assert (tmp_path / "proj").resolve() in zones
+
+
+def test_no_repos_yaml(tmp_path: Path) -> None:
+    assert hl._repos_paths(tmp_path) == []
+
+
+@pytest.mark.parametrize("target, outside", [
+    ("notes.md", False),                      # relative, inside team root
+    ("../../tigerharness/src/x.py", False),   # the project zone
+    ("/etc/passwd", True),
+    ("~/.claude/settings.json", True),        # user settings are not a zone
+    ("~/.claude/projects/p/memory/m.md", False),
+])
+def test_path_outside_zones(team: Path, target: str, outside: bool,
+                            monkeypatch: pytest.MonkeyPatch) -> None:
+    # A home outside /tmp: the temp dirs are a write zone of their own.
+    home = Path("/nonexistent-home")
+    monkeypatch.setenv("HOME", str(home))
+    got = hl.path_outside_zones(target, cwd=team, team_root=team, home=home)
+    assert (got is not None) is outside
+
+
+# ------------------------------------------------------------- decide / main
+
+
+def test_decide(team: Path, tmp_path: Path, on_branch) -> None:
+    on_branch("work/x")
+    home = tmp_path / "home"
+    d = hl.decide({"tool_name": "Bash", "tool_input": {"command": BLANKET}},
+                  team_root=team, home=home)
+    assert d["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert d["hookSpecificOutput"]["permissionDecisionReason"].startswith("Hard limit:")
+    assert hl.decide({"tool_name": "Bash", "tool_input": {"command": "ls"}},
+                     team_root=team, home=home) is None
+    ask = hl.decide({"tool_name": "Write", "cwd": str(team),
+                     "tool_input": {"file_path": "/etc/x"}},
+                    team_root=team, home=home)
+    assert ask["hookSpecificOutput"]["permissionDecision"] == "ask"
+    assert hl.decide({"tool_name": "NotebookEdit",
+                      "tool_input": {"notebook_path": str(team / "n.ipynb")}},
+                     team_root=team, home=home) is None
+    assert hl.decide({"tool_name": "Edit", "tool_input": {}},
+                     team_root=team, home=home) is None
+    assert hl.decide({"tool_name": "Read", "tool_input": {"file_path": "/etc/x"}},
+                     team_root=team, home=home) is None
+
+
+def test_main_emits_decision(team: Path) -> None:
+    out = io.StringIO()
+    event = {"tool_name": "Bash", "tool_input": {"command": "sudo ls"}}
+    assert hl.main(io.StringIO(json.dumps(event)), out,
+                   {"CLAUDE_PROJECT_DIR": str(team)}) == 0
+    assert json.loads(out.getvalue())["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_main_allows_silently(team: Path) -> None:
+    out = io.StringIO()
+    event = {"tool_name": "Bash", "tool_input": {"command": "ls"}}
+    assert hl.main(io.StringIO(json.dumps(event)), out, {}) == 0
+    assert out.getvalue() == ""
+
+
+def test_main_fails_open_on_garbage(capsys: pytest.CaptureFixture[str],
+                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(hl.sys, "stdin", io.StringIO("not json"))
+    assert hl.main() == 0
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize("error", [SystemExit(2), KeyboardInterrupt(), RecursionError()])
+def test_main_never_exits_nonzero(error: BaseException, team: Path,
+                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exit 2 blocks the tool call: no guard failure may produce it."""
+    def _boom(*a, **k):
+        raise error
+    monkeypatch.setattr(hl, "decide", _boom)
+    event = {"tool_name": "Bash", "tool_input": {"command": "ls"}}
+    assert hl.main(io.StringIO(json.dumps(event)), io.StringIO(), {}) == 0
+
+
+def test_main_survives_a_broken_stdout(team: Path) -> None:
+    class Broken(io.StringIO):
+        def write(self, s: str) -> int:
+            raise BrokenPipeError
+    event = {"tool_name": "Bash", "tool_input": {"command": "sudo ls"}}
+    assert hl.main(io.StringIO(json.dumps(event)), Broken(),
+                   {"CLAUDE_PROJECT_DIR": str(team)}) == 0
+
+
+def test_installed_copy_runs_standalone(tmp_path: Path, team: Path) -> None:
+    """The copy init writes must run with a bare python3: stdlib only, and
+    the team root found from its own location."""
+    assert install_hard_limits_hook(team) == "created"
+    assert install_hard_limits_hook(team) == "current"
+    event = {"tool_name": "Write", "tool_input": {"file_path": "/etc/hosts"}}
+    proc = subprocess.run(
+        ["python3", "-I", str(team / HARD_LIMITS_HOOK)],
+        input=json.dumps(event), capture_output=True, text=True, check=True,
+        env={"PATH": "/usr/bin:/bin:/run/current-system/sw/bin"},
+    )
+    assert json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecision"] == "ask"
+
+
+# Finding 5: a missing guard file must not block every tool call.
+def test_hook_command_survives_a_missing_file(tmp_path: Path) -> None:
+    command = HARD_LIMITS_HOOK_ENTRY["hooks"][0]["command"]
+    assert command.endswith(" || true")
+    env = {"PATH": "/usr/bin:/bin:/run/current-system/sw/bin",
+           "CLAUDE_PROJECT_DIR": str(tmp_path)}
+    run = subprocess.run(["sh", "-c", command], input="{}", env=env,
+                         capture_output=True, text=True, check=False)
+    assert run.returncode == 0
+    # ... where the command without the fallback exits 2, which blocks.
+    bare = command.removesuffix(" || true")
+    run = subprocess.run(["sh", "-c", bare], input="{}", env=env,
+                         capture_output=True, text=True, check=False)
+    assert run.returncode == 2
+
+
+# ------------------------------------------------------------- init wiring
+
+
+def test_registered(tmp_path: Path) -> None:
+    settings = tmp_path / ".claude" / "settings.json"
+    assert not hard_limits_registered(tmp_path)
+    settings.parent.mkdir(parents=True)
+    settings.write_text("{not json")
+    assert not hard_limits_registered(tmp_path)
+    for bad in ([], "x", {"hooks": []}, {"hooks": "x"},
+                {"hooks": {"PreToolUse": {"a": 1}}}, {"hooks": {"PreToolUse": 3}},
+                {"hooks": {"PreToolUse": [{"hooks": 5}]}}):
+        settings.write_text(json.dumps(bad))
+        assert not hard_limits_registered(tmp_path), bad
+    settings.write_text(json.dumps({"hooks": {"PreToolUse": [
+        "junk", {"hooks": ["junk", {"command": "other"}]}]}}))
+    assert not hard_limits_registered(tmp_path)
+    # The command as first shipped (no `|| true`) still counts.
+    settings.write_text(json.dumps({"hooks": {"PreToolUse": [
+        {"hooks": [{"command": "python3 x/.claude/hooks/hard-limits.py"}]}]}}))
+    assert hard_limits_registered(tmp_path)
+    settings.write_text(json.dumps({"hooks": {"PreToolUse": [HARD_LIMITS_HOOK_ENTRY]}}))
+    assert hard_limits_registered(tmp_path)
+
+
+def test_current_hash_is_rolled() -> None:
+    """Change hard_limits.py and this fails until you append the old hash
+    to _PRIOR_HARD_LIMITS_HASHES and roll _CURRENT_HARD_LIMITS_HASH, so
+    teams holding the old copy keep getting fixes."""
+    source = Path(hl.__file__).read_text(encoding="utf-8")
+    current = init_mod._sha256_text(source)
+    assert current == init_mod._CURRENT_HARD_LIMITS_HASH, (
+        "hard_limits.py changed: add the previous _CURRENT_HARD_LIMITS_HASH "
+        "to _PRIOR_HARD_LIMITS_HASHES and set _CURRENT_HARD_LIMITS_HASH to "
+        f"{current}"
+    )
+    assert current not in init_mod._PRIOR_HARD_LIMITS_HASHES
+    assert all(len(h) == 64 for h in init_mod._PRIOR_HARD_LIMITS_HASHES)
+
+
+# Finding 6: an unedited earlier guard is replaced; a hand-edited one stays.
+@pytest.mark.parametrize("on_disk, status, replaced", [
+    (None, "created", True),
+    ("old guard\n", "updated", True),
+    ("my own guard\n", "hand-edited", False),
+    ("current", "current", True),
+])
+def test_install_refreshes_only_unedited_guards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    on_disk: str | None, status: str, replaced: bool,
+) -> None:
+    monkeypatch.setattr(init_mod, "_PRIOR_HARD_LIMITS_HASHES",
+                        {init_mod._sha256_text("old guard\n")})
+    source = Path(hl.__file__).read_text(encoding="utf-8")
+    target = tmp_path / HARD_LIMITS_HOOK
+    if on_disk is not None:
+        target.parent.mkdir(parents=True)
+        target.write_text(source if on_disk == "current" else on_disk)
+    assert install_hard_limits_hook(tmp_path) == status
+    assert (target.read_text() == source) is replaced
+
+
+def _new_team(tmp_path: Path) -> Path:
+    assert init_main(["--dir", str(tmp_path), "--team", "tigers", "--persona",
+                      "chief", *NEW_TEAM]) == 0
+    return tmp_path / "tigers"
+
+
+def _refresh(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> str:
+    capsys.readouterr()
+    assert init_main(["--refresh", "--dir", str(tmp_path), "--team", "tigers"]) == 0
+    return capsys.readouterr().out
+
+
+def test_new_team_gets_guard_and_registration(tmp_path: Path) -> None:
+    team = _new_team(tmp_path)
+    assert (team / HARD_LIMITS_HOOK).exists()
+    assert hard_limits_registered(team)
+    settings = json.loads((team / ".claude" / "settings.json").read_text())
+    assert settings["hooks"]["PreToolUse"] == [HARD_LIMITS_HOOK_ENTRY]
+
+
+def test_refresh_installs_guard_and_explains_settings(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    team = _new_team(tmp_path)
+    (team / HARD_LIMITS_HOOK).unlink()
+    (team / ".claude" / "settings.json").write_text("{}\n")
+    out = _refresh(tmp_path, capsys)
+    assert "Installed the hard-limits guard" in out
+    assert "does not run the hard-limits guard yet" in out
+    assert (team / ".claude" / "settings.json").read_text() == "{}\n"
+    # Second refresh: files current, but the settings step is still open,
+    # so it must not claim there is nothing to do.
+    out = _refresh(tmp_path, capsys)
+    assert "Installed the hard-limits guard" not in out
+    assert "Nothing to do" not in out
+    assert "already up to date" in out
+    assert "does not run the hard-limits guard yet" in out
+    assert out.index("already up to date") < out.index("does not run")
+
+
+def test_refresh_asks_for_the_fallback_on_an_old_command(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    team = _new_team(tmp_path)
+    old = {"matcher": "Bash", "hooks": [{"type": "command", "command":
+           'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/hard-limits.py"'}]}
+    (team / ".claude" / "settings.json").write_text(
+        json.dumps({"hooks": {"PreToolUse": [old]}}))
+    out = _refresh(tmp_path, capsys)
+    assert "Nothing to do" not in out
+    assert 'without "|| true"' in out
+    assert HARD_LIMITS_HOOK_ENTRY["hooks"][0]["command"] in out
+
+
+def test_refresh_replaces_an_earlier_ship(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    team = _new_team(tmp_path)
+    monkeypatch.setattr(init_mod, "_PRIOR_HARD_LIMITS_HASHES",
+                        {init_mod._sha256_text("old guard\n")})
+    (team / HARD_LIMITS_HOOK).write_text("old guard\n")
+    out = _refresh(tmp_path, capsys)
+    assert "Refreshed the unmodified hard-limits guard" in out
+    assert "Nothing to do" not in out
+    assert (team / HARD_LIMITS_HOOK).read_text() == Path(hl.__file__).read_text()
+
+
+def test_refresh_keeps_a_hand_edited_guard(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    team = _new_team(tmp_path)
+    (team / HARD_LIMITS_HOOK).write_text("my own guard\n")
+    out = _refresh(tmp_path, capsys)
+    assert "Nothing to do" in out
+    assert "Left the hand-edited hard-limits guard unchanged" in out
+    assert (team / HARD_LIMITS_HOOK).read_text() == "my own guard\n"
+    # With other work done in the same run, the note still prints.
+    (team / ".gitignore").unlink()
+    out = _refresh(tmp_path, capsys)
+    assert "Created .gitignore" in out
+    assert "Left the hand-edited hard-limits guard unchanged" in out
+
+
+def test_scaffold_warns_about_a_hand_edited_guard(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    team = tmp_path / "tigers"
+    (team / HARD_LIMITS_HOOK).parent.mkdir(parents=True)
+    (team / HARD_LIMITS_HOOK).write_text("my own guard\n")
+    with caplog.at_level(logging.WARNING, logger="tigerharness.init"):
+        created = init_mod._scaffold_claude_dir(team)
+    assert team / HARD_LIMITS_HOOK not in created
+    assert "differs from every shipped version" in caplog.text
+    assert (team / HARD_LIMITS_HOOK).read_text() == "my own guard\n"

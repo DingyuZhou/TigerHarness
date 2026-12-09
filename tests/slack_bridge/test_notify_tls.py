@@ -8,11 +8,10 @@ host's OpenSSL ``capath`` holds no hashed symlinks.
 **No test here opens a socket, and no test imports the real ``certifi``.**
 A test that reaches ``slack.com`` passes or fails on the runner's trust
 store, which is the thing under test. And ``certifi`` is *not* a declared
-dependency of this package (measured: it reaches this box only via
-``claude-agent-sdk -> mcp -> httpx -> certifi``, so a plain
-``tigerharness[slack]`` install has none) -- a module-scope ``import
-certifi`` here would make the whole file uncollectable on exactly the
-install profile that runs the notifier. Rung 2 is therefore driven by a
+dependency of this package, and no extra pulls it in (it once arrived
+only through ``claude-agent-sdk``, which ADR 0014 dropped) -- a
+module-scope ``import certifi`` here would make the whole file
+uncollectable on exactly the install profile that runs the notifier. Rung 2 is therefore driven by a
 stub module injected into ``sys.modules``, which is also what the
 production code imports through.
 """
@@ -131,7 +130,7 @@ def isolated_journal_root(tmp_path, monkeypatch):
 
     Without this, every test that lets a real ``_record_transport_result``
     run would write ``.notify_health.json`` into the operator's live
-    journal and skew ``autodrive status``. Pointing the override at an
+    journal and skew ``drive-timer status``. Pointing the override at an
     absent tmp dir also exercises the writer's missing-root no-op.
     """
     monkeypatch.setenv("TIGERHARNESS_JOURNAL_DIR", str(tmp_path / "no-journal"))

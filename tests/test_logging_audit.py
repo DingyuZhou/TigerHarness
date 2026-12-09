@@ -27,7 +27,6 @@ NO_LOGGER_BY_AUDIT = {
     "tigerharness",                       # package __init__ (metadata only)
     "tigerharness._logging",              # the bootstrap itself
     "tigerharness.agent_sdk",             # re-exports
-    "tigerharness.autodrive",             # re-exports
     "tigerharness.agent_sdk.errors",      # exception hierarchy
     "tigerharness.agent_sdk.types",       # dataclass/Protocol surface
     "tigerharness.agent_sdk.backends",    # re-exports
@@ -37,37 +36,13 @@ NO_LOGGER_BY_AUDIT = {
     "tigerharness.agent_sdk.examples.builtin_tools",
     "tigerharness.agent_sdk.examples.multi_turn",
     "tigerharness.agent_sdk.examples.streaming",
-    "tigerharness.agent_sdk.backends.openai_sdk",  # explicit stub (ADR 0003 era)
     "tigerharness.cli",                   # thin dispatch; subcommands log
     "tigerharness.journal",               # re-exports
     "tigerharness.journal.ids",           # pure id helpers
     "tigerharness.journal.models",        # dataclasses + (de)serialization
     "tigerharness.journal.operating_template",  # template text constant
     "tigerharness.journal.paths",         # pure path resolution
-    "tigerharness.journal.wfcore",        # re-exports
-    "tigerharness.journal.wfcore.critique",   # pure prompt builders
-    "tigerharness.journal.wfcore.drafter",    # pure prompt/parse (raises)
-    "tigerharness.journal.wfcore.ids",        # pure validators
-    "tigerharness.journal.wfcore.models",     # dataclasses
-    "tigerharness.journal.wfcore.pipeline",   # pure assembly
-    "tigerharness.journal.wfcore.trailer",    # pure parser
-    "tigerharness.journal.wfcore.validators", # pure validators (results
-                                              # logged by compile_cli)
     "tigerharness.slack_bridge",          # re-exports
-    "tigerharness.slack_bridge.config",   # pure primitives (BridgeConfig,
-                                          # trigger normalize, redact_token);
-                                          # the token log line lives in
-                                          # multi._build_lane
-    "tigerharness.tiger_memory",          # re-exports
-    "tigerharness.tiger_memory.frontmatter",  # pure parser/writer
-    "tigerharness.tiger_memory.indexes",      # pure index/detail renderers
-    "tigerharness.tiger_memory.ranking",      # pure recency/date math
-    "tigerharness.tiger_memory.skills",       # pure skill-importance scoring
-    "tigerharness.tiger_memory.sources",      # re-exports
-    "tigerharness.tiger_memory.sources.base",  # ABC surface
-    "tigerharness.tiger_memory.summarizers.mock",  # deterministic test double
-    "tigerharness.tiger_memory.summarizers",  # re-exports
-    "tigerharness.tiger_memory.summarizers.base",  # ABC surface
 }
 
 
@@ -118,7 +93,6 @@ def test_every_module_logs_or_is_allowlisted() -> None:
 def test_basicconfig_only_at_entry_points() -> None:
     allowed = {
         "tigerharness._logging",          # the helper itself
-        "tigerharness.slack_bridge.__main__",  # daemon's richer setup
     }
     offenders = []
     for py in SRC.rglob("*.py"):

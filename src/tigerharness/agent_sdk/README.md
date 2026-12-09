@@ -1,10 +1,10 @@
 # agent_sdk
 
-Backend-agnostic Python interface for running LLM agents. It ships three
-working backends — `claude_p` (a `claude -p` subprocess), `codex_exec` (a
-`codex exec` subprocess, OpenAI's Codex CLI) and `anthropic_sdk` (the
-official `claude-agent-sdk`) — plus an `openai_sdk` stub. Callers swap
-them by changing one string, and a team picks one per persona through
+Backend-agnostic Python interface for running LLM agents. It ships two
+backends, both subscription-billed CLIs: `claude_p` (a `claude -p`
+subprocess) and `codex_exec` (a `codex exec` subprocess, OpenAI's Codex
+CLI). The API-key SDK backends (`anthropic_sdk`, the `openai_sdk` stub)
+were removed in ADR 0014. Callers swap backends by changing one string, and a team picks one per persona through
 `configs/personas.yaml` (`vendor: claude | chatgpt`, resolved by
 `tigerharness.vendors`; see
 [`docs/agent_sdk.md`](../../../docs/agent_sdk.md#choosing-a-backend-per-persona-model-vendors)).
@@ -28,7 +28,6 @@ required third-party Python dependencies:
 
 ```bash
 pip install tigerharness              # or: uv add tigerharness
-pip install 'tigerharness[anthropic]' # adds the anthropic_sdk backend
 ```
 
 The subprocess backends need their CLI on `PATH`: `claude_p` needs the
@@ -66,8 +65,6 @@ asyncio.run(main())
 |---|---|---|
 | `claude_p` | working | Spawns `claude -p` per call. Always available. Subprocess transport over stream-json. |
 | `codex_exec` | working | Spawns `codex exec --json` per call (OpenAI's Codex CLI, ChatGPT-subscription billed; `codex exec resume` for later turns). Always available; needs `codex` on `PATH`. |
-| `anthropic_sdk` | working | Wraps Anthropic's official `claude-agent-sdk`. Install with `pip install tigerharness[anthropic]`. Supports built-in tools, sessions, cancellation, and approval callbacks. |
-| `openai_sdk` | stub | Future: `pip install openai-agents`. Will support function tools, hosted tools, handoffs, and approval-loop wrappers. |
 
 Switch backends by changing the factory call — caller code stays identical:
 
@@ -77,12 +74,6 @@ backend = get_backend("claude_p")
 
 # Same agent code on OpenAI's Codex CLI
 backend = get_backend("codex_exec")
-
-# Same agent code, but now via the official claude-agent-sdk
-backend = get_backend("anthropic_sdk")
-
-# (future)
-# backend = get_backend("openai_sdk")
 ```
 
 You can also register your own:
@@ -160,8 +151,9 @@ async def gate(req: ApprovalRequest) -> ApprovalDecision:
 
 await backend.run(cfg, prompt, approval=gate)
 ```
-*Not supported by `claude_p`.* Use `cfg.extra={"permission_mode": ...}` for
-coarse policy instead, or switch to `anthropic_sdk` for inline approval.
+*Not supported by `claude_p` or `codex_exec`.* Use
+`cfg.extra={"permission_mode": ...}` for coarse policy instead, or a
+`PreToolUse` hook in the CLI's settings for inline checks.
 
 ## Examples
 
@@ -233,7 +225,6 @@ real CLIs, so the suite runs without either installed.
 - One subprocess per `run_stream` call; multi-turn happens via `--resume`
 - `cancel()` sends SIGINT; `after_turn=True` is a hint, not a hard guarantee
 
-For any of those features, switch to the `anthropic_sdk` backend (the
-interface stays the same). `codex_exec` shares the same limitations, and
+`codex_exec` shares the same limitations, and
 additionally ignores `max_turns`, `max_budget_usd`, `disallowed_tools`,
 `settings` and `builtin_tools` (Codex has no per-run flag for them).
