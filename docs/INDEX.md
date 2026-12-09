@@ -29,7 +29,7 @@ Remote Control server per team, Slack notify, and a notebook per persona
 | Bring an existing team current (`tigerharness init --refresh`) | [new-team-setup.md](new-team-setup.md#9-keep-the-team-current-init---refresh) |
 | Get a second opinion from another vendor (`tigerharness ask codex review.md`) | [ask.md](ask.md) |
 | Use the backend-agnostic agent SDK, or pick a backend per persona | [agent_sdk.md](agent_sdk.md) |
-| Contribute: setup, tests, the commit and review rules | [CONTRIBUTING](../CONTRIBUTING.md), [code-review-standard.md](code-review-standard.md) |
+| Contribute: setup, tests, the commit and review rules, cutting a release (the version lives only in `pyproject.toml`) | [CONTRIBUTING](../CONTRIBUTING.md), [code-review-standard.md](code-review-standard.md) |
 | Know why the harness is shaped this way | [adr/0014](adr/0014-slim-harness-for-a-strong-model.md) (the 1.0 slim-down) and the earlier [adr/](adr/) |
 
 ## Must-not-miss rules

@@ -269,10 +269,10 @@ wheel is built correctly — re-run the workflow after registering.
 ### Per-release recipe
 
 ```bash
-# 1. Bump the version in pyproject.toml, then refresh the lock file
-#    (it records the project's own version).
+# 1. Bump the version in pyproject.toml (the only place it lives:
+#    tigerharness.__version__ reads the installed metadata, and uv.lock
+#    is not tracked).
 $EDITOR pyproject.toml          # e.g. 1.0.0 -> 1.0.1
-uv lock
 
 # 2. Commit the bump on a branch, open + merge a PR, then on main:
 git checkout main && git pull --ff-only

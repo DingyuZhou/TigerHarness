@@ -4,12 +4,12 @@ build-backend = "hatchling.build"
 
 [project]
 name = "TigerHarness"
-version = "0.6.2"
-description = "A vendor-agnostic agent harness for Claude Code and OpenAI Codex: iterative task execution, Slack integration, and persistent memory management."
+version = "1.0.0"
+description = "Run a team of Claude Code personas from one folder: a durable task journal, a systemd drive timer, Remote Control, Slack notify, and a notebook per persona."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
-keywords = ["agent", "claude", "anthropic", "codex", "openai", "chatgpt", "slack", "harness", "memory"]
+keywords = ["agent", "harness", "claude", "claude-code", "anthropic", "codex", "openai", "journal", "remote-control", "systemd", "slack"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
