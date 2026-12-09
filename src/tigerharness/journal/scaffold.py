@@ -462,29 +462,49 @@ def resolve_default_persona(team_root: Path) -> str | None:
     return canonicalize_persona(team_root, raw.strip())
 
 
-def _persona_prompt_path(team_root: Path, persona: str) -> Path:
-    """Path to a persona's ``prompt.md``. Resolves aliases to the
-    canonical name before constructing the path -- so a caller passing
-    ``Mumu`` for a Kogure-aliased persona reads
-    ``personas/Kogure/prompt.md``."""
-    canonical = canonicalize_persona(team_root, persona)
-    return team_root / "personas" / canonical / "prompt.md"
+#: A name that can stand for one path component of a persona's files:
+#: words of letters, digits, ``-`` and ``_``. Single spaces are allowed
+#: here because an old team may hold ``personas/Chuan Ying/prompt.md``; an
+#: agent file's name never has one (``init`` refuses it).
+_PERSONA_FILE_NAME_RE = re.compile(
+    r"^[A-Za-z0-9][A-Za-z0-9_-]*(?: [A-Za-z0-9][A-Za-z0-9_-]*)*$"
+)
+
+
+def persona_file(team_root: Path, persona: str) -> Path | None:
+    """The file that defines *persona* in the team at *team_root*: its
+    agent file ``.claude/agents/<persona>.md`` (ADR 0014), else the
+    ``personas/<persona>/prompt.md`` an older team still has, else None.
+
+    *persona* is taken literally (resolve an alias first with
+    :func:`canonicalize_persona` when the name came from a person). A name
+    that is not a plain file name (a ``/``, ``..``, an empty string) has
+    no file. An agent file is the persona's source of truth once it
+    exists; ``init --refresh`` writes one from ``prompt.md``.
+    """
+    if not _PERSONA_FILE_NAME_RE.fullmatch(persona or ""):
+        return None
+    candidates = [team_root / "personas" / persona / "prompt.md"]
+    if " " not in persona:  # an agent's name is one word
+        candidates.insert(0, team_root / ".claude" / "agents" / f"{persona}.md")
+    for path in candidates:
+        if path.is_file():
+            return path
+    return None
 
 
 def validate_personas(team_root: Path, required: set[str]) -> list[str]:
-    """Return the subset of ``required`` whose ``prompt.md`` is missing
-    or empty under ``team_root/personas/<name>/``. Empty list means
-    all are present. Does NOT raise -- the caller decides how to
-    handle the result (``journal new`` refuses a default_persona that
-    has no prompt)."""
+    """Return the subset of ``required`` that has no persona file
+    (:func:`persona_file`, after resolving aliases), or only an empty one.
+    Empty list means all are present. Does NOT raise -- the caller
+    decides how to handle the result (``journal new`` refuses a
+    default_persona that has none)."""
     missing: list[str] = []
     for name in sorted(required):
-        prompt = _persona_prompt_path(team_root, name)
         try:
-            if not prompt.is_file():
-                missing.append(name)
-                continue
-            if prompt.stat().st_size == 0:
+            path = persona_file(
+                team_root, canonicalize_persona(team_root, name))
+            if path is None or path.stat().st_size == 0:
                 missing.append(name)
         except OSError:
             missing.append(name)

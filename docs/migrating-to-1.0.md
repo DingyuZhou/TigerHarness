@@ -98,4 +98,7 @@ gen-service`, and restore the files above from git or a backup.
 | `python -m tigerharness.slack_bridge` (the bridge daemon) | gone; `python -m tigerharness.slack_bridge.notify` stays |
 | `tigerharness init --multi-team` / `--no-multi-team` | gone: init writes no bridge files. `--no-slack` still skips `configs/.env` |
 | personas.yaml `personas_dir`, `cwd`, `prompt_file`, `extra.add_dirs` | only the bridge read them; new teams do not get them, and an existing roster may keep or drop them |
+| `init --persona <N>` writes `personas/<N>/prompt.md` | it writes the agent file `.claude/agents/<N>.md` instead, and sets `autoMemoryDirectory` in `.claude/settings.local.json` ([native-personas.md](native-personas.md)). `init --refresh` makes an agent file from each roster persona's `prompt.md` |
+| a persona name with a space (`Chuan Ying`) | refused: the name is the agent file's, and Claude Code takes an agent's name as one word. An existing spaced persona keeps working from its `prompt.md`; `--refresh` names it |
+| `dismiss` of a persona removes `personas/<N>/` and `memories/<N>/` | it also removes `.claude/agents/<N>.md` and the notebooks `.claude/agent-memory/<N>/` and `.claude/agent-memory-local/<N>/` |
 | `[slack]` extra: `slack-bolt`, `aiohttp`, `python-dotenv` | empty, so `tigerharness[slack]` still installs; notify uses the standard library. `[all]` is now just `pyyaml` |

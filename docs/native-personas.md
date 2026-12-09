@@ -18,6 +18,11 @@ read when needed.
   It is the same folder, loaded a second way.
 - **Only the start of `MEMORY.md` loads:** the first 200 lines or 25 KB,
   whichever comes first. Keep it an index, and put details in note files.
+- **`tigerharness init` makes both pieces:** a new persona gets an agent
+  file and no `prompt.md`, and the default persona's notebook is set as
+  `autoMemoryDirectory`. `init --refresh` makes the agent file of each
+  persona that still has only `personas/<Name>/prompt.md`
+  ([below](#agent-files-from-init)).
 
 A team moving from tiger-memory exports each persona's store once, then
 curates the result:
@@ -31,6 +36,65 @@ tigerharness memory export --persona Ayako --out /tmp/ayako-export
 ```
 tigerharness memory export [--team-dir D] [--persona N]... [--out DIR] [--dry-run] [--format text|json]
 ```
+
+## Agent files from init
+
+A persona is its agent file, `.claude/agents/<Name>.md`:
+
+```markdown
+---
+name: Akagi
+description: "Use only when the Operator or a task names Akagi. Akagi on team Shohoku"
+memory: project
+---
+
+You are Akagi, part of team Shohoku. ...
+```
+
+- **Written once.** `init` and `init --refresh` create an agent file only
+  where none exists, and never rewrite one. Edit it freely: it is the
+  persona's source of truth, and its body is the persona's prompt.
+- **The description** is the roster's `description`, on one line and
+  JSON-quoted. Claude Code picks a subagent by its description, so every
+  persona but the team's `default_persona` starts with "Use only when the
+  Operator or a task names <Name>.": no persona is handed work just
+  because its description matched.
+- **`memory: project`** loads the persona's notebook when it runs as a
+  subagent.
+- **A name is one word** of letters, digits, `-` and `_`. `init` refuses a
+  persona name with a space, since it names the agent file and notebook
+  folder.
+
+**A new persona** (`init --persona <Name>`) gets an agent file from a
+short template (the charter, the knowledge base, its notebook) plus the
+`--traits` block when given, a roster row, and no `prompt.md`.
+
+**`init --refresh`** reads the roster in `configs/personas.yaml` (PyYAML
+needed) and, for each persona with `personas/<Name>/prompt.md` and no agent
+file, writes one whose body is that prompt. It drops the tiger-memory
+"Session-start gate" paragraph only where it reads exactly as a release
+shipped it; a prompt that words the briefing its own way is copied as it
+is, with a note to edit it. One note line each, and nothing written, for a
+persona with no prompt to start from and for a name that is not one word.
+A persona on another vendor (`vendor: chatgpt`) still gets its file, with
+a note: Claude Code reads the agent file, and the other vendor is reached
+with `tigerharness ask codex`. The `prompt.md` stays until you delete it.
+
+**`autoMemoryDirectory`.** `init` and `init --refresh` add
+`"autoMemoryDirectory": "<absolute team path>/.claude/agent-memory/<default_persona>"`
+to `.claude/settings.local.json`, which is machine-local and gitignored
+(the path is absolute). The file is merged, never clobbered: its other
+keys stay, and it is replaced atomically with its permissions kept. It is
+left exactly as it is, with a note, when it already names another folder,
+cannot be read or parsed, is a symlink, or changes while being merged
+(Claude Code saves permission answers there). Moving the team folder or
+changing `default_persona` therefore needs a hand edit; the note says so.
+
+**`tigerharness dismiss`** of a persona also removes its agent file and
+its notebooks (`.claude/agent-memory/<Name>/`, and
+`.claude/agent-memory-local/<Name>/` for `memory: local`), and lists them
+in the `--dry-run` plan. It refuses the whole plan when one of them is a
+symlink or leads outside the team.
 
 ## The notebook
 

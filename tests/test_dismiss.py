@@ -587,6 +587,115 @@ class TestBuildPersonaPlan:
         assert not mem_in_removals
 
 
+class TestPersonaPlanNative:
+    """ADR 0014: a persona is its agent file and notebook. Dismissing one
+    removes ``.claude/agents/<N>.md`` and ``.claude/agent-memory/<N>/``
+    (and a ``memory: local`` notebook), lists them in the dry-run, and
+    refuses any of them that is a symlink or leads outside the team."""
+
+    def _native(self, team_dir: Path, name: str) -> None:
+        agents = team_dir / ".claude" / "agents"
+        agents.mkdir(parents=True, exist_ok=True)
+        (agents / f"{name}.md").write_text(f"---\nname: {name}\n---\n")
+        for folder in ("agent-memory", "agent-memory-local"):
+            notebook = team_dir / ".claude" / folder / name
+            notebook.mkdir(parents=True)
+            (notebook / "MEMORY.md").write_text("# notes\n")
+
+    def test_native_persona_files_are_planned_and_previewed(
+        self, tmp_path: Path,
+    ) -> None:
+        team_dir = _make_team(tmp_path, "shohoku", ["ayako", "sakuragi"])
+        self._native(team_dir, "sakuragi")
+        plan = build_persona_plan(
+            team="shohoku", persona="sakuragi", teams_root=tmp_path)
+        rm = [r.path for r in plan.removals]
+        assert rm == [
+            team_dir / ".claude" / "agents" / "sakuragi.md",
+            team_dir / ".claude" / "agent-memory" / "sakuragi",
+            team_dir / ".claude" / "agent-memory-local" / "sakuragi",
+            team_dir / "personas" / "sakuragi",
+            team_dir / "memories" / "sakuragi",
+        ]
+        preview = render_preview(plan, teams_root=tmp_path)
+        assert "shohoku/.claude/agents/sakuragi.md" in preview
+        assert "shohoku/.claude/agent-memory/sakuragi" in preview
+        assert "persona notebook" in preview
+
+    def test_a_native_only_persona_is_dismissed(self, tmp_path: Path) -> None:
+        """No prompt.md, no tiger-memory store: only the native files."""
+        team_dir = _make_team(tmp_path, "shohoku", ["ayako"])
+        self._native(team_dir, "haruko")
+        (team_dir / "configs" / "personas.yaml").write_text(
+            (team_dir / "configs" / "personas.yaml").read_text()
+            + "  - name: haruko\n")
+        plan = build_persona_plan(
+            team="shohoku", persona="haruko", teams_root=tmp_path)
+        assert [r.path.name for r in plan.removals] == [
+            "haruko.md", "haruko", "haruko"]
+        assert execute_plan(plan, out=lambda s: None) == 0
+        assert not (team_dir / ".claude" / "agents" / "haruko.md").exists()
+        assert not (team_dir / ".claude" / "agent-memory" / "haruko").exists()
+        assert "haruko" not in (
+            team_dir / "configs" / "personas.yaml").read_text()
+        assert (team_dir / "personas" / "ayako" / "prompt.md").exists()
+
+    def test_last_native_persona_is_refused(self, tmp_path: Path) -> None:
+        team_dir = _make_team(tmp_path, "shohoku", [])
+        self._native(team_dir, "ayako")
+        with pytest.raises(ValueError, match="only persona"):
+            build_persona_plan(
+                team="shohoku", persona="ayako", teams_root=tmp_path)
+
+    def test_notebook_linked_outside_the_team_is_refused(
+        self, tmp_path: Path,
+    ) -> None:
+        team_dir = _make_team(tmp_path, "shohoku", ["ayako", "sakuragi"])
+        outside = tmp_path / "elsewhere"
+        outside.mkdir()
+        (outside / "MEMORY.md").write_text("not the team's\n")
+        link = team_dir / ".claude" / "agent-memory" / "sakuragi"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(outside, target_is_directory=True)
+        with pytest.raises(ValueError, match="outside team 'shohoku'"):
+            build_persona_plan(
+                team="shohoku", persona="sakuragi", teams_root=tmp_path)
+        assert (outside / "MEMORY.md").exists()
+
+    def test_notebook_folder_linked_away_is_refused(
+        self, tmp_path: Path,
+    ) -> None:
+        """A parent folder that leads out (agent-memory itself linked to a
+        shared drive) is outside too, though the last part is no link."""
+        team_dir = _make_team(tmp_path, "shohoku", ["ayako", "sakuragi"])
+        shared = tmp_path / "shared"
+        (shared / "sakuragi").mkdir(parents=True)
+        (team_dir / ".claude").mkdir()
+        (team_dir / ".claude" / "agent-memory").symlink_to(
+            shared, target_is_directory=True)
+        with pytest.raises(ValueError, match="leads outside"):
+            build_persona_plan(
+                team="shohoku", persona="sakuragi", teams_root=tmp_path)
+
+    def test_agent_file_symlink_is_refused_even_inside(
+        self, tmp_path: Path,
+    ) -> None:
+        team_dir = _make_team(tmp_path, "shohoku", ["ayako", "sakuragi"])
+        agents = team_dir / ".claude" / "agents"
+        agents.mkdir(parents=True)
+        (agents / "sakuragi.md").symlink_to(
+            team_dir / "personas" / "sakuragi" / "prompt.md")
+        with pytest.raises(ValueError, match="is a symlink"):
+            build_persona_plan(
+                team="shohoku", persona="sakuragi", teams_root=tmp_path)
+
+    def test_not_found_names_both_files(self, tmp_path: Path) -> None:
+        _make_team(tmp_path, "shohoku", ["ayako"])
+        with pytest.raises(ValueError, match=r"agents/ghost\.md or "):
+            build_persona_plan(
+                team="shohoku", persona="ghost", teams_root=tmp_path)
+
+
 # ---------------------------------------------------------------------------
 # render_preview
 # ---------------------------------------------------------------------------

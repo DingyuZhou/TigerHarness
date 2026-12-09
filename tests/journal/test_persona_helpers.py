@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from tigerharness.journal.scaffold import validate_personas
 
 #: The personas every fixture team starts with.
@@ -101,10 +103,12 @@ class TestPersonaAliases:
         # persona check then catches it.
         assert canonicalize_persona(team, "NotAPersona") == "NotAPersona"
 
-    def test_persona_prompt_path_uses_canonical(self, tmp_path):
-        from tigerharness.journal.scaffold import _persona_prompt_path
+    def test_persona_file_takes_the_name_literally(self, tmp_path):
+        """``persona_file`` does not resolve aliases (``validate_personas``
+        does, before calling it), so a caller holding a real file name,
+        such as dismiss, gets exactly that persona."""
+        from tigerharness.journal.scaffold import persona_file
         team = _make_team(tmp_path)
-        # Add Kogure with alias Mumu, with a prompt.md under Kogure/.
         (team / "configs" / "personas.yaml").write_text(
             "personas:\n"
             "  - name: Kogure\n"
@@ -112,10 +116,9 @@ class TestPersonaAliases:
         )
         (team / "personas" / "Kogure").mkdir(parents=True)
         (team / "personas" / "Kogure" / "prompt.md").write_text("hi\n")
-        # Lookup by alias finds Kogure's prompt.md.
-        path = _persona_prompt_path(team, "Mumu")
-        assert path == team / "personas" / "Kogure" / "prompt.md"
-        assert path.is_file()
+        assert persona_file(team, "Mumu") is None
+        assert persona_file(team, "Kogure") == (
+            team / "personas" / "Kogure" / "prompt.md")
 
     def test_validate_personas_resolves_alias_before_check(self, tmp_path):
         from tigerharness.journal.scaffold import validate_personas
@@ -333,7 +336,60 @@ class TestResolveDefaultPersona:
         assert resolve_default_persona(team) is None
 
 
+class TestPersonaFile:
+    """``persona_file``: the agent file first (ADR 0014), then the
+    prompt.md of an older team."""
+
+    def test_agent_file_wins_over_prompt(self, tmp_path):
+        from tigerharness.journal.scaffold import persona_file
+        team = _make_team(tmp_path)
+        agent = team / ".claude" / "agents" / "Ayako.md"
+        agent.parent.mkdir(parents=True)
+        agent.write_text("---\nname: Ayako\n---\n")
+        assert persona_file(team, "Ayako") == agent
+        assert persona_file(team, "Anzai") == (
+            team / "personas" / "Anzai" / "prompt.md")
+        assert persona_file(team, "Nobody") is None
+
+    def test_agent_file_alone(self, tmp_path):
+        from tigerharness.journal.scaffold import persona_file
+        team = tmp_path / "t"
+        agent = team / ".claude" / "agents" / "Haruko.md"
+        agent.parent.mkdir(parents=True)
+        agent.write_text("x")
+        assert persona_file(team, "Haruko") == agent
+
+    def test_spaced_name_has_only_a_prompt(self, tmp_path):
+        """An older team may have a spaced persona folder; an agent's name
+        is one word, so no agent file is looked for."""
+        from tigerharness.journal.scaffold import persona_file
+        team = tmp_path / "t"
+        (team / ".claude" / "agents").mkdir(parents=True)
+        (team / ".claude" / "agents" / "Chuan Ying.md").write_text("x")
+        assert persona_file(team, "Chuan Ying") is None
+        (team / "personas" / "Chuan Ying").mkdir(parents=True)
+        (team / "personas" / "Chuan Ying" / "prompt.md").write_text("x")
+        assert persona_file(team, "Chuan Ying") == (
+            team / "personas" / "Chuan Ying" / "prompt.md")
+
+    @pytest.mark.parametrize("name", [
+        "", "..", "../Ayako", "a/b", ".claude", "-x", "two  spaces"])
+    def test_a_name_that_is_not_a_file_name_has_none(self, tmp_path, name):
+        from tigerharness.journal.scaffold import persona_file
+        team = _make_team(tmp_path)
+        assert persona_file(team, name) is None
+
+
 class TestValidatePersonas:
+    def test_agent_file_counts(self, tmp_path):
+        team = _make_team(tmp_path)
+        (team / "personas" / "Akagi" / "prompt.md").unlink()
+        (team / ".claude" / "agents").mkdir(parents=True)
+        (team / ".claude" / "agents" / "Akagi.md").write_text("x")
+        assert validate_personas(team, set(_PERSONAS)) == []
+        (team / ".claude" / "agents" / "Akagi.md").write_text("")
+        assert validate_personas(team, set(_PERSONAS)) == ["Akagi"]
+
     def test_all_present(self, tmp_path):
         team = _make_team(tmp_path)
         assert validate_personas(team, set(_PERSONAS)) == []

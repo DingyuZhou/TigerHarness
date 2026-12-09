@@ -146,19 +146,19 @@ def _cmd_new_task(args: argparse.Namespace, paths: JournalPaths) -> int:
     # fallback -- a yaml typo there silently affects every subsequent
     # scaffold and is hard to spot. An explicit `--persona Typo`
     # passes through unchanged (Phase 1 behaviour preserved): the
-    # operator sees the late "no prompt.md" error from the task-
-    # runner, which they typed seconds ago and can immediately
-    # correct. Symmetric default-only validation keeps the safety net
-    # without changing the stable CLI surface.
+    # operator sees the drive fail to find the persona, which they
+    # typed seconds ago and can immediately correct. Symmetric
+    # default-only validation keeps the safety net without changing
+    # the stable CLI surface.
     if team_root is not None and persona_came_from_default:
         missing = validate_personas(team_root, {persona})
         if missing:
             print(
                 f"error: default_persona {persona!r} (from "
                 f"{team_root / 'configs' / 'personas.yaml'}) has no "
-                f"prompt.md under "
-                f"{team_root / 'personas' / persona}/. Fix the typo "
-                "in personas.yaml's default_persona, or add the "
+                f"agent file at "
+                f"{team_root / '.claude' / 'agents' / persona}.md. Fix "
+                "the typo in personas.yaml's default_persona, or add the "
                 "persona via `tigerharness init --persona <name>`.",
                 file=sys.stderr,
             )

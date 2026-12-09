@@ -395,6 +395,34 @@ class TestCmdNew:
         # Error message points specifically at the yaml file the
         # operator needs to fix.
         assert "personas.yaml" in err
+        assert str(team / ".claude" / "agents" / "Mistui.md") in err
+
+    def test_task_mode_default_persona_with_only_an_agent_file(
+        self, tmp_path, journal_dir, capsys, monkeypatch,
+    ):
+        """ADR 0014: a native persona is its agent file and has no
+        prompt.md; it is a valid default_persona."""
+        team = tmp_path / "teams" / "Tigers"
+        (team / "configs").mkdir(parents=True)
+        (team / "configs" / "personas.yaml").write_text(
+            "default_persona: Scout\n"
+            "personas:\n  - name: Scout\n"
+        )
+        (team / ".claude" / "agents").mkdir(parents=True)
+        (team / ".claude" / "agents" / "Scout.md").write_text(
+            "---\nname: Scout\n---\n\nYou are Scout.\n")
+        monkeypatch.chdir(team)
+        prd = tmp_path / "b.md"
+        prd.write_text("# T\nb\n")
+        rc = main([
+            "--journal-dir", str(journal_dir),
+            "new", "--prd", str(prd),
+        ])
+        assert rc == 0, capsys.readouterr().err
+        paths = JournalPaths(root=journal_dir)
+        tid = paths.list_active_ids()[0]
+        s = Status.from_json(paths.status_json(tid).read_text())
+        assert s.persona == "Scout"
 
     def test_task_mode_no_persona_and_no_default_still_errors(
         self, tmp_path, journal_dir, capsys, monkeypatch,

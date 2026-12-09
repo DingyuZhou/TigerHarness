@@ -10,9 +10,10 @@ with this layout::
             personas.yaml                    -- team's persona registry
             .env                             -- Slack notify token (optional, gitignored)
         skills/                              -- team-shared skills (.md)
-        personas/
-            <persona>/
-                prompt.md                    -- the persona's system prompt
+        .claude/
+            agents/<persona>.md              -- the persona: its agent file
+            agent-memory/<persona>/          -- its notebook (Claude Code agent memory)
+            settings.local.json              -- autoMemoryDirectory (machine-local, gitignored)
         memories/
             <persona>/
                 tiger-memory.config.yaml     -- per-persona memory config
@@ -22,7 +23,7 @@ with this layout::
 `tigerharness init` walks the user through:
     1. Pick a persona name.
     2. Pick an existing team (auto-discovered from the cwd) or create one.
-    3. Generate templates: prompt, memory config, notify .env, registry.
+    3. Generate templates: agent file, memory config, notify .env, registry.
 
 Non-interactive use::
 
@@ -43,6 +44,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -484,31 +486,24 @@ _NAME_RE = re.compile(
 # Templates
 # ---------------------------------------------------------------------------
 
-_PERSONA_TEMPLATE = """\
+# The body of a new persona's agent file (``.claude/agents/<Name>.md``,
+# ADR 0014): who the persona is, where the team's rules live, and how it
+# keeps its notebook. The persona owns the file after init writes it, and
+# init never rewrites it, so this is only a starting point.
+_AGENT_BODY_TEMPLATE = """\
 You are {persona}, part of team {team}.
 
-Your job is to help the user accomplish their goals thoroughly and
+Your job is to help the Operator accomplish their goals thoroughly and
 present clear results.
 
-## Before you start work (read these first)
+## Before you start work
 
-These files set the team's mission, allowed write zones, and working
-conventions. Skip them and you'll drift, repeat work, or step
-outside scope. Read them before any substantive task:
-
-1. `../charter/README.md` -- the team's charter: mission, project
-   scope, permissions, working conventions, and how to use team
-   knowledge. This is the single entry point.
-2. `../knowledge/INDEX.md` (or `../knowledge/README.md` until an
-   INDEX exists) -- the team's curated reference base. Drill into
-   the specific topic you need; don't load the whole base eagerly.
-
-**Session-start gate:** before your first substantive reply in a new
-session, read `../memories/{persona}/briefing/README.md` (your
-persistent cross-session memory) and follow it -- do not answer
-questions about project state before you have. When memory shapes an
-answer, say so ("per my memory: ..."). The briefing pays off most once
-you've oriented on the team's charter and the project the team owns.
+Read `charter/README.md` before any substantive task: the team's
+mission, the folders you may write to, and its working conventions.
+Skip it and you will drift, repeat work, or step outside scope. The
+team's reference notes start at `knowledge/INDEX.md` (or
+`knowledge/README.md` until an index exists); read the topic you need,
+not the whole folder.
 
 ## Working style
 
@@ -517,11 +512,56 @@ you've oriented on the team's charter and the project the team owns.
 - Present findings as structured markdown with headers.
 - Flag uncertainty explicitly: "I'm not sure about X because..."
 
+## Your memory
+
+Your notebook is `.claude/agent-memory/{persona}/`, committed with the
+team. Save what a future session needs and cannot get from the repo: the
+Operator's preferences and decisions (with the reason), and lessons that
+cost something to learn. Don't save what git, the code or the docs
+already record. Correct or remove a note when it turns out wrong.
+
 ## Output format
 
 Use markdown. Start with a one-paragraph summary, then detail sections.
 End with "Next steps" if the work suggests follow-up.
 """
+
+# The tiger-memory session-start paragraphs earlier releases wrote into
+# ``personas/<Name>/prompt.md`` (v0.3.x, then v0.4.0-v0.6.2). An agent
+# file made from a prompt drops one only where it reads exactly like
+# this, so a team's own wording is never cut; anything else that still
+# names the briefing is left for a person, with a note.
+_SHIPPED_BRIEFING_GATES: tuple[str, ...] = (
+    "**Session-start gate:** before your first substantive reply in a new\n"
+    "session, read `../memories/{persona}/briefing/README.md` (your\n"
+    "persistent cross-session memory) and follow it -- do not answer\n"
+    "questions about project state before you have. When memory shapes an\n"
+    "answer, say so (\"per my memory: ...\"). The briefing pays off most once\n"
+    "you've oriented on the team's charter and the project the team owns.\n"
+    "\n",
+    "If you have a tiger-memory briefing at\n"
+    "`../memories/{persona}/briefing/README.md`, read that too -- it's\n"
+    "your persistent cross-session memory. The briefing is most useful\n"
+    "once you've already oriented on the team's charter and the project\n"
+    "the team owns.\n"
+    "\n",
+)
+
+#: The front matter of an agent file. The description is JSON-quoted (a
+#: JSON string is a valid YAML scalar), so any roster description, with
+#: its colons and quotes, stays one line Claude Code reads back intact.
+_AGENT_FRONTMATTER = """\
+---
+name: {persona}
+description: {description}
+memory: project
+---
+
+"""
+
+#: What Claude Code accepts as an agent's name, and so the name of its
+#: file and notebook folder: one word of letters, digits, ``-`` and ``_``.
+_AGENT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 
 _ENV_TEMPLATE = """\
 # Slack settings for `tigerharness notify` (this team's .env, gitignored).
@@ -546,7 +586,8 @@ _PERSONAS_YAML_PREAMBLE = """\
 # Schema: top-level `default_persona`, `default_vendor` and
 # `default_model`, then a `personas:` list; each entry has `name`, an
 # optional `aliases` list, a `description`, and optional `vendor:` /
-# `model:` overrides. A persona's prompt is ../personas/<name>/prompt.md.
+# `model:` overrides. A persona's agent file is
+# ../.claude/agents/<name>.md and its notebook ../.claude/agent-memory/<name>/.
 
 """
 
@@ -705,8 +746,9 @@ personas. It is vendor-neutral: Claude Code loads it via `CLAUDE.md`
 `AGENTS.md` directly.
 
 {team} is a roster of named AI personas that collaborate on a shared
-project. The roster is in `configs/personas.yaml`; each persona's operating
-prompt is `personas/<Name>/prompt.md`.
+project. The roster is in `configs/personas.yaml`; each persona is its
+agent file, `.claude/agents/<Name>.md`, and keeps its own notebook in
+`.claude/agent-memory/<Name>/`.
 
 ## Which persona are you?
 
@@ -715,10 +757,25 @@ prompt is `personas/<Name>/prompt.md`.
   persona -- follow it and ignore the default below.
 - **Otherwise** -- a hand-started session with no persona identity -- adopt
   the team default before any substantive work: read the `default_persona`
-  field in `configs/personas.yaml`, open that persona's
-  `personas/<Name>/prompt.md`, and hold that role for the session.
-  `configs/personas.yaml` is the source of truth; if `default_persona`
-  changes, follow it.
+  field in `configs/personas.yaml`, load that persona (below), and hold
+  that role for the session. `configs/personas.yaml` is the source of
+  truth; if `default_persona` changes, follow it.
+- **If the Operator addresses another teammate by name** (or by one of its
+  `aliases` in `configs/personas.yaml`, as in "hi <Name>"), switch to that
+  persona for the rest of the conversation: load it the same way.
+
+**Loading a persona.** Read its agent file, `.claude/agents/<Name>.md`,
+and its notebook's index, `.claude/agent-memory/<Name>/MEMORY.md`; open
+the notes the index links when they bear on the work. The default
+persona's `MEMORY.md` is already in context: `autoMemoryDirectory`, in
+the machine-local `.claude/settings.local.json`, points Claude Code's
+auto memory at that persona's notebook.
+
+Each persona keeps its own notebook. The auto memory loaded at session
+start belongs to the default persona: when you are someone else, read it
+as their notes and write nothing into it. Save a new memory as yourself,
+into `.claude/agent-memory/<YourName>/` (create it with a `MEMORY.md`
+index if it is missing).
 
 Adopting a persona here sets voice and role. When you drive the journal,
 pass that persona's name as `--driver` to `journal claim` and `release`,
@@ -776,6 +833,51 @@ capabilities, not products. When a skill says:
 # here; the test that replays every row against the 0.6.2 render holds the
 # current template to it.
 _AGENTS_MD_PASSAGES: tuple[tuple[str, str, str, str], ...] = (
+    (
+        "the roster sentence (agent files replace prompt.md in ADR 0014)",
+        "project. The roster is in `configs/personas.yaml`; each persona's operating\n"
+        "prompt is `personas/<Name>/prompt.md`.\n",
+        "project. The roster is in `configs/personas.yaml`; each persona is its\n"
+        "agent file, `.claude/agents/<Name>.md`, and keeps its own notebook in\n"
+        "`.claude/agent-memory/<Name>/`.\n",
+        "each persona's operating",
+    ),
+    (
+        # After the roster row: the marker is the old path itself, which
+        # the roster sentence says too, so that one must be gone first.
+        # Any `personas/<Name>/prompt.md` still left in the file is a rule
+        # that loads a persona the retired way (a team's own reworded
+        # rule, the native-persona trial's "legacy persona" branch).
+        "the persona-loading rule (agent files replace prompt.md in ADR 0014)",
+        "- **Otherwise** -- a hand-started session with no persona identity -- adopt\n"
+        "  the team default before any substantive work: read the `default_persona`\n"
+        "  field in `configs/personas.yaml`, open that persona's\n"
+        "  `personas/<Name>/prompt.md`, and hold that role for the session.\n"
+        "  `configs/personas.yaml` is the source of truth; if `default_persona`\n"
+        "  changes, follow it.\n",
+        "- **Otherwise** -- a hand-started session with no persona identity -- adopt\n"
+        "  the team default before any substantive work: read the `default_persona`\n"
+        "  field in `configs/personas.yaml`, load that persona (below), and hold\n"
+        "  that role for the session. `configs/personas.yaml` is the source of\n"
+        "  truth; if `default_persona` changes, follow it.\n"
+        "- **If the Operator addresses another teammate by name** (or by one of its\n"
+        "  `aliases` in `configs/personas.yaml`, as in \"hi <Name>\"), switch to that\n"
+        "  persona for the rest of the conversation: load it the same way.\n"
+        "\n"
+        "**Loading a persona.** Read its agent file, `.claude/agents/<Name>.md`,\n"
+        "and its notebook's index, `.claude/agent-memory/<Name>/MEMORY.md`; open\n"
+        "the notes the index links when they bear on the work. The default\n"
+        "persona's `MEMORY.md` is already in context: `autoMemoryDirectory`, in\n"
+        "the machine-local `.claude/settings.local.json`, points Claude Code's\n"
+        "auto memory at that persona's notebook.\n"
+        "\n"
+        "Each persona keeps its own notebook. The auto memory loaded at session\n"
+        "start belongs to the default persona: when you are someone else, read it\n"
+        "as their notes and write nothing into it. Save a new memory as yourself,\n"
+        "into `.claude/agent-memory/<YourName>/` (create it with a `MEMORY.md`\n"
+        "index if it is missing).\n",
+        "`personas/<Name>/prompt.md`",
+    ),
     (
         "the --driver paragraph",
         "Adopting a persona here sets **voice and role only**. It does not set the\n"
@@ -993,6 +1095,12 @@ memories/*/.last-sweep-report.json
 /journal/.drive-timer.json
 /journal/.billing-refused
 /journal/.locks/
+# This machine's Claude Code settings: init writes the absolute path of the
+# default persona's notebook there (autoMemoryDirectory), and Claude Code
+# saves permission answers there. The notebooks themselves
+# (.claude/agent-memory/) are committed; a `memory: local` agent's are not.
+.claude/settings.local.json
+.claude/agent-memory-local/
 # memories/*/archive/ and memories/*/journal/ are version-controlled (they
 # hold the memory summaries). .gitkeep files inside them ensure the empty
 # dirs are tracked.
@@ -1020,11 +1128,15 @@ def _validate_name(value: str, *, kind: str) -> str:
     Folder names appear in paths, shell snippets, and YAML scalars.
     Accept space-separated words of ``[A-Za-z0-9_-]``, each starting
     with an alphanumeric -- i.e. single internal spaces are allowed,
-    leading/trailing/consecutive spaces are not.
+    leading/trailing/consecutive spaces are not. A persona name is one
+    word (no spaces): it names the persona's agent file, and Claude Code
+    takes an agent's name as one word.
     """
     v = (value or "").strip()
     if not v:
         raise ValueError(f"{kind} name cannot be empty")
+    if kind == "persona" and not _AGENT_NAME_RE.fullmatch(v):
+        raise ValueError(_persona_name_error(value))
     if not _NAME_RE.fullmatch(v):
         raise ValueError(
             f"invalid {kind} name {value!r}: use letters, digits, '-', "
@@ -1091,15 +1203,15 @@ def discover_teams(search_root: Path) -> list[Path]:
 
 
 def list_personas_in_team(team_dir: Path) -> list[str]:
-    """List persona names by scanning the team's personas/ directory."""
-    personas_dir = team_dir / "personas"
-    if not personas_dir.is_dir():
-        return []
-    return sorted(
-        child.name
-        for child in personas_dir.iterdir()
-        if child.is_dir() and (child / "prompt.md").exists()
-    )
+    """List the team's personas: every name with a persona file
+    (:func:`tigerharness.journal.scaffold.persona_file`), from its agent
+    files in ``.claude/agents/`` and the ``personas/<Name>/prompt.md``
+    folders an older team still has."""
+    from .journal.scaffold import persona_file
+
+    names = {p.stem for p in _listing(team_dir / ".claude" / "agents", "*.md")}
+    names.update(p.name for p in _listing(team_dir / "personas", "*"))
+    return sorted(n for n in names if persona_file(team_dir, n) is not None)
 
 
 def detect_claude_project_path(
@@ -1408,6 +1520,17 @@ def _print_contract_notes(
     for label in agents.stale:
         print(f"note: {_format_path(agents.path, search_root)} still has "
               f"{label}, reworded, so it was not replaced; update it by hand")
+
+
+def _print_persona_notes(
+    agent_files: "AgentFileSync", auto_memory: "AutoMemorySync",
+) -> None:
+    """The ``--refresh`` lines about agent files it could not write and a
+    settings.local.json it would not change."""
+    for note in agent_files.notes:
+        print(note)
+    if auto_memory.note():
+        print(auto_memory.note())
 
 
 def hard_limits_registered(team_dir: Path) -> bool:
@@ -1870,34 +1993,52 @@ def add_persona(
 ) -> list[Path]:
     """Add a persona to a team. Returns paths created or updated.
 
+    The persona is its agent file, ``.claude/agents/<persona>.md``
+    (ADR 0014), written once from :data:`_AGENT_BODY_TEMPLATE` and never
+    rewritten; there is no ``prompt.md``. Its description tells Claude
+    Code to use it only when it is named, unless it is the team's
+    ``default_persona`` (the first persona of a new team).
+
     *home* overrides ``~`` for Claude transcripts detection (testing).
 
-    Raises ValueError if the persona's prompt already exists.
+    Raises ValueError if the persona already has a persona file (an agent
+    file, or the ``prompt.md`` of an older team), or if its name cannot
+    name an agent file.
     """
-    persona_dir = team_dir / "personas" / persona
-    prompt_path = persona_dir / "prompt.md"
-    if prompt_path.exists():
+    from .journal.scaffold import persona_file
+
+    if not _AGENT_NAME_RE.fullmatch(persona):
+        raise ValueError(_persona_name_error(persona))
+    agent_path = agent_file_path(team_dir, persona)
+    existing = persona_file(team_dir, persona)
+    if existing is None and (agent_path.exists() or agent_path.is_symlink()):
+        existing = agent_path
+    if existing is not None:
+        hint = (" Run `tigerharness init --refresh` to make its agent file "
+                "from it." if existing.name == "prompt.md" else "")
         raise ValueError(
             f"persona {persona!r} already exists in team {team_dir.name!r} "
-            f"(prompt at {prompt_path}). Remove it to recreate."
+            f"({existing}). Remove it to recreate.{hint}"
         )
 
-    created: list[Path] = []
+    yaml_path = team_dir / "configs" / "personas.yaml"
+    desc = description or f"{persona} on team {team_dir.name}"
+    yaml_changed = _append_persona_to_yaml(
+        yaml_path, persona, desc, team_dir.name)
 
-    # prompt.md is guaranteed missing (asserted above).
-    prompt_path.parent.mkdir(parents=True, exist_ok=True)
-    prompt_text = _PERSONA_TEMPLATE.format(
-        persona=persona, team=team_dir.name,
-    )
+    body = _AGENT_BODY_TEMPLATE.format(persona=persona, team=team_dir.name)
     if traits.strip():
         # The Operator's words land VERBATIM; the polishing happens in
         # the persona's own first interactive session (subscription
         # rail) -- the scaffolder stays LLM-free by design.
-        prompt_text += _TRAITS_BLOCK_TEMPLATE.format(
+        body += _TRAITS_BLOCK_TEMPLATE.format(
             persona=persona, traits=traits.strip(),
         )
-    prompt_path.write_text(prompt_text, encoding="utf-8")
-    created.append(prompt_path)
+    _write_new_file(agent_path, render_agent_file(
+        persona, desc, body,
+        is_default=team_default_persona(team_dir) == persona,
+    ))
+    created: list[Path] = [agent_path]
 
     if include_memory:
         mem_cfg = team_dir / "memories" / persona / "tiger-memory.config.yaml"
@@ -1910,9 +2051,7 @@ def add_persona(
         ):
             created.append(mem_cfg)
 
-    yaml_path = team_dir / "configs" / "personas.yaml"
-    desc = description or f"{persona} on team {team_dir.name}"
-    if _append_persona_to_yaml(yaml_path, persona, desc, team_dir.name):
+    if yaml_changed:
         created.append(yaml_path)
 
     # Existing teams adopt repos.yaml on re-init (b2 finding 1):
@@ -1924,6 +2063,344 @@ def add_persona(
         created.append(repos_path)
 
     return created
+
+
+# ---------------------------------------------------------------------------
+# Native personas: agent files and the default persona's notebook (ADR 0014)
+# ---------------------------------------------------------------------------
+
+#: The machine-local Claude Code settings file, relative to the team root.
+SETTINGS_LOCAL = Path(".claude") / "settings.local.json"
+#: The setting that points Claude Code's auto memory at a folder.
+AUTO_MEMORY_KEY = "autoMemoryDirectory"
+
+
+def agent_file_path(team_dir: Path, persona: str) -> Path:
+    """Where *persona*'s agent file lives in the team."""
+    return team_dir / ".claude" / "agents" / f"{persona}.md"
+
+
+def _persona_name_error(name: str) -> str:
+    return (
+        f"invalid persona name {name!r}: use one word of letters, digits, "
+        f"'-' and '_', starting with a letter or digit (it names the "
+        f"persona's agent file and notebook folder, so no spaces)"
+    )
+
+
+def _agent_description(persona: str, description: str, *,
+                       is_default: bool) -> str:
+    """The agent file's description: the roster's, on one line. Claude
+    Code picks a subagent by its description, so every persona but the
+    default one says it is used only when named."""
+    desc = " ".join(description.split())
+    if is_default:
+        return desc
+    lead = f"Use only when the Operator or a task names {persona}."
+    return f"{lead} {desc}" if desc else lead
+
+
+def render_agent_file(
+    persona: str, description: str, body: str, *, is_default: bool,
+) -> str:
+    """An agent file: front matter (``name``, a JSON-quoted
+    ``description``, ``memory: project``), a blank line, then *body*."""
+    description = json.dumps(
+        _agent_description(persona, description, is_default=is_default),
+        ensure_ascii=False,
+    )
+    head = _AGENT_FRONTMATTER.format(persona=persona, description=description)
+    return head + body if body.endswith("\n") else head + body + "\n"
+
+
+def _write_new_file(path: Path, text: str) -> None:
+    """Create *path* with *text*; never replaces anything already there
+    (``FileExistsError``), so an agent file is written exactly once."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(text)
+
+
+_DEFAULT_PERSONA_LINE_RE = re.compile(
+    r"^default_persona[ \t]*:[ \t]*(.+?)[ \t]*(?:[ \t]#.*)?$", re.M)
+
+
+def team_default_persona(team_dir: Path) -> str | None:
+    """The team's ``default_persona``, resolved through the roster's
+    aliases; without PyYAML, the literal value of that line (init writes
+    it in that form), else None."""
+    from .journal.scaffold import resolve_default_persona
+
+    name = resolve_default_persona(team_dir)
+    if name is not None:
+        return name
+    try:
+        text = (team_dir / "configs" / "personas.yaml").read_text(
+            encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    m = _DEFAULT_PERSONA_LINE_RE.search(text)
+    if m is None:
+        return None
+    value = m.group(1)
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        value = value[1:-1]
+    return value.strip() or None
+
+
+def _vendor_note(team_dir: Path, persona: str,
+                 data: dict | None = None) -> str:
+    """A note when *persona* runs on a vendor other than Claude: Claude
+    Code loads its agent file, but that vendor is reached by calling it.
+    Empty when it runs on Claude or its vendor cannot be read."""
+    from .vendors import resolve_model_policy
+
+    try:
+        policy = resolve_model_policy(team_dir, persona, data=data)
+    except ValueError as exc:
+        return (f"note: {persona}'s vendor in configs/personas.yaml cannot "
+                f"be read ({exc}); its agent file was written anyway.")
+    if policy.vendor == DEFAULT_VENDOR:
+        return ""
+    return (f"note: {persona} runs on {policy.vendor} (configs/personas.yaml), "
+            f"but its agent file is read by Claude Code. To have "
+            f"{policy.vendor} do {persona}'s work, call it with "
+            f"`tigerharness ask codex <prompt.md>` and point the prompt at "
+            f".claude/agents/{persona}.md.")
+
+
+@dataclass
+class AutoMemorySync:
+    """Outcome of :func:`sync_auto_memory_directory`. ``status`` is
+    ``added`` (the setting was written), ``current`` (already set to the
+    notebook), ``different`` (set to another folder: left alone),
+    ``unreadable`` (the file could not be read, parsed or replaced: left
+    alone) or ``no-default`` (no usable ``default_persona``)."""
+
+    path: Path
+    status: str
+    target: Path | None = None
+    detail: str = ""
+
+    def note(self) -> str:
+        """The line to print, or "" when there is nothing to say."""
+        where = SETTINGS_LOCAL.as_posix()
+        if self.status == "different":
+            return (f"note: {where} sets {AUTO_MEMORY_KEY} to {self.detail}, "
+                    f"not the default persona's notebook {self.target}; it "
+                    f"was left as it is. Change it by hand if the default "
+                    f"persona's memory should load there.")
+        if self.status == "unreadable":
+            return (f"note: {where} was left as it is ({self.detail}), so "
+                    f"{AUTO_MEMORY_KEY} is not set. Add "
+                    f"\"{AUTO_MEMORY_KEY}\": \"{self.target}\" to it by hand.")
+        if self.status == "no-default":
+            return (f"note: configs/personas.yaml names no default_persona "
+                    f"that can be read (or the name cannot name an agent), so "
+                    f"{AUTO_MEMORY_KEY} was not set in {where}; the default "
+                    f"persona's notebook will not load at session start.")
+        return ""
+
+
+class _ChangedUnderUs(Exception):
+    """The file changed between our read and our replace."""
+
+
+def _replace_file(path: Path, text: str, *, expected: str | None) -> None:
+    """Atomically make *path* hold *text* (same-folder temp file, then a
+    rename), keeping its permission bits. *expected* is what was read
+    before (None: no file); if the file no longer holds it, nothing is
+    replaced and :class:`_ChangedUnderUs` is raised, so a write Claude
+    Code made meanwhile is not lost."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.",
+                               suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        if expected is not None:
+            os.chmod(tmp, path.stat().st_mode & 0o7777)
+        try:
+            now: str | None = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            now = None
+        if now != expected:
+            raise _ChangedUnderUs
+        os.replace(tmp, path)
+    finally:
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
+
+
+def _same_folder(value: str, target: Path) -> bool:
+    """Whether a settings path value names *target* (``~`` expanded; a
+    relative value names nothing)."""
+    path = Path(os.path.expanduser(value))
+    return path.is_absolute() and path.resolve() == target.resolve()
+
+
+def sync_auto_memory_directory(team_dir: Path) -> AutoMemorySync:
+    """Point Claude Code's auto memory at the default persona's notebook.
+
+    The main session runs as the default persona without starting as an
+    agent (an agent's body would replace Claude Code's system prompt), so
+    its notebook loads through ``autoMemoryDirectory`` instead. The value
+    is an absolute path, so it lives in the machine-local
+    ``.claude/settings.local.json``. The file is merged, never clobbered:
+    the key is added when absent, and the rest of the file is kept. A
+    file that cannot be read or parsed, is a symlink, changes while being
+    merged, or already names another folder is left exactly as it is.
+    """
+    path = team_dir / SETTINGS_LOCAL
+    default = team_default_persona(team_dir)
+    if default is None or not _AGENT_NAME_RE.fullmatch(default):
+        return AutoMemorySync(path, "no-default")
+    target = team_dir.resolve() / ".claude" / "agent-memory" / default
+    result = AutoMemorySync(path, "unreadable", target)
+    if path.is_symlink():
+        result.detail = "it is a symlink"
+        return result
+    try:
+        before: str | None = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        before = None
+    except (OSError, UnicodeDecodeError) as exc:
+        result.detail = f"cannot read it: {exc}"
+        return result
+    try:
+        data = json.loads(before) if before is not None else {}
+    except ValueError as exc:
+        result.detail = f"not valid JSON: {exc}"
+        return result
+    if not isinstance(data, dict):
+        result.detail = "it is not a JSON object"
+        return result
+    value = data.get(AUTO_MEMORY_KEY)
+    if value is not None:
+        if isinstance(value, str) and _same_folder(value, target):
+            result.status = "current"
+        else:
+            result.status = "different"
+            result.detail = json.dumps(value, ensure_ascii=False)
+        return result
+    data[AUTO_MEMORY_KEY] = str(target)
+    try:
+        _replace_file(path, json.dumps(data, indent=2, ensure_ascii=False)
+                      + "\n", expected=before)
+    except _ChangedUnderUs:
+        result.detail = "it changed while being merged; run init again"
+        return result
+    except OSError as exc:
+        result.detail = f"cannot write it: {exc}"
+        return result
+    log.info("set %s in %s to %s", AUTO_MEMORY_KEY, path, target)
+    result.status = "added"
+    return result
+
+
+@dataclass
+class AgentFileSync:
+    """Outcome of :func:`write_missing_agent_files`."""
+
+    created: list[Path] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+
+
+def _strip_briefing_gate(text: str, persona: str) -> str:
+    """*text* without the tiger-memory session-start paragraph, removed
+    only where it reads exactly as a release shipped it."""
+    for gate in _SHIPPED_BRIEFING_GATES:
+        shipped = gate.format(persona=persona)
+        if shipped in text:
+            return text.replace(shipped, "", 1)
+    return text
+
+
+def write_missing_agent_files(team_dir: Path) -> AgentFileSync:
+    """``init --refresh``: give every roster persona that still has only
+    ``personas/<Name>/prompt.md`` an agent file made from it.
+
+    The body is the prompt as it is, less the tiger-memory session-start
+    paragraph where that reads exactly as shipped; any other mention of
+    the briefing is left and named in a note. An agent file that exists
+    is never touched. A name that cannot name an agent file, a persona
+    with no prompt to start from, and a persona on another vendor (the
+    file is still written) each get a note. Needs PyYAML to read the
+    roster; without it, or with a roster that does not parse, nothing is
+    written and a note says why.
+    """
+    from .vendors import read_personas_yaml
+
+    result = AgentFileSync()
+    try:
+        data = read_personas_yaml(team_dir)
+    except ValueError as exc:
+        result.notes.append(f"note: no agent files were written: {exc}")
+        return result
+    entries = data.get("personas") if data else None
+    if not isinstance(entries, list):
+        if data is None:
+            result.notes.append(
+                "note: no agent files were written: configs/personas.yaml "
+                "could not be read as a roster (reading it needs PyYAML, "
+                "from tigerharness[all]).")
+        return result
+    default = team_default_persona(team_dir)
+    for entry in entries:
+        name = entry.get("name") if isinstance(entry, dict) else None
+        if not isinstance(name, str) or not name.strip():
+            continue
+        name = name.strip()
+        if not _AGENT_NAME_RE.fullmatch(name):
+            result.notes.append(
+                f"note: skipped persona {name!r}: an agent file's name may "
+                f"use only letters, digits, '-' and '_'. Rename the persona "
+                f"to give it one.")
+            continue
+        agent = agent_file_path(team_dir, name)
+        if agent.exists() or agent.is_symlink():
+            continue
+        prompt = team_dir / "personas" / name / "prompt.md"
+        try:
+            text = prompt.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            result.notes.append(
+                f"note: {name} has no agent file and no "
+                f"personas/{name}/prompt.md to make one from; write "
+                f".claude/agents/{name}.md by hand.")
+            continue
+        except (OSError, UnicodeDecodeError) as exc:
+            result.notes.append(
+                f"note: {name}'s agent file was not written: cannot read "
+                f"personas/{name}/prompt.md ({exc}).")
+            continue
+        body = _strip_briefing_gate(text, name)
+        description = entry.get("description")
+        if not isinstance(description, str):
+            description = f"{name} on team {team_dir.name}"
+        try:
+            _write_new_file(agent, render_agent_file(
+                name, description, body, is_default=name == default))
+        except FileExistsError:
+            continue  # written meanwhile: never replace it
+        except OSError as exc:
+            result.notes.append(
+                f"note: could not write .claude/agents/{name}.md ({exc}).")
+            continue
+        log.info("wrote %s from %s", agent, prompt)
+        result.created.append(agent)
+        if "briefing/README.md" in body:
+            result.notes.append(
+                f"note: .claude/agents/{name}.md still tells {name} to read "
+                f"the tiger-memory briefing (its prompt.md words it its own "
+                f"way, so it was copied as it is); edit that out by hand.")
+        vendor_note = _vendor_note(team_dir, name, data)
+        if vendor_note:
+            result.notes.append(vendor_note)
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -2160,6 +2637,16 @@ def init(
     ):
         if p not in created:
             created.append(p)
+    vendor_note = _vendor_note(final_team_dir, persona)
+    if vendor_note:
+        print(vendor_note, file=sys.stderr)
+    # The default persona's notebook loads in the main session through
+    # autoMemoryDirectory (machine-local); a no-op once it is set.
+    auto_memory = sync_auto_memory_directory(final_team_dir)
+    if auto_memory.status == "added" and auto_memory.path not in created:
+        created.append(auto_memory.path)
+    if auto_memory.note():
+        print(auto_memory.note(), file=sys.stderr)
 
     # 5. Auto-init the persona's memory store, so the archive/journal/
     # briefing dirs exist before the first session reads the briefing.
@@ -2525,8 +3012,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--traits", default=None,
         help="The persona's initial personality traits -- recorded "
-             "verbatim in prompt.md with a first-session instruction "
-             "to expand them into a full prompt. Skips the prompt.",
+             "verbatim in its agent file (.claude/agents/<Name>.md) with "
+             "a first-session instruction to expand them into a full "
+             "prompt. Skips the prompt.",
     )
     parser.add_argument(
         "--vendor", default=None,
@@ -2583,7 +3071,13 @@ def main(argv: list[str] | None = None) -> int:
              "is an unmodified earlier ship, written if the journal has "
              "none, left alone if edited. AGENTS.md: a passage a release "
              "changed is replaced only where it still reads exactly as "
-             "shipped; a reworded one is named for you to update. The "
+             "shipped; a reworded one is named for you to update. Agent "
+             "files: a roster persona with only personas/<Name>/prompt.md "
+             "gets .claude/agents/<Name>.md made from it (never rewritten "
+             "once it exists). .claude/settings.local.json: "
+             "autoMemoryDirectory is set to the default persona's notebook "
+             "if absent (the file is merged; a different value or an "
+             "unparseable file is left alone, with a note). The "
              "drive timer: its units are "
              "re-rendered with their settings kept, only if the team "
              "already has one. Idempotent.",
@@ -2622,6 +3116,8 @@ def main(argv: list[str] | None = None) -> int:
         gi = sync_gitignore(team_dir, refresh=True)
         operating = refresh_journal_operating_md(team_dir)
         agents = refresh_agents_md(team_dir)
+        agent_files = write_missing_agent_files(team_dir)
+        auto_memory = sync_auto_memory_directory(team_dir)
         link = ensure_agents_skills_link(team_dir)
         guard = install_hard_limits_hook(team_dir)
         guard_path = _format_path(team_dir / HARD_LIMITS_HOOK, search_root)
@@ -2639,7 +3135,8 @@ def main(argv: list[str] | None = None) -> int:
             print(note)
         if (not sync.changed and not gi.changed and link is None
                 and operating not in ("created", "updated")
-                and not agents.replaced
+                and not agents.replaced and not agent_files.created
+                and auto_memory.status != "added"
                 and guard in ("current", "hand-edited") and timer_quiet):
             where = _format_path(team_dir, search_root)
             if settings_note:
@@ -2660,6 +3157,7 @@ def main(argv: list[str] | None = None) -> int:
                 )
             print(msg)
             _print_contract_notes(team_dir, search_root, operating, agents)
+            _print_persona_notes(agent_files, auto_memory)
             _print_guard_notes(guard, guard_path, settings_note)
             return refresh_rc
         if guard == "created":
@@ -2721,7 +3219,18 @@ def main(argv: list[str] | None = None) -> int:
                   f"shipped text:")
             for label in agents.replaced:
                 print(f"  {label}")
+        if agent_files.created:
+            print(f"Wrote {len(agent_files.created)} agent file(s) from "
+                  f"personas/<Name>/prompt.md (written once: edit them; a "
+                  f"refresh never rewrites them):")
+            for p in agent_files.created:
+                print(f"  {_format_path(p, search_root)}")
+        if auto_memory.status == "added":
+            print(f"Set {AUTO_MEMORY_KEY} in "
+                  f"{_format_path(auto_memory.path, search_root)} to the "
+                  f"default persona's notebook: {auto_memory.target}")
         _print_contract_notes(team_dir, search_root, operating, agents)
+        _print_persona_notes(agent_files, auto_memory)
         _print_guard_notes(guard, guard_path, settings_note)
         return refresh_rc
 
@@ -2794,7 +3303,8 @@ def main(argv: list[str] | None = None) -> int:
     print("Next steps:")
     prefix = _command_prefix()
     steps: list[str] = [
-        f"Edit {_format_path(team_dir / 'personas' / persona / 'prompt.md', search_root)}"
+        f"Edit {_format_path(agent_file_path(team_dir, persona), search_root)}"
+        f" (the persona's agent file: init writes it once and never again)"
     ]
     # Charter customization. The seeded charter ships with TODOs for
     # mission + project repo; without a nudge users often don't realize

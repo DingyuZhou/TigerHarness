@@ -52,6 +52,7 @@ from pathlib import Path
 from typing import Callable
 
 from .init import discover_teams, list_personas_in_team
+from .journal.scaffold import persona_file
 
 log = logging.getLogger("tigerharness.dismiss")
 
@@ -656,10 +657,11 @@ def build_persona_plan(
         raise ValueError(f"team {team!r} not found under {teams_root}")
 
     persona_dir = team_dir / "personas" / persona
-    if not (persona_dir / "prompt.md").exists():
+    if persona_file(team_dir, persona) is None:
         raise ValueError(
-            f"persona {persona!r} not found in team {team!r} "
-            f"(expected {persona_dir}/prompt.md)"
+            f"persona {persona!r} not found in team {team!r} (expected "
+            f"{team_dir / '.claude' / 'agents' / persona}.md or "
+            f"{persona_dir}/prompt.md)"
         )
 
     rest = [p for p in list_personas_in_team(team_dir) if p != persona]
@@ -683,15 +685,33 @@ def build_persona_plan(
             f"that file), then re-run dismiss."
         )
 
-    removals: list[FileRemoval] = [
-        FileRemoval(persona_dir, "persona prompt directory"),
-    ]
-    mem_dir = team_dir / "memories" / persona
-    if mem_dir.exists():
-        removals.append(FileRemoval(
-            mem_dir,
-            "persona memory store (archive, journal, briefing, cache)",
-        ))
+    # Everything the persona owns in the team, where it exists: its agent
+    # file and notebooks (ADR 0014), and the prompt folder and tiger-memory
+    # store of the older layout. Each must resolve inside the team: a
+    # symlink out of it would make the removal reach another tree (or, for
+    # a folder, fail half-way), so the whole plan is refused instead.
+    candidates = (
+        (team_dir / ".claude" / "agents" / f"{persona}.md",
+         "persona agent file"),
+        (team_dir / ".claude" / "agent-memory" / persona,
+         "persona notebook (agent memory, committed with the team)"),
+        (team_dir / ".claude" / "agent-memory-local" / persona,
+         "persona notebook kept on this machine only (memory: local)"),
+        (persona_dir, "persona prompt directory"),
+        (team_dir / "memories" / persona,
+         "persona memory store (archive, journal, briefing, cache)"),
+    )
+    removals: list[FileRemoval] = []
+    for path, description in candidates:
+        if not (path.exists() or path.is_symlink()):
+            continue
+        if path.is_symlink() or not _resolves_inside(path, team_dir):
+            raise ValueError(
+                f"{path} is a symlink or leads outside team {team!r}, so "
+                f"dismiss will not remove it. Remove or replace it by hand, "
+                f"then re-run dismiss."
+            )
+        removals.append(FileRemoval(path, description))
 
     edits: tuple[FileEdit, ...] = ()
     # personas.yaml is guaranteed to exist (validated above).
