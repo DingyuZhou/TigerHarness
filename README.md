@@ -4,73 +4,73 @@
 [![Python](https://img.shields.io/pypi/pyversions/tigerharness.svg)](https://pypi.org/project/tigerharness/)
 [![License](https://img.shields.io/pypi/l/tigerharness.svg)](https://github.com/DingyuZhou/TigerHarness/blob/main/LICENSE)
 
-A vendor-agnostic agent harness for Claude Code and OpenAI Codex:
-iterative task execution, Slack notifications, and a team of personas,
-each with its own notebook.
+A small harness that turns a folder into a team of Claude Code personas:
+a durable task journal, a systemd timer that works it, an always-on
+Remote Control server so you can reach the team from your phone, Slack
+notifications, and a notebook per persona (Claude Code's agent memory).
+OpenAI Codex can be called in for a second opinion.
 
-> **Docs:** [`docs/INDEX.md`](docs/INDEX.md) is the home — it routes you to the
-> right doc in one hop (and separates current reference from design history).
+> **Docs:** [`docs/INDEX.md`](docs/INDEX.md) routes you to the right doc in
+> one hop. Setting up a team? [`docs/new-team-setup.md`](docs/new-team-setup.md).
+> Moving a 0.6.x team? [`docs/migrating-to-1.0.md`](docs/migrating-to-1.0.md).
 
-## Sub-packages
+## What's in the box
 
-| Package | Description |
+| Command / package | What it does |
 |---|---|
-| `tigerharness.agent_sdk` | Backend-agnostic agent SDK. Same caller code, swappable runtimes: the `claude -p` subprocess backend and the `codex exec` subprocess backend (OpenAI's Codex CLI), with a shared typed event/retry/error model. Both are subscription-billed CLIs; the API-key SDK backends were removed in [ADR 0014](docs/adr/0014-slim-harness-for-a-strong-model.md). Which one a persona runs on is declared per persona in `configs/personas.yaml` (`vendor: claude \| chatgpt`, with a team default) — see [ADR 0011](docs/adr/0011-model-vendors-per-persona.md). |
-| `tigerharness.journal` | **File-based subscription backend.** Routes agent work through the interactive agent app (Claude Code or Codex, per persona) so it counts against a monthly subscription instead of token-billed API. Single-persona tasks (`kind=task`) from a PRD, worked through gates (`claim` / `release` / `step-done`) that write persona-stamped worklog notes (each persona's record of the work) and refuse to mark work done without one; `abort` closes a task without finishing it. Crash-safe by lease: tasks classify idle/busy/crashed and a fresh session resumes an idle or crashed task from its `next_action`. Team-pinned scheduling: every task records the journal root it was scheduled into (provenance), `journal new` refuses to fall back silently to the per-user journal, and the sweep flags misplaced tasks. 10 CLI verbs under `journal`. The multi-persona `kind=workflow` was removed in [ADR 0014](docs/adr/0014-slim-harness-for-a-strong-model.md); an old journal's workflow tasks are listed as retired and never driven. See [docs/journal.md](docs/journal.md), [docs/journal-instant-resume.md](docs/journal-instant-resume.md). |
-| `tigerharness.drive_timer` | **Journal drive timer.** `tigerharness drive-timer install` adds a systemd user timer per team. Every few minutes it runs `tigerharness journal due`, a read-only check that costs a file walk; when work is due it starts one `claude -p` session that runs the `drive-journal` skill. Off by default. It refuses to drive when a session would bill the API. Replaces the autodrive daemon ([ADR 0014](docs/adr/0014-slim-harness-for-a-strong-model.md)). See [docs/drive-timer.md](docs/drive-timer.md). |
-| `tigerharness.ask` | **Call another vendor.** `tigerharness ask codex review.md` sends one prompt to `codex exec` (or `claude -p`) and prints the answer: an independent review from a second vendor in one command. Read-only by default; refuses (exit 3) when the CLI would bill the API. See [docs/ask.md](docs/ask.md). |
-| `tigerharness.slack_bridge` | **Slack notify, outbound only.** `tigerharness notify text\|file` (or `python -m tigerharness.slack_bridge.notify`) sends a DM, a channel message or a file with the team's bot token, using only the standard library. The inbound Socket Mode bridge was retired in [ADR 0014](docs/adr/0014-slim-harness-for-a-strong-model.md); phone sessions use [Remote Control](docs/remote-control.md). See [docs/notify.md](docs/notify.md). |
-| `tigerharness.memory_export` | **One-time move off tiger-memory.** `tigerharness memory export` copies a 0.6.x team's tiger-memory stores into each persona's notebook (`.claude/agent-memory/<Name>/`, Claude Code's agent memory) and never overwrites one. tiger-memory itself was retired in [ADR 0014](docs/adr/0014-slim-harness-for-a-strong-model.md). See [docs/native-personas.md](docs/native-personas.md). |
+| `tigerharness init` | Scaffolds a team folder and its personas: agent files, notebooks, the charter, the bundled skills and the hard-limits guard. `init --refresh` brings an existing team current without overwriting edits. |
+| `tigerharness journal` (`tigerharness.journal`) | The file-based task queue. A task is a folder with a brief, a `status.json` and a progress log; any agent session can claim one, work it and release it. A claim records the session's process, so a crashed session's task is picked up as soon as the process is gone, and a per-task lock keeps two sessions from both winning. Ten verbs; see [docs/journal.md](docs/journal.md). |
+| `tigerharness drive-timer` | A systemd user timer per team. Every few minutes it runs `journal due`, a read-only check that costs a file walk; when work is due it starts one `claude -p` session running the `drive-journal` skill. Off by default, and it refuses to drive when a session would bill the API. See [docs/drive-timer.md](docs/drive-timer.md). |
+| `tigerharness remote-control` | An always-on Claude Code Remote Control server per team (a systemd user unit), so you can open sessions in the team folder from the Claude app. See [docs/remote-control.md](docs/remote-control.md). |
+| `tigerharness notify` (`tigerharness.slack_bridge`) | Sends a Slack DM, channel message or file with the team's bot token, using only the standard library. Send-only. See [docs/notify.md](docs/notify.md). |
+| `tigerharness ask` | Sends one prompt to `codex exec` (or `claude -p`) and prints the answer: an independent review from another vendor in one command. Read-only by default; refuses when the CLI would bill the API. See [docs/ask.md](docs/ask.md). |
+| `tigerharness memory export` | Copies a 0.6.x team's tiger-memory stores into the personas' notebooks, once. See [docs/native-personas.md](docs/native-personas.md). |
+| `tigerharness dismiss` | Tears down a team or a persona, including the team's Remote Control and drive-timer units. |
+| `tigerharness.agent_sdk` | A typed, backend-agnostic Python API over the `claude -p` and `codex exec` CLIs, with a backend chosen per persona in `configs/personas.yaml`. See [docs/agent_sdk.md](docs/agent_sdk.md). |
 
 ## Bundled agent skills (Claude Code + Codex)
 
-`tigerharness init` installs four skills into a new team's
-`.claude/skills/` — one vendor-neutral copy that Claude Code reads there
-and Codex reads through the `.agents/skills` symlink: `drive-journal`
-(the subscription drive loop), `journal-new` (task scaffolding),
-`slack-notify` (proactive Slack messages), and `tigerharness-basics`
-(how to operate the team itself: the CLI, the file layout, recruiting
-personas).
-Refreshes are hash-aware: a skill that still
-matches a previously shipped version is updated in place, while a
-hand-edited skill is left alone (`src/tigerharness/init.py`). A retired
-skill (`journal-autodrive`, `workflow-append-steps`, `sweep-memory`) is deleted on
-refresh only if it matches a shipped version; otherwise `init` leaves it
-and says so. `tigerharness init --refresh` treats the journal's
-`OPERATING.md` the same way, and replaces a changed `AGENTS.md` passage
-only where the team's file still holds the shipped text.
+`tigerharness init` installs four skills into a team's `.claude/skills/`,
+worded for every vendor; Codex reads the same files through the
+`.agents/skills` symlink:
+
+- `drive-journal`: claim one task, work it until it is done, blocked or
+  needs the Operator, release it;
+- `journal-new`: turn a request into a queued task;
+- `slack-notify`: message the Operator;
+- `tigerharness-basics`: how to operate the team itself (the CLI, the
+  file layout, adding a persona).
+
+`tigerharness init --refresh` updates a skill only while it still matches
+a version tigerharness shipped, so a skill you edited is left alone and
+listed. A retired skill (`journal-autodrive`, `workflow-append-steps`,
+`sweep-memory`) is deleted the same way: only while unedited. The journal's
+`OPERATING.md` and the shipped passages of `AGENTS.md` follow the same rule.
 
 ## Installation
 
-Pick the strategy that matches how you want to use tigerharness:
+### Option A: scoped to one folder (recommended for teams)
 
-### Option A — Scope it to one folder (recommended for teams)
-
-Best when you want a self-contained `teams/` directory that owns its
-own `tigerharness` install — nothing global, nothing borrowed:
+A `teams/` folder that owns its own install:
 
 ```bash
 mkdir -p ~/projects/teams && cd ~/projects/teams
-uv init --bare                       # creates a minimal pyproject.toml
-uv add 'tigerharness[all]'           # adds dep, creates .venv + uv.lock
+uv init --bare                       # a minimal pyproject.toml
+uv add 'tigerharness[all]'           # .venv + uv.lock
 uv run tigerharness init             # interactive team scaffolder
 ```
 
-`tigerharness` only exists inside this folder's `.venv`; from then on
-you invoke it with `uv run tigerharness ...`.
+`tigerharness` then exists only in this folder's `.venv`; run it as
+`uv run tigerharness ...`.
 
-### Option B — Install as a global CLI
-
-Best when you want `tigerharness` available everywhere, like `git` or `gh`:
+### Option B: a global CLI
 
 ```bash
-uv tool install 'tigerharness[all]'  # one-time; puts `tigerharness` on PATH
-tigerharness init                    # works from any directory
+uv tool install 'tigerharness[all]'  # or: pipx install 'tigerharness[all]'
+tigerharness init
 ```
 
-Equivalent with pipx: `pipx install 'tigerharness[all]'`.
-
-### Option C — Traditional pip into an active venv
+### Option C: pip into an active venv
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
@@ -78,235 +78,181 @@ pip install 'tigerharness[all]'
 tigerharness init
 ```
 
-### Choosing extras
+### Extras
 
-`tigerharness` has **zero hard dependencies** by design. Optional features
-are gated behind extras so you don't pay disk/install cost for things
-you don't use:
+`tigerharness` has no required dependencies.
 
-| Extra | Pulls in | Enables / required for |
+| Extra | Pulls in | Needed for |
 |---|---|---|
-| *(none)* | — | `init` scaffolder, `dismiss` teardown, the `journal` subscription backend, `drive-timer`, `notify` (Slack DMs and files), and the `claude_p` / `codex_exec` subprocess backends |
-| `[slack]` | nothing | Kept empty so old install commands still work: the inbound bridge it served was retired in 1.0, and `notify` needs no extra |
-| `[all]` | `pyyaml` | Reading `configs/personas.yaml` for per-persona vendor/model resolution (without it every persona falls back to `claude`), and `memory export` |
+| *(none)* | nothing | `init`, `dismiss`, `journal`, `drive-timer`, `remote-control`, `notify`, `ask`, and the `claude_p` / `codex_exec` backends |
+| `[all]` | `pyyaml` | reading `configs/personas.yaml`: roster aliases and per-persona vendors (without it every persona falls back to `claude`), `init --refresh`'s agent files, and `memory export` |
+| `[slack]` | nothing | kept so older install commands still work; `notify` needs no extra |
 
-In practice that means `'tigerharness[all]'`. The `[memory]` extra went
-with tiger-memory in 1.0.
-
-> **Heads up:** the install commands quote the extras
-> (`'tigerharness[all]'`) because zsh treats `[` as a glob character.
-> In bash you can drop the quotes, but quoting always works.
+In practice, install `'tigerharness[all]'`. The quotes matter in zsh,
+which treats `[` as a glob character.
 
 ## Quick start
 
-> **Standing up a whole team, not just running `init`?** `init` is a
-> scaffolder — it writes files and stops. Everything that makes a team *live*
-> (the Slack bot token, Remote Control, the drive timer, the journal queue) is a
-> separate step. The ordered day-one path, each step with a verification that
-> fails loudly, is [`docs/new-team-setup.md`](docs/new-team-setup.md).
+`init` writes files and stops. The steps that make a team live (the Slack
+token, Remote Control, the drive timer, the first task), each with a check,
+are in [`docs/new-team-setup.md`](docs/new-team-setup.md).
 
 ### Scaffold a team and its first persona
 
-`tigerharness init` is interactive — it walks you through:
-
-1. Persona name + team (pick an existing team or create one).
-2. Optional toggles: the Slack `.env` template (the bot token `notify`
-   sends with), the team's Remote Control server, and the drive timer.
-3. For a new team: which model vendor it defaults to — Claude
-   (`claude -p`) or ChatGPT (`codex exec`) — and an optional default
-   model. Written to `configs/personas.yaml`; `--vendor` / `--model`
-   skip the prompt and `--yes` takes Claude. Any persona can override
-   with its own `vendor:` / `model:` in that file.
-4. The new team's goal (one sentence, seeds the charter's Mission) and
-   the persona's initial traits (recorded in its agent file) — `--goal` /
-   `--traits` skip the prompts.
-
-Each persona is an agent file, `.claude/agents/<persona>.md`, and keeps
-a notebook, `.claude/agent-memory/<persona>/` (Claude Code's agent
-memory). The default persona's notebook loads in the main session
-through `autoMemoryDirectory` in `.claude/settings.local.json`, which
-`init` sets ([docs/native-personas.md](docs/native-personas.md)). Every
-persona always belongs to a team, and a team is a self-contained
-directory.
-
-Every team gets two governance folders alongside the runtime config:
-`charter/` holds the team's operating manual (mission, scope, allowed
-write zones, working conventions, first-read checklist for new
-personas) and `knowledge/` holds the team's curated, lazy-loaded
-reference base. The generated agent file wires both into each
-persona's first-read flow, so they're load-bearing from day one
-rather than decorative.
-
-```
-tigers/
-├── AGENTS.md                      # vendor-neutral session bootstrap (which persona you are,
-│                                  #   where the manual lives, the runtime glossary)
-├── CLAUDE.md                      # imports AGENTS.md so Claude Code loads it
-├── .gitignore                     # secrets + runtime state (topped up by `init --refresh`)
-├── .claude/
-│   ├── settings.json             # wires TIGERHARNESS_PERSONAS_CONFIG
-│   ├── settings.local.json       # autoMemoryDirectory (machine-local, gitignored)
-│   ├── agents/
-│   │   ├── chief.md              # the persona: its agent file (memory: project)
-│   │   └── scout.md
-│   ├── agent-memory/
-│   │   └── chief/MEMORY.md       # its notebook's index (appears with the first note)
-│   └── skills/                   # bundled skills (drive-journal, journal-new,
-│                                 #   slack-notify, tigerharness-basics)
-├── .agents/
-│   └── skills -> ../.claude/skills   # symlink: Codex discovers the same skills
-├── configs/
-│   ├── personas.yaml              # team registry + default model vendor (auto-updated)
-│   ├── repos.yaml                 # path map: team_root + the project the team works on
-│   └── .env                       # Slack bot token + user id for notify (gitignored)
-├── charter/
-│   └── README.md                  # team's mission, scope, conventions
-│                                  # (single entry point for personas)
-├── knowledge/
-│   └── README.md                  # curated, lazy-loaded reference base
-└── skills/
-    └── README.md                  # drop team-shared skills here
-```
-
-Persona and team names are space-separated words: letters, digits,
-`-`, and `_`, each word starting with a letter or digit, single
-spaces between words (so `chief`, `scout-7`, and `Chuan Ying` are all
-valid; leading, trailing, or consecutive spaces are not). Paths
-printed by init are shell-quoted when a name contains a space.
+`tigerharness init` asks for the persona and team (or picks an existing
+team), then, for a new team: whether to write the Slack `.env` template,
+the default model vendor (`claude` or `chatgpt`) and model, the team's
+goal (it seeds the charter's Mission), the persona's traits, whether to
+run a Remote Control server (default yes), and whether to install the
+drive timer (default no). Flags answer each question up front.
 
 ```bash
-# Fully interactive — prompts for persona name, team, slack/remote-control opts
+# Interactive
 tigerharness init
 
-# Non-interactive — creates team 'tigers' with persona 'chief'
+# Non-interactive: team 'tigers' with persona 'chief'
 tigerharness init --persona chief --team tigers --yes
 
-# Names may contain single internal spaces
-tigerharness init --persona 'Chuan Ying' --team tigers --yes
-
-# Add a second persona to the same team
+# A second persona on the same team
 tigerharness init --persona scout --team tigers --yes
 
-# Skip the Slack template and the Remote Control server
+# No Slack template, no Remote Control server
 tigerharness init --persona chief --team tigers --no-slack --no-remote-control --yes
 ```
 
+Run these from the folder that holds your teams: `--team tigers` means
+`./tigers`. A persona name is one word of letters, digits, `-` and `_`,
+because it names the persona's agent file; a team name may also contain
+single spaces.
+
+Each persona is an agent file, `.claude/agents/<persona>.md`, whose body
+is its prompt, and keeps a notebook, `.claude/agent-memory/<persona>/`.
+The default persona runs as the main session, and its notebook loads
+there through `autoMemoryDirectory` in `.claude/settings.local.json`
+([docs/native-personas.md](docs/native-personas.md)). `charter/` is the
+team's operating manual and `knowledge/` its reference notes; every
+persona reads the charter first.
+
+```
+tigers/
+├── AGENTS.md                      # session bootstrap: which persona you are, where the manual is
+├── CLAUDE.md                      # imports AGENTS.md so Claude Code loads it
+├── .gitignore                     # secrets and machine-local state
+├── .claude/
+│   ├── settings.json              # TIGERHARNESS_PERSONAS_CONFIG + the hard-limits hook
+│   ├── settings.local.json        # autoMemoryDirectory (machine-local, gitignored)
+│   ├── hooks/hard-limits.py       # denies force-pushes, pushes to main, blanket adds, ...
+│   ├── agents/
+│   │   ├── chief.md               # a persona: its agent file (memory: project)
+│   │   └── scout.md
+│   ├── agent-memory/
+│   │   └── chief/MEMORY.md        # its notebook's index (appears with the first note)
+│   └── skills/                    # the four bundled skills
+├── .agents/
+│   └── skills -> ../.claude/skills   # the same skills, for Codex
+├── configs/
+│   ├── personas.yaml              # roster, default persona, default model vendor
+│   ├── repos.yaml                 # the project the team works on
+│   └── .env                       # Slack bot token + user id for notify (gitignored)
+├── charter/README.md              # mission, scope, write zones, conventions
+├── knowledge/README.md            # the team's reference notes
+└── skills/README.md               # team-made skills go here
+```
+
+[`examples/tigers/`](examples/tigers/) is this layout as `init` writes it.
+
 ### Tear down a team or persona
 
-`tigerharness dismiss` is the symmetric counterpart of `init` — it
-removes a team (or a single persona inside a team) and all of the
-associated state: configs, agent files, notebooks, and the
-team's Remote Control and drive-timer units (matched by content, never by
-name). A Slack bridge left from 0.6.x is not torn down: dismiss names its
-files and units and points at
-[`docs/migrating-to-1.0.md`](docs/migrating-to-1.0.md).
-
-The command is always interactive and gated behind two confirmations
-(a backup acknowledgement and a type-the-name check), so it's hard to
-fire by accident:
+`tigerharness dismiss` undoes `init`: a team, or one persona in it, with
+its agent file, notebooks and roster entry. Dismissing a team also stops
+and removes its Remote Control and drive-timer units, matched by the
+folder they run in, never by name. It always asks twice (a backup
+acknowledgement, then the name typed out):
 
 ```bash
-# Walks you through: pick team-or-persona → preview → backup confirm
-# → type the name → execute. Out of scope: deleting the Slack app on
-# api.slack.com (the command prints a manual reminder).
-tigerharness dismiss
-
-# Same flow but exits after the preview — useful for checking what
-# would happen without touching anything.
-tigerharness dismiss --dry-run
+tigerharness dismiss            # pick, preview, confirm, remove
+tigerharness dismiss --dry-run  # print the plan and stop
 ```
 
-Refusals are deliberate, not bugs:
+It refuses a team's last persona (dismiss the team instead) and the
+team's `default_persona` (pick a new default in `configs/personas.yaml`
+first). Deleting the Slack app is left to you.
 
-- Dismissing the **last** persona of a team is refused — use team-level
-  dismissal instead, or add another persona first.
-- Dismissing a persona that's the team's `default_persona` in
-  `configs/personas.yaml` is refused — pick a new default there first,
-  then re-run.
+### Journal
 
-### Journal (subscription backend)
+Run journal commands from the team folder; the journal is its
+`journal/`.
 
 ```bash
-# 1. Point tigerharness at your team's persona registry
-export TIGERHARNESS_PERSONAS_CONFIG=./tigers/configs/personas.yaml
-
-# 2. Scaffold a task for a persona (the drive-journal skill works it)
-tigerharness journal new --kind task --persona chief --prd brief.md
-
-# 3. Check the queue
-tigerharness journal list
-
-# 4. Sweep state (archives done, classifies in-progress)
-tigerharness journal sweep
+cd tigers
+tigerharness journal new --persona chief --prd brief.md   # queue a task
+tigerharness journal list                                 # what is queued
+tigerharness journal due; echo $?                         # 0 work is due, 10 nothing is
 ```
+
+A session works a task through the `drive-journal` skill; the drive timer
+does the same unattended. See [docs/journal.md](docs/journal.md).
 
 ### Slack notify
 
-Slack is outbound only: personas and services send, nothing listens.
-
 ```bash
-# 1. In <team>/configs/.env (bot scopes chat:write, im:write, files:write):
-#    SLACK_BOT_TOKEN=xoxb-...  SLACK_ALLOWED_USER_IDS=U0123ABC
-# 2. From the team root:
+# In <team>/configs/.env (bot scopes chat:write, im:write, files:write):
+#   SLACK_BOT_TOKEN=xoxb-...  SLACK_ALLOWED_USER_IDS=U0123ABC
+# Then, from the team folder:
 tigerharness notify text "Build finished"
 tigerharness notify file --file /tmp/chart.png --comment "Results"
 ```
 
-See [`docs/notify.md`](docs/notify.md). A team on 0.6.x retires its
-inbound bridge with [`docs/migrating-to-1.0.md`](docs/migrating-to-1.0.md).
-
-### Persona notebooks
-
-A persona writes what it learns into its notebook as it works; there is
-no store to build and no background job. A team coming from 0.6.x copies its
-tiger-memory stores in once, then curates the result:
-
-```bash
-tigerharness memory export --dry-run   # what would be written, and where
-tigerharness memory export             # into .claude/agent-memory/<Name>/
-```
-
-See [docs/native-personas.md](docs/native-personas.md) and
-[docs/migrating-to-1.0.md](docs/migrating-to-1.0.md#retire-tiger-memory).
+See [docs/notify.md](docs/notify.md).
 
 ## Configuration
 
-All paths are resolved from environment variables -- no hardcoded paths.
-"Where" says which file a variable belongs in: the **team `configs/.env`**
-(per-team, parsed by `notify` into its own dict; never pollutes the
-process env) or the **session / process env** of whatever CLI or agent
-session is running.
+Paths come from the team folder and environment variables, never from
+hardcoded locations. "Where" says which file a variable belongs in: the
+team's **`configs/.env`** (read by `notify` into its own dict, never
+exported to the process) or the **environment** of the command or
+session.
 
 | Variable | Where | Default | Description |
 |---|---|---|---|
-| `TIGERHARNESS_PERSONAS_CONFIG` | `.claude/settings.json` (written by `init`) or session env | (none) | Path to the team's `configs/personas.yaml` for journal verbs run inside a session |
-| `SLACK_BOT_TOKEN` | team `configs/.env` | (none) | Bot token `notify` posts with |
-| `SLACK_ALLOWED_USER_IDS` | team `configs/.env` | (none) | Comma-separated Slack user IDs; the first is `notify`'s DM target |
-| `TIGERHARNESS_SLACK_ENV` | notify CLI process env | (none → `./.env`, then `./configs/.env`) | Explicit `.env` path for the notify CLI's credential lookup |
-| `TIGERHARNESS_JOURNAL_DIR` | session / process env | the team root's `journal/` when the cwd is a team dir, else `$XDG_STATE_HOME/tigerharness-journal` (`~/.local/state/…`) | Overrides the journal root |
-| `TIGERHARNESS_LOG_LEVEL` | session / process env | `WARNING` (`notify`: `INFO`) | Log level for every tigerharness CLI |
+| `SLACK_BOT_TOKEN` | `configs/.env` | (none) | Bot token `notify` posts with |
+| `SLACK_ALLOWED_USER_IDS` | `configs/.env` | (none) | Comma-separated Slack user ids; the first is `notify`'s DM target |
+| `TIGERHARNESS_SLACK_ENV` | environment | `./.env`, then `./configs/.env` | The `.env` file `notify` reads |
+| `TIGERHARNESS_JOURNAL_DIR` | environment | the team folder's `journal/` when run from a team folder, else `$XDG_STATE_HOME/tigerharness-journal` | Overrides the journal root |
+| `TIGERHARNESS_LOG_LEVEL` | environment | `WARNING` (`notify`: `INFO`) | Log level for every tigerharness CLI |
+| `TIGERHARNESS_PERSONAS_CONFIG` | `.claude/settings.json` | `configs/personas.yaml` | Written by `init`; tigerharness itself finds the roster from the team folder and does not read it |
 
 ## Examples
 
-See [`examples/`](examples/) for a fully-populated sample team folder
-(`examples/tigers/`) and standalone reference configs:
-- [`examples/tigers/`](examples/tigers/) -- sample team scaffolded by `tigerharness init --yes` (regenerated, never hand-edited; see [CONTRIBUTING](CONTRIBUTING.md#examples))
-- [`env.example`](examples/env.example) -- team `configs/.env` template: the Slack bot token and user id `notify` reads (standalone)
+- [`examples/tigers/`](examples/tigers/): a team as `tigerharness init`
+  writes it (two personas, regenerated rather than hand-edited; see
+  [CONTRIBUTING](CONTRIBUTING.md#examples)).
+- [`examples/env.example`](examples/env.example): the `configs/.env`
+  template `notify` reads.
 
 ## Requirements
 
-- Python 3.11+
-- For the default `claude_p` backend: the [Claude Code CLI](https://docs.claude.com/en/docs/claude-code) (`claude`) on `PATH`.
-- For the `codex_exec` backend (personas with `vendor: chatgpt`): the [Codex CLI](https://github.com/openai/codex) (`codex`) on `PATH`, signed in with `codex login`.
+- Python 3.11+ on Linux. Remote Control and the drive timer are systemd
+  user units; the journal identifies a session's process through `/proc`.
+- The [Claude Code CLI](https://docs.claude.com/en/docs/claude-code)
+  (`claude`), signed in with the claude.ai login.
+- For `ask codex` or personas on `vendor: chatgpt`: the
+  [Codex CLI](https://github.com/openai/codex) (`codex`), signed in with
+  `codex login`.
 
-## Known limitations & roadmap
+## Known limitations
 
-Gaps we've hit in real use, tracked here so they can be picked up later. None of these block normal use once the listed workaround is applied.
-
-### Agent Slack notifications
-
-- **`--channel` needs the bot in that channel.** `notify text --channel C...` posts as the team's bot, so the bot must be **invited to the channel** first (`/invite @BotName` in Slack). Without it, `chat.postMessage` returns `channel_not_found`; `notify` logs the error and exits 1, and `drive-timer status` shows the failure count (see [docs/notify.md](docs/notify.md#when-nothing-arrives)). DMs need no invite.
-- **Agents need `.claude/settings.json` + skills to send proactive DMs.** Agents use the `slack-notify` skill to send per-iteration updates via `tigerharness notify`. Without `.claude/settings.json` (which wires `TIGERHARNESS_PERSONAS_CONFIG`) and `.claude/skills/slack-notify/SKILL.md` (which teaches the agent the notify CLI exists), the agent doesn't know how to send Slack messages. As of v0.2.1+, `tigerharness init` scaffolds these automatically for new teams. Existing teams adopt them with `tigerharness init --refresh`, which installs any missing skills, refreshes un-customized ones to the latest, recreates the `.agents/skills` symlink if missing, and tops up `.gitignore` with any newly-shipped rule — without clobbering hand edits.
+- **`notify --channel` needs the bot in that channel.** Invite it first
+  (`/invite @BotName`); otherwise Slack returns `channel_not_found`,
+  `notify` exits 1, and `drive-timer status` counts the failure. DMs need
+  no invite.
+- **Remote Control limits come from Claude Code.** A server restores its
+  sessions only after an outage shorter than about 4 hours, and phone push
+  notifications come only from inside a Remote Control session, which is
+  why unattended drives report through Slack
+  ([docs/remote-control.md](docs/remote-control.md#limits-worth-knowing)).
+- **A team scaffolded by an older tigerharness** lacks newer shipped
+  files until you run `tigerharness init --refresh` in it.
 
 ## License
 

@@ -52,12 +52,15 @@ src/tigerharness/
     cli.py                   Unified CLI entry point (init / dismiss / journal / remote-control / drive-timer / ask / notify / memory export)
     init.py                  Project scaffolding (tigerharness init; --refresh brings a team current)
     dismiss.py               Symmetric teardown (tigerharness dismiss)
-    drive_timer.py           Journal drive timer: systemd units gated by `journal due` (ADR 0014)
+    remote_control.py        The team's always-on Remote Control server: a systemd user unit
+    drive_timer.py           Journal drive timer: systemd units gated by `journal due`
     billing.py               Finds what would make a Claude Code session bill the API
+    hard_limits.py           The PreToolUse guard init copies into each team (standard library only)
+    ask.py                   `tigerharness ask`: one prompt to codex exec or claude -p
     vendors.py               Model vendors (ADR 0011): vendor -> backend/CLI map and
                              per-persona vendor/model resolution from configs/personas.yaml
     memory_export.py         `tigerharness memory export`: 0.6.x tiger-memory stores ->
-                             native agent-memory notebooks (ADR 0014)
+                             native agent-memory notebooks
     _logging.py              Logging setup (TIGERHARNESS_LOG_LEVEL); tests/test_logging_audit.py enforces its use
     py.typed                 PEP 561 type stub marker
     _bundled_skills/         The SKILL.md set `tigerharness init` installs
@@ -69,7 +72,7 @@ src/tigerharness/
         retry.py             run_with_retry (exponential backoff)
         errors.py            Exception hierarchy
         backends/            claude_p (claude -p), codex_exec (codex exec)
-    slack_bridge/            Outbound Slack only (the inbound bridge retired in ADR 0014)
+    slack_bridge/            Outbound Slack (the package keeps its name for `python -m` callers)
         notify.py            Outbound DM/file CLI (`tigerharness notify`)
         notify_health.py     Transport-health sidecar for notify
     journal/                 File-based subscription backend (kind=task)
@@ -78,6 +81,10 @@ src/tigerharness/
         models.py            status.json schema + state machine (old kind=workflow loads as retired)
         scaffold.py          Task scaffolding + persona roster / alias helpers
         sweep.py             Lazy sweep (archive + idle/busy/crashed/retired classify)
+        due.py               `journal due`: the drive timer's read-only gate
+        owner.py             Which process holds a claim, and is it alive (/proc)
+        lock.py              The per-task flock every state change holds
+        ids.py               Task ids
         paths.py             Journal root resolution (team root / TIGERHARNESS_JOURNAL_DIR)
         worklog.py           Persona-stamped worklog notes
         operating_template.py  OPERATING.md contract shipped into each journal
@@ -86,27 +93,31 @@ tests/
     slack_bridge/            Notify tests
     journal/                 Journal backend tests
     test_drive_timer*.py     Drive timer tests
+    test_remote_control*.py  Remote Control unit tests
+    test_hard_limits.py      The hard-limits guard (and its shipped hash)
     test_vendors.py          Vendor / policy resolution tests
     test_init.py             Scaffolder tests
     test_skill_hash_guard.py Bundled-skill manifest guard
     test_docs_refs_guard.py  Docs cross-reference guard
     test_main_modules.py     __main__.py entrypoint tests
 examples/
-    tigers/                  Sample team scaffolded by `tigerharness init --yes`
+    tigers/                  Sample team written by `tigerharness init`
                              (regenerate after scaffold or skill changes; see "Examples" below)
-    tiger-memory.config.yaml Standalone memory config reference
     env.example              Standalone team configs/.env template (the notify bot token + user id)
 docs/
     INDEX.md                 Docs home: one-hop router + must-not-miss rules (start here)
     overall.md               Redirect stub to INDEX.md
+    new-team-setup.md        A new team, step by step, with a check per step
     agent_sdk.md             Agent SDK reference (backends, per-persona vendors)
+    ask.md                   `tigerharness ask`: a second vendor's opinion
     drive-timer.md           The journal drive timer (+ the billing guard)
+    remote-control.md        The team's Remote Control server
     journal.md               Journal / subscription backend, end to end (+ the worklog)
     journal-instant-resume.md  How a crashed / idle task resumes
     journal-operator-questions.md  Parking a task on an Operator question
     subscription-backend.md  Rails / billing + the status.json schema
     notify.md                Outbound Slack: `tigerharness notify`
-    migrating-to-1.0.md      Team-side cutover from 0.6.x
+    migrating-to-1.0.md      Moving a 0.6.x team to 1.0 (+ the 1.0 release notes)
     native-personas.md       Agent files, notebooks, and `memory export`
     code-review-standard.md  The review standard
     adr/                     Architecture Decision Records 0001-0014
@@ -115,33 +126,35 @@ docs/
 
 Skills live in exactly one place: `src/tigerharness/_bundled_skills/`.
 That is the set `tigerharness init` installs into a team, and the one
-`tests/test_skill_hash_guard.py` guards. (A top-level `skills/` tree
-existed until 2026-08-14; it was packaged nowhere, drifted behind the
-bundle, and was removed.)
+`tests/test_skill_hash_guard.py` guards. Changing a skill means rolling
+its hash in `init.py` (`_CURRENT_SKILL_HASHES`, with the old hash added
+to `_PRIOR_SKILL_HASHES` once it has shipped).
 
 ## Examples
 
 `examples/tigers/` is not hand-edited: it is the literal output of the
 scaffolder, so a reader sees exactly what `tigerharness init` writes.
-Regenerate it whenever a scaffold template, `.gitignore` template or
-bundled skill changes (a bundled-skill edit also rolls its hash in
-`init.py`, see "Project structure"):
+Regenerate it whenever a scaffold template, `.gitignore` template, the
+hard-limits guard or a bundled skill changes:
 
 ```bash
-rm -rf examples/tigers && tmp=$(mktemp -d) \
-  && uv run tigerharness init --team tigers --persona chief --yes --no-remote-control --dir "$tmp" \
-  && uv run tigerharness init --team tigers --persona scout --yes --no-remote-control --dir "$tmp" \
-  && cp -a "$tmp/tigers" examples/tigers \
-  && git add -A examples/tigers
+tmp=$(mktemp -d)
+for p in chief scout; do
+  uv run tigerharness init --team tigers --persona "$p" --yes --no-slack \
+    --no-remote-control --no-drive-timer --dir "$tmp"
+done
+rm -rf examples/tigers && cp -a "$tmp/tigers" examples/tigers
+rm examples/tigers/.claude/settings.local.json   # an absolute path into $tmp
+git add examples/tigers                          # stages deletions under it too
 ```
 
-`--no-remote-control` keeps the recipe from installing a Remote Control
-unit on your machine (the drive timer is off by default). The nested
-`.gitignore` keeps the generated `configs/.env` and the machine-local
-`.claude/settings.local.json` out of git.
-The standalone files next to it (`tiger-memory.config.yaml`,
-`env.example`) are hand-maintained
-references.
+The `--no-*` flags matter: without them `init` writes a Slack `.env`
+template, and installs a Remote Control unit into your real
+`~/.config/systemd/user` and starts it. (`--no-drive-timer` only spells
+out the default.) With them `init` calls no `systemctl` at all.
+`.claude/settings.local.json` holds the absolute path of the default
+persona's notebook, which is why it is gitignored and removed here.
+`env.example` next to it is a hand-maintained reference.
 
 ## Adding a new module
 
@@ -149,7 +162,8 @@ references.
 2. Add tests in `tests/<module>/`.
 3. If it has CLI commands, add a `cli.py` and wire into `src/tigerharness/cli.py`.
 4. If it has optional dependencies, add an extra in `pyproject.toml`.
-5. Write a module README in `docs/<module>.md`.
+5. Write a module README in `docs/<module>.md` and route it from
+   `docs/INDEX.md` (`tests/test_docs_refs_guard.py` fails until you do).
 6. Run `uv run pytest --cov=tigerharness --cov-report=term-missing` and verify coverage.
 7. A new **model vendor** is registered in `src/tigerharness/vendors.py`
    (`VENDOR_BACKENDS`, the alias map, `VENDOR_CLIS`) with its backend under
@@ -164,8 +178,8 @@ team and scaffolds the persona inside it. Non-interactive:
 
 ```bash
 tigerharness init --persona analyst --team tigers --yes
-export TIGERHARNESS_PERSONAS_CONFIG=./tigers/configs/personas.yaml
-tigerharness journal new --kind task --persona analyst --prd brief.md
+cd tigers   # journal commands run from the team folder
+tigerharness journal new --persona analyst --prd brief.md
 ```
 
 The team folder structure is documented in the [README](README.md) and
@@ -255,22 +269,29 @@ wheel is built correctly — re-run the workflow after registering.
 ### Per-release recipe
 
 ```bash
-# 1. Bump the version in pyproject.toml (and any other versioned files).
-$EDITOR pyproject.toml          # e.g. 0.1.4 -> 0.1.5
+# 1. Bump the version in pyproject.toml, then refresh the lock file
+#    (it records the project's own version).
+$EDITOR pyproject.toml          # e.g. 1.0.0 -> 1.0.1
+uv lock
 
 # 2. Commit the bump on a branch, open + merge a PR, then on main:
 git checkout main && git pull --ff-only
 
 # 3. Tag the merge commit. The tag name must match `v*`.
-git tag -a v0.1.5 -m "v0.1.5 -- short summary"
-git push origin v0.1.5
+git tag -a v1.0.1 -m "v1.0.1 -- short summary"
+git push origin v1.0.1
 
 # 4. Watch the workflow:
 # https://github.com/DingyuZhou/TigerHarness/actions/workflows/release.yml
 
 # 5. Once green, confirm on PyPI:
-curl -fsS https://pypi.org/pypi/tigerharness/0.1.5/json >/dev/null && echo OK
+curl -fsS https://pypi.org/pypi/tigerharness/1.0.1/json >/dev/null && echo OK
 ```
+
+Release notes go in the GitHub Release for the tag (pyproject's
+`Changelog` URL points there); there is no CHANGELOG file. A release that
+needs team-side steps also gets a migration doc, as 1.0 did
+([docs/migrating-to-1.0.md](docs/migrating-to-1.0.md)).
 
 The workflow takes ~1-2 minutes. After it lands, downstream consumers
 can bump with `uv lock --upgrade-package tigerharness` (or
@@ -278,14 +299,14 @@ can bump with `uv lock --upgrade-package tigerharness` (or
 
 ### Versioning policy
 
-We follow SemVer compatible-release semantics (`~=0.1.2` allows
-`>=0.1.2, <0.2.0`):
+SemVer. A downstream pin of `~=1.0` allows any `1.x`; `~=1.0.0` allows
+only `1.0.x`.
 
-- **Patch** (`0.1.x`) — bug fixes, doc improvements, additive options.
-- **Minor** (`0.x.0`) — new sub-packages, new CLI verbs, backwards-
-  compatible feature work that downstream pins (`~=0.x.0`) won't catch.
-- **Major** (`x.0.0`) — breaking changes to the CLI surface, generated
-  layouts, or persona config schemas.
+- **Patch** (`1.0.x`): bug fixes, doc improvements.
+- **Minor** (`1.x.0`): new commands, flags or sub-packages that change
+  nothing existing.
+- **Major** (`x.0.0`): breaking changes to the CLI surface, the generated
+  team layout, `status.json`, or the roster schema.
 
 ### Re-running a failed release
 

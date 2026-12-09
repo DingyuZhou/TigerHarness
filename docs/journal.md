@@ -16,29 +16,17 @@
   ([drive-timer.md](drive-timer.md#billing-guard)). Never hand-write
   `worklog/`: the gates stamp each note with its persona.
 
-File-based, human-driven subscription backend.
-
-> **Status:** Phase 1 (single-persona tasks, `kind=task`, PR #25 /
-> `7d6b9f8`) is the journal today. Phases 1.5-3 added multi-persona
-> workflow tasks (`kind=workflow`, compiled in-session from a team
-> playbook, then walked step by step); [ADR
-> 0014](adr/0014-slim-harness-for-a-strong-model.md) removed them. An
-> old journal's workflow tasks still load; see
-> [Retired workflow tasks](#retired-workflow-tasks). 100% line + branch
-> coverage across the journal package.
-
 ## What it does
 
-Runs agent work through an **interactive** agent session (Claude Code
-or Codex, per the driver persona's vendor) so the
-work counts against a monthly subscription instead of token-billed
-API usage. Durable state lives on disk in a `journal/` folder; a
-skill, started by a person or the drive timer, works one task per
-session.
+Runs agent work through agent sessions (Claude Code, or Codex for a
+persona on that vendor) so the work counts against a monthly
+subscription instead of per-token API billing. Durable state lives on
+disk in a `journal/` folder; the `drive-journal` skill, started by a
+person, a phone session or the drive timer, works one task per drive.
 
-See [`subscription-backend.md`](subscription-backend.md) for the full
-design (push-vs-pull rationale, the claim lease, one task per drive,
-OPERATING.md protocol).
+See [`subscription-backend.md`](subscription-backend.md) for the design
+(the billing rule, the claim lease, one task per drive, the
+`OPERATING.md` protocol).
 
 ## Architecture
 
@@ -53,8 +41,8 @@ journal/ (passive file-based state machine)         <-- source of truth
     ^
     |
     v
-Driver (`drive-journal` skill, interactive session)
-  1. Lazy sweep of active/ (no AI, no cron, no daemon)
+Driver (`drive-journal` skill: your session, a phone session, or the drive timer's)
+  1. Lazy sweep of active/ (plain Python, no model call)
        - archive done/ tasks
        - classify in_progress as idle/busy/crashed via the `session_ref` attach signal and whether the claiming process (`owner`) still runs; see docs/journal-instant-resume.md
        - summarise actionable counts in-session
@@ -117,8 +105,6 @@ Task-id format: `<YYYYMMDD>-<HHmmSS>-<slug>-<uuid8>`.
 There is no crash timeout: an attached task is busy while the process
 that claimed it runs and crashed once it is gone
 ([journal-instant-resume.md](journal-instant-resume.md)).
-`TIGERHARNESS_JOURNAL_STUCK_TIMEOUT` and `sweep`/`claim
---stuck-timeout` went with the heartbeat in ADR 0014.
 
 Journal root resolution priority:
 
@@ -129,10 +115,10 @@ Journal root resolution priority:
 4. `~/.local/state/tigerharness-journal`
 
 **Scheduling never falls back silently.** The XDG fallback (3/4) is
-for *inspection* of a personal journal — but `journal new` REFUSES to
-run from a non-team cwd without an
-explicit `--journal-dir` / `$TIGERHARNESS_JOURNAL_DIR` (exit 2, the
-error names the cwd and the fix). A team-scheduled task can only land
+for *inspecting* a personal journal: `journal new` refuses to run from a
+non-team cwd without an explicit `--journal-dir` or
+`$TIGERHARNESS_JOURNAL_DIR` (exit 2, and the error names the cwd and the
+fix). A team-scheduled task can only land
 in that team's own `journal/`; this is what prevents the
 misplaced-task class (a task scheduled from the wrong directory
 silently landing in the per-user state dir). Every scaffolded task
@@ -141,30 +127,22 @@ schema); `journal sweep` flags any task whose recorded root doesn't
 match where it sits as **MISPLACED**, and reports pre-provenance
 tasks as placement-unknown rather than guessing.
 
-**Migrating a misplaced task.** If a task did land in the wrong
-journal (e.g. scheduled before this guard existed), move it while it
-is detached (no live session): stop any drive, then
+**Moving a misplaced task.** If a task landed in the wrong journal,
+move it while it is detached (no live session): stop any drive, then
 `mv <wrong-journal>/active/<task-id> <team-journal>/active/`. The next
-`journal sweep` from the team root picks it up normally. Worked
-example: a task scaffolded into `~/.local/state/tigerharness-journal/`
-on 2026-06-12 was relocated this way into the team journal mid-drive
-with no state edited.
+`journal sweep` from the team root picks it up; no state needs editing.
 
-**Scheduling from Slack.** A Slack session queues a big ask with the same
-`journal new --kind task` a terminal uses (the journal-new skill's "Stay
-lean" section). The deferred inbox (`journal defer` / `journal
-materialize`) and recurring schedules (`journal schedule`) were removed by
-[ADR 0014](adr/0014-slim-harness-for-a-strong-model.md). A team upgrading
-from 0.6.x should drain `journal/deferred/` first (materialize each entry
-with 0.6.x, or re-queue it by hand with `journal new`); nothing reads that
-folder or `journal/schedule/` any more.
+**Scheduling from a phone session.** A Remote Control session queues a
+big ask with the same `journal new --kind task` a terminal uses (the
+journal-new skill's "Stay lean" section). There is no separate inbox and
+no recurring schedule; a 0.6.x team empties its `journal/deferred/` and
+`journal/schedule/` before upgrading
+([migrating-to-1.0.md](migrating-to-1.0.md#before-you-upgrade)).
 
-**Scheduling starts nothing.** `journal new` and `answer` only write
-the queue. To have queued work driven while nobody
-is at the keyboard, install the [drive timer](drive-timer.md): its
-`journal due` check finds the work on its next run. (The self-starting
-daemon of [ADR 0010](adr/0010-self-driving-journal.md) was removed by
-[ADR 0014](adr/0014-slim-harness-for-a-strong-model.md).)
+**Scheduling starts nothing.** `journal new` and `answer` only write the
+queue. To have queued work driven while nobody is at the keyboard,
+install the [drive timer](drive-timer.md): its `journal due` check finds
+the work on its next run.
 
 ## Team-level defaults (`configs/personas.yaml`)
 
@@ -342,35 +320,19 @@ YAML that the standard library's `json` reads, so the journal needs no
 PyYAML. `NNNN` is the next free number. A note is never overwritten: a
 writer that finds its name taken moves on to the next number.
 
-Before 1.0 tiger-memory read these notes into each persona's memory
-store, and `claim --drive-thread` recorded the drive's Slack thread in
-`journal/.drive-sessions.json` so the drive's transcript was not read
-twice. Both went with tiger-memory in
-[ADR 0014](adr/0014-slim-harness-for-a-strong-model.md);
-`init --refresh` names a leftover registry.
-
 ## status.json schema
 
-See the field-by-field table and state-transition rules in
+The field-by-field table, including the `journal_root` provenance field,
+and the state transitions are in
 [`subscription-backend.md` — "status.json — the heart"](subscription-backend.md).
-One more field is documented here:
-
-| Field | Type | When | Meaning |
-|---|---|---|---|
-| `journal_root` | str \| absent | every task | Provenance: the journal root the task was scaffolded into, stamped at every scheduling write point. The sweep flags a task whose recorded root != where it sits as MISPLACED; tasks predating the field (absent) are reported placement-unknown, never guessed. |
 
 ## Retired workflow tasks
 
-`kind=workflow` (multi-persona work compiled in-session from a team
-playbook into a step graph, then walked step by step) was removed by
-[ADR 0014](adr/0014-slim-harness-for-a-strong-model.md). Its verbs went
-with it (`compile-context`, `compile-prompts`, `validate-graph`,
-`land-compile`, `compile-fail`, `compile-retry`, `append-steps`,
-`validate-personas`), and `journal new --kind` now accepts only `task`.
-Nothing reads a team's `workflow/<playbook>.md` files or
-`configs/workflow.yaml` any more; a team may keep them, but they are
-inert. For work that needs another persona, assign the task to its
-owner and record the other persona's part with `step-done --persona`.
+tigerharness 1.0 runs only `kind=task`: `journal new --kind` accepts
+only `task`, and nothing reads a team's `workflow/<playbook>.md` files or
+`configs/workflow.yaml` (a team may keep them; they are inert). For work
+that needs another persona, assign the task to its owner and record the
+other persona's part with `step-done --persona`.
 
 A journal written by an older tigerharness keeps working:
 
@@ -402,13 +364,8 @@ symlinked to the same folder so Codex discovers them too).
   is a thin wrapper).
 - `drive-journal/` — driver skill (skill-only, no CLI form).
 
-The driver skill points the interactive session at the on-disk
-`OPERATING.md` for the canonical protocol.
-
-The `workflow-append-steps` skill was retired with the workflow
-compiler. `tigerharness init --refresh` deletes a team's copy only if it
-matches a version tigerharness shipped; a hand-edited copy is left in
-place, and `init` says so.
+The driver skill points the session at the on-disk `OPERATING.md` for
+the canonical protocol.
 
 ## OPERATING.md
 
@@ -430,14 +387,12 @@ edited it, it is yours, and `init --refresh` says so.
   claiming process (`owner`) act as the lease, and a per-task lock makes
   `claim` a real compare-and-set; see [`subscription-backend.md` — "How
   serial execution is enforced"](subscription-backend.md).
-- **Replacing the api backend.** The legacy api-backed runners were
-  removed outright ([ADR 0003](adr/0003-remove-legacy-runners.md)); the
-  journal is the only rail, and the planned per-task config switch never
-  shipped.
-- **Automating the interactive app.** No keystroke automation. The
-  human trigger is the design.
+- **Driving the app's UI.** Unattended work runs through `claude -p` (the
+  [drive timer](drive-timer.md)), never through keystroke automation of
+  the interactive app.
 
 ## Related
 
-- [`subscription-backend.md`](subscription-backend.md) — the Phase 1
-  design.
+- [`subscription-backend.md`](subscription-backend.md): the design and
+  the `status.json` contract.
+- [`drive-timer.md`](drive-timer.md): driving the journal on a schedule.
