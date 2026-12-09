@@ -1,5 +1,5 @@
 ---
-name: chief
+name: "chief"
 description: "chief on team tigers"
 memory: project
 ---

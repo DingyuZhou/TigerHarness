@@ -42,6 +42,7 @@ from __future__ import annotations
 import logging
 
 import argparse
+import json
 import os
 import re
 import shutil
@@ -472,6 +473,39 @@ def _active_tasks_assigned_to(team_dir: Path, persona: str) -> list[str]:
     return hits
 
 
+def _auto_memory_reminder(team_dir: Path, persona: str) -> str:
+    """A reminder when the machine-local ``autoMemoryDirectory`` points at
+    *persona*'s notebook, which the dismissal removes: the main session
+    would then load no notebook (or a stale one, if the folder comes
+    back). "" otherwise, or when the settings cannot be read. The file is
+    never edited here; ``init`` merges it, and only when the key is
+    absent."""
+    from .init import (
+        AUTO_MEMORY_KEY, SETTINGS_LOCAL, _same_folder, team_default_persona,
+    )
+
+    try:
+        data = json.loads((team_dir / SETTINGS_LOCAL).read_text(
+            encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    value = data.get(AUTO_MEMORY_KEY) if isinstance(data, dict) else None
+    notebooks = (team_dir / ".claude" / "agent-memory" / persona,
+                 team_dir / ".claude" / "agent-memory-local" / persona)
+    if not (isinstance(value, str)
+            and any(_same_folder(value, n) for n in notebooks)):
+        return ""
+    default = team_default_persona(team_dir)
+    target = (f"the default persona's notebook, "
+              f"{team_dir / '.claude' / 'agent-memory' / default}"
+              if default and default != persona
+              else "the default persona's notebook")
+    return (f"{SETTINGS_LOCAL.as_posix()} points {AUTO_MEMORY_KEY} at "
+            f"{persona}'s notebook, which this removes. Point it at {target} "
+            f"(or delete the key and run `tigerharness init --refresh`, "
+            f"which sets it).")
+
+
 def build_team_plan(
     *,
     team: str,
@@ -741,6 +775,9 @@ def build_persona_plan(
             f"{task_list}. Reassign or finish them first (the journal "
             f"CLI owns that state; dismiss will not touch it)."
         )
+    notebook_note = _auto_memory_reminder(team_dir, persona)
+    if notebook_note:
+        manual_reminders.append(notebook_note)
     # Prose mentions (roster, knowledge) are curation, not teardown --
     # remind only when the team actually keeps such docs.
     if (team_dir / "charter" / "roster.md").exists() or (

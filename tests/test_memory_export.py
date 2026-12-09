@@ -91,19 +91,22 @@ def _persona(team_dir: Path, name: str, **stores: str) -> Path:
 CHIEF_MEMORY = """\
 # Chief memory
 
+Store data runs through 2026-08-17, the date of its newest entry.
+
 Exported 2026-12-08 by `tigerharness memory export` from tiger-memory `memories/Chief/journal/`:
 6 must-remember entries (3 Operator directives), 2 skills, 2 topics. Uncurated: review before
 trusting. Merge, reword or delete these notes, and check a fact against the journal and
-`git log` before relying on it.
+`git log` before relying on it. The directives are listed newest first: an older one may be
+superseded by a newer one listed above it.
 
 ## Operator directives
 
-Most repeated first. Every must-remember entry, these included, is in
-[must-remember.md](must-remember.md).
+Newest first, by the day each was first recorded. Every must-remember entry, these included, is
+in [must-remember.md](must-remember.md).
 
-- Operator consolidates work to one branch and pushes; Operator opens and merges the PR — Chief does not push to main. (seen 9 times, last 2026-08-17)
-- Every Operator-facing summary must be short and plain; scoped to Operator-facing messages, not deep technical files. (seen 8 times, last 2026-08-03)
-- Operator: "Please do as much as possible, I will only handle things you don't have permissions." (seen once, last 2026-06-18)
+- Operator consolidates work to one branch and pushes; Operator opens and merges the PR — Chief does not push to main. (seen 9 times, 2026-06-18 to 2026-08-17)
+- Operator: "Please do as much as possible, I will only handle things you don't have permissions." (seen once, 2026-06-18)
+- Every Operator-facing summary must be short and plain; scoped to Operator-facing messages, not deep technical files. (seen 8 times, 2026-06-11 to 2026-08-03)
 
 ## Notes
 
@@ -125,7 +128,7 @@ class TestFixtureTeam:
             "topic-logging-and-self-diagnosis.md", "topic-review-playbook.md"]
         assert sorted(p.name for p in (out / "Scout").iterdir()) == [
             "MEMORY.md", "must-remember.md"]
-        assert (f"Chief: wrote 5 files to {out / 'Chief'}; MEMORY.md 22 lines"
+        assert (f"Chief: wrote 5 files to {out / 'Chief'}; MEMORY.md 25 lines"
                 in stdout)
         assert "6 must-remember (3 directives), 2 skills, 2 topics" in stdout
         assert "1 must-remember (0 directives), 0 skills, 0 topics" in stdout
@@ -284,10 +287,14 @@ class TestReadStore:
             "2026-06-12 10:00:00\nkind: decision\nrepeat_count: lots\n---\nx",
             "---\nid: e\nrepeat_count: true\n---\ny",
         ))
-        d, e = mx.read_store(path, "must_remember", yaml).entries
+        read = mx.read_store(path, "must_remember", yaml)
+        d, e = read.entries
         assert (d.created_at, d.last_used, d.repeat_count) == (
             "2026-06-11", "2026-06-12T10:00:00", 1)
         assert (e.kind, e.repeat_count, e.created_at) == ("preference", 1, "")
+        assert read.warnings == [
+            "entry d: repeat_count 'lots' is not a count; treated as missing",
+            "entry e: repeat_count True is not a count; treated as missing"]
 
     def test_skill_and_topic_need_something_to_show(self, tmp_path):
         skills = tmp_path / "skills.md"
@@ -323,11 +330,11 @@ class TestRender:
         memory = book.memory_md
         assert "- directive 119 (seen 81 times" in memory
         assert "directive 120" not in memory
-        assert ("- 5 more, less repeated: see [must-remember.md]"
+        assert ("- 5 more, older: see [must-remember.md]"
                 "(must-remember.md).") in memory
         assert "directive 124" in book.files["must-remember.md"]
         assert book.warnings == [
-            "Chief: 125 Operator directives; MEMORY.md lists the first 120, "
+            "Chief: 125 Operator directives; MEMORY.md lists the newest 120, "
             "the other 5 are only in must-remember.md"]
 
     def test_warns_when_memory_md_would_not_load_whole(self):
@@ -417,7 +424,7 @@ class TestRender:
                                                kind="operator_explicit")]},
             today=TODAY, yaml=yaml)
         assert "- t (seen once, undated)" in undated.files["must-remember.md"]
-        assert "- t (seen once, last undated)" in undated.memory_md
+        assert "- t (seen once, undated)" in undated.memory_md
 
     def test_paragraphs_never_break_a_code_span(self):
         text = "word " * 17 + "`a code span with spaces` and more words"
@@ -439,7 +446,7 @@ class TestNeverOverwrite:
         assert (seeded / "MEMORY.md").read_text() == "# hand-seeded\n"
         assert sorted(p.name for p in seeded.iterdir()) == ["MEMORY.md"]
         assert (f"Chief: skipped, {seeded} is not empty; export it elsewhere "
-                f"with --out (MEMORY.md 22 lines") in stdout
+                f"with --out (MEMORY.md 25 lines") in stdout
         assert (team / ".claude" / "agent-memory" / "Scout" / "MEMORY.md"
                 ).is_file()
 
@@ -457,7 +464,7 @@ class TestNeverOverwrite:
         code, stdout, _ = _run(team, out=out)
         assert code == mx.EXIT_OK
         assert f"{out / 'Chief'} exists and is not a folder" in stdout
-        assert f"{out / 'Scout'} exists and is not a folder" in stdout
+        assert f"{out / 'Scout'} is a symlink" in stdout
         assert not (tmp_path / "nowhere").exists()
 
     def test_a_file_appearing_mid_write_fails_without_memory_md(
@@ -468,18 +475,20 @@ class TestNeverOverwrite:
         out = tmp_path / "out"
         (out / "Chief").mkdir(parents=True)
         (out / "Chief" / "skills.md").write_text("someone else's\n")
-        monkeypatch.setattr(mx, "_folder_state", lambda folder: None)
+        monkeypatch.setattr(mx, "_folder_state", lambda folder, team: None)
         code, stdout, _ = _run(team, out=out, persona=["Chief"])
         assert code == mx.EXIT_FAILED
         assert (out / "Chief" / "skills.md").read_text() == "someone else's\n"
         assert not (out / "Chief" / "MEMORY.md").exists()
+        assert sorted(p.name for p in (out / "Chief").iterdir()) == [
+            "must-remember.md", "skills.md"]  # no temp file left behind
         assert "Chief: failed after 1 files" in stdout
         assert (f"error: Chief: cannot write {out / 'Chief' / 'skills.md'} "
                 f"(File exists); {out / 'Chief'} is partial and has no "
                 f"MEMORY.md: remove it and run again") in stdout
 
     def test_folder_that_cannot_be_checked(self, team, tmp_path, monkeypatch):
-        def _denied(folder):
+        def _denied(folder, team):
             raise PermissionError(13, "Permission denied")
         monkeypatch.setattr(mx, "_folder_state", _denied)
         code, stdout, _ = _run(team, out=tmp_path / "out", persona=["Scout"])
@@ -619,3 +628,268 @@ class TestCli:
         report = json.loads(capsys.readouterr().out)
         assert report["team_dir"] == str(team.resolve())
         assert report["out"] == str(team.resolve() / ".claude" / "agent-memory")
+
+
+# ---------------------------------------------------------------------------
+# Review fixes: line ends, metadata, counters, order, symlinks, whole files
+# ---------------------------------------------------------------------------
+
+class TestStoreHygiene:
+    """X-5, X-8, X-9: a store saved oddly or holding odd metadata reads
+    entry by entry, with a warning per field, and never aborts."""
+
+    def test_crlf_and_lone_cr_stores_read_like_lf(self, tmp_path):
+        lf = _store(_mr("a", "first\nline two"), _mr("b", "second"),
+                    _topic("c", "Name", "slug"))
+        reads = []
+        for name, text in (("lf", lf), ("crlf", lf.replace("\n", "\r\n")),
+                           ("cr", lf.replace("\n", "\r"))):
+            path = tmp_path / f"{name}.md"
+            path.write_bytes(text.encode("utf-8"))
+            reads.append(mx.read_store(path, "must_remember", yaml))
+        assert [e.id for e in reads[0].entries] == ["a", "b", "c"]
+        assert reads[1].entries == reads[0].entries
+        assert reads[2].entries == reads[0].entries
+        assert reads[1].skipped == reads[2].skipped == 0
+        assert reads[0].entries[0].text == "first\nline two"
+
+    def test_bad_counters_are_missing_per_entry(self, tmp_path):
+        path = tmp_path / "skills.md"
+        path.write_text(_store(*(
+            f"---\nid: s{i}\nname: n{i}\nusage_count: {value}\n---\nbody"
+            for i, value in enumerate(
+                [".inf", ".nan", '"7"', "10000001", "-1", "3.0", "[1, 2]"]))))
+        read = mx.read_store(path, "skills", yaml)
+        assert [e.usage_count for e in read.entries] == [0, 0, 0, 0, 0, 3, 0]
+        assert read.warnings == [
+            "entry s0: usage_count inf is not a count; treated as missing",
+            "entry s1: usage_count nan is not a count; treated as missing",
+            "entry s2: usage_count '7' is not a count; treated as missing",
+            "entry s3: usage_count 10000001 is not a count; treated as "
+            "missing",
+            "entry s4: usage_count -1 is not a count; treated as missing",
+            "entry s6: usage_count [1, 2] is not a count; treated as "
+            "missing"]
+
+    def test_non_scalar_metadata_is_flattened_in_a_fixed_order(
+        self, tmp_path,
+    ):
+        path = tmp_path / "topics.md"
+        path.write_text(_store(
+            "---\nid: t\nname: [b, a]\nsummary: !!set {z: null, y: null}\n"
+            "source: {k2: v2, k1: [x, y]}\nslug: s\n---\nbody",
+            "---\nname: Unnamed\nslug: u\nkind: {a: 1}\n---\n",
+        ))
+        read = mx.read_store(path, "topics", yaml)
+        t, u = read.entries
+        assert (t.name, t.summary, t.source) == ("b, a", "y, z",
+                                                 "k1: x, y, k2: v2")
+        assert u.id == "" and u.name == "Unnamed"
+        assert read.warnings == [
+            "entry t: source is a map; flattened to one line of text",
+            "entry t: name is a list; flattened to one line of text",
+            "entry t: summary is a set; flattened to one line of text"]
+
+    def test_bad_metadata_never_aborts_the_export(self, team, tmp_path):
+        _persona(team, "Odd", must_remember=_store(
+            "---\nid: o1\nkind: operator_explicit\nrepeat_count: .inf\n"
+            "created_at: [2026]\n---\nkeep me",
+            _mr("o2", "and me", repeat=2)))
+        code, stdout, _ = _run(team, out=tmp_path / "out", persona=["Odd"])
+        assert code == mx.EXIT_OK
+        memory = (tmp_path / "out" / "Odd" / "MEMORY.md").read_text()
+        assert "- keep me (seen once" in memory
+        assert "- and me (seen 2 times" in memory
+        assert ("warning: Odd: must_remember.md: entry o1: repeat_count inf "
+                "is not a count; treated as missing") in stdout
+        assert ("warning: Odd: must_remember.md: entry o1: created_at is a "
+                "list; flattened to one line of text") in stdout
+
+
+class TestInertMarkdown:
+    """X-7: metadata lands in Markdown as one inert line."""
+
+    def test_a_crafted_topic_name_and_kind_come_out_inert(self):
+        topic = _entry(id="t", name="Guide](../../x/MEMORY.md) [real",
+                       slug="", summary="# not a heading\n> nor a quote")
+        must = [_entry(id="m", kind="hun\nch [x](y)", source="- not a list")]
+        skill = _entry(id="s", name="> quoted", trigger="[t](u)",
+                       procedure="p")
+        book = mx.render_notebook(
+            "Chief", {"topics": [topic], "must_remember": must,
+                      "skills": [skill]}, today=TODAY, yaml=yaml)
+        memory = book.memory_md
+        filename = "topic-guide-x-memory-md-real.md"
+        assert (f"- [Guide\\](../../x/MEMORY.md) \\[real]({filename}) — "
+                f"\\# not a heading > nor a quote") in memory
+        assert "](../../x/MEMORY.md)" not in memory.replace(
+            "\\](../../x/MEMORY.md)", "")
+        assert "1 hun ch \\[x\\](y) entry" in memory
+        text = book.files["must-remember.md"]
+        assert "\n## Other: hun ch \\[x\\](y)\n" in text
+        assert ", from \\- not a list)" in text
+        page = book.files[filename]
+        assert page.split("\n---\n", 1)[1].lstrip("\n").startswith(
+            "# Guide\\](../../x/MEMORY.md) \\[real\n")
+        assert _frontmatter(page)["description"] == (
+            "# not a heading > nor a quote")
+        skills = book.files["skills.md"]
+        assert "\n## \\> quoted\n" in skills
+        assert "**When:** \\[t\\](u)" in skills
+
+    def test_backslashes_are_escaped_first(self):
+        assert mx._md("a\\[b") == "a\\\\\\[b"
+        assert mx._md("  -x\n y ") == "\\-x y"
+
+
+class TestNewestFirst:
+    """P-2: newest directives first, so a newer rule sits above the rule
+    it replaced; the header says how recent the store is."""
+
+    def test_directives_by_first_recorded_then_repeats(self):
+        must = [
+            _entry(id="old", text="old rule", kind="operator_explicit",
+                   created_at="2026-06-01", repeat_count=9),
+            _entry(id="new", text="new rule", kind="operator_explicit",
+                   created_at="2026-09-01", repeat_count=1),
+            _entry(id="upd", text="updated only", kind="operator_explicit",
+                   created_at="", updated_at="2026-08-01T00:00:00Z"),
+            _entry(id="tie", text="tie, more repeats",
+                   kind="operator_explicit", created_at="2026-09-01",
+                   repeat_count=3),
+            _entry(id="txt", text="free-text date", kind="operator_explicit",
+                   created_at="June", last_used=""),
+            _entry(id="none", text="undated", kind="operator_explicit",
+                   created_at="", last_used=""),
+        ]
+        memory = mx.render_notebook("Chief", {"must_remember": must},
+                                    today=TODAY, yaml=yaml).memory_md
+        order = [line.split(" (seen")[0][2:] for line in memory.splitlines()
+                 if line.startswith("- ") and "(seen" in line]
+        # "June" is no date: it ties with the undated entry (then by id).
+        assert order == ["tie, more repeats", "new rule", "updated only",
+                         "old rule", "undated", "free-text date"]
+        assert "- updated only (seen once, 2026-08-01 to 2026-06-02)" in memory
+        assert ("an older one may be superseded by a newer one listed above "
+                "it.") in memory.replace("\n", " ")
+
+    @pytest.mark.parametrize("dates, mark, line", [
+        ((), "", "Store data runs through an unknown date: no entry is "
+                 "dated."),
+        (("2026-06-01", "2026-07-04T10:00:00"), "",
+         "Store data runs through 2026-07-04, the date of its newest entry."),
+        (("2026-06-01",), "2026-12-08T00:25:19+00:00",
+         "Store data runs through 2026-12-08, the last tiger-memory sweep."),
+        (("2026-12-09",), "2026-12-08T00:25:19+00:00",
+         "Store data runs through 2026-12-09, the date of its newest entry."),
+        (("someday",), "not a time",
+         "Store data runs through an unknown date: no entry is dated."),
+    ])
+    def test_the_data_through_line(self, dates, mark, line):
+        must = [_entry(id=f"e{i}", created_at="", last_used=d)
+                for i, d in enumerate(dates)] or [
+            _entry(created_at="", last_used="")]
+        memory = mx.render_notebook("Chief", {"must_remember": must},
+                                    today=TODAY, yaml=yaml,
+                                    watermark=mark).memory_md
+        assert memory.startswith(f"# Chief memory\n\n{line}\n\nExported "
+                                 f"{TODAY} by")
+
+    def test_the_sweep_watermark_is_read_per_persona(self, team, tmp_path):
+        state = team / "memories" / ".tiger-memory-sweep.json"
+        state.write_text(json.dumps({
+            "last_sweep_at": "2026-12-07T00:00:00+00:00",
+            "done_at": {"Chief": "2026-12-08T00:25:15+00:00"}}))
+        _run(team, out=tmp_path / "out")
+        chief = (tmp_path / "out" / "Chief" / "MEMORY.md").read_text()
+        scout = (tmp_path / "out" / "Scout" / "MEMORY.md").read_text()
+        assert ("Store data runs through 2026-12-08, the last tiger-memory "
+                "sweep.") in chief
+        assert ("Store data runs through 2026-12-07, the last tiger-memory "
+                "sweep.") in scout
+
+    @pytest.mark.parametrize("text", [
+        None, "{oops", "[]", '{"done_at": {"Chief": 5}, "last_sweep_at": 7}',
+        '{"done_at": [], "last_sweep_at": ""}',
+    ])
+    def test_an_unusable_watermark_is_ignored(self, tmp_path, text):
+        memories = tmp_path / "memories"
+        memories.mkdir()
+        if text is not None:
+            (memories / ".tiger-memory-sweep.json").write_text(text)
+        assert mx._sweep_watermark(memories, "Chief") == ""
+
+
+class TestSymlinksAndWholeFiles:
+    """X-6 and X-4: never write through a symlink on the way, and never
+    leave a truncated file."""
+
+    def test_a_symlinked_folder_under_the_team_is_refused(
+        self, team, tmp_path,
+    ):
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        (team / ".claude").mkdir()
+        (team / ".claude" / "agent-memory").symlink_to(elsewhere)
+        code, stdout, _ = _run(team, format="json")
+        report = json.loads(stdout)
+        assert code == mx.EXIT_OK
+        link = team / ".claude" / "agent-memory"
+        assert [(p["status"], p["reason"]) for p in report["personas"]] == [
+            ("skipped", f"{link} is a symlink")] * 2
+        assert list(elsewhere.iterdir()) == []
+        code, stdout, _ = _run(team, persona=["Scout"])
+        assert (f"Scout: skipped, {link} is a symlink; export it elsewhere "
+                f"with --out") in stdout
+
+    def test_a_symlink_in_a_relative_out_is_seen(self, team, tmp_path,
+                                                 monkeypatch):
+        (tmp_path / "real").mkdir()
+        (team / "link").symlink_to(tmp_path / "real")
+        monkeypatch.chdir(team)
+        code, stdout, _ = _run(team, out=Path("link/notebooks"))
+        assert code == mx.EXIT_OK
+        assert f"{team / 'link'} is a symlink" in stdout
+        assert list((tmp_path / "real").iterdir()) == []
+
+    def test_an_out_folder_outside_the_team_is_used_as_given(
+        self, team, tmp_path,
+    ):
+        (tmp_path / "real").mkdir()
+        (tmp_path / "via").symlink_to(tmp_path / "real")
+        code, _, _ = _run(team, out=tmp_path / "via", persona=["Scout"])
+        assert code == mx.EXIT_OK
+        assert (tmp_path / "real" / "Scout" / "MEMORY.md").is_file()
+
+    def test_a_failed_write_leaves_no_file_and_no_temp(
+        self, team, tmp_path, monkeypatch,
+    ):
+        import os as _os
+        from tigerharness import _create_once
+
+        real_fsync = _os.fsync
+        calls = []
+
+        def full(fd):
+            calls.append(fd)
+            if len(calls) == 2:  # the second file: the disk fills up
+                raise OSError(28, "No space left on device")
+            return real_fsync(fd)
+
+        monkeypatch.setattr(_create_once.os, "fsync", full)
+        out = tmp_path / "out"
+        code, stdout, _ = _run(team, out=out, persona=["Chief"])
+        assert code == mx.EXIT_FAILED
+        assert sorted(p.name for p in (out / "Chief").iterdir()) == [
+            "must-remember.md"]
+        assert (f"error: Chief: cannot write {out / 'Chief' / 'skills.md'} "
+                f"(No space left on device)") in stdout
+
+    def test_create_once_never_replaces(self, tmp_path):
+        from tigerharness._create_once import create_once
+        path = tmp_path / "f.md"
+        create_once(path, "first\n")
+        with pytest.raises(FileExistsError):
+            create_once(path, "second\n")
+        assert path.read_text() == "first\n"
+        assert [p.name for p in tmp_path.iterdir()] == ["f.md"]

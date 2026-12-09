@@ -1,5 +1,5 @@
 ---
-name: scout
+name: "scout"
 description: "Use only when the Operator or a task names scout. scout on team tigers"
 memory: project
 ---

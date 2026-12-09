@@ -43,6 +43,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ._create_once import create_once
 from .vendors import (
     DEFAULT_VENDOR,
     VENDOR_BACKENDS,
@@ -528,33 +529,26 @@ Use markdown. Start with a one-paragraph summary, then detail sections.
 End with "Next steps" if the work suggests follow-up.
 """
 
-# The tiger-memory session-start paragraphs earlier releases wrote into
-# ``personas/<Name>/prompt.md`` (v0.3.x, then v0.4.0-v0.6.2). An agent
-# file made from a prompt drops one only where it reads exactly like
-# this, so a team's own wording is never cut; anything else that still
-# names the briefing is left for a person, with a note.
-_SHIPPED_BRIEFING_GATES: tuple[str, ...] = (
-    "**Session-start gate:** before your first substantive reply in a new\n"
-    "session, read `../memories/{persona}/briefing/README.md` (your\n"
-    "persistent cross-session memory) and follow it -- do not answer\n"
-    "questions about project state before you have. When memory shapes an\n"
-    "answer, say so (\"per my memory: ...\"). The briefing pays off most once\n"
-    "you've oriented on the team's charter and the project the team owns.\n"
-    "\n",
-    "If you have a tiger-memory briefing at\n"
-    "`../memories/{persona}/briefing/README.md`, read that too -- it's\n"
-    "your persistent cross-session memory. The briefing is most useful\n"
-    "once you've already oriented on the team's charter and the project\n"
-    "the team owns.\n"
-    "\n",
-)
+# What marks a paragraph of ``personas/<Name>/prompt.md`` as a pointer to
+# the tiger-memory briefing: the session-start gate every release wrote
+# (v0.3.x to v0.6.2), and the reworded gates and "Cross-session memory"
+# paragraphs teams wrote themselves. An agent file made from a prompt
+# leaves out each blank-line-delimited paragraph that says either: the
+# briefing is gone, and a gate that sends a persona to it would make the
+# persona stall on a missing file at every session start.
+_BRIEFING_RE = re.compile(r"briefing/README\.md|memories/[^/\s]+/briefing")
+#: A paragraph break: a newline, then one or more blank lines (a CR
+#: counts as blank, so a prompt saved with CRLF line ends splits the same).
+_PARAGRAPH_BREAK_RE = re.compile(r"(\n(?:[ \t\r]*\n)+)")
 
-#: The front matter of an agent file. The description is JSON-quoted (a
-#: JSON string is a valid YAML scalar), so any roster description, with
-#: its colons and quotes, stays one line Claude Code reads back intact.
+#: The front matter of an agent file. The name and description are
+#: JSON-quoted (a JSON string is a valid YAML scalar), so a name such as
+#: ``123``, ``true`` or ``null`` stays a string, and any roster
+#: description, with its colons and quotes, stays one line Claude Code
+#: reads back intact.
 _AGENT_FRONTMATTER = """\
 ---
-name: {persona}
+name: {name}
 description: {description}
 memory: project
 ---
@@ -1907,38 +1901,57 @@ def _persona_name_error(name: str) -> str:
     )
 
 
+def _roster_aliases(persona: str, aliases: object) -> list[str]:
+    """The roster's ``aliases`` for *persona* worth naming: strings only,
+    each on one line, without the name itself or a repeat (both compared
+    case-insensitively)."""
+    seen = {persona.casefold()}
+    out: list[str] = []
+    for alias in aliases if isinstance(aliases, list) else []:
+        alias = " ".join(alias.split()) if isinstance(alias, str) else ""
+        if alias and alias.casefold() not in seen:
+            seen.add(alias.casefold())
+            out.append(alias)
+    return out
+
+
 def _agent_description(persona: str, description: str, *,
-                       is_default: bool) -> str:
+                       is_default: bool, aliases: object = None) -> str:
     """The agent file's description: the roster's, on one line. Claude
     Code picks a subagent by its description, so every persona but the
-    default one says it is used only when named."""
+    default one says it is used only when named, by its name or any of
+    its roster aliases."""
     desc = " ".join(description.split())
     if is_default:
         return desc
-    lead = f"Use only when the Operator or a task names {persona}."
+    others = _roster_aliases(persona, aliases)
+    called = f"{persona} ({', '.join(others)})" if others else persona
+    lead = f"Use only when the Operator or a task names {called}."
     return f"{lead} {desc}" if desc else lead
 
 
 def render_agent_file(
     persona: str, description: str, body: str, *, is_default: bool,
+    aliases: object = None,
 ) -> str:
-    """An agent file: front matter (``name``, a JSON-quoted
+    """An agent file: front matter (a JSON-quoted ``name`` and
     ``description``, ``memory: project``), a blank line, then *body*."""
     description = json.dumps(
-        _agent_description(persona, description, is_default=is_default),
+        _agent_description(persona, description, is_default=is_default,
+                           aliases=aliases),
         ensure_ascii=False,
     )
-    head = _AGENT_FRONTMATTER.format(persona=persona, description=description)
+    head = _AGENT_FRONTMATTER.format(
+        name=json.dumps(persona, ensure_ascii=False), description=description)
     return head + body if body.endswith("\n") else head + body + "\n"
 
 
 def _write_new_file(path: Path, text: str) -> None:
-    """Create *path* with *text*; never replaces anything already there
-    (``FileExistsError``), so an agent file is written exactly once."""
+    """Create *path* with *text*, whole or not at all; never replaces
+    anything already there (``FileExistsError``), so an agent file is
+    written exactly once (:func:`tigerharness._create_once.create_once`)."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(text)
+    create_once(path, text)
 
 
 _DEFAULT_PERSONA_LINE_RE = re.compile(
@@ -2128,26 +2141,72 @@ class AgentFileSync:
     notes: list[str] = field(default_factory=list)
 
 
-def _strip_briefing_gate(text: str, persona: str) -> str:
-    """*text* without the tiger-memory session-start paragraph, removed
-    only where it reads exactly as a release shipped it."""
-    for gate in _SHIPPED_BRIEFING_GATES:
-        shipped = gate.format(persona=persona)
-        if shipped in text:
-            return text.replace(shipped, "", 1)
-    return text
+def _drop_briefing_paragraphs(text: str) -> tuple[str, int]:
+    """*text* without its paragraphs that send a persona to the
+    tiger-memory briefing (:data:`_BRIEFING_RE`), and how many went. A
+    paragraph is a run of lines between blank lines; the rest of the text
+    is kept byte for byte."""
+    parts = _PARAGRAPH_BREAK_RE.split(text)
+    kept: list[str] = []
+    dropped = 0
+    for i in range(0, len(parts), 2):
+        if _BRIEFING_RE.search(parts[i]):
+            dropped += 1
+        else:
+            kept.append(parts[i] + (parts[i + 1] if i + 1 < len(parts) else ""))
+    out = "".join(kept)
+    if _BRIEFING_RE.search(parts[-1]):
+        # The last paragraph went: end on the paragraph before it, not on
+        # the blank lines that separated the two.
+        out = out.rstrip() + "\n" if out.strip() else ""
+    return out, dropped
+
+
+def _agent_front_name(path: Path) -> str:
+    """The ``name`` in an agent file's front matter, "" when it has none
+    that can be read."""
+    try:
+        text = path.read_text(encoding="utf-8")
+        import yaml
+    except (OSError, UnicodeDecodeError, ImportError):
+        return ""
+    if not text.startswith("---\n"):
+        return ""
+    end = text.find("\n---", 3)
+    try:
+        data = yaml.safe_load(text[4:end]) if end > 0 else None
+    except (yaml.YAMLError, ValueError):
+        return ""
+    name = data.get("name") if isinstance(data, dict) else None
+    return name if isinstance(name, str) else ""
+
+
+def _same_persona(terms: list[str], keys: tuple[str, ...]) -> str:
+    """The first of *terms* (a persona's name and aliases) that one of an
+    agent file's *keys* (its file stem and front-matter name, casefolded)
+    contains, compared case-insensitively; "" when none does."""
+    for term in terms:
+        if any(term.casefold() in key for key in keys):
+            return term
+    return ""
 
 
 def write_missing_agent_files(team_dir: Path) -> AgentFileSync:
     """``init --refresh``: give every roster persona that still has only
     ``personas/<Name>/prompt.md`` an agent file made from it.
 
-    The body is the prompt as it is, less the tiger-memory session-start
-    paragraph where that reads exactly as shipped; any other mention of
-    the briefing is left and named in a note. An agent file that exists
-    is never touched. A name that cannot name an agent file, a persona
-    with no prompt to start from, and a persona on another vendor (the
-    file is still written) each get a note. Needs PyYAML to read the
+    The body is the prompt, less each paragraph that points at the
+    tiger-memory briefing (:func:`_drop_briefing_paragraphs`; one note
+    counts them, for review). ``prompt.md`` itself is never changed. An
+    agent file that exists is never touched, and neither is a persona
+    that already has one under another name: an agent file in
+    ``.claude/agents/`` whose file name or front-matter ``name`` contains
+    the persona's name or a roster alias (case-insensitively) is taken
+    for that persona's, and a note suggests renaming or merging it
+    instead of writing a second. Agent files that match no roster persona
+    are listed in a note. A name that cannot name an agent file, a
+    persona with no prompt to start from, and a persona on another vendor
+    (the file is still written) each get a note. Needs PyYAML to read the
     roster; without it, or with a roster that does not parse, nothing is
     written and a note says why.
     """
@@ -2168,11 +2227,22 @@ def write_missing_agent_files(team_dir: Path) -> AgentFileSync:
                 "from tigerharness[all]).")
         return result
     default = team_default_persona(team_dir)
+    roster: list[tuple[str, dict]] = []
     for entry in entries:
         name = entry.get("name") if isinstance(entry, dict) else None
-        if not isinstance(name, str) or not name.strip():
-            continue
-        name = name.strip()
+        if isinstance(name, str) and name.strip():
+            roster.append((name.strip(), entry))
+    # The agent files already there, before this run writes any: each
+    # with the keys a persona's name is looked for in.
+    existing = {
+        path: tuple(k.casefold() for k in (path.stem, _agent_front_name(path))
+                    if k)
+        for path in _listing(team_dir / ".claude" / "agents", "*.md")
+    }
+    owners = {name.casefold() for name, _ in roster}
+    matched: set[Path] = set()
+    trimmed: list[str] = []
+    for name, entry in roster:
         if not _AGENT_NAME_RE.fullmatch(name):
             result.notes.append(
                 f"note: skipped persona {name!r}: an agent file's name may "
@@ -2180,7 +2250,23 @@ def write_missing_agent_files(team_dir: Path) -> AgentFileSync:
                 f"to give it one.")
             continue
         agent = agent_file_path(team_dir, name)
+        terms = [name, *_roster_aliases(name, entry.get("aliases"))]
+        # A file named for another roster persona is that persona's, not a
+        # copy of this one (Lin.md is not Li's).
+        found = [(path, term) for path, keys in existing.items()
+                 if path.stem.casefold() not in owners - {name.casefold()}
+                 and (term := _same_persona(terms, keys))]
+        matched.update(path for path, _ in found)
         if agent.exists() or agent.is_symlink():
+            continue
+        if found:
+            files = ", ".join(f".claude/agents/{p.name}" for p, _ in found)
+            result.notes.append(
+                f"note: skipped {name}: {files} already looks like {name}'s "
+                f"agent file (its name contains {found[0][1]!r}), so no "
+                f".claude/agents/{name}.md was written beside it. Rename it "
+                f"to .claude/agents/{name}.md and add `memory: project` to "
+                f"its front matter, or merge the two by hand.")
             continue
         prompt = team_dir / "personas" / name / "prompt.md"
         try:
@@ -2196,13 +2282,19 @@ def write_missing_agent_files(team_dir: Path) -> AgentFileSync:
                 f"note: {name}'s agent file was not written: cannot read "
                 f"personas/{name}/prompt.md ({exc}).")
             continue
-        body = _strip_briefing_gate(text, name)
+        body, dropped = _drop_briefing_paragraphs(text)
+        whole = bool(dropped) and not body.strip()
+        if whole:
+            # The briefing is named in the prompt's only paragraph: an agent
+            # file with no body would be no persona at all, so copy it.
+            body, dropped = text, 0
         description = entry.get("description")
         if not isinstance(description, str):
             description = f"{name} on team {team_dir.name}"
         try:
             _write_new_file(agent, render_agent_file(
-                name, description, body, is_default=name == default))
+                name, description, body, is_default=name == default,
+                aliases=entry.get("aliases")))
         except FileExistsError:
             continue  # written meanwhile: never replace it
         except OSError as exc:
@@ -2211,14 +2303,29 @@ def write_missing_agent_files(team_dir: Path) -> AgentFileSync:
             continue
         log.info("wrote %s from %s", agent, prompt)
         result.created.append(agent)
-        if "briefing/README.md" in body:
+        if dropped:
+            trimmed.append(f"{name}.md {dropped}")
+        if whole:
             result.notes.append(
-                f"note: .claude/agents/{name}.md still tells {name} to read "
-                f"the tiger-memory briefing (its prompt.md words it its own "
-                f"way, so it was copied as it is); edit that out by hand.")
+                f"note: personas/{name}/prompt.md is one paragraph that "
+                f"names the tiger-memory briefing, so .claude/agents/"
+                f"{name}.md copies it whole; edit the briefing out by hand.")
         vendor_note = _vendor_note(team_dir, name, data)
         if vendor_note:
             result.notes.append(vendor_note)
+    if trimmed:
+        result.notes.append(
+            f"note: the new agent files leave out each prompt paragraph that "
+            f"sent the persona to the retired tiger-memory briefing (removed: "
+            f"{', '.join(trimmed)}); review those files. Each "
+            f"personas/<Name>/prompt.md is unchanged.")
+    strays = sorted(p.name for p in existing if p not in matched)
+    if strays:
+        one = len(strays) == 1
+        result.notes.append(
+            f"note: .claude/agents/ also holds {', '.join(strays)}, which "
+            f"match{'es' if one else ''} no roster persona; a refresh leaves "
+            f"{'it as it is' if one else 'them as they are'}.")
     return result
 
 

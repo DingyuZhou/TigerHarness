@@ -3232,6 +3232,8 @@ class TestRefreshMemoryLeftovers:
             "each has its agent file (.claude/agents/<Name>.md), which is "
             "what loads now. Trim the agent file to what the persona needs, "
             "then delete its personas/<Name>/ folder.",
+            "note: .claude/agents/ also holds scout.md, which matches no "
+            "roster persona; a refresh leaves it as it is.",
         ]
         for secret in ("/secret/path.yaml", "/bin/tm", "secret skill",
                        "sweep-bootstrap", "171.99"):
@@ -3732,14 +3734,11 @@ personas:
             "team Shohoku")
         assert "briefing" not in body
         assert body == "You are Akagi.\n\n## Working style\n"
-        # Mitsui's own gate wording is copied, and named.
-        assert "memories/Mitsui/briefing/README.md" in _front(
-            agents / "Mitsui.md")[1]
+        # Mitsui's own gate wording goes too: any paragraph naming the
+        # briefing does.
+        assert _front(agents / "Mitsui.md")[1] == "You are Mitsui.\n"
 
         assert result.notes == [
-            "note: .claude/agents/Mitsui.md still tells Mitsui to read the "
-            "tiger-memory briefing (its prompt.md words it its own way, so "
-            "it was copied as it is); edit that out by hand.",
             "note: Mitsui runs on chatgpt (configs/personas.yaml), but its "
             "agent file is read by Claude Code. To have chatgpt do Mitsui's "
             "work, call it with `tigerharness ask codex <prompt.md>` and "
@@ -3749,13 +3748,17 @@ personas:
             "note: skipped persona 'Chuan Ying': an agent file's name may use "
             "only letters, digits, '-' and '_'. Rename the persona to give "
             "it one.",
+            result.notes[3],
             result.notes[4],
-            result.notes[5],
+            "note: the new agent files leave out each prompt paragraph that "
+            "sent the persona to the retired tiger-memory briefing (removed: "
+            "Anzai.md 1, Akagi.md 1, Mitsui.md 1); review those files. Each "
+            "personas/<Name>/prompt.md is unchanged.",
         ]
-        assert result.notes[4].startswith(
+        assert result.notes[3].startswith(
             "note: Kogure's agent file was not written: cannot read "
             "personas/Kogure/prompt.md (")
-        assert result.notes[5].startswith(
+        assert result.notes[4].startswith(
             "note: Haruko's vendor in configs/personas.yaml cannot be read")
         # Run again: everything that could be written was; nothing changes.
         again = write_missing_agent_files(team)
@@ -3814,12 +3817,183 @@ personas:
         assert (result.created, result.notes) == ([], [])
 
 
+_BRIEFING_FIXTURE = (Path(__file__).resolve().parent / "fixtures"
+                     / "briefing_gates" / "prompt.md")
+
+
+class TestBriefingParagraphs:
+    """P-4: an agent file made from a prompt leaves out every paragraph
+    that sends the persona to the retired briefing, in the shapes real
+    prompts used (``tests/fixtures/briefing_gates``)."""
+
+    _ROSTER = "default_persona: Lead\npersonas:\n  - name: Lead\n" \
+              "  - name: Kaito\n"
+
+    def test_the_real_prompt_shapes(self, tmp_path: Path):
+        from tigerharness.init import write_missing_agent_files
+        team = _roster_team(tmp_path, self._ROSTER)
+        text = _BRIEFING_FIXTURE.read_text(encoding="utf-8")
+        prompt = _prompt(team, "Kaito", text)
+        result = write_missing_agent_files(team)
+        body = _front(team / ".claude" / "agents" / "Kaito.md")[1]
+        assert "briefing" not in body
+        kept = [
+            "You are Kaito, the harbor master of team Harbor.",
+            "## Where you live and where you work\n\n- **Home base**",
+            "## Memory model\n\nAcross separate conversations",
+            "old notes live under `memories/Kaito/journal/`.\n\n"
+            "## Working style",
+            "## Working style\n\nPlain words, short reports.\n",
+        ]
+        assert all(k in body for k in kept)
+        assert body.endswith("Plain words, short reports.\n")
+        assert body.count("\n\n") == text.count("\n\n") - 3
+        assert prompt.read_text(encoding="utf-8") == text
+        assert result.notes == [
+            "note: Lead has no agent file and no personas/Lead/prompt.md to "
+            "make one from; write .claude/agents/Lead.md by hand.",
+            "note: the new agent files leave out each prompt paragraph that "
+            "sent the persona to the retired tiger-memory briefing (removed: "
+            "Kaito.md 3); review those files. Each personas/<Name>/prompt.md "
+            "is unchanged."]
+
+    def test_a_crlf_prompt_splits_the_same(self, tmp_path: Path):
+        from tigerharness.init import _drop_briefing_paragraphs
+        text = _BRIEFING_FIXTURE.read_text(encoding="utf-8")
+        lf, n_lf = _drop_briefing_paragraphs(text)
+        crlf, n_crlf = _drop_briefing_paragraphs(text.replace("\n", "\r\n"))
+        assert n_lf == n_crlf == 3
+        assert crlf == lf.replace("\n", "\r\n")
+
+    @pytest.mark.parametrize("text, out, n", [
+        ("A\n\nsee memories/X/briefing/\n", "A\n", 1),
+        ("read briefing/README.md\n\n\n  \nB\n", "B\n", 1),
+        ("A\n\nB\n", "A\n\nB\n", 0),
+        ("A", "A", 0),
+        ("A\n\nmemories/X/briefing\n\nB", "A\n\nB", 1),
+        ("only memories/X/briefing/README.md\n", "", 1),
+    ])
+    def test_paragraph_edges(self, text, out, n):
+        from tigerharness.init import _drop_briefing_paragraphs
+        assert _drop_briefing_paragraphs(text) == (out, n)
+
+    def test_a_one_paragraph_prompt_is_copied_whole(self, tmp_path: Path):
+        from tigerharness.init import write_missing_agent_files
+        team = _roster_team(tmp_path, self._ROSTER)
+        _prompt(team, "Kaito", "You are Kaito; read "
+                "`memories/Kaito/briefing/README.md` first.\n")
+        result = write_missing_agent_files(team)
+        assert _front(team / ".claude" / "agents" / "Kaito.md")[1] == (
+            "You are Kaito; read `memories/Kaito/briefing/README.md` "
+            "first.\n")
+        assert result.notes[-1] == (
+            "note: personas/Kaito/prompt.md is one paragraph that names the "
+            "tiger-memory briefing, so .claude/agents/Kaito.md copies it "
+            "whole; edit the briefing out by hand.")
+
+
+class TestExistingAgentFiles:
+    """P-1: a persona that already has a hand-made agent file under
+    another name gets no second one."""
+
+    _ROSTER = """\
+default_persona: Angre
+personas:
+  - name: Angre
+    aliases: [Angre, 昂热]
+  - name: Chuanying
+    aliases: [chuanying, 传鹰]
+  - name: Huangrong
+    aliases: [Huangrong, 黄蓉, Ronger]
+  - name: Li
+  - name: Lin
+  - name: Nuonuo
+"""
+
+    def _team(self, tmp_path: Path) -> Path:
+        team = _roster_team(tmp_path, self._ROSTER)
+        agents = team / ".claude" / "agents"
+        agents.mkdir(parents=True)
+        (agents / "Writer-ChuanYing.md").write_text(
+            "---\nname: writer-chuanying\ntools: Read, Write\n---\n\nx\n")
+        (agents / "architect.md").write_text(
+            "---\nname: 黄蓉\ndescription: architect\n---\n\nx\n")
+        (agents / "Lin.md").write_text("no front matter\n")
+        (agents / "tools-only.md").write_text("---\nname: [unclosed\n---\n")
+        (agents / "unterminated.md").write_text("---\nname: x\n")
+        (agents / "seq.md").write_text("---\nname: [a, b]\n---\n")
+        (agents / "binary.md").write_bytes(b"\xff\xfe")
+        for name in ("Angre", "Chuanying", "Huangrong", "Li", "Lin", "Nuonuo"):
+            _prompt(team, name, f"You are {name}.\n")
+        return team
+
+    def test_a_matching_file_means_no_second_agent(self, tmp_path: Path):
+        from tigerharness.init import write_missing_agent_files
+        team = self._team(tmp_path)
+        agents = team / ".claude" / "agents"
+        result = write_missing_agent_files(team)
+        # Lin.md is Lin's own, not a copy of Li's: Li still gets one.
+        assert result.created == [agents / "Angre.md", agents / "Li.md",
+                                  agents / "Nuonuo.md"]
+        assert not (agents / "Chuanying.md").exists()
+        assert not (agents / "Huangrong.md").exists()
+        assert result.notes == [
+            "note: skipped Chuanying: .claude/agents/Writer-ChuanYing.md "
+            "already looks like Chuanying's agent file (its name contains "
+            "'Chuanying'), so no .claude/agents/Chuanying.md was written "
+            "beside it. Rename it to .claude/agents/Chuanying.md and add "
+            "`memory: project` to its front matter, or merge the two by "
+            "hand.",
+            "note: skipped Huangrong: .claude/agents/architect.md already "
+            "looks like Huangrong's agent file (its name contains '黄蓉'), "
+            "so no .claude/agents/Huangrong.md was written beside it. Rename "
+            "it to .claude/agents/Huangrong.md and add `memory: project` to "
+            "its front matter, or merge the two by hand.",
+            "note: .claude/agents/ also holds binary.md, seq.md, "
+            "tools-only.md, unterminated.md, which match no roster persona; "
+            "a refresh leaves them as they are.",
+        ]
+        again = write_missing_agent_files(team)
+        assert again.created == [] and len(again.notes) == 3
+
+    def test_without_pyyaml_only_file_names_match(self, tmp_path: Path,
+                                                  monkeypatch):
+        import sys as _sys
+        from tigerharness import init as init_mod
+        path = tmp_path / "a.md"
+        path.write_text("---\nname: 黄蓉\n---\n")
+        assert init_mod._agent_front_name(path) == "黄蓉"
+        monkeypatch.setitem(_sys.modules, "yaml", None)
+        assert init_mod._agent_front_name(path) == ""
+
+
 class TestAgentFileRendering:
+    @pytest.mark.parametrize("name", ["123", "true", "null", "1e3", "~"])
+    def test_a_name_yaml_would_retype_stays_a_string(self, name):
+        import yaml as _yaml
+        from tigerharness.init import render_agent_file
+        text = render_agent_file(name, "d", "x\n", is_default=True)
+        assert _yaml.safe_load(text[4:text.index("\n---\n")])["name"] == name
+
+    def test_the_description_names_the_roster_aliases(self):
+        from tigerharness.init import _agent_description
+        aliases = ["Anzai", "安西教练", "Anxi  jiaolian", "anxi JIAOLIAN", 5,
+                   None, "  "]
+        assert _agent_description("Anzai", "Coach.", is_default=False,
+                                  aliases=aliases) == (
+            "Use only when the Operator or a task names Anzai (安西教练, "
+            "Anxi jiaolian). Coach.")
+        assert _agent_description("Anzai", "Coach.", is_default=False,
+                                  aliases="Anxi") == (
+            "Use only when the Operator or a task names Anzai. Coach.")
+        assert _agent_description("Anzai", "Coach.", is_default=True,
+                                  aliases=aliases) == "Coach."
+
     def test_a_body_without_a_final_newline_gets_one(self):
         from tigerharness.init import render_agent_file
         text = render_agent_file("Ayako", "", "You are Ayako.",
                                  is_default=True)
-        assert text == ('---\nname: Ayako\ndescription: ""\n'
+        assert text == ('---\nname: "Ayako"\ndescription: ""\n'
                         'memory: project\n---\n\nYou are Ayako.\n')
 
     def test_an_empty_description_keeps_the_lead(self):

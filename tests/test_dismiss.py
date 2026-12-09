@@ -689,6 +689,62 @@ class TestPersonaPlanNative:
             build_persona_plan(
                 team="shohoku", persona="sakuragi", teams_root=tmp_path)
 
+    @pytest.mark.parametrize("folder", ["agent-memory", "agent-memory-local"])
+    def test_auto_memory_on_the_dismissed_notebook_is_named(
+        self, tmp_path: Path, folder: str,
+    ) -> None:
+        """The default moved to ayako, but this machine's settings still
+        load sakuragi's notebook, which the dismissal removes."""
+        import json as _json
+        team_dir = _make_team(tmp_path, "shohoku", ["ayako", "sakuragi"])
+        self._native(team_dir, "sakuragi")
+        yaml_path = team_dir / "configs" / "personas.yaml"
+        yaml_path.write_text("default_persona: ayako\n" + yaml_path.read_text())
+        (team_dir / ".claude" / "settings.local.json").write_text(_json.dumps(
+            {"autoMemoryDirectory": str(team_dir / ".claude" / folder
+                                        / "sakuragi")}))
+        plan = build_persona_plan(
+            team="shohoku", persona="sakuragi", teams_root=tmp_path)
+        assert (
+            ".claude/settings.local.json points autoMemoryDirectory at "
+            "sakuragi's notebook, which this removes. Point it at the "
+            "default persona's notebook, "
+            f"{team_dir / '.claude' / 'agent-memory' / 'ayako'} (or delete "
+            "the key and run `tigerharness init --refresh`, which sets it)."
+        ) in plan.manual_reminders
+        settings = team_dir / ".claude" / "settings.local.json"
+        before = settings.read_bytes()
+        assert execute_plan(plan, out=lambda s: None) == 0
+        assert settings.read_bytes() == before  # named, never edited
+
+    def test_auto_memory_without_a_default_says_so_plainly(
+        self, tmp_path: Path, monkeypatch,
+    ) -> None:
+        import json as _json
+        from tigerharness import dismiss as dismiss_mod
+        team_dir = _make_team(tmp_path, "shohoku", ["ayako", "sakuragi"])
+        (team_dir / ".claude").mkdir()
+        (team_dir / ".claude" / "settings.local.json").write_text(_json.dumps(
+            {"autoMemoryDirectory": str(team_dir / ".claude"
+                                        / "agent-memory" / "sakuragi")}))
+        note = dismiss_mod._auto_memory_reminder(team_dir, "sakuragi")
+        assert "Point it at the default persona's notebook (or delete" in note
+
+    @pytest.mark.parametrize("text", [
+        None, "{oops", "[]", '{"autoMemoryDirectory": 5}',
+        '{"autoMemoryDirectory": "relative/sakuragi"}',
+        '{"autoMemoryDirectory": "/elsewhere/sakuragi"}',
+    ])
+    def test_auto_memory_elsewhere_draws_no_note(
+        self, tmp_path: Path, text: str | None,
+    ) -> None:
+        from tigerharness import dismiss as dismiss_mod
+        team_dir = _make_team(tmp_path, "shohoku", ["ayako", "sakuragi"])
+        if text is not None:
+            (team_dir / ".claude").mkdir()
+            (team_dir / ".claude" / "settings.local.json").write_text(text)
+        assert dismiss_mod._auto_memory_reminder(team_dir, "sakuragi") == ""
+
     def test_not_found_names_both_files(self, tmp_path: Path) -> None:
         _make_team(tmp_path, "shohoku", ["ayako"])
         with pytest.raises(ValueError, match=r"agents/ghost\.md or "):

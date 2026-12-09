@@ -13,11 +13,12 @@ nothing else there: not ``*.forgotten.md``, ``.state.json``,
 ``briefing/`` or staging folders. For each persona it writes
 ``<out>/<N>/`` (default out ``<team>/.claude/agent-memory``):
 
-- ``MEMORY.md``: a provenance header (date, source, counts, "uncurated:
+- ``MEMORY.md``: a provenance header (the date the store's data runs
+  through, kept apart from the export date; source; counts; "uncurated:
   review before trusting"), the Operator directives inline (must-remember
   entries of kind ``operator_explicit``, or the legacy ``owner_explicit``),
-  most repeated first, up to :data:`DIRECTIVE_CAP` lines, then one index
-  line per note file;
+  newest first, so a rule sits above the older ones it may replace, up to
+  :data:`DIRECTIVE_CAP` lines, then one index line per note file;
 - ``must-remember.md``: every must-remember entry, grouped by kind;
 - ``skills.md``: every skill, with the situation it is for;
 - ``topic-<slug>.md``: one file per topic, its dated body as stored.
@@ -25,12 +26,18 @@ nothing else there: not ``*.forgotten.md``, ``.state.json``,
 Each note file carries the frontmatter the hand-seeded trial notebooks
 use (``name``, ``description``, ``metadata.type``). The export is
 mechanical and deterministic for a given store and date: no model call,
-no network.
+no network. Store metadata that lands in Markdown (names, kinds, titles,
+summaries) is folded to one line and escaped, so it can never become a
+link, heading or list item; a count that is not one, or a list or map
+where text belongs, is reported and read as missing or flattened.
 
-**Never overwrites.** A persona folder that exists and is not empty is
-skipped and reported; every file is created with ``O_EXCL``, and
-``MEMORY.md`` last, so a write that fails part-way leaves no index that
-would load half a notebook.
+**Never overwrites.** A persona folder that exists and is not empty, or
+that is (or sits under a folder of the team that is) a symlink, is
+skipped and reported. Every file is written whole to a temporary file and
+published with ``os.link``, which never replaces an existing file
+(:func:`tigerharness._create_once.create_once`), and ``MEMORY.md`` last,
+so a write that fails part-way leaves no index that would load half a
+notebook and no truncated file.
 
 The store format is read here with PyYAML directly: the
 ``tiger_memory`` package that wrote it was deleted in phase 6, and the
@@ -55,6 +62,8 @@ import textwrap
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
+
+from ._create_once import create_once
 
 log = logging.getLogger("tigerharness.memory_export")
 
@@ -102,6 +111,12 @@ _KINDS = (
 _LEGACY_KINDS = {"owner_explicit": KIND_OPERATOR}
 
 _SLUG_MAX = 80
+#: The largest count a store field may hold before it reads as corrupt
+#: (no persona repeated a rule or used a skill a million times).
+_COUNT_MAX = 1_000_000
+#: Where tiger-memory kept the team sweep's watermark, in ``memories/``.
+_SWEEP_STATE = ".tiger-memory-sweep.json"
+_DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}")
 
 
 # ---------------------------------------------------------------------------
@@ -131,15 +146,23 @@ class Entry:
     slug: str = ""
     summary: str = ""
     touch_count: int = 1
+    updated_at: str = ""
+
+    @property
+    def recorded(self) -> str:
+        """When the entry was first recorded: ``created_at``, else
+        ``updated_at`` ("" when undated)."""
+        return self.created_at or self.updated_at
 
 
 @dataclass
 class StoreRead:
-    """What one store file held: its entries, and blocks that could not
-    be read as entries."""
+    """What one store file held: its entries, blocks that could not be
+    read as entries, and fields read as missing or flattened."""
     entries: list[Entry] = field(default_factory=list)
     skipped: int = 0
     replaced_bytes: bool = False
+    warnings: list[str] = field(default_factory=list)
 
 
 def _text(value: Any) -> str:
@@ -150,13 +173,61 @@ def _text(value: Any) -> str:
     return str(value)
 
 
-def _int(value: Any, default: int) -> int:
-    if isinstance(value, bool):
-        return default
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return default
+def _flatten(value: Any) -> str:
+    """A list, set or map as one deterministic line of text: list items
+    in their stored order, set items and map keys sorted."""
+    if isinstance(value, dict):
+        pairs = sorted((_flatten(k), _flatten(v)) for k, v in value.items())
+        return ", ".join(f"{k}: {v}" for k, v in pairs)
+    if isinstance(value, (set, frozenset)):
+        return ", ".join(sorted(_flatten(v) for v in value))
+    if isinstance(value, (list, tuple)):
+        return ", ".join(_flatten(v) for v in value)
+    return _text(value)
+
+
+def _shown(value: Any) -> str:
+    text = repr(value)
+    return text if len(text) <= 40 else text[:37] + "..."
+
+
+class _Fields:
+    """Reads one entry's frontmatter fields, noting each it could not
+    read as stored: a list or map where text belongs is flattened, and a
+    count that is not one is read as missing."""
+
+    def __init__(self, fm: dict, warnings: list[str]) -> None:
+        self.fm = fm
+        self.warnings = warnings
+        self.label = "an entry without an id"
+        self.id = self.text("id")
+        if self.id:
+            self.label = f"entry {' '.join(self.id.split())}"
+
+    def text(self, key: str) -> str:
+        value = self.fm.get(key)
+        if isinstance(value, (dict, list, tuple, set, frozenset)):
+            what = ("map" if isinstance(value, dict) else
+                    "set" if isinstance(value, (set, frozenset)) else "list")
+            self.warnings.append(f"{self.label}: {key} is a {what}; "
+                                 f"flattened to one line of text")
+            return _flatten(value)
+        return _text(value)
+
+    def count(self, key: str, default: int) -> int:
+        value = self.fm.get(key)
+        if value is None:
+            return default
+        n: int | None = None
+        if isinstance(value, int) and not isinstance(value, bool):
+            n = value
+        elif isinstance(value, float) and value.is_integer():
+            n = int(value)  # inf and nan are not integers
+        if n is None or not 0 <= n <= _COUNT_MAX:
+            self.warnings.append(f"{self.label}: {key} {_shown(value)} is "
+                                 f"not a count; treated as missing")
+            return default
+        return n
 
 
 def _unescape(body: str) -> str:
@@ -181,7 +252,8 @@ def _parse_block(block: str, yaml: Any) -> tuple[dict, str] | None:
         return None
     try:
         data = yaml.safe_load("".join(lines[1:end]))
-    except yaml.YAMLError:
+    except (yaml.YAMLError, ValueError):
+        # ValueError: an integer longer than Python will parse.
         return None
     if not isinstance(data, dict):
         return None
@@ -189,48 +261,55 @@ def _parse_block(block: str, yaml: Any) -> tuple[dict, str] | None:
     return data, _unescape(body.rstrip("\n"))
 
 
-def _entry(store: str, fm: dict, body: str) -> Entry | None:
-    """The entry a block describes, or None when it has nothing to show."""
+def _entry(store: str, fm: dict, body: str,
+           warnings: list[str]) -> Entry | None:
+    """The entry a block describes, or None when it has nothing to show.
+    A field that could not be read as stored is noted in *warnings*."""
+    f = _Fields(fm, warnings)
     base = {
-        "id": _text(fm.get("id")),
+        "id": f.id,
         "text": body.strip(),
-        "created_at": _text(fm.get("created_at")),
-        "last_used": _text(fm.get("last_used")),
-        "source": _text(fm.get("source")),
+        "created_at": f.text("created_at"),
+        "updated_at": f.text("updated_at"),
+        "last_used": f.text("last_used"),
+        "source": f.text("source"),
     }
     if store == STORE_MUST_REMEMBER:
         if not base["text"]:
             return None
-        kind = _text(fm.get("kind")) or "preference"
+        kind = f.text("kind") or "preference"
         return Entry(**base, kind=_LEGACY_KINDS.get(kind, kind),
-                     repeat_count=_int(fm.get("repeat_count"), 1))
+                     repeat_count=f.count("repeat_count", 1))
     if store == STORE_SKILLS:
-        entry = Entry(**base, name=_text(fm.get("name")).strip(),
-                      trigger=_text(fm.get("trigger")).strip(),
-                      procedure=_text(fm.get("procedure")).strip(),
-                      usage_count=_int(fm.get("usage_count"), 0))
+        entry = Entry(**base, name=f.text("name").strip(),
+                      trigger=f.text("trigger").strip(),
+                      procedure=f.text("procedure").strip(),
+                      usage_count=f.count("usage_count", 0))
         return entry if (entry.name or entry.procedure or entry.text) else None
-    entry = Entry(**base, name=_text(fm.get("name")).strip(),
-                  slug=_text(fm.get("slug")).strip(),
-                  summary=_text(fm.get("summary")).strip(),
-                  touch_count=_int(fm.get("touch_count"), 1))
+    entry = Entry(**base, name=f.text("name").strip(),
+                  slug=f.text("slug").strip(),
+                  summary=f.text("summary").strip(),
+                  touch_count=f.count("touch_count", 1))
     return entry if (entry.name or entry.slug or entry.text) else None
 
 
 def read_store(path: Path, store: str, yaml: Any) -> StoreRead:
     """Read one store file. A missing file is an empty store; an
     unreadable one raises OSError. Non-UTF-8 bytes are replaced, as
-    tiger-memory's own loader did, and flagged."""
+    tiger-memory's own loader did, and flagged. CRLF and lone CR line
+    ends read as LF, so a store saved on another system splits into the
+    same entries."""
     result = StoreRead()
     if not path.exists():
         return result
     text = path.read_bytes().decode("utf-8", errors="replace")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     result.replaced_bytes = "�" in text
     if not text.strip():
         return result
     for block in _SEP_LINE_RE.split(text):
         parsed = _parse_block(block.lstrip("\n"), yaml)
-        entry = _entry(store, *parsed) if parsed else None
+        entry = _entry(store, *parsed, result.warnings) if parsed else None
         if entry is None:
             result.skipped += 1
         else:
@@ -246,8 +325,21 @@ def _one_line(text: str) -> str:
     return " ".join(text.split())
 
 
+_MD_LEAD_RE = re.compile(r"^([#>-])")
+
+
+def _md(text: str) -> str:
+    """Store metadata as one inert line of Markdown: whitespace folded;
+    backslashes and brackets escaped, so it can neither close link text
+    nor open a link; a leading ``#``, ``>`` or ``-`` escaped, so it can
+    start no heading, quote or list item."""
+    line = (_one_line(text).replace("\\", "\\\\").replace("[", "\\[")
+            .replace("]", "\\]"))
+    return _MD_LEAD_RE.sub(r"\\\1", line)
+
+
 def _day(iso: str) -> str:
-    return iso[:10]
+    return _md(iso[:10])
 
 
 def _times(n: int) -> str:
@@ -255,7 +347,7 @@ def _times(n: int) -> str:
 
 
 def _span(entry: Entry) -> str:
-    first, last = _day(entry.created_at), _day(entry.last_used)
+    first, last = _day(entry.recorded), _day(entry.last_used)
     if first and last and first != last:
         return f"{first} to {last}"
     return first or last or "undated"
@@ -310,14 +402,31 @@ class Notebook:
         return self.files["MEMORY.md"]
 
 
+def _data_through(stores: dict[str, list[Entry]], watermark: str) -> str:
+    """The header line saying how recent the store's data is: the later of
+    its newest entry date and the sweep *watermark* (an ISO time, or "")."""
+    newest = max((d[:10] for entries in stores.values() for e in entries
+                  for d in (e.created_at, e.updated_at, e.last_used)
+                  if _DAY_RE.match(d)), default="")
+    mark = watermark[:10] if _DAY_RE.match(watermark) else ""
+    if not (newest or mark):
+        return "Store data runs through an unknown date: no entry is dated."
+    if mark >= newest:
+        return f"Store data runs through {mark}, the last tiger-memory sweep."
+    return f"Store data runs through {newest}, the date of its newest entry."
+
+
 def render_notebook(
     persona: str, stores: dict[str, list[Entry]], *, today: str, yaml: Any,
+    watermark: str = "",
 ) -> Notebook:
-    """Render *persona*'s notebook from its store entries."""
+    """Render *persona*'s notebook from its store entries. *watermark* is
+    the time the tiger-memory sweep last covered this persona ("" when
+    unknown); with the newest entry date it sets the data-through line."""
     must = stores.get(STORE_MUST_REMEMBER, [])
     skills = stores.get(STORE_SKILLS, [])
     topics = stores.get(STORE_TOPICS, [])
-    directives = _most_repeated([e for e in must if e.kind == KIND_OPERATOR])
+    directives = _newest_first([e for e in must if e.kind == KIND_OPERATOR])
     source = f"`memories/{persona}/journal/`"
     counts = {"must_remember": len(must), "directives": len(directives),
               "skills": len(skills), "topics": len(topics)}
@@ -349,12 +458,14 @@ def render_notebook(
             slug, n = f"{base}-{n}", n + 1
         used.add(slug)
         filename = f"topic-{slug}.md"
-        title = _one_line(topic.name) or slug
+        title = _md(topic.name) or slug
         files[filename] = _render_topic(topic, slug, title, provenance, yaml)
-        summary = _one_line(topic.summary) or "no summary in the store"
+        summary = _md(topic.summary) or "no summary in the store"
         index.append(f"- [{title}]({filename}) — {summary}")
 
     lines = [f"# {persona} memory", ""]
+    lines += _paragraph(_data_through(stores, watermark))
+    lines.append("")
     lines += _paragraph(
         f"Exported {today} by `tigerharness memory export` from tiger-memory "
         f"{source}: {_count(len(must), 'must-remember entry', 'must-remember entries')} "
@@ -362,24 +473,25 @@ def render_notebook(
         f"{_count(len(skills), 'skill')}, {_count(len(topics), 'topic')}. "
         f"Uncurated: review before trusting. Merge, reword or delete these "
         f"notes, and check a fact against the journal and `git log` before "
-        f"relying on it.")
+        f"relying on it. The directives are listed newest first: an older "
+        f"one may be superseded by a newer one listed above it.")
     lines += ["", "## Operator directives", ""]
     if directives:
         lines += _paragraph(
-            "Most repeated first. Every must-remember entry, these included, "
-            "is in [must-remember.md](must-remember.md).")
+            "Newest first, by the day each was first recorded. Every "
+            "must-remember entry, these included, is in "
+            "[must-remember.md](must-remember.md).")
         lines.append("")
         for entry in directives[:DIRECTIVE_CAP]:
             lines.append(f"- {_one_line(entry.text)} (seen "
-                         f"{_times(entry.repeat_count)}, last "
-                         f"{_day(entry.last_used) or 'undated'})")
+                         f"{_times(entry.repeat_count)}, {_span(entry)})")
         rest = len(directives) - DIRECTIVE_CAP
         if rest > 0:
-            lines.append(f"- {rest} more, less repeated: see "
+            lines.append(f"- {rest} more, older: see "
                          f"[must-remember.md](must-remember.md).")
             warnings.append(
                 f"{persona}: {_count(len(directives), 'Operator directive')}; "
-                f"MEMORY.md lists the first {DIRECTIVE_CAP}, the other {rest} "
+                f"MEMORY.md lists the newest {DIRECTIVE_CAP}, the other {rest} "
                 f"are only in must-remember.md")
     else:
         lines.append("None in the store.")
@@ -402,6 +514,18 @@ def _most_repeated(entries: list[Entry]) -> list[Entry]:
                     (lambda e: e.last_used, True))
 
 
+def _newest_first(entries: list[Entry]) -> list[Entry]:
+    """By the time each was first recorded, newest first (undated last);
+    the repeat count only breaks ties. A rule that replaced an older one
+    is newer, so it lands above the rule it replaced. A date that is not
+    ISO (``YYYY-MM-DD...``) counts as undated, so free text such as
+    "June" cannot sort above every real date."""
+    return _ordered(
+        entries,
+        (lambda e: e.recorded if _DAY_RE.match(e.recorded) else "", True),
+        (lambda e: e.repeat_count, True))
+
+
 KindGroup = tuple[str, tuple[str, str], list[Entry]]
 
 
@@ -415,8 +539,9 @@ def _kind_groups(must: list[Entry]) -> list[KindGroup]:
     order += sorted(present - set(known))
     groups: list[KindGroup] = []
     for kind in order:
+        shown = _md(kind)
         names, heading = known.get(
-            kind, ((f"{kind} entry", f"{kind} entries"), f"Other: {kind}"))
+            kind, ((f"{shown} entry", f"{shown} entries"), f"Other: {shown}"))
         groups.append((heading, names,
                        _most_repeated([e for e in must if e.kind == kind])))
     return groups
@@ -434,7 +559,7 @@ def _render_must_remember(
     for heading, _, group in groups:
         out += ["", f"## {heading}", ""]
         for entry in group:
-            origin = f", from {entry.source}" if entry.source else ""
+            origin = f", from {_md(entry.source)}" if entry.source else ""
             out.append(f"- {_one_line(entry.text)} (seen "
                        f"{_times(entry.repeat_count)}, {_span(entry)}{origin})")
     return "\n".join(out) + "\n"
@@ -451,16 +576,16 @@ def _render_skills(skills: list[Entry], provenance: str, yaml: Any) -> str:
                        (lambda e: e.last_used, True),
                        (lambda e: e.name.casefold(), False))
     for entry in ordered:
-        out += ["", f"## {_one_line(entry.name) or 'Unnamed skill'}", ""]
+        out += ["", f"## {_md(entry.name) or 'Unnamed skill'}", ""]
         if entry.trigger:
-            out += [f"**When:** {_one_line(entry.trigger)}", ""]
+            out += [f"**When:** {_md(entry.trigger)}", ""]
         procedure = entry.procedure or entry.text
         out.append(procedure)
         if entry.text and entry.text != procedure:
             out += ["", entry.text]
         used = (f", used {_times(entry.usage_count)}" if entry.usage_count
                 else "")
-        out += ["", f"_Learned {_day(entry.created_at) or 'undated'}, last "
+        out += ["", f"_Learned {_day(entry.recorded) or 'undated'}, last "
                 f"used {_day(entry.last_used) or 'undated'}{used}._"]
     return "\n".join(out) + "\n"
 
@@ -471,9 +596,10 @@ def _render_topic(topic: Entry, slug: str, title: str, provenance: str,
     out = [_frontmatter(yaml, f"topic-{slug}", description, "project"),
            f"# {title}", ""]
     if topic.summary:
-        out += _paragraph(_one_line(topic.summary)) + [""]
+        out += _paragraph(_md(topic.summary)) + [""]
+    stored = _one_line(topic.slug).replace("`", "") or slug
     out += _paragraph(
-        f"{provenance} Topic `{topic.slug or slug}`: touched "
+        f"{provenance} Topic `{stored}`: touched "
         f"{_times(topic.touch_count)}, {_span(topic)}.")
     if topic.text:
         out += ["", topic.text]
@@ -489,13 +615,15 @@ class PersonaResult:
     """What happened to one persona, for the report.
 
     ``status`` is ``written``, ``would-write`` (dry run), ``skipped`` (the
-    folder is not empty), ``empty`` (no entries), or ``failed`` (a write
-    failed part-way). ``errors`` name what could not be read or written;
-    any error makes the exit code 1.
+    folder is not empty, is a symlink or sits under one; ``reason`` says
+    which), ``empty`` (no entries), or ``failed`` (a write failed
+    part-way). ``errors`` name what could not be read or written; any
+    error makes the exit code 1.
     """
     name: str
     folder: Path
     status: str = ""
+    reason: str = ""
     files: list[str] = field(default_factory=list)
     counts: dict[str, int] = field(default_factory=dict)
     memory_lines: int = 0
@@ -506,17 +634,27 @@ class PersonaResult:
     def to_dict(self) -> dict[str, Any]:
         return {
             "name": self.name, "folder": str(self.folder),
-            "status": self.status, "files": self.files,
-            "counts": self.counts, "memory_md": {
+            "status": self.status, "reason": self.reason,
+            "files": self.files, "counts": self.counts, "memory_md": {
                 "lines": self.memory_lines, "bytes": self.memory_bytes},
             "warnings": self.warnings, "errors": self.errors,
         }
 
 
-def _folder_state(folder: Path) -> str | None:
+def _folder_state(folder: Path, team_dir: Path) -> str | None:
     """None when *folder* is missing or empty (safe to write into), else
-    why it is not."""
-    if not folder.exists() and not folder.is_symlink():
+    why it is not. A symlink is never written through: not *folder*
+    itself, and not a folder between *team_dir* and it, so an export
+    cannot land outside the folder it names."""
+    if folder.is_symlink():
+        return f"{folder} is a symlink"
+    if folder.parent.is_relative_to(team_dir):
+        here = team_dir
+        for part in folder.parent.relative_to(team_dir).parts:
+            here = here / part
+            if here.is_symlink():
+                return f"{here} is a symlink"
+    if not folder.exists():
         return None
     if not folder.is_dir():
         return f"{folder} exists and is not a folder"
@@ -525,18 +663,30 @@ def _folder_state(folder: Path) -> str | None:
     return None
 
 
-def _write_new(path: Path, content: str) -> None:
-    """Create *path* with *content*; fails if anything is already there."""
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(content)
+def _sweep_watermark(memories: Path, persona: str) -> str:
+    """When tiger-memory's sweep last covered *persona*: its ``done_at``
+    in ``memories/.tiger-memory-sweep.json``, else the team's
+    ``last_sweep_at``; "" when the file is missing or unreadable."""
+    try:
+        state = json.loads((memories / _SWEEP_STATE).read_text(
+            encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(state, dict):
+        return ""
+    done = state.get("done_at")
+    mark = done.get(persona) if isinstance(done, dict) else None
+    if not isinstance(mark, str) or not mark:
+        mark = state.get("last_sweep_at")
+    return mark if isinstance(mark, str) else ""
 
 
 def export_persona(
     name: str, journal: Path, folder: Path, *, today: str, yaml: Any,
-    dry_run: bool,
+    dry_run: bool, team_dir: Path,
 ) -> PersonaResult:
-    """Export one persona's stores from *journal* into *folder*."""
+    """Export one persona's stores from *journal* (``memories/<N>/journal``)
+    into *folder*, refusing a symlink on the way from *team_dir*."""
     result = PersonaResult(name=name, folder=folder)
     stores: dict[str, list[Entry]] = {}
     for store in STORES:
@@ -557,39 +707,46 @@ def export_persona(
             result.warnings.append(
                 f"{name}: {path.name} has bytes that are not UTF-8; they were "
                 f"replaced, so check the affected entries")
+        result.warnings += [f"{name}: {path.name}: {w}" for w in read.warnings]
     if not any(stores.values()):
         result.status = "empty"
         return result
-    notebook = render_notebook(name, stores, today=today, yaml=yaml)
+    notebook = render_notebook(
+        name, stores, today=today, yaml=yaml,
+        watermark=_sweep_watermark(journal.parent.parent, name))
     result.counts = notebook.counts
     result.files = list(notebook.files)
     result.memory_lines = notebook.memory_md.count("\n")
     result.memory_bytes = len(notebook.memory_md.encode("utf-8"))
     result.warnings += notebook.warnings
     try:
-        blocked = _folder_state(folder)
+        blocked = _folder_state(folder, team_dir)
     except OSError as exc:
         result.status = "skipped"
+        result.reason = f"{folder} could not be checked"
         result.errors.append(f"{name}: cannot check {folder} "
                              f"({exc.strerror or exc})")
         return result
     if blocked:
         result.status = "skipped"
+        result.reason = blocked
         return result
     if dry_run:
         result.status = "would-write"
         return result
     written: list[str] = []
+    target = folder
     try:
         folder.mkdir(parents=True, exist_ok=True)
         for filename, content in notebook.files.items():
-            _write_new(folder / filename, content)
+            target = folder / filename
+            create_once(target, content)
             written.append(filename)
     except OSError as exc:
         result.status = "failed"
         result.files = written
         result.errors.append(
-            f"{name}: cannot write {exc.filename or folder} "
+            f"{name}: cannot write {target} "
             f"({exc.strerror or exc}); {folder} is partial and has no "
             f"MEMORY.md: remove it and run again")
         return result
@@ -659,12 +816,15 @@ def run_export(args: argparse.Namespace, *, today: str | None = None,
             print(f"error: cannot list {memories} ({exc.strerror or exc}).",
                   file=stderr)
             return EXIT_FAILED
-    out = (args.out.expanduser().resolve() if args.out
+    # Made absolute, not resolved: a symlink on the way must stay visible
+    # for the check that refuses to write through one.
+    out = (Path(os.path.abspath(args.out.expanduser())) if args.out
            else team_dir / ".claude" / "agent-memory")
     today = today or _dt.date.today().isoformat()
     results = [
         export_persona(name, memories / name / "journal", out / name,
-                       today=today, yaml=yaml, dry_run=args.dry_run)
+                       today=today, yaml=yaml, dry_run=args.dry_run,
+                       team_dir=team_dir)
         for name in names
     ]
     code = EXIT_FAILED if any(r.errors for r in results) else EXIT_OK
@@ -700,8 +860,8 @@ def _print_text(results: list[PersonaResult], notes: list[str],
             line = (f"would write {len(r.files)} files to {r.folder}; {size}; "
                     f"{counts}")
         elif r.status == "skipped":
-            line = (f"skipped, {_folder_state_text(r.folder)}; export it "
-                    f"elsewhere with --out ({size}; {counts})")
+            line = (f"skipped, {r.reason}; export it elsewhere with --out "
+                    f"({size}; {counts})")
         elif r.status == "empty":
             line = "nothing to export: the stores hold no entries"
         else:
@@ -717,13 +877,6 @@ def _print_text(results: list[PersonaResult], notes: list[str],
     if any(r.status in ("written", "would-write") for r in results):
         print("The notebooks are uncurated: review each one before trusting "
               "it (docs/native-personas.md).", file=stdout)
-
-
-def _folder_state_text(folder: Path) -> str:
-    try:
-        return _folder_state(folder) or f"{folder} could not be checked"
-    except OSError:
-        return f"{folder} could not be checked"
 
 
 def _build_parser() -> argparse.ArgumentParser:
