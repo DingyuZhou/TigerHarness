@@ -51,7 +51,7 @@ from tigerharness.journal.scaffold import (
     validate_personas,
 )
 from tigerharness.journal.sweep import age_text, in_progress_class, sweep
-from tigerharness.journal import drive_sessions, owner as _owner, worklog
+from tigerharness.journal import owner as _owner, worklog
 from tigerharness.billing import billing_check
 from tigerharness.drive_timer import INSIDE_ENV as DRIVE_UNIT_ENV
 
@@ -260,9 +260,9 @@ def _resolve_persona(paths: JournalPaths, given: str,
     ``(None, error)``.
 
     The name is resolved through the team roster, aliases included, so a
-    worklog entry carries the canonical name the memory store is keyed
-    by; a name the roster does not know is refused, because its note
-    would land in a store nobody reads. Outside a team folder there is no
+    worklog entry carries the persona's canonical name; a name the roster
+    does not know is refused, because its note would be filed under a
+    persona the team does not have. Outside a team folder there is no
     roster, and the name is taken as given. So it is, with a warning,
     when the roster cannot be read (PyYAML missing, or a malformed
     ``personas.yaml``): refusing every name then would stop every drive
@@ -289,7 +289,7 @@ def _resolve_persona(paths: JournalPaths, given: str,
     if canonical is None:
         return None, (
             f"{flag} {name!r} is not on the roster in {roster}; its note "
-            f"would land in a memory store nobody reads"
+            f"would be filed under a persona the team does not have"
         )
     return canonical, ""
 
@@ -557,10 +557,10 @@ def _write_driver_claim_entry(
     paths: JournalPaths, status: Status, reason: str, driver: str,
 ) -> None:
     """Write the thin DRIVER worklog entry for a real claim (the "I drove
-    this" record that lands in the driver persona's memory). Best-effort:
-    a disk hiccup here must not fail an otherwise-successful claim, so an
-    ``OSError`` is warned-and-swallowed. The substantive per-persona work
-    note is written later (release / step-done) and IS hard-gated."""
+    this" record, filed under the driver persona). Best-effort: a disk
+    hiccup here must not fail an otherwise-successful claim, so an
+    ``OSError`` is warned-and-swallowed. The substantive work note is
+    written later (release / step-done) and IS hard-gated."""
     try:
         worklog.write_entry(paths, worklog.WorklogEntry(
             task_id=status.id,
@@ -592,8 +592,8 @@ def _write_task_work_entry(
     ``--output``, returning 0 on success or a non-zero CLI code on
     refusal. Unlike the driver claim trace, this is a HARD gate: a
     missing, unreadable, or empty note refuses the done-transition so a
-    task cannot be marked done without leaving the persona's memory
-    record. Stamps ``persona`` from ``status.persona`` (the assigned
+    task cannot be marked done without leaving the persona's record of the
+    work. Stamps ``persona`` from ``status.persona`` (the assigned
     persona) so the attribution can't be wrong."""
     if not output_path:
         print(
@@ -962,38 +962,6 @@ def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
     if getattr(args, "driver", None):
         _write_driver_claim_entry(paths, status, claim_reason, args.driver)
 
-    # Drive context only: register this drive session's Slack thread so
-    # tiger-memory's claude_transcript adapter skips its (fat) transcript
-    # -- the per-persona worklog now owns that content (see
-    # docs/per-persona-journal-memory.md section 4). Best-effort: a
-    # registry write failure must not fail an otherwise-successful claim.
-    #
-    # Two ways the thread_ts arrives, explicit beating implicit:
-    #   1. ``--drive-thread`` -- explicit; honored regardless of --driver
-    #      (a caller asking to register means it).
-    #   2. ``TIGERHARNESS_SLACK_THREAD_TS`` env var -- the harness-enforced
-    #      fallback the slack bridge sets on every turn. Gated on
-    #      ``--driver`` so it only fires inside a real drive (where the
-    #      per-persona worklog replaces the transcript); a plain
-    #      subscription turn that happens to claim without --driver must
-    #      NOT suppress its own transcript (there is no worklog to replace
-    #      it). The agent no longer needs to copy the thread_ts by hand.
-    drive_thread = getattr(args, "drive_thread", None)
-    if not drive_thread and getattr(args, "driver", None):
-        drive_thread = os.environ.get("TIGERHARNESS_SLACK_THREAD_TS") or None
-    if drive_thread:
-        try:
-            drive_sessions.register(
-                paths, drive_thread,
-                task_id=status.id, driver=args.driver,
-            )
-        except OSError as exc:
-            print(
-                f"warning: could not register drive session "
-                f"{drive_thread} for {status.id}: {exc}",
-                file=sys.stderr,
-            )
-
     log.info("claimed %s session_ref=%s sessions=%d/%d kind=%s",
              status.id, token, status.sessions, status.max_sessions,
              status.kind)
@@ -1113,8 +1081,8 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
 
     # Completion gate (drive context only). Marking a kind=task DONE
     # requires the assigned persona's work note via --output: the note is
-    # the ticket to advance. The note is written to that persona's memory
-    # as the task-work worklog entry. Refusals happen BEFORE any state
+    # the ticket to advance. It is filed under that persona as the
+    # task-work worklog entry. Refusals happen BEFORE any state
     # mutation, so the task stays in_progress and remains resumable.
     if (getattr(args, "driver", None)
             and status.kind == "task"
@@ -1177,7 +1145,7 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
 
 
 # ---------------------------------------------------------------------------
-# step-done  (one step's note, in a persona's memory)
+# step-done  (one step's note, filed under the persona who did it)
 # See docs/per-persona-journal-memory.md.
 # ---------------------------------------------------------------------------
 
@@ -1203,7 +1171,7 @@ def _step_done_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     """Record one finished step of a ``kind=task``: write the step's note
     as a worklog entry and add one line to ``progress.md``.
 
-    The worklog entry is what tiger-memory ingests, filed under the task's
+    The worklog entry is the record of the step, filed under the task's
     assigned persona, or under ``--persona`` when another persona did the
     step (an independent review, say). The note is the ticket: a missing
     or empty ``--output`` refuses. The only status change is
@@ -1288,8 +1256,8 @@ def _step_done_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         return 1
 
     # One line in the task's narrative log, after the note: the note is
-    # what memory needs, so a failure here warns rather than fails -- a
-    # retry would write the note twice.
+    # the record, so a failure here warns rather than fails -- a retry
+    # would write the note twice.
     verdict = f" ({args.verdict})" if args.verdict else ""
     line = (
         f"- {ended_at} step-done `{step}`{verdict} by {persona}: "
@@ -1591,21 +1559,8 @@ def build_parser() -> argparse.ArgumentParser:
             "Persona name of the drive-journal session, resolved through "
             "the team roster and its aliases (an unknown name is refused, "
             "exit 2). When given, a thin driver worklog entry (the 'I drove "
-            "this' record) is written to that persona's memory. Omit for "
-            "the plain subscription backend (no worklog side-effect)."
-        ),
-    )
-    cl.add_argument(
-        "--drive-thread", default=None,
-        help=(
-            "Slack thread_ts of the drive-journal session. When given, the "
-            "thread is recorded to the drive-session registry so "
-            "tiger-memory skips this drive's transcript (the per-persona "
-            "worklog owns that content). Usually unnecessary under the "
-            "slack bridge: with --driver set, the thread_ts is read "
-            "automatically from the TIGERHARNESS_SLACK_THREAD_TS env var "
-            "the bridge sets. Pass it explicitly only to override that or "
-            "outside the bridge."
+            "this' record) is filed under that persona. Omit for the plain "
+            "subscription backend (no worklog side-effect)."
         ),
     )
     cl.set_defaults(func=cmd_claim)
@@ -1646,18 +1601,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--driver", default=None,
         help=(
             "Persona name of the drive-journal session, resolved through "
-            "the team roster like claim's. Enables the per-persona memory "
-            "side-effects: marking a kind=task done then requires --output "
-            "(the assigned persona's work note). Omit for the plain "
-            "subscription backend."
+            "the team roster like claim's. Records who drove: marking a "
+            "kind=task done then requires --output (the assigned persona's "
+            "work note). Omit for the plain subscription backend."
         ),
     )
     rl.add_argument(
         "--output", default=None,
         help=(
             "Path to the assigned persona's work note (markdown). Required "
-            "to mark a kind=task done in a drive; written to that "
-            "persona's memory as the task-work worklog entry."
+            "to mark a kind=task done in a drive; filed under that persona "
+            "as the task-work worklog entry."
         ),
     )
     rl.set_defaults(func=cmd_release)
@@ -1699,8 +1653,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--output", required=True,
         help=(
             "Path to the step note (markdown). Required and must be "
-            "non-empty: the note is the ticket. Written to the persona's "
-            "memory as a worklog entry."
+            "non-empty: the note is the ticket. Filed under the persona as "
+            "a worklog entry."
         ),
     )
     sd.add_argument(

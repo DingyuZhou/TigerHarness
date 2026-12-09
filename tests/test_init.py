@@ -3147,6 +3147,137 @@ class TestRefreshLeftovers:
             "new`), then delete it."]
 
 
+class TestRefreshMemoryLeftovers:
+    """Phase 6: ``init --refresh`` names what retired tiger-memory left --
+    the drive-thread registry, ``memories/``, the team defaults file, a
+    SessionStart hook or settings ``env`` entry for it, and each
+    ``personas/<Name>/prompt.md`` an agent file replaced -- by name only,
+    and changes none of it."""
+
+    _SWEEP_HOOK = {"matcher": "startup", "hooks": [{
+        "type": "command",
+        "command": 'bash "$CLAUDE_PROJECT_DIR/.claude/hooks/sweep-bootstrap.sh"',
+    }]}
+
+    def _team(self, tmp_path: Path, capsys) -> Path:
+        assert main(["--dir", str(tmp_path), "--persona", "chief",
+                     "--team", "tigers", "--yes"]) == 0
+        capsys.readouterr()
+        return tmp_path / "tigers"
+
+    def test_every_memory_leftover_is_named_and_kept(
+        self, tmp_path: Path, capsys,
+    ):
+        team = self._team(tmp_path, capsys)
+        registry = team / "journal" / ".drive-sessions.json"
+        registry.parent.mkdir(parents=True, exist_ok=True)
+        registry.write_text('{"171.99": {"task_id": "t1"}}')
+        store = team / "memories" / "chief" / "journal" / "skills.md"
+        store.parent.mkdir(parents=True)
+        store.write_text("secret skill\n")
+        defaults = team / "configs" / "tiger-memory.defaults.yaml"
+        defaults.write_text("sweep:\n  floor_hours: 12\n")
+        settings = team / ".claude" / "settings.json"
+        data = json.loads(settings.read_text())
+        data["hooks"]["SessionStart"] = [
+            self._SWEEP_HOOK,
+            {"hooks": [{"type": "command",
+                        "command": "tigerharness journal sweep"}]},
+        ]
+        data["env"]["TIGER_MEMORY_CONFIG"] = "/secret/path.yaml"
+        data["env"]["NOTES_DIR"] = "memories/chief/tiger-memory.config.yaml"
+        settings.write_text(json.dumps(data))
+        local = team / ".claude" / "settings.local.json"
+        local_data = json.loads(local.read_text())
+        local_data["hooks"] = {"SessionStart": [
+            self._SWEEP_HOOK,
+            {"hooks": [{"type": "command", "command": "tiger-memory doctor"}]},
+        ]}
+        local_data["env"] = {"TIGER_MEMORY_CLI": "/bin/tm",
+                             "TIGERHARNESS_SWEEP_FLOOR": "12", "KEEP": "1"}
+        local.write_text(json.dumps(local_data))
+        for name in ("chief", "scout"):
+            _prompt(team, name, f"You are {name}.\n")
+        (team / ".claude" / "agents" / "scout.md").write_text("x\n")
+        _prompt(team, "ghost", "No agent file yet.\n")
+        files = [registry, store, defaults, settings, local,
+                 *sorted((team / "personas").rglob("*.md"))]
+        before = {f: f.read_bytes() for f in files}
+        assert main(["--dir", str(tmp_path), "--refresh"]) == 0
+        out = capsys.readouterr().out
+        notes = [ln for ln in out.splitlines() if ln.startswith("note:")]
+        assert notes == [
+            "note: journal/.drive-sessions.json is the retired drive-thread "
+            "registry; nothing reads it since tiger-memory retired. Delete "
+            "it.",
+            "note: memories/ holds tiger-memory stores, which nothing reads "
+            "any more. Copy each persona's into its notebook with "
+            "`tigerharness memory export` (it never overwrites a notebook), "
+            "curate the result, then delete memories/.",
+            "note: configs/tiger-memory.defaults.yaml is left over; only "
+            "tiger-memory read it. Delete it.",
+            "note: .claude/settings.json has 1 SessionStart hook entry "
+            "naming tiger-memory or its sweep, both retired; it can only "
+            "fail now. Remove it and any script it runs.",
+            "note: .claude/settings.json sets TIGER_MEMORY_CONFIG, NOTES_DIR "
+            "in its env for tiger-memory, which is retired; nothing reads "
+            "them. Delete those entries.",
+            "note: .claude/settings.local.json has 2 SessionStart hook "
+            "entries naming tiger-memory or its sweep, both retired; each "
+            "can only fail now. Remove them and any script they run.",
+            "note: .claude/settings.local.json sets TIGER_MEMORY_CLI, "
+            "TIGERHARNESS_SWEEP_FLOOR in its env for tiger-memory, which is "
+            "retired; nothing reads them. Delete those entries.",
+            "note: personas/<Name>/prompt.md is left over for chief, scout: "
+            "each has its agent file (.claude/agents/<Name>.md), which is "
+            "what loads now. Trim the agent file to what the persona needs, "
+            "then delete its personas/<Name>/ folder.",
+        ]
+        for secret in ("/secret/path.yaml", "/bin/tm", "secret skill",
+                       "sweep-bootstrap", "171.99"):
+            assert secret not in out
+        assert {f: f.read_bytes() for f in files} == before
+
+    def test_one_env_entry_reads_singular(self, tmp_path: Path):
+        from tigerharness.init import leftover_notes
+        (tmp_path / ".claude").mkdir()
+        (tmp_path / ".claude" / "settings.json").write_text(
+            json.dumps({"env": {"TIGER_MEMORY_CONFIG": "x"}}))
+        assert leftover_notes(tmp_path) == [
+            "note: .claude/settings.json sets TIGER_MEMORY_CONFIG in its env "
+            "for tiger-memory, which is retired; nothing reads it. Delete "
+            "that entry."]
+
+    @pytest.mark.parametrize("text", [
+        "{oops", "[]", '"hooks"', '{"hooks": []}',
+        '{"hooks": {"SessionStart": {"matcher": "sweep"}}}',
+        '{"hooks": {"SessionStart": [{"hooks": [{"command": '
+        '"tigerharness journal sweep --format json"}]}]}}',
+        '{"hooks": {"PreToolUse": [{"hooks": [{"command": "sweep.sh"}]}]}}',
+        '{"env": ["TIGER_MEMORY_CONFIG"]}',
+        '{"env": {"TIGERHARNESS_PERSONAS_CONFIG": "configs/personas.yaml"}}',
+    ])
+    def test_settings_without_memory_entries_are_quiet(
+        self, tmp_path: Path, text: str,
+    ):
+        from tigerharness.init import leftover_notes
+        (tmp_path / ".claude").mkdir()
+        (tmp_path / ".claude" / "settings.json").write_text(text)
+        assert leftover_notes(tmp_path) == []
+
+    def test_a_prompt_without_an_agent_file_is_not_this_note(
+        self, tmp_path: Path,
+    ):
+        """That persona still loads from its prompt; the agent-file refresh
+        names it instead."""
+        from tigerharness.init import leftover_notes
+        _prompt(tmp_path, "scout", "You are scout.\n")
+        (tmp_path / "memories").write_text("a file, not the stores folder")
+        (tmp_path / "journal").mkdir()
+        (tmp_path / "journal" / ".drive-sessions.json").mkdir()
+        assert leftover_notes(tmp_path) == []
+
+
 class TestRefreshBridgeLeftovers:
     """Phase 5: ``init --refresh`` names what the retired inbound Slack
     bridge left -- its lane file, the root's index and env file, its
@@ -3758,7 +3889,14 @@ class TestNativePersonaCli:
                 "settings.local.json to the default persona's notebook: "
                 f"{team.resolve() / '.claude' / 'agent-memory' / 'chief'}"
                 ) in out
-        assert "note:" not in out
+        # The prompt it came from is named as left over, and kept.
+        notes = [ln for ln in out.splitlines() if ln.startswith("note:")]
+        assert notes == [
+            "note: personas/<Name>/prompt.md is left over for scout: each "
+            "has its agent file (.claude/agents/<Name>.md), which is what "
+            "loads now. Trim the agent file to what the persona needs, then "
+            "delete its personas/<Name>/ folder."]
+        assert (team / "personas" / "scout" / "prompt.md").is_file()
         assert "Nothing to do" in self._refresh(tmp_path, capsys)
 
     def test_notes_are_printed_when_nothing_changed(

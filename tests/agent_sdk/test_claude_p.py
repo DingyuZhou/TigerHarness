@@ -519,7 +519,7 @@ class TestRunStreamEnvMerge:
     """``cfg.extra["env"]`` is merged into the turn's subprocess env,
     most-specific last (os.environ < backend.env < call env), without
     touching the shared ``os.environ`` -- the harness-enforced channel
-    the slack bridge uses for ``TIGERHARNESS_SLACK_THREAD_TS``."""
+    for per-turn env vars."""
 
     @asyncio_test
     async def test_call_env_merged_and_overrides_backend(

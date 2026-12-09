@@ -4,8 +4,8 @@ Each persona turn during a journal drive leaves one markdown file:
 
     active/<task-id>/worklog/NNNN-<persona>-<step>.md   (-> done/ on archive)
 
-That file is the unit tiger-memory ingests so each persona gets its own
-memory of the journal work it personally did -- not the driver's. See
+That file is the record of the journal work each persona personally did
+-- not the driver's -- filed under that persona. See
 ``docs/per-persona-journal-memory.md``. The frontmatter carries the
 authoritative attribution (``persona``); the filename is a
 human-friendly handle.
@@ -13,15 +13,13 @@ human-friendly handle.
 Why a hand-rolled, yaml-free reader/writer
 ------------------------------------------
 The journal package is part of the *core* install and must keep working
-without the ``[memory]`` extra (the only thing that pulls in PyYAML).
-The other journal modules already import ``yaml`` lazily and degrade if
-it is missing; this module avoids the dependency entirely. It renders
-frontmatter as one ``key: <json-scalar>`` line per field -- a strict
-subset of YAML whose values are also valid JSON, so they round-trip
-with the stdlib ``json`` module alone. ``test_worklog`` additionally
-parses the output with the real (yaml-backed)
-``tiger_memory.frontmatter`` to prove an external YAML reader sees
-identical values.
+without PyYAML (the ``[all]`` extra). The other journal modules already
+import ``yaml`` lazily and degrade if it is missing; this module avoids
+the dependency entirely. It renders frontmatter as one
+``key: <json-scalar>`` line per field -- a strict subset of YAML whose
+values are also valid JSON, so they round-trip with the stdlib ``json``
+module alone. ``test_worklog`` additionally parses the output with
+PyYAML to prove an external YAML reader sees identical values.
 
 Concurrency
 -----------
@@ -142,9 +140,8 @@ def _parse_value(raw: str):
 
 def parse(text: str) -> tuple[dict, str]:
     """Split frontmatter from body. Returns ``({}, text)`` if the text
-    has no leading ``---`` frontmatter block (mirrors
-    ``tiger_memory.frontmatter.parse`` so callers can treat them
-    interchangeably)."""
+    has no leading ``---`` frontmatter block. One blank line after the
+    closing ``---`` is dropped, so the body starts at real content."""
     lines = text.splitlines(keepends=True)
     if not lines or lines[0].rstrip("\r\n") != _FM_DELIM:
         return {}, text

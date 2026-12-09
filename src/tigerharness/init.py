@@ -2638,6 +2638,7 @@ def leftover_notes(team_dir: Path, *, home: Path | None = None) -> list[str]:
                      f"(`tigerharness autodrive stop`) before the drive "
                      f"timer runs.")
     notes.extend(_bridge_leftover_notes(team_dir, keys, home=home))
+    notes.extend(_memory_leftover_notes(team_dir))
     return notes
 
 
@@ -2676,6 +2677,83 @@ def _bridge_leftover_notes(
         notes.append(f"note: {unit} runs the retired Slack bridge for "
                      f"{root}, which this tigerharness no longer has. Stop, "
                      f"disable and remove it ({_BRIDGE_DOC}).")
+    return notes
+
+
+#: Text in a settings hook or ``env`` entry that marks it as tiger-memory's:
+#: the package or its config variable, or a sweep that is not the journal's.
+_MEMORY_SETTING_RE = re.compile(r"tiger[-_ ]?memory|sweep", re.IGNORECASE)
+_JOURNAL_SWEEP_RE = re.compile(r"journal\s+sweep", re.IGNORECASE)
+
+
+def _mentions_memory(value: object) -> bool:
+    """Whether *value* (a settings entry, read as JSON text) names
+    tiger-memory or its sweep. ``journal sweep`` is the task queue's own
+    command, not the memory sweep, so it does not count."""
+    text = _JOURNAL_SWEEP_RE.sub("", json.dumps(value))
+    return bool(_MEMORY_SETTING_RE.search(text))
+
+
+def _memory_leftover_notes(team_dir: Path) -> list[str]:
+    """Retired tiger-memory's leftovers (phase 6): the drive-thread
+    registry, the stores under ``memories/``, the team defaults file, a
+    SessionStart hook or settings ``env`` entry that runs or configures it,
+    and each ``personas/<Name>/prompt.md`` an agent file has replaced.
+    Read-only, like every leftover note: names, never values."""
+    notes: list[str] = []
+    if (team_dir / "journal" / ".drive-sessions.json").is_file():
+        notes.append("note: journal/.drive-sessions.json is the retired "
+                     "drive-thread registry; nothing reads it since "
+                     "tiger-memory retired. Delete it.")
+    if (team_dir / "memories").is_dir():
+        notes.append("note: memories/ holds tiger-memory stores, which "
+                     "nothing reads any more. Copy each persona's into its "
+                     "notebook with `tigerharness memory export` (it never "
+                     "overwrites a notebook), curate the result, then delete "
+                     "memories/.")
+    if (team_dir / "configs" / "tiger-memory.defaults.yaml").is_file():
+        notes.append("note: configs/tiger-memory.defaults.yaml is left "
+                     "over; only tiger-memory read it. Delete it.")
+    for name in ("settings.json", "settings.local.json"):
+        try:
+            data = json.loads((team_dir / ".claude" / name).read_text(
+                encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        hooks = data.get("hooks")
+        starts = hooks.get("SessionStart") if isinstance(hooks, dict) else None
+        if isinstance(starts, list):
+            count = sum(1 for entry in starts if _mentions_memory(entry))
+            if count:
+                one = count == 1
+                notes.append(
+                    f"note: .claude/{name} has {count} SessionStart hook "
+                    f"entr{'y' if one else 'ies'} naming tiger-memory or its "
+                    f"sweep, both retired; {'it' if one else 'each'} can only "
+                    f"fail now. Remove {'it' if one else 'them'} and any "
+                    f"script {'it runs' if one else 'they run'}.")
+        env = data.get("env")
+        if isinstance(env, dict):
+            keys = [k for k, v in env.items() if _mentions_memory([k, v])]
+            if keys:
+                one = len(keys) == 1
+                notes.append(
+                    f"note: .claude/{name} sets {', '.join(keys)} in its "
+                    f"env for tiger-memory, which is retired; nothing reads "
+                    f"{'it' if one else 'them'}. Delete "
+                    f"{'that entry' if one else 'those entries'}.")
+    replaced = [p.parent.name
+                for p in _listing(team_dir / "personas", "*/prompt.md")
+                if agent_file_path(team_dir, p.parent.name).is_file()]
+    if replaced:
+        notes.append(
+            f"note: personas/<Name>/prompt.md is left over for "
+            f"{', '.join(replaced)}: each has its agent file "
+            f"(.claude/agents/<Name>.md), which is what loads now. Trim the "
+            f"agent file to what the persona needs, then delete its "
+            f"personas/<Name>/ folder.")
     return notes
 
 

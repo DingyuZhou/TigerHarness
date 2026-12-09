@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from tigerharness.journal import drive_sessions, worklog
+from tigerharness.journal import worklog
 from tigerharness.journal.cli import build_parser, main
 from tigerharness.journal.models import State, Status, _utcnow_iso
 from tigerharness.journal.paths import JournalPaths
@@ -1479,100 +1479,33 @@ class TestClaimDriverWorklog:
         assert s.state is State.IN_PROGRESS
 
 
-class TestClaimDriveThreadRegistry:
-    """``--drive-thread`` records the drive's Slack thread to the
-    drive-session registry so tiger-memory skips its transcript; without
-    it, no registry is written."""
+class TestClaimDriveThreadIsGone:
+    """The drive-session registry (``journal/.drive-sessions.json``) told
+    tiger-memory which transcripts to skip; it went with tiger-memory
+    (ADR 0014, phase 6). ``--drive-thread`` is a usage error, and the
+    retired bridge's ``TIGERHARNESS_SLACK_THREAD_TS`` is ignored."""
 
-    def test_no_drive_thread_writes_no_registry(self, journal_dir, monkeypatch):
-        # Hermetic: no flag AND no env var -> nothing to register.
-        monkeypatch.delenv("TIGERHARNESS_SLACK_THREAD_TS", raising=False)
+    def test_drive_thread_flag_is_gone(self, journal_dir, capsys):
         paths = JournalPaths(root=journal_dir)
         _seed(paths, "t1", state=State.PENDING)
-        assert main(["--journal-dir", str(journal_dir), "claim", "t1",
-                     "--driver", "Anzai"]) == 0
-        assert not paths.drive_sessions_json.exists()
-
-    def test_env_thread_ts_fallback_when_driver_set(
-        self, journal_dir, monkeypatch,
-    ):
-        # Harness-enforced: the bridge sets TIGERHARNESS_SLACK_THREAD_TS;
-        # with --driver, claim registers it without an explicit flag.
-        monkeypatch.setenv("TIGERHARNESS_SLACK_THREAD_TS", "555.42")
-        paths = JournalPaths(root=journal_dir)
-        _seed(paths, "t1", state=State.PENDING)
-        assert main(["--journal-dir", str(journal_dir), "claim", "t1",
-                     "--driver", "Anzai"]) == 0
-        assert drive_sessions.registered_threads(
-            paths.drive_sessions_json
-        ) == {"555.42"}
-        rec = json.loads(paths.drive_sessions_json.read_text())["555.42"]
-        assert rec["driver"] == "Anzai"
-
-    def test_env_thread_ts_ignored_without_driver(
-        self, journal_dir, monkeypatch,
-    ):
-        # The env fallback is gated on --driver: a plain (non-drive) turn
-        # must not suppress its own transcript (no worklog replaces it).
-        monkeypatch.setenv("TIGERHARNESS_SLACK_THREAD_TS", "555.42")
-        paths = JournalPaths(root=journal_dir)
-        _seed(paths, "t1", state=State.PENDING)
-        assert main(["--journal-dir", str(journal_dir), "claim", "t1"]) == 0
-        assert not paths.drive_sessions_json.exists()
-
-    def test_explicit_drive_thread_beats_env(self, journal_dir, monkeypatch):
-        # An explicit --drive-thread overrides the env fallback.
-        monkeypatch.setenv("TIGERHARNESS_SLACK_THREAD_TS", "999.99")
-        paths = JournalPaths(root=journal_dir)
-        _seed(paths, "t1", state=State.PENDING)
-        assert main(["--journal-dir", str(journal_dir), "claim", "t1",
-                     "--driver", "Anzai", "--drive-thread", "171.99"]) == 0
-        assert drive_sessions.registered_threads(
-            paths.drive_sessions_json
-        ) == {"171.99"}
-
-    def test_drive_thread_registers(self, journal_dir):
-        paths = JournalPaths(root=journal_dir)
-        _seed(paths, "t1", state=State.PENDING)
-        rc = main(["--journal-dir", str(journal_dir), "claim", "t1",
-                   "--driver", "Anzai", "--drive-thread", "171.99"])
-        assert rc == 0
-        assert drive_sessions.registered_threads(
-            paths.drive_sessions_json
-        ) == {"171.99"}
-        rec = json.loads(paths.drive_sessions_json.read_text())["171.99"]
-        assert rec["task_id"] == "t1"
-        assert rec["driver"] == "Anzai"
-
-    def test_drive_thread_without_driver_registers_null_driver(
-        self, journal_dir,
-    ):
-        # The two flags are orthogonal: a thread can be registered even
-        # without a --driver trace (driver recorded as null).
-        paths = JournalPaths(root=journal_dir)
-        _seed(paths, "t1", state=State.PENDING)
-        assert main(["--journal-dir", str(journal_dir), "claim", "t1",
-                     "--drive-thread", "171.99"]) == 0
-        rec = json.loads(paths.drive_sessions_json.read_text())["171.99"]
-        assert rec["driver"] is None
-
-    def test_registry_write_failure_is_warned_not_fatal(
-        self, journal_dir, capsys, monkeypatch,
-    ):
-        paths = JournalPaths(root=journal_dir)
-        _seed(paths, "t1", state=State.PENDING)
-
-        def _boom(*a, **k):
-            raise OSError("disk full")
-
-        monkeypatch.setattr(drive_sessions, "register", _boom)
-        rc = main(["--journal-dir", str(journal_dir), "claim", "t1",
-                   "--driver", "Anzai", "--drive-thread", "171.99"])
-        # The claim itself still succeeds; registration is best-effort.
-        assert rc == 0
-        assert "warning" in capsys.readouterr().err.lower()
+        with pytest.raises(SystemExit) as exc:
+            main(["--journal-dir", str(journal_dir), "claim", "t1",
+                  "--driver", "Anzai", "--drive-thread", "171.99"])
+        assert exc.value.code == 2
+        assert "--drive-thread" in capsys.readouterr().err
         s = Status.from_json(paths.status_json("t1").read_text())
-        assert s.state is State.IN_PROGRESS
+        assert s.state is State.PENDING
+
+    def test_thread_env_writes_no_registry(self, journal_dir, monkeypatch):
+        monkeypatch.setenv("TIGERHARNESS_SLACK_THREAD_TS", "555.42")
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t1", state=State.PENDING)
+        assert main(["--journal-dir", str(journal_dir), "claim", "t1",
+                     "--driver", "Anzai"]) == 0
+        assert not (journal_dir / ".drive-sessions.json").exists()
+        # --driver still records who drove.
+        notes = list(paths.worklog("t1").glob("*-anzai-drive.md"))
+        assert len(notes) == 1
 
 
 class TestReleaseTaskCompletionGate:
@@ -2154,16 +2087,14 @@ class TestClaimBillingGuard:
         return main(["--journal-dir", str(journal_dir), "claim", "t1",
                      *extra])
 
-    def test_bridge_session_may_claim_and_registers_its_thread(
+    def test_a_session_the_retired_bridge_spawned_may_claim(
         self, journal_dir, monkeypatch,
     ):
         monkeypatch.setenv("TIGERHARNESS_SLACK_THREAD_TS", "555.42")
         paths = JournalPaths(root=journal_dir)
         _seed(paths, "t1", state=State.PENDING)
         assert self._claim(journal_dir, "--driver", "Anzai") == 0
-        assert drive_sessions.registered_threads(
-            paths.drive_sessions_json
-        ) == {"555.42"}
+        assert not (journal_dir / ".drive-sessions.json").exists()
 
     def test_allow_api_drive_flag_is_gone(self, journal_dir):
         paths = JournalPaths(root=journal_dir)

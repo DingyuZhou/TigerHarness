@@ -3,9 +3,7 @@
 **Slack env guard (autouse).** Running the gated suite from a shell that
 carries Slack state — a drive, a session the retired bridge spawned, or a
 dev shell that sourced a team ``.env`` — leaks Slack-family env vars into
-pytest, and env-sensitive tests false-fail in both directions: with
-``TIGERHARNESS_SLACK_THREAD_TS`` set ``claim --driver`` registers a drive
-thread the test never asked for, and with ambient
+pytest, and env-sensitive tests false-fail: with ambient
 ``SLACK_BOT_TOKEN``/allowlist vars the notify fallback finds real creds,
 so the NullNotifier degradation tests flip. This autouse fixture scrubs
 the family before every test, making the suite environment-independent
@@ -39,19 +37,17 @@ import pytest
 
 #: Every Slack-family env var read from ``os.environ`` in ``src/``.
 #: Notify-read: SLACK_ENV, BOT_TOKEN, CEO_USER_ID, both allowlist
-#: spellings (canonical + legacy fallback). THREAD_TS is the drive-thread
-#: fallback ``journal claim --driver`` still reads (``journal/cli.py``)
-#: until phase 6 removes it; the retired bridge exported it on every turn,
-#: so a session that bridge spawned still carries it.
+#: spellings (canonical + legacy fallback).
 #:
 #: The bridge's own names left with it (phase 5): its channel, state-dir,
 #: attachment-dir and progress-channel overrides, the bridges-config index
-#: and ``SLACK_APP_TOKEN``. Nothing in ``src/`` reads them from the
-#: environment any more, so a scrub would advertise a protection that is
-#: not there; ``init``'s leftover notes name the retired ``.env`` keys as
-#: text (see ``EXEMPT_ENV_VARS``).
+#: and ``SLACK_APP_TOKEN``. ``TIGERHARNESS_SLACK_THREAD_TS``, which the
+#: bridge exported on every turn, followed in phase 6 with the drive-thread
+#: registry ``journal claim --driver`` fed from it. Nothing in ``src/``
+#: reads them from the environment any more, so a scrub would advertise a
+#: protection that is not there; ``init``'s leftover notes name the
+#: retired ``.env`` keys as text (see ``EXEMPT_ENV_VARS``).
 SLACK_ENV_VARS = (
-    "TIGERHARNESS_SLACK_THREAD_TS",
     "TIGERHARNESS_SLACK_ENV",
     "SLACK_BOT_TOKEN",
     "SLACK_CEO_USER_ID",
