@@ -210,9 +210,13 @@ Kept by the tooling:
    <NewName> --dir .`. The name is one word (letters, digits, `-`, `_`).
    It creates `.claude/agents/<NewName>.md` (a template) and the roster
    row in `configs/personas.yaml`.
-2. Write the agent file's body: identity, role, boundaries. Keep its
-   `description` saying when to use the persona, since Claude Code picks
-   a subagent by it.
-3. Edit the roster row: description, aliases, and `vendor:` / `model:`
-   only if the recruit should differ from the team default.
+2. Write the agent file's body: identity, role, boundaries. Edit the
+   persona's `description` there too, in the agent file's front matter:
+   Claude Code picks a subagent by it, and `init` copied it from the
+   roster once and never rewrites it, so a change to the roster's
+   `description` reaches nothing. Keep its "Use only when the Operator
+   or a task names ..." opening unless the persona should be picked
+   unasked.
+3. Edit the roster row: aliases, and `vendor:` / `model:` only if the
+   recruit should differ from the team default.
 4. The notebook starts empty; the persona fills it as it works.

@@ -1132,7 +1132,7 @@ class TestCmdClaimRelease:
         assert rc == 1
         err = capsys.readouterr().err
         assert "kind=workflow" in err
-        assert "tigerharness==0.6.2" in err
+        assert "tigerharness[all]==0.6.2" in err
         assert "journal abort wf1" in err
         assert sj.read_bytes() == before
         assert worklog.list_entries(paths, "wf1") == []
@@ -1798,7 +1798,7 @@ class TestStepDone:
         assert self._run(journal_dir, _note(tmp_path), task="wf1") == 1
         err = capsys.readouterr().err
         assert "refusing to record a step" in err
-        assert "tigerharness==0.6.2" in err
+        assert "tigerharness[all]==0.6.2" in err
         assert "journal abort wf1" in err
         assert sj.read_bytes() == before
         assert not paths.worklog("wf1").exists()

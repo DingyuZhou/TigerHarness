@@ -76,7 +76,7 @@ def _retired_refusal(status: Status, verb: str) -> str:
         f"no longer runs (ADR 0014 removed the workflow compiler); "
         f"refusing to {verb}. To finish it, drive it with tigerharness "
         f"0.6.2, the last release that runs kind=workflow "
-        f"(pip install 'tigerharness==0.6.2'). To close it unfinished, run "
+        f"(pip install 'tigerharness[all]==0.6.2'). To close it unfinished, run "
         f"`tigerharness journal abort {status.id}`."
     )
 

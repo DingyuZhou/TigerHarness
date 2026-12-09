@@ -220,6 +220,8 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "cca9e089f6f7609654a4bc63cba75763b8ee49c03021c7edfd84f96ddb834795",
     },
     "tigerharness-basics": {
+        # 2026-12-08 (27fdb43, phase 6 C6.3): recruiting said to edit the roster's description, which no agent file reads after init
+        "bcc41de5c0d0b04be3e9f0c806e084704d2846dfba2a874eb5eea75ac40f304d",
         # 2026-12-08 (34a1609, phase 5 C5.1): still taught prompt.md personas and the tiger-memory CLI
         "b52d75cda169c480c076060c4f8457ba68231fc3baef901a7390903955c815c4",
         # 2026-12-08 (0684ee8, phase 4 review fixes): still taught the `sb` alias, --multi-team and `prompt_file`
@@ -413,7 +415,7 @@ _CURRENT_SKILL_HASHES: dict[str, str] = {
     "drive-journal": "80fc0deaff3b5894e6775e3c19d7f506801214d7ba11f8662eda328a43bdb060",
     "journal-new": "4eef6c89f802f99fb85c64ae2956aae993be287edda841b7a437c59c9736ed2d",
     "slack-notify": "01679d6416868483c872173ff4d9fd38850cd3d03ba171f4def6a2e809254088",
-    "tigerharness-basics": "bcc41de5c0d0b04be3e9f0c806e084704d2846dfba2a874eb5eea75ac40f304d",
+    "tigerharness-basics": "61c93c7808d54bc0e149131a416ca92a03767af9f07b7e1f60b1c41eea4b5bdf",
 }
 
 

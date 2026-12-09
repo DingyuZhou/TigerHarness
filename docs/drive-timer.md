@@ -253,9 +253,12 @@ To go back to tigerharness 0.6.2 and its autodrive:
    `owner` key that 0.6.2 rejects, so a task that is still claimed does not
    load there, and 0.6.2's sweep reports it as malformed. Released,
    blocked, answered and aborted tasks carry no `owner` key.
-3. Pin the old version (`pip install 'tigerharness==0.6.2'`, or the
-   team's equivalent), restore the `TIGERHARNESS_AUTODRIVE_*` lines in
-   `configs/.env`, and run `tigerharness autodrive start`.
+3. Put 0.6.2 back and restore the team files, as
+   [migrating-to-1.0.md](migrating-to-1.0.md#rolling-back) lays out (a
+   PyPI install pins `tigerharness[all]==0.6.2`; an editable one checks
+   the old code out, since a pin changes nothing there). Then restore
+   the `TIGERHARNESS_AUTODRIVE_*` lines in `configs/.env` and run
+   `tigerharness autodrive start` with 0.6.2.
 
 The `journal/.locks/` folder this version leaves behind is harmless to
 0.6.2, which never reads it.

@@ -155,6 +155,10 @@ metadata:
 
 ## Exporting a tiger-memory store
 
+Upgrading a 0.6.x team? Export as part of the
+[before-you-upgrade checklist](migrating-to-1.0.md#at-a-glance), after
+the sweep is stopped, so the stores do not change underneath it.
+
 `tigerharness memory export` reads each persona's three stores:
 `memories/<Name>/journal/must_remember.md`, `skills.md` and `topics.md`.
 It reads nothing else under `memories/`: not `*.forgotten.md`,
@@ -240,4 +244,6 @@ persona relies on its notebook:
 
 The export only adds files. The tiger-memory stores are untouched, so a
 team that goes back to 0.6.2 keeps its memory as it was. Notes saved to a
-notebook after the export are not copied back.
+notebook after the export are not copied back. The whole rollback,
+journal and units included, is in
+[migrating-to-1.0.md](migrating-to-1.0.md#rolling-back).

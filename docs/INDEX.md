@@ -14,7 +14,7 @@ Remote Control server per team, Slack notify, and a notebook per persona
 |---|---|
 | Install, see the team layout, choose extras | [README](../README.md) |
 | Stand up a **new team**, step by step, with a check per step | [new-team-setup.md](new-team-setup.md) |
-| Move a **0.6.x team** to 1.0, start to finish: what to stop before upgrading and why, memory export and curation, `init --refresh` and what to do with each note, the agent files and charter, the drive timer, Remote Control, rollback, the CLI that changed | [migrating-to-1.0.md](migrating-to-1.0.md) |
+| Move a **0.6.x team** to 1.0, start to finish: the before-you-upgrade checklist and why each item comes first, memory export and curation, `init --refresh` and what to do with each note, the agent files and charter, deleting the leftovers (tracked and gitignored), the drive timer, Remote Control, rollback for a PyPI or editable install, every CLI break | [migrating-to-1.0.md](migrating-to-1.0.md) |
 | Read the 1.0.0 release notes (there is no CHANGELOG; releases are on GitHub) | [migrating-to-1.0.md](migrating-to-1.0.md#release-notes-tigerharness-100) |
 | Understand the journal: tasks from queue to done, the verbs, the worklog | [journal.md](journal.md) |
 | Know the `status.json` fields, the state transitions and the `OPERATING.md` contract | [subscription-backend.md](subscription-backend.md) |
@@ -44,12 +44,16 @@ Remote Control server per team, Slack notify, and a notebook per persona
 - **An editable install upgrades when its checkout changes.** If a team's
   venv installs a tigerharness checkout in editable mode, merging into that
   checkout is the deploy. Stop the old autodrive, the Slack bridge unit,
-  any tiger-memory timer and the SessionStart sweep hook *before* merging
-  1.0, or they restart into code that no longer exists. See
-  [migrating-to-1.0.md](migrating-to-1.0.md#before-you-upgrade).
+  the tiger-memory doctor's timer and the SessionStart sweep hook, and
+  export the memory stores, *before* merging 1.0, or they restart into
+  code that no longer exists. Then `uv sync`, which removes the stale
+  `tiger-memory` script. See the checklist in
+  [migrating-to-1.0.md](migrating-to-1.0.md#at-a-glance).
 - **Release every claimed task before rolling back to 0.6.2.** A claim
   records an `owner` key that 0.6.2 rejects, so a claimed task does not
-  load there. See [migrating-to-1.0.md](migrating-to-1.0.md#rolling-back).
+  load there. An editable install rolls back by checking out the old
+  code, not by pinning a version. See
+  [migrating-to-1.0.md](migrating-to-1.0.md#rolling-back).
 - **Phone sessions run in the live team folder with its own settings.**
   Remote Control uses `--spawn=same-dir`, never `worktree`, which would
   split `journal/` and the notebooks across copies. The hard limits live

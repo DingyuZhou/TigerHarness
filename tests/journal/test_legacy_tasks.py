@@ -206,7 +206,7 @@ class TestRefusals:
         before = _snapshot(journal.root)
         assert _run(journal, "claim", task_id, "--driver", "Lead") == 1
         err = capsys.readouterr().err
-        assert "tigerharness==0.6.2" in err
+        assert "tigerharness[all]==0.6.2" in err
         assert f"journal abort {task_id}" in err
         assert _snapshot(journal.root) == before
 

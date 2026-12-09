@@ -76,8 +76,8 @@ src/tigerharness/
         notify.py            Outbound DM/file CLI (`tigerharness notify`)
         notify_health.py     Transport-health sidecar for notify
     journal/                 File-based subscription backend (kind=task)
-        cli.py               10 verbs: new / list / status / sweep / due / claim / release /
-                             answer / step-done / abort (see `journal --help`)
+        cli.py               The 10 verbs (`journal --help`): new, list, status, sweep,
+                             due, claim, release, answer, step-done, abort
         models.py            status.json schema + state machine (old kind=workflow loads as retired)
         scaffold.py          Task scaffolding + persona roster / alias helpers
         sweep.py             Lazy sweep (archive + idle/busy/crashed/retired classify)

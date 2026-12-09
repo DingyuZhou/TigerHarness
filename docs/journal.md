@@ -349,7 +349,7 @@ A journal written by an older tigerharness keeps working:
   1), so this version never rewrites it: a rewrite drops the compile
   keys that 0.6.2 needs to load it. To finish one, drive it with
   tigerharness 0.6.2, the last release that runs `kind=workflow`
-  (`pip install 'tigerharness==0.6.2'`). To close it unfinished, run
+  (`pip install 'tigerharness[all]==0.6.2'`). To close it unfinished, run
   `journal abort <id>`.
 - Done workflow tasks in `done/`, and their worklog entries (frontmatter
   `kind: "workflow"`), still read.

@@ -4,8 +4,9 @@ The template is design copy, so these tests pin only what a drive relies
 on: the sections, the six steps, the rules a rewrite could drop (busy
 means a live owner, one task per drive, the review and notify rules, the
 billing refusal), and -- the guard that matters most -- that every
-``tigerharness`` command the contract and the skills teach exists, with
-the flags they use. Prose may change freely around those pins.
+``tigerharness`` command the contract, the bundled skills and the user
+docs (README, CONTRIBUTING, docs/*.md) teach exists, with the flags
+they use. Prose may change freely around those pins.
 """
 
 from __future__ import annotations
@@ -23,8 +24,11 @@ from tigerharness.journal.operating_template import OPERATING_MD
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
-#: The skills this contract travels with; the command guard reads them too.
+#: The skills this contract travels with.
 _SKILLS = ("drive-journal", "journal-new", "tigerharness-basics")
+#: Every bundled skill: the command guard reads them all.
+_ALL_SKILLS = tuple(sorted(p.parent.name for p in
+                           _bundled_skills_dir().glob("*/SKILL.md")))
 
 
 def _flat(text: str) -> str:
@@ -318,6 +322,11 @@ def test_retired_review_rule_pattern_matches():
 _JOURNAL_VERBS = ("new", "list", "status", "sweep", "due", "claim",
                   "release", "answer", "step-done", "abort")
 _NOTIFY_MODULE = "python -m tigerharness.slack_bridge.notify"
+#: What may come before `tigerharness` in a snippet that runs it: nothing,
+#: a shell separator, `uv run`, or `uvx --from <spec>`.
+_LEAD_IN = re.compile(r"(?:^|\||&&|;|\$\(|\buv run|\buvx --from \S+)\s*$")
+#: Where a shell command line ends and the next begins.
+_SHELL_BREAK = frozenset({";", "&&", "||", "|", "&"})
 
 
 def code_snippets(text: str) -> list[str]:
@@ -348,9 +357,11 @@ def taught_commands(text: str) -> list[str]:
     found: list[str] = []
     for snippet in code_snippets(text):
         snippet = snippet.replace(_NOTIFY_MODULE, "tigerharness notify")
-        i = snippet.find("tigerharness ")
-        if i >= 0 and (i == 0 or snippet[:i].rstrip().endswith("|")):
-            found.append(snippet[i:])
+        runs = [m.start() for m in
+                re.finditer(r"(?<![\w./-])tigerharness ", snippet)
+                if _LEAD_IN.search(snippet[:m.start()])]
+        if runs:
+            found.append(snippet[runs[0]:])
         elif snippet.startswith("journal "):
             found.append("tigerharness " + snippet)
         elif (snippet.split(" ", 1)[0] in _JOURNAL_VERBS
@@ -391,10 +402,18 @@ def _subcommands(parser: argparse.ArgumentParser):
 
 def command_errors(command: str, monkeypatch) -> list[str]:
     """What is wrong with *command* against the real parsers: an unknown
-    sub-command or flag. Placeholders (`<id>`, `...`) pass as values."""
-    tokens = shlex.split(command.replace("`", ""), comments=True)
-    if tokens[1:2] in (["--help"], ["-h"], ["help"]):
-        return []
+    sub-command or flag. Placeholders (`<id>`, `...`) pass as values, and
+    the command ends at the first shell separator (`; echo $?`)."""
+    lexer = shlex.shlex(command.replace("`", ""), posix=True,
+                        punctuation_chars=";&|")
+    lexer.whitespace_split = True
+    tokens: list[str] = []
+    for token in lexer:
+        if token in _SHELL_BREAK:
+            break
+        tokens.append(token)
+    if tokens[1:2] in (["--help"], ["-h"], ["help"], ["..."], ["\u2026"]):
+        return []  # the help, or `tigerharness ...`: any command
     found = _parser_for(tokens[1:], monkeypatch)
     if found is None:
         return [f"unknown command: {tokens[1]}"]
@@ -415,6 +434,8 @@ def command_errors(command: str, monkeypatch) -> list[str]:
             continue
         sub = _subcommands(parser)
         if sub is not None:
+            if tok in ("...", "\u2026"):
+                return errors  # `tigerharness journal ...`: any verb
             if tok not in sub.choices:
                 return errors + [f"{parser.prog}: no sub-command {tok}"]
             parser = sub.choices[tok]
@@ -422,7 +443,7 @@ def command_errors(command: str, monkeypatch) -> list[str]:
     return errors
 
 
-@pytest.mark.parametrize("name", ("OPERATING.md",) + _SKILLS)
+@pytest.mark.parametrize("name", ("OPERATING.md",) + _ALL_SKILLS)
 def test_every_taught_command_exists(name, monkeypatch):
     text = OPERATING_MD if name == "OPERATING.md" else _skill(name)
     commands = taught_commands(text)
@@ -439,6 +460,9 @@ def test_extractor_reads_every_form():
         "    git diff main | tigerharness ask codex -\n"
         "    python -m tigerharness.slack_bridge.notify text \"hi\" --task x\n"
         "The `tigerharness` CLI; a bare `--state done` is not a command.\n"
+        "Run `cd t && uv run tigerharness journal due; echo $?`, or\n"
+        "`uvx --from 'tigerharness[all]==1.0.0' tigerharness memory export`;\n"
+        "`pip show tigerharness` and `my-tigerharness list` run no CLI.\n"
     )
     assert taught_commands(text) == [
         "tigerharness ask codex --model m -",
@@ -447,6 +471,8 @@ def test_extractor_reads_every_form():
         "tigerharness journal claim <id> --driver <p>",
         "tigerharness journal release --state done --output <n>",
         "tigerharness journal answer <id>",
+        "tigerharness journal due; echo $?",
+        "tigerharness memory export",
     ]
 
 
@@ -461,6 +487,7 @@ def test_extractor_reads_every_form():
     ("tigerharness tm --config c.yaml pin x", "unknown command: tm"),
     ("tigerharness memory export --kind x",
      "tigerharness memory export: no option --kind"),
+    ("tigerharness journal due --x; echo $?", "journal due: no option --x"),
 ])
 def test_guard_catches_a_wrong_command(command, error, monkeypatch):
     assert error in command_errors(command, monkeypatch)
@@ -474,6 +501,10 @@ def test_guard_catches_a_wrong_command(command, error, monkeypatch):
     "tigerharness journal release <id> --state=done",
     "tigerharness notify text \"hi\" --thread 1.2",
     "tigerharness drive-timer install --interval 10",
+    "tigerharness journal due; echo $? # 0 work is due",
+    "tigerharness journal list | head --lines 5 && frobnicate --x",
+    "tigerharness journal ...",
+    "tigerharness ...",
 ])
 def test_guard_accepts_real_commands(command, monkeypatch):
     assert command_errors(command, monkeypatch) == []
@@ -503,7 +534,7 @@ def _every_option(monkeypatch) -> set[str]:
     return options
 
 
-@pytest.mark.parametrize("name", ("OPERATING.md",) + _SKILLS)
+@pytest.mark.parametrize("name", ("OPERATING.md",) + _ALL_SKILLS)
 def test_every_taught_flag_exists(name, monkeypatch):
     """A flag quoted on its own (`--state done --output <note.md>`) is not
     a whole command, so the check above cannot place it; it must still be
@@ -514,3 +545,100 @@ def test_every_taught_flag_exists(name, monkeypatch):
              for flag in re.findall(r"(?<![\w-])--[a-z][a-z0-9-]*", snippet)}
     assert flags, "found no flags; the extractor is broken"
     assert flags - known == set()
+
+
+# ---------------------------------------------------------------------------
+# Every documented command exists: README, CONTRIBUTING and docs/*.md
+# ---------------------------------------------------------------------------
+
+#: Commands a doc names on purpose as gone or never there.
+_NAMED_AS_GONE = frozenset({
+    # drive-timer.md, "Coming from autodrive" and "Rolling back": 0.6.x's
+    # daemon, stopped before the upgrade and restarted after a rollback.
+    ("drive-timer.md", "tigerharness autodrive"),
+    ("drive-timer.md", "tigerharness autodrive stop"),
+    ("drive-timer.md", "tigerharness autodrive start"),
+    # journal.md: "there is no `tigerharness journal drive` CLI".
+    ("journal.md", "tigerharness journal drive"),
+    # notify.md: the sidecar "only the retired `journal materialize` wrote".
+    ("notify.md", "tigerharness journal materialize"),
+})
+
+#: The migration page runs 0.6.x commands before the upgrade, when rolling
+#: back and in its table of what changed; these sections run on 1.0.
+_RUNS_ON_1_0 = ("## Upgrade", "## After you upgrade", "## Release notes")
+
+
+def _documents() -> list[Path]:
+    """The user docs; ADRs are history and keep their commands."""
+    return [_REPO_ROOT / "README.md", _REPO_ROOT / "CONTRIBUTING.md",
+            *sorted((_REPO_ROOT / "docs").glob("*.md"))]
+
+
+def documented_text(doc: Path) -> str:
+    """The part of *doc* whose commands must run on this version."""
+    text = doc.read_text(encoding="utf-8")
+    if doc.name != "migrating-to-1.0.md":
+        return text
+    return "".join(part for part in re.split(r"(?m)^(?=## )", text)
+                   if part.startswith(_RUNS_ON_1_0))
+
+
+def command_variants(command: str) -> list[str]:
+    """*command* as the commands it stands for: each alternative of a word
+    such as `install|show` (or, in a table, `install\\|show`) spelled out.
+    A spaced `|` is a pipe, not a choice."""
+    words = command.replace("\\|", "|").split(" ")
+    for i, word in enumerate(words):
+        if "|" in word.strip("|"):
+            return [variant for alt in word.split("|") if alt
+                    for variant in command_variants(
+                        " ".join([*words[:i], alt, *words[i + 1:]]))]
+    return [command]
+
+
+@pytest.mark.parametrize("doc", _documents(), ids=lambda p: p.name)
+def test_every_documented_command_exists(doc, monkeypatch):
+    commands = [variant for command in taught_commands(documented_text(doc))
+                for variant in command_variants(command)]
+    bad = {c: e for c in commands
+           if (doc.name, c) not in _NAMED_AS_GONE
+           and (e := command_errors(c, monkeypatch))}
+    assert bad == {}
+
+
+def test_the_docs_teach_commands():
+    """The extractor finds commands in the docs that teach the CLI, so a
+    change to it cannot pass the guard above by finding none."""
+    for name in ("README.md", "new-team-setup.md", "journal.md",
+                 "migrating-to-1.0.md"):
+        doc = next(d for d in _documents() if d.name == name)
+        assert taught_commands(documented_text(doc)), name
+
+
+def test_named_as_gone_is_still_named():
+    """Each exemption is still in its doc, and still not a command: drop
+    it once the doc stops naming it, or once the command exists."""
+    docs = {d.name: d for d in _documents()}
+    for name, command in _NAMED_AS_GONE:
+        assert command in taught_commands(documented_text(docs[name])), (
+            name, command)
+
+
+def test_migration_page_checks_only_what_runs_on_1_0():
+    text = documented_text(next(d for d in _documents()
+                                if d.name == "migrating-to-1.0.md"))
+    assert "## After you upgrade" in text
+    assert "## Release notes" in text
+    assert "## Before you upgrade" not in text
+    assert "## Rolling back" not in text
+
+
+def test_command_variants():
+    assert command_variants("tigerharness notify text\\|file --x") == [
+        "tigerharness notify text --x", "tigerharness notify file --x"]
+    assert command_variants("tigerharness rc install|show|remove") == [
+        "tigerharness rc install", "tigerharness rc show",
+        "tigerharness rc remove"]
+    assert command_variants("tigerharness journal list | head") == [
+        "tigerharness journal list | head"]

@@ -301,6 +301,10 @@ machine-local `autoMemoryDirectory`):
 uv run tigerharness init --refresh --team-dir <team-folder>
 ```
 
+Upgrading from 0.6.x? Finish the
+[before-you-upgrade checklist](migrating-to-1.0.md#at-a-glance) before
+you install or merge 1.0; this refresh is that page's step 5.
+
 It brings shipped files current and keeps your edits:
 
 - bundled skills: missing ones installed, unedited ones refreshed, edited
