@@ -101,10 +101,12 @@ are in [`docs/new-team-setup.md`](docs/new-team-setup.md).
 
 `tigerharness init` asks for the persona and team (or picks an existing
 team), then, for a new team: whether to write the Slack `.env` template,
-the default model vendor (`claude` or `chatgpt`) and model, the team's
-goal (it seeds the charter's Mission), the persona's traits, whether to
-run a Remote Control server (default yes), and whether to install the
-drive timer (default no). Flags answer each question up front.
+the default model vendor (`claude` or `chatgpt`), the team's goal (it
+seeds the charter's Mission), the persona's traits, whether to run a
+Remote Control server (default yes), and whether to install the drive
+timer (default no). Flags answer each question up front. No model is
+asked for: a persona runs on the model of the session it works in
+([which model a persona uses](docs/native-personas.md#which-model-a-persona-uses)).
 
 ```bash
 # Interactive

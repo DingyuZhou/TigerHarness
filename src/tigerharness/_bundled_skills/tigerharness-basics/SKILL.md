@@ -39,8 +39,8 @@ has a flag:
     tigerharness init -y      # defaults: team "tigers", persona "assistant"
 
 Other flags: `--team-dir`, `--goal` (the team's mission sentence),
-`--traits` (the persona's starting traits), `--vendor` / `--model` (a new
-team's default vendor, `claude` or `chatgpt`, and model),
+`--traits` (the persona's starting traits), `--vendor` (a new team's
+default vendor, `claude` or `chatgpt`),
 `--no-slack` (no `configs/.env` for the notify token), `--remote-control` /
 `--no-remote-control` (on by default with `--yes`), and `--drive-timer` /
 `--no-drive-timer` (off unless asked for, even with `--yes`, because it
@@ -161,6 +161,12 @@ team's `default_persona` and loads that persona's notebook through
 `autoMemoryDirectory`, which `init` sets in the machine-local
 `.claude/settings.local.json`.
 
+A persona's model is the `model:` line of its agent file, not the
+roster. `init` writes `model: inherit`: a persona called as a subagent
+runs on the model of the session that calls it. Set an alias (`sonnet`,
+`opus`, `haiku`) or a full model id there to pin one. The main session
+runs on whatever `/model` picks.
+
 Save what a future session needs and cannot get from the repo: the
 Operator's preferences and decisions, with the reason, and lessons that
 cost something. When you work as another persona, save into that
@@ -184,7 +190,7 @@ Yours to edit (source of truth):
 - `AGENTS.md` — the session bootstrap every vendor loads; `CLAUDE.md`
   imports it for Claude Code.
 - `configs/personas.yaml` — the roster, `default_persona`, and the
-  team's default vendor and model (a persona row may override them).
+  team's default vendor (a persona row may override it).
 - `configs/repos.yaml` — where the team root and the project repo live.
 - `configs/.env` — Slack tokens and team settings (gitignored).
 - `.claude/agents/<Name>.md` — each persona's agent file: written once
@@ -217,6 +223,7 @@ Kept by the tooling:
    `description` reaches nothing. Keep its "Use only when the Operator
    or a task names ..." opening unless the persona should be picked
    unasked.
-3. Edit the roster row: aliases, and `vendor:` / `model:` only if the
-   recruit should differ from the team default.
+3. Edit the roster row: aliases, and `vendor:` only if the recruit
+   should differ from the team default. To give it a model of its own,
+   set `model:` in its agent file (`inherit` runs it on the caller's).
 4. The notebook starts empty; the persona fills it as it works.

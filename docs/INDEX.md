@@ -26,6 +26,7 @@ Remote Control server per team, Slack notify, and a notebook per persona
 | Open sessions in a team from your phone (Remote Control) | [remote-control.md](remote-control.md) |
 | Send a Slack DM, channel message or file (`tigerharness notify`) | [notify.md](notify.md) |
 | Know what a persona is (its agent file), how `init --refresh` makes one from a `prompt.md` (and when it will not), how its notebook loads, or export a 0.6.x tiger-memory store into notebooks (`tigerharness memory export`) | [native-personas.md](native-personas.md) |
+| Know which model a persona runs on (the session's, or its agent file's `model:`, `inherit` by default; the roster names none), or pin one | [native-personas.md](native-personas.md#which-model-a-persona-uses) |
 | Bring an existing team current (`tigerharness init --refresh`): what it changes, and the leftovers it only names | [new-team-setup.md](new-team-setup.md#9-keep-the-team-current-init---refresh) |
 | Get a second opinion from another vendor (`tigerharness ask codex review.md`) | [ask.md](ask.md) |
 | Use the backend-agnostic agent SDK, or pick a backend per persona | [agent_sdk.md](agent_sdk.md) |

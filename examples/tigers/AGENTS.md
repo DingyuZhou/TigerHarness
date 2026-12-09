@@ -51,8 +51,10 @@ manual -- before substantive work. Other key locations:
 - **`knowledge/INDEX.md`** (or `knowledge/README.md` until an INDEX exists)
   -- the team's curated reference base.
 - **`configs/personas.yaml`** -- the roster, the default persona, and the
-  team's default model vendor (`default_vendor` / `default_model`; a
-  persona entry may override with its own `vendor:` / `model:`).
+  team's default model vendor (`default_vendor`: `claude` or `chatgpt`; a
+  persona entry may override with its own `vendor:`). A persona's model
+  is set in its agent file (`model:`); `inherit`, the default, is the
+  model of the session it works in or is called from.
 - **`.claude/skills/<name>/SKILL.md`** -- the team's skills (drive-journal,
   journal-new, slack-notify, ...), written once for every vendor.
   Claude Code discovers them there; `.agents/skills` is a symlink to the

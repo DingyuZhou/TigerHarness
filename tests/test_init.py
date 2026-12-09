@@ -669,7 +669,7 @@ class TestAppendPersonaToYaml:
         `journal new` without --persona both read that key)."""
         from tigerharness.init import _personas_yaml_header
         yp = tmp_path / "personas.yaml"
-        yp.write_text(_personas_yaml_header("tigers", vendor="claude", model=""))
+        yp.write_text(_personas_yaml_header("tigers", vendor="claude"))
         assert _append_persona_to_yaml(yp, "chief", "desc", "tigers") is True
         text = yp.read_text()
         assert "default_persona: chief" in text
@@ -789,9 +789,9 @@ class TestAddPersona:
 
         assert front("chief") == {
             "name": "chief", "description": 'the boss: says "go"',
-            "memory": "project"}
+            "model": "inherit", "memory": "project"}
         assert front("scout") == {
-            "name": "scout", "memory": "project",
+            "name": "scout", "model": "inherit", "memory": "project",
             "description": "Use only when the Operator or a task names "
                            "scout. scout on team tigers"}
 
@@ -2477,7 +2477,7 @@ class TestSpacedNames:
             "--dir", str(tmp_path),
             "--team", "tigers",
             "--no-slack",
-            "--vendor", "claude", "--model", "",
+            "--vendor", "claude",
         ])
         assert rc == 1
         assert "no spaces" in capsys.readouterr().err
@@ -2558,14 +2558,15 @@ class TestSpacedNames:
 
 class TestTeamVendorBlock:
     def test_create_team_writes_the_vendor_block(self, tmp_path: Path):
+        """0.7: the roster names a vendor and no model; the template says
+        where the model lives instead."""
         team = tmp_path / "tigers"
-        create_team(
-            team, include_slack=False,
-            default_vendor="chatgpt", default_model=" gpt-6-astra ",
-        )
+        create_team(team, include_slack=False, default_vendor="chatgpt")
         text = (team / "configs" / "personas.yaml").read_text()
         assert "default_vendor: chatgpt\n" in text
-        assert 'default_model: "gpt-6-astra"\n' in text
+        assert "default_model" not in text
+        assert "runs on these" not in text
+        assert "`model: inherit`" in text
         assert text.index("default_vendor:") < text.index("personas:\n")
 
     def test_create_team_default_and_inherit_spellings(self, tmp_path: Path):
@@ -2584,7 +2585,7 @@ class TestTeamVendorBlock:
         add_persona(team, "chief")
         text = (team / "configs" / "personas.yaml").read_text()
         assert "    # vendor: default" in text
-        assert "    # model: default" in text
+        assert "# model:" not in text
 
     def test_fresh_yaml_from_add_persona_gets_the_block(self, tmp_path: Path):
         team = tmp_path / "tigers"
@@ -2605,13 +2606,12 @@ class TestTeamVendorBlock:
         monkeypatch.setattr(init_mod.shutil, "which", lambda _name: None)
         rc = main([
             "--dir", str(tmp_path), "--team", "tigers", "--persona", "chief",
-            "--yes", "--no-slack",
-            "--vendor", "ChatGPT", "--model", "gpt-6-astra",
+            "--yes", "--no-slack", "--vendor", "ChatGPT",
         ])
         assert rc == 0
         text = (tmp_path / "tigers" / "configs" / "personas.yaml").read_text()
         assert "default_vendor: chatgpt\n" in text
-        assert 'default_model: "gpt-6-astra"\n' in text
+        assert "default_model" not in text
         err = capsys.readouterr().err
         assert "vendor 'chatgpt'" in err and "`codex` is not on PATH" in err
 
@@ -2624,11 +2624,11 @@ class TestTeamVendorBlock:
         assert "unknown model vendor 'gemini'" in capsys.readouterr().err
         assert not (tmp_path / "tigers" / "configs" / "personas.yaml").exists()
 
-    def test_interactive_vendor_choice_and_eof_on_model(
+    def test_interactive_vendor_choice_asks_no_model(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     ):
-        """Picking option 2 selects chatgpt; an EOF at the model question
-        means 'no pin', like the goal/traits questions."""
+        """Picking option 2 selects chatgpt, and no model question
+        follows: a persona's model is its agent file's `model:` line."""
         calls: list[str] = []
 
         def _input(prompt: str) -> str:
@@ -2644,8 +2644,8 @@ class TestTeamVendorBlock:
         assert rc == 0
         text = (tmp_path / "tigers" / "configs" / "personas.yaml").read_text()
         assert "default_vendor: chatgpt\n" in text
-        assert 'default_model: ""\n' in text
-        assert any("model id" in c for c in calls)
+        assert "default_model" not in text
+        assert not any("model" in c.lower() for c in calls), calls
 
     def test_existing_team_is_not_asked(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         team = tmp_path / "tigers"
@@ -2741,7 +2741,7 @@ class TestAgentsSkillsLink:
             "--yes", "--no-slack", "--vendor", "chatgpt",
         ])
         assert rc == 0
-        assert "--vendor/--model are ignored" in capsys.readouterr().err
+        assert "--vendor is ignored" in capsys.readouterr().err
         assert "default_vendor: claude" in (team / "configs" / "personas.yaml").read_text()
 
 
@@ -2864,7 +2864,7 @@ class TestRefreshAgentsMd:
         result = refresh_agents_md(team)
         assert path.read_text(encoding="utf-8") == _AGENTS_MD.format(
             team="Shohoku")
-        assert len(result.replaced) == 7
+        assert len(result.replaced) == 8
         assert result.stale == []
 
     def test_every_passage_lands_in_the_current_template(self):
@@ -2904,7 +2904,7 @@ class TestRefreshAgentsMd:
         path = self._write(team, text)
         result = refresh_agents_md(team)
         assert result.stale == ["the Slack-drives knob (removed in ADR 0014)"]
-        assert len(result.replaced) == 6
+        assert len(result.replaced) == 7
         after = path.read_text(encoding="utf-8")
         assert "Slack-spawned sessions may drive here" in after
         assert "drive lane" not in after
@@ -2932,9 +2932,9 @@ class TestRefreshAgentsMd:
         result = refresh_agents_md(team)
         after = path.read_text(encoding="utf-8")
         assert result.stale == ["the Slack-drives knob (removed in ADR 0014)"]
-        assert len(result.replaced) == 6
+        assert len(result.replaced) == 7
         for gone in ("Legacy persona", "briefing", "prompt.md",
-                     "tiger-memory", "launch-time", "trial"):
+                     "tiger-memory", "launch-time", "trial", "default_model"):
             assert gone not in after, gone
         current = _AGENTS_MD.format(team="Shohoku")
         start = current.index("**Loading a persona.**")
@@ -3096,7 +3096,7 @@ class TestRefreshJournalContract:
         out = self._refresh(tmp_path, capsys)
         assert (team / "AGENTS.md").read_text(encoding="utf-8") == (
             _AGENTS_MD.format(team="tigers"))
-        assert "Updated 7 unedited passage(s) of tigers/AGENTS.md" in out
+        assert "Updated 8 unedited passage(s) of tigers/AGENTS.md" in out
         assert "  the drive-lane rules (removed in ADR 0014)" in out
 
     def test_reworded_agents_md_passage_is_named(
@@ -3206,6 +3206,128 @@ class TestRefreshLeftovers:
             "note: journal/deferred/ holds 2 entries; the inbox is retired "
             "and no drive reads it. Make each a task (`tigerharness journal "
             "new`), then delete it."]
+
+
+class TestRosterModelNote:
+    """0.7 reads no model from the roster: a persona's model is the
+    ``model:`` line of its agent file. ``init --refresh``, and ``init`` on
+    an existing team, name a roster that still sets one, and change
+    nothing."""
+
+    _OLD_ROSTER = (
+        "default_persona: chief\n"
+        "default_vendor: claude\n"
+        'default_model: "claude-opus-5"\n'
+        "personas:\n"
+        "  - name: chief\n"
+        '    description: "c"\n'
+        "  - name: Rukawa\n"
+        "    vendor: chatgpt\n"
+        "    model: gpt-6-astra\n"
+        "  - name: Sakuragi\n"
+        "    model: default\n"
+    )
+
+    def _team(self, tmp_path: Path, capsys) -> Path:
+        assert main(["--dir", str(tmp_path), "--persona", "chief",
+                     "--team", "tigers", "--yes", "--no-slack"]) == 0
+        capsys.readouterr()
+        return tmp_path / "tigers"
+
+    def test_refresh_names_the_model_lines(self, tmp_path: Path, capsys):
+        team = self._team(tmp_path, capsys)
+        roster = team / "configs" / "personas.yaml"
+        roster.write_text(self._OLD_ROSTER, encoding="utf-8")
+        assert main(["--dir", str(tmp_path), "--refresh"]) == 0
+        out = capsys.readouterr().out
+        # Sakuragi's `model: default` sets nothing, so it is not named.
+        assert [line for line in out.splitlines()
+                if line.startswith("note: configs/personas.yaml")] == [
+            "note: configs/personas.yaml sets a model for the team "
+            "(`default_model`), Rukawa; tigerharness 0.7 does not read them. "
+            "A persona uses the calling session's model (`model: inherit` in "
+            "its agent file); to pin one, set `model:` in "
+            ".claude/agents/<Name>.md. Delete those lines from the roster."]
+        assert roster.read_text(encoding="utf-8") == self._OLD_ROSTER
+
+    def test_one_line_reads_singular(self, tmp_path: Path):
+        from tigerharness.init import roster_model_note
+        (tmp_path / "configs").mkdir()
+        (tmp_path / "configs" / "personas.yaml").write_text(
+            "personas:\n  - name: Rukawa\n    model: gpt-6-astra\n")
+        note = roster_model_note(tmp_path)
+        assert note.startswith("note: configs/personas.yaml sets a model "
+                               "for Rukawa; tigerharness 0.7 does not read "
+                               "it.")
+        assert note.endswith("Delete that line from the roster.")
+
+    def test_a_0_6_roster_that_set_no_model_draws_none(
+        self, tmp_path: Path, capsys,
+    ):
+        """Shohoku's shape: `default_model: ""` and only the commented
+        hints a 0.6.x init wrote."""
+        team = self._team(tmp_path, capsys)
+        (team / "configs" / "personas.yaml").write_text(
+            "default_persona: chief\n"
+            "default_vendor: claude\n"
+            'default_model: ""\n'
+            "personas:\n"
+            "  - name: chief\n"
+            '    description: "c"\n'
+            "    # vendor: default   # claude | chatgpt | default\n"
+            "    # model: default    # a model id, or default\n",
+            encoding="utf-8")
+        assert main(["--dir", str(tmp_path), "--refresh"]) == 0
+        assert "sets a model" not in capsys.readouterr().out
+
+    def test_a_new_team_draws_none(self, tmp_path: Path, capsys):
+        from tigerharness.init import leftover_notes
+        team = self._team(tmp_path, capsys)
+        assert leftover_notes(team) == []
+
+    def test_init_on_an_existing_roster_names_it(self, tmp_path: Path,
+                                                 capsys):
+        team = self._team(tmp_path, capsys)
+        roster = team / "configs" / "personas.yaml"
+        roster.write_text(self._OLD_ROSTER, encoding="utf-8")
+        assert main(["--dir", str(tmp_path), "--persona", "scout",
+                     "--team", "tigers", "--yes", "--no-slack"]) == 0
+        err = capsys.readouterr().err
+        assert err.count("sets a model for the team (`default_model`), "
+                         "Rukawa;") == 1
+        agent = (team / ".claude" / "agents" / "scout.md").read_text()
+        assert "\nmodel: inherit\n" in agent
+
+    def test_an_unreadable_roster_draws_none(self, tmp_path: Path):
+        from tigerharness.init import roster_model_note
+        assert roster_model_note(tmp_path) == ""
+        (tmp_path / "configs").mkdir()
+        (tmp_path / "configs" / "personas.yaml").write_text("personas: [x\n")
+        assert roster_model_note(tmp_path) == ""
+
+    def test_without_pyyaml_it_stays_quiet(self, tmp_path: Path,
+                                           monkeypatch, caplog):
+        """The roster reader's "pyyaml is not installed" warning comes
+        from the vendor note and the agent-file pass already; this note
+        does not repeat it."""
+        import sys as _sys
+        from tigerharness.init import roster_model_note
+        (tmp_path / "configs").mkdir()
+        (tmp_path / "configs" / "personas.yaml").write_text(
+            "default_model: opus\n")
+        assert roster_model_note(tmp_path).startswith("note:")
+        monkeypatch.setitem(_sys.modules, "yaml", None)
+        with caplog.at_level(logging.WARNING):
+            assert roster_model_note(tmp_path) == ""
+        assert caplog.text == ""
+
+    def test_the_model_flag_is_gone(self, tmp_path: Path, capsys):
+        with pytest.raises(SystemExit) as exc:
+            main(["--dir", str(tmp_path), "--persona", "chief", "--team",
+                  "tigers", "--yes", "--model", "opus"])
+        assert exc.value.code == 2
+        assert "unrecognized arguments: --model" in capsys.readouterr().err
+        assert not (tmp_path / "tigers").exists()
 
 
 class TestRefreshMemoryLeftovers:
@@ -3817,7 +3939,8 @@ personas:
         assert (agents / "Ayako.md").read_text() == "hand-curated\n"
 
         front, body = _front(agents / "Anzai.md")
-        assert front == {"name": "Anzai", "memory": "project",
+        assert front == {"name": "Anzai", "model": "inherit",
+                         "memory": "project",
                          "description": "Coach Anzai: planner"}  # default
         assert "Session-start gate" not in body and "briefing" not in body
         assert body.startswith("You are Anzai, part of team Shohoku.")
@@ -4088,7 +4211,8 @@ class TestAgentFileRendering:
         text = render_agent_file("Ayako", "", "You are Ayako.",
                                  is_default=True)
         assert text == ('---\nname: "Ayako"\ndescription: ""\n'
-                        'memory: project\n---\n\nYou are Ayako.\n')
+                        'model: inherit\nmemory: project\n---\n\n'
+                        'You are Ayako.\n')
 
     def test_an_empty_description_keeps_the_lead(self):
         from tigerharness.init import _agent_description

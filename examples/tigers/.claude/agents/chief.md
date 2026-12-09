@@ -1,6 +1,7 @@
 ---
 name: "chief"
 description: "chief on team tigers"
+model: inherit
 memory: project
 ---
 

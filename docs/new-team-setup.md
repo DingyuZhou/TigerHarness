@@ -47,10 +47,9 @@ uv run tigerharness init --team <Team> --persona <Name> \
 ```
 
 For a new team `init` asks whether to write the Slack `.env` template,
-the default model vendor (`claude` or `chatgpt`) and model, the goal, the
-persona's traits, whether to run a Remote Control server (default yes)
-and whether to install the drive timer (default no). Flags answer up
-front:
+the default model vendor (`claude` or `chatgpt`), the goal, the persona's
+traits, whether to run a Remote Control server (default yes) and whether
+to install the drive timer (default no). Flags answer up front:
 
 | Flag | Effect |
 |---|---|
@@ -58,7 +57,7 @@ front:
 | `--team-dir DIR` | the team folder (default `<--dir>/<team>`) |
 | `--dir DIR` | where to look for existing teams (default `.`) |
 | `--goal`, `--traits` | the charter's Mission sentence; traits recorded in the agent file for the persona to expand |
-| `--vendor`, `--model` | a new team's `default_vendor` / `default_model` |
+| `--vendor` | a new team's `default_vendor` (there is no model setting: see the agent file below) |
 | `--no-slack` | skip `configs/.env` |
 | `--remote-control` / `--no-remote-control` | install the Remote Control server, or skip it (step 5) |
 | `--drive-timer` / `--no-drive-timer` | install the drive timer, or skip it (step 6) |
@@ -90,7 +89,7 @@ when the vendor's CLI is not on `PATH`.
 │   └── skills/                # drive-journal, journal-new, slack-notify, tigerharness-basics
 ├── .agents/skills -> ../.claude/skills   # the same skills, for Codex
 ├── configs/
-│   ├── personas.yaml          # roster, default_persona, default_vendor / default_model
+│   ├── personas.yaml          # roster, default_persona, default_vendor
 │   ├── repos.yaml             # team_root and the project the team works on
 │   └── .env                   # Slack bot token for notify (unless --no-slack; gitignored)
 ├── charter/README.md          # mission, scope, write zones, conventions
@@ -102,7 +101,10 @@ when the vendor's CLI is not on `PATH`.
   `memory: project` loads its notebook when it runs as a subagent. `init`
   writes it once and never rewrites it. Each persona but the default one
   is described as "Use only when the Operator or a task names <Name>", so
-  Claude Code does not hand it work on its own.
+  Claude Code does not hand it work on its own. Its `model: inherit` runs
+  it, as a subagent, on the calling session's model; that line is where
+  to pin a model, not the roster
+  ([which model a persona uses](native-personas.md#which-model-a-persona-uses)).
 - **The notebook** `.claude/agent-memory/<Name>/` is Claude Code's agent
   memory, committed with the team. Its `MEMORY.md` index loads at session
   start, and the persona writes notes as it works
@@ -267,11 +269,12 @@ uv run tigerharness init --team <Team> --persona <Name2> --traits "<a few words>
 
 It writes `.claude/agents/<Name2>.md` and a roster entry. Add
 `aliases: [...]` to the entry to let the Operator use a nickname. The
-entry's commented `vendor:` and `model:` lines override the team default
-for code that picks a backend per persona
+entry's commented `vendor:` line overrides the team default for code
+that picks a backend per persona
 ([agent_sdk.md](agent_sdk.md#choosing-a-backend-per-persona-model-vendors)).
-Claude drives the journal; to bring another vendor into a task, call it
-with `tigerharness ask codex` ([ask.md](ask.md)).
+The persona's model is the `model:` line of its agent file (`inherit`:
+the calling session's). Claude drives the journal; to bring another
+vendor into a task, call it with `tigerharness ask codex` ([ask.md](ask.md)).
 
 **Change the default persona** in `configs/personas.yaml`, then point
 `autoMemoryDirectory` in `.claude/settings.local.json` at its notebook by

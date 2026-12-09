@@ -157,24 +157,25 @@ so a config written for `claude_p` runs unchanged:
 
 A team does not call `get_backend` by hand. `tigerharness.vendors` maps a
 human-facing **vendor** name to a backend — `claude` → `claude_p`,
-`chatgpt` → `codex_exec` — and resolves, per persona, the vendor and
-model declared in the team's `configs/personas.yaml`:
+`chatgpt` → `codex_exec` — and resolves, per persona, the vendor
+declared in the team's `configs/personas.yaml`:
 
 ```yaml
 default_vendor: claude        # team default: claude | chatgpt
-default_model: ""             # team default model; blank = the CLI's own
 
 personas:
   - name: Rukawa
     vendor: chatgpt           # this persona's override (optional)
-    model: gpt-6-astra        # this persona's override (optional)
 ```
 
-A persona inherits the team's vendor and model when it says nothing; a
-persona that switches vendor and names no model gets that vendor CLI's
-own default (a model id belongs to one vendor). `ask` and `init`'s
-per-persona vendor note resolve through this module. Design and the known
-limits: [adr/0011](adr/0011-model-vendors-per-persona.md).
+A persona inherits the team's vendor when it names none. `ask` and
+`init`'s per-persona vendor note resolve through this module. The roster
+names no model since 0.7: a persona's model is the `model:` line of its
+agent file
+([native-personas.md](native-personas.md#which-model-a-persona-uses)),
+and `ask --model` picks one for a single call. Design and the known
+limits: [adr/0011](adr/0011-model-vendors-per-persona.md) (written when
+the roster still carried a model).
 
 ## Error and retry model
 

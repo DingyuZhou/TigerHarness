@@ -220,6 +220,8 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "cca9e089f6f7609654a4bc63cba75763b8ee49c03021c7edfd84f96ddb834795",
     },
     "tigerharness-basics": {
+        # 2026-12-08 (aeffc80, phase 6 review fixes 3/3): still taught `init --model` and a model on the roster row
+        "61c93c7808d54bc0e149131a416ca92a03767af9f07b7e1f60b1c41eea4b5bdf",
         # 2026-12-08 (27fdb43, phase 6 C6.3): recruiting said to edit the roster's description, which no agent file reads after init
         "bcc41de5c0d0b04be3e9f0c806e084704d2846dfba2a874eb5eea75ac40f304d",
         # 2026-12-08 (34a1609, phase 5 C5.1): still taught prompt.md personas and the tiger-memory CLI
@@ -415,7 +417,7 @@ _CURRENT_SKILL_HASHES: dict[str, str] = {
     "drive-journal": "80fc0deaff3b5894e6775e3c19d7f506801214d7ba11f8662eda328a43bdb060",
     "journal-new": "4eef6c89f802f99fb85c64ae2956aae993be287edda841b7a437c59c9736ed2d",
     "slack-notify": "01679d6416868483c872173ff4d9fd38850cd3d03ba171f4def6a2e809254088",
-    "tigerharness-basics": "61c93c7808d54bc0e149131a416ca92a03767af9f07b7e1f60b1c41eea4b5bdf",
+    "tigerharness-basics": "38652e3f709a71cc8183de4469a00f9ebdb3f5aa44e24786191dd8f47689fabe",
 }
 
 
@@ -547,11 +549,16 @@ _PARAGRAPH_BREAK_RE = re.compile(r"(\n(?:[ \t\r]*\n)+)")
 #: JSON-quoted (a JSON string is a valid YAML scalar), so a name such as
 #: ``123``, ``true`` or ``null`` stays a string, and any roster
 #: description, with its colons and quotes, stays one line Claude Code
-#: reads back intact.
+#: reads back intact. ``model: inherit`` runs the persona, when it is
+#: called as a subagent, on the model of the session that calls it.
+#: Written out because a file with no ``model:`` line would take
+#: ``CLAUDE_CODE_SUBAGENT_MODEL`` instead when that is set; the line is
+#: where a team pins a persona's model.
 _AGENT_FRONTMATTER = """\
 ---
 name: {name}
 description: {description}
+model: inherit
 memory: project
 ---
 
@@ -578,11 +585,12 @@ _PERSONAS_YAML_PREAMBLE = """\
 # Personas registry for tigerharness (journal, init, dismiss), which finds
 # it from the team folder.
 #
-# Schema: top-level `default_persona`, `default_vendor` and
-# `default_model`, then a `personas:` list; each entry has `name`, an
-# optional `aliases` list, a `description`, and optional `vendor:` /
-# `model:` overrides. A persona's agent file is
-# ../.claude/agents/<name>.md and its notebook ../.claude/agent-memory/<name>/.
+# Schema: top-level `default_persona` and `default_vendor`, then a
+# `personas:` list; each entry has `name`, an optional `aliases` list, a
+# `description`, and an optional `vendor:` override. A persona's agent
+# file is ../.claude/agents/<name>.md and its notebook
+# ../.claude/agent-memory/<name>/. Its model is not set here: see the
+# `model:` line of its agent file.
 
 """
 
@@ -595,19 +603,19 @@ default_persona: {persona}
 
 """
 
-# Team default model vendor + model (``tigerharness.vendors``). Written
-# into every new team's personas.yaml right after the preamble, from the
-# init-time vendor question (or --vendor/--model; --yes takes claude).
+# Team default model vendor (``tigerharness.vendors``). Written into
+# every new team's personas.yaml right after the preamble, from the
+# init-time vendor question (or --vendor; --yes takes claude). No model:
+# since 0.7 that is each agent file's `model:` line.
 _PERSONAS_YAML_VENDOR_BLOCK = """\
-# Team default model vendor + model. Every persona runs on these unless
-# its own entry sets `vendor:` / `model:` (see the commented hints on
-# each entry). Vendors: `claude` runs `claude -p` (Claude Code);
-# `chatgpt` runs `codex exec` (OpenAI Codex). A blank model means the
-# vendor CLI's own default model; a persona inherits `default_model`
-# only while it is on the team's `default_vendor` (a model id belongs
-# to one vendor).
+# Team default model vendor: `claude` (Claude Code) or `chatgpt` (OpenAI
+# Codex). A persona's entry may set its own `vendor:` (see the commented
+# hint on each entry). Claude Code reads every persona's agent file;
+# for a persona on chatgpt, init says how to call Codex for it with
+# `tigerharness ask codex`. The model is not set here: an agent file's
+# `model: inherit` runs the persona on the calling session's model; to
+# pin one, edit that line in .claude/agents/<Name>.md.
 default_vendor: {vendor}
-default_model: "{model}"
 
 """
 
@@ -618,12 +626,12 @@ default_model: "{model}"
 _PERSONAS_YAML_HEADER = _PERSONAS_YAML_PREAMBLE + "personas:\n"
 
 
-def _personas_yaml_header(team: str, *, vendor: str, model: str) -> str:
+def _personas_yaml_header(team: str, *, vendor: str) -> str:
     """The fresh personas.yaml a new team starts from: preamble, the
-    team's default vendor/model block, then the empty roster."""
+    team's default vendor block, then the empty roster."""
     return (
         _PERSONAS_YAML_PREAMBLE.format(team=team)
-        + _PERSONAS_YAML_VENDOR_BLOCK.format(vendor=vendor, model=model)
+        + _PERSONAS_YAML_VENDOR_BLOCK.format(vendor=vendor)
         + "personas:\n"
     )
 
@@ -632,7 +640,6 @@ _PERSONA_ENTRY = """\
   - name: {persona}
     description: "{description}"
     # vendor: default   # claude | chatgpt | default (the team's default_vendor)
-    # model: default    # a model id, or default (= default_model while on the team's vendor, else the vendor CLI's own)
 """
 
 _SKILLS_README = """\
@@ -706,8 +713,10 @@ manual -- before substantive work. Other key locations:
 - **`knowledge/INDEX.md`** (or `knowledge/README.md` until an INDEX exists)
   -- the team's curated reference base.
 - **`configs/personas.yaml`** -- the roster, the default persona, and the
-  team's default model vendor (`default_vendor` / `default_model`; a
-  persona entry may override with its own `vendor:` / `model:`).
+  team's default model vendor (`default_vendor`: `claude` or `chatgpt`; a
+  persona entry may override with its own `vendor:`). A persona's model
+  is set in its agent file (`model:`); `inherit`, the default, is the
+  model of the session it works in or is called from.
 - **`.claude/skills/<name>/SKILL.md`** -- the team's skills (drive-journal,
   journal-new, slack-notify, ...), written once for every vendor.
   Claude Code discovers them there; `.agents/skills` is a symlink to the
@@ -876,10 +885,22 @@ _AGENTS_MD_PASSAGES: tuple[tuple[str, str, str, str], ...] = (
         "  --driver <you>` marks work `[mine]` or not yours, and `claim` /\n"
         "  `step-done --driver <you>` refuse other-lane work (exit 3; `--any-lane`\n"
         "  overrides).\n",
-        "  persona entry may override with its own `vendor:` / `model:`).\n",
+        # The same lines also gave a persona entry a `model:`, so the
+        # current text carries 0.7's model sentence too; the row below
+        # takes the `default_model` out of the line before.
+        "  persona entry may override with its own `vendor:`). A persona's model\n"
+        "  is set in its agent file (`model:`); `inherit`, the default, is the\n"
+        "  model of the session it works in or is called from.\n",
         # The removed flag, not "drive lane": a team's own text may still
         # say that, and would draw a false note on every refresh.
         "`--any-lane`",
+    ),
+    (
+        "the team's default model (each agent file's `model:` in 0.7)",
+        "  team's default model vendor (`default_vendor` / `default_model`; a\n",
+        "  team's default model vendor (`default_vendor`: `claude` or `chatgpt`; a\n",
+        # Not `default_model` alone: a team's own notes may name the key.
+        "`default_vendor` / `default_model`",
     ),
     (
         "the Slack-drives knob (removed in ADR 0014)",
@@ -1726,7 +1747,6 @@ def create_team(
     team_dir: Path, *, include_slack: bool,
     initial_goal: str = "",
     default_vendor: str = DEFAULT_VENDOR,
-    default_model: str = "",
 ) -> list[Path]:
     """Create the empty scaffold for a team. Returns paths created.
 
@@ -1734,9 +1754,9 @@ def create_team(
     the bot token and ``SLACK_ALLOWED_USER_IDS``, whose first id notify
     DMs.
     *initial_goal* (optional, the Operator's words) seeds the charter's
-    Mission section instead of the TODO placeholder. *default_vendor* /
-    *default_model* seed personas.yaml's team-wide model vendor block
-    (``tigerharness.vendors``); the vendor must be a known name.
+    Mission section instead of the TODO placeholder. *default_vendor*
+    seeds personas.yaml's team-wide model vendor block
+    (``tigerharness.vendors``); it must be a known name.
     """
     created: list[Path] = []
     vendor = normalize_vendor(default_vendor, where="create_team default_vendor")
@@ -1750,9 +1770,7 @@ def create_team(
     pyaml = team_dir / "configs" / "personas.yaml"
     if _write_if_missing(
         pyaml,
-        _personas_yaml_header(
-            team_dir.name, vendor=vendor, model=(default_model or "").strip(),
-        ),
+        _personas_yaml_header(team_dir.name, vendor=vendor),
     ):
         created.append(pyaml)
 
@@ -1861,7 +1879,7 @@ def _append_persona_to_yaml(
     yaml_path.write_text(
         _PERSONAS_YAML_PREAMBLE.format(team=team_name)
         + _PERSONAS_YAML_DEFAULT_PERSONA_LINE.format(persona=persona)
-        + _PERSONAS_YAML_VENDOR_BLOCK.format(vendor=DEFAULT_VENDOR, model="")
+        + _PERSONAS_YAML_VENDOR_BLOCK.format(vendor=DEFAULT_VENDOR)
         + "personas:\n"
         + entry
     )
@@ -1993,7 +2011,8 @@ def render_agent_file(
     aliases: object = None,
 ) -> str:
     """An agent file: front matter (a JSON-quoted ``name`` and
-    ``description``, ``memory: project``), a blank line, then *body*."""
+    ``description``, ``model: inherit``, ``memory: project``), a blank
+    line, then *body*."""
     description = json.dumps(
         _agent_description(persona, description, is_default=is_default,
                            aliases=aliases),
@@ -2058,6 +2077,33 @@ def _vendor_note(team_dir: Path, persona: str,
             f"{policy.vendor} do {persona}'s work, call it with "
             f"`tigerharness ask codex <prompt.md>` and point the prompt at "
             f".claude/agents/{persona}.md.")
+
+
+def roster_model_note(team_dir: Path) -> str:
+    """A note when the roster still sets a model (a 0.6.x
+    ``default_model`` or a persona's ``model:``), which nothing reads
+    since 0.7: a persona's model is its agent file's ``model:`` line.
+    Empty when no model is set, or the roster cannot be read (the
+    refresh and ``init`` say so elsewhere when that matters). Without
+    PyYAML it stays quiet rather than repeat the reader's warning, which
+    the vendor note and the agent-file pass already give."""
+    from .vendors import read_personas_yaml, roster_model_settings
+
+    try:
+        import yaml  # noqa: F401  (only to know the reader can run)
+        team, names = roster_model_settings(read_personas_yaml(team_dir))
+    except (ImportError, ValueError):
+        return ""
+    who = (["the team (`default_model`)"] if team else []) + names
+    if not who:
+        return ""
+    one = len(who) == 1
+    return (f"note: configs/personas.yaml sets a model for {', '.join(who)}; "
+            f"tigerharness 0.7 does not read {'it' if one else 'them'}. A "
+            f"persona uses the calling session's model (`model: inherit` in "
+            f"its agent file); to pin one, set `model:` in "
+            f".claude/agents/<Name>.md. Delete "
+            f"{'that line' if one else 'those lines'} from the roster.")
 
 
 @dataclass
@@ -2463,7 +2509,6 @@ def init(
     ask_extras: bool = False,
     search_root: Path | None = None,
     vendor: str | None = None,
-    model: str | None = None,
 ) -> tuple[Path, str, list[Path]]:
     """Run the init flow.
 
@@ -2472,11 +2517,13 @@ def init(
     persona prompt's verbatim personality block. Both prompt
     interactively ONLY when *ask_extras* is True (main() sets it for
     interactive runs; direct callers/tests never see a prompt).
-    *vendor* / *model* seed a NEW team's default model vendor block in
-    personas.yaml (``claude`` or ``chatgpt``; the model may be blank);
-    the vendor is asked interactively under the same *ask_extras* rule
-    and defaults to ``claude`` otherwise. An existing team keeps its
-    block untouched -- edit configs/personas.yaml to change it.
+    *vendor* seeds a NEW team's default model vendor in personas.yaml
+    (``claude`` or ``chatgpt``); it is asked interactively under the same
+    *ask_extras* rule and defaults to ``claude`` otherwise. An existing
+    team keeps its value untouched -- edit configs/personas.yaml to
+    change it. No model is asked for: each agent file says ``model:
+    inherit``, and an existing roster that still sets one gets a note
+    (:func:`roster_model_note`).
     Returns ``(team_dir, persona, created_paths)``.
 
     Raises:
@@ -2544,15 +2591,13 @@ def init(
     is_new_team = not (final_team_dir / "configs" / "personas.yaml").exists()
     # Team default model vendor: asked once, for a NEW team only, and
     # written into personas.yaml (the per-persona vendor note reads it).
-    # --vendor / --model skip the prompt;
-    # --yes (ask_extras=False) takes claude with no model pin.
+    # --vendor skips the prompt; --yes (ask_extras=False) takes claude.
     vendor_name = normalize_vendor(vendor, where="--vendor")
-    if not is_new_team and (vendor_name is not None or model):
+    if not is_new_team and vendor_name is not None:
         print(
-            f"note: team {team} already exists, so --vendor/--model are "
-            "ignored; its default vendor and model live in "
-            "configs/personas.yaml (edit `default_vendor` / `default_model` "
-            "there, or `vendor:` / `model:` on a persona entry).",
+            f"note: team {team} already exists, so --vendor is ignored; "
+            "its default vendor lives in configs/personas.yaml (edit "
+            "`default_vendor` there, or `vendor:` on a persona entry).",
             file=sys.stderr,
         )
     if vendor_name is None and is_new_team and ask_extras:
@@ -2565,14 +2610,6 @@ def init(
         vendor_name = choices[idx]
     if vendor_name is None:
         vendor_name = DEFAULT_VENDOR
-    if model is None and is_new_team and ask_extras:
-        try:
-            model = _prompt_optional_text(
-                f"Default {vendor_name} model id (Enter for the "
-                f"`{VENDOR_CLIS[vendor_name]}` CLI's own default)"
-            )
-        except (EOFError, OSError):
-            model = ""
     if goal is None and ask_extras and is_new_team:
         try:
             goal = _prompt_optional_text(
@@ -2595,7 +2632,6 @@ def init(
             include_slack=include_slack,
             initial_goal=goal or "",
             default_vendor=vendor_name,
-            default_model=model or "",
         ))
         if shutil.which(VENDOR_CLIS[vendor_name]) is None:
             print(
@@ -2617,6 +2653,9 @@ def init(
     vendor_note = _vendor_note(final_team_dir, persona)
     if vendor_note:
         print(vendor_note, file=sys.stderr)
+    model_note = roster_model_note(final_team_dir)
+    if model_note:
+        print(model_note, file=sys.stderr)
     # The default persona's notebook loads in the main session through
     # autoMemoryDirectory (machine-local); a no-op once it is set.
     auto_memory = sync_auto_memory_directory(final_team_dir)
@@ -2765,9 +2804,10 @@ def _listing(folder: Path, pattern: str) -> list[Path]:
 
 
 def leftover_notes(team_dir: Path, *, home: Path | None = None) -> list[str]:
-    """One line per leftover of the features ADR 0014 removed, for
-    ``init --refresh`` to print. Nothing is read from a value or changed:
-    ``.env`` keys are named, never shown. *home* locates the systemd user
+    """One line per leftover of the features ADR 0014 removed (and of the
+    roster's model lines, :func:`roster_model_note`), for ``init
+    --refresh`` to print. Nothing is read from a value or changed: ``.env``
+    keys are named, never shown. *home* locates the systemd user
     unit directory scanned for the retired bridge's units (testing)."""
     notes: list[str] = []
     try:
@@ -2808,6 +2848,9 @@ def leftover_notes(team_dir: Path, *, home: Path | None = None) -> list[str]:
                      f"timer runs.")
     notes.extend(_bridge_leftover_notes(team_dir, keys, home=home))
     notes.extend(_memory_leftover_notes(team_dir, home=home))
+    model_note = roster_model_note(team_dir)
+    if model_note:
+        notes.append(model_note)
     return notes
 
 
@@ -3083,13 +3126,8 @@ def main(argv: list[str] | None = None) -> int:
         help="A NEW team's default model vendor: claude (runs `claude -p`) "
              "or chatgpt (runs `codex exec`). Skips the prompt; --yes "
              "takes claude. Written to configs/personas.yaml as "
-             "`default_vendor`.",
-    )
-    parser.add_argument(
-        "--model", default=None,
-        help="A NEW team's default model id for its vendor (blank = the "
-             "vendor CLI's own default). Skips the prompt. Written to "
-             "configs/personas.yaml as `default_model`.",
+             "`default_vendor`. (No --model: a persona's model is the "
+             "`model:` line of its agent file, `inherit` by default.)",
     )
     rc_group = parser.add_mutually_exclusive_group()
     rc_group.add_argument(
@@ -3326,7 +3364,6 @@ def main(argv: list[str] | None = None) -> int:
             goal=args.goal,
             traits=args.traits,
             vendor=args.vendor,
-            model=args.model,
             ask_extras=not args.yes,
             search_root=search_root,
         )

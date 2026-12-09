@@ -58,7 +58,7 @@ src/tigerharness/
     hard_limits.py           The PreToolUse guard init copies into each team (standard library only)
     ask.py                   `tigerharness ask`: one prompt to codex exec or claude -p
     vendors.py               Model vendors (ADR 0011): vendor -> backend/CLI map and
-                             per-persona vendor/model resolution from configs/personas.yaml
+                             per-persona vendor resolution from configs/personas.yaml
     memory_export.py         `tigerharness memory export`: 0.6.x tiger-memory stores ->
                              native agent-memory notebooks
     _logging.py              Logging setup (TIGERHARNESS_LOG_LEVEL); tests/test_logging_audit.py enforces its use

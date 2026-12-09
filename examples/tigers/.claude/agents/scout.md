@@ -1,6 +1,7 @@
 ---
 name: "scout"
 description: "Use only when the Operator or a task names scout. scout on team tigers"
+model: inherit
 memory: project
 ---
 

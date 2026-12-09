@@ -229,6 +229,7 @@ prints a note for everything it would not do itself. What to do with each:
 | the new agent files leave out prompt paragraphs that sent the persona to the briefing (with a count per file) | review those files in step 6: a removed paragraph may have carried other guidance too, such as a first-session reading list. `prompt.md` is unchanged |
 | a prompt is one paragraph that names the briefing | its agent file is a whole copy; edit the briefing out by hand in step 6 |
 | a persona runs on another vendor | Claude Code reads its agent file; call that vendor with `tigerharness ask` |
+| `configs/personas.yaml` sets a model for the team (`default_model`) or a persona (`model:`) | nothing reads it in 0.7: delete those lines. A persona runs on the calling session's model (`model: inherit` in its agent file); to pin one, set `model:` there ([native-personas.md](native-personas.md#which-model-a-persona-uses)) |
 | `autoMemoryDirectory` names another folder, or the file cannot be parsed | fix `.claude/settings.local.json` by hand |
 | a settings file has a SessionStart hook naming tiger-memory or its sweep (`group 1 hook 2`: the position in `hooks.SessionStart`) | remove that hook and its script; other hooks in the group stay (step 3 was missed) |
 | a settings file sets `TIGER_MEMORY_*` or `TIGERHARNESS_PERSONAS_CONFIG` in its `env` | delete those entries: nothing reads them |
@@ -258,7 +259,10 @@ until you edit them.
   persona), and give the reason for each rule rather than a capitalised
   "never". Replace memory instructions with the notebook
   (`.claude/agent-memory/<Name>/`). Then delete the old prompt with
-  `git rm -r personas/<Name>/`; the refresh never deletes it.
+  `git rm -r personas/<Name>/`; the refresh never deletes it. An agent
+  file the refresh did not write (one made by hand) may lack the
+  `model: inherit` line the refresh writes: add it, or pin a model there
+  ([which model a persona uses](native-personas.md#which-model-a-persona-uses)).
 - **The charter.** `init` never rewrites a charter, and one written by
   0.6.x sends each persona to `memories/<persona>/briefing/`. In
   `charter/README.md` replace the "Using team knowledge" sentence about
@@ -477,6 +481,8 @@ them. `journal/.locks/` is never read by 0.6.2.
 | a persona name with a space | refused: it names the agent file, and Claude Code takes an agent's name as one word |
 | `dismiss` of a persona removes `personas/<N>/` and `memories/<N>/` | it also removes `.claude/agents/<N>.md` and the notebooks; a bridge left from 0.6.x is named, never torn down |
 | personas.yaml `personas_dir`, `cwd`, `prompt_file`, `extra.add_dirs` | unused (only the bridge read them); keep or drop them |
+| personas.yaml `default_model` and a persona's `model:` | not read: a persona's model is the `model:` line of its agent file, which `init` writes as `inherit` (the calling session's model). `init --refresh` names a roster that still sets one |
+| `tigerharness init --model`, and the model question `init` asked for a new team | gone (`--model` exits 2): `init` asks for the vendor only. `drive-timer install --model` and `ask --model` still pick a model for a drive or a call |
 | the `journal-autodrive`, `workflow-append-steps` and `sweep-memory` skills | retired: `init --refresh` deletes an unedited copy and names an edited one |
 | `[slack]` extra (`slack-bolt`, `aiohttp`, `python-dotenv`), `[memory]`, `[anthropic]` | `[slack]` is empty; `[memory]` and `[anthropic]` are gone; `[all]` is just PyYAML |
 | `agent_sdk` backends `anthropic_sdk`, `openai_sdk` | gone (they bill per token); `claude_p` and `codex_exec` remain |
@@ -536,6 +542,10 @@ that are not ready.
 - `init --refresh` also installs the hard-limits guard, writes agent
   files from old prompts, sets `autoMemoryDirectory`, re-renders the
   drive timer's units, and names the leftovers of removed features.
+- A persona's model is the `model:` line of its agent file, which `init`
+  writes as `inherit`: every persona runs on the model of the session it
+  works in unless one is pinned there. The roster's `default_model` and
+  per-persona `model:` are no longer read, and `init --model` is gone.
 - Persona names are one word.
 
 **Removed**

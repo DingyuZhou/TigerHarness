@@ -45,6 +45,7 @@ A persona is its agent file, `.claude/agents/<Name>.md`:
 ---
 name: "Akagi"
 description: "Use only when the Operator or a task names Akagi (赤木, Captain). Akagi on team Shohoku"
+model: inherit
 memory: project
 ---
 
@@ -62,6 +63,9 @@ You are Akagi, part of team Shohoku. ...
   `aliases`: no persona is handed work just because its description
   matched. To change it later, edit the agent file's description; the
   roster's is read only when the file is first written.
+- **`model: inherit`** runs the persona, when it is called as a
+  subagent, on the model of the session that calls it
+  ([below](#which-model-a-persona-uses)).
 - **`memory: project`** loads the persona's notebook when it runs as a
   subagent.
 - **A name is one word** of letters, digits, `-` and `_`. `init` refuses a
@@ -116,6 +120,44 @@ symlink or leads outside the team. When `autoMemoryDirectory` in
 `.claude/settings.local.json` still points at the dismissed persona's
 notebook, the plan says to point it at the default persona's; the file is
 not edited.
+
+## Which model a persona uses
+
+Every persona runs on the model of the session it works in unless you
+pin one. The roster, `configs/personas.yaml`, names no model; where the
+model comes from depends on how the persona runs.
+
+| How the persona runs | Its model |
+|---|---|
+| The persona you talk to: the main session, as `default_persona` or a teammate you named | The session's: whatever `/model` (or `claude --model`) picked. Its agent file's `model:` does not apply, since the main session does not load the file as an agent. |
+| Called as a helper (a subagent, through the Agent tool) | Its agent file's `model:` line (below). |
+| A background drive from the drive timer | `drive-timer install --model M`; without it, the `claude` CLI's own default ([drive-timer.md](drive-timer.md)). |
+| Codex, called with `tigerharness ask codex` | `ask --model M`; without it, Codex's own default ([ask.md](ask.md)). |
+
+The agent file's `model:` line takes:
+
+- **`inherit`**, which `init` writes: the calling session's model. One
+  choice, `/model` (or a drive's `--model`), then sets the model for the
+  session and every persona it calls.
+- **An alias**, such as `sonnet`, `opus` or `haiku`, or **a full model
+  id** such as `claude-opus-5-5`: that model, whatever the caller runs on.
+  Pin one for a reason, such as a helper that only searches running on
+  `haiku`.
+- **No line at all** (an agent file written by hand, or before `init`
+  wrote the line): `CLAUDE_CODE_SUBAGENT_MODEL` when that is set, else
+  the caller's model. Add `model: inherit` to make the file say what it
+  does.
+
+Claude may still pass a model for a single helper call, which wins over
+the line, and `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1` makes Claude Code
+ignore the line.
+
+A 0.6.x roster's `default_model` and per-persona `model:` lines are not
+read in 0.7. `init --refresh`, and `init` run on the team, print a note
+naming the team or the personas they set a model for; delete the lines,
+and pin a model in the agent file where one is wanted. A
+`default_model: ""` and the commented `# model: default` hints a 0.6.x
+`init` wrote set nothing, and draw no note.
 
 ## The notebook
 
