@@ -1,6 +1,7 @@
 """A fake ``/proc`` tree for the process-owner tests (``journal.owner``).
 
 Only the files ``journal.owner`` reads: ``<pid>/stat``, ``<pid>/cmdline``,
+``<pid>/cgroup``,
 ``sys/kernel/random/boot_id`` and the ``self/ns/pid`` link. The
 ``sandbox_proc`` fixture in ``tests/conftest.py`` points
 ``owner.PROC_ROOT`` at one, so a test decides which processes exist
@@ -50,8 +51,9 @@ class FakeProc:
 
     def add(self, pid: int, comm: str = "bash", *, ppid: int = 1,
             starttime: int = 100, state: str = "S",
-            argv: list[str] | None = None) -> Owner:
-        """Make process *pid* exist; returns the owner that names it."""
+            argv: list[str] | None = None, unit: str | None = None) -> Owner:
+        """Make process *pid* exist, inside the systemd *unit* if one is
+        given; returns the owner that names it."""
         d = self.root / str(pid)
         d.mkdir(parents=True, exist_ok=True)
         (d / "stat").write_text(
@@ -60,6 +62,10 @@ class FakeProc:
         if argv is not None:
             (d / "cmdline").write_bytes(
                 b"".join(a.encode() + b"\0" for a in argv))
+        if unit is not None:
+            (d / "cgroup").write_text(
+                "0::/user.slice/user-1000.slice/user@1000.service/app.slice/"
+                f"app-claude\\x2ddrive.slice/{unit}\n", encoding="utf-8")
         return self.owner(pid, starttime)
 
     def owner(self, pid: int, starttime: int = 100, *,
@@ -81,6 +87,8 @@ class FakeProc:
         this test records."""
         return self.add(os.getppid(), comm, ppid=1, starttime=starttime)
 
-    def other(self, pid: int = 4242, starttime: int = 700) -> Owner:
-        """A different live agent session."""
-        return self.add(pid, "claude", ppid=1, starttime=starttime)
+    def other(self, pid: int = 4242, starttime: int = 700,
+              unit: str | None = None) -> Owner:
+        """A different live agent session, in the systemd *unit* if one
+        is given."""
+        return self.add(pid, "claude", ppid=1, starttime=starttime, unit=unit)

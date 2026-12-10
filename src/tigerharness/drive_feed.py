@@ -394,7 +394,7 @@ def _drive_ended(team_dir: Path, paths: "JournalPaths", slack: "SlackNotifier",
 #: What a task's state says of the drive that just ended.
 _TASK_IS = {"pending": "not started", "in_progress": "not finished",
             "blocked": "blocked", "needs_input": "waiting for an answer",
-            "done": "done"}
+            "paused": "paused", "done": "done"}
 
 
 def _ending(status: "Status | None", env: Mapping[str, str],
@@ -409,7 +409,10 @@ def _ending(status: "Status | None", env: Mapping[str, str],
         task = _TASK_IS[status.state.value]
         if task == "done" and status.next_action.startswith(ABORTED_PREFIX):
             task = "aborted"
-        if status.state is State.IN_PROGRESS and not at_claim_cap(status):
+        if status.state is State.PAUSED or status.stop_asked:
+            task = "paused"
+            after = f" To resume it: `tigerharness journal resume {status.id}`."
+        elif status.state is State.IN_PROGRESS and not at_claim_cap(status):
             after = " A later drive resumes it."
     why = _trouble(env)
     if not why:
@@ -456,6 +459,7 @@ def _check_board(team_dir: Path, paths: "JournalPaths",
             left = [f"{len(tasks)} {what}" for tasks, what in (
                 (board.blocked, "blocked"),
                 (board.needs_input, "waiting for an answer"),
+                (board.paused, "paused"),
                 (board.waiting, "waiting for another task"),
                 (board.at_cap, "out of tries")) if tasks]
             if _post(slack, f"{team_dir.name}'s board is empty" + (

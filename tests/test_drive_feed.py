@@ -545,6 +545,8 @@ def _ended(team: Path, paths: JournalPaths, slack: Slack, env: dict,
     (State.IN_PROGRESS, "active", "",
      "Not finished after 10 min. A later drive resumes it."),
     (State.PENDING, "active", "", "Not started after 10 min."),
+    (State.PAUSED, "active", "", "Paused after 10 min. To resume it: "
+     f"`tigerharness journal resume {TASK}`."),
 ])
 def test_an_ending_says_what_became_of_the_task(
     team: Path, paths: JournalPaths, slack: Slack, state: State, tray: str,
@@ -577,6 +579,24 @@ def test_an_ending_says_why_a_drive_was_cut_short(
         f"{said} after 10 min. The task is done.")
     (paths.active / TASK / "status.json").unlink()
     assert _ended(team, paths, slack, env)[0] == f"{said} after 10 min."
+
+
+@pytest.mark.parametrize("env, said", [
+    ({"SERVICE_RESULT": "exit-code", "EXIT_STATUS": "143"}, "Stopped"),
+    ({"SERVICE_RESULT": "timeout", "EXIT_STATUS": "KILL"}, "Timed out"),
+])
+def test_a_drive_the_operator_stopped_is_paused(
+    team: Path, paths: JournalPaths, slack: Slack, env: dict, said: str,
+) -> None:
+    """``journal stop --now`` writes ``paused`` only once the drive is
+    gone: while this runs, the task still says a stop was asked for."""
+    status = _task(paths, TASK, state=State.IN_PROGRESS)
+    status.stop_asked = "2026-12-09T08:00:00Z"
+    paths.status_json(TASK).write_text(status.to_json())
+    assert _ended(team, paths, slack, env)[0] == (
+        f"{said} after 10 min. The task is paused. To resume it: "
+        f"`tigerharness journal resume {TASK}`.")
+    assert "The task" not in _ended(team, paths, slack, {})[0]
 
 
 def test_a_task_out_of_tries_is_not_resumed(team: Path, paths: JournalPaths,
@@ -652,10 +672,11 @@ def test_the_board_line_names_what_is_left(team: Path, paths: JournalPaths,
     capped = _task(paths, "t5")
     capped.sessions = capped.max_sessions
     paths.status_json("t5").write_text(capped.to_json())
+    _task(paths, "t6", state=State.PAUSED)
     _check(team)
     assert slack.texts == [
         "Shohoku's board is empty, except 1 blocked, 2 waiting for an answer, "
-        "1 waiting for another task, 1 out of tries."]
+        "1 paused, 1 waiting for another task, 1 out of tries."]
 
 
 def test_the_board_line_waits_for_a_drive_still_talking(

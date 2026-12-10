@@ -15,6 +15,7 @@ from tigerharness.init import (
     BOARD_WATCH_HOOK_ENTRY,
     HARD_LIMITS_HOOK, HARD_LIMITS_HOOK_ENTRY, hard_limits_registered,
     install_hard_limits_hook, main as init_main,
+    STOP_CHECK_HOOK_ENTRY,
 )
 
 #: Forbidden commands, spelled by concatenation: the guard under test is
@@ -831,9 +832,10 @@ def test_refresh_installs_guard_and_explains_settings(
     out = _refresh(tmp_path, capsys)
     assert "Installed the hard-limits guard" in out
     assert "does not run the hard-limits guard yet" in out
-    # The guard's entry is never added; the board watch's is.
+    # The guard's entry is never added; the other two hooks' are.
     assert json.loads((team / ".claude" / "settings.json").read_text()) == {
-        "hooks": {"SessionStart": [BOARD_WATCH_HOOK_ENTRY]}}
+        "hooks": {"SessionStart": [BOARD_WATCH_HOOK_ENTRY],
+                  "PostToolUse": [STOP_CHECK_HOOK_ENTRY]}}
     # Second refresh: files current, but the settings step is still open,
     # so it must not claim there is nothing to do.
     out = _refresh(tmp_path, capsys)

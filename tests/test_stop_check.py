@@ -1,0 +1,229 @@
+"""The stop check (``stop_check``): the ``PostToolUse`` hook that tells a
+session the Operator asked to stop the task it works on."""
+from __future__ import annotations
+
+import io
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from tests.journal.test_cli import _seed
+from tests.test_board_watch import _new_team, _refresh, _settings
+from tigerharness import init as init_mod
+from tigerharness import stop_check as sc
+from tigerharness.init import STOP_CHECK_HOOK, STOP_CHECK_HOOK_ENTRY
+from tigerharness.journal.models import State
+from tigerharness.journal.paths import JournalPaths
+
+ASKED = "2026-12-09T08:00:00Z"
+
+
+@pytest.fixture
+def team(tmp_path: Path) -> Path:
+    return tmp_path / "tigers"
+
+
+@pytest.fixture
+def paths(team: Path) -> JournalPaths:
+    return JournalPaths(root=team / "journal")
+
+
+def _claimed(paths: JournalPaths, sandbox_proc, task: str = "t1",
+             session: str | None = "me", **over) -> None:
+    _seed(paths, task, **{
+        "state": State.IN_PROGRESS, "session_ref": "held", "sessions": 1,
+        "owner": sandbox_proc.owner(7, session_id=session),
+        "stop_asked": ASKED, **over})
+
+
+def _event(**over) -> dict:
+    return {"session_id": "me", "hook_event_name": "PostToolUse",
+            "tool_name": "Bash", **over}
+
+
+def test_it_tells_the_session_that_holds_the_task(
+    paths, team, sandbox_proc,
+) -> None:
+    _claimed(paths, sandbox_proc, "t0", session="other")
+    _claimed(paths, sandbox_proc, "t1")
+    said = sc.answer(_event(), team)["hookSpecificOutput"]
+    assert said["hookEventName"] == "PostToolUse"
+    text = said["additionalContext"]
+    assert text.startswith("The Operator asked to stop journal task t1 ")
+    assert "`tigerharness journal release t1 " in text
+    assert "start no other" in text
+
+
+def test_a_helper_session_reports_back_instead(
+    paths, team, sandbox_proc,
+) -> None:
+    """A subagent's calls carry its caller's session id and an agent id;
+    the task is not the helper's to release."""
+    _claimed(paths, sandbox_proc)
+    text = sc.answer(_event(agent_id="a1"), team)["hookSpecificOutput"][
+        "additionalContext"]
+    assert "journal task t1" in text and "reporting" in text
+    assert "journal release" not in text
+
+
+@pytest.mark.parametrize("over", [
+    {"stop_asked": None},                                 # nobody asked
+    {"owner": None, "session_ref": None},                 # let go already
+    {"owner": None, "session_ref": None, "stop_asked": None,
+     "state": State.PAUSED},
+])
+def test_nothing_to_say(paths, team, sandbox_proc, over) -> None:
+    _claimed(paths, sandbox_proc, **over)
+    assert sc.answer(_event(), team) is None
+
+
+def test_another_session_hears_nothing(paths, team, sandbox_proc) -> None:
+    _claimed(paths, sandbox_proc)
+    _claimed(paths, sandbox_proc, "t2", session=None)
+    assert sc.answer(_event(session_id="else"), team) is None
+
+
+@pytest.mark.parametrize("body", [
+    b"", b"{", b'["stop_asked"]', b'"stop_asked"', b'\xff "stop_asked"',
+    b'{"stop_asked": "x"}', b'{"stop_asked": "x", "owner": 5}',
+])
+def test_a_damaged_task_hides_no_other(
+    paths, team, sandbox_proc, body,
+) -> None:
+    _seed(paths, "t0")
+    paths.status_json("t0").write_bytes(body)
+    _claimed(paths, sandbox_proc, "t1")
+    assert sc.asked_task(paths.root, "me") == "t1"
+    paths.status_json("t1").unlink()
+    assert sc.asked_task(paths.root, "me") is None
+
+
+def test_no_journal(team) -> None:
+    assert sc.answer(_event(), team) is None
+
+
+def _main(monkeypatch, capsys, stdin: str) -> str:
+    monkeypatch.setattr(sys, "stdin", io.StringIO(stdin))
+    assert sc.main() == 0
+    out = capsys.readouterr()
+    assert out.err == ""
+    return out.out
+
+
+def test_main_finds_the_team(
+    paths, team, sandbox_proc, monkeypatch, capsys,
+) -> None:
+    _claimed(paths, sandbox_proc)
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(team))
+    said = json.loads(_main(monkeypatch, capsys, json.dumps(_event())))
+    assert "t1" in said["hookSpecificOutput"]["additionalContext"]
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR")
+    assert _main(monkeypatch, capsys, json.dumps(_event())) == ""
+    monkeypatch.chdir(team)
+    assert "t1" in _main(monkeypatch, capsys, json.dumps(_event()))
+
+
+@pytest.mark.parametrize("stdin", ["", "{", "[]", "{}", "null"])
+def test_a_broken_event_never_troubles_the_session(
+    paths, team, sandbox_proc, monkeypatch, capsys, stdin,
+) -> None:
+    _claimed(paths, sandbox_proc)
+    monkeypatch.chdir(team)
+    assert _main(monkeypatch, capsys, stdin) == ""
+
+
+def test_the_installed_copy_runs_by_itself(paths, team, sandbox_proc) -> None:
+    """With the plain ``python3`` and no tigerharness to import."""
+    init_mod.install_stop_check_hook(team)
+    _claimed(paths, sandbox_proc)
+    proc = subprocess.run(
+        ["python3", "-I", str(team / STOP_CHECK_HOOK)],
+        input=json.dumps(_event()), capture_output=True, text=True,
+        env={"CLAUDE_PROJECT_DIR": str(team), "PATH": "/usr/bin:/bin:"
+             + str(Path(sys.executable).parent)}, timeout=60)
+    assert (proc.returncode, proc.stderr) == (0, "")
+    assert "t1" in json.loads(proc.stdout)["hookSpecificOutput"][
+        "additionalContext"]
+
+
+# ------------------------------------------------------------- init wiring
+
+
+def test_hook_entry() -> None:
+    [hook] = STOP_CHECK_HOOK_ENTRY["hooks"]
+    assert "matcher" not in STOP_CHECK_HOOK_ENTRY  # every tool
+    assert str(STOP_CHECK_HOOK) in hook["command"]
+    assert hook["command"].endswith("|| true")
+
+
+def test_current_hash_is_rolled() -> None:
+    """Change stop_check.py and this fails until you append the old hash
+    to _PRIOR_STOP_CHECK_HASHES and roll _CURRENT_STOP_CHECK_HASH, so
+    teams holding the old copy keep getting fixes."""
+    current = init_mod._sha256_text(
+        Path(sc.__file__).read_text(encoding="utf-8"))
+    assert current == init_mod._CURRENT_STOP_CHECK_HASH, (
+        "stop_check.py changed: add the previous _CURRENT_STOP_CHECK_HASH "
+        "to _PRIOR_STOP_CHECK_HASHES and set _CURRENT_STOP_CHECK_HASH to "
+        f"{current}"
+    )
+    assert current not in init_mod._PRIOR_STOP_CHECK_HASHES
+    assert all(len(h) == 64 for h in init_mod._PRIOR_STOP_CHECK_HASHES)
+
+
+def test_new_team_gets_it(tmp_path: Path) -> None:
+    team = _new_team(tmp_path)
+    assert (team / STOP_CHECK_HOOK).is_file()
+    assert json.loads(_settings(team).read_text())["hooks"][
+        "PostToolUse"] == [STOP_CHECK_HOOK_ENTRY]
+
+
+def test_refresh_adds_it_to_an_existing_team(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    team = _new_team(tmp_path)
+    (team / STOP_CHECK_HOOK).unlink()
+    data = json.loads(_settings(team).read_text())
+    mine = {"matcher": "Write", "hooks": [{"type": "command",
+                                           "command": "./fmt.sh"}]}
+    data["hooks"]["PostToolUse"] = [mine]
+    _settings(team).write_text(json.dumps(data))
+    out = _refresh(tmp_path, capsys)
+    assert "Installed the stop check" in out
+    assert "Added the stop check to .claude/settings.json" in out
+    merged = json.loads(_settings(team).read_text())["hooks"]
+    assert merged["PostToolUse"] == [mine, STOP_CHECK_HOOK_ENTRY]
+    assert merged["SessionStart"] == data["hooks"]["SessionStart"]
+    out = _refresh(tmp_path, capsys)
+    assert "Nothing to do" in out and "stop check" not in out
+    # Its entry alone gone: that alone is put back.
+    _settings(team).write_text(json.dumps(data))
+    out = _refresh(tmp_path, capsys)
+    assert "Nothing to do" not in out
+    assert "Added the stop check to .claude/settings.json" in out
+
+
+def test_refresh_replaces_an_earlier_ship(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    team = _new_team(tmp_path)
+    monkeypatch.setattr(init_mod, "_PRIOR_STOP_CHECK_HASHES",
+                        {init_mod._sha256_text("old check\n")})
+    (team / STOP_CHECK_HOOK).write_text("old check\n")
+    out = _refresh(tmp_path, capsys)
+    assert "Refreshed the unmodified stop check" in out
+    assert (team / STOP_CHECK_HOOK).read_text() == Path(sc.__file__).read_text()
+
+
+def test_refresh_keeps_a_hand_edited_one(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    team = _new_team(tmp_path)
+    (team / STOP_CHECK_HOOK).write_text("my own check\n")
+    out = _refresh(tmp_path, capsys)
+    assert "Left the hand-edited stop check unchanged" in out
+    assert (team / STOP_CHECK_HOOK).read_text() == "my own check\n"

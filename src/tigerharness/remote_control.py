@@ -72,15 +72,14 @@ def _have_systemctl() -> bool:
 
 
 def _systemctl(  # pragma: no cover - replaced by a recorder in the suite
-    args: list[str],
+    args: list[str], timeout: float = _SYSTEMCTL_TIMEOUT_S,
 ) -> "subprocess.CompletedProcess[str]":
     """Run ``systemctl --user <args>``. The suite replaces this with a
     recorder (``tests/conftest.py``), so a test can never touch the real
     user manager; tests that check the calls pass ``runner=``."""
     return subprocess.run(
         ["systemctl", "--user", *args],
-        check=False, capture_output=True, text=True,
-        timeout=_SYSTEMCTL_TIMEOUT_S,
+        check=False, capture_output=True, text=True, timeout=timeout,
     )
 
 

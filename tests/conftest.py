@@ -324,7 +324,8 @@ def sandbox_systemd_user(
             return sandbox
         return real_unit_dir(home)
 
-    def _record(args: list[str]) -> "subprocess.CompletedProcess[str]":
+    def _record(args: list[str], timeout: float = 0,
+                ) -> "subprocess.CompletedProcess[str]":
         calls.append(list(args))
         return subprocess.CompletedProcess(
             ["systemctl", "--user", *args], 0, "", ""

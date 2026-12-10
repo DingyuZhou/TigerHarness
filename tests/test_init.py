@@ -14,6 +14,7 @@ import pytest
 from tigerharness.init import (
     BOARD_WATCH_HOOK_ENTRY,
     HARD_LIMITS_HOOK_ENTRY,
+    STOP_CHECK_HOOK_ENTRY,
     _GITIGNORE,
     _GITIGNORE_APPEND_HEADER,
     _gitignore_groups,
@@ -370,6 +371,7 @@ class TestScaffoldClaudeDir:
         text = settings.read_text()
         assert json.loads(text) == {
             "hooks": {"PreToolUse": [HARD_LIMITS_HOOK_ENTRY],
+                      "PostToolUse": [STOP_CHECK_HOOK_ENTRY],
                       "SessionStart": [BOARD_WATCH_HOOK_ENTRY]}}
         # Nothing machine-specific (T6 portability): the same checked-in
         # settings file must work on every machine.
@@ -553,7 +555,7 @@ class TestScaffoldClaudeDir:
 
     def test_no_bundled_skills_dir_is_fine(self, tmp_path: Path):
         """When _bundled_skills doesn't exist, only settings.json and the
-        two hooks are created."""
+        three hooks are created."""
         team = tmp_path / "myteam"
         team.mkdir()
         import tigerharness.init as init_mod
@@ -569,6 +571,7 @@ class TestScaffoldClaudeDir:
                 team / ".claude" / "settings.json",
                 team / ".claude" / "hooks" / "hard-limits.py",
                 team / ".claude" / "hooks" / "board-watch.py",
+                team / ".claude" / "hooks" / "stop-check.py",
             ]
         finally:
             backup.rename(real_skills)
@@ -1798,7 +1801,7 @@ class TestRefreshSkills:
     ):
         """A team dir with no .claude/settings.json (only skills) refreshes
         without crashing: it gets a settings.json holding only the board
-        watch's entry, and a note for the guard's."""
+        watch's and the stop check's entries, and a note for the guard's."""
         rc = main([
             "--dir", str(tmp_path),
             "--persona", "chief", "--team", "tigers", "--yes",
@@ -1814,7 +1817,8 @@ class TestRefreshSkills:
         assert "does not run the hard-limits guard yet" in out
         assert "Nothing to do" not in out
         assert json.loads(settings.read_text()) == {
-            "hooks": {"SessionStart": [BOARD_WATCH_HOOK_ENTRY]}}
+            "hooks": {"SessionStart": [BOARD_WATCH_HOOK_ENTRY],
+                      "PostToolUse": [STOP_CHECK_HOOK_ENTRY]}}
 
     def test_explicit_team_flag(
         self, tmp_path: Path, capsys: pytest.CaptureFixture,

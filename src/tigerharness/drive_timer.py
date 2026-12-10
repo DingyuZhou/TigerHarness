@@ -91,6 +91,8 @@ Linux only. The session needs the normal claude.ai login on this machine.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import functools
 import hashlib
 import json
 import logging
@@ -163,6 +165,12 @@ RUN_SCRIPT = 't=$1 d=$2; shift 2; exec "$t" drive-timer run --team-dir "$d" -- "
 #: The dispatcher's command. ``$1`` is the team's tigerharness, ``$2`` the
 #: team root.
 DISPATCH_SCRIPT = 'exec "$1" drive-timer dispatch --team-dir "$2"'
+#: How ``claude`` exits on a stop signal (SIGTERM, measured), and so does
+#: its drive. Not a failure: somebody stopped it.
+STOPPED_EXIT = 143
+#: How long :func:`stop_drive` waits: systemd gives a drive that ignores
+#: the stop signal 90 s before it kills it, and then runs its report.
+STOP_WAIT_S = 150.0
 #: ``drive-timer run``'s exit when every drive slot is in use (EX_TEMPFAIL).
 #: The unit lists it in ``SuccessExitStatus=``, so it is a quiet skip.
 NO_SLOT_EXIT = 75
@@ -1360,6 +1368,21 @@ def list_drives(team_dir: Path, runner: Runner) -> dict[str, str]:
     return drives
 
 
+def stop_drive(unit: str, *, runner: Runner | None = None) -> str:
+    """End the drive *unit* for ``journal stop --now``, and wait until it
+    is gone: "" when it is, else why it may not be. systemd ends every
+    process of the unit, and no other unit's."""
+    runner = runner or functools.partial(rc._systemctl, timeout=STOP_WAIT_S)
+    cmd = Result(ok=True)
+    if not rc._run(runner, ["stop", unit], cmd):
+        return "; ".join(cmd.messages)
+    # systemd calls a stopped claude's exit a failure and keeps listing the
+    # unit as failed. It says no to a unit it has nothing on: no matter.
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        runner(["reset-failed", unit])
+    return ""
+
+
 def _drive_lines(team_dir: Path, runner: Runner) -> list[str]:
     """``status``'s line about the team's drives: which tasks have a drive
     running, and which drives failed."""
@@ -1582,8 +1605,8 @@ def _report_failure(
     """:func:`report`'s note to the Operator.
 
     Reads ``SERVICE_RESULT``, ``EXIT_CODE`` and ``EXIT_STATUS``, which
-    systemd sets for this command. A finished drive or a quiet skip says
-    nothing. ``exit-code`` with no ``EXIT_CODE`` is the gate failing (the
+    systemd sets for this command. A finished drive, a quiet skip or a
+    drive somebody stopped (:func:`_was_stopped`) says nothing. ``exit-code`` with no ``EXIT_CODE`` is the gate failing (the
     main process never ran), classified by :func:`_gate_failure`; anything
     else is the drive itself failing, keyed by result and exit status. Each
     key sends one Slack DM through the ``notify`` helpers at most once a
@@ -1606,6 +1629,9 @@ def _report_failure(
             else "no drive: another drive took the last drive slot"
             if exit_status == str(NO_SLOT_EXIT)
             else "drive ended: success")
+        return result
+    if _was_stopped(team_dir, env):
+        result.messages.append("drive ended: stopped")
         return result
     unit = env.get(INSIDE_ENV) or service_name(team_dir)
     logs = f"Logs: `journalctl --user -u {unit.removesuffix('.service')} -n 50`."
@@ -1648,6 +1674,31 @@ def _report_failure(
         # beats a failure nobody hears of.
         log.warning("report: sending without the record's lock: %s", exc)
         return _note_once(team_dir, key, text, now, notifier, result)
+
+
+def _was_stopped(team_dir: Path, env: Mapping[str, str]) -> bool:
+    """Whether a drive that systemd says failed was stopped instead: it
+    exited as ``claude`` does on a stop signal (``journal stop --now``, a
+    stop by hand, the computer going down), or it had to be killed and the
+    Operator had asked for its task to stop. A drive that ran into its
+    four hours exits the same way, but systemd says ``timeout``."""
+    from .journal import deps
+    from .journal.models import JournalModelError, State
+    from .journal.paths import JournalPaths
+
+    task = drive_task(team_dir, env.get(INSIDE_ENV, ""))
+    kind = env.get(RESULT_ENV)
+    if task is None:
+        return False  # a check, not a drive
+    if kind not in ("timeout", "signal"):
+        return (kind == "exit-code"
+                and env.get(EXIT_STATUS_ENV) == str(STOPPED_EXIT))
+    try:
+        status = deps.load(JournalPaths(root=team_dir / "journal"), task)
+    except (JournalModelError, OSError):
+        return False
+    return status is not None and (
+        status.state is State.PAUSED or status.stop_asked is not None)
 
 
 def _note_once(team_dir: Path, key: str, text: str, now: float,

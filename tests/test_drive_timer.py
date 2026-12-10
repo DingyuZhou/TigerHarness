@@ -1416,6 +1416,100 @@ def test_report_quiet(tmp_path: Path, env: dict, message: str) -> None:
     assert res.ok and message in res.messages[0] and slack.sent == []
 
 
+DRIVE_UNIT = "claude-drive-shohoku@t1.service"
+EXITED_143 = {"SERVICE_RESULT": "exit-code", "EXIT_CODE": "exited",
+              "EXIT_STATUS": "143", "TIGERHARNESS_DRIVE_UNIT": DRIVE_UNIT}
+KILLED_HARD = {"SERVICE_RESULT": "timeout", "EXIT_CODE": "killed",
+               "EXIT_STATUS": "KILL", "TIGERHARNESS_DRIVE_UNIT": DRIVE_UNIT}
+
+
+def _told(team: Path, env: dict[str, str]) -> bool:
+    """Whether the Operator is sent a note about this end of a unit."""
+    slack = FakeSlack()
+    (team / "journal" / ".drive-timer.json").unlink(missing_ok=True)
+    res = dt.report(team, env=env, notifier=lambda: slack)
+    assert res.ok and (res.messages == ["drive ended: stopped"]) is not bool(
+        slack.sent)
+    return bool(slack.sent)
+
+
+def test_report_says_nothing_of_a_stopped_drive(tmp_path: Path) -> None:
+    """``claude`` exits 143 on the stop signal, which systemd calls a
+    failure; it is a stop, by whoever."""
+    team = _team(tmp_path)
+    assert not _told(team, EXITED_143)
+    # The same exit after its four hours ran out, another exit code, and
+    # the check, which is no drive, are failures as before.
+    assert _told(team, {**EXITED_143, "SERVICE_RESULT": "timeout"})
+    assert _told(team, {**EXITED_143, "EXIT_STATUS": "1"})
+    assert _told(team, {**EXITED_143, "TIGERHARNESS_DRIVE_UNIT": SERVICE})
+
+
+@pytest.mark.parametrize("status, stopped", [
+    ({"stop_asked": "2026-12-09T08:00:00Z"}, True),  # `stop --now`, at work
+    ({"state": "paused"}, True),
+    ({}, False),
+    ({"state": "nonsense"}, False),  # unreadable: better one note too many
+    (None, False),  # no such task
+])
+@pytest.mark.parametrize("env", [
+    KILLED_HARD, {**KILLED_HARD, "SERVICE_RESULT": "signal"}])
+def test_report_of_a_drive_that_had_to_be_killed(
+    tmp_path: Path, env: dict, status: dict | None, stopped: bool,
+) -> None:
+    """A hung session ignores the stop signal, so systemd kills it: quiet
+    only when the Operator asked for that task to stop."""
+    team = _team(tmp_path)
+    if status is not None:
+        folder = team / "journal" / "active" / "t1"
+        folder.mkdir(parents=True)
+        (folder / "status.json").write_text(json.dumps({
+            "id": "t1", "title": "T", "kind": "task", "persona": "P",
+            "state": "in_progress", "sessions": 1, "max_sessions": 5,
+            "created_at": "2026-12-09T08:00:00Z",
+            "updated_at": "2026-12-09T08:00:00Z", **status}))
+    assert _told(team, env) is not stopped
+
+
+def test_stop_drive_waits_longer_than_systemd_gives_a_drive(
+    sandbox_systemd_user, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waits: list[float] = []
+    record = rc._systemctl
+
+    def systemctl(args, timeout):
+        waits.append(timeout)
+        return record(args)
+    monkeypatch.setattr(rc, "_systemctl", systemctl)
+    assert dt.stop_drive(DRIVE_UNIT) == ""
+    assert sandbox_systemd_user == [["stop", DRIVE_UNIT],
+                                    ["reset-failed", DRIVE_UNIT]]
+    assert min(waits) > 90 + 10  # its stop timeout, then its report
+
+
+def test_stop_drive_says_why_it_could_not() -> None:
+    calls: list[list[str]] = []
+
+    def runner(args):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 4, "", "denied\n")
+    assert dt.stop_drive(DRIVE_UNIT, runner=runner) == (
+        f"systemctl --user stop {DRIVE_UNIT} failed (exit 4): denied")
+    assert calls == [["stop", DRIVE_UNIT]]
+
+
+@pytest.mark.parametrize("said", [1, OSError("gone")])
+def test_stop_drive_tidying_up_is_best_effort(said) -> None:
+    """systemd refuses to reset a unit it has already forgotten."""
+    def runner(args):
+        if args[0] == "stop":
+            return subprocess.CompletedProcess(args, 0, "", "")
+        if isinstance(said, Exception):
+            raise said
+        return subprocess.CompletedProcess(args, said, "", "not loaded")
+    assert dt.stop_drive(DRIVE_UNIT, runner=runner) == ""
+
+
 def test_report_sends_once_a_day_per_kind(tmp_path: Path) -> None:
     team = _team(tmp_path)
     slack = FakeSlack()

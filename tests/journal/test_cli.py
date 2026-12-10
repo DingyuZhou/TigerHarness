@@ -1921,7 +1921,7 @@ class TestAbort:
         (paths.task_dir("t1") / "artifacts").mkdir()
         (paths.task_dir("t1") / "artifacts" / "x.txt").write_text("keep")
         assert self._abort(journal_dir, "t1", "--reason", " superseded ") == 0
-        assert "aborted + archived: t1 ->" in capsys.readouterr().out
+        assert "Stopped for good (aborted): t1." in capsys.readouterr().out
         assert not paths.task_dir("t1").exists()
         done = paths.task_dir("t1", archived=True)
         assert (done / "artifacts" / "x.txt").read_text() == "keep"
@@ -1937,7 +1937,7 @@ class TestAbort:
         self, journal_dir, capsys, sandbox_proc,
     ):
         """Closing it under a running session would leave that session
-        working on a task that is gone: release it first."""
+        working on a task that is gone."""
         paths = JournalPaths(root=journal_dir)
         _seed(paths, "t1", state=State.IN_PROGRESS, session_ref="held",
               sessions=1, owner=sandbox_proc.other(pid=4242))
@@ -1946,11 +1946,12 @@ class TestAbort:
         err = capsys.readouterr().err
         assert "held by a session that is running, or cannot be checked " \
             "(pid 4242 (claude))" in err
-        assert "tigerharness journal release t1" in err
+        assert "tigerharness journal abort t1 --now" in err
+        assert "tigerharness journal release t1 --force" in err
         assert paths.status_json("t1").read_bytes() == before
-        # release, then abort: the way the refusal points.
+        # release by a person, then abort: the way the refusal points.
         assert main(["--journal-dir", str(journal_dir), "release",
-                     "t1"]) == 0
+                     "t1", "--force"]) == 0
         assert self._abort(journal_dir, "t1") == 0
 
     @pytest.mark.parametrize("holder", ["me", "dead"])

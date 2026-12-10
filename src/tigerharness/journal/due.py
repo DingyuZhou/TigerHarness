@@ -200,8 +200,8 @@ class DueCheck:
             out.append(
                 f"task {tid} is busy and has not been written for {age}, and "
                 f"pending work waits for it. If its session is gone or "
-                f"has moved on, run `tigerharness journal release {tid}`; "
-                f"nothing takes it over automatically")
+                f"has moved on, run `tigerharness journal release {tid} "
+                f"--force`; nothing takes it over automatically")
         return out
 
 

@@ -1058,7 +1058,8 @@ def test_refresh_respects_the_off_switch(
 
 
 @pytest.mark.parametrize("body", [
-    "{not json", "[]", '{"hooks": []}', '{"hooks": {"SessionStart": {}}}',
+    "{not json", "[]", '{"hooks": []}',
+    '{"hooks": {"SessionStart": {}, "PostToolUse": {}}}',
 ])
 def test_refresh_leaves_an_odd_settings_file_alone(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], body: str,
@@ -1068,6 +1069,7 @@ def test_refresh_leaves_an_odd_settings_file_alone(
     out = _refresh(tmp_path, capsys)
     assert "could not be merged" in out
     assert json.dumps(BOARD_WATCH_HOOK_ENTRY, indent=2) in out
+    assert json.dumps(init_mod.STOP_CHECK_HOOK_ENTRY, indent=2) in out
     assert _settings(team).read_text() == body
 
 
@@ -1091,7 +1093,7 @@ def test_settings_merge_edge_cases(
     monkeypatch.setattr(init_mod, "_replace_file", changed)
     assert add_board_watch_to_settings(team) == "unreadable"
     assert _settings(team).read_text() == "{}"
-    assert init_mod._board_watch_settings_note("added") == ""
+    assert init_mod._settings_note("added", "", "SessionStart", {}) == ""
 
 
 def test_refresh_writes_settings_for_a_team_without_one(
@@ -1102,8 +1104,8 @@ def test_refresh_writes_settings_for_a_team_without_one(
     out = _refresh(tmp_path, capsys)
     assert "Added the board watch to .claude/settings.json" in out
     assert "does not run the hard-limits guard yet" in out
-    assert json.loads(_settings(team).read_text()) == {
-        "hooks": {"SessionStart": [BOARD_WATCH_HOOK_ENTRY]}}
+    assert json.loads(_settings(team).read_text())["hooks"][
+        "SessionStart"] == [BOARD_WATCH_HOOK_ENTRY]
 
 
 def test_refresh_replaces_an_earlier_ship(

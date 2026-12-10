@@ -13,9 +13,10 @@ with this layout::
         .claude/
             agents/<persona>.md              -- the persona: its agent file
             agent-memory/<persona>/          -- its notebook (Claude Code agent memory)
-            settings.json                    -- the two hooks below
+            settings.json                    -- the three hooks below
             hooks/hard-limits.py             -- PreToolUse guard for the team's hard limits
             hooks/board-watch.py             -- SessionStart watch: wakes a session when a task finishes
+            hooks/stop-check.py              -- PostToolUse check: tells a session when to stop its task
             settings.local.json              -- autoMemoryDirectory (machine-local, gitignored)
 
 `tigerharness init` walks the user through:
@@ -1321,6 +1322,9 @@ def _scaffold_claude_dir(team_dir: Path) -> list[Path]:
     - the board watch, registered as a ``SessionStart`` hook: it wakes an
       open session when a task on the board finishes
       (:mod:`tigerharness.board_watch`).
+    - the stop check, registered as a ``PostToolUse`` hook: it tells a
+      session when the Operator asked to stop the task it works on
+      (:mod:`tigerharness.stop_check`).
     - the hard-limits guard, registered as a ``PreToolUse`` hook. (No
       ``env``: tigerharness finds the roster from the team folder, so the
       ``TIGERHARNESS_PERSONAS_CONFIG`` 0.6.x wrote here is read by nothing,
@@ -1334,14 +1338,14 @@ def _scaffold_claude_dir(team_dir: Path) -> list[Path]:
     inside the tigerharness package. If a skill file already exists on
     disk, it's left untouched (idempotent, user edits preserved). An
     existing ``settings.json`` is not touched here -- only a missing one is
-    created; ``init --refresh`` merges the board watch's entry into it
-    (:func:`add_board_watch_to_settings`).
+    created; ``init --refresh`` merges the entries of the board watch and
+    the stop check into it (:func:`_merge_hook`).
     """
     created: list[Path] = []
 
     # settings.json: create fresh for a new team; an existing file is
-    # left as it is here (only `init --refresh` merges one entry into it,
-    # the board watch's: add_board_watch_to_settings). It
+    # left as it is here (only `init --refresh` merges entries into it:
+    # _merge_hook). It
     # holds nothing machine-specific, so the checked-in file works on
     # every machine (T6 portability convention).
     settings_path = team_dir / ".claude" / "settings.json"
@@ -1349,6 +1353,7 @@ def _scaffold_claude_dir(team_dir: Path) -> list[Path]:
         settings: dict = {
             "hooks": {
                 "PreToolUse": [HARD_LIMITS_HOOK_ENTRY],
+                "PostToolUse": [STOP_CHECK_HOOK_ENTRY],
                 "SessionStart": [BOARD_WATCH_HOOK_ENTRY],
             },
         }
@@ -1366,14 +1371,15 @@ def _scaffold_claude_dir(team_dir: Path) -> list[Path]:
             "%s differs from every shipped version; leaving it alone "
             "(delete it to adopt the current one)", team_dir / HARD_LIMITS_HOOK,
         )
-    watch = install_board_watch_hook(team_dir)
-    if watch in ("created", "updated"):
-        created.append(team_dir / BOARD_WATCH_HOOK)
-    elif watch == "hand-edited":
-        log.warning(
-            "%s differs from every shipped version; leaving it alone "
-            "(delete it to adopt the current one)", team_dir / BOARD_WATCH_HOOK,
-        )
+    for hook, status in ((BOARD_WATCH_HOOK, install_board_watch_hook(team_dir)),
+                         (STOP_CHECK_HOOK, install_stop_check_hook(team_dir))):
+        if status in ("created", "updated"):
+            created.append(team_dir / hook)
+        elif status == "hand-edited":
+            log.warning(
+                "%s differs from every shipped version; leaving it alone "
+                "(delete it to adopt the current one)", team_dir / hook,
+            )
 
     # Skills: copy from tigerharness package's _bundled_skills/ directory.
     # Each skill lives at _bundled_skills/<name>/SKILL.md, shipped as
@@ -1487,6 +1493,38 @@ def install_board_watch_hook(team_dir: Path) -> str:
                               _PRIOR_BOARD_WATCH_HASHES)
 
 
+#: The stop check (:mod:`tigerharness.stop_check`), copied into the team
+#: and run by Claude Code after every tool call, where it adds a message
+#: once the Operator asked to stop the task the session works on. ``|| true``
+#: as for the guard: a missing file must not trouble every tool call.
+STOP_CHECK_HOOK = Path(".claude") / "hooks" / "stop-check.py"
+STOP_CHECK_HOOK_ENTRY: dict = {
+    "hooks": [{
+        "type": "command",
+        "command": 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/stop-check.py" || true',
+        "timeout": 10,
+    }],
+}
+
+# Every previously-shipped stop_check.py, by sha256, as for the guard.
+# **When you change stop_check.py, append the OLD hash here and roll
+# _CURRENT_STOP_CHECK_HASH** -- tests/test_stop_check.py fails until you
+# do. Comments are ``<date> (<commit>): <subject>``.
+_PRIOR_STOP_CHECK_HASHES: set[str] = set()
+#: sha256 of the current ``stop_check.py``.
+_CURRENT_STOP_CHECK_HASH = "02b47902801e0e5c3e01b396615c0a570becfb5ac20c395ec74fca7acd572ceb"
+
+
+def install_stop_check_hook(team_dir: Path) -> str:
+    """Bring the team's stop-check file current; the same answers as
+    :func:`install_hard_limits_hook`."""
+    from . import stop_check
+
+    return _install_hook_copy(Path(stop_check.__file__),
+                              team_dir / STOP_CHECK_HOOK,
+                              _PRIOR_STOP_CHECK_HASHES)
+
+
 def _hard_limits_commands(team_dir: Path) -> list[str]:
     """The PreToolUse hook commands in ``.claude/settings.json`` that run
     the guard. Anything malformed on the way reads as none."""
@@ -1534,22 +1572,36 @@ def _board_watch_off(team_dir: Path) -> bool:
 
 
 def add_board_watch_to_settings(team_dir: Path) -> str:
-    """Start the board watch in an existing team's sessions: add its
-    ``SessionStart`` entry to ``.claude/settings.json``.
+    """Start the board watch in an existing team's sessions
+    (:func:`_merge_hook`), or ``"off"`` when the team turned it off
+    (:func:`_board_watch_off`)."""
+    if _board_watch_off(team_dir):
+        return "off"
+    return _merge_hook(team_dir, "SessionStart", BOARD_WATCH_HOOK_ENTRY,
+                       BOARD_WATCH_HOOK.name)
 
-    This is the one change ``init --refresh`` makes to that file, merged
-    the way :func:`sync_auto_memory_directory` merges its key: the entry
-    is appended when no ``SessionStart`` hook runs ``board-watch.py``, and
+
+def add_stop_check_to_settings(team_dir: Path) -> str:
+    """Run the stop check in an existing team's sessions
+    (:func:`_merge_hook`)."""
+    return _merge_hook(team_dir, "PostToolUse", STOP_CHECK_HOOK_ENTRY,
+                       STOP_CHECK_HOOK.name)
+
+
+def _merge_hook(team_dir: Path, event: str, entry: dict, script: str) -> str:
+    """Add *entry*, which runs *script*, to the *event* hooks in an
+    existing team's ``.claude/settings.json``.
+
+    The two entries added so are the only changes ``init --refresh`` makes
+    to that file, merged the way :func:`sync_auto_memory_directory` merges
+    its key: the entry is appended when no *event* hook runs *script*, and
     the rest of the file is kept; a team with no settings.json gets one
-    holding only this entry. Returns ``"added"``, ``"present"``, ``"off"``
-    (the team turned it off: :func:`_board_watch_off`) or
+    holding only this entry. Returns ``"added"``, ``"present"`` or
     ``"unreadable"`` (a symlink, not a JSON object, an odd ``hooks``
     shape, or changed while being merged: left as it is, and a note asks
     for the entry by hand).
     """
     path = team_dir / ".claude" / "settings.json"
-    if _board_watch_off(team_dir):
-        return "off"
     if path.is_symlink():
         return "unreadable"
     try:
@@ -1564,35 +1616,36 @@ def add_board_watch_to_settings(team_dir: Path) -> str:
         return "unreadable"
     if not isinstance(data, dict):
         return "unreadable"
-    if _hook_commands(team_dir, "SessionStart", BOARD_WATCH_HOOK.name):
+    if _hook_commands(team_dir, event, script):
         return "present"
     hooks = data.setdefault("hooks", {})
     if not isinstance(hooks, dict):
         return "unreadable"
-    entries = hooks.setdefault("SessionStart", [])
+    entries = hooks.setdefault(event, [])
     if not isinstance(entries, list):
         return "unreadable"
-    entries.append(json.loads(json.dumps(BOARD_WATCH_HOOK_ENTRY)))
+    entries.append(json.loads(json.dumps(entry)))
     try:
         _replace_file(path, json.dumps(data, indent=2, ensure_ascii=False)
                       + "\n", expected=before)
     except (_ChangedUnderUs, OSError):
         return "unreadable"
-    log.info("added the board watch's SessionStart hook to %s", path)
+    log.info("added the %s hook %s to %s", event, script, path)
     return "added"
 
 
-def _board_watch_settings_note(status: str) -> str:
-    """The ``.claude/settings.json`` step left for the board watch ("" when
-    none), from :func:`add_board_watch_to_settings`'s answer."""
+def _settings_note(status: str, missing: str, event: str, entry: dict) -> str:
+    """The ``.claude/settings.json`` step left for a hook ("" when none),
+    from :func:`_merge_hook`'s answer; *missing* says what sessions do
+    not do without it."""
     if status != "unreadable":
         return ""
     return (
-        "note: .claude/settings.json could not be merged (a symlink, not a "
-        "JSON object, an odd \"hooks\" shape, or it changed meanwhile), so "
-        "sessions here do not start the board watch. Add this to its "
-        "\"hooks\" -> \"SessionStart\" list by hand:\n"
-        + json.dumps(BOARD_WATCH_HOOK_ENTRY, indent=2)
+        f"note: .claude/settings.json could not be merged (a symlink, not a "
+        f"JSON object, an odd \"hooks\" shape, or it changed meanwhile), so "
+        f"sessions here do not {missing}. Add this to its \"hooks\" -> "
+        f"\"{event}\" list by hand:\n"
+        + json.dumps(entry, indent=2)
     )
 
 
@@ -1616,11 +1669,21 @@ def _hard_limits_settings_note(team_dir: Path) -> str:
     return ""
 
 
-def _print_watch_note(watch: str, watch_path: str) -> None:
-    """The ``--refresh`` line for a hand-edited board watch."""
-    if watch == "hand-edited":
-        print(f"Left the hand-edited board watch unchanged (delete it to "
-              f"adopt the shipped version): {watch_path}")
+def _print_hook_note(status: str, what: str, path: str) -> None:
+    """The ``--refresh`` line for a hand-edited hook."""
+    if status == "hand-edited":
+        print(f"Left the hand-edited {what} unchanged (delete it to "
+              f"adopt the shipped version): {path}")
+
+
+def _print_hook_changes(status: str, what: str, path: str) -> None:
+    """The ``--refresh`` lines for a hook it installed, refreshed or left."""
+    if status == "created":
+        print(f"Installed the {what}: {path}")
+    elif status == "updated":
+        print(f"Refreshed the unmodified {what} to the current "
+              f"shipped version: {path}")
+    _print_hook_note(status, what, path)
 
 
 def _print_guard_notes(guard: str, guard_path: str, settings_note: str) -> None:
@@ -3405,9 +3468,16 @@ def main(argv: list[str] | None = None) -> int:
         watch = install_board_watch_hook(team_dir)
         watch_path = _format_path(team_dir / BOARD_WATCH_HOOK, search_root)
         watch_settings = add_board_watch_to_settings(team_dir)
+        check = install_stop_check_hook(team_dir)
+        check_path = _format_path(team_dir / STOP_CHECK_HOOK, search_root)
+        check_settings = add_stop_check_to_settings(team_dir)
         settings_note = "\n".join(note for note in (
             _hard_limits_settings_note(team_dir),
-            _board_watch_settings_note(watch_settings),
+            _settings_note(watch_settings, "start the board watch",
+                           "SessionStart", BOARD_WATCH_HOOK_ENTRY),
+            _settings_note(check_settings, "hear when the Operator asks to "
+                           "stop their task", "PostToolUse",
+                           STOP_CHECK_HOOK_ENTRY),
         ) if note)
         timer = _refresh_drive_timer(team_dir)
         timer_quiet = timer is None or (timer.ok and not timer.changed
@@ -3426,7 +3496,9 @@ def main(argv: list[str] | None = None) -> int:
                 and auto_memory.status != "added"
                 and guard in ("current", "hand-edited")
                 and watch in ("current", "hand-edited")
-                and watch_settings != "added" and timer_quiet):
+                and check in ("current", "hand-edited")
+                and watch_settings != "added"
+                and check_settings != "added" and timer_quiet):
             where = _format_path(team_dir, search_root)
             if settings_note:
                 # Files are current, but the operator still has a step.
@@ -3447,19 +3519,20 @@ def main(argv: list[str] | None = None) -> int:
             print(msg)
             _print_contract_notes(team_dir, search_root, operating, agents)
             _print_persona_notes(agent_files, auto_memory)
-            _print_watch_note(watch, watch_path)
+            _print_hook_note(watch, "board watch", watch_path)
+            _print_hook_note(check, "stop check", check_path)
             _print_guard_notes(guard, guard_path, settings_note)
             return refresh_rc
-        if watch == "created":
-            print(f"Installed the board watch: {watch_path}")
-        elif watch == "updated":
-            print(f"Refreshed the unmodified board watch to the current "
-                  f"shipped version: {watch_path}")
+        _print_hook_changes(watch, "board watch", watch_path)
         if watch_settings == "added":
             print("Added the board watch to .claude/settings.json "
                   "(SessionStart): sessions started here from now on wake "
                   "when a task finishes.")
-        _print_watch_note(watch, watch_path)
+        _print_hook_changes(check, "stop check", check_path)
+        if check_settings == "added":
+            print("Added the stop check to .claude/settings.json "
+                  "(PostToolUse): sessions started here from now on hear "
+                  "when the Operator asks to stop their task.")
         if guard == "created":
             print(f"Installed the hard-limits guard: {guard_path}")
         elif guard == "updated":
