@@ -74,8 +74,13 @@ byte-identical to a version tigerharness shipped:
   rewritten; another value, or a file that does not parse, is named and
   left alone.
 - **`.gitignore`**: missing shipped lines are appended; nothing is removed.
-- **the hard-limits guard** (`.claude/hooks/hard-limits.py`) is installed
-  or refreshed, and the `.agents/skills` symlink is recreated.
+- **the hard-limits guard** (`.claude/hooks/hard-limits.py`) and **the
+  board watch** (`.claude/hooks/board-watch.py`) are installed or
+  refreshed, and the `.agents/skills` symlink is recreated. The board
+  watch's entry is added to `.claude/settings.json`, the rest kept,
+  unless the team turned it off (`"TIGERHARNESS_BOARD_WATCH": "0"` in
+  that file's `env`). If the file does not register the guard, a note
+  prints the entry to add.
 - **the drive timer's units**, if the team has them, are re-rendered
   while unedited (their first line is a render stamp). An edited unit is
   named and left alone; `drive-timer install --force` takes the new
@@ -126,7 +131,10 @@ is due does it start one `claude -p` session running `drive-journal`.
 Options: `--model`, `--max-budget-usd`, `--max-turns`. `status` shows the
 next run, the watcher and the last result, `show` prints the units,
 `remove` deletes them; stopping the timer stops the watcher too. A failed
-drive sends the Operator a Slack DM.
+drive sends the Operator a Slack DM. `limit [N]` shows or sets how many
+drives may run at once on this computer, across every team (default 3);
+while every slot is in use, the check skips quietly and the drive starts
+at a later one.
 
 A drive refuses while the session would not run on the subscription:
 `claude auth status` must show the claude.ai login, and no API key,
@@ -210,6 +218,9 @@ Kept by the tooling:
   links to the same folder so Codex finds them.
 - `.claude/hooks/hard-limits.py` — the guard that blocks force-pushes,
   pushes to `main`, blanket `git add` and the like.
+- `.claude/hooks/board-watch.py` — the board watch: every session in the
+  team folder (terminal, VS Code or phone) wakes when a task finishes,
+  and does the final check (`docs/journal.md`, "Board watch").
 - `journal/` — created on first `journal new`, with `OPERATING.md`.
 
 ## Recruiting a new persona

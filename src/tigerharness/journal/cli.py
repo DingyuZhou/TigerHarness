@@ -530,12 +530,23 @@ def cmd_due(args: argparse.Namespace) -> int:
             "other_login": list(c.billing.login),
             "billing_unchecked": list(c.billing.unchecked),
             "error": c.error,
+            "waiting_for_slot": c.waiting_for_slot,
+            "slots": None if c.slots is None else {
+                "limit": c.slots.limit,
+                "in_use": len(c.slots.held),
+                "holders": [h.describe() for h in c.slots.held],
+            },
+            "slot_error": c.slot_error,
         }, indent=2))
         return c.code
     problems = c.problems()
     for problem in problems:
         print(f"journal due ({paths.root}): {problem}", file=sys.stderr)
-    if not problems:
+    if c.waiting_for_slot:
+        assert c.slots is not None
+        print(f"due: {', '.join(c.actionable)}, but waiting for a free drive "
+              f"slot: {c.slots.describe()}. A later check starts the drive.")
+    elif not problems:
         print(f"due: {', '.join(c.actionable)}" if c.actionable
               else f"nothing due. {c.summary}")
     return c.code
@@ -1513,24 +1524,29 @@ def build_parser() -> argparse.ArgumentParser:
         "due",
         help=(
             "Read-only check for the drive timer: would a drive claim a "
-            "task now? Exit 0 yes; 10 no (the only code the drive unit "
+            "task now? Exit 0 yes; 10 no, or work is due but every drive "
+            "slot on this computer is in use (the only code the drive unit "
             "treats as a quiet skip); 255 something needs a person: the "
             "journal or a task entry cannot be read, work waits but a "
             "session here would bill the API (or that could not be "
-            "checked), or pending work waits behind a busy task unwritten "
-            "for 6 hours. Any other code is an error."
+            "checked), the drive limit file cannot be used, or pending "
+            "work waits behind a busy task unwritten for 6 hours. Any "
+            "other code is an error."
         ),
         description=(
             "Would a drive claim a task now? Mirrors the drive-journal "
             "skill: an idle or crashed task is resumed even while another "
             "is busy; a pending task waits while any task is busy; a task "
             "at its claim cap never counts. Exit codes: 0 work is due; 10 "
-            "nothing is due; 255 the journal cannot be read; a task entry "
+            "nothing is due, or work is due but every drive slot on this "
+            "computer is in use (`tigerharness drive-timer limit` shows "
+            "them); 255 the journal cannot be read; a task entry "
             "cannot be read or is invalid (bad JSON, or an id that is not "
             "its folder's name); there is work but a session here would "
             "bill the API (an API key, apiKeyHelper, a cloud-provider "
             "switch, or a Console key in .claude.json) or a settings file "
-            "could not be checked; or pending work waits behind a busy "
+            "could not be checked; the drive limit file or the drive slots "
+            "cannot be used; or pending work waits behind a busy "
             "task that has not been written for 6 hours (release it if its "
             "session is gone). The drive unit skips quietly only on 10; "
             "every other non-zero code fails the unit and DMs the "

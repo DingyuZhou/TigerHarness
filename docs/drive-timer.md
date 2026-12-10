@@ -4,7 +4,9 @@ A drive timer works a team's journal without anyone at the keyboard. A
 watcher on `journal/active/` checks the journal as soon as a task lands
 there, a systemd user timer checks it every few minutes, and when there is
 actionable work either starts one `claude -p` session in the team root that
-runs the `drive-journal` skill. It replaces the autodrive daemon
+runs the `drive-journal` skill. A limit shared by every team caps how many
+drives run at once on the computer ([Drives at once on one
+computer](#drives-at-once-on-one-computer)). It replaces the autodrive daemon
 ([ADR 0014](adr/0014-slim-harness-for-a-strong-model.md)).
 
 ## Install, check, remove
@@ -14,6 +16,7 @@ tigerharness drive-timer install --team-dir <team-root>   # idempotent
 tigerharness drive-timer show    --team-dir <team-root>   # print the units, change nothing
 tigerharness drive-timer status  --team-dir <team-root>   # next run, watcher, last result, last note, notify health
 tigerharness drive-timer remove  --team-dir <team-root>
+tigerharness drive-timer limit [N]                        # drives at once on this computer, every team
 journalctl --user -u claude-drive-<team>
 ```
 
@@ -45,10 +48,10 @@ even with `--force`, because rendering fresh from defaults would drop its cap,
 model or binaries without a word: run `drive-timer remove` and install again
 with the settings you want.
 
-Before it writes anything, `install` runs `<tigerharness> journal due --help`
-and `<tigerharness> drive-timer report --help` with the tigerharness the units
-will run, and refuses if either fails: an old or broken tigerharness would
-fail every run. When the team's `.claude/settings.json` registers the
+Before it writes anything, `install` runs `<tigerharness> journal due --help`,
+`<tigerharness> drive-timer run --help` and `<tigerharness> drive-timer report
+--help` with the tigerharness the units will run, and refuses if any fails: an
+old or broken tigerharness would fail every run. When the team's `.claude/settings.json` registers the
 hard-limits guard, `install` also refuses unless the program its hook runs
 (`python3`) is on the unit's PATH: the drive runs with `bypassPermissions`,
 and a guard that cannot start lets every tool call through. A hook
@@ -81,9 +84,10 @@ timer restart or a reinstall starts it again.
 
 `status` reads the next run from `systemctl --user list-timers` (the timer
 is monotonic, so `NextElapseUSecRealtime` is always empty), shows the
-watcher's state (or that it is not installed), and warns when the folder
-the units run in no longer exists, since every drive would then fail to
-start.
+watcher's state (or that it is not installed), how many drive slots are in
+use on the computer (and a `waiting:` line when this team has work due but
+every slot is taken), and warns when the folder the units run in no longer
+exists, since every drive would then fail to start.
 
 **Before the first run:** run `claude` once in the team root and accept the
 "trust this folder" prompt, and be signed in with the normal claude.ai login.
@@ -106,7 +110,9 @@ For the timer to run without you logged in, run
    busy. A leftover `deferred/` inbox or `schedule/` folder from 0.6.x is
    not read.
    - exit 0: a drive would claim something, so the drive starts;
-   - exit 10: it would not, so the run is skipped quietly;
+   - exit 10: it would not, or work is due but every drive slot on the
+     computer is in use, so the run is skipped quietly (see [Drives at once
+     on one computer](#drives-at-once-on-one-computer));
    - exit 255: something needs a person, and the unit fails:
      - the journal cannot be read;
      - a task entry cannot be read or is invalid: its `status.json` does
@@ -119,14 +125,20 @@ For the timer to run without you logged in, run
        six hours (a claim, a `step-done` and a release each write it). Its
        session still runs, or cannot be checked, so nothing
        takes it over; if it was abandoned (a long-lived VS Code session
-       that moved on), run `tigerharness journal release <id>`.
+       that moved on), run `tigerharness journal release <id>`;
+     - there is work, but the drive limit file or the drive slots cannot
+       be used.
 
    `due` runs inside a small `/bin/sh` wrapper that turns exactly 10 into a
    skip and **every other non-zero code into 255**. systemd treats any
    `ExecCondition` exit from 1 to 254 as a quiet skip, so without the wrapper
    a crash, a usage error from an old tigerharness, or a missing binary would
    skip every run and nobody would be told.
-3. `claude -p "Use the drive-journal skill: ..."` claims one task and works
+3. `tigerharness drive-timer run` takes a drive slot, then starts `claude -p
+   "Use the drive-journal skill: ..."` as its child, holds the slot while it
+   runs and exits as it did. If another drive took the last slot since the
+   gate looked, it starts nothing and exits 75, which the unit counts as
+   success: a quiet skip too. The session claims one task and works
    it until it is done, blocked or needs input, then stops: one task per
    run. The skill notifies the Operator itself, through `tigerharness
    notify` (the unit's PATH has `tigerharness`; a bare `python` there may
@@ -143,8 +155,9 @@ For the timer to run without you logged in, run
    `gate:journal` (the journal cannot be read), `gate:malformed` (a task
    entry cannot be read or is invalid), `gate:billing` (the login is not
    the subscription, a key or provider was found, the check could not be
-   done, or `journal/.billing-refused` is recent), or `gate:stale` (pending
-   work stalled behind a busy task unwritten for six hours). When the check
+   done, or `journal/.billing-refused` is recent), `gate:stale` (pending
+   work stalled behind a busy task unwritten for six hours), or
+   `gate:slots` (the drive limit file or the drive slots cannot be used). When the check
    passes here, the gate's own tigerharness (read from the unit) is run with
    the install checks: `gate:binary` when it fails them (the note quotes
    the error), else `gate:unknown`, with the first stderr line of the
@@ -152,10 +165,94 @@ For the timer to run without you logged in, run
    note names every one.
    Each key has its own once-a-day slot, so one cannot hide another. A
    failed drive is keyed by result and exit status (`exit-code:1`,
-   `signal:TERM`, `timeout:TERM`).
+   `signal:TERM`, `timeout:TERM`). `exit-code:254` is `drive-timer run`
+   finding the slots unusable, and the note says why; 127 and 126 are a
+   `claude` it could not find or start.
 
-Runs never overlap: systemd does not start a service that is still running,
-and the interval counts from the end of the last run.
+A team's runs never overlap: systemd does not start a service that is still
+running, and the interval counts from the end of the last run.
+
+## Drives at once on one computer
+
+Each team has its own units, but how many drives run at once is capped
+across every team of the user on the computer: the drives share its memory,
+its CPUs and the one subscription. A drive here is a `claude -p` session a
+drive timer started. Sessions someone starts (the agent app, Remote Control,
+a `claude -p` typed by hand) do not count.
+
+```bash
+tigerharness drive-timer limit      # the limit, and the drives holding a slot
+tigerharness drive-timer limit 4    # set it (1 to 64), for every team
+```
+
+**The limit** is one file, `~/.config/tigerharness/drive-limit.json`
+(`{"max_drives": N}`), which every team's units read; `limit N` writes it.
+With no file the limit is **3**. On a 4-CPU, 16 GB machine a drive running
+tigerharness's whole test suite peaked at 318 MB (its unit's
+`MemoryPeak`) and kept one CPU busy for the 70 seconds the suite took, so
+memory allows many more; three leaves a CPU for interactive work and bounds
+how fast unattended drives spend the subscription. A new limit takes effect
+at the next check. Running drives are never stopped: after lowering it, new
+drives wait until fewer than the new limit run. A file that is there but
+cannot be read, or holds anything but `{"max_drives": <1 to 64>}`, is not
+read as the default: the gate exits 255, no drive starts, and the Operator
+gets a `gate:slots` note naming the file. `limit N` rewrites it.
+
+**When every slot is in use,** the gate exits 10 and the run is skipped
+quietly, like an empty queue: no error, no note. `journal due` prints
+`due: <task>, but waiting for a free drive slot: 3 of 3 in use (...)`, and
+`drive-timer status` adds `waiting: work is due, but every drive slot is in
+use`, only when `journal due` itself would wait: if the gate refuses for
+another reason (exit 255), no drive starts when a slot frees, and status
+does not say one will. The drive starts at the team's first check after a slot frees: its
+timer's next run (at most `--interval` minutes after the skip), or the
+watcher on a new task. Nothing queues the waiting teams, so whichever team
+checks first gets the slot.
+
+**How a slot works.** A slot is a lock file,
+`~/.local/state/tigerharness/drive-slots/slot-<n>.lock`, held with
+`flock(2)` by the `drive-timer run` process of one drive for as long as its
+`claude` runs. The kernel drops the lock when that process ends, however it
+ends (a crash, the four-hour cap, `kill -9`), so a dead drive never holds a
+slot and there is nothing to clean up; a reboot frees every slot. `claude`
+runs as a child that does not inherit the lock, so nothing it does or
+leaves behind can free the slot early or keep it, and the kernel kills it
+when `drive-timer run` dies (`PR_SET_PDEATHSIG`), so a `kill -9` of the
+wrapper cannot leave a `claude` running without a slot. The wrapper waits
+through SIGTERM, SIGINT and SIGHUP so that it keeps the slot while `claude`
+winds down: systemd signals every process of the unit, `claude` included,
+and a signal from anyone else (a `kill <MainPID>` by hand) is passed on to
+`claude`, so that still stops a drive; the unit's journal records each one
+passed on. Stop a drive with `systemctl --user stop` or `kill <MainPID>`: a
+signal systemd sends to the main process alone (`systemctl --user kill
+--kill-whom=main`, or a `KillMode=mixed` or `process` drop-in) reaches only
+the wrapper, which does not pass systemd's signals on. `claude` exiting with one of the
+wrapper's own codes (75, 254, 126, 127) is reported as 1, so its failure
+never reads as a skip. Taking a slot and looking
+at the slots both happen under `pool.lock` in the same folder, so two drives
+cannot take the last slot at once, and a look cannot make a free slot seem
+taken. `slot-<n>.json` beside each lock records the team, unit and pid of
+its holder, for `limit` and `status` to show; the lock alone decides. Do not
+delete the folder while drives run: their locks would hold on files nobody
+can see any more, and they would stop counting.
+
+**The race the gate cannot close.** The gate only looks at the slots;
+`drive-timer run` takes one a moment later. When two teams start in the same
+moment and one slot is left, both gates pass and one `run` finds no slot. It
+starts nothing and exits 75, which the unit lists in `SuccessExitStatus=`,
+so the run ends `success` and the report logs `no drive: another drive took
+the last drive slot`. (`systemctl show` reads `ExecMainStatus=0` after such a
+run, and keeps the last `Result` after a gate skip, on systemd 262: the
+journal is the record.)
+
+**Several drives of one team** take one slot each from the same pool, so a
+team allowed to work several tasks at once stays inside this limit.
+
+**What does not count yet.** A team whose units were written before the
+limit (their `ExecStart` runs `claude` directly) takes no slot until
+`tigerharness drive-timer install` (or `init --refresh`) writes them again;
+`status` names such a unit. A team still on tigerharness 0.6.x (autodrive)
+does not count until it moves to 0.7.
 
 ## The watcher
 
@@ -219,7 +316,9 @@ buys little now that new tasks and answers start at once.
 | `StartLimitIntervalSec=0` | Two triggers start the service; a burst of quick skips must not fail it (see [The watcher](#the-watcher)). |
 | `Nice=10` | A drive yields the CPU to interactive work. |
 | `ExecCondition=/bin/sh -c '...' drive-gate <tigerharness> <team>/journal` | Runs `journal due` through the wrapper above. An idle queue costs a file walk, never a model session. The journal is named explicitly, so an environment variable in the user manager cannot point it elsewhere. |
-| `ExecStopPost=-/bin/sh -c '...' drive-report <tigerharness> <team>` | Runs `drive-timer report`. Both scripts take the paths as arguments, so no path is parsed by the shell, and tigerharness stays out of the executable slot, where systemd refuses a path with a quote in it (a team folder named `O'Neil`). The `claude` path is the executable of `ExecStart`, so it must not hold a quote; `install` says so. |
+| `ExecStart=/bin/sh -c '...' drive-run <tigerharness> <team> <claude> -p ...` | Runs `drive-timer run --team-dir <team> -- <claude> -p ...`, which holds a drive slot while `claude` runs ([Drives at once on one computer](#drives-at-once-on-one-computer)). |
+| `SuccessExitStatus=75` | A drive that lost the last slot after the gate passed is a quiet skip, not a failure. |
+| `ExecStopPost=-/bin/sh -c '...' drive-report <tigerharness> <team>` | Runs `drive-timer report`. All three scripts take the paths as arguments, so no path is parsed by the shell, and tigerharness stays out of the executable slot, where systemd refuses a path with a quote in it (a team folder named `O'Neil`). `claude` is an argument of `ExecStart`'s script too, so its path may hold a quote as well. |
 | `--permission-mode bypassPermissions` | Nobody is there to approve a tool call. The team's hard-limits guard (a `PreToolUse` hook) still runs. |
 | `--output-format json`, `--name drive-<team>` | The session's result lands in the journal log; the session is easy to find. |
 | No `--max-budget-usd` unless given | Drives run uncapped by design; give a cap at install if you want one. |
@@ -337,3 +436,10 @@ To go back to tigerharness 0.6.2 and its autodrive:
 
 The `journal/.locks/` and `journal/.new/` folders this version leaves
 behind are harmless to 0.6.2, which never reads them.
+
+To go back to a 0.7 release from before the drive limit, run `drive-timer
+remove` with this version first, then `install` with the older one. Its
+units run `claude` directly. An older `install` over these units refuses
+them as edited by hand, and with `--force` takes `/bin/sh`, the first word
+of their `ExecStart`, for `claude`. The limit file
+and the slot folder are harmless to it, which never reads them.

@@ -257,10 +257,16 @@ def test_render_service_contents(tmp_path: Path) -> None:
             "due; c=$$?; [ \"$$c\" -eq 0 ] && exit 0; [ \"$$c\" -eq 10 ] && "
             "exit 1; exit 255' drive-gate /v/bin/tigerharness "
             f"{team}/journal") in lines
-    assert ('ExecStart=/c/claude -p "Use the drive-journal skill: claim one '
+    assert ("ExecStart=/bin/sh -c 't=$$1 d=$$2; shift 2; exec \"$$t\" "
+            "drive-timer run --team-dir \"$$d\" -- \"$$@\"' drive-run "
+            f"/v/bin/tigerharness {team} "
+            '/c/claude -p "Use the drive-journal skill: claim one '
             'actionable task and work it until it is done, blocked or needs '
             'input, then stop." --permission-mode bypassPermissions '
             '--output-format json --name drive-shohoku') in lines
+    # A drive that lost the last slot after the gate passed is a quiet skip.
+    assert lines.index("SuccessExitStatus=75") > lines.index(
+        next(x for x in lines if x.startswith("ExecStart=")))
     assert ("ExecStopPost=-/bin/sh -c '\"$$1\" drive-timer report --team-dir "
             f"\"$$2\"' drive-report /v/bin/tigerharness {team}") in lines
     assert "StandardOutput=journal" in lines and "StandardError=journal" in lines
@@ -289,15 +295,22 @@ def test_render_service_escapes_and_quotes(tmp_path: Path) -> None:
     assert 'Environment="PATH=/p%%x"' in text
     exec_team = esc.replace("$", "$$")
     assert (f'drive-gate "/v$$/tigerharness" "{exec_team}/journal"\n') in text
-    assert 'ExecStart="/a b/claude" -p "Use the' in text
+    assert (f'drive-run "/v$$/tigerharness" "{exec_team}" "/a b/claude" -p '
+            f'"Use the') in text
     assert f'drive-report "/v$$/tigerharness" "{exec_team}"\n' in text
 
 
-def test_render_service_refuses_a_claude_path_with_a_quote(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="refuses an executable path with a quote"):
-        dt.render_service(team_dir=tmp_path, claude_bin=Path("/o'neil/claude"),
-                          tigerharness_bin=Path("/t"), path_env="/p",
-                          settings=dt.DriveSettings())
+def test_render_service_takes_a_claude_path_with_a_quote(tmp_path: Path) -> None:
+    """claude is an argument of the run wrapper now, not the executable,
+    where systemd refuses a quote; read back, it is the same path."""
+    team = _team(tmp_path)
+    service = tmp_path / dt.service_name(team)
+    service.write_text(dt.render_service(
+        team_dir=team, claude_bin=Path("/o'neil/claude"),
+        tigerharness_bin=Path("/t"), path_env="/p",
+        settings=dt.DriveSettings()))
+    assert '"/o\'neil/claude" -p ' in service.read_text()
+    assert dt.read_installed_bins(service) == (Path("/o'neil/claude"), Path("/t"))
 
 
 def test_the_report_runs_through_sh_with_systemds_variables(tmp_path: Path) -> None:
@@ -520,6 +533,7 @@ def test_preflight_runs_the_units_commands(tmp_path: Path, linux: None) -> None:
     probe, th = Probe(), _th(tmp_path)
     assert _install(tmp_path, _team(tmp_path), probe=probe, tigerharness_bin=th).ok
     assert probe.calls == [[str(th), "journal", "due", "--help"],
+                           [str(th), "drive-timer", "run", "--help"],
                            [str(th), "drive-timer", "report", "--help"]]
 
 

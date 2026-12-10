@@ -8,8 +8,10 @@ Exit codes, chosen with the unit's gate wrapper in mind
 (:data:`tigerharness.drive_timer.GATE_SCRIPT`):
 
 - ``0`` (:data:`DUE_YES`): a drive would claim a task now;
-- ``10`` (:data:`DUE_NO`): it would not. The wrapper turns exactly this
-  code into a quiet skip;
+- ``10`` (:data:`DUE_NO`): it would not: nothing is due, or work is due
+  but every drive slot on this computer is in use
+  (:mod:`tigerharness.drive_slots`; the drive starts at a later check).
+  The wrapper turns exactly this code into a quiet skip;
 - ``255`` (:data:`DUE_REFUSED`): something needs a person. The wrapper
   turns this, and *every other* code, into a failed unit, so a crash, a
   usage error or a missing binary is never a quiet skip either. The
@@ -29,6 +31,9 @@ Exit codes, chosen with the unit's gate wrapper in mind
     so without the marker every run would start a session, be refused at
     the claim, and end "successfully" in silence. The marker is ignored
     once it is a day old, so a fixed setup recovers by itself;
+  - there is work, but the drive limit file or the drive slots cannot be
+    used (:class:`tigerharness.drive_slots.SlotError`): a typo in the
+    limit must stop drives loudly, not pick a number;
   - pending work waits behind a busy task whose last write is more than
     :data:`STALE_AFTER_S` old. Its holder still runs (or cannot be
     checked), so nothing takes it over; a long-lived process (the VS Code
@@ -47,7 +52,8 @@ gone (ADR 0014), so a leftover ``deferred/`` or ``schedule/`` folder is
 not read.
 
 Read-only by contract: the sweep runs with ``read_only=True`` and nothing
-is created, moved or touched.
+is created, moved or touched. The drive slots are only looked at
+(:func:`tigerharness.drive_slots.peek`).
 """
 from __future__ import annotations
 
@@ -57,6 +63,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from tigerharness import drive_slots
 from tigerharness.billing import BillingCheck, billing_check
 from tigerharness.journal.models import _utcnow_iso
 from tigerharness.journal.paths import JournalPaths
@@ -143,6 +150,16 @@ class DueCheck:
     refused: tuple[str, list[str]] | None = None
     #: Why the journal could not be read; None when it could.
     error: str | None = None
+    #: The drive slots, looked at only when a drive would otherwise start
+    #: (work is due, and nothing above refuses).
+    slots: drive_slots.Pool | None = None
+    #: Why the drive limit or the slots cannot be used; None when they can.
+    slot_error: str | None = None
+
+    @property
+    def waiting_for_slot(self) -> bool:
+        """Work is due, but every drive slot on this computer is in use."""
+        return self.slots is not None and not self.slots.free
 
     def problems(self) -> list[str]:
         """One sentence per reason this check is :data:`DUE_REFUSED`, for
@@ -164,6 +181,9 @@ class DueCheck:
                 f"subscription ({'; '.join(reasons)}). Fix that, then delete "
                 f"journal/{REFUSAL_MARKER}; it is ignored a day after the "
                 f"refusal")
+        if self.slot_error:
+            out.append(f"work is waiting, but no drive starts: "
+                       f"{self.slot_error.rstrip('.')}")
         for tid, age in self.stale:
             out.append(
                 f"task {tid} is busy and has not been written for {age}, and "
@@ -202,10 +222,23 @@ def check(paths: JournalPaths, cwd: Path, *,
     billing = billing_check(cwd) if actionable else BillingCheck()
     refused = read_refusal(paths, now) if actionable else None
     malformed = [(m.task_id, m.error) for m in result.malformed]
+    slots: drive_slots.Pool | None = None
+    slot_error: str | None = None
     if malformed or billing or refused or stale:
         code = DUE_REFUSED
+    elif not actionable:
+        code = DUE_NO
     else:
-        code = DUE_YES if actionable else DUE_NO
+        try:
+            slots = drive_slots.peek()
+        except drive_slots.SlotError as exc:
+            slot_error = str(exc)
+            code = DUE_REFUSED
+        else:
+            code = DUE_YES if slots.free else DUE_NO
+            if not slots.free:
+                log.info("due: work is due, but every drive slot is in use "
+                         "(%s)", slots.describe())
     log.info("due: exit %d (%d actionable, %d malformed, %d stale)",
              code, len(actionable), len(malformed), len(stale))
     return DueCheck(
@@ -217,4 +250,6 @@ def check(paths: JournalPaths, cwd: Path, *,
         summary=result.to_summary(),
         billing=billing,
         refused=refused,
+        slots=slots,
+        slot_error=slot_error,
     )

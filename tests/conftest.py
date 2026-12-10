@@ -115,13 +115,18 @@ TUNING_ENV_VARS = (
 #: ``CLAUDE_CODE_SESSION_ID`` name the session's ``claude`` process and the
 #: session itself in every Claude Code shell; ``journal.owner`` records
 #: them in a claim's owner, so ambient they would make a claim's owner
-#: depend on who runs the suite.
+#: depend on who runs the suite. ``CLAUDE_CODE_SESSION_ATTENDED`` (``1`` in
+#: a session a person is in, ``0`` under ``claude -p``) and the
+#: ``TIGERHARNESS_BOARD_WATCH`` off switch decide whether ``board_watch``
+#: starts; ambient, they would decide it for every test.
 SESSION_ENV_VARS = (
     "CLAUDE_PROJECT_DIR",
     "TIGERHARNESS_RC_UNIT",
     "VIRTUAL_ENV",
     "CLAUDE_PID",
     "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_SESSION_ATTENDED",
+    "TIGERHARNESS_BOARD_WATCH",
 )
 
 #: The drive timer's family (ADR 0014). ``TIGERHARNESS_DRIVE_UNIT`` is set
@@ -329,6 +334,23 @@ def sandbox_systemd_user(
     monkeypatch.setattr(drive_timer, "_guard_programs_missing",
                         lambda team_dir, path_env: [])
     return calls
+
+
+@pytest.fixture(autouse=True)
+def sandbox_drive_slots(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory,
+) -> "Path":
+    """Autouse: the drive limit and the drive slots live under a per-test
+    home, never the real ``~/.config/tigerharness`` and
+    ``~/.local/state/tigerharness``. A test suite run inside a drive (the
+    drive timer's own session runs it) would otherwise count against, or
+    change, the limit every team on this computer shares. Returns that
+    home."""
+    from tigerharness import drive_slots
+
+    home = tmp_path_factory.mktemp("slots-home")
+    monkeypatch.setattr(drive_slots, "_home", lambda: home)
+    return home
 
 
 @pytest.fixture(autouse=True)

@@ -2719,7 +2719,9 @@ class TestDue:
         with pytest.raises(SystemExit):
             main(["due", "--help"])
         out = " ".join(capsys.readouterr().out.split())
-        assert "0 work is due; 10 nothing is due; 255" in out
+        assert ("0 work is due; 10 nothing is due, or work is due but every "
+                "drive slot on this computer is in use") in out
+        assert "; 255 the journal cannot be read" in out
 
 
 # ---------------------------------------------------------------------------
