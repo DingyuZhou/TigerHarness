@@ -287,9 +287,10 @@ once the task has started.
   the whole file from memory.
 - *Task state:* the claim, its per-task lock and the owner check are
   unchanged: two sessions never hold one task.
-- *`journal/.drive-timer.json`:* two drives failing at once both write
-  it; each write is whole (a temporary file per writer, then a rename), and
-  the last one wins.
+- *`journal/.drive-timer.json`:* the report holds a lock
+  (`journal/.locks/.drive-timer-report.lock`) while it reads the record,
+  sends the note and records it, so drives that fail together send one
+  note for each kind of failure, not one each.
 
 ### Upgrading to parallel drives
 

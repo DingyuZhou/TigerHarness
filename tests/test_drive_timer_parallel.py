@@ -3,7 +3,10 @@ dispatcher (``drive_timer.dispatch``), one drive unit per task from the
 template, and what install, remove, status and report do with them."""
 from __future__ import annotations
 
+import contextlib
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -457,3 +460,46 @@ def test_a_gate_failed_on_a_broken_setting_says_so(team: Path) -> None:
     assert "(gate:board)" in res.messages[0]
     assert "board.json is not JSON" in notes.sent[0]
     assert "passes when run here" not in notes.sent[0]
+
+
+class SlowNotes(Notes):
+    """A Slack round trip that takes a moment, so reports overlap."""
+
+    def dm_text(self, text: str) -> bool:
+        time.sleep(0.2)
+        return super().dm_text(text)
+
+
+def test_drives_failing_together_send_one_note(team: Path) -> None:
+    # Each drive's ExecStopPost runs report at once; the record's lock
+    # makes the second see the first's record instead of sending again.
+    _journal(team)
+    notes = SlowNotes()
+    envs = [_failed(TIGERHARNESS_DRIVE_UNIT=f"claude-drive-shohoku@t{n}.service")
+            for n in range(3)]
+    threads = [threading.Thread(target=dt.report, args=(team,),
+                                kwargs={"env": env, "now": 1000.0,
+                                        "notifier": notes})
+               for env in envs]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(notes.sent) == 1
+
+
+def test_a_report_without_its_lock_still_tells(team: Path, monkeypatch,
+                                               caplog) -> None:
+    from tigerharness.journal import lock
+
+    @contextlib.contextmanager
+    def stuck(paths):
+        raise lock.TaskLockTimeout("locked")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(lock, "report_lock", stuck)
+    notes = Notes()
+    with caplog.at_level("WARNING", logger="tigerharness.drive_timer"):
+        res = dt.report(team, env=_failed(), now=1000.0, notifier=notes)
+    assert res.ok and len(notes.sent) == 1
+    assert "sending without the record's lock: locked" in caplog.text

@@ -107,6 +107,8 @@ there. To queue and look:
     tigerharness journal list
     tigerharness journal status <task-id>
     tigerharness journal abort <task-id> --reason "..."
+    tigerharness journal parallel [N]      # tasks worked at once (default 1)
+    tigerharness journal after <task-id> [<other-id>...] [--clear]
 
 Use the `journal-new` skill to write the brief: it adds the Operator's
 verbatim message. Working a task is skill-only: the `drive-journal` skill
@@ -122,12 +124,15 @@ one, and tigerharness 0.6.2 can still run one.
 
 ## `tigerharness drive-timer` (alias: `dt`)
 
-`install` writes a systemd user service, timer and watcher for the
-team. The watcher runs `tigerharness journal due` as soon as a task lands
-in `journal/active/` (a new task, an answered question), and the timer
-ten minutes after each run ends (`--interval`), which also resumes
-released or crashed tasks. The check costs a file walk; only when work
-is due does it start one `claude -p` session running `drive-journal`.
+`install` writes the team's systemd user units: a check (a service), a
+timer, a watcher and a drive template. The watcher runs the check as soon
+as a task lands in `journal/active/` (a new task, an answered question),
+and the timer ten minutes after each check ends (`--interval`), which also
+resumes released or crashed tasks. The check runs `tigerharness journal
+due`, a file walk; only when work is due does it start a drive, one
+`claude -p` session running `drive-journal` on one task, for each task
+due, up to the team's `journal parallel` setting (default 1). A task made
+with `journal new --after <id>` waits until that task is done.
 Options: `--model`, `--max-budget-usd`, `--max-turns`. `status` shows the
 next run, the watcher and the last result, `show` prints the units,
 `remove` deletes them; stopping the timer stops the watcher too. A failed

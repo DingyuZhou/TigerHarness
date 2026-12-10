@@ -78,6 +78,19 @@ def after_lock(paths: JournalPaths) -> Iterator[None]:
         yield
 
 
+#: The lock ``drive-timer report`` holds while it reads its once-a-day
+#: record, sends the note and records it, so drives that fail together
+#: send one note between them.
+REPORT_LOCK = ".drive-timer-report"
+
+
+@contextmanager
+def report_lock(paths: JournalPaths) -> Iterator[None]:
+    """Hold the journal's :data:`REPORT_LOCK`; raises as :func:`task_lock`."""
+    with _flock(paths, REPORT_LOCK, "the drive timer's note record", None):
+        yield
+
+
 @contextmanager
 def _flock(paths: JournalPaths, name: str, what: str,
            wait_s: float | None) -> Iterator[None]:

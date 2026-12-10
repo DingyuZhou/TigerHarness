@@ -1588,6 +1588,24 @@ def report(
         billing = billing_check(team_dir, auth=False)
         if billing:
             text += " " + billing.describe()
+    from .journal.lock import report_lock
+    from .journal.paths import JournalPathError, JournalPaths
+
+    try:
+        with report_lock(JournalPaths(root=team_dir / "journal")):
+            return _note_once(team_dir, key, text, now, notifier, result)
+    except JournalPathError as exc:
+        # No journal, or a holder that never let go: a note sent twice
+        # beats a failure nobody hears of.
+        log.warning("report: sending without the record's lock: %s", exc)
+        return _note_once(team_dir, key, text, now, notifier, result)
+
+
+def _note_once(team_dir: Path, key: str, text: str, now: float,
+               notifier: Callable[[], object] | None, result: Result) -> Result:
+    """Send *text* unless *key* was reported in the last day, and record
+    it. :func:`report` holds the record's lock around this, so drives that
+    fail together each see the others' records."""
     sent = _read_state(team_dir)
     if key in sent and now - sent[key] < NOTE_EVERY_S:
         result.messages.append(f"drive failed ({key}); already reported today")

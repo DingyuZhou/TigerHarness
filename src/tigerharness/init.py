@@ -229,6 +229,8 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "cca9e089f6f7609654a4bc63cba75763b8ee49c03021c7edfd84f96ddb834795",
     },
     "tigerharness-basics": {
+        # 2026-12-09 (3f7d879): one drive per check, before parallel drives (`journal parallel`, `after`)
+        "660939fd1589f99ad46277882401dfc7e69b39a8711931afdf7db9f09a685ce8",
         # 2026-12-09 (8f806a9): the drive timer with its watcher, before the machine-wide drive limit and the board watch
         "657753891b15e75b1bc243d5a21b7208b2af428577dbfd0e0bccc4a3dc5d8fd1",
         # 2026-12-09 (7414e92): the drive timer as a service and timer only, before the watcher
@@ -430,7 +432,7 @@ _CURRENT_SKILL_HASHES: dict[str, str] = {
     "drive-journal": "5421759423a74e0ba447301ed2c7411cfb83ebb21b05db4dc07ec214a89c5244",
     "journal-new": "108e439dc49bd0cbb308c315b6d1d65a4789c81473ff937732071910f45ee1cb",
     "slack-notify": "01679d6416868483c872173ff4d9fd38850cd3d03ba171f4def6a2e809254088",
-    "tigerharness-basics": "660939fd1589f99ad46277882401dfc7e69b39a8711931afdf7db9f09a685ce8",
+    "tigerharness-basics": "8a9792f08cf16d733de76023641ff1a5a5b27a93c8b70c9a7fcf217d6442160f",
 }
 
 
