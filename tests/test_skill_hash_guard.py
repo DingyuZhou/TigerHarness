@@ -221,15 +221,29 @@ class TestTheOldHashIsRegistered:
         base = _develop(REPO)
         if base is None:
             pytest.skip("no git history to compare with (a shallow clone?)")
-        assert _unregistered(REPO, base, _known()) == [], (
-            "a file that ships to teams changed, and the hash of its old "
-            "version (above) is not registered, so teams would stop getting "
-            "updates of it. Add the old hash to _PRIOR_SKILL_HASHES, "
+        forgotten = _unregistered(REPO, base, _known())
+        assert not forgotten, (
+            "these files ship to teams and changed, and the hash of the old "
+            "version is not registered, so teams would stop getting updates "
+            "of them:\n" + "\n".join(forgotten) + "\n"
+            "Add each hash to _PRIOR_SKILL_HASHES, "
             "_PRIOR_HARD_LIMITS_HASHES, _PRIOR_BOARD_WATCH_HASHES or "
             "_PRIOR_STOP_CHECK_HASHES in init.py (_RETIRED_SKILLS for a "
             "skill that no longer ships), or _PRIOR_OPERATING_HASHES in "
             "journal/scaffold.py. Keep the hashes already there."
         )
+
+    def test_the_check_covers_every_file_a_refresh_updates(self):
+        """A file that moves, or a new kind of file, must not drop out of
+        the check unnoticed."""
+        files = {p for p in _known() if not p.startswith(SKILLS)}
+        shipping = files | {f"{SKILLS}/{name}/SKILL.md"
+                            for name in _CURRENT_SKILL_HASHES}
+        assert [p for p in shipping if not (REPO / p).is_file()] == []
+        registries = {name for module in (_init, scaffold)
+                      for name in vars(module) if name.startswith("_PRIOR_")}
+        # One registry for all the skills, and one for each other file.
+        assert len(files) == len(registries - {"_PRIOR_SKILL_HASHES"})
 
     # The check itself, on a small repository of its own.
 
@@ -250,7 +264,10 @@ class TestTheOldHashIsRegistered:
         assert self._as_me(repo, "commit", "-qm", text) is not None
 
     def _as_me(self, repo: Path, *args: str) -> str | None:
-        return _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", *args)
+        """Run git with none of this machine's signing or hooks."""
+        return _git(repo, "-c", "user.name=t", "-c", "user.email=t@t",
+                    "-c", "commit.gpgsign=false",
+                    "-c", "core.hooksPath=/dev/null", *args)
 
     def _check(self, repo: Path, *texts: str) -> list[str]:
         base = _develop(repo)
@@ -282,8 +299,9 @@ class TestTheOldHashIsRegistered:
         self._v1_forgotten(repo)
 
     def test_an_undone_change_is_not_in_the_way(self, repo):
-        """Taking a landed change out takes its registrations out too. What
-        counts is the version develop went back to."""
+        """Taking a landed change out takes its registrations out too, so
+        the undone version is no longer known. Asking for it here would
+        stop all other work from landing until somebody added it."""
         self._commit(repo, self.SKILL, "v2\n")
         self._commit(repo, self.SKILL, "v1\n")
         assert self._check(repo, "v1\n") == []

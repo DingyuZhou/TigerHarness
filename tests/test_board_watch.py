@@ -443,7 +443,9 @@ def test_a_second_watch_is_expected_and_needs_nothing(team: Path) -> None:
     end = bw.already_watching(team)
     assert end.startswith("This is not an error.")
     assert "already watching" in end and "team Shohoku" in end
-    assert "Nothing to do: don't start another" in end
+    # Not "never": an update that comes next has to be obeyed.
+    assert ("Nothing to do: start another only when a new board update asks "
+            "you to") in end
     for asks in (bw.board_update([], team, script),
                  bw.still_watching(team, script)):
         told = asks.index('saying "already watching"')

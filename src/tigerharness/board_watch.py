@@ -387,8 +387,9 @@ def already_watching(team: Path) -> str:
     """What a second watch of one session says as it ends."""
     return (f"{NOT_AN_ERROR} This session is already watching the board of "
             f"team {team.name}: its first watch still runs, so this second "
-            f"one ended. Nothing to do: don't start another, and don't "
-            f"report this to the Operator.")
+            f"one ended. Nothing to do: start another only when a new "
+            f"board update asks you to, and don't report this to the "
+            f"Operator.")
 
 
 def gave_up(team: Path, script: Path, why: str) -> str:

@@ -138,7 +138,7 @@ Skills live in exactly one place: `src/tigerharness/_bundled_skills/`.
 That is the set `tigerharness init` installs into a team, and the one
 `tests/test_skill_hash_guard.py` guards. Changing a skill means rolling
 its hash in `init.py` (`_CURRENT_SKILL_HASHES`, with the old hash added
-to `_PRIOR_SKILL_HASHES` once it has shipped).
+to `_PRIOR_SKILL_HASHES` once it is on `develop`).
 
 ## Examples
 
