@@ -334,9 +334,9 @@ systemctl --user status claude-rc-tigers --no-pager
 **Good:** it says `active (running)`, and the log lines below that show no
 error.
 
-**If not:** the log lines say why. *"Workspace not trusted"*: the person has
-not said yes to the folder yet (step 5). *A sign-in problem*: they run
-`claude auth login`.
+**If not:** `journalctl --user -u claude-rc-tigers -n 20` says why.
+*"Workspace not trusted"*: the person has not said yes to the folder yet
+(step 5). *A sign-in problem*: they run `claude auth login`.
 
 **👤 Ask the person:**
 

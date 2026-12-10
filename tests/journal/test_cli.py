@@ -1054,6 +1054,26 @@ class TestCmdClaimRelease:
         assert "blocked at the claim cap: 3 drives" in s.next_action
         assert "progress.md" in s.next_action
 
+    @pytest.mark.parametrize("state, sessions, cap", [
+        (State.BLOCKED, 3, 4),        # out of claims: one more
+        (State.BLOCKED, 2, 3),        # claims left: none added
+        (State.IN_PROGRESS, 3, 3),    # a drive letting go adds none
+    ])
+    def test_release_lets_a_blocked_task_run_again(
+        self, journal_dir, capsys, sandbox_proc, state, sessions, cap,
+    ):
+        """`release` is how a person puts a blocked task back; at its
+        claim cap no drive would ever be offered it."""
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t1", state=state, sessions=sessions, max_sessions=3)
+        run = ["--journal-dir", str(journal_dir)]
+        assert main([*run, "release", "t1"]) == 0
+        assert ("one more" in capsys.readouterr().out) == (cap == 4)
+        s = Status.from_json(paths.status_json("t1").read_text())
+        assert (s.state, s.max_sessions) == (State.IN_PROGRESS, cap)
+        claimed = main([*run, "claim", "t1"])
+        assert claimed == (0 if sessions < cap else 1)
+
     def test_claims_up_to_the_cap_then_block(self, journal_dir, capsys,
                                              sandbox_proc):
         """End to end: each drive claims once and stops short; the cap

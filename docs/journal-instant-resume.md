@@ -188,6 +188,8 @@ loads and is dropped on the next write.
   pending work waiting, `journal due` says so (above).
 - **A task at its claim cap.** Not offered to a drive and not counted by
   `due`; the sweep lists it. Claiming it by hand moves it to `blocked`.
+  `journal stop <id>`, then `journal resume <id>`, gives it one more claim;
+  so does `journal release <id>` once it is blocked.
 - **Mixing versions, and rolling back.** tigerharness 0.6.2 rejects the
   `owner` key, so a task claimed by a newer version and never released
   does not load there. Before rolling back, run `tigerharness journal

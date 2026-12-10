@@ -228,7 +228,7 @@ tigerharness journal list --format json
 tigerharness journal status <task-id>
 
 # Put a blocked task back in the queue, once whatever blocked it is
-# cleared. (One blocked at its claim cap: the command says what else.)
+# cleared. One blocked at its claim cap gets one more claim.
 tigerharness journal release <task-id> --next-action "<what changed>"
 
 # The lazy sweep -- side-effecting: archives `done` tasks, classifies

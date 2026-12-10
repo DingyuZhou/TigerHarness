@@ -529,7 +529,8 @@ def cmd_sweep(args: argparse.Namespace) -> int:
     if result.at_cap:
         print()
         print("At the claim cap (not picked: the next claim would only "
-              "block them; a person decides):")
+              "block them; a person decides: `journal stop`, then `journal "
+              "resume`, allows one more drive):")
         for s in result.at_cap:
             print(f"  - {s.id}  [{s.state.value}]  {s.title}  "
                   f"({s.sessions}/{s.max_sessions} claims)")
@@ -1062,8 +1063,7 @@ def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
             f"blocked at the claim cap: {status.sessions} drives claimed it "
             f"and none finished it (max_sessions={status.max_sessions}). "
             f"Read progress.md for what keeps stopping it. To allow one more "
-            f"drive: `journal release`, `journal stop`, then `journal resume`. "
-            f"To close it: `journal abort`"
+            f"drive: `journal release`. To close it: `journal abort`"
         )
         status.updated_at = _utcnow_iso()
         _write_status_atomic(paths, status)
@@ -1291,6 +1291,11 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     # relocates the task dir out of active/).
     origin_line = _origin_thread_line(paths.task_dir(status.id))
 
+    one_more = (status.state is State.BLOCKED
+                and new_state is State.IN_PROGRESS and at_claim_cap(status))
+    if one_more:
+        # A person put it back: with no claim left no drive could take it.
+        status.max_sessions = status.sessions + 1
     if status.stop_asked and new_state is State.IN_PROGRESS:
         new_state = State.PAUSED
     elif (new_state is State.IN_PROGRESS and os.environ.get(DRIVE_UNIT_ENV)
@@ -1337,6 +1342,8 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
               f"`tigerharness journal resume {status.id}` starts it again.")
     else:
         print(f"Released {status.id} (state={new_state.value}, detached)")
+    if one_more:
+        print("It had used up its claims, so it gets one more.")
     if origin_line:
         print(origin_line)
     return 0
