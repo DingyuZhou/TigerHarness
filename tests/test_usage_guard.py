@@ -56,6 +56,14 @@ def paths(team: Path) -> JournalPaths:
     return JournalPaths(root=team / "journal").ensure()
 
 
+@pytest.fixture(autouse=True)
+def dm(monkeypatch: pytest.MonkeyPatch) -> Slack:
+    """The Operator's DM, which a team without a log channel uses."""
+    dm = Slack()
+    monkeypatch.setattr(drive_feed, "_dm_notifier", lambda: dm)
+    return dm
+
+
 @pytest.fixture
 def slack(monkeypatch: pytest.MonkeyPatch) -> Slack:
     """The team has a log channel, and this is it."""
@@ -159,8 +167,9 @@ def test_the_real_runner(tmp_path: Path) -> None:
                  tmp_path, "", 0.1)
 
 
-#: Kept before ``sandbox_usage`` replaces it.
+#: Kept before the fixtures replace them.
 REAL_RUN = ug._run_claude
+REAL_DM = drive_feed._dm_notifier
 
 
 def test_a_reading_is_reused_for_a_few_minutes(plan) -> None:
@@ -407,6 +416,12 @@ def _pause(paths: JournalPaths) -> dict:
     return json.loads((paths.root / ug.PAUSE_FILE).read_text())
 
 
+def _over(paths: JournalPaths) -> bool:
+    """Whether a pause is over, and the team knows."""
+    pause = _pause(paths)
+    return not pause["paused"] and pause["told"] is None
+
+
 class TestThePause:
     def test_a_pause_from_start_to_end(self, team, paths, plan, slack) -> None:
         _seed(paths, "t1")
@@ -422,14 +437,15 @@ class TestThePause:
             f"Work goes on by itself once the plan is below that.")
         for minutes in (20, 30, 40):  # a check every ten: renewed, not retold
             _report(team, NOW + 60 * minutes)
-            assert _pause(paths)["until"] == NOW + 60 * minutes + 1800
+            assert _pause(paths)["until"] == min(
+                NOW + 60 * minutes + 3 * 3600, NOW + 7200)
         plan(3, resets_at=NOW + 25200)
         _report(team, NOW + 7200)
         assert ug.asked_to_stop(paths, NOW + 7200) == ""
         assert slack.texts == [slack.texts[0], (
             "Shohoku's work goes on: the Claude plan is at 3% of its 5-hour "
             "limit and 20% of its weekly limit.")]
-        assert not (paths.root / ug.PAUSE_FILE).exists()
+        assert _over(paths)
         _report(team, NOW + 7800)
         assert len(slack.texts) == 2
 
@@ -450,11 +466,24 @@ class TestThePause:
         _report(team, NOW)
         assert _pause(paths)["until"] == NOW + 120
 
+    def test_when_it_ended_is_kept(self, team, paths, plan) -> None:
+        """A drive it stopped may let go of its task a little later."""
+        _seed(paths, "t1")
+        plan(91)
+        _report(team, NOW)
+        ug.write_line(95)
+        _report(team, NOW + 600)
+        assert _over(paths) and _pause(paths)["until"] == NOW + 600
+        assert ug.paused_lately(paths, NOW + 600 + 3599)
+        assert not ug.paused_lately(paths, NOW + 600 + 3600)
+        _report(team, NOW + 1200)
+        assert _pause(paths)["until"] == NOW + 600
+
     def test_a_limit_that_tells_no_reset(self, team, paths, plan) -> None:
         _seed(paths, "t1")
         plan(91, resets_at=None)
         _report(team, NOW)
-        assert _pause(paths)["until"] == NOW + 1800
+        assert _pause(paths)["until"] == NOW + 3 * 3600
         assert "resets" not in _pause(paths)["why"]
 
     def test_a_left_over_pause_holds_nobody_for_good(
@@ -464,8 +493,9 @@ class TestThePause:
         _seed(paths, "t1")
         plan(91, resets_at=NOW + 999_999)
         _report(team, NOW)
-        assert ug.asked_to_stop(paths, NOW + 1799)
-        assert ug.asked_to_stop(paths, NOW + 1800) == ""
+        for hours in (0, 1, 2):  # an --interval of an hour is heard throughout
+            assert ug.asked_to_stop(paths, NOW + 3600 * hours)
+        assert ug.asked_to_stop(paths, NOW + 3 * 3600) == ""
 
     def test_an_idle_team_says_nothing(self, team, paths, plan, slack) -> None:
         plan(91)
@@ -502,18 +532,102 @@ class TestThePause:
         _report(team, NOW)
         slack.posts.clear()
         (paths.root / ug.PAUSE_FILE).write_text(
-            json.dumps({**_pause(paths), "told": False}))
+            json.dumps({**_pause(paths), "told": None}))
         _report(team, NOW, {"SERVICE_RESULT": "success", dt.INSIDE_ENV: UNIT})
         assert slack.texts == []
 
-    def test_a_team_without_a_log_channel(self, team, paths, plan) -> None:
+    def test_a_team_without_a_log_channel_is_told_in_the_dm(
+        self, team, paths, plan, dm,
+    ) -> None:
+        _seed(paths, "t1")
+        for now in (NOW, NOW + 600):
+            plan(91)
+            _report(team, now)
+        assert len(dm.texts) == 1 and "pauses its work" in dm.texts[0]
+        plan(5)
+        _report(team, NOW + 1200)
+        assert len(dm.texts) == 2 and "goes on" in dm.texts[1]
+
+    def test_the_dm_is_the_operators(self, team, monkeypatch) -> None:
+        monkeypatch.chdir(team)  # where systemd runs the report
+        assert REAL_DM() is None
+        (team / "configs" / ".env").write_text(
+            "SLACK_BOT_TOKEN=xoxb-1\nSLACK_CEO_USER_ID=U0OP\n")
+        assert REAL_DM()._creds.target_user_id == "U0OP"
+
+    def test_a_team_without_slack(self, team, paths, plan, monkeypatch) -> None:
+        monkeypatch.setattr(drive_feed, "_dm_notifier", lambda: None)
         _seed(paths, "t1")
         plan(91)
         _report(team, NOW)
         assert ug.asked_to_stop(paths, NOW)
         plan(5)
         _report(team, NOW + 600)
-        assert not (paths.root / ug.PAUSE_FILE).exists()
+        assert _over(paths)
+
+    def test_a_log_channel_spares_the_dm(
+        self, team, paths, plan, slack, dm,
+    ) -> None:
+        _seed(paths, "t1")
+        plan(91)
+        _report(team, NOW)
+        assert slack.texts and not dm.texts
+
+    def test_a_pause_that_comes_to_last_longer_is_told_again(
+        self, team, paths, plan, slack,
+    ) -> None:
+        """(attack 1) The 5-hour limit's line must not stand for days once
+        the weekly limit is what work waits for."""
+        _seed(paths, "t1")
+
+        def limits(five_hour, weekly, jitter=0.0):
+            plan.fake.out = _rate(
+                five_hour={"utilization": five_hour,
+                           "resets_at": _iso(NOW + 3600 + jitter)},
+                seven_day={"utilization": weekly,
+                           "resets_at": _iso(NOW + 3 * 86400 + jitter)})
+
+        limits(86, 84)
+        _report(team, NOW)
+        limits(88, 84, jitter=0.7)  # the same reset
+        _report(team, NOW + 600)
+        assert len(slack.texts) == 1
+        limits(88, 85)
+        _report(team, NOW + 1200)
+        assert len(slack.texts) == 2
+        assert (f"88% of its 5-hour limit (resets {_when(NOW + 3600)}) and 85% "
+                f"of its weekly limit (resets {_when(NOW + 3 * 86400)})"
+                ) in slack.texts[1]
+        for hours in range(2, 48, 3):
+            limits(1, 86)
+            _report(team, NOW + hours * 3600)
+        assert len(slack.texts) == 2
+        plan(1, 1)
+        _report(team, NOW + 3 * 86400)
+        assert len(slack.texts) == 3 and "goes on" in slack.texts[2]
+
+    def test_a_pause_after_a_stopped_timer_is_told(
+        self, team, paths, plan, slack,
+    ) -> None:
+        """(attack 1) The timer stopped during a pause and came back, a
+        week later, in another."""
+        _seed(paths, "t1")
+        for days in (0, 7):
+            plan(91, resets_at=NOW + days * 86400 + 3600)
+            _report(team, NOW + days * 86400)
+        assert [("pauses" in text) for text in slack.texts] == [True, True]
+
+    def test_a_broken_drive_limit_stops_no_pause(
+        self, team, paths, plan,
+    ) -> None:
+        """(attack 1) Nothing else is due, so the gate skips quietly: the
+        running drive must hear of the pause all the same."""
+        plan(95)
+        with drive_slots.take(team, UNIT):
+            drive_slots.limit_file().parent.mkdir(parents=True)
+            drive_slots.limit_file().write_text("{oops")
+            _report(team, NOW)
+        assert ug.asked_to_stop(paths, NOW)
 
     def test_a_line_slack_did_not_take_is_tried_again(
         self, team, paths, plan, slack,
@@ -544,7 +658,7 @@ class TestThePause:
         slack.down = False
         plan(5)
         _report(team, NOW + 600)
-        assert slack.texts == [] and not (paths.root / ug.PAUSE_FILE).exists()
+        assert slack.texts == [] and _over(paths)
 
     def test_a_pause_back_before_its_end_was_told(
         self, team, paths, plan, slack,
@@ -602,9 +716,13 @@ class TestThePause:
         _line("[]")  # the gate says so, loudly
         _report(team, NOW + 600)
         assert "the usage guard could not run: LineError" in caplog.text
-        assert ug.asked_to_stop(paths, NOW + 1800) == ""  # and it lapses
+        assert ug.asked_to_stop(paths, NOW + 3 * 3600) == ""  # and it lapses
 
-    @pytest.mark.parametrize("body", ["", "{", "[]", "{}", "5"])
+    @pytest.mark.parametrize("body", [
+        "", "{", "[]", "{}", "5", '{"paused": true, "why": "x"}',
+        '{"paused": true, "why": "x", "until": "x", "ends": 0, "told": null}',
+        '{"paused": true, "why": "x", "until": 1, "ends": 0, "told": []}',
+    ])
     def test_a_damaged_pause_file(self, team, paths, plan, slack, body) -> None:
         _seed(paths, "t1")
         (paths.root / ug.PAUSE_FILE).write_text(body)
@@ -628,8 +746,9 @@ class TestADrive:
         _seed(paths, "t1")
 
         def pause(for_s: float = 60) -> None:
-            (paths.root / ug.PAUSE_FILE).write_text(json.dumps({
-                "why": "the plan is used up", "until": time.time() + for_s}))
+            ug._save_pause(paths, ug.Pause(
+                paused=True, why="the plan is used up",
+                until=time.time() + for_s))
         return pause
 
     def _run(self, paths: JournalPaths, *argv: str) -> None:
@@ -663,6 +782,20 @@ class TestADrive:
 
     def _status(self, paths: JournalPaths):
         return read_status(paths.status_json("t1"), "t1")
+
+    def test_a_step_finished_after_the_reset_costs_no_claim(
+        self, paths, drive,
+    ) -> None:
+        """(attack 1) Told to stop ten minutes before the reset, it lets go
+        a little after it."""
+        self._run(paths, "claim", "t1")
+        drive(for_s=-3590)
+        self._run(paths, "release", "t1")
+        assert self._status(paths).max_sessions == 6
+        drive(for_s=-3600)
+        self._run(paths, "claim", "t1")
+        self._run(paths, "release", "t1")
+        assert self._status(paths).max_sessions == 6
 
     def test_its_task_waits_for_the_plan_and_not_for_a_person(
         self, team, paths, drive, plan,
@@ -723,8 +856,16 @@ def test_status_after_a_failure(plan) -> None:
     lines = ug.status_lines(ug.read(NOW + 7200), NOW + 7260)
     assert lines[0] == ("plan usage:   cannot be read: claude could not run "
                         "(gone) (tried 1 min ago)")
-    assert lines[1].startswith("last reading: 5-hour 10% (")
+    assert lines[1].startswith("last reading: 5-hour 10% (resets ")
     assert lines[1].endswith(", read 2 h ago")
+
+
+def test_status_when_a_limit_has_reset_since(plan) -> None:
+    """(attack 1) "resets Fri 00:10" would read as a Friday to come."""
+    plan(95, 52, resets_at=NOW + 600)
+    assert ug.status_lines(ug.read(NOW), NOW + 600)[0] == (
+        "plan usage:   5-hour has reset since, weekly has reset since, read "
+        "10 min ago")
 
 
 def test_status_with_a_line_that_cannot_be_used() -> None:

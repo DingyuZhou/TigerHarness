@@ -74,9 +74,16 @@ LIMITS = (("five_hour", "5-hour"), ("seven_day", "weekly"))
 #: Under the journal root while the team's drives are paused. The stop
 #: check reads ``until`` and ``why``.
 PAUSE_FILE = ".usage-pause.json"
-#: How long the pause file counts. Each check renews it, so one left by a
-#: timer somebody stopped cannot hold a drive for good.
-PAUSE_FOR_S = 1800.0
+#: How long the pause file counts. Each check renews it (every ten minutes,
+#: unless ``--interval`` says otherwise), so one left by a timer somebody
+#: stopped cannot hold a drive for good.
+PAUSE_FOR_S = 3 * 3600.0
+#: How long after a pause a drive may still let go of its task because of
+#: it: the step it had to finish first.
+LATELY_S = 3600.0
+#: Reset times closer than this are the same one: Claude Code's vary by a
+#: second.
+SAME_S = 300.0
 
 
 # ---------------------------------------------------------------- the line
@@ -167,6 +174,11 @@ class Limit:
 
     def used(self) -> str:
         return f"{self.percent:g}% of its {self.name} limit"
+
+    def shown(self, now: float) -> str:
+        if self.resets_at is not None and self.resets_at <= now:
+            return f"{self.name} has reset since"
+        return f"{self.name} {self.percent:g}%{self.resets()}"
 
     def resets(self) -> str:
         if self.resets_at is None:
@@ -321,66 +333,90 @@ def why_paused(now: float | None = None) -> str:
     return _why(over, line) if over else ""
 
 
-def _load_pause(paths: "JournalPaths") -> dict[str, Any]:
-    """The team's pause file; empty when there is none to read."""
+@dataclass(frozen=True)
+class Pause:
+    """A team's pause file. *why* is a sentence: why its drives pause, or
+    how the plan stands since they do not. Drives are asked to stop before
+    *until*. *ends* is when the limits behind it reset (0 when not told),
+    and *told* what that was when the team was last told of a pause, None
+    once it has been told that work goes on."""
+
+    paused: bool = False
+    why: str = ""
+    until: float = 0.0
+    ends: float = 0.0
+    told: float | None = None
+
+
+def _load_pause(paths: "JournalPaths") -> Pause:
+    """The team's pause file; no pause when there is none to read."""
     try:
         data = json.loads((paths.root / PAUSE_FILE).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
+        told = data["told"]
+        return Pause(bool(data["paused"]), str(data["why"]),
+                     float(data["until"]), float(data["ends"]),
+                     None if told is None else float(told))
+    except (OSError, ValueError, KeyError, TypeError):
+        return Pause()
+
+
+def _save_pause(paths: "JournalPaths", pause: Pause) -> None:
+    _write(paths.root / PAUSE_FILE, asdict(pause))
 
 
 def asked_to_stop(paths: "JournalPaths", now: float | None = None) -> str:
     """Why the team's running drives should stop, or "" when they need
     not."""
-    now = time.time() if now is None else now
     pause = _load_pause(paths)
-    try:
-        return str(pause["why"]) if now < pause["until"] else ""
-    except (KeyError, TypeError):
-        return ""
+    return pause.why if (time.time() if now is None else now) < pause.until else ""
+
+
+def paused_lately(paths: "JournalPaths", now: float | None = None) -> bool:
+    """Whether a drive that lets go of its task now may have been asked to:
+    the pause can end while it finishes its step."""
+    now = time.time() if now is None else now
+    return now - LATELY_S < _load_pause(paths).until
 
 
 def _has_work(team_dir: Path, paths: "JournalPaths") -> bool:
     """Whether a pause would hold anything back: a drive of the team runs,
-    or one would start."""
+    or one would start. Yes when that cannot be told."""
     from .journal import board
     from .journal.sweep import sweep
 
-    return (any(h.team == str(team_dir) for h in drive_slots.peek().held)
-            or bool(sweep(paths, read_only=True).actionable(
-                board.read_parallel(paths)[0])))
+    try:
+        return (any(h.team == str(team_dir) for h in drive_slots.peek().held)
+                or bool(sweep(paths, read_only=True).actionable(
+                    board.read_parallel(paths)[0])))
+    except (drive_slots.SlotError, board.BoardError):
+        return True
 
 
 def after_check(team_dir: Path, now: float) -> None:
     """After each check of *team_dir*'s drive timer: pause its running
-    drives, or let them be, by what the plan usage is now.
-
-    The pause file also remembers what the team's log channel was last
-    told (``told``: that work is paused), for :func:`tell`."""
+    drives, or let them be, by what the plan usage is now."""
     from .journal.paths import JournalPaths
 
     paths = JournalPaths(root=team_dir / "journal")
-    path = paths.root / PAUSE_FILE
     before = _load_pause(paths)
-    if not before and not _has_work(team_dir, paths):
+    if not (before.paused or before.told is not None
+            or _has_work(team_dir, paths)):
         return
     line = read_line()[0]
     reading = read(now)
     over = reading.over(line, now)
-    told = bool(before.get("told"))
     if over:
-        # No longer than until the limit resets: then drives may go on,
-        # whether or not a check has run.
-        ends = max(math.inf if w.resets_at is None else w.resets_at for w in over)
-        _write(path, {"paused": True, "told": told, "why": _why(over, line),
-                      "until": min(now + PAUSE_FOR_S, ends)})
-    elif told:
-        _write(path, {"paused": False, "told": True, "why": "",
-                      "until": 0, "now": _standing(reading, now)})
-    else:
-        path.unlink(missing_ok=True)
-    if bool(over) != bool(before.get("paused")):
+        resets = [w.resets_at for w in over]
+        ends = 0.0 if None in resets else max(resets)  # type: ignore[type-var]
+        # Drives may go on when the limit resets, before any check.
+        _save_pause(paths, Pause(
+            paused=True, why=_why(over, line), ends=ends, told=before.told,
+            until=min(now + PAUSE_FOR_S, ends or math.inf)))
+    elif before.paused or before.told is not None:
+        _save_pause(paths, replace(before, paused=False,
+                                   why=_standing(reading, now),
+                                   until=min(before.until, now)))
+    if bool(over) != before.paused:
         log.info("usage guard: %s %s", team_dir.name,
                  "paused" if over else "goes on")
 
@@ -396,25 +432,19 @@ def _standing(reading: Reading, now: float) -> str:
 
 
 def tell(paths: "JournalPaths", team: str, post: Callable[[str], bool]) -> None:
-    """Tell the team's log channel, once, that work pauses, and once that
-    it goes on. *post* says whether the message went out; one that did not
-    is tried again at the next check."""
+    """Tell the team that work pauses, and then that it goes on: once each,
+    and again when a pause comes to last longer than it was told (the
+    weekly limit is used up too, say). *post* says whether a message went
+    out; one that did not is tried again at the next check."""
     pause = _load_pause(paths)
-    paused = bool(pause.get("paused"))
-    if paused == bool(pause.get("told")):
-        return
-    if paused:
-        text = (f"{team} pauses its work: {pause['why']}. No new drive starts, "
+    if pause.paused and (pause.told is None or pause.ends > pause.told + SAME_S):
+        if post(f"{team} pauses its work: {pause.why}. No new drive starts, "
                 f"and a running one stops after the step it is on. Work goes "
-                f"on by itself once the plan is below that.")
-    else:
-        text = f"{team}'s work goes on: {pause['now']}."
-    if not post(text):
-        return
-    if paused:
-        _write(paths.root / PAUSE_FILE, {**pause, "told": True})
-    else:
-        (paths.root / PAUSE_FILE).unlink(missing_ok=True)
+                f"on by itself once the plan is below that."):
+            _save_pause(paths, replace(pause, told=pause.ends))
+    elif not pause.paused and pause.told is not None:
+        if post(f"{team}'s work goes on: {pause.why}."):
+            _save_pause(paths, replace(pause, told=None))
 
 
 # ---------------------------------------------------------------- status
@@ -440,8 +470,8 @@ def status_lines(reading: Reading, now: float | None = None) -> list[str]:
     if reading.limits:
         shown = {w.name: w for w in reading.limits}
         says = ", ".join(
-            f"{name} {shown[name].percent:g}%{shown[name].resets()}"
-            if name in shown else f"{name} not told" for _, name in LIMITS)
+            shown[name].shown(now) if name in shown else f"{name} not told"
+            for _, name in LIMITS)
         lines.append(f"{'last reading: ' if reading.error else 'plan usage:   '}"
                      f"{says}, read {_ago(now - reading.read_at)}")
     elif not reading.error:

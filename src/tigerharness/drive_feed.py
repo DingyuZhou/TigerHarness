@@ -24,7 +24,8 @@ which holds the Slack thread and, once ``claude`` has ended, its summary.
 **On or off.** The feed is on for a team whose ``configs/.env`` sets
 ``SLACK_NOTIFY_CHANNEL`` (and the bot token). With no log channel nothing
 is posted anywhere: updates every ten minutes do not belong in the
-Operator's DM, which gets each task's outcome and each failure anyway.
+Operator's DM, which gets each task's outcome and each failure anyway. Only
+the lines about a pause go there instead.
 
 **It never fails or slows a drive.** No function the drive timer calls
 here raises into it, and only threads of the feed's own talk to Slack, so
@@ -151,6 +152,20 @@ def _post(slack: "SlackNotifier", text: str,
     except Exception as exc:
         log.warning("drive feed: a post failed: %r", exc)
         return None
+
+
+def _post_pause(slack: "SlackNotifier | None", text: str) -> bool:
+    """Post a line about a pause, and say whether it went out. A team with
+    no log channel gets it as a DM: its work may stand still for days."""
+    slack = slack or _dm_notifier()
+    return (slack is not None
+            and _post(slack, _safe(text, PAUSE_MAX)) is not None)
+
+
+def _dm_notifier() -> "SlackNotifier | None":
+    from .slack_bridge.notify import SlackNotifier
+
+    return SlackNotifier.try_load()
 
 
 def _thread(target: Callable[..., None], *args: object) -> threading.Thread:
@@ -368,14 +383,14 @@ def _unit_ended(team_dir: Path, task: str | None, env: Mapping[str, str],
 
     try:
         slack = _notifier(team_dir)
+        paths = JournalPaths(root=team_dir / "journal")
+        if task is None:
+            usage_guard.tell(paths, team_dir.name,
+                             lambda text: _post_pause(slack, text))
         if slack is None:
             return
-        paths = JournalPaths(root=team_dir / "journal")
         if task is not None:
             _drive_ended(team_dir, paths, slack, task, env, now)
-        else:
-            usage_guard.tell(paths, team_dir.name, lambda text: _post(
-                slack, _safe(text, PAUSE_MAX)) is not None)
         _check_board(team_dir, paths, slack)
     except Exception as exc:
         log.warning("drive feed: after %s: %r", task or "the check", exc)

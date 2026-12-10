@@ -1118,6 +1118,8 @@ configs/.env
 /journal/.board-watch/
 # The drive feed's record of the running drives' Slack threads.
 /journal/.drive-feed/
+# Whether the team's drives pause because the Claude plan is nearly used up.
+/journal/.usage-pause.json
 # This machine's Claude Code settings: init writes the absolute path of the
 # default persona's notebook there (autoMemoryDirectory), and Claude Code
 # saves permission answers there. The notebooks themselves

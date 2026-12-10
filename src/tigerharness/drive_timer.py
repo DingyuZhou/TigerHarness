@@ -1639,8 +1639,8 @@ def _report_failure(
     code, exit_status = env.get(EXIT_CODE_ENV, ""), env.get(EXIT_STATUS_ENV, "")
     if kind in QUIET_RESULTS:
         result.messages.append(
-            "no drive: nothing was due, or every drive slot was in use"
-            if kind == "exec-condition"
+            "no drive: nothing was due, every drive slot was in use, or the "
+            "Claude plan is nearly used up" if kind == "exec-condition"
             else "no drive: another drive took the last drive slot"
             if exit_status == str(NO_SLOT_EXIT)
             else "drive ended: success")

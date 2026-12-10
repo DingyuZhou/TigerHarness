@@ -427,7 +427,7 @@ tigerharness drive-timer usage 90   # pause at 90% (1 to 100), for every team
 The line is one file, `~/.config/tigerharness/usage-line.json`
 (`{"pause_at_percent": N}`), which `usage N` writes; with no file it is 85.
 A new line takes effect at the next check. At 100, drives pause only when
-the plan is used up. A file that is there but holds anything else is not
+the plan is all but used up (Claude Code rounds up). A file that is there but holds anything else is not
 read as 85: the gate exits 255, no drive starts, and the Operator gets a
 `gate:usage` note naming the file.
 
@@ -448,8 +448,9 @@ read as 85: the gate exits 255, no drive starts, and the Operator gets a
   any check after the pause starts it again. The claim it was cut short in
   does not count against its `max_sessions`.
 - *The log channel* gets one line when work pauses and one when it goes on
-  ([The status feed](#the-status-feed)). A team with nothing to do says
-  nothing.
+  ([The status feed](#the-status-feed)), and another should the pause come
+  to last longer (the weekly limit is reached too). A team with no log
+  channel gets them as a DM. A team with nothing to do says nothing.
 
 A session a person opened (the agent app, Remote Control, a `claude -p`
 typed by hand) never pauses, even when it works a task.
@@ -468,7 +469,7 @@ reset, so that a dropped network does not start every drive at 95%. After
 that, drives start. `drive-timer status` shows the last reading, or why
 there is none.
 
-**A pause cannot get stuck.** The pause file holds for half an hour, or
+**A pause cannot get stuck.** The pause file holds for three hours, or
 until the limit resets if that is sooner, and each check renews it: if the
 timer is stopped meanwhile, it lapses by itself. A team without the stop
 check (no `init --refresh` since it came) still starts no drive at the
@@ -555,7 +556,8 @@ outcome, each failed drive) are not part of the feed and do not change.
 the channel's id, and invite the bot to the channel
 ([notify.md](notify.md#configure)). The next drive posts there; no unit
 changes. Delete or comment out the line to turn it off. A team without the
-line gets no feed at all, in the DM or anywhere. `drive-timer status` says
+line gets no feed at all, in the DM or anywhere, but for the lines about a
+pause, which then come as a DM. `drive-timer status` says
 whether it is on.
 
 **How it works.** `drive-timer run`, which waits for `claude`, posts the

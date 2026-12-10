@@ -1280,7 +1280,8 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
 
     if status.stop_asked and new_state is State.IN_PROGRESS:
         new_state = State.PAUSED
-    elif new_state is State.IN_PROGRESS and _usage_pause(paths):
+    elif (new_state is State.IN_PROGRESS and os.environ.get(DRIVE_UNIT_ENV)
+            and usage_guard.paused_lately(paths)):
         # Cut short, so this claim does not count against the cap: a few
         # pauses must not block a task that nothing is wrong with.
         status.max_sessions += 1
@@ -2095,12 +2096,13 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Read-only check for the drive timer: would a drive claim a "
             "task now? Exit 0 yes; 10 no, or work is due but every drive "
-            "slot on this computer is in use (the only code the drive unit "
+            "slot on this computer is in use or the Claude plan is nearly "
+            "used up (the only code the drive unit "
             "treats as a quiet skip); 255 something needs a person: the "
             "journal or a task entry cannot be read, work waits but a "
             "session here would bill the API (or that could not be "
-            "checked), the drive limit or board setting file cannot be "
-            "used, or pending work waits for a busy task unwritten for 6 "
+            "checked), the drive limit, usage line or board setting file "
+            "cannot be used, or pending work waits for a busy task unwritten for 6 "
             "hours. Any other code is an error."
         ),
         description=(
@@ -2112,13 +2114,14 @@ def build_parser() -> argparse.ArgumentParser:
             "task at its claim cap never counts. Exit codes: 0 work is due; 10 "
             "nothing is due, or work is due but every drive slot on this "
             "computer is in use (`tigerharness drive-timer limit` shows "
-            "them); 255 the journal cannot be read; a task entry "
+            "them), or the Claude plan is nearly used up (`tigerharness "
+            "drive-timer usage` shows how far); 255 the journal cannot be read; a task entry "
             "cannot be read or is invalid (bad JSON, or an id that is not "
             "its folder's name); there is work but a session here would "
             "bill the API (an API key, apiKeyHelper, a cloud-provider "
             "switch, or a Console key in .claude.json) or a settings file "
-            "could not be checked; the drive limit file, the drive slots or "
-            "journal/board.json cannot be used; or pending work waits for a busy "
+            "could not be checked; the drive limit file, the drive slots, "
+            "the usage line or journal/board.json cannot be used; or pending work waits for a busy "
             "task that has not been written for 6 hours (release it if its "
             "session is gone). The drive unit skips quietly only on 10; "
             "every other non-zero code fails the unit and DMs the "
