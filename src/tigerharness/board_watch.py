@@ -324,6 +324,9 @@ def _rearm_lines(script: Path, team: Path, lead: str = "Keep") -> list[str]:
         f"{lead} watching: start this as a background command (in Claude "
         f"Code, Bash with run_in_background):",
         f"   {rearm_command(script, team)}",
+        "If it ends within a minute or so saying \"already watching\", a "
+        "watch was running already (Claude Code starts one after a "
+        "compaction): all is well, so leave it at that.",
     ]
 
 
@@ -378,6 +381,15 @@ def still_watching(team: Path, script: Path) -> str:
         f"its time limit.",
         *_rearm_lines(script, team),
     ])
+
+
+def already_watching(team: Path) -> str:
+    """What a second watch of one session says as it ends."""
+    return (f"{NOT_AN_ERROR} This session is already watching the board of "
+            f"team {team.name}: its first watch still runs, so this second "
+            f"one ended. Nothing to do: start another only when a new "
+            f"board update asks you to, and don't report this to the "
+            f"Operator.")
 
 
 def gave_up(team: Path, script: Path, why: str) -> str:
@@ -542,9 +554,7 @@ def watch(
                                 sleep(LOCK_RETRY_S)
                                 continue
                             with contextlib.suppress(OSError):
-                                _deliver(out, f"Board watch for team "
-                                              f"{team.name}: this session is "
-                                              f"already watching the board.")
+                                _deliver(out, already_watching(team))
                             return 0
                         need_lock = False
                     items = claim_new(

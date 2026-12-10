@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import io
 import json
+import subprocess
+import sys
 import urllib.error
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -112,6 +114,53 @@ def test_cli_file_no_creds(monkeypatch, capsys):
     monkeypatch.delenv("TIGERHARNESS_SLACK_ENV", raising=False)
     ret = main(["file", "--file", "/tmp/nonexistent.png"])
     assert ret == 2
+
+
+class TestCliSaysItSent:
+    """A send says so on stdout: one short line, and only when Slack took
+    the message. A pipe shows no exit code, so silence read as success."""
+
+    SENDS = [["text", "hello"], ["file", "--file", "x.png"]]
+
+    @pytest.fixture
+    def slack(self, monkeypatch):
+        fake = MagicMock()
+        monkeypatch.setattr(SlackNotifier, "try_load", lambda: fake)
+        return fake
+
+    @pytest.mark.parametrize("argv", SENDS)
+    def test_sent(self, slack, argv, capsys):
+        slack.dm_text.return_value = slack.dm_file.return_value = True
+        assert main(argv) == 0
+        assert capsys.readouterr().out == "Sent to Slack.\n"
+
+    @pytest.mark.parametrize("argv", SENDS)
+    def test_refused(self, slack, argv, capsys):
+        slack.dm_text.return_value = slack.dm_file.return_value = False
+        assert main(argv) == 1
+        assert capsys.readouterr().out == ""
+
+    def test_a_stdout_that_cannot_take_the_line(self, slack, monkeypatch):
+        slack.dm_text.return_value = True
+        full = MagicMock()
+        full.write.side_effect = BrokenPipeError
+        monkeypatch.setattr("sys.stdout", full)
+        assert main(["text", "hello"]) == 0
+
+    @pytest.mark.skipif(not Path("/dev/full").exists(), reason="Linux only")
+    def test_a_full_disk_does_not_read_as_not_sent(self):
+        """In a real process: Python flushes stdout again as it exits, and
+        exits 120 when that fails. A caller would send the message twice."""
+        code = ("import sys\n"
+                "from tigerharness.slack_bridge import notify\n"
+                "class Slack:\n"
+                "    def dm_text(self, *a, **k): return True\n"
+                "notify.SlackNotifier.try_load = lambda: Slack()\n"
+                "sys.exit(notify.main(['text', 'hello']))\n")
+        with open("/dev/full", "w") as full:
+            done = subprocess.run([sys.executable, "-c", code], stdout=full,
+                                  stderr=subprocess.PIPE, timeout=60)
+        assert (done.returncode, done.stderr) == (0, b"")
 
 
 # ---------------------------------------------------------------------------

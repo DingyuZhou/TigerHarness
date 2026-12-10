@@ -119,8 +119,8 @@ that claimed it runs and crashed once it is gone
 
 Journal root resolution priority:
 
-1. `--journal-dir <dir>`, between `journal` and the verb
-   (`tigerharness journal --journal-dir <dir> list`)
+1. `--journal-dir <dir>`, before or after the verb
+   (`tigerharness journal list --journal-dir <dir>`)
 2. `TIGERHARNESS_JOURNAL_DIR` (env override)
 3. `<cwd>/journal/` if cwd has `configs/personas.yaml`
    (the convention scaffolded by `tigerharness init`)
@@ -394,7 +394,8 @@ session.
   only what finishes after it. A task closed with `journal abort` is not
   reported, nor is one that paused: a person asked for that.
 - One watch runs per session. A second one for the same session (after
-  `/compact`, say) waits two polls for the first, then exits. A watch
+  `/compact`, say) waits two polls for the first, then says the session
+  is "already watching" and exits: nothing to do. A watch
   ends when its session ends, so a session that crashed leaves no watch
   behind to take the next report, and a session resumed right after the
   crash takes the watch over at the old watch's next poll.

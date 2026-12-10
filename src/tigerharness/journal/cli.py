@@ -2422,6 +2422,14 @@ def build_parser() -> argparse.ArgumentParser:
                     metavar="N", help="the new setting")
     pa.set_defaults(func=cmd_parallel)
 
+    for verb in sub.choices.values():
+        # SUPPRESS: a verb's own default would overwrite the value given
+        # before the verb.
+        verb.add_argument(
+            "--journal-dir", default=argparse.SUPPRESS,
+            help="Override the journal root. Works before the verb too.",
+        )
+
     return p
 
 

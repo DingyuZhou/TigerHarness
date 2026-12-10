@@ -371,7 +371,7 @@ cd ~/teams/tigers
 tigerharness notify text "Hello from the team"; echo "exit $?"
 ```
 
-**Good:** the message arrives, and it prints `exit 0`.
+**Good:** the message arrives, and it prints `Sent to Slack.` and `exit 0`.
 
 **If not:** `exit 1` means Slack refused it, and the line above says why (a
 typo in the token, most often). `exit 2` means it found no token or ID: are
