@@ -56,6 +56,7 @@ src/tigerharness/
     drive_timer.py           Journal drive timer: systemd units gated by `journal due`
     billing.py               Finds what would make a Claude Code session bill the API
     hard_limits.py           The PreToolUse guard init copies into each team (standard library only)
+    board_watch.py           The SessionStart board watch init copies into each team (standard library only)
     ask.py                   `tigerharness ask`: one prompt to codex exec or claude -p
     vendors.py               Model vendors (ADR 0011): vendor -> backend/CLI map and
                              per-persona vendor resolution from configs/personas.yaml
@@ -95,6 +96,7 @@ tests/
     test_drive_timer*.py     Drive timer tests
     test_remote_control*.py  Remote Control unit tests
     test_hard_limits.py      The hard-limits guard (and its shipped hash)
+    test_board_watch.py      The board watch (and its shipped hash)
     test_vendors.py          Vendor / policy resolution tests
     test_init.py             Scaffolder tests
     test_skill_hash_guard.py Bundled-skill manifest guard
@@ -135,7 +137,7 @@ to `_PRIOR_SKILL_HASHES` once it has shipped).
 `examples/tigers/` is not hand-edited: it is the literal output of the
 scaffolder, so a reader sees exactly what `tigerharness init` writes.
 Regenerate it whenever a scaffold template, `.gitignore` template, the
-hard-limits guard or a bundled skill changes:
+hard-limits guard, the board watch or a bundled skill changes:
 
 ```bash
 tmp=$(mktemp -d)
@@ -199,7 +201,7 @@ relative to the team root -- sessions launch there -- so the same
 checked-in team repo works on any machine. Existing teams adopt
 `repos.yaml` automatically the next time `init` adds a persona;
 already-absolute `settings.json` env values are yours to relativize
-by hand (init never rewrites user-owned settings).
+by hand (init leaves the values in user-owned settings as they are).
 
 ## Code style
 
