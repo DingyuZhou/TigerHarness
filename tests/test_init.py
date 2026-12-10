@@ -2162,6 +2162,14 @@ class TestBundledDriveJournalSkill:
         assert "land-compile" not in text
         assert "graph walk" not in text.lower()
 
+    def test_helpers_run_in_the_foreground(self):
+        """A drive that ended its turn to wait for a helper ended its
+        session, which killed the helper and left the task claimed."""
+        text = " ".join(
+            self._bundled("drive-journal").read_text(encoding="utf-8").split())
+        assert "Run helper sessions in the foreground" in text
+        assert "never end your turn to wait for one" in text
+
     def test_retired_workflow_tasks_never_picked(self):
         """The pick order must say retired (old kind=workflow) tasks never
         count, or a drive reading the sweep could stall on one -- and
