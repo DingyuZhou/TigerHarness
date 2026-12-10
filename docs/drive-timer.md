@@ -470,8 +470,8 @@ typed by hand) never pauses, even when it works a task.
 
 **How the usage is read.** Claude Code is asked, with a `get_usage` control
 request on `claude -p`'s input and no prompt, so it costs no tokens; it
-takes about a second. A check asks only when there is work to hold back or a
-pause to end (`drive-timer usage` asks too), and
+takes about a second. A check asks only when there is work to hold back, or
+a pause to end or a line to send (`drive-timer usage` asks too), and
 every team on the computer reuses the answer
 (`~/.local/state/tigerharness/plan-usage.json`) for five minutes. Claude
 Code does not promise the answer's shape, so a reading can fail (a Claude

@@ -469,8 +469,6 @@ def _standing(reading: Reading, now: float) -> str:
     current = reading.current(now)
     if current:
         return "the Claude plan is at " + " and ".join(w.used() for w in current)
-    if reading.error:
-        return f"the Claude plan's usage cannot be read: {reading.error}"
     return "the Claude plan's limit has reset"
 
 
@@ -491,9 +489,11 @@ def tell(paths: "JournalPaths", team: str, post: Callable[[str], bool]) -> None:
         text = (f"{team} pauses its work: {pause.why}. No new drive starts, "
                 f"and a running one stops after the step it is on. Work goes "
                 f"on by itself once the plan is below that.")
-        told = replace(pause, told=pause.ends)
+        told = replace(pause, told=pause.ends, unread_told=False)
     elif pause.told is not None:
-        text = f"{team}'s work goes on: {cannot if pause.unread else pause.why}."
+        # Not "goes on" then: with no login, say, no drive starts at all.
+        text = (f"{team}'s pause is over: {cannot}." if pause.unread
+                else f"{team}'s work goes on: {pause.why}.")
         told = replace(pause, told=None, unread_told=bool(pause.unread))
     elif pause.unread and not pause.unread_told:
         text = f"{team}: {cannot}."

@@ -743,8 +743,8 @@ class TestThePause:
         plan.fail()
         _report(team, NOW + 3600)
         assert slack.texts[1] == (
-            "Shohoku's work goes on: how far the Claude plan is used cannot be "
-            "read, so drives do not pause when it is nearly used up. The "
+            "Shohoku's pause is over: how far the Claude plan is used cannot "
+            "be read, so drives do not pause when it is nearly used up. The "
             "reason: claude could not run (gone).")
 
     def test_it_goes_on_at_the_reset_itself(
@@ -989,7 +989,7 @@ class TestAPlanThatCannotBeRead:
         self._checks(team, 10, 20, 30, 40, 50)
         assert len(slack.texts) == 1 and "pauses its work" in slack.texts[0]
         self._checks(team, 60, 70, 80)
-        assert slack.texts[1:] == [f"Shohoku's work goes on: {WHY}"]
+        assert slack.texts[1:] == [f"Shohoku's pause is over: {WHY}"]
         assert _over(paths)
         plan()
         self._checks(team, 90, 100)
@@ -1004,7 +1004,7 @@ class TestAPlanThatCannotBeRead:
         self._checks(team, 0)
         plan.fail()
         self._checks(team, 10, 20, 30, 40, 50, 60)
-        assert slack.texts[1:] == [f"Shohoku's work goes on: {WHY}"]
+        assert slack.texts[1:] == [f"Shohoku's pause is over: {WHY}"]
         plan()
         self._checks(team, 70, 80)
         assert slack.texts[2:] == [CAN]
@@ -1020,20 +1020,29 @@ class TestAPlanThatCannotBeRead:
         self._checks(team, 0)
         plan.fail()
         self._checks(team, 10, 20, 30, 40, 50, 60, 70)
-        assert slack.texts[1:] == [f"Shohoku's work goes on: {WHY}"]
+        assert slack.texts[1:] == [f"Shohoku's pause is over: {WHY}"]
 
+    @pytest.mark.parametrize("before", [[], [CANNOT]])
     def test_a_pause_that_ends_in_a_short_failure(
-        self, team, paths, plan, slack, work,
+        self, team, paths, plan, slack, work, before,
     ) -> None:
-        """The last good reading still counts: nothing to worry anyone."""
+        """The last good reading still counts: nothing to worry anyone,
+        though the plan could not be read before the pause."""
+        if before:
+            plan.fail()
+            self._checks(team, -40, -30, -20, -10)
+        plan.fake.error = None
         plan.fake.out = _rate(
             five_hour={"utilization": 91, "resets_at": _iso(NOW + 900)},
             seven_day={"utilization": 20, "resets_at": _iso(NOW + 99_999)})
         self._checks(team, 0)
         plan.fail()
         self._checks(team, 20)
-        assert slack.texts[1:] == ["Shohoku's work goes on: the Claude plan is "
-                                   "at 20% of its weekly limit."]
+        plan(20)
+        self._checks(team, 30)
+        assert slack.texts[:-2] == before and "pauses" in slack.texts[-2]
+        assert slack.texts[-1] == ("Shohoku's work goes on: the Claude plan is "
+                                   "at 20% of its weekly limit.")
 
     def test_a_pause_never_told_leaves_a_short_failure_untold(
         self, team, paths, plan, slack, work,
@@ -1057,7 +1066,7 @@ class TestAPlanThatCannotBeRead:
         slack.down = False
         self._checks(team, 50, 60, 70)
         assert "pauses its work" in slack.texts[0]
-        assert slack.texts[1:] == [f"Shohoku's work goes on: {WHY}"]
+        assert slack.texts[1:] == [f"Shohoku's pause is over: {WHY}"]
 
     def test_a_pause_tells_that_it_can_be_read(
         self, team, paths, plan, slack, work,
@@ -1071,7 +1080,7 @@ class TestAPlanThatCannotBeRead:
         self._checks(team, 50, 60, 70, 80, 90, 100, 110)
         assert "pauses its work" in slack.texts[1]
         assert [slack.texts[0], *slack.texts[2:]] == [
-            CANNOT, f"Shohoku's work goes on: {WHY}"]
+            CANNOT, f"Shohoku's pause is over: {WHY}"]
 
     @pytest.mark.parametrize("percent, says", [
         (91, "pauses its work"), (5, "can be read again")])
@@ -1104,7 +1113,7 @@ class TestAPlanThatCannotBeRead:
             plan()
         self._checks(team, 60, 70)
         assert slack.texts[0] == CANNOT and "pauses" in slack.texts[1]
-        assert "work goes on: " in slack.texts[2]
+        assert ("work goes on: " if reads else WHY) in slack.texts[2]
         plan()
         self._checks(team, 80, 90)
         assert slack.texts[3:] == ([] if reads else [CAN])
