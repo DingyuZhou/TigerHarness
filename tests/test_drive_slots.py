@@ -416,6 +416,7 @@ def _contend(home: Path, n: int) -> list[str]:
         for p in procs:
             p.stdin.close()  # type: ignore[union-attr]
             p.wait(timeout=30)
+            p.stdout.close()  # type: ignore[union-attr]
         go.unlink()
 
 
@@ -452,6 +453,8 @@ def test_a_killed_drive_frees_its_slot(sandbox_drive_slots: Path) -> None:
     finally:
         proc.kill()
         proc.wait(timeout=30)
+        proc.stdin.close()  # type: ignore[union-attr]
+        proc.stdout.close()  # type: ignore[union-attr]
     assert ds.peek().held == []  # its record is left, but it does not count
     assert (ds.slot_dir() / "slot-0.json").exists()
     lease = ds.take(TEAM, UNIT)

@@ -222,7 +222,11 @@ wrapper cannot leave a `claude` running without a slot. The wrapper waits
 through SIGTERM, SIGINT and SIGHUP so that it keeps the slot while `claude`
 winds down: systemd signals every process of the unit, `claude` included,
 and a signal from anyone else (a `kill <MainPID>` by hand) is passed on to
-`claude`, so that still stops a drive. `claude` exiting with one of the
+`claude`, so that still stops a drive; the unit's journal records each one
+passed on. Stop a drive with `systemctl --user stop` or `kill <MainPID>`: a
+signal systemd sends to the main process alone (`systemctl --user kill
+--kill-whom=main`, or a `KillMode=mixed` or `process` drop-in) reaches only
+the wrapper, which does not pass systemd's signals on. `claude` exiting with one of the
 wrapper's own codes (75, 254, 126, 127) is reported as 1, so its failure
 never reads as a skip. Taking a slot and looking
 at the slots both happen under `pool.lock` in the same folder, so two drives

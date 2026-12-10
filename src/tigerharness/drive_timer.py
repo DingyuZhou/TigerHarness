@@ -1368,8 +1368,9 @@ def _wait(child: "subprocess.Popen[bytes]", parent: int,
         info = sigwait(_WAKE)
         signo, sender = info.si_signo, info.si_pid  # type: ignore[attr-defined]
         if signo != signal.SIGCHLD and sender != parent:
-            log.info("drive-timer run: passing signal %d from pid %d on to "
-                     "claude", signo, sender)
+            print(f"drive-timer run: passing {signal.Signals(signo).name} "
+                  f"from pid {sender} on to the drive's command",
+                  file=sys.stderr)
             child.send_signal(signo)
     return code
 
@@ -1421,6 +1422,9 @@ def run_drive(
         return NO_SLOT_EXIT
     prctl = _load_prctl()
     with lease:
+        # SIGCHLD ignored by whoever started this process would have the
+        # kernel reap the child unseen: no wake-up, and its exit code lost.
+        chld = signal.signal(signal.SIGCHLD, signal.SIG_DFL)
         # Blocked before the fork, so neither a stop signal nor the child's
         # end can slip in between starting it and waiting for it.
         mask = signal.pthread_sigmask(signal.SIG_BLOCK, _WAKE)
@@ -1442,6 +1446,7 @@ def run_drive(
             while signal.sigtimedwait(_WAKE, 0) is not None:
                 pass
             signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+            signal.signal(signal.SIGCHLD, chld)
     if code in RESERVED_EXITS:
         print(f"drive-timer run: {argv[0]} exited {code}, which is one of "
               f"this wrapper's own codes; reported as 1.", file=sys.stderr)

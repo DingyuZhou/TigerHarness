@@ -246,9 +246,12 @@ def test_run_waits_through_every_stop_signal(tmp_path: Path) -> None:
     assert signal.SIGTERM not in signal.sigpending()  # dropped, not left
 
 
-def test_wait_passes_on_a_stop_signal_unless_systemd_sent_it() -> None:
+def test_wait_passes_on_a_stop_signal_unless_systemd_sent_it(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     """``_wait`` reads each signal with its sender: systemd (the wrapper's
-    parent) already signalled claude itself; anyone else's is passed on."""
+    parent) already signalled claude itself; anyone else's is passed on,
+    and said on stderr, which the unit's journal keeps."""
     from types import SimpleNamespace as Info
     child = FakeChild(7, running=3)
     infos = iter([Info(si_signo=signal.SIGTERM, si_pid=100),
@@ -256,6 +259,9 @@ def test_wait_passes_on_a_stop_signal_unless_systemd_sent_it() -> None:
                   Info(si_signo=signal.SIGCHLD, si_pid=4343)])
     assert dt._wait(child, parent=100, sigwait=lambda sigs: next(infos)) == 7
     assert child.signals == [signal.SIGHUP]
+    assert capsys.readouterr().err == (
+        "drive-timer run: passing SIGHUP from pid 4242 on to the drive's "
+        "command\n")
 
 
 def test_child_setup(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -272,6 +278,35 @@ def test_child_setup(monkeypatch: pytest.MonkeyPatch) -> None:
         assert kills == killed
     assert calls == [(1, signal.SIGKILL, 0, 0, 0)] * 2  # PR_SET_PDEATHSIG
     assert signal.pthread_sigmask(signal.SIG_BLOCK, []) == mask
+
+
+def test_child_setup_sets_the_death_signal_before_it_checks_the_wrapper() -> None:
+    """Checked first, a wrapper dying between the check and the prctl
+    would leave claude running with no slot and no death signal."""
+    order: list[str] = []
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, [])
+    dt._child_setup(100, mask, lambda *a: order.append("prctl") or 0,
+                    getppid=lambda: order.append("getppid") or 100,
+                    kill=lambda pid, sig: order.append("kill"))()
+    assert order == ["prctl", "getppid"]
+
+
+def test_run_resets_an_ignored_sigchld_while_claude_runs(tmp_path: Path) -> None:
+    """With SIGCHLD ignored the kernel reaps claude unseen; the wrapper
+    sets it to the default for the run and gives the old one back."""
+    seen: list[object] = []
+
+    def popen(argv, **kw):
+        seen.append(signal.getsignal(signal.SIGCHLD))
+        return FakeChild(0)
+
+    old = signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+    try:
+        assert dt.run_drive(_team(tmp_path), ["c"], env={}, popen=popen) == 0
+        assert signal.getsignal(signal.SIGCHLD) == signal.SIG_IGN
+    finally:
+        signal.signal(signal.SIGCHLD, old)
+    assert seen == [signal.SIG_DFL]
 
 
 def test_load_prctl_is_libcs() -> None:
@@ -348,6 +383,25 @@ def test_a_real_wrapper_passes_on_a_stop_signal_from_anyone_but_its_parent(
     assert ds.peek().held == []
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux signals")
+def test_a_wrapper_started_with_sigchld_ignored_sees_claude_end(
+    tmp_path: Path, sandbox_drive_slots: Path,
+) -> None:
+    """SIG_IGN survives exec, so a hand run from an unusual parent can
+    start the wrapper with it; claude's end must still free the slot, and
+    its exit code must still come through."""
+    ignoring = "import signal; signal.signal(signal.SIGCHLD, signal.SIG_IGN)\n"
+    wrapper = subprocess.Popen([sys.executable, "-c", ignoring + _WRAPPER,
+                                str(sandbox_drive_slots), str(_team(tmp_path)),
+                                sys.executable, "-c", "raise SystemExit(5)"])
+    try:
+        assert wrapper.wait(timeout=20) == 5
+    finally:
+        wrapper.kill()
+        wrapper.wait(timeout=30)
+    assert ds.peek().held == []
+
+
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux prctl")
 def test_claude_dies_with_a_killed_wrapper(tmp_path: Path,
                                            sandbox_drive_slots: Path) -> None:
@@ -362,7 +416,7 @@ def test_claude_dies_with_a_killed_wrapper(tmp_path: Path,
     def alive() -> bool:
         try:
             state = Path(f"/proc/{child}/stat").read_text().rsplit(")", 1)[1].split()[0]
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):  # gone mid-read
             return False
         return state != "Z"
 
