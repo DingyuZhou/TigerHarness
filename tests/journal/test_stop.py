@@ -317,6 +317,7 @@ class TestStopPauses:
         assert _run(paths, "stop", "t1") == 1
         err = capsys.readouterr().err
         assert f"its folder is not in {paths.active}" in err
+        assert "`tigerharness journal answer t1` does that" in err
         assert not (paths.active / "t1").exists()
 
     def test_a_finished_task_already_put_away(self, paths, capsys):

@@ -1240,6 +1240,19 @@ class TestADrive:
         assert self._status(paths).max_sessions == 6
         assert "out of tries" not in capsys.readouterr().out
 
+    def test_a_release_of_another_sessions_claim_gives_none_back(
+        self, paths, drive, sandbox_proc,
+    ) -> None:
+        """(random walk) Only a claim this drive lets go of was cut short by
+        the pause; one whose session died was not."""
+        dead = sandbox_proc.other()
+        sandbox_proc.kill(dead.pid)
+        drive()
+        _seed(paths, "t1", state=State.IN_PROGRESS, sessions=2,
+              session_ref="held", owner=dead)
+        self._run(paths, "release", "t1")
+        assert self._status(paths).max_sessions == 5
+
     def test_a_task_the_operator_stopped_too_counts_its_claim(
         self, paths, drive,
     ) -> None:

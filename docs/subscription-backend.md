@@ -215,6 +215,15 @@ once and a crashed one be rescued as soon as its process is gone.
 | `blocked`, or `in_progress` (idle, crashed) at its claim cap | `in_progress` | a person | the blocker is cleared, or the task is worth one more try | `journal release <id> --next-action "<the resolution>"`. One at its claim cap gets one more claim |
 | any but `done` | `done` | a person | `journal abort <id> [--reason TEXT]` | `session_ref` and `owner` cleared, a postmortem `next_action`, the folder moved to `done/`. Refuses a done task, an id already in `done/`, and a task another live session holds (`--now` ends its drive first) |
 
+`journal release` refuses a task nobody could be letting go of: a
+`paused` one, and a `pending` one, which no session has claimed and which
+may still be waiting for others (`--state done`, for work done by hand, it
+takes).
+
+A command that is killed between its write and its move leaves the task's
+folder where it was. The next sweep puts a `done` one away; `journal answer`
+brings back one that was being parked or answered.
+
 There is no `failed` state: giving up is `journal abort`, which marks the
 task `done` with the reason in `next_action`.
 

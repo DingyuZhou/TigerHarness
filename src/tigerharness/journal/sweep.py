@@ -294,10 +294,11 @@ class SweepResult:
         return "Journal: " + ", ".join(parts) + "."
 
 
-def _archive_done(paths: JournalPaths, task_id: str,
-                  result: SweepResult) -> None:
+def _archive_done(paths: JournalPaths, task_id: str, result: SweepResult,
+                  *, parked: bool = False) -> None:
     """Move a ``done`` task from ``active/`` to ``done/`` under its lock
-    (:mod:`tigerharness.journal.lock`).
+    (:mod:`tigerharness.journal.lock`); with *parked*, from
+    ``needs_input/``, where an abort that was killed before its move left it.
 
     ``journal abort`` writes ``done`` and then moves the task itself, both
     under that lock; a sweep reading ``done`` in between and moving it too
@@ -307,13 +308,15 @@ def _archive_done(paths: JournalPaths, task_id: str,
     is had was moved by the command that held it. Any other failure is
     filed as malformed, so the driver still sees it.
     """
+    folder, move = ((paths.needs_input_dir(task_id), paths.archive_parked)
+                    if parked else (paths.task_dir(task_id), paths.archive))
     try:
         with task_lock(paths, task_id, wait_s=0):
-            if not paths.status_json(task_id).is_file():
-                log.info("sweep: %s left active/ while locked; nothing to "
-                         "archive", task_id)
+            if not (folder / "status.json").is_file():
+                log.info("sweep: %s left %s/ while locked; nothing to "
+                         "archive", task_id, folder.parent.name)
                 return
-            paths.archive(task_id)
+            move(task_id)
     except TaskLockTimeout:
         log.info("sweep: %s is locked by another command; not archived "
                  "this time", task_id)
@@ -448,6 +451,11 @@ def sweep(
             result.malformed.append(
                 MalformedEntry(task_id=task_id, error=str(exc))
             )
+            continue
+        if status.state is State.DONE:
+            # An abort that was killed before its move.
+            if not read_only:
+                _archive_done(paths, task_id, result, parked=True)
             continue
         if status.retired:
             result.retired.append(status)
