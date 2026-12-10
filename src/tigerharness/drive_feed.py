@@ -10,7 +10,8 @@ when a session hangs. One thread per drive:
   session's closing summary.
 
 And one line in the channel when the board goes empty, when work pauses
-because the Claude plan is nearly used up, and when it goes on
+because the Claude plan is nearly used up, and when it goes on, or when how
+far the plan is used cannot be read, and then can
 (:mod:`tigerharness.usage_guard`). An idle, empty board posts nothing.
 
 **Who posts.** ``drive-timer run``, a drive's ``ExecStart``, posts the
@@ -25,7 +26,7 @@ which holds the Slack thread and, once ``claude`` has ended, its summary.
 ``SLACK_NOTIFY_CHANNEL`` (and the bot token). With no log channel nothing
 is posted anywhere: updates every ten minutes do not belong in the
 Operator's DM, which gets each task's outcome and each failure anyway. Only
-the lines about a pause go there instead.
+the usage guard's lines go there instead.
 
 **It never fails or slows a drive.** No function the drive timer calls
 here raises into it, and only threads of the feed's own talk to Slack, so
@@ -34,7 +35,7 @@ while ``claude`` runs, :data:`JOIN_S` once it has ended (its slot is
 already free), and :data:`ENDED_S` in the report. A post that Slack
 refuses or does not answer is logged and gone; only a drive's first
 message is tried again, with the next update, and a line about the board
-or a pause, at the next check.
+or from the usage guard, at the next check.
 """
 from __future__ import annotations
 
@@ -155,8 +156,9 @@ def _post(slack: "SlackNotifier", text: str,
 
 
 def _post_pause(slack: "SlackNotifier | None", text: str) -> bool:
-    """Post a line about a pause, and say whether it went out. A team with
-    no log channel gets it as a DM: its work may stand still for days."""
+    """Post a line from the usage guard, and say whether it went out. A
+    team with no log channel gets it as a DM: its work may stand still for
+    days, or go on with nothing to pause it."""
     slack = slack or _dm_notifier()
     return (slack is not None
             and _post(slack, _safe(text, PAUSE_MAX)) is not None)
@@ -364,8 +366,9 @@ def unit_ended(team_dir: Path, task: str | None, env: Mapping[str, str],
                now: float) -> None:
     """``ExecStopPost``, after a check (*task* None) or the drive of
     *task*: reply with how the drive ended, say so when a pause has just
-    begun or ended, and when the board has just gone empty. *env* holds what systemd sets there. Never raises, and
-    returns within :data:`ENDED_S`."""
+    begun or ended (or the plan's usage cannot be read, and then can), and
+    when the board has just gone empty. *env* holds what systemd sets
+    there. Never raises, and returns within :data:`ENDED_S`."""
     thread = _thread(_unit_ended, team_dir, task, env, now)
     try:
         thread.start()
