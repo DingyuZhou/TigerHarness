@@ -156,6 +156,18 @@ class TestCmdNew:
         assert rc == 2
         assert "not found" in capsys.readouterr().err
 
+    def test_a_value_the_task_cannot_have_returns_2(
+        self, tmp_path, journal_dir, capsys,
+    ):
+        prd = tmp_path / "b.md"
+        prd.write_text("# T\nb\n")
+        assert main([
+            "--journal-dir", str(journal_dir), "new", "--prd", str(prd),
+            "--persona", "P", "--max-sessions", "0",
+        ]) == 2
+        assert "max_sessions must be >= 1" in capsys.readouterr().err
+        assert JournalPaths(root=journal_dir).list_active_ids() == []
+
     @pytest.mark.parametrize("kind", ["lab-notebook", "workflow"])
     def test_unsupported_kind_returns_2(
         self, tmp_path, journal_dir, capsys, kind,

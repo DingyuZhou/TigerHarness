@@ -194,8 +194,9 @@ cd tigers   # journal commands run from the team folder
 tigerharness journal new --persona analyst --prd brief.md
 ```
 
-The team folder structure is documented in the [README](README.md) and
-in `examples/tigers/`. Each persona lives at
+The team folder structure is documented in
+[new-team-setup.md](docs/new-team-setup.md#what-init-creates) and in
+`examples/tigers/`. Each persona lives at
 `<team>/.claude/agents/<name>.md` (edit this) and keeps its notebook in
 `<team>/.claude/agent-memory/<name>/` (see `docs/native-personas.md`).
 The generated `<team>/configs/personas.yaml` is the team registry (the

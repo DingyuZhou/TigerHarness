@@ -9,6 +9,8 @@
 - **Who:** a persona (or you) runs the commands; the Operator supplies the
   goal, the Slack token, the claude.ai login, and the decision to let a
   timer drive the journal.
+- **First time?** The [README](../README.md) is the short version, written
+  so an AI can guide you through it.
 - **Coming from 0.6.x?** Use [migrating-to-0.7.md](migrating-to-0.7.md).
 
 ## 1. Install
@@ -17,8 +19,8 @@ You need Python 3.11+, [`uv`](https://docs.astral.sh/uv/), and the
 [Claude Code CLI](https://docs.claude.com/en/docs/claude-code) (`claude`),
 signed in with the normal claude.ai login (`claude auth login`): Remote
 Control needs that login, and the drive timer refuses to run on anything
-that bills the API. Personas you put on `vendor: chatgpt` also need the
-[Codex CLI](https://github.com/openai/codex) (`codex login`).
+that bills the API. A team that will ask Codex for second opinions also
+needs the [Codex CLI](https://github.com/openai/codex) (`codex login`).
 
 Install into the **teams root**, the folder your team folders will sit in:
 
@@ -31,11 +33,14 @@ uv add 'tigerharness[all]'
 Take `[all]`: its one package, PyYAML, reads the roster
 (`configs/personas.yaml`). Without it aliases do not resolve, every
 persona falls back to the `claude` vendor, and `init --refresh` cannot
-read the roster. The README has [other install styles](../README.md#installation).
+read the roster. There are [other install styles](reference.md#install-options);
+with the README's, one command for the whole computer, drop the `uv run`
+from every command below.
 
 **Check:** `uv run tigerharness --help` lists `init`, `dismiss`,
 `journal`, `remote-control`, `drive-timer`, `ask`, `notify` and
-`memory export`.
+`memory export`. Without `drive-timer`, PyPI gave you a release before 0.7:
+`uv add 'tigerharness[all] @ git+https://github.com/DingyuZhou/TigerHarness'`.
 
 ## 2. Create the team with `init`
 
@@ -394,7 +399,8 @@ Checks 9 and 10 fail silently: queued work with no timer and nobody
 driving is never done. A stopped timer still prints a full `status`, so
 read its `timer:` line.
 
-See also: [README](../README.md) (install options, configuration),
+See also: [README](../README.md) (the short version, for an AI to guide),
+[reference.md](reference.md) (install options, settings),
 [journal.md](journal.md), [drive-timer.md](drive-timer.md),
 [remote-control.md](remote-control.md), [notify.md](notify.md),
 [native-personas.md](native-personas.md).

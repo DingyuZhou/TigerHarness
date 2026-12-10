@@ -12,8 +12,9 @@ Remote Control server per team, Slack notify, and a notebook per persona
 
 | I want to… | Read |
 |---|---|
-| Install, see the team layout, choose extras | [README](../README.md) |
-| Stand up a **new team**, step by step, with a check per step | [new-team-setup.md](new-team-setup.md) |
+| Know what TigerHarness is for, set up a first team with an AI's help, use it day to day | [README](../README.md) |
+| Look up a command, an install option, an extra or a setting (environment variable, `configs/.env` key) | [reference.md](reference.md) |
+| Stand up a **new team**, every step in full with a check per step; see the team folder's layout | [new-team-setup.md](new-team-setup.md) |
 | Move a **0.6.x team** to 0.7, start to finish: the before-you-upgrade checklist and why each item comes first, memory export and curation, `init --refresh` and what to do with each note, the agent files and charter, deleting the leftovers (tracked and gitignored), the drive timer, Remote Control, rollback for a PyPI or editable install, every CLI break | [migrating-to-0.7.md](migrating-to-0.7.md) |
 | Read the 0.7.0 release notes (there is no CHANGELOG; releases are on GitHub) | [migrating-to-0.7.md](migrating-to-0.7.md#release-notes-tigerharness-070) |
 | Understand the journal: tasks from queue to done, the verbs, the worklog | [journal.md](journal.md) |

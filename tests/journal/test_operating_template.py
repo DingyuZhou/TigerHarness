@@ -322,7 +322,8 @@ def test_retired_review_rule_pattern_matches():
 #: The journal verbs, so a short form (`release --state done`) in prose is
 #: checked as the `tigerharness journal` command it stands for.
 _JOURNAL_VERBS = ("new", "list", "status", "sweep", "due", "claim",
-                  "release", "answer", "step-done", "abort")
+                  "release", "stop", "resume", "answer", "step-done",
+                  "abort", "after", "parallel")
 _NOTIFY_MODULE = "python -m tigerharness.slack_bridge.notify"
 #: What may come before `tigerharness` in a snippet that runs it: nothing,
 #: a shell separator, `uv run`, or `uvx --from <spec>`.

@@ -400,12 +400,12 @@ def install(
     """Write, enable and start the team's unit. Idempotent.
 
     An unchanged unit is left running, so live phone sessions are not
-    cut. A changed unit is restarted (the server restores its sessions
-    within about four hours) -- unless this very command runs inside that
-    unit, where the restart is deferred. A reinstall keeps the installed
-    unit's PATH unless *path_env* is given, so running it from another
-    shell is not a change; it only appends the team's ``tigerharness``
-    folder when that is missing (:func:`path_with_bin_dir`).
+    cut. A changed unit is restarted, which may end them -- unless this
+    very command runs inside that unit, where the restart is deferred. A
+    reinstall keeps the installed unit's PATH unless *path_env* is given,
+    so running it from another shell is not a change; it only appends the
+    team's ``tigerharness`` folder when that is missing
+    (:func:`path_with_bin_dir`).
     """
     team_dir = team_dir.resolve()
     unit_dir = unit_dir or default_unit_dir()

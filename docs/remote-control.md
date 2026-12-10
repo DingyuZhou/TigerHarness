@@ -59,9 +59,11 @@ already serves the team, since two servers on one folder would compete.
 
 These come from Claude Code and cannot be changed:
 
-- After a restart, the server restores its sessions only if it was down less
-  than about 4 hours. After a longer outage, start new sessions; the old
-  transcripts stay on this machine.
+- After a restart, expect to start new sessions; the old transcripts stay on
+  this machine. A server brings its sessions back only within about 4 hours
+  of stopping, and Claude Code's documentation says one started with
+  `--no-create-session-in-dir`, as this one is, archives them when it is
+  stopped.
 - Push notifications come only from inside a Remote Control session. Work
   that runs unattended (the [drive timer](drive-timer.md)) still reaches you
   through Slack `notify`.
