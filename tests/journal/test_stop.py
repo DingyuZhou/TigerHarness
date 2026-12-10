@@ -580,8 +580,10 @@ class TestResume:
         _seed(paths, "t1", state=state)
         before = paths.status_json("t1").read_bytes()
         assert _run(paths, "resume", "t1") == 1
-        assert f"is not paused (its state is {state.value})" in (
-            capsys.readouterr().err)
+        err = capsys.readouterr().err
+        assert f"is not paused (its state is {state.value})" in err
+        # A blocked task has a way back; say which, and only for it.
+        assert ("journal release t1" in err) == (state is State.BLOCKED)
         assert paths.status_json("t1").read_bytes() == before
 
     def test_no_such_task(self, paths, capsys):

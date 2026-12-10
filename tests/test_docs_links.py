@@ -16,18 +16,23 @@ import pytest
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _GITHUB = "https://github.com/DingyuZhou/TigerHarness/"
-_LINK = re.compile(r"\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
-_FENCE = re.compile(r"^\s*(```|~~~)")
+_LINK = re.compile(
+    r"""\]\(\s*<?([^)\s>]+)>?(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)""")
+#: ``[name]: target``, what a ``[text][name]`` link points at.
+_LINK_REF = re.compile(r"^ {0,3}\[[^\]^][^\]]*\]:\s*<?([^\s>]+)", re.M)
+_FENCE = re.compile(r"^\s*(```+(?=[^`]*$)|~~~+)")
+#: A code span, which may run over a line end but not over a blank line.
+_CODE = re.compile(r"(?<!`)(`+)(?!`)(?:(?!\n\s*\n).)+?(?<!`)\1(?!`)", re.S)
 
 
 def _prose(text: str) -> list[str]:
-    """The lines outside fenced code blocks, inline code emptied."""
+    """The lines outside fenced code blocks."""
     lines, fence = [], None
     for line in text.splitlines():
         mark = _FENCE.match(line)
         if mark and fence is None:
             fence = mark.group(1)
-        elif mark and mark.group(1) == fence:
+        elif fence and re.match(rf"^\s*{fence}{fence[0]}*\s*$", line):
             fence = None
         elif fence is None:
             lines.append(line)
@@ -35,8 +40,8 @@ def _prose(text: str) -> list[str]:
 
 
 def _links(text: str) -> list[str]:
-    body = "\n".join(_prose(text))
-    return _LINK.findall(re.sub(r"`[^`\n]*`", "``", body))
+    body = _CODE.sub("``", "\n".join(_prose(text)))
+    return _LINK.findall(body) + _LINK_REF.findall(body)
 
 
 def _anchors(text: str) -> set[str]:
@@ -118,6 +123,20 @@ def test_the_guard_sees_a_broken_link(tmp_path):
         + "\n".join(f"[x]({link})" for link in good + bad)
         + "\n`[x](in-code.md)`\n```\n[x](in-a-block.md)\n# Not here\n```\n")
     assert broken_links(page) == bad
+
+
+@pytest.mark.parametrize("text", [
+    "Run `one\ntwo` first, then see [x](gone.md) or `other`.\n",
+    "See [the timer][t].\n\n[t]: gone.md\n",
+    "```x``` is inline.\n\n[x](gone.md)\n",
+    "[x](gone.md 'title')\n",
+    "One ` alone.\n\n[x](gone.md) and ` another.\n",
+    "````\n```\n````\n[x](gone.md)\n",
+])
+def test_the_guard_sees_a_broken_link_however_it_is_written(text, tmp_path):
+    page = tmp_path / "page.md"
+    page.write_text(text)
+    assert broken_links(page) == ["gone.md"]
 
 
 @pytest.mark.parametrize(

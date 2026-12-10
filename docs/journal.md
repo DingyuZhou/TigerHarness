@@ -227,6 +227,10 @@ tigerharness journal list           # table format, with a KIND column
 tigerharness journal list --format json
 tigerharness journal status <task-id>
 
+# Put a blocked task back in the queue, once whatever blocked it is
+# cleared. (One blocked at its claim cap: the command says what else.)
+tigerharness journal release <task-id> --next-action "<what changed>"
+
 # The lazy sweep -- side-effecting: archives `done` tasks, classifies
 # the rest (waiting tasks listed apart, with what they wait for), prints
 # a summary. The `drive-journal` skill calls this as

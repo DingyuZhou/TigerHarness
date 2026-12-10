@@ -239,7 +239,7 @@ ones a 0.6.x team sees (any other note says what to do):
 | a settings file sets `TIGER_MEMORY_*` or `TIGERHARNESS_PERSONAS_CONFIG` in its `env` | delete those entries: nothing reads them |
 | the user unit folder holds the tiger-memory doctor's units for this team | step 3 was missed: disable the timer, then remove the units and the script they run |
 | a leftover of the bridge, tiger-memory, autodrive or workflows | delete it (step 7) |
-| `journal/.autodrive.json` names a pid that is still running | the old daemon still runs (step 1 was missed): `kill <pid>`, since 0.7 has no `autodrive stop`, before the drive timer starts |
+| `journal/.autodrive.json` names a pid that is still running | the old daemon may still run (step 1 was missed). Look with `ps -p <pid> -o args`; if it is autodrive, `kill <pid>`, since 0.7 has no `autodrive stop`, before the drive timer starts |
 | `journal/deferred/` holds entries | queue each as a task with `journal new`, then delete it |
 
 The refresh changes none of the leftovers, never touches `personas.yaml`,

@@ -70,8 +70,8 @@ this change and would maintain it."
 ## §5 Docs
 
 1. User-visible changes update the matching `docs/` page and, where
-   applicable, README "Known limitations" — in the same
-   commit.
+   applicable, "Known limitations" in `docs/reference.md` — in the
+   same commit.
 2. Public functions, CLI flags, and config keys carry docstrings/help
    text that state what is true, verified against the code — never
    aspirations.

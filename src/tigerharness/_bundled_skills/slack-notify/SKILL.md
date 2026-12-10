@@ -28,12 +28,11 @@ tigerharness notify text "<message>" \
 
 ## Journal-task notifies: `--task`
 
-About a journal task, name the task in the message: it goes to the
-Operator's DM. Add `--task <journal-task-id>` only when `journal release`
-printed an `origin thread:` line for the task (one made from a Slack
-message before tigerharness 0.7): the message then lands in that thread.
-For any other task `--task` logs a warning and sends the same DM. An
-explicit `--thread` / `--channel` overrides it.
+About a journal task, name the task in the message and add `--task
+<journal-task-id>`. The message goes to the Operator's DM, or into the
+task's Slack thread when the task has one (one made from a Slack message
+before tigerharness 0.7). Without a thread, `--task` logs a warning, which
+you can ignore. An explicit `--thread` / `--channel` overrides it.
 
 ## Upload a file
 

@@ -3184,8 +3184,9 @@ class TestRefreshLeftovers:
         assert "note: configs/workflow.yaml is left over" in out
         assert "note: workflow/ holds 2 playbook(s)" in out
         assert "note: journal/deferred/ holds 1 entry;" in out
-        assert (f"note: journal/.autodrive.json names pid {live.pid}, which "
-                f"is still running") in out
+        assert (f"note: journal/.autodrive.json names pid {live.pid}, "
+                f"and a process with that number is running") in out
+        assert f"`ps -p {live.pid} -o args`" in out
         assert env.read_bytes() == before
         assert (deferred / "20261201-ask").is_dir()
 

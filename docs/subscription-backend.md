@@ -164,7 +164,7 @@ it from the package, below), so this only keeps its edit history.
 
 | Field | Type | Set by | Purpose |
 |---|---|---|---|
-| `id` | string | scaffolder | `<YYYYMMDD>-<HHmmSS>-<slug>-<uuid8>` (UTC). `slug` = ASCII-lowercase-hyphen slugified `--title` (or the PRD's first H1), max 40 chars. `uuid8` = 8 hex chars from `secrets.token_hex(4)`; on a collision the scaffolder regenerates once, then fails. No `/`, no `..`, no leading dot. |
+| `id` | string | scaffolder | `<YYYYMMDD>-<HHmmSS>-<slug>-<uuid8>` (UTC). `slug` = ASCII-lowercase-hyphen slugified `--slug`, else `--title`, else the PRD's first H1, max 40 chars. `uuid8` = 8 hex chars from `secrets.token_hex(4)`; on a collision the scaffolder regenerates once, then fails. No `/`, no `..`, no leading dot. |
 | `title` | string, required | scaffolder | Human label: `--title`, else the PRD's first H1, else `"task"`. |
 | `kind` | `"task"`; `"workflow"` still loads | scaffolder | Every new task is `task`. `workflow` marks a **retired** task from an older journal: listed apart, never actionable or busy; `claim`, `step-done`, `release`, `answer`, `stop` and `after` refuse it, and only `abort` rewrites it ([journal.md](journal.md#retired-workflow-tasks)). |
 | `persona` | string, required for `kind=task` | scaffolder | The persona the task is assigned to; `journal new` refuses one that is not on the team roster. |

@@ -1727,8 +1727,13 @@ def _resume_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     if status is None:
         return 1
     if not (status.stop_asked or status.state is State.PAUSED):
+        unblock = (
+            f" To put a blocked task back in the queue: tigerharness "
+            f"journal release {status.id}."
+            if status.state is State.BLOCKED else "")
         print(f"error: nothing to resume: {_named(status)} is not paused "
-              f"(its state is {status.state.value}).", file=sys.stderr)
+              f"(its state is {status.state.value}).{unblock}",
+              file=sys.stderr)
         return 1
     attended = _attended(status)
     status.stop_asked = None

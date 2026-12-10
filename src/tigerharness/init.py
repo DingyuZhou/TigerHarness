@@ -223,6 +223,8 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "f9667640cda40128909f86f25f2d4d78b51c5986545c38bf337b25e1cc443d1d",
     },
     "slack-notify": {
+        # 2026-12-10 (9cec6bd): before --task was said to be always safe to add
+        "b7103d9602f63780d30c87fb90ea7646139a7ba2c0e9c186b766edd3c2f13387",
         # 2026-12-10 (a8604eb): before the docs audit corrected its wording.
         "01679d6416868483c872173ff4d9fd38850cd3d03ba171f4def6a2e809254088",
         # 2026-12-08 (0684ee8, phase 4 review fixes): still taught the bridge's [bridge-context] block
@@ -450,7 +452,7 @@ _RETIRED_SKILLS: dict[str, set[str]] = {
 _CURRENT_SKILL_HASHES: dict[str, str] = {
     "drive-journal": "1dc740bd0b617c85dda98b962f01e8ab68cda4ef71b4ce64542a9ffb329ece05",
     "journal-new": "4e6987e95d4fa9e266cbe445bbb65ed4d689da7c09a65cf90c493bbd66e5992c",
-    "slack-notify": "b7103d9602f63780d30c87fb90ea7646139a7ba2c0e9c186b766edd3c2f13387",
+    "slack-notify": "26e887d79c18f5c5a2dfc2bdae752e2435372a2656d080886a895b48dcb084f8",
     "tigerharness-basics": "b0a67c6af439cfb2e2ddd84f6e498fbb8d021a14e337de4a7c9f8739118f60d9",
 }
 
@@ -3124,10 +3126,11 @@ def leftover_notes(team_dir: Path, *, home: Path | None = None) -> list[str]:
                      f"(`tigerharness journal new`), then delete it.")
     pid = _autodrive_pid(team_dir / "journal" / ".autodrive.json")
     if pid is not None:
-        notes.append(f"note: journal/.autodrive.json names pid {pid}, which "
-                     f"is still running: the old autodrive daemon may still "
-                     f"drive this journal. Stop it (`kill {pid}`) before "
-                     f"the drive timer runs.")
+        notes.append(f"note: journal/.autodrive.json names pid {pid}, and a "
+                     f"process with that number is running: the old "
+                     f"autodrive daemon may still drive this journal. Look "
+                     f"with `ps -p {pid} -o args`; if it is autodrive, stop "
+                     f"it (`kill {pid}`) before the drive timer runs.")
     notes.extend(_bridge_leftover_notes(team_dir, keys, home=home))
     notes.extend(_memory_leftover_notes(team_dir, home=home))
     model_note = roster_model_note(team_dir)

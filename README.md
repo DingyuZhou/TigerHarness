@@ -33,26 +33,25 @@ everything around the sitting:
 | Work stops when you close the window. | Tasks wait in a queue on disk. A timer starts the next one, day or night. |
 | If a session crashes, you work out where it was. | Each task keeps a log. The next session reads it and goes on from there. |
 | The AI that wrote the code also says the code is fine. | A second teammate, who did not write it, tries to break it first. Codex can give an outside opinion too. |
-| You explain the same things again next week. | Each teammate keeps a notebook, and the team keeps its lessons. They load by themselves. |
+| You explain the same things again next week. | Each teammate keeps a notebook of what it learned, and starts the next job with it. |
 | It needs you there to say yes or no. | You set the limits once, and a guard watches for the riskiest mistakes. A real question waits for you, and other work goes on. |
 | You have to sit at the computer. | Start, check and steer work from your phone, and get a Slack message when something finishes. |
 
 It is deliberately thin: files in a folder and one small command, with no
 server to run and no required dependencies. The model does the thinking.
-When models got stronger, version 0.7 cut the source code from 38,509 lines
-to 22,463.
+When models got stronger, version 0.7 cut the source code from about 38,500
+lines to about 22,500.
 
 ## Real examples
 
 These come from the team that builds TigerHarness, using it on itself on
 8–10 December 2026.
 
-- **Eight tasks in one night.** In under twelve hours the timer ran ten
-  sessions and finished all eight. For each, one teammate built it and
-  another tried to break it, 22 rounds in all. The test suite grew from
-  2,725 tests to 3,494, and still ran every line of the code. Merging
-  stayed with the human.
-- **A dead session nobody had to rescue.** That night, one session ended in
+- **Eight tasks in under twelve hours.** The timer ran ten sessions and
+  finished all eight. For each, one teammate built it and another tried to
+  break it, 22 rounds in all. The test suite grew from 2,725 tests to 3,494,
+  and still ran every line of the code. Merging stayed with the human.
+- **A dead session nobody had to rescue.** One of those ten sessions ended in
   the middle of its task. The next one saw that it was gone, read its log,
   carried on, and finished an hour later.
 - **The reviewer who had not written it.** A new feature had passed all its
@@ -200,10 +199,11 @@ list of next steps: ignore them, the steps below cover them.
 
 Edit two files in `~/teams/tigers`:
 
-1. **`configs/repos.yaml`**: replace the whole `# project: ...` line with
-   the full path of the project folder, starting at the left edge:
-   `project: /home/me/code/website`. Teammates may edit only the team's
-   folder and the folders named here. No project yet? Leave it as it is.
+1. **`configs/repos.yaml`**: one line has `project:` in it. Replace that
+   whole line with the full path of the project folder, starting at the left
+   edge: `project: /home/me/code/website`. Teammates may edit only the
+   team's folder and the folders named here. No project yet? Make sure the
+   line starts with `#`.
 2. **`charter/README.md`**: every teammate reads this first. Replace its
    three `TODO`s: what the team takes care of, what it leaves alone, and the
    project folder it may change. **👤 Ask the person:** "What should the
@@ -242,9 +242,14 @@ tigerharness journal due; echo "exit $?"
 **Good:** the list shows "Say hello" as `pending`, and the last line is
 `exit 0`.
 
-**If not:** `exit 255` comes with the reason. Usually Claude Code is set to
-bill an API key instead of the subscription. Tell the person what it says.
-(A warning about the plan's usage is harmless.)
+**If not:** the line above it gives the reason. Tell the person what it says.
+
+- *`exit 255`*: usually, Claude Code is set to bill an API key instead of the
+  subscription. They need to fix that before going on.
+- *`exit 10`*: most of their Claude plan is used up for now, or other teams'
+  sessions are running. The task is safely in the queue. They can go on, or
+  come back later.
+- *A warning that it cannot read the plan's usage* is harmless.
 
 Now **👤 ask the person**:
 
@@ -317,17 +322,21 @@ first what it would install, run `tigerharness remote-control show`.)
 ```bash
 cd ~/teams/tigers
 tigerharness remote-control install
+```
+
+Give it a few seconds, then look. (`claude-rc-` is followed by the team's
+name in lower case.)
+
+```bash
 systemctl --user status claude-rc-tigers --no-pager
 ```
 
-(The last word is the team folder's name in lower case, with `-` for a
-space.)
+**Good:** it says `active (running)`, and the log lines below that show no
+error.
 
-**Good:** it says `active (running)`.
-
-**If not:** look at `journalctl --user -u claude-rc-tigers -n 20`.
-*"Workspace not trusted"*: the person has not said yes to the folder yet
-(step 5). *A sign-in problem*: they run `claude auth login`.
+**If not:** the log lines say why. *"Workspace not trusted"*: the person has
+not said yes to the folder yet (step 5). *A sign-in problem*: they run
+`claude auth login`.
 
 **👤 Ask the person:**
 
@@ -408,8 +417,9 @@ phone, and just say what you want:
 | Hand over some work | "Queue a task: make the home page load faster." | `tigerharness journal new --prd brief.md` |
 | Start it now | "Work the journal." | (the drive timer does this by itself) |
 | See the list | "What's on the board?" | `tigerharness journal list` |
-| See what is waiting for you | "Is anything waiting for me?" | `ls journal/needs_input/` |
+| See what is waiting for you | "Is anything waiting for me?" | `tigerharness journal sweep` |
 | Answer a question | "Answer the question on that task: use the blue one." | write under `**Answer:**` in the task's `questions.md`, then `tigerharness journal answer <task-id>` |
+| Send a blocked task back to work | "Try that task again." | `tigerharness journal release <task-id>` |
 | Pause a task | "Stop that task." | `tigerharness journal stop <task-id>` |
 | Let it go on | "Let it go on." | `tigerharness journal resume <task-id>` |
 | Drop a task for good | "Drop that task." | `tigerharness journal abort <task-id>` |
