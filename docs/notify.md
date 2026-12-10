@@ -39,8 +39,9 @@ materialize` wrote, so it serves tasks made before the upgrade. Without
 one it logs a warning and sends the plain DM. `--thread` and `--channel`
 always win.
 
-Exit codes: **0** sent, **1** Slack refused the send, the network failed,
-or the file is missing or empty (the log line says why), **2** no token or no user id was found.
+Exit codes: **0** sent (it prints `Sent to Slack.`), **1** Slack refused
+the send, the network failed, or the file is missing or empty (the log
+line says why), **2** no token or no user id was found.
 
 From Python, `SlackNotifier.try_load()` returns a notifier (or `None` when
 creds are incomplete) with `dm_text`, `post_text` (returns the message

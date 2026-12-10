@@ -434,6 +434,23 @@ def test_the_other_messages_say_how_to_keep_watching(team: Path) -> None:
     assert f"--team-dir {shlex.quote(str(team))}" in text
 
 
+def test_a_second_watch_is_expected_and_needs_nothing(team: Path) -> None:
+    """After a compaction Claude Code starts a watch, and the session, told
+    to start one too, gets a "completed" notice from the second. The message
+    that asked for it says this can happen, in the words the second one
+    ends with; and those say there is nothing to do."""
+    script = team / BOARD_WATCH_HOOK
+    end = bw.already_watching(team)
+    assert end.startswith("This is not an error.")
+    assert "already watching" in end and "team Shohoku" in end
+    assert "Nothing to do: don't start another" in end
+    for asks in (bw.board_update([], team, script),
+                 bw.still_watching(team, script)):
+        told = asks.index('saying "already watching"')
+        assert asks.index(bw.rearm_command(script, team)) < told
+        assert "all is well, so leave it at that" in asks[told:]
+
+
 # ------------------------------------------------------- whose session
 
 
@@ -582,7 +599,7 @@ def test_one_watch_per_session(team: Path) -> None:
         out = io.StringIO()
         assert bw.watch(team, session="s-1", out=out, clock=clock, sleep=nap,
                         ticks=clock) == 0
-        assert "already watching" in out.getvalue()
+        assert out.getvalue() == bw.already_watching(team) + "\n"
         assert clock.now - 1.7e9 >= bw.LOCK_WAIT_S > 2 * bw.POLL_SECONDS
         assert not (state / bw.LEDGER).exists()  # it claimed nothing
 
@@ -617,7 +634,7 @@ def test_a_resumed_session_takes_over_from_its_crashed_watch(team: Path) -> None
     assert bw.watch(team, session="s-1", out=out, clock=clock, sleep=nap,
                     ticks=clock) == bw.WAKE
     assert "- done: t1" in out.getvalue()
-    assert "already watching" not in out.getvalue()
+    assert bw.already_watching(team) not in out.getvalue()
 
 
 def test_a_session_id_with_nothing_usable_is_not_locked(team: Path) -> None:

@@ -78,6 +78,41 @@ class TestParser:
         with pytest.raises(SystemExit):
             build_parser().parse_args(["frobnicate"])
 
+    #: Each verb with the arguments it cannot do without.
+    VERBS = {
+        "new": [], "list": [], "status": ["t1"], "sweep": [], "due": [],
+        "claim": ["t1"], "release": ["t1"], "stop": ["t1"],
+        "resume": ["t1"], "answer": ["t1"], "abort": ["t1"],
+        "step-done": ["--task", "t1", "--step", "s", "--output", "n.md"],
+        "after": ["t1", "t0"], "parallel": ["2"],
+    }
+
+    def test_every_verb_is_listed(self, capsys):
+        with pytest.raises(SystemExit):
+            build_parser().parse_args(["--help"])
+        listed = capsys.readouterr().out.split("{", 1)[1].split("}")[0]
+        assert set(listed.split(",")) == set(self.VERBS)
+
+    @pytest.mark.parametrize("verb", VERBS)
+    def test_journal_dir_goes_before_or_after_the_verb(self, verb):
+        def got(*argv):
+            return build_parser().parse_args(argv).journal_dir
+        rest = self.VERBS[verb]
+        assert got(verb, *rest) == ""
+        assert got("--journal-dir", "X", verb, *rest) == "X"
+        assert got(verb, "--journal-dir", "X", *rest) == "X"
+        assert got(verb, *rest, "--journal-dir=X") == "X"
+        # Given twice, the later one wins, as with any option.
+        assert got("--journal-dir", "X", verb, *rest,
+                   "--journal-dir", "Y") == "Y"
+
+    def test_journal_dir_after_the_verb_is_the_one_used(
+        self, journal_dir, capsys,
+    ):
+        _seed(JournalPaths(root=journal_dir), "t1")
+        assert main(["list", "--journal-dir", str(journal_dir)]) == 0
+        assert "t1" in capsys.readouterr().out
+
 
 # ---------------------------------------------------------------------------
 # new

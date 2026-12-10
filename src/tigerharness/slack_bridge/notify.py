@@ -667,6 +667,17 @@ def _routing_from_args(args: argparse.Namespace) -> tuple[str, str]:
     return channel, thread
 
 
+def _sent() -> int:
+    """Say on stdout that Slack took the message, and return exit code 0.
+    A stdout that cannot take the line (a reader that left, a full disk)
+    changes neither: an error here would get the message sent twice."""
+    try:
+        print("Sent to Slack.", flush=True)
+    except OSError:
+        sys.stdout = None  # or Python flushes it again on exit: code 120
+    return 0
+
+
 def _cmd_text(args: argparse.Namespace) -> int:
     n = SlackNotifier.try_load()
     if n is None:
@@ -676,7 +687,7 @@ def _cmd_text(args: argparse.Namespace) -> int:
     ok = n.dm_text(
         args.text, channel=channel or None, thread_ts=thread or None
     )
-    return 0 if ok else 1
+    return _sent() if ok else 1
 
 
 def _cmd_file(args: argparse.Namespace) -> int:
@@ -689,7 +700,7 @@ def _cmd_file(args: argparse.Namespace) -> int:
         args.file, caption=args.comment or "",
         channel=channel or None, thread_ts=thread or None,
     )
-    return 0 if ok else 1
+    return _sent() if ok else 1
 
 
 def main(argv: list[str] | None = None) -> int:

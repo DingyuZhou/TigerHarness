@@ -1519,9 +1519,12 @@ BOARD_WATCH_HOOK_ENTRY: dict = {
 # **When you change board_watch.py, append the OLD hash here and roll
 # _CURRENT_BOARD_WATCH_HASH** -- tests/test_board_watch.py fails until you
 # do. Comments are ``<date> (<commit>): <subject>``.
-_PRIOR_BOARD_WATCH_HASHES: set[str] = set()
+_PRIOR_BOARD_WATCH_HASHES: set[str] = {
+    # 2026-12-10 (10f26ea): before a second watch of one session said what to do.
+    "ee6d69392b47dd3d2a1e00bdd4b90f3bfc0e4db5aa84da712b200687905cb415",
+}
 #: sha256 of the current ``board_watch.py``.
-_CURRENT_BOARD_WATCH_HASH = "ee6d69392b47dd3d2a1e00bdd4b90f3bfc0e4db5aa84da712b200687905cb415"
+_CURRENT_BOARD_WATCH_HASH = "85381bc578634f9e5414882845a71be22fdada63a44a8c449cea1e2d6fde602e"
 
 
 def install_board_watch_hook(team_dir: Path) -> str:

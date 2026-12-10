@@ -558,6 +558,8 @@ that are not ready.
 
 **Changed**
 
+- `tigerharness notify` prints `Sent to Slack.` when Slack took the
+  message, and `--journal-dir` works after a `journal` verb too.
 - A claim records the claiming process (and session); a task is busy
   while it runs and crashed once it is gone. A per-task lock makes
   `claim` a compare-and-set.
