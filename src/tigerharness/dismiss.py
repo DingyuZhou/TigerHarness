@@ -980,7 +980,7 @@ def render_preview(
 
 # Type alias kept loose so tests can pass a simple lambda mock without
 # matching subprocess.run's exact signature.
-SubprocessRunner = Callable[..., object]
+SubprocessRunner = Callable[..., "subprocess.CompletedProcess"]
 
 
 def execute_plan(
@@ -999,6 +999,15 @@ def execute_plan(
     """
     errors = 0
 
+    def systemctl(*args: str) -> bool:
+        """Run ``systemctl --user``, which says on the terminal why it
+        failed; whether it did not."""
+        cmd = ["systemctl", "--user", *args]
+        proc = run_subprocess(cmd, check=False, timeout=_SYSTEMCTL_TIMEOUT_S)
+        if proc.returncode:
+            err(f"  error: {' '.join(cmd)} failed (exit {proc.returncode})")
+        return proc.returncode == 0
+
     for action in plan.service_actions:
         try:
             if action.kind == "stop_disable_unit":
@@ -1008,32 +1017,21 @@ def execute_plan(
                 # long this can take. A session running inside the unit
                 # is refused at plan time (INSIDE_ENV), so this never
                 # stops its own caller.
-                run_subprocess(
-                    [
-                        "systemctl", "--user",
-                        "stop", action.target,
-                    ],
-                    check=False, timeout=_SYSTEMCTL_TIMEOUT_S,
-                )
-                run_subprocess(
-                    [
-                        "systemctl", "--user",
-                        "disable", action.target,
-                    ],
-                    check=False, timeout=_SYSTEMCTL_TIMEOUT_S,
-                )
-                out(f"  stopped & disabled {action.target}")
+                stopped = systemctl("stop", action.target)
+                if systemctl("disable", action.target) and stopped:
+                    out(f"  stopped & disabled {action.target}")
+                else:
+                    errors += 1
             elif action.kind == "remove_unit_file":
                 p = Path(action.target)
                 if p.exists():
                     p.unlink()
                     out(f"  removed {p}")
             elif action.kind == "daemon_reload":
-                run_subprocess(
-                    ["systemctl", "--user", "daemon-reload"],
-                    check=False, timeout=_SYSTEMCTL_TIMEOUT_S,
-                )
-                out("  ran systemctl --user daemon-reload")
+                if systemctl("daemon-reload"):
+                    out("  ran systemctl --user daemon-reload")
+                else:
+                    errors += 1
             else:
                 err(f"  unknown service action kind: {action.kind!r}")
                 errors += 1

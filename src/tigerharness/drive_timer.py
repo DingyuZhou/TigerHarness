@@ -1653,25 +1653,26 @@ def _report_failure(
             f"no {RESULT_ENV}: not run by systemd, nothing to report")
         return result
     code, exit_status = env.get(EXIT_CODE_ENV, ""), env.get(EXIT_STATUS_ENV, "")
+    unit = env.get(INSIDE_ENV) or service_name(team_dir)
+    is_check = (unit == service_name(team_dir)
+                and dispatches(rc.default_unit_dir() / unit))
     if kind in QUIET_RESULTS:
         result.messages.append(
             "no drive: nothing was due, every drive slot was in use, or the "
             "Claude plan is nearly used up" if kind == "exec-condition"
             else "no drive: another drive took the last drive slot"
             if exit_status == str(NO_SLOT_EXIT)
-            else "drive ended: success")
+            else f"{'check' if is_check else 'drive'} ended: success")
         return result
     if _was_stopped(team_dir, env):
         result.messages.append("drive ended: stopped")
         return result
-    unit = env.get(INSIDE_ENV) or service_name(team_dir)
     logs = f"Logs: `journalctl --user -u {unit.removesuffix('.service')} -n 50`."
     if kind == "exit-code" and not code:
         key, why = _gate_failure(team_dir, unit, probe)
         text = (f"Drive timer for team {team_dir.name}: the gate of {unit} "
                 f"failed, so no drive ran. {why} {logs}")
-    elif (unit == service_name(team_dir)
-          and dispatches(rc.default_unit_dir() / unit)):
+    elif is_check:
         # The check itself failed, after its gate passed: its own key, so
         # it never hides a drive's failure for a day, or the other way.
         key = f"dispatch:{kind}:{exit_status}"

@@ -444,6 +444,19 @@ def test_a_failed_check_has_its_own_key(team: Path) -> None:
     assert not list((team / "journal").glob(".*.tmp"))
 
 
+def test_a_check_and_a_drive_that_went_well_are_told_apart(team: Path) -> None:
+    ended = {"SERVICE_RESULT": "success", "EXIT_CODE": "exited", "EXIT_STATUS": "0"}
+    for unit, what in (("claude-drive-shohoku@t1.service", "drive"),
+                       (SERVICE, "check")):
+        res = dt.report(team, env={**ended, dt.INSIDE_ENV: unit})
+        assert res.messages == [f"{what} ended: success"]
+    # A unit from before parallel drives runs claude itself.
+    service = rc.default_unit_dir() / SERVICE
+    service.write_text(f"[Service]\nWorkingDirectory={team}\nExecStart=/c -p x\n")
+    res = dt.report(team, env={**ended, dt.INSIDE_ENV: SERVICE})
+    assert res.messages == ["drive ended: success"]
+
+
 def test_a_check_with_broken_slots_says_why(team: Path) -> None:
     ds.limit_file().parent.mkdir(parents=True, exist_ok=True)
     ds.limit_file().write_text("{")
