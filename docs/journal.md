@@ -230,8 +230,8 @@ tigerharness journal sweep --format json
 # task entry is unreadable or invalid, a session here would bill the API,
 # the drive limit file, the usage line or the team's setting is broken,
 # pending work is held back by a busy task unwritten for six hours, or
-# no task is left to start but one waiting for what will never be done
-# (docs/drive-timer.md).
+# nothing is due or pending and a task waits for one that will never be
+# done (docs/drive-timer.md).
 tigerharness journal due
 tigerharness journal due --format json
 

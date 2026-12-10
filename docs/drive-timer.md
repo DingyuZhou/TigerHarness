@@ -154,9 +154,10 @@ For the timer to run without you logged in, run
        that one. Its session still runs, or cannot be checked, so nothing
        takes it over; if it was abandoned (a long-lived VS Code session
        that moved on), run `tigerharness journal release <id> --force`;
-     - nothing is due, and a task waits (`after`) for one that was aborted,
-       or is missing or unreadable, so it never starts by itself. While
-       another task is left to start, drives go on and this is not raised;
+     - nothing is due or pending, and a task waits (`after`) for one that
+       was aborted, or is missing or unreadable, so it never starts by
+       itself. While another task is due or pending, drives go on and this
+       is not raised;
      - there is work, but the drive limit file, the drive slots or the
        usage line cannot be used.
 
@@ -288,7 +289,7 @@ check starts it until every one is done; `journal claim` refuses it too
 (exit 1), so a drive started for it just before the wait was set stops. A task closed by `journal abort`
 does not count as done: its work never happened, so the tasks waiting for
 it never start by themselves (`abort` names them, and the sweep says so;
-once no other task is left to start, the gate fails and the Operator gets
+once nothing else is due or pending, the gate fails and the Operator gets
 a `gate:stuck` note, once a day until it is settled);
 `journal after <id> --clear` lifts the wait, or `journal abort` closes the
 waiting task too. A missing task is the same. Each id must name a task of

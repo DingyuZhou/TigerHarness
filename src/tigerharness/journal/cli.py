@@ -572,9 +572,9 @@ def cmd_due(args: argparse.Namespace) -> int:
     person: the journal or a task entry cannot be read, there is work but a
     session here would not run on the subscription (or a drive's claim was
     refused for that within the day), or pending work waits behind a busy
-    task that has not been written for six hours, or no task is left to
-    start but one waiting for what will never be done, or the board setting
-    cannot be used (:mod:`tigerharness.journal.due` has the rules).
+    task that has not been written for six hours, or nothing is due or
+    pending and a task waits for one that will never be done, or the board
+    setting cannot be used (:mod:`tigerharness.journal.due` has the rules).
     Read-only.
     """
     from tigerharness.journal import due
