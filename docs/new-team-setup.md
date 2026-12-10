@@ -66,7 +66,7 @@ to install the drive timer (default no). Flags answer up front:
 **Run `--team` from the teams root.** The team folder is `<dir>/<Team>`,
 so the same command run inside `<Team>/` makes `<Team>/<Team>/`, a second
 team with its own roster. A bare `tigerharness init` offers a picker of
-the teams it finds instead, which is safe anywhere.
+the teams it finds instead; run it from the teams root or a team folder.
 
 **Names.** A persona name is one word of letters, digits, `-` and `_`: it
 names the agent file and the notebook folder. A team name may have single
@@ -134,9 +134,9 @@ when the vendor's CLI is not on `PATH`.
   waits and skips timer drives. See
   [journal.md](journal.md#board-watch-a-session-follows-up-when-a-task-finishes).
 - **The stop check** runs after every tool call in the team folder. It
-  says nothing until you ask for the task its session works on to stop
-  (`tigerharness journal stop <id>`); then it tells the session to wrap
-  up. See [journal.md](journal.md#stopping-a-task).
+  says nothing until you ask for its session's task to stop
+  (`tigerharness journal stop <id>`) or, in a timer drive, the Claude plan
+  is nearly used up; then it tells the session to wrap up. See [journal.md](journal.md#stopping-a-task).
 
 `init` never overwrites a file; into an existing `settings.local.json` it
 merges the one key. It does not create `journal/` (the first `journal new`
@@ -174,7 +174,9 @@ replies. Skip this step if the team will not message anyone.
    a bot user and the scopes `chat:write`, `im:write` and `files:write`,
    install it, and copy the bot token (`xoxb-`). No Socket Mode, no
    app-level token.
-2. In `configs/.env` set `SLACK_BOT_TOKEN`, and `SLACK_ALLOWED_USER_IDS`
+2. In `configs/.env` (make it from
+   [`examples/env.example`](../examples/env.example) if you passed
+   `--no-slack`) set `SLACK_BOT_TOKEN`, and `SLACK_ALLOWED_USER_IDS`
    (notify DMs the first id).
 3. To watch drives from a channel (step 6), set `SLACK_NOTIFY_CHANNEL` to
    its id and invite the bot to it. Without it, the drives post nothing
@@ -212,7 +214,7 @@ limits live in `.claude/settings.json` and the hook, not in a prompt. Your
 claude.ai account guards access, so turn on two-factor login.
 
 **Check:** `systemctl --user status claude-rc-<team>` (the folder name,
-lower-cased) shows `active (running)`, and the app lists the team's
+lower-cased, `-` for a space) shows `active (running)`, and the app lists the team's
 sessions as `<team>-...` ([remote-control.md](remote-control.md)).
 
 ## 6. The drive timer (opt-in)
@@ -221,10 +223,10 @@ The drive timer works the journal while nobody is at the keyboard. A
 watcher on `journal/active/` (a systemd path unit) runs `tigerharness
 journal due` as soon as a task lands there, and a systemd user timer runs
 it every ten minutes by default, for resumes and crashed runs; `due` is a
-read-only check that costs a file walk. When a task is actionable it
-starts one `claude -p` session in the team folder that runs the
-`drive-journal` skill on that task
-([drive-timer.md](drive-timer.md#the-watcher)).
+read-only check that costs a file walk. For each task due it starts one
+`claude -p` session in the team folder that runs the `drive-journal` skill
+on that task ([drive-timer.md](drive-timer.md#the-watcher)): one at a time,
+unless you raise the team's setting with `tigerharness journal parallel N`.
 
 It is off by default, and `--yes` leaves it off: it spends subscription
 quota unattended and runs `claude` with `bypassPermissions`. Turning it on
@@ -235,7 +237,7 @@ uv run tigerharness drive-timer install --team-dir <team-folder>
 ```
 
 Drives are uncapped unless you pass `--max-budget-usd` or `--max-turns`;
-`--interval` and `--model` are the other options
+`--interval` and `--model` are the other common options
 ([drive-timer.md](drive-timer.md#install-check-remove)). It needs the same
 folder trust, login and lingering as Remote Control.
 
@@ -259,12 +261,12 @@ Pause with `systemctl --user stop claude-drive-<team>.timer` (`start`
 resumes); remove with `tigerharness drive-timer remove`.
 
 **Check,** from the team folder: `uv run tigerharness drive-timer status
---team-dir .` prints `settings:`, `timer:`, `watcher:` and `last drive:`
+--team-dir .` prints `settings:`, `timer:`, `watcher:` and `last check:`
 lines, with `timer:` `active` and a `next` time, and `watcher:` `active
 (waiting, ...)` (without a timer: `no drive timer
 serves ...`, exit 1). `uv run tigerharness journal due; echo $?` prints 0
-when work is due, 10 when nothing is or every drive slot on the computer
-is in use (the only quiet skip), 255 when a person is needed; on an empty
+when work is due, 10 when nothing is, every drive slot on the computer is
+in use or the Claude plan is nearly used up (the only quiet skip), 255 when a person is needed; on an empty
 queue, 10.
 
 ## 7. Put work in the queue
@@ -285,7 +287,8 @@ session) and use the `drive-journal` skill; the timer, if installed, finds
 it on its next run. The lifecycle is in [journal.md](journal.md).
 
 **Check:** `journal list` shows the task `pending`, and `journal due` now
-exits 0 (or 255, with the reason, when a session here would bill the API).
+exits 0 (or 10 or 255 with the reason: no drive slot free, the plan nearly
+used up, a session here would bill the API).
 An empty `list` after a successful `new` means they ran in different
 folders.
 
@@ -309,17 +312,19 @@ vendor into a task, call it with `tigerharness ask codex` ([ask.md](ask.md)).
 **Change the default persona** in `configs/personas.yaml`, then point
 `autoMemoryDirectory` in `.claude/settings.local.json` at its notebook by
 hand: `init --refresh` leaves a value that names another folder alone,
-and says so.
+and says so. In the two agent files' `description:`, take the "Use only
+when the Operator or a task names ..." opening off the new default and put
+it on the old one.
 
-**Dismiss** a persona or the whole team:
+**Dismiss** a persona or the whole team, from the teams root:
 
 ```bash
 uv run tigerharness dismiss --dry-run   # print the plan, change nothing
 uv run tigerharness dismiss             # pick, preview, confirm twice, remove
 ```
 
-It always asks twice: a backup acknowledgement, then the name typed out.
-A persona goes with its agent file, notebooks and roster entry. Dismiss
+It always asks twice: a backup acknowledgement, then the name typed out
+(`<Team>`, or `<Team>/<Name>` for a persona). A persona goes with its agent file, notebooks and roster entry. Dismiss
 refuses a team's last persona (dismiss the team) and its
 `default_persona` (pick a new default first). A team goes with its Remote
 Control and drive-timer units, matched by the folder they run in, never by

@@ -29,8 +29,8 @@ team. Read this first; everything else follows from here.
   correctness/completeness, round 2 for safety/edge cases. Document
   what each round caught in the commit body under a
   `Self-critique 2x applied:` block.
-- Never `git push --force`, never amend after push, never
-  `git add -A`, never `--no-verify`.
+- Never `git push --force`, never push to `main`, never `--amend`,
+  never `git add -A`, never `--no-verify`.
 
 ## Using team knowledge
 

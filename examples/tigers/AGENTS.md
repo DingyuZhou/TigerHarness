@@ -72,7 +72,7 @@ capabilities, not products. When a skill says:
 
 - **helper session** (also *sub-agent*): an isolated child agent you
   spawn for one bounded job, which returns a short result while the bulky
-  work stays in its own context -- the **Task tool** in Claude Code,
+  work stays in its own context -- the **Agent tool** in Claude Code,
   **`spawn_agent`** in Codex.
 - **headless CLI session**: an agent started non-interactively by a
   program -- **`claude -p`** (Claude Code) or **`codex exec`** (Codex).

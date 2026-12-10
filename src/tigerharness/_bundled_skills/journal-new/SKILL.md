@@ -24,7 +24,7 @@ On a team with a drive timer (`tigerharness drive-timer`), `journal new`
 is the trigger: its watcher starts a drive within seconds (while the team
 already works as many tasks as its `journal parallel` setting, the timer
 starts the next one minutes after one ends).
-Say which it was, e.g. "Queued as `20261208-1030-refactor-x`: too big for
+Say which it was, e.g. "Queued as `20261208-103000-refactor-x-7f2a9c14`: too big for
 a chat turn; the drive timer will pick it up."
 
 ## From a chat turn, stay lean
@@ -88,7 +88,7 @@ tigerharness journal new --prd <brief.md> \
 - `--prd` (required): the brief. If it came inline in chat, write it to a
   file first, e.g. `/tmp/<short-name>.md`.
 - `--persona`: who owns the task; must be on the roster in
-  `configs/personas.yaml`. Leave it out to use the team's
+  `configs/personas.yaml` (an alias resolves). Leave it out to use the team's
   `default_persona`.
 - `--title`: a label. Defaults to the brief's first `#` heading.
 - `--max-sessions`: how many drives may claim the task before it moves

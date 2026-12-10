@@ -1,12 +1,13 @@
 # ADR 0006: incremental memory sweep — restore lossless reduce + per-session high-water mark
 
-Status: **accepted (decision), pending implementation.** Date: 2026-06-28.
+Status: **superseded by [ADR 0014](0014-slim-harness-for-a-strong-model.md)**,
+which removed tiger-memory. Was accepted. Date: 2026-06-28.
 Decided with the Operator in a Slack thread. Addresses a silent regression
 introduced by the b1 memory rewrite (commit `f68655b`); see Context.
 
 ## Context
 
-The bounded-store revamp ([DESIGN-memory.md](../DESIGN-memory.md), shipped
+The bounded-store revamp (DESIGN-memory.md, since removed; shipped
 2026-06-17, commit `f68655b`) turns a finished session into memory by staging
 the transcript for a subscription sub-agent: `lifecycle.plan_extraction`
 pre-filters the transcript, clips it to `max_staged_content_chars` (300K) via
@@ -130,8 +131,8 @@ rather than the main line of defense.
    + the read-only overlap window; advance the cursor after successful
    ingest; add the active-session incremental trigger (Q3).
 4. Docs + skill: update the `sweep-memory` bundled skill,
-   [tiger-memory-sweep-protocol.md](../tiger-memory-sweep-protocol.md), and
-   [tiger-memory.md](../tiger-memory.md) for the map/reduce stage files and
+   `tiger-memory-sweep-protocol.md` and `tiger-memory.md` (both since
+   removed) for the map/reduce stage files and
    the cursor lifecycle.
 5. Config knobs: chunk content budget, overlap-window size, active-slice
    threshold — each with a default. Whole-package 100% branch coverage held.

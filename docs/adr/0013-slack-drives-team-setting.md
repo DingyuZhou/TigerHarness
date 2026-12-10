@@ -1,6 +1,7 @@
 # ADR 0013 — Slack-triggered drives are a team setting
 
-- Status: accepted
+- Status: superseded by
+  [ADR 0014](0014-slim-harness-for-a-strong-model.md), which removed the Slack rail. Was accepted.
 - Date: 2026-09-13
 - Deciders: Operator ("Slack drives should be permitted in Shohoku; there
   is no more subscription limitation for `claude -p`", 2026-09-13),

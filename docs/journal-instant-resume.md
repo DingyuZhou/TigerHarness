@@ -29,7 +29,8 @@ exists.
 ## The fields
 
 - `session_ref` -- the **attach token**. `journal claim` sets a fresh
-  random token; `release`, `answer` and `abort` clear it. Set means "a
+  random token; `release`, `answer`, `abort` and `stop` (on a crashed
+  task, or with `--now`) clear it. Set means "a
   session is attached".
 - `owner` -- `{pid, starttime, boot_id, pidns, uid}` of the claiming
   session's process, plus `session_id` when the session has one,
@@ -89,7 +90,8 @@ exists.
 | `in_progress` | set | none recorded (a claim from before ADR 0014) | **crashed** | rescue now |
 | `pending`, or idle/crashed `in_progress`, with `sessions >= max_sessions` | -- | -- | **at the claim cap** | not picked: the next claim would only block it. Listed for a person |
 | `paused`, or idle/crashed `in_progress` or `pending` with `stop_asked` set | -- | -- | **paused** | skip, surface; never busy, and `claim` refuses it until `journal resume` ([journal.md](journal.md#stopping-a-task)) |
-| `pending` | -- | -- | new | start only if nothing is `in_progress` |
+| `pending`, with `after` tasks not all done | -- | -- | **waiting** | skip; `claim` refuses it |
+| `pending` | -- | -- | new | start if nothing is idle or crashed, and the busy tasks do not fill the team's setting |
 | `blocked` | -- | -- | blocked | skip, surface |
 | any but `done`, `kind=workflow` | -- | -- | **retired** | skip, surface; never busy |
 
@@ -126,7 +128,7 @@ started by hand gets there.
   - A busy task held by another session, or by an owner that cannot be
     checked, is refused (exit 1).
 - **Every change takes the lock.** `release`, `answer`, `stop`, `resume`,
-  `abort` and `step-done` hold the same per-task lock as `claim`. The lock file sits
+  `after`, `abort` and `step-done` hold the same per-task lock as `claim`. The lock file sits
   outside the task folder, because the folder moves between `active/`,
   `needs_input/` and `done/`, and is never deleted. The kernel drops a
   lock when its holder exits, so a crash never leaves a task locked; a
@@ -138,7 +140,7 @@ started by hand gets there.
   the next drive resumes it at once (or it is `paused`, when the Operator
   asked for a stop). A busy task can be released only by the session that
   holds it, or with `--force` by a person who has checked that the session
-  has moved on: a second session would otherwise start beside the first.
+  has moved on (one whose owner cannot be checked needs no `--force`): a second session would otherwise start beside the first.
 - **Crash** (no release): the owner process is gone, so the next sweep
   sees the task as crashed and the next drive rescues it, overwriting
   `session_ref` and `owner` with its own.

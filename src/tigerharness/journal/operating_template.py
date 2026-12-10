@@ -64,8 +64,8 @@ show the queue and one task.
   - **busy**: `session_ref` is set and the `owner` process (the agent
     session that claimed it) still runs, or cannot be checked. Leave it
     alone however long it has been quiet: there is no heartbeat to keep
-    fresh. Once one has held pending work back for six hours, `journal
-    due` reports it; only a person releases it (`release --force`).
+    fresh. Once one that holds pending work back has gone six hours
+    without a write, `journal due` reports it; only a person releases it (`release --force`).
   - **crashed**: `session_ref` is set but the owner process is gone, or
     the claim predates `owner`. Its session died without releasing;
     resume it now.

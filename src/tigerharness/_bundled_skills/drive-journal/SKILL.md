@@ -21,8 +21,8 @@ Run journal commands from the team root, where the journal is `journal/`.
 `in_progress` task into **idle** (released with work left: resume it),
 **busy** (the session that claimed it still runs, or its liveness cannot
 be checked: leave it) or **crashed** (that session is gone: resume it).
-Nothing takes a busy task over; when one holds pending work back for six
-hours, `journal due` reports it and a person runs `journal release <id>
+Nothing takes a busy task over; once one that holds pending work back has
+gone six hours without a write, `journal due` reports it and a person runs `journal release <id>
 --force`.
 A pending task whose `after` tasks are not done yet is **waiting**, not
 pending. If nothing is idle, crashed or pending, stop.

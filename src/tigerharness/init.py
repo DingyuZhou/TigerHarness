@@ -77,6 +77,8 @@ log = logging.getLogger("tigerharness.init")
 # are ``<date> (<commit>): <subject>`` of the ship that produced the hash.
 _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
     "drive-journal": {
+        # 2026-12-10 (a8604eb): before the docs audit corrected its wording.
+        "a98668b8e7d758d6f53016b1edd6ff658f763d8fc5dcafee838e08262d87b190",
         # 2026-12-10 (49e688d): before the advice on lean reviewer briefs and fewer steps
         "a568e3cdbe8c79300898e30e8b84569bed15d2a219c445f58988d923c50b3b9d",
         # 2026-12-10 (a4da655): before the usage line (`drive-timer usage`)
@@ -173,6 +175,8 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "e882a7820610975b9bbd24d0594dc0f5fd89d3db5557ec0a1208869476f37e10",
     },
     "journal-new": {
+        # 2026-12-10 (a8604eb): before the docs audit corrected its wording.
+        "108e439dc49bd0cbb308c315b6d1d65a4789c81473ff937732071910f45ee1cb",
         # 2026-12-09 (8f806a9, drive-timer watcher): no --after, and the timer started the next drive only after a running one ended
         "6b15ba51151ebaace3842bbc48973089c8d1708765cb633fb73bc1cdbcff21db",
         # 2026-12-08 (27fdb43, phase 6 C6.3): said the next timer check, within minutes, starts a drive (before the watcher)
@@ -219,6 +223,8 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "f9667640cda40128909f86f25f2d4d78b51c5986545c38bf337b25e1cc443d1d",
     },
     "slack-notify": {
+        # 2026-12-10 (a8604eb): before the docs audit corrected its wording.
+        "01679d6416868483c872173ff4d9fd38850cd3d03ba171f4def6a2e809254088",
         # 2026-12-08 (0684ee8, phase 4 review fixes): still taught the bridge's [bridge-context] block
         "70ba231943899b9b1f69df833fb915c5ba0c5afaee3126bf5bed78ae700ca7fb",
         # 2026-12-08 (ce7c31b): still taught python -m tigerharness.slack_bridge.notify and the Slack-inbox deferred_origin.json sidecar
@@ -236,6 +242,8 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "cca9e089f6f7609654a4bc63cba75763b8ee49c03021c7edfd84f96ddb834795",
     },
     "tigerharness-basics": {
+        # 2026-12-10 (a8604eb): before the docs audit corrected its wording.
+        "72682a887fc688450ebd089111b146746e1fe5046cfa53fd37bf04d46d109c33",
         # 2026-12-10 (a4da655): before the usage line (`drive-timer usage`)
         "303fb509fb9d4634907797526004a68e809f98ddc71dca7add7309d6af7c6eed",
         # 2026-12-09 (d05690d): before `journal stop` and `resume`
@@ -440,10 +448,10 @@ _RETIRED_SKILLS: dict[str, set[str]] = {
 # _PRIOR_SKILL_HASHES (so existing teams auto-refresh) and (ii) update the
 # entry here to the new hash.
 _CURRENT_SKILL_HASHES: dict[str, str] = {
-    "drive-journal": "a98668b8e7d758d6f53016b1edd6ff658f763d8fc5dcafee838e08262d87b190",
-    "journal-new": "108e439dc49bd0cbb308c315b6d1d65a4789c81473ff937732071910f45ee1cb",
-    "slack-notify": "01679d6416868483c872173ff4d9fd38850cd3d03ba171f4def6a2e809254088",
-    "tigerharness-basics": "72682a887fc688450ebd089111b146746e1fe5046cfa53fd37bf04d46d109c33",
+    "drive-journal": "1dc740bd0b617c85dda98b962f01e8ab68cda4ef71b4ce64542a9ffb329ece05",
+    "journal-new": "4e6987e95d4fa9e266cbe445bbb65ed4d689da7c09a65cf90c493bbd66e5992c",
+    "slack-notify": "b7103d9602f63780d30c87fb90ea7646139a7ba2c0e9c186b766edd3c2f13387",
+    "tigerharness-basics": "b0a67c6af439cfb2e2ddd84f6e498fbb8d021a14e337de4a7c9f8739118f60d9",
 }
 
 

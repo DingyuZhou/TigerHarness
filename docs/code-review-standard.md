@@ -46,11 +46,11 @@ this change and would maintain it."
    document the propagation. Bare `except:` and silent `pass` are
    blockers.
 2. CLI commands follow the repo's exit-code contract: `0` success,
-   `1` validation/content failure (machine-readable envelope on stdout
-   where the command emits JSON), `2` operator error (bad arguments,
-   missing files — message on stderr), `3` refused by policy (`ask`
-   refusing a session that would bill the API). New commands keep this
-   shape and document any code above `2`.
+   `1` the command failed or refused, `2` operator error (bad arguments,
+   missing files); the message goes to stderr. Codes above `2` belong to
+   one command each and are documented with it: `ask` exits `3` when it
+   would bill the API, `journal due` exits `10` or `255`, `drive-timer
+   run` and `dispatch` have their own. New commands keep this shape.
 3. Error messages name the thing that failed and the path to fix it
    ("no task with id X in <path>"), not just the
    failure.
@@ -70,7 +70,7 @@ this change and would maintain it."
 ## §5 Docs
 
 1. User-visible changes update the matching `docs/` page and, where
-   applicable, README "Known limitations & roadmap" — in the same
+   applicable, README "Known limitations" — in the same
    commit.
 2. Public functions, CLI flags, and config keys carry docstrings/help
    text that state what is true, verified against the code — never

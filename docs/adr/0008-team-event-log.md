@@ -1,6 +1,7 @@
 # ADR 0008 — Team event log: a lazy, self-compacting cross-persona activity ledger
 
-- Status: accepted
+- Status: superseded by
+  [ADR 0014](0014-slim-harness-for-a-strong-model.md), which removed tiger-memory. Was accepted.
 - Date: 2026-08-01
 - Driver: Operator directive (Dingyu Zhou), executed by Ayako
 

@@ -18,10 +18,10 @@
 # pin one, edit that line in .claude/agents/<Name>.md.
 default_vendor: claude
 
-# Default persona used by `tigerharness journal new --kind task` when
-# --persona is omitted. The first persona seeded by `tigerharness init`
-# is set here automatically; edit to point at a different team member
-# as the team grows.
+# The persona a session adopts when nobody names one, and the one
+# `tigerharness journal new` gives a task to when --persona is omitted.
+# `tigerharness init` sets the team's first persona here; edit to point
+# at a different team member as the team grows.
 default_persona: chief
 
 personas:

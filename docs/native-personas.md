@@ -203,7 +203,8 @@ the sweep is stopped, so the stores do not change underneath it.
 
 `tigerharness memory export` reads each persona's three stores:
 `memories/<Name>/journal/must_remember.md`, `skills.md` and `topics.md`.
-It reads nothing else under `memories/`: not `*.forgotten.md`,
+Besides the last sweep's date, in `memories/.tiger-memory-sweep.json`, it
+reads nothing else under `memories/`: not `*.forgotten.md`,
 `.state.json`, `briefing/`, the sweep staging folders, or the `team/`
 event log. A persona is any folder under `memories/` with a `journal/`
 in it. Its name may use only letters, digits, `-` and `_`; another folder

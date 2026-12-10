@@ -1,14 +1,15 @@
 # ADR 0014 — A slim harness for a strong model
 
-- Status: accepted
+- Status: accepted; built for tigerharness 0.7.0
 - Date: 2026-12-08
 - Deciders: Operator (direction and four decisions signed off
   2026-12-07; "build all phases" 2026-12-08), Shohoku/Anzai (review and
   execution)
-- Supersedes, on rollout: ADR 0004 (bridge idle compaction), 0006 and
-  0007 (memory sweep and topic stores), 0008 (team event log), 0010
-  (self-driving journal daemon), 0012 (drive lanes), 0013 (Slack drives
-  as a team setting). ADR 0011 (vendor per persona) is narrowed: Claude
+- Supersedes: ADR 0002 (what 0003 left of its workflow compiler), 0004
+  (bridge idle compaction), 0006 and 0007 (memory sweep and topic
+  stores), 0008 (team event log), 0010 (self-driving journal daemon),
+  0012 (drive lanes), 0013 (Slack drives as a team setting). ADR 0009 is
+  moot (no bridge). ADR 0011 (vendor per persona) is narrowed: Claude
   drives, other vendors are called.
 
 ## Context

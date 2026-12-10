@@ -36,7 +36,8 @@ Scaffolds a team folder and a persona in it: the persona's agent file
 has a flag:
 
     tigerharness init --team <Team> --persona <Name> --dir <teams-root>
-    tigerharness init -y      # defaults: team "tigers", persona "assistant"
+    tigerharness init -y      # persona "assistant", in the first team found
+                              # here or a new one, "tigers"
 
 Other flags: `--team-dir`, `--goal` (the team's mission sentence),
 `--traits` (the persona's starting traits), `--vendor` (a new team's
@@ -47,7 +48,7 @@ default vendor, `claude` or `chatgpt`),
 spends subscription quota unattended). Running `init` against an existing
 team recruits a persona (below); it only fills in what is missing.
 
-`--refresh` creates nothing new for a persona. It brings an existing
+`--refresh` recruits nobody. It brings an existing
 team's shipped files current, and is the command to run after upgrading
 tigerharness:
 
@@ -211,8 +212,7 @@ Sends Slack messages from a session; the `slack-notify` skill wraps it:
     tigerharness notify text "Build green, branch ready for review."
     tigerharness notify file --file report.pdf --comment "Q2 numbers"
 
-`--thread <ts>` replies in a thread; `--task <task-id>` threads it under
-a journal task's origin thread. Tokens come from `configs/.env`.
+`--thread <ts>` replies in a thread. Tokens come from `configs/.env`.
 
 ## The team file structure
 
@@ -232,7 +232,8 @@ Yours to edit (source of truth):
 
 Kept by the tooling:
 
-- `.claude/settings.json` — created once, then never rewritten.
+- `.claude/settings.json` — created once; after that `init --refresh`
+  only adds the stop check's and the board watch's entries.
 - `.claude/settings.local.json` — this machine's settings (gitignored);
   `init` adds `autoMemoryDirectory` there.
 - `.claude/skills/<name>/SKILL.md` — the bundled skills. `.agents/skills`
@@ -241,10 +242,9 @@ Kept by the tooling:
   pushes to `main`, blanket `git add` and the like.
 - `.claude/hooks/board-watch.py` — the board watch: every session in the
   team folder (terminal, VS Code or phone) wakes when a task finishes,
-  and does the final check (`docs/journal.md`, "Board watch").
+  and does the final check.
 - `.claude/hooks/stop-check.py` — tells a session at work that the
-  Operator asked to stop its task (`docs/journal.md`, "Stopping a task"),
-  or a drive that the Claude plan is nearly used up.
+  Operator asked to stop its task, or a drive that the Claude plan is nearly used up.
 - `journal/` — created on first `journal new`, with `OPERATING.md`.
 
 ## Recruiting a new persona

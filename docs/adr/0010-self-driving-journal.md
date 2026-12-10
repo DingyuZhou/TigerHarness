@@ -1,6 +1,7 @@
 # ADR 0010 — The self-driving journal (autodrive auto-start + auto-stop)
 
-- Status: accepted
+- Status: superseded by
+  [ADR 0014](0014-slim-harness-for-a-strong-model.md), which replaced autodrive with the drive timer. Was accepted.
 - Date: 2026-08-12
 - Deciders: Operator (direction + explicit authorization, 2026-08-12),
   Shohoku (execution)
