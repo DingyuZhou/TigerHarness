@@ -1068,11 +1068,25 @@ class TestCmdClaimRelease:
         _seed(paths, "t1", state=state, sessions=sessions, max_sessions=3)
         run = ["--journal-dir", str(journal_dir)]
         assert main([*run, "release", "t1"]) == 0
-        assert ("one more" in capsys.readouterr().out) == (cap == 4)
+        out = capsys.readouterr().out
+        assert ("it gets one more" in out) == (cap == 4)
+        assert ("no drive takes it" in out) == (sessions == cap)
         s = Status.from_json(paths.status_json("t1").read_text())
         assert (s.state, s.max_sessions) == (State.IN_PROGRESS, cap)
+        assert ("put back in the queue" in s.next_action) == (cap == 4)
         claimed = main([*run, "claim", "t1"])
         assert claimed == (0 if sessions < cap else 1)
+
+    def test_releasing_a_blocked_task_as_done_adds_no_claim(
+        self, journal_dir, capsys,
+    ):
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t1", state=State.BLOCKED, sessions=3, max_sessions=3)
+        assert main(["--journal-dir", str(journal_dir), "release", "t1",
+                     "--state", "done"]) == 0
+        assert "claims" not in capsys.readouterr().out
+        s = Status.from_json(paths.status_json("t1").read_text())
+        assert (s.state, s.max_sessions) == (State.DONE, 3)
 
     def test_claims_up_to_the_cap_then_block(self, journal_dir, capsys,
                                              sandbox_proc):

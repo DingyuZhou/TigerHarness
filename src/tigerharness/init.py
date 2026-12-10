@@ -175,6 +175,8 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "e882a7820610975b9bbd24d0594dc0f5fd89d3db5557ec0a1208869476f37e10",
     },
     "journal-new": {
+        # 2026-12-10 (9cec6bd): said a task out of claims moves to blocked
+        "4e6987e95d4fa9e266cbe445bbb65ed4d689da7c09a65cf90c493bbd66e5992c",
         # 2026-12-10 (a8604eb): before the docs audit corrected its wording.
         "108e439dc49bd0cbb308c315b6d1d65a4789c81473ff937732071910f45ee1cb",
         # 2026-12-09 (8f806a9, drive-timer watcher): no --after, and the timer started the next drive only after a running one ended
@@ -451,7 +453,7 @@ _RETIRED_SKILLS: dict[str, set[str]] = {
 # entry here to the new hash.
 _CURRENT_SKILL_HASHES: dict[str, str] = {
     "drive-journal": "1dc740bd0b617c85dda98b962f01e8ab68cda4ef71b4ce64542a9ffb329ece05",
-    "journal-new": "4e6987e95d4fa9e266cbe445bbb65ed4d689da7c09a65cf90c493bbd66e5992c",
+    "journal-new": "27fe1226178a31fdc391fa10d83b6bfe984da102df80ab81dfff3ff477f4bd27",
     "slack-notify": "26e887d79c18f5c5a2dfc2bdae752e2435372a2656d080886a895b48dcb084f8",
     "tigerharness-basics": "b0a67c6af439cfb2e2ddd84f6e498fbb8d021a14e337de4a7c9f8739118f60d9",
 }

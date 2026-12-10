@@ -99,7 +99,7 @@ any time.
 - **Start each block from the right place.** Your shell may forget its
   folder and settings between commands. Keep the `cd` at the start of each
   block. If a program you just installed is "not found", add
-  `export PATH="$HOME/.local/bin:$PATH"` in front.
+  `export PATH="$HOME/.local/bin:$PATH"` in front of that block.
 - **Some things need their own terminal:** anything that asks for a
   password, a sign-in or a yes. You cannot do those for them.
 - **Keep secrets out of the chat.** Never ask them to paste a token to you,
@@ -153,15 +153,16 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 
 ```bash
 uv tool install 'tigerharness[all]'
+uv tool update-shell
 export PATH="$HOME/.local/bin:$PATH"
 tigerharness --help
 ```
 
-**Good:** a list of commands that includes `drive-timer`.
+(The second line adds a folder to the PATH in the person's shell startup
+file, if it is not there yet, so that their own terminals find
+`tigerharness`. The third does the same for this shell.)
 
-If the install warned that a folder is not on your PATH, also run
-`uv tool update-shell`. It adds a line to the person's shell startup file, so
-that their own terminals find `tigerharness` too.
+**Good:** a list of commands that includes `drive-timer`.
 
 **If not:**
 
@@ -401,6 +402,8 @@ Tell the person which extras are on, and then:
 > Your team is ready, and there is nothing more to do now. Next time you want
 > something done, open a terminal and run `cd ~/teams/tigers && claude`. Say
 > what you want: "Queue a task: ...". Then say "Work the journal".
+
+(With step 6 on, leave out that last sentence: the task starts by itself.)
 
 **To undo everything:** `cd ~/teams && tigerharness dismiss` shows what it
 will remove and asks twice. Then `uv tool uninstall tigerharness`.

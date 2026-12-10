@@ -286,7 +286,7 @@ uv run tigerharness journal list
 ```
 
 `--persona` defaults to `default_persona`. `--max-sessions` (default 5)
-caps how many drives may claim a task before it is blocked for a person.
+caps how many drives may claim a task before it waits for a person.
 To work a task yourself, open Claude Code in the team folder (or a phone
 session) and use the `drive-journal` skill; the timer, if installed, finds
 it on its next run. The lifecycle is in [journal.md](journal.md).

@@ -91,8 +91,8 @@ tigerharness journal new --prd <brief.md> \
   `configs/personas.yaml` (an alias resolves). Leave it out to use the team's
   `default_persona`.
 - `--title`: a label. Defaults to the brief's first `#` heading.
-- `--max-sessions`: how many drives may claim the task before it moves
-  to `blocked` for a person to look at (default 5). Each drive works the
+- `--max-sessions`: how many drives may claim the task before no more are
+  started on it, until a person looks (default 5). Each drive works the
   task until it is done, blocked or needs input, so raise this only for
   a task you expect to span many drives.
 - `--autonomy`: `ask` (default) parks judgment calls for the Operator;

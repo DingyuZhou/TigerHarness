@@ -197,7 +197,7 @@ scaffolder less typey:
 # `default_persona:` (see "Team-level defaults" above).
 # --max-sessions caps the claims: a drive works one task until it is
 # done, blocked or needs input, and a task still unfinished after that
-# many drives is moved to blocked. Default 5.
+# many drives gets no more until a person decides. Default 5.
 tigerharness journal new \
     --prd brief.md \
     --persona Mitsui \
