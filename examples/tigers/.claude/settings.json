@@ -10,6 +10,18 @@
           }
         ]
       }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/board-watch.py\" --hook",
+            "asyncRewake": true,
+            "timeout": 86400
+          }
+        ]
+      }
     ]
   }
 }

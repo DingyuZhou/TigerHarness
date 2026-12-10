@@ -20,6 +20,7 @@ Remote Control server per team, Slack notify, and a notebook per persona
 | Know the `status.json` fields, the state transitions and the `OPERATING.md` contract | [subscription-backend.md](subscription-backend.md) |
 | Know how a crashed or idle task resumes, how a busy one is told apart (the claiming process and session), and why two claimers never both win | [journal-instant-resume.md](journal-instant-resume.md) |
 | Free a task an abandoned session still holds (`tigerharness journal release <id>`) | [journal-instant-resume.md](journal-instant-resume.md#classification) |
+| Have a session follow up when a task finishes (the board watch), or turn that off | [journal.md](journal.md#board-watch-a-session-follows-up-when-a-task-finishes) |
 | Park a task on an Operator question instead of blocking the drive | [journal-operator-questions.md](journal-operator-questions.md) |
 | Handle an old journal's `kind=workflow` tasks (listed as retired, never driven) | [journal.md](journal.md#retired-workflow-tasks) |
 | Work the journal unattended (`drive-timer`: a timer, and a watcher that starts a drive as soon as a task lands, both gated by `journal due`), cap how many drives run at once on the computer across every team (`drive-timer limit`), see why a drive did not start, or what the billing guard checks | [drive-timer.md](drive-timer.md) |
@@ -92,6 +93,9 @@ Remote Control server per team, Slack notify, and a notebook per persona
   registers it in `.claude/settings.json`; it denies force-pushes, pushes
   to `main`, blanket adds, `--amend`, `--no-verify` and `sudo` in every
   session in the team folder.
+- **Board watch.** `init` also installs `.claude/hooks/board-watch.py`, a
+  `SessionStart` hook: each session in the team folder wakes when a task
+  on the board finishes, and does the final check.
 - **Other vendors.** `tigerharness ask codex` sends one prompt to Codex
   and prints the answer; `agent_sdk` is a typed API over the `claude -p`
   and `codex exec` CLIs.

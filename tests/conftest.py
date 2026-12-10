@@ -115,13 +115,18 @@ TUNING_ENV_VARS = (
 #: ``CLAUDE_CODE_SESSION_ID`` name the session's ``claude`` process and the
 #: session itself in every Claude Code shell; ``journal.owner`` records
 #: them in a claim's owner, so ambient they would make a claim's owner
-#: depend on who runs the suite.
+#: depend on who runs the suite. ``CLAUDE_CODE_SESSION_ATTENDED`` (``1`` in
+#: a session a person is in, ``0`` under ``claude -p``) and the
+#: ``TIGERHARNESS_BOARD_WATCH`` off switch decide whether ``board_watch``
+#: starts; ambient, they would decide it for every test.
 SESSION_ENV_VARS = (
     "CLAUDE_PROJECT_DIR",
     "TIGERHARNESS_RC_UNIT",
     "VIRTUAL_ENV",
     "CLAUDE_PID",
     "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_SESSION_ATTENDED",
+    "TIGERHARNESS_BOARD_WATCH",
 )
 
 #: The drive timer's family (ADR 0014). ``TIGERHARNESS_DRIVE_UNIT`` is set
