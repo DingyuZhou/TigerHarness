@@ -1461,7 +1461,7 @@ BOARD_WATCH_HOOK_ENTRY: dict = {
 # do. Comments are ``<date> (<commit>): <subject>``.
 _PRIOR_BOARD_WATCH_HASHES: set[str] = set()
 #: sha256 of the current ``board_watch.py``.
-_CURRENT_BOARD_WATCH_HASH = "616ce5ad9f27567a3af3602b671bb6eb707d748c775e70cc54cd0805de422fc8"
+_CURRENT_BOARD_WATCH_HASH = "843e98d9cc0bacb8a742ff04ac5f8674e3cf7777db44e074c503db54ed5ded17"
 
 
 def install_board_watch_hook(team_dir: Path) -> str:
@@ -1527,9 +1527,9 @@ def add_board_watch_to_settings(team_dir: Path) -> str:
     This is the one change ``init --refresh`` makes to that file, merged
     the way :func:`sync_auto_memory_directory` merges its key: the entry
     is appended when no ``SessionStart`` hook runs ``board-watch.py``, and
-    the rest of the file is kept. Returns ``"added"``, ``"present"``,
-    ``"off"`` (the team turned it off: :func:`_board_watch_off`),
-    ``"no-file"`` (no settings.json; a new team's scaffold writes one) or
+    the rest of the file is kept; a team with no settings.json gets one
+    holding only this entry. Returns ``"added"``, ``"present"``, ``"off"``
+    (the team turned it off: :func:`_board_watch_off`) or
     ``"unreadable"`` (a symlink, not a JSON object, an odd ``hooks``
     shape, or changed while being merged: left as it is, and a note asks
     for the entry by hand).
@@ -1540,13 +1540,13 @@ def add_board_watch_to_settings(team_dir: Path) -> str:
     if path.is_symlink():
         return "unreadable"
     try:
-        before = path.read_text(encoding="utf-8")
+        before: str | None = path.read_text(encoding="utf-8")
     except FileNotFoundError:
-        return "no-file"
+        before = None
     except (OSError, UnicodeDecodeError):
         return "unreadable"
     try:
-        data = json.loads(before)
+        data = json.loads(before if before is not None else "{}")
     except ValueError:
         return "unreadable"
     if not isinstance(data, dict):

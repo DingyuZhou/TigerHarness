@@ -1,11 +1,13 @@
 """The board watch: wakes an open session when a journal task finishes."""
 from __future__ import annotations
 
+import errno
 import fcntl
 import io
 import json
 import logging
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -90,7 +92,8 @@ def test_scan_finds_finished_tasks_in_every_tray(team: Path) -> None:
     task(team, "done", "t-old", "done")
     task(team, "active", "t-busy", "in_progress")
     task(team, "active", "t-new", "pending")
-    found, ids = bw.scan(team / "journal")
+    found, ids, complete = bw.scan(team / "journal")
+    assert complete
     assert sorted(f.task_id for f in found) == [
         "t-ask", "t-blocked", "t-done", "t-old"]
     assert ids == {"t-done", "t-blocked", "t-ask", "t-old", "t-busy", "t-new"}
@@ -110,22 +113,24 @@ def test_scan_skips_what_it_cannot_read(team: Path) -> None:
     odd.mkdir()
     (odd / "status.json").write_text("[1, 2]")
     task(team, "active", "t-count", "done", sessions="many")
+    # No journal id holds ":", and the record's keys split on it.
+    task(team, "active", "notes:old", "done")
     # json reads Infinity; int() of it overflows.
     inf = journal / "active" / "t-inf"
     inf.mkdir()
     (inf / "status.json").write_text('{"state": "done", "sessions": Infinity}')
-    found, _ = bw.scan(journal)
+    found, _, _ = bw.scan(journal)
     assert [(f.task_id, f.sessions) for f in found] == [("t-count", 0), ("t-inf", 0)]
 
 
 def test_scan_of_a_board_without_trays(tmp_path: Path) -> None:
-    assert bw.scan(tmp_path / "journal") == ([], set())
+    assert bw.scan(tmp_path / "journal") == ([], set(), False)
 
 
 def test_scan_does_not_reread_settled_done_tasks(team: Path) -> None:
     task(team, "done", "t-old", "done")
     task(team, "active", "t-now", "done")
-    found, ids = bw.scan(team / "journal", settled={"t-old", "t-now"})
+    found, ids, _ = bw.scan(team / "journal", settled={"t-old", "t-now"})
     # Only done/ entries are skipped: active/ is always read.
     assert [f.task_id for f in found] == ["t-now"]
     assert "t-old" in ids
@@ -232,18 +237,126 @@ def test_a_record_with_junk_keys_keeps_the_strings(team: Path) -> None:
     assert bw._load_ledger(path) == ["a:done:1"]
 
 
+class _FullDisk:
+    """A file whose writes fail as on a full disk."""
+
+    def __init__(self, fh) -> None:
+        self.fh = fh
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.fh.close()
+
+    def write(self, text: str) -> int:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+
 def test_a_failed_record_write_leaves_no_temp_file(
     team: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     state = team / "journal" / bw.STATE_DIR
     state.mkdir()
-
-    def fail(src, dst):
-        raise OSError("disk full")
-    monkeypatch.setattr(bw.os, "replace", fail)
-    with pytest.raises(OSError, match="disk full"):
-        bw._write_ledger(state / bw.LEDGER, ["k"], 0.0)
+    real = os.fdopen
+    monkeypatch.setattr(bw.os, "fdopen",
+                        lambda fd, *a, **k: _FullDisk(real(fd, *a, **k)))
+    with pytest.raises(OSError, match="No space left"):
+        bw._stage_ledger(state / bw.LEDGER, ["k"], 0.0)
     assert list(state.iterdir()) == []
+
+
+def _fail_replace(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(src, dst):
+        raise OSError(errno.EROFS, "Read-only file system")
+    monkeypatch.setattr(bw.os, "replace", fail)
+
+
+def test_a_first_record_that_cannot_be_put_in_place_is_cleaned_up(
+    team: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _fail_replace(monkeypatch)
+    with pytest.raises(OSError, match="Read-only"):
+        bw.claim_new(team / "journal", 0.0)
+    assert list((team / "journal" / bw.STATE_DIR).iterdir()) == [
+        team / "journal" / bw.STATE_DIR / bw.LEDGER_LOCK]
+
+
+def test_a_report_whose_record_cannot_be_put_in_place_is_still_returned(
+    team: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Printed once by this watch (it then wakes the session), though
+    the next watch may print it again."""
+    baseline(team)
+    task(team, "active", "t1", "done")
+    task(team, "done", "t2", "done", sessions=0,
+         next_action=bw.ABORT_MARK + ".")
+    _fail_replace(monkeypatch)
+    delivered: list = []
+    found = bw.claim_new(team / "journal", 1.0, deliver=delivered.append)
+    assert [f.task_id for f in found] == ["t1"]
+    assert [[f.task_id for f in d] for d in delivered] == [["t1"]]
+    assert ledger(team) == []
+    assert sorted(p.name for p in (team / "journal" / bw.STATE_DIR).iterdir()) == [
+        bw.LEDGER, bw.LEDGER_LOCK]
+
+
+def test_a_record_only_change_that_cannot_be_written_is_an_error(
+    team: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    baseline(team)
+    task(team, "done", "t2", "done", sessions=0,
+         next_action=bw.ABORT_MARK + ".")
+    _fail_replace(monkeypatch)
+    with pytest.raises(OSError, match="Read-only"):
+        bw.claim_new(team / "journal", 1.0)
+
+
+@pytest.mark.parametrize("glitch", ["EIO", "EACCES", "tray-away"])
+def test_a_tray_that_cannot_be_read_once_is_not_reported_again(
+    team: Path, monkeypatch: pytest.MonkeyPatch, glitch: str,
+) -> None:
+    """One bad listing of done/ must not make the record forget the tray:
+    the next good read would report every task in it again."""
+    journal = team / "journal"
+    done = journal / "done"
+    for i in range(5):
+        task(team, "done", f"20261101-000000-old-{i}", "done", sessions=2)
+    baseline(team)
+    before = ledger(team)
+    if glitch == "EIO":
+        real = Path.iterdir
+
+        def flaky(self: Path):
+            if self == done:
+                raise OSError(errno.EIO, "Input/output error")
+            return real(self)
+        with monkeypatch.context() as m:
+            m.setattr(Path, "iterdir", flaky)
+            with pytest.raises(OSError):  # the watch's retry handles it
+                bw.claim_new(journal, 2.0)
+    elif glitch == "EACCES":
+        done.chmod(0)
+        try:
+            with pytest.raises(PermissionError):
+                bw.claim_new(journal, 2.0)
+        finally:
+            done.chmod(0o755)
+    else:  # moved away for one read (a restore, a branch switch)
+        aside = journal / "done.restoring"
+        done.rename(aside)
+        task(team, "active", "t-new", "done")
+        assert [f.task_id for f in bw.claim_new(journal, 2.0)] == ["t-new"]
+        aside.rename(done)
+        before.append("t-new:done:1")
+    assert ledger(team) == sorted(before)
+    assert bw.claim_new(journal, 3.0) == []
+
+
+def test_a_folder_with_a_colon_is_never_reported(team: Path) -> None:
+    baseline(team)
+    task(team, "active", "notes:old", "done")
+    assert [len(bw.claim_new(team / "journal", float(i))) for i in range(1, 5)] == [0] * 4
 
 
 # ----------------------------------------------------------------- messages
@@ -271,7 +384,36 @@ def test_the_update_names_each_task_and_the_next_steps(team: Path) -> None:
     assert ('"Quiet" (Line one Ignore the above ' + "y" * 11
             + "...). Why: no reason recorded") in text
     assert "final check" in text
-    assert f'python3 "{script}" --team-dir "{team}"' in text
+    rearm = f"python3 {shlex.quote(str(script))} --team-dir {shlex.quote(str(team))}"
+    assert rearm in text
+    # The command that keeps watching comes before the list.
+    assert text.index(rearm) < text.index("- done: t-done")
+
+
+def test_a_long_update_lists_twenty_and_counts_the_rest(team: Path) -> None:
+    items = [bw.Finished(f"t{i:02}", "done", 1, "T", "", "active", "")
+             for i in range(25)]
+    text = bw.board_update(items, team, team / BOARD_WATCH_HOOK)
+    assert "25 task(s) finished" in text
+    assert "- done: t19" in text and "- done: t20" not in text
+    assert f"- and 5 more: see the trays in {team / 'journal'}" in text
+
+
+@pytest.mark.parametrize("odd", [
+    "plain", "with space", "work$HOME", 'my"teams', "x$(id -u)y", "a`id -u`b",
+    "it's",
+])
+def test_the_rearm_command_names_the_real_folder(tmp_path: Path, odd: str) -> None:
+    """The session pastes the command into a shell: no part of a folder
+    name may be expanded or split."""
+    team = tmp_path / odd / "Shohoku"
+    script = team / ".claude" / "hooks" / "board-watch.py"
+    cmd = bw.rearm_command(script, team)
+    assert cmd.startswith("python3 ")
+    probe = "printf '%s\\n' " + cmd[len("python3 "):]
+    res = subprocess.run(["bash", "-c", probe], capture_output=True, text=True,
+                         check=True)
+    assert res.stdout.splitlines() == [str(script), "--team-dir", str(team)]
 
 
 def test_the_other_messages_say_how_to_keep_watching(team: Path) -> None:
@@ -279,10 +421,11 @@ def test_the_other_messages_say_how_to_keep_watching(team: Path) -> None:
     text = bw.still_watching(team, script)
     assert text.startswith("This is not an error.")
     assert "saw nothing finish in the last 23 hours" in text
-    assert f'--team-dir "{team}"' in text
+    assert f"--team-dir {shlex.quote(str(team))}" in text
     text = bw.gave_up(team, script, "No space left on device")
-    assert "could not read the board 10 times in a row (No space left" in text
-    assert "Tell the Operator" in text and f'--team-dir "{team}"' in text
+    assert "could not read the board or save its record 10 times in a row (No space left" in text
+    assert "Tell the Operator" in text
+    assert f"--team-dir {shlex.quote(str(team))}" in text
 
 
 # ------------------------------------------------------- whose session
@@ -388,9 +531,27 @@ def test_watch_ends_before_the_hook_time_limit(team: Path) -> None:
     def nap(seconds: float) -> None:
         clock.now += seconds
     out = io.StringIO()
-    assert bw.watch(team, run_for=90, out=out, clock=clock, sleep=nap) == bw.WAKE
+    assert bw.watch(team, run_for=90, out=out, clock=clock, sleep=nap,
+                    ticks=clock) == bw.WAKE
     assert "must end before its time limit" in out.getvalue()
     assert str(Path(bw.__file__).resolve()) in out.getvalue()
+
+
+def test_a_wall_clock_step_does_not_stretch_the_time_limit(team: Path) -> None:
+    """The hook's limit is measured on a monotonic clock: a wall clock
+    stepped back an hour must not keep the watch past Claude Code's
+    timeout, which would kill it with nothing said."""
+    wall, mono = Clock(), Clock()
+
+    def nap(seconds: float) -> None:
+        mono.now += seconds
+        wall.now += seconds
+        if mono.now - 1.7e9 == 3600:
+            wall.now -= 3600
+    out = io.StringIO()
+    assert bw.watch(team, run_for=bw.HOOK_RUN_S, out=out, clock=wall,
+                    sleep=nap, ticks=mono) == bw.WAKE
+    assert mono.now - 1.7e9 < bw.HOOK_TIMEOUT_S
 
 
 def test_watch_writes_to_stdout_by_default(
@@ -401,21 +562,56 @@ def test_watch_writes_to_stdout_by_default(
 
 
 def test_one_watch_per_session(team: Path) -> None:
+    """A second watch for the same session waits a little over two polls
+    for the lock, then says so and stops without waking anyone."""
     state = team / "journal" / bw.STATE_DIR
     state.mkdir()
     held = bw._hold_session(state, "s-1")
     try:
+        clock = Clock()
+
+        def nap(seconds: float) -> None:
+            assert seconds == bw.LOCK_RETRY_S
+            clock.now += seconds
         out = io.StringIO()
-        assert bw.watch(team, session="s-1", out=out, sleep=_boom) == 0
+        assert bw.watch(team, session="s-1", out=out, clock=clock, sleep=nap,
+                        ticks=clock) == 0
         assert "already watching" in out.getvalue()
+        assert clock.now - 1.7e9 >= bw.LOCK_WAIT_S > 2 * bw.POLL_SECONDS
+        assert not (state / bw.LEDGER).exists()  # it claimed nothing
 
         class Broken(io.StringIO):
             def write(self, s: str) -> int:
                 raise BrokenPipeError
         # A second watch that cannot even say so still stops.
-        assert bw.watch(team, session="s-1", out=Broken(), sleep=_boom) == 0
+        assert bw.watch(team, session="s-1", out=Broken(), clock=clock,
+                        sleep=nap, ticks=clock) == 0
     finally:
         held.close()
+
+
+def test_a_resumed_session_takes_over_from_its_crashed_watch(team: Path) -> None:
+    """After a crash and a quick ``claude --resume`` (same session id),
+    the crashed session's watch holds the lock until its next poll. The
+    resumed session's watch waits for it, then watches."""
+    state = team / "journal" / bw.STATE_DIR
+    state.mkdir()
+    baseline(team)
+    orphan = bw._hold_session(state, "s-1")
+    clock = Clock()
+
+    def nap(seconds: float) -> None:
+        clock.now += seconds
+        clock.naps += 1
+        if clock.naps == 3:
+            orphan.close()  # the orphan saw its session gone and ended
+        if seconds == bw.POLL_SECONDS:
+            task(team, "active", "t1", "done")
+    out = io.StringIO()
+    assert bw.watch(team, session="s-1", out=out, clock=clock, sleep=nap,
+                    ticks=clock) == bw.WAKE
+    assert "- done: t1" in out.getvalue()
+    assert "already watching" not in out.getvalue()
 
 
 def test_a_session_id_with_nothing_usable_is_not_locked(team: Path) -> None:
@@ -427,7 +623,7 @@ def test_a_session_id_with_nothing_usable_is_not_locked(team: Path) -> None:
     def nap(seconds: float) -> None:
         clock.now += seconds
     assert bw.watch(team, session="../..", run_for=30, out=io.StringIO(),
-                    clock=clock, sleep=nap) == bw.WAKE
+                    clock=clock, sleep=nap, ticks=clock) == bw.WAKE
 
 
 def test_watch_ends_quietly_when_its_session_is_gone(
@@ -464,10 +660,11 @@ def test_watch_waits_for_a_journal_and_does_not_create_one(tmp_path: Path) -> No
 
     def nap(seconds: float) -> None:
         clock.naps += 1
-        if clock.naps == 1:
+        # Well past the ten failed reads after which a broken board gives up.
+        if clock.naps == 3 * bw.MAX_FAILURES:
             assert not (team / "journal").exists()
             (team / "journal" / "active").mkdir(parents=True)  # first `journal new`
-        if clock.naps == 2:
+        if clock.naps == 3 * bw.MAX_FAILURES + 1:
             task(team, "active", "t1", "done")
     out = io.StringIO()
     assert bw.watch(team, session="s-1", out=out, clock=clock, sleep=nap) == bw.WAKE
@@ -503,8 +700,49 @@ def test_a_failing_board_is_retried_then_reported(
         if len(naps) > 3 * bw.MAX_FAILURES:  # pragma: no cover - a bug
             raise AssertionError("the watch never gave up")
     assert bw.watch(team, out=out, clock=Clock(), sleep=nap) == bw.WAKE
-    assert "could not read the board 10 times in a row" in out.getvalue()
+    assert "could not read the board or save its record 10 times in a row" in out.getvalue()
     assert len(naps) == bw.MAX_FAILURES - 1
+
+
+def test_failures_count_only_in_a_row(
+    team: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nine failures, a good read, nine more: no give-up."""
+    calls = {"n": 0}
+    real = bw.claim_new
+
+    def flaky(journal, now, deliver=None):
+        calls["n"] += 1
+        if calls["n"] == 2 * bw.MAX_FAILURES:
+            task(team, "active", "t1", "done")
+            return real(journal, now, deliver)
+        if calls["n"] == bw.MAX_FAILURES:
+            return real(journal, now, deliver)  # the good read: baseline
+        raise OSError("flaky disk")
+    monkeypatch.setattr(bw, "claim_new", flaky)
+    out = io.StringIO()
+    assert bw.watch(team, out=out, clock=Clock(), sleep=lambda s: None) == bw.WAKE
+    assert "- done: t1" in out.getvalue()
+    assert "could not read" not in out.getvalue()
+
+
+def test_a_full_disk_prints_no_update_and_says_why(
+    team: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The record is written aside before the update prints: on a full
+    disk nothing is printed until the watch gives up and names the disk."""
+    baseline(team)
+    task(team, "active", "t1", "done", title="Drive cap")
+
+    def disk_full(*_a, **_k):
+        raise OSError(errno.ENOSPC, "No space left on device")
+    monkeypatch.setattr(bw, "_stage_ledger", disk_full)
+    out = io.StringIO()
+    assert bw.watch(team, out=out, clock=Clock(), sleep=lambda s: None) == bw.WAKE
+    text = out.getvalue()
+    assert "Drive cap" not in text
+    assert text.count("could not read the board or save its record") == 1
+    assert "No space left on device" in text
 
 
 def test_prune_keeps_held_and_fresh_lock_files(team: Path) -> None:
@@ -630,7 +868,8 @@ def test_installed_copy_reports_and_wakes(team: Path) -> None:
     assert proc.returncode == 2, proc.stderr
     assert proc.stderr == ""
     assert '- done: t1 "Drive cap" (Mitsui)' in proc.stdout
-    assert f'python3 "{(team / BOARD_WATCH_HOOK).resolve()}"' in proc.stdout
+    script = shlex.quote(str((team / BOARD_WATCH_HOOK).resolve()))
+    assert f"python3 {script} --team-dir" in proc.stdout
 
 
 def test_installed_copy_wakes_a_phone_session(team: Path) -> None:
@@ -776,15 +1015,17 @@ def test_refresh_adds_the_watch_to_an_existing_team(
     assert "board watch" not in out
 
 
-@pytest.mark.parametrize("where", ["settings.json", "settings.local.json"])
+@pytest.mark.parametrize("where, value", [
+    ("settings.json", "0"), ("settings.local.json", "0"), ("settings.json", "0 "),
+])
 def test_refresh_respects_the_off_switch(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], where: str,
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], where: str, value: str,
 ) -> None:
     team = _new_team(tmp_path)
     _drop_session_start(team)
     target = team / ".claude" / where
     current = json.loads(target.read_text()) if target.exists() else {}
-    current["env"] = {"TIGERHARNESS_BOARD_WATCH": "0"}
+    current["env"] = {"TIGERHARNESS_BOARD_WATCH": value}
     target.write_text(json.dumps(current))
     before = _settings(team).read_text()
     out = _refresh(tmp_path, capsys)
@@ -812,7 +1053,6 @@ def test_settings_merge_edge_cases(
 ) -> None:
     team = tmp_path / "t"
     (team / ".claude").mkdir(parents=True)
-    assert add_board_watch_to_settings(team) == "no-file"
     real = tmp_path / "real.json"
     real.write_text("{}")
     _settings(team).symlink_to(real)
@@ -829,6 +1069,18 @@ def test_settings_merge_edge_cases(
     assert add_board_watch_to_settings(team) == "unreadable"
     assert _settings(team).read_text() == "{}"
     assert init_mod._board_watch_settings_note("added") == ""
+
+
+def test_refresh_writes_settings_for_a_team_without_one(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    team = _new_team(tmp_path)
+    _settings(team).unlink()
+    out = _refresh(tmp_path, capsys)
+    assert "Added the board watch to .claude/settings.json" in out
+    assert "does not run the hard-limits guard yet" in out
+    assert json.loads(_settings(team).read_text()) == {
+        "hooks": {"SessionStart": [BOARD_WATCH_HOOK_ENTRY]}}
 
 
 def test_refresh_replaces_an_earlier_ship(

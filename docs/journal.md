@@ -265,22 +265,29 @@ session.
 - When a task is done, blocked or needs input, it prints a board update
   and exits with code 2, and Claude Code wakes the session with that
   update. Claude Code shows it as hook feedback; the update starts by
-  saying it is not an error. It ends with the command that starts the
-  watch again, which the session runs as a background command.
+  saying it is not an error. Next comes the command that keeps the watch
+  going, which the session runs as a background command, then the tasks
+  (at most 20 by name, the rest counted), so even an update cut short
+  keeps the watch alive.
 - `journal/.board-watch/reported.json` (gitignored) records what was
-  reported. It is written under a lock, and only after the update is
-  printed: two open sessions never report the same finish, and an update
-  that could not be printed is reported again later. The first watch on a
-  board records what is already finished and reports only what finishes
-  after it. A task closed with `journal abort` is not reported: a person
-  closed it.
-- One watch runs per session; a second one for the same session (after
-  `/compact`, say) exits at once. A watch ends when its session ends, so a
-  session that crashed leaves no watch behind to take the next report.
+  reported. It is changed under a lock: the new record is written aside,
+  the update printed, and only then the record put in place. So two open
+  sessions never report the same finish, an update that could not be
+  printed is reported again later, and on a full disk nothing is printed.
+  The first watch on a board records what is already finished and reports
+  only what finishes after it. A task closed with `journal abort` is not
+  reported: a person closed it.
+- One watch runs per session. A second one for the same session (after
+  `/compact`, say) waits two polls for the first, then exits. A watch
+  ends when its session ends, so a session that crashed leaves no watch
+  behind to take the next report, and a session resumed right after the
+  crash takes the watch over at the old watch's next poll.
 - A team with no `journal/` yet is watched from its first `journal new`;
   the watch never creates the folder, and it never changes a task.
-- If it cannot read the board ten times in a row (about five minutes; a
-  full disk, say), it stops and wakes the session to say so.
+- If it cannot read the board or save its record ten times in a row
+  (about five minutes; a full disk, say), it stops and wakes the session
+  to say so. A tray it cannot list counts as a failed read, never as an
+  empty tray.
 - It does not run where nobody is: `claude -p` sessions (drive-timer
   drives, `tigerharness ask`), a session with `TIGERHARNESS_DRIVE_UNIT`
   set, or outside a team folder.
@@ -291,7 +298,8 @@ session.
 
 An existing team gets the watch from `init --refresh`: it installs the
 file and adds the entry to `.claude/settings.json`, keeping the rest of
-that file. When it cannot merge that file (a symlink, not a JSON object,
+that file (a team with no such file gets one holding just this entry).
+When it cannot merge that file (a symlink, not a JSON object,
 or an odd `"hooks"` shape), it leaves the file alone and prints the
 entry to add under `"hooks"` -> `"SessionStart"`.
 

@@ -12,13 +12,15 @@ again as a background command (the update says how).
 A task that finished while no session was open is reported by the next
 session to start, so every finish is reported once. The record of what
 was reported, ``journal/.board-watch/reported.json``, is shared by every
-session on the team and written under a lock, after the update is
-printed, so two open sessions never report the same finish and a failed
-print reports it again later. One watch runs per session: a second one
-for the same session (after ``/compact``, say) exits at once. The first
-watch on a board records what is already finished and reports only what
-finishes after it. A team with no ``journal/`` yet is watched from the
-moment its first task creates one.
+session on the team and changed under a lock: the new record is written
+aside, the update printed, and only then the record put in place. So two
+open sessions never report the same finish, a failed print reports it
+again later, and a record that cannot be written (a full disk) prints
+nothing. One watch runs per session: a second one for the same session
+(after ``/compact``, say) waits two polls for the first, then exits. The
+first watch on a board records what is already finished and reports only
+what finishes after it. A team with no ``journal/`` yet is watched from
+the moment its first task creates one.
 
 It runs only where a person is: a session Claude Code marks attended
 (``CLAUDE_CODE_SESSION_ATTENDED=1``: the terminal, VS Code) or a Remote
@@ -48,6 +50,7 @@ import fcntl
 import json
 import logging
 import os
+import shlex
 import sys
 import tempfile
 import time
@@ -74,6 +77,13 @@ WAKE = 2
 #: Reads of the board that may fail in a row (a full disk, say) before
 #: the watch stops and says so: about five minutes.
 MAX_FAILURES = 10
+#: How long a new watch waits for its session's lock when another watch
+#: holds it: two polls and a little, so a watch left behind by a crashed
+#: session (which ends at its next poll) hands over to the resumed one.
+LOCK_WAIT_S = 2 * POLL_SECONDS + 5
+LOCK_RETRY_S = 5.0
+#: Tasks listed by name in one update; the rest are counted.
+MAX_LISTED = 20
 
 OFF_ENV = "TIGERHARNESS_BOARD_WATCH"
 DRIVE_UNIT_ENV = "TIGERHARNESS_DRIVE_UNIT"
@@ -158,16 +168,24 @@ def _read_finished(task_dir: Path, tray: str) -> Finished | None:
     )
 
 
-def _task_dirs(journal: Path, tray: str) -> list[Path]:
+def _task_dirs(journal: Path, tray: str) -> list[Path] | None:
+    """The task folders in *tray*, or None when the tray does not exist.
+    Any other error listing it is raised: read as empty, it would make
+    the record forget every task in the tray. Names holding ``:`` are
+    skipped: no journal id has one, and the record's keys split on it."""
     try:
         entries = sorted((journal / tray).iterdir())
-    except OSError:
-        return []
-    return [e for e in entries if e.is_dir() and not e.name.startswith(".")]
+    except FileNotFoundError:
+        return None
+    return [e for e in entries
+            if e.is_dir() and not e.name.startswith(".") and ":" not in e.name]
 
 
-def scan(journal: Path, settled: Iterable[str] = ()) -> tuple[list[Finished], set[str]]:
-    """Every finished task on the board, and every task id seen.
+def scan(journal: Path, settled: Iterable[str] = (),
+         ) -> tuple[list[Finished], set[str], bool]:
+    """Every finished task on the board, every task id seen, and whether
+    every tray was there to read (only then can a missing id be taken as
+    gone).
 
     *settled* names ``done/`` tasks already recorded as done: their
     files are not read again, since nothing moves a task out of
@@ -176,15 +194,20 @@ def scan(journal: Path, settled: Iterable[str] = ()) -> tuple[list[Finished], se
     skip = set(settled)
     found: list[Finished] = []
     ids: set[str] = set()
+    complete = True
     for tray in TRAYS:
-        for task_dir in _task_dirs(journal, tray):
+        dirs = _task_dirs(journal, tray)
+        if dirs is None:
+            complete = False
+            continue
+        for task_dir in dirs:
             ids.add(task_dir.name)
             if tray == "done" and task_dir.name in skip:
                 continue
             item = _read_finished(task_dir, tray)
             if item is not None:
                 found.append(item)
-    return found, ids
+    return found, ids, complete
 
 
 def _load_ledger(path: Path) -> list[str] | None:
@@ -200,7 +223,10 @@ def _load_ledger(path: Path) -> list[str] | None:
     return [k for k in keys if isinstance(k, str)]
 
 
-def _write_ledger(path: Path, keys: Iterable[str], now: float) -> None:
+def _stage_ledger(path: Path, keys: Iterable[str], now: float) -> Path:
+    """Write the record to a temp file beside *path* and return it; it
+    takes effect with ``os.replace`` (a rename, which needs no free
+    space). A full disk fails here, before anything is printed."""
     body = json.dumps({
         "version": 1,
         "updated_at": datetime.fromtimestamp(now, timezone.utc)
@@ -211,10 +237,10 @@ def _write_ledger(path: Path, keys: Iterable[str], now: float) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(body)
-        os.replace(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
+    return Path(tmp)
 
 
 def _settled(keys: Iterable[str]) -> set[str]:
@@ -230,29 +256,53 @@ def claim_new(journal: Path, now: float,
     Under the ledger lock: the first run on a board records everything
     already finished and returns nothing; later runs return the finishes
     not recorded yet (aborted tasks are recorded, never returned) and
-    record them. *deliver*, when given, gets those finishes first, still
-    under the lock: if it raises, nothing is recorded, so the next watch
-    reports them. Keys of tasks gone from the board are dropped.
+    record them. The new record is written aside first (a full disk
+    raises here, before anything is delivered); then *deliver*, when
+    given, gets the finishes, still under the lock; then the record is
+    put in place. If *deliver* raises, nothing is recorded, so the next
+    watch reports them. If the record cannot be put in place after a
+    delivery, the finishes are still returned: printed once by this
+    watch, and maybe again by the next. Keys of tasks gone from the
+    board are dropped, but only when every tray could be read.
     """
     state = journal / STATE_DIR
     state.mkdir(exist_ok=True)
+    path = state / LEDGER
     with open(state / LEDGER_LOCK, "a", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        known = _load_ledger(state / LEDGER)
-        found, ids = scan(journal, _settled(known or ()))
+        known = _load_ledger(path)
+        found, ids, complete = scan(journal, _settled(known or ()))
         if known is None:
-            _write_ledger(state / LEDGER, (f.key for f in found), now)
+            staged = _stage_ledger(path, (f.key for f in found), now)
+            try:
+                os.replace(staged, path)
+            except BaseException:
+                staged.unlink(missing_ok=True)
+                raise
             log.info("board watch: first run on %s, %d finished task(s) "
                      "recorded, none reported", journal, len(found))
             return []
         seen = set(known)
         fresh = [f for f in found if f.key not in seen]
         report = [f for f in fresh if not f.aborted]
-        if report and deliver is not None:
-            deliver(report)
-        if fresh or any(k.split(":", 1)[0] not in ids for k in known):
-            keep = [k for k in known if k.split(":", 1)[0] in ids]
-            _write_ledger(state / LEDGER, keep + [f.key for f in fresh], now)
+        keep = [k for k in known if not complete or k.split(":", 1)[0] in ids]
+        if not fresh and len(keep) == len(known):
+            return report
+        staged = _stage_ledger(path, keep + [f.key for f in fresh], now)
+        try:
+            if report and deliver is not None:
+                deliver(report)
+        except BaseException:
+            staged.unlink(missing_ok=True)
+            raise
+        try:
+            os.replace(staged, path)
+        except OSError as exc:
+            staged.unlink(missing_ok=True)
+            if not report:
+                raise
+            log.info("board watch: reported, but the record of %s could not "
+                     "be written: %s", journal, exc)
         return report
 
 
@@ -262,15 +312,17 @@ NOT_AN_ERROR = "This is not an error."
 
 
 def rearm_command(script: Path, team: Path) -> str:
-    """The command that starts the watch again. It names the team folder:
-    a background command runs wherever the session's shell is."""
-    return f'python3 "{script}" --team-dir "{team}"'
+    """The command that starts the watch again, quoted for a POSIX shell.
+    It names the team folder: a background command runs wherever the
+    session's shell is."""
+    return (f"python3 {shlex.quote(str(script))} "
+            f"--team-dir {shlex.quote(str(team))}")
 
 
-def _rearm_lines(script: Path, team: Path) -> list[str]:
+def _rearm_lines(script: Path, team: Path, lead: str = "Keep") -> list[str]:
     return [
-        "Keep watching: start this as a background command (in Claude Code, "
-        "Bash with run_in_background):",
+        f"{lead} watching: start this as a background command (in Claude "
+        f"Code, Bash with run_in_background):",
         f"   {rearm_command(script, team)}",
     ]
 
@@ -288,15 +340,21 @@ def _line(f: Finished, journal: Path) -> str:
 
 
 def board_update(items: list[Finished], team: Path, script: Path) -> str:
-    """The message the woken session reads."""
+    """The message the woken session reads. The command that keeps the
+    watch going comes first, and the list is capped, so a long update
+    that gets cut short still keeps the watch alive."""
     journal = team / "journal"
     lines = [f"{NOT_AN_ERROR} It is the board watch for team {team.name} (a "
              f"Claude Code hook): {len(items)} task(s) finished since the "
              f"last report.", ""]
-    lines += [_line(f, journal) for f in items]
+    lines += _rearm_lines(script, team, lead="First, keep") + [""]
+    lines += [_line(f, journal) for f in items[:MAX_LISTED]]
+    if len(items) > MAX_LISTED:
+        lines.append(f"- and {len(items) - MAX_LISTED} more: see the trays "
+                     f"in {journal}")
     lines += [
         "",
-        "What to do now:",
+        "Then:",
         "1. For each done task, do the final check. Read its task.md (the "
         "ask, with the Operator's own words), progress.md, any report in "
         "artifacts/, and its branch. Does the result fit the ask and the "
@@ -307,8 +365,6 @@ def board_update(items: list[Finished], team: Path, script: Path) -> str:
         "2. For a task that needs an answer or is blocked, tell the Operator "
         "what it needs.",
         "3. Tell the Operator what you found, in a line or two.",
-        "4. " + _rearm_lines(script, team)[0],
-        _rearm_lines(script, team)[1],
     ]
     return "\n".join(lines)
 
@@ -325,7 +381,8 @@ def still_watching(team: Path, script: Path) -> str:
 def gave_up(team: Path, script: Path, why: str) -> str:
     return "\n".join([
         f"The board watch for team {team.name} stopped: it could not read "
-        f"the board {MAX_FAILURES} times in a row ({why}). Tell the Operator. "
+        f"the board or save its record {MAX_FAILURES} times in a row ({why}). "
+        f"Tell the Operator. "
         f"Once the cause is fixed, start it again as a background command "
         f"(in Claude Code, Bash with run_in_background):",
         f"   {rearm_command(script, team)}",
@@ -450,18 +507,20 @@ def watch(
     clock: Callable[[], float] = time.time,
     sleep: Callable[[float], None] = time.sleep,
     script: Path | None = None,
+    ticks: Callable[[], float] = time.monotonic,
 ) -> int:
     """Wait for finished tasks and print one message. See the module
     docstring for the exit codes. *run_for* bounds the wait (the hook's
-    time limit); None waits until something finishes. The watch ends
-    quietly once *proc*, its session, is gone."""
+    time limit), measured on *ticks* so a wall-clock step cannot stretch
+    it; None waits until something finishes. The watch ends quietly once
+    *proc*, its session, is gone."""
     out = sys.stdout if out is None else out
     journal = team / "journal"
     script = script or Path(__file__).resolve()
     need_lock = bool(session)
     held = None
     failures = 0
-    start = clock()
+    start = ticks()
     try:
         while True:
             if not alive(proc):
@@ -474,13 +533,18 @@ def watch(
                         state.mkdir(exist_ok=True)
                         _prune_session_locks(state, clock())
                         held = _hold_session(state, session)
-                        need_lock = False
                         if held is False:
+                            if ticks() - start < LOCK_WAIT_S:
+                                # Maybe a watch left by this session's
+                                # crash: it ends at its next poll.
+                                sleep(LOCK_RETRY_S)
+                                continue
                             with contextlib.suppress(OSError):
                                 _deliver(out, f"Board watch for team "
                                               f"{team.name}: this session is "
                                               f"already watching the board.")
                             return 0
+                        need_lock = False
                     items = claim_new(
                         journal, clock(),
                         deliver=lambda found: _deliver(
@@ -496,7 +560,7 @@ def watch(
                     if failures >= MAX_FAILURES:
                         _deliver(out, gave_up(team, script, str(exc)))
                         return WAKE
-            if run_for is not None and clock() - start >= run_for:
+            if run_for is not None and ticks() - start >= run_for:
                 _deliver(out, still_watching(team, script))
                 return WAKE
             sleep(POLL_SECONDS)

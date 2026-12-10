@@ -1797,23 +1797,24 @@ class TestRefreshSkills:
         self, tmp_path: Path, capsys: pytest.CaptureFixture,
     ):
         """A team dir with no .claude/settings.json (only skills) refreshes
-        without crashing -- the settings top-up is simply skipped."""
+        without crashing: it gets a settings.json holding only the board
+        watch's entry, and a note for the guard's."""
         rc = main([
             "--dir", str(tmp_path),
             "--persona", "chief", "--team", "tigers", "--yes",
         ])
         assert rc == 0
-        (tmp_path / "tigers" / ".claude" / "settings.json").unlink()
+        settings = tmp_path / "tigers" / ".claude" / "settings.json"
+        settings.unlink()
         capsys.readouterr()
         rc = main(["--dir", str(tmp_path), "--refresh-skills"])
         assert rc == 0
         out = capsys.readouterr().out
-        # Skills are current, but the hard-limits guard is no longer
-        # registered: the refresh says so instead of "Nothing to do".
-        assert "already up to date" in out
+        assert "Added the board watch to .claude/settings.json" in out
         assert "does not run the hard-limits guard yet" in out
         assert "Nothing to do" not in out
-        assert not (tmp_path / "tigers" / ".claude" / "settings.json").exists()
+        assert json.loads(settings.read_text()) == {
+            "hooks": {"SessionStart": [BOARD_WATCH_HOOK_ENTRY]}}
 
     def test_explicit_team_flag(
         self, tmp_path: Path, capsys: pytest.CaptureFixture,
