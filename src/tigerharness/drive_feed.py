@@ -401,17 +401,21 @@ def _ending(status: "Status | None", env: Mapping[str, str],
             ran: float) -> str:
     """How a drive ended, in one line: what became of its task, and first
     why, when the drive was stopped or failed."""
-    from .journal.models import State
+    from .journal.models import ABORTED_PREFIX, State
     from .journal.sweep import at_claim_cap
 
     task, after = "", ""
     if status:
         task = _TASK_IS[status.state.value]
-        if status.aborted:
+        if task == "done" and status.next_action.startswith(ABORTED_PREFIX):
             task = "aborted"
-        elif status.state is State.PAUSED or status.stop_asked:
-            task = "paused"
+        elif status.state is State.PAUSED:
             after = f" To resume it: `tigerharness journal resume {status.id}`."
+        elif status.stop_asked:
+            # `stop --now` and `abort --now` say what becomes of the task
+            # only once its drive, whose end this is, is gone.
+            after = (" The Operator asked to stop it, so no drive goes on "
+                     "with it.")
         elif status.state is State.IN_PROGRESS and not at_claim_cap(status):
             after = " A later drive resumes it."
     why = _trouble(env)
@@ -443,6 +447,7 @@ def _check_board(team_dir: Path, paths: "JournalPaths",
     feed last looked, and now no drive could start on anything and none
     runs. A line Slack did not take is tried again at the next check."""
     from .journal.lock import feed_lock
+    from .journal.models import State
     from .journal.sweep import sweep
 
     path = _state_dir(paths) / BOARD_FILE
@@ -456,10 +461,13 @@ def _check_board(team_dir: Path, paths: "JournalPaths",
         if work == bool(_read(path).get("work")):
             return
         if not work:
+            paused = [s for s in board.paused if s.state is State.PAUSED]
+            stopped = [s for s in board.paused if s.state is not State.PAUSED]
             left = [f"{len(tasks)} {what}" for tasks, what in (
                 (board.blocked, "blocked"),
                 (board.needs_input, "waiting for an answer"),
-                ([s for s in board.paused if not s.aborted], "paused"),
+                (paused, "paused"),
+                (stopped, "stopped"),
                 (board.waiting, "waiting for another task"),
                 (board.at_cap, "out of tries")) if tasks]
             if _post(slack, f"{team_dir.name}'s board is empty" + (

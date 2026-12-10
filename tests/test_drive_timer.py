@@ -1449,8 +1449,8 @@ def _systemd_says(monkeypatch: pytest.MonkeyPatch, job: str,
     """What ``systemctl show -p Job`` prints; returns what was asked."""
     asked: list[list[str]] = []
 
-    def systemctl(args):
-        asked.append(args)
+    def systemctl(args, timeout):
+        asked.append([*args, timeout])
         return subprocess.CompletedProcess(args, code, f"{job}\n", "")
     monkeypatch.setattr(rc, "_systemctl", systemctl)
     return asked
@@ -1465,7 +1465,7 @@ def test_report_says_nothing_of_a_drive_systemd_was_told_to_stop(
     team = _team(tmp_path)
     asked = _systemd_says(monkeypatch, "153673")
     assert not _told(team, EXITED_143)
-    assert asked == [["show", "-p", "Job", "--value", DRIVE_UNIT]]
+    assert asked == [["show", "-p", "Job", "--value", DRIVE_UNIT, 10.0]]
     # The same exit after its four hours ran out, another exit code, and
     # the check, which is no drive, are failures as before.
     assert _told(team, {**EXITED_143, "SERVICE_RESULT": "timeout"})
@@ -1488,11 +1488,13 @@ def test_report_tells_of_a_drive_a_stray_signal_ended(
     assert _told(team, {**EXITED_143, "EXIT_STATUS": "1"})
 
 
-def test_report_without_systemctl_tells(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("error", [
+    FileNotFoundError("systemctl"), subprocess.TimeoutExpired("systemctl", 10)])
+def test_report_tells_when_systemd_cannot_be_asked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception,
 ) -> None:
-    def systemctl(args):
-        raise FileNotFoundError("systemctl")
+    def systemctl(args, timeout):
+        raise error
     monkeypatch.setattr(rc, "_systemctl", systemctl)
     assert _told(_team(tmp_path), EXITED_143)
 

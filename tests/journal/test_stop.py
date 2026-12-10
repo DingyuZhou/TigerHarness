@@ -20,8 +20,7 @@ from tigerharness.init import STOP_CHECK_HOOK
 from tigerharness.journal import deps
 from tigerharness.journal.cli import main
 from tigerharness.journal.lock import task_lock
-from tigerharness.journal.models import (
-    ABORTED_PREFIX, JournalModelError, State, Status)
+from tigerharness.journal.models import JournalModelError, State, Status
 from tigerharness.journal.owner import runs_in_unit
 from tigerharness.journal.paths import JournalPaths
 from tigerharness.journal.sweep import is_paused, sweep
@@ -469,11 +468,13 @@ class TestStopNow:
         assert _status(paths).state is State.PAUSED
 
     def test_a_journal_outside_a_team(
-        self, tmp_path, sandbox_proc, sandbox_systemd_user,
+        self, tmp_path, sandbox_proc, sandbox_systemd_user, capsys,
     ):
         paths = JournalPaths(root=tmp_path / "journal")
         _held(paths, sandbox_proc.other(unit=UNIT))
         assert _run(paths, "stop", "t1", "--now") == 1
+        assert _run(paths, "stop", "t1") == 0
+        assert "stop check" not in capsys.readouterr().out
         assert sandbox_systemd_user == []
 
     def test_never_itself(
@@ -565,13 +566,6 @@ class TestResume:
         assert _run(paths, "release", "t1", "--next-action", "go on") == 0
         assert [s.id for s in sweep(paths).resumable()] == ["t1"]
 
-    def test_an_abort_that_was_cut_off(self, paths):
-        """`abort --now` was killed while it waited for the drive."""
-        _seed(paths, "t1", state=State.IN_PROGRESS, session_ref="old",
-              sessions=1, stop_asked=ASKED, next_action=f"{ABORTED_PREFIX}.")
-        assert _run(paths, "resume", "t1") == 0
-        assert _status(paths).next_action == ""
-
     def test_out_of_tries_gets_one_more(self, paths):
         """At its claim cap no drive would ever be offered it."""
         _seed(paths, "t1", state=State.PAUSED, sessions=5)
@@ -604,6 +598,14 @@ class TestResume:
         out = capsys.readouterr().out
         assert "starts once what it waits for is done: t0." in out
         assert "next free drive" not in out
+        # And says so when that is never.
+        assert _run(paths, "stop", "t1") == 0
+        assert _run(paths, "abort", "t0") == 0
+        capsys.readouterr()
+        assert _run(paths, "resume", "t1") == 0
+        out = capsys.readouterr().out
+        assert "it waits for t0 (aborted), so it never starts" in out
+        assert "tigerharness journal after t1 --clear" in out
         assert [s.id for s in sweep(paths).waiting] == ["t1"]
 
 
@@ -623,7 +625,7 @@ class TestAbortStopsForGood:
         assert status.next_action.endswith("Reason: no need")
         assert not paths.task_dir("t1").exists()
 
-    def test_slack_hears_that_it_was_aborted(self, paths, drive):
+    def test_slack_never_hears_that_it_can_be_resumed(self, paths, drive):
         """The drive's own report posts how it ended, while `abort --now`
         still waits for it."""
         seen: list[Status] = []
@@ -633,7 +635,24 @@ class TestAbortStopsForGood:
         said = drive_feed._ending(seen[0], {
             "SERVICE_RESULT": "exit-code", "EXIT_CODE": "exited",
             "EXIT_STATUS": "143"}, 60)
-        assert said.endswith("The task is aborted.")
+        assert "paused" not in said and "resume" not in said
+
+    def test_one_that_was_cut_off_leaves_a_task_that_can_be_done(
+        self, paths, drive, sandbox_proc, tmp_path,
+    ):
+        """Ctrl-C while `abort --now` waits for the drive."""
+        def interrupt():
+            raise KeyboardInterrupt
+        drive.on_stop = interrupt
+        _held(paths, drive.owner, next_action="step 2")
+        with pytest.raises(KeyboardInterrupt):
+            _run(paths, "abort", "t1", "--now")
+        sandbox_proc.kill(4242)  # systemd ends the drive all the same
+        for verb in ("stop", "resume", "claim"):
+            assert _run(paths, verb, "t1") == 0
+        assert _status(paths).next_action == "step 2"
+        assert _run(paths, "release", "t1", "--state", "done") == 0
+        assert deps.dep_state(paths, "t1") == "done"
 
     def test_a_plain_abort_names_now_only_for_a_drive(
         self, paths, drive, sandbox_proc, capsys,
@@ -663,7 +682,7 @@ class TestAbortStopsForGood:
         assert "its session could not be ended" in capsys.readouterr().err
         status = _status(paths)
         assert status.state is State.IN_PROGRESS
-        assert status.next_action == "step 2" and not status.aborted
+        assert status.next_action == "step 2"
         assert paths.task_dir("t1").is_dir()
 
 

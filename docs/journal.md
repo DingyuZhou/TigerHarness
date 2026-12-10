@@ -319,14 +319,14 @@ it waits until the drive is gone, then pauses the task. It holds the
 task's lock meanwhile, so no journal command on that task is cut in half.
 A session a person opened (a terminal, VS Code, the phone) it never ends,
 since that process may be serving other sessions: it asks that one to stop
-instead. If such a session has moved on to something else, `tigerharness
-journal release <id> --force` takes the task from it, and the task is
-paused.
+instead. If such a session is closed or busy with something else,
+`tigerharness journal release <id> --force` takes the task from it, and
+the task is paused.
 
 **Nothing is reported as a failure.** A stopped drive DMs nobody; the
-[status feed](drive-timer.md#the-status-feed) says its task is paused, and
-how to resume it. A session that stops on request tells the Operator
-itself, as it does when a task is done.
+[status feed](drive-timer.md#the-status-feed) says that it was stopped. A
+session that stops on request tells the Operator itself, as it does when a
+task is done, and the feed then says how to resume the task.
 
 **`release` is not a way to stop a task.** It only lets go of one, so from
 any session but the one at work it is refused while that session runs: a

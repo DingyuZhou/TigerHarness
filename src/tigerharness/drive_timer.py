@@ -171,6 +171,9 @@ STOPPED_EXIT = 143
 #: How long :func:`stop_drive` waits: systemd gives a drive that ignores
 #: the stop signal 90 s before it kills it, and then runs its report.
 STOP_WAIT_S = 150.0
+#: How long :func:`_has_job` waits. It runs in the unit's ``ExecStopPost``,
+#: which systemd gives 90 s, with a Slack note still to send.
+JOB_WAIT_S = 10.0
 #: ``drive-timer run``'s exit when every drive slot is in use (EX_TEMPFAIL).
 #: The unit lists it in ``SuccessExitStatus=``, so it is a quiet skip.
 NO_SLOT_EXIT = 75
@@ -1710,7 +1713,8 @@ def _has_job(unit: str) -> bool:
     ``ExecStopPost`` runs, that is the job stopping it; a unit that ended
     by itself has none (checked on a real unit, systemd 262)."""
     try:
-        res = rc._systemctl(["show", "-p", "Job", "--value", unit])
+        res = rc._systemctl(["show", "-p", "Job", "--value", unit],
+                            timeout=JOB_WAIT_S)
     except (OSError, subprocess.SubprocessError):
         return False
     return res.returncode == 0 and res.stdout.strip() not in ("", "0")

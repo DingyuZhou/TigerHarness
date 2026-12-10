@@ -1512,15 +1512,14 @@ def _ask_to_stop(paths: JournalPaths, status: Status) -> None:
 def _drive_of(paths: JournalPaths, status: Status) -> str | None:
     """The systemd unit of the drive working *status*, or None when its
     session is not a drive's: a person opened it."""
+    owner = status.owner
+    assert owner is not None  # attended, so claimed
     team = _team_root_of(paths)
     unit = team and drive_timer.drive_unit_name(team.resolve(), status.id)
-    if not unit or status.owner is None:
-        return None
-    return unit if _owner.runs_in_unit(status.owner, unit) else None
+    return unit if unit and _owner.runs_in_unit(owner, unit) else None
 
 
-def _end_session(paths: JournalPaths, status: Status,
-                 aborting: str = "") -> str:
+def _end_session(paths: JournalPaths, status: Status) -> str:
     """End the drive session working *status*, and wait until it is gone:
     "" on success, else why not, in a sentence.
 
@@ -1532,9 +1531,7 @@ def _end_session(paths: JournalPaths, status: Status,
 
     Whoever cannot be ended is asked to stop instead, so nothing takes
     the task over while it lives, and the task counts as paused once it is
-    gone. *aborting* is the ``next_action`` of a task ``abort`` closes
-    next. It is written first, because the drive's own report says in Slack
-    what became of its task, while this still waits for the drive."""
+    gone."""
     owner = status.owner
     assert owner is not None  # attended, so claimed
     _ask_to_stop(paths, status)
@@ -1546,22 +1543,15 @@ def _end_session(paths: JournalPaths, status: Status,
     if unit is None:
         return (f"the session working on it ({_owner.describe(owner)}) was "
                 f"not started by the drive timer, so ending it could end "
-                f"other work too. It has been asked to stop instead: the "
-                f"task is paused once it has, or once you close it. If it "
-                f"has moved on to something else, `tigerharness journal "
+                f"other work too. It has been asked to stop instead, and "
+                f"the task is paused once it has. If that session is closed "
+                f"or busy with something else, `tigerharness journal "
                 f"release {status.id} --force` pauses the task")
     if os.environ.get(DRIVE_UNIT_ENV) == unit:
         return ("this runs inside the drive working on it, and cannot end "
                 "it. That drive has been asked to stop instead")
-    note = status.next_action
-    if aborting:
-        status.next_action = aborting
-        _write_status_atomic(paths, status)
     why = drive_timer.stop_drive(unit)
     if _owner.is_alive(owner) is not _owner.Liveness.DEAD:
-        if aborting:
-            status.next_action = note
-            _write_status_atomic(paths, status)
         why = why or f"it still runs ({_owner.describe(owner)})"
         log.warning("stop --now: %s: %s", status.id, why)
         return (f"its session could not be ended: {why}. The stop stays "
@@ -1659,9 +1649,9 @@ def _stopping(paths: JournalPaths, status: Status) -> str:
         lines.append(f"- To end it right now instead: tigerharness journal "
                      f"stop {status.id} --now")
     elif not own:
-        lines.append(f"- If that session has moved on to something else, "
-                     f"this pauses the task: tigerharness journal release "
-                     f"{status.id} --force")
+        lines.append(f"- If that session is closed or busy with something "
+                     f"else, this pauses the task: tigerharness journal "
+                     f"release {status.id} --force")
     lines.append(f"- To let it go on after all: tigerharness journal resume "
                  f"{status.id}")
     if own:
@@ -1700,8 +1690,6 @@ def _resume_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
               f"(its state is {status.state.value}).", file=sys.stderr)
         return 1
     attended = _attended(status)
-    if status.aborted:
-        status.next_action = ""  # an `abort --now` cut off as it waited
     status.stop_asked = None
     if status.state is State.PAUSED:
         status.state = State.IN_PROGRESS if status.sessions else State.PENDING
@@ -1725,13 +1713,19 @@ def _resume_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     except OSError as exc:
         log.info("resume: cannot wake the watcher: %s", exc)
     log.info("resume: %s is %s again", status.id, status.state.value)
-    waits = ", ".join(dep for dep, _ in deps.unmet(paths, status))
-    print(f"Resumed: {_named(status)}.\n"
-          + (f"It is back in the queue, and starts once what it waits for "
-             f"is done: {waits}." if waits else
-             "It is back in the queue, and the next free drive goes on with "
-             "it.")
-          + f" To stop it again: tigerharness journal stop {status.id}")
+    waits = deps.unmet(paths, status)
+    never = [f"{dep} ({what})" for dep, what in waits if what in deps.NEVER]
+    if never:
+        then = (f"But it waits for {', '.join(never)}, so it never starts. To "
+                f"let it start: tigerharness journal after {status.id} --clear")
+    elif waits:
+        then = (f"It is back in the queue, and starts once what it waits for "
+                f"is done: {', '.join(dep for dep, _ in waits)}.")
+    else:
+        then = ("It is back in the queue, and the next free drive goes on "
+                "with it.")
+    print(f"Resumed: {_named(status)}.\n{then}\n"
+          f"To stop it again: tigerharness journal stop {status.id}")
     return 0
 
 
@@ -1813,17 +1807,18 @@ def _abort_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         )
         return 1
 
-    reason = f" Reason: {args.reason.strip()}" if (args.reason or "").strip() else ""
-    note = (f"{ABORTED_PREFIX} (was state={status.state.value}, "
-            f"kind={status.kind}).{reason}")
     if held:
-        why = _end_session(paths, status, aborting=note)
+        why = _end_session(paths, status)
         if why:
             print(f"error: not stopped: {_named(status)}: {why}.",
                   file=sys.stderr)
             return 1
 
-    status.next_action = note
+    reason = f" Reason: {args.reason.strip()}" if (args.reason or "").strip() else ""
+    status.next_action = (
+        f"{ABORTED_PREFIX} (was state="
+        f"{status.state.value}, kind={status.kind}).{reason}"
+    )
     status.state = State.DONE
     status.session_ref = None
     status.owner = None
