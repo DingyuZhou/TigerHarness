@@ -316,10 +316,12 @@ drive's four-hour cap), the task counts as paused from the moment it ends.
 **`--now`** ends only a drive the drive timer started, by stopping that
 drive's own systemd unit ([drive-timer.md](drive-timer.md#what-the-units-do));
 it waits until the drive is gone, then pauses the task. It holds the
-task's lock meanwhile, so no journal command of that session is cut in
-half. A session a person opened (a terminal, VS Code, the phone) it
-refuses to end, since that process may be serving other sessions: ask that
-one to stop, or close it yourself.
+task's lock meanwhile, so no journal command on that task is cut in half.
+A session a person opened (a terminal, VS Code, the phone) it never ends,
+since that process may be serving other sessions: it asks that one to stop
+instead. If such a session has moved on to something else, `tigerharness
+journal release <id> --force` takes the task from it, and the task is
+paused.
 
 **Nothing is reported as a failure.** A stopped drive DMs nobody; the
 [status feed](drive-timer.md#the-status-feed) says its task is paused, and
@@ -330,7 +332,7 @@ itself, as it does when a task is done.
 any session but the one at work it is refused while that session runs: a
 second session would start beside it. `tigerharness journal release <id>
 --force` is for a person who has checked that the session has moved on to
-something else.
+something else. With a stop asked for, that too leaves the task paused.
 
 An existing team gets the stop check from `init --refresh`, which installs
 the file and adds its entry to `.claude/settings.json`. A session that was

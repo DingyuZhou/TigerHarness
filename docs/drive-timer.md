@@ -186,10 +186,9 @@ For the timer to run without you logged in, run
    drive-timer report`. It tells the Operator nothing after a drive, a
    check or a skip (a team with a log channel gets its [status
    feed](#the-status-feed) there), and nothing after a drive somebody
-   stopped (`journal stop --now`, or `systemctl stop`), which systemd
-   calls a failure: `claude` exits 143 on a stop signal. One that had to
-   be killed, having ignored that signal, counts as stopped only when the
-   Operator asked for its task to stop.
+   stopped: by `journal stop` or `abort --now`, or with `systemctl stop`.
+   systemd calls that a failure, since `claude` exits 143 on a stop
+   signal. A stop signal from anywhere else (a stray `kill`) is one.
    After a failure it DMs the Operator on Slack, at most once a day for
    each kind of failure, and records what it sent in
    `journal/.drive-timer.json`. A failed gate (systemd's `exit-code` with

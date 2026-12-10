@@ -401,15 +401,15 @@ def _ending(status: "Status | None", env: Mapping[str, str],
             ran: float) -> str:
     """How a drive ended, in one line: what became of its task, and first
     why, when the drive was stopped or failed."""
-    from .journal.models import ABORTED_PREFIX, State
+    from .journal.models import State
     from .journal.sweep import at_claim_cap
 
     task, after = "", ""
     if status:
         task = _TASK_IS[status.state.value]
-        if task == "done" and status.next_action.startswith(ABORTED_PREFIX):
+        if status.aborted:
             task = "aborted"
-        if status.state is State.PAUSED or status.stop_asked:
+        elif status.state is State.PAUSED or status.stop_asked:
             task = "paused"
             after = f" To resume it: `tigerharness journal resume {status.id}`."
         elif status.state is State.IN_PROGRESS and not at_claim_cap(status):
@@ -459,7 +459,7 @@ def _check_board(team_dir: Path, paths: "JournalPaths",
             left = [f"{len(tasks)} {what}" for tasks, what in (
                 (board.blocked, "blocked"),
                 (board.needs_input, "waiting for an answer"),
-                (board.paused, "paused"),
+                ([s for s in board.paused if not s.aborted], "paused"),
                 (board.waiting, "waiting for another task"),
                 (board.at_cap, "out of tries")) if tasks]
             if _post(slack, f"{team_dir.name}'s board is empty" + (

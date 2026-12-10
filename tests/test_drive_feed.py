@@ -661,8 +661,9 @@ def test_the_board_is_called_empty_once(team: Path, paths: JournalPaths,
         slack.posts.clear()
 
 
-def test_the_board_line_names_what_is_left(team: Path, paths: JournalPaths,
-                                           slack: Slack) -> None:
+def test_the_board_line_names_what_is_left(
+    team: Path, paths: JournalPaths, slack: Slack, sandbox_proc,
+) -> None:
     _task(paths, TASK)
     _check(team)
     _task(paths, TASK, state=State.BLOCKED)
@@ -673,6 +674,12 @@ def test_the_board_line_names_what_is_left(team: Path, paths: JournalPaths,
     capped.sessions = capped.max_sessions
     paths.status_json("t5").write_text(capped.to_json())
     _task(paths, "t6", state=State.PAUSED)
+    # `abort --now` is closing it: its drive has ended, the task not yet.
+    closing = _task(paths, "t7", state=State.IN_PROGRESS,
+                    owner=sandbox_proc.owner(99))
+    closing.stop_asked = "2026-12-09T08:00:00Z"
+    closing.next_action = f"{ABORTED_PREFIX}."
+    paths.status_json("t7").write_text(closing.to_json())
     _check(team)
     assert slack.texts == [
         "Shohoku's board is empty, except 1 blocked, 2 waiting for an answer, "

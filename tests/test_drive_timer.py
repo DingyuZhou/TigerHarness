@@ -1433,16 +1433,79 @@ def _told(team: Path, env: dict[str, str]) -> bool:
     return bool(slack.sent)
 
 
-def test_report_says_nothing_of_a_stopped_drive(tmp_path: Path) -> None:
+def _task(team: Path, **status: str) -> None:
+    """t1's status.json, in *team*'s journal."""
+    folder = team / "journal" / "active" / "t1"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "status.json").write_text(json.dumps({
+        "id": "t1", "title": "T", "kind": "task", "persona": "P",
+        "state": "in_progress", "sessions": 1, "max_sessions": 5,
+        "created_at": "2026-12-09T08:00:00Z",
+        "updated_at": "2026-12-09T08:00:00Z", **status}))
+
+
+def _systemd_says(monkeypatch: pytest.MonkeyPatch, job: str,
+                  code: int = 0) -> list[list[str]]:
+    """What ``systemctl show -p Job`` prints; returns what was asked."""
+    asked: list[list[str]] = []
+
+    def systemctl(args):
+        asked.append(args)
+        return subprocess.CompletedProcess(args, code, f"{job}\n", "")
+    monkeypatch.setattr(rc, "_systemctl", systemctl)
+    return asked
+
+
+def test_report_says_nothing_of_a_drive_systemd_was_told_to_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """``claude`` exits 143 on the stop signal, which systemd calls a
-    failure; it is a stop, by whoever."""
+    failure. ``systemctl stop`` by hand, say, or the computer going down:
+    systemd then has a job for the unit."""
     team = _team(tmp_path)
+    asked = _systemd_says(monkeypatch, "153673")
     assert not _told(team, EXITED_143)
+    assert asked == [["show", "-p", "Job", "--value", DRIVE_UNIT]]
     # The same exit after its four hours ran out, another exit code, and
     # the check, which is no drive, are failures as before.
     assert _told(team, {**EXITED_143, "SERVICE_RESULT": "timeout"})
     assert _told(team, {**EXITED_143, "EXIT_STATUS": "1"})
     assert _told(team, {**EXITED_143, "TIGERHARNESS_DRIVE_UNIT": SERVICE})
+
+
+@pytest.mark.parametrize("job, code", [("", 0), ("0", 0), ("153673", 1)])
+def test_report_tells_of_a_drive_a_stray_signal_ended(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, job: str, code: int,
+) -> None:
+    """A ``pkill claude``, say: nobody meant the drive to end."""
+    team = _team(tmp_path)
+    _task(team)
+    _systemd_says(monkeypatch, job, code)
+    assert _told(team, EXITED_143)
+    # The Operator did mean it when they asked for its task to stop.
+    _task(team, stop_asked="2026-12-09T08:00:00Z")
+    assert not _told(team, EXITED_143)
+    assert _told(team, {**EXITED_143, "EXIT_STATUS": "1"})
+
+
+def test_report_without_systemctl_tells(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def systemctl(args):
+        raise FileNotFoundError("systemctl")
+    monkeypatch.setattr(rc, "_systemctl", systemctl)
+    assert _told(_team(tmp_path), EXITED_143)
+
+
+@pytest.mark.parametrize("kind", ["core-dump", "oom-kill", "watchdog"])
+def test_report_tells_how_a_drive_crashed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str,
+) -> None:
+    """Whatever the exit status says, and whoever asked for a stop."""
+    team = _team(tmp_path)
+    _task(team, stop_asked="2026-12-09T08:00:00Z")
+    _systemd_says(monkeypatch, "153673")
+    assert _told(team, {**EXITED_143, "SERVICE_RESULT": kind})
 
 
 @pytest.mark.parametrize("status, stopped", [
@@ -1461,13 +1524,7 @@ def test_report_of_a_drive_that_had_to_be_killed(
     only when the Operator asked for that task to stop."""
     team = _team(tmp_path)
     if status is not None:
-        folder = team / "journal" / "active" / "t1"
-        folder.mkdir(parents=True)
-        (folder / "status.json").write_text(json.dumps({
-            "id": "t1", "title": "T", "kind": "task", "persona": "P",
-            "state": "in_progress", "sessions": 1, "max_sessions": 5,
-            "created_at": "2026-12-09T08:00:00Z",
-            "updated_at": "2026-12-09T08:00:00Z", **status}))
+        _task(team, **status)
     assert _told(team, env) is not stopped
 
 

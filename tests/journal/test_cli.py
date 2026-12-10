@@ -1946,7 +1946,7 @@ class TestAbort:
         err = capsys.readouterr().err
         assert "held by a session that is running, or cannot be checked " \
             "(pid 4242 (claude))" in err
-        assert "tigerharness journal abort t1 --now" in err
+        assert "tigerharness journal stop t1" in err
         assert "tigerharness journal release t1 --force" in err
         assert paths.status_json("t1").read_bytes() == before
         # release by a person, then abort: the way the refusal points.

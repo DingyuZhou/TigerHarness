@@ -29,7 +29,6 @@ from pathlib import Path
 
 from tigerharness.journal.ids import is_safe_task_id
 from tigerharness.journal.models import (
-    ABORTED_PREFIX,
     JournalModelError,
     State,
     Status,
@@ -74,7 +73,7 @@ def load(paths: JournalPaths, task_id: str) -> Status | None:
 def state_of(status: Status) -> str:
     """The dependency state of a task that exists (module docstring)."""
     if status.state is State.DONE:
-        return ABORTED if status.next_action.startswith(ABORTED_PREFIX) else DONE
+        return ABORTED if status.aborted else DONE
     return status.state.value
 
 

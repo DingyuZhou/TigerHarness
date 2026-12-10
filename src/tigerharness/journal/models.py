@@ -260,6 +260,13 @@ class Status:
         and ``step-done`` refuse it."""
         return self.kind in RETIRED_KINDS
 
+    @property
+    def aborted(self) -> bool:
+        """True for a task ``journal abort`` closed, and for one ``abort
+        --now`` is closing, while it ends the task's drive first."""
+        return (self.next_action.startswith(ABORTED_PREFIX)
+                and (self.state is State.DONE or self.stop_asked is not None))
+
     # ---- json round-trip ----
 
     def to_dict(self) -> dict[str, Any]:

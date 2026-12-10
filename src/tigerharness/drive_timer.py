@@ -1678,28 +1678,42 @@ def _report_failure(
 
 
 def _was_stopped(team_dir: Path, env: Mapping[str, str]) -> bool:
-    """Whether a drive that systemd says failed was stopped instead: it
-    exited as ``claude`` does on a stop signal (``journal stop --now``, a
-    stop by hand, the computer going down), or it had to be killed and the
-    Operator had asked for its task to stop. A drive that ran into its
-    four hours exits the same way, but systemd says ``timeout``."""
+    """Whether a drive that systemd says failed was stopped instead.
+
+    It was when the Operator had asked for its task to stop and it exited
+    as ``claude`` does on a stop signal, or had to be killed; or when it
+    exited so because systemd was stopping its unit (``systemctl stop``,
+    the computer going down). A stop signal from anywhere else is a
+    failure: nobody meant the drive to end."""
     from .journal import deps
     from .journal.models import JournalModelError, State
     from .journal.paths import JournalPaths
 
     task = drive_task(team_dir, env.get(INSIDE_ENV, ""))
     kind = env.get(RESULT_ENV)
-    if task is None:
-        return False  # a check, not a drive
-    if kind not in ("timeout", "signal"):
-        return (kind == "exit-code"
-                and env.get(EXIT_STATUS_ENV) == str(STOPPED_EXIT))
+    signalled = (kind == "exit-code"
+                 and env.get(EXIT_STATUS_ENV) == str(STOPPED_EXIT))
+    if task is None or not (signalled or kind in ("timeout", "signal")):
+        return False  # a check, or a drive that ended by itself
     try:
         status = deps.load(JournalPaths(root=team_dir / "journal"), task)
     except (JournalModelError, OSError):
+        status = None
+    if status is not None and (
+            status.state is State.PAUSED or status.stop_asked is not None):
+        return True
+    return signalled and _has_job(env[INSIDE_ENV])
+
+
+def _has_job(unit: str) -> bool:
+    """Whether systemd has a job for *unit*. While a unit's
+    ``ExecStopPost`` runs, that is the job stopping it; a unit that ended
+    by itself has none (checked on a real unit, systemd 262)."""
+    try:
+        res = rc._systemctl(["show", "-p", "Job", "--value", unit])
+    except (OSError, subprocess.SubprocessError):
         return False
-    return status is not None and (
-        status.state is State.PAUSED or status.stop_asked is not None)
+    return res.returncode == 0 and res.stdout.strip() not in ("", "0")
 
 
 def _note_once(team_dir: Path, key: str, text: str, now: float,
