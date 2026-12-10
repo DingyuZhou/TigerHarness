@@ -739,8 +739,9 @@ def test_report_gate_slots(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("broken, said", [
     (True, "No drive ran: the drive slots cannot be used: the drive limit "),
+    # A look cannot vouch for taking one (a read-only disk, say).
     (False, "No drive ran: the drive slots could not be used when it started, "
-            "and can be now. The log shows why."),
+            "though a look at them now finds nothing wrong. The log shows why."),
 ])
 def test_report_explains_a_run_that_could_not_take_a_slot(
     tmp_path: Path, broken: bool, said: str,

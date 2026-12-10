@@ -440,6 +440,10 @@ def sweep(
         status_path = paths.needs_input_dir(task_id) / "status.json"
         try:
             status = read_status(status_path, task_id)
+        except FileNotFoundError:
+            # As in active/: it was answered or aborted since the listing.
+            log.info("sweep: %s left needs_input/ while being read", task_id)
+            continue
         except (JournalModelError, OSError) as exc:
             result.malformed.append(
                 MalformedEntry(task_id=task_id, error=str(exc))

@@ -46,7 +46,11 @@ Exit codes, chosen with the unit's gate wrapper in mind
     (the VS Code extension's ``claude`` lives for days) that dropped the
     task without releasing it would otherwise stall the queue in silence.
     The Operator runs ``journal release --force`` once they know it is
-    abandoned.
+    abandoned;
+  - a task waits (``after``) for one that was aborted, or is missing or
+    unreadable, so it never starts by itself. Like the one before, only
+    when nothing is actionable: other work goes on, and this is said once
+    the queue would otherwise fall silent.
 
 "Would claim" mirrors the ``drive-journal`` skill (step 2) exactly, which is
 :meth:`SweepResult.actionable` with the team's setting
@@ -75,7 +79,7 @@ from pathlib import Path
 
 from tigerharness import drive_slots, usage_guard
 from tigerharness.billing import BillingCheck, billing_check
-from tigerharness.journal import board
+from tigerharness.journal import board, deps
 from tigerharness.journal.models import _utcnow_iso
 from tigerharness.journal.paths import JournalPaths
 from tigerharness.journal.scaffold import _write_atomic
@@ -154,6 +158,10 @@ class DueCheck:
     #: (task id, age) for each busy task over :data:`STALE_AFTER_S` that
     #: holds back pending work.
     stale: list[tuple[str, str]] = field(default_factory=list)
+    #: (task id, what it waits for) for each waiting task that never starts
+    #: by itself (:func:`tigerharness.journal.deps.never`), looked at when
+    #: nothing is actionable.
+    stuck: list[tuple[str, str]] = field(default_factory=list)
     summary: str = ""
     billing: BillingCheck = field(default_factory=BillingCheck)
     #: (age, reasons) of a recent claim refused for billing inside the
@@ -218,6 +226,11 @@ class DueCheck:
                 f"pending work waits for it. If its session is gone or "
                 f"has moved on, run `tigerharness journal release {tid} "
                 f"--force`; nothing takes it over automatically")
+        for tid, waits in self.stuck:
+            out.append(
+                f"task {tid} waits for {waits}, so it never starts by "
+                f"itself. `tigerharness journal after {tid} --clear` lifts "
+                f"the wait; `tigerharness journal abort {tid}` closes it")
         return out
 
 
@@ -248,6 +261,7 @@ def check(paths: JournalPaths, cwd: Path, *,
     now = time.time() if now is None else now
     actionable = [s.id for s in result.actionable(parallel)]
     stale = [] if actionable else _stale(result, now)
+    stuck = [] if actionable else _stuck(result)
     billing = billing_check(cwd) if actionable else BillingCheck()
     refused = read_refusal(paths, now) if actionable else None
     malformed = [(m.task_id, m.error) for m in result.malformed]
@@ -255,7 +269,7 @@ def check(paths: JournalPaths, cwd: Path, *,
     slot_error: str | None = None
     paused = ""
     usage_error: str | None = None
-    if malformed or billing or refused or stale:
+    if malformed or billing or refused or stale or stuck:
         code = DUE_REFUSED
     elif not actionable:
         code = DUE_NO
@@ -276,14 +290,15 @@ def check(paths: JournalPaths, cwd: Path, *,
             elif not slots.free:
                 log.info("due: work is due, but every drive slot is in use "
                          "(%s)", slots.describe())
-    log.info("due: exit %d (%d actionable, %d malformed, %d stale)",
-             code, len(actionable), len(malformed), len(stale))
+    log.info("due: exit %d (%d actionable, %d malformed, %d stale, %d stuck)",
+             code, len(actionable), len(malformed), len(stale), len(stuck))
     return DueCheck(
         code=code,
         actionable=actionable,
         busy=[s.id for s in result.in_progress_busy],
         malformed=malformed,
         stale=stale,
+        stuck=stuck,
         summary=result.to_summary(),
         billing=billing,
         refused=refused,
@@ -310,3 +325,10 @@ def _stale(result: SweepResult, now: float) -> list[tuple[str, str]]:
         if s.id in holding and (age is None or age > STALE_AFTER_S):
             out.append((s.id, age_text(s, now)))
     return out
+
+
+def _stuck(result: SweepResult) -> list[tuple[str, str]]:
+    """``(task id, what it waits for)`` of each waiting task that never
+    starts by itself: at least one wait of its can never end."""
+    found = ((s.id, deps.never(result.waits[s.id])) for s in result.waiting)
+    return [(tid, ", ".join(never)) for tid, never in found if never]

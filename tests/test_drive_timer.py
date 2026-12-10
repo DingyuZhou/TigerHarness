@@ -744,6 +744,36 @@ def test_a_changed_watcher_restarts_only_if_it_runs(
     assert run.calls == [["daemon-reload"], ["try-restart", WATCHER]]
 
 
+def test_a_refresh_takes_the_new_comments_and_restarts_only_the_triggers(
+    tmp_path: Path, linux: None,
+) -> None:
+    """The timer and the watcher as rendered before parallel drives, whose
+    comments speak of drives where they now mean checks. A refresh rewrites
+    the two and restarts each only if it runs; the check and the drives,
+    which may be running, are not touched."""
+    team = _team(tmp_path)
+    _install(tmp_path, team)
+    units = tmp_path / "units"
+    for name, new, old in (
+        (TIMER, "last check ended, so checks\n# never overlap. Drives run in "
+                "units of their own and may.",
+         "last run ended, so drives\n# never overlap."),
+        (WATCHER, "a change made\n# in the second or so a check runs",
+         "a change made while\n# a drive runs"),
+    ):
+        body = (units / name).read_text().partition("\n")[2]
+        assert new in body
+        (units / name).write_text(dt._stamped(body.replace(new, old)))
+    before = {p.name: p.read_text() for p in units.iterdir()}
+    run = Recorder()
+    res = _install(tmp_path, team, run, start=False, refresh=True)
+    assert res.ok
+    assert {p.name for p in units.iterdir()
+            if p.read_text() != before[p.name]} == {TIMER, WATCHER}
+    assert run.calls == [["daemon-reload"], ["try-restart", WATCHER],
+                         ["try-restart", TIMER]]
+
+
 def test_install_from_inside_the_drive_is_allowed(
     tmp_path: Path, linux: None, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1808,6 +1838,27 @@ def test_report_gate_stale(tmp_path: Path, sandbox_proc) -> None:
     assert "tigerharness journal release held" in slack.sent[0]
 
 
+def test_report_gate_stuck(tmp_path: Path) -> None:
+    """A task whose wait can never end is said once a day, and its own key
+    keeps another failure's note coming."""
+    team = _team(tmp_path)
+    _pending(team)
+    status = next((team / "journal" / "active").glob("*/status.json"))
+    data = json.loads(status.read_text())
+    status.write_text(json.dumps({**data, "after": ["gone"]}))
+    slack = FakeSlack()
+    res = dt.report(team, env=_gate_failed(), now=1.0, notifier=lambda: slack)
+    assert "(gate:stuck)" in res.messages[0]
+    assert f"task {data['id']} waits for gone (missing)" in slack.sent[0]
+    assert f"`tigerharness journal after {data['id']} --clear`" in slack.sent[0]
+    res = dt.report(team, env=_gate_failed(), now=2.0, notifier=lambda: slack)
+    assert "already reported today" in res.messages[0]
+    dt.report(team, env=_drive_failed(), now=3.0, notifier=lambda: slack)
+    dt.report(team, env=_gate_failed(), now=1.0 + 24 * 3600,
+              notifier=lambda: slack)
+    assert len(slack.sent) == 3 and slack.sent[2] == slack.sent[0]
+
+
 def test_report_gate_classes_do_not_hide_each_other(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1978,6 +2029,31 @@ def test_cli_install_keeps_unnamed_settings(
     assert dt.main([*base, "--model", "opus"]) == 0
     assert dt.current_settings(team) == dt.DriveSettings(
         model="opus", max_budget_usd="4", max_turns=50)
+
+
+@pytest.mark.parametrize("extra", [[], ["--force"], ["--max-turns", "3"]])
+def test_cli_install_without_the_template_names_the_remedy(
+    tmp_path: Path, linux: None, capsys: pytest.CaptureFixture[str],
+    extra: list[str],
+) -> None:
+    """The drive template deleted by hand: the error says how to get it
+    back, and that works."""
+    team = _team(tmp_path)
+    base = ["--team-dir", str(team), "--claude", str(_claude(tmp_path)),
+            "--tigerharness", str(_th(tmp_path))]
+    assert dt.main(["install", *base]) == 0
+    template = rc.default_unit_dir() / TEMPLATE
+    template.unlink()
+    capsys.readouterr()
+    assert dt.main(["install", *base, *extra]) == 2
+    err = capsys.readouterr().err
+    assert f"its drive template {TEMPLATE} is missing" in err
+    assert (f"run `tigerharness drive-timer remove --team-dir {team}` and "
+            f"install again") in err
+    assert dt.main(["show", "--team-dir", str(team)]) == 2
+    assert "drive-timer remove" in capsys.readouterr().err
+    assert dt.main(["remove", "--team-dir", str(team)]) == 0
+    assert dt.main(["install", *base]) == 0 and template.exists()
 
 
 def test_cli_install_failure_goes_to_stderr(

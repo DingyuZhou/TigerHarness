@@ -518,7 +518,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
             waits = result.waits[s.id]
             print(f"  - {s.id}  {s.title}  (after "
                   + ", ".join(f"{dep}: {state}" for dep, state in waits) + ")")
-            if any(state in deps.NEVER for _, state in waits):
+            if deps.never(waits):
                 print(f"      never starts by itself: a task it waits for "
                       f"was aborted, or is missing or unreadable. "
                       f"`tigerharness journal after {s.id} --clear` lifts "
@@ -572,8 +572,9 @@ def cmd_due(args: argparse.Namespace) -> int:
     person: the journal or a task entry cannot be read, there is work but a
     session here would not run on the subscription (or a drive's claim was
     refused for that within the day), or pending work waits behind a busy
-    task that has not been written for six hours, or the board setting
-    cannot be used (:mod:`tigerharness.journal.due` has the rules).
+    task that has not been written for six hours, or nothing is due and a
+    task waits for one that will never be done, or the board setting cannot
+    be used (:mod:`tigerharness.journal.due` has the rules).
     Read-only.
     """
     from tigerharness.journal import due
@@ -589,6 +590,7 @@ def cmd_due(args: argparse.Namespace) -> int:
             "busy": c.busy,
             "malformed": [tid for tid, _ in c.malformed],
             "stale": [tid for tid, _ in c.stale],
+            "stuck": [tid for tid, _ in c.stuck],
             "billing_refused": c.refused is not None,
             "problems": c.problems(),
             "api_billing": list(c.billing.sources),
@@ -1021,7 +1023,7 @@ def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
         log.warning("claim refused: %s waits for %s", status.id, named)
         when = ("never starts by itself: a task it waits for was aborted, "
                 "or is missing or unreadable"
-                if any(state in deps.NEVER for _, state in waits)
+                if deps.never(waits)
                 else "starts once they are done")
         print(f"error: task {status.id} waits for {named}; it {when}. "
               f"`tigerharness journal after {status.id} --clear` lifts the "
@@ -1742,7 +1744,7 @@ def _resume_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         log.info("resume: cannot wake the watcher: %s", exc)
     log.info("resume: %s is %s again", status.id, status.state.value)
     waits = deps.unmet(paths, status)
-    never = [f"{dep} ({what})" for dep, what in waits if what in deps.NEVER]
+    never = deps.never(waits)
     if never:
         then = (f"But it waits for {', '.join(never)}, so it never starts. To "
                 f"let it start: tigerharness journal after {status.id} --clear")

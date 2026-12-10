@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import importlib
 import json
+import re
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -218,6 +220,55 @@ class TestDeps:
         deps.check_new_after(paths, "new", ["l", "r"])
         deps.check_new_after(paths, None, ["l", "r"])
 
+    def test_never_names_the_waits_that_cannot_end(self):
+        waits = [("p", "pending"), ("ab", "aborted"), ("bl", "blocked"),
+                 ("gone", "missing"), ("bad", "unreadable")]
+        assert deps.never(waits) == ["ab (aborted)", "gone (missing)",
+                                     "bad (unreadable)"]
+        assert deps.never(waits[:1]) == []
+
+    def test_a_task_archived_while_being_read_is_found_again(self, tmp_path,
+                                                             monkeypatch):
+        # Between finding it in active/ and reading it there.
+        paths = _paths(tmp_path)
+        _task(paths, "a", state=State.DONE)
+        real = deps.read_status
+
+        def moving(path, tid):
+            if path.parent.parent == paths.active:
+                paths.archive(tid)
+            return real(path, tid)
+
+        monkeypatch.setattr(deps, "read_status", moving)
+        assert deps.dep_state(paths, "a") == "done"
+
+    def test_a_task_answered_while_being_looked_for_is_found_again(
+        self, tmp_path, monkeypatch,
+    ):
+        # Looked for in active/ just before it lands there, and in
+        # needs_input/ just after it left: no tray seems to hold it.
+        paths = _paths(tmp_path)
+        _task(paths, "a", state=State.IN_PROGRESS)
+        looks = iter([None])
+        real = deps._where
+        monkeypatch.setattr(deps, "_where",
+                            lambda p, t: next(looks, real(p, t)))
+        assert deps.dep_state(paths, "a") == "in_progress"
+
+    def test_a_task_that_keeps_moving_ends_as_missing(self, tmp_path,
+                                                      monkeypatch):
+        # Never a loop: it is looked for twice.
+        paths = _paths(tmp_path)
+        _task(paths, "a")
+        looked = []
+
+        def gone(path, tid):
+            looked.append(tid)
+            raise FileNotFoundError(path)
+
+        monkeypatch.setattr(deps, "read_status", gone)
+        assert deps.dep_state(paths, "a") == "missing" and len(looked) == 2
+
     def test_dependents(self, tmp_path):
         paths = _paths(tmp_path)
         _task(paths, "x")
@@ -363,7 +414,55 @@ class TestDue:
         _task(paths, "w", after=["bl"])
         board.write_parallel(paths, 2)
         c = due.check(paths, tmp_path, now=1780387200.0 + 7 * 3600)
-        assert c.code == due.DUE_NO and c.stale == []
+        assert c.code == due.DUE_NO and c.stale == [] and c.stuck == []
+
+    @staticmethod
+    def _dep(paths, how):
+        """Make task "d" one that will never be done."""
+        if how == "aborted":
+            _task(paths, "d", state=State.DONE, tray="done",
+                  next_action=f"{ABORTED_PREFIX} (was state=pending).")
+        elif how == "unreadable":
+            (paths.done / "d").mkdir()
+            (paths.done / "d" / "status.json").write_text("{")
+
+    @pytest.mark.parametrize("how", ["aborted", "missing", "unreadable"])
+    def test_a_wait_that_never_ends_refuses_when_nothing_is_due(self, tmp_path,
+                                                                how):
+        paths = _paths(tmp_path)
+        self._dep(paths, how)
+        _task(paths, "bl", state=State.BLOCKED)
+        _task(paths, "w", after=["bl", "d"])
+        _task(paths, "w2", after=["w"])  # its wait is on w: it may yet start
+        c = due.check(paths, tmp_path)
+        assert c.code == due.DUE_REFUSED
+        assert c.stuck == [("w", f"d ({how})")]
+        assert c.problems() == [
+            f"task w waits for d ({how}), so it never starts by itself. "
+            f"`tigerharness journal after w --clear` lifts the wait; "
+            f"`tigerharness journal abort w` closes it"]
+
+    def test_a_wait_that_never_ends_does_not_stop_other_work(
+        self, tmp_path, sandbox_proc, monkeypatch,
+    ):
+        monkeypatch.chdir(tmp_path)
+        paths = _paths(tmp_path)
+        now = 1780387200.0  # 2026-06-02T08:00:00Z, so nothing is stale
+        _task(paths, "w", after=["gone"])
+        _task(paths, "p")
+        c = due.check(paths, tmp_path, now=now)
+        assert c.code == due.DUE_YES and c.stuck == [] and c.problems() == []
+        # Nor does it hide behind a busy task while that one runs.
+        _task(paths, "p", state=State.IN_PROGRESS, owner=sandbox_proc.other())
+        c = due.check(paths, tmp_path, now=now)
+        assert c.code == due.DUE_REFUSED and [t for t, _ in c.stuck] == ["w"]
+
+    def test_a_paused_task_is_not_stuck(self, tmp_path):
+        paths = _paths(tmp_path)
+        s = _task(paths, "w", after=["gone"])
+        s.state = State.PAUSED
+        paths.status_json("w").write_text(s.to_json())
+        assert due.check(paths, tmp_path).code == due.DUE_NO
 
 
 # ---------------------------------------------------------------- the CLI
@@ -586,6 +685,18 @@ class TestSweepOutput:
         assert data["parallel"] == 4 and data["board_error"] is None
 
 
+    def test_due_names_a_wait_that_never_ends(self, jdir, capsys):
+        _task(JournalPaths(root=jdir), "w", after=["gone"])
+        assert _j(jdir, "due") == due.DUE_REFUSED
+        captured = capsys.readouterr()
+        assert "task w waits for gone (missing), so it never starts" in captured.err
+        assert captured.out == ""
+        assert _j(jdir, "due", "--format", "json") == due.DUE_REFUSED
+        assert json.loads(capsys.readouterr().out)["stuck"] == ["w"]
+        assert _j(jdir, "after", "w", "--clear") == 0
+        assert _j(jdir, "due") == due.DUE_YES
+
+
 class TestAbortWarns:
     def test_abort_names_the_tasks_that_wait(self, jdir, capsys):
         paths = JournalPaths(root=jdir)
@@ -620,3 +731,58 @@ def test_a_task_that_leaves_while_being_read_is_not_malformed(tmp_path, monkeypa
     result = sweep(paths, read_only=True)
     assert result.malformed == []
     assert [s.id for s in result.pending] == ["b"]
+
+
+def test_a_parked_task_that_leaves_while_being_read_is_not_malformed(
+    tmp_path, monkeypatch, caplog,
+):
+    # The same for needs_input/: `journal answer` moves the task out between
+    # the sweep's listing and its read.
+    paths = _paths(tmp_path)
+    _task(paths, "a", state=State.NEEDS_INPUT, tray="needs_input")
+    _task(paths, "b", state=State.NEEDS_INPUT, tray="needs_input")
+    sweep_mod = importlib.import_module("tigerharness.journal.sweep")
+    real = sweep_mod.read_status
+
+    def moving(path, tid):
+        if tid == "a":
+            paths.reactivate(tid)
+        return real(path, tid)
+
+    monkeypatch.setattr(sweep_mod, "read_status", moving)
+    with caplog.at_level("INFO", logger="tigerharness.journal.sweep"):
+        result = sweep(paths, read_only=True)
+    assert result.malformed == []
+    assert [s.id for s in result.needs_input] == ["b"]
+    assert "a left needs_input/ while being read" in caplog.text
+
+
+def test_the_rollback_grep_finds_every_wait(jdir, capsys):
+    """"Rolling back" in docs/drive-timer.md clears every `after` list
+    before an older tigerharness, which cannot load a task that has one,
+    takes over: the command there must find each, whatever wrote it."""
+    doc = (Path(__file__).resolve().parents[2] / "docs" / "drive-timer.md"
+           ).read_text(encoding="utf-8")
+    section = doc.split("\n## Rolling back\n")[1].split("\n## ")[0]
+    [command] = re.findall(r"^ {4,}(grep .*)$", section, re.MULTILINE)
+    assert "`tigerharness journal after <id> --clear`" in section
+
+    def listed() -> list[str]:
+        res = subprocess.run(["/bin/sh", "-c", command], cwd=jdir.parent,
+                             capture_output=True, text=True)
+        assert res.stderr == "" and res.returncode == (0 if res.stdout else 1)
+        return res.stdout.split()
+
+    paths = JournalPaths(root=jdir)
+    for tid in ("dep", "fin", "plain", "waits", "ready", "started"):
+        _task(paths, tid)
+    assert _j(jdir, "after", "waits", "dep", "fin") == 0
+    assert _j(jdir, "after", "ready", "fin") == 0
+    assert _j(jdir, "after", "started", "fin") == 0
+    _task(paths, "fin", state=State.DONE)
+    assert _j(jdir, "claim", "started") == 0  # only a claim drops the list
+    assert listed() == ["journal/active/ready/status.json",
+                        "journal/active/waits/status.json"]
+    for tid in ("waits", "ready"):
+        assert _j(jdir, "after", tid, "--clear") == 0
+    assert listed() == []

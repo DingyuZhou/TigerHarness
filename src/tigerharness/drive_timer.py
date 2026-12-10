@@ -648,8 +648,8 @@ Wants={path_name(team_dir)}
 [Timer]
 Unit={service_name(team_dir)}
 # The first check comes soon after the timer starts (at boot, or install);
-# each later one comes a fixed time after the last run ended, so drives
-# never overlap.
+# each later one comes a fixed time after the last check ended, so checks
+# never overlap. Drives run in units of their own and may.
 OnActiveSec=2min
 OnUnitInactiveSec={settings.interval_min}min
 AccuracySec=30s
@@ -673,9 +673,10 @@ PartOf={timer_name(team_dir)}
 [Path]
 Unit={service_name(team_dir)}
 # A task folder created in, moved into or moved out of active/ starts the
-# service, whose gate (`journal due`) decides whether a drive runs. Writes
-# inside a task folder start nothing, and neither does a change made while
-# a drive runs: the timer catches those. No MakeDirectory=: it would rebuild
+# check, whose gate (`journal due`) decides whether it starts a drive.
+# Writes inside a task folder start nothing, and neither does a change made
+# in the second or so a check runs: the timer catches those. One made while
+# drives run is seen as usual. No MakeDirectory=: it would rebuild
 # a team folder that was moved or deleted. A missing folder is watched
 # through its parents, and its appearing counts as a change, so the first
 # `journal new` of a new journal starts a drive, and the watcher works
@@ -858,16 +859,7 @@ def _plan(
                 f"{exc}. A reinstall would drop them. Pass --force to drop "
                 f"them, or remove the unit and install again.") from None
         except ValueError as exc:
-            # R-10: --force does not render fresh from defaults here. That
-            # would drop, without a word, whatever cap, model, interval or
-            # binaries the unit carries; `remove` first makes the reset a
-            # visible choice, and install then takes the settings given.
-            raise _Refused(
-                f"cannot read the installed settings of {service.name}: "
-                f"{exc}. Fix the unit by hand, or run `tigerharness "
-                f"drive-timer remove --team-dir {team_dir}` and install "
-                f"again with the settings you want (--force does not "
-                f"reset it: that would drop its settings silently).") from None
+            raise _Refused(_unreadable(service, team_dir, exc)) from None
         if edited and not force:
             raise _Refused(
                 f"{_and(edited)} {'were' if len(edited) > 1 else 'was'} "
@@ -902,6 +894,20 @@ def _plan(
         settings=installed if settings is None else settings,
         claude_bin=claude_bin, tigerharness_bin=tigerharness_bin,
         path_env=path_env)
+
+
+def _unreadable(service: Path, team_dir: Path, exc: ValueError) -> str:
+    """Why a reinstall refuses when the installed settings cannot be read,
+    and the way out. ``--force`` does not render fresh from defaults: that
+    would drop, without a word, whatever cap, model, interval or binaries
+    the unit carries. ``remove`` first makes the reset a visible choice,
+    and install then takes the settings given."""
+    return (
+        f"cannot read the installed settings of {service.name}: {exc}. Fix "
+        f"the unit by hand, or run `tigerharness drive-timer remove "
+        f"--team-dir {team_dir}` and install again with the settings you "
+        f"want (--force does not reset it: that would drop its settings "
+        f"silently).")
 
 
 def _and(names: list[str]) -> str:
@@ -1487,9 +1493,10 @@ def _gate_failure(team_dir: Path, unit: str,
     would not run on the subscription, or a drive's claim refused for that
     within the day (``gate:billing``), pending work
     stalled behind a busy task unwritten for six hours (``gate:stale``), a
-    drive limit file or drive slots that cannot be used (``gate:slots``),
-    a usage line that cannot be used (``gate:usage``), a board setting (``journal/board.json``) that cannot be used
-    (``gate:board``).
+    wait that never ends (``gate:stuck``), a drive limit file or drive slots
+    that cannot be used (``gate:slots``), a usage line that cannot be used
+    (``gate:usage``), a board setting (``journal/board.json``) that cannot
+    be used (``gate:board``).
     With none of these, :func:`_unexplained_gate` looks at the gate's own
     tigerharness (``gate:binary`` or ``gate:unknown``). Each class has its
     own key, so one failure cannot hide another for a day, and the note
@@ -1516,6 +1523,7 @@ def _gate_failure(team_dir: Path, unit: str,
     for key, found in (("gate:malformed", due.malformed),
                        ("gate:billing", billing or due.refused),
                        ("gate:stale", due.stale),
+                       ("gate:stuck", due.stuck),
                        ("gate:slots", due.slot_error),
                        ("gate:usage", due.usage_error),
                        ("gate:board", due.board_error)):
@@ -1559,7 +1567,9 @@ def _unexplained_gate(team_dir: Path, unit: str,
 
 def _slot_failure() -> str:
     """Why ``drive-timer run`` could not use the drive slots, found by
-    looking at them again (:func:`drive_slots.peek`)."""
+    looking at them again (:func:`drive_slots.peek`). A look writes
+    nothing, so one that finds nothing wrong does not say that taking a
+    slot works now (a full or read-only disk, say)."""
     from . import drive_slots
 
     try:
@@ -1567,7 +1577,8 @@ def _slot_failure() -> str:
     except drive_slots.SlotError as exc:
         return f"No drive ran: the drive slots cannot be used: {exc}"
     return ("No drive ran: the drive slots could not be used when it "
-            "started, and can be now. The log shows why.")
+            "started, though a look at them now finds nothing wrong. The "
+            "log shows why.")
 
 
 def _first_stderr_line(probe: Runner, argv: list[str]) -> str:
@@ -1896,7 +1907,9 @@ def _wait(child: "subprocess.Popen[bytes]", parent: int,
           sigwait: Callable[[set[int]], object] = signal.sigwaitinfo) -> int:
     """Wait for *child* while :data:`_WAKE` is blocked, passing each stop
     signal on to it unless *parent* (systemd, which signals ``claude``
-    itself) sent it. Returns its exit code, negative for a signal."""
+    itself) sent it. Whoever started the wrapper counts as systemd here: a
+    test that starts it and then signals it is not "anyone else". Returns
+    the child's exit code, negative for a signal."""
     while (code := child.poll()) is None:
         info = sigwait(_WAKE)
         signo, sender = info.si_signo, info.si_pid  # type: ignore[attr-defined]
@@ -2018,7 +2031,8 @@ def _settings_from_args(args: argparse.Namespace, team_dir: Path) -> DriveSettin
     """The installed settings, with each flag given on the command line
     replacing its one value; ``none`` clears a cap or the model. A
     hand-added ExecStart flag is not judged here: :func:`install` refuses
-    it, naming it, unless ``--force``."""
+    it, naming it, unless ``--force``. Raises ValueError for a bad value,
+    or for installed settings that cannot be read (:func:`_unreadable`)."""
     given: dict[str, object] = {}
     for name, value in (("model", args.model),
                         ("max_budget_usd", args.max_budget_usd),
@@ -2031,7 +2045,12 @@ def _settings_from_args(args: argparse.Namespace, team_dir: Path) -> DriveSettin
             given[name] = _int(value, "--max-turns") if name == "max_turns" else value
     if args.interval is not None:
         given["interval_min"] = args.interval
-    return replace(current_settings(team_dir, allow_unknown=True), **given)
+    try:
+        installed = current_settings(team_dir, allow_unknown=True)
+    except ValueError as exc:
+        raise ValueError(_unreadable(
+            Path(service_name(team_dir)), team_dir, exc)) from None
+    return replace(installed, **given)
 
 
 def _show_cmd(args: argparse.Namespace, team_dir: Path,

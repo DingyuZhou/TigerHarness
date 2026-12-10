@@ -228,8 +228,10 @@ tigerharness journal sweep --format json
 # gate: exit 0 work is due, 10 nothing is (or every drive slot on the
 # computer is in use, or the Claude plan is nearly used up), 255 something needs a person: the journal or a
 # task entry is unreadable or invalid, a session here would bill the API,
-# the drive limit file, the usage line or the team's setting is broken, or
-# pending work is held back by a busy task unwritten for six hours (docs/drive-timer.md).
+# the drive limit file, the usage line or the team's setting is broken,
+# pending work is held back by a busy task unwritten for six hours, or
+# nothing is due and a task waits for one that will never be done
+# (docs/drive-timer.md).
 tigerharness journal due
 tigerharness journal due --format json
 
