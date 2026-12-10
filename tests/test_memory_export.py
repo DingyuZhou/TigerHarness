@@ -592,8 +592,20 @@ class TestFailuresAndExitCodes:
         code, stdout, _ = _run(team, out=tmp_path / "out")
         assert code == mx.EXIT_OK
         assert ("note: has space: skipped, a persona name uses only letters, "
-                "digits, '-' and '_'") in stdout
+                "digits, '-' and '_'. Rename this folder and the persona, "
+                "then run again") in stdout
         assert not (tmp_path / "out" / "has space").exists()
+
+    def test_the_team_event_log_is_named_not_lost_silently(
+        self, team, tmp_path,
+    ):
+        """It sits in memories/, which a refresh says to delete."""
+        note = "note: team/events.md, the team's event log, is not exported"
+        _, stdout, _ = _run(team, out=tmp_path / "a")
+        assert note in stdout
+        (team / "memories" / "team" / "events.md").unlink()
+        _, stdout, _ = _run(team, out=tmp_path / "b")
+        assert note not in stdout
 
     def test_memories_that_cannot_be_listed(self, team, monkeypatch):
         def _denied(self):

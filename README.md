@@ -457,7 +457,7 @@ what is running, and how much of your plan is used.
 | Turn unattended work off for a while | `systemctl --user stop claude-drive-tigers.timer` (`start` turns it on) |
 | Add a teammate | `cd ~/teams && tigerharness init --team tigers --persona scout --yes` |
 | Change what a teammate is like | Edit `.claude/agents/<name>.md` in the team's folder, or ask Claude to and approve the change |
-| Update | `uv tool upgrade tigerharness`, then `tigerharness init --refresh` in the team's folder |
+| Update | `uv tool upgrade tigerharness`, then `tigerharness init --refresh` in the team's folder. (From 0.6, [there is more to do first](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/migrating-to-0.7.md).) |
 
 **Keep the team in git.** Its notebooks and charter are worth a history: run
 `git init` in the team's folder. Secrets are already ignored.

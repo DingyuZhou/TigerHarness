@@ -118,11 +118,11 @@ def test_release_notes_can_be_pasted_into_a_github_release():
     _, found, notes = page.partition("\n## Release notes")
     assert found and _links(notes)
     assert [x for x in _links(notes) if not x.startswith("https://")] == []
-    lines = notes.splitlines()
+    lines = _prose(notes)
     wrapped = [
         line for before, line in zip(lines, lines[1:])
-        if before.strip() and line.strip()
-        and not re.match(r"\||- |\d+\. ", line)
+        if before.strip() and not before.startswith("#") and line.strip()
+        and not re.match(r"\s*(\||- |\d+\. )", line)
     ]
     assert wrapped == [], "keep each paragraph and list item on one line"
 
