@@ -1368,10 +1368,13 @@ def _wait(child: "subprocess.Popen[bytes]", parent: int,
         info = sigwait(_WAKE)
         signo, sender = info.si_signo, info.si_pid  # type: ignore[attr-defined]
         if signo != signal.SIGCHLD and sender != parent:
-            print(f"drive-timer run: passing {signal.Signals(signo).name} "
-                  f"from pid {sender} on to the drive's command",
-                  file=sys.stderr)
             child.send_signal(signo)
+            try:
+                print(f"drive-timer run: passed {signal.Signals(signo).name} "
+                      f"from pid {sender} on to the drive's command",
+                      file=sys.stderr)
+            except OSError:  # a closed terminal or pipe must not end the wait
+                pass
     return code
 
 

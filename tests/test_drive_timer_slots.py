@@ -8,6 +8,8 @@ what matters is what a real child gets (the lock, its signal dispositions).
 """
 from __future__ import annotations
 
+import errno
+import io
 import json
 import os
 import signal
@@ -260,8 +262,33 @@ def test_wait_passes_on_a_stop_signal_unless_systemd_sent_it(
     assert dt._wait(child, parent=100, sigwait=lambda sigs: next(infos)) == 7
     assert child.signals == [signal.SIGHUP]
     assert capsys.readouterr().err == (
-        "drive-timer run: passing SIGHUP from pid 4242 on to the drive's "
+        "drive-timer run: passed SIGHUP from pid 4242 on to the drive's "
         "command\n")
+
+
+class _Unwritable(io.StringIO):
+    def __init__(self, err: int) -> None:
+        super().__init__()
+        self.err = err
+
+    def write(self, s: str) -> int:
+        raise OSError(self.err, "cannot write")
+
+
+@pytest.mark.parametrize("err", [errno.EPIPE, errno.EIO])
+def test_wait_passes_a_stop_signal_on_even_when_stderr_is_gone(
+    monkeypatch: pytest.MonkeyPatch, err: int,
+) -> None:
+    """A hand run whose terminal closed (EIO) or whose stderr pipe lost
+    its reader (EPIPE): the signal must still reach claude, and the
+    wrapper must keep waiting for it."""
+    from types import SimpleNamespace as Info
+    monkeypatch.setattr(sys, "stderr", _Unwritable(err))
+    child = FakeChild(7, running=2)
+    infos = iter([Info(si_signo=signal.SIGTERM, si_pid=4242),
+                  Info(si_signo=signal.SIGCHLD, si_pid=4343)])
+    assert dt._wait(child, parent=100, sigwait=lambda sigs: next(infos)) == 7
+    assert child.signals == [signal.SIGTERM]
 
 
 def test_child_setup(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -291,18 +318,24 @@ def test_child_setup_sets_the_death_signal_before_it_checks_the_wrapper() -> Non
     assert order == ["prctl", "getppid"]
 
 
-def test_run_resets_an_ignored_sigchld_while_claude_runs(tmp_path: Path) -> None:
+@pytest.mark.parametrize("starts", [True, False])
+def test_run_resets_an_ignored_sigchld_while_claude_runs(tmp_path: Path,
+                                                         starts: bool) -> None:
     """With SIGCHLD ignored the kernel reaps claude unseen; the wrapper
-    sets it to the default for the run and gives the old one back."""
+    sets it to the default for the run and gives the old one back, also
+    when claude cannot start."""
     seen: list[object] = []
 
     def popen(argv, **kw):
         seen.append(signal.getsignal(signal.SIGCHLD))
+        if not starts:
+            raise FileNotFoundError(argv[0])
         return FakeChild(0)
 
     old = signal.signal(signal.SIGCHLD, signal.SIG_IGN)
     try:
-        assert dt.run_drive(_team(tmp_path), ["c"], env={}, popen=popen) == 0
+        code = dt.run_drive(_team(tmp_path), ["c"], env={}, popen=popen)
+        assert code == (0 if starts else dt.NOT_FOUND_EXIT)
         assert signal.getsignal(signal.SIGCHLD) == signal.SIG_IGN
     finally:
         signal.signal(signal.SIGCHLD, old)
