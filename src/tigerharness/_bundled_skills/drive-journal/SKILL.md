@@ -108,6 +108,18 @@ resumes from.
   brief rather than your conclusion, or `tigerharness ask codex
   <prompt.md>` for a second vendor. Record it with `step-done --step
   review`.
+- **Brief a reviewer lean.** Every step re-reads the whole session so far,
+  so a long review costs far more than a short one. Give it the brief, the
+  commit range, how to run the tests, and the places you think riskiest (a
+  start, not a limit). Ask it to read the diff and the code it touches
+  rather than the whole repo, to batch its probes into few scripts, and to
+  run the full suite once unless a finding needs more. For another round,
+  start a fresh one on the fixes, with the last round's findings.
+- **Your own steps add up the same way** (a suggestion, not a rule):
+  reads that don't depend on each other fit in one step, and quick checks
+  in one command. Keep separate steps where the next one depends on the
+  result, for anything that deletes or can't be undone, and for reading a
+  diff before you commit it.
 - **Judgment calls.** With `autonomy: judgement`, decide, and log a
   `Decision:` line in `progress.md`. Park only what is the Operator's to
   decide (step 5).

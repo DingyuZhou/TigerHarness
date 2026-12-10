@@ -77,6 +77,8 @@ log = logging.getLogger("tigerharness.init")
 # are ``<date> (<commit>): <subject>`` of the ship that produced the hash.
 _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
     "drive-journal": {
+        # 2026-12-10 (49e688d): before the advice on lean reviewer briefs and fewer steps
+        "a568e3cdbe8c79300898e30e8b84569bed15d2a219c445f58988d923c50b3b9d",
         # 2026-12-10 (a4da655): before the usage line (`drive-timer usage`)
         "39521767a55684f4922504e6b2cb71fe33dc9329f4d02d39bf70d6c176ce09c2",
         # 2026-12-09 (d05690d): before `journal stop` and `resume`
@@ -438,7 +440,7 @@ _RETIRED_SKILLS: dict[str, set[str]] = {
 # _PRIOR_SKILL_HASHES (so existing teams auto-refresh) and (ii) update the
 # entry here to the new hash.
 _CURRENT_SKILL_HASHES: dict[str, str] = {
-    "drive-journal": "a568e3cdbe8c79300898e30e8b84569bed15d2a219c445f58988d923c50b3b9d",
+    "drive-journal": "a98668b8e7d758d6f53016b1edd6ff658f763d8fc5dcafee838e08262d87b190",
     "journal-new": "108e439dc49bd0cbb308c315b6d1d65a4789c81473ff937732071910f45ee1cb",
     "slack-notify": "01679d6416868483c872173ff4d9fd38850cd3d03ba171f4def6a2e809254088",
     "tigerharness-basics": "72682a887fc688450ebd089111b146746e1fe5046cfa53fd37bf04d46d109c33",
