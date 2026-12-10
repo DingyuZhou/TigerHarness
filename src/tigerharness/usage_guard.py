@@ -29,7 +29,10 @@ surprise in it is a failed reading.
 :data:`TRUST_S`, since usage only goes up until its limit resets, so a
 network that drops for a minute does not start every drive at 95%. After
 that work goes on, and ``drive-timer status`` says why there is no
-reading.
+reading. When none has worked for a while (:meth:`Reading.unreadable`),
+the team is told that nothing pauses its drives, and told again once one
+does (:func:`tell`): a Claude Code update must not switch the guard off
+unseen.
 """
 from __future__ import annotations
 
@@ -60,6 +63,11 @@ LINE_KEY = "pause_at_percent"
 FRESH_S = 300.0
 #: How long the last good reading counts while newer ones fail.
 TRUST_S = 3600.0
+#: The team is told that the plan cannot be read after this long, and this
+#: many tries in a row: a computer that wakes up with no network yet may
+#: fail a try hours after the last one.
+UNREAD_S = 1800.0
+UNREAD_TRIES = 3
 #: How long ``claude`` may take to answer.
 ASK_TIMEOUT_S = 20.0
 #: Asks ``claude`` for the plan usage and nothing else. Without
@@ -193,12 +201,16 @@ class Limit:
 class Reading:
     """The last good reading (*limits*, at *read_at*) and the last try at
     one (*tried_at*; *error* says why it failed, "" when it did not).
-    Times are epoch seconds, 0 for never."""
+    *failures* counts the tries that failed since the last good one, and
+    *failing_since* is when the first of them did. Times are epoch
+    seconds, 0 for never."""
 
     tried_at: float = 0.0
     error: str = ""
     read_at: float = 0.0
     limits: tuple[Limit, ...] = ()
+    failures: int = 0
+    failing_since: float = 0.0
 
     def current(self, now: float) -> list[Limit]:
         """The limits this still says something about: none once it is old
@@ -210,6 +222,11 @@ class Reading:
     def over(self, line: int, now: float) -> list[Limit]:
         """The limits used to *line* percent or past it."""
         return [w for w in self.current(now) if w.percent >= line]
+
+    def unreadable(self) -> bool:
+        """Whether the plan has been unreadable long enough to say so."""
+        return (self.failures >= UNREAD_TRIES
+                and self.tried_at - self.failing_since >= UNREAD_S)
 
 
 def usage_file() -> Path:
@@ -226,8 +243,10 @@ def last() -> Reading:
             float(data["tried_at"]), str(data["error"]), float(data["read_at"]),
             tuple(Limit(str(name), float(percent),
                         None if resets_at is None else float(resets_at))
-                  for name, percent, resets_at in data["limits"]))
-    except (OSError, ValueError, KeyError, TypeError):
+                  for name, percent, resets_at in data["limits"]),
+            # Not in a record an earlier version left.
+            int(data.get("failures", 0)), float(data.get("failing_since", 0)))
+    except (OSError, ValueError, KeyError, TypeError, OverflowError):
         return Reading()
 
 
@@ -244,7 +263,10 @@ def read(now: float | None = None) -> Reading:
         why = (str(exc) if isinstance(exc, _NoReading)
                else f"claude's answer is not understood ({exc!r})")
         log.warning("usage guard: cannot read the plan usage: %s", why)
-        reading = replace(reading, tried_at=now, error=why)
+        since = reading.failing_since if reading.failures else now
+        reading = replace(reading, tried_at=now, error=why,
+                          failures=reading.failures + 1,
+                          failing_since=min(since, now))
     try:
         _write(usage_file(), {**asdict(reading), "limits": [
             astuple(w) for w in reading.limits]})
@@ -340,13 +362,22 @@ class Pause:
     how the plan stands since they do not. Drives are asked to stop before
     *until*. *ends* is when the limits behind it reset (0 when not told),
     and *told* what that was when the team was last told of a pause, None
-    once it has been told that work goes on."""
+    once it has been told that work goes on. *unread* is why the plan
+    cannot be read, once that is worth telling, and "" while it can;
+    *unread_told* is whether the team was told so last."""
 
     paused: bool = False
     why: str = ""
     until: float = 0.0
     ends: float = 0.0
     told: float | None = None
+    unread: str = ""
+    unread_told: bool = False
+
+    def idle(self) -> bool:
+        """Whether nothing here is left for a check to take back or tell."""
+        return not (self.paused or self.told is not None
+                    or self.unread or self.unread_told)
 
 
 def _load_pause(paths: "JournalPaths") -> Pause:
@@ -356,7 +387,10 @@ def _load_pause(paths: "JournalPaths") -> Pause:
         told = data["told"]
         return Pause(bool(data["paused"]), str(data["why"]),
                      float(data["until"]), float(data["ends"]),
-                     None if told is None else float(told))
+                     None if told is None else float(told),
+                     # Not in a file an earlier version left.
+                     str(data.get("unread") or ""),
+                     bool(data.get("unread_told")))
     except (OSError, ValueError, KeyError, TypeError):
         return Pause()
 
@@ -396,28 +430,32 @@ def _has_work(team_dir: Path, paths: "JournalPaths") -> bool:
 
 def after_check(team_dir: Path, now: float) -> None:
     """After each check of *team_dir*'s drive timer: pause its running
-    drives, or let them be, by what the plan usage is now."""
+    drives, or let them be, by what the plan usage is now, and note a plan
+    that cannot be read."""
     from .journal.paths import JournalPaths
 
     paths = JournalPaths(root=team_dir / "journal")
     before = _load_pause(paths)
-    if not (before.paused or before.told is not None
-            or _has_work(team_dir, paths)):
+    if before.idle() and not _has_work(team_dir, paths):
         return
     line = read_line()[0]
     reading = read(now)
     over = reading.over(line, now)
+    pause = before
     if over:
         resets = [w.resets_at for w in over]
         ends = 0.0 if None in resets else max(resets)  # type: ignore[type-var]
         # Drives may go on when the limit resets, before any check.
-        _save_pause(paths, Pause(
-            paused=True, why=_why(over, line), ends=ends, told=before.told,
-            until=min(now + PAUSE_FOR_S, ends or math.inf)))
+        pause = replace(before, paused=True, why=_why(over, line), ends=ends,
+                        until=min(now + PAUSE_FOR_S, ends or math.inf))
     elif before.paused or before.told is not None:
-        _save_pause(paths, replace(before, paused=False,
-                                   why=_standing(reading, now),
-                                   until=min(before.until, now)))
+        pause = replace(before, paused=False, why=_standing(reading, now),
+                        until=min(before.until, now))
+    # Once the team was told, only a good reading ends that.
+    unread = reading.unreadable() or before.unread_told
+    pause = replace(pause, unread=reading.error if unread else "")
+    if pause != before:
+        _save_pause(paths, pause)
     if bool(over) != before.paused:
         log.info("usage guard: %s %s", team_dir.name,
                  "paused" if over else "goes on")
@@ -436,17 +474,37 @@ def _standing(reading: Reading, now: float) -> str:
 def tell(paths: "JournalPaths", team: str, post: Callable[[str], bool]) -> None:
     """Tell the team that work pauses, and then that it goes on: once each,
     and again when a pause comes to last longer than it was told (the
-    weekly limit is used up too, say). *post* says whether a message went
-    out; one that did not is tried again at the next check."""
+    weekly limit is used up too, say). The same for a plan that cannot be
+    read, and then can; during a pause, which still stands, that waits.
+    One line at most, for what matters most: the line about a pause says
+    how far the plan is used, so it can be read again, and the one about a
+    plan that cannot be read says that work goes on. *post* says whether a
+    message went out; one that did not is tried again at the next check."""
     pause = _load_pause(paths)
-    if pause.paused and (pause.told is None or pause.ends > pause.told + SAME_S):
-        if post(f"{team} pauses its work: {pause.why}. No new drive starts, "
+    still_unread = pause.unread_told and bool(pause.unread)
+    if pause.paused:
+        if pause.told is not None and pause.ends <= pause.told + SAME_S:
+            return
+        text = (f"{team} pauses its work: {pause.why}. No new drive starts, "
                 f"and a running one stops after the step it is on. Work goes "
-                f"on by itself once the plan is below that."):
-            _save_pause(paths, replace(pause, told=pause.ends))
-    elif not pause.paused and pause.told is not None:
-        if post(f"{team}'s work goes on: {pause.why}."):
-            _save_pause(paths, replace(pause, told=None))
+                f"on by itself once the plan is below that.")
+        told = replace(pause, told=pause.ends, unread_told=still_unread)
+    elif pause.unread and not pause.unread_told:
+        text = (f"{team} cannot read how far the Claude plan is used. Work "
+                f"goes on, but nothing will pause it when the plan is nearly "
+                f"used up, until this is fixed. The reason: {pause.unread}.")
+        told = replace(pause, told=None, unread_told=True)
+    elif pause.told is not None:
+        text = f"{team}'s work goes on: {pause.why}."
+        told = replace(pause, told=None, unread_told=still_unread)
+    elif pause.unread_told and not pause.unread:
+        text = (f"{team} can read again how far the Claude plan is used, and "
+                f"pauses its work when it is nearly used up.")
+        told = replace(pause, unread_told=False)
+    else:
+        return
+    if post(text):
+        _save_pause(paths, told)
 
 
 # ---------------------------------------------------------------- status

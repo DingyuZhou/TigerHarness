@@ -483,6 +483,22 @@ reset, so that a dropped network does not start every drive at 95%. After
 that, drives start. `drive-timer status` shows the last reading, or why
 there is none.
 
+**When the plan cannot be read for half an hour**, and at least three tries
+in a row, the team gets one line, where it gets those about a pause: work
+goes on, nothing will pause it at the line, and why. It gets one more when
+the plan can be read again. A team with nothing to do says nothing, and
+while a pause still stands the line waits for its end. To try by hand, run
+`tigerharness drive-timer usage`.
+
+**One model's own limit is left out.** Claude Code can also tell of a
+weekly limit for a single model (`weekly_scoped`; on the plan this was
+written on, Fable's, at half the weekly limit). It stops only sessions on
+that model, the answer gives its display name and no model id to compare
+with, and drives on any other model are right to go on. So if your drives
+run on such a model (`drive-timer install --model`, or your Claude Code
+default), the guard does not see that limit coming: expect their
+sessions to fail past it, which you are told of like any failed drive.
+
 **A pause cannot get stuck.** The pause file holds for three hours, or
 until the limit resets if that is sooner, and each check renews it: if the
 timer is stopped meanwhile, it lapses by itself. A team without the stop
@@ -561,6 +577,7 @@ a session hangs. Each drive gets one thread:
 | Every 10 minutes while it runs | A reply: the newest entry of the task's `progress.md`, or that nothing new was logged since the last update |
 | The drive ends | A reply: what became of the task (done, blocked, paused and how to resume it, waiting for an answer, not finished), why if the drive was stopped or failed, how long it ran, and the session's closing summary, cut to about 600 characters |
 | Work pauses at the [usage line](#the-usage-line), or goes on | One line in the channel for each: how far the Claude plan is used and, for a pause, when that resets |
+| The plan's usage [cannot be read](#the-usage-line) for half an hour, or can again | One line in the channel for each: that nothing pauses work at the line and why, or that it does again |
 | The board goes empty | One line in the channel: no task is left that a drive could start, and none runs. It counts what is left for a person (blocked, paused, waiting for an answer) |
 
 An empty, idle board posts nothing. The Operator's DMs (each task's
@@ -571,14 +588,14 @@ the channel's id, and invite the bot to the channel
 ([notify.md](notify.md#configure)). The next drive posts there; no unit
 changes. Delete or comment out the line to turn it off. A team without the
 line gets no feed at all, in the DM or anywhere, but for the lines about a
-pause, which then come as a DM. `drive-timer status` says
-whether it is on.
+pause or a plan that cannot be read, which then come as a DM.
+`drive-timer status` says whether it is on.
 
 **How it works.** `drive-timer run`, which waits for `claude`, posts the
 start and the updates from a second thread. `drive-timer report`, which
 systemd runs however a drive ended (a kill or the four-hour cap included),
-posts the ending, and after every check looks whether work paused and
-whether the board went empty. `journal/.drive-feed/` holds what they share: one file per running
+posts the ending, and after every check looks whether work paused, whether
+the plan can be read and whether the board went empty. `journal/.drive-feed/` holds what they share: one file per running
 drive (its Slack thread, then its summary) and `.board.json`. To read the
 summary, `run` sends `claude`'s standard output through a temporary file
 and copies it to the unit's log when `claude` ends; with `--output-format
