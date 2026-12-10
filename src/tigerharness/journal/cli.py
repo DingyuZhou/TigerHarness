@@ -985,9 +985,13 @@ def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
     if waits:
         named = ", ".join(f"{dep} ({state})" for dep, state in waits)
         log.warning("claim refused: %s waits for %s", status.id, named)
-        print(f"error: task {status.id} waits for {named}; it starts once "
-              f"they are done. `tigerharness journal after {status.id} "
-              f"--clear` lifts the wait.", file=sys.stderr)
+        when = ("never starts by itself: a task it waits for was aborted, "
+                "or is missing or unreadable"
+                if any(state in deps.NEVER for _, state in waits)
+                else "starts once they are done")
+        print(f"error: task {status.id} waits for {named}; it {when}. "
+              f"`tigerharness journal after {status.id} --clear` lifts the "
+              f"wait.", file=sys.stderr)
         return 1
 
     # Whatever this claim writes, the task is no longer pending, and what it

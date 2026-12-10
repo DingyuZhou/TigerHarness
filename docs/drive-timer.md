@@ -263,7 +263,8 @@ tigerharness journal after <task-id> --clear               # wait for nothing
 
 A task with an `after` list is **waiting**: the sweep lists it apart, with
 each task it names and that task's state, and neither the gate nor the
-check starts it until every one is done. A task closed by `journal abort`
+check starts it until every one is done; `journal claim` refuses it too
+(exit 1), so a drive started for it just before the wait was set stops. A task closed by `journal abort`
 does not count as done: its work never happened, so the tasks waiting for
 it never start by themselves (`abort` names them, and the sweep says so);
 `journal after <id> --clear` lifts the wait, or `journal abort` closes the

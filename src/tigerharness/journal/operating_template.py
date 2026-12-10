@@ -105,7 +105,8 @@ asking for the `drive-journal` skill.
    The claim is atomic: it sets `session_ref`, records this session's
    process as `owner` and counts the attempt. Re-claiming a task you
    hold changes nothing. Exit 1: another session holds it, the claim
-   cap moved it to `blocked`, or this session cannot be identified.
+   cap moved it to `blocked`, it still waits for a task, or this session
+   cannot be identified.
    Exit 2: `--driver` is not on the roster, or see "Billing".
 4. **Read and adopt.** Read `task.md`, `next_action`, the tail of
    `progress.md`, and any answer in `questions.md`. Then work as the

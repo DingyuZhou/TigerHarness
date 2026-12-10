@@ -473,6 +473,16 @@ class TestClaimDropsAfter:
         assert "`tigerharness journal after w --clear` lifts the wait" in err
         assert paths.status_json("w").read_bytes() == before
 
+    def test_claim_refusal_says_when_a_wait_never_ends(self, jdir, capsys):
+        paths = JournalPaths(root=jdir)
+        _task(paths, "a", state=State.DONE, tray="done",
+              next_action=f"{ABORTED_PREFIX} (was state=pending)")
+        _task(paths, "w", after=["a"])
+        assert _j(jdir, "claim", "w") == 1
+        err = capsys.readouterr().err
+        assert "waits for a (aborted); it never starts by itself" in err
+        assert "starts once they are done" not in err
+
     def test_claim_at_the_cap_blocks_without_its_list(self, jdir):
         paths = JournalPaths(root=jdir)
         _task(paths, "a", state=State.DONE, tray="done")

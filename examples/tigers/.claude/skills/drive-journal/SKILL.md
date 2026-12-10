@@ -59,8 +59,9 @@ this session runs as (the team's `default_persona` when nobody named
 one); it records who drove. Claiming a task you already hold is a no-op.
 
 - Exit 1: another session won it (sweep and pick again, or stop), the
-  claim cap moved it to `blocked` (report that), or this session cannot
-  be identified as an owner (report that; nothing was claimed).
+  claim cap moved it to `blocked` (report that), it still waits for a
+  task that is not done (`after`; pick again, or stop), or this session
+  cannot be identified as an owner (report that; nothing was claimed).
 - Exit 2: `--driver` names no roster persona; or, inside the drive timer,
   this session would bill the API instead of the subscription. That
   refusal also leaves `journal/.billing-refused`, which stops the timer's
