@@ -92,7 +92,7 @@ def _safe(text: str, limit: int) -> str:
 def _took(seconds: float) -> str:
     minutes = round(seconds / 60)
     if minutes < 1:
-        return "under a minute"
+        return "less than a minute"
     if minutes < 60:
         return f"{minutes} min"
     return f"{minutes // 60} h {minutes % 60:02d} min"
@@ -385,8 +385,12 @@ def _trouble(env: Mapping[str, str]) -> str:
     """Why systemd says the drive ended, unless it ended by itself."""
     kind, code = env.get("SERVICE_RESULT", ""), env.get("EXIT_CODE", "")
     status = env.get("EXIT_STATUS", "")
-    if kind == "success":  # `systemctl stop` counts as success
-        return "Stopped" if code == "killed" else ""
+    # A stopped drive: SIGTERM ended claude, or claude caught it and exited
+    # 143 (measured), which systemd calls a failure.
+    if kind in ("success", "exit-code") and (code == "killed" or status == "143"):
+        return "Stopped"
+    if kind == "success":
+        return ""
     return {"timeout": "Stopped at the time limit",
             "oom-kill": "Failed (out of memory)",
             "exit-code": f"Failed (exit {status})",

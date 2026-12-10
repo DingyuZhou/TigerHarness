@@ -125,7 +125,7 @@ def test_text_cannot_mention_or_link() -> None:
 
 
 @pytest.mark.parametrize("seconds, shown", [
-    (0, "under a minute"), (29, "under a minute"), (31, "1 min"),
+    (0, "less than a minute"), (29, "less than a minute"), (31, "1 min"),
     (600.4, "10 min"), (3570, "1 h 00 min"), (4320, "1 h 12 min"),
 ])
 def test_took(seconds: float, shown: str) -> None:
@@ -255,7 +255,7 @@ def test_slack_down_at_the_start_is_tried_again(team: Path, paths: JournalPaths,
     slack.down = False
     feed._update()
     assert slack.texts[0].startswith("Shohoku drive started")
-    assert slack.posts[1] == ("under a minute: news", "ts1")
+    assert slack.posts[1] == ("less than a minute: news", "ts1")
 
 
 def test_news_slack_did_not_take_goes_out_with_the_next_update(
@@ -269,7 +269,7 @@ def test_news_slack_did_not_take_goes_out_with_the_next_update(
     feed._update()
     slack.down = False
     feed._update()
-    assert slack.texts[1:] == ["under a minute: news"]
+    assert slack.texts[1:] == ["less than a minute: news"]
 
 
 def test_slack_down_to_the_end_still_tells_how_it_ended(
@@ -283,7 +283,7 @@ def test_slack_down_to_the_end_still_tells_how_it_ended(
     slack.down = False
     df.unit_ended(team, TASK, CLEAN, 1000.0)
     assert slack.posts == [(f"Shohoku drive ended: Task {TASK}\n"
-                            f"Not started after under a minute.", None)]
+                            f"Not started after less than a minute.", None)]
 
 
 def test_a_task_that_cannot_be_read_is_named_by_its_id(
@@ -439,7 +439,10 @@ def test_an_ending_says_what_became_of_the_task(
 
 @pytest.mark.parametrize("env, said", [
     ({"EXIT_CODE": "killed", "EXIT_STATUS": "TERM"}, "Stopped"),
+    ({"SERVICE_RESULT": "exit-code", "EXIT_STATUS": "143"}, "Stopped"),
     ({"SERVICE_RESULT": "timeout", "EXIT_CODE": "killed"},
+     "Stopped at the time limit"),
+    ({"SERVICE_RESULT": "timeout", "EXIT_STATUS": "143"},
      "Stopped at the time limit"),
     ({"SERVICE_RESULT": "exit-code", "EXIT_STATUS": "1"}, "Failed (exit 1)"),
     ({"SERVICE_RESULT": "signal", "EXIT_STATUS": "KILL"}, "Failed (signal KILL)"),
@@ -668,7 +671,7 @@ def test_a_drive_end_to_end(team: Path, paths: JournalPaths, server: SlackServer
     assert dt.report(team, env=CLEAN).messages == ["drive ended: success"]
     assert [(p["channel"], p.get("thread_ts"), p["text"]) for p in server.posts] == [
         ("C0LOG", None, f"Shohoku drive started: Task {TASK}\nP, `{TASK}`"),
-        ("C0LOG", "1.0", "Done after under a minute.\nAll done. &lt;!channel&gt;"),
+        ("C0LOG", "1.0", "Done after less than a minute.\nAll done. &lt;!channel&gt;"),
         ("C0LOG", None, "Shohoku's board is empty."),
     ]
     assert {(p["path"], p["auth"]) for p in server.posts} == {
