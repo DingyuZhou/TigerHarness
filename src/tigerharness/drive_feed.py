@@ -25,12 +25,14 @@ which holds the Slack thread and, once ``claude`` has ended, its summary.
 is posted anywhere: updates every ten minutes do not belong in the
 Operator's DM, which gets each task's outcome and each failure anyway.
 
-**It never fails or slows a drive.** No function here raises into its
-caller. While ``claude`` runs, only the feed's own thread talks to Slack.
-After it, the drive's slot is already free, and the feed takes seconds at
-most (:data:`JOIN_S`, :data:`POST_TIMEOUT_S`). A post Slack refuses, or
-that times out, is logged and gone; only a drive's first message is tried
-again, with the next update.
+**It never fails or slows a drive.** No function the drive timer calls
+here raises into it, and only threads of the feed's own talk to Slack, so
+the drive timer waits for Slack no longer than it chooses to: not at all
+while ``claude`` runs, :data:`JOIN_S` once it has ended (its slot is
+already free), and :data:`ENDED_S` in the report. A post that Slack
+refuses or does not answer is logged and gone; only a drive's first
+message is tried again, with the next update, and the empty-board line, at
+the next check.
 """
 from __future__ import annotations
 
@@ -58,10 +60,15 @@ STATE_DIR = ".drive-feed"
 BOARD_FILE = ".board.json"
 #: Seconds between a running drive's updates.
 EVERY_S = 600.0
-#: How long one post may take, and how long the end of a drive waits for a
-#: post its thread has already started.
+#: A post's socket timeout. It does not bound the post: that timeout is for
+#: each of slack.com's addresses, tried in turn (nine of them: 90 s).
 POST_TIMEOUT_S = 10.0
+#: So these do. How long the end of a drive waits for a post its thread has
+#: already started, and how long the report waits for all its posts: until
+#: it returns the unit has not ended (a new check cannot start, the drive
+#: counts as running), and after 90 s systemd calls that a failure.
 JOIN_S = 5.0
+ENDED_S = 10.0
 #: Set by systemd for every command of one run of a unit: what ties a
 #: drive's record to the report that follows it.
 INVOCATION_ENV = "INVOCATION_ID"
@@ -83,8 +90,10 @@ def _trim(text: str, limit: int) -> str:
 
 
 def _safe(text: str, limit: int) -> str:
-    """:func:`_trim`, with the three characters Slack reads as markup
-    escaped, so no text can become a link or a mention."""
+    """:func:`_trim`, with Markdown's bold made Slack's, and the three
+    characters Slack reads as markup escaped, so no text can become a link
+    or a mention."""
+    text = re.sub(r"\*\*(\S(?:.*?\S)?)\*\*", r"*\1*", text)
     return (_trim(text, limit).replace("&", "&amp;")
             .replace("<", "&lt;").replace(">", "&gt;"))
 
@@ -133,6 +142,13 @@ def _post(slack: "SlackNotifier", text: str,
     except Exception as exc:
         log.warning("drive feed: a post failed: %r", exc)
         return None
+
+
+def _thread(target: Callable[..., None], *args: object) -> threading.Thread:
+    """A thread that talks to Slack: a daemon, so the process ends when it
+    is done whatever Slack does."""
+    return threading.Thread(target=target, args=args, name="drive-feed",
+                            daemon=True)
 
 
 def _state_dir(paths: "JournalPaths") -> Path:
@@ -212,26 +228,29 @@ class Feed:
             "title": self._title, "ts": None, "summary": ""}
         self._lock = threading.Lock()
         self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._run, name="drive-feed",
-                                        daemon=True)
+        self._thread = _thread(self._run)
         self.out = tempfile.TemporaryFile(buffering=0)
 
     def start(self) -> None:
         """Begin posting; ``claude`` runs. Call it with the stop signals
-        blocked: the thread inherits that, so they stay the caller's."""
-        self._note()
+        blocked: the thread inherits that, so they stay the caller's.
+        Never raises."""
         try:
+            self._note()
             self._thread.start()
-        except RuntimeError as exc:  # no more threads to be had
-            log.warning("drive feed: %s", exc)
+        except Exception as exc:
+            log.warning("drive feed: could not start: %r", exc)
 
     def finish(self) -> None:
         """``claude`` has ended: stop posting, pass its output on to the
-        log, and leave its summary for :func:`unit_ended`."""
+        log, and leave its summary for :func:`unit_ended`. Never raises."""
         self._stop.set()
-        self._note(summary=_summary(self._copy_output()))
-        if self._thread.ident is not None:
-            self._thread.join(JOIN_S)
+        try:
+            self._note(summary=_summary(self._copy_output()))
+            if self._thread.ident is not None:  # it started
+                self._thread.join(JOIN_S)
+        except Exception as exc:  # output json cannot parse, say
+            log.warning("drive feed: at the drive's end: %r", exc)
 
     def _note(self, **found: Any) -> None:
         """Update the drive's record, here and on disk."""
@@ -321,7 +340,21 @@ def unit_ended(team_dir: Path, task: str | None, env: Mapping[str, str],
                now: float) -> None:
     """``ExecStopPost``, after a check (*task* None) or the drive of
     *task*: reply with how the drive ended, and say so when the board has
-    just gone empty. *env* holds what systemd sets there. Never raises."""
+    just gone empty. *env* holds what systemd sets there. Never raises, and
+    returns within :data:`ENDED_S`."""
+    thread = _thread(_unit_ended, team_dir, task, env, now)
+    try:
+        thread.start()
+    except RuntimeError as exc:  # no more threads to be had
+        log.warning("drive feed: %s", exc)
+        return
+    thread.join(ENDED_S)
+    if thread.is_alive():
+        log.warning("drive feed: no answer from Slack in %g s", ENDED_S)
+
+
+def _unit_ended(team_dir: Path, task: str | None, env: Mapping[str, str],
+                now: float) -> None:
     from .journal.paths import JournalPaths
 
     try:
@@ -391,7 +424,7 @@ def _trouble(env: Mapping[str, str]) -> str:
         return "Stopped"
     if kind == "success":
         return ""
-    return {"timeout": "Stopped at the time limit",
+    return {"timeout": "Timed out",
             "oom-kill": "Failed (out of memory)",
             "exit-code": f"Failed (exit {status})",
             "signal": f"Failed (signal {status})"}.get(kind, f"Failed ({kind})")

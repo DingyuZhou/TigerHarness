@@ -491,12 +491,17 @@ json` it is one line, printed at the end anyway. Only a drive in its own
 unit (`claude-drive-<team>@<task-id>`) has a feed: a unit from before
 parallel drives posts only the empty board.
 
-**Slack being down** never fails a drive or holds one up. A post gives up
-after about 10 seconds and is not repeated, except a drive's first message
-(with the next update) and the empty-board line (at the next check). The
-drive's slot is free before its last posts go out. A failed post is a
-warning in the unit's log, and counts in [notify's
-health](notify.md#when-nothing-arrives).
+**Slack being down** never fails a drive or holds one up. While `claude`
+runs, nothing waits for Slack. Once it has ended and the drive's slot is
+free, `run` waits up to 5 seconds for a post already under way, and the
+report up to 10 for its own; then they end without it. A post that fails
+is not repeated, except a drive's first message (with the next update) and
+the empty-board line (at the next check). Each failure is a warning in the
+unit's log (`journalctl --user -u 'claude-drive-<team>@*'`), and that is
+the place to look when the feed is on but the channel stays quiet:
+`not_in_channel` there means the bot was never invited. When Slack cannot
+be reached at all, [notify's health](notify.md#when-nothing-arrives) counts
+it too.
 
 ## What the units do
 
