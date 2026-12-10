@@ -114,7 +114,7 @@ any time.
 | Question | Default |
 |---|---|
 | Which folder should hold your teams? | `~/teams` |
-| What is the team's name? (one word) | `tigers` |
+| What is the team's name? (one word, lower case) | `tigers` |
 | What is the first teammate's name? (one word) | `chief` |
 | In one sentence, what is the team for? | (none: ask) |
 | Which project folder should it work on? | none yet |
@@ -159,11 +159,12 @@ tigerharness --help
 
 **Good:** a list of commands that includes `drive-timer`.
 
+If the install warned that a folder is not on your PATH, also run
+`uv tool update-shell`. It adds a line to the person's shell startup file, so
+that their own terminals find `tigerharness` too.
+
 **If not:**
 
-- *The install warned that a folder is not on your PATH*: run
-  `uv tool update-shell`. It fixes that for new terminals, by adding a line
-  to the person's shell startup file.
 - *There is no `drive-timer` in the list*: you got an older release. Install
   the current code:
   `uv tool install --force 'tigerharness[all] @ git+https://github.com/DingyuZhou/TigerHarness'`
@@ -204,11 +205,11 @@ Edit two files in `~/teams/tigers`:
    edge: `project: /home/me/code/website`. Teammates may edit only the
    team's folder and the folders named here. No project yet? Make sure the
    line starts with `#`.
-2. **`charter/README.md`**: every teammate reads this first. Replace its
-   three `TODO`s: what the team takes care of, what it leaves alone, and the
-   project folder it may change. **👤 Ask the person:** "What should the
-   team take care of? What should it leave alone? The team will follow this,
-   but it is an instruction, not a lock."
+2. **`charter/README.md`**: every teammate reads this first. It has three
+   `TODO`s: the project the team owns, what it does not own, and the project
+   folder it may change (the same folder as above). **👤 Ask the person:**
+   "What should the team take care of? What should it leave alone? The team
+   will follow this, but it is an instruction, not a lock."
 
 The teammate itself is `.claude/agents/chief.md`, and it is fine as it is.
 
@@ -249,7 +250,7 @@ tigerharness journal due; echo "exit $?"
 - *`exit 10`*: most of their Claude plan is used up for now, or other teams'
   sessions are running. The task is safely in the queue. They can go on, or
   come back later.
-- *A warning that it cannot read the plan's usage* is harmless.
+- *A warning that it cannot read the plan's usage* does not matter here.
 
 Now **👤 ask the person**:
 
@@ -273,8 +274,8 @@ says `No active tasks`, once it has been filed away).
 **If not:** *the task is still `pending`*: Claude was probably opened in
 another folder. Ask them to try again from `~/teams/tigers`.
 
-**The team now works.** Tell the person, then offer the extras they did not
-already decline.
+**The team now works.** Tell the person, then go on to the extras they chose
+in step 0. If they said "later", ask again now.
 
 ## Step 6. Extra: work while you are away
 
@@ -316,16 +317,15 @@ tigerharness drive-timer status
 
 ## Step 7. Extra: your phone
 
-It needs `systemd ok` from step 1 and the folder trust from step 5. (To see
-first what it would install, run `tigerharness remote-control show`.)
+It needs `systemd ok` from step 1 and the folder trust from step 5.
 
 ```bash
 cd ~/teams/tigers
+tigerharness remote-control show       # a preview: changes nothing
 tigerharness remote-control install
 ```
 
-Give it a few seconds, then look. (`claude-rc-` is followed by the team's
-name in lower case.)
+Give it a few seconds, then look:
 
 ```bash
 systemctl --user status claude-rc-tigers --no-pager
@@ -398,9 +398,9 @@ instead of the subscription.
 
 Tell the person which extras are on, and then:
 
-> Your team is ready. To use it, open a terminal and run
-> `cd ~/teams/tigers && claude`. Then just tell it what you want: "Queue a
-> task: ...". When you want it to start, say "Work the journal".
+> Your team is ready, and there is nothing more to do now. Next time you want
+> something done, open a terminal and run `cd ~/teams/tigers && claude`. Say
+> what you want: "Queue a task: ...". Then say "Work the journal".
 
 **To undo everything:** `cd ~/teams && tigerharness dismiss` shows what it
 will remove and asks twice. Then `uv tool uninstall tigerharness`.
