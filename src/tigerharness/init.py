@@ -1324,12 +1324,12 @@ def _scaffold_repos_yaml(team_dir: Path) -> Path | None:
         project_line = f"project: {rel}"
     else:
         project_line = (
-            "# project: ../tigerharness"
+            "# project: ../my-project"
             "  # <- set me: path to the repo this team works on"
         )
         print(
-            "hint: could not auto-detect the tigerharness checkout; "
-            "set 'project:' in configs/repos.yaml by hand",
+            "hint: the team has no project yet; set 'project:' in "
+            "configs/repos.yaml to the folder it works on",
             file=sys.stderr,
         )
     content = (

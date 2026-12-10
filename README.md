@@ -34,7 +34,7 @@ everything around the sitting:
 | If a session crashes, you work out where it was. | Each task keeps a log. The next session reads it and goes on from there. |
 | The AI that wrote the code also says the code is fine. | A second teammate, who did not write it, tries to break it first. Codex can give an outside opinion too. |
 | You explain the same things again next week. | Each teammate keeps a notebook, and the team keeps its lessons. They load by themselves. |
-| It needs you there to say yes or no. | You set the limits once, and a guard checks them while you are away. A real question waits for you, and other work goes on. |
+| It needs you there to say yes or no. | You set the limits once, and a guard watches for the riskiest mistakes. A real question waits for you, and other work goes on. |
 | You have to sit at the computer. | Start, check and steer work from your phone, and get a Slack message when something finishes. |
 
 It is deliberately thin: files in a folder and one small command, with no
@@ -97,8 +97,10 @@ any time.
   not help, show the person the error and stop.
 - **Swap in their names.** The examples use the folder `~/teams`, the team
   `tigers` and the teammate `chief`. Use the answers from step 0.
-- **Start from the right folder.** Many commands depend on it, and your
-  shell may forget where it was. Keep the `cd` at the start of each block.
+- **Start each block from the right place.** Your shell may forget its
+  folder and settings between commands. Keep the `cd` at the start of each
+  block. If a program you just installed is "not found", add
+  `export PATH="$HOME/.local/bin:$PATH"` in front.
 - **Some things need their own terminal:** anything that asks for a
   password, a sign-in or a yes. You cannot do those for them.
 - **Keep secrets out of the chat.** Never ask them to paste a token to you,
@@ -113,7 +115,7 @@ any time.
 | Question | Default |
 |---|---|
 | Which folder should hold your teams? | `~/teams` |
-| What is the team's name? | `tigers` |
+| What is the team's name? (one word) | `tigers` |
 | What is the first teammate's name? (one word) | `chief` |
 | In one sentence, what is the team for? | (none: ask) |
 | Which project folder should it work on? | none yet |
@@ -124,7 +126,7 @@ any time.
 ```bash
 uname -s
 claude --version
-claude auth status
+claude auth status | grep -oE '"(loggedIn|authMethod)": *[^,}]*'
 uv --version
 git --version
 python3 --version
@@ -134,20 +136,25 @@ systemctl --user show-environment > /dev/null && echo "systemd ok"
 | Command | Good | If not |
 |---|---|---|
 | `uname -s` | `Linux` | Stop here. It runs only on Linux. (Linux inside Windows, WSL 2, has not been tested.) |
-| `claude --version` | a version | Ask, then install it: `curl -fsSL https://claude.ai/install.sh \| bash` |
-| `claude auth status` | `"loggedIn": true` and `"authMethod": "claude.ai"` | **👤 Ask the person:** "In your own terminal, run `claude auth login` and sign in with your Claude account. You need a paid plan." |
-| `uv --version` | a version | Ask, then install it: `curl -LsSf https://astral.sh/uv/install.sh \| sh` |
+| `claude --version` | a version | Ask, then install it: see below. |
+| `claude auth status ...` | `"loggedIn": true` and `"authMethod": "claude.ai"` | **👤 Ask the person:** "In your own terminal, run `claude auth login` and sign in with your Claude account. You need a paid plan." |
+| `uv --version` | a version | Ask, then install it: see below. |
 | `git --version` | a version | **👤 Ask the person** to install it: `sudo apt install git`, or their system's way. |
 | `python3 --version` | 3.9 or newer | **👤 Ask the person** to install it: `sudo apt install python3`, or their system's way. The safety guard needs it, and without it guards nothing. |
 | the last line | `systemd ok` | Go on, but skip steps 6 and 7. Those two need systemd. |
 
-If a program you just installed is "not found", run
-`export PATH="$HOME/.local/bin:$PATH"` and try again.
+To install Claude Code, and to install uv:
+
+```bash
+curl -fsSL https://claude.ai/install.sh | bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
 
 ## Step 2. Install TigerHarness
 
 ```bash
 uv tool install 'tigerharness[all]'
+export PATH="$HOME/.local/bin:$PATH"
 tigerharness --help
 ```
 
@@ -155,8 +162,9 @@ tigerharness --help
 
 **If not:**
 
-- *`tigerharness: command not found`*: run `uv tool update-shell` for future
-  terminals, and `export PATH="$HOME/.local/bin:$PATH"` for this one.
+- *The install warned that a folder is not on your PATH*: run
+  `uv tool update-shell`. It fixes that for new terminals, by adding a line
+  to the person's shell startup file.
 - *There is no `drive-timer` in the list*: you got an older release. Install
   the current code:
   `uv tool install --force 'tigerharness[all] @ git+https://github.com/DingyuZhou/TigerHarness'`
@@ -176,8 +184,8 @@ tigerharness init --team tigers --persona chief \
 ls -a tigers tigers/configs
 ```
 
-The two `--no-` flags leave the extras for later. `init` ends with its own
-list of next steps: ignore it, the steps below cover it.
+The two `--no-` flags leave the extras for later. `init` prints hints and a
+list of next steps: ignore them, the steps below cover them.
 
 **Good:** `tigers` has `.claude`, `AGENTS.md` and `charter`, and
 `tigers/configs` has `personas.yaml`, `repos.yaml` and `.env`.
@@ -190,19 +198,19 @@ list of next steps: ignore it, the steps below cover it.
 
 ## Step 4. Tell the team about its work
 
-Edit three files in `~/teams/tigers`:
+Edit two files in `~/teams/tigers`:
 
-1. **`configs/repos.yaml`**: the `project:` line. Remove the `#` in front,
-   and put the full path of the project folder, for example
+1. **`configs/repos.yaml`**: replace the whole `# project: ...` line with
+   the full path of the project folder, starting at the left edge:
    `project: /home/me/code/website`. Teammates may edit only the team's
-   folder and the folders named here. No project yet? Leave the line
-   commented out.
-2. **`charter/README.md`**: every teammate reads this first. Replace each
-   `TODO`. **👤 Ask the person:** "What should the team take care of? What
-   should it leave alone?"
-3. **`.claude/agents/chief.md`**: this is the teammate. Add two or three
-   sentences about its job and style. **👤 Ask the person** what they would
-   like, or keep it as it is.
+   folder and the folders named here. No project yet? Leave it as it is.
+2. **`charter/README.md`**: every teammate reads this first. Replace its
+   three `TODO`s: what the team takes care of, what it leaves alone, and the
+   project folder it may change. **👤 Ask the person:** "What should the
+   team take care of? What should it leave alone? The team will follow this,
+   but it is an instruction, not a lock."
+
+The teammate itself is `.claude/agents/chief.md`, and it is fine as it is.
 
 ```bash
 cd ~/teams/tigers
@@ -219,13 +227,14 @@ Put a small task in the queue:
 
 ```bash
 cd ~/teams/tigers
-cat > /tmp/first-task.md << 'EOF'
+brief=$(mktemp)
+cat > "$brief" << 'EOF'
 # Say hello
 
 Read charter/README.md. Then write knowledge/hello.md: in five short
 lines, what this team is for and what it may change.
 EOF
-tigerharness journal new --prd /tmp/first-task.md
+tigerharness journal new --prd "$brief"
 tigerharness journal list
 tigerharness journal due; echo "exit $?"
 ```
@@ -235,6 +244,7 @@ tigerharness journal due; echo "exit $?"
 
 **If not:** `exit 255` comes with the reason. Usually Claude Code is set to
 bill an API key instead of the subscription. Tell the person what it says.
+(A warning about the plan's usage is harmless.)
 
 Now **👤 ask the person**:
 
@@ -266,25 +276,34 @@ already decline.
 The **drive timer** starts queued tasks by itself. It needs `systemd ok`
 from step 1 and the folder trust from step 5.
 
-**👤 Ask the person**, and go on only after a clear yes:
-
-> This lets Claude work on queued tasks without you. It uses your Claude
-> plan, pauses at 85% of your limit, and does not ask before each action. A
-> guard refuses the riskiest ones, such as force-pushes, pushes to the main
-> branch, and edits outside your team and project folders. It is a seat
-> belt, not a locked room. Shall I turn it on?
+First, a preview. It changes nothing:
 
 ```bash
 cd ~/teams/tigers
-tigerharness drive-timer show      # a preview: changes nothing
+tigerharness drive-timer show
+```
+
+**Good:** a long list of settings, and no error.
+
+**👤 Ask the person**, and go on only after a clear yes:
+
+> This lets Claude work on queued tasks without you. It uses your Claude
+> plan, and waits when it sees that 85% of your limit is used. It does not
+> ask before each action. A guard refuses risky git commands, such as a
+> force-push or a push to the main branch, and file edits outside your team
+> and project folders. It cannot catch everything. Think of it as a seat
+> belt. Shall I turn it on?
+
+```bash
+cd ~/teams/tigers
 tigerharness drive-timer install
 tigerharness drive-timer status
 ```
 
 **Good:** `timer:` and `watcher:` both say `active`.
 
-**If not:** the error names what is missing, and `tigerharness drive-timer
-status` shows why the last check failed. See
+**If not:** the error says what is wrong. If it cannot find
+`tigerharness`, add `--tigerharness ~/.local/bin/tigerharness`. More in
 [the drive timer](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/drive-timer.md).
 
 **👤 Ask the person** to run this once, so it goes on when they log out:
@@ -292,7 +311,8 @@ status` shows why the last check failed. See
 
 ## Step 7. Extra: your phone
 
-It needs `systemd ok` from step 1 and the folder trust from step 5.
+It needs `systemd ok` from step 1 and the folder trust from step 5. (To see
+first what it would install, run `tigerharness remote-control show`.)
 
 ```bash
 cd ~/teams/tigers
@@ -367,8 +387,11 @@ instead of the subscription.
 
 ## When you are done
 
-Tell the person which extras are on, and the first three lines of the next
-part.
+Tell the person which extras are on, and then:
+
+> Your team is ready. To use it, open a terminal and run
+> `cd ~/teams/tigers && claude`. Then just tell it what you want: "Queue a
+> task: ...". When you want it to start, say "Work the journal".
 
 **To undo everything:** `cd ~/teams && tigerharness dismiss` shows what it
 will remove and asks twice. Then `uv tool uninstall tigerharness`.
@@ -419,7 +442,8 @@ what is running, and how much of your plan is used.
 | Work on two tasks at once | `tigerharness journal parallel 2` |
 | Pause unattended work at 70% of your plan | `tigerharness drive-timer usage 70` |
 | Turn unattended work off for a while | `systemctl --user stop claude-drive-tigers.timer` (`start` turns it on) |
-| Add a teammate | `cd ~/teams && tigerharness init --team tigers --persona scout --traits "curious, careful" --yes` |
+| Add a teammate | `cd ~/teams && tigerharness init --team tigers --persona scout --yes` |
+| Change what a teammate is like | Edit `.claude/agents/<name>.md` in the team's folder, or ask Claude to and approve the change |
 | Update | `uv tool upgrade tigerharness`, then `tigerharness init --refresh` in the team's folder |
 
 **Keep the team in git.** Its notebooks and charter are worth a history: run

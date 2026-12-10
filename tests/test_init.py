@@ -525,7 +525,7 @@ class TestScaffoldClaudeDir:
         assert path is not None
         text = path.read_text()
         assert "# project:" in text and "set me" in text
-        assert "could not auto-detect" in capsys.readouterr().err
+        assert "no project yet" in capsys.readouterr().err
 
     def test_repos_yaml_never_clobbers_existing(self, tmp_path: Path):
         team = tmp_path / "myteam"

@@ -882,7 +882,8 @@ def _plan(
             raise _Refused(
                 f"the team's tigerharness was not found (looked in "
                 f"{team_dir}/.venv/bin, {team_dir.parent}/.venv/bin and on "
-                f"PATH). Pass --tigerharness PATH.")
+                f"PATH, leaving out a temporary copy, such as one under "
+                f"/tmp). Pass --tigerharness PATH.")
         tigerharness_bin = bin_dir / "tigerharness"
     claude_bin = claude_bin.absolute()
     tigerharness_bin = tigerharness_bin.absolute()

@@ -3,4 +3,4 @@
 # directory's parent). Sessions start at the team root, so
 # prose and config reference paths from here.
 team_root: .
-# project: ../tigerharness  # <- set me: path to the repo this team works on
+# project: ../my-project  # <- set me: path to the repo this team works on
