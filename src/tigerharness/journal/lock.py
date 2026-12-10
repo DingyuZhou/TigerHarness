@@ -61,17 +61,54 @@ def task_lock(paths: JournalPaths, task_id: str, *,
     if not paths.root.is_dir():
         raise JournalPathError(
             f"no task {task_id!r}: there is no journal at {paths.root}")
+    with _flock(paths, task_id, f"task {task_id!r}", wait_s):
+        yield
+
+
+#: The lock ``journal after`` holds while it checks for a loop and writes,
+#: so two changes at once cannot each miss the other's half of a loop. Its
+#: name starts with a dot, which no task id may (:func:`is_safe_task_id`).
+AFTER_LOCK = ".after"
+
+
+@contextmanager
+def after_lock(paths: JournalPaths) -> Iterator[None]:
+    """Hold the journal's :data:`AFTER_LOCK`; raises as :func:`task_lock`."""
+    with _flock(paths, AFTER_LOCK, "the journal's task order", None):
+        yield
+
+
+#: The lock ``drive-timer report`` holds while it reads its once-a-day
+#: record, sends the note and records it, so drives that fail together
+#: send one note between them.
+REPORT_LOCK = ".drive-timer-report"
+
+
+@contextmanager
+def report_lock(paths: JournalPaths) -> Iterator[None]:
+    """Hold the journal's :data:`REPORT_LOCK`; raises as :func:`task_lock`."""
+    with _flock(paths, REPORT_LOCK, "the drive timer's note record", None):
+        yield
+
+
+@contextmanager
+def _flock(paths: JournalPaths, name: str, what: str,
+           wait_s: float | None) -> Iterator[None]:
+    """Hold ``<journal>/.locks/<name>.lock`` exclusively; *what* names it
+    in errors."""
+    if not paths.root.is_dir():
+        raise JournalPathError(
+            f"cannot lock {what}: there is no journal at {paths.root}")
     lock_dir = paths.root / LOCK_DIR
     try:
         lock_dir.mkdir(exist_ok=True)
-        fd = os.open(lock_dir / f"{task_id}.lock",
+        fd = os.open(lock_dir / f"{name}.lock",
                      os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o644)
     except OSError as exc:
         # Callers report a JournalPathError as a one-line error and exit
         # 1; an OSError would be a traceback in the middle of a drive.
-        log.warning("lock: cannot open the lock for %s: %s", task_id, exc)
-        raise JournalPathError(
-            f"cannot lock task {task_id!r}: {exc}") from exc
+        log.warning("lock: cannot open the lock for %s: %s", name, exc)
+        raise JournalPathError(f"cannot lock {what}: {exc}") from exc
     try:
         deadline = time.monotonic() + (WAIT_S if wait_s is None else wait_s)
         while True:
@@ -81,10 +118,10 @@ def task_lock(paths: JournalPaths, task_id: str, *,
             except BlockingIOError:
                 pass
             if time.monotonic() >= deadline:
-                log.warning("lock: %s still locked after the wait", task_id)
+                log.warning("lock: %s still locked after the wait", name)
                 raise TaskLockTimeout(
-                    f"task {task_id!r} is locked by another journal command "
-                    f"that has not finished; try again")
+                    f"{what} is locked by another journal command that has "
+                    f"not finished; try again")
             time.sleep(_POLL_S)
         yield
     finally:

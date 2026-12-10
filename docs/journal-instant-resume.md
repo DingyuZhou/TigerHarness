@@ -83,7 +83,7 @@ exists.
 | `state` | `session_ref` | owner process | class | pick action |
 |---|---|---|---|---|
 | `in_progress` | `null` | -- | **idle** | resume now |
-| `in_progress` | set | running | **busy** | skip; do not start new work either |
+| `in_progress` | set | running | **busy** | skip; it counts against the team's setting (`journal parallel`, default 1), and no new work starts once the busy tasks fill it |
 | `in_progress` | set | cannot be checked: another pid namespace, an unreadable entry, another user's missing entry, no boot id | **busy** (owner unknown) | skip; never taken over automatically. The sweep says so, and the Operator runs `journal release` if the session is gone |
 | `in_progress` | set | gone (our own process), pid reused, earlier boot, or a zombie | **crashed** | rescue now |
 | `in_progress` | set | none recorded (a claim from before ADR 0014) | **crashed** | rescue now |

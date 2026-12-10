@@ -21,8 +21,9 @@ an ask, check its shape:
 
 Any one of the three is enough; importance and difficulty do not matter.
 On a team with a drive timer (`tigerharness drive-timer`), `journal new`
-is the trigger: its watcher starts a drive within seconds (while a drive
-is running, the timer starts the next one minutes after it ends).
+is the trigger: its watcher starts a drive within seconds (while the team
+already works as many tasks as its `journal parallel` setting, the timer
+starts the next one minutes after one ends).
 Say which it was, e.g. "Queued as `20261208-1030-refactor-x`: too big for
 a chat turn; the drive timer will pick it up."
 
@@ -80,7 +81,8 @@ Origin: <e.g. "follow-up from task <id>'s review" / "scaffolded by
 ```bash
 tigerharness journal new --prd <brief.md> \
     [--persona <Name>] [--title "<label>"] \
-    [--max-sessions 5] [--autonomy ask|judgement] [--slug <slug>]
+    [--max-sessions 5] [--autonomy ask|judgement] [--slug <slug>] \
+    [--after <task-id> ...]
 ```
 
 - `--prd` (required): the brief. If it came inline in chat, write it to a
@@ -98,6 +100,11 @@ tigerharness journal new --prd <brief.md> \
   line. The team charter (`charter/README.md`) draws the line between
   the two.
 - `--slug`: overrides the slug part of the task id.
+- `--after <task-id>` (repeatable): a task this one waits for. It starts
+  only once that task is done (not aborted). Use it whenever the brief
+  builds on another task's result: when the team works several tasks at
+  once, creation order alone does not keep them apart. `journal after
+  <id> <task-id>...` changes it later, while the task is pending.
 - `--kind task` is the default and the only kind, so leave it out.
 
 A task that needs other personas is still one task: assign the owner,

@@ -519,18 +519,18 @@ def test_the_rendered_start_line_runs_claude_through_run(tmp_path: Path) -> None
     th.write_text(f'#!/bin/sh\nprintf "%s|" "$@" > "{log}"\nexit 9\n')
     th.chmod(0o755)
     claude = tmp_path / "a b's" / "claude"
-    text = dt.render_service(team_dir=team, claude_bin=claude,
-                             tigerharness_bin=th, path_env="/p",
-                             settings=dt.DriveSettings(model="opus", max_turns=4))
+    text = dt.render_drive(team_dir=team, claude_bin=claude,
+                           tigerharness_bin=th, path_env="/p",
+                           settings=dt.DriveSettings(model="opus", max_turns=4))
     line = next(x for x in text.splitlines() if x.startswith("ExecStart="))
     proc = subprocess.run(_systemd_words(line.removeprefix("ExecStart=")),
                           capture_output=True, text=True, timeout=30, env={})
     assert proc.returncode == 9  # exec: the wrapper's exit is the unit's
     assert log.read_text().split("|")[:-1] == [
         "drive-timer", "run", "--team-dir", str(team), "--", str(claude),
-        "-p", dt.PROMPT, "--permission-mode", "bypassPermissions",
-        "--output-format", "json", "--name", "drive-o-neil-50-home-x",
-        "--model", "opus", "--max-turns", "4"]
+        "-p", dt.PROMPT.replace("{task}", "%i"), "--permission-mode",
+        "bypassPermissions", "--output-format", "json", "--name",
+        "drive-o-neil-50-home-x-%i", "--model", "opus", "--max-turns", "4"]
 
 
 OLD_SERVICE = """\
@@ -585,11 +585,14 @@ def test_install_over_a_unit_from_before_the_limit_adds_the_slot(
     res = dt.install(team, unit_dir=service.parent, runner=lambda a: subprocess.CompletedProcess(a, 0, "", ""),
                      start=False, linger_dir=tmp_path, user="x")
     assert res.ok, res.messages
-    assert dt.runs_in_slot(service)
+    # The old drive unit is now the check, and the drive moved, settings
+    # and all, to the template, which takes a slot.
+    assert dt.dispatches(service) and dt.runs_in_slot(service)
     assert dt.read_installed_bins(service) == (claude, th)
     settings = dt.read_settings(service, service.with_suffix(".timer"))
     assert (settings.model, settings.max_turns, settings.interval_min) == ("opus", 7, 15)
-    assert "SuccessExitStatus=75" in service.read_text()
+    assert "SuccessExitStatus=75" in dt.template_path(service).read_text()
+    assert "claude" not in service.read_text().replace("claude-drive-", "")
 
 
 def test_runs_in_slot_of_an_unreadable_unit(tmp_path: Path) -> None:
@@ -767,6 +770,8 @@ def _installed(tmp_path: Path, team: Path) -> Path:
     units.mkdir(exist_ok=True)
     service = units / SERVICE
     service.write_text(dt.render_service(
+        team_dir=team.resolve(), tigerharness_bin=Path("/t"), path_env="/p"))
+    dt.template_path(service).write_text(dt.render_drive(
         team_dir=team.resolve(), claude_bin=Path("/c"),
         tigerharness_bin=Path("/t"), path_env="/p", settings=dt.DriveSettings()))
     return service

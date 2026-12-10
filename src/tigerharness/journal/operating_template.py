@@ -56,7 +56,8 @@ show the queue and one task.
 
 `state` in `status.json` is one of:
 
-- `pending` -- not started yet.
+- `pending` -- not started yet. One with an `after` list is **waiting**
+  until every task it names is done (not aborted); no drive picks it.
 - `in_progress` -- claimed at least once. The sweep splits it three ways:
   - **idle**: `session_ref` is null. A session released it with work
     left; resume it now.
@@ -77,34 +78,36 @@ counts claims. A claim when `sessions` has reached `max_sessions`
 (default 5) moves the task to `blocked` instead: that many drives did not
 finish it, and a person should look.
 
-**Retired** tasks are `kind=workflow` tasks from tigerharness 0.6.x.
-The sweep lists them apart; they are never picked and never count as
-busy. `tigerharness journal abort <task-id>` closes one, and
-tigerharness 0.6.2 can still run one.
+**Retired** tasks (`kind=workflow`, from 0.6.x) are listed
+apart, never picked and never count as busy. `tigerharness journal
+abort <task-id>` closes one; tigerharness 0.6.2 can still run one.
 
 ## A drive
 
-A drive works one task in one session, then ends. The team's drive
-timer starts one through `claude -p` whenever `tigerharness journal due`
-finds work; a person starts one by asking for the `drive-journal` skill.
+A drive works one task in one session, then ends. When `tigerharness
+journal due` finds work, the team's drive timer starts drives through
+`claude -p`, each on its own task, up to the team's setting
+(`tigerharness journal parallel`, default 1); a person starts one by
+asking for the `drive-journal` skill.
 
 1. **Sweep.** `tigerharness journal sweep` archives done tasks and
    classifies the rest. If nothing is idle, crashed or pending, stop:
    the queue is empty, or a live session already owns the work.
 2. **Pick one task**, finishing before starting, because a later task
-   may depend on one in flight:
+   may depend on one in flight. A drive whose prompt names a task
+   takes that one, and stops if the claim fails. Otherwise:
    a. an idle or crashed task, the one updated longest ago first;
-   b. else, if any task is busy, stop: pending work waits for it;
-   c. else the oldest pending task.
+   b. else, if the busy tasks fill the team's setting, stop;
+   c. else the oldest pending task that is not waiting.
 3. **Claim it** before any work:
    `tigerharness journal claim <task-id> --driver <you>`.
    `--driver` is the persona this session runs as; it records who drove.
-   The claim is atomic (compare-and-set): it sets `session_ref`, records
-   this session's process as `owner` and counts the attempt.
-   Re-claiming a task you hold changes nothing. Exit 1: another session
-   holds it (sweep again, or stop), the claim cap moved it to
-   `blocked`, or this session cannot be identified. Exit 2: `--driver`
-   is not on the roster, or see "Billing".
+   The claim is atomic: it sets `session_ref`, records this session's
+   process as `owner` and counts the attempt. Re-claiming a task you
+   hold changes nothing. Exit 1: another session holds it, the claim
+   cap moved it to `blocked`, it still waits for a task, or this session
+   cannot be identified.
+   Exit 2: `--driver` is not on the roster, or see "Billing".
 4. **Read and adopt.** Read `task.md`, `next_action`, the tail of
    `progress.md`, and any answer in `questions.md`. Then work as the
    task's `persona`: read its agent file (`.claude/agents/<persona>.md`)
@@ -114,11 +117,15 @@ finds work; a person starts one by asking for the `drive-journal` skill.
    a blocker needs a person, or a decision needs the Operator. Append to
    `progress.md` as you go.
 
-   A compaction is not a stop. A long task fills the context and the
-   agent compacts it; afterwards, re-read `status.json` and the tail of
-   `progress.md` before going on, because the summary is not the
-   record. Re-running `claim` is a safe way to confirm you still hold
-   the task.
+   Other drives may run beside you: do branch work only in your own git
+   worktree, never by switching branches or stashing in a shared
+   checkout (the team root included); commit with `git commit -F <msg>
+   -- <paths>`; edit shared files (notebooks, team lessons) only with a
+   tool that checks the text it replaces.
+
+   A compaction is not a stop. Afterwards, re-read `status.json` and
+   the tail of `progress.md` before going on, because the summary is
+   not the record; re-running `claim` confirms you still hold the task.
 6. **Release, notify, end.** Release the task (below), notify if the
    drive is unattended, and end the drive without sweeping for another
    task: the next drive starts with a fresh context.
@@ -145,6 +152,8 @@ finds work; a person starts one by asking for the `drive-journal` skill.
   parked task back to `active/` as idle.
 - `tigerharness journal abort <task-id> --reason "<why>"` closes a task
   without finishing it. It refuses while a live session holds the task.
+  It names each task waiting for it; run `tigerharness journal after
+  <that-id> --clear` to let one start.
 
 ## Review
 
@@ -169,10 +178,10 @@ anything irreversible), or any judgment call when `autonomy` is `ask`.
 To park, write the question to a file, run
 `release --state needs_input --question <file>`, notify, and end the
 drive. Do not wait in the session for a reply: an unattended drive has
-nobody watching, and the rest of the queue would wait with you. The
-task moves to `needs_input/` and the question is added to
-`questions.md`; the Operator answers there and runs `journal answer`.
-When you resume, read the `**Answer:**` in `questions.md` first.
+nobody watching. The task moves to `needs_input/` and the question is
+added to `questions.md`; the Operator answers there and runs `journal
+answer`. When you resume, read the `**Answer:**` in `questions.md`
+first.
 
 ## Notify
 
@@ -180,10 +189,9 @@ When a drive is unattended (the drive timer, or a session left to run
 on its own), tell the Operator when a task is done, blocked, or needs
 input: `tigerharness notify text "<message>" --task <task-id>` (the
 `slack-notify` skill), so the message lands in the task's origin thread
-when it has one (`release` prints it). Say the task id, the outcome, and
-what you need. Questions themselves go through `needs_input/` and
-`journal answer`, not a Slack reply: Slack is send-only, and nothing reads
-a reply there. Without Slack, the `needs_input/` folder is the signal.
+when it has one. Questions themselves go through `needs_input/` and
+`journal answer`, not a Slack reply, which nothing reads: Slack is
+send-only. Without Slack, the `needs_input/` folder is the signal.
 
 ## Billing
 

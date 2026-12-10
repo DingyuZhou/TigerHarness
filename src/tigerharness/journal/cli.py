@@ -1,6 +1,7 @@
-"""``tigerharness journal`` CLI: queue (``new``), inspect (``list`` /
-``status`` / ``due``), drive (``sweep`` / ``claim`` / ``step-done`` /
-``release``), and close or reopen (``abort`` / ``answer``) journal tasks.
+"""``tigerharness journal`` CLI: queue (``new``, ``after``), inspect
+(``list`` / ``status`` / ``due``), drive (``sweep`` / ``claim`` /
+``step-done`` / ``release``), close or reopen (``abort`` / ``answer``)
+journal tasks, and set how many run at once (``parallel``).
 
 Wired into ``tigerharness journal`` (or ``python -m
 tigerharness.journal``). The driver skill calls ``journal sweep`` as
@@ -28,8 +29,9 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from tigerharness.journal.lock import task_lock
+from tigerharness.journal.lock import after_lock, task_lock
 from tigerharness.journal.models import (
+    ABORTED_PREFIX,
     JournalModelError,
     State,
     Status,
@@ -51,7 +53,7 @@ from tigerharness.journal.scaffold import (
     validate_personas,
 )
 from tigerharness.journal.sweep import age_text, in_progress_class, sweep
-from tigerharness.journal import owner as _owner, worklog
+from tigerharness.journal import board, deps, owner as _owner, worklog
 from tigerharness.billing import billing_check
 from tigerharness.drive_timer import INSIDE_ENV as DRIVE_UNIT_ENV
 
@@ -168,6 +170,12 @@ def _cmd_new_task(args: argparse.Namespace, paths: JournalPaths) -> int:
         print(f"error: PRD not found: {prd_path}", file=sys.stderr)
         return 2
     prd_text = prd_path.read_text(encoding="utf-8")
+    after = list(args.after or [])
+    try:
+        deps.check_new_after(paths, None, after)
+    except deps.DepError as exc:
+        print(f"error: --after: {exc}. Nothing was created.", file=sys.stderr)
+        return 2
     try:
         result = new_task(
             prd_text=prd_text,
@@ -177,6 +185,7 @@ def _cmd_new_task(args: argparse.Namespace, paths: JournalPaths) -> int:
             max_sessions=args.max_sessions,
             autonomy=args.autonomy,
             slug=args.slug,
+            after=after,
         )
     except (JournalScaffoldError, JournalModelError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -187,6 +196,8 @@ def _cmd_new_task(args: argparse.Namespace, paths: JournalPaths) -> int:
     print(f"  persona:      {result.status.persona}")
     print(f"  kind:         {result.status.kind}")
     print(f"  max_sessions: {result.status.max_sessions}")
+    if after:
+        print(f"  after:        {', '.join(after)} (starts once they are done)")
     print(f"  task_dir:     {result.task_dir}")
     print()
     print(
@@ -401,6 +412,15 @@ def cmd_sweep(args: argparse.Namespace) -> int:
     paths.ensure()
     result = sweep(paths)
     now = time.time()
+    try:
+        parallel, board_error = board.read_parallel(paths)[0], None
+    except board.BoardError as exc:
+        # The drive timer's gate refuses on this; a drive by hand goes on
+        # one task at a time, and says why.
+        parallel, board_error = board.DEFAULT_PARALLEL, str(exc)
+        print(f"warning: {exc} Working one task at a time until it is "
+              f"fixed.", file=sys.stderr)
+    actionable = result.actionable(parallel)
 
     if args.format == "json":
         payload = {
@@ -413,6 +433,8 @@ def cmd_sweep(args: argparse.Namespace) -> int:
             "owner_unknown": result.owner_unknown,
             "busy_age": {s.id: age_text(s, now)
                          for s in result.in_progress_busy},
+            "waiting": {tid: [list(w) for w in waits]
+                        for tid, waits in result.waits.items()},
             "at_cap": [s.id for s in result.at_cap],
             "blocked": [s.id for s in result.blocked],
             "retired": [s.id for s in result.retired],
@@ -420,7 +442,9 @@ def cmd_sweep(args: argparse.Namespace) -> int:
                 {"task_id": m.task_id, "error": m.error}
                 for m in result.malformed
             ],
-            "actionable": [s.id for s in result.actionable()],
+            "actionable": [s.id for s in actionable],
+            "parallel": parallel,
+            "board_error": board_error,
             "misplaced": [
                 {"task_id": tid, "recorded_root": root}
                 for tid, root in result.misplaced
@@ -432,17 +456,23 @@ def cmd_sweep(args: argparse.Namespace) -> int:
         print(json.dumps(payload, indent=2))
         return 0
 
-    print(result.to_summary())
+    print(result.to_summary()
+          + (f" Works {parallel} tasks at once." if parallel > 1 else ""))
     if result.archived:
         print()
         print("Archived (moved to done/):")
         for tid in result.archived:
             print(f"  - {tid}")
-    if result.actionable():
+    if actionable:
         print()
         print("Actionable (pick one of these next):")
-        for s in result.actionable():
+        for s in actionable:
             print(f"  - {s.id}  [{s.state.value}]  {s.title}")
+    elif result.pending:
+        print()
+        print(f"Pending work waits: {len(result.in_progress_busy)} busy "
+              f"task(s) fill this team's setting of {parallel} at once "
+              f"(`tigerharness journal parallel` shows it).")
     if result.in_progress_busy:
         print()
         print("Busy (LEAVE ALONE -- a live session owns these):")
@@ -459,6 +489,18 @@ def cmd_sweep(args: argparse.Namespace) -> int:
                     f"gone, the Operator can run `tigerharness journal "
                     f"release {s.id}`."
                 )
+    if result.waiting:
+        print()
+        print("Waiting (each starts once every task it names is done):")
+        for s in result.waiting:
+            waits = result.waits[s.id]
+            print(f"  - {s.id}  {s.title}  (after "
+                  + ", ".join(f"{dep}: {state}" for dep, state in waits) + ")")
+            if any(state in deps.NEVER for _, state in waits):
+                print(f"      never starts by itself: a task it waits for "
+                      f"was aborted, or is missing or unreadable. "
+                      f"`tigerharness journal after {s.id} --clear` lifts "
+                      f"the wait; `journal abort {s.id}` closes it.")
     if result.at_cap:
         print()
         print("At the claim cap (not picked: the next claim would only "
@@ -508,8 +550,9 @@ def cmd_due(args: argparse.Namespace) -> int:
     person: the journal or a task entry cannot be read, there is work but a
     session here would not run on the subscription (or a drive's claim was
     refused for that within the day), or pending work waits behind a busy
-    task that has not been written for six hours
-    (:mod:`tigerharness.journal.due` has the rules). Read-only.
+    task that has not been written for six hours, or the board setting
+    cannot be used (:mod:`tigerharness.journal.due` has the rules).
+    Read-only.
     """
     from tigerharness.journal import due
 
@@ -530,6 +573,8 @@ def cmd_due(args: argparse.Namespace) -> int:
             "other_login": list(c.billing.login),
             "billing_unchecked": list(c.billing.unchecked),
             "error": c.error,
+            "parallel": c.parallel,
+            "board_error": c.board_error,
             "waiting_for_slot": c.waiting_for_slot,
             "slots": None if c.slots is None else {
                 "limit": c.slots.limit,
@@ -932,6 +977,31 @@ def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
                   file=sys.stderr)
             return 1
         claim_reason = "resume" if klass == "idle" else "rescue"
+
+    # A task waiting for others does not start, whoever claims it: the
+    # sweep never offers it, and a drive started for it (the wait was set
+    # after the drive timer picked it) stops here.
+    waits = deps.unmet(paths, status) if status.state is State.PENDING else []
+    if waits:
+        named = ", ".join(f"{dep} ({state})" for dep, state in waits)
+        log.warning("claim refused: %s waits for %s", status.id, named)
+        when = ("never starts by itself: a task it waits for was aborted, "
+                "or is missing or unreadable"
+                if any(state in deps.NEVER for _, state in waits)
+                else "starts once they are done")
+        print(f"error: task {status.id} waits for {named}; it {when}. "
+              f"`tigerharness journal after {status.id} --clear` lifts the "
+              f"wait.", file=sys.stderr)
+        return 1
+
+    # Whatever this claim writes, the task is no longer pending, and what it
+    # waited for no longer applies. Dropping the list keeps `after` on
+    # pending tasks only, all in active/, where `journal after --clear`
+    # reaches them before a rollback (an older tigerharness rejects the key).
+    if status.after:
+        log.info("claim: %s no longer waits for %s", status.id,
+                 ", ".join(status.after))
+        status.after = []
 
     # Attempt cap: each claim is one drive at the task, so a task that has
     # been claimed max_sessions times without finishing is not working out
@@ -1394,7 +1464,7 @@ def _abort_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
 
     reason = f" Reason: {args.reason.strip()}" if (args.reason or "").strip() else ""
     status.next_action = (
-        f"Aborted by `tigerharness journal abort` (was state="
+        f"{ABORTED_PREFIX} (was state="
         f"{status.state.value}, kind={status.kind}).{reason}"
     )
     status.state = State.DONE
@@ -1409,6 +1479,117 @@ def _abort_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         return 1
     log.info("aborted %s -> %s", status.id, new_path)
     print(f"aborted + archived: {status.id} -> {new_path}")
+    for waiting in deps.dependents(paths, status.id):
+        print(f"warning: {waiting.id} waits for {status.id}, so it will never "
+              f"start now. `tigerharness journal after {waiting.id} --clear` "
+              f"lifts the wait; `journal abort {waiting.id}` closes it.",
+              file=sys.stderr)
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# after  (which tasks a pending task waits for)
+# ---------------------------------------------------------------------------
+
+def cmd_after(args: argparse.Namespace) -> int:
+    """``journal after`` under the task's lock and the journal's
+    :func:`~tigerharness.journal.lock.after_lock`: see :func:`_after_locked`."""
+    paths = _paths_from_args(args)
+    with contextlib.ExitStack() as stack:
+        try:
+            stack.enter_context(task_lock(paths, args.task_id))
+            stack.enter_context(after_lock(paths))
+        except JournalPathError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        return _after_locked(args, paths)
+
+
+def _after_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
+    """Show, set or clear the tasks a task waits for.
+
+    With no ids and no ``--clear``, print them with their states. Setting
+    replaces the list; ``--clear`` empties it. Only a pending task's list
+    is set (a started task no longer waits; its claim dropped the list),
+    and each id is checked
+    (:func:`tigerharness.journal.deps.check_new_after`). ``--clear`` works
+    on any task in ``active/``, so a list nothing should hold any more can
+    still be cleared before a rollback: an older tigerharness cannot read
+    a task that has one (see "Rolling back" in docs/drive-timer.md)."""
+    status = _load_task(paths, args.task_id)
+    if status is None:
+        return 1
+    if not args.deps and not args.clear:
+        if not status.after:
+            print(f"{status.id} waits for no task.")
+            return 0
+        print(f"{status.id} starts once these are done:")
+        for dep in status.after:
+            print(f"  - {dep}: {deps.dep_state(paths, dep)}")
+        return 0
+    if args.deps and args.clear:
+        print("error: give task ids or --clear, not both", file=sys.stderr)
+        return 2
+    if not args.clear and status.state is not State.PENDING:
+        print(f"error: task {status.id} is {status.state.value}; only a "
+              f"pending task waits for others, so nothing was changed",
+              file=sys.stderr)
+        return 1
+    new = [] if args.clear else list(args.deps)
+    try:
+        deps.check_new_after(paths, status.id, new)
+    except deps.DepError as exc:
+        print(f"error: {exc}. Nothing was changed.", file=sys.stderr)
+        return 2
+    status.after = new
+    status.updated_at = _utcnow_iso()
+    _write_status_atomic(paths, status)
+    log.info("after: %s now waits for %s", status.id, new or "nothing")
+    print(f"{status.id} " + (f"starts once these are done: {', '.join(new)}"
+                             if new else "waits for no task."))
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# parallel  (how many tasks the board works on at once)
+# ---------------------------------------------------------------------------
+
+def cmd_parallel(args: argparse.Namespace) -> int:
+    """``journal parallel [N]``: show or set the board setting
+    (:mod:`tigerharness.journal.board`)."""
+    paths = _paths_from_args(args)
+    if args.value is not None:
+        try:
+            path = board.write_parallel(paths, args.value)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        except OSError as exc:
+            print(f"error: cannot write the board setting: {exc}",
+                  file=sys.stderr)
+            return 1
+        print(f"parallel tasks: {args.value} at once for this team (written "
+              f"to {path}). It takes effect at the next check; running "
+              f"drives go on.")
+    try:
+        parallel, from_file = board.read_parallel(paths)
+    except board.BoardError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if args.value is None:
+        source = (f"set in {board.board_file(paths)}" if from_file else
+                  "the default; `tigerharness journal parallel N` sets it")
+        print(f"parallel tasks: {parallel} at once for this team ({source})")
+    from tigerharness import drive_slots
+    try:
+        limit = drive_slots.read_limit()[0]
+    except drive_slots.SlotError as exc:
+        print(f"warning: {exc}", file=sys.stderr)
+        return 0
+    if parallel > limit:
+        print(f"note: this computer runs at most {limit} drives at once, "
+              f"across every team (`tigerharness drive-timer limit`), so no "
+              f"more than {limit} of this team's run together.")
     return 0
 
 
@@ -1486,6 +1667,14 @@ def build_parser() -> argparse.ArgumentParser:
             "are never overridable (see the team charter)."
         ),
     )
+    n.add_argument(
+        "--after", action="append", default=None, metavar="TASK_ID",
+        help=(
+            "A task this one waits for: it starts only once that task is "
+            "done (and was not aborted). Repeat for several. Each must be a "
+            "task of this journal."
+        ),
+    )
     n.set_defaults(func=cmd_new)
 
     li = sub.add_parser("list", help="List active tasks.")
@@ -1529,15 +1718,17 @@ def build_parser() -> argparse.ArgumentParser:
             "treats as a quiet skip); 255 something needs a person: the "
             "journal or a task entry cannot be read, work waits but a "
             "session here would bill the API (or that could not be "
-            "checked), the drive limit file cannot be used, or pending "
-            "work waits behind a busy task unwritten for 6 hours. Any "
-            "other code is an error."
+            "checked), the drive limit or board setting file cannot be "
+            "used, or pending work waits for a busy task unwritten for 6 "
+            "hours. Any other code is an error."
         ),
         description=(
             "Would a drive claim a task now? Mirrors the drive-journal "
-            "skill: an idle or crashed task is resumed even while another "
-            "is busy; a pending task waits while any task is busy; a task "
-            "at its claim cap never counts. Exit codes: 0 work is due; 10 "
+            "skill: an idle or crashed task is resumed even while others "
+            "are busy; a pending task waits while the team's busy tasks "
+            "have reached its setting (`journal parallel`, default 1), or "
+            "while a task it waits for (`journal after`) is not done; a "
+            "task at its claim cap never counts. Exit codes: 0 work is due; 10 "
             "nothing is due, or work is due but every drive slot on this "
             "computer is in use (`tigerharness drive-timer limit` shows "
             "them); 255 the journal cannot be read; a task entry "
@@ -1545,8 +1736,8 @@ def build_parser() -> argparse.ArgumentParser:
             "its folder's name); there is work but a session here would "
             "bill the API (an API key, apiKeyHelper, a cloud-provider "
             "switch, or a Console key in .claude.json) or a settings file "
-            "could not be checked; the drive limit file or the drive slots "
-            "cannot be used; or pending work waits behind a busy "
+            "could not be checked; the drive limit file, the drive slots or "
+            "journal/board.json cannot be used; or pending work waits for a busy "
             "task that has not been written for 6 hours (release it if its "
             "session is gone). The drive unit skips quietly only on 10; "
             "every other non-zero code fails the unit and DMs the "
@@ -1715,6 +1906,42 @@ def build_parser() -> argparse.ArgumentParser:
         help="Why, recorded in the task's next_action.",
     )
     ab.set_defaults(func=cmd_abort)
+
+    af = sub.add_parser(
+        "after",
+        help=(
+            "Show, set or clear the tasks a pending task waits for: it "
+            "starts only once every one is done (and was not aborted)."
+        ),
+        description=(
+            "With only TASK_ID, show what it waits for. With ids, set the "
+            "list to exactly those (each a task of this journal, never the "
+            "task itself, and never a loop); only a pending task's. With "
+            "--clear, empty it, on any task in active/."
+        ),
+    )
+    af.add_argument("task_id")
+    af.add_argument("deps", nargs="*", metavar="AFTER_ID",
+                    help="the tasks it waits for")
+    af.add_argument("--clear", action="store_true",
+                    help="wait for no task")
+    af.set_defaults(func=cmd_after)
+
+    pa = sub.add_parser(
+        "parallel",
+        help="show or set how many tasks this team works on at once",
+        description=(
+            "The board setting: how many of this team's tasks are worked "
+            "on at once. The drive timer runs up to this many drives, each "
+            "on its own task, inside the computer's drive limit "
+            "(`tigerharness drive-timer limit`); a pending task waits while "
+            "this many tasks are busy. With no N, show it; with N, set it "
+            "(1 to 64; default 1)."
+        ),
+    )
+    pa.add_argument("value", nargs="?", type=int, default=None,
+                    metavar="N", help="the new setting")
+    pa.set_defaults(func=cmd_parallel)
 
     return p
 

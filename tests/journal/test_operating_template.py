@@ -103,12 +103,13 @@ def test_busy_means_a_live_owner_process():
 
 
 def test_pick_order_finishes_before_starting():
-    """The order ``journal due`` mirrors: resumable first, then stop on a
-    busy task, then the oldest pending task."""
+    """The order ``journal due`` mirrors: resumable first, then stop once
+    the busy tasks fill the team's setting, then the oldest pending task
+    that waits for nothing."""
     assert "finishing before starting" in FLAT
     a = FLAT.index("a. an idle or crashed task")
-    b = FLAT.index("b. else, if any task is busy, stop")
-    c = FLAT.index("c. else the oldest pending task")
+    b = FLAT.index("b. else, if the busy tasks fill the team's setting, stop")
+    c = FLAT.index("c. else the oldest pending task that is not waiting")
     assert a < b < c
 
 

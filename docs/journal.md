@@ -46,8 +46,9 @@ Driver (`drive-journal` skill: your session, a phone session, or the drive timer
        - archive done/ tasks
        - classify in_progress as idle/busy/crashed via the `session_ref` attach signal and whether the claiming process (`owner`) still runs; see docs/journal-instant-resume.md
        - summarise actionable counts in-session
+       - list pending tasks that wait for another (`after`) apart, as waiting
        - cheap no-op fast path: if all in_progress are busy and nothing is idle/crashed/pending, stop immediately (a frequent loop is meant to no-op here)
-  2. Pick ONE actionable task (finish-before-start: resumable in_progress first; a busy task defers a pending one) and work it until done / blocked / needs input
+  2. Pick ONE actionable task (finish-before-start: resumable in_progress first; a pending one waits while the team's busy tasks fill its setting, `journal parallel`) and work it until done / blocked / needs input; a drive the timer started for a named task takes that task
        - reads OPERATING.md; claims via `journal claim` (in a drive: `--driver <persona>`), which records this session's process as the owner
        - appends progress.md as it goes
        - updates status.json through claim / release (state, owner, sessions, next_action)
@@ -55,11 +56,20 @@ Driver (`drive-journal` skill: your session, a phone session, or the drive timer
   3. End the drive: one task per drive; the next drive (drive timer, /loop, a person) picks the next task
 ```
 
+**Several tasks at once.** A team works on one task at a time unless the
+Operator raises its setting, `tigerharness journal parallel N`
+(`journal/board.json`, 1 to 64). The drive timer then runs up to N drives,
+each on its own task, inside the computer's drive limit; a task made with
+`--after <id>` waits until that task is done. The rules, the shared-file
+safety and the upgrade are in
+[drive-timer.md](drive-timer.md#several-tasks-at-once).
+
 ## Folder layout
 
 ```
 <journal>/
   OPERATING.md                # vendor-neutral protocol (installed by scaffolder)
+  board.json                  # the team's setting, {"parallel_tasks": N}; absent means 1
   active/
     <task-id>/
       task.md                 # the PRD verbatim
@@ -187,13 +197,28 @@ tigerharness journal new \
     --persona Mitsui \
     --max-sessions 8
 
+# A task that builds on another: it starts only once that task is done
+# (and was not aborted). Repeat --after for several; each must be a task
+# of this journal. `journal after` shows, sets or clears the list of a
+# pending task (--clear works on any task in active/); a claim drops it.
+tigerharness journal new --prd brief.md --after <task-id>
+tigerharness journal after <task-id>
+tigerharness journal after <task-id> <other-id>
+tigerharness journal after <task-id> --clear
+
+# How many of this team's tasks are worked on at once: show, or set
+# (1 to 64; default 1). It takes effect at the next check.
+tigerharness journal parallel
+tigerharness journal parallel 2
+
 # Quick read-only inspect (no archives, no flags).
 tigerharness journal list           # table format, with a KIND column
 tigerharness journal list --format json
 tigerharness journal status <task-id>
 
 # The lazy sweep -- side-effecting: archives `done` tasks, classifies
-# the rest, prints a summary. The `drive-journal` skill calls this as
+# the rest (waiting tasks listed apart, with what they wait for), prints
+# a summary. The `drive-journal` skill calls this as
 # its first action, but you can also run it ad-hoc.
 tigerharness journal sweep
 tigerharness journal sweep --format json
@@ -202,8 +227,8 @@ tigerharness journal sweep --format json
 # gate: exit 0 work is due, 10 nothing is (or every drive slot on the
 # computer is in use), 255 something needs a person: the journal or a
 # task entry is unreadable or invalid, a session here would bill the API,
-# the drive limit file is broken, or pending work waits behind a busy task
-# unwritten for six hours (docs/drive-timer.md).
+# the drive limit file or the team's setting is broken, or pending work is
+# held back by a busy task unwritten for six hours (docs/drive-timer.md).
 tigerharness journal due
 tigerharness journal due --format json
 

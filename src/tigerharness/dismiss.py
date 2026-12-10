@@ -719,21 +719,26 @@ def build_team_plan(
     # Timer first, so it cannot start a drive while the service is removed.
     from . import drive_timer
     drive_units = drive_timer.owned_units(team_dir, default_unit_dir(home))
-    inside = os.environ.get(drive_timer.INSIDE_ENV)
-    if inside and inside in {u.name for u in drive_units}:
-        # A drive session runs inside the service: stopping it would kill
-        # this very process halfway, as for the Remote Control unit.
+    inside = drive_timer.unit_inside(
+        drive_timer.owned_services(team_dir, default_unit_dir(home)))
+    if inside:
+        # A drive session runs inside one of the team's units: stopping it
+        # would kill this very process halfway, as for the Remote Control
+        # unit.
         raise ValueError(
             f"this session runs under {inside}, which dismissing "
             f"{team!r} would stop halfway through. Run dismiss from a "
             f"terminal instead."
         )
     for unit_path in drive_units:
+        # A drive template is never running itself; its target is the
+        # glob of its running drives.
+        target = drive_timer.stop_target(unit_path)
         service_actions.extend([
             ServiceAction(
                 "stop_disable_unit",
-                unit_path.name,
-                f"stop & disable {unit_path.name} (drive timer)",
+                target,
+                f"stop & disable {target} (drive timer)",
             ),
             ServiceAction(
                 "remove_unit_file",
