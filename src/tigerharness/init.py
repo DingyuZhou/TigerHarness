@@ -1526,7 +1526,7 @@ _PRIOR_STOP_CHECK_HASHES: set[str] = {
     "02b47902801e0e5c3e01b396615c0a570becfb5ac20c395ec74fca7acd572ceb",
 }
 #: sha256 of the current ``stop_check.py``.
-_CURRENT_STOP_CHECK_HASH = "902ac889e2e341d0cc0f8085e842d675c8d2d5abaa0693a6f1fd5e9e8c124609"
+_CURRENT_STOP_CHECK_HASH = "f8eb87870c144e58237353899dfd3e04168de0f437863aeede243d8d65664f5e"
 
 
 def install_stop_check_hook(team_dir: Path) -> str:

@@ -474,10 +474,19 @@ class TestThePause:
         ug.write_line(95)
         _report(team, NOW + 600)
         assert _over(paths) and _pause(paths)["until"] == NOW + 600
-        assert ug.paused_lately(paths, NOW + 600 + 3599)
-        assert not ug.paused_lately(paths, NOW + 600 + 3600)
+        assert ug.paused_lately(paths, NOW + 600 + 1799)
+        assert not ug.paused_lately(paths, NOW + 600 + 1800)
+        assert ug.asked_to_stop(paths, NOW + 599) == ""  # the clock set back
         _report(team, NOW + 1200)
         assert _pause(paths)["until"] == NOW + 600
+
+    def test_one_limit_tells_no_reset(self, team, paths, plan) -> None:
+        _seed(paths, "t1")
+        plan.fake.out = _rate(
+            five_hour={"utilization": 91, "resets_at": _iso(NOW + 60)},
+            seven_day={"utilization": 91})
+        _report(team, NOW)
+        assert _pause(paths)["until"] == NOW + 3 * 3600
 
     def test_a_limit_that_tells_no_reset(self, team, paths, plan) -> None:
         _seed(paths, "t1")
@@ -628,6 +637,28 @@ class TestThePause:
             drive_slots.limit_file().write_text("{oops")
             _report(team, NOW)
         assert ug.asked_to_stop(paths, NOW)
+
+    def test_a_broken_board_setting_stops_no_pause(
+        self, team, paths, plan,
+    ) -> None:
+        (paths.root / "board.json").write_text("{oops")
+        plan(95)
+        _report(team, NOW)
+        assert ug.asked_to_stop(paths, NOW)
+
+    def test_a_pause_never_told_is_over_though_no_work_is_left(
+        self, team, paths, plan, slack,
+    ) -> None:
+        """(attack 2) Slack comes back after the pause: it must not hear
+        of one that is over."""
+        plan(91)
+        slack.down = True
+        with drive_slots.take(team, UNIT):
+            _report(team, NOW)
+        slack.down = False
+        plan(5)
+        _report(team, NOW + 600)
+        assert "pauses" not in "".join(slack.texts) and _over(paths)
 
     def test_a_line_slack_did_not_take_is_tried_again(
         self, team, paths, plan, slack,
@@ -789,10 +820,10 @@ class TestADrive:
         """(attack 1) Told to stop ten minutes before the reset, it lets go
         a little after it."""
         self._run(paths, "claim", "t1")
-        drive(for_s=-3590)
+        drive(for_s=-1790)
         self._run(paths, "release", "t1")
         assert self._status(paths).max_sessions == 6
-        drive(for_s=-3600)
+        drive(for_s=-1800)
         self._run(paths, "claim", "t1")
         self._run(paths, "release", "t1")
         assert self._status(paths).max_sessions == 6

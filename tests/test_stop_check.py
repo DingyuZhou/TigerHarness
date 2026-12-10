@@ -113,7 +113,7 @@ USED_UP = "the Claude plan is at 91% of its 5-hour limit; drives pause at 85%"
 def pause(paths, monkeypatch) -> dict:
     """The Claude plan is nearly used up, and this is a drive."""
     monkeypatch.setenv(sc.DRIVE_ENV, "claude-drive-tigers@t1.service")
-    state = {"why": USED_UP, "until": time.time() + 60}
+    state = {"paused": True, "why": USED_UP, "until": time.time() + 60}
     paths.ensure()
     (paths.root / sc.PAUSE_FILE).write_text(json.dumps(state))
     return state
@@ -155,9 +155,12 @@ def test_the_operators_stop_comes_first(paths, team, sandbox_proc, pause):
 
 
 @pytest.mark.parametrize("body", [
-    "", "{", "[]", "null", "{}", '{"why": "x"}', '{"until": 9e99}',
-    '{"why": "x", "until": "x"}', '{"why": "x", "until": null}',
-    '{"why": "x", "until": 1000}',  # long over
+    "", "{", "[]", "null", "{}", '{"paused": true, "why": "x"}',
+    '{"paused": true, "until": 9e99}', '{"why": "x", "until": 9e99}',
+    '{"paused": true, "why": "x", "until": "x"}',
+    '{"paused": true, "why": "x", "until": null}',
+    '{"paused": true, "why": "x", "until": 1000}',  # long over
+    '{"paused": false, "why": "x", "until": 9e99}',  # or the clock went back
 ])
 def test_no_pause(paths, team, sandbox_proc, pause, body):
     _claimed(paths, sandbox_proc, stop_asked=None)

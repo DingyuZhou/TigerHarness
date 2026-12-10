@@ -66,9 +66,11 @@ def usage_pause(journal: Path) -> str:
     """Why drives pause now, or "" when they do not."""
     try:
         pause = json.loads((journal / PAUSE_FILE).read_text(encoding="utf-8"))
-        return str(pause["why"]) if time.time() < pause["until"] else ""
+        if pause["paused"] and time.time() < pause["until"]:
+            return str(pause["why"])
     except (OSError, ValueError, KeyError, TypeError):
-        return ""
+        pass
+    return ""
 
 
 def message(task: str, helper: bool, usage: str = "") -> str:

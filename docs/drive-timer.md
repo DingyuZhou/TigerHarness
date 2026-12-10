@@ -445,8 +445,9 @@ read as 85: the gate exits 255, no drive starts, and the Operator gets a
   is on.
 - *The tasks are not `paused`:* that state waits for a person. A task
   stopped so is in the queue like any task released with work left, and
-  any check after the pause starts it again. The claim it was cut short in
-  does not count against its `max_sessions`.
+  any check after the pause starts it again. A claim released during a
+  pause, or within half an hour of its end, does not count against the
+  task's `max_sessions`.
 - *The log channel* gets one line when work pauses and one when it goes on
   ([The status feed](#the-status-feed)), and another should the pause come
   to last longer (the weekly limit is reached too). A team with no log

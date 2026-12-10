@@ -79,8 +79,9 @@ PAUSE_FILE = ".usage-pause.json"
 #: stopped cannot hold a drive for good.
 PAUSE_FOR_S = 3 * 3600.0
 #: How long after a pause a drive may still let go of its task because of
-#: it: the step it had to finish first.
-LATELY_S = 3600.0
+#: it: the step it had to finish first. Short, or a task that never gets done
+#: would keep getting its claims back.
+LATELY_S = 1800.0
 #: Reset times closer than this are the same one: Claude Code's vary by a
 #: second.
 SAME_S = 300.0
@@ -367,8 +368,9 @@ def _save_pause(paths: "JournalPaths", pause: Pause) -> None:
 def asked_to_stop(paths: "JournalPaths", now: float | None = None) -> str:
     """Why the team's running drives should stop, or "" when they need
     not."""
+    now = time.time() if now is None else now
     pause = _load_pause(paths)
-    return pause.why if (time.time() if now is None else now) < pause.until else ""
+    return pause.why if pause.paused and now < pause.until else ""
 
 
 def paused_lately(paths: "JournalPaths", now: float | None = None) -> bool:
