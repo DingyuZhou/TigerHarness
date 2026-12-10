@@ -226,10 +226,10 @@ tigerharness journal sweep --format json
 
 # Read-only "would a drive claim a task now?" check, the drive timer's
 # gate: exit 0 work is due, 10 nothing is (or every drive slot on the
-# computer is in use), 255 something needs a person: the journal or a
+# computer is in use, or the Claude plan is nearly used up), 255 something needs a person: the journal or a
 # task entry is unreadable or invalid, a session here would bill the API,
-# the drive limit file or the team's setting is broken, or pending work is
-# held back by a busy task unwritten for six hours (docs/drive-timer.md).
+# the drive limit file, the usage line or the team's setting is broken, or
+# pending work is held back by a busy task unwritten for six hours (docs/drive-timer.md).
 tigerharness journal due
 tigerharness journal due --format json
 
@@ -333,6 +333,12 @@ any session but the one at work it is refused while that session runs: a
 second session would start beside it. `tigerharness journal release <id>
 --force` is for a person who has checked that the session has moved on to
 something else. With a stop asked for, that too leaves the task paused.
+
+**Drives also stop by themselves** when the Claude plan is nearly used up
+(85% of its 5-hour or weekly limit, unless changed): the same stop check
+tells each drive, which finishes its step and releases its task. That task
+is not `paused` and needs no `resume`: it goes on by itself once the plan
+has room again ([drive-timer.md](drive-timer.md#the-usage-line)).
 
 An existing team gets the stop check from `init --refresh`, which installs
 the file and adds its entry to `.claude/settings.json`. A session that was

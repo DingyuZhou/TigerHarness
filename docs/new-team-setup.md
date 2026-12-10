@@ -246,6 +246,11 @@ switch would override it, or that cannot be checked, `journal due` exits
 255: the unit fails and DMs the Operator. `journal claim` checks again
 inside the unit ([drive-timer.md](drive-timer.md#billing-guard)).
 
+**The usage line.** When the Claude plan's 5-hour or weekly limit is 85%
+used, drives pause, and go on by themselves after the reset.
+`uv run tigerharness drive-timer usage N` changes the percentage
+([drive-timer.md](drive-timer.md#the-usage-line)).
+
 **The status feed.** With `SLACK_NOTIFY_CHANNEL` set (step 4), each drive
 gets a thread in that channel: its start, an update every ten minutes, how
 it ended ([drive-timer.md](drive-timer.md#the-status-feed)).

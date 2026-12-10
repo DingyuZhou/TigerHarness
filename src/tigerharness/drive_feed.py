@@ -9,14 +9,15 @@ when a session hangs. One thread per drive:
 - **the drive ends:** a reply with how it ended, how long it ran and the
   session's closing summary.
 
-And one line in the channel when the board goes empty. An idle, empty
-board posts nothing.
+And one line in the channel when the board goes empty, when work pauses
+because the Claude plan is nearly used up, and when it goes on
+(:mod:`tigerharness.usage_guard`). An idle, empty board posts nothing.
 
 **Who posts.** ``drive-timer run``, a drive's ``ExecStart``, posts the
 start and the updates (:class:`Feed`), from a thread of its own beside the
 one that waits for ``claude``. ``drive-timer report``, the
-``ExecStopPost`` of every check and every drive, posts the ending and the
-empty board (:func:`unit_ended`): systemd runs it however the drive ended,
+``ExecStopPost`` of every check and every drive, posts the rest
+(:func:`unit_ended`): systemd runs it however the drive ended,
 a kill included. The two meet in ``journal/.drive-feed/<task-id>.json``,
 which holds the Slack thread and, once ``claude`` has ended, its summary.
 
@@ -31,8 +32,8 @@ the drive timer waits for Slack no longer than it chooses to: not at all
 while ``claude`` runs, :data:`JOIN_S` once it has ended (its slot is
 already free), and :data:`ENDED_S` in the report. A post that Slack
 refuses or does not answer is logged and gone; only a drive's first
-message is tried again, with the next update, and the empty-board line, at
-the next check.
+message is tried again, with the next update, and a line about the board
+or a pause, at the next check.
 """
 from __future__ import annotations
 
@@ -45,6 +46,8 @@ import threading
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Mapping
+
+from . import usage_guard
 
 if TYPE_CHECKING:
     from .journal.models import Status
@@ -72,10 +75,12 @@ ENDED_S = 10.0
 #: Set by systemd for every command of one run of a unit: what ties a
 #: drive's record to the report that follows it.
 INVOCATION_ENV = "INVOCATION_ID"
-#: The longest title, progress entry and summary posted, in characters.
+#: The longest title, progress entry, summary and line about a pause
+#: posted, in characters.
 TITLE_MAX = 150
 ENTRY_MAX = 300
 SUMMARY_MAX = 600
+PAUSE_MAX = 600
 
 
 # ---------------------------------------------------------------- text
@@ -343,8 +348,8 @@ def open_feed(team_dir: Path, task: str | None,
 def unit_ended(team_dir: Path, task: str | None, env: Mapping[str, str],
                now: float) -> None:
     """``ExecStopPost``, after a check (*task* None) or the drive of
-    *task*: reply with how the drive ended, and say so when the board has
-    just gone empty. *env* holds what systemd sets there. Never raises, and
+    *task*: reply with how the drive ended, say so when a pause has just
+    begun or ended, and when the board has just gone empty. *env* holds what systemd sets there. Never raises, and
     returns within :data:`ENDED_S`."""
     thread = _thread(_unit_ended, team_dir, task, env, now)
     try:
@@ -368,6 +373,9 @@ def _unit_ended(team_dir: Path, task: str | None, env: Mapping[str, str],
         paths = JournalPaths(root=team_dir / "journal")
         if task is not None:
             _drive_ended(team_dir, paths, slack, task, env, now)
+        else:
+            usage_guard.tell(paths, team_dir.name, lambda text: _post(
+                slack, _safe(text, PAUSE_MAX)) is not None)
         _check_board(team_dir, paths, slack)
     except Exception as exc:
         log.warning("drive feed: after %s: %r", task or "the check", exc)

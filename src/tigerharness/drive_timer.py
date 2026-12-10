@@ -45,7 +45,9 @@ any exit from 1 to 254 as a skip, and a broken tigerharness would skip every
 run in silence. Success is silent: the skill itself notifies on done,
 blocked or needs input. Each drive runs the same report when it stops.
 For a team with a Slack log channel, ``run`` and ``report`` also post
-the status feed (:mod:`tigerharness.drive_feed`) there.
+the status feed (:mod:`tigerharness.drive_feed`) there. After each check
+``report`` also pauses the team's running drives when the Claude plan is
+nearly used up (:mod:`tigerharness.usage_guard`).
 
 A machine-wide limit caps how many drives run at once across every team
 of this user (:mod:`tigerharness.drive_slots`). ``journal due`` also skips
@@ -1265,10 +1267,11 @@ def status(
     team_dir: Path, *, unit_dir: Path | None = None, runner: Runner | None = None,
 ) -> Result:
     """The timer's next run, the watcher's state, the last check's result,
-    the team's setting and its drives, the drive slots, whether the status
-    feed is on, the last failure note, and the Slack notifier's health.
+    the team's setting and its drives, the drive slots, the Claude plan's
+    usage, whether the status feed is on, the last failure note, and the
+    Slack notifier's health.
     Warns when the team folder the units run in is gone."""
-    from . import drive_feed
+    from . import drive_feed, usage_guard
     from .slack_bridge.notify_health import status_lines
 
     team_dir = team_dir.resolve()
@@ -1331,6 +1334,7 @@ def status(
         lines += _drive_lines(team_dir, runner)
     lines += _parallel_lines(team_dir)
     lines += _slot_lines(team_dir, service)
+    lines += usage_guard.status_lines(usage_guard.last())
     if not legacy:  # an old unit's drive names no task to post about
         lines.append(f"status feed:  {drive_feed.status_text(team_dir)}")
     sent = _read_state(team_dir)
@@ -1484,7 +1488,7 @@ def _gate_failure(team_dir: Path, unit: str,
     within the day (``gate:billing``), pending work
     stalled behind a busy task unwritten for six hours (``gate:stale``), a
     drive limit file or drive slots that cannot be used (``gate:slots``),
-    a board setting (``journal/board.json``) that cannot be used
+    a usage line that cannot be used (``gate:usage``), a board setting (``journal/board.json``) that cannot be used
     (``gate:board``).
     With none of these, :func:`_unexplained_gate` looks at the gate's own
     tigerharness (``gate:binary`` or ``gate:unknown``). Each class has its
@@ -1513,6 +1517,7 @@ def _gate_failure(team_dir: Path, unit: str,
                        ("gate:billing", billing or due.refused),
                        ("gate:stale", due.stale),
                        ("gate:slots", due.slot_error),
+                       ("gate:usage", due.usage_error),
                        ("gate:board", due.board_error)):
         if found:
             return key, why
@@ -1585,19 +1590,25 @@ def report(
     probe: Runner | None = None,
 ) -> Result:
     """``ExecStopPost=``, after every check and every drive: tell the
-    Operator when it did not end cleanly (:func:`_report_failure`), then
-    the team's log channel how the drive ended and whether the board went
-    empty (:func:`tigerharness.drive_feed.unit_ended`). The feed never
+    Operator when it did not end cleanly (:func:`_report_failure`); after
+    a check, pause the running drives if the Claude plan is nearly used up
+    (:func:`tigerharness.usage_guard.after_check`); and tell the team's log
+    channel (:func:`tigerharness.drive_feed.unit_ended`). Only the first
     changes the result."""
-    from . import drive_feed
+    from . import drive_feed, usage_guard
 
     env = os.environ if env is None else env
     now = time.time() if now is None else now
     team_dir = team_dir.resolve()
     result = _report_failure(team_dir, env, now, notifier, probe)
     if env.get(RESULT_ENV):
-        unit = env.get(INSIDE_ENV, "")
-        drive_feed.unit_ended(team_dir, drive_task(team_dir, unit), env, now)
+        task = drive_task(team_dir, env.get(INSIDE_ENV, ""))
+        if task is None:
+            try:
+                usage_guard.after_check(team_dir, now)
+            except Exception as exc:  # the gate says what needs a person
+                log.warning("report: the usage guard could not run: %r", exc)
+        drive_feed.unit_ended(team_dir, task, env, now)
     return result
 
 
@@ -2070,6 +2081,31 @@ def _limit_cmd(value: int | None) -> int:
     return 0
 
 
+def _usage_cmd(value: str | None) -> int:
+    """``drive-timer usage [N]``."""
+    from . import usage_guard
+
+    if value is not None:
+        try:
+            path = usage_guard.write_line(usage_guard.parse_line(value))
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        except OSError as exc:
+            print(f"error: cannot write the usage line: {exc}", file=sys.stderr)
+            return 1
+        print(f"usage line written to {path}, for every team on this "
+              f"computer. It takes effect at the next check.")
+    try:
+        usage_guard.read_line()
+    except usage_guard.LineError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    for line in usage_guard.status_lines(usage_guard.read()):
+        print(line)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="tigerharness drive-timer",
@@ -2139,9 +2175,24 @@ def main(argv: list[str] | None = None) -> int:
             "are never stopped."))
     lim.add_argument("value", nargs="?", type=int, default=None,
                      metavar="N", help="the new limit")
+    use = sub.add_parser(
+        "usage",
+        help="show how much of the Claude plan is used, or set the line at "
+             "which drives pause",
+        description=(
+            "The usage line: when the Claude plan's 5-hour or weekly limit "
+            "is used to this percentage or past it, no new drive of any "
+            "team on this computer starts, running drives stop at their "
+            "next safe point, and work goes on by itself once the plan is "
+            "below it. With no N, show the usage and the line; with N, set "
+            "the line (1 to 100)."))
+    use.add_argument("value", nargs="?", default=None, metavar="N",
+                     help="the new line, in percent")
     args = parser.parse_args(argv)
     if args.cmd == "limit":
         return _limit_cmd(args.value)
+    if args.cmd == "usage":
+        return _usage_cmd(args.value)
     team_dir = args.team_dir.resolve()
     if args.cmd == "run":
         command = args.command[1:] if args.command[:1] == ["--"] else args.command

@@ -77,6 +77,8 @@ log = logging.getLogger("tigerharness.init")
 # are ``<date> (<commit>): <subject>`` of the ship that produced the hash.
 _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
     "drive-journal": {
+        # 2026-12-10 (a4da655): before the usage line (`drive-timer usage`)
+        "39521767a55684f4922504e6b2cb71fe33dc9329f4d02d39bf70d6c176ce09c2",
         # 2026-12-09 (d05690d): before `journal stop` and `resume`
         "f17d46090ba6524c287c2d73aeb55449d660aabd5ceb9922bb3a7bb6557a38fc",
         # 2026-12-08 (27fdb43, phase 6 C6.3): one task at a time -- any busy task stopped every pick, no drive named its task
@@ -232,6 +234,8 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "cca9e089f6f7609654a4bc63cba75763b8ee49c03021c7edfd84f96ddb834795",
     },
     "tigerharness-basics": {
+        # 2026-12-10 (a4da655): before the usage line (`drive-timer usage`)
+        "303fb509fb9d4634907797526004a68e809f98ddc71dca7add7309d6af7c6eed",
         # 2026-12-09 (d05690d): before `journal stop` and `resume`
         "8a9792f08cf16d733de76023641ff1a5a5b27a93c8b70c9a7fcf217d6442160f",
         # 2026-12-09 (3f7d879): one drive per check, before parallel drives (`journal parallel`, `after`)
@@ -434,10 +438,10 @@ _RETIRED_SKILLS: dict[str, set[str]] = {
 # _PRIOR_SKILL_HASHES (so existing teams auto-refresh) and (ii) update the
 # entry here to the new hash.
 _CURRENT_SKILL_HASHES: dict[str, str] = {
-    "drive-journal": "39521767a55684f4922504e6b2cb71fe33dc9329f4d02d39bf70d6c176ce09c2",
+    "drive-journal": "a568e3cdbe8c79300898e30e8b84569bed15d2a219c445f58988d923c50b3b9d",
     "journal-new": "108e439dc49bd0cbb308c315b6d1d65a4789c81473ff937732071910f45ee1cb",
     "slack-notify": "01679d6416868483c872173ff4d9fd38850cd3d03ba171f4def6a2e809254088",
-    "tigerharness-basics": "303fb509fb9d4634907797526004a68e809f98ddc71dca7add7309d6af7c6eed",
+    "tigerharness-basics": "72682a887fc688450ebd089111b146746e1fe5046cfa53fd37bf04d46d109c33",
 }
 
 
@@ -1514,9 +1518,13 @@ STOP_CHECK_HOOK_ENTRY: dict = {
 # **When you change stop_check.py, append the OLD hash here and roll
 # _CURRENT_STOP_CHECK_HASH** -- tests/test_stop_check.py fails until you
 # do. Comments are ``<date> (<commit>): <subject>``.
-_PRIOR_STOP_CHECK_HASHES: set[str] = set()
+_PRIOR_STOP_CHECK_HASHES: set[str] = {
+    # 2026-12-10 (a4da655): before the usage guard (a drive pauses when the
+    # Claude plan is nearly used up).
+    "02b47902801e0e5c3e01b396615c0a570becfb5ac20c395ec74fca7acd572ceb",
+}
 #: sha256 of the current ``stop_check.py``.
-_CURRENT_STOP_CHECK_HASH = "02b47902801e0e5c3e01b396615c0a570becfb5ac20c395ec74fca7acd572ceb"
+_CURRENT_STOP_CHECK_HASH = "902ac889e2e341d0cc0f8085e842d675c8d2d5abaa0693a6f1fd5e9e8c124609"
 
 
 def install_stop_check_hook(team_dir: Path) -> str:

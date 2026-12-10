@@ -121,7 +121,8 @@ asking for the `drive-journal` skill.
 
    Asked to stop (a hook, `step-done` or `claim` says so)? Finish the
    step you are on and start no other, commit what is whole, log where
-   you got to, and release with work left: that makes the task `paused`.
+   you got to, and release with work left: that makes the task `paused`,
+   or, when the Claude plan is nearly used up, leaves it for a later drive.
 
    Other drives may run beside you: do branch work only in your own git
    worktree, never by switching branches or stashing in a shared

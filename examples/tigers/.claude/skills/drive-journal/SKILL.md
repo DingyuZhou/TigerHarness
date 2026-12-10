@@ -83,7 +83,7 @@ persona.
 ## 4. Work
 
 Work until the task is done by its acceptance criteria, a blocker needs a
-person, a decision needs the Operator, or the Operator asks you to stop.
+person, a decision needs the Operator, or you are asked to stop.
 Append to `progress.md` as you go: it is the record the next session
 resumes from.
 
@@ -91,7 +91,10 @@ resumes from.
   `claim` tells you): finish the step you are on and start no other, not
   even a review round. Commit what is whole, log in `progress.md` what is
   done, half done and next, and release as "work left" (step 5), which
-  parks the task as `paused`. Then notify and end.
+  parks the task as `paused`. Then notify and end. A drive is also asked
+  to stop when **the Claude plan is nearly used up**: do the same, except
+  that nothing is parked (a later drive goes on with the task by itself)
+  and there is no need to notify.
 - **Work another persona did**, such as a review, recorded under its
   name:
 

@@ -61,7 +61,7 @@ from tigerharness.journal.sweep import (
     sweep,
 )
 from tigerharness.journal import board, deps, owner as _owner, worklog
-from tigerharness import drive_timer
+from tigerharness import drive_timer, usage_guard
 from tigerharness.billing import billing_check
 from tigerharness.drive_timer import INSIDE_ENV as DRIVE_UNIT_ENV
 
@@ -604,12 +604,17 @@ def cmd_due(args: argparse.Namespace) -> int:
                 "holders": [h.describe() for h in c.slots.held],
             },
             "slot_error": c.slot_error,
+            "paused": c.paused or None,
+            "usage_error": c.usage_error,
         }, indent=2))
         return c.code
     problems = c.problems()
     for problem in problems:
         print(f"journal due ({paths.root}): {problem}", file=sys.stderr)
-    if c.waiting_for_slot:
+    if c.paused:
+        print(f"due: {', '.join(c.actionable)}, but {c.paused}. A later "
+              f"check starts the drive.")
+    elif c.waiting_for_slot:
         assert c.slots is not None
         print(f"due: {', '.join(c.actionable)}, but waiting for a free drive "
               f"slot: {c.slots.describe()}. A later check starts the drive.")
@@ -1103,14 +1108,33 @@ def _print_claim(args: argparse.Namespace, status: Status, *,
     print(f"  sessions:    {status.sessions}/{status.max_sessions}")
     print(f"  kind:        {status.kind}")
     print(f"  owner:       {_owner.describe(status.owner)}")
+    _print_stop_notice(_paths_from_args(args), status)
+
+
+def _usage_pause(paths: JournalPaths) -> str:
+    """Why this session should let go of its task until the Claude plan has
+    room again (:mod:`tigerharness.usage_guard`), or "". Only a drive is
+    asked to: a session a person opened is theirs."""
+    return (usage_guard.asked_to_stop(paths)
+            if os.environ.get(DRIVE_UNIT_ENV) else "")
+
+
+def _print_stop_notice(paths: JournalPaths, status: Status) -> None:
+    """Tell a session working *status*, when it should stop, that it
+    should: for a session that no hook told
+    (:mod:`tigerharness.stop_check`)."""
     if status.stop_asked:
         print(_stop_notice(status))
+    elif why := _usage_pause(paths):
+        print(f"STOP: {why}. Finish the step you are on and start no other; "
+              f"log where you got to in progress.md; then run `tigerharness "
+              f"journal release {status.id} --driver <you> --next-action "
+              f"\"<where to pick up>\"`. A later drive goes on with it.")
 
 
 def _stop_notice(status: Status) -> str:
     """What a session working a task reads once the Operator asked to stop
-    it: ``claim`` and ``step-done`` print it, for a session that no hook
-    told (:mod:`tigerharness.stop_check`)."""
+    it."""
     return (
         f"STOP: the Operator asked to stop {status.id}. Finish the step you "
         f"are on and start no other; log where you got to in progress.md; "
@@ -1256,6 +1280,10 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
 
     if status.stop_asked and new_state is State.IN_PROGRESS:
         new_state = State.PAUSED
+    elif new_state is State.IN_PROGRESS and _usage_pause(paths):
+        # Cut short, so this claim does not count against the cap: a few
+        # pauses must not block a task that nothing is wrong with.
+        status.max_sessions += 1
     status.state = new_state
     status.session_ref = None  # detach -> instantly resumable if still in_progress
     status.owner = None
@@ -1461,8 +1489,7 @@ def _step_done_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         log.info("step-done: %s %s by %s", status.id, step, persona)
         print(f"step-done: {step}{verdict} by {persona}")
         print(f"  worklog: {stamped.path}")
-        if status.stop_asked:
-            print(_stop_notice(status))
+        _print_stop_notice(paths, status)
     return 0
 
 

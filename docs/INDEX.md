@@ -24,7 +24,7 @@ Remote Control server per team, Slack notify, and a notebook per persona
 | Have a session follow up when a task finishes (the board watch), or turn that off | [journal.md](journal.md#board-watch-a-session-follows-up-when-a-task-finishes) |
 | Park a task on an Operator question instead of blocking the drive | [journal-operator-questions.md](journal-operator-questions.md) |
 | Handle an old journal's `kind=workflow` tasks (listed as retired, never driven) | [journal.md](journal.md#retired-workflow-tasks) |
-| Work the journal unattended (`drive-timer`: a timer, and a watcher that starts a drive as soon as a task lands, both gated by `journal due`), cap how many drives run at once on the computer across every team (`drive-timer limit`), see why a drive did not start, or what the billing guard checks | [drive-timer.md](drive-timer.md) |
+| Work the journal unattended (`drive-timer`: a timer, and a watcher that starts a drive as soon as a task lands, both gated by `journal due`), cap how many drives run at once on the computer across every team (`drive-timer limit`), set how much of the Claude plan drives may use (`drive-timer usage`), see why a drive did not start, or what the billing guard checks | [drive-timer.md](drive-timer.md) |
 | Follow what the drives are doing from a Slack channel | [drive-timer.md](drive-timer.md#the-status-feed) |
 | Open sessions in a team from your phone (Remote Control) | [remote-control.md](remote-control.md) |
 | Send a Slack DM, channel message or file (`tigerharness notify`) | [notify.md](notify.md) |
@@ -102,7 +102,7 @@ Remote Control server per team, Slack notify, and a notebook per persona
   on the board finishes, and does the final check.
 - **Stop check.** `init` also installs `.claude/hooks/stop-check.py`, a
   `PostToolUse` hook: it tells a session at work that the Operator asked
-  to stop its task.
+  to stop its task, or a drive that the Claude plan is nearly used up.
 - **Other vendors.** `tigerharness ask codex` sends one prompt to Codex
   and prints the answer; `agent_sdk` is a typed API over the `claude -p`
   and `codex exec` CLIs.

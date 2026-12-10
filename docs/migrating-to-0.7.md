@@ -518,6 +518,9 @@ that are not ready.
   failures DM the Operator. Off by default.
 - A billing guard: unattended drives refuse to run when a session would
   bill the API instead of the claude.ai subscription.
+- A usage line: drives pause when the Claude plan's 5-hour or weekly limit
+  is 85% used (`tigerharness drive-timer usage N` changes it), and go on
+  by themselves after the reset ([drive-timer.md](drive-timer.md#the-usage-line)).
 - A hard-limits guard, `.claude/hooks/hard-limits.py`, run by Claude Code
   before every Bash and file-edit call in the team folder: it denies
   force-pushes, pushes to `main`, blanket adds, `--amend`, `--no-verify`

@@ -6,13 +6,14 @@ import io
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
 
 from tests.journal.test_cli import _seed
 from tests.test_board_watch import _new_team, _refresh, _settings
-from tigerharness import init as init_mod
+from tigerharness import drive_timer, init as init_mod, usage_guard
 from tigerharness import stop_check as sc
 from tigerharness.init import STOP_CHECK_HOOK, STOP_CHECK_HOOK_ENTRY
 from tigerharness.journal.models import State
@@ -86,19 +87,91 @@ def test_another_session_hears_nothing(paths, team, sandbox_proc) -> None:
     assert sc.answer(_event(session_id="else"), team) is None
 
 
+@pytest.mark.parametrize("asked", [True, False])
 @pytest.mark.parametrize("body", [
     b"", b"{", b'["stop_asked"]', b'"stop_asked"', b'\xff "stop_asked"',
     b'{"stop_asked": "x"}', b'{"stop_asked": "x", "owner": 5}',
 ])
 def test_a_damaged_task_hides_no_other(
-    paths, team, sandbox_proc, body,
+    paths, team, sandbox_proc, body, asked,
 ) -> None:
     _seed(paths, "t0")
     paths.status_json("t0").write_bytes(body)
     _claimed(paths, sandbox_proc, "t1")
-    assert sc.asked_task(paths.root, "me") == "t1"
+    assert sc.held_task(paths.root, "me", asked) == "t1"
     paths.status_json("t1").unlink()
-    assert sc.asked_task(paths.root, "me") is None
+    assert sc.held_task(paths.root, "me", asked) is None
+
+
+# ---------------------------------------------------------------- plan usage
+
+
+USED_UP = "the Claude plan is at 91% of its 5-hour limit; drives pause at 85%"
+
+
+@pytest.fixture
+def pause(paths, monkeypatch) -> dict:
+    """The Claude plan is nearly used up, and this is a drive."""
+    monkeypatch.setenv(sc.DRIVE_ENV, "claude-drive-tigers@t1.service")
+    state = {"why": USED_UP, "until": time.time() + 60}
+    paths.ensure()
+    (paths.root / sc.PAUSE_FILE).write_text(json.dumps(state))
+    return state
+
+
+def _said(team: Path, **over) -> str:
+    said = sc.answer(_event(**over), team)
+    return said["hookSpecificOutput"]["additionalContext"] if said else ""
+
+
+def test_a_drive_pauses_when_the_plan_is_used_up(
+    paths, team, sandbox_proc, pause,
+) -> None:
+    _claimed(paths, sandbox_proc, "t0", session="other", stop_asked=None)
+    _claimed(paths, sandbox_proc, "t1", stop_asked=None)
+    text = _said(team)
+    assert text.startswith(f"Journal task t1 should stop for now: {USED_UP}. ")
+    assert "start no other" in text and "`tigerharness journal release t1 " in text
+    assert "paused" not in text  # that state waits for the Operator
+    text = _said(team, agent_id="a1")
+    assert USED_UP in text and "reporting" in text and "release" not in text
+
+
+def test_a_drive_that_let_go_hears_no_more(paths, team, sandbox_proc, pause):
+    _claimed(paths, sandbox_proc, owner=None, session_ref=None, stop_asked=None)
+    assert _said(team) == ""
+
+
+def test_a_persons_session_goes_on(paths, team, sandbox_proc, pause, monkeypatch):
+    _claimed(paths, sandbox_proc, stop_asked=None)
+    assert _said(team)
+    monkeypatch.delenv(sc.DRIVE_ENV)
+    assert _said(team) == ""
+
+
+def test_the_operators_stop_comes_first(paths, team, sandbox_proc, pause):
+    _claimed(paths, sandbox_proc)
+    assert _said(team).startswith("The Operator asked")
+
+
+@pytest.mark.parametrize("body", [
+    "", "{", "[]", "null", "{}", '{"why": "x"}', '{"until": 9e99}',
+    '{"why": "x", "until": "x"}', '{"why": "x", "until": null}',
+    '{"why": "x", "until": 1000}',  # long over
+])
+def test_no_pause(paths, team, sandbox_proc, pause, body):
+    _claimed(paths, sandbox_proc, stop_asked=None)
+    assert _said(team)
+    (paths.root / sc.PAUSE_FILE).write_text(body)
+    assert _said(team) == ""
+    (paths.root / sc.PAUSE_FILE).unlink()
+    assert _said(team) == ""
+
+
+def test_the_names_it_shares_with_the_harness() -> None:
+    """The team's copy imports nothing of tigerharness's."""
+    assert sc.DRIVE_ENV == drive_timer.INSIDE_ENV
+    assert sc.PAUSE_FILE == usage_guard.PAUSE_FILE
 
 
 def test_no_journal(team) -> None:

@@ -413,6 +413,54 @@ def sandbox_auth_status(
     return calls
 
 
+def usage_answer(five_hour: object = 10, weekly: object = 20, *,
+                 resets_at: object = "2099-01-01T00:00:00+00:00") -> str:
+    """What Claude Code prints for ``usage_guard.ASK_REQUEST``, with both
+    limits used so far (in percent)."""
+    import json
+
+    def limit(percent: object) -> dict:
+        return {"utilization": percent, "resets_at": resets_at}
+
+    return json.dumps({"type": "control_response", "response": {
+        "subtype": "success", "request_id": "usage", "response": {
+            "subscription_type": "max", "rate_limits_available": True,
+            "rate_limits": {"five_hour": limit(five_hour),
+                            "seven_day": limit(weekly),
+                            "seven_day_opus": None}}}}) + "\n"
+
+
+class FakeUsage:
+    """The sandboxed ``claude`` of ``usage_guard``: it answers *out*, or
+    raises *error*, and keeps what each call was given."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple] = []
+        self.out = usage_answer()
+        self.error: Exception | None = None
+
+    def __call__(self, argv, cwd, request, timeout):
+        import subprocess
+
+        self.calls.append((argv, cwd, request, timeout))
+        if self.error:
+            raise self.error
+        return subprocess.CompletedProcess(argv, 0, self.out, "")
+
+
+@pytest.fixture(autouse=True)
+def sandbox_usage(monkeypatch: pytest.MonkeyPatch) -> FakeUsage:
+    """Autouse: ``usage_guard`` never runs a real ``claude``. The fake says
+    the plan is hardly used; a test that needs another answer sets it on
+    what this returns. Its files live under ``sandbox_drive_slots``'s
+    home."""
+    from tigerharness import usage_guard
+
+    fake = FakeUsage()
+    monkeypatch.setattr(usage_guard, "_run_claude", fake)
+    return fake
+
+
 @pytest.fixture(autouse=True)
 def sandbox_proc(
     monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory,

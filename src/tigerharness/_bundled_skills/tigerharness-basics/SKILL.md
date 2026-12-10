@@ -152,7 +152,10 @@ next run, the watcher and the last result, `show` prints the units,
 drive sends the Operator a Slack DM. `limit [N]` shows or sets how many
 drives may run at once on this computer, across every team (default 3);
 while every slot is in use, the check skips quietly and the drive starts
-at a later one.
+at a later one. `usage [N]` shows how far the Claude plan is used, or sets
+the percentage (default 85) of its 5-hour or weekly limit at which drives
+pause: no new one starts, running ones stop after their step, and work
+goes on by itself after the reset.
 
 A drive refuses while the session would not run on the subscription:
 `claude auth status` must show the claude.ai login, and no API key,
@@ -240,7 +243,8 @@ Kept by the tooling:
   team folder (terminal, VS Code or phone) wakes when a task finishes,
   and does the final check (`docs/journal.md`, "Board watch").
 - `.claude/hooks/stop-check.py` — tells a session at work that the
-  Operator asked to stop its task (`docs/journal.md`, "Stopping a task").
+  Operator asked to stop its task (`docs/journal.md`, "Stopping a task"),
+  or a drive that the Claude plan is nearly used up.
 - `journal/` — created on first `journal new`, with `OPERATING.md`.
 
 ## Recruiting a new persona
