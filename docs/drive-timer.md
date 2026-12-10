@@ -202,7 +202,9 @@ gets a `gate:slots` note naming the file. `limit N` rewrites it.
 quietly, like an empty queue: no error, no note. `journal due` prints
 `due: <task>, but waiting for a free drive slot: 3 of 3 in use (...)`, and
 `drive-timer status` adds `waiting: work is due, but every drive slot is in
-use`. The drive starts at the team's first check after a slot frees: its
+use`, only when `journal due` itself would wait: if the gate refuses for
+another reason (exit 255), no drive starts when a slot frees, and status
+does not say one will. The drive starts at the team's first check after a slot frees: its
 timer's next run (at most `--interval` minutes after the skip), or the
 watcher on a new task. Nothing queues the waiting teams, so whichever team
 checks first gets the slot.
@@ -214,7 +216,15 @@ checks first gets the slot.
 ends (a crash, the four-hour cap, `kill -9`), so a dead drive never holds a
 slot and there is nothing to clean up; a reboot frees every slot. `claude`
 runs as a child that does not inherit the lock, so nothing it does or
-leaves behind can free the slot early or keep it. Taking a slot and looking
+leaves behind can free the slot early or keep it, and the kernel kills it
+when `drive-timer run` dies (`PR_SET_PDEATHSIG`), so a `kill -9` of the
+wrapper cannot leave a `claude` running without a slot. The wrapper waits
+through SIGTERM, SIGINT and SIGHUP so that it keeps the slot while `claude`
+winds down: systemd signals every process of the unit, `claude` included,
+and a signal from anyone else (a `kill <MainPID>` by hand) is passed on to
+`claude`, so that still stops a drive. `claude` exiting with one of the
+wrapper's own codes (75, 254, 126, 127) is reported as 1, so its failure
+never reads as a skip. Taking a slot and looking
 at the slots both happen under `pool.lock` in the same folder, so two drives
 cannot take the last slot at once, and a look cannot make a free slot seem
 taken. `slot-<n>.json` beside each lock records the team, unit and pid of

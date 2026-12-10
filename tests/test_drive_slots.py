@@ -159,6 +159,50 @@ def test_takes_the_lowest_free_slot_and_stops_at_the_limit(
     assert ds.peek().held == []
 
 
+def test_take_drops_its_probe_locks_before_the_pool_lock(
+    sandbox_drive_slots: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """(attack round 1) A look taken right after a drive starts must see
+    the free slots free: the drive lets go of its test locks while it still
+    holds the pool lock, so nobody can look in between."""
+    real, seen = ds._close_all, []
+
+    def spy(fds: list[int]) -> None:
+        fd = os.open(ds.slot_dir() / ds.POOL_LOCK, os.O_RDONLY)
+        try:
+            seen.append(ds._try_lock(fd))  # False: the pool lock is held
+        finally:
+            os.close(fd)
+        real(fds)
+
+    monkeypatch.setattr(ds, "_close_all", spy)
+    ds.take(TEAM, UNIT).release()  # type: ignore[union-attr]
+    assert seen == [False]
+
+
+def test_release_removes_the_record_while_the_slot_is_held(
+    sandbox_drive_slots: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """(attack round 1) The record goes while the slot is still ours, so
+    it can never delete the record of the next drive to take the slot."""
+    lease = ds.take(TEAM, UNIT)
+    assert lease is not None
+    real_unlink, seen = Path.unlink, []
+
+    def spy(self: Path, *a: object, **k: object) -> None:
+        if self == lease.info:
+            fd = os.open(ds.slot_dir() / f"slot-{lease.slot}.lock", os.O_RDONLY)
+            try:
+                seen.append(ds._try_lock(fd))  # False: still ours
+            finally:
+                os.close(fd)
+        real_unlink(self, *a, **k)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "unlink", spy)
+    lease.release()
+    assert seen == [False]
+
+
 def test_release_twice_is_harmless(sandbox_drive_slots: Path) -> None:
     lease = ds.take(TEAM, UNIT)
     assert lease is not None

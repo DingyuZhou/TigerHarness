@@ -64,14 +64,22 @@ def _release(leases: list[ds.Lease]) -> None:
 
 class FakeChild:
     """What ``subprocess.Popen`` returns, for tests that look at the slot
-    while the drive "runs" (inside ``wait``)."""
+    while the drive "runs": *during* runs at the first ``poll``, which then
+    reports *code*, unless *running* polls come first."""
 
-    def __init__(self, code: int, during=lambda: None):
-        self.code, self.during = code, during
+    def __init__(self, code: int, during=lambda: None, running: int = 0):
+        self.code, self.during, self.running = code, during, running
+        self.signals: list[int] = []
+        self.polls = 0
 
-    def wait(self) -> int:
-        self.during()
-        return self.code
+    def poll(self) -> int | None:
+        self.polls += 1
+        if self.polls == 1:
+            self.during()
+        return None if self.polls <= self.running else self.code
+
+    def send_signal(self, signo: int) -> None:
+        self.signals.append(signo)
 
 
 def test_run_holds_a_slot_while_claude_runs(tmp_path: Path) -> None:
@@ -86,7 +94,9 @@ def test_run_holds_a_slot_while_claude_runs(tmp_path: Path) -> None:
     code = dt.run_drive(team, ["/bin/claude", "-p", "x"], popen=popen,
                         env={dt.INSIDE_ENV: SERVICE})
     assert code == 0
-    assert calls == [(["/bin/claude", "-p", "x"], {"close_fds": True})]
+    [(argv, kw)] = calls
+    assert argv == ["/bin/claude", "-p", "x"]
+    assert kw["close_fds"] is True and set(kw) == {"close_fds", "preexec_fn"}
     [holder] = seen[0].held
     assert (holder.team, holder.unit, holder.pid) == (str(team.resolve()),
                                                        SERVICE, os.getpid())
@@ -101,11 +111,24 @@ def test_run_names_the_unit_from_the_team_outside_systemd(tmp_path: Path) -> Non
     assert seen[0].held[0].unit == SERVICE
 
 
-@pytest.mark.parametrize("code", [1, 3, 255])
+@pytest.mark.parametrize("code", [0, 1, 3, 74, 76, 253, 255])
 def test_run_exits_as_claude_did(tmp_path: Path, code: int) -> None:
     assert dt.run_drive(_team(tmp_path), ["c"], env={},
                         popen=lambda argv, **kw: FakeChild(code)) == code
     assert ds.peek().held == []
+
+
+@pytest.mark.parametrize("code", [75, 254, 126, 127])
+def test_claude_using_a_wrapper_code_is_reported_as_one(
+    tmp_path: Path, code: int, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """claude's own exit 75 must not become a quiet skip, nor its 254 a
+    slot problem: the wrapper owns those codes."""
+    assert dt.RESERVED_EXITS == {75, 254, 126, 127}
+    assert dt.run_drive(_team(tmp_path), ["c"], env={},
+                        popen=lambda argv, **kw: FakeChild(code)) == 1
+    assert f"c exited {code}, which is one of this wrapper's own codes; " \
+        f"reported as 1." in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGKILL, signal.SIGSEGV])
@@ -175,10 +198,11 @@ from tigerharness import drive_slots
 drive_slots._home = lambda: Path(sys.argv[1])
 fds = sorted(os.readlink(f"/proc/self/fd/{fd}") for fd in os.listdir("/proc/self/fd")
              if os.path.exists(f"/proc/self/fd/{fd}"))
-ignored = int(next(l for l in open("/proc/self/status") if l.startswith("SigIgn:"))
-              .split()[1], 16)
+status = {l.split(":")[0]: l.split()[1] for l in open("/proc/self/status")
+          if l.startswith(("SigIgn:", "SigBlk:"))}
+mask = lambda key: [s for s in (1, 2, 15, 17) if int(status[key], 16) >> (s - 1) & 1]
 print(json.dumps({"fds": fds, "held": len(drive_slots.peek().held),
-                  "ignored": [s for s in (1, 2, 15) if ignored >> (s - 1) & 1]}))
+                  "ignored": mask("SigIgn"), "blocked": mask("SigBlk")}))
 sys.exit(int(sys.argv[2]))
 """.replace("import os, sys", "import json, os, sys")
 
@@ -188,30 +212,164 @@ def test_a_real_claude_neither_gets_the_lock_nor_loses_its_signals(
     tmp_path: Path, sandbox_drive_slots: Path, capfd: pytest.CaptureFixture[str],
 ) -> None:
     """A real child: the slot is held while it runs, the lock file is not
-    among its open files, and SIGTERM, SIGINT and SIGHUP keep their default
-    action in it, though the wrapper itself waits through them."""
+    among its open files, and SIGHUP, SIGINT, SIGTERM and SIGCHLD are
+    neither ignored nor blocked in it, though the wrapper blocks them."""
     code = dt.run_drive(_team(tmp_path), [sys.executable, "-c", _PROBE_CHILD,
                                           str(sandbox_drive_slots), "5"], env={})
     assert code == 5
     report = json.loads(capfd.readouterr().out.strip().splitlines()[-1])
     assert report["held"] == 1
     assert not [f for f in report["fds"] if "drive-slots" in f], report["fds"]
-    assert report["ignored"] == []
+    assert report["ignored"] == [] and report["blocked"] == []
     assert ds.peek().held == []
 
 
-def test_run_waits_through_a_stop_signal(tmp_path: Path) -> None:
+def test_run_waits_through_every_stop_signal(tmp_path: Path) -> None:
     """systemd signals every process of the unit; the wrapper must not die
-    first, or the slot would free while claude still winds down."""
-    def popen(argv, **kw):
-        def during():
-            os.kill(os.getpid(), signal.SIGTERM)  # the wrapper's handler
-            assert len(ds.peek().held) == 1
-        return FakeChild(0, during)
+    first, or the slot would free while claude still winds down. While
+    claude runs, the stop signals and SIGCHLD are blocked (read by
+    ``_wait``); one that arrives is not lost on the way out either."""
+    before = signal.pthread_sigmask(signal.SIG_BLOCK, [])
+    seen: dict[str, object] = {}
 
-    before = signal.getsignal(signal.SIGTERM)
-    assert dt.run_drive(_team(tmp_path), ["c"], env={}, popen=popen) == 0
-    assert signal.getsignal(signal.SIGTERM) == before  # restored
+    def during():
+        seen["blocked"] = signal.pthread_sigmask(signal.SIG_BLOCK, [])
+        os.kill(os.getpid(), signal.SIGTERM)  # pending, never delivered
+        seen["held"] = len(ds.peek().held)
+
+    assert dt.run_drive(_team(tmp_path), ["c"], env={},
+                        popen=lambda argv, **kw: FakeChild(0, during)) == 0
+    assert {signal.SIGTERM, signal.SIGINT, signal.SIGHUP,
+            signal.SIGCHLD} <= seen["blocked"]  # type: ignore[operator]
+    assert seen["held"] == 1
+    assert signal.pthread_sigmask(signal.SIG_BLOCK, []) == before  # restored
+    assert signal.SIGTERM not in signal.sigpending()  # dropped, not left
+
+
+def test_wait_passes_on_a_stop_signal_unless_systemd_sent_it() -> None:
+    """``_wait`` reads each signal with its sender: systemd (the wrapper's
+    parent) already signalled claude itself; anyone else's is passed on."""
+    from types import SimpleNamespace as Info
+    child = FakeChild(7, running=3)
+    infos = iter([Info(si_signo=signal.SIGTERM, si_pid=100),
+                  Info(si_signo=signal.SIGHUP, si_pid=4242),
+                  Info(si_signo=signal.SIGCHLD, si_pid=4343)])
+    assert dt._wait(child, parent=100, sigwait=lambda sigs: next(infos)) == 7
+    assert child.signals == [signal.SIGHUP]
+
+
+def test_child_setup(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The child's setup, run here with fakes for what would change this
+    process: the mask it restores, the parent-death signal, and the check
+    for a wrapper that died before that took effect."""
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, [])
+    calls: list[tuple] = []
+    for ppid, killed in ((100, []), (1, [(os.getpid(), signal.SIGKILL)])):
+        kills: list[tuple[int, int]] = []
+        dt._child_setup(100, mask, lambda *a: calls.append(a) or 0,
+                        getppid=lambda: ppid,
+                        kill=lambda pid, sig: kills.append((pid, sig)))()
+        assert kills == killed
+    assert calls == [(1, signal.SIGKILL, 0, 0, 0)] * 2  # PR_SET_PDEATHSIG
+    assert signal.pthread_sigmask(signal.SIG_BLOCK, []) == mask
+
+
+def test_load_prctl_is_libcs() -> None:
+    import ctypes
+    prctl = dt._load_prctl()
+    value = ctypes.c_int(-1)
+    assert prctl(2, ctypes.byref(value), 0, 0, 0) == 0  # PR_GET_PDEATHSIG
+    assert value.value >= 0
+
+
+def test_run_reports_a_failed_child_setup(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    def popen(argv, **kw):
+        raise subprocess.SubprocessError("Exception occurred in preexec_fn.")
+    assert dt.run_drive(_team(tmp_path), ["c"], env={}, popen=popen) == 126
+    assert "preexec_fn" in capsys.readouterr().err
+    assert ds.peek().held == []
+
+
+_WRAPPER = r"""
+import sys
+from pathlib import Path
+from tigerharness import drive_slots, drive_timer
+drive_slots._home = lambda: Path(sys.argv[1])
+sys.exit(drive_timer.run_drive(Path(sys.argv[2]), sys.argv[3:], env={}))
+"""
+
+_SLEEPER = r"""
+import os, signal, sys, time
+log = sys.argv[1]
+def on(signo, frame):
+    open(log, "a").write(f"got {signo}\n")
+    sys.exit(3)
+signal.signal(signal.SIGTERM, on)
+open(log, "a").write(f"pid {os.getpid()}\n")
+time.sleep(60)
+"""
+
+
+def _start_wrapper(tmp_path: Path, home: Path) -> tuple[subprocess.Popen, Path, int]:
+    """A real ``run_drive`` in its own process, running a real child that
+    logs its pid and any SIGTERM; returns it, the log and the child's pid."""
+    import time
+    log = tmp_path / "child.log"
+    wrapper = subprocess.Popen([sys.executable, "-c", _WRAPPER, str(home),
+                                str(_team(tmp_path)), sys.executable, "-c",
+                                _SLEEPER, str(log)])
+    deadline = time.monotonic() + 30
+    while not (log.exists() and log.read_text().startswith("pid ")):
+        assert time.monotonic() < deadline, "the child never started"
+        time.sleep(0.02)
+    return wrapper, log, int(log.read_text().split()[1])
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux signals")
+def test_a_real_wrapper_passes_on_a_stop_signal_from_anyone_but_its_parent(
+    tmp_path: Path, sandbox_drive_slots: Path,
+) -> None:
+    import time
+    wrapper, log, _ = _start_wrapper(tmp_path, sandbox_drive_slots)
+    try:
+        wrapper.send_signal(signal.SIGTERM)  # from its parent, as systemd
+        time.sleep(0.5)
+        assert wrapper.poll() is None and "got" not in log.read_text()
+        assert len(ds.peek().held) == 1
+        subprocess.run([sys.executable, "-c",  # from someone else
+                        f"import os; os.kill({wrapper.pid}, 15)"], check=True)
+        assert wrapper.wait(timeout=30) == 3  # the child's own exit
+    finally:
+        wrapper.kill()
+        wrapper.wait(timeout=30)
+    assert log.read_text().count("got 15") == 1
+    assert ds.peek().held == []
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux prctl")
+def test_claude_dies_with_a_killed_wrapper(tmp_path: Path,
+                                           sandbox_drive_slots: Path) -> None:
+    """kill -9 of the wrapper frees the slot at once, so the kernel must
+    take claude down with it, or a second drive could start beside it."""
+    import time
+    wrapper, _, child = _start_wrapper(tmp_path, sandbox_drive_slots)
+    wrapper.kill()
+    assert wrapper.wait(timeout=30) == -signal.SIGKILL
+    deadline = time.monotonic() + 10
+
+    def alive() -> bool:
+        try:
+            state = Path(f"/proc/{child}/stat").read_text().rsplit(")", 1)[1].split()[0]
+        except FileNotFoundError:
+            return False
+        return state != "Z"
+
+    while alive():
+        assert time.monotonic() < deadline, "claude outlived its wrapper"
+        time.sleep(0.02)
+    assert ds.peek().held == []
 
 
 def test_main_run_passes_the_command_after_the_separator(tmp_path: Path) -> None:
@@ -542,21 +700,63 @@ def test_status_says_the_team_waits_for_a_slot(tmp_path: Path) -> None:
 def test_status_with_an_unreadable_journal_while_full(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import importlib
-    sweep_mod = importlib.import_module("tigerharness.journal.sweep")
+    from tigerharness.journal import due
 
     def _broken(*a, **k):
         raise PermissionError("active")
 
     team = _team(tmp_path)
     _installed(tmp_path, team)
-    monkeypatch.setattr(sweep_mod, "sweep", _broken)
+    _pending(team)  # due, so only the unreadable journal stops "waiting"
+    monkeypatch.setattr(due, "sweep", _broken)
     leases = _fill()
     try:
         text = _status(tmp_path, team)
     finally:
         _release(leases)
     assert "3 of 3 in use" in text and "waiting:" not in text
+
+
+@pytest.mark.parametrize("breakage", ["billing", "malformed"])
+def test_status_waits_only_when_the_gate_would(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, breakage: str,
+) -> None:
+    """(attack round 1) With every slot taken and the gate refusing for
+    another reason (exit 255), no drive starts when a slot frees, so
+    status must not say one will."""
+    team = _team(tmp_path)
+    _installed(tmp_path, team)
+    _pending(team)
+    if breakage == "billing":
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+    else:
+        bad = JournalPaths(root=team / "journal").active / "t2"
+        bad.mkdir()
+        (bad / "status.json").write_text("{not json")
+    leases = _fill()
+    try:
+        text = _status(tmp_path, team)
+    finally:
+        _release(leases)
+    assert "3 of 3 in use" in text and "waiting:" not in text
+
+
+def test_status_does_not_wait_with_a_free_slot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With a slot free nothing waits, and status does not even ask the
+    gate (whose billing check runs `claude auth status`)."""
+    from tigerharness.journal import due
+    team = _team(tmp_path)
+    _installed(tmp_path, team)
+    _pending(team)
+    monkeypatch.setattr(due, "check", lambda *a, **k: pytest.fail("asked the gate"))
+    leases = _fill(2)
+    try:
+        text = _status(tmp_path, team)
+    finally:
+        _release(leases)
+    assert "2 of 3 in use" in text and "waiting:" not in text
 
 
 def test_status_with_a_broken_limit(tmp_path: Path) -> None:

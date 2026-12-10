@@ -1082,10 +1082,12 @@ def status(
 def _slot_lines(team_dir: Path, service: Path) -> list[str]:
     """``status``'s lines about the drive slots: how many are in use on
     this computer, whether this team's work waits for one, and whether its
-    unit takes one at all."""
+    unit takes one at all. "Waiting" is the gate's own answer
+    (:attr:`DueCheck.waiting_for_slot`), so status never says a drive will
+    start when a slot frees while the gate would refuse it."""
     from . import drive_slots
+    from .journal.due import check
     from .journal.paths import JournalPaths
-    from .journal.sweep import sweep
 
     lines: list[str] = []
     if not runs_in_slot(service):
@@ -1102,13 +1104,7 @@ def _slot_lines(team_dir: Path, service: Path) -> list[str]:
                  f"{pool.limit}, {source})")
     if pool.free:
         return lines
-    try:
-        waiting = sweep(JournalPaths(root=team_dir / "journal"),
-                        read_only=True).actionable()
-    except Exception as exc:  # status reports; the gate refuses loudly
-        log.info("drive-timer status: cannot read the journal: %s", exc)
-        return lines
-    if waiting:
+    if check(JournalPaths(root=team_dir / "journal"), team_dir).waiting_for_slot:
         lines.append(
             f"waiting:      work is due, but every drive slot is in use; a "
             f"drive starts at the first check after one frees")
@@ -1321,11 +1317,61 @@ def report(
 # ---------------------------------------------------------------- run
 
 
-#: Signals the wrapper outlives while ``claude`` runs. systemd sends the
-#: stop signal to every process of the unit (the default
-#: ``KillMode=control-group``), so ``claude`` gets its own; the wrapper only
-#: waits, and keeps the slot exactly as long as ``claude`` runs.
+#: Stop signals the wrapper outlives while ``claude`` runs, so the slot is
+#: held exactly as long as ``claude`` runs. systemd sends its stop signal
+#: to every process of the unit (the default ``KillMode=control-group``),
+#: so ``claude`` already has its own copy of those; one from anyone else (a
+#: person's ``kill <MainPID>``) is passed on to ``claude``.
 _WAIT_THROUGH = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+#: What the wrapper waits for: a stop signal, or its child ending.
+_WAKE = {*_WAIT_THROUGH, signal.SIGCHLD}
+#: Exit codes the wrapper gives meanings of its own. ``claude`` exiting
+#: with one is reported as 1, so its failure is never read as a skip (75)
+#: or a slot problem (254).
+RESERVED_EXITS = frozenset({NO_SLOT_EXIT, SLOT_ERROR_EXIT, NOT_FOUND_EXIT,
+                            NOT_RUNNABLE_EXIT})
+_PR_SET_PDEATHSIG = 1
+
+
+def _load_prctl() -> Callable[..., int]:
+    """libc's ``prctl``, loaded before the fork: the child must not import
+    or load anything between fork and exec."""
+    import ctypes
+
+    return ctypes.CDLL(None, use_errno=True).prctl  # type: ignore[no-any-return]
+
+
+def _child_setup(
+    parent: int, mask: set[signal.Signals], prctl: Callable[..., int],
+    getppid: Callable[[], int] = os.getppid,
+    kill: Callable[[int, int], None] = os.kill,
+) -> Callable[[], None]:
+    """The ``preexec_fn`` of ``claude``: give it back the signal mask the
+    wrapper had before it blocked the stop signals, and have the kernel
+    kill it when the wrapper dies, so a slot freed by the wrapper's death
+    never leaves a ``claude`` running without one. A wrapper that died
+    before that took effect is checked for once it has."""
+    def setup() -> None:
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+        prctl(_PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0)
+        if getppid() != parent:
+            kill(os.getpid(), signal.SIGKILL)
+    return setup
+
+
+def _wait(child: "subprocess.Popen[bytes]", parent: int,
+          sigwait: Callable[[set[int]], object] = signal.sigwaitinfo) -> int:
+    """Wait for *child* while :data:`_WAKE` is blocked, passing each stop
+    signal on to it unless *parent* (systemd, which signals ``claude``
+    itself) sent it. Returns its exit code, negative for a signal."""
+    while (code := child.poll()) is None:
+        info = sigwait(_WAKE)
+        signo, sender = info.si_signo, info.si_pid  # type: ignore[attr-defined]
+        if signo != signal.SIGCHLD and sender != parent:
+            log.info("drive-timer run: passing signal %d from pid %d on to "
+                     "claude", signo, sender)
+            child.send_signal(signo)
+    return code
 
 
 def run_drive(
@@ -1349,7 +1395,10 @@ def run_drive(
     ``claude`` runs as a child, not in place of this process, so the slot
     lock never reaches it or anything it starts: nothing it does can free
     the slot early, and nothing it leaves behind can hold the slot. The
-    slot is freed when this process ends, however it ends.
+    slot is freed when this process ends, however it ends, and the kernel
+    kills ``claude`` when it does (:func:`_child_setup`). Stop signals are
+    blocked and read with their sender (:func:`_wait`). ``claude`` exiting
+    with one of :data:`RESERVED_EXITS` is reported as 1.
     """
     from . import drive_slots
 
@@ -1370,26 +1419,33 @@ def run_drive(
               f"computer is in use, so a later check starts it. "
               f"`tigerharness drive-timer limit` shows them.", file=sys.stderr)
         return NO_SLOT_EXIT
+    prctl = _load_prctl()
     with lease:
-        # A Python handler, unlike SIG_IGN, is reset in the child at exec,
-        # so claude keeps the default action for each of these.
-        previous = {s: signal.signal(s, lambda signum, frame: None)
-                    for s in _WAIT_THROUGH}
+        # Blocked before the fork, so neither a stop signal nor the child's
+        # end can slip in between starting it and waiting for it.
+        mask = signal.pthread_sigmask(signal.SIG_BLOCK, _WAKE)
         try:
             try:
-                child = popen(argv, close_fds=True)
+                child = popen(argv, close_fds=True, preexec_fn=_child_setup(
+                    os.getpid(), mask, prctl))
             except FileNotFoundError as exc:
                 print(f"drive-timer run: cannot start {argv[0]}: {exc}",
                       file=sys.stderr)
                 return NOT_FOUND_EXIT
-            except OSError as exc:
+            except (OSError, subprocess.SubprocessError) as exc:
                 print(f"drive-timer run: cannot start {argv[0]}: {exc}",
                       file=sys.stderr)
                 return NOT_RUNNABLE_EXIT
-            code = child.wait()
+            code = _wait(child, os.getppid())
         finally:
-            for s, handler in previous.items():
-                signal.signal(s, handler)
+            # Drop what arrived after the child ended, then unblock.
+            while signal.sigtimedwait(_WAKE, 0) is not None:
+                pass
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+    if code in RESERVED_EXITS:
+        print(f"drive-timer run: {argv[0]} exited {code}, which is one of "
+              f"this wrapper's own codes; reported as 1.", file=sys.stderr)
+        return 1
     if code >= 0:
         return code
     signum = -code
