@@ -89,12 +89,16 @@ def _trim(text: str, limit: int) -> str:
     return text[:limit - 1].rsplit(None, 1)[0] + "…"
 
 
+#: Markdown's ``**bold**``, but not a power (``2**10``), keyword arguments
+#: (``f(**kw)``) or a glob (``src/**/*.py``).
+_BOLD = re.compile(r"(?<![\w*/(])\*\*(\S(?:.*?\S)?)\*\*(?![\w*/(])")
+
+
 def _safe(text: str, limit: int) -> str:
     """:func:`_trim`, with Markdown's bold made Slack's, and the three
     characters Slack reads as markup escaped, so no text can become a link
     or a mention."""
-    text = re.sub(r"\*\*(\S(?:.*?\S)?)\*\*", r"*\1*", text)
-    return (_trim(text, limit).replace("&", "&amp;")
+    return (_trim(_BOLD.sub(r"*\1*", text), limit).replace("&", "&amp;")
             .replace("<", "&lt;").replace(">", "&gt;"))
 
 

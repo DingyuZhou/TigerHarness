@@ -37,16 +37,19 @@ RESULT = '{"type":"result","result":"All done. <!channel>","num_turns":3}'
 
 class Slack:
     """A log channel: records ``(text, thread_ts)`` of every post. *down*
-    posts fail the way ``notify`` says so (None); *error* is raised."""
+    posts fail the way ``notify`` says so (None); *error* is raised; each
+    post *takes* that many seconds."""
 
     def __init__(self) -> None:
         self.posts: list[tuple[str, str | None]] = []
         self.down = False
         self.error: Exception | None = None
+        self.takes = 0.0
 
     def post_text(self, text: str, *, thread_ts: str | None = None,
                   timeout: float) -> str | None:
         assert timeout == df.POST_TIMEOUT_S
+        time.sleep(self.takes)
         if self.error:
             raise self.error
         if self.down:
@@ -139,6 +142,9 @@ def test_text_cannot_mention_or_link() -> None:
     ("**Done.** It is **b**, not c", "*Done.* It is *b*, not c"),
     ("2 ** 3 and 4 ** 5", "2 ** 3 and 4 ** 5"),
     ("**", "**"), ("****", "****"),
+    ("2**10 is not 2**5", "2**10 is not 2**5"),
+    ("src/**/*.py and tests/**/*.py", "src/**/*.py and tests/**/*.py"),
+    ("f(**a) and g(**b)", "f(**a) and g(**b)"),
 ])
 def test_bold_is_slacks(text: str, shown: str) -> None:
     assert df._safe(text, 99) == shown
@@ -397,6 +403,17 @@ def test_a_post_that_hangs_holds_the_end_up_for_seconds_at_most(
     assert time.monotonic() - began < 5
     assert "no answer from Slack in 0.05 s" in caplog.text
     let_go.set()
+
+
+def test_a_short_drives_first_post_is_waited_for(
+    team: Path, paths: JournalPaths, slack: Slack,
+) -> None:
+    """Or its ending would not know which thread it belongs in."""
+    slack.takes = 0.3
+    feed, _ = _feed(team, slack)
+    feed.start()
+    feed.finish()
+    assert _record(paths)["ts"] == "ts1"
 
 
 _HUNG = """
