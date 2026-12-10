@@ -1606,10 +1606,11 @@ def _report_failure(
 
     Reads ``SERVICE_RESULT``, ``EXIT_CODE`` and ``EXIT_STATUS``, which
     systemd sets for this command. A finished drive, a quiet skip or a
-    drive somebody stopped (:func:`_was_stopped`) says nothing. ``exit-code`` with no ``EXIT_CODE`` is the gate failing (the
-    main process never ran), classified by :func:`_gate_failure`; anything
-    else is the drive itself failing, keyed by result and exit status. Each
-    key sends one Slack DM through the ``notify`` helpers at most once a
+    drive somebody stopped (:func:`_was_stopped`) says nothing.
+    ``exit-code`` with no ``EXIT_CODE`` is the gate failing (the main
+    process never ran), classified by :func:`_gate_failure`; anything else
+    is the drive itself failing, keyed by result and exit status. Each key
+    sends one Slack DM through the ``notify`` helpers at most once a
     day, recorded in ``journal/.drive-timer.json``. A note that could not
     be sent is not recorded, so the next failure tries again.
     """

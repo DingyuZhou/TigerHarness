@@ -137,7 +137,8 @@ to `_PRIOR_SKILL_HASHES` once it has shipped).
 `examples/tigers/` is not hand-edited: it is the literal output of the
 scaffolder, so a reader sees exactly what `tigerharness init` writes.
 Regenerate it whenever a scaffold template, `.gitignore` template, the
-hard-limits guard, the board watch or a bundled skill changes:
+hard-limits guard, the board watch, the stop check or a bundled skill
+changes:
 
 ```bash
 tmp=$(mktemp -d)

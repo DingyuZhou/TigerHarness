@@ -89,7 +89,8 @@ To pause drives without removing anything:
 `systemctl --user stop claude-drive-<team>.timer`. That stops the watcher
 too, and `start` resumes both: the timer is the one switch. Drives already
 running go on; `systemctl --user stop claude-drive-<team>@<task-id>` stops
-one, and its task stays resumable. To keep the schedule but not the
+one, and the next check resumes its task. To stop a task's drive and keep
+it stopped, use [`journal stop`](journal.md#stopping-a-task). To keep the schedule but not the
 watcher, stop `claude-drive-<team>.path` alone; a timer restart or a
 reinstall starts it again.
 
@@ -123,8 +124,8 @@ For the timer to run without you logged in, run
    a pending task waits while the team's busy tasks have reached its
    setting ([Several tasks at once](#several-tasks-at-once)), and a task
    that waits for another (`after`) is not pending until that one is done;
-   blocked, needs-input, retired (`kind=workflow`) and at-the-claim-cap
-   tasks never count, not even as busy. A leftover `deferred/` inbox or
+   blocked, paused, needs-input, retired (`kind=workflow`) and
+   at-the-claim-cap tasks never count, not even as busy. A leftover `deferred/` inbox or
    `schedule/` folder from 0.6.x is not read.
    - exit 0: a drive would claim something, so the check goes on;
    - exit 10: it would not, or work is due but every drive slot on the
@@ -145,7 +146,7 @@ For the timer to run without you logged in, run
        the busy tasks fill the team's setting, or a waiting task waits for
        that one. Its session still runs, or cannot be checked, so nothing
        takes it over; if it was abandoned (a long-lived VS Code session
-       that moved on), run `tigerharness journal release <id>`;
+       that moved on), run `tigerharness journal release <id> --force`;
      - there is work, but the drive limit file or the drive slots cannot
        be used.
 
@@ -184,7 +185,11 @@ For the timer to run without you logged in, run
 5. `ExecStopPost`, in the check and in each drive, runs `tigerharness
    drive-timer report`. It tells the Operator nothing after a drive, a
    check or a skip (a team with a log channel gets its [status
-   feed](#the-status-feed) there).
+   feed](#the-status-feed) there), and nothing after a drive somebody
+   stopped (`journal stop --now`, or `systemctl stop`), which systemd
+   calls a failure: `claude` exits 143 on a stop signal. One that had to
+   be killed, having ignored that signal, counts as stopped only when the
+   Operator asked for its task to stop.
    After a failure it DMs the Operator on Slack, at most once a day for
    each kind of failure, and records what it sent in
    `journal/.drive-timer.json`. A failed gate (systemd's `exit-code` with
@@ -409,8 +414,9 @@ journal commands change there:
 |---|---|---|
 | `journal new` | yes: the finished task is renamed in | starts a drive, if the setting has room |
 | `journal answer` | yes: the task moves back from `needs_input/` | starts a drive, if the setting has room |
+| `journal resume` of a paused task | yes: it sets the folder's times, for this | starts a drive, if the setting has room |
 | `release --state needs_input` (a park), `sweep` archiving a done task, `abort` | yes: the task moves out | skips, unless other work is due |
-| `claim`, `step-done`, `release` with work left, `--state done` or `--state blocked` | no: they write inside the task's folder | (nothing starts) |
+| `claim`, `step-done`, `stop`, `release` with work left, `--state done` or `--state blocked` | no: they write inside the task's folder | (nothing starts) |
 
 A check that a drive's own writes start (its sweep archiving a done task,
 its park) finds that drive still running and counts it, so it starts
@@ -466,8 +472,8 @@ a session hangs. Each drive gets one thread:
 |---|---|
 | A drive starts | A message: the task's title, its persona and its id |
 | Every 10 minutes while it runs | A reply: the newest entry of the task's `progress.md`, or that nothing new was logged since the last update |
-| The drive ends | A reply: what became of the task (done, blocked, waiting for an answer, not finished), why if the drive was stopped or failed, how long it ran, and the session's closing summary, cut to about 600 characters |
-| The board goes empty | One line in the channel: no task is left that a drive could start, and none runs. It counts what is left for a person (blocked, waiting for an answer) |
+| The drive ends | A reply: what became of the task (done, blocked, paused and how to resume it, waiting for an answer, not finished), why if the drive was stopped or failed, how long it ran, and the session's closing summary, cut to about 600 characters |
+| The board goes empty | One line in the channel: no task is left that a drive could start, and none runs. It counts what is left for a person (blocked, paused, waiting for an answer) |
 
 An empty, idle board posts nothing. The Operator's DMs (each task's
 outcome, each failed drive) are not part of the feed and do not change.
@@ -637,10 +643,14 @@ To go back to tigerharness 0.6.2 and its autodrive:
    (from a terminal, not from inside a drive).
 2. **Release every `in_progress` task** with this version:
    `tigerharness journal list` shows them, and `tigerharness journal
-   release <id>` detaches each, crashed ones included. A claim records an
+   release <id>` detaches each, crashed ones included (one a session you
+   left open still holds needs `--force`). A claim records an
    `owner` key that 0.6.2 rejects, so a task that is still claimed does not
    load there, and 0.6.2's sweep reports it as malformed. Released,
    blocked, answered and aborted tasks carry no `owner` key.
+   **Resume or abort every paused task** (`journal resume <id>`, with no
+   timer left to start it): no version from before `journal stop` knows
+   the state, or the `stop_asked` key that `resume` also clears.
    **Clear every wait** too. In the team root,
 
        grep -l '"after":' journal/active/*/status.json
@@ -663,8 +673,9 @@ To go back to a 0.7 release from before the drive limit and parallel
 drives, run `drive-timer remove` with this version first: it stops every
 drive and deletes the drive template too, which an older version would
 leave behind. Clear every wait as above (the `grep`, then `journal after
-<id> --clear`), since an older version reports a task with an `after`
-list as malformed, and its gate then stops every drive. Then `install`
+<id> --clear`) and resume or abort every paused task, since an older
+version reports a task with an `after` list, or a paused one, as
+malformed, and its gate then stops every drive. Then `install`
 with the older one. Its units run `claude` directly.
 An older `install` over these units refuses them as edited by hand, and
 with `--force` takes `/bin/sh`, the first word of their `ExecStart`, for

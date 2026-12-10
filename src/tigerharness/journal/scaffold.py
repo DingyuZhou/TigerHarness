@@ -55,6 +55,9 @@ STAGING_DIR = ".new"
 # (matching neither current nor a prior ship) is left untouched. **When
 # you change OPERATING_MD, append the OLD rendered content's sha256 here.**
 _PRIOR_OPERATING_HASHES = {
+    # 2026-12-09 (d05690d): parallel drives, before a running task could be
+    # stopped (`journal stop`, the `paused` state).
+    "83e4e32718266dc2b8a6d1573af59cc36f0183194e5587f6166d5386f37e5110",
     # 2026-12-08 (5948134, phase 6 review fixes): one task at a time --
     # any busy task held pending work back, no `after` waits, no drive
     # started for a named task.
@@ -177,7 +180,7 @@ _PRIOR_OPERATING_HASHES = {
 # value into _PRIOR_OPERATING_HASHES and roll it. It also gives every future
 # prior a provenance the suite itself pinned while that template was live.
 _CURRENT_OPERATING_HASH = (
-    "83e4e32718266dc2b8a6d1573af59cc36f0183194e5587f6166d5386f37e5110"
+    "39f96c4d8b22b0ca3f5c12e0c13878f6b305c26a1b1551677101c960327f36b4"
 )
 
 

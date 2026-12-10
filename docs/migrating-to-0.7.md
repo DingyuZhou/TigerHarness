@@ -396,10 +396,12 @@ To go back to 0.6.2:
 
 1. **Release every claimed task first, with 0.7.** `tigerharness journal
    list` shows them; `tigerharness journal release <id>` detaches each,
-   crashed ones included. A claim records an `owner` key that 0.6.2
+   crashed ones included (one a session you left open still holds needs
+   `--force`). A claim records an `owner` key that 0.6.2
    rejects, so a task still claimed does not load there (0.6.2's sweep
    reports it as malformed). Released, blocked, answered and aborted tasks
-   carry no `owner`.
+   carry no `owner`. Resume or abort each paused task too: 0.6.2 does not
+   know that state.
 2. Stop 0.7's drives from a terminal:
    `tigerharness drive-timer remove --team-dir <team>`. A Remote Control
    server can stay (0.6.2 does not manage it; `remote-control remove`
@@ -526,6 +528,11 @@ that are not ready.
   final check. A finish while no session was open is reported by the
   next one. `init --refresh` adds it to an existing team's
   `.claude/settings.json`.
+- `tigerharness journal stop|resume <id>`: pause one running task and let
+  it go on later. `stop` lets its session finish its step, told by a stop
+  check (`.claude/hooks/stop-check.py`, which `init --refresh` also adds);
+  `stop --now` ends its drive at once, as does `abort --now`
+  ([journal.md](journal.md#stopping-a-task)).
 - Native personas: each persona is an agent file,
   `.claude/agents/<Name>.md`, with a notebook in
   `.claude/agent-memory/<Name>/` (Claude Code's agent memory); the
@@ -545,7 +552,7 @@ that are not ready.
   task.
 - `journal step-done` records a step of a `kind=task` under any roster
   persona; `journal abort` closes any task with a reason.
-- `OPERATING.md` is about 8 KB, and the bundled skills give reasons
+- `OPERATING.md` is under 10 KB, and the bundled skills give reasons
   instead of capitalised rules. Review scales with risk: one independent
   reviewer by default, three for releases, migrations, and anything
   touching memory, auth or money.

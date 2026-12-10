@@ -77,6 +77,8 @@ log = logging.getLogger("tigerharness.init")
 # are ``<date> (<commit>): <subject>`` of the ship that produced the hash.
 _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
     "drive-journal": {
+        # 2026-12-09 (d05690d): before `journal stop` and `resume`
+        "f17d46090ba6524c287c2d73aeb55449d660aabd5ceb9922bb3a7bb6557a38fc",
         # 2026-12-08 (27fdb43, phase 6 C6.3): one task at a time -- any busy task stopped every pick, no drive named its task
         "80fc0deaff3b5894e6775e3c19d7f506801214d7ba11f8662eda328a43bdb060",
         # 2026-12-08 (34a1609, phase 5 C5.1): still read prompt.md and the tiger-memory briefing, and ran the sweep-memory idle tail
@@ -230,6 +232,8 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "cca9e089f6f7609654a4bc63cba75763b8ee49c03021c7edfd84f96ddb834795",
     },
     "tigerharness-basics": {
+        # 2026-12-09 (d05690d): before `journal stop` and `resume`
+        "8a9792f08cf16d733de76023641ff1a5a5b27a93c8b70c9a7fcf217d6442160f",
         # 2026-12-09 (3f7d879): one drive per check, before parallel drives (`journal parallel`, `after`)
         "660939fd1589f99ad46277882401dfc7e69b39a8711931afdf7db9f09a685ce8",
         # 2026-12-09 (8f806a9): the drive timer with its watcher, before the machine-wide drive limit and the board watch
@@ -430,10 +434,10 @@ _RETIRED_SKILLS: dict[str, set[str]] = {
 # _PRIOR_SKILL_HASHES (so existing teams auto-refresh) and (ii) update the
 # entry here to the new hash.
 _CURRENT_SKILL_HASHES: dict[str, str] = {
-    "drive-journal": "f17d46090ba6524c287c2d73aeb55449d660aabd5ceb9922bb3a7bb6557a38fc",
+    "drive-journal": "39521767a55684f4922504e6b2cb71fe33dc9329f4d02d39bf70d6c176ce09c2",
     "journal-new": "108e439dc49bd0cbb308c315b6d1d65a4789c81473ff937732071910f45ee1cb",
     "slack-notify": "01679d6416868483c872173ff4d9fd38850cd3d03ba171f4def6a2e809254088",
-    "tigerharness-basics": "8a9792f08cf16d733de76023641ff1a5a5b27a93c8b70c9a7fcf217d6442160f",
+    "tigerharness-basics": "303fb509fb9d4634907797526004a68e809f98ddc71dca7add7309d6af7c6eed",
 }
 
 

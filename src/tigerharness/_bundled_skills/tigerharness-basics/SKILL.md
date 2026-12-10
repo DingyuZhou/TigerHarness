@@ -1,6 +1,6 @@
 ---
 name: tigerharness-basics
-description: The basics of operating a tigerharness team -- what each `tigerharness` CLI sub-command does (init, dismiss, journal, drive-timer, remote-control, ask, memory export, notify), the team file structure init scaffolds (what is source of truth vs generated), where a persona and its memory live, and how to recruit a new persona onto an existing team. Use when someone asks "how do I add a persona / team member", "what does tigerharness init do", "what is this folder for", "how do I update the bundled skills", "how do I get a second opinion from Codex", or any other how-does-my-own-team-work question.
+description: The basics of operating a tigerharness team -- what each `tigerharness` CLI sub-command does (init, dismiss, journal, drive-timer, remote-control, ask, memory export, notify), the team file structure init scaffolds (what is source of truth vs generated), where a persona and its memory live, and how to recruit a new persona onto an existing team. Use when someone asks "how do I add a persona / team member", "what does tigerharness init do", "what is this folder for", "how do I update the bundled skills", "how do I get a second opinion from Codex", "stop / pause / resume task X", or any other how-does-my-own-team-work question.
 ---
 
 # tigerharness-basics
@@ -74,12 +74,13 @@ byte-identical to a version tigerharness shipped:
   rewritten; another value, or a file that does not parse, is named and
   left alone.
 - **`.gitignore`**: missing shipped lines are appended; nothing is removed.
-- **the hard-limits guard** (`.claude/hooks/hard-limits.py`) and **the
-  board watch** (`.claude/hooks/board-watch.py`) are installed or
-  refreshed, and the `.agents/skills` symlink is recreated. The board
-  watch's entry is added to `.claude/settings.json`, the rest kept,
-  unless the team turned it off (`"TIGERHARNESS_BOARD_WATCH": "0"` in
-  that file's `env`). If the file does not register the guard, a note
+- **the hard-limits guard** (`.claude/hooks/hard-limits.py`), **the
+  board watch** (`.claude/hooks/board-watch.py`) and **the stop check**
+  (`.claude/hooks/stop-check.py`) are installed or refreshed, and the
+  `.agents/skills` symlink is recreated. The stop check's entry is added
+  to `.claude/settings.json`, and the board watch's unless the team turned
+  it off (`"TIGERHARNESS_BOARD_WATCH": "0"` in that file's `env`); the
+  rest is kept. If the file does not register the guard, a note
   prints the entry to add.
 - **the drive timer's units**, if the team has them, are re-rendered
   while unedited (their first line is a render stamp). An edited unit is
@@ -106,9 +107,21 @@ there. To queue and look:
     tigerharness journal new --prd brief.md [--persona <Name>] [--title "..."]
     tigerharness journal list
     tigerharness journal status <task-id>
-    tigerharness journal abort <task-id> --reason "..."
+    tigerharness journal stop <task-id> [--now]
+    tigerharness journal resume <task-id>
+    tigerharness journal abort <task-id> --reason "..." [--now]
     tigerharness journal parallel [N]      # tasks worked at once (default 1)
     tigerharness journal after <task-id> [<other-id>...] [--clear]
+
+**When the Operator says "stop task X"** (or pause, resume, cancel), find
+the id with `journal list`, run the command and pass on what it prints:
+
+- `stop <id>`: the session working on it finishes its step, and the task
+  is paused: no drive takes it. Other tasks go on.
+- `stop <id> --now`: ends the drive in the middle of its step. Only when
+  they want it ended right now.
+- `resume <id>`: lets a paused task go on, or calls a stop off.
+- `abort <id>`: stops it for good.
 
 Use the `journal-new` skill to write the brief: it adds the Operator's
 verbatim message. Working a task is skill-only: the `drive-journal` skill
@@ -226,6 +239,8 @@ Kept by the tooling:
 - `.claude/hooks/board-watch.py` — the board watch: every session in the
   team folder (terminal, VS Code or phone) wakes when a task finishes,
   and does the final check (`docs/journal.md`, "Board watch").
+- `.claude/hooks/stop-check.py` — tells a session at work that the
+  Operator asked to stop its task (`docs/journal.md`, "Stopping a task").
 - `journal/` — created on first `journal new`, with `OPERATING.md`.
 
 ## Recruiting a new persona

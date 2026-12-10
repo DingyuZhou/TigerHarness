@@ -19,7 +19,7 @@ OpenAI Codex can be called in for a second opinion.
 | Command / package | What it does |
 |---|---|
 | `tigerharness init` | Scaffolds a team folder and its personas: agent files, notebooks, the charter, the bundled skills, the hard-limits guard and the board watch (a session wakes when a task on the board finishes). `init --refresh` brings an existing team current without overwriting edits. |
-| `tigerharness journal` (`tigerharness.journal`) | The file-based task queue. A task is a folder with a brief, a `status.json` and a progress log; any agent session can claim one, work it and release it. A claim records the session's process, so a crashed session's task is picked up as soon as the process is gone, and a per-task lock keeps two sessions from both winning. Ten verbs; see [docs/journal.md](docs/journal.md). |
+| `tigerharness journal` (`tigerharness.journal`) | The file-based task queue. A task is a folder with a brief, a `status.json` and a progress log; any agent session can claim one, work it and release it. A claim records the session's process, so a crashed session's task is picked up as soon as the process is gone, and a per-task lock keeps two sessions from both winning. Fourteen verbs; see [docs/journal.md](docs/journal.md). |
 | `tigerharness drive-timer` | A systemd user timer per team. Every few minutes it runs `journal due`, a read-only check that costs a file walk; when work is due it starts one `claude -p` session running the `drive-journal` skill. Off by default, and it refuses to drive when a session would bill the API. See [docs/drive-timer.md](docs/drive-timer.md). |
 | `tigerharness remote-control` | An always-on Claude Code Remote Control server per team (a systemd user unit), so you can open sessions in the team folder from the Claude app. See [docs/remote-control.md](docs/remote-control.md). |
 | `tigerharness notify` (`tigerharness.slack_bridge`) | Sends a Slack DM, channel message or file with the team's bot token, using only the standard library. Send-only. See [docs/notify.md](docs/notify.md). |
@@ -141,10 +141,11 @@ tigers/
 ├── CLAUDE.md                      # imports AGENTS.md so Claude Code loads it
 ├── .gitignore                     # secrets and machine-local state
 ├── .claude/
-│   ├── settings.json              # the hard-limits and board-watch hooks
+│   ├── settings.json              # the hard-limits, board-watch and stop-check hooks
 │   ├── settings.local.json        # autoMemoryDirectory (machine-local, gitignored)
 │   ├── hooks/hard-limits.py       # denies force-pushes, pushes to main, blanket adds, ...
 │   ├── hooks/board-watch.py       # wakes an open session when a task finishes
+│   ├── hooks/stop-check.py        # tells a session that its task should stop
 │   ├── agents/
 │   │   ├── chief.md               # a persona: its agent file (memory: project)
 │   │   └── scout.md

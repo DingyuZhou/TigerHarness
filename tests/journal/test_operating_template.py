@@ -49,12 +49,13 @@ FLAT = _flat(OPERATING_MD)
 # Shape
 # ---------------------------------------------------------------------------
 
-def test_template_is_about_8_kb():
+def test_template_stays_under_10_kb():
     """ADR 0014 cut the contract from 44 KB to about 8 KB. The ceiling
     keeps it from growing back one paragraph at a time; raise it only
-    with a reason."""
+    with a reason (9 KB to 10: what a drive does when its task is asked to
+    stop)."""
     size = len(OPERATING_MD.encode("utf-8"))
-    assert 4000 < size < 9 * 1024, size
+    assert 4000 < size < 10 * 1024, size
 
 
 def test_required_headings_present():
@@ -158,7 +159,7 @@ def test_review_rule():
 
 def test_notify_rule():
     assert "`slack-notify` skill" in FLAT
-    assert "when a task is done, blocked, or needs input" in FLAT
+    assert "when a task is done, blocked, paused, or needs input" in FLAT
     assert ("Questions themselves go through `needs_input/` and "
             "`journal answer`") in FLAT
     assert "send-only" in FLAT
