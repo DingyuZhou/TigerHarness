@@ -3548,7 +3548,7 @@ class TestRefreshBridgeLeftovers:
         assert f"note: {tmp_path / 'slack-bridge.yaml'} is the retired Slack bridge's lane index" in out
         assert f"note: {multi_env} is the retired Slack bridge's environment file" in out
         assert ("note: configs/.env still sets SLACK_APP_TOKEN, "
-                "SLACK_NOTIFY_CHANNEL, TIGER_MEMORY_CLI; only the retired "
+                "TIGER_MEMORY_CLI; only the retired "
                 "Slack bridge read them. Delete those lines. Revoke the "
                 "app-level token in Slack too.") in out
         assert f"note: {mine} runs the retired Slack bridge for {tmp_path}" in out
@@ -3638,9 +3638,10 @@ class TestRefreshBridgeLeftovers:
         from tigerharness.init import leftover_notes
         team = tmp_path / "root" / "tigers"
         (team / "configs").mkdir(parents=True)
-        (team / "configs" / ".env").write_text("SLACK_NOTIFY_CHANNEL=C0\n")
+        (team / "configs" / ".env").write_text(
+            "TIGER_MEMORY_CLI=/bin/tm\nSLACK_NOTIFY_CHANNEL=C0\n")
         assert leftover_notes(team, home=tmp_path / "home") == [
-            "note: configs/.env still sets SLACK_NOTIFY_CHANNEL; only the "
+            "note: configs/.env still sets TIGER_MEMORY_CLI; only the "
             "retired Slack bridge read them. Delete those lines."]
 
     def test_a_clean_team_and_root_have_none(self, tmp_path: Path, capsys):

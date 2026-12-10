@@ -37,9 +37,10 @@ import pytest
 
 #: Every Slack-family env var read from ``os.environ`` in ``src/``.
 #: Notify-read: SLACK_ENV, BOT_TOKEN, CEO_USER_ID, both allowlist
-#: spellings (canonical + legacy fallback).
+#: spellings (canonical + legacy fallback), and the log channel the drive
+#: feed posts to: ambient, it would turn the feed on in the drive tests.
 #:
-#: The bridge's own names left with it (phase 5): its channel, state-dir,
+#: The bridge's own names left with it (phase 5): its state-dir,
 #: attachment-dir and progress-channel overrides, the bridges-config index
 #: and ``SLACK_APP_TOKEN``. ``TIGERHARNESS_SLACK_THREAD_TS``, which the
 #: bridge exported on every turn, followed in phase 6 with the drive-thread
@@ -53,6 +54,7 @@ SLACK_ENV_VARS = (
     "SLACK_CEO_USER_ID",
     "SLACK_ALLOWED_USER_IDS",
     "ALLOWED_SLACK_USER_IDS",
+    "SLACK_NOTIFY_CHANNEL",
 )
 
 #: The TLS trust-store overrides. ``SSL_CERT_FILE`` is a genuine ``src/``
@@ -148,7 +150,9 @@ SESSION_ENV_VARS = (
 #: and they are listed so each literal is a recorded decision.
 #: ``SERVICE_RESULT`` / ``EXIT_CODE`` / ``EXIT_STATUS`` are what systemd
 #: hands ``drive-timer report``; ambient, a test of the default environment
-#: would report a failure that never happened.
+#: would report a failure that never happened. ``INVOCATION_ID``, which
+#: systemd sets in every unit, is what ties a drive's feed record to its
+#: report; ambient in a drive's own test run, it would differ from a test's.
 DRIVE_ENV_VARS = (
     "TIGERHARNESS_DRIVE_UNIT",
     "ANTHROPIC_API_KEY",
@@ -163,6 +167,7 @@ DRIVE_ENV_VARS = (
     "SERVICE_RESULT",
     "EXIT_CODE",
     "EXIT_STATUS",
+    "INVOCATION_ID",
 )
 
 #: ``tigerharness ask`` (ADR 0014). With either key set, ``codex exec``
@@ -220,8 +225,6 @@ EXEMPT_ENV_VARS = {
     # (``init._BRIDGE_ENV_KEYS``, matched against the file's lines, never
     # os.environ). Nothing reads a value.
     "SLACK_APP_TOKEN":
-        "leftover .env key name init --refresh reports, never read",
-    "SLACK_NOTIFY_CHANNEL":
         "leftover .env key name init --refresh reports, never read",
     "TIGER_MEMORY_CLI":
         "leftover .env key name init --refresh reports, never read",

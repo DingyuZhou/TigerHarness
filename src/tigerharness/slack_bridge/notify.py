@@ -44,14 +44,15 @@ _API_BASE = "https://slack.com/api"
 # Credential resolution
 # ---------------------------------------------------------------------------
 
-def _read_slack_bridge_dotenv() -> dict[str, str]:
+def _read_slack_bridge_dotenv(base: Path | None = None) -> dict[str, str]:
     """Parse the first slack-bridge ``.env`` that exists into a dict,
     **without touching** ``os.environ``. Returns ``{}`` when no candidate
     file exists.
 
     Candidates, first existing one winning outright:
-    ``$TIGERHARNESS_SLACK_ENV`` -> ``<cwd>/.env`` ->
-    ``<cwd>/configs/.env`` -> ``<package parent>/.env``.
+    ``$TIGERHARNESS_SLACK_ENV`` -> ``<base>/.env`` ->
+    ``<base>/configs/.env`` -> ``<package parent>/.env``. *base* is the
+    current directory unless the caller knows the team's folder.
 
     This used to write every parsed key into ``os.environ`` and leave it
     there for the life of the process -- so one Slack post exported a
@@ -69,12 +70,13 @@ def _read_slack_bridge_dotenv() -> dict[str, str]:
     env_override = os.environ.get("TIGERHARNESS_SLACK_ENV", "").strip()
     if env_override:
         candidates.append(Path(env_override).expanduser())
-    candidates.append(Path.cwd() / ".env")
+    base = base or Path.cwd()
+    candidates.append(base / ".env")
     # `tigerharness init` puts the team's .env at <team>/configs/.env.
     # When an agent is invoked from the team root (the default for
     # detached personas), this candidate lets `notify` find the
     # right team's bot tokens without an explicit TIGERHARNESS_SLACK_ENV.
-    candidates.append(Path.cwd() / "configs" / ".env")
+    candidates.append(base / "configs" / ".env")
     # Also check our own package's parent dir
     pkg_env = Path(__file__).resolve().parents[1] / ".env"
     candidates.append(pkg_env)
@@ -329,6 +331,7 @@ def _slack_post_json(
     payload: dict,
     *,
     env_file: Mapping[str, str] | None = None,
+    timeout: float = 30,
 ) -> dict[str, Any]:
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
@@ -342,7 +345,7 @@ def _slack_post_json(
     )
     ctx = _ssl_context(env_file)
     try:
-        with urllib.request.urlopen(req, timeout=30, context=ctx) as resp:
+        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
             raw = resp.read()
     except urllib.error.URLError as exc:
         _record_transport_result(False, exc, site=f"POST {endpoint}")
@@ -441,6 +444,21 @@ class SlackNotifier:
             return None
         return cls(creds)
 
+    @classmethod
+    def for_log_channel(cls, base: Path | None = None) -> "SlackNotifier | None":
+        """A notifier whose default target is the team's log channel, the
+        ``SLACK_NOTIFY_CHANNEL`` of the environment or the ``.env`` that
+        :func:`_read_slack_bridge_dotenv` finds from *base*. None, with
+        nothing logged, when that or the bot token is not set: a team need
+        not have one. Only :mod:`tigerharness.drive_feed` posts there."""
+        env_file = _read_slack_bridge_dotenv(base)
+        channel = _resolve_env("SLACK_NOTIFY_CHANNEL", env_file).strip()
+        token = _resolve_env("SLACK_BOT_TOKEN", env_file).strip()
+        if not (channel and token):
+            return None
+        return cls(_Creds(
+            bot_token=token, target_user_id=channel, env_file=env_file))
+
     # ---- text DM ----
 
     def _post_text(
@@ -449,6 +467,7 @@ class SlackNotifier:
         *,
         channel: str | None = None,
         thread_ts: str | None = None,
+        timeout: float = 30,
     ) -> dict[str, Any]:
         """Low-level ``chat.postMessage``. Returns the raw Slack response so
         callers can read either ``ok`` (``dm_text``) or the message ``ts``
@@ -462,6 +481,7 @@ class SlackNotifier:
             self._creds.bot_token,
             payload,
             env_file=self._creds.env_file,
+            timeout=timeout,
         )
         if not result.get("ok"):
             log.warning(
@@ -487,11 +507,13 @@ class SlackNotifier:
         *,
         channel: str | None = None,
         thread_ts: str | None = None,
+        timeout: float = 30,
     ) -> str | None:
         """Post a message and return its Slack ``ts`` (the thread handle), or
         ``None`` on failure. Use the returned ``ts`` as ``thread_ts`` on a
-        later call to reply in the same thread."""
-        result = self._post_text(text, channel=channel, thread_ts=thread_ts)
+        later call to reply in the same thread. *timeout* is in seconds."""
+        result = self._post_text(text, channel=channel, thread_ts=thread_ts,
+                                 timeout=timeout)
         ts = result.get("ts")
         return ts if isinstance(ts, str) else None
 

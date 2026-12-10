@@ -171,6 +171,9 @@ replies. Skip this step if the team will not message anyone.
    app-level token.
 2. In `configs/.env` set `SLACK_BOT_TOKEN`, and `SLACK_ALLOWED_USER_IDS`
    (notify DMs the first id).
+3. To watch drives from a channel (step 6), set `SLACK_NOTIFY_CHANNEL` to
+   its id and invite the bot to it. Without it, the drives post nothing
+   there.
 
 Notify reads the first of `$TIGERHARNESS_SLACK_ENV`, `./.env` and
 `./configs/.env`, so run it from the team folder.
@@ -237,6 +240,10 @@ not show the claude.ai login, or an API key, profile or cloud-provider
 switch would override it, or that cannot be checked, `journal due` exits
 255: the unit fails and DMs the Operator. `journal claim` checks again
 inside the unit ([drive-timer.md](drive-timer.md#billing-guard)).
+
+**The status feed.** With `SLACK_NOTIFY_CHANNEL` set (step 4), each drive
+gets a thread in that channel: its start, an update every ten minutes, how
+it ended ([drive-timer.md](drive-timer.md#the-status-feed)).
 
 Pause with `systemctl --user stop claude-drive-<team>.timer` (`start`
 resumes); remove with `tigerharness drive-timer remove`.

@@ -91,6 +91,18 @@ def report_lock(paths: JournalPaths) -> Iterator[None]:
         yield
 
 
+#: The lock the drive feed holds while it looks at the board, says it went
+#: empty and records that, so reports that end together say it once.
+FEED_LOCK = ".drive-feed"
+
+
+@contextmanager
+def feed_lock(paths: JournalPaths) -> Iterator[None]:
+    """Hold the journal's :data:`FEED_LOCK`; raises as :func:`task_lock`."""
+    with _flock(paths, FEED_LOCK, "the drive feed's board record", None):
+        yield
+
+
 @contextmanager
 def _flock(paths: JournalPaths, name: str, what: str,
            wait_s: float | None) -> Iterator[None]:

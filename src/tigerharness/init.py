@@ -593,6 +593,11 @@ SLACK_BOT_TOKEN=xoxb-your-bot-token
 
 # Required: the Slack user ID notify DMs (comma-separated; the first wins)
 SLACK_ALLOWED_USER_IDS=U0123ABCDEF
+
+# Optional: a channel where the drive timer posts what its drives are doing
+# (each start, an update every 10 minutes, each ending). Invite the app's
+# bot to the channel first. Without it, nothing is posted.
+# SLACK_NOTIFY_CHANNEL=C0123ABCDEF
 """
 
 _PERSONAS_YAML_PREAMBLE = """\
@@ -1102,6 +1107,8 @@ configs/.env
 /journal/.locks/
 # The board watch's record of reported tasks and its per-session locks.
 /journal/.board-watch/
+# The drive feed's record of the running drives' Slack threads.
+/journal/.drive-feed/
 # This machine's Claude Code settings: init writes the absolute path of the
 # default persona's notebook there (autoMemoryDirectory), and Claude Code
 # saves permission answers there. The notebooks themselves
@@ -2944,9 +2951,10 @@ def _refresh_drive_timer(team_dir: Path) -> drive_timer.Result | None:
 _RETIRED_ENV_PREFIX = "TIGERHARNESS_AUTODRIVE_"
 _RETIRED_ENV_KEYS = ("TIGERHARNESS_JOURNAL_SLACK_DRIVES",)
 #: ``configs/.env`` keys only the retired inbound Slack bridge read (phase
-#: 5): its Socket Mode token, its ops channel and the tiger-memory binary
-#: its lanes ran. Named by a refresh, never shown.
-_BRIDGE_ENV_KEYS = ("SLACK_APP_TOKEN", "SLACK_NOTIFY_CHANNEL", "TIGER_MEMORY_CLI")
+#: 5): its Socket Mode token and the tiger-memory binary its lanes ran.
+#: Named by a refresh, never shown. Its ops channel,
+#: ``SLACK_NOTIFY_CHANNEL``, is in use again: the drive feed posts there.
+_BRIDGE_ENV_KEYS = ("SLACK_APP_TOKEN", "TIGER_MEMORY_CLI")
 #: Where a leftover note points for retiring the bridge, the tiger-memory
 #: doctor and the rest by hand.
 _MIGRATION_DOC = "docs/migrating-to-0.7.md in the tigerharness repo"

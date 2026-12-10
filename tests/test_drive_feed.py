@@ -1,0 +1,983 @@
+"""The drive feed (``drive_feed``): what a team's drives post to its Slack
+log channel, and that it never fails, slows or changes a drive.
+
+Nothing here reaches Slack: a test's notifier is a :class:`Slack` that
+records its posts, or, in the end-to-end tests, a server on localhost
+(:class:`SlackServer`) that the real ``notify`` code posts to.
+"""
+from __future__ import annotations
+
+import http.server
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from tests.journal.test_parallel import _task
+from tigerharness import drive_feed as df
+from tigerharness import drive_slots as ds
+from tigerharness import drive_timer as dt
+from tigerharness.journal.models import ABORTED_PREFIX, State
+from tigerharness.journal.paths import JournalPaths
+from tigerharness.slack_bridge import notify
+
+TASK = "20261209-221808-a-feed"
+UNIT = f"claude-drive-shohoku@{TASK}.service"
+CLEAN = {"SERVICE_RESULT": "success", "EXIT_CODE": "exited", "EXIT_STATUS": "0",
+         "INVOCATION_ID": "inv1", "TIGERHARNESS_DRIVE_UNIT": UNIT}
+CHECK = {"SERVICE_RESULT": "exec-condition"}
+RESULT = '{"type":"result","result":"All done. <!channel>","num_turns":3}'
+
+
+class Slack:
+    """A log channel: records ``(text, thread_ts)`` of every post. *down*
+    posts fail the way ``notify`` says so (None); *error* is raised; each
+    post *takes* that many seconds."""
+
+    def __init__(self) -> None:
+        self.posts: list[tuple[str, str | None]] = []
+        self.down = False
+        self.error: Exception | None = None
+        self.takes = 0.0
+
+    def post_text(self, text: str, *, thread_ts: str | None = None,
+                  timeout: float) -> str | None:
+        assert timeout == df.POST_TIMEOUT_S
+        time.sleep(self.takes)
+        if self.error:
+            raise self.error
+        if self.down:
+            return None
+        self.posts.append((text, thread_ts))
+        return f"ts{len(self.posts)}"
+
+    @property
+    def texts(self) -> list[str]:
+        return [text for text, _ in self.posts]
+
+
+@pytest.fixture
+def team(tmp_path: Path) -> Path:
+    team = tmp_path / "Shohoku"
+    (team / "configs").mkdir(parents=True)
+    return team.resolve()
+
+
+@pytest.fixture
+def paths(team: Path) -> JournalPaths:
+    return JournalPaths(root=team / "journal").ensure()
+
+
+@pytest.fixture
+def slack(monkeypatch: pytest.MonkeyPatch) -> Slack:
+    """The team has a log channel, and this is it."""
+    slack = Slack()
+    monkeypatch.setattr(df, "_notifier", lambda team_dir: slack)
+    return slack
+
+
+@pytest.fixture(autouse=True)
+def no_thread_outlives_its_test():
+    """A thread left running has its signals open: it would take the
+    SIGTERM another test sends this process, and end the test run."""
+    before = set(threading.enumerate())
+    yield
+    for thread in set(threading.enumerate()) - before:
+        thread.join(30)
+        assert not thread.is_alive(), thread
+
+
+def _until(what) -> None:
+    deadline = time.monotonic() + 30
+    while not what():
+        assert time.monotonic() < deadline, "it never happened"
+        time.sleep(0.01)
+
+
+def _record(paths: JournalPaths) -> dict:
+    return json.loads((paths.root / ".drive-feed" / f"{TASK}.json").read_text())
+
+
+def _log(paths: JournalPaths, text: str) -> None:
+    (paths.active / TASK / "progress.md").write_text(text)
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _feed(team: Path, slack: Slack, **kw) -> tuple[df.Feed, Clock]:
+    clock = Clock()
+    return df.Feed(team, TASK, slack, invocation="inv1", clock=clock, **kw), clock
+
+
+# ---------------------------------------------------------------- text
+
+
+@pytest.mark.parametrize("text, shown", [
+    ("  short  ", "short"),
+    ("one two three", "one two…"),
+    ("0123456789", "0123456789"),
+    ("0123456789abc", "012345678…"),
+])
+def test_trim(text: str, shown: str) -> None:
+    assert df._trim(text, 10) == shown and len(shown) <= 10
+
+
+def test_text_cannot_mention_or_link() -> None:
+    assert df._safe("a <!channel> & <x|y>", 99) == "a &lt;!channel&gt; &amp; &lt;x|y&gt;"
+
+
+@pytest.mark.parametrize("text, shown", [
+    ("**Done.** It is **b**, not c", "*Done.* It is *b*, not c"),
+    ("2 ** 3 and 4 ** 5", "2 ** 3 and 4 ** 5"),
+    ("**", "**"), ("****", "****"),
+    ("2**10 is not 2**5", "2**10 is not 2**5"),
+    ("src/**/*.py and tests/**/*.py", "src/**/*.py and tests/**/*.py"),
+    ("f(**a) and g(**b)", "f(**a) and g(**b)"),
+])
+def test_bold_is_slacks(text: str, shown: str) -> None:
+    assert df._safe(text, 99) == shown
+
+
+@pytest.mark.parametrize("output, summary", [
+    (b"", ""),
+    (b"no json\n", ""),
+    (b'{"result": "a"}\n{"result": " b "}\n{"result": 4}\n[1]\n\xff\n', "b"),
+    ('{"result": "a\u2028b"}'.encode(), "a\u2028b"),
+])
+def test_summary(output: bytes, summary: str) -> None:
+    assert df._summary(output) == summary
+
+
+@pytest.mark.parametrize("seconds, shown", [
+    (0, "less than a minute"), (29, "less than a minute"), (31, "1 min"),
+    (600.4, "10 min"), (3570, "1 h 00 min"), (4320, "1 h 12 min"),
+])
+def test_took(seconds: float, shown: str) -> None:
+    assert df._took(seconds) == shown
+
+
+@pytest.mark.parametrize("text, entry", [
+    ("", ""),
+    ("# Progress: x\n", "Progress: x"),
+    ("- one\n- two\n  goes on\n  and on\n\n", "two goes on and on"),
+    ("- one\n  - sub a\n  - sub b\n    goes on\n", "sub b goes on"),
+    ("- one\n\nplain words\n", "plain words"),
+    ("- **Decision:** x\n---\n```\n", "**Decision:** x"),
+    ("  indented from the start\n", "indented from the start"),
+    ("- one\n\n  after a gap\n", "after a gap"),
+])
+def test_newest_entry(text: str, entry: str) -> None:
+    assert df.newest_entry(text) == entry
+
+
+# ---------------------------------------------------------------- the notifier
+
+
+def test_the_log_channel_comes_from_the_teams_env_file(
+    team: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    env = team / "configs" / ".env"
+    assert notify.SlackNotifier.for_log_channel(team) is None  # no file
+    env.write_text("SLACK_BOT_TOKEN=xoxb-1\nSLACK_ALLOWED_USER_IDS=U1\n"
+                   "# SLACK_NOTIFY_CHANNEL=C1\n")
+    assert notify.SlackNotifier.for_log_channel(team) is None  # a comment
+    env.write_text("SLACK_NOTIFY_CHANNEL=C1\n")
+    assert notify.SlackNotifier.for_log_channel(team) is None  # no token
+    assert not caplog.records  # it runs at every check: never a warning
+    env.write_text("SLACK_BOT_TOKEN=xoxb-1\nSLACK_NOTIFY_CHANNEL= C1 \n")
+    creds = notify.SlackNotifier.for_log_channel(team)._creds
+    assert (creds.bot_token, creds.target_user_id) == ("xoxb-1", "C1")
+    assert creds.env_file["SLACK_NOTIFY_CHANNEL"] == "C1"
+    monkeypatch.setenv("SLACK_NOTIFY_CHANNEL", "C2")
+    assert notify.SlackNotifier.for_log_channel(team)._creds.target_user_id == "C2"
+
+
+def test_status_text(team: Path) -> None:
+    assert df.status_text(team).startswith("off: configs/.env sets no SLACK_NOTIFY_CHANNEL")
+    env = team / "configs" / ".env"
+    env.write_text("SLACK_BOT_TOKEN=xoxb-1\nSLACK_NOTIFY_CHANNEL=C1\n")
+    assert df.status_text(team).startswith("on, in the Slack channel")
+    env.write_bytes(b"SLACK_NOTIFY_CHANNEL=\xff\n")
+    assert df.status_text(team).startswith("off: the team's .env cannot be read")
+
+
+# ---------------------------------------------------------------- a drive
+
+
+def test_a_drive_from_start_to_end(team: Path, paths: JournalPaths,
+                                   slack: Slack) -> None:
+    _task(paths, TASK, next_action="")
+    _log(paths, "# Progress\n- before\n")
+    feed, clock = _feed(team, slack)
+    feed.start()
+    _until(lambda: _record(paths)["ts"])
+    assert slack.posts == [
+        (f"Shohoku drive started: Task {TASK}\nP, `{TASK}`", None)]
+    clock.now += 600
+    feed._update()
+    _log(paths, "# Progress\n- before\n- tests <pass>\n  all of them\n")
+    clock.now += 600
+    feed._update()
+    clock.now += 600
+    feed._update()
+    feed.out.write(b"noise\n" + RESULT.encode() + b"\n\xff\n[1]\n{\"result\":4}\n")
+    feed.finish()
+    assert not feed._thread.is_alive()
+    _task(paths, TASK, state=State.DONE, tray="active")
+    df.unit_ended(team, TASK, CLEAN, 1000.0 + 4320)
+    assert slack.posts[1:] == [
+        ("10 min: nothing new in the progress log since the last update.", "ts1"),
+        ("20 min: tests &lt;pass&gt; all of them", "ts1"),
+        ("30 min: nothing new in the progress log since the last update.", "ts1"),
+        ("Done after 1 h 12 min.\nAll done. &lt;!channel&gt;", "ts1")]
+    assert not (paths.root / ".drive-feed" / f"{TASK}.json").exists()
+
+
+def test_the_thread_posts_updates_until_the_drive_ends(
+    team: Path, paths: JournalPaths, slack: Slack,
+) -> None:
+    _task(paths, TASK)
+    feed, _ = _feed(team, slack, every=0.01)
+    feed.start()
+    _until(lambda: len(slack.posts) >= 3)
+    feed.finish()
+    assert not feed._thread.is_alive()
+    count = len(slack.posts)
+    time.sleep(0.05)
+    assert len(slack.posts) == count
+
+
+def test_the_pace_is_ten_minutes(team: Path, paths: JournalPaths,
+                                 slack: Slack) -> None:
+    waits = []
+
+    class Stop:
+        def wait(self, seconds: float) -> bool:
+            waits.append(seconds)
+            return len(waits) == 3
+
+    feed = df.open_feed(team, TASK, CLEAN)
+    feed._stop = Stop()
+    feed._run()
+    assert waits == [600, 600, 600] and len(slack.posts) == 3
+
+
+def test_an_update_follows_the_task_to_its_tray(team: Path, paths: JournalPaths,
+                                                slack: Slack) -> None:
+    _task(paths, TASK)
+    feed, _ = _feed(team, slack)
+    feed._post_start()
+    for tray in ("needs_input", "done"):
+        (paths.active / TASK).exists() and paths.park(TASK)
+        if tray == "done":
+            paths.archive_parked(TASK)
+        (paths.root / tray / TASK / "progress.md").write_text(f"- in {tray}\n")
+        feed._update()
+        assert slack.texts[-1].endswith(f": in {tray}")
+
+
+def test_slack_down_at_the_start_is_tried_again(team: Path, paths: JournalPaths,
+                                                slack: Slack) -> None:
+    _task(paths, TASK)
+    feed, _ = _feed(team, slack)
+    slack.down = True
+    feed._post_start()
+    _log(paths, "- news\n")
+    feed._update()
+    assert slack.posts == [] and feed._record["ts"] is None
+    slack.down = False
+    feed._update()
+    assert slack.texts[0].startswith("Shohoku drive started")
+    assert slack.posts[1] == ("less than a minute: news", "ts1")
+
+
+def test_news_slack_did_not_take_goes_out_with_the_next_update(
+    team: Path, paths: JournalPaths, slack: Slack,
+) -> None:
+    _task(paths, TASK)
+    feed, _ = _feed(team, slack)
+    feed._post_start()
+    _log(paths, "- news\n")
+    slack.down = True
+    feed._update()
+    slack.down = False
+    feed._update()
+    assert slack.texts[1:] == ["less than a minute: news"]
+
+
+def test_slack_down_to_the_end_still_tells_how_it_ended(
+    team: Path, paths: JournalPaths, slack: Slack,
+) -> None:
+    _task(paths, TASK)
+    feed, _ = _feed(team, slack)
+    slack.down = True
+    feed.start()
+    feed.finish()
+    slack.down = False
+    df.unit_ended(team, TASK, CLEAN, 1000.0)
+    assert slack.posts == [(f"Shohoku drive ended: Task {TASK}\n"
+                            f"Not started after less than a minute.", None)]
+
+
+def test_a_title_cannot_mention_anyone(team: Path, paths: JournalPaths,
+                                       slack: Slack) -> None:
+    status = _task(paths, TASK)
+    status.title, status.persona = "<!here>", "<P>"
+    paths.status_json(TASK).write_text(status.to_json())
+    feed, _ = _feed(team, slack)
+    feed._post_start()
+    assert slack.texts == [
+        f"Shohoku drive started: &lt;!here&gt;\n&lt;P&gt;, `{TASK}`"]
+
+
+def test_a_task_that_cannot_be_read_is_named_by_its_id(
+    team: Path, paths: JournalPaths, slack: Slack,
+) -> None:
+    feed, _ = _feed(team, slack)
+    feed._post_start()
+    feed._note()
+    assert slack.texts == [f"Shohoku drive started: {TASK}\n`{TASK}`"]
+    df.unit_ended(team, TASK, CLEAN, 1600.0)
+    assert slack.texts[1:] == ["Ended after 10 min."]
+
+
+# ---------------------------------------------------------------- trouble
+
+
+def test_no_error_leaves_the_thread(team: Path, paths: JournalPaths, slack: Slack,
+                                    caplog: pytest.LogCaptureFixture,
+                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    """Slack raising, and the feed's own code raising: logged, and the
+    next update still goes out."""
+    _task(paths, TASK)
+    slack.error = ValueError("not JSON")
+    feed, _ = _feed(team, slack, every=0.01)
+    feed.start()
+    _until(lambda: "a post failed: ValueError('not JSON')" in caplog.text)
+    slack.error = None
+    real, broken = df._progress, [True]
+
+    def progress(*args):
+        if broken:
+            raise KeyError("x")
+        return real(*args)
+
+    monkeypatch.setattr(df, "_progress", progress)
+    _until(lambda: "an update failed: KeyError('x')" in caplog.text)
+    broken.clear()
+    _until(lambda: len(slack.posts) >= 2)
+    feed.finish()
+
+
+def test_a_post_that_hangs_holds_the_end_up_for_seconds_at_most(
+    team: Path, paths: JournalPaths, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    let_go = threading.Event()
+
+    class Hung:
+        def post_text(self, text, **kw):
+            let_go.wait(30)
+
+    monkeypatch.setattr(df, "JOIN_S", 0.05)
+    feed, _ = _feed(team, Hung())
+    feed.start()
+    began = time.monotonic()
+    feed.finish()
+    assert time.monotonic() - began < 5 and feed._thread.is_alive()
+    monkeypatch.setattr(df, "ENDED_S", 0.05)
+    monkeypatch.setattr(df, "_notifier", lambda team_dir: let_go.wait(30) and None)
+    df.unit_ended(team, TASK, CLEAN, 1600.0)
+    assert time.monotonic() - began < 5
+    assert "no answer from Slack in 0.05 s" in caplog.text
+    let_go.set()
+
+
+def test_a_short_drives_first_post_is_waited_for(
+    team: Path, paths: JournalPaths, slack: Slack,
+) -> None:
+    """Or its ending would not know which thread it belongs in."""
+    slack.takes = 0.3
+    feed, _ = _feed(team, slack)
+    feed.start()
+    feed.finish()
+    assert _record(paths)["ts"] == "ts1"
+
+
+_HUNG = """
+import sys, time
+from pathlib import Path
+from tigerharness import drive_feed, drive_slots, drive_timer
+class Hung:
+    def post_text(self, text, **kw):
+        time.sleep(60)
+drive_feed._notifier = lambda team_dir: Hung()
+drive_feed.JOIN_S = drive_feed.ENDED_S = 0.2
+drive_slots._home = lambda: Path(sys.argv[1])
+team, env = Path(sys.argv[2]), %r
+code = drive_timer.run_drive(team, [sys.executable, "-c", "print('hi')"], env=env)
+result = drive_timer.report(team, env=env)
+sys.exit(7 if (code, result.ok) == (0, True) else 1)
+""" % CLEAN
+
+
+def test_the_processes_end_while_a_post_hangs(
+    team: Path, paths: JournalPaths, sandbox_drive_slots: Path,
+) -> None:
+    """Not only the calls return: the process exits too, with the post
+    still under way. (A report that did not, systemd would kill after 90
+    seconds, and call a good drive failed.)"""
+    _task(paths, TASK)
+    done = subprocess.run([sys.executable, "-c", _HUNG, str(sandbox_drive_slots),
+                           str(team)], capture_output=True, text=True, timeout=30)
+    assert (done.returncode, done.stdout) == (7, "hi\n"), done.stderr
+    assert "no answer from Slack in 0.2 s" in done.stderr
+    assert df.JOIN_S + df.ENDED_S < 30
+
+
+def test_no_thread_to_be_had(team: Path, paths: JournalPaths, slack: Slack,
+                             caplog: pytest.LogCaptureFixture,
+                             monkeypatch: pytest.MonkeyPatch) -> None:
+    feed, _ = _feed(team, slack)
+
+    def no_thread():
+        raise RuntimeError("can't start new thread")
+
+    feed._thread.start = no_thread
+    feed.start()
+    feed.finish()
+    assert "could not start" in caplog.text and slack.posts == []
+    monkeypatch.setattr(threading.Thread, "start", lambda self: no_thread())
+    df.unit_ended(team, TASK, CLEAN, 1600.0)
+    assert caplog.messages[-1] == "drive feed: can't start new thread"
+
+
+def test_output_that_cannot_be_parsed(team: Path, paths: JournalPaths, slack: Slack,
+                                      capfd: pytest.CaptureFixture[str],
+                                      caplog: pytest.LogCaptureFixture) -> None:
+    """It still reaches the log, and the drive's exit code stands."""
+    deep = "[" * 100_000
+    _task(paths, TASK)
+    argv = [sys.executable, "-c", "print('[' * 100_000)"]
+    assert dt.run_drive(team, argv, env=CLEAN) == 0
+    assert capfd.readouterr().out == deep + "\n"
+    assert "at the drive's end: RecursionError" in caplog.text
+
+
+def test_a_record_that_cannot_be_saved(team: Path, paths: JournalPaths, slack: Slack,
+                                       caplog: pytest.LogCaptureFixture) -> None:
+    (paths.root / ".drive-feed").write_text("a file")
+    feed, _ = _feed(team, slack)
+    feed.start()
+    feed.finish()
+    assert "cannot save the record" in caplog.text
+    assert slack.texts[0].startswith("Shohoku drive started")
+
+
+def test_output_that_cannot_be_logged(team: Path, paths: JournalPaths, slack: Slack,
+                                      caplog: pytest.LogCaptureFixture,
+                                      monkeypatch: pytest.MonkeyPatch) -> None:
+    feed, _ = _feed(team, slack)
+    feed.out.write(RESULT.encode())
+
+    def write(fd, data):
+        raise BrokenPipeError(32, "Broken pipe")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(df.os, "write", write)
+        data = feed._copy_output()
+    assert data == RESULT.encode()
+    assert "cannot log the drive's output" in caplog.text
+
+
+def test_open_feed_off(team: Path, slack: Slack, monkeypatch: pytest.MonkeyPatch,
+                       caplog: pytest.LogCaptureFixture) -> None:
+    assert df.open_feed(team, None, {}) is None  # not a drive of the timer's
+    monkeypatch.setattr(df, "_notifier", lambda team_dir: None)
+    assert df.open_feed(team, TASK, {}) is None  # no log channel
+    assert not caplog.records
+
+    def broken(team_dir):
+        raise PermissionError(13, "denied")
+
+    monkeypatch.setattr(df, "_notifier", broken)
+    assert df.open_feed(team, TASK, {}) is None
+    assert f"off for {TASK}: PermissionError" in caplog.text
+    df.unit_ended(team, TASK, CLEAN, 1.0)
+    assert f"after {TASK}: PermissionError" in caplog.text
+    df.unit_ended(team, None, CHECK, 1.0)
+    assert "after the check: PermissionError" in caplog.text
+
+
+# ---------------------------------------------------------------- endings
+
+
+def _ended(team: Path, paths: JournalPaths, slack: Slack, env: dict,
+           **record) -> list[str]:
+    """What the end of a ten-minute drive under *env* posts."""
+    (paths.root / ".drive-feed").mkdir(exist_ok=True)
+    (paths.root / ".drive-feed" / f"{TASK}.json").write_text(json.dumps({
+        "invocation": "inv1", "started": 1000.0, "title": "T", "ts": "ts0",
+        "summary": "", **record}))
+    slack.posts.clear()
+    df.unit_ended(team, TASK, {**CLEAN, **env}, 1600.0)
+    return slack.texts
+
+
+@pytest.mark.parametrize("state, tray, note, said", [
+    (State.DONE, "active", "", "Done after 10 min."),
+    (State.DONE, "done", "", "Done after 10 min."),
+    (State.DONE, "done", ABORTED_PREFIX + ": no", "Aborted after 10 min."),
+    (State.BLOCKED, "active", ABORTED_PREFIX, "Blocked after 10 min."),
+    (State.NEEDS_INPUT, "needs_input", "", "Waiting for an answer after 10 min."),
+    (State.IN_PROGRESS, "active", "",
+     "Not finished after 10 min. A later drive resumes it."),
+    (State.PENDING, "active", "", "Not started after 10 min."),
+])
+def test_an_ending_says_what_became_of_the_task(
+    team: Path, paths: JournalPaths, slack: Slack, state: State, tray: str,
+    note: str, said: str,
+) -> None:
+    _task(paths, TASK, state=state, tray=tray, next_action=note)
+    assert _ended(team, paths, slack, {})[0] == said
+    assert slack.posts[0][1] == "ts0"
+
+
+@pytest.mark.parametrize("env, said", [
+    ({"EXIT_CODE": "killed", "EXIT_STATUS": "TERM"}, "Stopped"),
+    ({"SERVICE_RESULT": "exit-code", "EXIT_STATUS": "143"}, "Stopped"),
+    ({"SERVICE_RESULT": "timeout", "EXIT_CODE": "killed"},
+     "Timed out"),
+    ({"SERVICE_RESULT": "timeout", "EXIT_STATUS": "143"}, "Timed out"),
+    ({"SERVICE_RESULT": "exit-code", "EXIT_STATUS": "1"}, "Failed (exit 1)"),
+    ({"SERVICE_RESULT": "signal", "EXIT_STATUS": "KILL"}, "Failed (signal KILL)"),
+    ({"SERVICE_RESULT": "oom-kill"}, "Failed (out of memory)"),
+    ({"SERVICE_RESULT": "core-dump"}, "Failed (core-dump)"),
+])
+def test_an_ending_says_why_a_drive_was_cut_short(
+    team: Path, paths: JournalPaths, slack: Slack, env: dict, said: str,
+) -> None:
+    _task(paths, TASK, state=State.IN_PROGRESS)
+    assert _ended(team, paths, slack, env) == [
+        f"{said} after 10 min. The task is not finished. A later drive resumes it."]
+    _task(paths, TASK, state=State.DONE)
+    assert _ended(team, paths, slack, env)[0] == (
+        f"{said} after 10 min. The task is done.")
+    (paths.active / TASK / "status.json").unlink()
+    assert _ended(team, paths, slack, env)[0] == f"{said} after 10 min."
+
+
+def test_a_task_out_of_tries_is_not_resumed(team: Path, paths: JournalPaths,
+                                            slack: Slack) -> None:
+    status = _task(paths, TASK, state=State.IN_PROGRESS)
+    status.sessions = status.max_sessions
+    paths.status_json(TASK).write_text(status.to_json())
+    assert _ended(team, paths, slack, {})[0] == "Not finished after 10 min."
+
+
+def test_a_long_summary_is_trimmed(team: Path, paths: JournalPaths,
+                                   slack: Slack) -> None:
+    _task(paths, TASK, state=State.BLOCKED)
+    [said] = _ended(team, paths, slack, {}, summary="word " * 500)[:1]
+    assert len(said) < 650 and said.endswith("word…")
+
+
+def test_another_runs_record_is_left_alone(team: Path, paths: JournalPaths,
+                                           slack: Slack) -> None:
+    """No slot was free, so this run started no ``claude`` and wrote no
+    record; the one there is from a drive a power cut ended."""
+    _task(paths, TASK)
+    assert _ended(team, paths, slack, {"EXIT_STATUS": "75"}, invocation="inv0") == []
+    assert _record(paths)["invocation"] == "inv0"
+    (paths.root / ".drive-feed" / f"{TASK}.json").unlink()
+    df.unit_ended(team, TASK, CLEAN, 1600.0)
+    assert slack.posts == []
+
+
+@pytest.mark.parametrize("damage", ["", "[]", "{}", '{"invocation": "inv1"}'])
+def test_a_damaged_record_breaks_nothing(team: Path, paths: JournalPaths,
+                                         slack: Slack, damage: str) -> None:
+    (paths.root / ".drive-feed").mkdir()
+    (paths.root / ".drive-feed" / f"{TASK}.json").write_text(damage)
+    df.unit_ended(team, TASK, CLEAN, 1600.0)
+    assert slack.posts == []
+
+
+# ---------------------------------------------------------------- the board
+
+
+def _check(team: Path) -> None:
+    df.unit_ended(team, None, CHECK, 1.0)
+
+
+def test_the_board_is_called_empty_once(team: Path, paths: JournalPaths,
+                                        slack: Slack, sandbox_proc) -> None:
+    _check(team)
+    assert slack.posts == []  # empty from the start: nothing to say
+    for state, owner in ((State.PENDING, None), (State.IN_PROGRESS, None),
+                         (State.IN_PROGRESS, sandbox_proc.me()),
+                         (State.IN_PROGRESS, sandbox_proc.owner(99))):
+        _task(paths, TASK, state=state, owner=owner)  # pending, idle, busy, crashed
+        _check(team)
+        _check(team)
+        assert slack.posts == []
+        _task(paths, TASK, state=State.DONE)
+        _check(team)
+        assert slack.posts == [("Shohoku's board is empty.", None)]
+        _check(team)
+        assert len(slack.posts) == 1
+        slack.posts.clear()
+
+
+def test_the_board_line_names_what_is_left(team: Path, paths: JournalPaths,
+                                           slack: Slack) -> None:
+    _task(paths, TASK)
+    _check(team)
+    _task(paths, TASK, state=State.BLOCKED)
+    _task(paths, "t2", after=[TASK])
+    for tid in ("t3", "t4"):
+        _task(paths, tid, state=State.NEEDS_INPUT, tray="needs_input")
+    capped = _task(paths, "t5")
+    capped.sessions = capped.max_sessions
+    paths.status_json("t5").write_text(capped.to_json())
+    _check(team)
+    assert slack.texts == [
+        "Shohoku's board is empty, except 1 blocked, 2 waiting for an answer, "
+        "1 waiting for another task, 1 out of tries."]
+
+
+def test_the_board_line_waits_for_a_drive_still_talking(
+    team: Path, paths: JournalPaths, slack: Slack, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _task(paths, TASK)
+    _check(team)
+    _task(paths, TASK, state=State.DONE)
+    other = ds.take(team.parent / "Other", "claude-drive-other@x.service")
+    with ds.take(team, UNIT):
+        _check(team)
+        assert slack.posts == []
+    _check(team)  # another team's drive holds nothing up
+    assert slack.texts == ["Shohoku's board is empty."]
+    other.release()
+
+
+def test_unusable_slots_do_not_hold_the_board_line_up(
+    team: Path, paths: JournalPaths, slack: Slack,
+) -> None:
+    _task(paths, TASK)
+    _check(team)
+    _task(paths, TASK, state=State.DONE)
+    ds.limit_file().parent.mkdir(parents=True)
+    ds.limit_file().write_text("junk")
+    _check(team)
+    assert slack.texts == ["Shohoku's board is empty."]
+
+
+def test_a_board_line_slack_did_not_take_is_tried_again(
+    team: Path, paths: JournalPaths, slack: Slack,
+) -> None:
+    _task(paths, TASK)
+    _check(team)
+    _task(paths, TASK, state=State.DONE)
+    slack.down = True
+    _check(team)
+    slack.down = False
+    _check(team)
+    _check(team)
+    assert slack.texts == ["Shohoku's board is empty."]
+
+
+def test_a_task_that_cannot_be_read_leaves_the_board_line_unsaid(
+    team: Path, paths: JournalPaths, slack: Slack,
+) -> None:
+    _task(paths, TASK)
+    _check(team)
+    paths.status_json(TASK).write_text("{")
+    _check(team)
+    assert slack.posts == []
+
+
+def test_no_journal_no_board(team: Path, slack: Slack,
+                             caplog: pytest.LogCaptureFixture) -> None:
+    _check(team)
+    assert slack.posts == [] and not (team / "journal").exists()
+    assert "after the check: JournalPathError" in caplog.text
+
+
+# ---------------------------------------------------------------- the drive timer
+
+
+class SlackServer:
+    """Slack's API on localhost, for the real ``notify`` code to post to.
+    It answers nothing while *answer* is clear."""
+
+    def __init__(self) -> None:
+        self.posts: list[dict] = []
+        self.answer = threading.Event()
+        self.answer.set()
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                outer.answer.wait(30)
+                outer.posts.append({
+                    "path": self.path, "auth": self.headers["Authorization"],
+                    **json.loads(body)})
+                answer = json.dumps({"ok": True, "ts": f"{len(outer.posts)}.0"})
+                try:
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(answer.encode())
+                except OSError:  # the client gave up waiting
+                    pass
+
+            def log_message(self, *args) -> None:
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = False  # so server_close waits for them
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+
+@pytest.fixture
+def server(monkeypatch: pytest.MonkeyPatch, team: Path):
+    server = SlackServer()
+    monkeypatch.setattr(notify, "_API_BASE", server.url)
+    (team / "configs" / ".env").write_text(
+        "SLACK_BOT_TOKEN=xoxb-test\nSLACK_NOTIFY_CHANNEL=C0LOG\n")
+    yield server
+    server.answer.set()
+    server.server.shutdown()
+    server.server.server_close()
+
+
+def _claude(out: str, code: int = 0, *wait_for: object) -> list[str]:
+    """A stand-in for ``claude``: prints *out* and exits *code*, once the
+    file *wait_for* (if any) holds a thread."""
+    return [sys.executable, "-c", f"""
+import sys, time
+for path in {[str(w) for w in wait_for]!r}:
+    for _ in range(1500):
+        if '"ts": "' in open(path).read(): break
+        time.sleep(0.02)
+print({out!r}); sys.exit({code})"""]
+
+
+def test_a_drive_end_to_end(team: Path, paths: JournalPaths, server: SlackServer,
+                            capfd: pytest.CaptureFixture[str]) -> None:
+    """``drive-timer run`` with a real child, then ``drive-timer report``,
+    posting over HTTP."""
+    _task(paths, TASK)
+    record = paths.root / ".drive-feed" / f"{TASK}.json"
+    assert dt.run_drive(team, _claude(RESULT, 0, record), env=CLEAN) == 0
+    assert capfd.readouterr().out == RESULT + "\n"  # still in the unit's log
+    _task(paths, TASK, state=State.DONE)
+    paths.archive(TASK)
+    (paths.root / ".drive-feed" / ".board.json").write_text('{"work": true}')
+    assert dt.report(team, env=CLEAN).messages == ["drive ended: success"]
+    assert [(p["channel"], p.get("thread_ts"), p["text"]) for p in server.posts] == [
+        ("C0LOG", None, f"Shohoku drive started: Task {TASK}\nP, `{TASK}`"),
+        ("C0LOG", "1.0", "Done after less than a minute.\nAll done. &lt;!channel&gt;"),
+        ("C0LOG", None, "Shohoku's board is empty."),
+    ]
+    assert {(p["path"], p["auth"]) for p in server.posts} == {
+        ("/chat.postMessage", "Bearer xoxb-test")}
+
+
+def test_a_slow_slack_slows_no_drive(team: Path, paths: JournalPaths,
+                                     server: SlackServer,
+                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    """The drive runs, frees its slot and exits as ``claude`` did while the
+    first post is still waiting for an answer."""
+    _task(paths, TASK)
+    server.answer.clear()
+    monkeypatch.setattr(df, "JOIN_S", 0.1)
+    held = []
+    real = df.Feed.finish
+
+    def finish(feed):
+        held.append(len(ds.peek().held))
+        real(feed)
+
+    monkeypatch.setattr(df.Feed, "finish", finish)
+    began = time.monotonic()
+    assert dt.run_drive(team, _claude("x", 3), env=CLEAN) == 3
+    assert time.monotonic() - began < 8
+    assert held == [0] and _record(paths)["ts"] is None
+
+
+def test_a_post_gives_up_in_time(team: Path, server: SlackServer,
+                                 monkeypatch: pytest.MonkeyPatch) -> None:
+    """Through the real ``urlopen``, whose read can time out in a way
+    ``notify`` does not expect."""
+    server.answer.clear()
+    monkeypatch.setattr(df, "POST_TIMEOUT_S", 0.1)
+    began = time.monotonic()
+    assert df._post(df._notifier(team), "x") is None
+    assert time.monotonic() - began < 20
+
+
+@pytest.mark.parametrize("env", [
+    {}, {"TIGERHARNESS_DRIVE_UNIT": "claude-drive-shohoku.service"},
+    {"TIGERHARNESS_DRIVE_UNIT": "claude-drive-other@x.service"},
+])
+def test_only_a_drives_own_unit_has_a_feed(team: Path, paths: JournalPaths,
+                                           server: SlackServer, env: dict,
+                                           capfd: pytest.CaptureFixture[str]) -> None:
+    """Not a run by hand, a unit from before parallel drives, or another
+    team's drive: ``claude`` gets the caller's standard output itself."""
+    assert dt.run_drive(team, ["/bin/sh", "-c", "echo hi"], env=env) == 0
+    assert capfd.readouterr().out == "hi\n"
+    assert server.posts == [] and not (paths.root / ".drive-feed").exists()
+
+
+def test_claudes_errors_go_straight_to_the_log(
+    team: Path, paths: JournalPaths, slack: Slack,
+    capfd: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only standard output waits for the end of the drive."""
+    _task(paths, TASK)
+    real, seen = df.Feed.finish, []
+
+    def finish(feed):
+        seen.append(capfd.readouterr())
+        real(feed)
+
+    monkeypatch.setattr(df.Feed, "finish", finish)
+    assert dt.run_drive(team, ["/bin/sh", "-c", "echo out; echo err >&2"],
+                        env=CLEAN) == 0
+    assert [(s.out, s.err) for s in seen] == [("", "err\n")]
+    assert capfd.readouterr().out == "out\n"
+
+
+def test_a_team_with_no_log_channel_keeps_no_record(
+    team: Path, paths: JournalPaths,
+) -> None:
+    _task(paths, TASK)
+    assert dt.run_drive(team, ["/bin/sh", "-c", "exit 0"], env=CLEAN) == 0
+    assert dt.report(team, env=CLEAN).ok
+    assert not (paths.root / ".drive-feed").exists()
+
+
+def test_no_claude_no_posts(team: Path, paths: JournalPaths,
+                            slack: Slack) -> None:
+    assert dt.run_drive(team, ["/no/such/claude"], env=CLEAN) == dt.NOT_FOUND_EXIT
+    leases = [ds.take(team, f"u{i}") for i in range(ds.read_limit()[0])]
+    assert dt.run_drive(team, ["/no/such/claude"], env=CLEAN) == dt.NO_SLOT_EXIT
+    for lease in leases:
+        lease.release()
+    assert slack.posts == [] and not (paths.root / ".drive-feed").exists()
+
+
+_WRAPPER = """
+import sys
+from pathlib import Path
+from tigerharness import drive_feed, drive_slots, drive_timer
+class Slack:
+    def post_text(self, text, **kw):
+        return "ts1"
+drive_feed._notifier = lambda team_dir: Slack()
+drive_slots._home = lambda: Path(sys.argv[1])
+sys.exit(drive_timer.run_drive(Path(sys.argv[2]), sys.argv[3:],
+                               env={"TIGERHARNESS_DRIVE_UNIT": %r}))
+""" % UNIT
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux signals")
+def test_the_feeds_thread_takes_no_signal(team: Path, paths: JournalPaths,
+                                          sandbox_drive_slots: Path) -> None:
+    """Every signal still reaches the wrapper's own wait while the feed's
+    thread runs: the thread has all of them blocked, and a stop signal
+    from someone else is passed on to ``claude``."""
+    wrapper = subprocess.Popen([sys.executable, "-c", _WRAPPER,
+                                str(sandbox_drive_slots), str(team),
+                                sys.executable, "-c",
+                                "import time; time.sleep(60)"])
+    try:
+        record = paths.root / ".drive-feed" / f"{TASK}.json"
+        _until(lambda: record.exists() and _record(paths)["ts"])
+        # (The main thread's mask reads as open: Linux opens it for the
+        # length of its sigwaitinfo.)
+        [thread] = [t for t in Path(f"/proc/{wrapper.pid}/task").iterdir()
+                    if t.name != str(wrapper.pid)]
+        [mask] = [line.split()[1] for line in
+                  (thread / "status").read_text().splitlines()
+                  if line.startswith("SigBlk:")]
+        for signo in dt._WAKE:
+            assert int(mask, 16) & 1 << (signo - 1), signo
+        subprocess.run([sys.executable, "-c",
+                        f"import os; os.kill({wrapper.pid}, 15)"], check=True)
+        assert wrapper.wait(timeout=30) == -signal.SIGTERM
+    finally:
+        wrapper.kill()
+        wrapper.wait()
+
+
+def test_report_posts_whatever_the_result(team: Path, paths: JournalPaths,
+                                          slack: Slack) -> None:
+    """A check that failed still looks at the board, after the Operator's
+    note, which a slow feed must not keep from going out; a run by hand
+    posts nothing."""
+    _task(paths, TASK)
+    board = paths.root / ".drive-feed" / ".board.json"
+    order: list[object] = []
+
+    class Operator:
+        def dm_text(self, text: str) -> bool:
+            order.extend(["dm", board.exists()])
+            return True
+
+    dt.report(team, env={}, notifier=Operator)
+    assert not board.exists()
+    failed = {"SERVICE_RESULT": "exit-code", "EXIT_CODE": "exited",
+              "EXIT_STATUS": "1"}
+    dt.report(team, env=failed, notifier=Operator)
+    assert order == ["dm", False]
+    assert json.loads(board.read_text()) == {"work": True}
+
+
+def test_report_result_does_not_depend_on_the_feed(
+    team: Path, paths: JournalPaths, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def broken(team_dir):
+        raise OSError("boom")
+
+    monkeypatch.setattr(df, "_notifier", broken)
+    result = dt.report(team, env=CLEAN)
+    assert result.ok and result.messages == ["drive ended: success"]
+    assert "boom" in caplog.text
+
+
+def test_status_says_whether_the_feed_is_on(team: Path, paths: JournalPaths,
+                                            server: SlackServer) -> None:
+    from tests.test_drive_timer_parallel import Systemd, _units
+    from tigerharness import remote_control as rc
+
+    service = _units(team)
+    lines = dt.status(team, unit_dir=rc.default_unit_dir(),
+                      runner=Systemd()).messages
+    assert "status feed:  on, in the Slack channel SLACK_NOTIFY_CHANNEL names" in lines
+    (team / "configs" / ".env").unlink()
+    lines = dt.status(team, unit_dir=rc.default_unit_dir(),
+                      runner=Systemd()).messages
+    assert any(line.startswith("status feed:  off:") for line in lines)
+    service.write_text(f"WorkingDirectory={team}\nExecStart=/bin/claude -p x\n")
+    lines = dt.status(team, unit_dir=rc.default_unit_dir(),
+                      runner=Systemd()).messages
+    assert not any(line.startswith("status feed:") for line in lines)
+    assert server.posts == []

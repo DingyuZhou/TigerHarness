@@ -44,6 +44,8 @@ most once a day per kind of failure. Without the wrapper systemd would treat
 any exit from 1 to 254 as a skip, and a broken tigerharness would skip every
 run in silence. Success is silent: the skill itself notifies on done,
 blocked or needs input. Each drive runs the same report when it stops.
+For a team with a Slack log channel, ``run`` and ``report`` also post
+the status feed (:mod:`tigerharness.drive_feed`) there.
 
 A machine-wide limit caps how many drives run at once across every team
 of this user (:mod:`tigerharness.drive_slots`). ``journal due`` also skips
@@ -1252,9 +1254,10 @@ def status(
     team_dir: Path, *, unit_dir: Path | None = None, runner: Runner | None = None,
 ) -> Result:
     """The timer's next run, the watcher's state, the last check's result,
-    the team's setting and its drives, the drive slots, the last failure
-    note, and the Slack notifier's health. Warns when the team folder the
-    units run in is gone."""
+    the team's setting and its drives, the drive slots, whether the status
+    feed is on, the last failure note, and the Slack notifier's health.
+    Warns when the team folder the units run in is gone."""
+    from . import drive_feed
     from .slack_bridge.notify_health import status_lines
 
     team_dir = team_dir.resolve()
@@ -1317,6 +1320,8 @@ def status(
         lines += _drive_lines(team_dir, runner)
     lines += _parallel_lines(team_dir)
     lines += _slot_lines(team_dir, service)
+    if not legacy:  # an old unit's drive names no task to post about
+        lines.append(f"status feed:  {drive_feed.status_text(team_dir)}")
     sent = _read_state(team_dir)
     if sent:
         key, at = max(sent.items(), key=lambda kv: kv[1])
@@ -1553,7 +1558,28 @@ def report(
     notifier: Callable[[], object] | None = None,
     probe: Runner | None = None,
 ) -> Result:
-    """``ExecStopPost=``: tell the Operator when a drive did not end cleanly.
+    """``ExecStopPost=``, after every check and every drive: tell the
+    Operator when it did not end cleanly (:func:`_report_failure`), then
+    the team's log channel how the drive ended and whether the board went
+    empty (:func:`tigerharness.drive_feed.unit_ended`). The feed never
+    changes the result."""
+    from . import drive_feed
+
+    env = os.environ if env is None else env
+    now = time.time() if now is None else now
+    team_dir = team_dir.resolve()
+    result = _report_failure(team_dir, env, now, notifier, probe)
+    if env.get(RESULT_ENV):
+        unit = env.get(INSIDE_ENV, "")
+        drive_feed.unit_ended(team_dir, drive_task(team_dir, unit), env, now)
+    return result
+
+
+def _report_failure(
+    team_dir: Path, env: Mapping[str, str], now: float,
+    notifier: Callable[[], object] | None, probe: Runner | None,
+) -> Result:
+    """:func:`report`'s note to the Operator.
 
     Reads ``SERVICE_RESULT``, ``EXIT_CODE`` and ``EXIT_STATUS``, which
     systemd sets for this command. A finished drive or a quiet skip says
@@ -1566,9 +1592,6 @@ def report(
     """
     from .billing import billing_check
 
-    env = os.environ if env is None else env
-    now = time.time() if now is None else now
-    team_dir = team_dir.resolve()
     result = Result(ok=True)
     kind = env.get(RESULT_ENV, "")
     if not kind:
@@ -1832,8 +1855,12 @@ def run_drive(
     kills ``claude`` when it does (:func:`_child_setup`). Stop signals are
     blocked and read with their sender (:func:`_wait`). ``claude`` exiting
     with one of :data:`RESERVED_EXITS` is reported as 1.
+
+    In a drive's unit of a team with a log channel, the status feed
+    (:mod:`tigerharness.drive_feed`) posts from a thread of its own while
+    ``claude`` runs, and ``claude``'s output reaches the log when it ends.
     """
-    from . import drive_slots
+    from . import drive_feed, drive_slots
 
     env = os.environ if env is None else env
     team_dir = team_dir.resolve()
@@ -1853,6 +1880,7 @@ def run_drive(
               f"`tigerharness drive-timer limit` shows them.", file=sys.stderr)
         return NO_SLOT_EXIT
     prctl = _load_prctl()
+    feed = drive_feed.open_feed(team_dir, drive_task(team_dir, unit), env)
     with lease:
         # SIGCHLD ignored by whoever started this process would have the
         # kernel reap the child unseen: no wake-up, and its exit code lost.
@@ -1862,8 +1890,9 @@ def run_drive(
         mask = signal.pthread_sigmask(signal.SIG_BLOCK, _WAKE)
         try:
             try:
-                child = popen(argv, close_fds=True, preexec_fn=_child_setup(
-                    os.getpid(), mask, prctl))
+                child = popen(
+                    argv, close_fds=True, stdout=feed.out if feed else None,
+                    preexec_fn=_child_setup(os.getpid(), mask, prctl))
             except FileNotFoundError as exc:
                 print(f"drive-timer run: cannot start {argv[0]}: {exc}",
                       file=sys.stderr)
@@ -1872,6 +1901,10 @@ def run_drive(
                 print(f"drive-timer run: cannot start {argv[0]}: {exc}",
                       file=sys.stderr)
                 return NOT_RUNNABLE_EXIT
+            # After the fork, and with the stop signals still blocked, so
+            # the feed's thread never takes one that is for _wait.
+            if feed:
+                feed.start()
             code = _wait(child, os.getppid())
         finally:
             # Drop what arrived after the child ended, then unblock.
@@ -1879,6 +1912,8 @@ def run_drive(
                 pass
             signal.pthread_sigmask(signal.SIG_SETMASK, mask)
             signal.signal(signal.SIGCHLD, chld)
+    if feed:  # the slot is free by now: a slow Slack holds up nothing
+        feed.finish()
     if code in RESERVED_EXITS:
         print(f"drive-timer run: {argv[0]} exited {code}, which is one of "
               f"this wrapper's own codes; reported as 1.", file=sys.stderr)

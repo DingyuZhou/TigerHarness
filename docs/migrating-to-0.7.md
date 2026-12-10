@@ -122,11 +122,12 @@ systemd would restart it in a loop.
    set, beats both.
 3. Delete the root's `slack-bridge.yaml` (the lane index) and
    `multi-bridge.env`.
-4. Remove `SLACK_APP_TOKEN`, `SLACK_NOTIFY_CHANNEL` and `TIGER_MEMORY_CLI`
-   from each team's `configs/.env`. In the Slack app, revoke the app-level
-   token and turn Socket Mode off. Keep the bot token: notify posts with
-   it, and needs only the `chat:write`, `im:write` and `files:write`
-   scopes.
+4. Remove `SLACK_APP_TOKEN` and `TIGER_MEMORY_CLI` from each team's
+   `configs/.env`. In the Slack app, revoke the app-level token and turn
+   Socket Mode off. Keep the bot token: notify posts with it, and needs
+   only the `chat:write`, `im:write` and `files:write` scopes. Keep
+   `SLACK_NOTIFY_CHANNEL` too: the drive timer posts its [status
+   feed](drive-timer.md#the-status-feed) there.
 
 ### 3. Stop everything that runs tiger-memory
 
