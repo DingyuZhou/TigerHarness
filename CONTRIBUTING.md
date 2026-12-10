@@ -19,6 +19,10 @@ uv run pytest --cov=tigerharness --cov-report=term-missing
 
 # Single module
 uv run pytest tests/journal/test_worklog.py -v
+
+# The random walks over the journal's task states, for longer: seeds 0
+# to 999 (the suite walks the first 20)
+JOURNAL_FUZZ=0-999 uv run pytest -q tests/journal/test_state_fuzz.py
 ```
 
 Coverage threshold: **100%** line + branch (enforced in `pyproject.toml`'s `[tool.coverage.report] fail_under = 100`). Current: **100.00%**.
