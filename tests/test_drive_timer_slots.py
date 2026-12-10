@@ -291,6 +291,32 @@ def test_wait_passes_a_stop_signal_on_even_when_stderr_is_gone(
     assert child.signals == [signal.SIGTERM]
 
 
+def test_wait_passes_the_signal_on_before_it_writes_the_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A write to stderr can block (a full pipe, a stalled journald): the
+    signal goes to claude first, and only then is it said."""
+    from types import SimpleNamespace as Info
+    order: list[str] = []
+
+    class Child(FakeChild):
+        def send_signal(self, signo: int) -> None:
+            order.append("signal")
+            super().send_signal(signo)
+
+    class Err(io.StringIO):
+        def write(self, s: str) -> int:
+            order.append("write")
+            return super().write(s)
+
+    monkeypatch.setattr(sys, "stderr", Err())
+    child = Child(7, running=2)
+    infos = iter([Info(si_signo=signal.SIGTERM, si_pid=4242),
+                  Info(si_signo=signal.SIGCHLD, si_pid=4343)])
+    assert dt._wait(child, parent=100, sigwait=lambda sigs: next(infos)) == 7
+    assert order and order[0] == "signal"
+
+
 def test_child_setup(monkeypatch: pytest.MonkeyPatch) -> None:
     """The child's setup, run here with fakes for what would change this
     process: the mask it restores, the parent-death signal, and the check
