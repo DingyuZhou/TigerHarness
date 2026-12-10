@@ -377,7 +377,7 @@ class Pause:
     def idle(self) -> bool:
         """Whether nothing here is left for a check to take back or tell."""
         return not (self.paused or self.told is not None
-                    or self.unread or self.unread_told)
+                    or bool(self.unread) != self.unread_told)
 
 
 def _load_pause(paths: "JournalPaths") -> Pause:
@@ -451,8 +451,11 @@ def after_check(team_dir: Path, now: float) -> None:
     elif before.paused or before.told is not None:
         pause = replace(before, paused=False, why=_standing(reading, now),
                         until=min(before.until, now))
-    # Once the team was told, only a good reading ends that.
-    unread = reading.unreadable() or before.unread_told
+    # A pause the team knows of ends with the reason, so also when that is
+    # only that no reading counts any more. Once the team was told that the
+    # plan cannot be read, only a good reading ends that.
+    unread = (reading.unreadable() or before.unread_told
+              or before.told is not None and not reading.current(now))
     pause = replace(pause, unread=reading.error if unread else "")
     if pause != before:
         _save_pause(paths, pause)
@@ -475,31 +478,29 @@ def tell(paths: "JournalPaths", team: str, post: Callable[[str], bool]) -> None:
     """Tell the team that work pauses, and then that it goes on: once each,
     and again when a pause comes to last longer than it was told (the
     weekly limit is used up too, say). The same for a plan that cannot be
-    read, and then can; during a pause, which still stands, that waits.
-    One line at most, for what matters most: the line about a pause says
-    how far the plan is used, so it can be read again, and the one about a
-    plan that cannot be read says that work goes on. *post* says whether a
-    message went out; one that did not is tried again at the next check."""
+    read, and then can. One line at most: one about a pause also says
+    whether the plan can be read, and a pause that still stands comes
+    first. *post* says whether a message went out; one that did not is
+    tried again at the next check."""
     pause = _load_pause(paths)
-    still_unread = pause.unread_told and bool(pause.unread)
+    cannot = (f"how far the Claude plan is used cannot be read, so drives do "
+              f"not pause when it is nearly used up. The reason: {pause.unread}")
     if pause.paused:
         if pause.told is not None and pause.ends <= pause.told + SAME_S:
             return
         text = (f"{team} pauses its work: {pause.why}. No new drive starts, "
                 f"and a running one stops after the step it is on. Work goes "
                 f"on by itself once the plan is below that.")
-        told = replace(pause, told=pause.ends, unread_told=still_unread)
-    elif pause.unread and not pause.unread_told:
-        text = (f"{team} cannot read how far the Claude plan is used. Work "
-                f"goes on, but nothing will pause it when the plan is nearly "
-                f"used up, until this is fixed. The reason: {pause.unread}.")
-        told = replace(pause, told=None, unread_told=True)
+        told = replace(pause, told=pause.ends)
     elif pause.told is not None:
-        text = f"{team}'s work goes on: {pause.why}."
-        told = replace(pause, told=None, unread_told=still_unread)
+        text = f"{team}'s work goes on: {cannot if pause.unread else pause.why}."
+        told = replace(pause, told=None, unread_told=bool(pause.unread))
+    elif pause.unread and not pause.unread_told:
+        text = f"{team}: {cannot}."
+        told = replace(pause, unread_told=True)
     elif pause.unread_told and not pause.unread:
-        text = (f"{team} can read again how far the Claude plan is used, and "
-                f"pauses its work when it is nearly used up.")
+        text = (f"{team}: how far the Claude plan is used can be read again, "
+                f"so drives pause when it is nearly used up.")
         told = replace(pause, unread_told=False)
     else:
         return

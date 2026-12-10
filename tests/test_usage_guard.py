@@ -742,9 +742,10 @@ class TestThePause:
         _report(team, NOW)
         plan.fail()
         _report(team, NOW + 3600)
-        assert slack.texts[1] == ("Shohoku's work goes on: the Claude plan's "
-                                  "usage cannot be read: claude could not run "
-                                  "(gone).")
+        assert slack.texts[1] == (
+            "Shohoku's work goes on: how far the Claude plan is used cannot be "
+            "read, so drives do not pause when it is nearly used up. The "
+            "reason: claude could not run (gone).")
 
     def test_it_goes_on_at_the_reset_itself(
         self, team, paths, plan, slack,
@@ -794,11 +795,11 @@ class TestThePause:
 # ---------------------------------------------------------------- unreadable
 
 
-CANNOT = ("Shohoku cannot read how far the Claude plan is used. Work goes on, "
-          "but nothing will pause it when the plan is nearly used up, until "
-          "this is fixed. The reason: claude could not run (gone).")
-CAN = ("Shohoku can read again how far the Claude plan is used, and pauses its "
-       "work when it is nearly used up.")
+WHY = ("how far the Claude plan is used cannot be read, so drives do not pause "
+       "when it is nearly used up. The reason: claude could not run (gone).")
+CANNOT = f"Shohoku: {WHY}"
+CAN = ("Shohoku: how far the Claude plan is used can be read again, so drives "
+       "pause when it is nearly used up.")
 
 
 class TestAPlanThatCannotBeRead:
@@ -896,16 +897,34 @@ class TestAPlanThatCannotBeRead:
             self._checks(team, minute)
         assert slack.texts == [] and not (paths.root / ug.PAUSE_FILE).exists()
 
-    def test_it_ends_though_no_work_is_left(
+    def test_an_idle_team_that_was_told_asks_no_more(
         self, team, paths, plan, slack,
     ) -> None:
+        """(attack 1) Or an empty board would run a ``claude`` at every
+        check, for good if an update took the request away."""
         plan.fail()
         with drive_slots.take(team, UNIT):
             self._checks(team, 0, 10, 20, 30)
-        plan()
         self._checks(team, 40, 50, 60)
-        assert slack.texts == [CANNOT, CAN, "Shohoku's board is empty."]
-        assert len(plan.fake.calls) == 5  # then nothing is left to ask for
+        assert len(plan.fake.calls) == 4
+        plan()
+        self._checks(team, 70)
+        assert slack.texts == [CANNOT, "Shohoku's board is empty."]
+        _seed(paths, "t1")
+        self._checks(team, 80, 90)
+        assert slack.texts[2:] == [CAN]
+
+    def test_it_does_not_say_that_work_goes_on(
+        self, team, paths, plan, slack, work, monkeypatch,
+    ) -> None:
+        """(attack 1) With no login, the gate starts no drive either."""
+        out = subprocess.CompletedProcess([], 1, '{"loggedIn": false}', "")
+        monkeypatch.setattr(billing, "_run_auth_status", lambda *a: out)
+        plan.fake.out = _answer(subtype="success", response={"rate_limits": None})
+        self._checks(team, 0, 10, 20, 30)
+        assert due.check(paths, team, now=NOW + 1800).code == due.DUE_REFUSED
+        [text] = slack.texts
+        assert "no plan limits" in text and "goes on" not in text
 
     def test_a_line_slack_did_not_take_is_tried_again(
         self, team, plan, slack, work,
@@ -944,15 +963,17 @@ class TestAPlanThatCannotBeRead:
         plan.fail()
         with drive_slots.take(team, UNIT):
             self._checks(team, 0, 10, 20, 30)
+            plan()
+            slack.down = True
+            self._checks(team, 40)
         if not idle:
             _seed(paths, "t1")
-        plan()
-        slack.down = True
-        self._checks(team, 40)
         slack.down = False
         plan.fail()
         self._checks(team, 50, 60)
         assert CAN not in slack.texts
+        if idle:
+            _seed(paths, "t1")
         plan()
         self._checks(team, 70)
         assert slack.texts[0] == CANNOT and slack.texts.count(CAN) == 1
@@ -968,7 +989,62 @@ class TestAPlanThatCannotBeRead:
         self._checks(team, 10, 20, 30, 40, 50)
         assert len(slack.texts) == 1 and "pauses its work" in slack.texts[0]
         self._checks(team, 60, 70, 80)
-        assert slack.texts[1:] == [CANNOT] and _over(paths)
+        assert slack.texts[1:] == [f"Shohoku's work goes on: {WHY}"]
+        assert _over(paths)
+        plan()
+        self._checks(team, 90, 100)
+        assert slack.texts[2:] == [CAN]
+
+    def test_a_pause_that_ends_unread_is_told_once(
+        self, team, paths, plan, slack, work,
+    ) -> None:
+        """(attack 1) Its limit resets before the plan counts as
+        unreadable: "goes on" says why, which is news enough."""
+        plan(91, resets_at=NOW + 900)
+        self._checks(team, 0)
+        plan.fail()
+        self._checks(team, 10, 20, 30, 40, 50, 60)
+        assert slack.texts[1:] == [f"Shohoku's work goes on: {WHY}"]
+        plan()
+        self._checks(team, 70, 80)
+        assert slack.texts[2:] == [CAN]
+
+    def test_a_pause_that_ends_on_an_old_reading(
+        self, team, paths, plan, slack, work,
+    ) -> None:
+        """The 5-hour limit resets; the weekly one's old reading still
+        counts, but the plan cannot be read now, and that is the news."""
+        plan.fake.out = _rate(
+            five_hour={"utilization": 91, "resets_at": _iso(NOW + 2700)},
+            seven_day={"utilization": 20, "resets_at": _iso(NOW + 99_999)})
+        self._checks(team, 0)
+        plan.fail()
+        self._checks(team, 10, 20, 30, 40, 50, 60, 70)
+        assert slack.texts[1:] == [f"Shohoku's work goes on: {WHY}"]
+
+    def test_a_pause_that_ends_in_a_short_failure(
+        self, team, paths, plan, slack, work,
+    ) -> None:
+        """The last good reading still counts: nothing to worry anyone."""
+        plan.fake.out = _rate(
+            five_hour={"utilization": 91, "resets_at": _iso(NOW + 900)},
+            seven_day={"utilization": 20, "resets_at": _iso(NOW + 99_999)})
+        self._checks(team, 0)
+        plan.fail()
+        self._checks(team, 20)
+        assert slack.texts[1:] == ["Shohoku's work goes on: the Claude plan is "
+                                   "at 20% of its weekly limit."]
+
+    def test_a_pause_never_told_leaves_a_short_failure_untold(
+        self, team, paths, plan, slack, work,
+    ) -> None:
+        plan(91, resets_at=NOW + 900)
+        slack.down = True
+        self._checks(team, 0)
+        slack.down = False
+        plan.fail()
+        self._checks(team, 20)
+        assert slack.texts == []
 
     def test_a_pause_told_late_says_nothing_of_it(
         self, team, paths, plan, slack, work,
@@ -981,7 +1057,7 @@ class TestAPlanThatCannotBeRead:
         slack.down = False
         self._checks(team, 50, 60, 70)
         assert "pauses its work" in slack.texts[0]
-        assert slack.texts[1:] == [CANNOT]
+        assert slack.texts[1:] == [f"Shohoku's work goes on: {WHY}"]
 
     def test_a_pause_tells_that_it_can_be_read(
         self, team, paths, plan, slack, work,
@@ -994,10 +1070,11 @@ class TestAPlanThatCannotBeRead:
         plan.fail()
         self._checks(team, 50, 60, 70, 80, 90, 100, 110)
         assert "pauses its work" in slack.texts[1]
-        assert [slack.texts[0], *slack.texts[2:]] == [CANNOT, CANNOT]
+        assert [slack.texts[0], *slack.texts[2:]] == [
+            CANNOT, f"Shohoku's work goes on: {WHY}"]
 
     @pytest.mark.parametrize("percent, says", [
-        (91, "pauses its work"), (5, "can read again")])
+        (91, "pauses its work"), (5, "can be read again")])
     def test_one_line_says_how_the_plan_stands(
         self, team, plan, slack, work, percent, says,
     ) -> None:
@@ -1027,7 +1104,7 @@ class TestAPlanThatCannotBeRead:
             plan()
         self._checks(team, 60, 70)
         assert slack.texts[0] == CANNOT and "pauses" in slack.texts[1]
-        assert "work goes on: the Claude plan" in slack.texts[2]
+        assert "work goes on: " in slack.texts[2]
         plan()
         self._checks(team, 80, 90)
         assert slack.texts[3:] == ([] if reads else [CAN])

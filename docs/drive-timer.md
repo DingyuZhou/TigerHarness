@@ -484,20 +484,19 @@ that, drives start. `drive-timer status` shows the last reading, or why
 there is none.
 
 **When the plan cannot be read for half an hour**, and at least three tries
-in a row, the team gets one line, where it gets those about a pause: work
-goes on, nothing will pause it at the line, and why. It gets one more when
-the plan can be read again. A team with nothing to do says nothing, and
-while a pause still stands the line waits for its end. To try by hand, run
-`tigerharness drive-timer usage`.
+in a row, the team gets one line, where it gets those about a pause: drives
+do not pause at the line, and why. It gets one more when the plan can be
+read again. A pause that ends because no reading counts any more says so
+at once. A team with nothing to do says nothing.
 
 **One model's own limit is left out.** Claude Code can also tell of a
 weekly limit for a single model (`weekly_scoped`; on the plan this was
 written on, Fable's, at half the weekly limit). It stops only sessions on
-that model, the answer gives its display name and no model id to compare
-with, and drives on any other model are right to go on. So if your drives
-run on such a model (`drive-timer install --model`, or your Claude Code
-default), the guard does not see that limit coming: expect their
-sessions to fail past it, which you are told of like any failed drive.
+that model, and the guard does not know which model drives run on, so it
+would hold back drives that have room. If yours do run on such a model
+(`drive-timer install --model`, or your Claude Code default), expect their
+sessions to fail past its limit, which you are told of like any failed
+drive.
 
 **A pause cannot get stuck.** The pause file holds for three hours, or
 until the limit resets if that is sooner, and each check renews it: if the
@@ -577,7 +576,7 @@ a session hangs. Each drive gets one thread:
 | Every 10 minutes while it runs | A reply: the newest entry of the task's `progress.md`, or that nothing new was logged since the last update |
 | The drive ends | A reply: what became of the task (done, blocked, paused and how to resume it, waiting for an answer, not finished), why if the drive was stopped or failed, how long it ran, and the session's closing summary, cut to about 600 characters |
 | Work pauses at the [usage line](#the-usage-line), or goes on | One line in the channel for each: how far the Claude plan is used and, for a pause, when that resets |
-| The plan's usage [cannot be read](#the-usage-line) for half an hour, or can again | One line in the channel for each: that nothing pauses work at the line and why, or that it does again |
+| The plan's usage [cannot be read](#the-usage-line) for half an hour, or can again | One line in the channel for each: that drives do not pause at the line and why, or that they do again |
 | The board goes empty | One line in the channel: no task is left that a drive could start, and none runs. It counts what is left for a person (blocked, paused, waiting for an answer) |
 
 An empty, idle board posts nothing. The Operator's DMs (each task's
