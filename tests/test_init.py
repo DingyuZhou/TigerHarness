@@ -14,6 +14,7 @@ import pytest
 from tigerharness.init import (
     BOARD_WATCH_HOOK_ENTRY,
     HARD_LIMITS_HOOK_ENTRY,
+    STOP_CHECK_HOOK_ENTRY,
     _GITIGNORE,
     _GITIGNORE_APPEND_HEADER,
     _gitignore_groups,
@@ -370,6 +371,7 @@ class TestScaffoldClaudeDir:
         text = settings.read_text()
         assert json.loads(text) == {
             "hooks": {"PreToolUse": [HARD_LIMITS_HOOK_ENTRY],
+                      "PostToolUse": [STOP_CHECK_HOOK_ENTRY],
                       "SessionStart": [BOARD_WATCH_HOOK_ENTRY]}}
         # Nothing machine-specific (T6 portability): the same checked-in
         # settings file must work on every machine.
@@ -523,7 +525,7 @@ class TestScaffoldClaudeDir:
         assert path is not None
         text = path.read_text()
         assert "# project:" in text and "set me" in text
-        assert "could not auto-detect" in capsys.readouterr().err
+        assert "no project yet" in capsys.readouterr().err
 
     def test_repos_yaml_never_clobbers_existing(self, tmp_path: Path):
         team = tmp_path / "myteam"
@@ -553,7 +555,7 @@ class TestScaffoldClaudeDir:
 
     def test_no_bundled_skills_dir_is_fine(self, tmp_path: Path):
         """When _bundled_skills doesn't exist, only settings.json and the
-        two hooks are created."""
+        three hooks are created."""
         team = tmp_path / "myteam"
         team.mkdir()
         import tigerharness.init as init_mod
@@ -569,6 +571,7 @@ class TestScaffoldClaudeDir:
                 team / ".claude" / "settings.json",
                 team / ".claude" / "hooks" / "hard-limits.py",
                 team / ".claude" / "hooks" / "board-watch.py",
+                team / ".claude" / "hooks" / "stop-check.py",
             ]
         finally:
             backup.rename(real_skills)
@@ -1218,6 +1221,16 @@ class TestCommandPrefix:
         monkeypatch.setattr(init_mod.shutil, "which", lambda name: None)
         assert _command_prefix() == "uv run "
 
+    def test_under_uv_run_returns_uv_run(self, monkeypatch: pytest.MonkeyPatch):
+        """`uv run` puts `.venv/bin` on this process's PATH, not on the
+        shell the user pastes the hint into."""
+        from tigerharness import init as init_mod
+        monkeypatch.setattr(
+            init_mod.shutil, "which",
+            lambda name: "/teams/.venv/bin/tigerharness")
+        monkeypatch.setenv("UV_RUN_RECURSION_DEPTH", "1")
+        assert _command_prefix() == "uv run "
+
 
 # ---------------------------------------------------------------------------
 # CLI main()
@@ -1798,7 +1811,7 @@ class TestRefreshSkills:
     ):
         """A team dir with no .claude/settings.json (only skills) refreshes
         without crashing: it gets a settings.json holding only the board
-        watch's entry, and a note for the guard's."""
+        watch's and the stop check's entries, and a note for the guard's."""
         rc = main([
             "--dir", str(tmp_path),
             "--persona", "chief", "--team", "tigers", "--yes",
@@ -1814,7 +1827,8 @@ class TestRefreshSkills:
         assert "does not run the hard-limits guard yet" in out
         assert "Nothing to do" not in out
         assert json.loads(settings.read_text()) == {
-            "hooks": {"SessionStart": [BOARD_WATCH_HOOK_ENTRY]}}
+            "hooks": {"SessionStart": [BOARD_WATCH_HOOK_ENTRY],
+                      "PostToolUse": [STOP_CHECK_HOOK_ENTRY]}}
 
     def test_explicit_team_flag(
         self, tmp_path: Path, capsys: pytest.CaptureFixture,
@@ -2147,6 +2161,15 @@ class TestBundledDriveJournalSkill:
         assert "pass|fail|n/a" in text
         assert "land-compile" not in text
         assert "graph walk" not in text.lower()
+
+    def test_helpers_run_in_the_foreground(self):
+        """A drive that ended its turn to wait for a helper ended its
+        session, which killed the helper and left the task claimed."""
+        text = " ".join(
+            self._bundled("drive-journal").read_text(encoding="utf-8").split())
+        assert ("Run helper sessions (and `tigerharness ask`) in the "
+                "foreground, and") in text
+        assert "never end your turn to wait for one" in text
 
     def test_retired_workflow_tasks_never_picked(self):
         """The pick order must say retired (old kind=workflow) tasks never
@@ -2868,7 +2891,7 @@ class TestRefreshAgentsMd:
         result = refresh_agents_md(team)
         assert path.read_text(encoding="utf-8") == _AGENTS_MD.format(
             team="Shohoku")
-        assert len(result.replaced) == 8
+        assert len(result.replaced) == 9
         assert result.stale == []
 
     def test_every_passage_lands_in_the_current_template(self):
@@ -2908,7 +2931,7 @@ class TestRefreshAgentsMd:
         path = self._write(team, text)
         result = refresh_agents_md(team)
         assert result.stale == ["the Slack-drives knob (removed in ADR 0014)"]
-        assert len(result.replaced) == 7
+        assert len(result.replaced) == 8
         after = path.read_text(encoding="utf-8")
         assert "Slack-spawned sessions may drive here" in after
         assert "drive lane" not in after
@@ -2936,7 +2959,7 @@ class TestRefreshAgentsMd:
         result = refresh_agents_md(team)
         after = path.read_text(encoding="utf-8")
         assert result.stale == ["the Slack-drives knob (removed in ADR 0014)"]
-        assert len(result.replaced) == 7
+        assert len(result.replaced) == 8
         for gone in ("Legacy persona", "briefing", "prompt.md",
                      "tiger-memory", "launch-time", "trial", "default_model"):
             assert gone not in after, gone
@@ -3100,7 +3123,7 @@ class TestRefreshJournalContract:
         out = self._refresh(tmp_path, capsys)
         assert (team / "AGENTS.md").read_text(encoding="utf-8") == (
             _AGENTS_MD.format(team="tigers"))
-        assert "Updated 8 unedited passage(s) of tigers/AGENTS.md" in out
+        assert "Updated 9 unedited passage(s) of tigers/AGENTS.md" in out
         assert "  the drive-lane rules (removed in ADR 0014)" in out
 
     def test_reworded_agents_md_passage_is_named(
@@ -3170,8 +3193,9 @@ class TestRefreshLeftovers:
         assert "note: configs/workflow.yaml is left over" in out
         assert "note: workflow/ holds 2 playbook(s)" in out
         assert "note: journal/deferred/ holds 1 entry;" in out
-        assert (f"note: journal/.autodrive.json names pid {live.pid}, which "
-                f"is still running") in out
+        assert (f"note: journal/.autodrive.json names pid {live.pid}, "
+                f"and a process with that number is running") in out
+        assert f"`ps -p {live.pid} -o args`" in out
         assert env.read_bytes() == before
         assert (deferred / "20261201-ask").is_dir()
 

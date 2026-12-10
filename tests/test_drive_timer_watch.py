@@ -10,7 +10,8 @@ These tests put the same watch on a real journal and run the real journal
 commands, so they show without systemd which commands start the service
 and what the gate says when they do:
 
-- a new task and an answered question fire, and the gate runs a drive.
+- a new task, an answered question and a resumed task fire, and the gate
+  runs a drive.
   ``journal new`` fires once, when the complete task is renamed in;
 - every write a drive makes either fires nothing (claim, step-done, a
   release that keeps the task in active/) or fires when nothing is due (a
@@ -199,6 +200,17 @@ def test_a_drive_that_stops_short_starts_nothing(
                     *(a.replace("{note}", note) for a in args))
     assert events == ([("moved_from", task_id)] if fired else [])
     assert _j(team, "due") == DUE_NO
+
+
+def test_a_resumed_task_fires_and_a_stopped_one_does_not(
+    team: Path, watch: Watch, tmp_path: Path,
+) -> None:
+    task_id = _new(team, tmp_path, "pause")
+    assert _fires(watch, team, "stop", task_id) == []
+    assert _j(team, "due") == DUE_NO
+    # Nothing in active/ is renamed, so `resume` touches the folder itself.
+    assert _fires(watch, team, "resume", task_id) == [("attrib", "")]
+    assert _j(team, "due") == 0
 
 
 def test_an_abort_fires_and_the_gate_skips(

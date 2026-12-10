@@ -20,7 +20,8 @@ state, short of ``done``. A pending, idle or crashed task that has had
 ``max_sessions`` claims is filed **at the claim cap**: the next claim
 would only block it, so it is not offered to a drive. A pending task
 whose ``after`` names a task that is not done yet is filed **waiting**
-(:mod:`tigerharness.journal.deps`).
+(:mod:`tigerharness.journal.deps`). A task the Operator stopped is filed
+**paused** (:func:`is_paused`).
 That's it. The sweep does NOT mutate ``status.json``; the
 classification is advisory. The driver may then pick up a **crashed**
 task as a rescue (``journal claim`` records the new owner).
@@ -84,6 +85,21 @@ def in_progress_class(status: Status, *, proc_root: Path | None = None) -> str:
     }[_owner.is_alive(status.owner, proc_root)]
 
 
+def is_paused(status: Status, *, proc_root: Path | None = None) -> bool:
+    """Whether the Operator stopped this task (``journal stop``), so
+    nothing may start it until ``journal resume``: it is ``paused``, or a
+    stop was asked for and no session is on it any more (one that ended
+    without letting go, say)."""
+    if status.state is State.PAUSED:
+        return True
+    if status.stop_asked is None:
+        return False
+    if status.state is State.IN_PROGRESS:
+        return in_progress_class(status, proc_root=proc_root) in (
+            "idle", "crashed")
+    return status.state is State.PENDING
+
+
 def at_claim_cap(status: Status) -> bool:
     """True when the next claim would block the task instead of taking
     it: it has had ``max_sessions`` claims."""
@@ -141,6 +157,9 @@ class SweepResult:
     - ``in_progress_crashed``: ``in_progress`` + a session attached whose
       owner is gone (or unrecorded) -- reclaimable (rescue).
     - ``blocked``: needs human attention.
+    - ``paused``: stopped by the Operator (:func:`is_paused`). Never
+      actionable, never busy: ``journal resume`` puts one back. A task
+      whose session is still finishing its step after a stop is busy.
     - ``needs_input``: parked tasks awaiting an Operator answer. These
       live in the ``needs_input/`` tray (not ``active/``), so they are
       surfaced for visibility but are never actionable -- the Operator
@@ -175,6 +194,7 @@ class SweepResult:
     waits: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
     at_cap: list[Status] = field(default_factory=list)
     blocked: list[Status] = field(default_factory=list)
+    paused: list[Status] = field(default_factory=list)
     needs_input: list[Status] = field(default_factory=list)
     retired: list[Status] = field(default_factory=list)
     malformed: list[MalformedEntry] = field(default_factory=list)
@@ -259,6 +279,8 @@ class SweepResult:
             f"{len(self.blocked)} blocked",
             f"{len(self.needs_input)} needs-input",
         ]
+        if self.paused:
+            parts.append(f"{len(self.paused)} paused")
         if self.waiting:
             parts.append(f"{len(self.waiting)} waiting on other tasks")
         if self.at_cap:
@@ -374,6 +396,10 @@ def sweep(
             result.blocked.append(status)
             continue
 
+        if is_paused(status, proc_root=proc_root):
+            result.paused.append(status)
+            continue
+
         if status.state is State.NEEDS_INPUT:
             # Defensive: a parked task normally lives in the needs_input/
             # tray (scanned below), not active/. If one is found here
@@ -389,7 +415,7 @@ def sweep(
                 pending.append(status)
             continue
 
-        # state is IN_PROGRESS by elimination (the enum has 4 values).
+        # state is IN_PROGRESS by elimination.
         klass = in_progress_class(status, proc_root=proc_root)
         log.info("sweep: %s classified %s", task_id, klass)
         if klass in ("busy", "unknown"):
@@ -414,6 +440,10 @@ def sweep(
         status_path = paths.needs_input_dir(task_id) / "status.json"
         try:
             status = read_status(status_path, task_id)
+        except FileNotFoundError:
+            # As in active/: it was answered or aborted since the listing.
+            log.info("sweep: %s left needs_input/ while being read", task_id)
+            continue
         except (JournalModelError, OSError) as exc:
             result.malformed.append(
                 MalformedEntry(task_id=task_id, error=str(exc))

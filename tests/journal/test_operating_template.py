@@ -49,12 +49,13 @@ FLAT = _flat(OPERATING_MD)
 # Shape
 # ---------------------------------------------------------------------------
 
-def test_template_is_about_8_kb():
+def test_template_stays_under_10_kb():
     """ADR 0014 cut the contract from 44 KB to about 8 KB. The ceiling
     keeps it from growing back one paragraph at a time; raise it only
-    with a reason."""
+    with a reason (9 KB to 10: what a drive does when its task is asked to
+    stop)."""
     size = len(OPERATING_MD.encode("utf-8"))
-    assert 4000 < size < 9 * 1024, size
+    assert 4000 < size < 10 * 1024, size
 
 
 def test_required_headings_present():
@@ -158,7 +159,7 @@ def test_review_rule():
 
 def test_notify_rule():
     assert "`slack-notify` skill" in FLAT
-    assert "when a task is done, blocked, or needs input" in FLAT
+    assert "when a task is done, blocked, paused, or needs input" in FLAT
     assert ("Questions themselves go through `needs_input/` and "
             "`journal answer`") in FLAT
     assert "send-only" in FLAT
@@ -321,7 +322,8 @@ def test_retired_review_rule_pattern_matches():
 #: The journal verbs, so a short form (`release --state done`) in prose is
 #: checked as the `tigerharness journal` command it stands for.
 _JOURNAL_VERBS = ("new", "list", "status", "sweep", "due", "claim",
-                  "release", "answer", "step-done", "abort")
+                  "release", "stop", "resume", "answer", "step-done",
+                  "abort", "after", "parallel")
 _NOTIFY_MODULE = "python -m tigerharness.slack_bridge.notify"
 #: What may come before `tigerharness` in a snippet that runs it: nothing,
 #: a shell separator, `uv run`, or `uvx --from <spec>`.
@@ -479,16 +481,16 @@ def test_extractor_reads_every_form():
 
 @pytest.mark.parametrize("command,error", [
     ("tigerharness journal frobnicate <id>",
-     "journal: no sub-command frobnicate"),
+     "tigerharness journal: no sub-command frobnicate"),
     ("tigerharness journal claim <id> --any-lane",
-     "journal claim: no option --any-lane"),
+     "tigerharness journal claim: no option --any-lane"),
     ("tigerharness ask codex --writable x", "tigerharness ask: no option --writable"),
     ("tigerharness autodrive start", "unknown command: autodrive"),
     ("tigerharness slack-bridge compact-idle", "unknown command: slack-bridge"),
     ("tigerharness tm --config c.yaml pin x", "unknown command: tm"),
     ("tigerharness memory export --kind x",
      "tigerharness memory export: no option --kind"),
-    ("tigerharness journal due --x; echo $?", "journal due: no option --x"),
+    ("tigerharness journal due --x; echo $?", "tigerharness journal due: no option --x"),
 ])
 def test_guard_catches_a_wrong_command(command, error, monkeypatch):
     assert error in command_errors(command, monkeypatch)

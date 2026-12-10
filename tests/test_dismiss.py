@@ -12,6 +12,7 @@ The tests are organized around the dismiss module's surface:
 from __future__ import annotations
 
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -976,7 +977,7 @@ class _SubprocessRecorder:
     def __call__(self, args, **kwargs):
         self.calls.append(list(args))
         self.kwargs.append(kwargs)
-        return None
+        return subprocess.CompletedProcess(args, 0)
 
 
 class TestExecutePlan:
@@ -1123,6 +1124,34 @@ class TestExecutePlan:
         )
         assert errs == 1
         assert any("unknown" in m for m in err_log)
+
+    @pytest.mark.parametrize("fails", ["stop", "disable", "daemon-reload"])
+    def test_systemctl_that_fails_is_not_called_done(self, fails: str) -> None:
+        calls: list[str] = []
+
+        def systemctl(args, **_kwargs):
+            calls.append(args[2])
+            return subprocess.CompletedProcess(args, 5 * (args[2] == fails))
+
+        plan = DismissPlan(
+            kind="team", target_name="x",
+            removals=(), edits=(),
+            service_actions=(
+                ServiceAction("stop_disable_unit", "x.service", "stop"),
+                ServiceAction("daemon_reload", "", "reload"),
+            ),
+            manual_reminders=(),
+        )
+        out_log: list[str] = []
+        err_log: list[str] = []
+        errs = execute_plan(plan, run_subprocess=systemctl,
+                            out=out_log.append, err=err_log.append)
+        assert calls == ["stop", "disable", "daemon-reload"]
+        assert errs == len(err_log) == len(out_log) == 1
+        unit = "" if fails == "daemon-reload" else " x.service"
+        assert err_log[0] == (
+            f"  error: systemctl --user {fails}{unit} failed (exit 5)")
+        assert ("stopped & disabled" in out_log[0]) == (fails == "daemon-reload")
 
     def test_oserror_during_service_action_counted(self, tmp_path: Path) -> None:
         def raising(*_args, **_kwargs):

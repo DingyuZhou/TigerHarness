@@ -1,6 +1,8 @@
 # ADR 0004: bridge-layer idle compaction is feasible
 
-Status: accepted (feasibility verdict). Date: 2026-06-11.
+Status: superseded by [ADR 0014](0014-slim-harness-for-a-strong-model.md),
+which removed the Slack bridge. Was accepted (feasibility verdict).
+Date: 2026-06-11.
 CLI version the verdict is bound to: **Claude Code 2.1.140** — a
 future CLI could change headless slash-command handling; re-run the
 experiment below before trusting this ADR across major versions.
@@ -14,7 +16,7 @@ the journal root auto-resolves to `<team>/journal`. The env surface
 (`TIGERHARNESS_IDLE_COMPACT*`) remains the single-tenant / legacy
 fallback. Per Operator decision, new teams scaffolded by
 `tigerharness init` ship with the flag **on by default**. See
-`docs/slack-bridge.md` → "Idle compaction" for the operator-facing
+`docs/slack-bridge.md` (since removed) → "Idle compaction" for the operator-facing
 surface.
 
 ## Context

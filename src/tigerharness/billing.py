@@ -142,7 +142,7 @@ class BillingCheck:
             parts.append(
                 "The billing check could not be done: "
                 + "; ".join(self.unchecked)
-                + ". A key there cannot be ruled out.")
+                + ". Until it can be, a session here might bill the API.")
         return " ".join(parts)
 
 

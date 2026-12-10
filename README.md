@@ -4,259 +4,479 @@
 [![Python](https://img.shields.io/pypi/pyversions/tigerharness.svg)](https://pypi.org/project/tigerharness/)
 [![License](https://img.shields.io/pypi/l/tigerharness.svg)](https://github.com/DingyuZhou/TigerHarness/blob/main/LICENSE)
 
-A small harness that turns a folder into a team of Claude Code personas:
-a durable task journal, a systemd timer that works it, an always-on
-Remote Control server so you can reach the team from your phone, Slack
-notifications, and a notebook per persona (Claude Code's agent memory).
-OpenAI Codex can be called in for a second opinion.
+**Turn a folder into a team of AI teammates that works through your to-do
+list, checks its own work, and remembers what it learned.**
 
-> **Docs:** [`docs/INDEX.md`](docs/INDEX.md) routes you to the right doc in
-> one hop. Setting up a team? [`docs/new-team-setup.md`](docs/new-team-setup.md).
-> Moving a 0.6.x team? [`docs/migrating-to-0.7.md`](docs/migrating-to-0.7.md).
+TigerHarness sits around [Claude Code](https://code.claude.com/docs). You
+write down what you want. The team picks it up, whether or not you are at
+the keyboard, and tells you when it is done or needs you.
 
-## What's in the box
+**Want it set up? Let an AI do it.** Open Claude Code and paste this:
 
-| Command / package | What it does |
+> Set up TigerHarness for me. Use curl to save
+> https://raw.githubusercontent.com/DingyuZhou/TigerHarness/main/README.md
+> to a file, and read the whole file. Follow its "Set it up" part one step at
+> a time, and stop to ask me whenever a step says to.
+
+This page has three parts: **why use it**, **set it up**, and **use it every
+day**.
+
+---
+
+# Why use it
+
+Claude Code is already very good at one job in one sitting. The trouble is
+everything around the sitting:
+
+| With Claude Code alone | With TigerHarness |
 |---|---|
-| `tigerharness init` | Scaffolds a team folder and its personas: agent files, notebooks, the charter, the bundled skills, the hard-limits guard and the board watch (a session wakes when a task on the board finishes). `init --refresh` brings an existing team current without overwriting edits. |
-| `tigerharness journal` (`tigerharness.journal`) | The file-based task queue. A task is a folder with a brief, a `status.json` and a progress log; any agent session can claim one, work it and release it. A claim records the session's process, so a crashed session's task is picked up as soon as the process is gone, and a per-task lock keeps two sessions from both winning. Ten verbs; see [docs/journal.md](docs/journal.md). |
-| `tigerharness drive-timer` | A systemd user timer per team. Every few minutes it runs `journal due`, a read-only check that costs a file walk; when work is due it starts one `claude -p` session running the `drive-journal` skill. Off by default, and it refuses to drive when a session would bill the API. See [docs/drive-timer.md](docs/drive-timer.md). |
-| `tigerharness remote-control` | An always-on Claude Code Remote Control server per team (a systemd user unit), so you can open sessions in the team folder from the Claude app. See [docs/remote-control.md](docs/remote-control.md). |
-| `tigerharness notify` (`tigerharness.slack_bridge`) | Sends a Slack DM, channel message or file with the team's bot token, using only the standard library. Send-only. See [docs/notify.md](docs/notify.md). |
-| `tigerharness ask` | Sends one prompt to `codex exec` (or `claude -p`) and prints the answer: an independent review from another vendor in one command. Read-only by default; refuses when the CLI would bill the API. See [docs/ask.md](docs/ask.md). |
-| `tigerharness memory export` | Copies a 0.6.x team's tiger-memory stores into the personas' notebooks, once. See [docs/native-personas.md](docs/native-personas.md). |
-| `tigerharness dismiss` | Tears down a team or a persona, including the team's Remote Control and drive-timer units. |
-| `tigerharness.agent_sdk` | A typed, backend-agnostic Python API over the `claude -p` and `codex exec` CLIs, with a backend chosen per persona in `configs/personas.yaml`. See [docs/agent_sdk.md](docs/agent_sdk.md). |
+| Work stops when you close the window. | Tasks wait in a queue on disk. A timer starts the next one, day or night. |
+| If a session crashes, you work out where it was. | Each task keeps a log. The next session reads it and goes on from there. |
+| The AI that wrote the code also says the code is fine. | A second teammate, who did not write it, tries to break it first. Codex can give an outside opinion too. |
+| You explain the same things again next week. | Each teammate keeps a notebook of what it learned, and starts the next job with it. |
+| It needs you there to say yes or no. | You set the limits once, and a guard watches for the riskiest mistakes. A real question waits for you, and other work goes on. |
+| You have to sit at the computer. | Start, check and steer work from your phone, and get a Slack message when something finishes. |
 
-## Bundled agent skills (Claude Code + Codex)
+It is deliberately thin: files in a folder and one small command, with no
+server to run and no required dependencies. The model does the thinking.
+When models got stronger, version 0.7 cut the source code from about 38,500
+lines to about 22,500.
 
-`tigerharness init` installs four skills into a team's `.claude/skills/`,
-worded for every vendor; Codex reads the same files through the
-`.agents/skills` symlink:
+## Real examples
 
-- `drive-journal`: claim one task, work it until it is done, blocked or
-  needs the Operator, release it;
-- `journal-new`: turn a request into a queued task;
-- `slack-notify`: message the Operator;
-- `tigerharness-basics`: how to operate the team itself (the CLI, the
-  file layout, adding a persona).
+These come from the team that builds TigerHarness, using it on itself on
+8–10 December 2026.
 
-`tigerharness init --refresh` updates a skill only while it still matches
-a version tigerharness shipped, so a skill you edited is left alone and
-listed. A retired skill (`journal-autodrive`, `workflow-append-steps`,
-`sweep-memory`) is deleted the same way: only while unedited. The journal's
-`OPERATING.md` and the shipped passages of `AGENTS.md` follow the same rule.
+- **Eight tasks in under twelve hours.** The timer ran ten sessions and
+  finished all eight. For each, one teammate built it and another tried to
+  break it, 22 rounds in all. The test suite grew from 2,725 tests to 3,494,
+  and still ran every line of the code. Merging stayed with the human.
+- **A dead session nobody had to rescue.** One of those ten sessions ended in
+  the middle of its task. The next one saw that it was gone, read its log,
+  carried on, and finished an hour later.
+- **The reviewer who had not written it.** A new feature had passed all its
+  tests and two rounds of attack. Then a third teammate, given only the
+  request and the code, found that upgrading could kill a session in the
+  middle of its work. It was fixed before anyone installed it.
+- **A second opinion from another company's AI.** Claude wrote a command
+  that moves the team's notes. Codex reviewed it and found that a full disk
+  could leave a notebook cut short, and that the command could be led into
+  writing outside the team's folder. Both were fixed.
+- **A lesson learned once.** The team measured two ways to review the same
+  code. The usual one took 68 steps and $5.78 (at API prices). A leaner one
+  took 18 steps and $2.67. It missed two small things, but found a serious
+  bug that the first had missed. The leaner way went into the team's
+  instructions, and later sessions start with it.
 
-## Installation
+## Is it for you?
 
-### Option A: scoped to one folder (recommended for teams)
+**Yes**, if you have a paid Claude plan, a Linux computer, and more work
+than you want to sit and watch. **No need**, if you mostly ask one-off
+questions: plain Claude Code does that well.
 
-A `teams/` folder that owns its own install:
+TigerHarness is free (MIT license). The work runs on your Claude
+subscription. Before an unattended session starts, TigerHarness checks that
+it will not bill you per use, and it pauses when 85% of your plan's limit is
+used.
+
+---
+
+# Set it up
+
+Steps 0 to 5 give you a working team. Steps 6 to 9 are extras you can add at
+any time.
+
+## If you are the AI doing the setup
+
+- **You run the commands.** The person does only what is marked **👤 Ask the
+  person**. Tell them exactly what is written there, in plain words, and
+  wait.
+- **One step at a time.** Run the step, then its check. Do not go on until
+  the check passes. If it fails, use the step's "If not" list. If that does
+  not help, show the person the error and stop.
+- **Swap in their names.** The examples use the folder `~/teams`, the team
+  `tigers` and the teammate `chief`. Use the answers from step 0.
+- **Start each block from the right place.** Your shell may forget its
+  folder and settings between commands. Keep the `cd` at the start of each
+  block. If a program you just installed is "not found", add
+  `export PATH="$HOME/.local/bin:$PATH"` in front of that block.
+- **Some things need their own terminal:** anything that asks for a
+  password, a sign-in or a yes. You cannot do those for them.
+- **Keep secrets out of the chat.** Never ask them to paste a token to you,
+  and do not repeat their email or account details.
+- **Do not install anything, or turn on an extra, that they have not agreed
+  to.**
+
+## Step 0. Agree on the choices
+
+**👤 Ask the person**, all at once (a "you pick" means the default):
+
+| Question | Default |
+|---|---|
+| Which folder should hold your teams? | `~/teams` |
+| What is the team's name? (one word, lower case) | `tigers` |
+| What is the first teammate's name? (one word) | `chief` |
+| In one sentence, what is the team for? | (none: ask) |
+| Which project folder should it work on? | none yet |
+| Do you want any extras now: unattended work, phone, Slack, Codex? | later |
+
+## Step 1. Check the computer
 
 ```bash
-mkdir -p ~/projects/teams && cd ~/projects/teams
-uv init --bare                       # a minimal pyproject.toml
-uv add 'tigerharness[all]'           # .venv + uv.lock
-uv run tigerharness init             # interactive team scaffolder
+uname -s
+claude --version
+claude auth status | grep -oE '"(loggedIn|authMethod)": *[^,}]*'
+uv --version
+git --version
+python3 --version
+systemctl --user show-environment > /dev/null && echo "systemd ok"
 ```
 
-`tigerharness` then exists only in this folder's `.venv`; run it as
-`uv run tigerharness ...`.
-
-### Option B: a global CLI
-
-```bash
-uv tool install 'tigerharness[all]'  # or: pipx install 'tigerharness[all]'
-tigerharness init
-```
-
-### Option C: pip into an active venv
-
-```bash
-python -m venv .venv && source .venv/bin/activate
-pip install 'tigerharness[all]'
-tigerharness init
-```
-
-### Extras
-
-`tigerharness` has no required dependencies.
-
-| Extra | Pulls in | Needed for |
+| Command | Good | If not |
 |---|---|---|
-| *(none)* | nothing | `init`, `dismiss`, `journal`, `drive-timer`, `remote-control`, `notify`, `ask`, and the `claude_p` / `codex_exec` backends |
-| `[all]` | `pyyaml` | reading `configs/personas.yaml`: roster aliases and per-persona vendors (without it every persona falls back to `claude`), `init --refresh`'s agent files, and `memory export` |
-| `[slack]` | nothing | kept so older install commands still work; `notify` needs no extra |
+| `uname -s` | `Linux` | Stop here. It runs only on Linux. (Linux inside Windows, WSL 2, has not been tested.) |
+| `claude --version` | a version | Ask, then install it: see below. |
+| `claude auth status ...` | `"loggedIn": true` and `"authMethod": "claude.ai"` | **👤 Ask the person:** "In your own terminal, run `claude auth login` and sign in with your Claude account. You need a paid plan." |
+| `uv --version` | a version | Ask, then install it: see below. |
+| `git --version` | a version | **👤 Ask the person** to install it: `sudo apt install git`, or their system's way. |
+| `python3 --version` | 3.9 or newer | **👤 Ask the person** to install it: `sudo apt install python3`, or their system's way. The safety guard needs it, and without it guards nothing. |
+| the last line | `systemd ok` | Go on, but skip steps 6 and 7. Those two need systemd. |
 
-In practice, install `'tigerharness[all]'`. The quotes matter in zsh,
-which treats `[` as a glob character.
-
-## Quick start
-
-`init` writes files and stops. The steps that make a team live (the Slack
-token, Remote Control, the drive timer, the first task), each with a check,
-are in [`docs/new-team-setup.md`](docs/new-team-setup.md).
-
-### Scaffold a team and its first persona
-
-`tigerharness init` asks for the persona and team (or picks an existing
-team), then, for a new team: whether to write the Slack `.env` template,
-the default model vendor (`claude` or `chatgpt`), the team's goal (it
-seeds the charter's Mission), the persona's traits, whether to run a
-Remote Control server (default yes), and whether to install the drive
-timer (default no). Flags answer each question up front. No model is
-asked for: a persona runs on the model of the session it works in
-([which model a persona uses](docs/native-personas.md#which-model-a-persona-uses)).
+To install Claude Code, and to install uv:
 
 ```bash
-# Interactive
-tigerharness init
-
-# Non-interactive: team 'tigers' with persona 'chief'
-tigerharness init --persona chief --team tigers --yes
-
-# A second persona on the same team
-tigerharness init --persona scout --team tigers --yes
-
-# No Slack template, no Remote Control server
-tigerharness init --persona chief --team tigers --no-slack --no-remote-control --yes
+curl -fsSL https://claude.ai/install.sh | bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
 ```
 
-Run these from the folder that holds your teams: `--team tigers` means
-`./tigers`. A persona name is one word of letters, digits, `-` and `_`,
-because it names the persona's agent file; a team name may also contain
-single spaces.
-
-Each persona is an agent file, `.claude/agents/<persona>.md`, whose body
-is its prompt, and keeps a notebook, `.claude/agent-memory/<persona>/`.
-The default persona runs as the main session, and its notebook loads
-there through `autoMemoryDirectory` in `.claude/settings.local.json`
-([docs/native-personas.md](docs/native-personas.md)). `charter/` is the
-team's operating manual and `knowledge/` its reference notes; every
-persona reads the charter first.
-
-```
-tigers/
-├── AGENTS.md                      # session bootstrap: which persona you are, where the manual is
-├── CLAUDE.md                      # imports AGENTS.md so Claude Code loads it
-├── .gitignore                     # secrets and machine-local state
-├── .claude/
-│   ├── settings.json              # the hard-limits and board-watch hooks
-│   ├── settings.local.json        # autoMemoryDirectory (machine-local, gitignored)
-│   ├── hooks/hard-limits.py       # denies force-pushes, pushes to main, blanket adds, ...
-│   ├── hooks/board-watch.py       # wakes an open session when a task finishes
-│   ├── agents/
-│   │   ├── chief.md               # a persona: its agent file (memory: project)
-│   │   └── scout.md
-│   ├── agent-memory/
-│   │   └── chief/MEMORY.md        # its notebook's index (appears with the first note)
-│   └── skills/                    # the four bundled skills
-├── .agents/
-│   └── skills -> ../.claude/skills   # the same skills, for Codex
-├── configs/
-│   ├── personas.yaml              # roster, default persona, default model vendor
-│   ├── repos.yaml                 # the project the team works on
-│   └── .env                       # Slack bot token + user id for notify (gitignored)
-├── charter/README.md              # mission, scope, write zones, conventions
-├── knowledge/README.md            # the team's reference notes
-└── skills/README.md               # team-made skills go here
-```
-
-[`examples/tigers/`](examples/tigers/) is this layout as `init` writes it.
-
-### Tear down a team or persona
-
-`tigerharness dismiss` undoes `init`: a team, or one persona in it, with
-its agent file, notebooks and roster entry. Dismissing a team also stops
-and removes its Remote Control and drive-timer units, matched by the
-folder they run in, never by name. It always asks twice (a backup
-acknowledgement, then the name typed out):
+## Step 2. Install TigerHarness
 
 ```bash
-tigerharness dismiss            # pick, preview, confirm, remove
-tigerharness dismiss --dry-run  # print the plan and stop
+uv tool install 'tigerharness[all]'
+uv tool update-shell
+export PATH="$HOME/.local/bin:$PATH"
+tigerharness --help
 ```
 
-It refuses a team's last persona (dismiss the team instead) and the
-team's `default_persona` (pick a new default in `configs/personas.yaml`
-first). Deleting the Slack app is left to you.
+(The second line adds a folder to the PATH in the person's shell startup
+file, if it is not there yet, so that their own terminals find
+`tigerharness`. The third does the same for this shell.)
 
-### Journal
+**Good:** a list of commands that includes `drive-timer`.
 
-Run journal commands from the team folder; the journal is its
-`journal/`.
+**If not:**
+
+- *There is no `drive-timer` in the list*: you got an older release. Install
+  the current code:
+  `uv tool install --force 'tigerharness[all] @ git+https://github.com/DingyuZhou/TigerHarness'`
+- *It complains about the Python version*: add `--python 3.12` after
+  `install`.
+
+Other ways to install are in the
+[reference](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/reference.md#install-options).
+
+## Step 3. Create the team
 
 ```bash
-cd tigers
-tigerharness journal new --persona chief --prd brief.md   # queue a task
-tigerharness journal list                                 # what is queued
-tigerharness journal due; echo $?                         # 0 work is due, 10 nothing is (or no drive slot is free)
+mkdir -p ~/teams && cd ~/teams
+tigerharness init --team tigers --persona chief \
+    --goal "Keep our website fast and up to date" \
+    --no-remote-control --no-drive-timer --yes
+ls -a tigers tigers/configs
 ```
 
-A session works a task through the `drive-journal` skill; the drive timer
-does the same unattended. See [docs/journal.md](docs/journal.md).
+The two `--no-` flags leave the extras for later. `init` prints hints and a
+list of next steps: ignore them, the steps below cover them.
 
-### Slack notify
+**Good:** `tigers` has `.claude`, `AGENTS.md` and `charter`, and
+`tigers/configs` has `personas.yaml`, `repos.yaml` and `.env`.
+
+**If not:**
+
+- *`persona 'chief' already exists`*: the team is already there. Go on.
+- *A `tigers` folder inside `tigers`*: the command ran in the wrong folder.
+  **👤 Ask the person** before deleting the inner one, then run it again.
+
+## Step 4. Tell the team about its work
+
+Edit two files in `~/teams/tigers`:
+
+1. **`configs/repos.yaml`**: one line has `project:` in it. Replace that
+   whole line with the full path of the project folder, starting at the left
+   edge: `project: /home/me/code/website`. Teammates may edit only the
+   team's folder and the folders named here. No project yet? Make sure the
+   line starts with `#`.
+2. **`charter/README.md`**: every teammate reads this first. It has three
+   `TODO`s: the project the team owns, what it does not own, and the project
+   folder it may change (the same folder as above). **👤 Ask the person:**
+   "What should the team take care of? What should it leave alone? The team
+   will follow this, but it is an instruction, not a lock."
+
+The teammate itself is `.claude/agents/chief.md`, and it is fine as it is.
 
 ```bash
-# In <team>/configs/.env (bot scopes chat:write, im:write, files:write):
-#   SLACK_BOT_TOKEN=xoxb-...  SLACK_ALLOWED_USER_IDS=U0123ABC
-# Then, from the team folder:
-tigerharness notify text "Build finished"
-tigerharness notify file --file /tmp/chart.png --comment "Results"
+cd ~/teams/tigers
+grep -c TODO charter/README.md
+grep 'project:' configs/repos.yaml
 ```
 
-See [docs/notify.md](docs/notify.md).
+**Good:** the first prints `0`; the second shows the project's path, or
+still starts with `#` when there is no project yet.
 
-## Configuration
+## Step 5. Do the first task together
 
-Paths come from the team folder and environment variables, never from
-hardcoded locations. "Where" says which file a variable belongs in: the
-team's **`configs/.env`** (read by `notify` into its own dict, never
-exported to the process) or the **environment** of the command or
-session.
+Put a small task in the queue:
 
-| Variable | Where | Default | Description |
-|---|---|---|---|
-| `SLACK_BOT_TOKEN` | `configs/.env` | (none) | Bot token `notify` posts with |
-| `SLACK_ALLOWED_USER_IDS` | `configs/.env` | (none) | Comma-separated Slack user ids; the first is `notify`'s DM target |
-| `TIGERHARNESS_SLACK_ENV` | environment | `./.env`, then `./configs/.env` | The `.env` file `notify` reads |
-| `TIGERHARNESS_JOURNAL_DIR` | environment | the team folder's `journal/` when run from a team folder, else `$XDG_STATE_HOME/tigerharness-journal` | Overrides the journal root |
-| `TIGERHARNESS_LOG_LEVEL` | environment | `WARNING` (`notify`: `INFO`) | Log level for every tigerharness CLI |
-| `TIGERHARNESS_PERSONAS_CONFIG` | `.claude/settings.json` of a 0.6.x team | (none) | Read by nothing: tigerharness finds the roster from the team folder. 0.6.x `init` wrote it; 0.7 does not, and `init --refresh` names it for you to delete |
+```bash
+cd ~/teams/tigers
+brief=$(mktemp)
+cat > "$brief" << 'EOF'
+# Say hello
 
-## Examples
+Read charter/README.md. Then write knowledge/hello.md: in five short
+lines, what this team is for and what it may change.
+EOF
+tigerharness journal new --prd "$brief"
+tigerharness journal list
+tigerharness journal due; echo "exit $?"
+```
 
-- [`examples/tigers/`](examples/tigers/): a team as `tigerharness init`
-  writes it (two personas, regenerated rather than hand-edited; see
-  [CONTRIBUTING](CONTRIBUTING.md#examples)).
-- [`examples/env.example`](examples/env.example): the `configs/.env`
-  template `notify` reads.
+**Good:** the list shows "Say hello" as `pending`, and the last line is
+`exit 0`.
 
-## Requirements
+**If not:** the line above it gives the reason. Tell the person what it says.
 
-- Python 3.11+ on Linux. Remote Control and the drive timer are systemd
-  user units; the journal identifies a session's process through `/proc`.
-- The [Claude Code CLI](https://docs.claude.com/en/docs/claude-code)
-  (`claude`), signed in with the claude.ai login.
-- For `ask codex` or personas on `vendor: chatgpt`: the
-  [Codex CLI](https://github.com/openai/codex) (`codex`), signed in with
-  `codex login`.
+- *`exit 255`*: usually, Claude Code is set to bill an API key instead of the
+  subscription. They need to fix that before going on.
+- *`exit 10`*: most of their Claude plan is used up for now, or other teams'
+  sessions are running. The task is safely in the queue. They can go on, or
+  come back later.
+- *A warning that it cannot read the plan's usage* does not matter here.
 
-## Known limitations
+Now **👤 ask the person**:
 
-- **`notify --channel` needs the bot in that channel.** Invite it first
-  (`/invite @BotName`); otherwise Slack returns `channel_not_found`,
-  `notify` exits 1, and `drive-timer status` counts the failure. DMs need
-  no invite.
-- **Remote Control limits come from Claude Code.** A server restores its
-  sessions only after an outage shorter than about 4 hours, and phone push
-  notifications come only from inside a Remote Control session, which is
-  why unattended drives report through Slack
-  ([docs/remote-control.md](docs/remote-control.md#limits-worth-knowing)).
-- **A team scaffolded by an older tigerharness** lacks newer shipped
-  files until you run `tigerharness init --refresh` in it.
+> Open a new terminal and run:
+>
+>     cd ~/teams/tigers && claude
+>
+> It asks if you trust this folder. Say yes. Then type **work the journal**.
+> It will ask before it runs things; that is normal. When it says the task
+> is done, come back here.
 
-## License
+```bash
+cd ~/teams/tigers
+cat knowledge/hello.md
+tigerharness journal list
+```
 
-MIT
+**Good:** `hello.md` is there, and the list shows the task as `done` (or
+says `No active tasks`, once it has been filed away).
+
+**If not:** *the task is still `pending`*: Claude was probably opened in
+another folder. Ask them to try again from `~/teams/tigers`.
+
+**The team now works.** Tell the person, then go on to the extras they chose
+in step 0. If they said "later", ask again now.
+
+## Step 6. Extra: work while you are away
+
+The **drive timer** starts queued tasks by itself. It needs `systemd ok`
+from step 1 and the folder trust from step 5.
+
+First, a preview. It changes nothing:
+
+```bash
+cd ~/teams/tigers
+tigerharness drive-timer show
+```
+
+**Good:** a long list of settings, and no error.
+
+**👤 Ask the person**, and go on only after a clear yes:
+
+> This lets Claude work on queued tasks without you. It uses your Claude
+> plan, and waits when it sees that 85% of your limit is used. It does not
+> ask before each action. A guard refuses risky git commands, such as a
+> force-push or a push to the main branch, and file edits outside your team
+> and project folders. It cannot catch everything. Think of it as a seat
+> belt. Shall I turn it on?
+
+```bash
+cd ~/teams/tigers
+tigerharness drive-timer install
+tigerharness drive-timer status
+```
+
+**Good:** `timer:` and `watcher:` both say `active`.
+
+**If not:** the error says what is wrong. If it cannot find
+`tigerharness`, add `--tigerharness ~/.local/bin/tigerharness`. More in
+[the drive timer](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/drive-timer.md).
+
+**👤 Ask the person** to run this once, so it goes on when they log out:
+`sudo loginctl enable-linger $USER`
+
+## Step 7. Extra: your phone
+
+It needs `systemd ok` from step 1 and the folder trust from step 5.
+
+```bash
+cd ~/teams/tigers
+tigerharness remote-control show       # a preview: changes nothing
+tigerharness remote-control install
+```
+
+Give it a few seconds, then look:
+
+```bash
+systemctl --user status claude-rc-tigers --no-pager
+```
+
+**Good:** it says `active (running)`, and the log lines below that show no
+error.
+
+**If not:** `journalctl --user -u claude-rc-tigers -n 20` says why.
+*"Workspace not trusted"*: the person has not said yes to the folder yet
+(step 5). *A sign-in problem*: they run `claude auth login`.
+
+**👤 Ask the person:**
+
+> Open the Claude app on your phone and tap **Code**, or go to
+> claude.ai/code. Start a session on this computer, in the `tigers` folder.
+> Your Claude account is the key to it, so please turn on two-factor login.
+
+If step 6 did not already cover it, they also run
+`sudo loginctl enable-linger $USER` once.
+
+## Step 8. Extra: Slack messages
+
+The team can message you. It cannot read your replies.
+
+**👤 Ask the person:**
+
+> 1. Open https://api.slack.com/apps. Choose **Create New App**, then **From
+>    scratch**. Name it `tigers` and pick your workspace.
+> 2. On the left, open **OAuth & Permissions**. Under **Bot Token Scopes**,
+>    add `chat:write`, `im:write` and `files:write`.
+> 3. At the top of that page, choose **Install to Workspace**, then
+>    **Allow**. Copy the **Bot User OAuth Token**. It starts with `xoxb-`.
+> 4. In Slack, open your own profile, choose the **⋮** menu, then **Copy
+>    member ID**. It starts with `U`.
+> 5. Open the file `~/teams/tigers/configs/.env`. Put the token after
+>    `SLACK_BOT_TOKEN=` and your ID after `SLACK_ALLOWED_USER_IDS=`. Please
+>    do not paste the token here.
+
+```bash
+cd ~/teams/tigers
+tigerharness notify text "Hello from the team"; echo "exit $?"
+```
+
+**Good:** the message arrives, and it prints `exit 0`.
+
+**If not:** `exit 1` means Slack refused it, and the line above says why (a
+typo in the token, most often). `exit 2` means it found no token or ID: are
+you in the team's folder?
+
+**To watch unattended work in a channel** as well: the person makes a
+channel, types `/invite @tigers` in it, and puts the channel's ID in the
+same file as `SLACK_NOTIFY_CHANNEL=`. (The ID starts with `C`; it is at the
+bottom of the channel's "About" tab.)
+
+## Step 9. Extra: second opinions from Codex
+
+**👤 Ask the person** to install the
+[Codex CLI](https://github.com/openai/codex) and run `codex login` with
+their ChatGPT account.
+
+```bash
+echo "Say hello in five words." | tigerharness ask codex -
+```
+
+**Good:** an answer. **If not:** `exit 3` means Codex would bill an API key
+instead of the subscription.
+
+## When you are done
+
+Tell the person which extras are on, and then:
+
+> Your team is ready, and there is nothing more to do now. Next time you want
+> something done, open a terminal and run `cd ~/teams/tigers && claude`. Say
+> what you want: "Queue a task: ...". Then say "Work the journal".
+
+(With step 6 on, leave out that last sentence: the task starts by itself.)
+
+**To undo everything:** `cd ~/teams && tigerharness dismiss` shows what it
+will remove and asks twice. Then `uv tool uninstall tigerharness`.
+
+---
+
+# Use it every day
+
+Open Claude in the team's folder (`cd ~/teams/tigers && claude`), or on your
+phone, and just say what you want:
+
+| You want to | Say this | Or type this in the team's folder |
+|---|---|---|
+| Hand over some work | "Queue a task: make the home page load faster." | `tigerharness journal new --prd brief.md` |
+| Start it now | "Work the journal." | (the drive timer does this by itself) |
+| See the list | "What's on the board?" | `tigerharness journal list` |
+| See what is waiting for you | "Is anything waiting for me?" | `tigerharness journal sweep` |
+| Answer a question | "Answer the question on that task: use the blue one." | write under `**Answer:**` in the task's `questions.md`, then `tigerharness journal answer <task-id>` |
+| Send a blocked task back to work | "Try that task again." | `tigerharness journal release <task-id>` |
+| Pause a task | "Stop that task." | `tigerharness journal stop <task-id>` |
+| Let it go on | "Let it go on." | `tigerharness journal resume <task-id>` |
+| Drop a task for good | "Drop that task." | `tigerharness journal abort <task-id>` |
+
+**Write a good brief.** Say what you want, why, and how you will know it is
+done. Anything you leave out, the team decides or asks.
+
+**What happens to a task.** It starts `pending`. A session claims it, works,
+and keeps a log. It ends as `done`, as `blocked` (a person needs to look),
+or waiting for your answer. A finished task moves to `journal/done/`, with
+its log and notes inside.
+
+**Stopping is safe.** `journal stop` lets the session finish the step it is
+on, then pauses the task until you resume it. In a hurry? Add `--now` to end
+an unattended session at once. Work already saved to disk stays.
+
+**You hear about it.** With Slack, you get a message when a task is done,
+stuck, or needs you. With a Slack channel, you also see each unattended
+session as a thread: its start, an update every ten minutes, and how it
+ended. And a Claude session you leave open in the team's folder wakes up when
+a task finishes, and checks the result for you.
+
+**Is it running?** `tigerharness drive-timer status` shows the next check,
+what is running, and how much of your plan is used.
+
+**Now and then:**
+
+| You want to | Do this |
+|---|---|
+| Work on two tasks at once | `tigerharness journal parallel 2` |
+| Pause unattended work at 70% of your plan | `tigerharness drive-timer usage 70` |
+| Turn unattended work off for a while | `systemctl --user stop claude-drive-tigers.timer` (`start` turns it on) |
+| Add a teammate | `cd ~/teams && tigerharness init --team tigers --persona scout --yes` |
+| Change what a teammate is like | Edit `.claude/agents/<name>.md` in the team's folder, or ask Claude to and approve the change |
+| Update | `uv tool upgrade tigerharness`, then `tigerharness init --refresh` in the team's folder |
+
+**Keep the team in git.** Its notebooks and charter are worth a history: run
+`git init` in the team's folder. Secrets are already ignored.
+
+---
+
+# Learn more
+
+| About | Read |
+|---|---|
+| Every doc, sorted by question | [docs index](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/INDEX.md) |
+| Commands, settings, other ways to install | [reference](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/reference.md) |
+| Each setup step in full detail | [new team setup](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/new-team-setup.md) |
+| The queue | [the journal](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/journal.md) |
+| Unattended work | [the drive timer](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/drive-timer.md) |
+| Your phone | [Remote Control](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/remote-control.md) |
+| Teammates and their notebooks | [personas](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/native-personas.md) |
+| Moving from 0.6 | [migrating to 0.7](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/migrating-to-0.7.md) |
+| A team's files, as `init` writes them | [example team](https://github.com/DingyuZhou/TigerHarness/tree/main/examples/tigers) |
+| Helping build it | [contributing](https://github.com/DingyuZhou/TigerHarness/blob/main/CONTRIBUTING.md) |
+
+MIT license.

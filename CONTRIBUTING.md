@@ -21,7 +21,7 @@ uv run pytest --cov=tigerharness --cov-report=term-missing
 uv run pytest tests/journal/test_worklog.py -v
 ```
 
-Coverage threshold: **100%** line + branch (enforced in `pyproject.toml`'s `[tool.coverage.report] fail_under = 100`). Current: **100.00%** (2,600+ tests).
+Coverage threshold: **100%** line + branch (enforced in `pyproject.toml`'s `[tool.coverage.report] fail_under = 100`). Current: **100.00%**.
 
 > **Trap:** plain `uv run pytest` does NOT enforce the floor -- the
 > gate only fires with `--cov` (second command above). A green plain
@@ -54,14 +54,19 @@ src/tigerharness/
     dismiss.py               Symmetric teardown (tigerharness dismiss)
     remote_control.py        The team's always-on Remote Control server: a systemd user unit
     drive_timer.py           Journal drive timer: systemd units gated by `journal due`
+    drive_slots.py           The drive limit every team on a computer shares
+    drive_feed.py            The drives' status feed in the Slack log channel
+    usage_guard.py           Pauses drives when the Claude plan is nearly used up
     billing.py               Finds what would make a Claude Code session bill the API
     hard_limits.py           The PreToolUse guard init copies into each team (standard library only)
     board_watch.py           The SessionStart board watch init copies into each team (standard library only)
+    stop_check.py            The PostToolUse stop check init copies into each team (standard library only)
     ask.py                   `tigerharness ask`: one prompt to codex exec or claude -p
     vendors.py               Model vendors (ADR 0011): vendor -> backend/CLI map and
                              per-persona vendor resolution from configs/personas.yaml
     memory_export.py         `tigerharness memory export`: 0.6.x tiger-memory stores ->
                              native agent-memory notebooks
+    _create_once.py          Write a file only if it is not there yet
     _logging.py              Logging setup (TIGERHARNESS_LOG_LEVEL); tests/test_logging_audit.py enforces its use
     py.typed                 PEP 561 type stub marker
     _bundled_skills/         The SKILL.md set `tigerharness init` installs
@@ -77,12 +82,15 @@ src/tigerharness/
         notify.py            Outbound DM/file CLI (`tigerharness notify`)
         notify_health.py     Transport-health sidecar for notify
     journal/                 File-based subscription backend (kind=task)
-        cli.py               The 10 verbs (`journal --help`): new, list, status, sweep,
-                             due, claim, release, answer, step-done, abort
+        cli.py               The 14 verbs (`journal --help`): new, list, status, sweep,
+                             due, claim, release, stop, resume, answer, step-done,
+                             abort, after, parallel
         models.py            status.json schema + state machine (old kind=workflow loads as retired)
         scaffold.py          Task scaffolding + persona roster / alias helpers
         sweep.py             Lazy sweep (archive + idle/busy/crashed/retired classify)
         due.py               `journal due`: the drive timer's read-only gate
+        deps.py              `after`: the tasks a task waits for
+        board.py             journal/board.json: how many tasks at once
         owner.py             Which process holds a claim, and is it alive (/proc)
         lock.py              The per-task flock every state change holds
         ids.py               Task ids
@@ -137,7 +145,8 @@ to `_PRIOR_SKILL_HASHES` once it has shipped).
 `examples/tigers/` is not hand-edited: it is the literal output of the
 scaffolder, so a reader sees exactly what `tigerharness init` writes.
 Regenerate it whenever a scaffold template, `.gitignore` template, the
-hard-limits guard, the board watch or a bundled skill changes:
+hard-limits guard, the board watch, the stop check or a bundled skill
+changes:
 
 ```bash
 tmp=$(mktemp -d)
@@ -147,6 +156,7 @@ for p in chief scout; do
 done
 rm -rf examples/tigers && cp -a "$tmp/tigers" examples/tigers
 rm examples/tigers/.claude/settings.local.json   # an absolute path into $tmp
+git checkout examples/tigers/configs/repos.yaml  # its project: line is this machine's
 git add examples/tigers                          # stages deletions under it too
 ```
 
@@ -179,13 +189,14 @@ Run `tigerharness init` -- it walks you through picking (or creating) a
 team and scaffolds the persona inside it. Non-interactive:
 
 ```bash
-tigerharness init --persona analyst --team tigers --yes
+tigerharness init --persona analyst --team tigers --yes --no-remote-control
 cd tigers   # journal commands run from the team folder
 tigerharness journal new --persona analyst --prd brief.md
 ```
 
-The team folder structure is documented in the [README](README.md) and
-in `examples/tigers/`. Each persona lives at
+The team folder structure is documented in
+[new-team-setup.md](docs/new-team-setup.md#what-init-creates) and in
+`examples/tigers/`. Each persona lives at
 `<team>/.claude/agents/<name>.md` (edit this) and keeps its notebook in
 `<team>/.claude/agent-memory/<name>/` (see `docs/native-personas.md`).
 The generated `<team>/configs/personas.yaml` is the team registry (the
@@ -199,9 +210,7 @@ checking each level's immediate children for a matching
 `pyproject.toml`; a miss writes a commented placeholder to fill in). Team prose and config should reference paths
 relative to the team root -- sessions launch there -- so the same
 checked-in team repo works on any machine. Existing teams adopt
-`repos.yaml` automatically the next time `init` adds a persona;
-already-absolute `settings.json` env values are yours to relativize
-by hand (init leaves the values in user-owned settings as they are).
+`repos.yaml` automatically the next time `init` adds a persona.
 
 ## Code style
 

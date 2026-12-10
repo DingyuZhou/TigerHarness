@@ -13,10 +13,15 @@ A named task is in one of these states (:func:`dep_state`):
 - ``aborted`` -- closed by ``journal abort`` without finishing. Its work
   never happened, so a task waiting on it never starts; ``journal abort``
   names those tasks, and ``journal after <id> --clear`` lifts the wait;
-- ``pending``, ``in_progress``, ``blocked``, ``needs_input`` -- not yet;
+- ``pending``, ``in_progress``, ``paused``, ``blocked``, ``needs_input``
+  -- not yet;
 - ``missing`` -- no such task in this journal (a task folder deleted by
   hand); the waiting task never starts;
 - ``unreadable`` -- its ``status.json`` cannot be read.
+
+A wait that can never end (:data:`NEVER`, :func:`never`) needs a person:
+the drive timer's gate fails on one when nothing else is due
+(:mod:`tigerharness.journal.due`).
 
 Every id is checked when it is set (:func:`check_new_after`): it must name
 a task of this journal, not the task itself, and must not close a loop
@@ -66,9 +71,20 @@ def _where(paths: JournalPaths, task_id: str) -> Path | None:
 
 def load(paths: JournalPaths, task_id: str) -> Status | None:
     """*task_id*'s status, from any tray, or None when there is none.
-    Raises :class:`JournalModelError` or OSError when it cannot be read."""
-    where = _where(paths, task_id)
-    return None if where is None else read_status(where, task_id)
+    Raises :class:`JournalModelError` or OSError when it cannot be read.
+
+    A task can move between trays while this looks (a park, an answer, an
+    archive), so one not found is looked for once more: read as missing,
+    it would fail the drive timer's gate."""
+    for _ in range(2):
+        where = _where(paths, task_id)
+        if where is None:
+            continue
+        try:
+            return read_status(where, task_id)
+        except FileNotFoundError:
+            continue
+    return None
 
 
 def state_of(status: Status) -> str:
@@ -97,6 +113,12 @@ def unmet(paths: JournalPaths, status: Status,
     done, in the order its ``after`` names them."""
     states = ((dep, dep_state(paths, dep, known)) for dep in status.after)
     return [(dep, state) for dep, state in states if state != DONE]
+
+
+def never(waits: list[tuple[str, str]]) -> list[str]:
+    """Of *waits* (:func:`unmet`), ``<task id> (<state>)`` for each that
+    can never end by itself (:data:`NEVER`)."""
+    return [f"{dep} ({state})" for dep, state in waits if state in NEVER]
 
 
 def check_new_after(paths: JournalPaths, task_id: str | None,

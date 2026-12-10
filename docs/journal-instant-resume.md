@@ -29,8 +29,9 @@ exists.
 ## The fields
 
 - `session_ref` -- the **attach token**. `journal claim` sets a fresh
-  random token; `release`, `answer` and `abort` clear it. Set means "a
-  session is attached".
+  random token; `release`, `answer`, `abort`, `stop` (on a crashed
+  task, or with `--now`) and `resume` (when the session died before it
+  acted on the stop) clear it. Set means "a session is attached".
 - `owner` -- `{pid, starttime, boot_id, pidns, uid}` of the claiming
   session's process, plus `session_id` when the session has one,
   recorded by `claim`, cleared with `session_ref`. Left out of the file
@@ -84,11 +85,13 @@ exists.
 |---|---|---|---|---|
 | `in_progress` | `null` | -- | **idle** | resume now |
 | `in_progress` | set | running | **busy** | skip; it counts against the team's setting (`journal parallel`, default 1), and no new work starts once the busy tasks fill it |
-| `in_progress` | set | cannot be checked: another pid namespace, an unreadable entry, another user's missing entry, no boot id | **busy** (owner unknown) | skip; never taken over automatically. The sweep says so, and the Operator runs `journal release` if the session is gone |
+| `in_progress` | set | cannot be checked: another pid namespace, an unreadable entry, another user's missing entry, no boot id | **busy** (owner unknown) | skip; never taken over automatically. The sweep says so, and the Operator runs `journal release <id>` if the session is gone |
 | `in_progress` | set | gone (our own process), pid reused, earlier boot, or a zombie | **crashed** | rescue now |
 | `in_progress` | set | none recorded (a claim from before ADR 0014) | **crashed** | rescue now |
 | `pending`, or idle/crashed `in_progress`, with `sessions >= max_sessions` | -- | -- | **at the claim cap** | not picked: the next claim would only block it. Listed for a person |
-| `pending` | -- | -- | new | start only if nothing is `in_progress` |
+| `paused`, or idle/crashed `in_progress` or `pending` with `stop_asked` set | -- | -- | **paused** | skip, surface; never busy, and `claim` refuses it until `journal resume` ([journal.md](journal.md#stopping-a-task)) |
+| `pending`, with `after` tasks not all done | -- | -- | **waiting** | skip; `claim` refuses it |
+| `pending` | -- | -- | new | start if nothing is idle or crashed, and the busy tasks do not fill the team's setting |
 | `blocked` | -- | -- | blocked | skip, surface |
 | any but `done`, `kind=workflow` | -- | -- | **retired** | skip, surface; never busy |
 
@@ -103,7 +106,7 @@ picked up and then dropped without releasing: the VS Code extension's
 alive. So when pending work waits behind a busy task whose last write is
 more than six hours old, `journal due` exits 255 naming it, the drive
 timer's failure note DMs the Operator (once a day), and the Operator
-runs `journal release <id>` once they know it is abandoned. A drive
+runs `journal release <id> --force` once they know it is abandoned. A drive
 under the timer is capped at four hours, so only a session someone
 started by hand gets there.
 
@@ -124,8 +127,8 @@ started by hand gets there.
     `claim` moves the task to `blocked` with a `next_action` saying so.
   - A busy task held by another session, or by an owner that cannot be
     checked, is refused (exit 1).
-- **Every change takes the lock.** `release`, `answer`, `abort` and
-  `step-done` hold the same per-task lock as `claim`. The lock file sits
+- **Every change takes the lock.** `release`, `answer`, `stop`, `resume`,
+  `after`, `abort` and `step-done` hold the same per-task lock as `claim`. The lock file sits
   outside the task folder, because the folder moves between `active/`,
   `needs_input/` and `done/`, and is never deleted. The kernel drops a
   lock when its holder exits, so a crash never leaves a task locked; a
@@ -134,14 +137,19 @@ started by hand gets there.
 - **Work:** append to `progress.md`. Nothing to refresh.
 - **Release** (clean stop): clears `session_ref` and `owner`, sets the
   exit `state` and `next_action`. A task left `in_progress` is idle, and
-  the next drive resumes it at once.
+  the next drive resumes it at once (or it is `paused`, when the Operator
+  asked for a stop). A busy task can be released only by the session that
+  holds it, or with `--force` by a person who has checked that the session
+  has moved on (one whose owner cannot be checked needs no `--force`): a second session would otherwise start beside the first.
 - **Crash** (no release): the owner process is gone, so the next sweep
   sees the task as crashed and the next drive rescues it, overwriting
   `session_ref` and `owner` with its own.
+- **Stop** pauses a task and **resume** puts it back
+  ([journal.md](journal.md#stopping-a-task)).
 - **Abort** refuses a busy task held by another session (or by an owner
-  that cannot be checked) and points at `release`: closing a task under a
-  running session would leave that session working on a task that is
-  gone.
+  that cannot be checked), unless `--now` ends that session's drive first:
+  closing a task under a running session would leave that session working
+  on a task that is gone.
 
 ## One task per drive
 
@@ -176,21 +184,24 @@ loads and is dropped on the next write.
   over automatically, and the sweep says the Operator can release it.
 - **A long-lived parent session.** An interactive session that claimed a
   task and then moved on holds it, busy, until it releases or exits.
-  `journal release <id>` detaches it by hand; after six hours with
+  `journal release <id> --force` detaches it by hand; after six hours with
   pending work waiting, `journal due` says so (above).
 - **A task at its claim cap.** Not offered to a drive and not counted by
   `due`; the sweep lists it. Claiming it by hand moves it to `blocked`.
+  `journal stop <id>`, then `journal resume <id>`, gives it one more claim;
+  so does `journal release <id>` once it is blocked.
 - **Mixing versions, and rolling back.** tigerharness 0.6.2 rejects the
   `owner` key, so a task claimed by a newer version and never released
   does not load there. Before rolling back, run `tigerharness journal
-  release <id>` on every `in_progress` task (crashed ones included):
-  released, blocked, answered and aborted tasks carry no `owner` key.
+  release <id>` on every `in_progress` task (crashed ones included; one a
+  live session still holds needs `--force`), and resume or abort every
+  paused one: released, blocked, answered and aborted tasks carry no `owner` key.
   See [drive-timer.md](drive-timer.md#rolling-back).
 
 ## Code
 
 `src/tigerharness/journal/owner.py` (the walk and the liveness check),
 `lock.py` (the per-task lock), `sweep.py` (`in_progress_class`,
-`at_claim_cap`), `due.py` (the stale alert), `cli.py` (`cmd_claim`,
-`cmd_release`, `cmd_abort`), `models.py` (`Status.owner`,
-`read_status`, the legacy keys).
+`at_claim_cap`, `is_paused`), `due.py` (the stale alert), `cli.py` (`cmd_claim`,
+`cmd_release`, `cmd_stop`, `cmd_resume`, `cmd_abort`), `models.py`
+(`Status.owner`, `read_status`, the legacy keys).

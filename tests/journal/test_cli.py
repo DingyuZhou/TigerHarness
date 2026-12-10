@@ -156,6 +156,18 @@ class TestCmdNew:
         assert rc == 2
         assert "not found" in capsys.readouterr().err
 
+    def test_a_value_the_task_cannot_have_returns_2(
+        self, tmp_path, journal_dir, capsys,
+    ):
+        prd = tmp_path / "b.md"
+        prd.write_text("# T\nb\n")
+        assert main([
+            "--journal-dir", str(journal_dir), "new", "--prd", str(prd),
+            "--persona", "P", "--max-sessions", "0",
+        ]) == 2
+        assert "max_sessions must be >= 1" in capsys.readouterr().err
+        assert JournalPaths(root=journal_dir).list_active_ids() == []
+
     @pytest.mark.parametrize("kind", ["lab-notebook", "workflow"])
     def test_unsupported_kind_returns_2(
         self, tmp_path, journal_dir, capsys, kind,
@@ -472,7 +484,8 @@ class TestCmdList:
             "list", "--format", "json",
         ])
         assert rc == 0
-        assert capsys.readouterr().out.strip() == "[]"
+        assert json.loads(capsys.readouterr().out) == {
+            "active": [], "malformed": []}
 
     def test_renders_table(self, journal_dir, capsys):
         paths = JournalPaths(root=journal_dir)
@@ -1041,6 +1054,37 @@ class TestCmdClaimRelease:
         assert "blocked at the claim cap: 3 drives" in s.next_action
         assert "progress.md" in s.next_action
 
+    @pytest.mark.parametrize("state, sessions, cap", [
+        (State.BLOCKED, 3, 4),        # out of claims: one more
+        (State.BLOCKED, 2, 3),        # claims left: none added
+        (State.IN_PROGRESS, 3, 3),    # a drive letting go adds none
+    ])
+    def test_release_lets_a_blocked_task_run_again(
+        self, journal_dir, capsys, sandbox_proc, state, sessions, cap,
+    ):
+        """`release` is how a person puts a blocked task back; at its
+        claim cap no drive would ever be offered it."""
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t1", state=state, sessions=sessions, max_sessions=3)
+        run = ["--journal-dir", str(journal_dir)]
+        assert main([*run, "release", "t1"]) == 0
+        assert ("it gets one more" in capsys.readouterr().out) == (cap == 4)
+        s = Status.from_json(paths.status_json("t1").read_text())
+        assert (s.state, s.max_sessions) == (State.IN_PROGRESS, cap)
+        claimed = main([*run, "claim", "t1"])
+        assert claimed == (0 if sessions < cap else 1)
+
+    def test_releasing_a_blocked_task_as_done_adds_no_claim(
+        self, journal_dir, capsys,
+    ):
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t1", state=State.BLOCKED, sessions=3, max_sessions=3)
+        assert main(["--journal-dir", str(journal_dir), "release", "t1",
+                     "--state", "done"]) == 0
+        assert "claims" not in capsys.readouterr().out
+        s = Status.from_json(paths.status_json("t1").read_text())
+        assert (s.state, s.max_sessions) == (State.DONE, 3)
+
     def test_claims_up_to_the_cap_then_block(self, journal_dir, capsys,
                                              sandbox_proc):
         """End to end: each drive claims once and stops short; the cap
@@ -1136,6 +1180,17 @@ class TestCmdClaimRelease:
         assert "journal abort wf1" in err
         assert sj.read_bytes() == before
         assert worklog.list_entries(paths, "wf1") == []
+
+    @pytest.mark.parametrize("argv", [["wf1", "--clear"], ["wf1", "t2"]])
+    def test_after_refuses_a_retired_workflow(self, journal_dir, capsys,
+                                              argv):
+        """A rewrite would drop the compile keys 0.6.2 needs."""
+        paths = JournalPaths(root=journal_dir)
+        sj = _seed_workflow(paths, "wf1")
+        before = sj.read_bytes()
+        assert main(["--journal-dir", str(journal_dir), "after", *argv]) == 1
+        assert "refusing to change what it waits for" in capsys.readouterr().err
+        assert sj.read_bytes() == before
 
     @pytest.mark.parametrize("argv", [
         ["release", "wf1", "--state", "blocked", "--next-action", "stuck"],
@@ -1352,6 +1407,20 @@ class TestNeedsInputParkAndAnswer:
               "--note", "use redis LRU"])
         s = Status.from_json(paths.status_json("t1").read_text())
         assert s.next_action == "use redis LRU"
+
+    def test_answer_at_the_claim_cap_allows_one_more_claim(
+        self, tmp_path, journal_dir,
+    ):
+        """Or no drive would ever be offered the Operator's answer."""
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t1", state=State.IN_PROGRESS, session_ref="tok",
+              sessions=5, max_sessions=5)
+        main(["--journal-dir", str(journal_dir), "release", "t1",
+              "--state", "needs_input", "--question", self._question(tmp_path)])
+        assert main(["--journal-dir", str(journal_dir), "answer", "t1"]) == 0
+        s = Status.from_json(paths.status_json("t1").read_text())
+        assert (s.sessions, s.max_sessions) == (5, 6)
+        assert main(["--journal-dir", str(journal_dir), "claim", "t1"]) == 0
 
     def test_answer_unknown_task_errors(self, journal_dir, capsys):
         rc = main(["--journal-dir", str(journal_dir), "answer", "nope"])
@@ -1921,7 +1990,7 @@ class TestAbort:
         (paths.task_dir("t1") / "artifacts").mkdir()
         (paths.task_dir("t1") / "artifacts" / "x.txt").write_text("keep")
         assert self._abort(journal_dir, "t1", "--reason", " superseded ") == 0
-        assert "aborted + archived: t1 ->" in capsys.readouterr().out
+        assert "Stopped for good (aborted): t1." in capsys.readouterr().out
         assert not paths.task_dir("t1").exists()
         done = paths.task_dir("t1", archived=True)
         assert (done / "artifacts" / "x.txt").read_text() == "keep"
@@ -1937,7 +2006,7 @@ class TestAbort:
         self, journal_dir, capsys, sandbox_proc,
     ):
         """Closing it under a running session would leave that session
-        working on a task that is gone: release it first."""
+        working on a task that is gone."""
         paths = JournalPaths(root=journal_dir)
         _seed(paths, "t1", state=State.IN_PROGRESS, session_ref="held",
               sessions=1, owner=sandbox_proc.other(pid=4242))
@@ -1946,11 +2015,12 @@ class TestAbort:
         err = capsys.readouterr().err
         assert "held by a session that is running, or cannot be checked " \
             "(pid 4242 (claude))" in err
-        assert "tigerharness journal release t1" in err
+        assert "tigerharness journal stop t1" in err
+        assert "tigerharness journal release t1 --force" in err
         assert paths.status_json("t1").read_bytes() == before
-        # release, then abort: the way the refusal points.
+        # release by a person, then abort: the way the refusal points.
         assert main(["--journal-dir", str(journal_dir), "release",
-                     "t1"]) == 0
+                     "t1", "--force"]) == 0
         assert self._abort(journal_dir, "t1") == 0
 
     @pytest.mark.parametrize("holder", ["me", "dead"])
@@ -2750,6 +2820,33 @@ class TestDriverResolvesThroughTheRoster:
                      "--driver", " gori "]) == 0
         [e] = worklog.list_entries(paths, "t1")
         assert e.persona == "Akagi" and e.role == "driver"
+
+    def test_new_persona_goes_through_the_roster(self, team, capsys):
+        """A drive adopts the persona by its agent file, so an alias is
+        resolved and an unknown name is refused when the task is queued."""
+        paths = JournalPaths(root=team / "journal")
+        brief = team / "brief.md"
+        brief.write_text("# Do it\n\nNow.\n")
+        argv = ["--journal-dir", str(paths.root), "new", "--prd", str(brief)]
+        assert main([*argv, "--persona", "gori"]) == 0
+        [task_id] = paths.list_active_ids()
+        assert Status.from_json(
+            paths.status_json(task_id).read_text()).persona == "Akagi"
+        capsys.readouterr()
+        assert main([*argv, "--persona", "Typo"]) == 2
+        assert "--persona 'Typo' is not on the roster" in capsys.readouterr().err
+        assert paths.list_active_ids() == [task_id]
+
+    def test_sweep_names_the_parked_tasks(self, team, capsys):
+        paths = JournalPaths(root=team / "journal")
+        _seed(paths, "t1", state=State.NEEDS_INPUT)
+        paths.park("t1")
+        argv = ["--journal-dir", str(paths.root), "sweep"]
+        assert main(argv) == 0
+        out = capsys.readouterr().out
+        assert "waiting for the Operator's answer):\n  - t1  Task t1" in out
+        assert main([*argv, "--format", "json"]) == 0
+        assert json.loads(capsys.readouterr().out)["needs_input"] == ["t1"]
 
     def test_sweep_echoes_the_canonical_name(self, team, capsys):
         paths = self._pending(team)

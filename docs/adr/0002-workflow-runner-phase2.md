@@ -1,6 +1,8 @@
 # ADR 0002 — workflow-runner Phase 2 (compile + step-append + skill + guardrail)
 
-- **Status:** Accepted — implemented (see *Status update* below).
+- **Status:** Superseded by [ADR 0003](0003-remove-legacy-runners.md) (the
+  runner) and [ADR 0014](0014-slim-harness-for-a-strong-model.md) (the
+  workflow compiler). Nothing it describes is in the code any more.
 - **Date:** 2026-05-31.
 - **Decision-makers:** Operator + Anzai.
 - **Thread:** Claude Code session 2026-05-31 (Operator ↔ Anzai), following
@@ -15,7 +17,7 @@
 >   enforcement this decision left a clean integration point for "does
 >   not port to the subscription model" and has been struck from the
 >   roadmap — see
->   [`docs/journal-workflow-mode.md`](../journal-workflow-mode.md). The
+>   `docs/journal-workflow-mode.md` (since removed). The
 >   anticipated ADR 0003 will not arrive in that form.
 > - **D5 (runtime step-append) shipped in the journal backend** as
 >   `tigerharness journal append-steps`, not as

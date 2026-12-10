@@ -198,7 +198,7 @@ near-duplicates; treat topic notes as history
 
 **Check:** `uv run tigerharness --help` lists `remote-control`,
 `drive-timer`, `ask`, `notify` and `memory export`, and no `autodrive`,
-`slack-bridge` or `tiger-memory`.
+`slack-bridge` or `tiger-memory` sub-command.
 
 ## After you upgrade
 
@@ -212,19 +212,21 @@ It updates the shipped files without overwriting edits: the bundled
 skills (deleting `journal-autodrive`, `workflow-append-steps` and
 `sweep-memory` where unedited), `.gitignore`, `journal/OPERATING.md`,
 the shipped passages of `AGENTS.md`, the `.agents/skills` link, and the
-new hard-limits guard `.claude/hooks/hard-limits.py`. It writes an agent
+new hooks: the hard-limits guard `.claude/hooks/hard-limits.py`, the board
+watch and the stop check. It writes an agent
 file, `.claude/agents/<Name>.md`, for each roster persona from its
 `personas/<Name>/prompt.md`, and sets `autoMemoryDirectory` in
 `.claude/settings.local.json` to the default persona's notebook. Then it
-prints a note for everything it would not do itself. What to do with each:
+prints a note for everything it would not do itself. What to do with the
+ones a 0.6.x team sees (any other note says what to do):
 
 | Note says | Do |
 |---|---|
 | a retired skill was left in place | you edited it; delete it once you no longer need it |
 | `AGENTS.md` still has a passage, reworded | edit it by hand (step 6) |
 | `journal/OPERATING.md` was edited | delete it and refresh again to take 0.7's, then re-apply any edit you still want |
-| `.claude/settings.json` does not run the guard (it prints the entry) | add that entry under `hooks.PreToolUse`; until you do, the hard limits do not apply. The board watch's entry is the only one `init` adds to `settings.json` itself |
-| `.claude/settings.json` could not be merged (it prints the board watch's entry) | the file is a symlink, not a JSON object, or has an odd `hooks` shape: add that entry under `hooks.SessionStart` by hand, or leave it out and sessions do not wake when a task finishes |
+| `.claude/settings.json` does not run the guard (it prints the entry) | add that entry under `hooks.PreToolUse`; until you do, the hard limits do not apply. `init` adds only the board watch's and the stop check's entries to `settings.json` itself |
+| `.claude/settings.json` could not be merged (it prints the entries it could not add) | the file is a symlink, not a JSON object, or has an odd `hooks` shape: add them by hand, the board watch's under `hooks.SessionStart` (without it sessions do not wake when a task finishes), the stop check's under `hooks.PostToolUse` (without it a session does not hear a stop) |
 | a persona name is not one word, or has no prompt to start from | write its agent file by hand, or rename it in the roster |
 | another file in `.claude/agents/` already looks like a persona's (its file name or `name:` contains the persona's name or a roster alias), so no `<Name>.md` was written | rename that file to `.claude/agents/<Name>.md` and add `memory: project` to its front matter, or merge the two by hand. The match is loose: a file that only happens to contain the name (`listed.md` for a persona `Li`) also counts, so check the file it names |
 | `.claude/agents/` holds files that match no roster persona | nothing; they stay as they are |
@@ -237,7 +239,7 @@ prints a note for everything it would not do itself. What to do with each:
 | a settings file sets `TIGER_MEMORY_*` or `TIGERHARNESS_PERSONAS_CONFIG` in its `env` | delete those entries: nothing reads them |
 | the user unit folder holds the tiger-memory doctor's units for this team | step 3 was missed: disable the timer, then remove the units and the script they run |
 | a leftover of the bridge, tiger-memory, autodrive or workflows | delete it (step 7) |
-| `journal/.autodrive.json` names a pid that is still running | the old daemon still runs (step 1 was missed): `kill <pid>`, since 0.7 has no `autodrive stop`, before the drive timer starts |
+| `journal/.autodrive.json` names a pid that is still running | the old daemon may still run (step 1 was missed). Look with `ps -p <pid> -o args`; if it is autodrive, `kill <pid>`, since 0.7 has no `autodrive stop`, before the drive timer starts |
 | `journal/deferred/` holds entries | queue each as a task with `journal new`, then delete it |
 
 The refresh changes none of the leftovers, never touches `personas.yaml`,
@@ -319,9 +321,9 @@ is gone. Run `init --refresh` again: it names anything still left.
 
 The drive timer replaces autodrive: a systemd user timer that runs
 `journal due` (a file walk) every few minutes, and a watcher that runs it
-as soon as a task lands in `journal/active/`, start one `claude -p`
-drive only when a task is actionable
-([drive-timer.md](drive-timer.md)).
+as soon as a task lands in `journal/active/`. Only when a task is
+actionable does that start a `claude -p` drive, one at a time unless you
+raise `tigerharness journal parallel` ([drive-timer.md](drive-timer.md)).
 
 ```bash
 uv run tigerharness drive-timer install --team-dir <team>
@@ -340,7 +342,7 @@ Then prove it in two runs:
 1. **Quiet skip.** With nothing actionable, `uv run tigerharness journal
    due; echo $?` prints 10. After the timer's first run (two minutes
    after install), `uv run tigerharness drive-timer status --team-dir
-   <team>` shows `last drive:` as `exec-condition`: the gate found nothing
+   <team>` shows `last check:` as `exec-condition`: the gate found nothing
    and no session started.
 2. **One trivial task.** Queue a task whose brief asks for something small
    and checkable (append a line to a scratch file). The watcher starts a
@@ -396,10 +398,14 @@ To go back to 0.6.2:
 
 1. **Release every claimed task first, with 0.7.** `tigerharness journal
    list` shows them; `tigerharness journal release <id>` detaches each,
-   crashed ones included. A claim records an `owner` key that 0.6.2
+   crashed ones included (one a session you left open still holds needs
+   `--force`). A claim records an `owner` key that 0.6.2
    rejects, so a task still claimed does not load there (0.6.2's sweep
    reports it as malformed). Released, blocked, answered and aborted tasks
-   carry no `owner`.
+   carry no `owner`. Resume or abort each paused task too: 0.6.2 does not
+   know that state. And clear every wait (`tigerharness journal after <id>
+   --clear`): 0.6.2 rejects the `after` key
+   ([drive-timer.md](drive-timer.md#rolling-back) lists how to find them).
 2. Stop 0.7's drives from a terminal:
    `tigerharness drive-timer remove --team-dir <team>`. A Remote Control
    server can stay (0.6.2 does not manage it; `remote-control remove`
@@ -464,15 +470,15 @@ them. `journal/.locks/` is never read by 0.6.2.
 
 | 0.6.x | 0.7 |
 |---|---|
-| `tigerharness autodrive start\|stop\|status` (alias `ad`), `TIGERHARNESS_AUTODRIVE_*` in `configs/.env` | `tigerharness drive-timer install\|show\|remove\|status`; its settings are install flags (`--interval`, `--model`, `--max-budget-usd`, `--max-turns`) |
-| (none) | `tigerharness journal due`: the timer's read-only gate; exit 0 work is due, 10 nothing is (or every drive slot on the computer is in use), 255 a person is needed |
+| `tigerharness autodrive start\|stop\|status` (alias `ad`), `TIGERHARNESS_AUTODRIVE_*` in `configs/.env` | `tigerharness drive-timer install\|show\|remove\|status\|limit\|usage`; its settings are install flags (`--interval`, `--model`, `--max-budget-usd`, `--max-turns`) |
+| (none) | `tigerharness journal due`: the timer's read-only gate; exit 0 work is due, 10 nothing is (or every drive slot on the computer is in use, or the Claude plan is nearly used up), 255 a person is needed |
 | `TIGERHARNESS_JOURNAL_SLACK_DRIVES`, `claim --allow-api-drive`, the rule against driving from `claude -p` | gone: any session may drive. The one guard is billing: `journal due` exits 255, and `claim` inside the timer's unit exits 2, when a session would bill the API |
 | drive lanes: the sweep's `[mine]` view, `claim` / `step-done` exit 3, `--any-lane`, the `handoff:` cue | gone: any session takes any task. `--driver` stays on `sweep`, `claim` and `release` as the record of who drove |
 | `journal defer`, `journal materialize`, `journal schedule add\|list\|rm` | gone: queue with `journal new`; `journal/deferred/` and `journal/schedule/` are not read |
 | `kind=workflow`: `journal new --kind workflow`, `--playbook`, `--team`, `--captain`, `--task-brief`, `--brief-file`, and the verbs `compile-context`, `compile-prompts`, `validate-graph`, `land-compile`, `compile-fail`, `compile-retry`, `append-steps`, `validate-personas` | gone: `--kind` takes only `task`. Old workflow tasks load, are listed as retired, and are never driven; `journal abort` closes them, 0.6.2 finishes them |
 | `journal step-done --task --step --verdict APPROVE\|REVISE\|BLOCK --output` (a workflow graph step) | `journal step-done --task --step --output [--persona] [--verdict pass\|fail\|n/a]`: records one finished step of a `kind=task` (an independent review, say) under the assigned persona or `--persona`; changes no state |
-| `journal abort <id>` (workflow tasks) | `journal abort <id> [--reason]`: any kind, from `active/` or `needs_input/`; refuses a task a live session holds |
-| `journal new --early-exit`; a drive cascading through a task's sessions and then the queue | gone: one task per drive. `max_sessions` (default 5) caps how many drives may claim a task before it is blocked |
+| `journal abort <id>` (workflow tasks) | `journal abort <id> [--reason] [--now]`: any kind, from `active/` or `needs_input/`; refuses a task a live session holds |
+| `journal new --early-exit`; a drive cascading through a task's sessions and then the queue | gone: one task per drive. `max_sessions` (default 5) caps how many drives may claim a task before it waits for a person |
 | `sweep` / `claim --stuck-timeout`, `TIGERHARNESS_JOURNAL_STUCK_TIMEOUT`, the heartbeat fields | gone: `claim` records the session's process as `owner`; busy while it runs, crashed once it is gone |
 | `journal claim --drive-thread`, `TIGERHARNESS_SLACK_THREAD_TS`, `journal/.drive-sessions.json` | gone with tiger-memory; `--drive-thread` is a usage error (exit 2) |
 | `tigerharness slack-bridge text\|file`, `sb text\|file` | `tigerharness notify text\|file` (same flags) |
@@ -489,7 +495,7 @@ them. `journal/.locks/` is never read by 0.6.2.
 | the `journal-autodrive`, `workflow-append-steps` and `sweep-memory` skills | retired: `init --refresh` deletes an unedited copy and names an edited one |
 | `[slack]` extra (`slack-bolt`, `aiohttp`, `python-dotenv`), `[memory]`, `[anthropic]` | `[slack]` is empty; `[memory]` and `[anthropic]` are gone; `[all]` is just PyYAML |
 | `agent_sdk` backends `anthropic_sdk`, `openai_sdk` | gone (they bill per token); `claude_p` and `codex_exec` remain |
-| `status.json` | gains `owner`; `compile_*`, `playbook_name`, `schedule_*`, `early_exit` and the heartbeat fields are read and dropped on the next write |
+| `status.json` | gains `owner`, `after`, `stop_asked` and the state `paused`; `compile_*`, `playbook_name`, `schedule_*`, `early_exit` and the heartbeat fields are read and dropped on the next write |
 
 ## Release notes: tigerharness 0.7.0
 
@@ -499,7 +505,7 @@ CHANGELOG file.
 tigerharness 0.7 is a smaller harness for a stronger model. It keeps what
 no model supplies on its own (durable task state, human control, an
 independent check, a way to reach the Operator) and hands the rest to
-Claude Code. The source shrank from about 38,500 lines to about 17,000.
+Claude Code. The source shrank from about 38,500 lines to about 22,500.
 A 0.6.x team moves over with this page; 0.6.2 stays on PyPI for teams
 that are not ready.
 
@@ -509,13 +515,22 @@ that are not ready.
   Code Remote Control server per team (a systemd user unit), so the
   Operator can open sessions in the team folder from the Claude app.
   `init` offers it for every new team.
-- `tigerharness drive-timer install|show|remove|status|report` and
+- `tigerharness drive-timer install|show|remove|status|limit|usage` and
   `tigerharness journal due`: work the journal on a systemd timer, and at
   once when a task lands (a watcher on `journal/active/`). An idle check
   costs a file walk; a drive is one `claude -p` session on one task;
   failures DM the Operator. Off by default.
 - A billing guard: unattended drives refuse to run when a session would
   bill the API instead of the claude.ai subscription.
+- A usage line: drives pause when the Claude plan's 5-hour or weekly limit
+  is 85% used (`tigerharness drive-timer usage N` changes it), and go on
+  by themselves after the reset ([drive-timer.md](drive-timer.md#the-usage-line)).
+- Several tasks at once: `tigerharness journal parallel N` (default 1) per
+  team, inside a drive limit the computer's teams share
+  (`tigerharness drive-timer limit N`, default 3). `journal new --after
+  <id>` and `journal after` make a task wait for another.
+- A status feed: with `SLACK_NOTIFY_CHANNEL` set, each drive gets a thread
+  in that channel ([drive-timer.md](drive-timer.md#the-status-feed)).
 - A hard-limits guard, `.claude/hooks/hard-limits.py`, run by Claude Code
   before every Bash and file-edit call in the team folder: it denies
   force-pushes, pushes to `main`, blanket adds, `--amend`, `--no-verify`
@@ -526,6 +541,11 @@ that are not ready.
   final check. A finish while no session was open is reported by the
   next one. `init --refresh` adds it to an existing team's
   `.claude/settings.json`.
+- `tigerharness journal stop|resume <id>`: pause one running task and let
+  it go on later. `stop` lets its session finish its step, told by a stop
+  check (`.claude/hooks/stop-check.py`, which `init --refresh` also adds);
+  `stop --now` ends its drive at once, as does `abort --now`
+  ([journal.md](journal.md#stopping-a-task)).
 - Native personas: each persona is an agent file,
   `.claude/agents/<Name>.md`, with a notebook in
   `.claude/agent-memory/<Name>/` (Claude Code's agent memory); the
@@ -545,7 +565,7 @@ that are not ready.
   task.
 - `journal step-done` records a step of a `kind=task` under any roster
   persona; `journal abort` closes any task with a reason.
-- `OPERATING.md` is about 8 KB, and the bundled skills give reasons
+- `OPERATING.md` is under 10 KB, and the bundled skills give reasons
   instead of capitalised rules. Review scales with risk: one independent
   reviewer by default, three for releases, migrations, and anything
   touching memory, auth or money.

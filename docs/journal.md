@@ -5,8 +5,9 @@
   (one assigned persona), scheduled → driven → done on the subscription
   rail.
 - **When you need it:** the big picture and the task lifecycle, and what
-  a drive records for each persona ([The worklog](#the-worklog)). For
-  rails/billing + `status.json` see [subscription-backend.md](subscription-backend.md);
+  a drive records for each persona ([The worklog](#the-worklog)), and how
+  to stop, pause or resume a running task
+  ([Stopping a task](#stopping-a-task)). For rails/billing + `status.json` see [subscription-backend.md](subscription-backend.md);
   for crash/idle resume see [journal-instant-resume.md](journal-instant-resume.md);
   for an old journal's `kind=workflow` tasks see
   [Retired workflow tasks](#retired-workflow-tasks).
@@ -99,7 +100,7 @@ Task-id format: `<YYYYMMDD>-<HHmmSS>-<slug>-<uuid8>`.
   id and a new-format id is plain lexicographic (a digit sorts before
   a letter) — documented as-is, no machine distinguishability is
   claimed.
-- `slug` — `slugify(--title or first H1 of PRD, max=40)` (ASCII
+- `slug` — `slugify(--slug, else --title, else the first H1 of the PRD, max=40)` (ASCII
   lowercase, hyphen-separated; falls back to `"task"` if the source
   has no usable chars)
 - `uuid8` — 8 hex chars from `secrets.token_hex(4)`
@@ -118,13 +119,15 @@ that claimed it runs and crashed once it is gone
 
 Journal root resolution priority:
 
-1. `TIGERHARNESS_JOURNAL_DIR` (env override)
-2. `<cwd>/journal/` if cwd has `configs/personas.yaml`
+1. `--journal-dir <dir>`, between `journal` and the verb
+   (`tigerharness journal --journal-dir <dir> list`)
+2. `TIGERHARNESS_JOURNAL_DIR` (env override)
+3. `<cwd>/journal/` if cwd has `configs/personas.yaml`
    (the convention scaffolded by `tigerharness init`)
-3. `$XDG_STATE_HOME/tigerharness-journal`
-4. `~/.local/state/tigerharness-journal`
+4. `$XDG_STATE_HOME/tigerharness-journal`
+5. `~/.local/state/tigerharness-journal`
 
-**Scheduling never falls back silently.** The XDG fallback (3/4) is
+**Scheduling never falls back silently.** The XDG fallback (4/5) is
 for *inspecting* a personal journal: `journal new` refuses to run from a
 non-team cwd without an explicit `--journal-dir` or
 `$TIGERHARNESS_JOURNAL_DIR` (exit 2, and the error names the cwd and the
@@ -139,8 +142,9 @@ tasks as placement-unknown rather than guessing.
 
 **Moving a misplaced task.** If a task landed in the wrong journal,
 move it while it is detached (no live session): stop any drive, then
-`mv <wrong-journal>/active/<task-id> <team-journal>/active/`. The next
-`journal sweep` from the team root picks it up; no state needs editing.
+`mv <wrong-journal>/active/<task-id> <team-journal>/active/`, and set
+`journal_root` in its `status.json` to the team's journal path, or every
+sweep lists it as MISPLACED.
 
 **Scheduling from a phone session.** A Remote Control session queues a
 big ask with the same `journal new --kind task` a terminal uses (the
@@ -151,8 +155,8 @@ no recurring schedule; a 0.6.x team empties its `journal/deferred/` and
 
 **Scheduling starts nothing.** `journal new` and `answer` only write the
 queue. To have queued work driven while nobody is at the keyboard,
-install the [drive timer](drive-timer.md): its `journal due` check finds
-the work on its next run.
+install the [drive timer](drive-timer.md): its watcher checks the queue as
+soon as a task lands or an answer comes back.
 
 ## Team-level defaults (`configs/personas.yaml`)
 
@@ -164,7 +168,8 @@ scaffolder less typey:
   persona that `tigerharness init` adds becomes the default
   automatically; edit later as the team grows. A `default_persona:`
   that names a persona missing from disk is rejected at
-  `journal new` time with a clear error pointing at the yaml.
+  `journal new` time with a clear error pointing at the yaml, and so is
+  a `--persona` that is not on the roster.
 - **Persona `aliases:` per entry** -- a list of alternate names
   (case- and separator-insensitive) that resolve to the canonical
   persona. Matches the personas registry's alias rules. Examples on a team:
@@ -176,7 +181,8 @@ scaffolder less typey:
       aliases: [Mumu, Kogure-senpai, 木暮]
   ```
 
-  Then `default_persona: Mumu` would resolve to Kogure, and
+  Then `default_persona: Mumu` would resolve to Kogure,
+  `journal new --persona Mumu` gives Kogure the task, and
   `journal step-done --persona Mumu` files its note under Kogure.
 
   Conflict policy: canonical names always win over alias entries
@@ -191,11 +197,16 @@ scaffolder less typey:
 # `default_persona:` (see "Team-level defaults" above).
 # --max-sessions caps the claims: a drive works one task until it is
 # done, blocked or needs input, and a task still unfinished after that
-# many drives is moved to blocked. Default 5.
+# many drives gets no more until a person decides. Default 5.
 tigerharness journal new \
     --prd brief.md \
     --persona Mitsui \
     --max-sessions 8
+
+# --autonomy says what a drive does with a judgment call: `ask` (the
+# default) parks it for the Operator; `judgement` lets the drive decide
+# and log it as a `Decision:` line in progress.md.
+tigerharness journal new --prd brief.md --autonomy judgement
 
 # A task that builds on another: it starts only once that task is done
 # (and was not aborted). Repeat --after for several; each must be a task
@@ -216,6 +227,10 @@ tigerharness journal list           # table format, with a KIND column
 tigerharness journal list --format json
 tigerharness journal status <task-id>
 
+# Put a blocked task back in the queue, once whatever blocked it is
+# cleared. One blocked at its claim cap gets one more claim.
+tigerharness journal release <task-id> --next-action "<what changed>"
+
 # The lazy sweep -- side-effecting: archives `done` tasks, classifies
 # the rest (waiting tasks listed apart, with what they wait for), prints
 # a summary. The `drive-journal` skill calls this as
@@ -225,10 +240,12 @@ tigerharness journal sweep --format json
 
 # Read-only "would a drive claim a task now?" check, the drive timer's
 # gate: exit 0 work is due, 10 nothing is (or every drive slot on the
-# computer is in use), 255 something needs a person: the journal or a
+# computer is in use, or the Claude plan is nearly used up), 255 something needs a person: the journal or a
 # task entry is unreadable or invalid, a session here would bill the API,
-# the drive limit file or the team's setting is broken, or pending work is
-# held back by a busy task unwritten for six hours (docs/drive-timer.md).
+# the drive limit file, the usage line or the team's setting is broken,
+# pending work is held back by a busy task unwritten for six hours, or
+# nothing is due or pending and a task waits for one that will never be
+# done (docs/drive-timer.md).
 tigerharness journal due
 tigerharness journal due --format json
 
@@ -258,11 +275,18 @@ tigerharness journal claim <task-id> --driver Ayako
 tigerharness journal step-done --task <id> --step review \
     --output note.md --persona Akagi --verdict pass
 
+# Stop one task and leave the others alone: its session finishes its step
+# and the task is paused. --now ends the drive at once. resume lets the
+# next drive go on with it. See "Stopping a task".
+tigerharness journal stop <task-id>
+tigerharness journal stop <task-id> --now
+tigerharness journal resume <task-id>
+
 # Close a task without finishing it, any kind, from active/ or
 # needs_input/: state done, session_ref and owner cleared, a postmortem
 # next_action, and the whole folder moved to done/. Refuses a task
-# that is already done, and one another live session holds (release
-# it first).
+# that is already done, and one another live session holds, unless --now
+# ends that session's drive first.
 tigerharness journal abort <task-id> --reason "superseded"
 ```
 
@@ -270,6 +294,72 @@ The driver is **skill-only by design**: there is no
 `tigerharness journal drive` CLI. A drive is an agent session running the
 `drive-journal` skill, either one you start or the
 [drive timer](drive-timer.md)'s `claude -p`.
+
+## Stopping a task
+
+A task that is being worked can be stopped before it is done, without
+touching any other task. Run these in the team root, or open a session
+there on your phone and say "stop task X": the session runs the command,
+which prints what happened and what to run next.
+
+| To | Run | What happens |
+|---|---|---|
+| Stop it safely | `tigerharness journal stop <id>` | Its session finishes the step it is on, logs where it got to and lets go of the task, which is then **paused**. A task no session is on is paused at once. |
+| Stop it right now | `tigerharness journal stop <id> --now` | Its drive is ended in the middle of a step, and the task is paused. What is on disk stays, uncommitted edits included. |
+| Let it go on | `tigerharness journal resume <id>` | It is back in the queue, and the next free drive goes on with it. While its session has not acted on a stop yet, this calls the stop off. |
+| Stop it for good | `tigerharness journal abort <id>` | It is closed and moved to `done/`. With `--now`, a drive working on it is ended first. |
+
+**A paused task** (`"state": "paused"`) stays in `active/`. No drive picks
+it or claims it, and it counts as busy to none, so other work goes on. A
+task that waits for it (`after`) keeps waiting. `journal list` shows it as
+`paused`, and as `stopping` while its session still finishes its step.
+
+**How the session hears of a stop.** `journal stop` writes the time into
+the task's `status.json` (`stop_asked`) and returns. Claude Code runs the
+team's stop check, `.claude/hooks/stop-check.py`, after every tool call
+that worked (a `PostToolUse` hook); once the task its session claimed has
+been asked to stop, the check tells the session so, and its helper
+sessions too. A command already running, such as a test suite, is heard
+out first. `claim` and `step-done` say the same, for a Codex session,
+which runs no hooks.
+
+The session then releases the task as it does with any work left, and the
+journal makes that `paused`. A task it finished instead is done, and the
+stop has nothing left to do; one it released as blocked or with a question
+is that. And if the session never gets there (it crashes, or meets the
+drive's four-hour cap), the task counts as paused from the moment it ends.
+
+**`--now`** ends only a drive the drive timer started, by stopping that
+drive's own systemd unit ([drive-timer.md](drive-timer.md#what-the-units-do));
+it waits until the drive is gone, then pauses the task. It holds the
+task's lock meanwhile, so no journal command on that task is cut in half.
+A session a person opened (a terminal, VS Code, the phone) it never ends,
+since that process may be serving other sessions: it asks that one to stop
+instead. If such a session is closed or busy with something else,
+`tigerharness journal release <id> --force` takes the task from it, and
+the task is paused.
+
+**Nothing is reported as a failure.** A stopped drive DMs nobody; the
+[status feed](drive-timer.md#the-status-feed) says that it was stopped. A
+session that stops on request tells the Operator itself, as it does when a
+task is done, and the feed then says how to resume the task.
+
+**`release` is not a way to stop a task.** It only lets go of one, so from
+any session but the one at work it is refused while that session runs: a
+second session would start beside it. `tigerharness journal release <id>
+--force` is for a person who has checked that the session has moved on to
+something else. With a stop asked for, that too leaves the task paused.
+
+**Drives also stop by themselves** when the Claude plan is nearly used up
+(85% of its 5-hour or weekly limit, unless changed): the same stop check
+tells each drive, which finishes its step and releases its task. That task
+is not `paused` and needs no `resume`: it goes on by itself once the plan
+has room again ([drive-timer.md](drive-timer.md#the-usage-line)).
+
+An existing team gets the stop check from `init --refresh`, which installs
+the file and adds its entry to `.claude/settings.json`. A session that was
+already running then does not hear a stop by itself: use `--now` for a
+drive, and tell a session you opened yourself.
 
 ## Board watch: a session follows up when a task finishes
 
@@ -302,7 +392,7 @@ session.
   printed is reported again later, and on a full disk nothing is printed.
   The first watch on a board records what is already finished and reports
   only what finishes after it. A task closed with `journal abort` is not
-  reported: a person closed it.
+  reported, nor is one that paused: a person asked for that.
 - One watch runs per session. A second one for the same session (after
   `/compact`, say) waits two polls for the first, then exits. A watch
   ends when its session ends, so a session that crashed leaves no watch
@@ -394,15 +484,15 @@ active/<task-id>/worklog/NNNN-<persona>-<step>.md
 
 ```yaml
 ---
-task_id: <id>
-kind: task               # "workflow" on entries an older version wrote
-persona: Rukawa          # stamped by code
-role: driver             # the driver's note only
-step: <"drive" | "task-work" | the step-done --step name>
-objective: <one line>
-verdict: pass            # step-done only, optional: pass | fail | n/a
-reason: new              # the driver's note only: new | resume | rescue
-started_at: ...          # or ended_at
+task_id: "<id>"
+kind: "task"             # "workflow" on entries an older version wrote
+persona: "Rukawa"        # stamped by code
+role: "driver"           # the driver's note only
+step: "<drive | task-work | the step-done --step name>"
+objective: "<one line>"
+verdict: "pass"          # step-done only, optional: pass | fail | n/a
+reason: "new"            # the driver's note only: new | resume | rescue
+started_at: "..."        # or ended_at
 ---
 <what was done, decided, produced>
 ```
@@ -437,8 +527,8 @@ A journal written by an older tigerharness keeps working:
   is never actionable and never counts as busy, so `journal due` and the
   drive-journal pick order ignore it. `journal list` shows it, with a
   note under the table.
-- `journal claim`, `step-done`, `release` and `answer` refuse it (exit
-  1), so this version never rewrites it: a rewrite drops the compile
+- `journal claim`, `step-done`, `release`, `answer`, `stop` and `after`
+  refuse it (exit 1), so this version never rewrites it: a rewrite drops the compile
   keys that 0.6.2 needs to load it. To finish one, drive it with
   tigerharness 0.6.2, the last release that runs `kind=workflow`
   (`pip install 'tigerharness[all]==0.6.2'`). To close it unfinished, run
@@ -461,7 +551,7 @@ the canonical protocol.
 
 ## OPERATING.md
 
-The vendor-neutral contract, about 8 KB: task states, the six steps of
+The vendor-neutral contract, under 10 KB: task states, the six steps of
 a drive, the commands that change a task, the review rule (one
 independent reviewer by default; three for releases, migrations, and
 anything touching memory, auth or money), parking questions, the notify
@@ -474,11 +564,9 @@ edited it, it is yours, and `init --refresh` says so.
 
 ## Non-goals
 
-- **Parallelism.** A drive works one task. Concurrent drivers are not a
-  goal, but they are safe: the `session_ref` attach token plus the
-  claiming process (`owner`) act as the lease, and a per-task lock makes
-  `claim` a real compare-and-set; see [`subscription-backend.md` — "How
-  serial execution is enforced"](subscription-backend.md).
+- **Several tasks in one drive.** A drive works one task and ends. For
+  more at once, run more drives (`journal parallel`): they are kept apart
+  by the claim ([subscription-backend.md](subscription-backend.md#how-drives-are-kept-apart)).
 - **Driving the app's UI.** Unattended work runs through `claude -p` (the
   [drive timer](drive-timer.md)), never through keystroke automation of
   the interactive app.

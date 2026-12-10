@@ -1,0 +1,117 @@
+# Reference: commands, install options, settings
+
+## At a glance
+
+- **What:** what each command does, the ways to install, the extras, and
+  every setting read from the environment or `configs/.env`.
+- **Setting up a team?** The [README](../README.md) walks through it;
+  [new-team-setup.md](new-team-setup.md) has each step in full.
+
+## Commands
+
+| Command / package | What it does |
+|---|---|
+| `tigerharness init` | Scaffolds a team folder and its personas: agent files, the charter, the bundled skills, and three hooks: the hard-limits guard, the board watch (a session wakes when a task on the board finishes) and the stop check (a session hears when its task should stop). `init --refresh` brings an existing team current without overwriting edits. See [new-team-setup.md](new-team-setup.md). |
+| `tigerharness journal` (`tigerharness.journal`) | The file-based task queue. A task is a folder with a brief, a `status.json` and a progress log; any agent session can claim one, work it and release it. A claim records the session's process, so a crashed session's task is picked up as soon as the process is gone, and a per-task lock keeps two sessions from both winning. Fourteen verbs; see [journal.md](journal.md). |
+| `tigerharness drive-timer` | Works the queue unattended: a systemd user timer and a watcher per team. Every few minutes, and as soon as a task lands, they run `journal due`, a read-only check that costs a file walk; for each task due, up to the team's `journal parallel` setting (default 1), it starts one `claude -p` session running the `drive-journal` skill. Off by default, and it refuses to drive when a session would bill the API. See [drive-timer.md](drive-timer.md). |
+| `tigerharness remote-control` | An always-on Claude Code Remote Control server per team (a systemd user unit), so you can open sessions in the team folder from the Claude app. See [remote-control.md](remote-control.md). |
+| `tigerharness notify` (`tigerharness.slack_bridge`) | Sends a Slack DM, channel message or file with the team's bot token, using only the standard library. Send-only. See [notify.md](notify.md). |
+| `tigerharness ask` | Sends one prompt to `codex exec` (or `claude -p`) and prints the answer: an independent review from another vendor in one command. Read-only by default; refuses when the CLI would bill the API. See [ask.md](ask.md). |
+| `tigerharness memory export` | Copies a 0.6.x team's tiger-memory stores into the personas' notebooks, once. See [native-personas.md](native-personas.md). |
+| `tigerharness dismiss` | Tears down a team or a persona, including the team's Remote Control and drive-timer units. See [new-team-setup.md](new-team-setup.md#8-add-or-dismiss-a-persona). |
+| `tigerharness.agent_sdk` | A typed Python API over the `claude -p` and `codex exec` CLIs. See [agent_sdk.md](agent_sdk.md). |
+
+## Bundled skills
+
+`tigerharness init` installs four skills into a team's `.claude/skills/`,
+worded for every vendor; Codex reads the same files through the
+`.agents/skills` symlink:
+
+- `drive-journal`: claim one task, work it until it is done, blocked or
+  needs the Operator, release it;
+- `journal-new`: turn a request into a queued task;
+- `slack-notify`: message the Operator;
+- `tigerharness-basics`: how to operate the team itself (the CLI, the
+  file layout, adding a persona).
+
+`tigerharness init --refresh` updates a skill only while it still matches
+a version tigerharness shipped, so a skill you edited is left alone and
+listed. A retired skill (`journal-autodrive`, `workflow-append-steps`,
+`sweep-memory`) is deleted the same way: only while unedited.
+
+## Install options
+
+**One command for the whole computer** (what the README uses). Sessions and
+skills call `tigerharness` by name, and this puts it on your PATH:
+
+```bash
+uv tool install 'tigerharness[all]'    # or: pipx install 'tigerharness[all]'
+```
+
+**One install per teams folder**, when two folders need different versions.
+`tigerharness` then exists only in that folder's `.venv`: run it as
+`uv run tigerharness ...` from the folder or any team in it.
+
+```bash
+mkdir -p ~/teams && cd ~/teams
+uv init --bare --python '>=3.11'
+uv add 'tigerharness[all]'
+```
+
+**Into a virtual environment you already use:** `pip install
+'tigerharness[all]'`.
+
+The quotes matter in zsh, which treats `[` as a glob character.
+
+| Extra | Pulls in | Needed for |
+|---|---|---|
+| *(none)* | nothing | the commands themselves |
+| `[all]` | `pyyaml` | reading `configs/personas.yaml`: the roster's aliases and vendors, `init --refresh`'s agent files, and `memory export`. In practice, always take it |
+| `[slack]` | nothing | kept so older install commands still work; `notify` needs no extra |
+
+## Requirements
+
+- Linux, and Python 3.11+ for tigerharness itself. Remote Control and the
+  drive timer are systemd user units; the journal identifies a session's
+  process through `/proc`.
+- The [Claude Code CLI](https://code.claude.com/docs) (`claude`), signed in
+  with the claude.ai login.
+- `python3` on the PATH for a team's hooks. Without it the hard-limits
+  guard cannot run, and lets every call through.
+- For `ask codex`: the [Codex CLI](https://github.com/openai/codex)
+  (`codex`), signed in with `codex login`.
+
+## Settings
+
+Paths come from the team folder and these variables, never from hardcoded
+locations. "Where" says which file a variable belongs in: the team's
+**`configs/.env`** (read by `notify` and the drive timer's status feed into
+their own dict, never exported to the process) or the **environment** of the
+command or session.
+
+| Variable | Where | Default | Description |
+|---|---|---|---|
+| `SLACK_BOT_TOKEN` | `configs/.env` | (none) | Bot token `notify` posts with |
+| `SLACK_ALLOWED_USER_IDS` | `configs/.env` | (none) | Comma-separated Slack user ids; the first is `notify`'s DM target |
+| `SLACK_CEO_USER_ID` | `configs/.env` | (none) | Overrides that DM target |
+| `SLACK_NOTIFY_CHANNEL` | `configs/.env` | (none) | The channel id for the drive timer's [status feed](drive-timer.md#the-status-feed); without it there is no feed |
+| `TIGERHARNESS_SLACK_ENV` | environment | `./.env`, then `./configs/.env` | The `.env` file `notify` reads |
+| `TIGERHARNESS_JOURNAL_DIR` | environment | the team folder's `journal/` when run from a team folder, else `$XDG_STATE_HOME/tigerharness-journal` (which `journal new` refuses, exit 2) | Overrides the journal root |
+| `TIGERHARNESS_LOG_LEVEL` | environment | `WARNING` (`notify`: `INFO`) | Log level for every tigerharness CLI |
+| `TIGERHARNESS_BOARD_WATCH` | environment | on | `0` turns the [board watch](journal.md#board-watch-a-session-follows-up-when-a-task-finishes) off |
+| `TIGERHARNESS_PERSONAS_CONFIG` | `.claude/settings.json` of a 0.6.x team | (none) | Read by nothing: 0.6.x `init` wrote it, and `init --refresh` names it for you to delete |
+
+A team's own settings: the roster is `configs/personas.yaml`, the project
+folders are `configs/repos.yaml`
+([new-team-setup.md](new-team-setup.md#3-make-the-team-specific)), and how
+many tasks it works at once is `tigerharness journal parallel`.
+
+## Known limitations
+
+- **`notify --channel` needs the bot in that channel.** Invite it first
+  (`/invite @BotName`); otherwise Slack returns `channel_not_found` and
+  `notify` exits 1. DMs need no invite.
+- **Remote Control limits come from Claude Code.** See
+  [remote-control.md](remote-control.md#limits-worth-knowing).
+- **A team scaffolded by an older tigerharness** lacks newer shipped
+  files until you run `tigerharness init --refresh` in it.

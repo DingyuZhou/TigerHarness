@@ -43,6 +43,7 @@ NO_LOGGER_BY_AUDIT = {
     "tigerharness.journal.operating_template",  # template text constant
     "tigerharness.journal.paths",         # pure path resolution
     "tigerharness.slack_bridge",          # re-exports
+    "tigerharness.stop_check",            # a per-tool-call hook: stays tiny
 }
 
 

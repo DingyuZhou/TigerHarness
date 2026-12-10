@@ -221,7 +221,7 @@ def main(
     try:
         vendor = normalize_vendor(args.vendor, where="ask")
     except ValueError as exc:
-        print(f"ask: {exc}", file=sys.stderr)
+        print(exc, file=sys.stderr)
         return EXIT_USAGE
     if vendor is None:
         print("ask: name a vendor: codex or claude", file=sys.stderr)

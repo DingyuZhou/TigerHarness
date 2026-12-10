@@ -64,11 +64,13 @@ show the queue and one task.
   - **busy**: `session_ref` is set and the `owner` process (the agent
     session that claimed it) still runs, or cannot be checked. Leave it
     alone however long it has been quiet: there is no heartbeat to keep
-    fresh. Once one has held pending work back for six hours, `journal
-    due` reports it; only a person releases it.
+    fresh. Once one that holds pending work back has gone six hours
+    without a write, `journal due` reports it; only a person releases it (`release --force`).
   - **crashed**: `session_ref` is set but the owner process is gone, or
     the claim predates `owner`. Its session died without releasing;
     resume it now.
+- `paused` -- the Operator stopped it. Never picked or claimed until
+  they run `journal resume`.
 - `blocked` -- needs a person. Never picked; the sweep lists it.
 - `needs_input` -- parked in `needs_input/` until the Operator answers.
 - `done` -- the next sweep moves it to `done/`.
@@ -105,8 +107,8 @@ asking for the `drive-journal` skill.
    The claim is atomic: it sets `session_ref`, records this session's
    process as `owner` and counts the attempt. Re-claiming a task you
    hold changes nothing. Exit 1: another session holds it, the claim
-   cap moved it to `blocked`, it still waits for a task, or this session
-   cannot be identified.
+   cap moved it to `blocked`, the Operator paused it, it still waits for
+   a task, or this session cannot be identified.
    Exit 2: `--driver` is not on the roster, or see "Billing".
 4. **Read and adopt.** Read `task.md`, `next_action`, the tail of
    `progress.md`, and any answer in `questions.md`. Then work as the
@@ -114,8 +116,13 @@ asking for the `drive-journal` skill.
    and its notebook's index (`.claude/agent-memory/<persona>/MEMORY.md`),
    and save what the work teaches it into that notebook.
 5. **Work until a stop:** the task is done by its acceptance criteria,
-   a blocker needs a person, or a decision needs the Operator. Append to
-   `progress.md` as you go.
+   a blocker needs a person, a decision needs the Operator, or the
+   Operator asks to stop. Append to `progress.md` as you go.
+
+   Asked to stop (a hook, `step-done` or `claim` says so)? Finish the
+   step you are on and start no other, commit what is whole, log where
+   you got to, and release with work left: that makes the task `paused`,
+   or, when the Claude plan is nearly used up, leaves it for a later drive.
 
    Other drives may run beside you: do branch work only in your own git
    worktree, never by switching branches or stashing in a shared
@@ -150,8 +157,12 @@ asking for the `drive-journal` skill.
   record work another persona did, such as a review.
 - `tigerharness journal answer <task-id>` (run by the Operator) moves a
   parked task back to `active/` as idle.
+- `tigerharness journal stop <task-id>` (when the Operator asks) asks
+  its session to stop, and `--now` ends its drive at once; `tigerharness
+  journal resume <task-id>` lets it go on.
 - `tigerharness journal abort <task-id> --reason "<why>"` closes a task
-  without finishing it. It refuses while a live session holds the task.
+  without finishing it. It refuses while a live session holds the task
+  (`--now` ends its drive first).
   It names each task waiting for it; run `tigerharness journal after
   <that-id> --clear` to let one start.
 
@@ -186,8 +197,8 @@ first.
 ## Notify
 
 When a drive is unattended (the drive timer, or a session left to run
-on its own), tell the Operator when a task is done, blocked, or needs
-input: `tigerharness notify text "<message>" --task <task-id>` (the
+on its own), tell the Operator when a task is done, blocked, paused, or
+needs input: `tigerharness notify text "<message>" --task <task-id>` (the
 `slack-notify` skill), so the message lands in the task's origin thread
 when it has one. Questions themselves go through `needs_input/` and
 `journal answer`, not a Slack reply, which nothing reads: Slack is

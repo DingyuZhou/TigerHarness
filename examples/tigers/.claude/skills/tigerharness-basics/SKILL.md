@@ -1,6 +1,6 @@
 ---
 name: tigerharness-basics
-description: The basics of operating a tigerharness team -- what each `tigerharness` CLI sub-command does (init, dismiss, journal, drive-timer, remote-control, ask, memory export, notify), the team file structure init scaffolds (what is source of truth vs generated), where a persona and its memory live, and how to recruit a new persona onto an existing team. Use when someone asks "how do I add a persona / team member", "what does tigerharness init do", "what is this folder for", "how do I update the bundled skills", "how do I get a second opinion from Codex", or any other how-does-my-own-team-work question.
+description: The basics of operating a tigerharness team -- what each `tigerharness` CLI sub-command does (init, dismiss, journal, drive-timer, remote-control, ask, memory export, notify), the team file structure init scaffolds (what is source of truth vs generated), where a persona and its memory live, and how to recruit a new persona onto an existing team. Use when someone asks "how do I add a persona / team member", "what does tigerharness init do", "what is this folder for", "how do I update the bundled skills", "how do I get a second opinion from Codex", "stop / pause / resume task X", or any other how-does-my-own-team-work question.
 ---
 
 # tigerharness-basics
@@ -36,7 +36,8 @@ Scaffolds a team folder and a persona in it: the persona's agent file
 has a flag:
 
     tigerharness init --team <Team> --persona <Name> --dir <teams-root>
-    tigerharness init -y      # defaults: team "tigers", persona "assistant"
+    tigerharness init -y      # persona "assistant", in the first team found
+                              # here or a new one, "tigers"
 
 Other flags: `--team-dir`, `--goal` (the team's mission sentence),
 `--traits` (the persona's starting traits), `--vendor` (a new team's
@@ -47,7 +48,7 @@ default vendor, `claude` or `chatgpt`),
 spends subscription quota unattended). Running `init` against an existing
 team recruits a persona (below); it only fills in what is missing.
 
-`--refresh` creates nothing new for a persona. It brings an existing
+`--refresh` recruits nobody. It brings an existing
 team's shipped files current, and is the command to run after upgrading
 tigerharness:
 
@@ -74,12 +75,13 @@ byte-identical to a version tigerharness shipped:
   rewritten; another value, or a file that does not parse, is named and
   left alone.
 - **`.gitignore`**: missing shipped lines are appended; nothing is removed.
-- **the hard-limits guard** (`.claude/hooks/hard-limits.py`) and **the
-  board watch** (`.claude/hooks/board-watch.py`) are installed or
-  refreshed, and the `.agents/skills` symlink is recreated. The board
-  watch's entry is added to `.claude/settings.json`, the rest kept,
-  unless the team turned it off (`"TIGERHARNESS_BOARD_WATCH": "0"` in
-  that file's `env`). If the file does not register the guard, a note
+- **the hard-limits guard** (`.claude/hooks/hard-limits.py`), **the
+  board watch** (`.claude/hooks/board-watch.py`) and **the stop check**
+  (`.claude/hooks/stop-check.py`) are installed or refreshed, and the
+  `.agents/skills` symlink is recreated. The stop check's entry is added
+  to `.claude/settings.json`, and the board watch's unless the team turned
+  it off (`"TIGERHARNESS_BOARD_WATCH": "0"` in that file's `env`); the
+  rest is kept. If the file does not register the guard, a note
   prints the entry to add.
 - **the drive timer's units**, if the team has them, are re-rendered
   while unedited (their first line is a render stamp). An edited unit is
@@ -106,9 +108,21 @@ there. To queue and look:
     tigerharness journal new --prd brief.md [--persona <Name>] [--title "..."]
     tigerharness journal list
     tigerharness journal status <task-id>
-    tigerharness journal abort <task-id> --reason "..."
+    tigerharness journal stop <task-id> [--now]
+    tigerharness journal resume <task-id>
+    tigerharness journal abort <task-id> --reason "..." [--now]
     tigerharness journal parallel [N]      # tasks worked at once (default 1)
     tigerharness journal after <task-id> [<other-id>...] [--clear]
+
+**When the Operator says "stop task X"** (or pause, resume, cancel), find
+the id with `journal list`, run the command and pass on what it prints:
+
+- `stop <id>`: the session working on it finishes its step, and the task
+  is paused: no drive takes it. Other tasks go on.
+- `stop <id> --now`: ends the drive in the middle of its step. Only when
+  they want it ended right now.
+- `resume <id>`: lets a paused task go on, or calls a stop off.
+- `abort <id>`: stops it for good.
 
 Use the `journal-new` skill to write the brief: it adds the Operator's
 verbatim message. Working a task is skill-only: the `drive-journal` skill
@@ -139,7 +153,10 @@ next run, the watcher and the last result, `show` prints the units,
 drive sends the Operator a Slack DM. `limit [N]` shows or sets how many
 drives may run at once on this computer, across every team (default 3);
 while every slot is in use, the check skips quietly and the drive starts
-at a later one.
+at a later one. `usage [N]` shows how far the Claude plan is used, or sets
+the percentage (default 85) of its 5-hour or weekly limit at which drives
+pause: no new one starts, running ones stop after their step, and work
+goes on by itself after the reset.
 
 A drive refuses while the session would not run on the subscription:
 `claude auth status` must show the claude.ai login, and no API key,
@@ -195,8 +212,7 @@ Sends Slack messages from a session; the `slack-notify` skill wraps it:
     tigerharness notify text "Build green, branch ready for review."
     tigerharness notify file --file report.pdf --comment "Q2 numbers"
 
-`--thread <ts>` replies in a thread; `--task <task-id>` threads it under
-a journal task's origin thread. Tokens come from `configs/.env`.
+`--thread <ts>` replies in a thread. Tokens come from `configs/.env`.
 
 ## The team file structure
 
@@ -216,7 +232,8 @@ Yours to edit (source of truth):
 
 Kept by the tooling:
 
-- `.claude/settings.json` — created once, then never rewritten.
+- `.claude/settings.json` — created once; after that `init --refresh`
+  only adds the stop check's and the board watch's entries.
 - `.claude/settings.local.json` — this machine's settings (gitignored);
   `init` adds `autoMemoryDirectory` there.
 - `.claude/skills/<name>/SKILL.md` — the bundled skills. `.agents/skills`
@@ -225,7 +242,9 @@ Kept by the tooling:
   pushes to `main`, blanket `git add` and the like.
 - `.claude/hooks/board-watch.py` — the board watch: every session in the
   team folder (terminal, VS Code or phone) wakes when a task finishes,
-  and does the final check (`docs/journal.md`, "Board watch").
+  and does the final check.
+- `.claude/hooks/stop-check.py` — tells a session at work that the
+  Operator asked to stop its task, or a drive that the Claude plan is nearly used up.
 - `journal/` — created on first `journal new`, with `OPERATING.md`.
 
 ## Recruiting a new persona

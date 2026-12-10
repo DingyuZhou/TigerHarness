@@ -15,6 +15,9 @@ short version:
 - ``after`` names the tasks a pending task waits for: it starts only
   once every one is done (and was not aborted). See
   :mod:`tigerharness.journal.deps`.
+- ``stop_asked`` is when the Operator asked for the task to stop
+  (``journal stop``); the session working it finishes its step and lets
+  go, and the task is then ``paused`` until ``journal resume``.
 - Every new task is ``kind="task"``. ``kind="workflow"`` (multi-persona
   work compiled from a team playbook) was removed by ADR 0014, but a
   journal written by an older tigerharness may still hold such tasks, so
@@ -47,12 +50,16 @@ class State(str, enum.Enum):
     round-trippable ask with a defined question/answer channel
     (``questions.md`` + the ``journal answer`` verb). ``blocked`` keeps its
     existing meaning ("needs human attention"), and deliberately stays in
-    ``active/``. See ``docs/journal-operator-questions.md``."""
+    ``active/``. See ``docs/journal-operator-questions.md``.
+
+    ``paused`` is a task the Operator stopped (``journal stop``): it stays
+    in ``active/``, and nothing works it until ``journal resume``."""
 
     PENDING = "pending"
     IN_PROGRESS = "in_progress"
     BLOCKED = "blocked"
     NEEDS_INPUT = "needs_input"
+    PAUSED = "paused"
     DONE = "done"
 
 
@@ -186,6 +193,11 @@ class Status:
     # JSON when empty, so a task without one is exactly what tigerharness
     # 0.7.0, which rejects unknown keys, reads.
     after: list[str] = field(default_factory=list)
+    # When the Operator asked for this task to stop (``journal stop``)
+    # while a session was on it; None when nobody has, and again once the
+    # session let go or ``journal resume`` called it off. Suppressed from
+    # JSON when None, as ``after``.
+    stop_asked: str | None = None
 
     # ---- construction ----
 
@@ -262,6 +274,8 @@ class Status:
             d.pop("journal_root", None)
         if not self.after:
             d.pop("after", None)
+        if self.stop_asked is None:
+            d.pop("stop_asked", None)
         if self.owner is None:
             d.pop("owner", None)
         else:
@@ -298,7 +312,7 @@ class Status:
             )
         optional_keys = {
             "persona", "next_action", "session_ref", "owner",
-            "autonomy", "journal_root", "after",
+            "autonomy", "journal_root", "after", "stop_asked",
         }
         unknown = set(data) - (required | optional_keys | _LEGACY_KEYS)
         if unknown:
@@ -368,6 +382,13 @@ class Status:
             )
         after = check_after(after, data["id"])
 
+        stop_asked = data.get("stop_asked")
+        if stop_asked is not None and parse_utc(stop_asked) is None:
+            raise JournalModelError(
+                f"stop_asked must be a time like 2026-06-02T08:00:00Z; "
+                f"got {stop_asked!r}"
+            )
+
         return cls(
             id=data["id"],
             title=data["title"],
@@ -384,6 +405,7 @@ class Status:
             autonomy=autonomy_val,
             journal_root=data.get("journal_root"),
             after=after,
+            stop_asked=stop_asked,
         )
 
     @classmethod

@@ -1,6 +1,8 @@
 # ADR 0011 — Model vendors per persona (`codex exec` beside `claude -p`)
 
-- Status: accepted
+- Status: accepted, narrowed by
+  [ADR 0014](0014-slim-harness-for-a-strong-model.md): Claude drives, other
+  vendors are called, and the roster names no model.
 - Date: 2026-09-13
 - Deciders: Operator (direction, 2026-09-13), Shohoku (design + execution)
 
@@ -106,7 +108,7 @@ bill.
 
 The tiger-memory summarizer's `backend`/`model` fields are untouched: they
 are inert (the production sweep is model-free glue over in-session
-sub-agents — see [tiger-memory.md](../tiger-memory.md)), and re-plumbing an
+sub-agents — see `tiger-memory.md`, since removed), and re-plumbing an
 unused path would be motion, not progress.
 
 ## Consequences

@@ -72,15 +72,14 @@ def _have_systemctl() -> bool:
 
 
 def _systemctl(  # pragma: no cover - replaced by a recorder in the suite
-    args: list[str],
+    args: list[str], timeout: float = _SYSTEMCTL_TIMEOUT_S,
 ) -> "subprocess.CompletedProcess[str]":
     """Run ``systemctl --user <args>``. The suite replaces this with a
     recorder (``tests/conftest.py``), so a test can never touch the real
     user manager; tests that check the calls pass ``runner=``."""
     return subprocess.run(
         ["systemctl", "--user", *args],
-        check=False, capture_output=True, text=True,
-        timeout=_SYSTEMCTL_TIMEOUT_S,
+        check=False, capture_output=True, text=True, timeout=timeout,
     )
 
 
@@ -378,6 +377,15 @@ def _is_team_root(team_dir: Path) -> bool:
     return (team_dir / "configs" / "personas.yaml").is_file()
 
 
+def _unit_path_env(target: Path, team_dir: Path, claude_bin: Path) -> str:
+    """The PATH ``install`` gives the unit: the installed unit's, else this
+    shell's. A unit installed before :func:`team_bin_dir` existed gains
+    that folder here, and that line is its only change."""
+    kept = read_unit_path_env(target) if target.exists() else None
+    path_env = kept or service_path(os.environ.get("PATH", ""), claude_bin)
+    return path_with_bin_dir(path_env, team_bin_dir(team_dir))
+
+
 def install(
     team_dir: Path,
     *,
@@ -392,12 +400,12 @@ def install(
     """Write, enable and start the team's unit. Idempotent.
 
     An unchanged unit is left running, so live phone sessions are not
-    cut. A changed unit is restarted (the server restores its sessions
-    within about four hours) -- unless this very command runs inside that
-    unit, where the restart is deferred. A reinstall keeps the installed
-    unit's PATH unless *path_env* is given, so running it from another
-    shell is not a change; it only appends the team's ``tigerharness``
-    folder when that is missing (:func:`path_with_bin_dir`).
+    cut. A changed unit is restarted, which may end them -- unless this
+    very command runs inside that unit, where the restart is deferred. A
+    reinstall keeps the installed unit's PATH unless *path_env* is given,
+    so running it from another shell is not a change; it only appends the
+    team's ``tigerharness`` folder when that is missing
+    (:func:`path_with_bin_dir`).
     """
     team_dir = team_dir.resolve()
     unit_dir = unit_dir or default_unit_dir()
@@ -443,11 +451,7 @@ def install(
             f"servers on one folder would compete; remove that unit first."
         )
     if path_env is None:
-        kept = read_unit_path_env(target) if target.exists() else None
-        path_env = kept or service_path(os.environ.get("PATH", ""), claude_bin)
-        # A unit installed before team_bin_dir existed gains it here, and
-        # that line is its only change.
-        path_env = path_with_bin_dir(path_env, team_bin_dir(team_dir))
+        path_env = _unit_path_env(target, team_dir, claude_bin)
     try:
         text = render_unit(team_dir=team_dir, claude_bin=claude_bin,
                            path_env=path_env)
@@ -562,15 +566,12 @@ def main(argv: list[str] | None = None) -> int:
                   file=sys.stderr)
             return 1
         claude_bin = claude_bin.absolute()
+        target = default_unit_dir() / unit_name(team_dir)
         print(render_unit(
             team_dir=team_dir, claude_bin=claude_bin,
-            path_env=path_with_bin_dir(
-                service_path(os.environ.get("PATH", ""), claude_bin),
-                team_bin_dir(team_dir),
-            ),
+            path_env=_unit_path_env(target, team_dir, claude_bin),
         ), end="")
-        print(f"# would be saved as {default_unit_dir() / unit_name(team_dir)}",
-              file=sys.stderr)
+        print(f"# would be saved as {target}", file=sys.stderr)
         return 0
 
     if args.cmd == "install":

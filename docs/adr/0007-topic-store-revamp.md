@@ -1,6 +1,7 @@
 # ADR 0007 — Topic store revamp: indexes + detail files, diary/fuzzy retired
 
-- Status: accepted
+- Status: superseded by
+  [ADR 0014](0014-slim-harness-for-a-strong-model.md), which removed tiger-memory. Was accepted.
 - Date: 2026-07-23
 - Driver: Operator directive (Dingyu Zhou), executed by Anzai
 

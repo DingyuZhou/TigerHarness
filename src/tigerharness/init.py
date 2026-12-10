@@ -13,9 +13,10 @@ with this layout::
         .claude/
             agents/<persona>.md              -- the persona: its agent file
             agent-memory/<persona>/          -- its notebook (Claude Code agent memory)
-            settings.json                    -- the two hooks below
+            settings.json                    -- the three hooks below
             hooks/hard-limits.py             -- PreToolUse guard for the team's hard limits
             hooks/board-watch.py             -- SessionStart watch: wakes a session when a task finishes
+            hooks/stop-check.py              -- PostToolUse check: tells a session when to stop its task
             settings.local.json              -- autoMemoryDirectory (machine-local, gitignored)
 
 `tigerharness init` walks the user through:
@@ -76,6 +77,16 @@ log = logging.getLogger("tigerharness.init")
 # are ``<date> (<commit>): <subject>`` of the ship that produced the hash.
 _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
     "drive-journal": {
+        # 2026-12-10 (d7bc810): before it said to run helpers in the foreground
+        "1dc740bd0b617c85dda98b962f01e8ab68cda4ef71b4ce64542a9ffb329ece05",
+        # 2026-12-10 (a8604eb): before the docs audit corrected its wording.
+        "a98668b8e7d758d6f53016b1edd6ff658f763d8fc5dcafee838e08262d87b190",
+        # 2026-12-10 (49e688d): before the advice on lean reviewer briefs and fewer steps
+        "a568e3cdbe8c79300898e30e8b84569bed15d2a219c445f58988d923c50b3b9d",
+        # 2026-12-10 (a4da655): before the usage line (`drive-timer usage`)
+        "39521767a55684f4922504e6b2cb71fe33dc9329f4d02d39bf70d6c176ce09c2",
+        # 2026-12-09 (d05690d): before `journal stop` and `resume`
+        "f17d46090ba6524c287c2d73aeb55449d660aabd5ceb9922bb3a7bb6557a38fc",
         # 2026-12-08 (27fdb43, phase 6 C6.3): one task at a time -- any busy task stopped every pick, no drive named its task
         "80fc0deaff3b5894e6775e3c19d7f506801214d7ba11f8662eda328a43bdb060",
         # 2026-12-08 (34a1609, phase 5 C5.1): still read prompt.md and the tiger-memory briefing, and ran the sweep-memory idle tail
@@ -166,6 +177,10 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "e882a7820610975b9bbd24d0594dc0f5fd89d3db5557ec0a1208869476f37e10",
     },
     "journal-new": {
+        # 2026-12-10 (9cec6bd): said a task out of claims moves to blocked
+        "4e6987e95d4fa9e266cbe445bbb65ed4d689da7c09a65cf90c493bbd66e5992c",
+        # 2026-12-10 (a8604eb): before the docs audit corrected its wording.
+        "108e439dc49bd0cbb308c315b6d1d65a4789c81473ff937732071910f45ee1cb",
         # 2026-12-09 (8f806a9, drive-timer watcher): no --after, and the timer started the next drive only after a running one ended
         "6b15ba51151ebaace3842bbc48973089c8d1708765cb633fb73bc1cdbcff21db",
         # 2026-12-08 (27fdb43, phase 6 C6.3): said the next timer check, within minutes, starts a drive (before the watcher)
@@ -212,6 +227,10 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "f9667640cda40128909f86f25f2d4d78b51c5986545c38bf337b25e1cc443d1d",
     },
     "slack-notify": {
+        # 2026-12-10 (9cec6bd): before --task was said to be always safe to add
+        "b7103d9602f63780d30c87fb90ea7646139a7ba2c0e9c186b766edd3c2f13387",
+        # 2026-12-10 (a8604eb): before the docs audit corrected its wording.
+        "01679d6416868483c872173ff4d9fd38850cd3d03ba171f4def6a2e809254088",
         # 2026-12-08 (0684ee8, phase 4 review fixes): still taught the bridge's [bridge-context] block
         "70ba231943899b9b1f69df833fb915c5ba0c5afaee3126bf5bed78ae700ca7fb",
         # 2026-12-08 (ce7c31b): still taught python -m tigerharness.slack_bridge.notify and the Slack-inbox deferred_origin.json sidecar
@@ -229,6 +248,12 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "cca9e089f6f7609654a4bc63cba75763b8ee49c03021c7edfd84f96ddb834795",
     },
     "tigerharness-basics": {
+        # 2026-12-10 (a8604eb): before the docs audit corrected its wording.
+        "72682a887fc688450ebd089111b146746e1fe5046cfa53fd37bf04d46d109c33",
+        # 2026-12-10 (a4da655): before the usage line (`drive-timer usage`)
+        "303fb509fb9d4634907797526004a68e809f98ddc71dca7add7309d6af7c6eed",
+        # 2026-12-09 (d05690d): before `journal stop` and `resume`
+        "8a9792f08cf16d733de76023641ff1a5a5b27a93c8b70c9a7fcf217d6442160f",
         # 2026-12-09 (3f7d879): one drive per check, before parallel drives (`journal parallel`, `after`)
         "660939fd1589f99ad46277882401dfc7e69b39a8711931afdf7db9f09a685ce8",
         # 2026-12-09 (8f806a9): the drive timer with its watcher, before the machine-wide drive limit and the board watch
@@ -429,10 +454,10 @@ _RETIRED_SKILLS: dict[str, set[str]] = {
 # _PRIOR_SKILL_HASHES (so existing teams auto-refresh) and (ii) update the
 # entry here to the new hash.
 _CURRENT_SKILL_HASHES: dict[str, str] = {
-    "drive-journal": "f17d46090ba6524c287c2d73aeb55449d660aabd5ceb9922bb3a7bb6557a38fc",
-    "journal-new": "108e439dc49bd0cbb308c315b6d1d65a4789c81473ff937732071910f45ee1cb",
-    "slack-notify": "01679d6416868483c872173ff4d9fd38850cd3d03ba171f4def6a2e809254088",
-    "tigerharness-basics": "8a9792f08cf16d733de76023641ff1a5a5b27a93c8b70c9a7fcf217d6442160f",
+    "drive-journal": "dba8fac7da1f9c14ede42202562ca3790202bd5e91b694632350d2d8bcf3018d",
+    "journal-new": "27fe1226178a31fdc391fa10d83b6bfe984da102df80ab81dfff3ff477f4bd27",
+    "slack-notify": "26e887d79c18f5c5a2dfc2bdae752e2435372a2656d080886a895b48dcb084f8",
+    "tigerharness-basics": "b0a67c6af439cfb2e2ddd84f6e498fbb8d021a14e337de4a7c9f8739118f60d9",
 }
 
 
@@ -579,6 +604,9 @@ memory: project
 
 """
 
+#: Where the messages that outlive the command point for the details.
+_DOCS_URL = "https://github.com/DingyuZhou/TigerHarness/blob/main/docs"
+
 #: What Claude Code accepts as an agent's name, and so the name of its
 #: file and notebook folder: one word of letters, digits, ``-`` and ``_``.
 _AGENT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
@@ -596,7 +624,7 @@ SLACK_ALLOWED_USER_IDS=U0123ABCDEF
 
 # Optional: a channel where the drive timer posts what its drives are doing
 # (each start, an update every 10 minutes, each ending). Invite the app's
-# bot to the channel first. Without it, nothing is posted.
+# bot to the channel first. Without it, there are no such posts.
 # SLACK_NOTIFY_CHANNEL=C0123ABCDEF
 """
 
@@ -615,10 +643,10 @@ _PERSONAS_YAML_PREAMBLE = """\
 """
 
 _PERSONAS_YAML_DEFAULT_PERSONA_LINE = """\
-# Default persona used by `tigerharness journal new --kind task` when
-# --persona is omitted. The first persona seeded by `tigerharness init`
-# is set here automatically; edit to point at a different team member
-# as the team grows.
+# The persona a session adopts when nobody names one, and the one
+# `tigerharness journal new` gives a task to when --persona is omitted.
+# `tigerharness init` sets the team's first persona here; edit to point
+# at a different team member as the team grows.
 default_persona: {persona}
 
 """
@@ -754,7 +782,7 @@ capabilities, not products. When a skill says:
 
 - **helper session** (also *sub-agent*): an isolated child agent you
   spawn for one bounded job, which returns a short result while the bulky
-  work stays in its own context -- the **Task tool** in Claude Code,
+  work stays in its own context -- the **Agent tool** in Claude Code,
   **`spawn_agent`** in Codex.
 - **headless CLI session**: an agent started non-interactively by a
   program -- **`claude -p`** (Claude Code) or **`codex exec`** (Codex).
@@ -779,6 +807,13 @@ capabilities, not products. When a skill says:
 # here; the test that replays every row against the 0.6.2 render holds the
 # current template to it.
 _AGENTS_MD_PASSAGES: tuple[tuple[str, str, str, str], ...] = (
+    (
+        "the helper-session tool's name (Claude Code's Task tool is now "
+        "its Agent tool)",
+        "  work stays in its own context -- the **Task tool** in Claude Code,\n",
+        "  work stays in its own context -- the **Agent tool** in Claude Code,\n",
+        "the **Task tool** in Claude Code",
+    ),
     (
         "the roster sentence (agent files replace prompt.md in ADR 0014)",
         "project. The roster is in `configs/personas.yaml`; each persona's operating\n"
@@ -1014,8 +1049,8 @@ team. Read this first; everything else follows from here.
   correctness/completeness, round 2 for safety/edge cases. Document
   what each round caught in the commit body under a
   `Self-critique 2x applied:` block.
-- Never `git push --force`, never amend after push, never
-  `git add -A`, never `--no-verify`.
+- Never `git push --force`, never push to `main`, never `--amend`,
+  never `git add -A`, never `--no-verify`.
 
 ## Using team knowledge
 
@@ -1109,6 +1144,8 @@ configs/.env
 /journal/.board-watch/
 # The drive feed's record of the running drives' Slack threads.
 /journal/.drive-feed/
+# Whether the team's drives pause because the Claude plan is nearly used up.
+/journal/.usage-pause.json
 # This machine's Claude Code settings: init writes the absolute path of the
 # default persona's notebook there (autoMemoryDirectory), and Claude Code
 # saves permission answers there. The notebooks themselves
@@ -1156,7 +1193,8 @@ def _validate_name(value: str, *, kind: str) -> str:
 # ---------------------------------------------------------------------------
 
 def _command_prefix() -> str:
-    """Return ``"uv run "`` when ``tigerharness`` isn't on ``PATH``.
+    """Return ``"uv run "`` when ``tigerharness`` isn't on the user's
+    ``PATH``.
 
     A user who installed via ``uv add tigerharness`` (the recommended
     "scoped to this folder" recipe) will have the entrypoint inside
@@ -1166,10 +1204,15 @@ def _command_prefix() -> str:
 
     Cases handled correctly:
       - ``uv add`` inside a uv project    -> prefix is "uv run "
+        (also when started by ``uv run``, which puts ``.venv/bin`` on
+        this process's ``PATH`` and not on the shell's, and says so in
+        ``UV_RUN_RECURSION_DEPTH``)
       - ``uv tool install tigerharness``  -> on PATH, prefix is ""
       - ``pip install`` in active venv    -> on PATH, prefix is ""
       - ``pipx install tigerharness``     -> on PATH, prefix is ""
     """
+    if os.environ.get("UV_RUN_RECURSION_DEPTH"):
+        return "uv run "
     return "" if shutil.which("tigerharness") else "uv run "
 
 
@@ -1287,20 +1330,19 @@ def _scaffold_repos_yaml(team_dir: Path) -> Path | None:
         project_line = f"project: {rel}"
     else:
         project_line = (
-            "# project: ../tigerharness"
+            "# project: ../my-project"
             "  # <- set me: path to the repo this team works on"
         )
         print(
-            "hint: could not auto-detect the tigerharness checkout; "
-            "set 'project:' in configs/repos.yaml by hand",
+            "hint: the team has no project yet; set 'project:' in "
+            "configs/repos.yaml to the folder it works on",
             file=sys.stderr,
         )
     content = (
         "# Where this team lives and what it works on.\n"
         "# All paths are relative to the team root (this file's\n"
         "# directory's parent). Sessions start at the team root, so\n"
-        "# prose and config reference paths from here -- see the\n"
-        "# team's knowledge/path-conventions doc.\n"
+        "# prose and config reference paths from here.\n"
         "team_root: .\n"
         f"{project_line}\n"
     )
@@ -1321,6 +1363,9 @@ def _scaffold_claude_dir(team_dir: Path) -> list[Path]:
     - the board watch, registered as a ``SessionStart`` hook: it wakes an
       open session when a task on the board finishes
       (:mod:`tigerharness.board_watch`).
+    - the stop check, registered as a ``PostToolUse`` hook: it tells a
+      session when the Operator asked to stop the task it works on
+      (:mod:`tigerharness.stop_check`).
     - the hard-limits guard, registered as a ``PreToolUse`` hook. (No
       ``env``: tigerharness finds the roster from the team folder, so the
       ``TIGERHARNESS_PERSONAS_CONFIG`` 0.6.x wrote here is read by nothing,
@@ -1334,14 +1379,14 @@ def _scaffold_claude_dir(team_dir: Path) -> list[Path]:
     inside the tigerharness package. If a skill file already exists on
     disk, it's left untouched (idempotent, user edits preserved). An
     existing ``settings.json`` is not touched here -- only a missing one is
-    created; ``init --refresh`` merges the board watch's entry into it
-    (:func:`add_board_watch_to_settings`).
+    created; ``init --refresh`` merges the entries of the board watch and
+    the stop check into it (:func:`_merge_hook`).
     """
     created: list[Path] = []
 
     # settings.json: create fresh for a new team; an existing file is
-    # left as it is here (only `init --refresh` merges one entry into it,
-    # the board watch's: add_board_watch_to_settings). It
+    # left as it is here (only `init --refresh` merges entries into it:
+    # _merge_hook). It
     # holds nothing machine-specific, so the checked-in file works on
     # every machine (T6 portability convention).
     settings_path = team_dir / ".claude" / "settings.json"
@@ -1349,6 +1394,7 @@ def _scaffold_claude_dir(team_dir: Path) -> list[Path]:
         settings: dict = {
             "hooks": {
                 "PreToolUse": [HARD_LIMITS_HOOK_ENTRY],
+                "PostToolUse": [STOP_CHECK_HOOK_ENTRY],
                 "SessionStart": [BOARD_WATCH_HOOK_ENTRY],
             },
         }
@@ -1366,14 +1412,15 @@ def _scaffold_claude_dir(team_dir: Path) -> list[Path]:
             "%s differs from every shipped version; leaving it alone "
             "(delete it to adopt the current one)", team_dir / HARD_LIMITS_HOOK,
         )
-    watch = install_board_watch_hook(team_dir)
-    if watch in ("created", "updated"):
-        created.append(team_dir / BOARD_WATCH_HOOK)
-    elif watch == "hand-edited":
-        log.warning(
-            "%s differs from every shipped version; leaving it alone "
-            "(delete it to adopt the current one)", team_dir / BOARD_WATCH_HOOK,
-        )
+    for hook, status in ((BOARD_WATCH_HOOK, install_board_watch_hook(team_dir)),
+                         (STOP_CHECK_HOOK, install_stop_check_hook(team_dir))):
+        if status in ("created", "updated"):
+            created.append(team_dir / hook)
+        elif status == "hand-edited":
+            log.warning(
+                "%s differs from every shipped version; leaving it alone "
+                "(delete it to adopt the current one)", team_dir / hook,
+            )
 
     # Skills: copy from tigerharness package's _bundled_skills/ directory.
     # Each skill lives at _bundled_skills/<name>/SKILL.md, shipped as
@@ -1487,6 +1534,42 @@ def install_board_watch_hook(team_dir: Path) -> str:
                               _PRIOR_BOARD_WATCH_HASHES)
 
 
+#: The stop check (:mod:`tigerharness.stop_check`), copied into the team
+#: and run by Claude Code after every tool call, where it adds a message
+#: once the Operator asked to stop the task the session works on. ``|| true``
+#: as for the guard: a missing file must not trouble every tool call.
+STOP_CHECK_HOOK = Path(".claude") / "hooks" / "stop-check.py"
+STOP_CHECK_HOOK_ENTRY: dict = {
+    "hooks": [{
+        "type": "command",
+        "command": 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/stop-check.py" || true',
+        "timeout": 10,
+    }],
+}
+
+# Every previously-shipped stop_check.py, by sha256, as for the guard.
+# **When you change stop_check.py, append the OLD hash here and roll
+# _CURRENT_STOP_CHECK_HASH** -- tests/test_stop_check.py fails until you
+# do. Comments are ``<date> (<commit>): <subject>``.
+_PRIOR_STOP_CHECK_HASHES: set[str] = {
+    # 2026-12-10 (a4da655): before the usage guard (a drive pauses when the
+    # Claude plan is nearly used up).
+    "02b47902801e0e5c3e01b396615c0a570becfb5ac20c395ec74fca7acd572ceb",
+}
+#: sha256 of the current ``stop_check.py``.
+_CURRENT_STOP_CHECK_HASH = "f8eb87870c144e58237353899dfd3e04168de0f437863aeede243d8d65664f5e"
+
+
+def install_stop_check_hook(team_dir: Path) -> str:
+    """Bring the team's stop-check file current; the same answers as
+    :func:`install_hard_limits_hook`."""
+    from . import stop_check
+
+    return _install_hook_copy(Path(stop_check.__file__),
+                              team_dir / STOP_CHECK_HOOK,
+                              _PRIOR_STOP_CHECK_HASHES)
+
+
 def _hard_limits_commands(team_dir: Path) -> list[str]:
     """The PreToolUse hook commands in ``.claude/settings.json`` that run
     the guard. Anything malformed on the way reads as none."""
@@ -1534,22 +1617,36 @@ def _board_watch_off(team_dir: Path) -> bool:
 
 
 def add_board_watch_to_settings(team_dir: Path) -> str:
-    """Start the board watch in an existing team's sessions: add its
-    ``SessionStart`` entry to ``.claude/settings.json``.
+    """Start the board watch in an existing team's sessions
+    (:func:`_merge_hook`), or ``"off"`` when the team turned it off
+    (:func:`_board_watch_off`)."""
+    if _board_watch_off(team_dir):
+        return "off"
+    return _merge_hook(team_dir, "SessionStart", BOARD_WATCH_HOOK_ENTRY,
+                       BOARD_WATCH_HOOK.name)
 
-    This is the one change ``init --refresh`` makes to that file, merged
-    the way :func:`sync_auto_memory_directory` merges its key: the entry
-    is appended when no ``SessionStart`` hook runs ``board-watch.py``, and
+
+def add_stop_check_to_settings(team_dir: Path) -> str:
+    """Run the stop check in an existing team's sessions
+    (:func:`_merge_hook`)."""
+    return _merge_hook(team_dir, "PostToolUse", STOP_CHECK_HOOK_ENTRY,
+                       STOP_CHECK_HOOK.name)
+
+
+def _merge_hook(team_dir: Path, event: str, entry: dict, script: str) -> str:
+    """Add *entry*, which runs *script*, to the *event* hooks in an
+    existing team's ``.claude/settings.json``.
+
+    The two entries added so are the only changes ``init --refresh`` makes
+    to that file, merged the way :func:`sync_auto_memory_directory` merges
+    its key: the entry is appended when no *event* hook runs *script*, and
     the rest of the file is kept; a team with no settings.json gets one
-    holding only this entry. Returns ``"added"``, ``"present"``, ``"off"``
-    (the team turned it off: :func:`_board_watch_off`) or
+    holding only this entry. Returns ``"added"``, ``"present"`` or
     ``"unreadable"`` (a symlink, not a JSON object, an odd ``hooks``
     shape, or changed while being merged: left as it is, and a note asks
     for the entry by hand).
     """
     path = team_dir / ".claude" / "settings.json"
-    if _board_watch_off(team_dir):
-        return "off"
     if path.is_symlink():
         return "unreadable"
     try:
@@ -1564,35 +1661,36 @@ def add_board_watch_to_settings(team_dir: Path) -> str:
         return "unreadable"
     if not isinstance(data, dict):
         return "unreadable"
-    if _hook_commands(team_dir, "SessionStart", BOARD_WATCH_HOOK.name):
+    if _hook_commands(team_dir, event, script):
         return "present"
     hooks = data.setdefault("hooks", {})
     if not isinstance(hooks, dict):
         return "unreadable"
-    entries = hooks.setdefault("SessionStart", [])
+    entries = hooks.setdefault(event, [])
     if not isinstance(entries, list):
         return "unreadable"
-    entries.append(json.loads(json.dumps(BOARD_WATCH_HOOK_ENTRY)))
+    entries.append(json.loads(json.dumps(entry)))
     try:
         _replace_file(path, json.dumps(data, indent=2, ensure_ascii=False)
                       + "\n", expected=before)
     except (_ChangedUnderUs, OSError):
         return "unreadable"
-    log.info("added the board watch's SessionStart hook to %s", path)
+    log.info("added the %s hook %s to %s", event, script, path)
     return "added"
 
 
-def _board_watch_settings_note(status: str) -> str:
-    """The ``.claude/settings.json`` step left for the board watch ("" when
-    none), from :func:`add_board_watch_to_settings`'s answer."""
+def _settings_note(status: str, missing: str, event: str, entry: dict) -> str:
+    """The ``.claude/settings.json`` step left for a hook ("" when none),
+    from :func:`_merge_hook`'s answer; *missing* says what sessions do
+    not do without it."""
     if status != "unreadable":
         return ""
     return (
-        "note: .claude/settings.json could not be merged (a symlink, not a "
-        "JSON object, an odd \"hooks\" shape, or it changed meanwhile), so "
-        "sessions here do not start the board watch. Add this to its "
-        "\"hooks\" -> \"SessionStart\" list by hand:\n"
-        + json.dumps(BOARD_WATCH_HOOK_ENTRY, indent=2)
+        f"note: .claude/settings.json could not be merged (a symlink, not a "
+        f"JSON object, an odd \"hooks\" shape, or it changed meanwhile), so "
+        f"sessions here do not {missing}. Add this to its \"hooks\" -> "
+        f"\"{event}\" list by hand:\n"
+        + json.dumps(entry, indent=2)
     )
 
 
@@ -1616,11 +1714,21 @@ def _hard_limits_settings_note(team_dir: Path) -> str:
     return ""
 
 
-def _print_watch_note(watch: str, watch_path: str) -> None:
-    """The ``--refresh`` line for a hand-edited board watch."""
-    if watch == "hand-edited":
-        print(f"Left the hand-edited board watch unchanged (delete it to "
-              f"adopt the shipped version): {watch_path}")
+def _print_hook_note(status: str, what: str, path: str) -> None:
+    """The ``--refresh`` line for a hand-edited hook."""
+    if status == "hand-edited":
+        print(f"Left the hand-edited {what} unchanged (delete it to "
+              f"adopt the shipped version): {path}")
+
+
+def _print_hook_changes(status: str, what: str, path: str) -> None:
+    """The ``--refresh`` lines for a hook it installed, refreshed or left."""
+    if status == "created":
+        print(f"Installed the {what}: {path}")
+    elif status == "updated":
+        print(f"Refreshed the unmodified {what} to the current "
+              f"shipped version: {path}")
+    _print_hook_note(status, what, path)
 
 
 def _print_guard_notes(guard: str, guard_path: str, settings_note: str) -> None:
@@ -3022,11 +3130,11 @@ def leftover_notes(team_dir: Path, *, home: Path | None = None) -> list[str]:
                      f"(`tigerharness journal new`), then delete it.")
     pid = _autodrive_pid(team_dir / "journal" / ".autodrive.json")
     if pid is not None:
-        notes.append(f"note: journal/.autodrive.json names pid {pid}, which "
-                     f"is still running: the old autodrive daemon may still "
-                     f"drive this journal. Stop it with the old version "
-                     f"(`tigerharness autodrive stop`) before the drive "
-                     f"timer runs.")
+        notes.append(f"note: journal/.autodrive.json names pid {pid}, and a "
+                     f"process with that number is running: the old "
+                     f"autodrive daemon may still drive this journal. Look "
+                     f"with `ps -p {pid} -o args`; if it is autodrive, stop "
+                     f"it (`kill {pid}`) before the drive timer runs.")
     notes.extend(_bridge_leftover_notes(team_dir, keys, home=home))
     notes.extend(_memory_leftover_notes(team_dir, home=home))
     model_note = roster_model_note(team_dir)
@@ -3233,8 +3341,7 @@ def _resolve_refresh_target(
         team_dir = search_root / args.team
         if not (team_dir / "configs" / "personas.yaml").is_file():
             print(
-                f"error: no team named {args.team!r} under "
-                f"{_format_path(search_root, search_root)}/.",
+                f"error: no team named {args.team!r} under {search_root}.",
                 file=sys.stderr,
             )
             return None
@@ -3242,8 +3349,7 @@ def _resolve_refresh_target(
     existing = discover_teams(search_root)
     if not existing:
         print(
-            f"error: no teams found under "
-            f"{_format_path(search_root, search_root)}/. "
+            f"error: no teams found under {search_root}. "
             "Pass --team-dir or run `tigerharness init --persona <name>` "
             "to scaffold one first.",
             file=sys.stderr,
@@ -3281,8 +3387,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--yes", "-y",
         action="store_true",
-        help="Accept defaults non-interactively. Defaults to persona "
-             "'assistant' and team 'tigers' if neither is provided.",
+        help="Accept defaults non-interactively: without --persona, the "
+             "persona 'assistant'; without --team, the first team found "
+             "here, or a new one named 'tigers'. A new team also gets a "
+             "Remote Control server; see --no-remote-control.",
     )
     parser.add_argument(
         "--dir",
@@ -3348,7 +3456,8 @@ def main(argv: list[str] | None = None) -> int:
              ".agents/skills: the symlink Codex discovers skills through "
              "is recreated if missing. The hard-limits guard: installed if "
              "missing, refreshed if it is an unmodified earlier ship, left "
-             "alone if hand-edited. journal/OPERATING.md: refreshed if it "
+             "alone if hand-edited; the board watch and the stop check the "
+             "same way. journal/OPERATING.md: refreshed if it "
              "is an unmodified earlier ship, written if the journal has "
              "none, left alone if edited. AGENTS.md: a passage a release "
              "changed is replaced only where it still reads exactly as "
@@ -3405,9 +3514,16 @@ def main(argv: list[str] | None = None) -> int:
         watch = install_board_watch_hook(team_dir)
         watch_path = _format_path(team_dir / BOARD_WATCH_HOOK, search_root)
         watch_settings = add_board_watch_to_settings(team_dir)
+        check = install_stop_check_hook(team_dir)
+        check_path = _format_path(team_dir / STOP_CHECK_HOOK, search_root)
+        check_settings = add_stop_check_to_settings(team_dir)
         settings_note = "\n".join(note for note in (
             _hard_limits_settings_note(team_dir),
-            _board_watch_settings_note(watch_settings),
+            _settings_note(watch_settings, "start the board watch",
+                           "SessionStart", BOARD_WATCH_HOOK_ENTRY),
+            _settings_note(check_settings, "hear when the Operator asks to "
+                           "stop their task", "PostToolUse",
+                           STOP_CHECK_HOOK_ENTRY),
         ) if note)
         timer = _refresh_drive_timer(team_dir)
         timer_quiet = timer is None or (timer.ok and not timer.changed
@@ -3426,7 +3542,9 @@ def main(argv: list[str] | None = None) -> int:
                 and auto_memory.status != "added"
                 and guard in ("current", "hand-edited")
                 and watch in ("current", "hand-edited")
-                and watch_settings != "added" and timer_quiet):
+                and check in ("current", "hand-edited")
+                and watch_settings != "added"
+                and check_settings != "added" and timer_quiet):
             where = _format_path(team_dir, search_root)
             if settings_note:
                 # Files are current, but the operator still has a step.
@@ -3447,19 +3565,20 @@ def main(argv: list[str] | None = None) -> int:
             print(msg)
             _print_contract_notes(team_dir, search_root, operating, agents)
             _print_persona_notes(agent_files, auto_memory)
-            _print_watch_note(watch, watch_path)
+            _print_hook_note(watch, "board watch", watch_path)
+            _print_hook_note(check, "stop check", check_path)
             _print_guard_notes(guard, guard_path, settings_note)
             return refresh_rc
-        if watch == "created":
-            print(f"Installed the board watch: {watch_path}")
-        elif watch == "updated":
-            print(f"Refreshed the unmodified board watch to the current "
-                  f"shipped version: {watch_path}")
+        _print_hook_changes(watch, "board watch", watch_path)
         if watch_settings == "added":
             print("Added the board watch to .claude/settings.json "
                   "(SessionStart): sessions started here from now on wake "
                   "when a task finishes.")
-        _print_watch_note(watch, watch_path)
+        _print_hook_changes(check, "stop check", check_path)
+        if check_settings == "added":
+            print("Added the stop check to .claude/settings.json "
+                  "(PostToolUse): sessions started here from now on hear "
+                  "when the Operator asks to stop their task.")
         if guard == "created":
             print(f"Installed the hard-limits guard: {guard_path}")
         elif guard == "updated":
@@ -3636,11 +3755,9 @@ def main(argv: list[str] | None = None) -> int:
         # Interactive decline gets the how-to-enable-later pointer;
         # an explicit --no-slack flag means the user already knows.
         steps.append(
-            "Slack skipped -- enable it later by re-running "
-            f"`{_command_prefix()}tigerharness init --team "
-            f"{shlex.quote(team_dir.name)}` (answer yes to the Slack "
-            "prompt), or create configs/.env from another team's "
-            "template by hand"
+            f"Slack skipped -- to enable it later, put SLACK_BOT_TOKEN and "
+            f"SLACK_ALLOWED_USER_IDS in {_format_path(env_path, search_root)}: "
+            f"{_DOCS_URL}/notify.md"
         )
     for i, step in enumerate(steps, 1):
         print(f"  {i}. {step}")

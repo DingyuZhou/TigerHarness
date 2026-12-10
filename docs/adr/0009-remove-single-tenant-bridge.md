@@ -1,6 +1,7 @@
 # ADR 0009 — Remove the single-tenant Slack bridge fallback
 
-- Status: accepted
+- Status: accepted, and moot since
+  [ADR 0014](0014-slim-harness-for-a-strong-model.md) removed the bridge.
 - Date: 2026-08-11
 - Deciders: Operator (direction), Shohoku (execution; journal task
   `20260811-184001-docs-sync-follow-ups`)

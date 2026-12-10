@@ -12,18 +12,21 @@ Remote Control server per team, Slack notify, and a notebook per persona
 
 | I want to… | Read |
 |---|---|
-| Install, see the team layout, choose extras | [README](../README.md) |
-| Stand up a **new team**, step by step, with a check per step | [new-team-setup.md](new-team-setup.md) |
+| Know what TigerHarness is for, set up a first team with an AI's help, use it day to day | [README](../README.md) |
+| Look up a command, an install option, an extra or a setting (environment variable, `configs/.env` key) | [reference.md](reference.md) |
+| Stand up a **new team**, every step in full with a check per step; see the team folder's layout | [new-team-setup.md](new-team-setup.md) |
 | Move a **0.6.x team** to 0.7, start to finish: the before-you-upgrade checklist and why each item comes first, memory export and curation, `init --refresh` and what to do with each note, the agent files and charter, deleting the leftovers (tracked and gitignored), the drive timer, Remote Control, rollback for a PyPI or editable install, every CLI break | [migrating-to-0.7.md](migrating-to-0.7.md) |
 | Read the 0.7.0 release notes (there is no CHANGELOG; releases are on GitHub) | [migrating-to-0.7.md](migrating-to-0.7.md#release-notes-tigerharness-070) |
 | Understand the journal: tasks from queue to done, the verbs, the worklog | [journal.md](journal.md) |
 | Know the `status.json` fields, the state transitions and the `OPERATING.md` contract | [subscription-backend.md](subscription-backend.md) |
 | Know how a crashed or idle task resumes, how a busy one is told apart (the claiming process and session), and why two claimers never both win | [journal-instant-resume.md](journal-instant-resume.md) |
-| Free a task an abandoned session still holds (`tigerharness journal release <id>`) | [journal-instant-resume.md](journal-instant-resume.md#classification) |
+| Work several tasks at once (`journal parallel`), or make one wait for another (`journal after`) | [drive-timer.md](drive-timer.md#several-tasks-at-once) |
+| Stop a running task safely, pause it, end it right now, or let it go on (`tigerharness journal stop` / `resume` / `abort`) | [journal.md](journal.md#stopping-a-task) |
+| Free a task an abandoned session still holds (`tigerharness journal release <id> --force`) | [journal-instant-resume.md](journal-instant-resume.md#classification) |
 | Have a session follow up when a task finishes (the board watch), or turn that off | [journal.md](journal.md#board-watch-a-session-follows-up-when-a-task-finishes) |
 | Park a task on an Operator question instead of blocking the drive | [journal-operator-questions.md](journal-operator-questions.md) |
 | Handle an old journal's `kind=workflow` tasks (listed as retired, never driven) | [journal.md](journal.md#retired-workflow-tasks) |
-| Work the journal unattended (`drive-timer`: a timer, and a watcher that starts a drive as soon as a task lands, both gated by `journal due`), cap how many drives run at once on the computer across every team (`drive-timer limit`), see why a drive did not start, or what the billing guard checks | [drive-timer.md](drive-timer.md) |
+| Work the journal unattended (`drive-timer`: a timer, and a watcher that starts a drive as soon as a task lands, both gated by `journal due`), cap how many drives run at once on the computer across every team (`drive-timer limit`), set how much of the Claude plan drives may use (`drive-timer usage`), see why a drive did not start, or what the billing guard checks | [drive-timer.md](drive-timer.md) |
 | Follow what the drives are doing from a Slack channel | [drive-timer.md](drive-timer.md#the-status-feed) |
 | Open sessions in a team from your phone (Remote Control) | [remote-control.md](remote-control.md) |
 | Send a Slack DM, channel message or file (`tigerharness notify`) | [notify.md](notify.md) |
@@ -42,7 +45,9 @@ Remote Control server per team, Slack notify, and a notebook per persona
   exits 255, and `journal claim` inside the timer's unit exits 2, when
   `claude auth status` does not show the claude.ai login, when an API key,
   profile or cloud-provider switch would override it, or when that cannot
-  be checked. Every failure except "nothing due" DMs the Operator. See
+  be checked. Every failure DMs the Operator, at most once a day per kind;
+  exit 10 (nothing due, no drive slot free, the plan nearly used up) is a
+  quiet skip. See
   [drive-timer.md](drive-timer.md#billing-guard).
 - **An editable install upgrades when its checkout changes.** If a team's
   venv installs a tigerharness checkout in editable mode, merging into that
@@ -54,7 +59,9 @@ Remote Control server per team, Slack notify, and a notebook per persona
   [migrating-to-0.7.md](migrating-to-0.7.md#at-a-glance).
 - **Release every claimed task before rolling back to 0.6.2.** A claim
   records an `owner` key that 0.6.2 rejects, so a claimed task does not
-  load there. An editable install rolls back by checking out the old
+  load there. Clear every wait (`journal after <id> --clear`) and resume
+  or abort every paused task too. An editable install rolls back by
+  checking out the old
   code, not by pinning a version. See
   [migrating-to-0.7.md](migrating-to-0.7.md#rolling-back).
 - **Phone sessions run in the live team folder with its own settings.**
@@ -65,7 +72,7 @@ Remote Control server per team, Slack notify, and a notebook per persona
   two-factor login. See [remote-control.md](remote-control.md).
 - **Only the journal's gates write `worklog/`.** `claim --driver`,
   `release --state done --output` and `step-done` stamp each note with its
-  persona and refuse to advance without one; a hand-written note breaks
+  persona; a drive's `done` is refused without one. A hand-written note breaks
   that record. See [journal.md](journal.md#the-worklog).
 - **`dismiss` removes only what it can tie to the team by content:** the
   Remote Control and drive-timer units whose `WorkingDirectory` is the team
@@ -73,15 +80,17 @@ Remote Control server per team, Slack notify, and a notebook per persona
 
 ## At a glance
 
-- **Journal.** `kind=task` work from a brief, ten verbs. `claim` records
+- **Journal.** `kind=task` work from a brief, fourteen verbs. `claim` records
   the session's process as the owner; the sweep calls a claimed task busy
   while that process runs and crashed once it is gone. A drive works one
   task, and the next drive resumes an idle or crashed one from its
   `next_action`. A per-task lock makes `claim` a real compare-and-set.
+  `stop` pauses a task until `resume`.
 - **Drive timer.** Per team, a systemd timer every few minutes, and a
   watcher on `journal/active/` as soon as a task lands or an answer comes
-  back, run `journal due` (a file walk) and start one `claude -p` drive
-  only when a task is actionable. Off by default.
+  back, run `journal due` (a file walk) and start a `claude -p` drive only
+  when a task is actionable, one at a time unless `journal parallel` says
+  more. Off by default.
 - **Remote Control.** One always-on server per team, so the Operator can
   open sessions in the team folder from the Claude app.
 - **Personas and memory.** A persona is its agent file,
@@ -98,12 +107,15 @@ Remote Control server per team, Slack notify, and a notebook per persona
 - **Board watch.** `init` also installs `.claude/hooks/board-watch.py`, a
   `SessionStart` hook: each session in the team folder wakes when a task
   on the board finishes, and does the final check.
+- **Stop check.** `init` also installs `.claude/hooks/stop-check.py`, a
+  `PostToolUse` hook: it tells a session at work that the Operator asked
+  to stop its task, or a drive that the Claude plan is nearly used up.
 - **Other vendors.** `tigerharness ask codex` sends one prompt to Codex
   and prints the answer; `agent_sdk` is a typed API over the `claude -p`
   and `codex exec` CLIs.
 - **Logs.** Every CLI reads `TIGERHARNESS_LOG_LEVEL` (default `WARNING`;
-  `notify` runs at `INFO`); every module has a named logger, which
-  `tests/test_logging_audit.py` enforces.
+  `notify` runs at `INFO`); modules that make decisions have a named
+  logger, which `tests/test_logging_audit.py` enforces.
 
 ## Current reference vs history
 

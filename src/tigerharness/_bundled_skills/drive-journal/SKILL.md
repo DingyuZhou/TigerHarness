@@ -21,8 +21,9 @@ Run journal commands from the team root, where the journal is `journal/`.
 `in_progress` task into **idle** (released with work left: resume it),
 **busy** (the session that claimed it still runs, or its liveness cannot
 be checked: leave it) or **crashed** (that session is gone: resume it).
-Nothing takes a busy task over; when one holds pending work back for six
-hours, `journal due` reports it and a person runs `journal release <id>`.
+Nothing takes a busy task over; once one that holds pending work back has
+gone six hours without a write, `journal due` reports it and a person runs `journal release <id>
+--force`.
 A pending task whose `after` tasks are not done yet is **waiting**, not
 pending. If nothing is idle, crashed or pending, stop.
 
@@ -43,8 +44,8 @@ Otherwise, finish before starting:
 The sweep's "Actionable" list already applies these rules: take its
 first task.
 
-`blocked` and parked (`needs_input`) tasks are never picked; mention them
-in your summary. **Retired** tasks (old `kind=workflow`, listed apart by
+`blocked`, `paused` (the Operator stopped it) and parked (`needs_input`)
+tasks are never picked; mention them in your summary. **Retired** tasks (old `kind=workflow`, listed apart by
 the sweep) never count -- not resumable, not busy, not pending.
 `tigerharness journal abort <id>` closes one; tigerharness 0.6.2 can
 still run one.
@@ -59,9 +60,10 @@ this session runs as (the team's `default_persona` when nobody named
 one); it records who drove. Claiming a task you already hold is a no-op.
 
 - Exit 1: another session won it (sweep and pick again, or stop), the
-  claim cap moved it to `blocked` (report that), it still waits for a
-  task that is not done (`after`; pick again, or stop), or this session
-  cannot be identified as an owner (report that; nothing was claimed).
+  claim cap moved it to `blocked` (report that), the Operator paused it
+  (leave it; pick again, or stop), it still waits for a task that is not
+  done (`after`; pick again, or stop), or this session cannot be
+  identified as an owner (report that; nothing was claimed).
 - Exit 2: `--driver` names no roster persona; or, inside the drive timer,
   this session would bill the API instead of the subscription. That
   refusal also leaves `journal/.billing-refused`, which stops the timer's
@@ -81,9 +83,18 @@ persona.
 ## 4. Work
 
 Work until the task is done by its acceptance criteria, a blocker needs a
-person, or a decision needs the Operator. Append to `progress.md` as you
-go: it is the record the next session resumes from.
+person, a decision needs the Operator, or you are asked to stop.
+Append to `progress.md` as you go: it is the record the next session
+resumes from.
 
+- **Asked to stop** (`journal stop`; a hook's message, `step-done` or
+  `claim` tells you): finish the step you are on and start no other, not
+  even a review round. Commit what is whole, log in `progress.md` what is
+  done, half done and next, and release as "work left" (step 5), which
+  parks the task as `paused`. Then notify and end. A drive is also asked
+  to stop when **the Claude plan is nearly used up**: do the same, except
+  that nothing is parked (a later drive goes on with the task by itself)
+  and there is no need to notify.
 - **Work another persona did**, such as a review, recorded under its
   name:
 
@@ -97,6 +108,23 @@ go: it is the record the next session resumes from.
   brief rather than your conclusion, or `tigerharness ask codex
   <prompt.md>` for a second vendor. Record it with `step-done --step
   review`.
+- **Wait for your helpers.** In a drive nobody watches, the end of your
+  turn ends the session and kills any helper still at work. Run helper
+  sessions (and `tigerharness ask`) in the foreground, and never end your
+  turn to wait for one. To go on with one that has finished, start a fresh
+  one: a message may restart the old one in the background.
+- **Brief a reviewer lean.** Every step re-reads the whole session so far,
+  so a long review costs far more than a short one. Give it the brief, the
+  commit range, how to run the tests, and the places you think riskiest (a
+  start, not a limit). Ask it to read the diff and the code it touches
+  rather than the whole repo, to batch its probes into few scripts, and to
+  run the full suite once unless a finding needs more. For another round,
+  start a fresh one on the fixes, with the last round's findings.
+- **Your own steps add up the same way** (a suggestion, not a rule):
+  reads that don't depend on each other fit in one step, and quick checks
+  in one command. Keep separate steps where the next one depends on the
+  result, for anything that deletes or can't be undone, and for reading a
+  diff before you commit it.
 - **Judgment calls.** With `autonomy: judgement`, decide, and log a
   `Decision:` line in `progress.md`. Park only what is the Operator's to
   decide (step 5).
@@ -123,7 +151,7 @@ Release with the same `--driver` you claimed with:
 
 - work left: `tigerharness journal release <id> --driver <p>
   --next-action "<where to pick up>"`. The task becomes idle and the next
-  drive resumes it.
+  drive resumes it; one the Operator asked to stop becomes `paused`.
 - done: `tigerharness journal release <id> --driver <p> --state done
   --output <note.md>`. The note is the task persona's record of the work,
   so the gate refuses `done` without it. Write it from `progress.md`,
@@ -138,8 +166,8 @@ Release with the same `--driver` you claimed with:
 ## 6. Notify and end
 
 When nobody is watching (the drive timer, or a session left to run on its
-own), tell the Operator the task is done, blocked or needs input, through
-the `slack-notify` skill:
+own), tell the Operator the task is done, blocked, paused or needs input,
+through the `slack-notify` skill:
 
     tigerharness notify text \
         "<task-id>: <outcome>. <what you need, if anything>" --task <id>

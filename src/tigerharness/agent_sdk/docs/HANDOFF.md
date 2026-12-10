@@ -20,7 +20,7 @@ for another without rewriting caller code.
   `openai_sdk` stub. Both are only history now; the sections below that
   describe them say so.
 - **Tests**: `tests/agent_sdk/` (9 modules, incl. `test_codex_exec.py`)
-  inside the tigerharness suite (~3.9k tests). Coverage is enforced at
+  inside the tigerharness suite. Coverage is enforced at
   **100% line + branch** at the tigerharness package level
   (`fail_under = 100` in `pyproject.toml`).
 - **Design rationale**: see `agent_sdk_comparison.md` (this directory).
@@ -46,8 +46,8 @@ Neither backend needs an optional Python package: each drives a CLI.
 
 ## Upstream SDKs we cross-referenced
 
-The v2 interface was extracted by reading these directly. Re-check them
-before implementing the stub backends — the public surfaces drift.
+The v2 interface was extracted by reading these directly. (Both SDK
+backends are gone; the links are kept as the record of where it came from.)
 
 - **Claude Agent SDK (Python)**:
   https://github.com/anthropics/claude-agent-sdk-python — particular files:
@@ -120,9 +120,8 @@ doesn't waste effort:
 - **Session portability across backends.** `Session` is owned by one
   backend. Mixing them across backends would require translating
   conversation state, which doesn't round-trip.
-- **`AgentConfig.temperature` for `claude_p`.** The CC CLI doesn't expose
-  a temperature flag. Set it via a settings file passed through
-  `cfg.extra["settings"]` if needed. Don't try to synthesise one.
+- **`AgentConfig.temperature` for `claude_p`.** The CLI has no temperature
+  flag, so it is ignored.
 
 ## The interface in 30 seconds
 
@@ -323,8 +322,7 @@ Match these when adding code so the package stays internally consistent:
 ## Concurrency and versioning
 
 - **Concurrent `run_stream` calls from the same backend are safe.** Each
-  call spawns its own subprocess (for `claude_p`) or its own SDK client
-  (planned for the SDK backends), so no shared mutable state.
+  call spawns its own subprocess, so no shared mutable state.
 - **`Session` instances are not safe to share across concurrent runs.**
   Open one session per logical conversation.
 - **Pre-1.0** (`__version__ = "0.1.0"`). Breaking interface changes are
@@ -410,11 +408,8 @@ A backend is "complete" when:
    tigerharness package. (Its `tigerharness[anthropic]` extra went with
    the `anthropic_sdk` backend in ADR 0014.)
 
-4. **Wire `temperature` for `claude_p`.** Currently silently ignored — the
-   CLI doesn't expose `--temperature`, but the user can set it via a
-   settings file passed through `cfg.extra["settings"]`. Could detect a
-   `temperature` and synthesise a temp settings file automatically, but
-   that's invasive — leave as-is unless someone asks.
+4. **Wire `temperature` for `claude_p`.** Silently ignored: the CLI has no
+   `--temperature`. Leave as-is unless someone asks.
 
 5. ~~**Move tests inside `agent_sdk/tests/`**~~ — superseded by the fold
    into tigerharness. Tests now live at `tests/agent_sdk/` in the repo
@@ -470,7 +465,7 @@ So future agents understand why the code looks the way it does:
 | `AgentSDKError: Unknown backend 'anthropic_sdk'` (or `'openai_sdk'`) | The backend was removed in ADR 0014 | Use `claude_p` or `codex_exec` |
 | `BackendNotImplementedError: claude_p backend does not support user-defined ToolSpecs` | Passing `cfg.tools=[ToolSpec(...)]` to claude_p | Use `cfg.builtin_tools` instead, or expose the tool through an MCP server in the CLI's settings. |
 | Test suite hangs on `test_concurrent_stderr_drain_does_not_deadlock` | Concurrent stderr drainer was removed/broken; the `asyncio.wait_for(timeout=10)` should fail it fast | Inspect `_iter()` in `claude_p.py` — `stderr_task = asyncio.create_task(_drain_stderr())` must be present |
-| `ModuleNotFoundError: No module named 'tigerharness.tigerharness.agent_sdk.examples.01_basic'` | Imported a digit-prefixed module name | Examples were renamed to `basic`, `streaming`, `multi_turn`, `builtin_tools`. Use those |
+| `ModuleNotFoundError: No module named 'tigerharness.agent_sdk.examples.01_basic'` | Imported a digit-prefixed module name | Examples were renamed to `basic`, `streaming`, `multi_turn`, `builtin_tools`. Use those |
 | `mypy: sqlite3.OperationalError: disk I/O error` | mypy can't write its cache to a read-only volume | `mypy --no-incremental --cache-dir=/tmp/.mypy_cache` |
 | `isinstance(handle, StreamHandle)` raises `StreamNotConsumedError` | `runtime_checkable` Protocol invokes `@property` getters | Use `inspect.getattr_static` to verify the surface, or skip the isinstance check |
 | Tests pass but a regression slips through | Coverage hits the line but the assertion is too loose | Run mutation testing — see "Sanity check on the test suite" |
@@ -480,9 +475,7 @@ So future agents understand why the code looks the way it does:
 - Start by reading `agent_sdk_comparison.md` §1 (table) and §4 (the v2
   interface). Then skim `agent_sdk/types.py` — it's the source of truth.
 - For implementation patterns, read `agent_sdk/backends/claude_p.py`
-  end-to-end. The approval-loop and event-mapping sketches in
-  `agent_sdk_comparison.md` §5 are the templates for the SDK-based
-  backends.
+  end-to-end, then `codex_exec.py`, its twin.
 - For test patterns, read `tests/agent_sdk/conftest.py` (the fake-CLI
   factory) and `tests/agent_sdk/_helpers.py` (`asyncio_test`), plus one of
   `tests/agent_sdk/test_claude_p.py`'s test classes; `test_codex_exec.py`

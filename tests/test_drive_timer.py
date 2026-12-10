@@ -544,9 +544,9 @@ def test_install_fresh(tmp_path: Path, linux: None) -> None:
         f"{TIMER} enabled: it checks the journal 2 minutes after it starts "
         f"and 10 min after each check ends, and {WATCHER} starts a check as "
         f"soon as a task lands in {team.resolve()}/journal/active. Each check "
-        f"starts a drive ({TEMPLATE}) for each task due, up to `tigerharness "
-        f"journal parallel` at once. Settings: model the CLI default, budget "
-        f"uncapped, turns uncapped, every 10 min after a check ends.")
+        f"starts a drive ({TEMPLATE}) for each task due, as many at once as "
+        f"`tigerharness journal parallel` says. Each drive: model the CLI "
+        f"default, budget uncapped, turns uncapped.")
     assert not any("linger" in m for m in res.messages)
 
 
@@ -742,6 +742,36 @@ def test_a_changed_watcher_restarts_only_if_it_runs(
     res = _install(tmp_path, team, run, start=False, refresh=True)
     assert res.ok and res.changed and f"PartOf={TIMER}" in watcher.read_text()
     assert run.calls == [["daemon-reload"], ["try-restart", WATCHER]]
+
+
+def test_a_refresh_takes_the_new_comments_and_restarts_only_the_triggers(
+    tmp_path: Path, linux: None,
+) -> None:
+    """The timer and the watcher as rendered before parallel drives, whose
+    comments speak of drives where they now mean checks. A refresh rewrites
+    the two and restarts each only if it runs; the check and the drives,
+    which may be running, are not touched."""
+    team = _team(tmp_path)
+    _install(tmp_path, team)
+    units = tmp_path / "units"
+    for name, new, old in (
+        (TIMER, "last check ended, so checks\n# never overlap. Drives run in "
+                "units of their own and may.",
+         "last run ended, so drives\n# never overlap."),
+        (WATCHER, "a change made\n# in the second or so a check runs",
+         "a change made while\n# a drive runs"),
+    ):
+        body = (units / name).read_text().partition("\n")[2]
+        assert new in body
+        (units / name).write_text(dt._stamped(body.replace(new, old)))
+    before = {p.name: p.read_text() for p in units.iterdir()}
+    run = Recorder()
+    res = _install(tmp_path, team, run, start=False, refresh=True)
+    assert res.ok
+    assert {p.name for p in units.iterdir()
+            if p.read_text() != before[p.name]} == {TIMER, WATCHER}
+    assert run.calls == [["daemon-reload"], ["try-restart", WATCHER],
+                         ["try-restart", TIMER]]
 
 
 def test_install_from_inside_the_drive_is_allowed(
@@ -1416,6 +1446,159 @@ def test_report_quiet(tmp_path: Path, env: dict, message: str) -> None:
     assert res.ok and message in res.messages[0] and slack.sent == []
 
 
+DRIVE_UNIT = "claude-drive-shohoku@t1.service"
+EXITED_143 = {"SERVICE_RESULT": "exit-code", "EXIT_CODE": "exited",
+              "EXIT_STATUS": "143", "TIGERHARNESS_DRIVE_UNIT": DRIVE_UNIT}
+KILLED_HARD = {"SERVICE_RESULT": "timeout", "EXIT_CODE": "killed",
+               "EXIT_STATUS": "KILL", "TIGERHARNESS_DRIVE_UNIT": DRIVE_UNIT}
+
+
+def _told(team: Path, env: dict[str, str]) -> bool:
+    """Whether the Operator is sent a note about this end of a unit."""
+    slack = FakeSlack()
+    (team / "journal" / ".drive-timer.json").unlink(missing_ok=True)
+    res = dt.report(team, env=env, notifier=lambda: slack)
+    assert res.ok and (res.messages == ["drive ended: stopped"]) is not bool(
+        slack.sent)
+    return bool(slack.sent)
+
+
+def _task(team: Path, **status: str) -> None:
+    """t1's status.json, in *team*'s journal."""
+    folder = team / "journal" / "active" / "t1"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "status.json").write_text(json.dumps({
+        "id": "t1", "title": "T", "kind": "task", "persona": "P",
+        "state": "in_progress", "sessions": 1, "max_sessions": 5,
+        "created_at": "2026-12-09T08:00:00Z",
+        "updated_at": "2026-12-09T08:00:00Z", **status}))
+
+
+def _systemd_says(monkeypatch: pytest.MonkeyPatch, job: str,
+                  code: int = 0) -> list[list[str]]:
+    """What ``systemctl show -p Job`` prints; returns what was asked."""
+    asked: list[list[str]] = []
+
+    def systemctl(args, timeout):
+        asked.append([*args, timeout])
+        return subprocess.CompletedProcess(args, code, f"{job}\n", "")
+    monkeypatch.setattr(rc, "_systemctl", systemctl)
+    return asked
+
+
+def test_report_says_nothing_of_a_drive_systemd_was_told_to_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``claude`` exits 143 on the stop signal, which systemd calls a
+    failure. ``systemctl stop`` by hand, say, or the computer going down:
+    systemd then has a job for the unit."""
+    team = _team(tmp_path)
+    asked = _systemd_says(monkeypatch, "153673")
+    assert not _told(team, EXITED_143)
+    assert asked == [["show", "-p", "Job", "--value", DRIVE_UNIT, 10.0]]
+    # The same exit after its four hours ran out, another exit code, and
+    # the check, which is no drive, are failures as before.
+    assert _told(team, {**EXITED_143, "SERVICE_RESULT": "timeout"})
+    assert _told(team, {**EXITED_143, "EXIT_STATUS": "1"})
+    assert _told(team, {**EXITED_143, "TIGERHARNESS_DRIVE_UNIT": SERVICE})
+
+
+@pytest.mark.parametrize("job, code", [("", 0), ("0", 0), ("153673", 1)])
+def test_report_tells_of_a_drive_a_stray_signal_ended(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, job: str, code: int,
+) -> None:
+    """A ``pkill claude``, say: nobody meant the drive to end."""
+    team = _team(tmp_path)
+    _task(team)
+    _systemd_says(monkeypatch, job, code)
+    assert _told(team, EXITED_143)
+    # The Operator did mean it when they asked for its task to stop.
+    _task(team, stop_asked="2026-12-09T08:00:00Z")
+    assert not _told(team, EXITED_143)
+    assert _told(team, {**EXITED_143, "EXIT_STATUS": "1"})
+
+
+@pytest.mark.parametrize("error", [
+    FileNotFoundError("systemctl"), subprocess.TimeoutExpired("systemctl", 10)])
+def test_report_tells_when_systemd_cannot_be_asked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception,
+) -> None:
+    def systemctl(args, timeout):
+        raise error
+    monkeypatch.setattr(rc, "_systemctl", systemctl)
+    assert _told(_team(tmp_path), EXITED_143)
+
+
+@pytest.mark.parametrize("kind", ["core-dump", "oom-kill", "watchdog"])
+def test_report_tells_how_a_drive_crashed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str,
+) -> None:
+    """Whatever the exit status says, and whoever asked for a stop."""
+    team = _team(tmp_path)
+    _task(team, stop_asked="2026-12-09T08:00:00Z")
+    _systemd_says(monkeypatch, "153673")
+    assert _told(team, {**EXITED_143, "SERVICE_RESULT": kind})
+
+
+@pytest.mark.parametrize("status, stopped", [
+    ({"stop_asked": "2026-12-09T08:00:00Z"}, True),  # `stop --now`, at work
+    ({"state": "paused"}, True),
+    ({}, False),
+    ({"state": "nonsense"}, False),  # unreadable: better one note too many
+    (None, False),  # no such task
+])
+@pytest.mark.parametrize("env", [
+    KILLED_HARD, {**KILLED_HARD, "SERVICE_RESULT": "signal"}])
+def test_report_of_a_drive_that_had_to_be_killed(
+    tmp_path: Path, env: dict, status: dict | None, stopped: bool,
+) -> None:
+    """A hung session ignores the stop signal, so systemd kills it: quiet
+    only when the Operator asked for that task to stop."""
+    team = _team(tmp_path)
+    if status is not None:
+        _task(team, **status)
+    assert _told(team, env) is not stopped
+
+
+def test_stop_drive_waits_longer_than_systemd_gives_a_drive(
+    sandbox_systemd_user, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waits: list[float] = []
+    record = rc._systemctl
+
+    def systemctl(args, timeout):
+        waits.append(timeout)
+        return record(args)
+    monkeypatch.setattr(rc, "_systemctl", systemctl)
+    assert dt.stop_drive(DRIVE_UNIT) == ""
+    assert sandbox_systemd_user == [["stop", DRIVE_UNIT],
+                                    ["reset-failed", DRIVE_UNIT]]
+    assert min(waits) > 90 + 10  # its stop timeout, then its report
+
+
+def test_stop_drive_says_why_it_could_not() -> None:
+    calls: list[list[str]] = []
+
+    def runner(args):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 4, "", "denied\n")
+    assert dt.stop_drive(DRIVE_UNIT, runner=runner) == (
+        f"systemctl --user stop {DRIVE_UNIT} failed (exit 4): denied")
+    assert calls == [["stop", DRIVE_UNIT]]
+
+
+@pytest.mark.parametrize("said", [1, OSError("gone")])
+def test_stop_drive_tidying_up_is_best_effort(said) -> None:
+    """systemd refuses to reset a unit it has already forgotten."""
+    def runner(args):
+        if args[0] == "stop":
+            return subprocess.CompletedProcess(args, 0, "", "")
+        if isinstance(said, Exception):
+            raise said
+        return subprocess.CompletedProcess(args, said, "", "not loaded")
+    assert dt.stop_drive(DRIVE_UNIT, runner=runner) == ""
+
+
 def test_report_sends_once_a_day_per_kind(tmp_path: Path) -> None:
     team = _team(tmp_path)
     slack = FakeSlack()
@@ -1655,6 +1838,49 @@ def test_report_gate_stale(tmp_path: Path, sandbox_proc) -> None:
     assert "tigerharness journal release held" in slack.sent[0]
 
 
+def test_report_gate_stuck(tmp_path: Path) -> None:
+    """A task whose wait can never end is said once a day, and its own key
+    keeps another failure's note coming."""
+    team = _team(tmp_path)
+    _pending(team)
+    status = next((team / "journal" / "active").glob("*/status.json"))
+    data = json.loads(status.read_text())
+    status.write_text(json.dumps({**data, "after": ["gone"]}))
+    slack = FakeSlack()
+    res = dt.report(team, env=_gate_failed(), now=1.0, notifier=lambda: slack)
+    assert "(gate:stuck)" in res.messages[0]
+    assert f"task {data['id']} waits for gone (missing)" in slack.sent[0]
+    assert f"`tigerharness journal after {data['id']} --clear`" in slack.sent[0]
+    res = dt.report(team, env=_gate_failed(), now=2.0, notifier=lambda: slack)
+    assert "already reported today" in res.messages[0]
+    dt.report(team, env=_drive_failed(), now=3.0, notifier=lambda: slack)
+    dt.report(team, env=_gate_failed(), now=1.0 + 24 * 3600,
+              notifier=lambda: slack)
+    assert len(slack.sent) == 3 and slack.sent[2] == slack.sent[0]
+
+
+def test_report_gate_stale_comes_before_stuck(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A wait nobody settles for days must not take the key of a task
+    abandoned since. And with a reason in hand, billing is not asked:
+    `claude auth status` after every check of an idle queue, where one
+    slow answer would become the reason."""
+    from tigerharness import billing
+    from tigerharness.journal import due
+
+    def asked(*a: object, **k: object) -> None:
+        raise AssertionError("billing was checked")  # pragma: no cover
+
+    monkeypatch.setattr(billing, "billing_check", asked)
+    monkeypatch.setattr(due, "check", lambda *a, **k: due.DueCheck(
+        code=due.DUE_REFUSED, stale=[("held", "7h00m")],
+        stuck=[("w", "gone (missing)")]))
+    key, why = dt._gate_failure(_team(tmp_path), SERVICE)
+    assert key == "gate:stale"
+    assert "task held is busy" in why and "task w waits for gone" in why
+
+
 def test_report_gate_classes_do_not_hide_each_other(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1793,6 +2019,10 @@ def test_cli_install_force_drops_hand_added_flags(
     assert dt.main(base) == 1
     assert "--verbose" in capsys.readouterr().err
     assert dt.main(["show", "--team-dir", str(team)]) == 1
+    assert "Pass --force" in capsys.readouterr().err
+    assert dt.main(["show", "--team-dir", str(team), "--force"]) == 0
+    assert "--verbose" not in capsys.readouterr().out
+    assert "--verbose" in service.read_text()  # show changed nothing
     assert dt.main([*base, "--force"]) == 0
     assert "--verbose" not in service.read_text()
     assert dt.current_settings(team) == dt.DriveSettings(max_turns=5)
@@ -1825,6 +2055,31 @@ def test_cli_install_keeps_unnamed_settings(
     assert dt.main([*base, "--model", "opus"]) == 0
     assert dt.current_settings(team) == dt.DriveSettings(
         model="opus", max_budget_usd="4", max_turns=50)
+
+
+@pytest.mark.parametrize("extra", [[], ["--force"], ["--max-turns", "3"]])
+def test_cli_install_without_the_template_names_the_remedy(
+    tmp_path: Path, linux: None, capsys: pytest.CaptureFixture[str],
+    extra: list[str],
+) -> None:
+    """The drive template deleted by hand: the error says how to get it
+    back, and that works."""
+    team = _team(tmp_path)
+    base = ["--team-dir", str(team), "--claude", str(_claude(tmp_path)),
+            "--tigerharness", str(_th(tmp_path))]
+    assert dt.main(["install", *base]) == 0
+    template = rc.default_unit_dir() / TEMPLATE
+    template.unlink()
+    capsys.readouterr()
+    assert dt.main(["install", *base, *extra]) == 2
+    err = capsys.readouterr().err
+    assert f"its drive template {TEMPLATE} is missing" in err
+    assert (f"run `tigerharness drive-timer remove --team-dir {team}` and "
+            f"install again") in err
+    assert dt.main(["show", "--team-dir", str(team)]) == 2
+    assert "drive-timer remove" in capsys.readouterr().err
+    assert dt.main(["remove", "--team-dir", str(team)]) == 0
+    assert dt.main(["install", *base]) == 0 and template.exists()
 
 
 def test_cli_install_failure_goes_to_stderr(

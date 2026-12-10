@@ -28,17 +28,11 @@ tigerharness notify text "<message>" \
 
 ## Journal-task notifies: `--task`
 
-For a completion, park or progress notify about a journal task, pass the
-task id:
-
-```bash
-tigerharness notify text "<message>" --task <journal-task-id>
-```
-
-A task that has a Slack origin thread on record (`journal release` prints
-an `origin thread:` line for it) gets the message in that thread; any
-other task falls back to the operator DM, with a logged warning. An
-explicit `--thread` / `--channel` overrides `--task`.
+About a journal task, name the task in the message and add `--task
+<journal-task-id>`. The message goes to the Operator's DM, or into the
+task's Slack thread when the task has one (one made from a Slack message
+before tigerharness 0.7). Without a thread, `--task` logs a warning, which
+you can ignore. An explicit `--thread` / `--channel` overrides it.
 
 ## Upload a file
 

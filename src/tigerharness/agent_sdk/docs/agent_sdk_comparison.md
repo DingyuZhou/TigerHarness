@@ -3,9 +3,10 @@
 > **Design record** (written around Nov 2025 against the upstream SDKs of
 > that time; folded into tigerharness in May 2026). Current behaviour is the code under
 > `src/tigerharness/agent_sdk/` and its reference `docs/agent_sdk.md`.
-> Since this was written a fourth backend shipped: `codex_exec`, a
-> subprocess over OpenAI's `codex exec` with the same shape as the
-> `claude -p` backend sketched in §5.3.
+> Of the backends sketched in §5 only the `claude -p` one (§5.3) is in the
+> code today, with a twin added later, `codex_exec`, over OpenAI's
+> `codex exec`. The SDK-based ones (§5.1, §5.2) were removed or never
+> built (ADR 0014).
 
 A comparison of the two Python agent SDKs, plus a portable abstraction you can
 drop into production code and back with whichever runtime you want

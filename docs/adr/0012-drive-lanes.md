@@ -1,6 +1,7 @@
 # ADR 0012 — Drive lanes: journal work runs on its owner's vendor
 
-- Status: accepted
+- Status: superseded by
+  [ADR 0014](0014-slim-harness-for-a-strong-model.md), which removed drive lanes. Was accepted.
 - Date: 2026-09-13
 - Deciders: Operator (direction: "the driver is a coordinator; the persona's
   model setting decides the actual work", 2026-09-13), Shohoku (design +

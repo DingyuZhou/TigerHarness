@@ -39,14 +39,14 @@ materialize` wrote, so it serves tasks made before the upgrade. Without
 one it logs a warning and sends the plain DM. `--thread` and `--channel`
 always win.
 
-Exit codes: **0** sent, **1** Slack refused the send or the network
-failed (the log line says why), **2** no token or no user id was found.
+Exit codes: **0** sent, **1** Slack refused the send, the network failed,
+or the file is missing or empty (the log line says why), **2** no token or no user id was found.
 
 From Python, `SlackNotifier.try_load()` returns a notifier (or `None` when
 creds are incomplete) with `dm_text`, `post_text` (returns the message
 `ts`) and `dm_file`. `SlackNotifier.for_log_channel(<team-root>)` returns
 one that posts to the team's `SLACK_NOTIFY_CHANNEL` instead, or `None`
-when that is not set.
+when that or the bot token is not set.
 
 ## Configure
 
@@ -96,11 +96,12 @@ pyyaml is used only to read the deprecated lane file above.
 
 - Run `tigerharness notify text "check"` from the team root and read the
   exit code and the log line.
-- Every send records its result in `.notify_health.json` in the
-  journal root (the team's `journal/` when notify runs there).
-  `tigerharness drive-timer status` prints `notify_failures:` and
-  `notify_last_error:` while sends are failing, and nothing once one
-  succeeds.
+- A send that cannot reach Slack (network, TLS, an HTTP error) is counted
+  in `.notify_health.json` in the journal root (the team's `journal/` when
+  notify runs there). `tigerharness drive-timer status` prints
+  `notify_failures:` and `notify_last_error:` until one gets through. A
+  send Slack refuses (a bad token, a bot not in the channel) got through,
+  so it is not counted: read the exit code and the log line.
 - A 2 with a token in `configs/.env` usually means notify ran from another
   directory and found a different file (or none). Set
   `TIGERHARNESS_SLACK_ENV`.

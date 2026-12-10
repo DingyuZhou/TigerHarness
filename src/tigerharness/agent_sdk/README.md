@@ -4,10 +4,10 @@ Backend-agnostic Python interface for running LLM agents. It ships two
 backends, both subscription-billed CLIs: `claude_p` (a `claude -p`
 subprocess) and `codex_exec` (a `codex exec` subprocess, OpenAI's Codex
 CLI). The API-key SDK backends (`anthropic_sdk`, the `openai_sdk` stub)
-were removed in ADR 0014. Callers swap backends by changing one string, and a team picks one per persona through
-`configs/personas.yaml` (`vendor: claude | chatgpt`, resolved by
-`tigerharness.vendors`; see
-[`docs/agent_sdk.md`](../../../docs/agent_sdk.md#choosing-a-backend-per-persona-model-vendors)).
+were removed in ADR 0014. Callers swap backends by changing one string.
+Code that runs a team's personas can read each one's vendor from
+`configs/personas.yaml`
+([`docs/agent_sdk.md`](../../../docs/agent_sdk.md#choosing-a-backend-per-persona-model-vendors)).
 
 ## Why
 
@@ -99,8 +99,8 @@ backend-specific knobs.
 ### Tools
 - `ToolSpec(name, description, input_schema, handler)` — Python-defined tools.
   *Not supported by `claude_p`.*
-- `BuiltinTool(name, config)` — provider-hosted tools (`Bash`, `Read`,
-  `WebSearch`, `web_search`, `code_interpreter`, ...).
+- `BuiltinTool(name, config)` — the CLI's own tools (`Bash`, `Read`,
+  `WebSearch`, ...).
 
 ### Run vs. run_stream
 ```python
@@ -179,6 +179,7 @@ The `claude_p` backend reads a few keys from `cfg.extra`:
 | `permission_mode` | str | `--permission-mode` (default / acceptEdits / plan / bypassPermissions / dontAsk) |
 | `max_budget_usd` | float | `--max-budget-usd` |
 | `add_dirs` | list[str] | one `--add-dir` per entry |
+| `env` | dict[str, str] | extra environment variables for the CLI |
 | `disallowed_tools` | list[str] | `--disallowedTools` |
 | `settings` | str | `--settings` |
 | `cli_args` | dict[str, str \| None] | arbitrary `--<key> <value>` (None values become bare flags) |
@@ -218,8 +219,7 @@ real CLIs, so the suite runs without either installed.
 
 - No user-defined Python tools (raises `BackendNotImplementedError`)
 - No inline approval callbacks (raises `BackendNotImplementedError`)
-- `AgentConfig.temperature` is ignored (the CC CLI doesn't expose it as a
-  flag — set it via a settings file passed through `extra={"settings": ...}`)
+- `AgentConfig.temperature` is ignored (the CLI has no flag for it)
 - `BuiltinTool(name, config={...})` rejects per-tool config (the CLI
   configures hosted tools via settings, not flags)
 - One subprocess per `run_stream` call; multi-turn happens via `--resume`

@@ -8,7 +8,9 @@ session in the team root that runs the `drive-journal` skill on that one
 task. The team works on at most its setting of tasks at once, 1 unless the
 Operator raises it ([Several tasks at once](#several-tasks-at-once)), and a
 limit shared by every team caps how many drives run at once on the computer
-([Drives at once on one computer](#drives-at-once-on-one-computer)). It
+([Drives at once on one computer](#drives-at-once-on-one-computer)). When
+the Claude plan is nearly used up, drives pause until it has room again
+([The usage line](#the-usage-line)). It
 replaces the autodrive daemon
 ([ADR 0014](adr/0014-slim-harness-for-a-strong-model.md)).
 
@@ -20,10 +22,14 @@ tigerharness drive-timer show    --team-dir <team-root>   # print the units, cha
 tigerharness drive-timer status  --team-dir <team-root>   # next run, watcher, drives, last result, last note, notify health
 tigerharness drive-timer remove  --team-dir <team-root>
 tigerharness drive-timer limit [N]                        # drives at once on this computer, every team
+tigerharness drive-timer usage [N]                        # the Claude plan's usage, and the percent drives pause at
 tigerharness journal parallel [N]                         # this team's tasks at once (run in the team root)
 journalctl --user -u claude-drive-<team>                  # the checks
 journalctl --user -u 'claude-drive-<team>@*'              # the drives, one unit per task
 ```
+
+In a unit's name, `<team>` is the team folder's name in lower case, with
+`-` for a space or other odd character (`Sai Team`: `claude-drive-sai-team`).
 
 Options for `install` and `show`:
 
@@ -34,7 +40,7 @@ Options for `install` and `show`:
 | `--max-budget-usd N` | none | A dollar cap per drive. `none` clears it. |
 | `--max-turns N` | none | A turn cap per drive. `none` clears it. |
 | `--claude PATH`, `--tigerharness PATH` | the installed unit's, else found for you | The binaries the units run. |
-| `--force` (install) | off | Repoint a same-named unit that drives another folder, and overwrite units edited by hand (flags added to `ExecStart` included). |
+| `--force` | off | Repoint a same-named unit that drives another folder, and overwrite units edited by hand (flags added to `ExecStart` included). |
 
 A reinstall keeps everything the installed units carry that you do not name:
 the settings, the PATH, and the `claude` and `tigerharness` paths. So it never
@@ -75,7 +81,7 @@ unattended and runs `claude` with `bypassPermissions`. `init --refresh`
 re-renders the units of a team that already has them, keeping their
 settings and binaries and running the same checks; it never installs them
 and never starts a timer you stopped. On a team installed before the
-watcher (tigerharness 0.7.0) it adds the watcher, which starts with the
+watcher it adds the watcher, which starts with the
 timer if the timer is running and stays off with it if not. On a team
 installed before parallel drives it turns the service into the check and
 adds the drive template ([Upgrading](#upgrading-to-parallel-drives)). A
@@ -89,7 +95,8 @@ To pause drives without removing anything:
 `systemctl --user stop claude-drive-<team>.timer`. That stops the watcher
 too, and `start` resumes both: the timer is the one switch. Drives already
 running go on; `systemctl --user stop claude-drive-<team>@<task-id>` stops
-one, and its task stays resumable. To keep the schedule but not the
+one, and the next check resumes its task. To stop a task's drive and keep
+it stopped, use [`journal stop`](journal.md#stopping-a-task). To keep the schedule but not the
 watcher, stop `claude-drive-<team>.path` alone; a timer restart or a
 reinstall starts it again.
 
@@ -99,7 +106,9 @@ watcher's state (or that it is not installed), the last check's result,
 which tasks have a drive running and which drives failed, the team's
 setting, how many drive slots are in
 use on the computer (and a `waiting:` line when this team has work due but
-every slot is taken), whether the [status feed](#the-status-feed) is on,
+every slot is taken), how far the Claude plan is used (the last reading, or
+why there is none) and the [usage line](#the-usage-line), whether the
+[status feed](#the-status-feed) is on,
 and warns when the folder the units run in no longer
 exists, since every drive would then fail to start.
 
@@ -123,13 +132,15 @@ For the timer to run without you logged in, run
    a pending task waits while the team's busy tasks have reached its
    setting ([Several tasks at once](#several-tasks-at-once)), and a task
    that waits for another (`after`) is not pending until that one is done;
-   blocked, needs-input, retired (`kind=workflow`) and at-the-claim-cap
-   tasks never count, not even as busy. A leftover `deferred/` inbox or
+   blocked, paused, needs-input, retired (`kind=workflow`) and
+   at-the-claim-cap tasks never count, not even as busy. A leftover `deferred/` inbox or
    `schedule/` folder from 0.6.x is not read.
    - exit 0: a drive would claim something, so the check goes on;
    - exit 10: it would not, or work is due but every drive slot on the
-     computer is in use, so the check is skipped quietly (see [Drives at
-     once on one computer](#drives-at-once-on-one-computer));
+     computer is in use (see [Drives at
+     once on one computer](#drives-at-once-on-one-computer)) or the Claude
+     plan is nearly used up ([The usage line](#the-usage-line)), so the
+     check is skipped quietly;
    - exit 255: something needs a person, and the unit fails:
      - the journal cannot be read;
      - a task entry cannot be read or is invalid: its `status.json` does
@@ -145,9 +156,13 @@ For the timer to run without you logged in, run
        the busy tasks fill the team's setting, or a waiting task waits for
        that one. Its session still runs, or cannot be checked, so nothing
        takes it over; if it was abandoned (a long-lived VS Code session
-       that moved on), run `tigerharness journal release <id>`;
-     - there is work, but the drive limit file or the drive slots cannot
-       be used.
+       that moved on), run `tigerharness journal release <id> --force`;
+     - nothing is due or pending, and a task waits (`after`) for one that
+       was aborted, or is missing or unreadable, so it never starts by
+       itself. While another task is due or pending, drives go on and this
+       is not raised;
+     - there is work, but the drive limit file, the drive slots or the
+       usage line cannot be used.
 
    `due` runs inside a small `/bin/sh` wrapper that turns exactly 10 into a
    skip and **every other non-zero code into 255**. systemd treats any
@@ -180,11 +195,17 @@ For the timer to run without you logged in, run
    crash, or the four-hour cap), the `claude` process it ran in is gone, so
    the next check sees the task as crashed and starts a drive to resume
    it. A task that has been claimed `max_sessions` times (default 5)
-   without finishing is moved to `blocked` instead.
+   without finishing gets no more drives: `journal sweep` lists it as "at
+   the claim cap" until a person decides.
 5. `ExecStopPost`, in the check and in each drive, runs `tigerharness
-   drive-timer report`. It tells the Operator nothing after a drive, a
+   drive-timer report`. After a check it also tells the team's running
+   drives to stop, or to go on, by the [usage line](#the-usage-line). It
+   tells the Operator nothing after a drive, a
    check or a skip (a team with a log channel gets its [status
-   feed](#the-status-feed) there).
+   feed](#the-status-feed) there), and nothing after a drive somebody
+   stopped: by `journal stop` or `abort --now`, or with `systemctl stop`.
+   systemd calls that a failure, since `claude` exits 143 on a stop
+   signal. A stop signal from anywhere else (a stray `kill`) is one.
    After a failure it DMs the Operator on Slack, at most once a day for
    each kind of failure, and records what it sent in
    `journal/.drive-timer.json`. A failed gate (systemd's `exit-code` with
@@ -194,8 +215,10 @@ For the timer to run without you logged in, run
    `gate:billing` (the login is not the subscription, a key or provider
    was found, the check could not be done, or `journal/.billing-refused`
    is recent), `gate:stale` (pending work stalled behind a busy task
-   unwritten for six hours), `gate:slots` (the drive limit file or the
-   drive slots cannot be used) or `gate:board` (the team's setting cannot
+   unwritten for six hours), `gate:stuck` (a task waits for one that will
+   never be done), `gate:slots` (the drive limit file or the
+   drive slots cannot be used), `gate:usage` (the usage line cannot be
+   used) or `gate:board` (the team's setting cannot
    be used). When the check passes here, the gate's own tigerharness (read
    from the unit) is run with the install checks: `gate:binary` when it
    fails them (the note quotes the error), else `gate:unknown`, with the
@@ -205,7 +228,7 @@ For the timer to run without you logged in, run
    check that fails after its gate passed is keyed
    `dispatch:<result>:<exit status>`, so it never hides a drive's failure.
    A failed drive is keyed by result and exit status (`exit-code:1`,
-   `signal:TERM`, `timeout:TERM`). `exit-code:254` is `drive-timer run`
+   `signal:KILL`, `timeout:143`). `exit-code:254` is `drive-timer run`
    finding the slots unusable, and the note says why; 127 and 126 are a
    `claude` it could not find or start.
 
@@ -269,7 +292,9 @@ each task it names and that task's state, and neither the gate nor the
 check starts it until every one is done; `journal claim` refuses it too
 (exit 1), so a drive started for it just before the wait was set stops. A task closed by `journal abort`
 does not count as done: its work never happened, so the tasks waiting for
-it never start by themselves (`abort` names them, and the sweep says so);
+it never start by themselves (`abort` names them, and the sweep says so;
+once nothing else is due or pending, the gate fails and the Operator gets
+a `gate:stuck` note, once a day until it is settled);
 `journal after <id> --clear` lifts the wait, or `journal abort` closes the
 waiting task too. A missing task is the same. Each id must name a task of
 the same journal, not the task itself, and must not close a loop. Only a
@@ -363,7 +388,8 @@ through SIGTERM, SIGINT and SIGHUP so that it keeps the slot while `claude`
 winds down: systemd signals every process of the unit, `claude` included,
 and a signal from anyone else (a `kill <MainPID>` by hand) is passed on to
 `claude`, so that still stops a drive; the unit's journal records each one
-passed on. Stop a drive with `systemctl --user stop` or `kill <MainPID>`: a
+passed on. Stop a drive with `systemctl --user stop` (a `kill <MainPID>`
+stops it too, but counts as a failure, so it DMs the Operator): a
 signal systemd sends to the main process alone (`systemctl --user kill
 --kill-whom=main`, or a `KillMode=mixed` or `process` drop-in) reaches only
 the wrapper, which does not pass systemd's signals on. `claude` exiting with one of the
@@ -398,6 +424,72 @@ parallel drives runs one drive at a time, whatever its setting, until the
 same reinstall. A team still on tigerharness 0.6.x (autodrive)
 does not count until it moves to 0.7.
 
+## The usage line
+
+Every team's drives, and your own sessions, draw on one Claude plan, with a
+5-hour and a weekly limit. When **either is 85% used**, drives pause, so
+there is room left for you; once the limit resets, they go on by
+themselves.
+
+```bash
+tigerharness drive-timer usage      # how far the plan is used, and the line
+tigerharness drive-timer usage 90   # pause at 90% (1 to 100), for every team
+```
+
+The line is one file, `~/.config/tigerharness/usage-line.json`
+(`{"pause_at_percent": N}`), which `usage N` writes; with no file it is 85.
+A new line takes effect at the next check. At 100, drives pause only when
+the plan is all but used up (Claude Code rounds up). A file that is there but holds anything else is not
+read as 85: the gate exits 255, no drive starts, and the Operator gets a
+`gate:usage` note naming the file.
+
+**At the line:**
+
+- *No new drive starts.* The gate exits 10, a quiet skip, and `journal due`
+  prints why: `due: <task>, but the Claude plan is at 91% of its 5-hour
+  limit (resets Thu 00:30 PST); drives pause at 85%`.
+- *Running drives stop* at their next safe point. After each check (every
+  ten minutes) the report writes `journal/.usage-pause.json`; the team's
+  stop check (the hook that [`journal stop`](journal.md#stopping-a-task)
+  uses) reads it after each tool call and tells the drive to finish its
+  step, log where it got to and release its task with work left. So a
+  drive hears of it within about ten minutes, and stops after the step it
+  is on.
+- *The tasks are not `paused`:* that state waits for a person. A task
+  stopped so is in the queue like any task released with work left, and
+  any check after the pause starts it again. A claim released during a
+  pause, or within half an hour of its end, does not count against the
+  task's `max_sessions`, unless you stopped the task too (`journal stop`).
+- *The log channel* gets one line when work pauses and one when it goes on
+  ([The status feed](#the-status-feed)), and another should the pause come
+  to last longer (the weekly limit is reached too). A team with no log
+  channel gets them as a DM. A team with nothing to do says nothing.
+
+A session a person opened (the agent app, Remote Control, a `claude -p`
+typed by hand) never pauses, even when it works a task.
+
+**How the usage is read.** Claude Code is asked, with a `get_usage` control
+request on `claude -p`'s input and no prompt, so it costs no tokens; it
+takes about a second. A check asks only when there is work to hold back or a
+pause to end (`drive-timer usage` asks too), and
+every team on the computer reuses the answer
+(`~/.local/state/tigerharness/plan-usage.json`) for five minutes. Claude
+Code does not promise the answer's shape, so a reading can fail (a Claude
+Code update, no login, an API key).
+
+**A failed reading never stops work.** A pause already begun goes on for up
+to an hour after the last good reading, or until the limit it names has
+reset, so that a dropped network does not start every drive at 95%. After
+that, drives start. `drive-timer status` shows the last reading, or why
+there is none.
+
+**A pause cannot get stuck.** The pause file holds for three hours, or
+until the limit resets if that is sooner, and each check renews it: if the
+timer is stopped meanwhile, it lapses by itself. A team without the stop
+check (no `init --refresh` since it came) still starts no drive at the
+line, but its running drives go on until they claim a task or record a
+step, which says the same.
+
 ## The watcher
 
 `claude-drive-<team>.path` watches `journal/active/` with
@@ -409,8 +501,9 @@ journal commands change there:
 |---|---|---|
 | `journal new` | yes: the finished task is renamed in | starts a drive, if the setting has room |
 | `journal answer` | yes: the task moves back from `needs_input/` | starts a drive, if the setting has room |
+| `journal resume` of a paused task | yes: it sets the folder's times, for this | starts a drive, if the setting has room |
 | `release --state needs_input` (a park), `sweep` archiving a done task, `abort` | yes: the task moves out | skips, unless other work is due |
-| `claim`, `step-done`, `release` with work left, `--state done` or `--state blocked` | no: they write inside the task's folder | (nothing starts) |
+| `claim`, `step-done`, `stop`, `after`, `release` with work left, `--state done` or `--state blocked` | no: they write inside the task's folder | (nothing starts) |
 
 A check that a drive's own writes start (its sweep archiving a done task,
 its park) finds that drive still running and counts it, so it starts
@@ -466,8 +559,9 @@ a session hangs. Each drive gets one thread:
 |---|---|
 | A drive starts | A message: the task's title, its persona and its id |
 | Every 10 minutes while it runs | A reply: the newest entry of the task's `progress.md`, or that nothing new was logged since the last update |
-| The drive ends | A reply: what became of the task (done, blocked, waiting for an answer, not finished), why if the drive was stopped or failed, how long it ran, and the session's closing summary, cut to about 600 characters |
-| The board goes empty | One line in the channel: no task is left that a drive could start, and none runs. It counts what is left for a person (blocked, waiting for an answer) |
+| The drive ends | A reply: what became of the task (done, blocked, paused and how to resume it, waiting for an answer, not finished), why if the drive was stopped or failed, how long it ran, and the session's closing summary, cut to about 600 characters |
+| Work pauses at the [usage line](#the-usage-line), or goes on | One line in the channel for each: how far the Claude plan is used and, for a pause, when that resets |
+| The board goes empty | One line in the channel: no task is left that a drive could start, and none runs. It counts what is left for a person (blocked, paused, waiting for an answer) |
 
 An empty, idle board posts nothing. The Operator's DMs (each task's
 outcome, each failed drive) are not part of the feed and do not change.
@@ -476,32 +570,34 @@ outcome, each failed drive) are not part of the feed and do not change.
 the channel's id, and invite the bot to the channel
 ([notify.md](notify.md#configure)). The next drive posts there; no unit
 changes. Delete or comment out the line to turn it off. A team without the
-line gets no feed at all, in the DM or anywhere. `drive-timer status` says
+line gets no feed at all, in the DM or anywhere, but for the lines about a
+pause, which then come as a DM. `drive-timer status` says
 whether it is on.
 
 **How it works.** `drive-timer run`, which waits for `claude`, posts the
 start and the updates from a second thread. `drive-timer report`, which
 systemd runs however a drive ended (a kill or the four-hour cap included),
-posts the ending, and after every check looks whether the board went
-empty. `journal/.drive-feed/` holds what they share: one file per running
+posts the ending, and after every check looks whether work paused and
+whether the board went empty. `journal/.drive-feed/` holds what they share: one file per running
 drive (its Slack thread, then its summary) and `.board.json`. To read the
 summary, `run` sends `claude`'s standard output through a temporary file
 and copies it to the unit's log when `claude` ends; with `--output-format
 json` it is one line, printed at the end anyway. Only a drive in its own
 unit (`claude-drive-<team>@<task-id>`) has a feed: a unit from before
-parallel drives posts only the empty board.
+parallel drives posts only the empty board and the pauses.
 
 **Slack being down** never fails a drive or holds one up. While `claude`
 runs, nothing waits for Slack. Once it has ended and the drive's slot is
 free, `run` waits up to 5 seconds for a post already under way, and the
 report up to 10 for its own; then they end without it. A post that fails
 is not repeated, except a drive's first message (with the next update) and
-the empty-board line (at the next check; until it is out, each check takes
+a line about the empty board or a pause (at the next check; until it is out, each check takes
 those 10 seconds, and a task that lands in them waits for the timer).
 
-**When the feed is on but the channel stays quiet,** look in the drive's
-log, `journalctl --user -u 'claude-drive-<team>@*'`: every post that failed
-left a warning there (a post `run` stopped waiting for leaves none).
+**When the feed is on but the channel stays quiet,** look in the logs: `journalctl
+--user -u 'claude-drive-<team>@*'` for a drive's thread, `journalctl --user
+-u claude-drive-<team>` for the empty board and the pauses. Every post that
+failed left a warning there (a post `run` stopped waiting for leaves none).
 `not_in_channel` means the bot was never invited. When Slack cannot be
 reached at all, [notify's health](notify.md#when-nothing-arrives) counts
 it too.
@@ -637,10 +733,14 @@ To go back to tigerharness 0.6.2 and its autodrive:
    (from a terminal, not from inside a drive).
 2. **Release every `in_progress` task** with this version:
    `tigerharness journal list` shows them, and `tigerharness journal
-   release <id>` detaches each, crashed ones included. A claim records an
+   release <id>` detaches each, crashed ones included (one a session you
+   left open still holds needs `--force`). A claim records an
    `owner` key that 0.6.2 rejects, so a task that is still claimed does not
    load there, and 0.6.2's sweep reports it as malformed. Released,
    blocked, answered and aborted tasks carry no `owner` key.
+   **Resume or abort every paused task** (`journal resume <id>`, with no
+   timer left to start it): no version from before `journal stop` knows
+   the state, or the `stop_asked` key that `resume` also clears.
    **Clear every wait** too. In the team root,
 
        grep -l '"after":' journal/active/*/status.json
@@ -656,17 +756,18 @@ To go back to tigerharness 0.6.2 and its autodrive:
    the `TIGERHARNESS_AUTODRIVE_*` lines in `configs/.env` and run
    `tigerharness autodrive start` with 0.6.2.
 
-The `journal/.locks/`, `journal/.new/` and `journal/.drive-feed/` folders
-and `journal/board.json` this version leaves behind are harmless to 0.6.2, which never reads them.
+The `journal/.locks/`, `journal/.new/` and `journal/.drive-feed/` folders,
+`journal/board.json` and `journal/.usage-pause.json` this version leaves behind are harmless to 0.6.2, which never reads them.
 
-To go back to a 0.7 release from before the drive limit and parallel
+To go back to a 0.7 checkout from before the drive limit and parallel
 drives, run `drive-timer remove` with this version first: it stops every
 drive and deletes the drive template too, which an older version would
 leave behind. Clear every wait as above (the `grep`, then `journal after
-<id> --clear`), since an older version reports a task with an `after`
-list as malformed, and its gate then stops every drive. Then `install`
+<id> --clear`) and resume or abort every paused task, since an older
+version reports a task with an `after` list, or a paused one, as
+malformed, and its gate then stops every drive. Then `install`
 with the older one. Its units run `claude` directly.
 An older `install` over these units refuses them as edited by hand, and
 with `--force` takes `/bin/sh`, the first word of their `ExecStart`, for
-`claude`. The limit file, the slot folder and `journal/board.json` are
-harmless to it, which never reads them.
+`claude`. The limit file, the usage line and reading, the slot folder,
+`journal/board.json` and `journal/.usage-pause.json` are harmless to it, which never reads them.

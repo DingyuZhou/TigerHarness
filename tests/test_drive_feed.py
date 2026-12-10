@@ -545,6 +545,8 @@ def _ended(team: Path, paths: JournalPaths, slack: Slack, env: dict,
     (State.IN_PROGRESS, "active", "",
      "Not finished after 10 min. A later drive resumes it."),
     (State.PENDING, "active", "", "Not started after 10 min."),
+    (State.PAUSED, "active", "", "Paused after 10 min. To resume it: "
+     f"`tigerharness journal resume {TASK}`."),
 ])
 def test_an_ending_says_what_became_of_the_task(
     team: Path, paths: JournalPaths, slack: Slack, state: State, tray: str,
@@ -577,6 +579,34 @@ def test_an_ending_says_why_a_drive_was_cut_short(
         f"{said} after 10 min. The task is done.")
     (paths.active / TASK / "status.json").unlink()
     assert _ended(team, paths, slack, env)[0] == f"{said} after 10 min."
+
+
+@pytest.mark.parametrize("env, said", [
+    ({"SERVICE_RESULT": "exit-code", "EXIT_STATUS": "143"}, "Stopped"),
+    ({"SERVICE_RESULT": "timeout", "EXIT_STATUS": "KILL"}, "Timed out"),
+])
+def test_a_drive_the_operator_stopped_is_paused(
+    team: Path, paths: JournalPaths, slack: Slack, env: dict, said: str,
+) -> None:
+    """``stop --now`` writes ``paused``, and ``abort --now`` ``done``, only
+    once the drive is gone: while this runs, the task still says that a
+    stop was asked for, and nothing says which of the two asked."""
+    status = _task(paths, TASK, state=State.IN_PROGRESS)
+    status.stop_asked = "2026-12-09T08:00:00Z"
+    paths.status_json(TASK).write_text(status.to_json())
+    asked = "The Operator asked to stop it, so no drive goes on with it."
+    assert _ended(team, paths, slack, env)[0] == (
+        f"{said} after 10 min. The task is not finished. {asked}")
+    assert _ended(team, paths, slack, {})[0] == (
+        f"Not finished after 10 min. {asked}")
+
+
+def test_a_drive_that_stopped_when_asked(team: Path, paths: JournalPaths,
+                                         slack: Slack) -> None:
+    _task(paths, TASK, state=State.PAUSED)
+    assert _ended(team, paths, slack, {})[0] == (
+        f"Paused after 10 min. To resume it: `tigerharness journal resume "
+        f"{TASK}`.")
 
 
 def test_a_task_out_of_tries_is_not_resumed(team: Path, paths: JournalPaths,
@@ -641,8 +671,9 @@ def test_the_board_is_called_empty_once(team: Path, paths: JournalPaths,
         slack.posts.clear()
 
 
-def test_the_board_line_names_what_is_left(team: Path, paths: JournalPaths,
-                                           slack: Slack) -> None:
+def test_the_board_line_names_what_is_left(
+    team: Path, paths: JournalPaths, slack: Slack, sandbox_proc,
+) -> None:
     _task(paths, TASK)
     _check(team)
     _task(paths, TASK, state=State.BLOCKED)
@@ -652,10 +683,16 @@ def test_the_board_line_names_what_is_left(team: Path, paths: JournalPaths,
     capped = _task(paths, "t5")
     capped.sessions = capped.max_sessions
     paths.status_json("t5").write_text(capped.to_json())
+    _task(paths, "t6", state=State.PAUSED)
+    # `stop --now` or `abort --now` has just ended its drive.
+    ended = _task(paths, "t7", state=State.IN_PROGRESS,
+                  owner=sandbox_proc.owner(99))
+    ended.stop_asked = "2026-12-09T08:00:00Z"
+    paths.status_json("t7").write_text(ended.to_json())
     _check(team)
     assert slack.texts == [
         "Shohoku's board is empty, except 1 blocked, 2 waiting for an answer, "
-        "1 waiting for another task, 1 out of tries."]
+        "1 paused, 1 stopped, 1 waiting for another task, 1 out of tries."]
 
 
 def test_the_board_line_waits_for_a_drive_still_talking(

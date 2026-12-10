@@ -9,21 +9,23 @@ when a session hangs. One thread per drive:
 - **the drive ends:** a reply with how it ended, how long it ran and the
   session's closing summary.
 
-And one line in the channel when the board goes empty. An idle, empty
-board posts nothing.
+And one line in the channel when the board goes empty, when work pauses
+because the Claude plan is nearly used up, and when it goes on
+(:mod:`tigerharness.usage_guard`). An idle, empty board posts nothing.
 
 **Who posts.** ``drive-timer run``, a drive's ``ExecStart``, posts the
 start and the updates (:class:`Feed`), from a thread of its own beside the
 one that waits for ``claude``. ``drive-timer report``, the
-``ExecStopPost`` of every check and every drive, posts the ending and the
-empty board (:func:`unit_ended`): systemd runs it however the drive ended,
+``ExecStopPost`` of every check and every drive, posts the rest
+(:func:`unit_ended`): systemd runs it however the drive ended,
 a kill included. The two meet in ``journal/.drive-feed/<task-id>.json``,
 which holds the Slack thread and, once ``claude`` has ended, its summary.
 
 **On or off.** The feed is on for a team whose ``configs/.env`` sets
 ``SLACK_NOTIFY_CHANNEL`` (and the bot token). With no log channel nothing
 is posted anywhere: updates every ten minutes do not belong in the
-Operator's DM, which gets each task's outcome and each failure anyway.
+Operator's DM, which gets each task's outcome and each failure anyway. Only
+the lines about a pause go there instead.
 
 **It never fails or slows a drive.** No function the drive timer calls
 here raises into it, and only threads of the feed's own talk to Slack, so
@@ -31,8 +33,8 @@ the drive timer waits for Slack no longer than it chooses to: not at all
 while ``claude`` runs, :data:`JOIN_S` once it has ended (its slot is
 already free), and :data:`ENDED_S` in the report. A post that Slack
 refuses or does not answer is logged and gone; only a drive's first
-message is tried again, with the next update, and the empty-board line, at
-the next check.
+message is tried again, with the next update, and a line about the board
+or a pause, at the next check.
 """
 from __future__ import annotations
 
@@ -45,6 +47,8 @@ import threading
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Mapping
+
+from . import usage_guard
 
 if TYPE_CHECKING:
     from .journal.models import Status
@@ -72,10 +76,12 @@ ENDED_S = 10.0
 #: Set by systemd for every command of one run of a unit: what ties a
 #: drive's record to the report that follows it.
 INVOCATION_ENV = "INVOCATION_ID"
-#: The longest title, progress entry and summary posted, in characters.
+#: The longest title, progress entry, summary and line about a pause
+#: posted, in characters.
 TITLE_MAX = 150
 ENTRY_MAX = 300
 SUMMARY_MAX = 600
+PAUSE_MAX = 600
 
 
 # ---------------------------------------------------------------- text
@@ -146,6 +152,20 @@ def _post(slack: "SlackNotifier", text: str,
     except Exception as exc:
         log.warning("drive feed: a post failed: %r", exc)
         return None
+
+
+def _post_pause(slack: "SlackNotifier | None", text: str) -> bool:
+    """Post a line about a pause, and say whether it went out. A team with
+    no log channel gets it as a DM: its work may stand still for days."""
+    slack = slack or _dm_notifier()
+    return (slack is not None
+            and _post(slack, _safe(text, PAUSE_MAX)) is not None)
+
+
+def _dm_notifier() -> "SlackNotifier | None":
+    from .slack_bridge.notify import SlackNotifier
+
+    return SlackNotifier.try_load()
 
 
 def _thread(target: Callable[..., None], *args: object) -> threading.Thread:
@@ -343,8 +363,8 @@ def open_feed(team_dir: Path, task: str | None,
 def unit_ended(team_dir: Path, task: str | None, env: Mapping[str, str],
                now: float) -> None:
     """``ExecStopPost``, after a check (*task* None) or the drive of
-    *task*: reply with how the drive ended, and say so when the board has
-    just gone empty. *env* holds what systemd sets there. Never raises, and
+    *task*: reply with how the drive ended, say so when a pause has just
+    begun or ended, and when the board has just gone empty. *env* holds what systemd sets there. Never raises, and
     returns within :data:`ENDED_S`."""
     thread = _thread(_unit_ended, team_dir, task, env, now)
     try:
@@ -363,9 +383,12 @@ def _unit_ended(team_dir: Path, task: str | None, env: Mapping[str, str],
 
     try:
         slack = _notifier(team_dir)
+        paths = JournalPaths(root=team_dir / "journal")
+        if task is None:
+            usage_guard.tell(paths, team_dir.name,
+                             lambda text: _post_pause(slack, text))
         if slack is None:
             return
-        paths = JournalPaths(root=team_dir / "journal")
         if task is not None:
             _drive_ended(team_dir, paths, slack, task, env, now)
         _check_board(team_dir, paths, slack)
@@ -394,7 +417,7 @@ def _drive_ended(team_dir: Path, paths: "JournalPaths", slack: "SlackNotifier",
 #: What a task's state says of the drive that just ended.
 _TASK_IS = {"pending": "not started", "in_progress": "not finished",
             "blocked": "blocked", "needs_input": "waiting for an answer",
-            "done": "done"}
+            "paused": "paused", "done": "done"}
 
 
 def _ending(status: "Status | None", env: Mapping[str, str],
@@ -409,7 +432,14 @@ def _ending(status: "Status | None", env: Mapping[str, str],
         task = _TASK_IS[status.state.value]
         if task == "done" and status.next_action.startswith(ABORTED_PREFIX):
             task = "aborted"
-        if status.state is State.IN_PROGRESS and not at_claim_cap(status):
+        elif status.state is State.PAUSED:
+            after = f" To resume it: `tigerharness journal resume {status.id}`."
+        elif status.stop_asked:
+            # `stop --now` and `abort --now` say what becomes of the task
+            # only once its drive, whose end this is, is gone.
+            after = (" The Operator asked to stop it, so no drive goes on "
+                     "with it.")
+        elif status.state is State.IN_PROGRESS and not at_claim_cap(status):
             after = " A later drive resumes it."
     why = _trouble(env)
     if not why:
@@ -440,6 +470,7 @@ def _check_board(team_dir: Path, paths: "JournalPaths",
     feed last looked, and now no drive could start on anything and none
     runs. A line Slack did not take is tried again at the next check."""
     from .journal.lock import feed_lock
+    from .journal.models import State
     from .journal.sweep import sweep
 
     path = _state_dir(paths) / BOARD_FILE
@@ -453,9 +484,13 @@ def _check_board(team_dir: Path, paths: "JournalPaths",
         if work == bool(_read(path).get("work")):
             return
         if not work:
+            paused = [s for s in board.paused if s.state is State.PAUSED]
+            stopped = [s for s in board.paused if s.state is not State.PAUSED]
             left = [f"{len(tasks)} {what}" for tasks, what in (
                 (board.blocked, "blocked"),
                 (board.needs_input, "waiting for an answer"),
+                (paused, "paused"),
+                (stopped, "stopped"),
                 (board.waiting, "waiting for another task"),
                 (board.at_cap, "out of tries")) if tasks]
             if _post(slack, f"{team_dir.name}'s board is empty" + (

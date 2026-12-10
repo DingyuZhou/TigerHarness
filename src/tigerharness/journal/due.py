@@ -10,7 +10,8 @@ Exit codes, chosen with the unit's gate wrapper in mind
 - ``0`` (:data:`DUE_YES`): a drive would claim a task now;
 - ``10`` (:data:`DUE_NO`): it would not: nothing is due, or work is due
   but every drive slot on this computer is in use
-  (:mod:`tigerharness.drive_slots`; the drive starts at a later check).
+  (:mod:`tigerharness.drive_slots`), or the Claude plan is nearly used up
+  (:mod:`tigerharness.usage_guard`); the drive starts at a later check.
   The wrapper turns exactly this code into a quiet skip;
 - ``255`` (:data:`DUE_REFUSED`): something needs a person. The wrapper
   turns this, and *every other* code, into a failed unit, so a crash, a
@@ -34,15 +35,21 @@ Exit codes, chosen with the unit's gate wrapper in mind
   - there is work, but the drive limit file or the drive slots cannot be
     used (:class:`tigerharness.drive_slots.SlotError`): a typo in the
     limit must stop drives loudly, not pick a number;
+  - there is work, but the usage line cannot be used
+    (:class:`tigerharness.usage_guard.LineError`), for the same reason;
   - the board setting (``journal/board.json``) cannot be used
-    (:class:`tigerharness.journal.board.BoardError`), for the same reason;
+    (:class:`tigerharness.journal.board.BoardError`), likewise;
   - pending work is held back by a busy task whose last write is more
     than :data:`STALE_AFTER_S` old: the busy tasks fill the team's
     setting, or a waiting task's ``after`` names it. Its holder still runs
     (or cannot be checked), so nothing takes it over; a long-lived process
     (the VS Code extension's ``claude`` lives for days) that dropped the
     task without releasing it would otherwise stall the queue in silence.
-    The Operator runs ``journal release`` once they know it is abandoned.
+    The Operator runs ``journal release --force`` once they know it is
+    abandoned;
+  - a task waits (``after``) for one that was aborted, or is missing or
+    unreadable, so it never starts by itself. Only when nothing is
+    actionable or pending: a queue that moves goes on undisturbed.
 
 "Would claim" mirrors the ``drive-journal`` skill (step 2) exactly, which is
 :meth:`SweepResult.actionable` with the team's setting
@@ -58,7 +65,8 @@ recurring schedules are gone (ADR 0014), so a leftover ``deferred/`` or
 
 Read-only by contract: the sweep runs with ``read_only=True`` and nothing
 is created, moved or touched. The drive slots are only looked at
-(:func:`tigerharness.drive_slots.peek`).
+(:func:`tigerharness.drive_slots.peek`). A new reading of the plan usage is
+kept, outside the journal (:func:`tigerharness.usage_guard.read`).
 """
 from __future__ import annotations
 
@@ -68,9 +76,9 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from tigerharness import drive_slots
+from tigerharness import drive_slots, usage_guard
 from tigerharness.billing import BillingCheck, billing_check
-from tigerharness.journal import board
+from tigerharness.journal import board, deps
 from tigerharness.journal.models import _utcnow_iso
 from tigerharness.journal.paths import JournalPaths
 from tigerharness.journal.scaffold import _write_atomic
@@ -149,6 +157,10 @@ class DueCheck:
     #: (task id, age) for each busy task over :data:`STALE_AFTER_S` that
     #: holds back pending work.
     stale: list[tuple[str, str]] = field(default_factory=list)
+    #: (task id, what it waits for) for each waiting task that never starts
+    #: by itself (:func:`tigerharness.journal.deps.never`), looked at when
+    #: nothing is actionable or pending.
+    stuck: list[tuple[str, str]] = field(default_factory=list)
     summary: str = ""
     billing: BillingCheck = field(default_factory=BillingCheck)
     #: (age, reasons) of a recent claim refused for billing inside the
@@ -161,6 +173,12 @@ class DueCheck:
     slots: drive_slots.Pool | None = None
     #: Why the drive limit or the slots cannot be used; None when they can.
     slot_error: str | None = None
+    #: Why drives pause, looked at when the slots are: the Claude plan is
+    #: nearly used up (:func:`tigerharness.usage_guard.why_paused`). "" when
+    #: they do not.
+    paused: str = ""
+    #: Why the usage line cannot be used; None when it can.
+    usage_error: str | None = None
     #: The team's setting: how many tasks it works on at once.
     parallel: int = board.DEFAULT_PARALLEL
     #: Why the board setting cannot be used; None when it can.
@@ -168,8 +186,10 @@ class DueCheck:
 
     @property
     def waiting_for_slot(self) -> bool:
-        """Work is due, but every drive slot on this computer is in use."""
-        return self.slots is not None and not self.slots.free
+        """Work is due, and only waits for a drive slot on this computer:
+        every one is in use."""
+        return (self.slots is not None and not self.slots.free
+                and not self.paused)
 
     def problems(self) -> list[str]:
         """One sentence per reason this check is :data:`DUE_REFUSED`, for
@@ -196,12 +216,20 @@ class DueCheck:
         if self.slot_error:
             out.append(f"work is waiting, but no drive starts: "
                        f"{self.slot_error.rstrip('.')}")
+        if self.usage_error:
+            out.append(f"work is waiting, but no drive starts: "
+                       f"{self.usage_error.rstrip('.')}")
         for tid, age in self.stale:
             out.append(
                 f"task {tid} is busy and has not been written for {age}, and "
                 f"pending work waits for it. If its session is gone or "
-                f"has moved on, run `tigerharness journal release {tid}`; "
-                f"nothing takes it over automatically")
+                f"has moved on, run `tigerharness journal release {tid} "
+                f"--force`; nothing takes it over automatically")
+        for tid, waits in self.stuck:
+            out.append(
+                f"task {tid} waits for {waits}, so it never starts by "
+                f"itself. `tigerharness journal after {tid} --clear` lifts "
+                f"the wait; `tigerharness journal abort {tid}` closes it")
         return out
 
 
@@ -232,39 +260,51 @@ def check(paths: JournalPaths, cwd: Path, *,
     now = time.time() if now is None else now
     actionable = [s.id for s in result.actionable(parallel)]
     stale = [] if actionable else _stale(result, now)
+    stuck = [] if actionable or result.pending else _stuck(result)
     billing = billing_check(cwd) if actionable else BillingCheck()
     refused = read_refusal(paths, now) if actionable else None
     malformed = [(m.task_id, m.error) for m in result.malformed]
     slots: drive_slots.Pool | None = None
     slot_error: str | None = None
-    if malformed or billing or refused or stale:
+    paused = ""
+    usage_error: str | None = None
+    if malformed or billing or refused or stale or stuck:
         code = DUE_REFUSED
     elif not actionable:
         code = DUE_NO
     else:
         try:
+            paused = usage_guard.why_paused(now)
             slots = drive_slots.peek()
+        except usage_guard.LineError as exc:
+            usage_error = str(exc)
+            code = DUE_REFUSED
         except drive_slots.SlotError as exc:
             slot_error = str(exc)
             code = DUE_REFUSED
         else:
-            code = DUE_YES if slots.free else DUE_NO
-            if not slots.free:
+            code = DUE_YES if slots.free and not paused else DUE_NO
+            if paused:
+                log.info("due: work is due, but %s", paused)
+            elif not slots.free:
                 log.info("due: work is due, but every drive slot is in use "
                          "(%s)", slots.describe())
-    log.info("due: exit %d (%d actionable, %d malformed, %d stale)",
-             code, len(actionable), len(malformed), len(stale))
+    log.info("due: exit %d (%d actionable, %d malformed, %d stale, %d stuck)",
+             code, len(actionable), len(malformed), len(stale), len(stuck))
     return DueCheck(
         code=code,
         actionable=actionable,
         busy=[s.id for s in result.in_progress_busy],
         malformed=malformed,
         stale=stale,
+        stuck=stuck,
         summary=result.to_summary(),
         billing=billing,
         refused=refused,
         slots=slots,
         slot_error=slot_error,
+        paused=paused,
+        usage_error=usage_error,
         parallel=parallel,
     )
 
@@ -284,3 +324,10 @@ def _stale(result: SweepResult, now: float) -> list[tuple[str, str]]:
         if s.id in holding and (age is None or age > STALE_AFTER_S):
             out.append((s.id, age_text(s, now)))
     return out
+
+
+def _stuck(result: SweepResult) -> list[tuple[str, str]]:
+    """``(task id, what it waits for)`` of each waiting task that never
+    starts by itself: at least one wait of its can never end."""
+    found = ((s.id, deps.never(result.waits[s.id])) for s in result.waiting)
+    return [(tid, ", ".join(never)) for tid, never in found if never]

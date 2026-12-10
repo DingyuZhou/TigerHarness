@@ -493,6 +493,22 @@ def is_alive(owner: Owner, proc_root: Path | None = None) -> Liveness:
     return Liveness.ALIVE
 
 
+def runs_in_unit(owner: Owner, unit: str, proc_root: Path | None = None) -> bool:
+    """Whether the process that claimed runs inside the systemd unit
+    *unit*, by its control group: a folder named after the unit, which
+    systemd puts every process of the unit in. False when that cannot be
+    read, or the process is gone."""
+    root = _root(proc_root)
+    try:
+        text = (root / str(owner.pid) / "cgroup").read_text(
+            encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    # Read first, then check the pid is still the process that claimed.
+    return (is_alive(owner, root) is Liveness.ALIVE
+            and any(unit in line.split("/") for line in text.splitlines()))
+
+
 def describe(owner: Owner, proc_root: Path | None = None) -> str:
     """``pid 123 (claude), session <id>`` for messages; the name is read
     now, so it is left out once the process is gone."""

@@ -1,6 +1,8 @@
 # ADR 0003 — Remove the legacy `claude -p` runners
 
-- Status: accepted
+- Status: accepted. The runners stay removed;
+  [ADR 0014](0014-slim-harness-for-a-strong-model.md) later removed
+  `kind=workflow` too.
 - Date: 2026-06-10
 - Deciders: Operator (direction), Shohoku (execution; journal task
   `20260610-remove-legacy-runners`)

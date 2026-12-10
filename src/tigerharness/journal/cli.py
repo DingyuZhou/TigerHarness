@@ -1,7 +1,8 @@
 """``tigerharness journal`` CLI: queue (``new``, ``after``), inspect
 (``list`` / ``status`` / ``due``), drive (``sweep`` / ``claim`` /
-``step-done`` / ``release``), close or reopen (``abort`` / ``answer``)
-journal tasks, and set how many run at once (``parallel``).
+``step-done`` / ``release``), stop and restart (``stop`` / ``resume``),
+close or reopen (``abort`` / ``answer``) journal tasks, and set how many
+run at once (``parallel``).
 
 Wired into ``tigerharness journal`` (or ``python -m
 tigerharness.journal``). The driver skill calls ``journal sweep`` as
@@ -52,8 +53,15 @@ from tigerharness.journal.scaffold import (
     resolve_default_persona,
     validate_personas,
 )
-from tigerharness.journal.sweep import age_text, in_progress_class, sweep
+from tigerharness.journal.sweep import (
+    age_text,
+    at_claim_cap,
+    in_progress_class,
+    is_paused,
+    sweep,
+)
 from tigerharness.journal import board, deps, owner as _owner, worklog
+from tigerharness import drive_timer, usage_guard
 from tigerharness.billing import billing_check
 from tigerharness.drive_timer import INSIDE_ENV as DRIVE_UNIT_ENV
 
@@ -144,14 +152,15 @@ def _cmd_new_task(args: argparse.Namespace, paths: JournalPaths) -> int:
             )
             return 2
 
-    # Validate ONLY when persona came from the team's default_persona
-    # fallback -- a yaml typo there silently affects every subsequent
-    # scaffold and is hard to spot. An explicit `--persona Typo`
-    # passes through unchanged (Phase 1 behaviour preserved): the
-    # operator sees the drive fail to find the persona, which they
-    # typed seconds ago and can immediately correct. Symmetric
-    # default-only validation keeps the safety net without changing
-    # the stable CLI surface.
+    # An unattended drive adopts the persona by reading its agent file, so
+    # a typo queued here is found out only then: --persona goes through
+    # the roster, aliases included, and the default must have that file.
+    if not persona_came_from_default:
+        canonical, why = _resolve_persona(paths, persona, "--persona")
+        if canonical is None:
+            print(f"error: {why}", file=sys.stderr)
+            return 2
+        persona = canonical
     if team_root is not None and persona_came_from_default:
         missing = validate_personas(team_root, {persona})
         if missing:
@@ -201,8 +210,9 @@ def _cmd_new_task(args: argparse.Namespace, paths: JournalPaths) -> int:
     print(f"  task_dir:     {result.task_dir}")
     print()
     print(
-        "Open Claude Code and invoke the `drive-journal` skill to "
-        "start working it."
+        "The team's drive timer picks it up if one is installed; or open "
+        "Claude Code here and ask it to work the journal (the "
+        "`drive-journal` skill)."
     )
     return 0
 
@@ -299,8 +309,8 @@ def _resolve_persona(paths: JournalPaths, given: str,
     canonical = aliases.get(_normalize_persona_key(name))
     if canonical is None:
         return None, (
-            f"{flag} {name!r} is not on the roster in {roster}; its note "
-            f"would be filed under a persona the team does not have"
+            f"{flag} {name!r} is not on the roster in {roster}; that would "
+            f"file work under a persona the team does not have"
         )
     return canonical, ""
 
@@ -323,7 +333,7 @@ def cmd_list(args: argparse.Namespace) -> int:
     paths = _paths_from_args(args)
     if not paths.active.is_dir():
         if args.format == "json":
-            print("[]")
+            print(json.dumps({"active": [], "malformed": []}, indent=2))
         else:
             print("No active tasks.")
         return 0
@@ -362,8 +372,10 @@ def cmd_list(args: argparse.Namespace) -> int:
     )
     for s in rows:
         persona_cell = s.persona if s.persona else "(none)"
+        state_cell = ("paused" if is_paused(s) else
+                      "stopping" if s.stop_asked else s.state.value)
         print(
-            f"{s.id:40}  {s.state.value:12}  {s.kind:8}  "
+            f"{s.id:40}  {state_cell:12}  {s.kind:8}  "
             f"{persona_cell:12}  {s.title}"
         )
     retired = [s.id for s in rows if s.retired and s.state is not State.DONE]
@@ -437,6 +449,10 @@ def cmd_sweep(args: argparse.Namespace) -> int:
                         for tid, waits in result.waits.items()},
             "at_cap": [s.id for s in result.at_cap],
             "blocked": [s.id for s in result.blocked],
+            "needs_input": [s.id for s in result.needs_input],
+            "paused": [s.id for s in result.paused],
+            "stopping": [s.id for s in result.in_progress_busy
+                         if s.stop_asked],
             "retired": [s.id for s in result.retired],
             "malformed": [
                 {"task_id": m.task_id, "error": m.error}
@@ -481,6 +497,9 @@ def cmd_sweep(args: argparse.Namespace) -> int:
             print(f"  - {s.id}  {s.title}  "
                   f"(held by {_owner.describe(s.owner)}; last written "
                   f"{age_text(s, now)} ago)")
+            if s.stop_asked:
+                print("      the Operator asked to stop it: it pauses once "
+                      "its session has finished the step it is on.")
             if s.id in result.owner_unknown:
                 print(
                     f"      cannot tell whether that process still runs "
@@ -489,6 +508,12 @@ def cmd_sweep(args: argparse.Namespace) -> int:
                     f"gone, the Operator can run `tigerharness journal "
                     f"release {s.id}`."
                 )
+    if result.paused:
+        print()
+        print("Paused (the Operator stopped these; `tigerharness journal "
+              "resume <id>` lets a drive take one again):")
+        for s in result.paused:
+            print(f"  - {s.id}  {s.title}")
     if result.waiting:
         print()
         print("Waiting (each starts once every task it names is done):")
@@ -496,7 +521,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
             waits = result.waits[s.id]
             print(f"  - {s.id}  {s.title}  (after "
                   + ", ".join(f"{dep}: {state}" for dep, state in waits) + ")")
-            if any(state in deps.NEVER for _, state in waits):
+            if deps.never(waits):
                 print(f"      never starts by itself: a task it waits for "
                       f"was aborted, or is missing or unreadable. "
                       f"`tigerharness journal after {s.id} --clear` lifts "
@@ -504,7 +529,8 @@ def cmd_sweep(args: argparse.Namespace) -> int:
     if result.at_cap:
         print()
         print("At the claim cap (not picked: the next claim would only "
-              "block them; a person decides):")
+              "block them; a person decides: `journal stop`, then `journal "
+              "resume`, allows one more drive):")
         for s in result.at_cap:
             print(f"  - {s.id}  [{s.state.value}]  {s.title}  "
                   f"({s.sessions}/{s.max_sessions} claims)")
@@ -512,6 +538,11 @@ def cmd_sweep(args: argparse.Namespace) -> int:
         print()
         print("Blocked (need human attention):")
         for s in result.blocked:
+            print(f"  - {s.id}  {s.title}")
+    if result.needs_input:
+        print()
+        print("Parked (needs_input/: waiting for the Operator's answer):")
+        for s in result.needs_input:
             print(f"  - {s.id}  {s.title}")
     if result.retired:
         print()
@@ -550,8 +581,9 @@ def cmd_due(args: argparse.Namespace) -> int:
     person: the journal or a task entry cannot be read, there is work but a
     session here would not run on the subscription (or a drive's claim was
     refused for that within the day), or pending work waits behind a busy
-    task that has not been written for six hours, or the board setting
-    cannot be used (:mod:`tigerharness.journal.due` has the rules).
+    task that has not been written for six hours, or nothing is due or
+    pending and a task waits for one that will never be done, or the board
+    setting cannot be used (:mod:`tigerharness.journal.due` has the rules).
     Read-only.
     """
     from tigerharness.journal import due
@@ -567,6 +599,7 @@ def cmd_due(args: argparse.Namespace) -> int:
             "busy": c.busy,
             "malformed": [tid for tid, _ in c.malformed],
             "stale": [tid for tid, _ in c.stale],
+            "stuck": [tid for tid, _ in c.stuck],
             "billing_refused": c.refused is not None,
             "problems": c.problems(),
             "api_billing": list(c.billing.sources),
@@ -582,12 +615,18 @@ def cmd_due(args: argparse.Namespace) -> int:
                 "holders": [h.describe() for h in c.slots.held],
             },
             "slot_error": c.slot_error,
+            "paused": c.paused or None,
+            "usage_error": c.usage_error,
         }, indent=2))
         return c.code
     problems = c.problems()
     for problem in problems:
         print(f"journal due ({paths.root}): {problem}", file=sys.stderr)
-    if c.waiting_for_slot:
+    if c.paused:
+        # No later check does while a problem (the drive limit) stands.
+        then = "" if problems else " A later check starts the drive."
+        print(f"due: {', '.join(c.actionable)}, but {c.paused}.{then}")
+    elif c.waiting_for_slot:
         assert c.slots is not None
         print(f"due: {', '.join(c.actionable)}, but waiting for a free drive "
               f"slot: {c.slots.describe()}. A later check starts the drive.")
@@ -825,6 +864,9 @@ def _answer_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         args.note if args.note
         else "Operator answered -- read questions.md and continue"
     )
+    if at_claim_cap(status):
+        # As resume: no drive would ever be offered the answer otherwise.
+        status.max_sessions = status.sessions + 1
     status.updated_at = _utcnow_iso()
     # Write the updated status into the tray, THEN move the dir to active/.
     _write_atomic(
@@ -893,7 +935,7 @@ def cmd_claim(args: argparse.Namespace) -> int:
             print(
                 f"error: claim refused: this drive runs inside the drive "
                 f"timer ({DRIVE_UNIT_ENV}={unit}). {billing.describe()} "
-                f"Remove the key, or drive by hand. Until then, or for a "
+                f"Fix that, or drive by hand. Until then, or for a "
                 f"day, `journal due` refuses to start drives (journal/"
                 f"{due.REFUSAL_MARKER}). See docs/drive-timer.md.",
                 file=sys.stderr,
@@ -919,15 +961,15 @@ def _busy_refusal(status: Status, me: _owner.Owner, klass: str) -> str:
     """Why a busy task cannot be claimed by *me*: a sentence for stderr."""
     held = status.owner
     assert held is not None  # busy and unknown both have an owner
-    release = (f"`tigerharness journal release {status.id}` detaches it by "
-               f"hand")
+    release = (f"a person who has checked that can detach it with "
+               f"`tigerharness journal release {status.id} --force`")
     if (held.pid, held.starttime, held.boot_id) == (
             me.pid, me.starttime, me.boot_id):
         return (
             f"task is held by another session of the same process "
             f"({_owner.describe(held)}; this session is "
             f"{me.session_id or 'unnamed'}). Not claimable while that "
-            f"session holds it; {release}."
+            f"session holds it. If it has moved on, {release}."
         )
     if klass == "unknown":
         return (
@@ -939,7 +981,8 @@ def _busy_refusal(status: Status, me: _owner.Owner, klass: str) -> str:
     return (
         f"task is busy -- a live session holds it "
         f"({_owner.describe(held)}, session_ref={status.session_ref!r}). "
-        f"Not claimable while that process runs; {release}."
+        f"Not claimable while that process runs. If it has moved on to "
+        f"something else, {release}."
     )
 
 
@@ -955,6 +998,12 @@ def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
         print(f"error: {_retired_refusal(status, 'claim')}", file=sys.stderr)
         return 1
 
+    if is_paused(status):
+        log.warning("claim refused: %s is paused", status.id)
+        print(f"error: task {status.id} is paused: the Operator stopped it. "
+              f"Leave it; `tigerharness journal resume {status.id}`, when "
+              f"the Operator asks, puts it back.", file=sys.stderr)
+        return 1
     if status.state in (State.DONE, State.BLOCKED):
         log.warning("claim refused: %s is %s", args.task_id, status.state.value)
         print(f"error: task is {status.state.value}; not claimable",
@@ -987,7 +1036,7 @@ def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
         log.warning("claim refused: %s waits for %s", status.id, named)
         when = ("never starts by itself: a task it waits for was aborted, "
                 "or is missing or unreadable"
-                if any(state in deps.NEVER for _, state in waits)
+                if deps.never(waits)
                 else "starts once they are done")
         print(f"error: task {status.id} waits for {named}; it {when}. "
               f"`tigerharness journal after {status.id} --clear` lifts the "
@@ -1014,9 +1063,8 @@ def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
         status.next_action = (
             f"blocked at the claim cap: {status.sessions} drives claimed it "
             f"and none finished it (max_sessions={status.max_sessions}). "
-            f"Read progress.md for what keeps stopping it, then re-scaffold "
-            f"with a higher --max-sessions, or close it with `journal abort` "
-            f"(there is no raise-cap CLI for an existing task)"
+            f"Read progress.md for what keeps stopping it. To allow one more "
+            f"drive: `journal release`. To close it: `journal abort`"
         )
         status.updated_at = _utcnow_iso()
         _write_status_atomic(paths, status)
@@ -1074,6 +1122,39 @@ def _print_claim(args: argparse.Namespace, status: Status, *,
     print(f"  sessions:    {status.sessions}/{status.max_sessions}")
     print(f"  kind:        {status.kind}")
     print(f"  owner:       {_owner.describe(status.owner)}")
+    _print_stop_notice(_paths_from_args(args), status)
+
+
+def _usage_pause(paths: JournalPaths) -> str:
+    """Why this session should let go of its task until the Claude plan has
+    room again (:mod:`tigerharness.usage_guard`), or "". Only a drive is
+    asked to: a session a person opened is theirs."""
+    return (usage_guard.asked_to_stop(paths)
+            if os.environ.get(DRIVE_UNIT_ENV) else "")
+
+
+def _print_stop_notice(paths: JournalPaths, status: Status) -> None:
+    """Tell a session working *status*, when it should stop, that it
+    should: for a session that no hook told
+    (:mod:`tigerharness.stop_check`)."""
+    if status.stop_asked:
+        print(_stop_notice(status))
+    elif why := _usage_pause(paths):
+        print(f"STOP: {why}. Finish the step you are on and start no other; "
+              f"log where you got to in progress.md; then run `tigerharness "
+              f"journal release {status.id} --driver <you> --next-action "
+              f"\"<where to pick up>\"`. A later drive goes on with it.")
+
+
+def _stop_notice(status: Status) -> str:
+    """What a session working a task reads once the Operator asked to stop
+    it."""
+    return (
+        f"STOP: the Operator asked to stop {status.id}. Finish the step you "
+        f"are on and start no other; log where you got to in progress.md; "
+        f"then run `tigerharness journal release {status.id} --driver <you> "
+        f"--next-action \"<where to pick up>\"`, which parks it as paused."
+    )
 
 
 def _origin_thread_line(task_dir: Path) -> str | None:
@@ -1122,10 +1203,13 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     resume the task **immediately**. Sets the exit ``--state``
     (default ``in_progress`` = clean stop; ``done`` / ``blocked`` for
     terminal stops) and optional ``--next-action``, then refreshes
-    ``updated_at``.
+    ``updated_at``. With work left and a stop asked for (``journal
+    stop``), the task becomes ``paused`` instead of resumable.
 
-    If ``--session-ref`` is given it must match the current holder, so a
-    stray release can't detach someone else's live task.
+    Refused while another session, whose process runs, holds the task:
+    detaching it would let a second session start beside it. ``--force``
+    is a person's way past that, for a session that has moved on. If
+    ``--session-ref`` is given it must match the current holder too.
     """
     status = _load_task(paths, args.task_id)
     if status is None:
@@ -1150,6 +1234,27 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         print(
             f"error: --session-ref {args.session_ref!r} does not match the "
             f"current holder {status.session_ref!r}; refusing to release.",
+            file=sys.stderr,
+        )
+        return 1
+    if status.state is State.PAUSED:
+        log.warning("release refused: %s is paused", status.id)
+        print(f"error: task {status.id} is paused, so no session holds it. "
+              f"`tigerharness journal resume {status.id}` lets a drive take "
+              f"it again.", file=sys.stderr)
+        return 1
+    if (status.state is State.IN_PROGRESS and not args.force
+            and in_progress_class(status) == "busy"
+            and status.owner != _owner.current_owner()):
+        log.warning("release refused: %s is held by %s", status.id,
+                    _owner.describe(status.owner))
+        print(
+            f"error: task {status.id} is being worked by another session "
+            f"that still runs ({_owner.describe(status.owner)}), so this one "
+            f"cannot release it. `tigerharness journal stop {status.id}` "
+            f"stops that work safely. Only if a person has checked that the "
+            f"session moved on to something else: `tigerharness journal "
+            f"release {status.id} --force`.",
             file=sys.stderr,
         )
         return 1
@@ -1187,9 +1292,24 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     # relocates the task dir out of active/).
     origin_line = _origin_thread_line(paths.task_dir(status.id))
 
+    one_more = (status.state is State.BLOCKED
+                and new_state is State.IN_PROGRESS and at_claim_cap(status))
+    if one_more:
+        # A person put it back: with no claim left no drive could take it.
+        status.max_sessions = status.sessions + 1
+    if status.stop_asked and new_state is State.IN_PROGRESS:
+        new_state = State.PAUSED
+    elif (new_state is State.IN_PROGRESS and status.owner is not None
+            and os.environ.get(DRIVE_UNIT_ENV)
+            and usage_guard.paused_lately(paths)):
+        # Cut short, so the claim let go of here does not count against the
+        # cap: a few pauses must not block a task that nothing is wrong
+        # with. A task nobody holds has no claim to give back.
+        status.max_sessions += 1
     status.state = new_state
     status.session_ref = None  # detach -> instantly resumable if still in_progress
     status.owner = None
+    status.stop_asked = None  # this stopped it, whatever the new state
     if args.next_action is not None:
         status.next_action = args.next_action
     status.updated_at = _utcnow_iso()
@@ -1219,7 +1339,14 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         return 0
 
     log.info("released %s state=%s detached", status.id, new_state.value)
-    print(f"Released {status.id} (state={new_state.value}, detached)")
+    if new_state is State.PAUSED:
+        print(f"Released {status.id}: the Operator asked to stop it, so it "
+              f"is now paused and no drive takes it. Tell the Operator; "
+              f"`tigerharness journal resume {status.id}` starts it again.")
+    else:
+        print(f"Released {status.id} (state={new_state.value}, detached)")
+    if one_more:
+        print("It had used up its claims, so it gets one more.")
     if origin_line:
         print(origin_line)
     return 0
@@ -1386,6 +1513,282 @@ def _step_done_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         log.info("step-done: %s %s by %s", status.id, step, persona)
         print(f"step-done: {step}{verdict} by {persona}")
         print(f"  worklog: {stamped.path}")
+        _print_stop_notice(paths, status)
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# stop / resume  (pause a task the board has started, and let it go on)
+# See docs/journal.md ("Stopping a task").
+# ---------------------------------------------------------------------------
+
+#: The ``next_action`` of a task whose session ``--now`` cut off.
+_CUT_OFF = ("cut off mid-step by `tigerharness journal stop --now`: before "
+            "going on, check the working tree for uncommitted edits against "
+            "the tail of progress.md")
+
+
+def _log_progress(paths: JournalPaths, task_id: str, line: str) -> None:
+    """Append one line to the task's ``progress.md``, best effort."""
+    try:
+        with paths.progress_md(task_id).open("a", encoding="utf-8") as fh:
+            fh.write(f"- {_utcnow_iso()} {line}\n")
+    except OSError as exc:
+        log.warning("progress.md of %s: cannot append: %s", task_id, exc)
+
+
+def _named(status: Status) -> str:
+    return f'{status.id} "{status.title}"'
+
+
+def _attended(status: Status) -> bool:
+    """Whether a session is on the task, as far as can be told: one that
+    runs, or one that cannot be checked."""
+    return (status.state is State.IN_PROGRESS
+            and in_progress_class(status) in ("busy", "unknown"))
+
+
+def _ask_to_stop(paths: JournalPaths, status: Status) -> None:
+    """Record that the Operator wants the task stopped. From here on
+    nothing starts it again (:func:`~tigerharness.journal.sweep.is_paused`),
+    however its session ends."""
+    if status.stop_asked is None:
+        status.stop_asked = status.updated_at = _utcnow_iso()
+        _write_status_atomic(paths, status)
+        _log_progress(paths, status.id,
+                      "the Operator asked to stop this task (`journal stop`)")
+        log.info("stop: asked for on %s", status.id)
+
+
+def _drive_of(paths: JournalPaths, status: Status) -> str | None:
+    """The systemd unit of the drive working *status*, or None when its
+    session is not a drive's: a person opened it."""
+    owner = status.owner
+    assert owner is not None  # attended, so claimed
+    team = _team_root_of(paths)
+    unit = team and drive_timer.drive_unit_name(team.resolve(), status.id)
+    return unit if unit and _owner.runs_in_unit(owner, unit) else None
+
+
+def _end_session(paths: JournalPaths, status: Status) -> str:
+    """End the drive session working *status*, and wait until it is gone:
+    "" on success, else why not, in a sentence.
+
+    Only a drive the board started is ended: its process must run in the
+    task's own drive unit. Any other session was opened by a person, and
+    its process may be serving other sessions (VS Code, the phone), so it
+    is theirs to close. The caller holds the task's lock, so no journal
+    command of that session is halfway through a change.
+
+    Whoever cannot be ended is asked to stop instead, so nothing takes
+    the task over while it lives, and the task counts as paused once it is
+    gone."""
+    owner = status.owner
+    assert owner is not None  # attended, so claimed
+    _ask_to_stop(paths, status)
+    if owner == _owner.current_owner():
+        return ("this is the session working on it, and it cannot end "
+                "itself. Finish the step you are on, log where you got to, "
+                "and release it: that pauses it")
+    unit = _drive_of(paths, status)
+    if unit is None:
+        return (f"the session working on it ({_owner.describe(owner)}) was "
+                f"not started by the drive timer, so ending it could end "
+                f"other work too. It has been asked to stop instead, and "
+                f"the task is paused once it has. If that session is closed "
+                f"or busy with something else, `tigerharness journal "
+                f"release {status.id} --force` pauses the task")
+    if os.environ.get(DRIVE_UNIT_ENV) == unit:
+        return ("this runs inside the drive working on it, and cannot end "
+                "it. That drive has been asked to stop instead")
+    why = drive_timer.stop_drive(unit)
+    if _owner.is_alive(owner) is not _owner.Liveness.DEAD:
+        why = why or f"it still runs ({_owner.describe(owner)})"
+        log.warning("stop --now: %s: %s", status.id, why)
+        return (f"its session could not be ended: {why}. The stop stays "
+                f"asked for: the task is paused as soon as that session "
+                f"ends, and nothing else takes it. Run this again to retry")
+    log.info("stop --now: ended %s, which worked on %s", unit, status.id)
+    return ""
+
+
+def cmd_stop(args: argparse.Namespace) -> int:
+    """``journal stop`` under the task's lock: see :func:`_stop_locked`."""
+    paths = _paths_from_args(args)
+    return _run_locked(paths, args.task_id,
+                       lambda: _stop_locked(args, paths))
+
+
+def _stop_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
+    """Stop a task, so that nothing works it until ``journal resume``.
+
+    A task no session is on is paused at once, a pending one included: a
+    drive about to claim it is refused. One a session is on is asked to
+    stop: the session finishes its step and releases it, which pauses it.
+    ``--now`` ends that session first (:func:`_end_session`)."""
+    try:
+        status = deps.load(paths, args.task_id)
+    except (JournalModelError, OSError) as exc:
+        print(f"error: task {args.task_id!r} cannot be read or is invalid: "
+              f"{exc}", file=sys.stderr)
+        return 1
+    if status is None:
+        print(f"error: no task with id {args.task_id!r} in {paths.root}",
+              file=sys.stderr)
+        return 1
+    if status.retired:
+        print(f"error: {_retired_refusal(status, 'stop')}", file=sys.stderr)
+        return 1
+    if status.state not in (State.PENDING, State.IN_PROGRESS, State.PAUSED):
+        what = {State.DONE: "already finished",
+                State.BLOCKED: "blocked already, so nothing works on it",
+                State.NEEDS_INPUT: "waiting for your answer already, so "
+                                   "nothing works on it"}[status.state]
+        print(f"error: nothing to stop: {_named(status)} is {what}.",
+              file=sys.stderr)
+        return 1
+    if not paths.status_json(status.id).is_file():
+        print(f"error: {_named(status)} is {status.state.value}, but its "
+              f"folder is not in {paths.active}: something was cut off as "
+              f"it moved. Move the folder there, then run this again.",
+              file=sys.stderr)
+        return 1
+    cut = False
+    if _attended(status):
+        if not args.now:
+            _ask_to_stop(paths, status)
+            print(_stopping(paths, status))
+            return 0
+        why = _end_session(paths, status)
+        if why:
+            print(f"error: not stopped: {_named(status)}: {why}.",
+                  file=sys.stderr)
+            return 1
+        cut = True
+        if not status.next_action.startswith(_CUT_OFF):
+            status.next_action = _CUT_OFF + (
+                f". Its note from before: {status.next_action}"
+                if status.next_action else "")
+    again = status.state is State.PAUSED
+    if not again:
+        status.state = State.PAUSED
+        status.session_ref = None
+        status.owner = None
+        status.stop_asked = None
+        status.updated_at = _utcnow_iso()
+        _write_status_atomic(paths, status)
+        _log_progress(paths, status.id, "the Operator stopped this task "
+                      "(`journal stop`): paused"
+                      + (", its session ended mid-step" if cut else ""))
+        log.info("stop: paused %s", status.id)
+    print(f"Paused{' already' if again else ''}: {_named(status)}.")
+    if cut:
+        print("Its session was ended in the middle of a step. Everything "
+              "on disk stays as it was, uncommitted edits included.")
+    print(f"No drive works on it until you resume it: tigerharness journal "
+          f"resume {status.id}")
+    return 0
+
+
+def _stopping(paths: JournalPaths, status: Status) -> str:
+    """What ``stop`` prints once it has asked a session to stop."""
+    lines = [f"Stopping {_named(status)}.",
+             "Its session finishes the step it is on, logs where it got to, "
+             "and the task is then paused."]
+    own = status.owner == _owner.current_owner()
+    if not own and _drive_of(paths, status):
+        lines.append(f"- To end it right now instead: tigerharness journal "
+                     f"stop {status.id} --now")
+    elif not own:
+        lines.append(f"- If that session is closed or busy with something "
+                     f"else, this pauses the task: tigerharness journal "
+                     f"release {status.id} --force")
+    lines.append(f"- To let it go on after all: tigerharness journal resume "
+                 f"{status.id}")
+    if own:
+        lines.append(f"That session is this one. {_stop_notice(status)}")
+        return "\n".join(lines)
+    from tigerharness.init import STOP_CHECK_HOOK
+
+    team = _team_root_of(paths)
+    if team and not (team / STOP_CHECK_HOOK).is_file():
+        lines.append("This team has no stop check yet, so that session may "
+                     "not hear of it. `tigerharness init --refresh` installs "
+                     "one, for the sessions after this.")
+    return "\n".join(lines)
+
+
+def cmd_resume(args: argparse.Namespace) -> int:
+    """``journal resume`` under the task's lock: see
+    :func:`_resume_locked`."""
+    paths = _paths_from_args(args)
+    return _run_locked(paths, args.task_id,
+                       lambda: _resume_locked(args, paths))
+
+
+def _resume_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
+    """Put a stopped task back in the queue, or call off a stop its
+    session has not acted on yet.
+
+    A task nobody had claimed goes back to ``pending``, any other to
+    ``in_progress`` with no session (resumable): the claim of a session
+    that ended without letting go is cleared. One at its claim cap gets
+    one more claim, or no drive would ever be offered it."""
+    status = _load_task(paths, args.task_id)
+    if status is None:
+        return 1
+    if not (status.stop_asked or status.state is State.PAUSED):
+        unblock = (
+            f" To put a blocked task back in the queue: tigerharness "
+            f"journal release {status.id}."
+            if status.state is State.BLOCKED else "")
+        print(f"error: nothing to resume: {_named(status)} is not paused "
+              f"(its state is {status.state.value}).{unblock}",
+              file=sys.stderr)
+        return 1
+    attended = _attended(status)
+    cut_off = not attended and status.session_ref is not None
+    status.stop_asked = None
+    if not attended:
+        status.session_ref = None
+        status.owner = None
+    if status.state is State.PAUSED:
+        status.state = State.IN_PROGRESS if status.sessions else State.PENDING
+    if at_claim_cap(status):
+        # A session that had heard of the stop may let go of it yet.
+        status.max_sessions = status.sessions + 1
+    status.updated_at = _utcnow_iso()
+    _write_status_atomic(paths, status)
+    if attended:
+        _log_progress(paths, status.id,
+                      "the Operator called the stop off (`journal resume`)")
+        log.info("resume: called off the stop of %s", status.id)
+        print(f"The stop is called off: {_named(status)} goes on.")
+        return 0
+    _log_progress(paths, status.id,
+                  "the Operator resumed this task (`journal resume`)"
+                  + ("; its last session had ended without releasing it"
+                     if cut_off else ""))
+    try:
+        # The drive timer's watcher checks the journal when active/ itself
+        # changes, and nothing above does that.
+        os.utime(paths.active)
+    except OSError as exc:
+        log.info("resume: cannot wake the watcher: %s", exc)
+    log.info("resume: %s is %s again", status.id, status.state.value)
+    waits = deps.unmet(paths, status)
+    never = deps.never(waits)
+    if never:
+        then = (f"But it waits for {', '.join(never)}, so it never starts. To "
+                f"let it start: tigerharness journal after {status.id} --clear")
+    elif waits:
+        then = (f"It is back in the queue, and starts once what it waits for "
+                f"is done: {', '.join(dep for dep, _ in waits)}.")
+    else:
+        then = ("It is back in the queue, and the next free drive goes on "
+                "with it.")
+    print(f"Resumed: {_named(status)}.\n{then}\n"
+          f"To stop it again: tigerharness journal stop {status.id}")
     return 0
 
 
@@ -1412,7 +1815,8 @@ def _abort_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     is already ``done``, and a task a live session holds (*busy*) unless
     the caller is that session, or one whose holder cannot be checked:
     closing it under a running session would leave that session working on
-    a task that is gone. ``release`` detaches one by hand first.
+    a task that is gone. ``--now`` ends that session first
+    (:func:`_end_session`).
     """
     task_id = args.task_id  # a safe id: the lock refused any other
     candidates = (
@@ -1438,17 +1842,21 @@ def _abort_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         print(f"error: task {status.id} is already done; nothing to abort",
               file=sys.stderr)
         return 1
-    if (status.state is State.IN_PROGRESS
-            and in_progress_class(status) in ("busy", "unknown")
-            and status.owner != _owner.current_owner()):
+    held = _attended(status) and status.owner != _owner.current_owner()
+    if held and not args.now:
         log.warning("abort refused: %s held by %s", status.id,
                     _owner.describe(status.owner))
         print(
             f"error: task {status.id} is held by a session that is running, "
             f"or cannot be checked ({_owner.describe(status.owner)}); "
-            f"refusing to abort it under that session. Let it finish or "
-            f"stop it, or detach it with `tigerharness journal release "
-            f"{status.id}`, then abort.",
+            f"refusing to abort it under that session. "
+            + (f"`tigerharness journal abort {status.id} --now` ends that "
+               f"session first; " if _drive_of(paths, status) else "")
+            + f"`tigerharness journal stop {status.id}` lets it finish its "
+            f"step, and you can abort it once it is paused. If a person "
+            f"has checked that the session is gone or has moved on, "
+            f"`tigerharness journal release {status.id} --force` detaches "
+            f"it.",
             file=sys.stderr,
         )
         return 1
@@ -1462,6 +1870,13 @@ def _abort_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         )
         return 1
 
+    if held:
+        why = _end_session(paths, status)
+        if why:
+            print(f"error: not stopped: {_named(status)}: {why}.",
+                  file=sys.stderr)
+            return 1
+
     reason = f" Reason: {args.reason.strip()}" if (args.reason or "").strip() else ""
     status.next_action = (
         f"{ABORTED_PREFIX} (was state="
@@ -1470,6 +1885,7 @@ def _abort_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     status.state = State.DONE
     status.session_ref = None
     status.owner = None
+    status.stop_asked = None
     status.updated_at = _utcnow_iso()
     _write_atomic(task_dir / "status.json", status.to_json())
     try:
@@ -1478,7 +1894,8 @@ def _abort_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         print(f"error: archive failed: {exc}", file=sys.stderr)
         return 1
     log.info("aborted %s -> %s", status.id, new_path)
-    print(f"aborted + archived: {status.id} -> {new_path}")
+    print(f"Stopped for good (aborted): {status.id}. No drive works on it "
+          f"again. Its brief and log are in {new_path}")
     for waiting in deps.dependents(paths, status.id):
         print(f"warning: {waiting.id} waits for {status.id}, so it will never "
               f"start now. `tigerharness journal after {waiting.id} --clear` "
@@ -1527,6 +1944,12 @@ def _after_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         for dep in status.after:
             print(f"  - {dep}: {deps.dep_state(paths, dep)}")
         return 0
+    if status.retired:
+        # As release: a rewrite would strand it for tigerharness 0.6.2.
+        print("error: "
+              + _retired_refusal(status, "change what it waits for"),
+              file=sys.stderr)
+        return 1
     if args.deps and args.clear:
         print("error: give task ids or --clear, not both", file=sys.stderr)
         return 2
@@ -1600,10 +2023,10 @@ def cmd_parallel(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="journal",
+        prog="tigerharness journal",
         description=(
-            "Journal CLI for the subscription backend: queue, drive and "
-            "close kind=task work. See docs/journal.md."
+            "The team's task queue: queue, drive and close tasks. Run it "
+            "from the team folder. See docs/journal.md."
         ),
     )
     p.add_argument(
@@ -1653,8 +2076,8 @@ def build_parser() -> argparse.ArgumentParser:
     n.add_argument(
         "--max-sessions", type=int, default=5,
         help=(
-            "How many drives may claim the task before it is marked "
-            "blocked for a person to look at. Default 5."
+            "How many drives may claim the task before no more are "
+            "started on it, until a person looks. Default 5."
         ),
     )
     n.add_argument(
@@ -1714,13 +2137,16 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Read-only check for the drive timer: would a drive claim a "
             "task now? Exit 0 yes; 10 no, or work is due but every drive "
-            "slot on this computer is in use (the only code the drive unit "
+            "slot on this computer is in use or the Claude plan is nearly "
+            "used up (the only code the drive unit "
             "treats as a quiet skip); 255 something needs a person: the "
             "journal or a task entry cannot be read, work waits but a "
             "session here would bill the API (or that could not be "
-            "checked), the drive limit or board setting file cannot be "
-            "used, or pending work waits for a busy task unwritten for 6 "
-            "hours. Any other code is an error."
+            "checked), the drive limit, usage line or board setting file "
+            "cannot be used, a claim was refused for billing in the last "
+            "day, pending work waits for a busy task unwritten for 6 "
+            "hours, or a task waits for one that will never be done. Any "
+            "other code is an error."
         ),
         description=(
             "Would a drive claim a task now? Mirrors the drive-journal "
@@ -1731,15 +2157,19 @@ def build_parser() -> argparse.ArgumentParser:
             "task at its claim cap never counts. Exit codes: 0 work is due; 10 "
             "nothing is due, or work is due but every drive slot on this "
             "computer is in use (`tigerharness drive-timer limit` shows "
-            "them); 255 the journal cannot be read; a task entry "
+            "them), or the Claude plan is nearly used up (`tigerharness "
+            "drive-timer usage` shows how far); 255 the journal cannot be read; a task entry "
             "cannot be read or is invalid (bad JSON, or an id that is not "
             "its folder's name); there is work but a session here would "
             "bill the API (an API key, apiKeyHelper, a cloud-provider "
             "switch, or a Console key in .claude.json) or a settings file "
-            "could not be checked; the drive limit file, the drive slots or "
-            "journal/board.json cannot be used; or pending work waits for a busy "
-            "task that has not been written for 6 hours (release it if its "
-            "session is gone). The drive unit skips quietly only on 10; "
+            "could not be checked; the drive limit file, the drive slots, "
+            "the usage line or journal/board.json cannot be used; a drive's "
+            "claim was refused for billing in the last day; pending work "
+            "waits for a busy task that has not been written for 6 hours "
+            "(release it if its session is gone); or nothing else is left "
+            "to start and a task waits for one that was aborted, or is "
+            "missing or unreadable. The drive unit skips quietly only on 10; "
             "every other non-zero code fails the unit and DMs the "
             "Operator. Read-only."
         ),
@@ -1801,6 +2231,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     rl.add_argument("--next-action", default=None)
     rl.add_argument(
+        "--force", action="store_true",
+        help=(
+            "Release a task that another running session holds. For a "
+            "person who has checked that the session moved on to something "
+            "else: if it has not, two sessions end up on one task. `journal "
+            "stop` is the safe way to stop one at work."
+        ),
+    )
+    rl.add_argument(
         "--session-ref", default=None,
         help="If given, must match the current holder before releasing.",
     )
@@ -1822,6 +2261,39 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     rl.set_defaults(func=cmd_release)
+
+    so = sub.add_parser(
+        "stop",
+        help=(
+            "Stop a task safely: the session working on it finishes the "
+            "step it is on and the task is paused until `resume`. --now "
+            "ends that session at once."
+        ),
+        description=(
+            "Pause one task, and leave every other alone. A task no "
+            "session is on is paused at once. One a session is on is asked "
+            "to stop: that session finishes its step, logs where it got "
+            "to, and the task is then paused. `journal resume` starts it "
+            "again; `journal abort` closes it for good."
+        ),
+    )
+    so.add_argument("task_id")
+    so.add_argument(
+        "--now", action="store_true",
+        help=(
+            "End the drive working on it right away, mid-step, then pause "
+            "it. Edits on disk stay. Only a drive the drive timer started "
+            "is ended; a session a person opened is theirs to close."
+        ),
+    )
+    so.set_defaults(func=cmd_stop)
+
+    rs = sub.add_parser(
+        "resume",
+        help="Let a stopped (paused) task go on: the next drive takes it.",
+    )
+    rs.add_argument("task_id")
+    rs.set_defaults(func=cmd_resume)
 
     an = sub.add_parser(
         "answer",
@@ -1896,14 +2368,21 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Close a task without finishing it: mark it done with a "
             "postmortem note and move it to done/. Any kind, from active/ "
-            "or needs_input/. Refuses one a live session holds (release "
-            "it first)."
+            "or needs_input/. Refuses one a live session holds, unless "
+            "--now ends that session first."
         ),
     )
     ab.add_argument("task_id")
     ab.add_argument(
         "--reason", default=None,
         help="Why, recorded in the task's next_action.",
+    )
+    ab.add_argument(
+        "--now", action="store_true",
+        help=(
+            "If a drive is working on it, end that drive right away, "
+            "mid-step, and then close the task (as `stop --now`)."
+        ),
     )
     ab.set_defaults(func=cmd_abort)
 

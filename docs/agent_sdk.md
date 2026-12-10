@@ -8,9 +8,8 @@ SDK backends (`anthropic_sdk` over `claude-agent-sdk`, and the
 `openai_sdk` stub) were removed in
 [ADR 0014](adr/0014-slim-harness-for-a-strong-model.md).
 
-`tigerharness.agent_sdk` is the foundation the other sub-packages build
-on: `ask` runs agents
-through it rather than shelling out to `claude` directly.
+`tigerharness ask` runs its agents through it; the drive timer does not
+(a drive is a plain `claude -p` command).
 
 ## Concept
 
@@ -97,8 +96,8 @@ Key data types (all dataclasses in `types.py`):
   `tool_denied`, `interrupted`, `refusal`, `error`.
 - **`Event`** (streamed) — a union of `RunStart`, `TextDelta`,
   `MessageComplete`, `ToolCall`, `ToolResult`, `Thinking`,
-  `AgentChanged`, `ErrorEvent`, `RunDone`. A terminal error arrives as
-  `RunDone(stop_reason="error")`; `ErrorEvent` is non-terminal.
+  `AgentChanged`, `ErrorEvent`, `RunDone`. `ErrorEvent` is a warning
+  unless its `fatal` is true; then `RunDone(stop_reason="error")` follows.
 - **Tools** — `ToolSpec` (user-defined: `name`, `description`,
   `input_schema`, async `handler`, `needs_approval`) and `BuiltinTool`
   (provider-hosted, e.g. `BuiltinTool("Bash")`, mapped to each backend's
@@ -113,17 +112,18 @@ Key data types (all dataclasses in `types.py`):
 Backend-specific knobs go in `AgentConfig.extra` (and a few in the
 backend constructor). For `claude_p` (`agent_sdk/backends/claude_p.py`):
 
-- Constructor: `get_backend("claude_p", cli="claude", env=None)` — `cli`
+- Constructor: `get_backend("claude_p", cli="claude", env=None, cwd=None)` — `cli`
   defaults to `"claude"` and is resolved via `shutil.which`; the backend
   raises `CLIError` if it isn't found on `PATH`.
 - `cfg.extra` keys: `permission_mode`
-  (`acceptEdits` / `plan` / `bypassPermissions` / `dontAsk`), `add_dirs`,
-  `disallowed_tools`, `settings` (path to a `--settings` file),
+  (`default` / `acceptEdits` / `plan` / `bypassPermissions` / `dontAsk`),
+  `add_dirs`, `disallowed_tools`, `env` (extra environment variables), `settings` (path to a `--settings` file),
   `max_budget_usd`, and `cli_args` (a free-form `{flag: value}` escape
   hatch passed straight through to the CLI).
 
-Because `claude_p` shells out, the Claude Code CLI must be on `PATH` —
-see the README's cold-boot `PATH` note.
+Because `claude_p` shells out, the Claude Code CLI must be on `PATH`. A
+systemd user unit's own `PATH` is only `/usr/bin:/bin`, so a service that
+uses this must set one.
 
 For `codex_exec` (`agent_sdk/backends/codex_exec.py`) — the same shape,
 so a config written for `claude_p` runs unchanged:
@@ -155,10 +155,10 @@ so a config written for `claude_p` runs unchanged:
 
 ## Choosing a backend per persona (model vendors)
 
-A team does not call `get_backend` by hand. `tigerharness.vendors` maps a
-human-facing **vendor** name to a backend — `claude` → `claude_p`,
-`chatgpt` → `codex_exec` — and resolves, per persona, the vendor
-declared in the team's `configs/personas.yaml`:
+`tigerharness.vendors` maps a human-facing **vendor** name to a backend
+(`claude` to `claude_p`, `chatgpt` to `codex_exec`), and
+`resolve_model_policy(<team folder>, "<persona>").vendor` reads the vendor
+a persona declares in the team's `configs/personas.yaml`:
 
 ```yaml
 default_vendor: claude        # team default: claude | chatgpt
@@ -168,8 +168,12 @@ personas:
     vendor: chatgpt           # this persona's override (optional)
 ```
 
-A persona inherits the team's vendor when it names none. `ask` and
-`init`'s per-persona vendor note resolve through this module. The roster
+A persona inherits the team's vendor when it names none.
+
+In tigerharness itself the declaration is a record, not a switch. Drives
+always run Claude, `tigerharness ask` takes the vendor as its argument, and
+`init` prints a note for a persona on another vendor. It is there for your
+own code that starts agents. The roster
 names no model since 0.7: a persona's model is the `model:` line of its
 agent file
 ([native-personas.md](native-personas.md#which-model-a-persona-uses)),
@@ -187,7 +191,7 @@ Exception hierarchy (`agent_sdk/errors.py`):
 | `BackendNotImplementedError` | A backend doesn't support a requested feature. |
 | `StreamNotConsumedError` | `.result` is read before the stream is fully iterated. |
 | `ToolApprovalDenied` | A tool call is denied and the backend signals a terminal denial. |
-| `CLIError` | The underlying CLI subprocess failed (carries `returncode` and `stderr`). |
+| `CLIError` | The vendor's CLI is not on `PATH`. A CLI that runs and exits non-zero raises nothing: check `RunResult.stop_reason` for `"error"`. |
 
 The SDK ships a retry helper, `run_with_retry` (`agent_sdk/retry.py`):
 
@@ -202,11 +206,11 @@ result = await run_with_retry(backend, cfg, prompt, session=session,
 - Up to `max_attempts` tries (default 3) with exponential backoff
   (`base_delay_s * 2**(n-1)`: 1 s before attempt 2, 2 s before attempt 3
   — ≤ ~3 s of pure wait on the default schedule).
-- **Retries every exception** — there's no reliable transient-vs-permanent
-  taxonomy for `claude -p`, and re-running the same prompt is never
-  destructive. The last exception is re-raised when all attempts fail.
+- **Retries every exception.** The last one is re-raised when all attempts
+  fail. A CLI that exits non-zero is not an exception, so it is not
+  retried: check `result.stop_reason`.
 - `asyncio.CancelledError` propagates immediately (never retried), so a
-  a caller's cancel isn't swallowed by a backoff sleep.
+  caller's cancel isn't swallowed by a backoff sleep.
 - Each retry boundary is logged so an operator can see how many attempts
   a call took and why it retried.
 
