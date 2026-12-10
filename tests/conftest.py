@@ -332,6 +332,23 @@ def sandbox_systemd_user(
 
 
 @pytest.fixture(autouse=True)
+def sandbox_drive_slots(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory,
+) -> "Path":
+    """Autouse: the drive limit and the drive slots live under a per-test
+    home, never the real ``~/.config/tigerharness`` and
+    ``~/.local/state/tigerharness``. A test suite run inside a drive (the
+    drive timer's own session runs it) would otherwise count against, or
+    change, the limit every team on this computer shares. Returns that
+    home."""
+    from tigerharness import drive_slots
+
+    home = tmp_path_factory.mktemp("slots-home")
+    monkeypatch.setattr(drive_slots, "_home", lambda: home)
+    return home
+
+
+@pytest.fixture(autouse=True)
 def sandbox_claude_home(
     monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory,
 ) -> "Path":
