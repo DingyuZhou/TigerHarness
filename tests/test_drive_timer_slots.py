@@ -1,0 +1,640 @@
+"""The drive limit inside the drive timer: ``drive-timer run`` (the unit's
+``ExecStart``), the rendered line that starts it, the gate's slot check in
+``journal due``, ``status``, ``report`` and ``drive-timer limit``.
+
+The drive slots live under the per-test home of ``sandbox_drive_slots``
+(``tests/conftest.py``); ``run`` is driven with real child processes where
+what matters is what a real child gets (the lock, its signal dispositions).
+"""
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from tigerharness import drive_slots as ds
+from tigerharness import drive_timer as dt
+from tigerharness import remote_control as rc
+from tigerharness.journal.paths import JournalPaths
+
+SERVICE = "claude-drive-shohoku.service"
+
+
+def _team(tmp_path: Path) -> Path:
+    team = tmp_path / "Shohoku"
+    (team / "configs").mkdir(parents=True)
+    (team / "configs" / "personas.yaml").write_text("personas: []\n")
+    return team
+
+
+def _pending(team: Path, task_id: str = "t1") -> None:
+    from tigerharness.journal.models import State, Status
+    paths = JournalPaths(root=team / "journal")
+    paths.ensure()
+    (paths.active / task_id).mkdir()
+    paths.status_json(task_id).write_text(Status(
+        id=task_id, title="T", kind="task", persona="P", state=State.PENDING,
+        sessions=0, max_sessions=3, created_at="2026-12-08T00:00:00Z",
+        updated_at="2026-12-08T00:00:00Z", next_action="",
+        session_ref=None).to_json())
+
+
+def _fill(n: int | None = None) -> list[ds.Lease]:
+    """Hold every slot (or *n* of them) in this process."""
+    leases = []
+    for i in range(ds.read_limit()[0] if n is None else n):
+        lease = ds.take(Path("/teams/Other"), f"claude-drive-other{i}.service")
+        assert lease is not None
+        leases.append(lease)
+    return leases
+
+
+def _release(leases: list[ds.Lease]) -> None:
+    for lease in leases:
+        lease.release()
+
+
+# ---------------------------------------------------------------- run
+
+
+class FakeChild:
+    """What ``subprocess.Popen`` returns, for tests that look at the slot
+    while the drive "runs" (inside ``wait``)."""
+
+    def __init__(self, code: int, during=lambda: None):
+        self.code, self.during = code, during
+
+    def wait(self) -> int:
+        self.during()
+        return self.code
+
+
+def test_run_holds_a_slot_while_claude_runs(tmp_path: Path) -> None:
+    team = _team(tmp_path)
+    seen: list[ds.Pool] = []
+    calls: list[tuple[list[str], dict]] = []
+
+    def popen(argv, **kw):
+        calls.append((argv, kw))
+        return FakeChild(0, lambda: seen.append(ds.peek()))
+
+    code = dt.run_drive(team, ["/bin/claude", "-p", "x"], popen=popen,
+                        env={dt.INSIDE_ENV: SERVICE})
+    assert code == 0
+    assert calls == [(["/bin/claude", "-p", "x"], {"close_fds": True})]
+    [holder] = seen[0].held
+    assert (holder.team, holder.unit, holder.pid) == (str(team.resolve()),
+                                                       SERVICE, os.getpid())
+    assert ds.peek().held == []  # freed when the drive ended
+
+
+def test_run_names_the_unit_from_the_team_outside_systemd(tmp_path: Path) -> None:
+    team = _team(tmp_path)
+    seen: list[ds.Pool] = []
+    dt.run_drive(team, ["c"], env={},
+                 popen=lambda argv, **kw: FakeChild(0, lambda: seen.append(ds.peek())))
+    assert seen[0].held[0].unit == SERVICE
+
+
+@pytest.mark.parametrize("code", [1, 3, 255])
+def test_run_exits_as_claude_did(tmp_path: Path, code: int) -> None:
+    assert dt.run_drive(_team(tmp_path), ["c"], env={},
+                        popen=lambda argv, **kw: FakeChild(code)) == code
+    assert ds.peek().held == []
+
+
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGKILL, signal.SIGSEGV])
+def test_run_ends_itself_with_claudes_signal(tmp_path: Path, signum: int) -> None:
+    """systemd then sees the result it saw before the wrapper (``signal``),
+    and the report keys it the same way (``signal:TERM``)."""
+    killed: list[tuple[int, int]] = []
+    before = signal.getsignal(signal.SIGTERM)
+    code = dt.run_drive(_team(tmp_path), ["c"], env={},
+                        popen=lambda argv, **kw: FakeChild(-signum),
+                        kill=lambda pid, sig: killed.append((pid, sig)))
+    assert killed == [(os.getpid(), signum)]
+    assert code == 128 + signum  # only when the signal did not end us
+    assert ds.peek().held == []
+    if signum != signal.SIGKILL:
+        assert signal.getsignal(signum) == signal.SIG_DFL
+    signal.signal(signal.SIGTERM, before)
+
+
+def test_run_without_a_free_slot_is_a_quiet_skip(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    leases = _fill()
+    started: list[list[str]] = []
+    code = dt.run_drive(_team(tmp_path), ["c"], env={},
+                        popen=lambda argv, **kw: started.append(argv))
+    _release(leases)
+    assert code == dt.NO_SLOT_EXIT == 75
+    assert started == []
+    assert "every drive slot on this computer is in use" in capsys.readouterr().err
+
+
+def test_run_with_a_broken_limit_fails_loudly(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    ds.limit_file().parent.mkdir(parents=True)
+    ds.limit_file().write_text("three")
+    code = dt.run_drive(_team(tmp_path), ["c"], env={},
+                        popen=lambda argv, **kw: pytest.fail("started"))
+    assert code == dt.SLOT_ERROR_EXIT == 254
+    assert "drive-limit.json is not JSON" in capsys.readouterr().err
+
+
+def test_run_with_no_command(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert dt.run_drive(_team(tmp_path), [], env={}) == 2
+    assert "no command to run" in capsys.readouterr().err
+    assert ds.peek().held == []
+
+
+def test_run_cannot_start_claude(tmp_path: Path,
+                                 capsys: pytest.CaptureFixture[str]) -> None:
+    team = _team(tmp_path)
+    assert dt.run_drive(team, [str(tmp_path / "missing")], env={}) == 127
+    plain = tmp_path / "plain"
+    plain.write_text("not a program")
+    assert dt.run_drive(team, [str(plain)], env={}) == 126
+    err = capsys.readouterr().err
+    assert f"cannot start {tmp_path / 'missing'}" in err
+    assert f"cannot start {plain}" in err
+    assert ds.peek().held == []
+
+
+_PROBE_CHILD = r"""
+import os, sys
+from pathlib import Path
+from tigerharness import drive_slots
+drive_slots._home = lambda: Path(sys.argv[1])
+fds = sorted(os.readlink(f"/proc/self/fd/{fd}") for fd in os.listdir("/proc/self/fd")
+             if os.path.exists(f"/proc/self/fd/{fd}"))
+ignored = int(next(l for l in open("/proc/self/status") if l.startswith("SigIgn:"))
+              .split()[1], 16)
+print(json.dumps({"fds": fds, "held": len(drive_slots.peek().held),
+                  "ignored": [s for s in (1, 2, 15) if ignored >> (s - 1) & 1]}))
+sys.exit(int(sys.argv[2]))
+""".replace("import os, sys", "import json, os, sys")
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
+def test_a_real_claude_neither_gets_the_lock_nor_loses_its_signals(
+    tmp_path: Path, sandbox_drive_slots: Path, capfd: pytest.CaptureFixture[str],
+) -> None:
+    """A real child: the slot is held while it runs, the lock file is not
+    among its open files, and SIGTERM, SIGINT and SIGHUP keep their default
+    action in it, though the wrapper itself waits through them."""
+    code = dt.run_drive(_team(tmp_path), [sys.executable, "-c", _PROBE_CHILD,
+                                          str(sandbox_drive_slots), "5"], env={})
+    assert code == 5
+    report = json.loads(capfd.readouterr().out.strip().splitlines()[-1])
+    assert report["held"] == 1
+    assert not [f for f in report["fds"] if "drive-slots" in f], report["fds"]
+    assert report["ignored"] == []
+    assert ds.peek().held == []
+
+
+def test_run_waits_through_a_stop_signal(tmp_path: Path) -> None:
+    """systemd signals every process of the unit; the wrapper must not die
+    first, or the slot would free while claude still winds down."""
+    def popen(argv, **kw):
+        def during():
+            os.kill(os.getpid(), signal.SIGTERM)  # the wrapper's handler
+            assert len(ds.peek().held) == 1
+        return FakeChild(0, during)
+
+    before = signal.getsignal(signal.SIGTERM)
+    assert dt.run_drive(_team(tmp_path), ["c"], env={}, popen=popen) == 0
+    assert signal.getsignal(signal.SIGTERM) == before  # restored
+
+
+def test_main_run_passes_the_command_after_the_separator(tmp_path: Path) -> None:
+    team = _team(tmp_path)
+    code = dt.main(["run", "--team-dir", str(team), "--", sys.executable,
+                    "-c", "import sys; sys.exit(len(sys.argv))", "--team-dir", "x"])
+    assert code == 3  # -c, --team-dir and x reached the child
+
+
+def test_main_run_without_the_separator(tmp_path: Path) -> None:
+    code = dt.main(["run", "--team-dir", str(_team(tmp_path)), sys.executable,
+                    "-c", "raise SystemExit(4)"])
+    assert code == 4
+
+
+# ---------------------------------------------------------------- the unit line
+
+
+def _systemd_words(line: str) -> list[str]:
+    """An ``Exec*=`` value split as systemd does (independently of
+    ``drive_timer``): unquote, specifiers, then ``$$``."""
+    import shlex
+    return [w.replace("$$", "$") for w in shlex.split(line.replace("%%", "%"))]
+
+
+def test_the_rendered_start_line_runs_claude_through_run(tmp_path: Path) -> None:
+    """The real ExecStart, through /bin/sh, in a folder no quoting likes:
+    the team's tigerharness gets ``drive-timer run --team-dir <team> --``
+    and then claude's command, word for word."""
+    team = tmp_path / "O'Neil 50% $HOME; x"
+    th = team / ".venv" / "bin" / "tigerharness"
+    th.parent.mkdir(parents=True)
+    log = tmp_path / "args"
+    th.write_text(f'#!/bin/sh\nprintf "%s|" "$@" > "{log}"\nexit 9\n')
+    th.chmod(0o755)
+    claude = tmp_path / "a b's" / "claude"
+    text = dt.render_service(team_dir=team, claude_bin=claude,
+                             tigerharness_bin=th, path_env="/p",
+                             settings=dt.DriveSettings(model="opus", max_turns=4))
+    line = next(x for x in text.splitlines() if x.startswith("ExecStart="))
+    proc = subprocess.run(_systemd_words(line.removeprefix("ExecStart=")),
+                          capture_output=True, text=True, timeout=30, env={})
+    assert proc.returncode == 9  # exec: the wrapper's exit is the unit's
+    assert log.read_text().split("|")[:-1] == [
+        "drive-timer", "run", "--team-dir", str(team), "--", str(claude),
+        "-p", dt.PROMPT, "--permission-mode", "bypassPermissions",
+        "--output-format", "json", "--name", "drive-o-neil-50-home-x",
+        "--model", "opus", "--max-turns", "4"]
+
+
+OLD_SERVICE = """\
+[Unit]
+Description=Journal drive for team Shohoku (one claude -p session)
+
+[Service]
+Type=oneshot
+WorkingDirectory={team}
+Environment="PATH=/usr/bin:{bin}"
+Environment=TIGERHARNESS_DRIVE_UNIT=claude-drive-shohoku.service
+ExecCondition=/bin/sh -c '"$$1" journal --journal-dir "$$2" due; c=$$?; [ "$$c" -eq 0 ] && exit 0; [ "$$c" -eq 10 ] && exit 1; exit 255' drive-gate {th} {team}/journal
+ExecStart={claude} -p "Use the drive-journal skill: claim one actionable task and work it until it is done, blocked or needs input, then stop." --permission-mode bypassPermissions --output-format json --name drive-shohoku --model opus --max-turns 7
+ExecStopPost=-/bin/sh -c '"$$1" drive-timer report --team-dir "$$2"' drive-report {th} {team}
+"""
+
+
+def _old_unit(tmp_path: Path, team: Path) -> tuple[Path, Path, Path]:
+    """A service as tigerharness wrote it before the drive limit (literal
+    text, stamped as it was), its claude and its tigerharness."""
+    claude = tmp_path / "bin" / "claude"
+    th = tmp_path / "venv" / "bin" / "tigerharness"
+    for exe in (claude, th):
+        exe.parent.mkdir(parents=True, exist_ok=True)
+        exe.write_text("#!/bin/sh\n")
+        exe.chmod(0o755)
+    units = tmp_path / "units"
+    units.mkdir()
+    service = units / SERVICE
+    service.write_text(dt._stamped(OLD_SERVICE.format(
+        team=team.resolve(), bin=th.parent, th=th, claude=claude)))
+    (units / "claude-drive-shohoku.timer").write_text(dt._stamped(
+        "[Timer]\nOnUnitInactiveSec=15min\n"))
+    return service, claude, th
+
+
+def test_a_unit_from_before_the_limit_still_reads(tmp_path: Path) -> None:
+    team = _team(tmp_path)
+    service, claude, th = _old_unit(tmp_path, team)
+    assert not dt.runs_in_slot(service)
+    assert dt.read_installed_bins(service) == (claude, th)
+    settings = dt.read_settings(service, service.with_suffix(".timer"))
+    assert (settings.model, settings.max_turns, settings.interval_min) == ("opus", 7, 15)
+
+
+def test_install_over_a_unit_from_before_the_limit_adds_the_slot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    team = _team(tmp_path)
+    service, claude, th = _old_unit(tmp_path, team)
+    res = dt.install(team, unit_dir=service.parent, runner=lambda a: subprocess.CompletedProcess(a, 0, "", ""),
+                     start=False, linger_dir=tmp_path, user="x")
+    assert res.ok, res.messages
+    assert dt.runs_in_slot(service)
+    assert dt.read_installed_bins(service) == (claude, th)
+    settings = dt.read_settings(service, service.with_suffix(".timer"))
+    assert (settings.model, settings.max_turns, settings.interval_min) == ("opus", 7, 15)
+    assert "SuccessExitStatus=75" in service.read_text()
+
+
+def test_runs_in_slot_of_an_unreadable_unit(tmp_path: Path) -> None:
+    service = tmp_path / SERVICE
+    assert not dt.runs_in_slot(service)  # missing
+    service.write_text("ExecStart=/bin/sh -c 'unclosed\n")
+    assert not dt.runs_in_slot(service)
+
+
+# ---------------------------------------------------------------- the gate
+
+
+@pytest.fixture
+def _cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    return cwd
+
+
+def test_due_waits_quietly_for_a_slot(tmp_path: Path, _cwd: Path,
+                                      capsys: pytest.CaptureFixture[str]) -> None:
+    from tigerharness.journal import due
+    from tigerharness.journal.cli import main as journal_main
+    team = _team(tmp_path)
+    _pending(team)
+    leases = _fill()
+    try:
+        c = due.check(JournalPaths(root=team / "journal"), _cwd)
+        assert (c.code, c.actionable, c.waiting_for_slot) == (due.DUE_NO, ["t1"], True)
+        assert c.problems() == []
+        assert journal_main(["--journal-dir", str(team / "journal"), "due"]) == 10
+        out = capsys.readouterr()
+        assert out.err == ""
+        assert out.out.startswith("due: t1, but waiting for a free drive slot: "
+                                  "3 of 3 in use (Other (claude-drive-other0")
+        assert journal_main(["--journal-dir", str(team / "journal"), "due",
+                             "--format", "json"]) == 10
+        data = json.loads(capsys.readouterr().out)
+        assert data["waiting_for_slot"] is True and data["due"] is False
+        assert data["slots"]["limit"] == 3 and data["slots"]["in_use"] == 3
+        assert len(data["slots"]["holders"]) == 3 and data["slot_error"] is None
+    finally:
+        _release(leases)
+
+
+def test_due_with_a_free_slot(tmp_path: Path, _cwd: Path,
+                              capsys: pytest.CaptureFixture[str]) -> None:
+    from tigerharness.journal import due
+    from tigerharness.journal.cli import main as journal_main
+    team = _team(tmp_path)
+    _pending(team)
+    leases = _fill(2)
+    try:
+        c = due.check(JournalPaths(root=team / "journal"), _cwd)
+        assert (c.code, c.waiting_for_slot) == (due.DUE_YES, False)
+        assert c.slots is not None and c.slots.free == 1
+        assert journal_main(["--journal-dir", str(team / "journal"), "due",
+                             "--format", "json"]) == 0
+        data = json.loads(capsys.readouterr().out)
+        assert data["slots"]["in_use"] == 2 and data["waiting_for_slot"] is False
+    finally:
+        _release(leases)
+
+
+def test_due_with_a_broken_limit_refuses(tmp_path: Path, _cwd: Path,
+                                         capsys: pytest.CaptureFixture[str]) -> None:
+    from tigerharness.journal import due
+    from tigerharness.journal.cli import main as journal_main
+    team = _team(tmp_path)
+    _pending(team)
+    ds.limit_file().parent.mkdir(parents=True)
+    ds.limit_file().write_text('{"max_drives": 0}')
+    c = due.check(JournalPaths(root=team / "journal"), _cwd)
+    assert c.code == due.DUE_REFUSED and c.slots is None
+    [problem] = c.problems()
+    assert problem.startswith("work is waiting, but no drive starts: the drive "
+                              "limit ")
+    assert "from 1 to 64, not 0" in problem
+    assert journal_main(["--journal-dir", str(team / "journal"), "due"]) == 255
+    assert "from 1 to 64, not 0" in capsys.readouterr().err
+
+
+def test_due_reads_no_limit_when_nothing_is_due(tmp_path: Path, _cwd: Path) -> None:
+    """Like billing, the limit is checked only when a drive would start."""
+    from tigerharness.journal import due
+    ds.limit_file().parent.mkdir(parents=True)
+    ds.limit_file().write_text("broken")
+    team = _team(tmp_path)
+    c = due.check(JournalPaths(root=team / "journal"), _cwd)
+    assert (c.code, c.slots, c.slot_error) == (due.DUE_NO, None, None)
+
+
+def test_due_does_not_look_at_slots_when_billing_refuses(
+    tmp_path: Path, _cwd: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tigerharness.journal import due
+    team = _team(tmp_path)
+    _pending(team)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+    monkeypatch.setattr(ds, "peek", lambda: pytest.fail("looked at the slots"))
+    assert due.check(JournalPaths(root=team / "journal"), _cwd).code == due.DUE_REFUSED
+
+
+# ---------------------------------------------------------------- report
+
+
+class FakeSlack:
+    def __init__(self) -> None:
+        self.sent: list[str] = []
+
+    def dm_text(self, text: str) -> bool:
+        self.sent.append(text)
+        return True
+
+
+@pytest.mark.parametrize("env, message", [
+    ({"SERVICE_RESULT": "success", "EXIT_CODE": "exited", "EXIT_STATUS": "75"},
+     "no drive: another drive took the last drive slot"),
+    ({"SERVICE_RESULT": "success", "EXIT_CODE": "exited", "EXIT_STATUS": "0"},
+     "drive ended: success"),
+    ({"SERVICE_RESULT": "exec-condition"},
+     "no drive: nothing was due, or every drive slot was in use"),
+])
+def test_report_is_quiet_about_a_skip(tmp_path: Path, env: dict, message: str) -> None:
+    slack = FakeSlack()
+    res = dt.report(_team(tmp_path), env=env, notifier=lambda: slack)
+    assert res.ok and res.messages == [message] and slack.sent == []
+
+
+def test_report_gate_slots(tmp_path: Path) -> None:
+    team = _team(tmp_path)
+    _pending(team)
+    ds.limit_file().parent.mkdir(parents=True)
+    ds.limit_file().write_text("[]")
+    slack = FakeSlack()
+    res = dt.report(team, env={"SERVICE_RESULT": "exit-code",
+                               dt.INSIDE_ENV: SERVICE}, notifier=lambda: slack)
+    assert "(gate:slots)" in res.messages[0]
+    assert 'must hold exactly {"max_drives": N}' in slack.sent[0]
+
+
+@pytest.mark.parametrize("broken, said", [
+    (True, "No drive ran: the drive slots cannot be used: the drive limit "),
+    (False, "No drive ran: the drive slots could not be used when it started, "
+            "and can be now. The log shows why."),
+])
+def test_report_explains_a_run_that_could_not_take_a_slot(
+    tmp_path: Path, broken: bool, said: str,
+) -> None:
+    if broken:
+        ds.limit_file().parent.mkdir(parents=True)
+        ds.limit_file().write_text("x")
+    slack = FakeSlack()
+    res = dt.report(_team(tmp_path), env={
+        "SERVICE_RESULT": "exit-code", "EXIT_CODE": "exited",
+        "EXIT_STATUS": "254", dt.INSIDE_ENV: SERVICE}, notifier=lambda: slack)
+    assert "(exit-code:254)" in res.messages[0]
+    assert said in slack.sent[0]
+
+
+def test_report_of_another_exit_does_not_mention_slots(tmp_path: Path) -> None:
+    slack = FakeSlack()
+    dt.report(_team(tmp_path), env={
+        "SERVICE_RESULT": "exit-code", "EXIT_CODE": "exited", "EXIT_STATUS": "1",
+        dt.INSIDE_ENV: SERVICE}, notifier=lambda: slack)
+    assert "slot" not in slack.sent[0]
+
+
+# ---------------------------------------------------------------- status
+
+
+def _installed(tmp_path: Path, team: Path) -> Path:
+    units = tmp_path / "units"
+    units.mkdir(exist_ok=True)
+    service = units / SERVICE
+    service.write_text(dt.render_service(
+        team_dir=team.resolve(), claude_bin=Path("/c"),
+        tigerharness_bin=Path("/t"), path_env="/p", settings=dt.DriveSettings()))
+    return service
+
+
+def _status(tmp_path: Path, team: Path) -> str:
+    def runner(args):
+        return subprocess.CompletedProcess(args, 0, "", "")
+    res = dt.status(team, unit_dir=tmp_path / "units", runner=runner)
+    return "\n".join(res.messages)
+
+
+def test_status_shows_the_slots(tmp_path: Path) -> None:
+    team = _team(tmp_path)
+    _installed(tmp_path, team)
+    text = _status(tmp_path, team)
+    assert ("drive slots:  0 of 3 in use on this computer (limit 3, the "
+            "default)") in text
+    assert "predates" not in text and "waiting" not in text
+    ds.write_limit(4)
+    leases = _fill(1)
+    try:
+        text = _status(tmp_path, team)
+    finally:
+        _release(leases)
+    assert "drive slots:  1 of 4 in use (Other (claude-drive-other0.service" in text
+    assert "(limit 4, set)" in text
+
+
+def test_status_says_the_team_waits_for_a_slot(tmp_path: Path) -> None:
+    team = _team(tmp_path)
+    _installed(tmp_path, team)
+    leases = _fill()
+    try:
+        assert "waiting:" not in _status(tmp_path, team)  # nothing due yet
+        _pending(team)
+        text = _status(tmp_path, team)
+    finally:
+        _release(leases)
+    assert ("waiting:      work is due, but every drive slot is in use; a "
+            "drive starts at the first check after one frees") in text
+
+
+def test_status_with_an_unreadable_journal_while_full(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import importlib
+    sweep_mod = importlib.import_module("tigerharness.journal.sweep")
+
+    def _broken(*a, **k):
+        raise PermissionError("active")
+
+    team = _team(tmp_path)
+    _installed(tmp_path, team)
+    monkeypatch.setattr(sweep_mod, "sweep", _broken)
+    leases = _fill()
+    try:
+        text = _status(tmp_path, team)
+    finally:
+        _release(leases)
+    assert "3 of 3 in use" in text and "waiting:" not in text
+
+
+def test_status_with_a_broken_limit(tmp_path: Path) -> None:
+    team = _team(tmp_path)
+    _installed(tmp_path, team)
+    ds.limit_file().parent.mkdir(parents=True)
+    ds.limit_file().write_text("{")
+    assert "drive slots:  cannot be used: the drive limit " in _status(tmp_path, team)
+
+
+def test_status_names_a_unit_from_before_the_limit(tmp_path: Path) -> None:
+    team = _team(tmp_path)
+    service, _, _ = _old_unit(tmp_path, team)
+    text = _status(tmp_path, team)
+    assert (f"drive slots:  {SERVICE} predates the drive limit, so its drives "
+            f"take no slot and are not counted. `tigerharness drive-timer "
+            f"install` updates it.") in text
+    assert "0 of 3 in use" in text
+
+
+# ---------------------------------------------------------------- limit
+
+
+def test_limit_shows_the_default(capsys: pytest.CaptureFixture[str]) -> None:
+    assert dt.main(["limit"]) == 0
+    assert capsys.readouterr().out == (
+        "drive limit: 3 at once on this computer (the default; `tigerharness "
+        "drive-timer limit N` sets it)\nin use:      0 of 3 in use\n")
+
+
+def test_limit_sets_and_shows(capsys: pytest.CaptureFixture[str]) -> None:
+    assert dt.main(["limit", "5"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith(f"drive limit: 5 at once on this computer (written "
+                          f"to {ds.limit_file()}). It takes effect at the "
+                          f"next check; running drives go on.\n")
+    assert out.endswith("in use:      0 of 5 in use\n")
+    leases = _fill(1)
+    try:
+        assert dt.main(["limit"]) == 0
+    finally:
+        _release(leases)
+    out = capsys.readouterr().out
+    assert f"drive limit: 5 at once on this computer (set in {ds.limit_file()})" in out
+    assert "in use:      1 of 5 in use (Other (" in out
+
+
+@pytest.mark.parametrize("value", ["0", "65", "-2"])
+def test_limit_refuses_a_bad_value(value: str,
+                                   capsys: pytest.CaptureFixture[str]) -> None:
+    assert dt.main(["limit", value]) == 2
+    assert "error: the limit must be from 1 to 64" in capsys.readouterr().err
+    assert not ds.limit_file().exists()
+
+
+def test_limit_refuses_a_non_number() -> None:
+    with pytest.raises(SystemExit) as exc:
+        dt.main(["limit", "lots"])
+    assert exc.value.code == 2
+
+
+def test_limit_with_a_broken_file(capsys: pytest.CaptureFixture[str]) -> None:
+    ds.limit_file().parent.mkdir(parents=True)
+    ds.limit_file().write_text("{")
+    assert dt.main(["limit"]) == 1
+    assert "is not JSON" in capsys.readouterr().err
+    assert dt.main(["limit", "2"]) == 0  # rewriting it is the fix
+    assert ds.read_limit() == (2, True)
+
+
+def test_limit_that_cannot_be_written(sandbox_drive_slots: Path,
+                                      capsys: pytest.CaptureFixture[str]) -> None:
+    (sandbox_drive_slots / ".config").write_text("a file")
+    assert dt.main(["limit", "2"]) == 1
+    assert "error: cannot write the drive limit" in capsys.readouterr().err
+
+
+def test_limit_through_the_top_level_cli(capsys: pytest.CaptureFixture[str]) -> None:
+    from tigerharness.cli import main as cli_main
+    assert cli_main(["drive-timer", "limit"]) == 0
+    assert "drive limit: 3 at once" in capsys.readouterr().out

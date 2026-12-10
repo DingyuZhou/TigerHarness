@@ -189,7 +189,7 @@ Run journal commands from the team folder; the journal is its
 cd tigers
 tigerharness journal new --persona chief --prd brief.md   # queue a task
 tigerharness journal list                                 # what is queued
-tigerharness journal due; echo $?                         # 0 work is due, 10 nothing is
+tigerharness journal due; echo $?                         # 0 work is due, 10 nothing is (or no drive slot is free)
 ```
 
 A session works a task through the `drive-journal` skill; the drive timer

@@ -126,7 +126,10 @@ is due does it start one `claude -p` session running `drive-journal`.
 Options: `--model`, `--max-budget-usd`, `--max-turns`. `status` shows the
 next run, the watcher and the last result, `show` prints the units,
 `remove` deletes them; stopping the timer stops the watcher too. A failed
-drive sends the Operator a Slack DM.
+drive sends the Operator a Slack DM. `limit [N]` shows or sets how many
+drives may run at once on this computer, across every team (default 3);
+while every slot is in use, the check skips quietly and the drive starts
+at a later one.
 
 A drive refuses while the session would not run on the subscription:
 `claude auth status` must show the claude.ai login, and no API key,

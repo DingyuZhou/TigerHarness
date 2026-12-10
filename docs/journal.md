@@ -199,10 +199,11 @@ tigerharness journal sweep
 tigerharness journal sweep --format json
 
 # Read-only "would a drive claim a task now?" check, the drive timer's
-# gate: exit 0 work is due, 10 nothing is, 255 something needs a person:
-# the journal or a task entry is unreadable or invalid, a session here
-# would bill the API, or pending work waits behind a busy task unwritten
-# for six hours (docs/drive-timer.md).
+# gate: exit 0 work is due, 10 nothing is (or every drive slot on the
+# computer is in use), 255 something needs a person: the journal or a
+# task entry is unreadable or invalid, a session here would bill the API,
+# the drive limit file is broken, or pending work waits behind a busy task
+# unwritten for six hours (docs/drive-timer.md).
 tigerharness journal due
 tigerharness journal due --format json
 

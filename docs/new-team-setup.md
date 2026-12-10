@@ -238,8 +238,9 @@ resumes); remove with `tigerharness drive-timer remove`.
 lines, with `timer:` `active` and a `next` time, and `watcher:` `active
 (waiting, ...)` (without a timer: `no drive timer
 serves ...`, exit 1). `uv run tigerharness journal due; echo $?` prints 0
-when work is due, 10 when nothing is (the only quiet skip), 255 when a
-person is needed; on an empty queue, 10.
+when work is due, 10 when nothing is or every drive slot on the computer
+is in use (the only quiet skip), 255 when a person is needed; on an empty
+queue, 10.
 
 ## 7. Put work in the queue
 

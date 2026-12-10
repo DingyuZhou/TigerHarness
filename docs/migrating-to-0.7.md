@@ -463,7 +463,7 @@ them. `journal/.locks/` is never read by 0.6.2.
 | 0.6.x | 0.7 |
 |---|---|
 | `tigerharness autodrive start\|stop\|status` (alias `ad`), `TIGERHARNESS_AUTODRIVE_*` in `configs/.env` | `tigerharness drive-timer install\|show\|remove\|status`; its settings are install flags (`--interval`, `--model`, `--max-budget-usd`, `--max-turns`) |
-| (none) | `tigerharness journal due`: the timer's read-only gate; exit 0 work is due, 10 nothing is, 255 a person is needed |
+| (none) | `tigerharness journal due`: the timer's read-only gate; exit 0 work is due, 10 nothing is (or every drive slot on the computer is in use), 255 a person is needed |
 | `TIGERHARNESS_JOURNAL_SLACK_DRIVES`, `claim --allow-api-drive`, the rule against driving from `claude -p` | gone: any session may drive. The one guard is billing: `journal due` exits 255, and `claim` inside the timer's unit exits 2, when a session would bill the API |
 | drive lanes: the sweep's `[mine]` view, `claim` / `step-done` exit 3, `--any-lane`, the `handoff:` cue | gone: any session takes any task. `--driver` stays on `sweep`, `claim` and `release` as the record of who drove |
 | `journal defer`, `journal materialize`, `journal schedule add\|list\|rm` | gone: queue with `journal new`; `journal/deferred/` and `journal/schedule/` are not read |

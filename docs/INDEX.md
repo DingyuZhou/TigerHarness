@@ -22,7 +22,7 @@ Remote Control server per team, Slack notify, and a notebook per persona
 | Free a task an abandoned session still holds (`tigerharness journal release <id>`) | [journal-instant-resume.md](journal-instant-resume.md#classification) |
 | Park a task on an Operator question instead of blocking the drive | [journal-operator-questions.md](journal-operator-questions.md) |
 | Handle an old journal's `kind=workflow` tasks (listed as retired, never driven) | [journal.md](journal.md#retired-workflow-tasks) |
-| Work the journal unattended (`drive-timer`: a timer, and a watcher that starts a drive as soon as a task lands, both gated by `journal due`), see why a drive did not start, or what the billing guard checks | [drive-timer.md](drive-timer.md) |
+| Work the journal unattended (`drive-timer`: a timer, and a watcher that starts a drive as soon as a task lands, both gated by `journal due`), cap how many drives run at once on the computer across every team (`drive-timer limit`), see why a drive did not start, or what the billing guard checks | [drive-timer.md](drive-timer.md) |
 | Open sessions in a team from your phone (Remote Control) | [remote-control.md](remote-control.md) |
 | Send a Slack DM, channel message or file (`tigerharness notify`) | [notify.md](notify.md) |
 | Know what a persona is (its agent file), how `init --refresh` makes one from a `prompt.md` (and when it will not), how its notebook loads, or export a 0.6.x tiger-memory store into notebooks (`tigerharness memory export`) | [native-personas.md](native-personas.md) |
