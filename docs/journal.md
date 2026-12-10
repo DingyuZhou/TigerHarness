@@ -267,8 +267,8 @@ session.
   update. Claude Code shows it as hook feedback; the update starts by
   saying it is not an error. Next comes the command that keeps the watch
   going, which the session runs as a background command, then the tasks
-  (at most 20 by name, the rest counted), so even an update cut short
-  keeps the watch alive.
+  (the first 20 described, the rest named by id), so even an update cut
+  short keeps the watch alive.
 - `journal/.board-watch/reported.json` (gitignored) records what was
   reported. It is changed under a lock: the new record is written aside,
   the update printed, and only then the record put in place. So two open

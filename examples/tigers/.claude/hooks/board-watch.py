@@ -82,7 +82,7 @@ MAX_FAILURES = 10
 #: session (which ends at its next poll) hands over to the resumed one.
 LOCK_WAIT_S = 2 * POLL_SECONDS + 5
 LOCK_RETRY_S = 5.0
-#: Tasks listed by name in one update; the rest are counted.
+#: Tasks listed in full in one update; the rest are named by id only.
 MAX_LISTED = 20
 
 OFF_ENV = "TIGERHARNESS_BOARD_WATCH"
@@ -341,8 +341,9 @@ def _line(f: Finished, journal: Path) -> str:
 
 def board_update(items: list[Finished], team: Path, script: Path) -> str:
     """The message the woken session reads. The command that keeps the
-    watch going comes first, and the list is capped, so a long update
-    that gets cut short still keeps the watch alive."""
+    watch going comes first, and only the first tasks are described (the
+    rest are named by id), so a long update that gets cut short still
+    keeps the watch alive."""
     journal = team / "journal"
     lines = [f"{NOT_AN_ERROR} It is the board watch for team {team.name} (a "
              f"Claude Code hook): {len(items)} task(s) finished since the "
@@ -350,8 +351,9 @@ def board_update(items: list[Finished], team: Path, script: Path) -> str:
     lines += _rearm_lines(script, team, lead="First, keep") + [""]
     lines += [_line(f, journal) for f in items[:MAX_LISTED]]
     if len(items) > MAX_LISTED:
-        lines.append(f"- and {len(items) - MAX_LISTED} more: see the trays "
-                     f"in {journal}")
+        rest = items[MAX_LISTED:]
+        lines.append(f"- and {len(rest)} more (read each one's status.json "
+                     f"in {journal}): " + ", ".join(f.task_id for f in rest))
     lines += [
         "",
         "Then:",
@@ -594,6 +596,12 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None,
             event = {}
         if not session and isinstance(event, dict):
             session = str(event.get("session_id") or "")
+    if out is None:
+        # A title the terminal cannot encode must not crash the watch:
+        # nothing would be recorded, and every later watch would crash on
+        # the same task.
+        with contextlib.suppress(AttributeError, ValueError):
+            sys.stdout.reconfigure(errors="replace")
     team = (args.team_dir or Path(env.get(PROJECT_ENV) or os.getcwd()))
     team = team.expanduser().resolve()
     proc = session_process(env)

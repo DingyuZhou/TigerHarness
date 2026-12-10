@@ -218,6 +218,9 @@ def test_a_failed_delivery_is_not_recorded(team: Path) -> None:
     with pytest.raises(BrokenPipeError):
         bw.claim_new(team / "journal", 1.0, broken)
     assert ledger(team) == []
+    # The record written aside for it is gone too.
+    assert sorted(p.name for p in (team / "journal" / bw.STATE_DIR).iterdir()) == [
+        bw.LEDGER, bw.LEDGER_LOCK]
     assert [f.task_id for f in bw.claim_new(team / "journal", 2.0)] == ["t1"]
 
 
@@ -390,13 +393,16 @@ def test_the_update_names_each_task_and_the_next_steps(team: Path) -> None:
     assert text.index(rearm) < text.index("- done: t-done")
 
 
-def test_a_long_update_lists_twenty_and_counts_the_rest(team: Path) -> None:
+def test_a_long_update_describes_twenty_and_names_the_rest(team: Path) -> None:
+    """Every finish in an update can be found: the record has no times,
+    so a task only counted would never get its final check."""
     items = [bw.Finished(f"t{i:02}", "done", 1, "T", "", "active", "")
              for i in range(25)]
     text = bw.board_update(items, team, team / BOARD_WATCH_HOOK)
     assert "25 task(s) finished" in text
     assert "- done: t19" in text and "- done: t20" not in text
-    assert f"- and 5 more: see the trays in {team / 'journal'}" in text
+    assert (f"- and 5 more (read each one's status.json in {team / 'journal'}): "
+            "t20, t21, t22, t23, t24") in text
 
 
 @pytest.mark.parametrize("odd", [
@@ -824,6 +830,23 @@ def test_main_uses_the_real_environment_and_cwd(
     monkeypatch.chdir(team)
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ATTENDED", "1")
     assert bw.main([]) == str(team.resolve())
+
+
+def test_a_title_the_terminal_cannot_encode_still_reports(
+    team: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On a stdout that is not UTF-8, an em dash in a title must not crash
+    the watch: nothing would be recorded, and every later watch would
+    crash on the same task."""
+    baseline(team)
+    task(team, "active", "t1", "done", title="Drive cap \u2014 one per box")
+    raw = io.BytesIO()
+    monkeypatch.setattr("sys.stdout", io.TextIOWrapper(raw, encoding="ascii"))
+    env = {**ATTENDED, "CLAUDE_PROJECT_DIR": str(team)}
+    assert bw.main([], env=env) == bw.WAKE
+    sys.stdout.flush()
+    assert '- done: t1 "Drive cap ? one per box"' in raw.getvalue().decode("ascii")
+    assert ledger(team) == ["t1:done:1"]
 
 
 def test_main_is_quiet_when_it_cannot_write(

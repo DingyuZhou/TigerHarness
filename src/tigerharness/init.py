@@ -1461,7 +1461,7 @@ BOARD_WATCH_HOOK_ENTRY: dict = {
 # do. Comments are ``<date> (<commit>): <subject>``.
 _PRIOR_BOARD_WATCH_HASHES: set[str] = set()
 #: sha256 of the current ``board_watch.py``.
-_CURRENT_BOARD_WATCH_HASH = "843e98d9cc0bacb8a742ff04ac5f8674e3cf7777db44e074c503db54ed5ded17"
+_CURRENT_BOARD_WATCH_HASH = "ee6d69392b47dd3d2a1e00bdd4b90f3bfc0e4db5aa84da712b200687905cb415"
 
 
 def install_board_watch_hook(team_dir: Path) -> str:
