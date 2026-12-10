@@ -110,9 +110,9 @@ resumes from.
   review`.
 - **Wait for your helpers.** In a drive nobody watches, the end of your
   turn ends the session and kills any helper still at work. Run helper
-  sessions in the foreground, and never end your turn to wait for one. To
-  go on with one that has finished, start a fresh one, also in the
-  foreground: a message to it would restart it in the background.
+  sessions (and `tigerharness ask`) in the foreground, and never end your
+  turn to wait for one. To go on with one that has finished, start a fresh
+  one: a message may restart the old one in the background.
 - **Brief a reviewer lean.** Every step re-reads the whole session so far,
   so a long review costs far more than a short one. Give it the brief, the
   commit range, how to run the tests, and the places you think riskiest (a

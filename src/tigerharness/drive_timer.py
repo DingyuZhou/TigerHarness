@@ -1754,18 +1754,19 @@ def _note_once(team_dir: Path, key: str, text: str, now: float,
     it. :func:`report` holds the record's lock around this, so drives that
     fail together each see the others' records."""
     sent = _read_state(team_dir)
+    failed = ("check" if key.startswith(("gate:", "dispatch:")) else "drive"
+              ) + f" failed ({key})"
     if key in sent and now - sent[key] < NOTE_EVERY_S:
-        result.messages.append(f"drive failed ({key}); already reported today")
+        result.messages.append(f"{failed}; already reported today")
         return result
     if notifier is None:
         from .slack_bridge.notify import SlackNotifier
         notifier = SlackNotifier.try_load
     backend = notifier()
     if backend is None:
-        return result.fail(f"drive failed ({key}); no Slack credentials, "
-                           f"note not sent")
+        return result.fail(f"{failed}; no Slack credentials, note not sent")
     if not backend.dm_text(text):  # type: ignore[attr-defined]
-        return result.fail(f"drive failed ({key}); the Slack note failed")
+        return result.fail(f"{failed}; the Slack note failed")
     sent[key] = now
     try:
         _state_path(team_dir).parent.mkdir(parents=True, exist_ok=True)
@@ -1773,7 +1774,7 @@ def _note_once(team_dir: Path, key: str, text: str, now: float,
     except OSError as exc:
         result.messages.append(f"note sent, but not recorded: {exc}")
         return result
-    result.messages.append(f"drive failed ({key}); the Operator was told")
+    result.messages.append(f"{failed}; the Operator was told")
     return result
 
 

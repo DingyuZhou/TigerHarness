@@ -433,12 +433,13 @@ class Notes:
 def test_a_failed_check_has_its_own_key(team: Path) -> None:
     notes = Notes()
     res = dt.report(team, env=_failed(), now=1000.0, notifier=notes)
-    assert res.ok and "dispatch:exit-code:1" in res.messages[0]
+    assert res.ok and res.messages == [
+        "check failed (dispatch:exit-code:1); the Operator was told"]
     assert "the check (claude-drive-shohoku.service) did not end cleanly" in notes.sent[0]
     # A drive failing the same way the same day is still reported.
     drive = _failed(TIGERHARNESS_DRIVE_UNIT="claude-drive-shohoku@t1.service")
     res = dt.report(team, env=drive, now=1001.0, notifier=notes)
-    assert "(exit-code:1); the Operator was told" in res.messages[0]
+    assert res.messages == ["drive failed (exit-code:1); the Operator was told"]
     assert "claude-drive-shohoku@t1.service did not end cleanly" in notes.sent[1]
     assert "journalctl --user -u claude-drive-shohoku@t1 -n 50" in notes.sent[1]
     assert not list((team / "journal").glob(".*.tmp"))
@@ -473,7 +474,7 @@ def test_a_gate_failed_on_a_broken_setting_says_so(team: Path) -> None:
     res = dt.report(team, env={"SERVICE_RESULT": "exit-code",
                                dt.INSIDE_ENV: SERVICE},
                     now=1000.0, notifier=notes)
-    assert "(gate:board)" in res.messages[0]
+    assert "check failed (gate:board)" in res.messages[0]
     assert "board.json is not JSON" in notes.sent[0]
     assert "passes when run here" not in notes.sent[0]
 

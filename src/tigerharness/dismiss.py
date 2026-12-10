@@ -1000,8 +1000,8 @@ def execute_plan(
     errors = 0
 
     def systemctl(*args: str) -> bool:
-        """Run ``systemctl --user``, which says on the terminal why it
-        failed; whether it did not."""
+        """Run ``systemctl --user``; whether it succeeded. It says on the
+        terminal itself why it did not."""
         cmd = ["systemctl", "--user", *args]
         proc = run_subprocess(cmd, check=False, timeout=_SYSTEMCTL_TIMEOUT_S)
         if proc.returncode:

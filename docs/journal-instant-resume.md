@@ -29,9 +29,9 @@ exists.
 ## The fields
 
 - `session_ref` -- the **attach token**. `journal claim` sets a fresh
-  random token; `release`, `answer`, `abort` and `stop` (on a crashed
-  task, or with `--now`) clear it. Set means "a
-  session is attached".
+  random token; `release`, `answer`, `abort`, `stop` (on a crashed
+  task, or with `--now`) and `resume` (when the session died before it
+  acted on the stop) clear it. Set means "a session is attached".
 - `owner` -- `{pid, starttime, boot_id, pidns, uid}` of the claiming
   session's process, plus `session_id` when the session has one,
   recorded by `claim`, cleared with `session_ref`. Left out of the file

@@ -2167,7 +2167,8 @@ class TestBundledDriveJournalSkill:
         session, which killed the helper and left the task claimed."""
         text = " ".join(
             self._bundled("drive-journal").read_text(encoding="utf-8").split())
-        assert "Run helper sessions in the foreground" in text
+        assert ("Run helper sessions (and `tigerharness ask`) in the "
+                "foreground, and") in text
         assert "never end your turn to wait for one" in text
 
     def test_retired_workflow_tasks_never_picked(self):
