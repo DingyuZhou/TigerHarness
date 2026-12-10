@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -240,9 +241,9 @@ class TestStopAsks:
         assert _run(paths, "claim", "t1") == 1
         assert "task t1 is paused" in capsys.readouterr().err
         assert paths.status_json("t1").read_bytes() == before
-        # And a resume lets it go on, as the crashed task it is.
+        # And a resume lets it go on.
         assert _run(paths, "resume", "t1") == 0
-        assert [s.id for s in sweep(paths).in_progress_crashed] == ["t1"]
+        assert [s.id for s in sweep(paths).actionable()] == ["t1"]
 
 
 class TestStopPauses:
@@ -525,7 +526,8 @@ class TestResume:
         assert status.state is state and status.next_action == "step 3"
         assert status.max_sessions == 5
         assert [s.id for s in sweep(paths).actionable()] == ["t1"]
-        assert "resumed this task" in paths.progress_md("t1").read_text()
+        log = paths.progress_md("t1").read_text()
+        assert log.endswith("resumed this task (`journal resume`)\n")
 
     def test_wakes_the_drive_timers_watcher(self, paths):
         """It watches active/ itself, which a change inside a task's
@@ -565,6 +567,35 @@ class TestResume:
         assert _run(paths, "resume", "t1") == 0
         assert _run(paths, "release", "t1", "--next-action", "go on") == 0
         assert [s.id for s in sweep(paths).resumable()] == ["t1"]
+
+    @pytest.mark.parametrize("recorded", [True, False])
+    def test_lets_go_of_a_session_that_died(
+        self, paths, sandbox_proc, recorded,
+    ):
+        """Nothing holds it any more, and no file keeps the `owner` key
+        0.6.2 cannot load (docs/drive-timer.md, "Rolling back")."""
+        owner = sandbox_proc.other()
+        # A claim from 0.6.x never says whose it is.
+        _held(paths, owner if recorded else None, stop_asked=ASKED)
+        sandbox_proc.kill(owner.pid)
+        assert is_paused(_status(paths))
+        assert _run(paths, "resume", "t1") == 0
+        data = json.loads(paths.status_json("t1").read_text())
+        assert data["session_ref"] is None
+        assert not {"owner", "stop_asked"} & set(data)
+        assert [s.id for s in sweep(paths).in_progress_idle] == ["t1"]
+        assert ("resumed this task (`journal resume`); its last session had "
+                "ended without releasing it\n"
+                ) in paths.progress_md("t1").read_text()
+
+    def test_keeps_the_claim_of_a_session_that_cannot_be_checked(
+        self, paths, sandbox_proc,
+    ):
+        owner = replace(sandbox_proc.other(), pidns="pid:[1]")
+        _held(paths, owner, stop_asked=ASKED)
+        assert _run(paths, "resume", "t1") == 0
+        status = _status(paths)
+        assert (status.session_ref, status.owner) == ("held", owner)
 
     def test_out_of_tries_gets_one_more(self, paths):
         """At its claim cap no drive would ever be offered it."""

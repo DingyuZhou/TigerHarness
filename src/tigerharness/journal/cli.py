@@ -623,8 +623,9 @@ def cmd_due(args: argparse.Namespace) -> int:
     for problem in problems:
         print(f"journal due ({paths.root}): {problem}", file=sys.stderr)
     if c.paused:
-        print(f"due: {', '.join(c.actionable)}, but {c.paused}. A later "
-              f"check starts the drive.")
+        # No later check does while a problem (the drive limit) stands.
+        then = "" if problems else " A later check starts the drive."
+        print(f"due: {', '.join(c.actionable)}, but {c.paused}.{then}")
     elif c.waiting_for_slot:
         assert c.slots is not None
         print(f"due: {', '.join(c.actionable)}, but waiting for a free drive "
@@ -1298,10 +1299,12 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         status.max_sessions = status.sessions + 1
     if status.stop_asked and new_state is State.IN_PROGRESS:
         new_state = State.PAUSED
-    elif (new_state is State.IN_PROGRESS and os.environ.get(DRIVE_UNIT_ENV)
+    elif (new_state is State.IN_PROGRESS and status.owner is not None
+            and os.environ.get(DRIVE_UNIT_ENV)
             and usage_guard.paused_lately(paths)):
-        # Cut short, so this claim does not count against the cap: a few
-        # pauses must not block a task that nothing is wrong with.
+        # Cut short, so the claim let go of here does not count against the
+        # cap: a few pauses must not block a task that nothing is wrong
+        # with. A task nobody holds has no claim to give back.
         status.max_sessions += 1
     status.state = new_state
     status.session_ref = None  # detach -> instantly resumable if still in_progress
@@ -1728,7 +1731,8 @@ def _resume_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     session has not acted on yet.
 
     A task nobody had claimed goes back to ``pending``, any other to
-    ``in_progress`` with no session (resumable). One at its claim cap gets
+    ``in_progress`` with no session (resumable): the claim of a session
+    that ended without letting go is cleared. One at its claim cap gets
     one more claim, or no drive would ever be offered it."""
     status = _load_task(paths, args.task_id)
     if status is None:
@@ -1743,7 +1747,11 @@ def _resume_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
               file=sys.stderr)
         return 1
     attended = _attended(status)
+    cut_off = not attended and status.session_ref is not None
     status.stop_asked = None
+    if not attended:
+        status.session_ref = None
+        status.owner = None
     if status.state is State.PAUSED:
         status.state = State.IN_PROGRESS if status.sessions else State.PENDING
     if at_claim_cap(status):
@@ -1758,7 +1766,9 @@ def _resume_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         print(f"The stop is called off: {_named(status)} goes on.")
         return 0
     _log_progress(paths, status.id,
-                  "the Operator resumed this task (`journal resume`)")
+                  "the Operator resumed this task (`journal resume`)"
+                  + ("; its last session had ended without releasing it"
+                     if cut_off else ""))
     try:
         # The drive timer's watcher checks the journal when active/ itself
         # changes, and nothing above does that.

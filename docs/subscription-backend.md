@@ -170,7 +170,7 @@ it from the package, below), so this only keeps its edit history.
 | `persona` | string, required for `kind=task` | scaffolder | The persona the task is assigned to; `journal new` refuses one that is not on the team roster. |
 | `autonomy` | `ask` (default) / `judgement` | `journal new --autonomy` | What a drive does with a judgment call: park it for the Operator, or decide and log a `Decision:` line. |
 | `state` | `pending` / `in_progress` / `paused` / `blocked` / `needs_input` / `done` | the journal CLI | See the transitions below. `needs_input` lives in the `needs_input/` tray. |
-| `sessions` / `max_sessions` | int / int (default `5`) | `journal claim` / scaffolder, and, at the cap, `resume`, `answer` and `release` of a blocked task, which add one claim | How many drives have claimed the task, and the cap. A re-claim by the session already holding it does not count. A claim at the cap moves the task to `blocked` instead: that many drives did not finish it, so a person should look. |
+| `sessions` / `max_sessions` | int / int (default `5`) | `journal claim` / scaffolder. Two things raise the cap by one: `resume`, `answer` and `release` of a blocked task, at the cap; and a drive's release with work left in a [usage pause](drive-timer.md#the-usage-line), so that its claim does not count | How many drives have claimed the task, and the cap. A re-claim by the session already holding it does not count. A claim at the cap moves the task to `blocked` instead: that many drives did not finish it, so a person should look. |
 | `created_at` | ISO 8601 UTC | scaffolder | Set once. |
 | `updated_at` | ISO 8601 UTC | the journal CLI | When the status last changed (claim, release, step-done, stop, resume, after, answer, abort). The sweep orders resumable tasks by it, oldest first; `journal due` flags pending work waiting behind a busy task this field says has not moved for six hours. |
 | `next_action` | string | driver | The hand-off note, so a resuming session does not have to re-derive everything from `progress.md`. |
@@ -202,7 +202,7 @@ once and a crashed one be rescued as soon as its process is gone.
 | (none) | `pending` | scaffolder | `tigerharness journal new --prd ...` | full status.json written |
 | `pending` | `in_progress` | driver | the drive picks this task | `journal claim`: `sessions += 1`, `session_ref` and `owner` set, `after` dropped |
 | `in_progress` (crashed) | `in_progress` | driver | **rescue**: the claiming process is gone and the drive picks the task | `journal claim` re-sets `session_ref` and `owner`, `sessions += 1`; the driver reads the tail of `progress.md` to see where the last session stopped |
-| `in_progress` | `in_progress` | driver | clean stop with work left (`journal release`) | `session_ref` and `owner` cleared (idle), `next_action` rewritten; `sessions` unchanged |
+| `in_progress` | `in_progress` | driver | clean stop with work left (`journal release`) | `session_ref` and `owner` cleared (idle), `next_action` rewritten; `sessions` unchanged (a drive's release in a usage pause raises `max_sessions` by one) |
 | `pending` / `in_progress` (idle, crashed) | `paused` | Operator | `journal stop <id>` | no drive picks or claims it |
 | `in_progress` (busy) | `paused` | driver | `journal stop <id>`, then the session's own release with work left | `stop_asked` set, then cleared; `next_action` rewritten |
 | `in_progress` (busy) | `paused` | Operator | `journal stop <id> --now` | the drive's unit is stopped; `session_ref` and `owner` cleared, `next_action` warns that a step was cut off |

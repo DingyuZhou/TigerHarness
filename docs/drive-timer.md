@@ -459,7 +459,7 @@ read as 85: the gate exits 255, no drive starts, and the Operator gets a
   stopped so is in the queue like any task released with work left, and
   any check after the pause starts it again. A claim released during a
   pause, or within half an hour of its end, does not count against the
-  task's `max_sessions`.
+  task's `max_sessions`, unless you stopped the task too (`journal stop`).
 - *The log channel* gets one line when work pauses and one when it goes on
   ([The status feed](#the-status-feed)), and another should the pause come
   to last longer (the weekly limit is reached too). A team with no log

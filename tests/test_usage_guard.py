@@ -396,12 +396,27 @@ class TestTheGate:
         out = capsys.readouterr().out
         assert out.startswith("due: t1, but the Claude plan is at 91% of its "
                               "5-hour limit (resets ")
+        assert out.endswith("at 85%. A later check starts the drive.\n")
         assert cli.main([*main, "--format", "json"]) == due.DUE_NO
         data = json.loads(capsys.readouterr().out)
         assert "91%" in data["paused"] and data["usage_error"] is None
         ug.write_line(100)
         assert cli.main([*main, "--format", "json"]) == due.DUE_YES
         assert json.loads(capsys.readouterr().out)["paused"] is None
+
+    def test_it_promises_no_drive_that_something_else_holds_back(
+        self, paths, plan, capsys,
+    ) -> None:
+        _seed(paths, "t1")
+        plan(91, resets_at=time.time() + 7200)
+        drive_slots.limit_file().parent.mkdir(parents=True, exist_ok=True)
+        drive_slots.limit_file().write_text("{")
+        assert cli.main(["--journal-dir", str(paths.root), "due"]) == (
+            due.DUE_REFUSED)
+        out, err = capsys.readouterr()
+        assert "work is waiting, but no drive starts: the drive limit" in err
+        assert out.startswith("due: t1, but the Claude plan is at 91%")
+        assert out.endswith("at 85%.\n")
 
 
 # ---------------------------------------------------------------- the pause
@@ -841,6 +856,32 @@ class TestADrive:
             assert status.max_sessions - status.sessions == 5
             c = due.check(paths, team, now=NOW)
             assert (c.code, c.actionable) == (due.DUE_YES, ["t1"])
+
+    @pytest.mark.parametrize("state, sessions, cap", [
+        (State.IN_PROGRESS, 2, 5),  # idle
+        (State.BLOCKED, 2, 5),
+        (State.BLOCKED, 5, 6),      # at its cap: the one more it is given
+    ])
+    def test_a_release_that_lets_go_of_no_claim_gives_none_back(
+        self, paths, drive, capsys, state, sessions, cap,
+    ) -> None:
+        drive()
+        _seed(paths, "t1", state=state, sessions=sessions)
+        for _ in range(3):
+            self._run(paths, "release", "t1")
+        status = self._status(paths)
+        assert (status.state, status.max_sessions) == (State.IN_PROGRESS, cap)
+        assert capsys.readouterr().out.count("so it gets one more.") == cap - 5
+
+    def test_a_task_the_operator_stopped_too_counts_its_claim(
+        self, paths, drive,
+    ) -> None:
+        self._run(paths, "claim", "t1")
+        drive()
+        self._run(paths, "stop", "t1")
+        self._run(paths, "release", "t1")
+        status = self._status(paths)
+        assert (status.state, status.max_sessions) == (State.PAUSED, 5)
 
     def test_a_release_that_ends_the_task_stands(self, paths, drive) -> None:
         drive()
