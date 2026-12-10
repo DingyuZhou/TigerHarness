@@ -99,7 +99,8 @@ watcher's state (or that it is not installed), the last check's result,
 which tasks have a drive running and which drives failed, the team's
 setting, how many drive slots are in
 use on the computer (and a `waiting:` line when this team has work due but
-every slot is taken), and warns when the folder the units run in no longer
+every slot is taken), whether the [status feed](#the-status-feed) is on,
+and warns when the folder the units run in no longer
 exists, since every drive would then fail to start.
 
 **Before the first run:** run `claude` once in the team root and accept the
@@ -181,7 +182,9 @@ For the timer to run without you logged in, run
    it. A task that has been claimed `max_sessions` times (default 5)
    without finishing is moved to `blocked` instead.
 5. `ExecStopPost`, in the check and in each drive, runs `tigerharness
-   drive-timer report`. It is silent after a drive, a check or a skip.
+   drive-timer report`. It tells the Operator nothing after a drive, a
+   check or a skip (a team with a log channel gets its [status
+   feed](#the-status-feed) there).
    After a failure it DMs the Operator on Slack, at most once a day for
    each kind of failure, and records what it sent in
    `journal/.drive-timer.json`. A failed gate (systemd's `exit-code` with
@@ -453,6 +456,48 @@ default interval stays 10 minutes: a check that finds nothing costs about
 nothing measurable and only delays those resumes, while a shorter one
 buys little now that new tasks and answers start at once.
 
+## The status feed
+
+A team with a Slack log channel sees what its drives are doing there. The
+harness posts it, never the model: it costs no tokens, and it goes on when
+a session hangs. Each drive gets one thread:
+
+| When | What is posted |
+|---|---|
+| A drive starts | A message: the task's title, its persona and its id |
+| Every 10 minutes while it runs | A reply: the newest entry of the task's `progress.md`, or that nothing new was logged since the last update |
+| The drive ends | A reply: what became of the task (done, blocked, waiting for an answer, not finished), why if the drive was stopped or failed, how long it ran, and the session's closing summary, cut to about 600 characters |
+| The board goes empty | One line in the channel: no task is left that a drive could start, and none runs. It counts what is left for a person (blocked, waiting for an answer) |
+
+An empty, idle board posts nothing. The Operator's DMs (each task's
+outcome, each failed drive) are not part of the feed and do not change.
+
+**Turn it on:** set `SLACK_NOTIFY_CHANNEL` in the team's `configs/.env` to
+the channel's id, and invite the bot to the channel
+([notify.md](notify.md#configure)). The next drive posts there; no unit
+changes. Delete or comment out the line to turn it off. A team without the
+line gets no feed at all, in the DM or anywhere. `drive-timer status` says
+whether it is on.
+
+**How it works.** `drive-timer run`, which waits for `claude`, posts the
+start and the updates from a second thread. `drive-timer report`, which
+systemd runs however a drive ended (a kill or the four-hour cap included),
+posts the ending, and after every check looks whether the board went
+empty. `journal/.drive-feed/` holds what they share: one file per running
+drive (its Slack thread, then its summary) and `.board.json`. To read the
+summary, `run` sends `claude`'s standard output through a temporary file
+and copies it to the unit's log when `claude` ends; with `--output-format
+json` it is one line, printed at the end anyway. Only a drive in its own
+unit (`claude-drive-<team>@<task-id>`) has a feed: a unit from before
+parallel drives posts only the empty board.
+
+**Slack being down** never fails a drive or holds one up. A post gives up
+after about 10 seconds and is not repeated, except a drive's first message
+(with the next update) and the empty-board line (at the next check). The
+drive's slot is free before its last posts go out. A failed post is a
+warning in the unit's log, and counts in [notify's
+health](notify.md#when-nothing-arrives).
+
 ## What the units do
 
 The check, `claude-drive-<team>.service`:
@@ -603,8 +648,8 @@ To go back to tigerharness 0.6.2 and its autodrive:
    the `TIGERHARNESS_AUTODRIVE_*` lines in `configs/.env` and run
    `tigerharness autodrive start` with 0.6.2.
 
-The `journal/.locks/` and `journal/.new/` folders and `journal/board.json`
-this version leaves behind are harmless to 0.6.2, which never reads them.
+The `journal/.locks/`, `journal/.new/` and `journal/.drive-feed/` folders
+and `journal/board.json` this version leaves behind are harmless to 0.6.2, which never reads them.
 
 To go back to a 0.7 release from before the drive limit and parallel
 drives, run `drive-timer remove` with this version first: it stops every

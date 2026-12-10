@@ -24,6 +24,7 @@ Remote Control server per team, Slack notify, and a notebook per persona
 | Park a task on an Operator question instead of blocking the drive | [journal-operator-questions.md](journal-operator-questions.md) |
 | Handle an old journal's `kind=workflow` tasks (listed as retired, never driven) | [journal.md](journal.md#retired-workflow-tasks) |
 | Work the journal unattended (`drive-timer`: a timer, and a watcher that starts a drive as soon as a task lands, both gated by `journal due`), cap how many drives run at once on the computer across every team (`drive-timer limit`), see why a drive did not start, or what the billing guard checks | [drive-timer.md](drive-timer.md) |
+| Follow what the drives are doing from a Slack channel | [drive-timer.md](drive-timer.md#the-status-feed) |
 | Open sessions in a team from your phone (Remote Control) | [remote-control.md](remote-control.md) |
 | Send a Slack DM, channel message or file (`tigerharness notify`) | [notify.md](notify.md) |
 | Know what a persona is (its agent file), how `init --refresh` makes one from a `prompt.md` (and when it will not), how its notebook loads, or export a 0.6.x tiger-memory store into notebooks (`tigerharness memory export`) | [native-personas.md](native-personas.md) |
@@ -88,7 +89,8 @@ Remote Control server per team, Slack notify, and a notebook per persona
   is Claude Code's agent memory; the default persona's loads in the main
   session through `autoMemoryDirectory`.
 - **Slack is send-only.** `tigerharness notify text|file`, also callable as
-  `python -m tigerharness.slack_bridge.notify` for outside services.
+  `python -m tigerharness.slack_bridge.notify` for outside services. A team
+  that sets a log channel also gets the drive timer's status feed there.
 - **Hard limits.** `init` installs `.claude/hooks/hard-limits.py` and
   registers it in `.claude/settings.json`; it denies force-pushes, pushes
   to `main`, blanket adds, `--amend`, `--no-verify` and `sudo` in every

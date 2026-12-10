@@ -1,0 +1,449 @@
+"""The drive feed: what a team's drives are doing, in its Slack log channel.
+
+The harness posts it, never the model, so it costs no tokens and goes on
+when a session hangs. One thread per drive:
+
+- **the drive starts:** a message with the task's title, persona and id;
+- **every ten minutes while it runs:** a reply with the newest entry of the
+  task's ``progress.md``, or that nothing new was logged;
+- **the drive ends:** a reply with how it ended, how long it ran and the
+  session's closing summary.
+
+And one line in the channel when the board goes empty. An idle, empty
+board posts nothing.
+
+**Who posts.** ``drive-timer run``, a drive's ``ExecStart``, posts the
+start and the updates (:class:`Feed`), from a thread of its own beside the
+one that waits for ``claude``. ``drive-timer report``, the
+``ExecStopPost`` of every check and every drive, posts the ending and the
+empty board (:func:`unit_ended`): systemd runs it however the drive ended,
+a kill included. The two meet in ``journal/.drive-feed/<task-id>.json``,
+which holds the Slack thread and, once ``claude`` has ended, its summary.
+
+**On or off.** The feed is on for a team whose ``configs/.env`` sets
+``SLACK_NOTIFY_CHANNEL`` (and the bot token). With no log channel nothing
+is posted anywhere: updates every ten minutes do not belong in the
+Operator's DM, which gets each task's outcome and each failure anyway.
+
+**It never fails or slows a drive.** No function here raises into its
+caller. While ``claude`` runs, only the feed's own thread talks to Slack.
+After it, the drive's slot is already free, and the feed takes seconds at
+most (:data:`JOIN_S`, :data:`POST_TIMEOUT_S`). A post Slack refuses, or
+that times out, is logged and gone; only a drive's first message is tried
+again, with the next update.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import tempfile
+import threading
+import time
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Callable, Mapping
+
+if TYPE_CHECKING:
+    from .journal.models import Status
+    from .journal.paths import JournalPaths
+    from .slack_bridge.notify import SlackNotifier
+
+log = logging.getLogger("tigerharness.drive_feed")
+
+#: The folder under the journal root that holds the feed's state.
+STATE_DIR = ".drive-feed"
+#: In it, whether the board had work when the feed last looked. It starts
+#: with a dot, which no task id may, so it is never a drive's record.
+BOARD_FILE = ".board.json"
+#: Seconds between a running drive's updates.
+EVERY_S = 600.0
+#: How long one post may take, and how long the end of a drive waits for a
+#: post its thread has already started.
+POST_TIMEOUT_S = 10.0
+JOIN_S = 5.0
+#: Set by systemd for every command of one run of a unit: what ties a
+#: drive's record to the report that follows it.
+INVOCATION_ENV = "INVOCATION_ID"
+#: The longest title, progress entry and summary posted, in characters.
+TITLE_MAX = 150
+ENTRY_MAX = 300
+SUMMARY_MAX = 600
+
+
+# ---------------------------------------------------------------- text
+
+
+def _trim(text: str, limit: int) -> str:
+    """*text* cut at a word to at most *limit* characters, for a phone."""
+    text = text.strip()
+    if len(text) <= limit:
+        return text
+    return text[:limit - 1].rsplit(None, 1)[0] + "…"
+
+
+def _safe(text: str, limit: int) -> str:
+    """:func:`_trim`, with the three characters Slack reads as markup
+    escaped, so no text can become a link or a mention."""
+    return (_trim(text, limit).replace("&", "&amp;")
+            .replace("<", "&lt;").replace(">", "&gt;"))
+
+
+def _took(seconds: float) -> str:
+    minutes = round(seconds / 60)
+    if minutes < 1:
+        return "under a minute"
+    if minutes < 60:
+        return f"{minutes} min"
+    return f"{minutes // 60} h {minutes % 60:02d} min"
+
+
+def newest_entry(text: str) -> str:
+    """The newest entry of a ``progress.md``: its last line that says
+    something, with the lines above it that the same bullet or paragraph
+    starts on (a continued line is indented)."""
+    lines = text.splitlines()
+    while lines and not any(c.isalnum() for c in lines[-1]):
+        lines.pop()
+    entry: list[str] = []
+    while lines:
+        line = lines.pop()
+        entry.insert(0, line.strip())
+        if not line[:1].isspace() or line.lstrip().startswith(("- ", "* ")):
+            break
+    return re.sub(r"^(#+|[-*]) +", "", " ".join(entry).strip())
+
+
+# ---------------------------------------------------------------- state
+
+
+def _notifier(team_dir: Path) -> "SlackNotifier | None":
+    from .slack_bridge.notify import SlackNotifier
+
+    return SlackNotifier.for_log_channel(team_dir)
+
+
+def _post(slack: "SlackNotifier", text: str,
+          thread_ts: str | None = None) -> str | None:
+    """Post *text* to the log channel and return its ``ts``, or None when
+    it did not go out. Never raises: Slack can fail in ways ``notify``
+    does not expect (a reply cut short, one that is not JSON)."""
+    try:
+        return slack.post_text(text, thread_ts=thread_ts, timeout=POST_TIMEOUT_S)
+    except Exception as exc:
+        log.warning("drive feed: a post failed: %r", exc)
+        return None
+
+
+def _state_dir(paths: "JournalPaths") -> Path:
+    return paths.root / STATE_DIR
+
+
+def _read(path: Path) -> dict[str, Any]:
+    """The JSON object in *path*; empty when there is none to read."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(data) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _task_dir(paths: "JournalPaths", task: str) -> Path:
+    """Where *task* is now: a drive can park it or see it archived."""
+    for tray in (paths.active, paths.needs_input):
+        if (tray / task).is_dir():
+            return tray / task
+    return paths.done / task
+
+
+def _status(paths: "JournalPaths", task: str) -> "Status | None":
+    from .journal.models import JournalModelError, read_status
+
+    try:
+        return read_status(_task_dir(paths, task) / "status.json", task)
+    except (OSError, JournalModelError) as exc:
+        log.info("drive feed: cannot read task %s: %s", task, exc)
+        return None
+
+
+def _progress(paths: "JournalPaths", task: str) -> str:
+    """*task*'s ``progress.md``; empty when it cannot be read."""
+    try:
+        return (_task_dir(paths, task) / "progress.md").read_text(
+            encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+# ---------------------------------------------------------------- a drive
+
+
+class Feed:
+    """One running drive's side of the feed, for ``drive-timer run``.
+
+    ``claude``'s standard output goes to :attr:`out`, a temporary file
+    with no name, because its last line carries the session's closing
+    summary; with ``--output-format json`` that line is all there is.
+    :meth:`finish` copies it on to the unit's log. Standard error is left
+    alone.
+    """
+
+    def __init__(self, team_dir: Path, task: str, slack: "SlackNotifier", *,
+                 invocation: str = "", every: float = EVERY_S,
+                 clock: Callable[[], float] = time.time) -> None:
+        from .journal.paths import JournalPaths
+
+        self._paths = JournalPaths(root=team_dir / "journal")
+        self._team, self._task, self._slack = team_dir.name, task, slack
+        self._every, self._clock = every, clock
+        status = _status(self._paths, task)
+        self._title = status.title if status else task
+        self._persona = status.persona if status else None
+        self._seen = _progress(self._paths, task)
+        self._record: dict[str, Any] = {
+            "invocation": invocation, "started": clock(),
+            "title": self._title, "ts": None, "summary": ""}
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="drive-feed",
+                                        daemon=True)
+        self.out = tempfile.TemporaryFile(buffering=0)
+
+    def start(self) -> None:
+        """Begin posting; ``claude`` runs. Call it with the stop signals
+        blocked: the thread inherits that, so they stay the caller's."""
+        self._note()
+        try:
+            self._thread.start()
+        except RuntimeError as exc:  # no more threads to be had
+            log.warning("drive feed: %s", exc)
+
+    def finish(self) -> None:
+        """``claude`` has ended: stop posting, pass its output on to the
+        log, and leave its summary for :func:`unit_ended`."""
+        self._stop.set()
+        self._note(summary=_summary(self._copy_output()))
+        if self._thread.ident is not None:
+            self._thread.join(JOIN_S)
+
+    def _note(self, **found: Any) -> None:
+        """Update the drive's record, here and on disk."""
+        with self._lock:
+            self._record.update(found)
+            try:
+                _write(_state_dir(self._paths) / f"{self._task}.json",
+                       self._record)
+            except OSError as exc:
+                log.warning("drive feed: cannot save the record: %s", exc)
+
+    def _copy_output(self) -> bytes:
+        fd = self.out.fileno()
+        data = os.pread(fd, os.fstat(fd).st_size, 0)
+        left = data
+        try:
+            # Straight to the descriptor: bytes left in sys.stdout's buffer
+            # by a failed write would change this process's exit code.
+            while left:
+                left = left[os.write(1, left):]
+        except OSError as exc:
+            log.warning("drive feed: cannot log the drive's output: %s", exc)
+        return data
+
+    def _run(self) -> None:
+        self._post_start()
+        while not self._stop.wait(self._every):
+            try:
+                self._update()
+            except Exception as exc:
+                log.warning("drive feed: an update failed: %r", exc)
+
+    def _post_start(self) -> None:
+        who = f"{_safe(self._persona, TITLE_MAX)}, " if self._persona else ""
+        ts = _post(self._slack, f"{self._team} drive started: "
+                                f"{_safe(self._title, TITLE_MAX)}\n"
+                                f"{who}`{self._task}`")
+        if ts:
+            self._note(ts=ts)
+
+    def _update(self) -> None:
+        if not self._record["ts"]:
+            self._post_start()  # Slack was down; try again
+        if not self._record["ts"]:
+            return
+        text = _progress(self._paths, self._task)
+        took = _took(self._clock() - self._record["started"])
+        said = (_safe(newest_entry(text), ENTRY_MAX) if text != self._seen
+                else "nothing new in the progress log since the last update.")
+        if _post(self._slack, f"{took}: {said}", self._record["ts"]):
+            self._seen = text
+
+
+def _summary(output: bytes) -> str:
+    """The closing summary in ``claude -p --output-format json``'s output:
+    the ``result`` of the last line that has one."""
+    for line in reversed(output.splitlines()):
+        try:
+            data = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(data, dict) and isinstance(data.get("result"), str):
+            return data["result"].strip()
+    return ""
+
+
+def open_feed(team_dir: Path, task: str | None,
+              env: Mapping[str, str]) -> Feed | None:
+    """The feed of the drive about to start on *task*, or None: *task* is
+    None (not a drive of the timer's), the team has no log channel, or the
+    feed cannot be set up (logged)."""
+    if task is None:
+        return None
+    try:
+        slack = _notifier(team_dir)
+        return slack and Feed(team_dir, task, slack,
+                              invocation=env.get(INVOCATION_ENV, ""))
+    except Exception as exc:
+        log.warning("drive feed: off for %s: %r", task, exc)
+        return None
+
+
+# ---------------------------------------------------------------- endings
+
+
+def unit_ended(team_dir: Path, task: str | None, env: Mapping[str, str],
+               now: float) -> None:
+    """``ExecStopPost``, after a check (*task* None) or the drive of
+    *task*: reply with how the drive ended, and say so when the board has
+    just gone empty. *env* holds what systemd sets there. Never raises."""
+    from .journal.paths import JournalPaths
+
+    try:
+        slack = _notifier(team_dir)
+        if slack is None:
+            return
+        paths = JournalPaths(root=team_dir / "journal")
+        if task is not None:
+            _drive_ended(team_dir, paths, slack, task, env, now)
+        _check_board(team_dir, paths, slack)
+    except Exception as exc:
+        log.warning("drive feed: after %s: %r", task or "the check", exc)
+
+
+def _drive_ended(team_dir: Path, paths: "JournalPaths", slack: "SlackNotifier",
+                 task: str, env: Mapping[str, str], now: float) -> None:
+    path = _state_dir(paths) / f"{task}.json"
+    record = _read(path)
+    if not record or record["invocation"] != env.get(INVOCATION_ENV, ""):
+        # No claude ran (no slot was free, say); a record here is an
+        # earlier drive's, left when the computer went down.
+        return
+    path.unlink(missing_ok=True)
+    text = _ending(_status(paths, task), env, now - record["started"])
+    if record["summary"]:
+        text += "\n" + _safe(record["summary"], SUMMARY_MAX)
+    if not record["ts"]:  # Slack was down: no thread to reply in
+        text = (f"{team_dir.name} drive ended: "
+                f"{_safe(record['title'], TITLE_MAX)}\n{text}")
+    _post(slack, text, record["ts"])
+
+
+#: What a task's state says of the drive that just ended.
+_TASK_IS = {"pending": "not started", "in_progress": "not finished",
+            "blocked": "blocked", "needs_input": "waiting for an answer",
+            "done": "done"}
+
+
+def _ending(status: "Status | None", env: Mapping[str, str],
+            ran: float) -> str:
+    """How a drive ended, in one line: what became of its task, and first
+    why, when the drive was stopped or failed."""
+    from .journal.models import ABORTED_PREFIX, State
+    from .journal.sweep import at_claim_cap
+
+    task, after = "", ""
+    if status:
+        task = _TASK_IS[status.state.value]
+        if task == "done" and status.next_action.startswith(ABORTED_PREFIX):
+            task = "aborted"
+        if status.state is State.IN_PROGRESS and not at_claim_cap(status):
+            after = " A later drive resumes it."
+    why = _trouble(env)
+    if not why:
+        return f"{(task or 'ended').capitalize()} after {_took(ran)}.{after}"
+    return (f"{why} after {_took(ran)}."
+            + (f" The task is {task}.{after}" if task else ""))
+
+
+def _trouble(env: Mapping[str, str]) -> str:
+    """Why systemd says the drive ended, unless it ended by itself."""
+    kind, code = env.get("SERVICE_RESULT", ""), env.get("EXIT_CODE", "")
+    status = env.get("EXIT_STATUS", "")
+    if kind == "success":  # `systemctl stop` counts as success
+        return "Stopped" if code == "killed" else ""
+    return {"timeout": "Stopped at the time limit",
+            "oom-kill": "Failed (out of memory)",
+            "exit-code": f"Failed (exit {status})",
+            "signal": f"Failed (signal {status})"}.get(kind, f"Failed ({kind})")
+
+
+def _check_board(team_dir: Path, paths: "JournalPaths",
+                 slack: "SlackNotifier") -> None:
+    """Say so, once, when the board has gone empty: it had work when the
+    feed last looked, and now no drive could start on anything and none
+    runs. A line Slack did not take is tried again at the next check."""
+    from .journal.lock import feed_lock
+    from .journal.sweep import sweep
+
+    path = _state_dir(paths) / BOARD_FILE
+    with feed_lock(paths):
+        board = sweep(paths, read_only=True)
+        if board.malformed:
+            return  # nothing can tell what those hold
+        work = bool(board.pending or board.in_progress_idle
+                    or board.in_progress_busy or board.in_progress_crashed
+                    or _drive_runs(team_dir))
+        if work == bool(_read(path).get("work")):
+            return
+        if not work:
+            left = [f"{len(tasks)} {what}" for tasks, what in (
+                (board.blocked, "blocked"),
+                (board.needs_input, "waiting for an answer"),
+                (board.waiting, "waiting for another task"),
+                (board.at_cap, "out of tries")) if tasks]
+            if _post(slack, f"{team_dir.name}'s board is empty" + (
+                    f", except {', '.join(left)}." if left else ".")) is None:
+                return
+        _write(path, {"work": work})
+
+
+def _drive_runs(team_dir: Path) -> bool:
+    """Whether a drive of the team still runs: one whose task is done may
+    have its last words to say, before the board is called empty."""
+    from . import drive_slots
+
+    try:
+        return any(h.team == str(team_dir) for h in drive_slots.peek().held)
+    except drive_slots.SlotError:
+        return False
+
+
+# ---------------------------------------------------------------- status
+
+
+def status_text(team_dir: Path) -> str:
+    """Whether the team's feed is on, for ``drive-timer status``."""
+    try:
+        slack = _notifier(team_dir)
+    except (OSError, ValueError) as exc:
+        return f"off: the team's .env cannot be read: {exc}"
+    if slack is None:
+        return ("off: configs/.env sets no SLACK_NOTIFY_CHANNEL (or no "
+                "SLACK_BOT_TOKEN)")
+    return "on, in the Slack channel SLACK_NOTIFY_CHANNEL names"

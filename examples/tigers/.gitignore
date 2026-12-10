@@ -13,6 +13,8 @@ configs/.env
 /journal/.locks/
 # The board watch's record of reported tasks and its per-session locks.
 /journal/.board-watch/
+# The drive feed's record of the running drives' Slack threads.
+/journal/.drive-feed/
 # This machine's Claude Code settings: init writes the absolute path of the
 # default persona's notebook there (autoMemoryDirectory), and Claude Code
 # saves permission answers there. The notebooks themselves

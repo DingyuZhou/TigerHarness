@@ -98,7 +98,8 @@ def test_run_holds_a_slot_while_claude_runs(tmp_path: Path) -> None:
     assert code == 0
     [(argv, kw)] = calls
     assert argv == ["/bin/claude", "-p", "x"]
-    assert kw["close_fds"] is True and set(kw) == {"close_fds", "preexec_fn"}
+    assert kw["close_fds"] is True and kw["stdout"] is None
+    assert set(kw) == {"close_fds", "preexec_fn", "stdout"}
     [holder] = seen[0].held
     assert (holder.team, holder.unit, holder.pid) == (str(team.resolve()),
                                                        SERVICE, os.getpid())

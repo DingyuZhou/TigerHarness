@@ -44,7 +44,9 @@ failed (the log line says why), **2** no token or no user id was found.
 
 From Python, `SlackNotifier.try_load()` returns a notifier (or `None` when
 creds are incomplete) with `dm_text`, `post_text` (returns the message
-`ts`) and `dm_file`.
+`ts`) and `dm_file`. `SlackNotifier.for_log_channel(<team-root>)` returns
+one that posts to the team's `SLACK_NOTIFY_CHANNEL` instead, or `None`
+when that is not set.
 
 ## Configure
 
@@ -61,6 +63,7 @@ it to the workspace and copy the Bot User OAuth Token (`xoxb-`).
 | `SLACK_ALLOWED_USER_IDS` | comma-separated Slack user ids; the first is the DM target |
 | `SLACK_CEO_USER_ID` | optional; overrides the DM target, the lane file below included |
 | `ALLOWED_SLACK_USER_IDS` | legacy spelling, read after `SLACK_ALLOWED_USER_IDS` |
+| `SLACK_NOTIFY_CHANNEL` | optional; the id of the channel where the drive timer posts its [status feed](drive-timer.md#the-status-feed). Invite the bot to it. `notify text` and `file` ignore it |
 | `SSL_CERT_FILE` | optional CA bundle for hosts that need one |
 
 **Where the file comes from.** Notify parses the first file that exists
