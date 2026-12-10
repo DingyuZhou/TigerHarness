@@ -1,6 +1,6 @@
 # Publishes to PyPI when a version tag is pushed (e.g. `git push origin v0.7.0`).
-# Push that one tag, never `git push --tags`: each old `v*` tag that only
-# your computer has would start a release of its own.
+# Push that one tag, never `git push --tags`: old `v*` tags that only your
+# computer has can start releases of their own.
 # Uses OIDC Trusted Publishing — no API token stored as a secret. The publisher
 # must be registered once on https://pypi.org/manage/project/tigerharness/settings/publishing/
 # with: owner=DingyuZhou, repo=TigerHarness, workflow=release.yml.
