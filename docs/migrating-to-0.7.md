@@ -222,7 +222,8 @@ prints a note for everything it would not do itself. What to do with each:
 | a retired skill was left in place | you edited it; delete it once you no longer need it |
 | `AGENTS.md` still has a passage, reworded | edit it by hand (step 6) |
 | `journal/OPERATING.md` was edited | delete it and refresh again to take 0.7's, then re-apply any edit you still want |
-| `.claude/settings.json` does not run the guard (it prints the entry) | add that entry under `hooks.PreToolUse`; until you do, the hard limits do not apply. `init` never edits `settings.json` |
+| `.claude/settings.json` does not run the guard (it prints the entry) | add that entry under `hooks.PreToolUse`; until you do, the hard limits do not apply. The board watch's entry is the only one `init` adds to `settings.json` itself |
+| `.claude/settings.json` could not be merged (it prints the board watch's entry) | the file is a symlink, not a JSON object, or has an odd `hooks` shape: add that entry under `hooks.SessionStart` by hand, or leave it out and sessions do not wake when a task finishes |
 | a persona name is not one word, or has no prompt to start from | write its agent file by hand, or rename it in the roster |
 | another file in `.claude/agents/` already looks like a persona's (its file name or `name:` contains the persona's name or a roster alias), so no `<Name>.md` was written | rename that file to `.claude/agents/<Name>.md` and add `memory: project` to its front matter, or merge the two by hand. The match is loose: a file that only happens to contain the name (`listed.md` for a persona `Li`) also counts, so check the file it names |
 | `.claude/agents/` holds files that match no roster persona | nothing; they stay as they are |
@@ -518,6 +519,12 @@ that are not ready.
   before every Bash and file-edit call in the team folder: it denies
   force-pushes, pushes to `main`, blanket adds, `--amend`, `--no-verify`
   and `sudo`, and asks before edits outside the write zones.
+- A board watch, `.claude/hooks/board-watch.py`, started by Claude Code
+  with every session in the team folder (terminal, VS Code or phone):
+  when a task on the board finishes, the session wakes and does the
+  final check. A finish while no session was open is reported by the
+  next one. `init --refresh` adds it to an existing team's
+  `.claude/settings.json`.
 - Native personas: each persona is an agent file,
   `.claude/agents/<Name>.md`, with a notebook in
   `.claude/agent-memory/<Name>/` (Claude Code's agent memory); the

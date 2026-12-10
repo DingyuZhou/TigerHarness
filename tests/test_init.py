@@ -12,6 +12,7 @@ from unittest.mock import patch
 import pytest
 
 from tigerharness.init import (
+    BOARD_WATCH_HOOK_ENTRY,
     HARD_LIMITS_HOOK_ENTRY,
     _GITIGNORE,
     _GITIGNORE_APPEND_HEADER,
@@ -368,7 +369,8 @@ class TestScaffoldClaudeDir:
         assert settings in created
         text = settings.read_text()
         assert json.loads(text) == {
-            "hooks": {"PreToolUse": [HARD_LIMITS_HOOK_ENTRY]}}
+            "hooks": {"PreToolUse": [HARD_LIMITS_HOOK_ENTRY],
+                      "SessionStart": [BOARD_WATCH_HOOK_ENTRY]}}
         # Nothing machine-specific (T6 portability): the same checked-in
         # settings file must work on every machine.
         assert "myteam" not in text
@@ -551,7 +553,7 @@ class TestScaffoldClaudeDir:
 
     def test_no_bundled_skills_dir_is_fine(self, tmp_path: Path):
         """When _bundled_skills doesn't exist, only settings.json and the
-        hard-limits guard are created."""
+        two hooks are created."""
         team = tmp_path / "myteam"
         team.mkdir()
         import tigerharness.init as init_mod
@@ -566,6 +568,7 @@ class TestScaffoldClaudeDir:
             assert created == [
                 team / ".claude" / "settings.json",
                 team / ".claude" / "hooks" / "hard-limits.py",
+                team / ".claude" / "hooks" / "board-watch.py",
             ]
         finally:
             backup.rename(real_skills)
@@ -3366,6 +3369,7 @@ class TestRefreshMemoryLeftovers:
             self._SWEEP_HOOK,
             {"hooks": [{"type": "command",
                         "command": "tigerharness journal sweep"}]},
+            BOARD_WATCH_HOOK_ENTRY,
         ]
         # Keys, not values (D-4): NOTES_DIR names tiger-memory only in its
         # value, so it is the team's business.

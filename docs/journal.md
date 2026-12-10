@@ -245,6 +245,64 @@ The driver is **skill-only by design**: there is no
 `drive-journal` skill, either one you start or the
 [drive timer](drive-timer.md)'s `claude -p`.
 
+## Board watch: a session follows up when a task finishes
+
+Every Claude Code session you open in a team folder watches the team's
+board: in the terminal, in VS Code, or on the phone through
+[Remote Control](remote-control.md). When a task finishes while the
+session is open, the session wakes, even an idle one, and does the final
+check: does the result fit the ask and the wider plan, and is anything
+else needed? A task that finished while no session was open is reported
+by the next session you open. Each finish is reported once, to one
+session.
+
+- `init` installs `.claude/hooks/board-watch.py` (standard library only,
+  run with the system `python3`) and registers it in
+  `.claude/settings.json` as a `SessionStart` hook with `asyncRewake`.
+  Claude Code runs it in the background. It reads the board's
+  `status.json` files every 30 seconds, so it costs no tokens while it
+  waits.
+- When a task is done, blocked or needs input, it prints a board update
+  and exits with code 2, and Claude Code wakes the session with that
+  update. Claude Code shows it as hook feedback; the update starts by
+  saying it is not an error. It ends with the command that starts the
+  watch again, which the session runs as a background command.
+- `journal/.board-watch/reported.json` (gitignored) records what was
+  reported. It is written under a lock, and only after the update is
+  printed: two open sessions never report the same finish, and an update
+  that could not be printed is reported again later. The first watch on a
+  board records what is already finished and reports only what finishes
+  after it. A task closed with `journal abort` is not reported: a person
+  closed it.
+- One watch runs per session; a second one for the same session (after
+  `/compact`, say) exits at once. A watch ends when its session ends, so a
+  session that crashed leaves no watch behind to take the next report.
+- A team with no `journal/` yet is watched from its first `journal new`;
+  the watch never creates the folder, and it never changes a task.
+- If it cannot read the board ten times in a row (about five minutes; a
+  full disk, say), it stops and wakes the session to say so.
+- It does not run where nobody is: `claude -p` sessions (drive-timer
+  drives, `tigerharness ask`), a session with `TIGERHARNESS_DRIVE_UNIT`
+  set, or outside a team folder.
+- Claude Code ends an `asyncRewake` hook at its `timeout`, 86400 seconds
+  in the entry. A watch with nothing to report ends ten minutes before
+  that and asks the session to start a fresh one.
+- It is a Claude Code hook: other agents' sessions do not run it.
+
+An existing team gets the watch from `init --refresh`: it installs the
+file and adds the entry to `.claude/settings.json`, keeping the rest of
+that file. When it cannot merge that file (a symlink, not a JSON object,
+or an odd `"hooks"` shape), it leaves the file alone and prints the
+entry to add under `"hooks"` -> `"SessionStart"`.
+
+To turn the watch off for the team, add
+`"TIGERHARNESS_BOARD_WATCH": "0"` to the `"env"` block of
+`.claude/settings.json` (or of `.claude/settings.local.json`, for your
+machine only). Claude Code passes that block to hooks, so the watch sees
+it, and a refresh then does not add the entry back. To skip it for one
+session, start Claude Code with `TIGERHARNESS_BOARD_WATCH=0` in its
+environment.
+
 ## The worklog
 
 Each task keeps a record of who did what in `worklog/`, one markdown

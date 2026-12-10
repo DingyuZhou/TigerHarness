@@ -81,9 +81,10 @@ when the vendor's CLI is not on `PATH`.
 ├── CLAUDE.md                  # imports AGENTS.md for Claude Code
 ├── .gitignore                 # secrets and machine-local state
 ├── .claude/
-│   ├── settings.json          # the hard-limits hook
+│   ├── settings.json          # the hard-limits and board-watch hooks
 │   ├── settings.local.json    # autoMemoryDirectory (machine-local, gitignored)
 │   ├── hooks/hard-limits.py   # the hard-limits guard
+│   ├── hooks/board-watch.py   # the board watch
 │   ├── agents/<Name>.md       # the persona: its agent file
 │   ├── agent-memory/<Name>/   # its notebook (appears with the first note)
 │   └── skills/                # drive-journal, journal-new, slack-notify, tigerharness-basics
@@ -124,6 +125,13 @@ when the vendor's CLI is not on `PATH`.
   folders). With nobody there to answer, as in a timer drive, asking means
   no. It runs on the system `python3` and lets a call through when it
   cannot run, so a broken guard never locks a session.
+- **The board watch** starts with every session you open in the team
+  folder, in the terminal, VS Code or on the phone. When a task on the
+  board finishes (done, blocked or needing your answer), the session
+  wakes and does the final check; a task that finished while no session
+  was open is reported by the next one. It costs no tokens while it
+  waits and skips timer drives. See
+  [journal.md](journal.md#board-watch-a-session-follows-up-when-a-task-finishes).
 
 `init` never overwrites a file; into an existing `settings.local.json` it
 merges the one key. It does not create `journal/` (the first `journal new`
@@ -318,9 +326,12 @@ It brings shipped files current and keeps your edits:
   ones listed; a retired skill deleted only while unedited;
 - `.gitignore`: missing lines appended, nothing removed;
 - `journal/OPERATING.md`, changed `AGENTS.md` passages, the hard-limits
-  guard: replaced only while they read exactly as shipped, else named;
-  the `.agents/skills` link recreated. If `settings.json` does not
-  register the guard, a note prints the entry (it never edits that file);
+  guard, the board watch: replaced only while they read exactly as
+  shipped, else named; the `.agents/skills` link recreated. The board
+  watch's entry is added to `settings.json`, the rest of the file kept,
+  unless the team turned the watch off. If `settings.json` does not
+  register the guard, a note prints the entry to add (a refresh never
+  adds the guard's);
 - an agent file for each roster persona with only an old
   `personas/<Name>/prompt.md` (none when another file in
   `.claude/agents/` already looks like that persona's; see
@@ -350,7 +361,7 @@ From the team folder; each can fail.
 | 3 | Project set | `grep -n '^project:' configs/repos.yaml` | an uncommented path |
 | 4 | Vendor CLI there | `command -v claude` (and `codex` for `chatgpt` personas) | a path |
 | 5 | Notebook loads | `cat .claude/settings.local.json` | `autoMemoryDirectory` naming the default persona's notebook |
-| 6 | Guard registered | `grep -c hard-limits .claude/settings.json` | `1` |
+| 6 | Hooks registered | `grep -c -e hard-limits -e board-watch .claude/settings.json` | `2` |
 | 7 | Notify sends | `uv run tigerharness notify text "alive"; echo $?` | the DM arrives, `0` |
 | 8 | Phone reaches it | `systemctl --user status claude-rc-<team>` | `active (running)` |
 | 9 | Timer drives it | `uv run tigerharness drive-timer status --team-dir .` | `timer:` `active` with a `next` time |
