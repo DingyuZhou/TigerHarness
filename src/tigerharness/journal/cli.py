@@ -1832,7 +1832,7 @@ def _abort_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         return 1
     log.info("aborted %s -> %s", status.id, new_path)
     print(f"Stopped for good (aborted): {status.id}. No drive works on it "
-          f"again; what it made so far is in {new_path}")
+          f"again. Its brief and log are in {new_path}")
     for waiting in deps.dependents(paths, status.id):
         print(f"warning: {waiting.id} waits for {status.id}, so it will never "
               f"start now. `tigerharness journal after {waiting.id} --clear` "

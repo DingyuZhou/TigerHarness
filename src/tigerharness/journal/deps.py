@@ -13,7 +13,8 @@ A named task is in one of these states (:func:`dep_state`):
 - ``aborted`` -- closed by ``journal abort`` without finishing. Its work
   never happened, so a task waiting on it never starts; ``journal abort``
   names those tasks, and ``journal after <id> --clear`` lifts the wait;
-- ``pending``, ``in_progress``, ``blocked``, ``needs_input`` -- not yet;
+- ``pending``, ``in_progress``, ``paused``, ``blocked``, ``needs_input``
+  -- not yet;
 - ``missing`` -- no such task in this journal (a task folder deleted by
   hand); the waiting task never starts;
 - ``unreadable`` -- its ``status.json`` cannot be read.

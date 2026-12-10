@@ -42,7 +42,8 @@ Exit codes, chosen with the unit's gate wrapper in mind
     (or cannot be checked), so nothing takes it over; a long-lived process
     (the VS Code extension's ``claude`` lives for days) that dropped the
     task without releasing it would otherwise stall the queue in silence.
-    The Operator runs ``journal release`` once they know it is abandoned.
+    The Operator runs ``journal release --force`` once they know it is
+    abandoned.
 
 "Would claim" mirrors the ``drive-journal`` skill (step 2) exactly, which is
 :meth:`SweepResult.actionable` with the team's setting
