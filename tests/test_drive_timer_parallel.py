@@ -444,3 +444,16 @@ def test_a_check_with_broken_slots_says_why(team: Path) -> None:
     notes = Notes()
     dt.report(team, env=_failed(EXIT_STATUS="254"), now=1000.0, notifier=notes)
     assert "the drive slots cannot be used" in notes.sent[0]
+
+
+def test_a_gate_failed_on_a_broken_setting_says_so(team: Path) -> None:
+    # Not `gate:unknown` ("the same check passes when run here"): the
+    # check fails here too, and the note names the file.
+    (_journal(team).root / "board.json").write_text("{")
+    notes = Notes()
+    res = dt.report(team, env={"SERVICE_RESULT": "exit-code",
+                               dt.INSIDE_ENV: SERVICE},
+                    now=1000.0, notifier=notes)
+    assert "(gate:board)" in res.messages[0]
+    assert "board.json is not JSON" in notes.sent[0]
+    assert "passes when run here" not in notes.sent[0]

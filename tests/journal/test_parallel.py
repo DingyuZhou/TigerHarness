@@ -447,6 +447,32 @@ class TestAfterCommand:
         assert "no journal" in capsys.readouterr().err
 
 
+class TestClaimDropsAfter:
+    """A claim ends the wait: only pending tasks keep `after`, so a
+    rollback needs to clear it on pending tasks alone (all in active/)."""
+
+    def test_claim_starts_the_task_without_its_list(self, jdir, caplog):
+        paths = JournalPaths(root=jdir)
+        _task(paths, "a", state=State.DONE, tray="done")
+        _task(paths, "w", after=["a"])
+        with caplog.at_level("INFO", logger="tigerharness.journal.cli"):
+            assert _j(jdir, "claim", "w") == 0
+        data = json.loads(paths.status_json("w").read_text())
+        assert data["state"] == "in_progress"
+        assert "after" not in data
+        assert "claim: w no longer waits for a" in caplog.text
+
+    def test_claim_at_the_cap_blocks_without_its_list(self, jdir):
+        paths = JournalPaths(root=jdir)
+        s = _task(paths, "w", after=["a"])
+        s.sessions = s.max_sessions
+        paths.status_json("w").write_text(s.to_json())
+        assert _j(jdir, "claim", "w") == 1
+        data = json.loads(paths.status_json("w").read_text())
+        assert data["state"] == "blocked"
+        assert "after" not in data
+
+
 class TestParallelCommand:
     def test_show_and_set(self, jdir, capsys):
         assert _j(jdir, "parallel") == 0

@@ -978,6 +978,15 @@ def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
             return 1
         claim_reason = "resume" if klass == "idle" else "rescue"
 
+    # Whatever this claim writes, the task is no longer pending, and what it
+    # waited for no longer applies. Dropping the list keeps `after` on
+    # pending tasks only, all in active/, where `journal after --clear`
+    # reaches them before a rollback (an older tigerharness rejects the key).
+    if status.after:
+        log.info("claim: %s no longer waits for %s", status.id,
+                 ", ".join(status.after))
+        status.after = []
+
     # Attempt cap: each claim is one drive at the task, so a task that has
     # been claimed max_sessions times without finishing is not working out
     # and needs a person. Block it (so it stops surfacing as actionable)
@@ -1485,11 +1494,12 @@ def _after_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
 
     With no ids and no ``--clear``, print them with their states. Setting
     replaces the list; ``--clear`` empties it. Only a pending task's list
-    is set (a started task no longer waits), and each id is checked
+    is set (a started task no longer waits; its claim dropped the list),
+    and each id is checked
     (:func:`tigerharness.journal.deps.check_new_after`). ``--clear`` works
-    on any task in ``active/``: a started task's list only records what it
-    waited for, and an older tigerharness cannot read a task that has one
-    (see "Rolling back" in docs/drive-timer.md)."""
+    on any task in ``active/``, so a list nothing should hold any more can
+    still be cleared before a rollback: an older tigerharness cannot read
+    a task that has one (see "Rolling back" in docs/drive-timer.md)."""
     status = _load_task(paths, args.task_id)
     if status is None:
         return 1

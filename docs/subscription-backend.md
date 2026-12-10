@@ -173,6 +173,7 @@ it from the package, below), so this only keeps its edit history.
 | `session_ref` | string \| null | `journal claim` / `release` | **Attach token.** Set while a session drives the task; `null` when detached. See [journal-instant-resume.md](journal-instant-resume.md). |
 | `owner` | object, absent when none | `journal claim` / `release` | The claiming session's process: `pid`, `starttime` (field 22 of `/proc/<pid>/stat`), `boot_id`, `pidns` and `uid`, plus `session_id` (`$CLAUDE_CODE_SESSION_ID`) when there is one. An attached task is **busy** while that process runs (or while it cannot be checked) and **crashed** once it is gone; an attached task with no `owner` (claimed by 0.6.x) is crashed. Cleared, and left out of the file, with `session_ref`, so a released task still loads in 0.6.2. |
 | `journal_root` | string, absent on old tasks | scaffolder | The journal the task was scheduled into; the sweep flags a task sitting anywhere else as misplaced ([journal.md](journal.md#configuration)). |
+| `after` | list of task ids, absent when empty | `journal new --after` / `journal after` | The tasks a pending task waits for: it is **waiting**, never picked, until every one is done and was not aborted ([drive-timer.md](drive-timer.md#several-tasks-at-once)). A claim drops it. Left out of the file when empty, so a task without one still loads in 0.7.0 and 0.6.2, which reject the key. |
 
 Older journals may also hold `compile_pending`, `compile_phase`,
 `playbook_name`, `schedule_def`, `schedule_due` and `early_exit`. They are
@@ -194,7 +195,7 @@ once and a crashed one be rescued as soon as its process is gone.
 | From | To | Who | Trigger | Side effects |
 |---|---|---|---|---|
 | (none) | `pending` | scaffolder | `tigerharness journal new --prd ...` | full status.json written |
-| `pending` | `in_progress` | driver | the drive picks this task | `journal claim`: `sessions += 1`, `session_ref` and `owner` set |
+| `pending` | `in_progress` | driver | the drive picks this task | `journal claim`: `sessions += 1`, `session_ref` and `owner` set, `after` dropped |
 | `in_progress` (crashed) | `in_progress` | driver | **rescue**: the claiming process is gone and the drive picks the task | `journal claim` re-sets `session_ref` and `owner`, `sessions += 1`; the driver reads the tail of `progress.md` to see where the last session stopped |
 | `in_progress` | `in_progress` | driver | clean stop with work left (`journal release`) | `session_ref` and `owner` cleared (idle), `next_action` rewritten; `sessions` unchanged |
 | `in_progress` | `done` | driver | acceptance criteria met | `next_action` cleared; the next sweep archives it |
@@ -265,9 +266,10 @@ covers:
   `owner`; [journal-instant-resume.md](journal-instant-resume.md)),
   `blocked`, `needs_input`, `done`; the `max_sessions` cap; retired
   `kind=workflow` tasks.
-- **A drive**, six steps, one task: sweep; pick (idle or crashed first,
-  else stop if any task is busy, else the oldest pending, the order
-  `journal due` mirrors); claim with `--driver`; read and adopt the
+- **A drive**, six steps, one task: sweep; pick (the task its prompt
+  names, when the drive timer started it; else idle or crashed first,
+  else stop if the busy tasks fill the team's setting, else the oldest
+  pending task that is not waiting, the order `journal due` mirrors); claim with `--driver`; read and adopt the
   task's persona; work until done, blocked or an Operator question (a
   compaction is not a stop); release, notify, end.
 - **Commands that change a task**: `release` (with the done-note gate),
@@ -344,6 +346,8 @@ task work. It calls no model. It:
     the next drive at once;
 - lists **retired** tasks (an older journal's unfinished `kind=workflow`
   tasks) apart: never actionable, never busy;
+- lists **waiting** tasks apart: pending tasks whose `after` names a task
+  that is not done yet;
 - summarizes: e.g. *"2 pending, 1 resumable, 1 busy, 1 crashed, 1
   blocked"*;
 - stops the drive right there when every `in_progress` task is busy and

@@ -1426,7 +1426,9 @@ def _gate_failure(team_dir: Path, unit: str,
     would not run on the subscription, or a drive's claim refused for that
     within the day (``gate:billing``), pending work
     stalled behind a busy task unwritten for six hours (``gate:stale``), a
-    drive limit file or drive slots that cannot be used (``gate:slots``).
+    drive limit file or drive slots that cannot be used (``gate:slots``),
+    a board setting (``journal/board.json``) that cannot be used
+    (``gate:board``).
     With none of these, :func:`_unexplained_gate` looks at the gate's own
     tigerharness (``gate:binary`` or ``gate:unknown``). Each class has its
     own key, so one failure cannot hide another for a day, and the note
@@ -1453,7 +1455,8 @@ def _gate_failure(team_dir: Path, unit: str,
     for key, found in (("gate:malformed", due.malformed),
                        ("gate:billing", billing or due.refused),
                        ("gate:stale", due.stale),
-                       ("gate:slots", due.slot_error)):
+                       ("gate:slots", due.slot_error),
+                       ("gate:board", due.board_error)):
         if found:
             return key, why
     return _unexplained_gate(team_dir, unit, probe or _probe)

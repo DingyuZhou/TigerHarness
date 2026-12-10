@@ -177,7 +177,7 @@ _PRIOR_OPERATING_HASHES = {
 # value into _PRIOR_OPERATING_HASHES and roll it. It also gives every future
 # prior a provenance the suite itself pinned while that template was live.
 _CURRENT_OPERATING_HASH = (
-    "91c755a6b84b625e7209646259c62649330b89ac2b1e68bcda5a63eab893467a"
+    "0ca6812c9360bd3cfb4bd15780dc56bd211061572030219f0da24bb93d397c50"
 )
 
 

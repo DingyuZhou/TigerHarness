@@ -5,7 +5,7 @@ one of them is **done and was not aborted**: when the board works several
 tasks at once (:mod:`tigerharness.journal.board`), creation order alone
 no longer keeps a later task from starting beside the one it builds on.
 ``journal new --after <id>`` sets it; ``journal after`` changes it on a
-pending task. Once a task has started, its ``after`` no longer matters.
+pending task. A claim drops it: once a task has started, the wait is over.
 
 A named task is in one of these states (:func:`dep_state`):
 
