@@ -150,8 +150,8 @@ asking for the `drive-journal` skill.
   parked task back to `active/` as idle.
 - `tigerharness journal abort <task-id> --reason "<why>"` closes a task
   without finishing it. It refuses while a live session holds the task.
-  It names the tasks waiting for it: they cannot start until
-  `tigerharness journal after <task-id> --clear` lifts the wait.
+  It names each task waiting for it; run `tigerharness journal after
+  <that-id> --clear` to let one start.
 
 ## Review
 

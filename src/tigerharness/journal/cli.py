@@ -978,6 +978,18 @@ def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
             return 1
         claim_reason = "resume" if klass == "idle" else "rescue"
 
+    # A task waiting for others does not start, whoever claims it: the
+    # sweep never offers it, and a drive started for it (the wait was set
+    # after the drive timer picked it) stops here.
+    waits = deps.unmet(paths, status) if status.state is State.PENDING else []
+    if waits:
+        named = ", ".join(f"{dep} ({state})" for dep, state in waits)
+        log.warning("claim refused: %s waits for %s", status.id, named)
+        print(f"error: task {status.id} waits for {named}; it starts once "
+              f"they are done. `tigerharness journal after {status.id} "
+              f"--clear` lifts the wait.", file=sys.stderr)
+        return 1
+
     # Whatever this claim writes, the task is no longer pending, and what it
     # waited for no longer applies. Dropping the list keeps `after` on
     # pending tasks only, all in active/, where `journal after --clear`

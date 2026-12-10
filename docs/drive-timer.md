@@ -581,9 +581,14 @@ To go back to tigerharness 0.6.2 and its autodrive:
    `owner` key that 0.6.2 rejects, so a task that is still claimed does not
    load there, and 0.6.2's sweep reports it as malformed. Released,
    blocked, answered and aborted tasks carry no `owner` key.
-   **Clear every wait** the same way: `tigerharness journal sweep` lists
-   the waiting tasks, and `tigerharness journal after <id> --clear`
-   empties each list. 0.6.2 rejects the `after` key too.
+   **Clear every wait** too. In the team root,
+
+       grep -l '"after":' journal/active/*/status.json
+
+   lists the tasks that have an `after` list: waiting ones, and ready
+   ones not started yet (only a claim drops the list).
+   `tigerharness journal after <id> --clear` empties each. 0.6.2 rejects
+   the `after` key too.
 3. Put 0.6.2 back and restore the team files, as
    [migrating-to-0.7.md](migrating-to-0.7.md#rolling-back) lays out (a
    PyPI install pins `tigerharness[all]==0.6.2`; an editable one checks
@@ -597,9 +602,10 @@ this version leaves behind are harmless to 0.6.2, which never reads them.
 To go back to a 0.7 release from before the drive limit and parallel
 drives, run `drive-timer remove` with this version first: it stops every
 drive and deletes the drive template too, which an older version would
-leave behind. Clear every wait as above, since an older version reports a
-task with an `after` list as malformed, and its gate then stops every
-drive. Then `install` with the older one. Its units run `claude` directly.
+leave behind. Clear every wait as above (the `grep`, then `journal after
+<id> --clear`), since an older version reports a task with an `after`
+list as malformed, and its gate then stops every drive. Then `install`
+with the older one. Its units run `claude` directly.
 An older `install` over these units refuses them as edited by hand, and
 with `--force` takes `/bin/sh`, the first word of their `ExecStart`, for
 `claude`. The limit file, the slot folder and `journal/board.json` are

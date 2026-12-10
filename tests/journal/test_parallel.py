@@ -462,8 +462,20 @@ class TestClaimDropsAfter:
         assert "after" not in data
         assert "claim: w no longer waits for a" in caplog.text
 
+    def test_claim_refuses_a_task_still_waiting(self, jdir, capsys):
+        paths = JournalPaths(root=jdir)
+        _task(paths, "a")
+        _task(paths, "w", after=["a"])
+        before = paths.status_json("w").read_bytes()
+        assert _j(jdir, "claim", "w") == 1
+        err = capsys.readouterr().err
+        assert "task w waits for a (pending); it starts once they are done" in err
+        assert "`tigerharness journal after w --clear` lifts the wait" in err
+        assert paths.status_json("w").read_bytes() == before
+
     def test_claim_at_the_cap_blocks_without_its_list(self, jdir):
         paths = JournalPaths(root=jdir)
+        _task(paths, "a", state=State.DONE, tray="done")
         s = _task(paths, "w", after=["a"])
         s.sessions = s.max_sessions
         paths.status_json("w").write_text(s.to_json())
