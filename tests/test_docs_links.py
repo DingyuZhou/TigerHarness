@@ -110,6 +110,23 @@ def test_readme_links_work_on_pypi():
     assert relative == [], "PyPI shows the README: use full https:// links"
 
 
+def test_release_notes_can_be_pasted_into_a_github_release():
+    """There a relative link goes nowhere, and a line end inside a
+    paragraph shows as a line break."""
+    page = (_REPO_ROOT / "docs" / "migrating-to-0.7.md").read_text(
+        encoding="utf-8")
+    _, found, notes = page.partition("\n## Release notes")
+    assert found and _links(notes)
+    assert [x for x in _links(notes) if not x.startswith("https://")] == []
+    lines = notes.splitlines()
+    wrapped = [
+        line for before, line in zip(lines, lines[1:])
+        if before.strip() and line.strip()
+        and not re.match(r"\||- |\d+\. ", line)
+    ]
+    assert wrapped == [], "keep each paragraph and list item on one line"
+
+
 def test_the_guard_sees_a_broken_link(tmp_path):
     (tmp_path / "there.md").write_text("# A `b` & c!\n## Twice\n## Twice\n")
     page = tmp_path / "page.md"

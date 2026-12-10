@@ -216,7 +216,6 @@ result = await run_with_retry(backend, cfg, prompt, session=session,
 
 ## See also
 
-- `src/tigerharness/agent_sdk/README.md` and
-  `agent_sdk/docs/agent_sdk_comparison.md` — design rationale and the
-  cross-backend feature comparison.
+- `src/tigerharness/agent_sdk/README.md` — quick start and the limits of
+  each backend.
 - [`ask.md`](ask.md) — the consumer of this SDK.

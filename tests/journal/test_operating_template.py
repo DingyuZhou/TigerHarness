@@ -563,6 +563,8 @@ _NAMED_AS_GONE = frozenset({
     ("drive-timer.md", "tigerharness autodrive start"),
     # journal.md: "there is no `tigerharness journal drive` CLI".
     ("journal.md", "tigerharness journal drive"),
+    # The release notes: "With 0.6 still installed: stop autodrive".
+    ("migrating-to-0.7.md", "tigerharness autodrive stop"),
     # notify.md: the sidecar "only the retired `journal materialize` wrote".
     ("notify.md", "tigerharness journal materialize"),
 })
