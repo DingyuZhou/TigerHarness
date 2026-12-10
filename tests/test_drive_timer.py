@@ -268,7 +268,9 @@ def test_render_service_contents(tmp_path: Path) -> None:
     assert lines.index("StartLimitIntervalSec=0") < lines.index("[Service]")
     assert f"WorkingDirectory={team}" in lines
     assert 'Environment="PATH=/c:/usr/bin:/v/bin"' in lines
-    assert "Nice=10" in lines and "TimeoutStartSec=5min" in lines
+    # A drive's cap, not a check's: an upgrade's daemon-reload applies it
+    # to a drive still running in this unit from before parallel drives.
+    assert "Nice=10" in lines and "TimeoutStartSec=4h" in lines
     assert ("ExecCondition=/bin/sh -c '\"$$1\" journal --journal-dir \"$$2\" "
             "due; c=$$?; [ \"$$c\" -eq 0 ] && exit 0; [ \"$$c\" -eq 10 ] && "
             "exit 1; exit 255' drive-gate /v/bin/tigerharness "

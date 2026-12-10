@@ -3,7 +3,9 @@
 ``journal.deps``), and the rules the sweep and the gate apply with them."""
 from __future__ import annotations
 
+import importlib
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -598,3 +600,23 @@ class TestAbortWarns:
         _task(JournalPaths(root=jdir), "d")
         assert _j(jdir, "abort", "d") == 0
         assert capsys.readouterr().err == ""
+
+
+def test_a_task_that_leaves_while_being_read_is_not_malformed(tmp_path, monkeypatch):
+    # A drive parks or archives a task between the sweep's listing and its
+    # read; with checks running beside drives, that must not fail the gate.
+    paths = _paths(tmp_path)
+    _task(paths, "a")
+    _task(paths, "b")
+    sweep_mod = importlib.import_module("tigerharness.journal.sweep")
+    real = sweep_mod.read_status
+
+    def moving(path, tid):
+        if tid == "a":
+            shutil.rmtree(path.parent)
+        return real(path, tid)
+
+    monkeypatch.setattr(sweep_mod, "read_status", moving)
+    result = sweep(paths, read_only=True)
+    assert result.malformed == []
+    assert [s.id for s in result.pending] == ["b"]

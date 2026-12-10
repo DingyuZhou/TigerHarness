@@ -188,7 +188,7 @@ class TestRefresh:
         service = _service()
         text = service.read_text()
         if edit == "edited":
-            text = text.replace("TimeoutStartSec=5min", "TimeoutStartSec=9min")
+            text = text.replace("TimeoutStartSec=4h", "TimeoutStartSec=9h")
             assert text != service.read_text()
         else:
             text = text.partition("\n")[2]

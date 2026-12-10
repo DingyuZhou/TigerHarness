@@ -102,7 +102,9 @@ go: it is the record the next session resumes from.
   decide (step 5).
 - **Other drives may run beside you** (`journal parallel`), so:
   - change a project repo only in your own git worktree and branch,
-    never in its live checkout;
+    never in its live checkout; in the team repo too, never switch
+    branches or stash in the team root (other drives work there): work
+    that needs a branch gets its own worktree;
   - commit in the team repo with `git commit -F <msg> -- <paths>`, your
     paths only; if git says `index.lock` exists, wait a moment and retry;
   - change a shared file (a notebook, its `MEMORY.md`,

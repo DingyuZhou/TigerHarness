@@ -70,7 +70,9 @@ A team installed before parallel drives has the drive in the service
 itself (it runs ``claude``); ``drive-timer install`` (or ``init
 --refresh``) turns that unit into the dispatcher and adds the template,
 keeping its settings. A drive still running in the old unit finishes
-undisturbed, and no check runs until it ends.
+undisturbed (the check keeps its four-hour ``TimeoutStartSec``, which a
+``daemon-reload`` applies to the running unit), and no check runs until
+it ends.
 
 The patterns are :mod:`tigerharness.remote_control`'s, and so are its
 helpers, called through the module so the suite's sandbox applies:
@@ -305,9 +307,24 @@ def template_path(service: Path) -> Path:
 def _drive_unit(service: Path) -> Path:
     """The installed unit whose ``ExecStart=`` runs ``claude``: the drive
     template, or, for a team installed before parallel drives (no
-    template), the service itself."""
+    template), the service itself. Raises ValueError when the service is
+    the dispatcher but its template is gone (:func:`template_missing`):
+    the dispatcher's own ``ExecStart`` runs ``/bin/sh``, never ``claude``."""
     template = template_path(service)
-    return template if template.exists() else service
+    if template.exists():
+        return template
+    if dispatches(service):
+        raise ValueError(
+            f"its drive template {template.name} is missing, so which "
+            f"claude the drives run, and with which settings, cannot be read")
+    return service
+
+
+def template_missing(service: Path) -> bool:
+    """Whether *service* is the dispatcher but its drive template is gone
+    (deleted by hand): no drive can start until the units are written
+    again."""
+    return dispatches(service) and not template_path(service).exists()
 
 
 def dispatches(service: Path) -> bool:
@@ -531,7 +548,11 @@ WorkingDirectory={rc._spec(str(team_dir))}
 Environment="PATH={rc._spec(path_env)}"
 Nice=10
 # A check takes about a second: it reads the journal and starts drives.
-TimeoutStartSec=5min
+# The cap stays a drive's four hours: before parallel drives this unit was
+# the drive, and an upgrade's daemon-reload re-arms a running unit's timer
+# from when it started, so a shorter cap would kill a drive still running
+# in it.
+TimeoutStartSec=4h
 # The gate. `journal due` exit 10 (nothing a drive would claim) skips the
 # check quietly. Any other failure (255 for an unreadable journal or a
 # session that would bill the API, a crash, an old or missing
@@ -1288,6 +1309,11 @@ def status(
             f"one drive itself, whatever the team's setting. `tigerharness "
             f"drive-timer install` updates it.")
     else:
+        if template_missing(service):
+            lines.append(
+                f"drives:       {template_path(service).name} is missing, so "
+                f"no drive can start. Run `tigerharness drive-timer remove "
+                f"--team-dir {team_dir}` and install again.")
         lines += _drive_lines(team_dir, runner)
     lines += _parallel_lines(team_dir)
     lines += _slot_lines(team_dir, service)
@@ -1374,7 +1400,7 @@ def _slot_lines(team_dir: Path, service: Path) -> list[str]:
     from .journal.paths import JournalPaths
 
     lines: list[str] = []
-    if not runs_in_slot(service):
+    if not runs_in_slot(service) and not template_missing(service):
         lines.append(
             f"drive slots:  {_drive_unit(service).name} predates the drive "
             f"limit, so its drives take no slot and are not counted. "

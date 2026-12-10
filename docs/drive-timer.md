@@ -278,8 +278,11 @@ once the task has started.
 - *The project repo:* each task works in its own git worktree and branch,
   never in the live checkout. The `drive-journal` skill and `OPERATING.md`
   say so.
-- *The team repo:* a drive commits with `git commit -F <msg> -- <paths>`,
-  so it takes only its own paths even when another drive has staged files.
+- *The team repo:* the team root is every drive's working folder, so a
+  drive never switches branches or stashes there; work that needs a
+  branch gets its own worktree. A drive commits with `git commit -F <msg>
+  -- <paths>`, so it takes only its own paths even when another drive has
+  staged files.
   Two commits at once can meet git's `index.lock`; the second retries.
 - *Notebooks and `knowledge/team-lessons.md`:* a drive changes a shared
   file in place, right after reading it, with a tool that checks the text
@@ -300,7 +303,9 @@ parallel drives turns `claude-drive-<team>.service` into the check and
 adds the template `claude-drive-<team>@.service`, moving the settings
 (model, budget, turns) and the binaries from the old service's `ExecStart`
 to the template's. A drive still running in the old service finishes
-undisturbed; no check starts until it ends, since the old unit is still
+undisturbed (the check keeps the drive's four-hour cap for this; if that
+drive fails, its note calls it the check); no check starts until it
+ends, since the old unit is still
 running. Until the reinstall, `status` says the service predates parallel
 drives: it runs one drive itself, whatever the setting.
 
@@ -454,7 +459,7 @@ The check, `claude-drive-<team>.service`:
 
 | Setting | Why |
 |---|---|
-| `Type=oneshot`, `TimeoutStartSec=5min` | One check per start; a check reads the journal and starts drives, in about a second. |
+| `Type=oneshot`, `TimeoutStartSec=4h` | One check per start; a check reads the journal and starts drives, in about a second. The cap stays a drive's: before parallel drives this unit was the drive, and an upgrade's `daemon-reload` re-arms a running unit's timeout from its start, so a shorter cap would kill a drive still running in it. |
 | `StartLimitIntervalSec=0` | Two triggers start the check; a burst of quick skips must not fail it (see [The watcher](#the-watcher)). |
 | `ExecCondition=/bin/sh -c '...' drive-gate <tigerharness> <team>/journal` | Runs `journal due` through the wrapper above. An idle queue costs a file walk, never a model session. The journal is named explicitly, so an environment variable in the user manager cannot point it elsewhere. |
 | `ExecStart=/bin/sh -c '...' drive-dispatch <tigerharness> <team>` | Runs `drive-timer dispatch --team-dir <team>`, which starts the drives ([How a check goes](#how-a-check-goes), step 3). |

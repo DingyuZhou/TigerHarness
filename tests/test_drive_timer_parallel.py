@@ -503,3 +503,46 @@ def test_a_report_without_its_lock_still_tells(team: Path, monkeypatch,
         res = dt.report(team, env=_failed(), now=1000.0, notifier=notes)
     assert res.ok and len(notes.sent) == 1
     assert "sending without the record's lock: locked" in caplog.text
+
+
+def _installed(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
+    """A team with all four units installed; returns team, units, claude, th."""
+    team = _team(tmp_path)
+    claude = tmp_path / "bin" / "claude"
+    th = tmp_path / "venv" / "bin" / "tigerharness"
+    for exe in (claude, th):
+        exe.parent.mkdir(parents=True, exist_ok=True)
+        exe.write_text("#!/bin/sh\n")
+        exe.chmod(0o755)
+    units = tmp_path / "units"
+    res = dt.install(team, claude_bin=claude, tigerharness_bin=th,
+                     path_env="/p", unit_dir=units, runner=Systemd())
+    assert res.ok, res.messages
+    return team, units, claude, th
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_reinstall_without_the_template_never_takes_sh_for_claude(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, force: bool,
+) -> None:
+    monkeypatch.setattr(rc, "_is_linux", lambda: True)
+    team, units, _, th = _installed(tmp_path)
+    (units / TEMPLATE).unlink()
+    before = (units / SERVICE).read_text()
+    res = dt.install(team, tigerharness_bin=th, path_env="/p", unit_dir=units,
+                     runner=Systemd(), force=force)
+    assert not res.ok
+    assert f"its drive template {TEMPLATE} is missing" in res.messages[0]
+    assert "drive-timer remove" in res.messages[0]
+    assert not (units / TEMPLATE).exists()
+    assert (units / SERVICE).read_text() == before
+
+
+def test_status_says_the_template_is_missing(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(rc, "_is_linux", lambda: True)
+    team, units, _, _ = _installed(tmp_path)
+    monkeypatch.setattr(rc, "default_unit_dir", lambda: units)
+    (units / TEMPLATE).unlink()
+    text = _status(team, Systemd())
+    assert f"drives:       {TEMPLATE} is missing, so no drive can start" in text
+    assert "predates" not in text

@@ -78,7 +78,7 @@ counts claims. A claim when `sessions` has reached `max_sessions`
 (default 5) moves the task to `blocked` instead: that many drives did not
 finish it, and a person should look.
 
-**Retired** tasks (`kind=workflow`, from tigerharness 0.6.x) are listed
+**Retired** tasks (`kind=workflow`, from 0.6.x) are listed
 apart, never picked and never count as busy. `tigerharness journal
 abort <task-id>` closes one; tigerharness 0.6.2 can still run one.
 
@@ -117,10 +117,11 @@ asking for the `drive-journal` skill.
    a blocker needs a person, or a decision needs the Operator. Append to
    `progress.md` as you go.
 
-   Other drives may run beside you: change a project repo only in your
-   own git worktree and branch, commit with `git commit -F <msg> --
-   <paths>`, and edit shared files (notebooks, team lessons) only with
-   a tool that checks the text it replaces.
+   Other drives may run beside you: do branch work only in your own git
+   worktree, never by switching branches or stashing in a shared
+   checkout (the team root included); commit with `git commit -F <msg>
+   -- <paths>`; edit shared files (notebooks, team lessons) only with a
+   tool that checks the text it replaces.
 
    A compaction is not a stop. Afterwards, re-read `status.json` and
    the tail of `progress.md` before going on, because the summary is
@@ -188,10 +189,9 @@ When a drive is unattended (the drive timer, or a session left to run
 on its own), tell the Operator when a task is done, blocked, or needs
 input: `tigerharness notify text "<message>" --task <task-id>` (the
 `slack-notify` skill), so the message lands in the task's origin thread
-when it has one. Say the task id, the outcome, and what you need.
-Questions themselves go through `needs_input/` and `journal answer`,
-not a Slack reply, which nothing reads: Slack is send-only. Without
-Slack, the `needs_input/` folder is the signal.
+when it has one. Questions themselves go through `needs_input/` and
+`journal answer`, not a Slack reply, which nothing reads: Slack is
+send-only. Without Slack, the `needs_input/` folder is the signal.
 
 ## Billing
 

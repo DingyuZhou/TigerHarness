@@ -334,6 +334,11 @@ def sweep(
         status_path = paths.status_json(task_id)
         try:
             status = read_status(status_path, task_id)
+        except FileNotFoundError:
+            # It left active/ since the listing (a park, an archive, an
+            # abort by another command): not here, so not malformed.
+            log.info("sweep: %s left active/ while being read", task_id)
+            continue
         except (JournalModelError, OSError) as exc:
             result.malformed.append(
                 MalformedEntry(task_id=task_id, error=str(exc))
