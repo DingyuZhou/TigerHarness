@@ -23,16 +23,25 @@ Run journal commands from the team root, where the journal is `journal/`.
 be checked: leave it) or **crashed** (that session is gone: resume it).
 Nothing takes a busy task over; when one holds pending work back for six
 hours, `journal due` reports it and a person runs `journal release <id>`.
-If nothing is idle, crashed or pending, stop.
+A pending task whose `after` tasks are not done yet is **waiting**, not
+pending. If nothing is idle, crashed or pending, stop.
 
 ## 2. Pick one task
 
-Finish before starting, because a later task may depend on one in flight:
+**A drive started for one task** (the drive timer's prompt names it:
+"work task <id>") takes that task: skip the rules below and claim it; if
+the claim fails, stop.
+
+Otherwise, finish before starting:
 
 1. an idle or crashed task, the one updated longest ago first;
-2. else, if any task is busy, stop: a live session owns the work, and
-   pending tasks wait for it;
+2. else, if the team's busy tasks have reached its setting (`journal
+   parallel`; 1 unless the Operator set more), stop: running work comes
+   first;
 3. else the oldest pending task.
+
+The sweep's "Actionable" list already applies these rules: take its
+first task.
 
 `blocked` and parked (`needs_input`) tasks are never picked; mention them
 in your summary. **Retired** tasks (old `kind=workflow`, listed apart by
@@ -90,6 +99,16 @@ go: it is the record the next session resumes from.
 - **Judgment calls.** With `autonomy: judgement`, decide, and log a
   `Decision:` line in `progress.md`. Park only what is the Operator's to
   decide (step 5).
+- **Other drives may run beside you** (`journal parallel`), so:
+  - change a project repo only in your own git worktree and branch,
+    never in its live checkout;
+  - commit in the team repo with `git commit -F <msg> -- <paths>`, your
+    paths only; if git says `index.lock` exists, wait a moment and retry;
+  - change a shared file (a notebook, its `MEMORY.md`,
+    `knowledge/team-lessons.md`) only in place, right after reading it,
+    with a tool that checks the text it replaces (Claude Code's Edit,
+    Codex's apply_patch), which refuses when another drive changed it
+    since. Never rewrite such a file whole; appending with `>>` is safe.
 - **After a context compaction**, keep working the same task, but re-read
   `status.json` and the tail of `progress.md` first: the summary is not
   the record. Running `tigerharness journal claim <id>` again confirms

@@ -34,22 +34,27 @@ Exit codes, chosen with the unit's gate wrapper in mind
   - there is work, but the drive limit file or the drive slots cannot be
     used (:class:`tigerharness.drive_slots.SlotError`): a typo in the
     limit must stop drives loudly, not pick a number;
-  - pending work waits behind a busy task whose last write is more than
-    :data:`STALE_AFTER_S` old. Its holder still runs (or cannot be
-    checked), so nothing takes it over; a long-lived process (the VS Code
-    extension's ``claude`` lives for days) that dropped the task without
-    releasing it would otherwise stall the queue in silence. The Operator
-    runs ``journal release`` once they know it is abandoned.
+  - the board setting (``journal/board.json``) cannot be used
+    (:class:`tigerharness.journal.board.BoardError`), for the same reason;
+  - pending work is held back by a busy task whose last write is more
+    than :data:`STALE_AFTER_S` old: the busy tasks fill the team's
+    setting, or a waiting task's ``after`` names it. Its holder still runs
+    (or cannot be checked), so nothing takes it over; a long-lived process
+    (the VS Code extension's ``claude`` lives for days) that dropped the
+    task without releasing it would otherwise stall the queue in silence.
+    The Operator runs ``journal release`` once they know it is abandoned.
 
 "Would claim" mirrors the ``drive-journal`` skill (step 2) exactly, which is
-:meth:`SweepResult.actionable`: an idle or crashed task is resumed even
-while another task is busy; a pending task waits while any task is busy
-(held by a claiming process that still runs, or that cannot be checked:
-see :mod:`tigerharness.journal.owner`); blocked, needs-input, retired
-(``kind=workflow``) and at-the-claim-cap tasks never count, not even as
-busy. Nothing else is work: the deferred inbox and recurring schedules are
-gone (ADR 0014), so a leftover ``deferred/`` or ``schedule/`` folder is
-not read.
+:meth:`SweepResult.actionable` with the team's setting
+(:mod:`tigerharness.journal.board`): an idle or crashed task is resumed
+even while other tasks are busy; a pending task waits while the team's busy
+tasks (held by a claiming process that still runs, or that cannot be
+checked: see :mod:`tigerharness.journal.owner`) have reached its setting,
+and a waiting task (its ``after`` tasks not done) is not pending; blocked,
+needs-input, retired (``kind=workflow``) and at-the-claim-cap tasks never
+count, not even as busy. Nothing else is work: the deferred inbox and
+recurring schedules are gone (ADR 0014), so a leftover ``deferred/`` or
+``schedule/`` folder is not read.
 
 Read-only by contract: the sweep runs with ``read_only=True`` and nothing
 is created, moved or touched. The drive slots are only looked at
@@ -65,10 +70,11 @@ from pathlib import Path
 
 from tigerharness import drive_slots
 from tigerharness.billing import BillingCheck, billing_check
+from tigerharness.journal import board
 from tigerharness.journal.models import _utcnow_iso
 from tigerharness.journal.paths import JournalPaths
 from tigerharness.journal.scaffold import _write_atomic
-from tigerharness.journal.sweep import age_seconds, age_text, sweep
+from tigerharness.journal.sweep import SweepResult, age_seconds, age_text, sweep
 
 log = logging.getLogger("tigerharness.journal.due")
 
@@ -155,6 +161,10 @@ class DueCheck:
     slots: drive_slots.Pool | None = None
     #: Why the drive limit or the slots cannot be used; None when they can.
     slot_error: str | None = None
+    #: The team's setting: how many tasks it works on at once.
+    parallel: int = board.DEFAULT_PARALLEL
+    #: Why the board setting cannot be used; None when it can.
+    board_error: str | None = None
 
     @property
     def waiting_for_slot(self) -> bool:
@@ -167,6 +177,8 @@ class DueCheck:
         key's value."""
         if self.error:
             return [f"cannot read the journal: {self.error}"]
+        if self.board_error:
+            return [f"no drive starts: {self.board_error.rstrip('.')}"]
         out = [f"task {tid} cannot be read or is invalid: {error}. Fix or "
                f"remove it; no drive starts until then"
                for tid, error in self.malformed]
@@ -187,7 +199,7 @@ class DueCheck:
         for tid, age in self.stale:
             out.append(
                 f"task {tid} is busy and has not been written for {age}, and "
-                f"pending work waits behind it. If its session is gone or "
+                f"pending work waits for it. If its session is gone or "
                 f"has moved on, run `tigerharness journal release {tid}`; "
                 f"nothing takes it over automatically")
         return out
@@ -211,14 +223,15 @@ def check(paths: JournalPaths, cwd: Path, *,
         log.warning("due: cannot read the journal at %s: %s", paths.root, exc)
         return DueCheck(code=DUE_REFUSED,
                         error=f"{type(exc).__name__}: {exc}")
+    try:
+        parallel = board.read_parallel(paths)[0]
+    except board.BoardError as exc:
+        log.warning("due: %s", exc)
+        return DueCheck(code=DUE_REFUSED, summary=result.to_summary(),
+                        board_error=str(exc))
     now = time.time() if now is None else now
-    actionable = [s.id for s in result.actionable()]
-    stale: list[tuple[str, str]] = []
-    if not actionable and result.pending:
-        for s in result.in_progress_busy:
-            age = age_seconds(s, now)
-            if age is None or age > STALE_AFTER_S:
-                stale.append((s.id, age_text(s, now)))
+    actionable = [s.id for s in result.actionable(parallel)]
+    stale = [] if actionable else _stale(result, now)
     billing = billing_check(cwd) if actionable else BillingCheck()
     refused = read_refusal(paths, now) if actionable else None
     malformed = [(m.task_id, m.error) for m in result.malformed]
@@ -252,4 +265,22 @@ def check(paths: JournalPaths, cwd: Path, *,
         refused=refused,
         slots=slots,
         slot_error=slot_error,
+        parallel=parallel,
     )
+
+
+def _stale(result: SweepResult, now: float) -> list[tuple[str, str]]:
+    """``(task id, age)`` of each busy task, unwritten for more than
+    :data:`STALE_AFTER_S`, that holds pending work back when nothing is
+    actionable: every busy task when a pending task waits for room under
+    the team's setting, and each busy task a waiting task's ``after``
+    names."""
+    holding = {s.id for s in result.in_progress_busy} if result.pending else set()
+    for waits in result.waits.values():
+        holding |= {dep for dep, _ in waits}
+    out = []
+    for s in result.in_progress_busy:
+        age = age_seconds(s, now)
+        if s.id in holding and (age is None or age > STALE_AFTER_S):
+            out.append((s.id, age_text(s, now)))
+    return out

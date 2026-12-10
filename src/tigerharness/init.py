@@ -73,6 +73,8 @@ log = logging.getLogger("tigerharness.init")
 # are ``<date> (<commit>): <subject>`` of the ship that produced the hash.
 _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
     "drive-journal": {
+        # 2026-12-08 (27fdb43, phase 6 C6.3): one task at a time -- any busy task stopped every pick, no drive named its task
+        "80fc0deaff3b5894e6775e3c19d7f506801214d7ba11f8662eda328a43bdb060",
         # 2026-12-08 (34a1609, phase 5 C5.1): still read prompt.md and the tiger-memory briefing, and ran the sweep-memory idle tail
         "4fef2e91e5834f67ae57951e2a5858c1332a163960c2d00d982e3480f84b450a",
         # 2026-12-08 (0684ee8, phase 4 review fixes): the idle tail still ran `slack-bridge compact-idle`
@@ -161,6 +163,8 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "e882a7820610975b9bbd24d0594dc0f5fd89d3db5557ec0a1208869476f37e10",
     },
     "journal-new": {
+        # 2026-12-09 (8f806a9, drive-timer watcher): no --after, and the timer started the next drive only after a running one ended
+        "6b15ba51151ebaace3842bbc48973089c8d1708765cb633fb73bc1cdbcff21db",
         # 2026-12-08 (27fdb43, phase 6 C6.3): said the next timer check, within minutes, starts a drive (before the watcher)
         "4eef6c89f802f99fb85c64ae2956aae993be287edda841b7a437c59c9736ed2d",
         # 2026-12-08 (d0fba88, phase 4 C9): said step-done reaches another persona's (tiger-)memory
@@ -420,8 +424,8 @@ _RETIRED_SKILLS: dict[str, set[str]] = {
 # _PRIOR_SKILL_HASHES (so existing teams auto-refresh) and (ii) update the
 # entry here to the new hash.
 _CURRENT_SKILL_HASHES: dict[str, str] = {
-    "drive-journal": "80fc0deaff3b5894e6775e3c19d7f506801214d7ba11f8662eda328a43bdb060",
-    "journal-new": "6b15ba51151ebaace3842bbc48973089c8d1708765cb633fb73bc1cdbcff21db",
+    "drive-journal": "5421759423a74e0ba447301ed2c7411cfb83ebb21b05db4dc07ec214a89c5244",
+    "journal-new": "108e439dc49bd0cbb308c315b6d1d65a4789c81473ff937732071910f45ee1cb",
     "slack-notify": "01679d6416868483c872173ff4d9fd38850cd3d03ba171f4def6a2e809254088",
     "tigerharness-basics": "efecb3d4640485833b84758eaf14d78084bb5bbb20e84daccf7b33bc1b702d94",
 }

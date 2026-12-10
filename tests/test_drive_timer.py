@@ -93,6 +93,22 @@ def _install(tmp_path: Path, team: Path, run: Recorder | None = None,
 SERVICE = "claude-drive-shohoku.service"
 TIMER = "claude-drive-shohoku.timer"
 WATCHER = "claude-drive-shohoku.path"
+TEMPLATE = "claude-drive-shohoku@.service"
+
+
+def _write_units(service: Path, *, team_dir: Path, claude_bin: Path,
+                 tigerharness_bin: Path, path_env: str = "/p",
+                 settings: dt.DriveSettings | None = None) -> Path:
+    """Write the dispatcher *service* and its drive template beside it, as
+    install does; return the template."""
+    settings = settings or dt.DriveSettings()
+    service.write_text(dt.render_service(
+        team_dir=team_dir, tigerharness_bin=tigerharness_bin, path_env=path_env))
+    template = dt.template_path(service)
+    template.write_text(dt.render_drive(
+        team_dir=team_dir, claude_bin=claude_bin,
+        tigerharness_bin=tigerharness_bin, path_env=path_env, settings=settings))
+    return template
 
 #: The timer as tigerharness 0.7.0 rendered it, before the watcher: the
 #: live Shohoku unit's bytes, team path aside.
@@ -135,22 +151,23 @@ def test_settings_refuse_bad_values(kw: dict, match: str) -> None:
 def test_settings_describe() -> None:
     assert dt.DriveSettings().describe() == (
         "model the CLI default, budget uncapped, turns uncapped, "
-        "every 10 min after a run ends")
+        "every 10 min after a check ends")
     s = dt.DriveSettings(model="opus[1m]", max_budget_usd="2.5", max_turns=40,
                          interval_min=30)
     assert s.describe() == ("model opus[1m], budget $2.5, turns 40, "
-                            "every 30 min after a run ends")
+                            "every 30 min after a check ends")
 
 
 def test_read_settings_round_trip(tmp_path: Path) -> None:
     s = dt.DriveSettings(model="claude-opus-5-5", max_budget_usd="5",
                          max_turns=200, interval_min=15)
     service, timer = tmp_path / "a.service", tmp_path / "a.timer"
-    service.write_text(dt.render_service(
-        team_dir=tmp_path / "My 100% Team", claude_bin=Path("/c$/claude"),
-        tigerharness_bin=Path("/t/tigerharness"), path_env="/p", settings=s))
+    _write_units(service, team_dir=tmp_path / "My 100% Team",
+                 claude_bin=Path("/c$/claude"),
+                 tigerharness_bin=Path("/t/tigerharness"), settings=s)
     timer.write_text(dt.render_timer(team_dir=tmp_path, settings=s))
     assert dt.read_settings(service, timer) == s
+    assert dt.dispatches(service) and dt.runs_in_slot(service)
 
 
 def test_read_settings_of_nothing_is_the_default(tmp_path: Path) -> None:
@@ -163,9 +180,8 @@ def test_read_settings_round_trip_with_an_apostrophe(tmp_path: Path) -> None:
     s = dt.DriveSettings(model="opus[1m]", max_turns=3)
     service, timer = tmp_path / "a.service", tmp_path / "a.timer"
     claude, th = tmp_path / "b$n" / "claude", team / ".venv" / "bin" / "tigerharness"
-    service.write_text(dt.render_service(
-        team_dir=team, claude_bin=claude, tigerharness_bin=th,
-        path_env="/p", settings=s))
+    _write_units(service, team_dir=team, claude_bin=claude, tigerharness_bin=th,
+                 settings=s)
     timer.write_text(dt.render_timer(team_dir=team, settings=s))
     assert dt.read_settings(service, timer) == s
     assert dt.read_installed_bins(service) == (claude, th)
@@ -239,11 +255,12 @@ def test_names() -> None:
 
 
 def test_render_service_contents(tmp_path: Path) -> None:
+    """The dispatcher: the gate, then `drive-timer dispatch`, a short
+    oneshot; no claude and no drive slot of its own."""
     team = tmp_path / "Shohoku"
-    text = dt.render_service(
-        team_dir=team, claude_bin=Path("/c/claude"),
-        tigerharness_bin=Path("/v/bin/tigerharness"), path_env="/c:/usr/bin:/v/bin",
-        settings=dt.DriveSettings())
+    text = dt.render_service(team_dir=team,
+                             tigerharness_bin=Path("/v/bin/tigerharness"),
+                             path_env="/c:/usr/bin:/v/bin")
     lines = text.splitlines()
     assert "Type=oneshot" in lines
     # No start limit: with systemd's default, five quick gate skips in ten
@@ -251,32 +268,70 @@ def test_render_service_contents(tmp_path: Path) -> None:
     assert lines.index("StartLimitIntervalSec=0") < lines.index("[Service]")
     assert f"WorkingDirectory={team}" in lines
     assert 'Environment="PATH=/c:/usr/bin:/v/bin"' in lines
-    assert f"Environment=TIGERHARNESS_DRIVE_UNIT={SERVICE}" in lines
-    assert "Nice=10" in lines and "TimeoutStartSec=4h" in lines
+    assert "Nice=10" in lines and "TimeoutStartSec=5min" in lines
     assert ("ExecCondition=/bin/sh -c '\"$$1\" journal --journal-dir \"$$2\" "
             "due; c=$$?; [ \"$$c\" -eq 0 ] && exit 0; [ \"$$c\" -eq 10 ] && "
             "exit 1; exit 255' drive-gate /v/bin/tigerharness "
             f"{team}/journal") in lines
-    assert ("ExecStart=/bin/sh -c 't=$$1 d=$$2; shift 2; exec \"$$t\" "
-            "drive-timer run --team-dir \"$$d\" -- \"$$@\"' drive-run "
-            f"/v/bin/tigerharness {team} "
-            '/c/claude -p "Use the drive-journal skill: claim one '
-            'actionable task and work it until it is done, blocked or needs '
-            'input, then stop." --permission-mode bypassPermissions '
-            '--output-format json --name drive-shohoku') in lines
-    # A drive that lost the last slot after the gate passed is a quiet skip.
-    assert lines.index("SuccessExitStatus=75") > lines.index(
-        next(x for x in lines if x.startswith("ExecStart=")))
+    assert ("ExecStart=/bin/sh -c 'exec \"$$1\" drive-timer dispatch "
+            f"--team-dir \"$$2\"' drive-dispatch /v/bin/tigerharness {team}"
+            ) in lines
     assert ("ExecStopPost=-/bin/sh -c '\"$$1\" drive-timer report --team-dir "
             f"\"$$2\"' drive-report /v/bin/tigerharness {team}") in lines
     assert "StandardOutput=journal" in lines and "StandardError=journal" in lines
     assert "SyslogIdentifier=claude-drive-shohoku" in lines
+    assert "claude" not in text.replace("claude-drive-", "")
+    assert "TIGERHARNESS_DRIVE_UNIT" not in text and "SuccessExitStatus" not in text
+    assert "[Install]" not in text
+
+
+def test_render_drive_contents(tmp_path: Path) -> None:
+    """The drive template: one claude -p per task instance, through the
+    slot wrapper, named and prompted with its task (%i)."""
+    team = tmp_path / "Shohoku"
+    text = dt.render_drive(
+        team_dir=team, claude_bin=Path("/c/claude"),
+        tigerharness_bin=Path("/v/bin/tigerharness"), path_env="/c:/usr/bin:/v/bin",
+        settings=dt.DriveSettings())
+    lines = text.splitlines()
+    assert "Type=exec" in lines and "RuntimeMaxSec=4h" in lines
+    assert "TimeoutStartSec=4h" not in text and "ExecCondition" not in text
+    assert lines.index("StartLimitIntervalSec=0") < lines.index("[Service]")
+    assert f"WorkingDirectory={team}" in lines
+    assert 'Environment="PATH=/c:/usr/bin:/v/bin"' in lines
+    assert "Environment=TIGERHARNESS_DRIVE_UNIT=%n" in lines
+    assert "Nice=10" in lines
+    assert ("ExecStart=/bin/sh -c 't=$$1 d=$$2; shift 2; exec \"$$t\" "
+            "drive-timer run --team-dir \"$$d\" -- \"$$@\"' drive-run "
+            f"/v/bin/tigerharness {team} "
+            '/c/claude -p "Use the drive-journal skill to work task %i: claim '
+            'that task and work it until it is done, blocked or needs input, '
+            'then stop." --permission-mode bypassPermissions '
+            '--output-format json --name drive-shohoku-%i') in lines
+    # A drive that lost the last slot after the check is a quiet skip.
+    assert lines.index("SuccessExitStatus=75") > lines.index(
+        next(x for x in lines if x.startswith("ExecStart=")))
+    assert ("ExecStopPost=-/bin/sh -c '\"$$1\" drive-timer report --team-dir "
+            f"\"$$2\"' drive-report /v/bin/tigerharness {team}") in lines
+    assert "SyslogIdentifier=%N" in lines
     assert "--max-budget-usd" not in text and "--max-turns" not in text
     assert "--model" not in text and "[Install]" not in text
 
 
+def test_the_drive_prompt_names_the_instance_only_where_meant(tmp_path: Path) -> None:
+    """%i is written raw in exactly the prompt, the session name and the
+    description; every other % in the text is escaped."""
+    text = dt.render_drive(
+        team_dir=tmp_path / "A 50% team", claude_bin=Path("/c%d/claude"),
+        tigerharness_bin=Path("/t"), path_env="/p", settings=dt.DriveSettings())
+    body = text.split("\n", 1)[1]
+    raw = [m for m in __import__("re").findall(r"(?<!%)%[a-zA-Z]", body.replace("%%", ""))]
+    assert sorted(raw) == ["%N", "%i", "%i", "%i", "%n"]
+    assert dt._TASK_MARK not in text
+
+
 def test_render_service_optional_flags(tmp_path: Path) -> None:
-    text = dt.render_service(
+    text = dt.render_drive(
         team_dir=tmp_path, claude_bin=Path("/c"), tigerharness_bin=Path("/t"),
         path_env="/p", settings=dt.DriveSettings(
             model="opus", max_budget_usd="3", max_turns=9))
@@ -286,18 +341,23 @@ def test_render_service_optional_flags(tmp_path: Path) -> None:
 
 def test_render_service_escapes_and_quotes(tmp_path: Path) -> None:
     team = tmp_path / "My 50% $Team"
-    text = dt.render_service(
+    service = dt.render_service(team_dir=team,
+                                tigerharness_bin=Path("/v$/tigerharness"),
+                                path_env="/p%x")
+    drive = dt.render_drive(
         team_dir=team, claude_bin=Path("/a b/claude"),
         tigerharness_bin=Path("/v$/tigerharness"), path_env="/p%x",
         settings=dt.DriveSettings())
     esc = str(team).replace("%", "%%")
-    assert f"WorkingDirectory={esc}\n" in text
-    assert 'Environment="PATH=/p%%x"' in text
     exec_team = esc.replace("$", "$$")
-    assert (f'drive-gate "/v$$/tigerharness" "{exec_team}/journal"\n') in text
+    for text in (service, drive):
+        assert f"WorkingDirectory={esc}\n" in text
+        assert 'Environment="PATH=/p%%x"' in text
+        assert f'drive-report "/v$$/tigerharness" "{exec_team}"\n' in text
+    assert (f'drive-gate "/v$$/tigerharness" "{exec_team}/journal"\n') in service
+    assert (f'drive-dispatch "/v$$/tigerharness" "{exec_team}"\n') in service
     assert (f'drive-run "/v$$/tigerharness" "{exec_team}" "/a b/claude" -p '
-            f'"Use the') in text
-    assert f'drive-report "/v$$/tigerharness" "{exec_team}"\n' in text
+            f'"Use the') in drive
 
 
 def test_render_service_takes_a_claude_path_with_a_quote(tmp_path: Path) -> None:
@@ -305,11 +365,9 @@ def test_render_service_takes_a_claude_path_with_a_quote(tmp_path: Path) -> None
     where systemd refuses a quote; read back, it is the same path."""
     team = _team(tmp_path)
     service = tmp_path / dt.service_name(team)
-    service.write_text(dt.render_service(
-        team_dir=team, claude_bin=Path("/o'neil/claude"),
-        tigerharness_bin=Path("/t"), path_env="/p",
-        settings=dt.DriveSettings()))
-    assert '"/o\'neil/claude" -p ' in service.read_text()
+    template = _write_units(service, team_dir=team, claude_bin=Path("/o'neil/claude"),
+                            tigerharness_bin=Path("/t"))
+    assert '"/o\'neil/claude" -p ' in template.read_text()
     assert dt.read_installed_bins(service) == (Path("/o'neil/claude"), Path("/t"))
 
 
@@ -319,15 +377,31 @@ def test_the_report_runs_through_sh_with_systemds_variables(tmp_path: Path) -> N
     log = tmp_path / "args"
     _exe(th).write_text(f'#!/bin/sh\nprintf "%s|" "$@" "$SERVICE_RESULT" > "{log}"\n'
                         "exit 7\n")
-    text = dt.render_service(team_dir=team, claude_bin=Path("/c"),
-                             tigerharness_bin=th, path_env="/p",
-                             settings=dt.DriveSettings())
-    line = next(x for x in text.splitlines() if x.startswith("ExecStopPost=-"))
-    words = _systemd_words(line.removeprefix("ExecStopPost=-"))
-    proc = subprocess.run(words, capture_output=True, text=True, timeout=30,
-                          env={"SERVICE_RESULT": "timeout"})
-    assert proc.returncode == 7  # the unit's "-" prefix ignores it
-    assert log.read_text() == f"drive-timer|report|--team-dir|{team}|timeout|"
+    service = dt.render_service(team_dir=team, tigerharness_bin=th, path_env="/p")
+    drive = dt.render_drive(team_dir=team, claude_bin=Path("/c"),
+                            tigerharness_bin=th, path_env="/p",
+                            settings=dt.DriveSettings())
+    for text in (service, drive):
+        line = next(x for x in text.splitlines() if x.startswith("ExecStopPost=-"))
+        words = _systemd_words(line.removeprefix("ExecStopPost=-"))
+        log.unlink(missing_ok=True)
+        proc = subprocess.run(words, capture_output=True, text=True, timeout=30,
+                              env={"SERVICE_RESULT": "timeout"})
+        assert proc.returncode == 7  # the unit's "-" prefix ignores it
+        assert log.read_text() == f"drive-timer|report|--team-dir|{team}|timeout|"
+
+
+def test_the_dispatch_runs_through_sh(tmp_path: Path) -> None:
+    team = tmp_path / "O'Neil 50% $HOME; x"
+    th = team / ".venv" / "bin" / "tigerharness"
+    log = tmp_path / "args"
+    _exe(th).write_text(f'#!/bin/sh\nprintf "%s|" "$@" > "{log}"\nexit 3\n')
+    text = dt.render_service(team_dir=team, tigerharness_bin=th, path_env="/p")
+    line = next(x for x in text.splitlines() if x.startswith("ExecStart="))
+    proc = subprocess.run(_systemd_words(line.removeprefix("ExecStart=")),
+                          capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 3  # exec: the dispatch's own exit
+    assert log.read_text() == f"drive-timer|dispatch|--team-dir|{team}|"
 
 
 def _systemd_words(line: str) -> list[str]:
@@ -351,9 +425,7 @@ def test_the_gate_skips_only_on_ten(tmp_path: Path, due_exit: int | None,
     if due_exit is not None:
         _exe(th).write_text(f'#!/bin/sh\nprintf "%s|" "$@" > "{log}"\n'
                             f"exit {due_exit}\n")
-    text = dt.render_service(team_dir=team, claude_bin=Path("/c"),
-                             tigerharness_bin=th, path_env="/p",
-                             settings=dt.DriveSettings())
+    text = dt.render_service(team_dir=team, tigerharness_bin=th, path_env="/p")
     line = next(x for x in text.splitlines() if x.startswith("ExecCondition="))
     words = _systemd_words(line.removeprefix("ExecCondition="))
     assert words[:2] == ["/bin/sh", "-c"]
@@ -372,9 +444,12 @@ def test_the_gate_uses_due_exit_codes() -> None:
 @pytest.mark.parametrize("bad", ['/a"b', "/a\\b", "/a\nExecStartPre=/bin/evil"])
 def test_render_service_rejects_breakout(bad: str) -> None:
     with pytest.raises(ValueError, match="cannot put"):
-        dt.render_service(team_dir=Path(bad), claude_bin=Path("/c"),
-                          tigerharness_bin=Path("/t"), path_env="/p",
-                          settings=dt.DriveSettings())
+        dt.render_service(team_dir=Path(bad), tigerharness_bin=Path("/t"),
+                          path_env="/p")
+    with pytest.raises(ValueError, match="cannot put"):
+        dt.render_drive(team_dir=Path(bad), claude_bin=Path("/c"),
+                        tigerharness_bin=Path("/t"), path_env="/p",
+                        settings=dt.DriveSettings())
 
 
 def test_render_timer() -> None:
@@ -454,7 +529,9 @@ def test_install_fresh(tmp_path: Path, linux: None) -> None:
     assert (tmp_path / "units" / SERVICE).exists()
     assert (tmp_path / "units" / TIMER).exists()
     assert (tmp_path / "units" / WATCHER).exists()
+    assert (tmp_path / "units" / TEMPLATE).exists()
     assert not list((tmp_path / "units").glob("*.tmp"))
+    assert not list((tmp_path / "units").glob(".*"))
     assert run.calls == [["daemon-reload"], ["enable", "--now", TIMER],
                          ["start", WATCHER]]
     # It creates no journal: the first `journal new` does, and the watcher
@@ -463,10 +540,11 @@ def test_install_fresh(tmp_path: Path, linux: None) -> None:
     assert not (team / "journal").exists()
     assert res.messages[-1] == (
         f"{TIMER} enabled: it checks the journal 2 minutes after it starts "
-        f"and 10 min after each run ends, and {WATCHER} starts a check as "
-        f"soon as a task lands in {team.resolve()}/journal/active. Settings: "
-        f"model the CLI default, budget uncapped, turns uncapped, every 10 "
-        f"min after a run ends.")
+        f"and 10 min after each check ends, and {WATCHER} starts a check as "
+        f"soon as a task lands in {team.resolve()}/journal/active. Each check "
+        f"starts a drive ({TEMPLATE}) for each task due, up to `tigerharness "
+        f"journal parallel` at once. Settings: model the CLI default, budget "
+        f"uncapped, turns uncapped, every 10 min after a check ends.")
     assert not any("linger" in m for m in res.messages)
 
 
@@ -534,6 +612,7 @@ def test_preflight_runs_the_units_commands(tmp_path: Path, linux: None) -> None:
     assert _install(tmp_path, _team(tmp_path), probe=probe, tigerharness_bin=th).ok
     assert probe.calls == [[str(th), "journal", "due", "--help"],
                            [str(th), "drive-timer", "run", "--help"],
+                           [str(th), "drive-timer", "dispatch", "--help"],
                            [str(th), "drive-timer", "report", "--help"]]
 
 
@@ -567,7 +646,7 @@ def test_reinstall_refuses_hand_added_flags_unless_forced(
 ) -> None:
     team = _team(tmp_path)
     _install(tmp_path, team, settings=dt.DriveSettings(max_turns=9))
-    service = tmp_path / "units" / SERVICE
+    service = tmp_path / "units" / TEMPLATE  # the drive carries the flags
     service.write_text(service.read_text().replace(
         "--max-turns 9", "--max-turns 9 --verbose --debug=api"))
     edited = service.read_text()
@@ -797,7 +876,7 @@ def test_an_unreadable_unit_counts_as_edited(tmp_path: Path) -> None:
     ("--output-format json", "--output-format stream-json"),
     ("--name drive-shohoku", "--name drive-other"),
     ("Nice=10\n", "Nice=10\nCPUQuota=50%%\n"),
-    ("TimeoutStartSec=4h", "TimeoutStartSec=8h"),
+    ("RuntimeMaxSec=4h", "RuntimeMaxSec=8h"),
 ])
 def test_reinstall_refuses_any_hand_edit_unless_forced(
     tmp_path: Path, linux: None, change: tuple[str, str],
@@ -806,13 +885,14 @@ def test_reinstall_refuses_any_hand_edit_unless_forced(
     a flag the generator does not know (the stamp is the test)."""
     team = _team(tmp_path)
     _install(tmp_path, team)
-    service = tmp_path / "units" / SERVICE
+    service = tmp_path / "units" / TEMPLATE
     edited = service.read_text().replace(*change)
+    assert edited != service.read_text()
     service.write_text(edited)
     run = Recorder()
     res = _install(tmp_path, team, run)
     assert not res.ok and run.calls == [] and service.read_text() == edited
-    assert (f"{SERVICE} was edited by hand (its render stamp does not "
+    assert (f"{TEMPLATE} was edited by hand (its render stamp does not "
             f"match)") in res.messages[0]
     assert "Pass --force to overwrite it" in res.messages[0]
     assert _install(tmp_path, team, run, force=True).ok
@@ -1388,9 +1468,8 @@ def _installed_unit(tmp_path: Path, team: Path) -> Path:
     """The team's service in the sandboxed unit folder, as install writes
     it; returns the tigerharness its gate runs."""
     th = _th(tmp_path)
-    (rc.default_unit_dir() / SERVICE).write_text(dt.render_service(
-        team_dir=team.resolve(), claude_bin=_claude(tmp_path),
-        tigerharness_bin=th, path_env="/p", settings=dt.DriveSettings()))
+    _write_units(rc.default_unit_dir() / SERVICE, team_dir=team.resolve(),
+                 claude_bin=_claude(tmp_path), tigerharness_bin=th)
     return th
 
 
@@ -1639,10 +1718,11 @@ def test_cli_show(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
                      "--claude", "/c/claude", "--tigerharness", str(th),
                      "--model", "opus", "--interval", "12"]) == 0
     out, err = capsys.readouterr()
-    assert out.startswith(f"# {rc.default_unit_dir() / SERVICE}\n{dt.STAMP_PREFIX}")
+    assert out.startswith(f"# {rc.default_unit_dir() / TEMPLATE}\n{dt.STAMP_PREFIX}")
     # Each unit once, a blank line between them, none after the last.
-    for name in (SERVICE, TIMER, WATCHER):
+    for name in (TEMPLATE, SERVICE, TIMER, WATCHER):
         assert out.count(f"# {rc.default_unit_dir() / name}\n") == 1
+    assert f"\n\n# {rc.default_unit_dir() / SERVICE}\n" in out
     assert f"\n\n# {rc.default_unit_dir() / TIMER}\n" in out
     assert f"\n\n# {rc.default_unit_dir() / WATCHER}\n" in out
     assert out.endswith(f"PathChanged={team.resolve()}/journal/active\n")
@@ -1705,7 +1785,7 @@ def test_cli_install_force_drops_hand_added_flags(
     base = ["install", "--team-dir", str(team), "--claude", str(_claude(tmp_path)),
             "--tigerharness", str(_th(tmp_path))]
     assert dt.main([*base, "--max-turns", "5"]) == 0
-    service = rc.default_unit_dir() / SERVICE
+    service = rc.default_unit_dir() / TEMPLATE
     service.write_text(service.read_text().replace("--max-turns 5", "--max-turns 5 --verbose"))
     capsys.readouterr()
     assert dt.main(base) == 1

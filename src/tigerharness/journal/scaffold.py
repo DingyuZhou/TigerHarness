@@ -55,6 +55,10 @@ STAGING_DIR = ".new"
 # (matching neither current nor a prior ship) is left untouched. **When
 # you change OPERATING_MD, append the OLD rendered content's sha256 here.**
 _PRIOR_OPERATING_HASHES = {
+    # 2026-12-08 (5948134, phase 6 review fixes): one task at a time --
+    # any busy task held pending work back, no `after` waits, no drive
+    # started for a named task.
+    "4d543fdd6fbca10c6c35fe6aca3bd0f6d75105c1774334a8b58ea0993947f18f",
     # 2026-12-08 (27fdb43, phase 6 C6.3): the render that said Slack "is
     # becoming send-only", before the phase 6 review fixes said it is.
     "c639fe11a7a6b05509400dd7d3ecf52c4783e539ab8e6c30cf29f691c16791fa",
@@ -173,7 +177,7 @@ _PRIOR_OPERATING_HASHES = {
 # value into _PRIOR_OPERATING_HASHES and roll it. It also gives every future
 # prior a provenance the suite itself pinned while that template was live.
 _CURRENT_OPERATING_HASH = (
-    "4d543fdd6fbca10c6c35fe6aca3bd0f6d75105c1774334a8b58ea0993947f18f"
+    "91c755a6b84b625e7209646259c62649330b89ac2b1e68bcda5a63eab893467a"
 )
 
 
@@ -277,6 +281,7 @@ def new_task(
     max_sessions: int = 5,
     autonomy: str = "ask",
     slug: str | None = None,
+    after: list[str] | None = None,
 ) -> ScaffoldResult:
     """Create a new task in ``paths.active``. Returns ``ScaffoldResult``.
 
@@ -288,7 +293,8 @@ def new_task(
        both ``active/`` and ``done/`` so a recently-archived task
        cannot collide.
     3. Build a fresh ``Status`` (validates ``persona``,
-       ``max_sessions``).
+       ``max_sessions``, the shape of *after*; the caller checks that
+       the tasks *after* names exist, :mod:`tigerharness.journal.deps`).
     4. Atomically write ``task.md`` (the PRD verbatim) and
        ``status.json`` (the seeded Status). Create ``progress.md`` with
        a single H1 + ``artifacts/`` empty.
@@ -330,6 +336,7 @@ def new_task(
             max_sessions=max_sessions,
             autonomy=autonomy,
             journal_root=str(paths.root.resolve()),
+            after=after,
         )
     except JournalModelError as exc:
         raise JournalScaffoldError(

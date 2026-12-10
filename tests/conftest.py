@@ -228,6 +228,8 @@ EXEMPT_ENV_VARS = {
 #: string used as data.
 NOT_ENV_VAR_LITERALS = {
     "PROMPT_FILE": "argparse metavar of the prompt argument (ask.py)",
+    "TASK_ID": "argparse metavar of journal new --after (journal/cli.py)",
+    "AFTER_ID": "argparse metavar of journal after's ids (journal/cli.py)",
 }
 
 #: Scrubbed names that do **not** appear in the package source, kept on
@@ -295,7 +297,9 @@ def sandbox_systemd_user(
     ``install`` also refuses when the team's hard-limits hook program
     (``python3``) is not on the unit's PATH, which is derived from this
     process's PATH. Whether that finds one depends on the host, so the
-    check finds nothing missing here; its tests call the real one.
+    check finds nothing missing here; its tests call the real one. The
+    same goes for ``systemctl`` on the unit's PATH (the dispatcher runs
+    it): found here, and its tests call the real check.
     """
     import subprocess
 
@@ -328,6 +332,7 @@ def sandbox_systemd_user(
     )
     monkeypatch.setattr(drive_timer, "_guard_programs_missing",
                         lambda team_dir, path_env: [])
+    monkeypatch.setattr(drive_timer, "_systemctl_on", lambda path_env: True)
     return calls
 
 

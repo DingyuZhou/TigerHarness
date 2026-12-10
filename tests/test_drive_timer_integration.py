@@ -188,7 +188,8 @@ class TestRefresh:
         service = _service()
         text = service.read_text()
         if edit == "edited":
-            text = text.replace("TimeoutStartSec=4h", "TimeoutStartSec=8h")
+            text = text.replace("TimeoutStartSec=5min", "TimeoutStartSec=9min")
+            assert text != service.read_text()
         else:
             text = text.partition("\n")[2]
         service.write_text(text)
@@ -242,9 +243,10 @@ class TestPercentInTheTeamPath:
         assert rc.read_working_directory(_service()) == team
         assert ("PathChanged=" + str(team).replace("%", "%%") + "/journal/active"
                 in (rc.default_unit_dir() / WATCHER).read_text())
+        template = rc.default_unit_dir() / "claude-drive-tigers@.service"
         assert dt.owned_units(team) == [rc.default_unit_dir() / WATCHER,
                                         rc.default_unit_dir() / TIMER,
-                                        _service()]
+                                        _service(), template]
         capsys.readouterr()
         assert init_main(["--dir", str(root), "--refresh",
                           "--team-dir", str(team)]) == 0
@@ -253,7 +255,10 @@ class TestPercentInTheTeamPath:
         assert [s.target for s in plan.service_actions
                 if s.kind == "remove_unit_file"] == [
             str(rc.default_unit_dir() / WATCHER),
-            str(rc.default_unit_dir() / TIMER), str(_service())]
+            str(rc.default_unit_dir() / TIMER), str(_service()), str(template)]
+        # A template never runs; its running drives are what dismiss stops.
+        assert [s.target for s in plan.service_actions
+                if s.kind == "stop_disable_unit"][-1] == "claude-drive-tigers@*.service"
 
 
 class TestDismiss:
@@ -319,8 +324,29 @@ class TestDismiss:
         home, unit_dir, root = self._units(tmp_path)
         (unit_dir / "claude-drive-shohoku.service").write_text(
             f"[Service]\nWorkingDirectory={root / 'shohoku'}\n")
-        monkeypatch.setenv("TIGERHARNESS_DRIVE_UNIT", "claude-drive-shohoku.service")
-        with pytest.raises(ValueError, match="from a terminal"):
-            build_team_plan(team="shohoku", teams_root=root, home=home)
-        monkeypatch.setenv("TIGERHARNESS_DRIVE_UNIT", "claude-drive-sai.service")
-        assert build_team_plan(team="shohoku", teams_root=root, home=home)
+        for inside in ("claude-drive-shohoku.service",
+                       "claude-drive-shohoku@20261209-x-1a2b3c4d.service"):
+            monkeypatch.setenv("TIGERHARNESS_DRIVE_UNIT", inside)
+            with pytest.raises(ValueError, match="from a terminal"):
+                build_team_plan(team="shohoku", teams_root=root, home=home)
+        for outside in ("claude-drive-sai.service",
+                        "claude-drive-sai@20261209-x-1a2b3c4d.service",
+                        "claude-drive-shohoku-b@t.service",
+                        "claude-drive-shohoku@t.timer"):
+            monkeypatch.setenv("TIGERHARNESS_DRIVE_UNIT", outside)
+            assert build_team_plan(team="shohoku", teams_root=root, home=home)
+
+    def test_the_template_goes_last_and_stops_its_drives(self, tmp_path: Path) -> None:
+        home, unit_dir, root = self._units(tmp_path)
+        service = unit_dir / "claude-drive-shohoku.service"
+        service.write_text(f"[Service]\nWorkingDirectory={root / 'shohoku'}\n")
+        template = unit_dir / "claude-drive-shohoku@.service"
+        template.write_text(f"[Service]\nWorkingDirectory={root / 'shohoku'}\n")
+        plan = build_team_plan(team="shohoku", teams_root=root, home=home)
+        assert [(s.kind, s.target) for s in plan.service_actions] == [
+            ("stop_disable_unit", service.name),
+            ("remove_unit_file", str(service)),
+            ("stop_disable_unit", "claude-drive-shohoku@*.service"),
+            ("remove_unit_file", str(template)),
+            ("daemon_reload", ""),
+        ]

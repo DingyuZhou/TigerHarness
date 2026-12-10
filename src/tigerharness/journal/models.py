@@ -12,6 +12,9 @@ short version:
 - ``owner`` names the process holding a claim (pid, starttime,
   boot_id): a task is busy while that process runs and crashed once it
   is gone. See :mod:`tigerharness.journal.owner`.
+- ``after`` names the tasks a pending task waits for: it starts only
+  once every one is done (and was not aborted). See
+  :mod:`tigerharness.journal.deps`.
 - Every new task is ``kind="task"``. ``kind="workflow"`` (multi-persona
   work compiled from a team playbook) was removed by ADR 0014, but a
   journal written by an older tigerharness may still hold such tasks, so
@@ -27,10 +30,11 @@ from __future__ import annotations
 import datetime as _dt
 import enum
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from tigerharness.journal.ids import is_safe_task_id
 from tigerharness.journal.owner import Owner, OwnerError
 
 
@@ -92,6 +96,11 @@ _LEGACY_KEYS: frozenset[str] = frozenset({
 # lives in the team charter, not here; this field only carries the
 # task's declared level to the persona reading status.json.
 SUPPORTED_AUTONOMY: tuple[str, ...] = ("ask", "judgement")
+
+#: How ``journal abort`` begins the ``next_action`` of the task it closes.
+#: A done task whose note begins so was closed unfinished, so it does not
+#: count as done for a task that waits on it (``after``).
+ABORTED_PREFIX = "Aborted by `tigerharness journal abort`"
 
 
 class JournalModelError(ValueError):
@@ -172,6 +181,11 @@ class Status:
     # field exist report "provenance unknown" -- never guessed.
     # Suppressed from JSON when None.
     journal_root: str | None = None
+    # The tasks this one waits for: a pending task starts only once every
+    # one is done and was not aborted (``journal.deps``). Suppressed from
+    # JSON when empty, so a task without one is exactly what tigerharness
+    # 0.7.0, which rejects unknown keys, reads.
+    after: list[str] = field(default_factory=list)
 
     # ---- construction ----
 
@@ -187,9 +201,12 @@ class Status:
         autonomy: str = "ask",
         journal_root: str | None = None,
         now: str | None = None,
+        after: list[str] | None = None,
     ) -> "Status":
         """Build a freshly-scaffolded ``kind=task`` Status in
-        ``state=pending``."""
+        ``state=pending``. *after* is checked for shape only
+        (:func:`check_after`); whether the tasks exist is the journal's
+        to say (``journal.deps``)."""
         if not title.strip():
             raise JournalModelError("title is required and cannot be blank")
         if not persona.strip():
@@ -206,6 +223,7 @@ class Status:
                 f"got {autonomy!r}"
             )
         ts = now or _utcnow_iso()
+        after = check_after(after or [], id)
         return cls(
             id=id,
             title=title.strip(),
@@ -220,6 +238,7 @@ class Status:
             session_ref=None,
             autonomy=autonomy,
             journal_root=journal_root,
+            after=after,
         )
 
     @property
@@ -241,6 +260,8 @@ class Status:
         d["state"] = self.state.value
         if self.journal_root is None:
             d.pop("journal_root", None)
+        if not self.after:
+            d.pop("after", None)
         if self.owner is None:
             d.pop("owner", None)
         else:
@@ -277,7 +298,7 @@ class Status:
             )
         optional_keys = {
             "persona", "next_action", "session_ref", "owner",
-            "autonomy", "journal_root",
+            "autonomy", "journal_root", "after",
         }
         unknown = set(data) - (required | optional_keys | _LEGACY_KEYS)
         if unknown:
@@ -340,6 +361,13 @@ class Status:
                 f"got {autonomy_val!r}"
             )
 
+        after = data.get("after", [])
+        if not isinstance(after, list):
+            raise JournalModelError(
+                f"after must be a list of task ids; got {type(after).__name__}"
+            )
+        after = check_after(after, data["id"])
+
         return cls(
             id=data["id"],
             title=data["title"],
@@ -355,6 +383,7 @@ class Status:
             owner=owner,
             autonomy=autonomy_val,
             journal_root=data.get("journal_root"),
+            after=after,
         )
 
     @classmethod
@@ -370,6 +399,22 @@ class Status:
                 f"status.json must be a JSON object; got {type(data).__name__}"
             )
         return cls.from_dict(data)
+
+
+def check_after(after: list[object], task_id: object) -> list[str]:
+    """*after* as a list of task ids, or :class:`JournalModelError`: each
+    must be a safe task id (:func:`~tigerharness.journal.ids.is_safe_task_id`),
+    named once, and not the task itself."""
+    out: list[str] = []
+    for dep in after:
+        if not isinstance(dep, str) or not is_safe_task_id(dep):
+            raise JournalModelError(f"after holds {dep!r}, which is not a task id")
+        if dep == task_id:
+            raise JournalModelError(f"task {dep} cannot wait for itself")
+        if dep in out:
+            raise JournalModelError(f"after names {dep} twice")
+        out.append(dep)
+    return out
 
 
 def read_status(path: Path, task_id: str) -> Status:

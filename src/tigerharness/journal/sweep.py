@@ -18,7 +18,9 @@ ADR 0014 and names no process). A task of a kind this version no longer
 runs (``kind=workflow``, ADR 0014) is filed as **retired** whatever its
 state, short of ``done``. A pending, idle or crashed task that has had
 ``max_sessions`` claims is filed **at the claim cap**: the next claim
-would only block it, so it is not offered to a drive.
+would only block it, so it is not offered to a drive. A pending task
+whose ``after`` names a task that is not done yet is filed **waiting**
+(:mod:`tigerharness.journal.deps`).
 That's it. The sweep does NOT mutate ``status.json``; the
 classification is advisory. The driver may then pick up a **crashed**
 task as a rescue (``journal claim`` records the new owner).
@@ -33,10 +35,11 @@ from __future__ import annotations
 
 import logging
 
+from collections.abc import Collection
 from pathlib import Path
 from dataclasses import dataclass, field
 
-from tigerharness.journal import owner as _owner
+from tigerharness.journal import deps as _deps, owner as _owner
 from tigerharness.journal.lock import TaskLockTimeout, task_lock
 from tigerharness.journal.models import (
     JournalModelError,
@@ -143,6 +146,11 @@ class SweepResult:
       surfaced for visibility but are never actionable -- the Operator
       reopens them with ``journal answer``. See
       ``docs/journal-operator-questions.md``.
+    - ``waiting``: pending tasks whose ``after`` names a task that is not
+      done; ``waits`` gives, by task id, each such ``(task id, state)``
+      (:func:`tigerharness.journal.deps.unmet`). Not actionable until
+      every one is done; one waiting on an aborted or missing task never
+      is.
     - ``at_cap``: pending, idle or crashed tasks that have had
       ``max_sessions`` claims (:func:`at_claim_cap`). Not actionable: the
       next claim would only move them to ``blocked``. A person raises
@@ -163,6 +171,8 @@ class SweepResult:
     in_progress_busy: list[Status] = field(default_factory=list)
     in_progress_crashed: list[Status] = field(default_factory=list)
     owner_unknown: list[str] = field(default_factory=list)
+    waiting: list[Status] = field(default_factory=list)
+    waits: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
     at_cap: list[Status] = field(default_factory=list)
     blocked: list[Status] = field(default_factory=list)
     needs_input: list[Status] = field(default_factory=list)
@@ -176,29 +186,64 @@ class SweepResult:
     misplaced: list[tuple[str, str]] = field(default_factory=list)
     provenance_unknown: list[str] = field(default_factory=list)
 
-    def actionable(self) -> list[Status]:
+    def resumable(self) -> list[Status]:
+        """Idle and crashed tasks, the one updated longest ago first."""
+        return sorted(
+            self.in_progress_idle + self.in_progress_crashed,
+            key=lambda s: s.updated_at,
+        )
+
+    def actionable(self, parallel: int = 1) -> list[Status]:
         """Tasks the driver may pick at step 2 of OPERATING.md, in
         priority order (**finish before you start**):
 
         1. **Resume** an in-flight task -- ``in_progress_idle`` (cleanly
-           handed off) or ``in_progress_crashed`` (rescue) -- sorted by
-           *oldest* ``updated_at`` so the longest-untouched goes first.
-        2. Only if nothing is in progress at all, **start** a ``pending``
-           task.
+           handed off) or ``in_progress_crashed`` (rescue) -- the one
+           updated longest ago first.
+        2. Else, only while fewer than *parallel* tasks are busy (the
+           team's setting, :mod:`tigerharness.journal.board`), **start**
+           a ``pending`` task, oldest first. Waiting tasks are not
+           pending: their ``after`` tasks are not done yet.
 
-        If a task is ``in_progress_busy`` (a live session owns it) and
-        nothing is resumable, the result is empty: the driver waits
-        rather than starting new work, so a later task cannot begin
-        before the in-flight one finishes (it may depend on it)."""
-        resumable = sorted(
-            self.in_progress_idle + self.in_progress_crashed,
-            key=lambda s: s.updated_at,
-        )
+        Once the team's busy tasks fill its setting and nothing is
+        resumable, the result is empty: new work waits for a running
+        task to finish. With the default setting of 1, a pending task
+        waits while any task is busy."""
+        resumable = self.resumable()
         if resumable:
             return resumable
-        if self.in_progress_busy:
-            return []  # a live session owns the in-flight task; wait
+        if len(self.in_progress_busy) >= parallel:
+            return []  # the busy tasks fill the team's setting; wait
         return list(self.pending)
+
+    def picks(self, parallel: int, running: Collection[str] = ()) -> list[Status]:
+        """The tasks the drive timer starts a drive for now, one drive
+        each, in order (:func:`tigerharness.drive_timer.dispatch`).
+
+        *running* holds the ids of tasks whose drive is running already
+        (started, perhaps not yet claimed): they are never picked again,
+        and they count against *parallel*, the most drives the team runs
+        at once. Resumable tasks come first, as in :meth:`actionable`,
+        while drives remain; then pending tasks, while drives remain and
+        the busy, running and picked tasks together stay under
+        *parallel*. The machine-wide slots are the caller's to apply."""
+        running = set(running)
+        drives = parallel - len(running)
+        in_flight = {s.id for s in self.in_progress_busy} | running
+        out: list[Status] = []
+        for s in self.resumable():
+            if len(out) >= drives:
+                return out
+            if s.id not in running:
+                out.append(s)
+                in_flight.add(s.id)
+        for s in self.pending:
+            if len(out) >= drives or len(in_flight) >= parallel:
+                break
+            if s.id not in running:
+                out.append(s)
+                in_flight.add(s.id)
+        return out
 
     def has_actionable(self) -> bool:
         return bool(self.actionable())
@@ -214,6 +259,8 @@ class SweepResult:
             f"{len(self.blocked)} blocked",
             f"{len(self.needs_input)} needs-input",
         ]
+        if self.waiting:
+            parts.append(f"{len(self.waiting)} waiting on other tasks")
         if self.at_cap:
             parts.append(f"{len(self.at_cap)} at the claim cap")
         if self.retired:
@@ -278,6 +325,10 @@ def sweep(
     tree in tests; see :func:`in_progress_class`).
     """
     result = SweepResult()
+    # Every status read, by id, so a waiting task's dependencies in
+    # active/ are not read twice; pending tasks are split once all are in.
+    known: dict[str, Status] = {}
+    pending: list[Status] = []
 
     for task_id in paths.list_active_ids():
         status_path = paths.status_json(task_id)
@@ -288,6 +339,7 @@ def sweep(
                 MalformedEntry(task_id=task_id, error=str(exc))
             )
             continue
+        known[task_id] = status
 
         # Provenance check runs for every parseable status,
         # whatever its state -- a misplaced done task matters too.
@@ -329,7 +381,7 @@ def sweep(
             if at_claim_cap(status):
                 result.at_cap.append(status)
             else:
-                result.pending.append(status)
+                pending.append(status)
             continue
 
         # state is IN_PROGRESS by elimination (the enum has 4 values).
@@ -365,6 +417,16 @@ def sweep(
         if status.retired:
             result.retired.append(status)
             continue
+        known[task_id] = status
         result.needs_input.append(status)
 
+    for status in pending:
+        unmet = _deps.unmet(paths, status, known)
+        if unmet:
+            result.waiting.append(status)
+            result.waits[status.id] = unmet
+            log.info("sweep: %s waits on %s", status.id,
+                     ", ".join(f"{dep} ({state})" for dep, state in unmet))
+        else:
+            result.pending.append(status)
     return result

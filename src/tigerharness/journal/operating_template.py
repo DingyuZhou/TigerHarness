@@ -56,15 +56,18 @@ show the queue and one task.
 
 `state` in `status.json` is one of:
 
-- `pending` -- not started yet.
+- `pending` -- not started yet. A pending task with an `after` list
+  (task ids) is **waiting** until every task it names is done (not
+  aborted); the sweep lists it apart and no drive picks it.
 - `in_progress` -- claimed at least once. The sweep splits it three ways:
   - **idle**: `session_ref` is null. A session released it with work
     left; resume it now.
   - **busy**: `session_ref` is set and the `owner` process (the agent
     session that claimed it) still runs, or cannot be checked. Leave it
     alone however long it has been quiet: there is no heartbeat to keep
-    fresh. Once one has held pending work back for six hours, `journal
-    due` reports it; only a person releases it.
+    fresh. Once one has held work back for six hours (pending work while
+    busy tasks fill the team's setting, or a task waiting for it),
+    `journal due` reports it; only a person releases it.
   - **crashed**: `session_ref` is set but the owner process is gone, or
     the claim predates `owner`. Its session died without releasing;
     resume it now.
@@ -85,17 +88,24 @@ tigerharness 0.6.2 can still run one.
 ## A drive
 
 A drive works one task in one session, then ends. The team's drive
-timer starts one through `claude -p` whenever `tigerharness journal due`
-finds work; a person starts one by asking for the `drive-journal` skill.
+timer checks the queue with `tigerharness journal due` and starts one
+drive through `claude -p` for each task due, each on its own task;
+a person starts one by asking for the `drive-journal` skill.
+
+The team works at most `tigerharness journal parallel` tasks at once
+(1 unless the Operator set more; this computer's drive limit caps it
+too), so several drives may run side by side.
 
 1. **Sweep.** `tigerharness journal sweep` archives done tasks and
    classifies the rest. If nothing is idle, crashed or pending, stop:
    the queue is empty, or a live session already owns the work.
-2. **Pick one task**, finishing before starting, because a later task
-   may depend on one in flight:
+2. **Pick one task.** A drive started for one task (its prompt names
+   it) takes that task and stops if the claim fails. Otherwise, finish
+   before starting:
    a. an idle or crashed task, the one updated longest ago first;
-   b. else, if any task is busy, stop: pending work waits for it;
-   c. else the oldest pending task.
+   b. else, if the busy tasks have reached the team's setting, stop:
+      pending work waits for them;
+   c. else the oldest pending task (waiting tasks are not pending).
 3. **Claim it** before any work:
    `tigerharness journal claim <task-id> --driver <you>`.
    `--driver` is the persona this session runs as; it records who drove.
@@ -113,6 +123,13 @@ finds work; a person starts one by asking for the `drive-journal` skill.
 5. **Work until a stop:** the task is done by its acceptance criteria,
    a blocker needs a person, or a decision needs the Operator. Append to
    `progress.md` as you go.
+
+   Other drives may run beside you. Change a project repo only in your
+   own git worktree and branch; commit in the team repo with `git
+   commit -F <msg> -- <paths>`; change shared files (notebooks,
+   `MEMORY.md`, team lessons) in place, right after reading them, with
+   an edit tool that checks the text it replaces, never by rewriting
+   the whole file.
 
    A compaction is not a stop. A long task fills the context and the
    agent compacts it; afterwards, re-read `status.json` and the tail of
@@ -145,6 +162,10 @@ finds work; a person starts one by asking for the `drive-journal` skill.
   parked task back to `active/` as idle.
 - `tigerharness journal abort <task-id> --reason "<why>"` closes a task
   without finishing it. It refuses while a live session holds the task.
+  A task waiting for it never starts by itself after that; the command
+  names each one.
+- `tigerharness journal after <task-id> [<other-id>...] [--clear]`
+  shows or changes what a pending task waits for.
 
 ## Review
 
