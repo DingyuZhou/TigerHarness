@@ -1068,12 +1068,9 @@ class TestCmdClaimRelease:
         _seed(paths, "t1", state=state, sessions=sessions, max_sessions=3)
         run = ["--journal-dir", str(journal_dir)]
         assert main([*run, "release", "t1"]) == 0
-        out = capsys.readouterr().out
-        assert ("it gets one more" in out) == (cap == 4)
-        assert ("no drive takes it" in out) == (sessions == cap)
+        assert ("it gets one more" in capsys.readouterr().out) == (cap == 4)
         s = Status.from_json(paths.status_json("t1").read_text())
         assert (s.state, s.max_sessions) == (State.IN_PROGRESS, cap)
-        assert ("put back in the queue" in s.next_action) == (cap == 4)
         claimed = main([*run, "claim", "t1"])
         assert claimed == (0 if sessions < cap else 1)
 

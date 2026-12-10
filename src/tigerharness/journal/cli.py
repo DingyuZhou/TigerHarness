@@ -1296,9 +1296,6 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     if one_more:
         # A person put it back: with no claim left no drive could take it.
         status.max_sessions = status.sessions + 1
-        status.next_action = (
-            f"put back in the queue after {status.sessions} drives did not "
-            f"finish it. Read progress.md for what kept stopping it")
     if status.stop_asked and new_state is State.IN_PROGRESS:
         new_state = State.PAUSED
     elif (new_state is State.IN_PROGRESS and os.environ.get(DRIVE_UNIT_ENV)
@@ -1347,10 +1344,6 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         print(f"Released {status.id} (state={new_state.value}, detached)")
     if one_more:
         print("It had used up its claims, so it gets one more.")
-    elif new_state is State.IN_PROGRESS and at_claim_cap(status):
-        print(f"It has used up its claims, so no drive takes it. To allow one "
-              f"more: `tigerharness journal stop {status.id}`, then "
-              f"`tigerharness journal resume {status.id}`.")
     if origin_line:
         print(origin_line)
     return 0
