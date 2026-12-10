@@ -272,6 +272,9 @@ def test_dispatch_says_when_a_start_fails(team: Path, capsys: pytest.CaptureFixt
     captured = capsys.readouterr()
     assert "systemctl --user start claude-drive-shohoku@t1.service failed" in captured.err
     assert "started t2" in captured.out
+    run = Systemd(fail={"start": 1})
+    assert dt.dispatch(team, runner=run) == dt.DISPATCH_FAILED_EXIT
+    assert "none started" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("run", [Systemd(fail={"list-units": 1}),

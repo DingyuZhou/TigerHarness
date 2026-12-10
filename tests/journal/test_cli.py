@@ -472,7 +472,8 @@ class TestCmdList:
             "list", "--format", "json",
         ])
         assert rc == 0
-        assert capsys.readouterr().out.strip() == "[]"
+        assert json.loads(capsys.readouterr().out) == {
+            "active": [], "malformed": []}
 
     def test_renders_table(self, journal_dir, capsys):
         paths = JournalPaths(root=journal_dir)
@@ -1137,6 +1138,17 @@ class TestCmdClaimRelease:
         assert sj.read_bytes() == before
         assert worklog.list_entries(paths, "wf1") == []
 
+    @pytest.mark.parametrize("argv", [["wf1", "--clear"], ["wf1", "t2"]])
+    def test_after_refuses_a_retired_workflow(self, journal_dir, capsys,
+                                              argv):
+        """A rewrite would drop the compile keys 0.6.2 needs."""
+        paths = JournalPaths(root=journal_dir)
+        sj = _seed_workflow(paths, "wf1")
+        before = sj.read_bytes()
+        assert main(["--journal-dir", str(journal_dir), "after", *argv]) == 1
+        assert "refusing to change what it waits for" in capsys.readouterr().err
+        assert sj.read_bytes() == before
+
     @pytest.mark.parametrize("argv", [
         ["release", "wf1", "--state", "blocked", "--next-action", "stuck"],
         ["release", "wf1", "--state", "done", "--driver", "Anzai"],
@@ -1352,6 +1364,20 @@ class TestNeedsInputParkAndAnswer:
               "--note", "use redis LRU"])
         s = Status.from_json(paths.status_json("t1").read_text())
         assert s.next_action == "use redis LRU"
+
+    def test_answer_at_the_claim_cap_allows_one_more_claim(
+        self, tmp_path, journal_dir,
+    ):
+        """Or no drive would ever be offered the Operator's answer."""
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t1", state=State.IN_PROGRESS, session_ref="tok",
+              sessions=5, max_sessions=5)
+        main(["--journal-dir", str(journal_dir), "release", "t1",
+              "--state", "needs_input", "--question", self._question(tmp_path)])
+        assert main(["--journal-dir", str(journal_dir), "answer", "t1"]) == 0
+        s = Status.from_json(paths.status_json("t1").read_text())
+        assert (s.sessions, s.max_sessions) == (5, 6)
+        assert main(["--journal-dir", str(journal_dir), "claim", "t1"]) == 0
 
     def test_answer_unknown_task_errors(self, journal_dir, capsys):
         rc = main(["--journal-dir", str(journal_dir), "answer", "nope"])
@@ -2751,6 +2777,33 @@ class TestDriverResolvesThroughTheRoster:
                      "--driver", " gori "]) == 0
         [e] = worklog.list_entries(paths, "t1")
         assert e.persona == "Akagi" and e.role == "driver"
+
+    def test_new_persona_goes_through_the_roster(self, team, capsys):
+        """A drive adopts the persona by its agent file, so an alias is
+        resolved and an unknown name is refused when the task is queued."""
+        paths = JournalPaths(root=team / "journal")
+        brief = team / "brief.md"
+        brief.write_text("# Do it\n\nNow.\n")
+        argv = ["--journal-dir", str(paths.root), "new", "--prd", str(brief)]
+        assert main([*argv, "--persona", "gori"]) == 0
+        [task_id] = paths.list_active_ids()
+        assert Status.from_json(
+            paths.status_json(task_id).read_text()).persona == "Akagi"
+        capsys.readouterr()
+        assert main([*argv, "--persona", "Typo"]) == 2
+        assert "--persona 'Typo' is not on the roster" in capsys.readouterr().err
+        assert paths.list_active_ids() == [task_id]
+
+    def test_sweep_names_the_parked_tasks(self, team, capsys):
+        paths = JournalPaths(root=team / "journal")
+        _seed(paths, "t1", state=State.NEEDS_INPUT)
+        paths.park("t1")
+        argv = ["--journal-dir", str(paths.root), "sweep"]
+        assert main(argv) == 0
+        out = capsys.readouterr().out
+        assert "waiting for the Operator's answer):\n  - t1  Task t1" in out
+        assert main([*argv, "--format", "json"]) == 0
+        assert json.loads(capsys.readouterr().out)["needs_input"] == ["t1"]
 
     def test_sweep_echoes_the_canonical_name(self, team, capsys):
         paths = self._pending(team)

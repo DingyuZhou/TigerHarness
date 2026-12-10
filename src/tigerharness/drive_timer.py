@@ -254,13 +254,16 @@ class DriveSettings:
                 f"--interval must be 1 minute or more, not {self.interval_min}"
             )
 
-    def describe(self) -> str:
+    def describe_drive(self) -> str:
         return (
             f"model {self.model or 'the CLI default'}, "
             f"budget {'$' + self.max_budget_usd if self.max_budget_usd else 'uncapped'}, "
-            f"turns {self.max_turns or 'uncapped'}, "
-            f"every {self.interval_min} min after a check ends"
+            f"turns {self.max_turns or 'uncapped'}"
         )
+
+    def describe(self) -> str:
+        return (f"{self.describe_drive()}, every {self.interval_min} min "
+                f"after a check ends")
 
 
 class HandEdited(ValueError):
@@ -1163,9 +1166,9 @@ def install(
             f"starts and {plan.settings.interval_min} min after each check "
             f"ends, and {watcher.name} starts a check as soon as a task lands "
             f"in {watched_dir(team_dir)}. Each check starts a drive "
-            f"({template_name(team_dir)}) for each task due, up to "
-            f"`tigerharness journal parallel` at once. Settings: "
-            f"{plan.settings.describe()}."
+            f"({template_name(team_dir)}) for each task due, as many at once "
+            f"as `tigerharness journal parallel` says. Each drive: "
+            f"{plan.settings.describe_drive()}."
         )
         user = user or os.environ.get("USER") or Path.home().name
         if not (linger_dir / user).exists():
@@ -1848,7 +1851,7 @@ def dispatch(team_dir: Path, *, runner: Runner | None = None) -> int:
     print(f"drive-timer dispatch: {parallel} at once for this team; "
           f"{len(running)} running before this check"
           + (f"; started {', '.join(started)}" if started else
-             "; nothing to start"))
+             "; none started" if failed else "; nothing to start"))
     for tid in unnamed:
         print(f"drive-timer dispatch: task {tid} is due, but its id cannot "
               f"name a unit (letters, digits, '_', '.' and '-' only), so "
@@ -2060,7 +2063,7 @@ def _show_cmd(args: argparse.Namespace, team_dir: Path,
     try:
         plan = _plan(team_dir, unit_dir, settings=settings,
                      claude_bin=args.claude, tigerharness_bin=args.tigerharness,
-                     path_env=None, force=False)
+                     path_env=None, force=args.force)
         texts = plan.texts(team_dir)
     except (_Refused, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -2143,8 +2146,8 @@ def main(argv: list[str] | None = None) -> int:
                     "watcher (idempotent)"),
         ("show", "print the units install would write, change nothing"),
         ("remove", "stop, disable and delete the team's drive units"),
-        ("status", "the next run, the watcher, the last drive's result, "
-                   "notify health"),
+        ("status", "the next run, the watcher, the last check's result, the "
+                   "drives and their slots, the plan's usage, notify health"),
         ("report", "ExecStopPost hook: DM the Operator about a failed drive"),
         ("run", "ExecStart of a drive: run its claude command while "
                 "holding a drive slot"),
@@ -2176,13 +2179,12 @@ def main(argv: list[str] | None = None) -> int:
                        help="a turn cap per drive (default: none; `none` "
                             "clears it)")
         p.add_argument("--interval", default=None, type=int,
-                       help=f"minutes from the end of one run to the next "
-                            f"check (default: {DEFAULT_INTERVAL_MIN})")
-        if name == "install":
-            p.add_argument("--force", action="store_true",
-                           help="repoint a same-named unit that drives "
-                                "another folder, and drop flags added to "
-                                "its ExecStart by hand")
+                       help=f"minutes from the end of one check to the "
+                            f"next (default: {DEFAULT_INTERVAL_MIN})")
+        p.add_argument("--force", action="store_true",
+                       help="repoint a same-named unit that drives another "
+                            "folder, and overwrite units edited by hand "
+                            "(show: print what that would write)")
     lim = sub.add_parser(
         "limit",
         help="show or set how many drives may run at once on this computer, "

@@ -523,6 +523,21 @@ def test_cli_show(tmp_path: Path, capsys: pytest.CaptureFixture[str],
     assert "claude-rc-shohoku.service" in err
 
 
+def test_cli_show_prints_what_a_reinstall_writes(
+    tmp_path: Path, linux: None, capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reinstall keeps the installed unit's PATH, so show does too."""
+    team = _team(tmp_path)
+    claude = str(_claude(tmp_path))
+    assert rc.main(["install", "--team-dir", str(team), "--claude", claude]) == 0
+    unit = rc.default_unit_dir() / "claude-rc-shohoku.service"
+    monkeypatch.setenv("PATH", "/another/shell/bin")
+    capsys.readouterr()
+    assert rc.main(["show", "--team-dir", str(team), "--claude", claude]) == 0
+    assert capsys.readouterr().out == unit.read_text()
+
+
 def test_cli_show_explicit_claude(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert rc.main(["show", "--team-dir", str(_team(tmp_path)),
                     "--claude", "/opt/claude"]) == 0

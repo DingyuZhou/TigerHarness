@@ -590,6 +590,9 @@ memory: project
 
 """
 
+#: Where the messages that outlive the command point for the details.
+_DOCS_URL = "https://github.com/DingyuZhou/TigerHarness/blob/main/docs"
+
 #: What Claude Code accepts as an agent's name, and so the name of its
 #: file and notebook folder: one word of letters, digits, ``-`` and ``_``.
 _AGENT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
@@ -607,7 +610,7 @@ SLACK_ALLOWED_USER_IDS=U0123ABCDEF
 
 # Optional: a channel where the drive timer posts what its drives are doing
 # (each start, an update every 10 minutes, each ending). Invite the app's
-# bot to the channel first. Without it, nothing is posted.
+# bot to the channel first. Without it, there are no such posts.
 # SLACK_NOTIFY_CHANNEL=C0123ABCDEF
 """
 
@@ -626,10 +629,10 @@ _PERSONAS_YAML_PREAMBLE = """\
 """
 
 _PERSONAS_YAML_DEFAULT_PERSONA_LINE = """\
-# Default persona used by `tigerharness journal new --kind task` when
-# --persona is omitted. The first persona seeded by `tigerharness init`
-# is set here automatically; edit to point at a different team member
-# as the team grows.
+# The persona a session adopts when nobody names one, and the one
+# `tigerharness journal new` gives a task to when --persona is omitted.
+# `tigerharness init` sets the team's first persona here; edit to point
+# at a different team member as the team grows.
 default_persona: {persona}
 
 """
@@ -765,7 +768,7 @@ capabilities, not products. When a skill says:
 
 - **helper session** (also *sub-agent*): an isolated child agent you
   spawn for one bounded job, which returns a short result while the bulky
-  work stays in its own context -- the **Task tool** in Claude Code,
+  work stays in its own context -- the **Agent tool** in Claude Code,
   **`spawn_agent`** in Codex.
 - **headless CLI session**: an agent started non-interactively by a
   program -- **`claude -p`** (Claude Code) or **`codex exec`** (Codex).
@@ -790,6 +793,13 @@ capabilities, not products. When a skill says:
 # here; the test that replays every row against the 0.6.2 render holds the
 # current template to it.
 _AGENTS_MD_PASSAGES: tuple[tuple[str, str, str, str], ...] = (
+    (
+        "the helper-session tool's name (Claude Code's Task tool is now "
+        "its Agent tool)",
+        "  work stays in its own context -- the **Task tool** in Claude Code,\n",
+        "  work stays in its own context -- the **Agent tool** in Claude Code,\n",
+        "the **Task tool** in Claude Code",
+    ),
     (
         "the roster sentence (agent files replace prompt.md in ADR 0014)",
         "project. The roster is in `configs/personas.yaml`; each persona's operating\n"
@@ -1025,8 +1035,8 @@ team. Read this first; everything else follows from here.
   correctness/completeness, round 2 for safety/edge cases. Document
   what each round caught in the commit body under a
   `Self-critique 2x applied:` block.
-- Never `git push --force`, never amend after push, never
-  `git add -A`, never `--no-verify`.
+- Never `git push --force`, never push to `main`, never `--amend`,
+  never `git add -A`, never `--no-verify`.
 
 ## Using team knowledge
 
@@ -1169,7 +1179,8 @@ def _validate_name(value: str, *, kind: str) -> str:
 # ---------------------------------------------------------------------------
 
 def _command_prefix() -> str:
-    """Return ``"uv run "`` when ``tigerharness`` isn't on ``PATH``.
+    """Return ``"uv run "`` when ``tigerharness`` isn't on the user's
+    ``PATH``.
 
     A user who installed via ``uv add tigerharness`` (the recommended
     "scoped to this folder" recipe) will have the entrypoint inside
@@ -1179,10 +1190,15 @@ def _command_prefix() -> str:
 
     Cases handled correctly:
       - ``uv add`` inside a uv project    -> prefix is "uv run "
+        (also when started by ``uv run``, which puts ``.venv/bin`` on
+        this process's ``PATH`` and not on the shell's, and says so in
+        ``UV_RUN_RECURSION_DEPTH``)
       - ``uv tool install tigerharness``  -> on PATH, prefix is ""
       - ``pip install`` in active venv    -> on PATH, prefix is ""
       - ``pipx install tigerharness``     -> on PATH, prefix is ""
     """
+    if os.environ.get("UV_RUN_RECURSION_DEPTH"):
+        return "uv run "
     return "" if shutil.which("tigerharness") else "uv run "
 
 
@@ -1312,8 +1328,7 @@ def _scaffold_repos_yaml(team_dir: Path) -> Path | None:
         "# Where this team lives and what it works on.\n"
         "# All paths are relative to the team root (this file's\n"
         "# directory's parent). Sessions start at the team root, so\n"
-        "# prose and config reference paths from here -- see the\n"
-        "# team's knowledge/path-conventions doc.\n"
+        "# prose and config reference paths from here.\n"
         "team_root: .\n"
         f"{project_line}\n"
     )
@@ -3103,9 +3118,8 @@ def leftover_notes(team_dir: Path, *, home: Path | None = None) -> list[str]:
     if pid is not None:
         notes.append(f"note: journal/.autodrive.json names pid {pid}, which "
                      f"is still running: the old autodrive daemon may still "
-                     f"drive this journal. Stop it with the old version "
-                     f"(`tigerharness autodrive stop`) before the drive "
-                     f"timer runs.")
+                     f"drive this journal. Stop it (`kill {pid}`) before "
+                     f"the drive timer runs.")
     notes.extend(_bridge_leftover_notes(team_dir, keys, home=home))
     notes.extend(_memory_leftover_notes(team_dir, home=home))
     model_note = roster_model_note(team_dir)
@@ -3312,8 +3326,7 @@ def _resolve_refresh_target(
         team_dir = search_root / args.team
         if not (team_dir / "configs" / "personas.yaml").is_file():
             print(
-                f"error: no team named {args.team!r} under "
-                f"{_format_path(search_root, search_root)}/.",
+                f"error: no team named {args.team!r} under {search_root}.",
                 file=sys.stderr,
             )
             return None
@@ -3321,8 +3334,7 @@ def _resolve_refresh_target(
     existing = discover_teams(search_root)
     if not existing:
         print(
-            f"error: no teams found under "
-            f"{_format_path(search_root, search_root)}/. "
+            f"error: no teams found under {search_root}. "
             "Pass --team-dir or run `tigerharness init --persona <name>` "
             "to scaffold one first.",
             file=sys.stderr,
@@ -3360,8 +3372,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--yes", "-y",
         action="store_true",
-        help="Accept defaults non-interactively. Defaults to persona "
-             "'assistant' and team 'tigers' if neither is provided.",
+        help="Accept defaults non-interactively: without --persona, the "
+             "persona 'assistant'; without --team, the first team found "
+             "here, or a new one named 'tigers'. A new team also gets a "
+             "Remote Control server; see --no-remote-control.",
     )
     parser.add_argument(
         "--dir",
@@ -3427,7 +3441,8 @@ def main(argv: list[str] | None = None) -> int:
              ".agents/skills: the symlink Codex discovers skills through "
              "is recreated if missing. The hard-limits guard: installed if "
              "missing, refreshed if it is an unmodified earlier ship, left "
-             "alone if hand-edited. journal/OPERATING.md: refreshed if it "
+             "alone if hand-edited; the board watch and the stop check the "
+             "same way. journal/OPERATING.md: refreshed if it "
              "is an unmodified earlier ship, written if the journal has "
              "none, left alone if edited. AGENTS.md: a passage a release "
              "changed is replaced only where it still reads exactly as "
@@ -3725,11 +3740,9 @@ def main(argv: list[str] | None = None) -> int:
         # Interactive decline gets the how-to-enable-later pointer;
         # an explicit --no-slack flag means the user already knows.
         steps.append(
-            "Slack skipped -- enable it later by re-running "
-            f"`{_command_prefix()}tigerharness init --team "
-            f"{shlex.quote(team_dir.name)}` (answer yes to the Slack "
-            "prompt), or create configs/.env from another team's "
-            "template by hand"
+            f"Slack skipped -- to enable it later, put SLACK_BOT_TOKEN and "
+            f"SLACK_ALLOWED_USER_IDS in {_format_path(env_path, search_root)}: "
+            f"{_DOCS_URL}/notify.md"
         )
     for i, step in enumerate(steps, 1):
         print(f"  {i}. {step}")

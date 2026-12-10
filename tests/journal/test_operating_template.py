@@ -480,16 +480,16 @@ def test_extractor_reads_every_form():
 
 @pytest.mark.parametrize("command,error", [
     ("tigerharness journal frobnicate <id>",
-     "journal: no sub-command frobnicate"),
+     "tigerharness journal: no sub-command frobnicate"),
     ("tigerharness journal claim <id> --any-lane",
-     "journal claim: no option --any-lane"),
+     "tigerharness journal claim: no option --any-lane"),
     ("tigerharness ask codex --writable x", "tigerharness ask: no option --writable"),
     ("tigerharness autodrive start", "unknown command: autodrive"),
     ("tigerharness slack-bridge compact-idle", "unknown command: slack-bridge"),
     ("tigerharness tm --config c.yaml pin x", "unknown command: tm"),
     ("tigerharness memory export --kind x",
      "tigerharness memory export: no option --kind"),
-    ("tigerharness journal due --x; echo $?", "journal due: no option --x"),
+    ("tigerharness journal due --x; echo $?", "tigerharness journal due: no option --x"),
 ])
 def test_guard_catches_a_wrong_command(command, error, monkeypatch):
     assert error in command_errors(command, monkeypatch)

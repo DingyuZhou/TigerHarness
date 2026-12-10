@@ -377,6 +377,15 @@ def _is_team_root(team_dir: Path) -> bool:
     return (team_dir / "configs" / "personas.yaml").is_file()
 
 
+def _unit_path_env(target: Path, team_dir: Path, claude_bin: Path) -> str:
+    """The PATH ``install`` gives the unit: the installed unit's, else this
+    shell's. A unit installed before :func:`team_bin_dir` existed gains
+    that folder here, and that line is its only change."""
+    kept = read_unit_path_env(target) if target.exists() else None
+    path_env = kept or service_path(os.environ.get("PATH", ""), claude_bin)
+    return path_with_bin_dir(path_env, team_bin_dir(team_dir))
+
+
 def install(
     team_dir: Path,
     *,
@@ -442,11 +451,7 @@ def install(
             f"servers on one folder would compete; remove that unit first."
         )
     if path_env is None:
-        kept = read_unit_path_env(target) if target.exists() else None
-        path_env = kept or service_path(os.environ.get("PATH", ""), claude_bin)
-        # A unit installed before team_bin_dir existed gains it here, and
-        # that line is its only change.
-        path_env = path_with_bin_dir(path_env, team_bin_dir(team_dir))
+        path_env = _unit_path_env(target, team_dir, claude_bin)
     try:
         text = render_unit(team_dir=team_dir, claude_bin=claude_bin,
                            path_env=path_env)
@@ -561,15 +566,12 @@ def main(argv: list[str] | None = None) -> int:
                   file=sys.stderr)
             return 1
         claude_bin = claude_bin.absolute()
+        target = default_unit_dir() / unit_name(team_dir)
         print(render_unit(
             team_dir=team_dir, claude_bin=claude_bin,
-            path_env=path_with_bin_dir(
-                service_path(os.environ.get("PATH", ""), claude_bin),
-                team_bin_dir(team_dir),
-            ),
+            path_env=_unit_path_env(target, team_dir, claude_bin),
         ), end="")
-        print(f"# would be saved as {default_unit_dir() / unit_name(team_dir)}",
-              file=sys.stderr)
+        print(f"# would be saved as {target}", file=sys.stderr)
         return 0
 
     if args.cmd == "install":

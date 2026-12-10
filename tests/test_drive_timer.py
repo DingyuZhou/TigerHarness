@@ -544,9 +544,9 @@ def test_install_fresh(tmp_path: Path, linux: None) -> None:
         f"{TIMER} enabled: it checks the journal 2 minutes after it starts "
         f"and 10 min after each check ends, and {WATCHER} starts a check as "
         f"soon as a task lands in {team.resolve()}/journal/active. Each check "
-        f"starts a drive ({TEMPLATE}) for each task due, up to `tigerharness "
-        f"journal parallel` at once. Settings: model the CLI default, budget "
-        f"uncapped, turns uncapped, every 10 min after a check ends.")
+        f"starts a drive ({TEMPLATE}) for each task due, as many at once as "
+        f"`tigerharness journal parallel` says. Each drive: model the CLI "
+        f"default, budget uncapped, turns uncapped.")
     assert not any("linger" in m for m in res.messages)
 
 
@@ -2019,6 +2019,10 @@ def test_cli_install_force_drops_hand_added_flags(
     assert dt.main(base) == 1
     assert "--verbose" in capsys.readouterr().err
     assert dt.main(["show", "--team-dir", str(team)]) == 1
+    assert "Pass --force" in capsys.readouterr().err
+    assert dt.main(["show", "--team-dir", str(team), "--force"]) == 0
+    assert "--verbose" not in capsys.readouterr().out
+    assert "--verbose" in service.read_text()  # show changed nothing
     assert dt.main([*base, "--force"]) == 0
     assert "--verbose" not in service.read_text()
     assert dt.current_settings(team) == dt.DriveSettings(max_turns=5)

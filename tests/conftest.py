@@ -121,6 +121,8 @@ TUNING_ENV_VARS = (
 #: a session a person is in, ``0`` under ``claude -p``) and the
 #: ``TIGERHARNESS_BOARD_WATCH`` off switch decide whether ``board_watch``
 #: starts; ambient, they would decide it for every test.
+#: ``UV_RUN_RECURSION_DEPTH`` is set by ``uv run``, which is how the suite
+#: is run; ``init`` reads it to word its hints.
 SESSION_ENV_VARS = (
     "CLAUDE_PROJECT_DIR",
     "TIGERHARNESS_RC_UNIT",
@@ -129,6 +131,7 @@ SESSION_ENV_VARS = (
     "CLAUDE_CODE_SESSION_ID",
     "CLAUDE_CODE_SESSION_ATTENDED",
     "TIGERHARNESS_BOARD_WATCH",
+    "UV_RUN_RECURSION_DEPTH",
 )
 
 #: The drive timer's family (ADR 0014). ``TIGERHARNESS_DRIVE_UNIT`` is set

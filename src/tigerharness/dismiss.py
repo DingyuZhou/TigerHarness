@@ -1230,8 +1230,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--dry-run", action="store_true",
-        help="Print the dismissal plan and exit without prompting or "
-             "deleting anything.",
+        help="Pick a target, print its dismissal plan and exit; nothing "
+             "is deleted.",
     )
     args = parser.parse_args(argv)
     teams_root = Path(args.dir).resolve()

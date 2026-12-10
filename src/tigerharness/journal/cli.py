@@ -152,14 +152,15 @@ def _cmd_new_task(args: argparse.Namespace, paths: JournalPaths) -> int:
             )
             return 2
 
-    # Validate ONLY when persona came from the team's default_persona
-    # fallback -- a yaml typo there silently affects every subsequent
-    # scaffold and is hard to spot. An explicit `--persona Typo`
-    # passes through unchanged (Phase 1 behaviour preserved): the
-    # operator sees the drive fail to find the persona, which they
-    # typed seconds ago and can immediately correct. Symmetric
-    # default-only validation keeps the safety net without changing
-    # the stable CLI surface.
+    # An unattended drive adopts the persona by reading its agent file, so
+    # a typo queued here is found out only then: --persona goes through
+    # the roster, aliases included, and the default must have that file.
+    if not persona_came_from_default:
+        canonical, why = _resolve_persona(paths, persona, "--persona")
+        if canonical is None:
+            print(f"error: {why}", file=sys.stderr)
+            return 2
+        persona = canonical
     if team_root is not None and persona_came_from_default:
         missing = validate_personas(team_root, {persona})
         if missing:
@@ -209,8 +210,9 @@ def _cmd_new_task(args: argparse.Namespace, paths: JournalPaths) -> int:
     print(f"  task_dir:     {result.task_dir}")
     print()
     print(
-        "Open Claude Code and invoke the `drive-journal` skill to "
-        "start working it."
+        "The team's drive timer picks it up if one is installed; or open "
+        "Claude Code here and ask it to work the journal (the "
+        "`drive-journal` skill)."
     )
     return 0
 
@@ -307,8 +309,8 @@ def _resolve_persona(paths: JournalPaths, given: str,
     canonical = aliases.get(_normalize_persona_key(name))
     if canonical is None:
         return None, (
-            f"{flag} {name!r} is not on the roster in {roster}; its note "
-            f"would be filed under a persona the team does not have"
+            f"{flag} {name!r} is not on the roster in {roster}; that would "
+            f"file work under a persona the team does not have"
         )
     return canonical, ""
 
@@ -331,7 +333,7 @@ def cmd_list(args: argparse.Namespace) -> int:
     paths = _paths_from_args(args)
     if not paths.active.is_dir():
         if args.format == "json":
-            print("[]")
+            print(json.dumps({"active": [], "malformed": []}, indent=2))
         else:
             print("No active tasks.")
         return 0
@@ -447,6 +449,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
                         for tid, waits in result.waits.items()},
             "at_cap": [s.id for s in result.at_cap],
             "blocked": [s.id for s in result.blocked],
+            "needs_input": [s.id for s in result.needs_input],
             "paused": [s.id for s in result.paused],
             "stopping": [s.id for s in result.in_progress_busy
                          if s.stop_asked],
@@ -534,6 +537,11 @@ def cmd_sweep(args: argparse.Namespace) -> int:
         print()
         print("Blocked (need human attention):")
         for s in result.blocked:
+            print(f"  - {s.id}  {s.title}")
+    if result.needs_input:
+        print()
+        print("Parked (needs_input/: waiting for the Operator's answer):")
+        for s in result.needs_input:
             print(f"  - {s.id}  {s.title}")
     if result.retired:
         print()
@@ -854,6 +862,9 @@ def _answer_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         args.note if args.note
         else "Operator answered -- read questions.md and continue"
     )
+    if at_claim_cap(status):
+        # As resume: no drive would ever be offered the answer otherwise.
+        status.max_sessions = status.sessions + 1
     status.updated_at = _utcnow_iso()
     # Write the updated status into the tray, THEN move the dir to active/.
     _write_atomic(
@@ -922,7 +933,7 @@ def cmd_claim(args: argparse.Namespace) -> int:
             print(
                 f"error: claim refused: this drive runs inside the drive "
                 f"timer ({DRIVE_UNIT_ENV}={unit}). {billing.describe()} "
-                f"Remove the key, or drive by hand. Until then, or for a "
+                f"Fix that, or drive by hand. Until then, or for a "
                 f"day, `journal due` refuses to start drives (journal/"
                 f"{due.REFUSAL_MARKER}). See docs/drive-timer.md.",
                 file=sys.stderr,
@@ -1050,9 +1061,9 @@ def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
         status.next_action = (
             f"blocked at the claim cap: {status.sessions} drives claimed it "
             f"and none finished it (max_sessions={status.max_sessions}). "
-            f"Read progress.md for what keeps stopping it, then re-scaffold "
-            f"with a higher --max-sessions, or close it with `journal abort` "
-            f"(there is no raise-cap CLI for an existing task)"
+            f"Read progress.md for what keeps stopping it. To allow one more "
+            f"drive: `journal release`, `journal stop`, then `journal resume`. "
+            f"To close it: `journal abort`"
         )
         status.updated_at = _utcnow_iso()
         _write_status_atomic(paths, status)
@@ -1911,6 +1922,12 @@ def _after_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         for dep in status.after:
             print(f"  - {dep}: {deps.dep_state(paths, dep)}")
         return 0
+    if status.retired:
+        # As release: a rewrite would strand it for tigerharness 0.6.2.
+        print("error: "
+              + _retired_refusal(status, "change what it waits for"),
+              file=sys.stderr)
+        return 1
     if args.deps and args.clear:
         print("error: give task ids or --clear, not both", file=sys.stderr)
         return 2
@@ -1984,10 +2001,10 @@ def cmd_parallel(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="journal",
+        prog="tigerharness journal",
         description=(
-            "Journal CLI for the subscription backend: queue, drive and "
-            "close kind=task work. See docs/journal.md."
+            "The team's task queue: queue, drive and close tasks. Run it "
+            "from the team folder. See docs/journal.md."
         ),
     )
     p.add_argument(
@@ -2104,8 +2121,10 @@ def build_parser() -> argparse.ArgumentParser:
             "journal or a task entry cannot be read, work waits but a "
             "session here would bill the API (or that could not be "
             "checked), the drive limit, usage line or board setting file "
-            "cannot be used, or pending work waits for a busy task unwritten for 6 "
-            "hours. Any other code is an error."
+            "cannot be used, a claim was refused for billing in the last "
+            "day, pending work waits for a busy task unwritten for 6 "
+            "hours, or a task waits for one that will never be done. Any "
+            "other code is an error."
         ),
         description=(
             "Would a drive claim a task now? Mirrors the drive-journal "
@@ -2123,9 +2142,12 @@ def build_parser() -> argparse.ArgumentParser:
             "bill the API (an API key, apiKeyHelper, a cloud-provider "
             "switch, or a Console key in .claude.json) or a settings file "
             "could not be checked; the drive limit file, the drive slots, "
-            "the usage line or journal/board.json cannot be used; or pending work waits for a busy "
-            "task that has not been written for 6 hours (release it if its "
-            "session is gone). The drive unit skips quietly only on 10; "
+            "the usage line or journal/board.json cannot be used; a drive's "
+            "claim was refused for billing in the last day; pending work "
+            "waits for a busy task that has not been written for 6 hours "
+            "(release it if its session is gone); or nothing else is left "
+            "to start and a task waits for one that was aborted, or is "
+            "missing or unreadable. The drive unit skips quietly only on 10; "
             "every other non-zero code fails the unit and DMs the "
             "Operator. Read-only."
         ),

@@ -1221,6 +1221,16 @@ class TestCommandPrefix:
         monkeypatch.setattr(init_mod.shutil, "which", lambda name: None)
         assert _command_prefix() == "uv run "
 
+    def test_under_uv_run_returns_uv_run(self, monkeypatch: pytest.MonkeyPatch):
+        """`uv run` puts `.venv/bin` on this process's PATH, not on the
+        shell the user pastes the hint into."""
+        from tigerharness import init as init_mod
+        monkeypatch.setattr(
+            init_mod.shutil, "which",
+            lambda name: "/teams/.venv/bin/tigerharness")
+        monkeypatch.setenv("UV_RUN_RECURSION_DEPTH", "1")
+        assert _command_prefix() == "uv run "
+
 
 # ---------------------------------------------------------------------------
 # CLI main()
@@ -2872,7 +2882,7 @@ class TestRefreshAgentsMd:
         result = refresh_agents_md(team)
         assert path.read_text(encoding="utf-8") == _AGENTS_MD.format(
             team="Shohoku")
-        assert len(result.replaced) == 8
+        assert len(result.replaced) == 9
         assert result.stale == []
 
     def test_every_passage_lands_in_the_current_template(self):
@@ -2912,7 +2922,7 @@ class TestRefreshAgentsMd:
         path = self._write(team, text)
         result = refresh_agents_md(team)
         assert result.stale == ["the Slack-drives knob (removed in ADR 0014)"]
-        assert len(result.replaced) == 7
+        assert len(result.replaced) == 8
         after = path.read_text(encoding="utf-8")
         assert "Slack-spawned sessions may drive here" in after
         assert "drive lane" not in after
@@ -2940,7 +2950,7 @@ class TestRefreshAgentsMd:
         result = refresh_agents_md(team)
         after = path.read_text(encoding="utf-8")
         assert result.stale == ["the Slack-drives knob (removed in ADR 0014)"]
-        assert len(result.replaced) == 7
+        assert len(result.replaced) == 8
         for gone in ("Legacy persona", "briefing", "prompt.md",
                      "tiger-memory", "launch-time", "trial", "default_model"):
             assert gone not in after, gone
@@ -3104,7 +3114,7 @@ class TestRefreshJournalContract:
         out = self._refresh(tmp_path, capsys)
         assert (team / "AGENTS.md").read_text(encoding="utf-8") == (
             _AGENTS_MD.format(team="tigers"))
-        assert "Updated 8 unedited passage(s) of tigers/AGENTS.md" in out
+        assert "Updated 9 unedited passage(s) of tigers/AGENTS.md" in out
         assert "  the drive-lane rules (removed in ADR 0014)" in out
 
     def test_reworded_agents_md_passage_is_named(

@@ -25,8 +25,9 @@ import sys
 
 def main(argv: list[str] | None = None) -> int:
     from tigerharness._logging import configure_cli_logging
-    configure_cli_logging()
     args = argv if argv is not None else sys.argv[1:]
+    if args[:1] != ["notify"]:  # it sets its own default, INFO
+        configure_cli_logging()
 
     if not args:
         _usage()
@@ -72,14 +73,14 @@ def _usage() -> None:
     print("tigerharness -- vendor-agnostic agent harness (Claude Code / OpenAI Codex)")
     print()
     print("Sub-commands:")
-    print("  init               Scaffold a new project (personas, .env, config)")
-    print("  dismiss            Interactively tear down a team or persona")
-    print("  journal (j)        File-based subscription backend (Phase 1)")
+    print("  init               Set up a team folder, or add a persona to one")
+    print("  dismiss            Remove a team or a persona (asks first)")
+    print("  journal (j)        The team's task queue")
     print("  remote-control (rc) Always-on Remote Control server per team")
-    print("  drive-timer (dt)   Work the journal on a systemd timer (claude -p)")
+    print("  drive-timer (dt)   Work the queue unattended (claude -p, systemd)")
     print("  ask                One prompt to codex or claude; answer on stdout")
     print("  notify             Slack DM or file upload (text|file)")
-    print("  memory export      tiger-memory stores to native agent-memory notebooks")
+    print("  memory export      Copy a 0.6 team's tiger-memory into notebooks")
     print()
     print("Usage: tigerharness <sub-command> [args...]")
 
