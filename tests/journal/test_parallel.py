@@ -452,8 +452,16 @@ class TestDue:
         _task(paths, "p")
         c = due.check(paths, tmp_path, now=now)
         assert c.code == due.DUE_YES and c.stuck == [] and c.problems() == []
-        # Nor does it hide behind a busy task while that one runs.
+        _task(paths, "p", state=State.IN_PROGRESS)  # left idle: to resume
+        c = due.check(paths, tmp_path, now=now)
+        assert c.code == due.DUE_YES and c.actionable == ["p"]
+        # p runs and q waits for it to end: the queue still moves.
         _task(paths, "p", state=State.IN_PROGRESS, owner=sandbox_proc.other())
+        _task(paths, "q")
+        c = due.check(paths, tmp_path, now=now)
+        assert c.code == due.DUE_NO and c.stuck == []
+        # Only p runs, and after it nothing else would start.
+        shutil.rmtree(paths.active / "q")
         c = due.check(paths, tmp_path, now=now)
         assert c.code == due.DUE_REFUSED and [t for t, _ in c.stuck] == ["w"]
 

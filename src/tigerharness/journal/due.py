@@ -48,9 +48,9 @@ Exit codes, chosen with the unit's gate wrapper in mind
     The Operator runs ``journal release --force`` once they know it is
     abandoned;
   - a task waits (``after``) for one that was aborted, or is missing or
-    unreadable, so it never starts by itself. Like the one before, only
-    when nothing is actionable: other work goes on, and this is said once
-    the queue would otherwise fall silent.
+    unreadable, so it never starts by itself. Only when no other task is
+    left to start, now or once a busy one ends: this is said when the
+    queue would otherwise fall silent.
 
 "Would claim" mirrors the ``drive-journal`` skill (step 2) exactly, which is
 :meth:`SweepResult.actionable` with the team's setting
@@ -160,7 +160,7 @@ class DueCheck:
     stale: list[tuple[str, str]] = field(default_factory=list)
     #: (task id, what it waits for) for each waiting task that never starts
     #: by itself (:func:`tigerharness.journal.deps.never`), looked at when
-    #: nothing is actionable.
+    #: no other task is left to start.
     stuck: list[tuple[str, str]] = field(default_factory=list)
     summary: str = ""
     billing: BillingCheck = field(default_factory=BillingCheck)
@@ -261,7 +261,7 @@ def check(paths: JournalPaths, cwd: Path, *,
     now = time.time() if now is None else now
     actionable = [s.id for s in result.actionable(parallel)]
     stale = [] if actionable else _stale(result, now)
-    stuck = [] if actionable else _stuck(result)
+    stuck = [] if actionable or result.pending else _stuck(result)
     billing = billing_check(cwd) if actionable else BillingCheck()
     refused = read_refusal(paths, now) if actionable else None
     malformed = [(m.task_id, m.error) for m in result.malformed]

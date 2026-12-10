@@ -1859,6 +1859,28 @@ def test_report_gate_stuck(tmp_path: Path) -> None:
     assert len(slack.sent) == 3 and slack.sent[2] == slack.sent[0]
 
 
+def test_report_gate_stale_comes_before_stuck(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A wait nobody settles for days must not take the key of a task
+    abandoned since. And with a reason in hand, billing is not asked:
+    `claude auth status` after every check of an idle queue, where one
+    slow answer would become the reason."""
+    from tigerharness import billing
+    from tigerharness.journal import due
+
+    def asked(*a: object, **k: object) -> None:
+        raise AssertionError("billing was checked")  # pragma: no cover
+
+    monkeypatch.setattr(billing, "billing_check", asked)
+    monkeypatch.setattr(due, "check", lambda *a, **k: due.DueCheck(
+        code=due.DUE_REFUSED, stale=[("held", "7h00m")],
+        stuck=[("w", "gone (missing)")]))
+    key, why = dt._gate_failure(_team(tmp_path), SERVICE)
+    assert key == "gate:stale"
+    assert "task held is busy" in why and "task w waits for gone" in why
+
+
 def test_report_gate_classes_do_not_hide_each_other(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -1512,12 +1512,13 @@ def _gate_failure(team_dir: Path, unit: str,
         return "gate:journal", (
             f"`journal due` cannot read the journal at {journal}: "
             f"{due.error}.")
-    # Billing is checked again even when nothing is due now: the gate may
-    # have seen work that a drive since finished.
-    billing = due.billing or billing_check(team_dir)
-    problems = due.problems()
-    if billing and not due.billing:
-        problems.append(billing.describe())
+    billing, problems = due.billing, due.problems()
+    if not problems:
+        # Nothing is due now, but the gate may have seen work that a drive
+        # since finished, and refused over billing.
+        billing = billing_check(team_dir)
+        if billing:
+            problems.append(billing.describe())
     why = ("`journal due` refuses to start drives: "
            + " ".join(p.rstrip(".") + "." for p in problems))
     for key, found in (("gate:malformed", due.malformed),
