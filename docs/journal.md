@@ -354,8 +354,8 @@ second session would start beside it. `tigerharness journal release <id>
 --force` is for a person who has checked that the session has moved on to
 something else. With a stop asked for, that too leaves the task paused.
 
-**Drives also stop by themselves** when the Claude plan is nearly used up
-(75% of its 5-hour or weekly limit, unless changed): the same stop check
+**Drives also stop by themselves** when the Claude plan reaches its usage
+line (75% of its 5-hour or weekly limit, unless changed): the same stop check
 tells each drive, which finishes its step and releases its task. That task
 is not `paused` and needs no `resume`: it goes on by itself once the plan
 has room again ([drive-timer.md](drive-timer.md#the-usage-line)).
