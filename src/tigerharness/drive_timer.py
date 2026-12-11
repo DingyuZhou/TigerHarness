@@ -113,6 +113,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Mapping
 
+from . import _version
 from . import remote_control as rc
 from .journal.models import Status
 from .journal.sweep import SweepResult
@@ -2017,6 +2018,7 @@ def run_drive(
               f"computer is in use, so a later check starts it. "
               f"`tigerharness drive-timer limit` shows them.", file=sys.stderr)
         return NO_SLOT_EXIT
+    _version.note_in_log()  # a drive starts here
     prctl = _load_prctl()
     feed = drive_feed.open_feed(team_dir, drive_task(team_dir, unit), env)
     with lease:

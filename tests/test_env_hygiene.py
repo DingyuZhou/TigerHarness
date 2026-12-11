@@ -308,7 +308,8 @@ NOT_A_SETTING = {
         "CLAUDE_PID", "CLAUDE_PROJECT_DIR",
     ),
     "systemd sets it in a unit": (
-        "EXIT_CODE", "EXIT_STATUS", "INVOCATION_ID", "SERVICE_RESULT",
+        "EXIT_CODE", "EXIT_STATUS", "INVOCATION_ID", "JOURNAL_STREAM",
+        "SERVICE_RESULT",
     ),
     "a unit tigerharness wrote sets it": (
         "TIGERHARNESS_DRIVE_UNIT", "TIGERHARNESS_RC_UNIT",

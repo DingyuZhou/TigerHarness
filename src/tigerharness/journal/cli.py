@@ -648,9 +648,11 @@ def cmd_due(args: argparse.Namespace) -> int:
     setting cannot be used (:mod:`tigerharness.journal.due` has the rules).
     Read-only.
     """
+    from tigerharness import _version
     from tigerharness.journal import due
 
     paths = _paths_from_args(args)
+    _version.note_in_log()  # a check of the drive timer starts here
     c = due.check(paths, Path.cwd())
     _note_per_user(args, paths)
     if args.format == "json":
