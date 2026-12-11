@@ -177,12 +177,14 @@ routine news, which goes to the team's log channel:
 
 Send the Operator a DM instead (no `--log`) only when:
 
-- the task needs them: it is blocked, paused, out of tries or needs input,
-  or something is broken;
-- something they asked for, or will notice, is finished: all of it, and
-  live, with no review or approval left to wait for. Until then it is
-  routine, and whoever finishes it tells them, once; or
-- it is about security, a risk or the big picture (a milestone, say).
+- the task needs them: it is blocked, paused, needs input, or waits for
+  their own review or approval, or something is broken;
+- something they asked for, or will notice, is finished: all of it, and a
+  change is live. While it waits for a teammate's review or approval it is
+  routine, a milestone too: whoever makes it live tells them, once; or
+- there is a risk, a security hole or big news they should know now.
+
+(A task out of tries: step 5 says who tells them.)
 
 A DM is read on a phone: plain words, what it means for them first, then
 what you need; no task ids, hashes, branch names or test counts, except in

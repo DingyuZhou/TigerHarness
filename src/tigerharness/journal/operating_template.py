@@ -199,13 +199,13 @@ first.
 
 ## Notify
 
-When nobody is watching a drive, it says how it ended in one Slack
-message (the `slack-notify` skill). Routine news goes to the team's log
-channel, or to a DM when it has none: `tigerharness notify text
-"<message>" --log`. Leave out `--log`, for a DM, only when the task
-needs the Operator (blocked, paused, needs input), when all of something
-they asked for or will notice is finished and live, or for security, a
-risk or the big picture. A DM has plain words, no ids. Questions
+An unattended drive says how it ended in one Slack message (the
+`slack-notify` skill). Routine news goes to the team's log channel, or
+to a DM when it has none: `tigerharness notify text "<message>" --log`.
+Leave out `--log`, for a DM, only when the task needs the Operator
+(blocked, paused, needs input, their approval), when all of something
+they asked for or will notice is finished and live, or for a risk, a
+security hole or big news. A DM has plain words, no ids. Questions
 themselves go through `needs_input/` and `journal answer`: Slack is
 send-only. Without Slack, the `needs_input/` folder is the signal.
 

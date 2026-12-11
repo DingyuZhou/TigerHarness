@@ -14,19 +14,19 @@ have the package.
 
 A DM interrupts the Operator. Send one only when:
 
-- you need them: a decision, a question, a block, a task out of tries,
-  something broken;
+- you need them: a decision, a question, their own review or approval, a
+  block, something broken;
 - something they asked for, or will notice because it changes what they can
-  do or see, is finished: all of it, and live, with no review or approval
-  left to wait for. Until then it is routine, and whoever finishes it tells
-  them, once: not once for each task or step;
-- it is about security, a risk or the big picture (a milestone, say).
+  do or see, is finished: all of it, and a change is live. While it waits
+  for a teammate's review or approval it is routine, a milestone too:
+  whoever makes it live tells them, once, not once for each task or step;
+- there is a risk, a security hole or big news they should know now.
 
 Anything else is routine, such as a task done, a branch merged or a check
 passed. It goes to the team's log channel:
 
 ```bash
-tigerharness notify text "Docs cleanup: done, waiting for approval." --log
+tigerharness notify text "Docs cleanup: done, Kim reviews it next." --log
 ```
 
 `--log` is safe on any team: one that has no log channel
