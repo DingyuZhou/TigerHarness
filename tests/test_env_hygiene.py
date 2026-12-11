@@ -326,7 +326,17 @@ NOT_A_SETTING = {
         "CODEX_API_KEY", "CODEX_HOME", "OPENAI_API_KEY",
     ),
     "Claude Code's own: `drive-timer run` starts claude without them": (
-        "CLAUDE_CODE_SAFE_MODE", "CLAUDE_CODE_SIMPLE",
+        "CLAUDE_CODE_SAFE_MODE", "CLAUDE_CODE_SHELL_PREFIX",
+        "CLAUDE_CODE_SIMPLE",
+    ),
+    "glibc reads it: `drive-timer run` starts claude without it": (
+        "GCONV_PATH", "GETCONF_DIR", "GLIBC_TUNABLES", "LD_AUDIT",
+        "LD_BIND_NOT", "LD_BIND_NOW", "LD_DEBUG", "LD_DEBUG_OUTPUT",
+        "LD_DYNAMIC_WEAK", "LD_LIBRARY_PATH", "LD_ORIGIN_PATH", "LD_PRELOAD",
+        "LD_PROFILE", "LD_PROFILE_OUTPUT", "LD_SHOW_AUXV",
+        "LD_TRACE_LOADED_OBJECTS", "LD_VERBOSE", "LD_WARN",
+        "MALLOC_ARENA_MAX", "MALLOC_ARENA_TEST", "MALLOC_TRACE", "NIS_PATH",
+        "RESOLV_HOST_CONF", "RES_OPTIONS",
     ),
 }
 

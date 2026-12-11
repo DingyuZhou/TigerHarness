@@ -756,14 +756,42 @@ Claude Code 2.1.341, that hook still runs and denies when the team's
 type), when a `settings.local.json` in the team or in the git root above
 it sets `disableAllHooks: true`, and under `--setting-sources user`.
 Without its `"disableAllHooks": false`, a local `true` turned it off too.
-So a broken or tampered settings file no longer leaves a drive unguarded.
+So a broken settings file, or one that turns hooks off, no longer leaves a
+drive unguarded.
+
+The same `<json>` has an `env` that sets to `""` what can run code before
+a hook or set how the loader starts it: `CLAUDE_CODE_SHELL_PREFIX`, `LD_PRELOAD`, `LD_AUDIT`,
+`LD_LIBRARY_PATH`, `GCONV_PATH` and `GLIBC_TUNABLES`. A settings file's
+`env` reaches the process that starts every hook: a prefix command or a
+preloaded library put there skipped the guard, and with this `env` the
+same cases were denied (measured); the command line's `env` outranks every
+settings file's. The rest of glibc's list of variables its loader drops
+for setuid programs (`UNSECURE_ENVVARS`, 34 names, read from glibc 2.44's
+loader) is not in it, because for some of them `""` is not the same as
+unset in every process of the drive: `LD_SHOW_AUXV=""` prints ahead of
+the guard's answer, glibc reads `""` as 0 for its `MALLOC_*` settings, and
+`LOCALDOMAIN=""` replaces the DNS search domains. Nor is
+`LD_TRACE_LOADED_OBJECTS`, which ends the guard's process before the guard
+runs even when it is `""` (measured).
 
 `run` also starts nothing, exit 77, when the drive's command has
 `--safe-mode` or `--bare` (each turns every hook off) or a `--settings` of
-its own (one of the two would be dropped), and it starts `claude` without
-`CLAUDE_CODE_SAFE_MODE` and `CLAUDE_CODE_SIMPLE` in its environment, saying
-so in the log: `CLAUDE_CODE_SAFE_MODE=1` turns the command line's guard off
-as well (measured).
+its own (one of the two would be dropped). It starts `claude` without
+`CLAUDE_CODE_SAFE_MODE` and `CLAUDE_CODE_SIMPLE` (`CLAUDE_CODE_SAFE_MODE=1`
+turns the command line's guard off as well, measured), and without
+`CLAUDE_CODE_SHELL_PREFIX`, glibc's whole list and
+`LD_TRACE_LOADED_OBJECTS`, saying so in the log, one line per name set. A
+user manager that sets `LD_LIBRARY_PATH` or `TZDIR` gets a line for each
+in every drive.
+
+**What no guard in the session survives.** A session that sets out to get
+past the guard can do it with a line in a settings file the drive reads:
+a loader variable the `env` above leaves out, such as
+`LD_TRACE_LOADED_OBJECTS`, or a hook of its own. Any hook runs outside the
+guard, can run any command itself, and can rewrite a tool call
+after the guard has judged it (`updatedInput`, measured). Nothing a hook
+inside Claude Code does can stop that. The guard holds against honest
+mistakes and a broken file, not against a session working to get past it.
 
 **The team's copy is checked as the alarm.** Interactive sessions in the
 team folder only have the team's copy, `.claude/hooks/hard-limits.py`, and

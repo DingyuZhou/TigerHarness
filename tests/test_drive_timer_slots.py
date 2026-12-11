@@ -155,9 +155,13 @@ def test_run_starts_claude_without_what_turns_hooks_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """L1: CLAUDE_CODE_SAFE_MODE turns the guard on claude's command line
-    off as well (measured on 2.1.341, attack-A round 2, case s0), so
-    claude starts without it, and the log says so."""
-    for name in ("CLAUDE_CODE_SAFE_MODE", "CLAUDE_CODE_SIMPLE", "PROBE_KEPT"):
+    off as well (measured on 2.1.341, attack-A round 2, case s0), and
+    CLAUDE_CODE_SHELL_PREFIX or LD_PRELOAD skip it (sp1, lp1): claude starts
+    without them, and the log says so."""
+    gone = ("CLAUDE_CODE_SAFE_MODE", "CLAUDE_CODE_SIMPLE",
+            "CLAUDE_CODE_SHELL_PREFIX", "LD_PRELOAD", "LD_TRACE_LOADED_OBJECTS",
+            "TZDIR")
+    for name in (*gone, "PROBE_KEPT"):
         monkeypatch.setenv(name, "1")
     envs: list[dict] = []
 
@@ -167,13 +171,17 @@ def test_run_starts_claude_without_what_turns_hooks_off(
 
     assert dt.run_drive(_team(tmp_path), ["/bin/claude", "-p", "x"], env={},
                         popen=popen) == 0
-    assert envs == [{k: v for k, v in os.environ.items()
-                     if k not in ("CLAUDE_CODE_SAFE_MODE", "CLAUDE_CODE_SIMPLE")}]
+    assert envs == [{k: v for k, v in os.environ.items() if k not in gone}]
     assert envs[0]["PROBE_KEPT"] == "1"
     err = capsys.readouterr().err
     assert ("drive-timer run: CLAUDE_CODE_SAFE_MODE is set here; /bin/claude "
             "starts without it, since it can turn every hook off") in err
     assert "drive-timer run: CLAUDE_CODE_SIMPLE is set here" in err
+    assert ("drive-timer run: LD_PRELOAD is set here; /bin/claude starts "
+            "without it, since it can run something before the guard, or "
+            "glibc keeps it from setuid programs") in err
+    for name in gone[2:]:
+        assert f"drive-timer run: {name} is set here" in err
 
 
 def test_run_names_the_unit_from_the_team_outside_systemd(tmp_path: Path) -> None:

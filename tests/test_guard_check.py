@@ -520,12 +520,39 @@ def test_the_drive_guard_is_the_installed_one_and_it_denies(
     event = {"hook_event_name": "PreToolUse", "tool_name": "Bash",
              "cwd": str(team),
              "tool_input": {"command": "git push --" + "force origin main"}}
+    # With the settings' own env laid over, as Claude Code gives it: its
+    # answer must still be the whole of stdout (LD_SHOW_AUXV="" would print
+    # the auxiliary vector ahead of it; attack-A round 3).
     run = subprocess.run(["sh", "-c", hook["command"]], input=json.dumps(event),
                          capture_output=True, text=True, check=False,
-                         env={"PATH": PLAIN_PATH, "CLAUDE_PROJECT_DIR": str(team)})
+                         env={**data["env"], "PATH": PLAIN_PATH,
+                              "CLAUDE_PROJECT_DIR": str(team)})
     assert run.returncode == 0, run.stderr
     decision = json.loads(run.stdout)["hookSpecificOutput"]
     assert decision["permissionDecision"] == "deny"
+
+
+@pytest.mark.parametrize("name", ["CLAUDE_CODE_SHELL_PREFIX", "LD_PRELOAD",
+                                  "LD_AUDIT", "LD_LIBRARY_PATH"])
+def test_the_drive_guard_empties_what_wraps_or_preloads_it(name: str) -> None:
+    """M1 (attack-A round 2): a settings file's env reaches the process
+    that starts every hook. The guard's own --settings with the name set to
+    "" closed sp1, sp2 and lp2 (fx1, fx2, fxl): flag settings outrank every
+    settings file's env and the drive's environment."""
+    assert json.loads(gc.drive_settings())["env"][name] == ""
+
+
+def test_the_drive_guard_empties_only_what_empty_turns_off() -> None:
+    """Attack-A round 3: "" is not unset for every name on glibc's list.
+    LD_SHOW_AUXV="" prints ahead of the guard's answer (the test above runs
+    it), MALLOC_TOP_PAD_="" sets 0 in every process of the drive, and
+    LD_TRACE_LOADED_OBJECTS="" ends the guard's process before it runs."""
+    env = json.loads(gc.drive_settings())["env"]
+    assert set(env) == gc.EMPTIED_ENV <= gc.START_ENV
+    assert set(env.values()) == {""}
+    assert not {"LD_SHOW_AUXV", "LD_TRACE_LOADED_OBJECTS", "LOCALDOMAIN"} & set(env)
+    assert not [name for name in env if name.startswith("MALLOC_")]
+    assert len(gc.LOADER_ENV) == 34
 
 
 def test_a_drive_guard_whose_file_is_gone_blocks(tmp_path: Path, monkeypatch) -> None:
@@ -557,22 +584,26 @@ def test_the_guard_goes_first(monkeypatch) -> None:
     ("--safe-mode=1", "flag-safe-mode"),
 ])
 def test_a_drive_command_that_keeps_the_guard_off(word: str, key: str) -> None:
-    [problem] = gc.command_problems(["/bin/claude", "-p", "x", word])
+    [problem] = gc.command_problems(["/bin/claude", "-p", "x", word],
+                                    Path("/t/team"))
     assert problem.key == key
     assert problem.what.startswith(f"the drive's command has {word.split('=')[0]}, ")
-    assert problem.fix.startswith("take it out of the drive's ExecStart")
+    assert problem.fix == (
+        "take it out of the drive's ExecStart; `tigerharness drive-timer "
+        "install --force --team-dir /t/team` writes the command again")
 
 
 def test_a_shipped_drive_command_is_fine() -> None:
     from tigerharness import drive_timer as dt
 
     assert gc.command_problems(["--bare", "-p", dt.PROMPT, "--safe-mode-x",
-                                "--permission-mode", "bypassPermissions"]) == []
+                                "--permission-mode", "bypassPermissions"],
+                               Path("/t")) == []
 
 
 def test_an_interpreter_without_a_path(monkeypatch) -> None:
     monkeypatch.setattr(gc.sys, "executable", "")
-    [problem] = gc.command_problems(["/bin/claude", "-p", "x"])
+    [problem] = gc.command_problems(["/bin/claude", "-p", "x"], Path("/t"))
     assert problem.key == "interpreter"
 
 

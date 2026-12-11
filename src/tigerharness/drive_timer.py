@@ -1590,12 +1590,13 @@ def _guard_failure(team_dir: Path) -> tuple[str, str]:
 
     service = rc.default_unit_dir() / service_name(team_dir)
     try:
-        command = guard_check.command_problems(_claude_words(service))
+        command = guard_check.command_problems(_claude_words(service),
+                                               team_dir)
     except ValueError as exc:
         command = [guard_check.Problem(
             "command-unreadable", f"the drive's command cannot be read "
-            f"({exc})", "`tigerharness drive-timer install --force` writes "
-            "it again")]
+            f"({exc})", f"`tigerharness drive-timer install --force "
+            f"--team-dir {team_dir}` writes it again")]
     found = guard_check.check(team_dir) + command
     if not found:
         return "guard:gone", (
@@ -2030,7 +2031,9 @@ def run_drive(
     guard on its own command line
     (:func:`~tigerharness.guard_check.guarded_argv`), and starts without
     the variables that turn every hook off
-    (:data:`~tigerharness.guard_check.HOOKS_OFF_ENV`). No slot free:
+    (:data:`~tigerharness.guard_check.HOOKS_OFF_ENV`) or can run something
+    before the guard (:data:`~tigerharness.guard_check.START_ENV`). No
+    slot free:
     :data:`NO_SLOT_EXIT`, a quiet skip. The limit or the slots unusable:
     :data:`SLOT_ERROR_EXIT`. ``claude`` not startable:
     :data:`NOT_FOUND_EXIT` or :data:`NOT_RUNNABLE_EXIT`. Otherwise
@@ -2059,17 +2062,22 @@ def run_drive(
         print("drive-timer run: no command to run (give it after --)",
               file=sys.stderr)
         return 2
-    found = guard_check.check(team_dir) + guard_check.command_problems(argv)
+    found = (guard_check.check(team_dir)
+             + guard_check.command_problems(argv, team_dir))
     if found:
         print(f"drive-timer run: no drive started in {team_dir}: "
               f"{guard_check.describe(found)}", file=sys.stderr)
         return GUARD_EXIT
     argv = guard_check.guarded_argv(argv)
-    child_env = {k: v for k, v in os.environ.items()
-                 if k not in guard_check.HOOKS_OFF_ENV}
-    for name in sorted(guard_check.HOOKS_OFF_ENV & set(os.environ)):
+    dropped = guard_check.HOOKS_OFF_ENV | guard_check.START_ENV
+    child_env = {k: v for k, v in os.environ.items() if k not in dropped}
+    for name in sorted(dropped & set(os.environ)):
+        why = ("it can turn every hook off"
+               if name in guard_check.HOOKS_OFF_ENV else
+               "it can run something before the guard, or glibc keeps it "
+               "from setuid programs")
         print(f"drive-timer run: {name} is set here; {argv[0]} starts "
-              f"without it, since it can turn every hook off", file=sys.stderr)
+              f"without it, since {why}", file=sys.stderr)
     try:
         lease = drive_slots.take(team_dir, unit)
     except drive_slots.SlotError as exc:

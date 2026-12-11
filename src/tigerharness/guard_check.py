@@ -24,7 +24,18 @@ guard counts as in force here (a refresh puts the current one back), and
 the schema Claude Code checks a settings file against is not copied
 here; neither touches a drive, which runs the installed guard.
 :func:`command_problems` looks at the drive's command line for what
-would still turn that hook off.
+would still turn that hook off. The same ``--settings`` empties what a
+settings file's ``env`` could use to run code before the hook
+(:data:`EMPTIED_ENV`), and ``drive-timer run`` starts claude without
+those and the rest of :data:`START_ENV`.
+
+So a broken settings file, or one that turns hooks off, no longer leaves
+a drive unguarded. A session that deliberately plants settings or hooks
+is out of reach of this guard, or of any guard that runs inside Claude
+Code: an ``env`` with a loader variable the ``--settings`` cannot empty
+(``LD_TRACE_LOADED_OBJECTS`` acts when set at all), or a hook of its own,
+which runs outside the guard and can rewrite a tool call after the guard
+has judged it (``updatedInput``, measured in attack-A round 2).
 
 It reads files only, so it checks the guard's own files; it is not a
 security boundary. A session that can write them can change them again
@@ -118,9 +129,50 @@ _HOOKS_OFF_FLAGS = ("--safe-mode", "--bare")
 #: What those flags set: ``drive-timer run`` starts ``claude`` without
 #: them.
 HOOKS_OFF_ENV = frozenset({"CLAUDE_CODE_SAFE_MODE", "CLAUDE_CODE_SIMPLE"})
-#: The fix for a drive command that keeps the guard off.
-_REINSTALL = ("take it out of the drive's ExecStart: `tigerharness "
-              "drive-timer install --force` writes the command again")
+#: glibc's ``UNSECURE_ENVVARS`` (``sysdeps/generic/unsecvars.h``): what its
+#: loader drops for a setuid program, read with ``strings`` from glibc
+#: 2.44's ``ld-linux-aarch64.so.1`` (attack-A round 3). ``LD_PRELOAD``,
+#: ``LD_AUDIT`` and ``LD_LIBRARY_PATH`` load code into every process a hook
+#: starts, before the hook runs (``LD_PRELOAD`` measured, attack-A round 2,
+#: lp1 and lp2).
+LOADER_ENV = frozenset({
+    "GCONV_PATH", "GETCONF_DIR", "GLIBC_TUNABLES", "HOSTALIASES", "LD_AUDIT",
+    "LD_BIND_NOT", "LD_BIND_NOW", "LD_DEBUG", "LD_DEBUG_OUTPUT",
+    "LD_DYNAMIC_WEAK", "LD_LIBRARY_PATH", "LD_ORIGIN_PATH", "LD_PRELOAD",
+    "LD_PROFILE", "LD_PROFILE_OUTPUT", "LD_SHOW_AUXV", "LD_VERBOSE",
+    "LD_WARN", "LOCALDOMAIN", "LOCPATH", "MALLOC_ARENA_MAX",
+    "MALLOC_ARENA_TEST", "MALLOC_MMAP_MAX_", "MALLOC_MMAP_THRESHOLD_",
+    "MALLOC_PERTURB_", "MALLOC_TOP_PAD_", "MALLOC_TRACE",
+    "MALLOC_TRIM_THRESHOLD_", "NIS_PATH", "NLSPATH", "RESOLV_HOST_CONF",
+    "RES_OPTIONS", "TMPDIR", "TZDIR",
+})
+#: What can run something before a hook, or change how its process starts:
+#: a command Claude Code runs every hook through
+#: (``CLAUDE_CODE_SHELL_PREFIX``, attack-A round 2, sp1 and sp2), the
+#: loader's variables, and ``LD_TRACE_LOADED_OBJECTS`` (not on glibc's
+#: list), with which the loader lists the libraries and exits 0 without
+#: running the guard, even when it is set to ``""`` (measured, attack-A
+#: round 3). ``drive-timer run`` starts claude without them.
+START_ENV = frozenset({"CLAUDE_CODE_SHELL_PREFIX", "LD_TRACE_LOADED_OBJECTS",
+                       *LOADER_ENV})
+#: Those of :data:`START_ENV` that can run code before the guard, or set
+#: how the loader starts it, and that ``""`` turns off: the drive's ``--settings`` sets them to ``""``, which
+#: outranks every settings file's ``env`` (attack-A round 2, fx1, fx2, fxl).
+#: Not the rest: for some of them ``""`` is not the same as unset, in every
+#: process of the drive. Measured (attack-A round 3): ``LD_SHOW_AUXV``
+#: prints the auxiliary vector ahead of the guard's answer, and glibc reads
+#: ``""`` as 0 for its ``MALLOC_*`` settings (``MALLOC_TOP_PAD_``: 128 KiB
+#: became 0). Documented (resolv.conf(5)): ``LOCALDOMAIN`` replaces the
+#: search domains.
+EMPTIED_ENV = frozenset({"CLAUDE_CODE_SHELL_PREFIX", "LD_PRELOAD", "LD_AUDIT",
+                         "LD_LIBRARY_PATH", "GCONV_PATH", "GLIBC_TUNABLES"})
+
+
+def _reinstall(team_dir: Path) -> str:
+    """The fix for a drive command that keeps the guard off."""
+    return (f"take it out of the drive's ExecStart; `tigerharness "
+            f"drive-timer install --force --team-dir {team_dir}` writes the "
+            f"command again")
 
 
 @dataclass(frozen=True)
@@ -192,17 +244,22 @@ def entry_problem(team_dir: Path) -> Problem | None:
 def drive_settings() -> str:
     """The ``--settings`` JSON every drive gets (:func:`guarded_argv`):
     the installed package's ``hard_limits.py`` as a ``PreToolUse`` hook on
-    every guarded tool, run by this interpreter with ``-I``, and
-    ``disableAllHooks`` false. Both paths are absolute and quoted for the
-    shell Claude Code runs a hook command in. No ``|| true``: a hook file
-    that is gone makes ``python`` exit 2, which blocks the tool call."""
+    every guarded tool, run by this interpreter with ``-I``,
+    ``disableAllHooks`` false, and an ``env`` that empties what can run
+    code before a hook (:data:`EMPTIED_ENV`). Both paths are absolute and
+    quoted for the shell Claude Code runs a hook command in. No ``|| true``:
+    a hook file that is gone makes ``python`` exit 2, which blocks the tool
+    call."""
     from . import hard_limits
 
     command = " ".join(shlex.quote(part) for part in (
         sys.executable, "-I", str(Path(hard_limits.__file__).resolve())))
-    return json.dumps({"disableAllHooks": False, "hooks": {"PreToolUse": [{
-        "matcher": "|".join(GUARDED_TOOLS),
-        "hooks": [{"type": "command", "command": command}]}]}})
+    return json.dumps({
+        "disableAllHooks": False,
+        "env": {name: "" for name in sorted(EMPTIED_ENV)},
+        "hooks": {"PreToolUse": [{
+            "matcher": "|".join(GUARDED_TOOLS),
+            "hooks": [{"type": "command", "command": command}]}]}})
 
 
 def guarded_argv(argv: list[str]) -> list[str]:
@@ -212,13 +269,13 @@ def guarded_argv(argv: list[str]) -> list[str]:
     return [argv[0], "--settings", drive_settings(), *argv[1:]]
 
 
-def command_problems(argv: list[str]) -> list[Problem]:
-    """What in the drive's ``claude`` command *argv* would keep the guard
-    :func:`guarded_argv` adds from running: a flag that turns every hook
-    off, a ``--settings`` of its own (which of two wins is not known, so
-    either could be dropped), or an interpreter that is not an absolute
-    path (the hook's command could not start, and a hook that cannot start
-    lets the tool call through)."""
+def command_problems(argv: list[str], team_dir: Path) -> list[Problem]:
+    """What in the ``claude`` command *argv* of *team_dir*'s drive would
+    keep the guard :func:`guarded_argv` adds from running: a flag that
+    turns every hook off, a ``--settings`` of its own (which of two wins is
+    not known, so either could be dropped), or an interpreter that is not
+    an absolute path (the hook's command could not start, and a hook that
+    cannot start lets the tool call through)."""
     found = []
     words = argv[1:]
     for flag in (*_HOOKS_OFF_FLAGS, "--settings"):
@@ -227,7 +284,7 @@ def command_problems(argv: list[str]) -> list[Problem]:
                     "and the guard comes with a --settings of its own, so "
                     "one of the two would be dropped")
             found.append(Problem(f"flag{flag[1:]}", f"the drive's command "
-                                 f"has {flag}, {what}", _REINSTALL))
+                                 f"has {flag}, {what}", _reinstall(team_dir)))
     if not os.path.isabs(sys.executable):
         found.append(Problem("interpreter", f"tigerharness runs under "
                              f"{sys.executable!r}, not an absolute path, so "

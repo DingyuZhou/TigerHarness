@@ -1696,7 +1696,8 @@ def test_report_of_a_drive_refused_for_its_command(
     res = dt.report(team, env=env, now=1000.0, notifier=lambda: slack)
     assert res.messages == [f"drive failed ({key}); the Operator was told"]
     assert said in slack.sent[0]
-    assert "`tigerharness drive-timer install --force`" in slack.sent[0]
+    assert (f"`tigerharness drive-timer install --force --team-dir "
+            f"{team.resolve()}`") in slack.sent[0]
 
 
 def test_a_record_from_the_future_holds_no_note_back(tmp_path: Path) -> None:
