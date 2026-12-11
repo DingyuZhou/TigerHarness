@@ -772,14 +772,15 @@ class World:
 
     def _like(self, now: dict[str, Task], t: Task) -> tuple:
         """Whether *t* can be claimed, or brought back, hangs on this and
-        nothing else: itself, what it waits for, and what else there is."""
+        nothing else: itself, what it waits for, and the states of the
+        other tasks."""
         s = t.status
         return (t.folder, s.state, bool(s.sessions),
                 s.sessions >= s.max_sessions, bool(s.stop_asked),
                 s.owner and (self.lives(s.owner), self.busy(t)),
                 frozenset(deps.dep_state(self.paths, dep) for dep in s.after),
-                frozenset((other.folder, other.status.state, self.busy(other))
-                          for other in now.values() if other is not t))
+                frozenset(other.status.state for other in now.values()
+                          if other is not t))
 
     def _copy(self, now: dict[str, Task]) -> JournalPaths:
         """A throwaway journal with the same tasks."""
