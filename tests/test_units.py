@@ -65,7 +65,7 @@ class Systemd:
 
     def __call__(self, args: list[str]):
         self.calls.append(args)
-        if args[:2] == ["show", "*"]:
+        if args[:3] == ["show", "--all", "*"]:
             out = "\n\n".join(f"FragmentPath={p}" for p in ("", *self.loaded))
         elif args[0] == "show":
             names = [a for a in args[1:] if not a.startswith("--")]

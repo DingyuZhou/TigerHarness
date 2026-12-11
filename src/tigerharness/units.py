@@ -213,8 +213,9 @@ class _Systemd:
         return proc.stdout
 
     def loaded_files(self) -> list[Path]:
-        """The file of every unit systemd has loaded."""
-        out = self.ask(["show", "*", "--property=FragmentPath"],
+        """The file of every unit systemd has loaded: ``--all``, or it
+        leaves out those that are not running now."""
+        out = self.ask(["show", "--all", "*", "--property=FragmentPath"],
                        "only the unit folder was looked in")
         return sorted({Path(line.split("=", 1)[1])
                        for line in out.splitlines()
