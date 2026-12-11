@@ -195,13 +195,18 @@ For the timer to run without you logged in, run
    crash, or the four-hour cap), the `claude` process it ran in is gone, so
    the next check sees the task as crashed and starts a drive to resume
    it. A task that has been claimed `max_sessions` times (default 5)
-   without finishing gets no more drives: `journal sweep` lists it as "at
-   the claim cap" until a person decides.
+   without finishing is out of tries and gets no more drives: the
+   Operator is told (step 5), and `journal sweep` lists it as "at the
+   claim cap" until a person decides. `tigerharness journal release
+   <task-id>` gives it one more try.
 5. `ExecStopPost`, in the check and in each drive, runs `tigerharness
    drive-timer report`. After a check it also tells the team's running
-   drives to stop, or to go on, by the [usage line](#the-usage-line). It
-   tells the Operator nothing after a drive, a
-   check or a skip (a team with a log channel gets its [status
+   drives to stop, or to go on, by the [usage line](#the-usage-line), and
+   DMs the Operator about each task that is out of tries: its title, what
+   waits for it and how to give it one more. It says so once each time the
+   task runs out, and again at the next check if Slack did not take it.
+   Of a drive, a check or a skip that went well it tells the Operator
+   nothing else (a team with a log channel gets its [status
    feed](#the-status-feed) there), and nothing after a drive somebody
    stopped: by `journal stop` or `abort --now`, or with `systemctl stop`.
    systemd calls that a failure, since `claude` exits 143 on a stop
@@ -574,13 +579,14 @@ a session hangs. Each drive gets one thread:
 |---|---|
 | A drive starts | A message: the task's title, its persona and its id |
 | Every 10 minutes while it runs | A reply: the newest entry of the task's `progress.md`, or that nothing new was logged since the last update |
-| The drive ends | A reply: what became of the task (done, blocked, paused and how to resume it, waiting for an answer, not finished), why if the drive was stopped or failed, how long it ran, and the session's closing summary, cut to about 600 characters |
+| The drive ends | A reply: what became of the task (done, blocked, paused and how to resume it, waiting for an answer, not finished, or out of tries and how to give it one more), why if the drive was stopped or failed, how long it ran, and the session's closing summary, cut to about 600 characters |
 | Work pauses at the [usage line](#the-usage-line), or goes on | One line in the channel for each: how far the Claude plan is used and, for a pause, when that resets |
 | The plan's usage [cannot be read](#the-usage-line) for half an hour, or can again | One line in the channel for each: that drives do not pause at the line and why, or that they do again |
 | The board goes empty | One line in the channel: no task is left that a drive could start, and none runs. It counts what is left for a person (blocked, paused, waiting for an answer) |
 
 An empty, idle board posts nothing. The Operator's DMs (each task's
-outcome, each failed drive) are not part of the feed and do not change.
+outcome, each failed drive, each task out of tries) are not part of the
+feed and do not change.
 
 **Turn it on:** set `SLACK_NOTIFY_CHANNEL` in the team's `configs/.env` to
 the channel's id, and invite the bot to the channel
@@ -595,7 +601,8 @@ start and the updates from a second thread. `drive-timer report`, which
 systemd runs however a drive ended (a kill or the four-hour cap included),
 posts the ending, and after every check looks whether work paused, whether
 the plan can be read and whether the board went empty. `journal/.drive-feed/` holds what they share: one file per running
-drive (its Slack thread, then its summary) and `.board.json`. To read the
+drive (its Slack thread, then its summary), `.board.json`, and
+`.out-of-tries.json`, the tasks the Operator was told are out of tries. To read the
 summary, `run` sends `claude`'s standard output through a temporary file
 and copies it to the unit's log when `claude` ends; with `--output-format
 json` it is one line, printed at the end anyway. Only a drive in its own
@@ -607,7 +614,7 @@ runs, nothing waits for Slack. Once it has ended and the drive's slot is
 free, `run` waits up to 5 seconds for a post already under way, and the
 report up to 10 for its own; then they end without it. A post that fails
 is not repeated, except a drive's first message (with the next update) and
-a line about the empty board or a pause (at the next check; until it is out, each check takes
+a line about the empty board, a pause or a task out of tries (at the next check; until it is out, each check takes
 those 10 seconds, and a task that lands in them waits for the timer).
 
 **When the feed is on but the channel stays quiet,** look in the logs: `journalctl

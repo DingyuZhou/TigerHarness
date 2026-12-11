@@ -422,7 +422,7 @@ phone, and just say what you want:
 | See the list | "What's on the board?" | `tigerharness journal list` |
 | See what is waiting for you | "Is anything waiting for me?" | `tigerharness journal sweep` |
 | Answer a question | "Answer the question on that task: use the blue one." | write under `**Answer:**` in the task's `questions.md`, then `tigerharness journal answer <task-id>` |
-| Send a blocked task back to work | "Try that task again." | `tigerharness journal release <task-id>` |
+| Send a stuck task back to work | "Try that task again." | `tigerharness journal release <task-id>` |
 | Pause a task | "Stop that task." | `tigerharness journal stop <task-id>` |
 | Let it go on | "Let it go on." | `tigerharness journal resume <task-id>` |
 | Drop a task for good | "Drop that task." | `tigerharness journal abort <task-id>` |

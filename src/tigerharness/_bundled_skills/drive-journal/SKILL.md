@@ -45,10 +45,11 @@ The sweep's "Actionable" list already applies these rules: take its
 first task.
 
 `blocked`, `paused` (the Operator stopped it) and parked (`needs_input`)
-tasks are never picked; mention them in your summary. **Retired** tasks (old `kind=workflow`, listed apart by
-the sweep) never count -- not resumable, not busy, not pending.
-`tigerharness journal abort <id>` closes one; tigerharness 0.6.2 can
-still run one.
+tasks are never picked, nor is one at the claim cap (out of tries: too
+many drives did not finish it); mention them in your summary.
+**Retired** tasks (old `kind=workflow`, listed apart by the sweep) never
+count -- not resumable, not busy, not pending. `tigerharness journal
+abort <id>` closes one; tigerharness 0.6.2 can still run one.
 
 ## 3. Claim, then read
 
@@ -59,11 +60,11 @@ and makes the task busy to every other drive. `--driver` is the persona
 this session runs as (the team's `default_persona` when nobody named
 one); it records who drove. Claiming a task you already hold is a no-op.
 
-- Exit 1: another session won it (sweep and pick again, or stop), the
-  claim cap moved it to `blocked` (report that), the Operator paused it
-  (leave it; pick again, or stop), it still waits for a task that is not
-  done (`after`; pick again, or stop), or this session cannot be
-  identified as an owner (report that; nothing was claimed).
+- Exit 1: another session won it (sweep and pick again, or stop), it was
+  out of tries, so the claim moved it to `blocked` (report that), the
+  Operator paused it (leave it; pick again, or stop), it still waits for
+  a task that is not done (`after`; pick again, or stop), or this session
+  cannot be identified as an owner (report that; nothing was claimed).
 - Exit 2: `--driver` names no roster persona; or, inside the drive timer,
   this session would bill the API instead of the subscription. That
   refusal also leaves `journal/.billing-refused`, which stops the timer's
@@ -151,7 +152,9 @@ Release with the same `--driver` you claimed with:
 
 - work left: `tigerharness journal release <id> --driver <p>
   --next-action "<where to pick up>"`. The task becomes idle and the next
-  drive resumes it; one the Operator asked to stop becomes `paused`.
+  drive resumes it; one the Operator asked to stop becomes `paused`. If
+  the release says the task is out of tries, leave it at that: one more
+  try is a person's to give.
 - done: `tigerharness journal release <id> --driver <p> --state done
   --output <note.md>`. The note is the task persona's record of the work,
   so the gate refuses `done` without it. Write it from `progress.md`,

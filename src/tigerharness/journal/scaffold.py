@@ -55,6 +55,8 @@ STAGING_DIR = ".new"
 # (matching neither current nor a prior ship) is left untouched. **When
 # you change OPERATING_MD, append the OLD rendered content's sha256 here.**
 _PRIOR_OPERATING_HASHES = {
+    # 2026-12-10 (9cec6bd): said a task out of tries becomes blocked by itself.
+    "830e5271bc6d1772ec2d2eb7276d15aa67ecf27e1cfda887bf1a26a0573e8914",
     # 2026-12-10 (a8604eb): before the docs audit said what the six-hour
     # clock counts.
     "465d0b255be37bed5d090a8067f6d15128168826d5f823c2a69a6e8903e19a9d",
@@ -185,7 +187,7 @@ _PRIOR_OPERATING_HASHES = {
 # value into _PRIOR_OPERATING_HASHES and roll it. It also gives every future
 # prior a provenance the suite itself pinned while that template was live.
 _CURRENT_OPERATING_HASH = (
-    "830e5271bc6d1772ec2d2eb7276d15aa67ecf27e1cfda887bf1a26a0573e8914"
+    "69bac166616808cc76bb4f83831f68d397435d523a529957be7db9e6904aa87c"
 )
 
 

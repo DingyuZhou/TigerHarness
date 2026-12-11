@@ -14,6 +14,10 @@ because the Claude plan is nearly used up, and when it goes on, or when how
 far the plan is used cannot be read, and then can
 (:mod:`tigerharness.usage_guard`). An idle, empty board posts nothing.
 
+One thing here is not the feed's: a task that has run out of tries is told
+to the Operator in a DM, whether or not the team has a log channel
+(:func:`_tell_out_of_tries`).
+
 **Who posts.** ``drive-timer run``, a drive's ``ExecStart``, posts the
 start and the updates (:class:`Feed`), from a thread of its own beside the
 one that waits for ``claude``. ``drive-timer report``, the
@@ -34,8 +38,8 @@ the drive timer waits for Slack no longer than it chooses to: not at all
 while ``claude`` runs, :data:`JOIN_S` once it has ended (its slot is
 already free), and :data:`ENDED_S` in the report. A post that Slack
 refuses or does not answer is logged and gone; only a drive's first
-message is tried again, with the next update, and a line about the board
-or from the usage guard, at the next check.
+message is tried again, with the next update, and a line about the board,
+from the usage guard or about a task out of tries, at the next check.
 """
 from __future__ import annotations
 
@@ -63,6 +67,9 @@ STATE_DIR = ".drive-feed"
 #: In it, whether the board had work when the feed last looked. It starts
 #: with a dot, which no task id may, so it is never a drive's record.
 BOARD_FILE = ".board.json"
+#: And which tasks the Operator was told are out of tries: by id, how many
+#: each had had.
+TRIES_FILE = ".out-of-tries.json"
 #: Seconds between a running drive's updates.
 EVERY_S = 600.0
 #: A post's socket timeout. It does not bound the post: that timeout is for
@@ -367,7 +374,8 @@ def unit_ended(team_dir: Path, task: str | None, env: Mapping[str, str],
     """``ExecStopPost``, after a check (*task* None) or the drive of
     *task*: reply with how the drive ended, say so when a pause has just
     begun or ended (or the plan's usage cannot be read, and then can), and
-    when the board has just gone empty. *env* holds what systemd sets
+    when the board has just gone empty; after a check, tell the Operator
+    of a task that has run out of tries. *env* holds what systemd sets
     there. Never raises, and returns within :data:`ENDED_S`."""
     thread = _thread(_unit_ended, team_dir, task, env, now)
     try:
@@ -384,9 +392,14 @@ def _unit_ended(team_dir: Path, task: str | None, env: Mapping[str, str],
                 now: float) -> None:
     from .journal.paths import JournalPaths
 
+    paths = JournalPaths(root=team_dir / "journal")
+    if task is None:
+        try:
+            _tell_out_of_tries(paths, team_dir.name)
+        except Exception as exc:
+            log.warning("drive feed: looking for tasks out of tries: %r", exc)
     try:
         slack = _notifier(team_dir)
-        paths = JournalPaths(root=team_dir / "journal")
         if task is None:
             usage_guard.tell(paths, team_dir.name,
                              lambda text: _post_pause(slack, text))
@@ -428,7 +441,7 @@ def _ending(status: "Status | None", env: Mapping[str, str],
     """How a drive ended, in one line: what became of its task, and first
     why, when the drive was stopped or failed."""
     from .journal.models import ABORTED_PREFIX, State
-    from .journal.sweep import at_claim_cap
+    from .journal.sweep import at_claim_cap, in_progress_class
 
     task, after = "", ""
     if status:
@@ -442,8 +455,13 @@ def _ending(status: "Status | None", env: Mapping[str, str],
             # only once its drive, whose end this is, is gone.
             after = (" The Operator asked to stop it, so no drive goes on "
                      "with it.")
-        elif status.state is State.IN_PROGRESS and not at_claim_cap(status):
-            after = " A later drive resumes it."
+        elif status.state is State.IN_PROGRESS:
+            if not at_claim_cap(status):
+                after = " A later drive resumes it."
+            elif in_progress_class(status) in ("idle", "crashed"):
+                task = "out of tries"
+                after = (f" To give it one more: `tigerharness journal "
+                         f"release {status.id}`.")
     why = _trouble(env)
     if not why:
         return f"{(task or 'ended').capitalize()} after {_took(ran)}.{after}"
@@ -500,6 +518,40 @@ def _check_board(team_dir: Path, paths: "JournalPaths",
                     f", except {', '.join(left)}." if left else ".")) is None:
                 return
         _write(path, {"work": work})
+
+
+def _tell_out_of_tries(paths: "JournalPaths", team: str) -> None:
+    """Tell the Operator of each task that has run out of tries: the sweep
+    files it at the claim cap, so no drive takes it again. Once each time
+    it runs out: the record holds how many tries it had had, which a task
+    given another try and out of tries again has more of. A message that
+    did not go out is tried again at the next check.
+
+    Only a check calls this, and no two checks of a team overlap."""
+    from .journal import deps
+    from .journal.sweep import sweep
+
+    out = sweep(paths, read_only=True).at_cap
+    path = _state_dir(paths) / TRIES_FILE
+    told = _read(path)
+    new = [task for task in out if told.get(task.id) != task.sessions]
+    slack = _dm_notifier() if new else None
+    if slack is None:
+        return
+    for task in new:
+        tries = "1 try" if task.sessions == 1 else f"{task.sessions} tries"
+        waits = ", ".join(s.title for s in deps.dependents(paths, task.id))
+        text = (f"{team}: a task ran out of tries: "
+                f"{_safe(task.title, TITLE_MAX)}\n"
+                f"It is not done after {tries}, so no drive works on it any "
+                f"more.")
+        if waits:
+            text += f" Waiting for it: {_safe(waits, ENTRY_MAX)}"
+        text += (f"\nTo give it one more try: `tigerharness journal release "
+                 f"{task.id}`")
+        if _post(slack, text) is not None:
+            told[task.id] = task.sessions
+            _write(path, told)
 
 
 def _drive_runs(team_dir: Path) -> bool:

@@ -609,11 +609,29 @@ def test_a_drive_that_stopped_when_asked(team: Path, paths: JournalPaths,
         f"{TASK}`.")
 
 
-def test_a_task_out_of_tries_is_not_resumed(team: Path, paths: JournalPaths,
-                                            slack: Slack) -> None:
-    status = _task(paths, TASK, state=State.IN_PROGRESS)
-    status.sessions = status.max_sessions
-    paths.status_json(TASK).write_text(status.to_json())
+def _capped(paths: JournalPaths, tid: str, *, tries: int = 5,
+            max_tries: int | None = None, title: str = "", **kw) -> None:
+    """A task, left with work to do, that has had *tries* claims, all it
+    may have unless *max_tries* says otherwise."""
+    status = _task(paths, tid, **{"state": State.IN_PROGRESS, **kw})
+    status.sessions, status.max_sessions = tries, max_tries or tries
+    status.title = title or status.title
+    paths.status_json(tid).write_text(status.to_json())
+
+
+def test_a_task_out_of_tries_is_not_resumed(
+    team: Path, paths: JournalPaths, slack: Slack, sandbox_proc,
+) -> None:
+    _capped(paths, TASK)
+    more = f"To give it one more: `tigerharness journal release {TASK}`."
+    assert _ended(team, paths, slack, {})[0] == (
+        f"Out of tries after 10 min. {more}")
+    assert _ended(team, paths, slack, {"SERVICE_RESULT": "timeout"})[0] == (
+        f"Timed out after 10 min. The task is out of tries. {more}")
+    _capped(paths, TASK, owner=sandbox_proc.owner(99))  # it crashed
+    assert _ended(team, paths, slack, {})[0].startswith("Out of tries")
+    # Another session has it on its last try.
+    _capped(paths, TASK, owner=sandbox_proc.me())
     assert _ended(team, paths, slack, {})[0] == "Not finished after 10 min."
 
 
@@ -753,6 +771,177 @@ def test_no_journal_no_board(team: Path, slack: Slack,
     assert "after the check: JournalPathError" in caplog.text
 
 
+# ---------------------------------------------------------------- out of tries
+
+
+@pytest.fixture
+def dm(monkeypatch: pytest.MonkeyPatch) -> Slack:
+    """The Operator's DM; the team has no log channel."""
+    dm = Slack()
+    monkeypatch.setattr(df, "_dm_notifier", lambda: dm)
+    return dm
+
+
+def test_the_operator_is_told_of_a_task_out_of_tries(
+    team: Path, paths: JournalPaths, dm: Slack,
+) -> None:
+    _capped(paths, TASK, title="Fix <the> login")
+    _check(team)
+    _check(team)
+    assert dm.posts == [(
+        "Shohoku: a task ran out of tries: Fix &lt;the&gt; login\n"
+        "It is not done after 5 tries, so no drive works on it any more.\n"
+        f"To give it one more try: `tigerharness journal release {TASK}`",
+        None)]
+
+
+@pytest.mark.parametrize("kind", ["exec-condition", "success", "exit-code"])
+def test_every_check_looks_and_no_drive_does(
+    team: Path, paths: JournalPaths, dm: Slack, kind: str,
+) -> None:
+    """Most checks skip: a task out of tries is not due."""
+    _capped(paths, TASK)
+
+    class Operator:
+        def dm_text(self, text: str) -> bool:
+            return True
+
+    dt.report(team, env={**CLEAN, "SERVICE_RESULT": kind}, notifier=Operator)
+    dt.report(team, env={}, notifier=Operator)  # by hand
+    assert dm.posts == []
+    dt.report(team, env={"SERVICE_RESULT": kind}, notifier=Operator)
+    assert len(dm.posts) == 1
+
+
+def test_it_says_what_waits_for_the_task(team: Path, paths: JournalPaths,
+                                         dm: Slack) -> None:
+    _capped(paths, TASK, tries=1)
+    _task(paths, "t2", after=[TASK])
+    _task(paths, "t3", after=["t2"])
+    _task(paths, "t4", after=["t2", TASK], state=State.PAUSED)
+    _check(team)
+    assert dm.texts[0].splitlines()[1] == (
+        "It is not done after 1 try, so no drive works on it any more. "
+        "Waiting for it: Task t2, Task t4")
+
+
+def test_only_a_task_out_of_tries_is_told(team: Path, paths: JournalPaths,
+                                          dm: Slack, sandbox_proc) -> None:
+    _capped(paths, "has-one-left", tries=4, max_tries=5)
+    _capped(paths, "on-its-last", owner=sandbox_proc.me())
+    for state in (State.BLOCKED, State.PAUSED, State.DONE):
+        _capped(paths, f"is-{state.value}", state=state)
+    _task(paths, "parked", state=State.NEEDS_INPUT, tray="needs_input")
+    _capped(paths, "stopped")
+    status = json.loads(paths.status_json("stopped").read_text())
+    paths.status_json("stopped").write_text(
+        json.dumps({**status, "stop_asked": "2026-12-09T08:00:00Z"}))
+    _check(team)
+    assert dm.posts == []
+    assert paths.status_json("is-done").is_file()  # a look archives nothing
+    _capped(paths, "idle")
+    _capped(paths, "crashed", owner=sandbox_proc.owner(99))
+    _check(team)
+    assert [t.splitlines()[0] for t in dm.texts] == [
+        f"Shohoku: a task ran out of tries: Task {tid}"
+        for tid in ("crashed", "idle")]
+
+
+def test_a_task_out_of_tries_again_is_told_again(
+    team: Path, paths: JournalPaths, dm: Slack,
+) -> None:
+    from tigerharness.journal.cli import main
+
+    _capped(paths, TASK)
+    _capped(paths, "other")
+    _check(team)
+    assert len(dm.posts) == 2
+    assert main(["--journal-dir", str(paths.root), "release", TASK]) == 0
+    _check(team)
+    assert len(dm.posts) == 2
+    _capped(paths, TASK, tries=6)  # that try did not finish it either
+    _check(team)
+    _check(team)
+    assert len(dm.posts) == 3 and "after 6 tries" in dm.texts[2]
+
+
+def test_a_message_slack_did_not_take_is_tried_again(
+    team: Path, paths: JournalPaths, dm: Slack, caplog: pytest.LogCaptureFixture,
+) -> None:
+    _capped(paths, "t1")
+    _capped(paths, "t2")
+    post = dm.post_text
+
+    def only_t2(text: str, **kw: object) -> str | None:
+        return post(text, **kw) if "Task t2" in text else None
+
+    dm.post_text = only_t2
+    _check(team)
+    _check(team)
+    assert len(dm.posts) == 1
+    dm.post_text, dm.error = post, OSError("cut off")
+    _check(team)
+    assert "cut off" in caplog.text
+    dm.error = None
+    _check(team)
+    _check(team)
+    assert ["Task t1" in text for text in dm.texts] == [False, True]
+
+
+def test_with_no_slack_nothing_counts_as_told(
+    team: Path, paths: JournalPaths, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _capped(paths, TASK)
+    monkeypatch.setattr(df, "_dm_notifier", lambda: None)
+    _check(team)
+    monkeypatch.setattr(df, "_dm_notifier", lambda: dm)
+    dm = Slack()
+    _check(team)
+    assert len(dm.posts) == 1
+
+
+@pytest.mark.parametrize("damage", ["", "[]", f'{{"{TASK}": "5"}}'])
+def test_a_damaged_record_tells_again(team: Path, paths: JournalPaths,
+                                      dm: Slack, damage: str) -> None:
+    _capped(paths, TASK)
+    _check(team)
+    (paths.root / ".drive-feed" / ".out-of-tries.json").write_text(damage)
+    _check(team)
+    _check(team)
+    assert len(dm.posts) == 2
+
+
+def test_trouble_there_leaves_the_feed_alone(
+    team: Path, paths: JournalPaths, slack: Slack, dm: Slack,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """And trouble in the feed's own lines leaves this one alone."""
+    from tigerharness import usage_guard
+
+    _capped(paths, TASK)
+    _task(paths, "t2")
+    write = df._write
+
+    def no_tries(path: Path, data: dict) -> None:
+        if path.name == ".out-of-tries.json":
+            raise OSError("disk full")
+        write(path, data)
+
+    monkeypatch.setattr(df, "_write", no_tries)
+    _check(team)
+    assert "tasks out of tries: OSError('disk full')" in caplog.text
+    assert (paths.root / ".drive-feed" / ".board.json").exists()
+    monkeypatch.setattr(df, "_write", write)
+
+    def broken(*args: object) -> None:
+        raise OSError("boom")
+
+    monkeypatch.setattr(usage_guard, "tell", broken)
+    _check(team)
+    _check(team)
+    assert len(dm.posts) == 2 and "boom" in caplog.text
+
+
 # ---------------------------------------------------------------- the drive timer
 
 
@@ -812,6 +1001,34 @@ for path in {[str(w) for w in wait_for]!r}:
         if '"ts": "' in open(path).read(): break
         time.sleep(0.02)
 print({out!r}); sys.exit({code})"""]
+
+
+def test_out_of_tries_end_to_end(
+    team: Path, paths: JournalPaths, server: SlackServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Through the real ``notify``, in the team's folder as the unit runs:
+    to the Operator, not to the log channel; and a Slack that does not
+    answer neither holds up nor fails the check, which says it later."""
+    monkeypatch.chdir(team)
+    with (team / "configs" / ".env").open("a") as env:
+        env.write("SLACK_ALLOWED_USER_IDS=U0OPERATOR\n")
+    _capped(paths, TASK)
+    monkeypatch.setattr(df, "POST_TIMEOUT_S", 0.2)
+    monkeypatch.setattr(df, "ENDED_S", 1.0)
+    server.answer.clear()
+    began = time.monotonic()
+    assert dt.report(team, env=CHECK).ok
+    assert time.monotonic() - began < 5
+    server.answer.set()
+    _until(lambda: server.posts)
+    server.posts.clear()
+    monkeypatch.setattr(df, "POST_TIMEOUT_S", 30.0)
+    for _ in range(2):
+        assert dt.report(team, env=CHECK).ok
+    [post] = [p for p in server.posts if "out of tries" in p["text"]]
+    assert (post["path"], post["channel"], post["auth"]) == (
+        "/chat.postMessage", "U0OPERATOR", "Bearer xoxb-test")
 
 
 def test_a_drive_end_to_end(team: Path, paths: JournalPaths, server: SlackServer,

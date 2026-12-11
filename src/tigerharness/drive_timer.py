@@ -44,6 +44,8 @@ most once a day per kind of failure. Without the wrapper systemd would treat
 any exit from 1 to 254 as a skip, and a broken tigerharness would skip every
 run in silence. Success is silent: the skill itself notifies on done,
 blocked or needs input. Each drive runs the same report when it stops.
+After each check, skipped or not, the report also tells the Operator of a
+task that has run out of tries, which no check starts a drive for.
 For a team with a Slack log channel, ``run`` and ``report`` also post
 the status feed (:mod:`tigerharness.drive_feed`) there. After each check
 ``report`` also pauses the team's running drives when the Claude plan is
@@ -1609,8 +1611,9 @@ def report(
     Operator when it did not end cleanly (:func:`_report_failure`); after
     a check, pause the running drives if the Claude plan is nearly used up
     (:func:`tigerharness.usage_guard.after_check`); and tell the team's log
-    channel (:func:`tigerharness.drive_feed.unit_ended`). Only the first
-    changes the result."""
+    channel, and the Operator of a task out of tries
+    (:func:`tigerharness.drive_feed.unit_ended`). Only the first changes
+    the result."""
     from . import drive_feed, usage_guard
 
     env = os.environ if env is None else env
