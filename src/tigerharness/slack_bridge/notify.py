@@ -742,7 +742,8 @@ def _open_send(
         print("error: slack creds not configured: notify found no bot "
               "token or member ID, or only the example ones. Put yours in "
               "configs/.env as SLACK_BOT_TOKEN and SLACK_ALLOWED_USER_IDS, "
-              "and run notify from the team's folder.", file=sys.stderr)
+              "and run notify from the team's folder (the same name set in "
+              "your shell wins over the file).", file=sys.stderr)
         return None, None, None
     if args.log:
         log.info("notify --log: no log channel (SLACK_NOTIFY_CHANNEL) is "

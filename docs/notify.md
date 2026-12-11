@@ -109,7 +109,9 @@ says to set `SSL_CERT_FILE`.
 **Example values** are not set. `init`'s template and
 `examples/env.example` hold example values (`xoxb-your-bot-token`,
 `U0123ABCDEF` and the like). Until you replace them, notify treats them as
-missing (exit 2), so a team that never set Slack up sends nothing.
+missing (exit 2), so a team that never set Slack up sends nothing. A
+`--channel` send needs the member ID too: with the example ID (or none)
+left, it exits 2 as well. A `--log` send to a set log channel does not.
 
 Notify uses only the standard library (`urllib`). It needs no extra;
 pyyaml is used only to read the deprecated lane file above.
