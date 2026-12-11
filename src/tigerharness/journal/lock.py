@@ -80,7 +80,7 @@ def after_lock(paths: JournalPaths) -> Iterator[None]:
 
 #: The lock ``drive-timer report`` holds while it reads its once-a-day
 #: record, sends the note and records it, so drives that fail together
-#: send one note between them.
+#: keep each other's entries.
 REPORT_LOCK = ".drive-timer-report"
 
 

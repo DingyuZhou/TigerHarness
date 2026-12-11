@@ -2692,7 +2692,32 @@ class TestDue:
         self._busy(paths)
         _seed(paths, "p1")
         assert self._due(journal_dir) == 10
-        assert "1 busy" in capsys.readouterr().out
+        assert capsys.readouterr().out.startswith(
+            "nothing due: 1 busy, and the team works on 1 at once, so 1 "
+            "pending must wait. Journal: 1 pending, ")
+
+    def test_nothing_due_says_what_holds_pending_work_back(
+        self, journal_dir, capsys,
+    ):
+        from tigerharness.journal import board
+        paths = JournalPaths(root=journal_dir)
+        for n in range(3):  # one more than the setting: a person's session
+            self._busy(paths, f"b{n}")
+        for n in range(5):
+            _seed(paths, f"p{n}")
+        board.write_parallel(paths, 2)
+        assert self._due(journal_dir) == 10
+        assert capsys.readouterr().out.startswith(
+            "nothing due: 3 busy, and the team works on 2 at once, so 5 "
+            "pending must wait. Journal: 5 pending, ")
+
+    def test_nothing_due_names_no_busy_task_that_holds_nothing_back(
+        self, journal_dir, capsys,
+    ):
+        self._busy(JournalPaths(root=journal_dir))
+        assert self._due(journal_dir) == 10
+        assert capsys.readouterr().out.startswith(
+            "nothing due. Journal: 0 pending, 0 resumable, 1 busy, ")
 
     @pytest.mark.parametrize("resumable", ["idle", "crashed"])
     def test_a_resumable_task_is_due_beside_a_busy_one(

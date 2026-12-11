@@ -459,9 +459,13 @@ def after_check(team_dir: Path, now: float) -> None:
     pause = replace(pause, unread=reading.error if unread else "")
     if pause != before:
         _save_pause(paths, pause)
-    if bool(over) != before.paused:
-        log.info("usage guard: %s %s", team_dir.name,
-                 "paused" if over else "goes on")
+    # Warnings, so that a unit's log shows them.
+    if over and not before.paused:
+        log.warning("usage guard: %s pauses: %s", team_dir.name, pause.why)
+    elif before.paused and not over:
+        log.warning("usage guard: %s's pause is over: %s", team_dir.name,
+                    f"how far the Claude plan is used cannot be read: "
+                    f"{pause.unread}" if pause.unread else pause.why)
 
 
 def _standing(reading: Reading, now: float) -> str:
