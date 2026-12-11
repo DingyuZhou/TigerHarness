@@ -389,7 +389,7 @@ class TestScaffoldClaudeDir:
         add_persona(team, "newbie")
         assert (team / "configs" / "repos.yaml").exists()
 
-    def test_repos_yaml_detection_hit(self, tmp_path: Path):
+    def test_repos_yaml_detection_hit(self, tmp_path: Path, capsys):
         # Layout: tmp/projects/{tigerharness, teams/myteam}
         proj = tmp_path / "projects" / "tigerharness"
         proj.mkdir(parents=True)
@@ -405,6 +405,11 @@ class TestScaffoldClaudeDir:
         text = path.read_text()
         assert "team_root: ." in text
         assert "project: ../../tigerharness" in text
+        # Said, not silent: a new user whose clone sits nearby would
+        # otherwise find their team pointed at it without being told.
+        err = capsys.readouterr().err
+        assert "names ../../tigerharness as the team's project" in err
+        assert "TigerHarness checkout found nearby" in err
 
     def test_repos_yaml_detection_hit_lowercase_name(self, tmp_path: Path):
         proj = tmp_path / "projects" / "tigerharness"
@@ -1470,6 +1475,22 @@ class TestMain:
         # Confirm the run actually did something else (sanity check
         # the re-run wasn't a no-op that would trivially pass).
         assert "tigers/.claude/agents/scout.md" in second_out
+
+    @pytest.mark.parametrize("goal", [None, "Keep the site fast"])
+    def test_next_steps_names_only_the_todos_left(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture, goal,
+    ):
+        """--goal fills the Mission: the charter step must not send a new
+        user looking for a Mission TODO the file no longer has."""
+        main(["--dir", str(tmp_path), "--persona", "chief", "--team",
+              "tigers", "--no-remote-control", "--yes",
+              *(["--goal", goal] if goal else [])])
+        out = capsys.readouterr().out
+        charter = (tmp_path / "tigers" / "charter" / "README.md").read_text()
+        step = next(line for line in out.splitlines() if "Customize" in line)
+        assert "the project the team owns, what it does not own" in step
+        assert ("the Mission" in step) is (goal is None)
+        assert ("> TODO:" in charter) is (goal is None)
 
     def test_next_steps_uses_uv_run_prefix_when_off_path(
         self, tmp_path: Path, capsys: pytest.CaptureFixture,

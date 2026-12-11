@@ -255,7 +255,7 @@ class CodexExecBackend:
             raise CLIError(
                 f"`{self.cli}` not found on PATH. Install the Codex CLI "
                 "(https://github.com/openai/codex) and sign in with "
-                "`codex login`, or pass `cli=` to CodexExecBackend()."
+                "`codex login`."
             )
 
     def _build_argv(

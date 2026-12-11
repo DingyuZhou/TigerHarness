@@ -67,6 +67,10 @@ def main(argv: list[str] | None = None) -> int:
     elif cmd in ("--help", "-h", "help"):
         _usage()
         return 0
+    elif cmd in ("--version", "-V"):
+        from . import __version__
+        print(f"tigerharness {__version__}")
+        return 0
     else:
         print(f"unknown command: {cmd}", file=sys.stderr)
         _usage()
@@ -84,10 +88,11 @@ def _usage() -> None:
     print("  drive-timer (dt)   Work the queue unattended (claude -p, systemd)")
     print("  units              Every timer and service that works in a team's folder")
     print("  ask                One prompt to codex or claude; answer on stdout")
-    print("  notify             Slack DM or file upload (text|file)")
+    print("  notify             A Slack message or file: a DM, or --log to the team's channel")
     print("  memory export      Copy a 0.6 team's tiger-memory into notebooks")
     print()
     print("Usage: tigerharness <sub-command> [args...]")
+    print("       tigerharness --version")
 
 
 if __name__ == "__main__":

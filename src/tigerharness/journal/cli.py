@@ -959,12 +959,21 @@ def _answer_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         return 1
     cut_off = parked and _answer_cut_off(status)
     if status.state is not State.NEEDS_INPUT and not cut_off:
-        print(
-            f"error: task {task_id!r} is in "
-            f"{'needs_input' if parked else 'active'}/ but "
-            f"state={status.state.value}; refusing to answer.",
-            file=sys.stderr,
-        )
+        if parked:
+            print(
+                f"error: task {task_id!r} is in needs_input/ but "
+                f"state={status.state.value}; refusing to answer.",
+                file=sys.stderr,
+            )
+        else:
+            # The usual case: a person answering a task that asked nothing.
+            print(
+                f"error: task {task_id!r} has no question waiting for an "
+                f"answer: it is {status.state.value}. Only a task parked "
+                f"for the Operator (`journal list` shows needs_input) takes "
+                f"one.",
+                file=sys.stderr,
+            )
         return 1
     if parked and paths.task_dir(task_id).exists():
         print(
