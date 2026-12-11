@@ -754,7 +754,9 @@ def build_team_plan(
     known = {*rc_units, *drive_units,
              *bridge_units_of_root(teams_root, unit_dir)}
     ours = [u.path for u in found.units if u.here and u.path not in known]
-    own = [p for p in ours if p.parent == unit_dir]
+    # Disabling a unit removes its aliases (links to it in the same folder).
+    own = [p for p in ours if p.parent == unit_dir and not (
+        p.is_symlink() and p.resolve().parent == unit_dir.resolve())]
     inside = units.unit_inside([p.name for p in own])
     if inside:
         raise _runs_inside(inside, team)

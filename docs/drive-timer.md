@@ -107,13 +107,19 @@ elsewhere (a timer made with `systemd-run --user`, say), and changes nothing.
 It exits 1, with a warning, when something could not be looked up, so a list
 that is not whole never looks whole. `--json` is for a script.
 
-A unit is the team's by what its file says, never by its name: its
-`WorkingDirectory=` is inside the team's folder, or it sets none and
-everything its commands name is inside that folder (the system's own programs
-aside). Any other unit that names the team's folder, a backup of your home
-folder for one, is listed as maybe another's. `tigerharness dismiss` goes by
-the same rule: it takes the team's units in `~/.config/systemd/user` along (it
-lists them before it asks), and only names the doubtful ones and those kept
+A unit is the team's by what its file says, never by its name. One of these
+must hold:
+
+- its `WorkingDirectory=` is inside the team's folder;
+- it sets none, or one that holds the team's folder (your home folder, say),
+  and each of its commands runs a program in the team's folder, or a shell or
+  Python script there (`python3 <team-root>/x.py`, but not `sh -c '...'`);
+- the unit file itself is kept in the team's folder.
+
+Any other unit that names the team's folder, a backup of your home folder for
+one, is listed as maybe another's. `tigerharness dismiss` goes by the same
+rule: it takes the team's units in `~/.config/systemd/user` along (it lists
+them before it asks), and only names the doubtful ones and those kept
 elsewhere.
 
 To pause drives without removing anything:
