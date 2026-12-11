@@ -78,8 +78,8 @@ nothing itself; the driver notifies through the `slack-notify` skill.
 
 **`journal answer <id> [--note "<text>"]`** (the Operator) puts it back.
 `--note` replaces the default `next_action`. It refuses a task that is not
-in `needs_input/`. A task that had used up its claims (`max_sessions`) gets
-one more, or no drive could act on the answer.
+parked. If it is killed halfway, run it again. A task that had used up its
+claims (`max_sessions`) gets one more, or no drive could act on the answer.
 
 **`journal abort <id> [--reason "<text>"]`** closes it unanswered, when the
 answer is "don't do this": the whole folder moves to `done/`.

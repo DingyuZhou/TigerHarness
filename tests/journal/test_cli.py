@@ -6,7 +6,9 @@ import contextlib
 import json
 import logging
 import os
+import shutil
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -1178,6 +1180,36 @@ class TestCmdClaimRelease:
         s = Status.from_json(paths.status_json("t1").read_text())
         assert (s.state, s.max_sessions) == (State.PAUSED, 3)
 
+    @pytest.mark.parametrize("state", ["in_progress", "blocked", "needs_input"])
+    @pytest.mark.parametrize("after", [[], ["t0"]])
+    def test_release_refuses_a_task_nobody_claimed(
+        self, journal_dir, tmp_path, capsys, state, after,
+    ):
+        """(random walk) It made the task one that was started, so a drive
+        took it though what it waits for was not done."""
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t0", state=State.BLOCKED, sessions=1)
+        _seed(paths, "t1", after=after)
+        before = paths.status_json("t1").read_bytes()
+        run = ["--journal-dir", str(journal_dir)]
+        assert main([*run, "release", "t1", "--state", state, "--question",
+                     _note(tmp_path)]) == 1
+        err = capsys.readouterr().err
+        assert "t1 is pending: no session has claimed it" in err
+        assert "`tigerharness journal stop t1` holds it back" in err
+        assert ("It waits for t0; `tigerharness journal after t1 --clear`"
+                in err) == bool(after)
+        assert paths.status_json("t1").read_bytes() == before
+        assert main([*run, "claim", "t1"]) == (1 if after else 0)
+
+    def test_a_task_nobody_claimed_can_be_marked_done(self, journal_dir):
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t1")
+        assert main(["--journal-dir", str(journal_dir), "release", "t1",
+                     "--state", "done"]) == 0
+        s = Status.from_json(paths.status_json("t1").read_text())
+        assert s.state is State.DONE
+
     def test_releasing_a_blocked_task_as_done_adds_no_claim(
         self, journal_dir, capsys,
     ):
@@ -1401,6 +1433,11 @@ class TestReleaseOriginThreadLine:
         assert "origin thread" not in capsys.readouterr().out
 
 
+def _killed(*args, **kwargs):
+    """Stands in for the step of a command its process dies at."""
+    raise KeyboardInterrupt
+
+
 class TestNeedsInputParkAndAnswer:
     """``release --state needs_input`` parks a task to the needs_input/
     tray with a questions.md Q block; ``answer`` re-enters it to active/
@@ -1541,14 +1578,105 @@ class TestNeedsInputParkAndAnswer:
         paths.needs_input_dir("t1").mkdir(parents=True)
         s = Status(
             id="t1", title="T", kind="task", persona="P",
-            state=State.IN_PROGRESS, sessions=1, max_sessions=5,
+            state=State.BLOCKED, sessions=1, max_sessions=5,
             created_at="2026-06-02T08:00:00Z",
             updated_at="2026-06-02T08:00:00Z",
         )
-        (paths.needs_input_dir("t1") / "status.json").write_text(s.to_json())
-        rc = main(["--journal-dir", str(journal_dir), "answer", "t1"])
-        assert rc == 1
-        assert "refusing to answer" in capsys.readouterr().err
+        status_json = paths.needs_input_dir("t1") / "status.json"
+        answer = ["--journal-dir", str(journal_dir), "answer", "t1"]
+        for wrong in (dict(), dict(state=State.IN_PROGRESS, session_ref="x")):
+            status_json.write_text(replace(s, **wrong).to_json())
+            assert main(answer) == 1
+            assert ("is in needs_input/ but state="
+                    in capsys.readouterr().err)
+        _seed(paths, "t2")
+        assert main([*answer[:-1], "t2"]) == 1
+        assert "is in active/ but state=pending" in capsys.readouterr().err
+
+    def test_answer_finishes_one_that_was_cut_off(
+        self, journal_dir, capsys, monkeypatch, sandbox_proc,
+    ):
+        """(random walk) `journal answer`, killed between its write and its
+        move: no command found the task again."""
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t1", state=State.NEEDS_INPUT, sessions=1)
+        shutil.move(paths.active / "t1", paths.needs_input / "t1")
+        run = ["--journal-dir", str(journal_dir)]
+        with monkeypatch.context() as m, pytest.raises(KeyboardInterrupt):
+            m.setattr(JournalPaths, "reactivate", _killed)
+            main([*run, "answer", "t1", "--note", "use plan B"])
+        assert main([*run, "answer", "t1"]) == 0
+        assert "moved needs_input/ -> active/" in capsys.readouterr().out
+        s = Status.from_json(paths.status_json("t1").read_text())
+        assert s.next_action == "use plan B"  # the one that was killed said so
+        assert not paths.needs_input_dir("t1").exists()
+        assert main([*run, "claim", "t1"]) == 0
+
+    def test_the_note_of_the_answer_run_again_wins(self, journal_dir):
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t1", state=State.IN_PROGRESS, sessions=1,
+              next_action="use plan B")
+        shutil.move(paths.active / "t1", paths.needs_input / "t1")
+        assert main(["--journal-dir", str(journal_dir), "answer", "t1",
+                     "--note", "use plan C"]) == 0
+        s = Status.from_json(paths.status_json("t1").read_text())
+        assert s.next_action == "use plan C"
+
+    def test_answer_a_park_that_was_cut_off(
+        self, tmp_path, journal_dir, capsys, monkeypatch, sandbox_proc,
+    ):
+        """(random walk) A park, killed between its write and its move: the
+        task waits for its answer in active/, where a drive could claim it
+        and `answer` did not look."""
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t1", state=State.IN_PROGRESS, sessions=1,
+              session_ref="tok", owner=sandbox_proc.me())
+        run = ["--journal-dir", str(journal_dir)]
+        park = [*run, "release", "t1", "--state", "needs_input",
+                "--question", self._question(tmp_path)]
+        with monkeypatch.context() as m, pytest.raises(KeyboardInterrupt):
+            m.setattr(JournalPaths, "park", _killed)
+            main(park)
+        # Nor may it be taken back unanswered.
+        for words in (["claim", "t1"], ["release", "t1"],
+                      ["release", "t1", "--state", "blocked"]):
+            assert main([*run, *words]) == 1
+            assert ("task t1 waits for the Operator's answer. Leave it; "
+                    "`tigerharness journal answer t1`, once they have "
+                    "answered") in capsys.readouterr().err
+        os.utime(paths.active, (1, 1))
+        assert main([*run, "answer", "t1"]) == 0
+        # The drive timer's watcher looks at the journal when it changes.
+        assert paths.active.stat().st_mtime > 1
+        assert "Answered t1: (state=in_progress, idle)" in capsys.readouterr().out
+        s = Status.from_json(paths.status_json("t1").read_text())
+        assert (s.state, s.session_ref) == (State.IN_PROGRESS, None)
+
+    def test_a_park_that_was_cut_off_can_be_run_again(
+        self, tmp_path, journal_dir,
+    ):
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t1", state=State.NEEDS_INPUT, sessions=1)
+        assert main(["--journal-dir", str(journal_dir), "release", "t1",
+                     "--state", "needs_input", "--question",
+                     self._question(tmp_path)]) == 0
+        assert (paths.needs_input_dir("t1") / "questions.md").is_file()
+        assert not paths.task_dir("t1").exists()
+
+    def test_a_park_that_was_cut_off_has_its_question(
+        self, tmp_path, journal_dir, monkeypatch, sandbox_proc,
+    ):
+        """(random walk) The question was written last, so a park that was
+        killed waited for the answer to a question nobody could read."""
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t1", state=State.IN_PROGRESS, sessions=1,
+              session_ref="tok", owner=sandbox_proc.me())
+        with monkeypatch.context() as m, pytest.raises(KeyboardInterrupt):
+            m.setattr("tigerharness.journal.cli._append_question_block", _killed)
+            main(["--journal-dir", str(journal_dir), "release", "t1", "--state",
+                  "needs_input", "--question", self._question(tmp_path)])
+        s = Status.from_json(paths.status_json("t1").read_text())
+        assert (s.state, s.session_ref) == (State.IN_PROGRESS, "tok")
 
     def test_answer_active_collision_refused(self, tmp_path, journal_dir, capsys):
         paths = JournalPaths(root=journal_dir)

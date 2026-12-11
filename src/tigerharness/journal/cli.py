@@ -808,6 +808,24 @@ def _append_question_block(
     _write_atomic(qpath, existing + head + block)
 
 
+def _awaits_answer(status: Status) -> str:
+    """Why a task whose park was killed before its move, so that it is still
+    in ``active/``, is not to be worked."""
+    return (f"task {status.id} waits for the Operator's answer. Leave it; "
+            f"`tigerharness journal answer {status.id}`, once they have "
+            f"answered, puts it back.")
+
+
+def _wake_watcher(paths: JournalPaths) -> None:
+    """Have the drive timer look at the journal now: its watcher does when
+    ``active/`` itself changes, and a task changed in place does not change
+    it."""
+    try:
+        os.utime(paths.active)
+    except OSError as exc:
+        log.info("cannot wake the drive timer's watcher: %s", exc)
+
+
 def cmd_answer(args: argparse.Namespace) -> int:
     """``journal answer`` under the task's lock: see
     :func:`_answer_locked`."""
@@ -825,11 +843,17 @@ def _answer_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     instantly resumable), stamps ``next_action`` (a ``--note`` override or
     the default ``read questions.md`` pointer), and moves the task back to
     ``active/``. Refuses if the task is not parked, is in the wrong state,
-    or an ``active/<id>`` already exists."""
+    or an ``active/<id>`` already exists.
+
+    A park or an answer writes the status and then moves the folder, so
+    one killed in between left the task's folder where it was. Answering
+    such a task (again) puts that right."""
     task_id = args.task_id
+    in_tray = paths.needs_input_dir(task_id) / "status.json"
+    here = paths.status_json(task_id)
+    parked = in_tray.is_file() or not here.is_file()
     try:
-        status = read_status(paths.needs_input_dir(task_id) / "status.json",
-                             task_id)
+        status = read_status(in_tray if parked else here, task_id)
     except (JournalModelError, OSError) as exc:
         print(
             f"error: no parked task {task_id!r} in needs_input/: {exc}",
@@ -843,14 +867,17 @@ def _answer_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         print(f"error: {_retired_refusal(status, 'answer')}",
               file=sys.stderr)
         return 1
-    if status.state is not State.NEEDS_INPUT:
+    cut_off = (parked and status.state is State.IN_PROGRESS
+               and status.session_ref is None)
+    if status.state is not State.NEEDS_INPUT and not cut_off:
         print(
-            f"error: task {task_id!r} is in needs_input/ but "
+            f"error: task {task_id!r} is in "
+            f"{'needs_input' if parked else 'active'}/ but "
             f"state={status.state.value}; refusing to answer.",
             file=sys.stderr,
         )
         return 1
-    if paths.task_dir(task_id).exists():
+    if parked and paths.task_dir(task_id).exists():
         print(
             f"error: active/{task_id} already exists; refusing to "
             f"reactivate (would overwrite).",
@@ -860,22 +887,26 @@ def _answer_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     status.state = State.IN_PROGRESS
     status.session_ref = None  # detach -> idle, resumable immediately
     status.owner = None
-    status.next_action = (
-        args.note if args.note
-        else "Operator answered -- read questions.md and continue"
-    )
+    if args.note or not cut_off:  # the answer that was killed left its own
+        status.next_action = (
+            args.note if args.note
+            else "Operator answered -- read questions.md and continue"
+        )
     if at_claim_cap(status):
         # As resume: no drive would ever be offered the answer otherwise.
         status.max_sessions = status.sessions + 1
     status.updated_at = _utcnow_iso()
     # Write the updated status into the tray, THEN move the dir to active/.
-    _write_atomic(
-        paths.needs_input_dir(task_id) / "status.json", status.to_json(),
-    )
-    paths.reactivate(task_id)
-    log.info("answered %s: needs_input/ -> active/ (in_progress idle)", task_id)
+    if parked:
+        _write_atomic(in_tray, status.to_json())
+        paths.reactivate(task_id)
+    else:
+        _write_status_atomic(paths, status)
+        _wake_watcher(paths)
+    log.info("answered %s: now in active/ (in_progress idle)", task_id)
+    moved = "moved needs_input/ -> active/ " if parked else ""
     print(
-        f"Answered {task_id}: moved needs_input/ -> active/ "
+        f"Answered {task_id}: {moved}"
         f"(state=in_progress, idle). The next drive resumes it."
     )
     return 0
@@ -1003,6 +1034,10 @@ def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
         print(f"error: task {status.id} is paused: the Operator stopped it. "
               f"Leave it; `tigerharness journal resume {status.id}`, when "
               f"the Operator asks, puts it back.", file=sys.stderr)
+        return 1
+    if status.state is State.NEEDS_INPUT:
+        log.warning("claim refused: %s waits for an answer", status.id)
+        print(f"error: {_awaits_answer(status)}", file=sys.stderr)
         return 1
     if status.state in (State.DONE, State.BLOCKED):
         log.warning("claim refused: %s is %s", args.task_id, status.state.value)
@@ -1245,6 +1280,24 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
               f"`tigerharness journal resume {status.id}` lets a drive take "
               f"it again.", file=sys.stderr)
         return 1
+    if status.state is State.PENDING and args.state != State.DONE.value:
+        # Any other state would call it started, without the tasks it waits
+        # for being done.
+        log.warning("release refused: %s is pending", status.id)
+        waits = ("" if not status.after else
+                 f" It waits for {', '.join(status.after)}; `tigerharness "
+                 f"journal after {status.id} --clear` lifts that.")
+        print(f"error: task {status.id} is pending: no session has claimed "
+              f"it, so there is nothing to release.{waits} `tigerharness "
+              f"journal stop {status.id}` holds it back.", file=sys.stderr)
+        return 1
+    if (status.state is State.NEEDS_INPUT
+            and args.state != State.NEEDS_INPUT.value):
+        # Parking it again finishes the park; any other state would take
+        # its question away unanswered.
+        log.warning("release refused: %s waits for an answer", status.id)
+        print(f"error: {_awaits_answer(status)}", file=sys.stderr)
+        return 1
     if (status.state is State.IN_PROGRESS and not args.force
             and in_progress_class(status) == "busy"
             and status.owner != _owner.current_owner()):
@@ -1308,12 +1361,19 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     if status.stop_asked and new_state is State.IN_PROGRESS:
         new_state = State.PAUSED
     elif (new_state is State.IN_PROGRESS and status.owner is not None
+            and status.owner == _owner.current_owner()
             and os.environ.get(DRIVE_UNIT_ENV)
             and usage_guard.paused_lately(paths)):
         # Cut short, so the claim let go of here does not count against the
         # cap: a few pauses must not block a task that nothing is wrong
-        # with. A task nobody holds has no claim to give back.
+        # with. Only this session's own claim was: a task nobody holds has
+        # none to give back, and another session's ended some other way.
         status.max_sessions += 1
+    if new_state is State.NEEDS_INPUT:
+        # Before the task is parked: killed in between, it would wait for
+        # the answer to a question nobody can read.
+        asker = getattr(args, "driver", None) or status.persona or "driver"
+        _append_question_block(paths, status, asker, question_text or "")
     status.state = new_state
     status.session_ref = None  # detach -> instantly resumable if still in_progress
     status.owner = None
@@ -1324,12 +1384,9 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     _write_status_atomic(paths, status)
 
     if new_state is State.NEEDS_INPUT:
-        # Append the Q block to questions.md (still in active/), THEN move
-        # active/<id>/ -> needs_input/<id>/ eagerly: the park's whole point
-        # is to be seen now (ls journal/needs_input/), unlike done's lazy
-        # sweep-archival.
-        asker = getattr(args, "driver", None) or status.persona or "driver"
-        _append_question_block(paths, status, asker, question_text or "")
+        # Move active/<id>/ -> needs_input/<id>/ eagerly: the park's whole
+        # point is to be seen now (ls journal/needs_input/), unlike done's
+        # lazy sweep-archival.
         paths.park(status.id)
         log.info(
             "parked %s -> needs_input/ (awaiting Operator answer)", status.id
@@ -1663,7 +1720,9 @@ def _stop_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     if not paths.status_json(status.id).is_file():
         print(f"error: {_named(status)} is {status.state.value}, but its "
               f"folder is not in {paths.active}: something was cut off as "
-              f"it moved. Move the folder there, then run this again.",
+              f"it moved. Move the folder there (`tigerharness journal "
+              f"answer {status.id}` does that for a task in needs_input/), "
+              f"then run this again.",
               file=sys.stderr)
         return 1
     cut = False
@@ -1782,12 +1841,7 @@ def _resume_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
                   "the Operator resumed this task (`journal resume`)"
                   + ("; its last session had ended without releasing it"
                      if cut_off else ""))
-    try:
-        # The drive timer's watcher checks the journal when active/ itself
-        # changes, and nothing above does that.
-        os.utime(paths.active)
-    except OSError as exc:
-        log.info("resume: cannot wake the watcher: %s", exc)
+    _wake_watcher(paths)
     log.info("resume: %s is %s again", status.id, status.state.value)
     waits = deps.unmet(paths, status)
     never = deps.never(waits)
