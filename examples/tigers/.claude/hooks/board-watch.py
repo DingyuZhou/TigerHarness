@@ -407,12 +407,13 @@ def still_watching(team: Path, script: Path, *, remote: bool = False) -> str:
     ])
 
 
-def already_watching(team: Path) -> str:
+def already_watching(team: Path, *, remote: bool = False) -> str:
     """What a second watch of one session says as it ends."""
+    limit = " or a time limit ends the first," if remote else ""
     return (f"{NOT_AN_ERROR} This session is already watching the board of "
             f"team {team.name}: its first watch still runs, so this second "
             f"one ended. Nothing to do: start another only when a new "
-            f"board update asks you to, and don't report this to the "
+            f"board update asks you to,{limit} and don't report this to the "
             f"Operator.")
 
 
@@ -586,7 +587,8 @@ def watch(
                                 sleep(LOCK_RETRY_S)
                                 continue
                             with contextlib.suppress(OSError):
-                                _deliver(out, already_watching(team))
+                                _deliver(out, already_watching(
+                                    team, remote=remote))
                             return 0
                         need_lock = False
                     items = claim_new(

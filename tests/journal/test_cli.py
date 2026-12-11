@@ -690,6 +690,7 @@ class TestCmdList:
         _seed(paths, "dep", state=State.DONE)
         _seed(paths, "ready", after=["dep"])
         _seed(paths, "waits", after=["dep", "idle"])
+        _seed(paths, "both", after=["idle"], sessions=5)  # as the sweep has it
         assert self._states(journal_dir, capsys) == {
             # A session is on its last try: it is not out of them yet.
             "busy": "in_progress",
@@ -697,6 +698,7 @@ class TestCmdList:
             "blocked": "blocked", "stopped": "paused",
             "more": "in_progress", "wf": "in_progress",
             "dep": "done", "ready": "pending", "waits": "waiting",
+            "both": "out of tries",
         }
         # The JSON keeps the state on disk.
         payload = json.loads(self._list(journal_dir, capsys, "--format", "json"))
@@ -803,9 +805,38 @@ class TestNotInActive:
         paths.park("t1")
         assert main(["--journal-dir", str(journal_dir), *argv]) == 1
         assert capsys.readouterr().err == (
-            f"error: task t1 is in {paths.needs_input}, where a task waits "
-            f"for the Operator's answer. `tigerharness journal answer t1`, "
-            f"once they have answered, puts it back\n")
+            f"error: task t1 waits for the Operator's answer. Leave it; "
+            f"`tigerharness journal answer t1`, once they have answered, "
+            f"puts it back. It is in {paths.needs_input}\n")
+
+    @pytest.mark.parametrize("state, kind, broken", [
+        ("needs_input", "task", False), ("in_progress", "task", False),
+        ("done", "task", False), ("in_progress", "held", False),
+        ("needs_input", "workflow", False), ("needs_input", "task", True),
+    ])
+    def test_answer_is_named_only_when_it_would_work(
+        self, journal_dir, capsys, state, kind, broken,
+    ):
+        """It refuses a tray task that is retired, done (an abort cut off),
+        attached or unreadable."""
+        paths = JournalPaths(root=journal_dir)
+        if kind == "workflow":
+            _seed_workflow(paths, "t1", tray="needs_input", state=state)
+        else:
+            _seed(paths, "t1", state=State(state),
+                  session_ref="held" if kind == "held" else None)
+            paths.park("t1")
+        if broken:
+            (paths.needs_input_dir("t1") / "status.json").write_text("{")
+        def run(verb):
+            rc = main(["--journal-dir", str(journal_dir), verb, "t1"])
+            return rc, capsys.readouterr().err
+        rc, said = run("status")
+        assert rc == 1
+        assert f" in {paths.needs_input}" in said
+        works = run("answer")[0] == 0
+        assert ("journal answer" in said) is works
+        assert (", not in active/\n" in said) is not works
 
     @pytest.mark.parametrize("argv", VERBS, ids=lambda a: a[0])
     def test_a_closed_task(self, journal_dir, capsys, argv):

@@ -225,8 +225,8 @@ tigerharness journal parallel 2
 # Quick read-only inspect (no archives, no flags). `list` shows the tasks
 # in active/ and needs_input/; a pending one as `waiting` while a task it
 # waits for is not done, and one with no claims left as `out of tries`.
-# Outside a team folder, `list`, `due` and `sweep` read the per-user
-# journal, and say so.
+# Where they read the per-user journal (outside a team folder, and no
+# other named: "Journal root resolution"), `list`, `due` and `sweep` say so.
 tigerharness journal list
 tigerharness journal list --format json
 tigerharness journal status <task-id>

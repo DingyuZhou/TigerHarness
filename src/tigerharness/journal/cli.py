@@ -260,9 +260,12 @@ def _not_in_active(paths: JournalPaths, task_id: str) -> str:
     is in instead, or that this journal has no such task."""
     parked = paths.needs_input_dir(task_id)
     if (parked / "status.json").is_file():
-        return (f"task {task_id} is in {parked.parent}, where a task waits "
-                f"for the Operator's answer. `tigerharness journal answer "
-                f"{task_id}`, once they have answered, puts it back")
+        with contextlib.suppress(JournalModelError, OSError):
+            status = read_status(parked / "status.json", task_id)
+            if not status.retired and (status.state is State.NEEDS_INPUT
+                                       or _answer_cut_off(status)):
+                return f"{_awaits_answer(status)} It is in {parked.parent}"
+        return f"task {task_id} is in {parked.parent}, not in active/"
     closed = paths.task_dir(task_id, archived=True)
     if (closed / "status.json").is_file():
         return (f"task {task_id} is closed (finished, or aborted): it is in "
@@ -870,11 +873,16 @@ def _append_question_block(
 
 
 def _awaits_answer(status: Status) -> str:
-    """Why a task whose park was killed before its move, so that it is still
-    in ``active/``, is not to be worked."""
+    """Why a parked task is not to be worked."""
     return (f"task {status.id} waits for the Operator's answer. Leave it; "
             f"`tigerharness journal answer {status.id}`, once they have "
             f"answered, puts it back.")
+
+
+def _answer_cut_off(status: Status) -> bool:
+    """Whether a task in ``needs_input/`` is one whose ``answer`` was killed
+    before its move."""
+    return status.state is State.IN_PROGRESS and status.session_ref is None
 
 
 def _wake_watcher(paths: JournalPaths) -> None:
@@ -928,8 +936,7 @@ def _answer_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         print(f"error: {_retired_refusal(status, 'answer')}",
               file=sys.stderr)
         return 1
-    cut_off = (parked and status.state is State.IN_PROGRESS
-               and status.session_ref is None)
+    cut_off = parked and _answer_cut_off(status)
     if status.state is not State.NEEDS_INPUT and not cut_off:
         print(
             f"error: task {task_id!r} is in "

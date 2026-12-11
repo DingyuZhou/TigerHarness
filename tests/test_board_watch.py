@@ -446,6 +446,7 @@ def test_a_second_watch_is_expected_and_needs_nothing(team: Path) -> None:
     # Not "never": an update that comes next has to be obeyed.
     assert ("Nothing to do: start another only when a new board update asks "
             "you to") in end
+    assert "time limit" not in end  # only a phone session's watch has one
     for asks in (bw.board_update([], team, script),
                  bw.still_watching(team, script)):
         told = asks.index('saying "already watching"')
@@ -644,7 +645,9 @@ def test_watch_writes_to_stdout_by_default(
     assert "must end before its time limit" in capsys.readouterr().out
 
 
-def test_one_watch_per_session(team: Path) -> None:
+def test_one_watch_per_session(
+    team: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A second watch for the same session waits a little over two polls
     for the lock, then says so and stops without waking anyone."""
     state = team / "journal" / bw.STATE_DIR
@@ -660,6 +663,15 @@ def test_one_watch_per_session(team: Path) -> None:
         assert bw.watch(team, session="s-1", out=out, clock=clock, sleep=nap,
                         ticks=clock) == 0
         assert out.getvalue() == bw.already_watching(team) + "\n"
+        # A phone session is told of one more reason to start another, as
+        # the message that asked for the first one told it.
+        monkeypatch.setattr(bw, "is_remote", lambda proc: True)
+        out, clock.now = io.StringIO(), 1.7e9
+        assert bw.watch(team, session="s-1", out=out, clock=clock, sleep=nap,
+                        ticks=clock) == 0
+        assert ("only when a new board update asks you to, or a time limit "
+                "ends the first, and don't report") in out.getvalue()
+        monkeypatch.undo()
         assert clock.now - 1.7e9 >= bw.LOCK_WAIT_S > 2 * bw.POLL_SECONDS
         assert not (state / bw.LEDGER).exists()  # it claimed nothing
 
