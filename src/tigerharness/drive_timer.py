@@ -1645,7 +1645,7 @@ def _report_failure(
     ``exit-code`` with no ``EXIT_CODE`` is the gate failing (the main
     process never ran), classified by :func:`_gate_failure`; anything else
     is the drive itself failing, keyed by result, exit status and task, and
-    told as the status feed tells it
+    told in the status feed's words
     (:func:`tigerharness.drive_feed.drive_end`). Each key sends one Slack
     DM through the ``notify`` helpers at most once a day, recorded in
     ``journal/.drive-timer.json``. A note that could not be sent is not
@@ -1699,8 +1699,8 @@ def _report_failure(
         # a hint, so no `claude auth status` run after every failed drive.
         stuck = slots
         if exit_status in (str(NOT_FOUND_EXIT), str(NOT_RUNNABLE_EXIT)):
-            stuck += (" `claude` could not be started, so no drive can run "
-                      "until that is fixed.")
+            stuck += (" `claude` could not be started, and drives fail "
+                      "until it can be.")
         billing = billing_check(team_dir, auth=False)
         if billing:
             stuck += f" {billing.describe()} No drive starts until that is fixed."

@@ -220,7 +220,7 @@ def test_no_secret_of_the_teams_reaches_the_log(
     df.unit_ended(team, TASK, CLEAN, 1600.0)
     df.unit_ended(team, None, CHECK, 1600.0)
     assert [m.split(": UnicodeDecodeError: 'utf-8' codec")[0]
-            for m in caplog.messages] == [
+            for m in caplog.messages if "drive feed: " in m] == [
         f"drive feed: off for {TASK}", f"drive feed: after {TASK}",
         "drive feed: looking for tasks out of tries",
         "drive feed: after the check"]

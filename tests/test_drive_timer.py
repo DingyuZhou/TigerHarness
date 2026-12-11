@@ -1667,9 +1667,9 @@ def test_a_failed_drives_note_reads_on_a_phone(tmp_path: Path) -> None:
     ({}, "Failed (exit 1). The task is not started. A later check tries it "
      "again."),
     ({"EXIT_STATUS": "127"}, "Failed (exit 127). The task is not started. "
-     "`claude` could not be started, so no drive can run until that is fixed."),
+     "`claude` could not be started, and drives fail until it can be."),
     ({"EXIT_STATUS": "126"}, "Failed (exit 126). The task is not started. "
-     "`claude` could not be started, so no drive can run until that is fixed."),
+     "`claude` could not be started, and drives fail until it can be."),
     ({"EXIT_STATUS": "143"}, "Stopped. The task is not started. A later check "
      "tries it again. Something sent it a stop signal."),
     ({"SERVICE_RESULT": "oom-kill", "EXIT_CODE": "killed", "EXIT_STATUS": "KILL"},
