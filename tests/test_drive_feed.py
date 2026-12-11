@@ -1118,12 +1118,14 @@ def server(monkeypatch: pytest.MonkeyPatch, team: Path):
 
 def _claude(out: str, code: int = 0, *wait_for: object) -> list[str]:
     """A stand-in for ``claude``: prints *out* and exits *code*, once the
-    file *wait_for* (if any) holds a thread."""
+    file *wait_for* (if any) is there and holds a thread."""
     return [sys.executable, "-c", f"""
 import sys, time
 for path in {[str(w) for w in wait_for]!r}:
     for _ in range(1500):
-        if '"ts": "' in open(path).read(): break
+        try:
+            if '"ts": "' in open(path).read(): break
+        except FileNotFoundError: pass
         time.sleep(0.02)
 print({out!r}); sys.exit({code})"""]
 
@@ -1157,11 +1159,19 @@ def test_out_of_tries_end_to_end(
 
 
 def test_a_drive_end_to_end(team: Path, paths: JournalPaths, server: SlackServer,
-                            capfd: pytest.CaptureFixture[str]) -> None:
+                            capfd: pytest.CaptureFixture[str],
+                            monkeypatch: pytest.MonkeyPatch) -> None:
     """``drive-timer run`` with a real child, then ``drive-timer report``,
     posting over HTTP."""
     _task(paths, TASK)
     record = paths.root / ".drive-feed" / f"{TASK}.json"
+    real = df.Feed.start
+
+    def start(feed):  # claude runs by now, and may be the faster one
+        time.sleep(0.5)
+        real(feed)
+
+    monkeypatch.setattr(df.Feed, "start", start)
     assert dt.run_drive(team, _claude(RESULT, 0, record), env=CLEAN) == 0
     assert capfd.readouterr().out == RESULT + "\n"  # still in the unit's log
     _task(paths, TASK, state=State.DONE)
