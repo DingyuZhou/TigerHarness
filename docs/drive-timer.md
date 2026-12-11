@@ -31,6 +31,18 @@ journalctl --user -u 'claude-drive-<team>@*'              # the drives, one unit
 In a unit's name, `<team>` is the team folder's name in lower case, with
 `-` for a space or other odd character (`Sai Team`: `claude-drive-sai-team`).
 
+Each check and each drive logs, as it starts, which code it runs on: the
+version, and for a git checkout (an editable install) the commit.
+
+```text
+claude-drive-shohoku[4711]: tigerharness 0.7.0, commit 1a2b3c4d
+```
+
+So when something goes wrong after an update, the log says which runs were on
+the new code. `with uncommitted edits` after the commit means that the code
+differs from it. A drive goes on past an update that lands while it runs; the
+line says what it started on.
+
 Options for `install` and `show`:
 
 | Option | Default | Effect |
