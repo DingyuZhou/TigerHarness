@@ -23,6 +23,9 @@ from tigerharness.init import (
     install_board_watch_hook,
     main as init_main,
 )
+from tigerharness.journal.cli import main as journal_main
+from tigerharness.journal.models import State, Status
+from tigerharness.journal.paths import JournalPaths
 
 NEW_TEAM = ["--yes", "--no-slack", "--no-remote-control"]
 ATTENDED = {"CLAUDE_CODE_SESSION_ATTENDED": "1"}
@@ -57,6 +60,25 @@ def task(team: Path, tray: str, tid: str, state: str, *, sessions=1,
         "persona": persona, "next_action": next_action,
     }))
     return folder
+
+
+def release(paths: JournalPaths, tid: str, session: str,
+            monkeypatch: pytest.MonkeyPatch, *argv: str) -> None:
+    """A task claimed once, and released by the Claude Code session
+    *session* ("" for a plain terminal)."""
+    status = Status.new(id=tid, title="A task", persona="Mitsui")
+    status.state, status.sessions = State.IN_PROGRESS, 1
+    (paths.active / tid).mkdir()
+    paths.status_json(tid).write_text(status.to_json())
+    with monkeypatch.context() as env:
+        env.setenv("CLAUDE_CODE_SESSION_ID", session)
+        assert journal_main(["--journal-dir", str(paths.root), "release",
+                             tid, *argv]) == 0
+
+
+def release_done(paths: JournalPaths, tid: str, session: str,
+                 monkeypatch: pytest.MonkeyPatch) -> None:
+    release(paths, tid, session, monkeypatch, "--state", "done")
 
 
 def baseline(team: Path) -> None:
@@ -185,6 +207,103 @@ def test_an_aborted_task_is_recorded_not_reported(team: Path) -> None:
     assert bw.claim_new(team / "journal", 1.0, deliver=delivered.append) == []
     assert delivered == []
     assert "t1:done:0" in ledger(team)
+
+
+@pytest.mark.parametrize("tray", ["active", "done"])
+def test_a_task_this_session_finished_is_recorded_not_reported(
+    team: Path, tray: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The finish is the real ``journal release``'s, so that the two agree
+    on the file; a sweep may have archived the task since."""
+    paths = JournalPaths(root=team / "journal")
+    baseline(team)
+    release_done(paths, "t-mine", "s-1", monkeypatch)
+    if tray == "done":
+        paths.archive("t-mine")
+    delivered: list = []
+    assert bw.claim_new(paths.root, 1.0, delivered.append, "s-1") == []
+    assert delivered == []
+    assert ledger(team) == ["t-mine:done:1"]
+    # Said once, to nobody: no other session hears of it later.
+    assert bw.claim_new(paths.root, 2.0, delivered.append, "s-2") == []
+
+
+def test_a_task_somebody_else_finished_is_still_reported(
+    team: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = JournalPaths(root=team / "journal")
+    baseline(team)
+    release_done(paths, "t-mine", "s-1", monkeypatch)
+    release_done(paths, "t-drive", "s-2", monkeypatch)
+    release_done(paths, "t-terminal", "", monkeypatch)  # no session at all
+    told: list[list[str]] = []
+    bw.claim_new(paths.root, 1.0,
+                 lambda found: told.append([f.task_id for f in found]), "s-1")
+    assert told == [["t-drive", "t-terminal"]]
+    assert ledger(team) == ["t-drive:done:1", "t-mine:done:1",
+                            "t-terminal:done:1"]
+
+
+@pytest.mark.parametrize("session", ["s-2", ""])
+def test_another_session_hears_of_it(
+    team: Path, session: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = JournalPaths(root=team / "journal")
+    baseline(team)
+    release_done(paths, "t1", "s-1", monkeypatch)
+    assert [f.task_id for f in bw.claim_new(
+        paths.root, 1.0, session=session)] == ["t1"]
+
+
+@pytest.mark.parametrize("state, tray", [
+    ("blocked", "active"), ("needs_input", "needs_input")])
+def test_a_task_this_session_parked_or_blocked_is_reported(
+    team: Path, state: str, tray: str, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """It needs the Operator, so the session hears of it all the same."""
+    paths = JournalPaths(root=team / "journal")
+    baseline(team)
+    question = tmp_path / "q.md"
+    question.write_text("Which one?\n")
+    release(paths, "t1", "s-1", monkeypatch, "--state", state,
+            "--question", str(question))
+    assert (paths.root / tray / "t1" / "status.json").is_file()
+    assert [f.task_id for f in bw.claim_new(
+        paths.root, 1.0, session="s-1")] == ["t1"]
+
+
+@pytest.mark.parametrize("body", [
+    "{not json", "[]", '{"session": "s-1"}', '{"sessions": 1}',
+    # Left by a release that failed, before the claim that finished it.
+    '{"session": "s-1", "sessions": 0}', None,
+])
+def test_a_task_whose_finisher_is_not_known_is_reported(
+    team: Path, body: str | None,
+) -> None:
+    baseline(team)
+    folder = task(team, "active", "t1", "done")
+    if body is not None:
+        (folder / bw.DONE_BY).write_text(body)
+    assert [f.task_id for f in bw.claim_new(
+        team / "journal", 1.0, session="s-1")] == ["t1"]
+
+
+@pytest.mark.parametrize("state, session", [
+    # Its release as done failed half way, and it ended blocked instead.
+    ("blocked", "s-1"),
+    # A watch that does not know its session takes no task for its own.
+    ("done", ""),
+])
+def test_a_note_that_proves_nothing_is_ignored(
+    team: Path, state: str, session: str,
+) -> None:
+    baseline(team)
+    folder = task(team, "active", "t1", state)
+    (folder / bw.DONE_BY).write_text(
+        json.dumps({"session": session, "sessions": 1}))
+    assert [f.task_id for f in bw.claim_new(
+        team / "journal", 1.0, session=session)] == ["t1"]
 
 
 def test_keys_of_deleted_tasks_are_dropped(team: Path) -> None:
@@ -578,6 +697,26 @@ def test_watch_wakes_the_session_when_a_task_finishes(team: Path) -> None:
     held.close()
 
 
+def test_watch_sleeps_on_when_its_own_session_finished_a_task(
+    team: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = JournalPaths(root=team / "journal")
+    clock = Clock()
+
+    def nap(seconds: float) -> None:
+        clock.naps += 1
+        if clock.naps == 1:
+            release_done(paths, "t-mine", "s-1", monkeypatch)
+        elif clock.naps == 3:
+            release_done(paths, "t-other", "s-2", monkeypatch)
+    out = io.StringIO()
+    assert bw.watch(team, session="s-1", out=out, clock=clock,
+                    sleep=nap) == bw.WAKE
+    assert clock.naps == 3
+    assert "1 task(s) finished" in out.getvalue()
+    assert "t-other" in out.getvalue() and "t-mine" not in out.getvalue()
+
+
 @pytest.mark.parametrize("args, remote", [
     (["claude", "--print", "--sdk-url", "wss://x"], True), (["claude"], False),
 ])
@@ -772,7 +911,7 @@ def test_a_failing_board_is_retried_then_reported(
     calls = {"n": 0}
     real = bw.claim_new
 
-    def flaky(journal, now, deliver=None):
+    def flaky(journal, now, deliver=None, session=""):
         calls["n"] += 1
         if calls["n"] in (1, 2):
             raise OSError("disk full")
@@ -784,7 +923,7 @@ def test_a_failing_board_is_retried_then_reported(
     assert bw.watch(team, out=out, clock=Clock(), sleep=lambda s: None) == bw.WAKE
     assert "t1" in out.getvalue() and calls["n"] == 4
 
-    def broken(journal, now, deliver=None):
+    def broken(journal, now, deliver=None, session=""):
         raise OSError("No space left on device")
     monkeypatch.setattr(bw, "claim_new", broken)
     out = io.StringIO()
@@ -806,7 +945,7 @@ def test_failures_count_only_in_a_row(
     calls = {"n": 0}
     real = bw.claim_new
 
-    def flaky(journal, now, deliver=None):
+    def flaky(journal, now, deliver=None, session=""):
         calls["n"] += 1
         if calls["n"] == 2 * bw.MAX_FAILURES:
             task(team, "active", "t1", "done")

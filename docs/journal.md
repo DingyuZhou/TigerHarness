@@ -78,6 +78,7 @@ safety and the upgrade are in
       progress.md             # append-only log, human + AI readable
       worklog/                # persona-stamped work notes (written only by the gates)
       artifacts/              # whatever the task produces
+      .done-by.json           # which session released it as done (for the board watch)
   done/
     <task-id>/                # finished tasks moved here by the next drive-journal sweep
                               # (or straight away by `journal abort`)
@@ -397,6 +398,10 @@ session.
   The first watch on a board records what is already finished and reports
   only what finishes after it. A task closed with `journal abort` is not
   reported, nor is one that paused: a person asked for that.
+- A session is not woken for a task it finished itself: `journal release
+  --state done` leaves the session's id in the task's folder
+  (`.done-by.json`), and that session's watch records the finish without
+  reporting it. One it parked or that ended blocked still wakes it.
 - One watch runs per session. A second one for the same session (after
   `/compact`, say) waits two polls for the first, then says the session
   is "already watching" and exits: nothing to do. A watch

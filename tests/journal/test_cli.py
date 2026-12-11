@@ -1280,6 +1280,46 @@ class TestCmdClaimRelease:
         assert s.state is State.DONE
         assert s.session_ref is None
 
+    def test_release_to_done_leaves_the_session_that_did(
+            self, journal_dir, monkeypatch):
+        """For that session's board watch; status.json holds no new key,
+        which an older tigerharness would not read."""
+        paths = JournalPaths(root=journal_dir)
+        run = ["--journal-dir", str(journal_dir), "release", "t1"]
+        monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s-1")
+        for state in ("in_progress", "blocked"):
+            _seed(paths, "t1", state=State.IN_PROGRESS, sessions=2)
+            assert main([*run, "--state", state]) == 0
+            assert not paths.done_by("t1").exists()
+        before = set(json.loads(paths.status_json("t1").read_text()))
+        assert main([*run, "--state", "done"]) == 0
+        assert json.loads(paths.done_by("t1").read_text()) == {
+            "session": "s-1", "sessions": 2}
+        assert set(json.loads(paths.status_json("t1").read_text())) == before
+
+    def test_release_to_done_outside_a_session_leaves_none(
+            self, journal_dir, monkeypatch):
+        """Not even one left by a release that failed."""
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t1", state=State.IN_PROGRESS, sessions=2)
+        paths.done_by("t1").write_text('{"session": "s-1", "sessions": 2}')
+        monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+        assert main(["--journal-dir", str(journal_dir), "release", "t1",
+                     "--state", "done"]) == 0
+        assert not paths.done_by("t1").exists()
+
+    def test_a_session_note_that_cannot_be_written_does_not_stop_a_release(
+            self, journal_dir, monkeypatch, caplog):
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t1", state=State.IN_PROGRESS)
+        paths.done_by("t1").mkdir()  # a folder is in the way
+        monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s-1")
+        assert main(["--journal-dir", str(journal_dir), "release", "t1",
+                     "--state", "done"]) == 0
+        assert "could not write" in caplog.text
+        s = Status.from_json(paths.status_json("t1").read_text())
+        assert s.state is State.DONE
+
     def test_release_session_ref_mismatch_refused(self, journal_dir, capsys):
         paths = JournalPaths(root=journal_dir)
         _seed(paths, "t1", state=State.IN_PROGRESS, session_ref="real",

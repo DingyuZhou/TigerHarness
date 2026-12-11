@@ -132,6 +132,11 @@ class JournalPaths:
     def artifacts(self, task_id: str, *, archived: bool = False) -> Path:
         return self.task_dir(task_id, archived=archived) / "artifacts"
 
+    def done_by(self, task_id: str) -> Path:
+        """Which session released an active task as done: the board
+        watch reads it (``tigerharness.board_watch.DONE_BY``)."""
+        return self.task_dir(task_id) / ".done-by.json"
+
     def worklog(self, task_id: str, *, archived: bool = False) -> Path:
         """Per-turn worklog directory for a task. Holds the
         persona-attributed ``NNNN-<persona>-<step>.md`` entries, each
