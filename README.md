@@ -76,7 +76,7 @@ questions: plain Claude Code does that well.
 
 TigerHarness is free (MIT license). The work runs on your Claude
 subscription. Before an unattended session starts, TigerHarness checks that
-it will not bill you per use, and it pauses when 85% of your plan's limit is
+it will not bill you per use, and it pauses when 75% of your plan's limit is
 used.
 
 ---
@@ -295,7 +295,7 @@ tigerharness drive-timer show
 **👤 Ask the person**, and go on only after a clear yes:
 
 > This lets Claude work on queued tasks without you. It uses your Claude
-> plan, and waits when it sees that 85% of your limit is used. It does not
+> plan, and waits when it sees that 75% of your limit is used. It does not
 > ask before each action. A guard refuses risky git commands, such as a
 > force-push or a push to the main branch, and file edits outside your team
 > and project folders. It cannot catch everything. Think of it as a seat

@@ -55,7 +55,7 @@ if TYPE_CHECKING:
 log = logging.getLogger("tigerharness.usage_guard")
 
 #: The line when :func:`line_file` does not exist, in percent of a limit.
-DEFAULT_LINE = 85
+DEFAULT_LINE = 75
 LINE_KEY = "pause_at_percent"
 #: How long a reading, or a failure to get one, is reused. Shorter than the
 #: drive timer's ten minutes, so each of its checks reads afresh; the
@@ -118,7 +118,7 @@ def check_line(value: object) -> int:
 
 
 def parse_line(text: str) -> int:
-    """A line as a person types it: ``85`` or ``85%``."""
+    """A line as a person types it: ``75`` or ``75%``."""
     try:
         value = int(text.strip().removesuffix("%"))
     except ValueError:

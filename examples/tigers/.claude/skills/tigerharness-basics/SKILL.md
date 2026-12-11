@@ -157,7 +157,7 @@ drive sends the Operator a Slack DM. `limit [N]` shows or sets how many
 drives may run at once on this computer, across every team (default 3);
 while every slot is in use, the check skips quietly and the drive starts
 at a later one. `usage [N]` shows how far the Claude plan is used, or sets
-the percentage (default 85) of its 5-hour or weekly limit at which drives
+the percentage (default 75) of its 5-hour or weekly limit at which drives
 pause: no new one starts, running ones stop after their step, and work
 goes on by itself after the reset.
 

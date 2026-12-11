@@ -106,7 +106,7 @@ def test_a_damaged_task_hides_no_other(
 # ---------------------------------------------------------------- plan usage
 
 
-USED_UP = "the Claude plan is at 91% of its 5-hour limit; drives pause at 85%"
+USED_UP = "the Claude plan is at 91% of its 5-hour limit; drives pause at 75%"
 
 
 @pytest.fixture
