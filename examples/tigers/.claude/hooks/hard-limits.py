@@ -45,10 +45,11 @@ a written rule.
 
 The guard is a seat belt against mistakes, not a wall against a session
 set on getting past it: a git alias, a script file, ``eval``, another
-language's ``subprocess``, ``git send-pack`` or git config the command
-line does not show (``push.followTags`` in a config file) all go around
-it. The stops that hold against that are on the other side of the wire
-(branch rules on GitHub, an approval before a release publishes).
+language's ``subprocess``, ``git send-pack`` or git config set outside
+``-c`` (``push.followTags`` in a config file or a ``GIT_CONFIG_*``
+variable) all go around it. The stops that hold against that are on the
+other side of the wire (branch rules on GitHub, an approval before a
+release publishes).
 """
 from __future__ import annotations
 
@@ -499,14 +500,14 @@ def _follow_tags_setting(settings: list[str]) -> str | None:
     return None
 
 
-def _new_tag(args: list[str]) -> str | None:
-    """The tag ``git tag <args>`` makes, or None when it lists, deletes
-    or verifies tags instead."""
+def _new_tags(args: list[str]) -> set[str]:
+    """Every name ``git tag <args>`` may make: all its positionals (the
+    commit after the name too, and a value whose option was shortened
+    past this guard's reading, ``--mess``), or none when it lists,
+    deletes or verifies tags instead. More names only refuse more."""
     flags, names = _options(args, "mFu", _TAG_VALUE_OPTIONS)
     modes = {"-l", "--list", "-d", "--delete", "-v", "--verify"}
-    if not names or modes & set(flags):
-        return None
-    return names[0]
+    return set() if modes & set(flags) else set(names)
 
 
 def _options(
@@ -717,9 +718,7 @@ def _git_violation(sub: str, rest: list[str], repo: Path, settings: list[str],
     if sub == "switch" or (sub == "checkout" and "--" not in rest):
         state["switched"] = True
     elif sub == "tag":
-        tag = _new_tag(rest)
-        if tag:
-            state["new_tags"].add(tag)
+        state["new_tags"] |= _new_tags(rest)
     elif sub == "commit":
         return _commit_violation(rest)
     elif sub == "push":

@@ -282,8 +282,8 @@ that copy):
 The team's hard-limits guard refuses `git push --tags`, `--follow-tags`
 and `git -c push.followTags=true push`, and counts a tag made earlier on
 the same command line: push the one tag by name. A `push.followTags`
-set in a git config file is out of its reach: keep it unset where agents
-work.
+set in a git config file or a `GIT_CONFIG_*` variable is out of its
+reach: keep it unset where agents work.
 
 ### One-time setup (per project)
 

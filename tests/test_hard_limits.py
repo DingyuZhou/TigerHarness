@@ -697,9 +697,11 @@ def test_the_remote_is_never_a_tag(on_branch, tags_here) -> None:
     ("git tag -a a -m x && git tag -s b && git push origin a b", True),
     ("git tag -f a HEAD~1; git tag -am x b; git push origin a b", True),
     ("git tag --message x a; git tag -u key b; git push origin a b", True),
+    ("git tag --annotate --mess x a && git tag b && git push origin a b", True),
     ("git tag a; bash -c 'git tag b'; git push origin a b", True),
     ('git push origin a b "$(git tag a; git tag b)"', True),
     ("git tag a && git push origin a work/x", False),
+    ("git tag --message a v1; git tag -u b v2; git push origin a b", False),
     ("git tag -l a; git tag -d b; git tag --verify c; git push origin a b c", False),
     ("git tag && git tag --list 'v*' && git push origin a b", False),
     ("git push origin a b && git tag a && git tag b", False),
@@ -712,7 +714,7 @@ def test_tags_made_on_the_same_line(command: str, denied: bool, on_branch,
 
 # push.followTags is --follow-tags in a setting: on the command line, the
 # guard reads it (keys ignore case; a key alone is true). A config file
-# setting it is out of reach (the module docstring says so).
+# or GIT_CONFIG_* setting it is out of reach (the module docstring says so).
 @pytest.mark.parametrize("command, denied", [
     ("git -c push.followTags=true push origin work/x", True),
     ("git -c Push.FollowTags=YES push origin work/x", True),
