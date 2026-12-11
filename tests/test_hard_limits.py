@@ -590,9 +590,14 @@ def test_current_branch_real_repo(tmp_path: Path) -> None:
     assert hl.current_branch(tmp_path / "missing") is None
 
 
-def test_current_branch_without_git(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("error", [
+    FileNotFoundError("git"),               # no git
+    subprocess.TimeoutExpired("git", 5),    # a git too slow to wait for
+])
+def test_git_that_cannot_answer_reads_as_nothing(
+        error: Exception, monkeypatch: pytest.MonkeyPatch) -> None:
     def _boom(*a, **k):
-        raise FileNotFoundError("git")
+        raise error
     monkeypatch.setattr(hl.subprocess, "run", _boom)
     assert hl.current_branch(Path("/r")) is None
     assert hl.local_tags(Path("/r")) == set()
@@ -650,9 +655,7 @@ def test_tag_pushes(command: str, denied: bool, on_branch, tags_here) -> None:
 
 # A bare name may be a branch or a tag: the repo's own tags decide.
 @pytest.mark.parametrize("command, denied", [
-    ("git push origin v1", False),
     ("git push origin work/x v1", False),
-    ("git push origin v1:v1", False),
     ("git push origin v1 v2", True),
     ("git push origin v1 refs/tags/v2", True),
     ("git push origin v1 work/x v2:v2", True),
@@ -667,8 +670,24 @@ def test_tag_lookup_only_when_it_can_matter(on_branch, tags_here) -> None:
     on_branch("work/x")
     seen = tags_here("v1", "v2")
     assert hl.git_violation("git push origin", Path("/r")) is None
+    assert hl.git_violation("git push origin v1", Path("/r")) is None
+    assert hl.git_violation("git push origin v1:v1", Path("/r")) is None
     assert hl.git_violation("git push origin refs/tags/v1 tags/v2", Path("/r"))
     assert seen == []
+
+
+def test_the_remote_is_never_a_tag(on_branch, tags_here) -> None:
+    """git push's first positional is the repository (with ``--repo`` or
+    not). The main checks still read it, the safe way; the tag count does
+    not: a remote named ``tag`` must not turn ``main`` into a tag, and a
+    tag named like the remote must not block an ordinary push."""
+    on_branch("work/x")
+    tags_here("origin", "develop")
+    assert hl.git_violation("git push tag main", Path("/r")) == (
+        "the Operator pushes main, not an agent")
+    assert hl.git_violation("git push origin develop", Path("/r")) is None
+    assert hl.git_violation("git push tags/mirror refs/tags/v1", Path("/r")) is None
+    assert hl.git_violation("git push main work/x", Path("/r"))  # still read
 
 
 def test_tag_messages(on_branch, tags_here) -> None:
@@ -702,6 +721,24 @@ def test_local_tags_real_repo(tmp_path: Path, git_env) -> None:
     subprocess.run(["git", "tag", "-a", "v2", "-m", "y"], **run)
     assert hl.local_tags(tmp_path) == {"v1", "v2"}
     assert hl.local_tags(tmp_path / "missing") == set()
+
+
+def test_names_git_cannot_decode_keep_the_guard_on(tmp_path: Path, git_env) -> None:
+    """A ref name need not be UTF-8 (a fetch from a hostile remote can
+    bring one in). Reading it must not crash the guard: a crash lets the
+    whole line through, the push to main after it too."""
+    run = dict(cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "init", "-q", "-b", "work/x"], **run)
+    subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "x"], **run)
+    head = subprocess.run(["git", "rev-parse", "HEAD"], **run).stdout.strip()
+    subprocess.run([b"git", b"update-ref", b"refs/tags/\xff-tag", head], **run)
+    assert hl.local_tags(tmp_path) == {"\udcff-tag"}
+    assert hl.git_violation("git push origin a b; git push origin main", tmp_path) == (
+        "the Operator pushes main, not an agent")
+    subprocess.run([b"git", b"checkout", b"-q", b"-b", b"\xfe-branch"], **run)
+    assert hl.current_branch(tmp_path) == "\udcfe-branch"
+    assert hl.git_violation("git push; git push origin main", tmp_path) == (
+        "the Operator pushes main, not an agent")
 
 
 # Remote deletes.

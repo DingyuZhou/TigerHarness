@@ -566,11 +566,13 @@ def _commit_violation(args: list[str]) -> str | None:
 
 def _git_out(repo: Path, *args: str) -> str:
     """What ``git -C <repo> <args>`` prints, or "" when it cannot run
-    (no git, too slow)."""
+    (no git, too slow). A ref name need not be UTF-8: undecodable bytes
+    are kept as surrogates rather than raising, which would let the
+    whole line through."""
     try:
         proc = subprocess.run(
-            ["git", "-C", str(repo), *args],
-            capture_output=True, text=True, timeout=5, check=False,
+            ["git", "-C", str(repo), *args], capture_output=True,
+            encoding="utf-8", errors="surrogateescape", timeout=5, check=False,
         )
     except (OSError, subprocess.SubprocessError):
         return ""
@@ -618,12 +620,14 @@ def _push_violation(args: list[str], repo: Path, switched: bool) -> str | None:
     # `git push` / `git push <remote>` push the current branch; so does a
     # HEAD or @ refspec without a ':destination'. Every positional is
     # read as a refspec (the remote too): a remote named main is rare,
-    # and erring that way is safe.
+    # and erring that way is safe. The tag count skips it (n == 0: git's
+    # first positional is the repository, --repo or not), so a remote
+    # named `tag`, or named like a tag, is never read as one.
     from_head = len(specs) <= 1
     tags, maybe_tags = 0, []
     words = iter(specs)
-    for spec in words:
-        if spec == "tag":  # `git push origin tag v1` pushes refs/tags/v1
+    for n, spec in enumerate(words):
+        if n and spec == "tag":  # `git push origin tag v1` pushes refs/tags/v1
             spec = "refs/tags/" + next(words, "")
         if spec.startswith("+"):
             return "a '+refspec' is a force-push"
@@ -642,6 +646,8 @@ def _push_violation(args: list[str], repo: Path, switched: bool) -> str | None:
         dst_tag, dst_name = _ref_name(dst) if colon else (src_tag, src_name)
         if not dst_tag and dst_name in _PROTECTED_BRANCHES:
             return f"the Operator pushes {dst_name}, not an agent"
+        if not n:
+            continue
         if src_tag or dst_tag:
             tags += 1
         elif src_name == src and not src.startswith("refs/"):

@@ -26,8 +26,8 @@
 # its `^{}` line). Bumping setup-uv past v3 also inherited two upstream
 # default changes: `enable-cache` is `auto` (it was `false` at v3), and
 # `prune-cache` has defaulted to `false` since v9.0.0 -- so this job now
-# caches, and that cache is larger. The cache key embeds the `python-version` input, so the two
-# matrix cells stay partitioned.
+# caches, and that cache is larger. The cache key embeds the
+# `python-version` input, so the two matrix cells stay partitioned.
 name: CI
 
 on:

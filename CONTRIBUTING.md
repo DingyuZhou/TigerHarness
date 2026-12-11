@@ -261,12 +261,18 @@ uv build
 Releases are published to PyPI by [`.github/workflows/release.yml`](.github/workflows/release.yml),
 which fires whenever a `v*` tag is pushed. It uses **PyPI Trusted
 Publishing** (OIDC) — no API token in any secret, no manual
-`twine upload`. Between a pushed tag and PyPI:
+`twine upload`. Between a pushed tag and PyPI (GitHub runs `release.yml`
+as the tagged commit has it, so a tag on an older or edited commit runs
+that copy):
 
 - The job runs in the `pypi` environment: once the Operator has done
   [the approval gate](#the-approval-gate-the-operators-one-time-setup),
   every release waits for their approval in GitHub.
-- A step refuses to publish a tag whose commit is not on `main`.
+- A step refuses to publish a tag whose commit is not on `main`. It
+  catches honest mistakes, on commits that carry it.
+- The lock for every commit is the PyPI publisher bound to the `pypi`
+  environment (the approval gate, step 2): PyPI then refuses a run
+  outside it.
 - Every action the workflows run is pinned to a full commit SHA, its
   version in a comment. To move a pin, take the commit from
   `git ls-remote https://github.com/<owner>/<repo>` (for an annotated
@@ -297,9 +303,11 @@ wheel is built correctly — re-run the workflow after registering.
 
 ### The approval gate: the Operator's one-time setup
 
-Until this is done, a pushed `v*` tag on `main` publishes without asking:
-GitHub creates the `pypi` environment on the first run, with no rules.
-Do it in this order:
+Until this is done, a pushed `v*` tag publishes without asking: GitHub
+creates the `pypi` environment on the first run, with no rules. And the
+on-main check runs only on commits that carry it: a tag on any older
+commit, on any branch, publishes with no check at all. Do it in this
+order:
 
 1. **GitHub** → the repository → **Settings** → **Environments** →
    **New environment** named `pypi` (or open it, if a release already
@@ -311,12 +319,14 @@ Do it in this order:
    - Under **Deployment branches and tags**, choose **Selected branches
      and tags** and add a tag rule, `v*`.
    - Save.
-2. **PyPI**, only once the commit you will tag has `environment: pypi` in
-   its `release.yml` (anything on `main` after this change): in the
-   publishing settings above, add the GitHub publisher again (owner,
-   repository and workflow as above) with **Environment name** `pypi`,
-   then remove the old one with no environment. While the old one stays, a run outside the
-   environment is still accepted.
+2. **PyPI**, with the first release whose tagged commit carries the
+   on-main check and `environment: pypi` (anything on `main` after this
+   change): as soon as `main` has it, before you push that tag. Earlier,
+   a release from `main` would be refused; later, the gap above stays
+   open. In the publishing settings above, add the GitHub publisher
+   again (owner, repository and workflow as above) with **Environment
+   name** `pypi`, then remove the old one with no environment. While the
+   old one stays, a run outside the environment is still accepted.
 3. Check: the next release run shows "Waiting for review" in **Actions**
    until you approve it there (web or the GitHub app).
 

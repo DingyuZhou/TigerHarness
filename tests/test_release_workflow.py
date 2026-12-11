@@ -58,6 +58,15 @@ def test_publish_job_waits_for_approval_and_checks_main_first() -> None:
         "Install uv", "Build sdist and wheel", "Publish to PyPI"]
 
 
+def test_checkout_keeps_no_token_and_the_release_has_no_cache() -> None:
+    """The publish job leaves no credential in .git/config for the build
+    to read, and restores no cache another run could have written."""
+    steps = _load("release.yml")[0]["jobs"]["publish"]["steps"]
+    assert steps[0]["with"]["persist-credentials"] is False
+    setup_uv = next(s for s in steps if s.get("name") == "Install uv")
+    assert setup_uv["with"]["enable-cache"] is False
+
+
 @pytest.fixture
 def checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A repo as ``actions/checkout`` leaves it with ``fetch-depth: 0``:
