@@ -1297,6 +1297,21 @@ class TestCmdClaimRelease:
             "session": "s-1", "sessions": 2}
         assert set(json.loads(paths.status_json("t1").read_text())) == before
 
+    def test_the_session_is_left_before_the_task_reads_done(
+            self, journal_dir, monkeypatch):
+        """Its watch may read the board at any moment."""
+        from tigerharness.journal import cli
+
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t1", state=State.IN_PROGRESS)
+        monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s-1")
+        seen = []
+        monkeypatch.setattr(cli, "_write_status_atomic", lambda p, s: seen.append(
+            (s.state, p.done_by(s.id).is_file())))
+        assert main(["--journal-dir", str(journal_dir), "release", "t1",
+                     "--state", "done"]) == 0
+        assert seen == [(State.DONE, True)]
+
     def test_release_to_done_outside_a_session_leaves_none(
             self, journal_dir, monkeypatch):
         """Not even one left by a release that failed."""

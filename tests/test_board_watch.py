@@ -705,6 +705,7 @@ def test_watch_sleeps_on_when_its_own_session_finished_a_task(
 
     def nap(seconds: float) -> None:
         clock.naps += 1
+        assert clock.naps <= 3, "another session's task did not wake it"
         if clock.naps == 1:
             release_done(paths, "t-mine", "s-1", monkeypatch)
         elif clock.naps == 3:
