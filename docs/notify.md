@@ -80,9 +80,12 @@ it to the workspace and copy the Bot User OAuth Token (`xoxb-`).
 | `SSL_CERT_FILE` | optional CA bundle for hosts that need one |
 
 **Where the file comes from.** Notify parses the first file that exists
-of `$TIGERHARNESS_SLACK_ENV`, `./.env`, `./configs/.env` and a `.env`
+of `$TIGERHARNESS_SLACK_ENV`, `./configs/.env`, `./.env` and a `.env`
 inside the installed `tigerharness` package, and stops there: later files are never merged
-in. Run it from the team root, or set `TIGERHARNESS_SLACK_ENV` to the
+in. The team's own `configs/.env` comes before `./.env`, so a `.env`
+dropped in the team folder cannot take over the token, the Operator's id
+or the log channel. `init` creates `configs/.env` with mode 600, and
+`init --refresh` takes group's and others' access away from an older one. Run it from the team root, or set `TIGERHARNESS_SLACK_ENV` to the
 team's `configs/.env` (that one variable cannot come from the file). A
 value in the process environment beats the file. Notify reads the file
 into a dict and never writes to `os.environ`, so a send does not leak the

@@ -428,6 +428,22 @@ def sandbox_auth_status(
     return calls
 
 
+def guard_team(team: "Path") -> "Path":
+    """Give *team* the hard-limits guard as ``init`` installs it: the hook
+    file and its ``.claude/settings.json`` entry. ``drive-timer run``
+    starts no drive without it (:mod:`tigerharness.guard_check`), so every
+    test that runs one builds its team with this."""
+    import json
+
+    from tigerharness import init
+
+    (team / ".claude").mkdir(parents=True, exist_ok=True)
+    (team / ".claude" / "settings.json").write_text(json.dumps(
+        {"hooks": {"PreToolUse": [init.HARD_LIMITS_HOOK_ENTRY]}}, indent=2) + "\n")
+    assert init.install_hard_limits_hook(team) == "created"
+    return team
+
+
 def usage_answer(five_hour: object = 10, weekly: object = 20, *,
                  resets_at: object = "2099-01-01T00:00:00+00:00") -> str:
     """What Claude Code prints for ``usage_guard.ASK_REQUEST``, with both

@@ -80,11 +80,14 @@ byte-identical to a version tigerharness shipped:
 - **the hard-limits guard** (`.claude/hooks/hard-limits.py`), **the
   board watch** (`.claude/hooks/board-watch.py`) and **the stop check**
   (`.claude/hooks/stop-check.py`) are installed or refreshed, and the
-  `.agents/skills` symlink is recreated. The stop check's entry is added
-  to `.claude/settings.json`, and the board watch's unless the team turned
-  it off (`"TIGERHARNESS_BOARD_WATCH": "0"` in that file's `env`); the
-  rest is kept. If the file does not register the guard, a note
-  prints the entry to add.
+  `.agents/skills` symlink is recreated. The guard's and the stop check's
+  entries are added to `.claude/settings.json`, and the board watch's
+  unless the team turned it off (`"TIGERHARNESS_BOARD_WATCH": "0"` in that
+  file's `env`); the rest is kept. A hook command exactly as an older
+  `init` wrote it becomes its `python3 -I` form; one edited by hand is left,
+  with a note. No timer drive starts while the guard is not in force.
+- **`configs/.env`** is made private (mode 600) when group or others can
+  read it.
 - **the drive timer's units**, if the team has them, are re-rendered
   while unedited (their first line is a render stamp). An edited unit is
   named and left alone; `drive-timer install --force` takes the new
@@ -239,7 +242,8 @@ Yours to edit (source of truth):
 Kept by the tooling:
 
 - `.claude/settings.json` — created once; after that `init --refresh`
-  only adds the stop check's and the board watch's entries.
+  only adds the guard's, the stop check's and the board watch's entries,
+  and switches their old commands to `python3 -I`.
 - `.claude/settings.local.json` — this machine's settings (gitignored);
   `init` adds `autoMemoryDirectory` there.
 - `.claude/skills/<name>/SKILL.md` — the bundled skills. `.agents/skills`

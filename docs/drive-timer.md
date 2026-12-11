@@ -228,8 +228,10 @@ For the timer to run without you logged in, run
    named after (letters, digits, `_`, `.` and `-` only; every id
    `journal new` makes fits), which it skips: drive that one by hand. It
    exits 254 when the drive slots cannot be used.
-4. Each drive's `ExecStart` runs `tigerharness drive-timer run`, which takes
-   a drive slot, then starts `claude -p "Use the drive-journal skill to
+4. Each drive's `ExecStart` runs `tigerharness drive-timer run`, which
+   first checks that the team's hard-limits guard is in force (it starts
+   nothing and exits 77 when not: [the guard check](#the-guard-check)),
+   then takes a drive slot, then starts `claude -p "Use the drive-journal skill to
    work task <task-id>: ..."` as its child, holds the slot while it runs
    and exits as it did. If another team's drive took the last slot since
    the check looked, it starts nothing and exits 75, which the unit counts
@@ -285,7 +287,11 @@ For the timer to run without you logged in, run
    (`exit-code:1:<task-id>`, `signal:KILL:<task-id>`), so one task's
    failure never hides another's. Exit 254 is `drive-timer run`
    finding the slots unusable, and the note says why; 127 and 126 are a
-   `claude` it could not find or start.
+   `claude` it could not find or start. Exit 77 is a drive refused because
+   the guard is not in force: keyed by what is wrong
+   (`guard:hook-edited`, `guard:entry-missing+hooks-off`), not by task, so
+   the refused drives of every task due send one note a day, and a new
+   problem is told at once.
 
 Checks never overlap: systemd does not start a service that is still
 running, and the interval counts from the end of the last check. So the
@@ -450,8 +456,8 @@ stops it too, but counts as a failure, so it DMs the Operator): a
 signal systemd sends to the main process alone (`systemctl --user kill
 --kill-whom=main`, or a `KillMode=mixed` or `process` drop-in) reaches only
 the wrapper, which does not pass systemd's signals on. `claude` exiting with one of the
-wrapper's own codes (75, 254, 126, 127) is reported as 1, so its failure
-never reads as a skip. Taking a slot and looking
+wrapper's own codes (75, 254, 126, 127, 77) is reported as 1, so its
+failure never reads as a skip. Taking a slot and looking
 at the slots both happen under `pool.lock` in the same folder, so two drives
 cannot take the last slot at once, and a look cannot make a free slot seem
 taken. `slot-<n>.json` beside each lock records the team, unit and pid of
@@ -732,6 +738,36 @@ the team root, and the timer, the watcher and the drive template go with
 the service of the same name.
 `install` refuses a same-named unit that drives another folder (`--force`
 repoints it) and a second drive unit for the same team.
+
+## The guard check
+
+A drive runs with `bypassPermissions`: nobody approves its tool calls, and
+the team's hard-limits guard (`.claude/hooks/hard-limits.py`, a
+`PreToolUse` hook) is what stops it from a force-push, a push to `main` or
+a blanket `git add`. One edit turns the guard off for every later session
+without a word, so `drive-timer run` looks before each drive, before it
+takes a slot, and starts nothing while any of these holds:
+
+| What it finds | To put it back |
+|---|---|
+| `.claude/hooks/hard-limits.py` missing, a symlink, unreadable, or not a shipped copy (its sha256 is neither the installed package's nor one an earlier release shipped) | see what changed, delete it, run `tigerharness init --refresh` |
+| `.claude/settings.json` has no `PreToolUse` entry that runs it: the matcher must cover Bash, Edit, Write, MultiEdit and NotebookEdit (missing, `""`, `*` or a `\|`/`,` list of names; a pattern counts for nothing), and one hook must be exactly `{"type": "command", "command": <a shipped command>}`. A key such as `async`, `if`, `timeout`, `shell` or `onFailure` can keep it from blocking, so a hook with one does not count | `init --refresh` adds a missing entry, and prints the shipped one when the entry there was edited by hand |
+| the command is an older shipped form, without `python3 -I`, and `.claude/hooks/` holds files besides the three shipped hooks: that folder comes first on such a hook's `sys.path`, so a planted `json.py` would run in place of the module | `init --refresh` switches the command to `python3 -I` |
+| `disableAllHooks` is on: the first of the team's `.claude/settings.local.json`, its `.claude/settings.json`, the same two in each folder above it up to the git root, then your user settings, that sets the key decides, and any value but `false` counts | take the key out of that file |
+| one of those settings files cannot be read, or the check itself fails | fix the file; the log says why |
+
+The drive exits 77, and its report DMs the Operator what is wrong and how
+to put it back, once a day for the same problems however many drives were
+refused. The task stays as it was, so the first check after the fix
+starts its drive. A refusal can mean a session changed the guard: find
+out what did before you put it back.
+
+The check reads files only. It catches the lasting, silent change; it is
+not a security boundary. A session that can write those files can change
+them again once its drive has started, or get past the guard where no file
+shows it (the environment its hooks run in, the `python3` they find).
+Managed settings, sessions other than drives, and Codex (which runs no
+hooks) are not looked at.
 
 ## Billing guard
 

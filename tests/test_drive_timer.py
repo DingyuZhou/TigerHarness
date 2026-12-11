@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.conftest import guard_team
 from tigerharness import drive_timer as dt
 from tigerharness import remote_control as rc
 from tigerharness.cli import main as cli_main
@@ -1627,6 +1628,47 @@ def test_report_sends_once_a_day_per_kind(tmp_path: Path) -> None:
     state = json.loads((team / "journal" / ".drive-timer.json").read_text())
     assert state == {"sent": {"exit-code:1": 1000.0 + dt.NOTE_EVERY_S,
                               "signal:TERM": 2000.0 + dt.NOTE_EVERY_S}}
+
+
+def test_report_of_a_drive_refused_for_the_guard(tmp_path: Path) -> None:
+    """a2: a refused drive is a security event. The Operator hears what is
+    wrong and how to put it back, once a day for the same problems, however
+    many tasks' drives were refused; new problems are told at once."""
+    team = guard_team(_team(tmp_path))
+    (team / ".claude" / "hooks" / "hard-limits.py").unlink()
+    slack = FakeSlack()
+
+    def refused(task: str) -> dict[str, str]:
+        return {**_drive_failed(str(dt.GUARD_EXIT)),
+                "TIGERHARNESS_DRIVE_UNIT": f"claude-drive-shohoku@{task}.service"}
+    res = dt.report(team, env=refused("t1"), now=1000.0, notifier=lambda: slack)
+    assert res.ok and res.messages == [
+        "drive failed (guard:hook-missing); the Operator was told"]
+    assert slack.sent == [
+        "Shohoku: no drive starts, because the hard-limits guard is not in "
+        "force: .claude/hooks/hard-limits.py is missing. To put it back: run "
+        "`tigerharness init --refresh` in the team folder. If nobody changed "
+        "it on purpose, find out what did before you put it back.\n"
+        "Logs: `journalctl --user -u claude-drive-shohoku@t1 -n 50`"]
+    dt.report(team, env=refused("t2"), now=1060.0, notifier=lambda: slack)
+    assert len(slack.sent) == 1  # another task's drive, the same problem
+    (team / ".claude" / "settings.json").write_text("{}")
+    dt.report(team, env=refused("t1"), now=1120.0, notifier=lambda: slack)
+    assert len(slack.sent) == 2 and "does not run it before Bash" in slack.sent[1]
+    state = json.loads((team / "journal" / ".drive-timer.json").read_text())
+    assert state == {"sent": {"guard:hook-missing": 1000.0,
+                              "guard:entry-missing+hook-missing": 1120.0}}
+
+
+def test_report_of_a_guard_put_back_before_it_looked(tmp_path: Path) -> None:
+    team = guard_team(_team(tmp_path))
+    slack = FakeSlack()
+    dt.report(team, env=_drive_failed(str(dt.GUARD_EXIT)), notifier=lambda: slack)
+    assert slack.sent == [
+        "Shohoku: a drive did not start, because the hard-limits guard was "
+        "not in force when it started. A look now finds it in force. The log "
+        "shows what was wrong.\n"
+        "Logs: `journalctl --user -u claude-drive-shohoku -n 50`"]
 
 
 def _drive_end(task: str, **env: str) -> dict[str, str]:

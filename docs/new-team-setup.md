@@ -130,7 +130,13 @@ when the vendor's CLI is not on `PATH`.
   `configs/repos.yaml`, Claude Code's memory under `~/.claude/`, temp
   folders). With nobody there to answer, as in a timer drive, asking means
   no. It runs on the system `python3` and lets a call through when it
-  cannot run, so a broken guard never locks a session.
+  cannot run, so a broken guard never locks a session. Each hook runs as
+  `python3 -I`, so a `.py` file put next to it cannot run in place of a
+  module it imports. A timer drive does not start while the guard is not
+  in force (its file changed or missing, its `settings.json` entry removed
+  or changed, `disableAllHooks` on): the Operator gets a note saying what
+  is wrong and how to put it back
+  ([drive-timer.md](drive-timer.md#the-guard-check)).
 - **The board watch** starts with every session you open in the team
   folder, in the terminal, VS Code or on the phone. When a task on the
   board finishes (done, blocked or needing your answer), the session
@@ -187,8 +193,9 @@ replies. Skip this step if the team will not message anyone.
    its id and invite the bot to it. Without it, the drives post nothing
    there.
 
-Notify reads the first of `$TIGERHARNESS_SLACK_ENV`, `./.env` and
-`./configs/.env`, so run it from the team folder.
+Notify reads the first of `$TIGERHARNESS_SLACK_ENV`, `./configs/.env` and
+`./.env`, so run it from the team folder. `init` creates `configs/.env`
+readable by you only (mode 600).
 
 **Check:** `uv run tigerharness notify text "setup check"; echo "exit=$?"`.
 The DM arrives and `exit=0`. `exit=2`: no token or user id found (usually
@@ -359,10 +366,13 @@ It brings shipped files current and keeps your edits:
 - `journal/OPERATING.md`, changed `AGENTS.md` passages, the hard-limits
   guard, the board watch, the stop check: replaced only while they read
   exactly as shipped, else named; the `.agents/skills` link recreated. The
-  stop check's entry is added to `settings.json`, and the board watch's
-  unless the team turned it off, the rest kept. If `settings.json` does not
-  register the guard, a note prints the entry to add (a refresh never
-  adds the guard's);
+  guard's and the stop check's entries are added to `settings.json`, and
+  the board watch's unless the team turned it off, the rest kept. A hook
+  command exactly as an older `init` wrote it becomes its `python3 -I`
+  form; one edited by hand is left, with a note (for the guard, the note
+  prints the shipped entry: no drive starts until it is back);
+- `configs/.env`: made private (mode 600) when group or others can read
+  it; a symlink is left, with a note;
 - an agent file for each roster persona with only an old
   `personas/<Name>/prompt.md` (none when another file in
   `.claude/agents/` already looks like that persona's; see

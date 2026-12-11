@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.conftest import guard_team
 from tigerharness import __version__, _version
 
 PLAIN = f"tigerharness {__version__}"
@@ -159,7 +160,9 @@ def _unit(tmp_path: Path, what: str, env: dict[str, str] | None = None,
           ) -> tuple[str, str, int]:
     """Run *what* as its unit does, with a file for the system log: what
     the log got, what stdout got, and the exit code. *env* as systemd would
-    set it, or with *env* on top."""
+    set it, or with *env* on top. The folder is the team, with its guard
+    (no drive starts without one)."""
+    guard_team(tmp_path)
     log = tmp_path / "log"
     with open(log, "w") as fh:
         at = os.fstat(fh.fileno())
@@ -206,6 +209,7 @@ def test_a_log_that_went_away_stops_nothing(
 ) -> None:
     """The system log restarted: nothing reads its end any more. The line
     is lost, and that is all."""
+    guard_team(tmp_path)
     read, write = os.pipe()
     os.close(read)
     at = os.fstat(write)

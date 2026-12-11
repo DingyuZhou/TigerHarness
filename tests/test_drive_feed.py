@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from tests.journal.test_parallel import _task
+from tests.conftest import guard_team
 from tigerharness import drive_feed as df
 from tigerharness import drive_slots as ds
 from tigerharness import drive_timer as dt
@@ -66,7 +67,7 @@ class Slack:
 def team(tmp_path: Path) -> Path:
     team = tmp_path / "Shohoku"
     (team / "configs").mkdir(parents=True)
-    return team.resolve()
+    return guard_team(team.resolve())
 
 
 @pytest.fixture

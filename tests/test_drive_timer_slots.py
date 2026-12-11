@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.conftest import guard_team
 from tigerharness import drive_slots as ds
 from tigerharness import drive_timer as dt
 from tigerharness import remote_control as rc
@@ -31,7 +32,7 @@ def _team(tmp_path: Path) -> Path:
     team = tmp_path / "Shohoku"
     (team / "configs").mkdir(parents=True)
     (team / "configs" / "personas.yaml").write_text("personas: []\n")
-    return team
+    return guard_team(team)
 
 
 def _pending(team: Path, task_id: str = "t1") -> None:
@@ -106,6 +107,31 @@ def test_run_holds_a_slot_while_claude_runs(tmp_path: Path) -> None:
     assert ds.peek().held == []  # freed when the drive ended
 
 
+@pytest.mark.parametrize("tamper", ["file", "entry", "off"])
+def test_run_starts_nothing_while_the_guard_is_not_in_force(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], tamper: str,
+) -> None:
+    """a2: no claude, no slot, a code of its own, and a line that names
+    what is wrong and how to put it back."""
+    team = _team(tmp_path)
+    if tamper == "file":
+        (team / ".claude" / "hooks" / "hard-limits.py").write_text("pass\n")
+    elif tamper == "entry":
+        (team / ".claude" / "settings.json").write_text('{"hooks": {}}')
+    else:
+        (team / ".claude" / "settings.local.json").write_text(
+            '{"disableAllHooks": true}')
+    started: list = []
+    code = dt.run_drive(team, ["/bin/claude", "-p", "x"], env={},
+                        popen=lambda argv, **kw: started.append(argv))
+    assert (code, started, ds.peek().held) == (dt.GUARD_EXIT, [], [])
+    err = capsys.readouterr().err
+    assert err.startswith(f"drive-timer run: no drive started in "
+                          f"{team.resolve()}: the hard-limits guard is not "
+                          f"in force: ")
+    assert "To put it back: " in err
+
+
 def test_run_names_the_unit_from_the_team_outside_systemd(tmp_path: Path) -> None:
     team = _team(tmp_path)
     seen: list[ds.Pool] = []
@@ -121,13 +147,14 @@ def test_run_exits_as_claude_did(tmp_path: Path, code: int) -> None:
     assert ds.peek().held == []
 
 
-@pytest.mark.parametrize("code", [75, 254, 126, 127])
+@pytest.mark.parametrize("code", [75, 254, 126, 127, 77])
 def test_claude_using_a_wrapper_code_is_reported_as_one(
     tmp_path: Path, code: int, capsys: pytest.CaptureFixture[str],
 ) -> None:
     """claude's own exit 75 must not become a quiet skip, nor its 254 a
-    slot problem: the wrapper owns those codes."""
-    assert dt.RESERVED_EXITS == {75, 254, 126, 127}
+    slot problem, nor its 77 a guard refusal: the wrapper owns those
+    codes."""
+    assert dt.RESERVED_EXITS == {75, 254, 126, 127, 77}
     assert dt.run_drive(_team(tmp_path), ["c"], env={},
                         popen=lambda argv, **kw: FakeChild(code)) == 1
     assert f"c exited {code}, which is one of this wrapper's own codes; " \
