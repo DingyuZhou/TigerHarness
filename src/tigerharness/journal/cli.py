@@ -632,7 +632,7 @@ def cmd_due(args: argparse.Namespace) -> int:
               f"slot: {c.slots.describe()}. A later check starts the drive.")
     elif not problems:
         print(f"due: {', '.join(c.actionable)}" if c.actionable
-              else f"nothing due. {c.summary}")
+              else c.nothing_due())
     return c.code
 
 

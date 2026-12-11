@@ -140,7 +140,9 @@ For the timer to run without you logged in, run
      computer is in use (see [Drives at
      once on one computer](#drives-at-once-on-one-computer)) or the Claude
      plan is nearly used up ([The usage line](#the-usage-line)), so the
-     check is skipped quietly;
+     check is skipped quietly. `due`'s line in the check's log says which:
+     `nothing due: 2 busy, and the team works on 2 at once, so 5 pending
+     must wait`, say;
    - exit 255: something needs a person, and the unit fails:
      - the journal cannot be read;
      - a task entry cannot be read or is invalid: its `status.json` does
@@ -213,7 +215,9 @@ For the timer to run without you logged in, run
    signal. A stop signal from anywhere else (a stray `kill`) is one.
    After a failure it DMs the Operator on Slack, at most once a day for
    each kind of failure, and records what it sent in
-   `journal/.drive-timer.json`. A failed gate (systemd's `exit-code` with
+   `journal/.drive-timer.json`. A failed drive's note gives its task's
+   title, what happened, whether a later drive goes on with the task, and
+   the command that shows the log. A failed gate (systemd's `exit-code` with
    no `EXIT_CODE`) is told apart by running the same check again
    in-process: `gate:journal` (the journal cannot be read),
    `gate:malformed` (a task entry cannot be read or is invalid),
@@ -232,8 +236,9 @@ For the timer to run without you logged in, run
    Each key has its own once-a-day slot, so one cannot hide another. A
    check that fails after its gate passed is keyed
    `dispatch:<result>:<exit status>`, so it never hides a drive's failure.
-   A failed drive is keyed by result and exit status (`exit-code:1`,
-   `signal:KILL`, `timeout:143`). `exit-code:254` is `drive-timer run`
+   A failed drive is keyed by result, exit status and task
+   (`exit-code:1:<task-id>`, `signal:KILL:<task-id>`), so one task's
+   failure never hides another's. Exit 254 is `drive-timer run`
    finding the slots unusable, and the note says why; 127 and 126 are a
    `claude` it could not find or start.
 
@@ -326,8 +331,8 @@ once the task has started.
   unchanged: two sessions never hold one task.
 - *`journal/.drive-timer.json`:* the report holds a lock
   (`journal/.locks/.drive-timer-report.lock`) while it reads the record,
-  sends the note and records it, so drives that fail together send one
-  note for each kind of failure, not one each.
+  sends the note and records it, so drives that fail together keep each
+  other's entries.
 
 ### Upgrading to parallel drives
 
@@ -468,7 +473,9 @@ read as 85: the gate exits 255, no drive starts, and the Operator gets a
 - *The log channel* gets one line when work pauses and one when it goes on
   ([The status feed](#the-status-feed)), and another should the pause come
   to last longer (the weekly limit is reached too). A team with no log
-  channel gets them as a DM. A team with nothing to do says nothing.
+  channel gets them as a DM. A team with nothing to do says nothing. The
+  check's log (`journalctl --user -u claude-drive-<team>`) gets a line for
+  each too.
 
 A session a person opened (the agent app, Remote Control, a `claude -p`
 typed by hand) never pauses, even when it works a task.

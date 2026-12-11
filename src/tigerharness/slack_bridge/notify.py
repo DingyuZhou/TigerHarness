@@ -20,13 +20,13 @@ child it spawns.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import logging
 import os
 import re
 import ssl
 import sys
-import urllib.error
 import urllib.request
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -306,11 +306,11 @@ def _record_transport_result(
 ) -> None:
     """Observe the outcome of one HTTP attempt.
 
-    ``ok`` means **the transport completed** -- not that the post
-    succeeded. A Slack ``{"ok": false}`` body and an HTTP 500 both count as
-    ``ok=True`` here, because the failure this instruments is a TLS
-    handshake dying, which is what ``URLError`` marks. Never raises into
-    the notify path.
+    ``ok`` means **Slack answered** -- not that the post succeeded. A
+    Slack ``{"ok": false}`` body counts as ``ok=True`` here. What counts
+    as a failure is a send that did not get through (:data:`_SEND_ERRORS`)
+    or that something other than Slack answered. Never raises into the
+    notify path.
     """
     from .notify_health import record_transport
 
@@ -324,6 +324,53 @@ def _record_transport_result(
 # ---------------------------------------------------------------------------
 # Low-level HTTP
 # ---------------------------------------------------------------------------
+
+#: What a send that does not get through raises: the connection refused,
+#: dropped or timed out, TLS, an HTTP error (``URLError`` is an
+#: ``OSError``); a reply cut short; a request that cannot be made.
+_SEND_ERRORS = (OSError, http.client.HTTPException, ValueError)
+
+
+def _not_sent(site: str, exc: Exception) -> dict[str, Any]:
+    """Count a send that failed with *exc*, and return what its caller
+    answers for it."""
+    if isinstance(exc, ValueError) and not isinstance(exc, OSError):
+        # Its own text can quote the bot token (one with a quote mark or a
+        # line break pasted in), and this goes to the log and to disk.
+        exc = ValueError(
+            f"{type(exc).__name__}: the request cannot be made. Does the "
+            f"bot token hold a character it should not?")
+    _record_transport_result(False, exc, site=site)
+    return {"ok": False, "error": f"transport: {exc!r}"}
+
+
+def _slack_post(
+    req: urllib.request.Request,
+    endpoint: str,
+    *,
+    env_file: Mapping[str, str] | None,
+    timeout: float,
+) -> dict[str, Any]:
+    """Send *req* and return Slack's answer; ``ok`` is False in it when
+    the send did not get through or the answer is not Slack's. Never
+    raises for either."""
+    site = f"POST {endpoint}"
+    ctx = _ssl_context(env_file)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+            raw = resp.read()
+    except _SEND_ERRORS as exc:
+        return _not_sent(site, exc)
+    try:
+        answer = json.loads(raw)
+    except ValueError:
+        answer = None
+    if not isinstance(answer, dict):  # a Wi-Fi sign-in page, say
+        return _not_sent(site, http.client.HTTPException(
+            f"the reply is not from Slack: {raw[:80]!r}"))
+    _record_transport_result(True)
+    return answer
+
 
 def _slack_post_json(
     endpoint: str,
@@ -343,16 +390,7 @@ def _slack_post_json(
             "Content-Type": "application/json; charset=utf-8",
         },
     )
-    ctx = _ssl_context(env_file)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
-            raw = resp.read()
-    except urllib.error.URLError as exc:
-        _record_transport_result(False, exc, site=f"POST {endpoint}")
-        return {"ok": False, "error": f"transport: {exc}"}
-    else:
-        _record_transport_result(True)
-    return json.loads(raw.decode("utf-8"))
+    return _slack_post(req, endpoint, env_file=env_file, timeout=timeout)
 
 
 def _slack_post_form(
@@ -373,16 +411,7 @@ def _slack_post_form(
             "Content-Type": "application/x-www-form-urlencoded; charset=utf-8",
         },
     )
-    ctx = _ssl_context(env_file)
-    try:
-        with urllib.request.urlopen(req, timeout=30, context=ctx) as resp:
-            raw = resp.read()
-    except urllib.error.URLError as exc:
-        _record_transport_result(False, exc, site=f"POST {endpoint}")
-        return {"ok": False, "error": f"transport: {exc}"}
-    else:
-        _record_transport_result(True)
-    return json.loads(raw.decode("utf-8"))
+    return _slack_post(req, endpoint, env_file=env_file, timeout=30)
 
 
 def _resolve_dm_channel(
@@ -413,11 +442,10 @@ def _put_bytes(
     try:
         with urllib.request.urlopen(req, timeout=120, context=ctx) as resp:
             status = resp.status
-    except urllib.error.URLError as exc:
-        _record_transport_result(False, exc, site="upload-URL POST")
+    except _SEND_ERRORS as exc:
+        _not_sent("upload-URL POST", exc)
         return False
-    else:
-        _record_transport_result(True)
+    _record_transport_result(True)
     return 200 <= status < 300
 
 

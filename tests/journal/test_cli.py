@@ -2564,7 +2564,17 @@ class TestDue:
         self._busy(paths)
         _seed(paths, "p1")
         assert self._due(journal_dir) == 10
-        assert "1 busy" in capsys.readouterr().out
+        assert capsys.readouterr().out.startswith(
+            "nothing due: 1 busy, and the team works on 1 at once, so 1 "
+            "pending must wait. Journal: 1 pending, ")
+
+    def test_nothing_due_names_no_busy_task_that_holds_nothing_back(
+        self, journal_dir, capsys,
+    ):
+        self._busy(JournalPaths(root=journal_dir))
+        assert self._due(journal_dir) == 10
+        assert capsys.readouterr().out.startswith(
+            "nothing due. Journal: 0 pending, 0 resumable, 1 busy, ")
 
     @pytest.mark.parametrize("resumable", ["idle", "crashed"])
     def test_a_resumable_task_is_due_beside_a_busy_one(

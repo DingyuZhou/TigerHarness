@@ -328,7 +328,8 @@ def test_slack_down_to_the_end_still_tells_how_it_ended(
     slack.down = False
     df.unit_ended(team, TASK, CLEAN, 1000.0)
     assert slack.posts == [(f"Shohoku drive ended: Task {TASK}\n"
-                            f"Not started after less than a minute.", None)]
+                            f"Not started after less than a minute. A later "
+                            f"check tries it again.", None)]
 
 
 def test_a_title_cannot_mention_anyone(team: Path, paths: JournalPaths,
@@ -544,7 +545,8 @@ def _ended(team: Path, paths: JournalPaths, slack: Slack, env: dict,
     (State.NEEDS_INPUT, "needs_input", "", "Waiting for an answer after 10 min."),
     (State.IN_PROGRESS, "active", "",
      "Not finished after 10 min. A later drive resumes it."),
-    (State.PENDING, "active", "", "Not started after 10 min."),
+    (State.PENDING, "active", "",
+     "Not started after 10 min. A later check tries it again."),
     (State.PAUSED, "active", "", "Paused after 10 min. To resume it: "
      f"`tigerharness journal resume {TASK}`."),
 ])
@@ -633,6 +635,20 @@ def test_a_task_out_of_tries_is_not_resumed(
     # Another session has it on its last try.
     _capped(paths, TASK, owner=sandbox_proc.me())
     assert _ended(team, paths, slack, {})[0] == "Not finished after 10 min."
+    status.state = State.PENDING
+    paths.status_json(TASK).write_text(status.to_json())
+    assert _ended(team, paths, slack, {})[0] == "Not started after 10 min."
+
+
+def test_a_task_the_operator_stopped_before_it_began_is_not_tried_again(
+    team: Path, paths: JournalPaths, slack: Slack,
+) -> None:
+    status = _task(paths, TASK)
+    status.stop_asked = "2026-12-09T08:00:00Z"
+    paths.status_json(TASK).write_text(status.to_json())
+    assert _ended(team, paths, slack, {})[0] == (
+        "Not started after 10 min. The Operator asked to stop it, so no drive "
+        "goes on with it.")
 
 
 def test_a_long_summary_is_trimmed(team: Path, paths: JournalPaths,
@@ -652,6 +668,32 @@ def test_another_runs_record_is_left_alone(team: Path, paths: JournalPaths,
     (paths.root / ".drive-feed" / f"{TASK}.json").unlink()
     df.unit_ended(team, TASK, CLEAN, 1600.0)
     assert slack.posts == []
+
+
+def test_the_end_of_a_drive_for_the_log_and_the_note(
+    team: Path, paths: JournalPaths,
+) -> None:
+    """The feed's own words, with how long it ran when the feed's record
+    of this very run says so, and without a feed as well."""
+    timed_out = {**CLEAN, "SERVICE_RESULT": "timeout"}
+    _task(paths, TASK, state=State.IN_PROGRESS)
+    rest = " The task is not finished. A later drive resumes it."
+    assert df.drive_end(team, TASK, timed_out, 1600.0) == (
+        f"Task {TASK}", "Timed out." + rest)
+    record = paths.root / ".drive-feed" / f"{TASK}.json"
+    record.parent.mkdir()
+    for invocation, started, ran in (
+            ("inv1", 1000.0, " after 10 min"), ("inv0", 1000.0, ""),
+            ("inv1", "noon", "")):
+        record.write_text(json.dumps({"invocation": invocation,
+                                      "started": started}))
+        assert df.drive_end(team, TASK, timed_out, 1600.0)[1] == (
+            f"Timed out{ran}." + rest)
+    record.write_text('{"started": 1000.0}')  # damaged
+    assert df.drive_end(team, TASK, CLEAN, 1600.0)[1] == "Not finished." + (
+        " A later drive resumes it.")
+    assert df.drive_end(team, "gone", timed_out, 1600.0) == ("", "Timed out.")
+    assert df.drive_end(team, None, timed_out, 1600.0) == ("", "Timed out.")
 
 
 @pytest.mark.parametrize("damage", ["", "[]", "{}", '{"invocation": "inv1"}'])
@@ -1073,7 +1115,8 @@ def test_a_drive_end_to_end(team: Path, paths: JournalPaths, server: SlackServer
     _task(paths, TASK, state=State.DONE)
     paths.archive(TASK)
     (paths.root / ".drive-feed" / ".board.json").write_text('{"work": true}')
-    assert dt.report(team, env=CLEAN).messages == ["drive ended: success"]
+    assert dt.report(team, env=CLEAN).messages == [
+        "drive ended: done after less than a minute."]
     assert [(p["channel"], p.get("thread_ts"), p["text"]) for p in server.posts] == [
         ("C0LOG", None, f"Shohoku drive started: Task {TASK}\nP, `{TASK}`"),
         ("C0LOG", "1.0", "Done after less than a minute.\nAll done. &lt;!channel&gt;"),

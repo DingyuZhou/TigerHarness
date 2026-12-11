@@ -40,8 +40,9 @@ one it logs a warning and sends the plain DM. `--thread` and `--channel`
 always win.
 
 Exit codes: **0** sent (it prints `Sent to Slack.`), **1** Slack refused
-the send, the network failed, or the file is missing or empty (the log
-line says why), **2** no token or no user id was found.
+the send, the network failed (a dropped connection, a reply that is not
+from Slack), or the file is missing or empty (the log line says why),
+**2** no token or no user id was found.
 
 From Python, `SlackNotifier.try_load()` returns a notifier (or `None` when
 creds are incomplete) with `dm_text`, `post_text` (returns the message
@@ -97,7 +98,8 @@ pyyaml is used only to read the deprecated lane file above.
 
 - Run `tigerharness notify text "check"` from the team root and read the
   exit code and the log line.
-- A send that cannot reach Slack (network, TLS, an HTTP error) is counted
+- A send that does not get through to Slack (network, TLS, an HTTP error, a
+  reply that is cut short or not from Slack) is counted
   in `.notify_health.json` in the journal root (the team's `journal/` when
   notify runs there). `tigerharness drive-timer status` prints
   `notify_failures:` and `notify_last_error:` until one gets through. A
