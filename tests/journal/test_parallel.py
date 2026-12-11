@@ -8,6 +8,7 @@ import json
 import re
 import shutil
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -376,6 +377,29 @@ class TestDue:
         board.write_parallel(paths, 2)
         c = due.check(paths, tmp_path, now=now)
         assert c.code == due.DUE_YES and c.parallel == 2 and c.actionable == ["p"]
+
+    def test_only_what_the_busy_tasks_hold_back_must_wait(
+            self, tmp_path, sandbox_proc):
+        """Not one that waits for another task, one the Operator stopped,
+        or one out of tries: those would not start with room either."""
+        paths = _paths(tmp_path)
+        _task(paths, "b", state=State.IN_PROGRESS, owner=sandbox_proc.other())
+        for tid in ("p1", "p2"):
+            _task(paths, tid)
+        _task(paths, "waits", after=["b"])
+        for tid, over in (("stopped", {"stop_asked": OLD}),
+                          ("capped", {"sessions": 5})):
+            s = replace(_task(paths, tid), **over)
+            paths.status_json(tid).write_text(s.to_json())
+        c = due.check(paths, tmp_path, now=1780387200.0)
+        assert c.code == due.DUE_NO and c.held == 2
+        assert c.nothing_due().startswith(
+            "nothing due: 1 busy, and the team works on 1 at once, so 2 "
+            "pending must wait. ")
+        # With room, exactly those start.
+        board.write_parallel(paths, 2)
+        c = due.check(paths, tmp_path, now=1780387200.0)
+        assert c.actionable == ["p1", "p2"]
 
     def test_a_broken_setting_refuses(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)

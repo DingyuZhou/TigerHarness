@@ -714,6 +714,25 @@ def _write_status_atomic(paths: JournalPaths, status: Status) -> None:
     _write_atomic(paths.status_json(status.id), status.to_json())
 
 
+def _note_done_by(paths: JournalPaths, status: Status) -> None:
+    """Leave the name of this Claude Code session beside a task it is about
+    to mark done, so that its own board watch does not wake it to check it
+    (:mod:`tigerharness.board_watch`). Beside, not in status.json: a key
+    there would make every done task unreadable to an older tigerharness.
+    Outside a session there is no name to leave, and one left by a release
+    that failed goes. Best effort: without it, the session is woken."""
+    path = paths.done_by(status.id)
+    session = os.environ.get(_owner.SESSION_ID_ENV, "").strip()
+    try:
+        if session:
+            _write_atomic(path, json.dumps({
+                "session": session, "sessions": status.sessions}) + "\n")
+        else:
+            path.unlink(missing_ok=True)
+    except OSError as exc:
+        log.warning("release: could not write %s: %s", path, exc)
+
+
 def _write_driver_claim_entry(
     paths: JournalPaths, status: Status, reason: str, driver: str,
 ) -> None:
@@ -1444,6 +1463,9 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         # the answer to a question nobody can read.
         asker = getattr(args, "driver", None) or status.persona or "driver"
         _append_question_block(paths, status, asker, question_text or "")
+    if new_state is State.DONE:
+        # Before the status says so: the watch may read it right after.
+        _note_done_by(paths, status)
     status.state = new_state
     status.session_ref = None  # detach -> instantly resumable if still in_progress
     status.owner = None

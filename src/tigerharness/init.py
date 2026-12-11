@@ -1526,6 +1526,9 @@ BOARD_WATCH_HOOK_ENTRY: dict = {
 # _CURRENT_BOARD_WATCH_HASH** -- tests/test_board_watch.py fails until you
 # do. Comments are ``<date> (<commit>): <subject>``.
 _PRIOR_BOARD_WATCH_HASHES: set[str] = {
+    # 2026-12-11 (f6c592c): before a session was left alone about a task it
+    # released as done itself.
+    "06806550636463ec7b6d281a51e71f48f3008ab9f97fdbaeaed14fedd8a17ce1",
     # 2026-12-10 (e4db66b): before a phone session was asked for the longest
     # time limit, and a restart when it ends the watch.
     "0d51fea8693b926923190dba0ef7280a22c538a13889ed1c7db6c8812d3193f0",
@@ -1533,7 +1536,7 @@ _PRIOR_BOARD_WATCH_HASHES: set[str] = {
     "ee6d69392b47dd3d2a1e00bdd4b90f3bfc0e4db5aa84da712b200687905cb415",
 }
 #: sha256 of the current ``board_watch.py``.
-_CURRENT_BOARD_WATCH_HASH = "06806550636463ec7b6d281a51e71f48f3008ab9f97fdbaeaed14fedd8a17ce1"
+_CURRENT_BOARD_WATCH_HASH = "bc4786d109fe536da6a2036b1b8601e2df1bb1e0c93ab7979483431b0159e9fd"
 
 
 def install_board_watch_hook(team_dir: Path) -> str:

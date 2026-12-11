@@ -31,7 +31,8 @@ ask``), when ``TIGERHARNESS_DRIVE_UNIT`` is set (a drive), when
 ``env`` block reaches hooks), or outside a team folder. It stops when
 its session's process (``CLAUDE_PID``) is gone, so a session that died
 leaves no watch behind to swallow the next report. A task closed with
-``journal abort`` is not reported: a person closed it.
+``journal abort`` is not reported: a person closed it. Nor does a watch
+wake its session for a task that session released as done itself.
 
 ``tigerharness init`` copies this file into
 ``<team>/.claude/hooks/board-watch.py`` and registers the hook in
@@ -104,6 +105,9 @@ REMOTE_LIMIT_MS = 7_200_000
 #: finished. ``done`` tasks stay in ``active/`` until a sweep moves them.
 TRAYS = ("active", "needs_input", "done")
 FINISHED = ("done", "blocked", "needs_input")
+#: Where ``journal release --state done`` leaves the session it ran in, in
+#: the task's folder: ``{"session": <id>, "sessions": <the claim count>}``.
+DONE_BY = ".done-by.json"
 #: How ``journal abort`` starts the ``next_action`` it writes.
 ABORT_MARK = "Aborted by `tigerharness journal abort`"
 
@@ -214,6 +218,23 @@ def scan(journal: Path, settled: Iterable[str] = (),
     return found, ids, complete
 
 
+def _own(journal: Path, item: Finished, session: str) -> bool:
+    """Did *session* itself release this task as done? False when that is
+    not known. The task may have left its tray since the scan (a sweep
+    archives it), so each is looked in."""
+    if item.state != "done" or not session:
+        return False
+    for tray in TRAYS:
+        try:
+            data = json.loads((journal / tray / item.task_id / DONE_BY)
+                              .read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        return (isinstance(data, dict) and data.get("session") == session
+                and data.get("sessions") == item.sessions)
+    return False
+
+
 def _load_ledger(path: Path) -> list[str] | None:
     """The recorded keys, or None when no watch has run on this board (or
     the record is unreadable, which is treated the same way)."""
@@ -254,13 +275,14 @@ def _settled(keys: Iterable[str]) -> set[str]:
 
 def claim_new(journal: Path, now: float,
               deliver: Callable[[list[Finished]], None] | None = None,
-              ) -> list[Finished]:
+              session: str = "") -> list[Finished]:
     """Read the board and claim what no session has reported yet.
 
     Under the ledger lock: the first run on a board records everything
     already finished and returns nothing; later runs return the finishes
-    not recorded yet (aborted tasks are recorded, never returned) and
-    record them. The new record is written aside first (a full disk
+    not recorded yet and record them. Aborted tasks, and those *session*
+    released as done itself, are recorded but not returned: somebody who
+    was there knows. The new record is written aside first (a full disk
     raises here, before anything is delivered); then *deliver*, when
     given, gets the finishes, still under the lock; then the record is
     put in place. If *deliver* raises, nothing is recorded, so the next
@@ -288,7 +310,8 @@ def claim_new(journal: Path, now: float,
             return []
         seen = set(known)
         fresh = [f for f in found if f.key not in seen]
-        report = [f for f in fresh if not f.aborted]
+        report = [f for f in fresh
+                  if not f.aborted and not _own(journal, f, session)]
         keep = [k for k in known if not complete or k.split(":", 1)[0] in ids]
         if not fresh and len(keep) == len(known):
             return report
@@ -596,6 +619,7 @@ def watch(
                         deliver=lambda found: _deliver(
                             out, board_update(found, team, script,
                                               remote=remote)),
+                        session=session,
                     )
                     failures = 0
                     if items:
