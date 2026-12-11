@@ -483,7 +483,7 @@ does not count until it moves to 0.7.
 ## The usage line
 
 Every team's drives, and your own sessions, draw on one Claude plan, with a
-5-hour and a weekly limit. When **either is 85% used**, drives pause, so
+5-hour and a weekly limit. When **either is 75% used**, drives pause, so
 there is room left for you; once the limit resets, they go on by
 themselves.
 
@@ -493,17 +493,17 @@ tigerharness drive-timer usage 90   # pause at 90% (1 to 100), for every team
 ```
 
 The line is one file, `~/.config/tigerharness/usage-line.json`
-(`{"pause_at_percent": N}`), which `usage N` writes; with no file it is 85.
+(`{"pause_at_percent": N}`), which `usage N` writes; with no file it is 75.
 A new line takes effect at the next check. At 100, drives pause only when
 the plan is all but used up (Claude Code rounds up). A file that is there but holds anything else is not
-read as 85: the gate exits 255, no drive starts, and the Operator gets a
+read as 75: the gate exits 255, no drive starts, and the Operator gets a
 `gate:usage` note naming the file.
 
 **At the line:**
 
 - *No new drive starts.* The gate exits 10, a quiet skip, and `journal due`
   prints why: `due: <task>, but the Claude plan is at 91% of its 5-hour
-  limit (resets Thu 00:30 PST); drives pause at 85%`.
+  limit (resets Thu 00:30 PST); drives pause at 75%`.
 - *Running drives stop* at their next safe point. After each check (every
   ten minutes) the report writes `journal/.usage-pause.json`; the team's
   stop check (the hook that [`journal stop`](journal.md#stopping-a-task)

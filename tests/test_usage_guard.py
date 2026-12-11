@@ -26,6 +26,8 @@ from tigerharness.journal.models import State, read_status
 from tigerharness.journal.paths import JournalPaths
 
 NOW = 1_800_000_000.0
+#: The line, where no test sets another.
+LINE = ug.DEFAULT_LINE
 #: Systemd's environment for ``drive-timer report`` after a check.
 CHECK = {"SERVICE_RESULT": "exec-condition"}
 UNIT = "claude-drive-shohoku@t1.service"
@@ -102,8 +104,8 @@ def _line(text: str) -> None:
 # ---------------------------------------------------------------- the line
 
 
-def test_the_line_is_85_until_somebody_sets_it(sandbox_drive_slots) -> None:
-    assert ug.read_line() == (85, False)
+def test_the_line_is_75_until_somebody_sets_it(sandbox_drive_slots) -> None:
+    assert ug.read_line() == (75, False)
     assert ug.write_line(90) == ug.line_file() == (
         sandbox_drive_slots / ".config" / "tigerharness" / "usage-line.json")
     assert ug.read_line() == (90, True)
@@ -304,21 +306,23 @@ def test_a_record_that_cannot_be_saved(monkeypatch, plan) -> None:
 
 
 @pytest.mark.parametrize("five_hour, weekly, names", [
-    (84, 84, []), (84.9, 0, []), (85, 0, ["5-hour"]), (0, 85, ["weekly"]),
+    (LINE - 1, LINE - 1, []), (LINE - 0.1, 0, []), (LINE, 0, ["5-hour"]),
+    (0, LINE, ["weekly"]),
     (100, 100, ["5-hour", "weekly"]),
 ])
 def test_either_limit_at_the_line_pauses(plan, five_hour, weekly, names) -> None:
     plan(five_hour, weekly)
-    assert [w.name for w in ug.read(NOW).over(85, NOW)] == names
+    assert [w.name for w in ug.read(NOW).over(LINE, NOW)] == names
     assert bool(ug.why_paused(NOW)) is bool(names)
 
 
 def test_why(plan) -> None:
-    plan(91, 85.5)
+    plan(91, LINE + 0.5)
     when = _when(NOW + 7200)
     assert ug.why_paused(NOW) == (
         f"the Claude plan is at 91% of its 5-hour limit (resets {when}) and "
-        f"85.5% of its weekly limit (resets {when}); drives pause at 85%")
+        f"{LINE + 0.5}% of its weekly limit (resets {when}); drives pause at "
+        f"{LINE}%")
     ug.write_line(95)
     assert ug.why_paused(NOW) == ""
 
@@ -364,7 +368,7 @@ class TestTheGate:
 
     def test_below_it_one_does(self, team, paths, plan) -> None:
         _seed(paths, "t1")
-        plan(84)
+        plan(LINE - 1)
         c = due.check(paths, team, now=NOW)
         assert (c.code, c.paused) == (due.DUE_YES, "")
 
@@ -410,7 +414,7 @@ class TestTheGate:
         out = capsys.readouterr().out
         assert out.startswith("due: t1, but the Claude plan is at 91% of its "
                               "5-hour limit (resets ")
-        assert out.endswith("at 85%. A later check starts the drive.\n")
+        assert out.endswith(f"at {LINE}%. A later check starts the drive.\n")
         assert cli.main([*main, "--format", "json"]) == due.DUE_NO
         data = json.loads(capsys.readouterr().out)
         assert "91%" in data["paused"] and data["usage_error"] is None
@@ -430,7 +434,7 @@ class TestTheGate:
         out, err = capsys.readouterr()
         assert "work is waiting, but no drive starts: the drive limit" in err
         assert out.startswith("due: t1, but the Claude plan is at 91%")
-        assert out.endswith("at 85%.\n")
+        assert out.endswith(f"at {LINE}%.\n")
 
 
 # ---------------------------------------------------------------- the pause
@@ -461,8 +465,8 @@ class TestThePause:
         assert ug.asked_to_stop(paths, NOW + 600) == ug.why_paused(NOW + 600)
         assert slack.texts[-1] == (
             f"Shohoku pauses its work: the Claude plan is at 91% of its 5-hour "
-            f"limit (resets {_when(NOW + 7200)}); drives pause at 85%. No new "
-            f"drive starts, and a running one stops after the step it is on. "
+            f"limit (resets {_when(NOW + 7200)}); drives pause at {LINE}%. No "
+            f"new drive starts, and a running one stops after the step it is on. "
             f"Work goes on by itself once the plan is below that.")
         for minutes in (20, 30, 40):  # a check every ten: renewed, not retold
             _report(team, NOW + 60 * minutes)
@@ -492,7 +496,8 @@ class TestThePause:
         assert [r.getMessage() for r in caplog.records
                 if r.name == ug.log.name and r.levelno >= logging.WARNING] == [
             f"usage guard: Shohoku pauses: the Claude plan is at 91% of its "
-            f"5-hour limit (resets {_when(NOW + 7200)}); drives pause at 85%",
+            f"5-hour limit (resets {_when(NOW + 7200)}); drives pause at "
+            f"{LINE}%",
             "usage guard: Shohoku's pause is over: the Claude plan is at 20% "
             "of its 5-hour limit and 20% of its weekly limit"]
 
@@ -643,19 +648,19 @@ class TestThePause:
                 seven_day={"utilization": weekly,
                            "resets_at": _iso(NOW + 3 * 86400 + jitter)})
 
-        limits(86, 84)
+        limits(86, LINE - 1)
         _report(team, NOW)
-        limits(88, 84, jitter=0.7)  # the same reset
+        limits(88, LINE - 1, jitter=0.7)  # the same reset
         _report(team, NOW + 600)
         assert len(slack.texts) == 1
-        limits(88, 85)
+        limits(88, LINE)
         _report(team, NOW + 1200)
         assert len(slack.texts) == 2
-        assert (f"88% of its 5-hour limit (resets {_when(NOW + 3600)}) and 85% "
-                f"of its weekly limit (resets {_when(NOW + 3 * 86400)})"
+        assert (f"88% of its 5-hour limit (resets {_when(NOW + 3600)}) and "
+                f"{LINE}% of its weekly limit (resets {_when(NOW + 3 * 86400)})"
                 ) in slack.texts[1]
         for hours in range(2, 48, 3):
-            limits(1, 86)
+            limits(1, LINE + 1)
             _report(team, NOW + hours * 3600)
         assert len(slack.texts) == 2
         plan(1, 1)
@@ -1309,7 +1314,7 @@ class TestADrive:
 def test_status_before_any_reading() -> None:
     assert ug.status_lines(ug.last(), NOW) == [
         "plan usage:   not read yet (a check reads it when work is due)",
-        "usage line:   drives pause at 85% (the default; `tigerharness "
+        f"usage line:   drives pause at {LINE}% (the default; `tigerharness "
         "drive-timer usage N` sets it)"]
 
 
@@ -1377,7 +1382,7 @@ class TestTheCommand:
         assert dt.main(["usage"]) == 0
         out = capsys.readouterr().out
         assert out.startswith("plan usage:   5-hour 10% (resets ")
-        assert "usage line:   drives pause at 85% (the default;" in out
+        assert f"usage line:   drives pause at {LINE}% (the default;" in out
         assert len(plan.fake.calls) == 1
 
     @pytest.mark.parametrize("text", ["70", "70%"])

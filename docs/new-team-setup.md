@@ -253,7 +253,7 @@ switch would override it, or that cannot be checked, `journal due` exits
 255: the unit fails and DMs the Operator. `journal claim` checks again
 inside the unit ([drive-timer.md](drive-timer.md#billing-guard)).
 
-**The usage line.** When the Claude plan's 5-hour or weekly limit is 85%
+**The usage line.** When the Claude plan's 5-hour or weekly limit is 75%
 used, drives pause, and go on by themselves after the reset.
 `uv run tigerharness drive-timer usage N` changes the percentage
 ([drive-timer.md](drive-timer.md#the-usage-line)).
