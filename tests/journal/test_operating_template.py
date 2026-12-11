@@ -565,7 +565,6 @@ _NAMED_AS_GONE = frozenset({
     ("journal.md", "tigerharness journal drive"),
     # The release notes, "With 0.6 still installed".
     ("migrating-to-0.7.md", "tigerharness autodrive stop"),
-    ("migrating-to-0.7.md", "tigerharness journal materialize <id>"),
     # notify.md: the sidecar "only the retired `journal materialize` wrote".
     ("notify.md", "tigerharness journal materialize"),
 })
