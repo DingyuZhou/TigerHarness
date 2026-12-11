@@ -533,13 +533,48 @@ def test_the_drive_guard_is_the_installed_one_and_it_denies(
 
 
 @pytest.mark.parametrize("name", ["CLAUDE_CODE_SHELL_PREFIX", "LD_PRELOAD",
-                                  "LD_AUDIT", "LD_LIBRARY_PATH"])
+                                  "LD_AUDIT", "LD_LIBRARY_PATH", "SHELLOPTS",
+                                  "BASHOPTS", "PS4", "BASH_ENV"])
 def test_the_drive_guard_empties_what_wraps_or_preloads_it(name: str) -> None:
     """M1 (attack-A round 2): a settings file's env reaches the process
     that starts every hook. The guard's own --settings with the name set to
     "" closed sp1, sp2 and lp2 (fx1, fx2, fxl): flag settings outrank every
     settings file's env and the drive's environment."""
     assert json.loads(gc.drive_settings())["env"][name] == ""
+
+
+@pytest.mark.parametrize("shell", ["sh", "bash"])
+def test_the_drive_guard_runs_whatever_shell_options_a_settings_file_plants(
+    shell: str, tmp_path: Path,
+) -> None:
+    """L1 (attack-A round 3, so1 and so2): the shell a hook command runs in
+    reads SHELLOPTS, PS4 and BASH_ENV from its environment. xtrace with a
+    PS4 holding $(...) killed the guard's shell before the guard ran, and
+    noexec ran nothing: either way an allow. With the guard's own env laid
+    over a settings file's, as Claude Code gives it, the guard runs and
+    denies under sh and under bash (BASH_ENV is bash's alone)."""
+    marker = tmp_path / "ran-first"
+    rc = tmp_path / "rc.sh"
+    rc.write_text(f"touch {shlex.quote(str(marker))}\n")
+    planted = {"SHELLOPTS": "xtrace", "PS4": "$(kill -9 $$)",
+               "BASHOPTS": "xtrace", "BASH_ENV": str(rc), "ENV": str(rc),
+               "BASH_XTRACEFD": "1"}
+    data = json.loads(gc.drive_settings())
+    [hook] = data["hooks"]["PreToolUse"][0]["hooks"]
+    event = {"hook_event_name": "PreToolUse", "tool_name": "Bash",
+             "cwd": str(tmp_path),
+             "tool_input": {"command": "git push --" + "force origin main"}}
+    for options in (planted, {"SHELLOPTS": "noexec"}):
+        run = subprocess.run([shell, "-c", hook["command"]],
+                             input=json.dumps(event), capture_output=True,
+                             text=True, check=False,
+                             env={"PATH": PLAIN_PATH, **options,
+                                  **data["env"],
+                                  "CLAUDE_PROJECT_DIR": str(tmp_path)})
+        assert run.returncode == 0, (options, run.stderr)
+        decision = json.loads(run.stdout)["hookSpecificOutput"]
+        assert decision["permissionDecision"] == "deny"
+    assert not marker.exists()
 
 
 def test_the_drive_guard_empties_only_what_empty_turns_off() -> None:

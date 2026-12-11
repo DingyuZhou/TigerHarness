@@ -33,7 +33,8 @@ So a broken settings file, or one that turns hooks off, no longer leaves
 a drive unguarded. A session that deliberately plants settings or hooks
 is out of reach of this guard, or of any guard that runs inside Claude
 Code: an ``env`` with a loader variable the ``--settings`` cannot empty
-(``LD_TRACE_LOADED_OBJECTS`` acts when set at all), or a hook of its own,
+(``LD_SHOW_AUXV`` puts text ahead of the guard's answer, so its refusal
+no longer reads as one), or a hook of its own,
 which runs outside the guard and can rewrite a tool call after the guard
 has judged it (``updatedInput``, measured in attack-A round 2).
 
@@ -146,15 +147,26 @@ LOADER_ENV = frozenset({
     "MALLOC_TRIM_THRESHOLD_", "NIS_PATH", "NLSPATH", "RESOLV_HOST_CONF",
     "RES_OPTIONS", "TMPDIR", "TZDIR",
 })
+#: What the shell a hook command runs in (``/bin/sh -c``; bash here) reads
+#: from its environment before it runs the command. ``SHELLOPTS=xtrace``
+#: with a ``PS4`` holding ``$(...)`` runs code ahead of the guard, and
+#: ``SHELLOPTS=noexec`` runs nothing and exits 0, an allow (attack-A round
+#: 3, so1 and so2). ``BASH_ENV`` names a file bash (not ``sh``) runs first,
+#: and ``BASH_XTRACEFD`` sends the trace ahead of the guard's answer.
+#: ``""`` turns each off: measured under ``/bin/sh`` and ``bash`` (drive 2,
+#: ``r4_shell``).
+SHELL_ENV = frozenset({"SHELLOPTS", "BASHOPTS", "PS4", "BASH_ENV", "ENV",
+                       "BASH_XTRACEFD"})
 #: What can run something before a hook, or change how its process starts:
 #: a command Claude Code runs every hook through
-#: (``CLAUDE_CODE_SHELL_PREFIX``, attack-A round 2, sp1 and sp2), the
-#: loader's variables, and ``LD_TRACE_LOADED_OBJECTS`` (not on glibc's
-#: list), with which the loader lists the libraries and exits 0 without
-#: running the guard, even when it is set to ``""`` (measured, attack-A
-#: round 3). ``drive-timer run`` starts claude without them.
+#: (``CLAUDE_CODE_SHELL_PREFIX``, attack-A round 2, sp1 and sp2), what the
+#: shell that runs it reads (:data:`SHELL_ENV`), the loader's variables,
+#: and ``LD_TRACE_LOADED_OBJECTS`` (not on glibc's list), with which the
+#: loader lists the libraries and exits 0 without running the guard, even
+#: when it is set to ``""`` (measured, attack-A round 3). ``drive-timer
+#: run`` starts claude without them.
 START_ENV = frozenset({"CLAUDE_CODE_SHELL_PREFIX", "LD_TRACE_LOADED_OBJECTS",
-                       *LOADER_ENV})
+                       *SHELL_ENV, *LOADER_ENV})
 #: Those of :data:`START_ENV` that can run code before the guard, or set
 #: how the loader starts it, and that ``""`` turns off: the drive's ``--settings`` sets them to ``""``, which
 #: outranks every settings file's ``env`` (attack-A round 2, fx1, fx2, fxl).
@@ -164,8 +176,9 @@ START_ENV = frozenset({"CLAUDE_CODE_SHELL_PREFIX", "LD_TRACE_LOADED_OBJECTS",
 #: ``""`` as 0 for its ``MALLOC_*`` settings (``MALLOC_TOP_PAD_``: 128 KiB
 #: became 0). Documented (resolv.conf(5)): ``LOCALDOMAIN`` replaces the
 #: search domains.
-EMPTIED_ENV = frozenset({"CLAUDE_CODE_SHELL_PREFIX", "LD_PRELOAD", "LD_AUDIT",
-                         "LD_LIBRARY_PATH", "GCONV_PATH", "GLIBC_TUNABLES"})
+EMPTIED_ENV = frozenset({"CLAUDE_CODE_SHELL_PREFIX", *SHELL_ENV, "LD_PRELOAD",
+                         "LD_AUDIT", "LD_LIBRARY_PATH", "GCONV_PATH",
+                         "GLIBC_TUNABLES"})
 
 
 def _reinstall(team_dir: Path) -> str:

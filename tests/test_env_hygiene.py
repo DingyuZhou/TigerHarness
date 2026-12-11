@@ -329,6 +329,8 @@ NOT_A_SETTING = {
         "CLAUDE_CODE_SAFE_MODE", "CLAUDE_CODE_SHELL_PREFIX",
         "CLAUDE_CODE_SIMPLE",
     ),
+    "the shell a hook runs in reads it: `drive-timer run` starts claude "
+    "without it": ("BASH_ENV", "BASH_XTRACEFD"),
     "glibc reads it: `drive-timer run` starts claude without it": (
         "GCONV_PATH", "GETCONF_DIR", "GLIBC_TUNABLES", "LD_AUDIT",
         "LD_BIND_NOT", "LD_BIND_NOW", "LD_DEBUG", "LD_DEBUG_OUTPUT",

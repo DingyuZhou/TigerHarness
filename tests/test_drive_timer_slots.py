@@ -156,11 +156,11 @@ def test_run_starts_claude_without_what_turns_hooks_off(
 ) -> None:
     """L1: CLAUDE_CODE_SAFE_MODE turns the guard on claude's command line
     off as well (measured on 2.1.341, attack-A round 2, case s0), and
-    CLAUDE_CODE_SHELL_PREFIX or LD_PRELOAD skip it (sp1, lp1): claude starts
-    without them, and the log says so."""
+    CLAUDE_CODE_SHELL_PREFIX, LD_PRELOAD or SHELLOPTS with PS4 skip it
+    (sp1, lp1, so1): claude starts without them, and the log says so."""
     gone = ("CLAUDE_CODE_SAFE_MODE", "CLAUDE_CODE_SIMPLE",
             "CLAUDE_CODE_SHELL_PREFIX", "LD_PRELOAD", "LD_TRACE_LOADED_OBJECTS",
-            "TZDIR")
+            "TZDIR", "SHELLOPTS", "PS4", "BASH_ENV")
     for name in (*gone, "PROBE_KEPT"):
         monkeypatch.setenv(name, "1")
     envs: list[dict] = []

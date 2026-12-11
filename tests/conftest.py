@@ -163,9 +163,9 @@ SESSION_ENV_VARS = (
 #: the code it runs on. ``CLAUDE_CODE_SAFE_MODE`` and ``CLAUDE_CODE_SIMPLE``
 #: turn every hook off, so ``drive-timer run`` starts claude without them
 #: and says so; ambient, every drive test would print that line. So it does
-#: for ``guard_check.START_ENV`` (``CLAUDE_CODE_SHELL_PREFIX`` and glibc's
-#: loader names), and a user manager here sets ``LD_LIBRARY_PATH`` and
-#: ``TZDIR``.
+#: for ``guard_check.START_ENV`` (``CLAUDE_CODE_SHELL_PREFIX``, the shell's
+#: and glibc's loader names), and a user manager here sets
+#: ``LD_LIBRARY_PATH`` and ``TZDIR``.
 DRIVE_ENV_VARS = (
     "TIGERHARNESS_DRIVE_UNIT",
     "ANTHROPIC_API_KEY",
@@ -267,11 +267,12 @@ SCRUBBED_NOT_IN_SOURCE = {
     # rung tests start from a known capath rather than the dev shell's. See
     # ``TLS_ENV_VARS`` for why neither TLS var makes a context trust nothing.
     "SSL_CERT_DIR": "read by OpenSSL beneath us, never named in src/",
-    # glibc's names in ``guard_check.START_ENV`` that the scan's shape does
-    # not match (no ``_``, or a trailing one): read by glibc beneath us.
-    **{name: "glibc reads it; guard_check.START_ENV names it"
+    # Names in ``guard_check.START_ENV`` that the scan's shape does not
+    # match (no ``_``, or a trailing one): read beneath us, by glibc or by
+    # the shell a hook runs in.
+    **{name: "glibc or the shell reads it; guard_check.START_ENV names it"
        for name in sorted(START_ENV)
-       if name.isalpha() or name.endswith("_")},
+       if "_" not in name or name.endswith("_")},
 }
 
 

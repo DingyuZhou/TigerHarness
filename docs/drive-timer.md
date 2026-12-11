@@ -760,12 +760,15 @@ So a broken settings file, or one that turns hooks off, no longer leaves a
 drive unguarded.
 
 The same `<json>` has an `env` that sets to `""` what can run code before
-a hook or set how the loader starts it: `CLAUDE_CODE_SHELL_PREFIX`, `LD_PRELOAD`, `LD_AUDIT`,
-`LD_LIBRARY_PATH`, `GCONV_PATH` and `GLIBC_TUNABLES`. A settings file's
-`env` reaches the process that starts every hook: a prefix command or a
-preloaded library put there skipped the guard, and with this `env` the
-same cases were denied (measured); the command line's `env` outranks every
-settings file's. The rest of glibc's list of variables its loader drops
+a hook or set how the loader starts it: `CLAUDE_CODE_SHELL_PREFIX`; what
+the shell that runs the hook command reads at its start (`SHELLOPTS`,
+`BASHOPTS`, `PS4`, `BASH_ENV`, `ENV`, `BASH_XTRACEFD`); and `LD_PRELOAD`,
+`LD_AUDIT`, `LD_LIBRARY_PATH`, `GCONV_PATH` and `GLIBC_TUNABLES`. A
+settings file's `env` reaches the process that starts every hook: a prefix
+command, a preloaded library, or `SHELLOPTS=xtrace` with a `PS4` holding
+`$(...)` put there skipped the guard, and with this `env` the same cases
+were denied or measured harmless (`""` turns each off, under `sh` and
+`bash`); the command line's `env` outranks every settings file's. The rest of glibc's list of variables its loader drops
 for setuid programs (`UNSECURE_ENVVARS`, 34 names, read from glibc 2.44's
 loader) is not in it, because for some of them `""` is not the same as
 unset in every process of the drive: `LD_SHOW_AUXV=""` prints ahead of
@@ -779,7 +782,7 @@ runs even when it is `""` (measured).
 its own (one of the two would be dropped). It starts `claude` without
 `CLAUDE_CODE_SAFE_MODE` and `CLAUDE_CODE_SIMPLE` (`CLAUDE_CODE_SAFE_MODE=1`
 turns the command line's guard off as well, measured), and without
-`CLAUDE_CODE_SHELL_PREFIX`, glibc's whole list and
+`CLAUDE_CODE_SHELL_PREFIX`, the shell's names above, glibc's whole list and
 `LD_TRACE_LOADED_OBJECTS`, saying so in the log, one line per name set. A
 user manager that sets `LD_LIBRARY_PATH` or `TZDIR` gets a line for each
 in every drive.
@@ -787,7 +790,8 @@ in every drive.
 **What no guard in the session survives.** A session that sets out to get
 past the guard can do it with a line in a settings file the drive reads:
 a loader variable the `env` above leaves out, such as
-`LD_TRACE_LOADED_OBJECTS`, or a hook of its own. Any hook runs outside the
+`LD_SHOW_AUXV`, which puts text ahead of the guard's answer so that its
+refusal no longer reads as one (measured), or a hook of its own. Any hook runs outside the
 guard, can run any command itself, and can rewrite a tool call
 after the guard has judged it (`updatedInput`, measured). Nothing a hook
 inside Claude Code does can stop that. The guard holds against honest
