@@ -690,6 +690,81 @@ def test_the_remote_is_never_a_tag(on_branch, tags_here) -> None:
     assert hl.git_violation("git push main work/x", Path("/r"))  # still read
 
 
+# (round 3, Codex's review) A tag made earlier on the same line is a tag to
+# a later push: the repo, asked first, has none of these yet.
+@pytest.mark.parametrize("command, denied", [
+    ("git tag a && git tag b && git push origin a b", True),
+    ("git tag -a a -m x && git tag -s b && git push origin a b", True),
+    ("git tag -f a HEAD~1; git tag -am x b; git push origin a b", True),
+    ("git tag --message x a; git tag -u key b; git push origin a b", True),
+    ("git tag a; bash -c 'git tag b'; git push origin a b", True),
+    ('git push origin a b "$(git tag a; git tag b)"', True),
+    ("git tag a && git push origin a work/x", False),
+    ("git tag -l a; git tag -d b; git tag --verify c; git push origin a b c", False),
+    ("git tag && git tag --list 'v*' && git push origin a b", False),
+    ("git push origin a b && git tag a && git tag b", False),
+])
+def test_tags_made_on_the_same_line(command: str, denied: bool, on_branch,
+                                    tags_here) -> None:
+    tags_here()
+    _check(command, denied, on_branch)
+
+
+# push.followTags is --follow-tags in a setting: on the command line, the
+# guard reads it (keys ignore case; a key alone is true). A config file
+# setting it is out of reach (the module docstring says so).
+@pytest.mark.parametrize("command, denied", [
+    ("git -c push.followTags=true push origin work/x", True),
+    ("git -c Push.FollowTags=YES push origin work/x", True),
+    ("git -c push.followtags push origin work/x", True),
+    ("git -c push.followTags=1 push origin work/x", True),
+    ("git -c user.name=x -c push.followTags=on push", True),
+    ("git --config-env=push.followTags=PFT push origin work/x", True),
+    ("git --config-env push.followTags=false push origin work/x", True),
+    ("git -c push.followTags=false push origin work/x", False),
+    ("git -c push.followTags=Off push origin work/x", False),
+    ("git -c push.followTags= push origin work/x", False),
+    ("git -c push.followTags.x=true push origin work/x", False),
+    ("git -c user.name=x push origin work/x", False),
+    ("git -c push.followTags=true tag v1", False),
+    ("git -c push.followTags=true log", False),
+])
+def test_follow_tags_setting(command: str, denied: bool, on_branch,
+                             tags_here) -> None:
+    tags_here()
+    _check(command, denied, on_branch)
+
+
+def test_follow_tags_setting_message(on_branch, tags_here) -> None:
+    on_branch("work/x")
+    tags_here()
+    assert hl.git_violation("git -c push.followTags=true push", Path("/r")) == (
+        "the setting 'push.followTags=true' turns on --follow-tags, which "
+        "pushes tags in bulk, and a pushed tag can start a release: push the "
+        "one tag by name")
+    assert hl.git_violation("git --config-env=push.followTags=V push",
+                            Path("/r")).startswith(
+        "the setting 'push.followTags' turns on")
+
+
+# Only a destination that is a tag makes a tag push. A full destination
+# says what it is; a short one, or none, follows the source (git's rule).
+@pytest.mark.parametrize("command, denied", [
+    ("git push origin 'refs/tags/v1^{}:refs/heads/one' "
+     "'refs/tags/v2^{}:refs/heads/two'", False),
+    ("git push origin v1:refs/heads/one v2:refs/heads/two", False),
+    ("git push origin tag v1:refs/heads/one tag v2:refs/heads/two", False),
+    ("git push origin refs/tags/v1:refs/tags/v1 tags/v2:refs/tags/v2", True),
+    ("git push origin work/x:refs/tags/a work/y:refs/tags/b", True),
+    ("git push origin refs/tags/v1:v1 refs/tags/v2:v2", True),
+    ("git push origin v1:one v2:two", True),
+])
+def test_a_tag_pushed_to_a_branch_is_a_branch_push(
+        command: str, denied: bool, on_branch, tags_here) -> None:
+    tags_here("v1", "v2")
+    _check(command, denied, on_branch)
+
+
 def test_tag_messages(on_branch, tags_here) -> None:
     on_branch("work/x")
     tags_here()

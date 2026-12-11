@@ -20,9 +20,10 @@ Decisions:
   force-pushes; pushes to ``main``/``master`` (named, as ``heads/main``
   or ``refs/heads/main``, through ``HEAD``/``@``, or a bare ``git push``
   while that branch is checked out); ``git push --all``/``--branches``/
-  ``--mirror``; blanket tag pushes (``--tags``, ``--follow-tags``, a
-  ``*`` refspec, more than one tag in one push: a pushed tag can start a
-  release, so a tag is pushed alone, by name); remote deletes
+  ``--mirror``; blanket tag pushes (``--tags``, ``--follow-tags`` or
+  ``git -c push.followTags=true``, a ``*`` refspec, more than one tag in
+  one push, a tag made earlier on the same line counted: a pushed tag
+  can start a release, so a tag is pushed alone, by name); remote deletes
   (``--delete``, ``--prune``, ``:branch``); a push that takes its branch
   from ``HEAD`` after the same command line switched branches; a blanket
   ``git add`` (``-A``, ``.``, ``:/``, ``*``, ...) and ``git commit -a``;
@@ -44,9 +45,10 @@ a written rule.
 
 The guard is a seat belt against mistakes, not a wall against a session
 set on getting past it: a git alias, a script file, ``eval``, another
-language's ``subprocess`` or ``git send-pack`` all go around it. The
-stops that hold against that are on the other side of the wire (branch
-rules on GitHub, an approval before a release publishes).
+language's ``subprocess``, ``git send-pack`` or git config the command
+line does not show (``push.followTags`` in a config file) all go around
+it. The stops that hold against that are on the other side of the wire
+(branch rules on GitHub, an approval before a release publishes).
 """
 from __future__ import annotations
 
@@ -428,6 +430,8 @@ _COMMIT_VALUE_OPTIONS = {
     "--pathspec-from-file",
 }
 _PUSH_VALUE_OPTIONS = {"--push-option", "--repo", "--receive-pack", "--exec"}
+_TAG_VALUE_OPTIONS = {"--message", "--file", "--local-user", "--trailer",
+                      "--cleanup"}
 _ADD_VALUE_OPTIONS = {"--chmod", "--pathspec-from-file"}
 _NO_VERIFY = "--no-verify skips the checks that guard every commit"
 _BLANKET_ADD = ("add files by name: a blanket add sweeps in other sessions' "
@@ -453,18 +457,56 @@ _PUSH_REFUSED = {
 }
 
 
-def _git_args(tokens: list[str], cwd: Path) -> tuple[list[str], Path] | None:
-    """``(arguments after git's global options, the repo dir)``, or None
-    if *tokens* is not a git invocation. Follows ``-C <dir>``; skips the
-    other global options and their values."""
+def _git_args(
+    tokens: list[str], cwd: Path,
+) -> tuple[list[str], Path, list[str]] | None:
+    """``(arguments after git's global options, the repo dir, its config
+    settings)``, or None if *tokens* is not a git invocation. Follows
+    ``-C <dir>``; keeps each ``-c`` setting as written, and a
+    ``--config-env`` one as its key alone (its value is in a variable this
+    guard does not read); skips the other global options and values."""
     if not tokens or os.path.basename(tokens[0]) != "git":
         return None
+    settings: list[str] = []
     i = 1
     while i < len(tokens) and tokens[i].startswith("-"):
+        option, _, value = tokens[i].partition("=")
+        if option == "--config-env" and value:
+            settings.append(value.partition("=")[0])
+        elif tokens[i] == "--config-env" and i + 1 < len(tokens):
+            settings.append(tokens[i + 1].partition("=")[0])
+        elif tokens[i] == "-c" and i + 1 < len(tokens):
+            settings.append(tokens[i + 1])
         if tokens[i] == "-C" and i + 1 < len(tokens):
             cwd = cwd / _expand(tokens[i + 1])
         i += 2 if tokens[i] in _GIT_VALUE_OPTIONS else 1
-    return tokens[i:], cwd
+    return tokens[i:], cwd, settings
+
+
+#: How git reads a boolean setting's "no" (``-c key=`` is false too).
+_GIT_FALSE = {"false", "no", "off", "0", ""}
+
+
+def _follow_tags_setting(settings: list[str]) -> str | None:
+    """The ``-c push.followTags`` setting among *settings* that turns it
+    on, or None. git's keys ignore case, and ``-c key`` alone means
+    true."""
+    for setting in settings:
+        key, eq, value = setting.partition("=")
+        if key.lower() == "push.followtags" and not (
+                eq and value.lower() in _GIT_FALSE):
+            return setting
+    return None
+
+
+def _new_tag(args: list[str]) -> str | None:
+    """The tag ``git tag <args>`` makes, or None when it lists, deletes
+    or verifies tags instead."""
+    flags, names = _options(args, "mFu", _TAG_VALUE_OPTIONS)
+    modes = {"-l", "--list", "-d", "--delete", "-v", "--verify"}
+    if not names or modes & set(flags):
+        return None
+    return names[0]
 
 
 def _options(
@@ -611,7 +653,7 @@ def _ref_name(side: str) -> tuple[bool, str]:
     return False, side
 
 
-def _push_violation(args: list[str], repo: Path, switched: bool) -> str | None:
+def _push_violation(args: list[str], repo: Path, state: dict) -> str | None:
     flags, specs = _options(args, "o", _PUSH_VALUE_OPTIONS)
     for flag in flags:
         reason = _refused_push_option(flag)
@@ -648,17 +690,19 @@ def _push_violation(args: list[str], repo: Path, switched: bool) -> str | None:
             return f"the Operator pushes {dst_name}, not an agent"
         if not n:
             continue
-        if src_tag or dst_tag:
+        if colon and dst.startswith("refs/"):  # a full name says what it is
+            tags += dst_tag
+        elif src_tag or dst_tag:
             tags += 1
         elif src_name == src and not src.startswith("refs/"):
             maybe_tags.append(src)  # a bare name: a branch or a tag
     if tags < 2 <= tags + len(maybe_tags):
-        known = local_tags(repo)
+        known = local_tags(repo) | state["new_tags"]
         tags += sum(name in known for name in maybe_tags)
     if tags > 1:
         return ("push one tag at a time, by name: a pushed tag can start a "
                 "release")
-    if from_head and switched:
+    if from_head and state["switched"]:
         return ("push in its own command after switching branches, or name "
                 "the branch explicitly")
     if from_head:
@@ -668,14 +712,23 @@ def _push_violation(args: list[str], repo: Path, switched: bool) -> str | None:
     return None
 
 
-def _git_violation(sub: str, rest: list[str], repo: Path,
+def _git_violation(sub: str, rest: list[str], repo: Path, settings: list[str],
                    state: dict) -> str | None:
     if sub == "switch" or (sub == "checkout" and "--" not in rest):
         state["switched"] = True
+    elif sub == "tag":
+        tag = _new_tag(rest)
+        if tag:
+            state["new_tags"].add(tag)
     elif sub == "commit":
         return _commit_violation(rest)
     elif sub == "push":
-        return _push_violation(rest, repo, state["switched"])
+        setting = _follow_tags_setting(settings)
+        if setting:
+            return (f"the setting '{setting}' turns on --follow-tags, which "
+                    f"pushes tags in bulk, and a pushed tag can start a "
+                    f"release: push the one tag by name")
+        return _push_violation(rest, repo, state)
     elif sub in ("merge", "rebase", "am"):
         if _abbrev(_options(rest)[0], "--no-verify", "--no-v"):
             return _NO_VERIFY
@@ -687,13 +740,15 @@ def _git_violation(sub: str, rest: list[str], repo: Path,
 def git_violation(command: str, cwd: Path | None = None) -> str | None:
     """Why *command* breaks a hard limit, or None. *cwd* is where it runs;
     a ``cd <dir>`` segment moves it for the segments after it."""
-    return _violation(command, cwd or Path.cwd(), {"switched": False})
+    return _violation(command, cwd or Path.cwd(),
+                      {"switched": False, "new_tags": set()})
 
 
 def _violation(command: str, cwd: Path, state: dict) -> str | None:
     """:func:`git_violation`, with *state* shared by every part of one
     command line (``bash -c`` strings and substitutions included): a
-    branch switch anywhere in it changes what a later push sends."""
+    branch switch anywhere in it changes what a later push sends, and a
+    tag made in it is a tag to a later push."""
     for tokens, subs in _segments(command):
         for sub in subs:
             reason = _violation(sub, cwd, state)
@@ -716,8 +771,8 @@ def _violation(command: str, cwd: Path, state: dict) -> str | None:
             continue
         parsed = _git_args(words, cwd)
         if parsed and parsed[0]:
-            (sub, *rest), repo = parsed
-            reason = _git_violation(sub, rest, repo, state)
+            (sub, *rest), repo, settings = parsed
+            reason = _git_violation(sub, rest, repo, settings, state)
             if reason:
                 return reason
     return None

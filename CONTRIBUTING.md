@@ -279,8 +279,11 @@ that copy):
   tag, its `^{}` line) and check every `with:` key against that commit's
   `action.yml`.
 
-The team's hard-limits guard refuses `git push --tags` and
-`--follow-tags`: push the one tag by name.
+The team's hard-limits guard refuses `git push --tags`, `--follow-tags`
+and `git -c push.followTags=true push`, and counts a tag made earlier on
+the same command line: push the one tag by name. A `push.followTags`
+set in a git config file is out of its reach: keep it unset where agents
+work.
 
 ### One-time setup (per project)
 
@@ -316,6 +319,9 @@ order:
    - Leave **Prevent self-review** off: this machine pushes with your
      key, so GitHub counts you as the one who started every run, and with
      it on nobody could approve.
+   - So never give an agent's machine a GitHub token that can approve
+     deployments: with self-review allowed, a session holding one could
+     approve its own release through GitHub's API.
    - Under **Deployment branches and tags**, choose **Selected branches
      and tags** and add a tag rule, `v*`.
    - Save.
