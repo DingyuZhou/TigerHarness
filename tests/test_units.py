@@ -181,6 +181,8 @@ def test_a_unit_works_where_its_file_says(team: Path, unit_dir: Path,
         "sh-cd-name": ["ExecStart=/bin/sh -c 'cd {home}/teams; x Shohoku'"],
         "sh-quote": ["ExecStart=/bin/sh -c 'cd \"$HOME\"/teams/Shohoku; x'"],
         "sh-escape": ["ExecStart=/bin/sh -c \"cd \\\"%h\\\"/teams/Shohoku\""],
+        "sh-newline": [r"ExecStart=/bin/sh -c 'set -e\n{team}/x'"],
+        "sh-newline-2": [r"ExecStart=/bin/sh -c 'cd {team}\n./x'"],
         "sh-tilde": ["ExecStart=/bin/sh -c '~/other/x ~/teams/Shohoku'"],
         "sh-var": ["ExecStart=/bin/sh -c '$$HOME/teams/Shohoku/y'"],
         "sh-none": ["ExecStart=/bin/sh", "Environment=X={team}"],
@@ -738,11 +740,13 @@ def test_dismiss_never_follows_a_linked_drop_in_folder(
 def test_dismiss_leaves_an_alias_to_systemd(
         team: Path, unit_dir: Path, tmp_path: Path, monkeypatch) -> None:
     """Disabling a unit removes its aliases; one disabled after that is an
-    error. A link to what stays, or to a file that is no unit, is no
-    alias."""
+    error. Nor is a unit that a drop-in moved away stopped by its alias. A
+    link to a file elsewhere, or to one that is no unit, is no alias."""
     _unit(unit_dir, "real.service", f"WorkingDirectory={team}")
     _unit(unit_dir, "claude-rc-x.service", f"WorkingDirectory={team}")
     _unit(unit_dir, "odd.service.v2", f"WorkingDirectory={team}")
+    _unit(unit_dir, "moved.service", f"WorkingDirectory={team}")
+    _unit(unit_dir, "moved.service.d/x.conf", "WorkingDirectory=/mnt")
     kept = _unit(team, "units/kept.service", "ExecStart=/x")
     far = _unit(tmp_path / "far", "far.service", f"WorkingDirectory={team}")
     for name, target in (("a.service", "real.service"),
@@ -750,6 +754,7 @@ def test_dismiss_leaves_an_alias_to_systemd(
                          ("z.service", unit_dir / "real.service"),
                          ("kept.service", kept), ("k.service", "kept.service"),
                          ("odd.service", "odd.service.v2"),
+                         ("m.service", "moved.service"),
                          ("near.service", far)):
         (unit_dir / name).symlink_to(target)
     linked = tmp_path / "linked"

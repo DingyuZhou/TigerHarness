@@ -166,6 +166,7 @@ class _Folder:
     def named_by(self, text: str, start: Path) -> bool:
         """Whether *text*, such as a command run in *start*, names the
         folder at all."""
+        text = re.sub(r"\\[abfnrtv]", " ", text)  # an escaped white space
         text = dismiss._expand(re.sub(r"[\"'\\]", "", text))
         if self._mention.search(text):
             return True
