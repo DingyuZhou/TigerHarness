@@ -1685,16 +1685,16 @@ def _report_failure(
     logs = f"Logs: `journalctl --user -u {unit.removesuffix('.service')} -n 50`"
     if kind == "exit-code" and not code:
         key, why = _gate_failure(team_dir, unit, probe)
-        text = (f"Drive timer for team {team_dir.name}: the gate of {unit} "
-                f"failed, so no drive ran. {why}\n{logs}")
+        text = (f"{team_dir.name}: no work was started, because the check "
+                f"for work failed. {why}\n{logs}")
     elif is_check:
         # The check itself failed, after its gate passed: its own key, so
         # it never hides a drive's failure for a day, or the other way.
         key = f"dispatch:{kind}:{exit_status}"
-        text = (f"Drive timer for team {team_dir.name}: the check "
-                f"({unit}) did not end cleanly (result {kind}"
-                f"{', exit ' + exit_status if exit_status else ''}), so some "
-                f"drives it picked may not have started.{slots}\n{logs}")
+        text = (f"{team_dir.name}: some work may not have started, because "
+                f"the check for work did not end cleanly (result {kind}"
+                f"{', exit ' + exit_status if exit_status else ''})."
+                f"{slots}\n{logs}")
     else:
         # Why no later drive may start either, as far as can be told. Only
         # a hint, so no `claude auth status` run after every failed drive.

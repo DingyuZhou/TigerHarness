@@ -102,7 +102,8 @@ Remote Control server per team, Slack notify, and a notebook per persona
   session through `autoMemoryDirectory`.
 - **Slack is send-only.** `tigerharness notify text|file`, also callable as
   `python -m tigerharness.slack_bridge.notify` for outside services. A team
-  that sets a log channel also gets the drive timer's status feed there.
+  that sets a log channel gets its routine news (`--log`) and the drive
+  timer's status feed there.
 - **Hard limits.** `init` installs `.claude/hooks/hard-limits.py` and
   registers it in `.claude/settings.json`; it denies force-pushes, pushes
   to `main`, blanket adds, `--amend`, `--no-verify` and `sudo` in every

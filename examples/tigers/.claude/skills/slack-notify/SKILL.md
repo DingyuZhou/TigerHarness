@@ -1,6 +1,6 @@
 ---
 name: slack-notify
-description: Send a Slack message (text or file) from an agent on any vendor (Claude Code, Codex, ...). Use when the agent needs to proactively message a user during a run -- questions, completion notices, blockers, file uploads.
+description: Send a Slack message (text or file) to the Operator, or to the team's log channel, from an agent on any vendor (Claude Code, Codex, ...). Use when the agent needs to proactively message a user during a run -- questions, completion notices, blockers, file uploads -- and to decide whether news is worth a DM.
 ---
 
 # slack-notify
@@ -10,13 +10,38 @@ Procedural skill for any agent (Claude Code, Codex, ...) to message a user via
 the unit's PATH, where `tigerharness` resolves but a bare `python` may not
 have the package.
 
-## When to use this skill
+## A DM, or the log channel?
 
-- Proactive DM during a detached agent run (question, milestone, blocker).
-- Post a chart, CSV, or screenshot the agent just generated.
-- Post a follow-up inside an existing Slack thread (route via `--thread`).
+A DM interrupts the Operator. Send one only when:
 
-## Send a text DM
+- you need them: a decision, a question, a block, something broken;
+- something they asked for is finished, all of it, with no review or
+  approval left to wait for: one message for the whole ask, not one for
+  each task or step of it;
+- what they can do or see has changed;
+- it is about security, a risk or the big picture (a milestone, say).
+
+Anything else is routine, such as a task done, a branch merged or a check
+passed. It goes to the team's log channel:
+
+```bash
+tigerharness notify text "Docs cleanup: done, waiting for approval." --log
+```
+
+`--log` is always safe to add: a team that has no log channel
+(`SLACK_NOTIFY_CHANNEL` in `configs/.env`) gets a DM. When you can't decide,
+use `--log`, unless something is broken or you need an answer.
+
+## Write a DM for a phone
+
+Say what it means for them first, then what you need, in a few plain words.
+Leave out task ids, commit hashes, branch names, file paths and test counts,
+except in a command they need to run.
+
+- Not: "20261210-cli-papercuts: done. `work/cli-papercuts` at `e4db66b`, 3622
+  tests pass, two lows fixed."
+- But: "You now get a message when a task gives up. Before, it just
+  stopped and nobody told you."
 
 ```bash
 tigerharness notify text "Your message here"
@@ -26,30 +51,23 @@ tigerharness notify text "<message>" \
     --thread 1778702517.507109
 ```
 
-## Journal-task notifies: `--task`
-
-About a journal task, name the task in the message and add `--task
-<journal-task-id>`. The message goes to the Operator's DM, or into the
-task's Slack thread when the task has one (one made from a Slack message
-before tigerharness 0.7). Without a thread, `--task` logs a warning, which
-you can ignore. An explicit `--thread` / `--channel` overrides it.
-
 ## Upload a file
 
 ```bash
 tigerharness notify file --file /tmp/chart.png \
     --comment "Chart caption"
-
-# Into a specific thread:
-tigerharness notify file --file /tmp/chart.png \
-    --thread 1778702517.507109 --comment "as requested"
 ```
 
-`file` accepts the same `--task` / `--channel` routing as `text`.
+`file` takes the same `--log` / `--thread` / `--channel <id>` as `text`.
+
+`--task <journal-task-id>` is only for a task made from a Slack message
+before tigerharness 0.7: it posts into that message's thread. Any other task
+has none, and gets a plain DM and a warning you can ignore.
 
 ## Environment variables
 
 - `SLACK_BOT_TOKEN` -- required
 - `SLACK_CEO_USER_ID` or `SLACK_ALLOWED_USER_IDS` -- target user
   (the legacy spelling `ALLOWED_SLACK_USER_IDS` also works)
+- `SLACK_NOTIFY_CHANNEL` -- the log channel's id (optional)
 - `TIGERHARNESS_SLACK_ENV` -- path to .env file (optional)

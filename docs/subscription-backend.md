@@ -299,8 +299,9 @@ covers:
 - **Questions for the Operator**: decide by default (`autonomy:
   judgement`), park the rest with `release --state needs_input`, never
   wait in the session.
-- **Notify**: an unattended drive tells the Operator through the
-  `slack-notify` skill when a task is done, blocked, paused or needs input.
+- **Notify**: an unattended drive says how it ended through the
+  `slack-notify` skill: in a DM when the task needs the Operator or they
+  would want to hear of it, else in the team's log channel.
   Slack is send-only, so answers come back through `needs_input/` and
   `journal answer`.
 - **Billing**: inside the drive timer, `claim` refuses (exit 2) when the

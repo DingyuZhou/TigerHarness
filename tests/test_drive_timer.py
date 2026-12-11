@@ -1828,7 +1828,8 @@ def test_report_gate_binary(tmp_path: Path, env: dict[str, str]) -> None:
     res = dt.report(team, env=env, now=1.0, notifier=lambda: slack,
                     probe=probe)
     assert res.ok and "(gate:binary)" in res.messages[0]
-    assert f"the gate of {SERVICE} failed, so no drive ran" in slack.sent[0]
+    assert slack.sent[0].startswith(
+        "Shohoku: no work was started, because the check for work failed. ")
     assert "broken or too old" in slack.sent[0]
     assert "`tigerharness journal due --help` failed (exit 1): " \
         "ImportError: no module x" in slack.sent[0]

@@ -77,6 +77,8 @@ log = logging.getLogger("tigerharness.init")
 # are ``<date> (<commit>): <subject>`` of the ship that produced the hash.
 _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
     "drive-journal": {
+        # 2026-12-10 (fe98366): before the log channel (`notify --log`); every outcome was a DM
+        "b9e35f40a15bc8259b093a04f318a68dd9a130b87011b9b1170cdcc0c547b8fe",
         # 2026-12-10 (d401fcc): before it said what a task out of tries is
         "dba8fac7da1f9c14ede42202562ca3790202bd5e91b694632350d2d8bcf3018d",
         # 2026-12-10 (d7bc810): before it said to run helpers in the foreground
@@ -229,6 +231,8 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "f9667640cda40128909f86f25f2d4d78b51c5986545c38bf337b25e1cc443d1d",
     },
     "slack-notify": {
+        # 2026-12-10 (fe98366): before the log channel (`notify --log`); every outcome was a DM
+        "26e887d79c18f5c5a2dfc2bdae752e2435372a2656d080886a895b48dcb084f8",
         # 2026-12-10 (9cec6bd): before --task was said to be always safe to add
         "b7103d9602f63780d30c87fb90ea7646139a7ba2c0e9c186b766edd3c2f13387",
         # 2026-12-10 (a8604eb): before the docs audit corrected its wording.
@@ -250,6 +254,8 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "cca9e089f6f7609654a4bc63cba75763b8ee49c03021c7edfd84f96ddb834795",
     },
     "tigerharness-basics": {
+        # 2026-12-10 (fe98366): before the log channel (`notify --log`); every outcome was a DM
+        "9a513676a63e1b61f243be4ea9a339a0e453eb5857a8313697c1a17468b6d71d",
         # 2026-12-10 (cb1f460): the usage line's default was 85
         "bde90a7d2d3d4c4b5254681d419dc491793b1b7eb0ada1f9e991307236418ded",
         # 2026-12-10 (2c10354): before `tigerharness units`
@@ -460,10 +466,10 @@ _RETIRED_SKILLS: dict[str, set[str]] = {
 # _PRIOR_SKILL_HASHES (so existing teams auto-refresh) and (ii) update the
 # entry here to the new hash.
 _CURRENT_SKILL_HASHES: dict[str, str] = {
-    "drive-journal": "b9e35f40a15bc8259b093a04f318a68dd9a130b87011b9b1170cdcc0c547b8fe",
+    "drive-journal": "9db7bfeac1c43a3e879662f8c62bf7eaa15c2be47a75a151df036425fb3fa93a",
     "journal-new": "27fe1226178a31fdc391fa10d83b6bfe984da102df80ab81dfff3ff477f4bd27",
-    "slack-notify": "26e887d79c18f5c5a2dfc2bdae752e2435372a2656d080886a895b48dcb084f8",
-    "tigerharness-basics": "9a513676a63e1b61f243be4ea9a339a0e453eb5857a8313697c1a17468b6d71d",
+    "slack-notify": "a3342f5bfefc14789a596861359f6750429d87317f0484aacf816e67cbbe652d",
+    "tigerharness-basics": "8dfbfd7c1393646d9dbdc06a46e8acfcf043803eadeac1b35bb06318fb2807d4",
 }
 
 
@@ -628,9 +634,10 @@ SLACK_BOT_TOKEN=xoxb-your-bot-token
 # Required: the Slack user ID notify DMs (comma-separated; the first wins)
 SLACK_ALLOWED_USER_IDS=U0123ABCDEF
 
-# Optional: a channel where the drive timer posts what its drives are doing
-# (each start, an update every 10 minutes, each ending). Invite the app's
-# bot to the channel first. Without it, there are no such posts.
+# Optional: the team's log channel. The drive timer posts there what its
+# drives are doing (each start, an update every 10 minutes, each ending),
+# and the team its routine news, which is a DM without it. Invite the
+# app's bot to the channel first.
 # SLACK_NOTIFY_CHANNEL=C0123ABCDEF
 """
 
@@ -1564,12 +1571,15 @@ STOP_CHECK_HOOK_ENTRY: dict = {
 # _CURRENT_STOP_CHECK_HASH** -- tests/test_stop_check.py fails until you
 # do. Comments are ``<date> (<commit>): <subject>``.
 _PRIOR_STOP_CHECK_HASHES: set[str] = {
+    # 2026-12-10 (fe98366): before the log channel (`notify --log`); said to
+    # tell the Operator of a pause as of a task done.
+    "f8eb87870c144e58237353899dfd3e04168de0f437863aeede243d8d65664f5e",
     # 2026-12-10 (a4da655): before the usage guard (a drive pauses when the
     # Claude plan is nearly used up).
     "02b47902801e0e5c3e01b396615c0a570becfb5ac20c395ec74fca7acd572ceb",
 }
 #: sha256 of the current ``stop_check.py``.
-_CURRENT_STOP_CHECK_HASH = "f8eb87870c144e58237353899dfd3e04168de0f437863aeede243d8d65664f5e"
+_CURRENT_STOP_CHECK_HASH = "4505762e99ed48fe43e24facc5f32723424c7d1cf7c52f61c829013de4cef313"
 
 
 def install_stop_check_hook(team_dir: Path) -> str:

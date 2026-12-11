@@ -235,12 +235,13 @@ For the timer to run without you logged in, run
    the check looked, it starts nothing and exits 75, which the unit counts
    as success: a quiet skip too. The session claims its task and works it
    until it is done, blocked or needs input, then stops: one task per
-   drive. The skill notifies the Operator itself, through `tigerharness
+   drive. The session itself says how the drive ended, through `tigerharness
    notify` (the unit's PATH has `tigerharness`; a bare `python` there may
-   not have the package). If the drive dies without releasing the task (a
-   crash, or the four-hour cap), the `claude` process it ran in is gone, so
-   the next check sees the task as crashed and starts a drive to resume
-   it. A task that has been claimed `max_sessions` times (default 5)
+   not have the package): in a DM when the Operator needs to act or would
+   want to know, else in the [log channel](notify.md#send). If the drive
+   dies without releasing the task (a crash, or the four-hour cap), the
+   `claude` process it ran in is gone, so the next check sees the task as
+   crashed and starts a drive to resume it. A task that has been claimed `max_sessions` times (default 5)
    without finishing is out of tries and gets no more drives: the
    Operator is told (step 5), and `journal sweep` lists it as "at the
    claim cap" until a person decides. `tigerharness journal release
@@ -640,16 +641,19 @@ a session hangs. Each drive gets one thread:
 | The plan's usage [cannot be read](#the-usage-line) for half an hour, or can again | One line in the channel for each: that drives do not pause at the line and why, or that they do again |
 | The board goes empty | One line in the channel: no task is left that a drive could start, and none runs. It counts what is left for a person (blocked, paused, waiting for an answer) |
 
-An empty, idle board posts nothing. The Operator's DMs (each task's
-outcome, each failed drive, each task out of tries) are not part of the
-feed and do not change.
+An empty, idle board posts nothing. Sessions post a line of their own here
+with `notify --log` ([notify.md](notify.md#send)): a task's outcome, when it
+is routine. The Operator's DMs (a task that needs them or that they would
+want to hear of, each failed drive, each task out of tries) are not part of
+the feed.
 
 **Turn it on:** set `SLACK_NOTIFY_CHANNEL` in the team's `configs/.env` to
 the channel's id, and invite the bot to the channel
 ([notify.md](notify.md#configure)). The next drive posts there; no unit
 changes. Delete or comment out the line to turn it off. A team without the
 line gets no feed at all, in the DM or anywhere, but for the lines about a
-pause or a plan that cannot be read, which then come as a DM.
+pause or a plan that cannot be read, which then come as a DM, as `notify
+--log` does.
 `drive-timer status` says whether it is on.
 
 **How it works.** `drive-timer run`, which waits for `claude`, posts the

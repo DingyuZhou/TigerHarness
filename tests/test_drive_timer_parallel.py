@@ -463,7 +463,9 @@ def test_a_failed_check_has_its_own_key(team: Path) -> None:
     res = dt.report(team, env=_failed(), now=1000.0, notifier=notes)
     assert res.ok and res.messages == [
         "check failed (dispatch:exit-code:1); the Operator was told"]
-    assert "the check (claude-drive-shohoku.service) did not end cleanly" in notes.sent[0]
+    assert notes.sent[0].startswith(
+        "Shohoku: some work may not have started, because the check for work "
+        "did not end cleanly (result exit-code, exit 1).\nLogs: ")
     # A drive failing the same way the same day is still reported.
     drive = _failed(TIGERHARNESS_DRIVE_UNIT="claude-drive-shohoku@t1.service")
     res = dt.report(team, env=drive, now=1001.0, notifier=notes)
