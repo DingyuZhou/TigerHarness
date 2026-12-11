@@ -269,13 +269,14 @@ class World:
         return any(s.alive and self.identity(name) == held
                    for name, s in self.cast.items())
 
-    def busy(self, t: Task) -> bool:
-        """Whether a session is on *t*, as far as a drive can tell: it runs,
-        or is in a pid namespace of this boot that a drive cannot look in."""
-        held = t.status.owner
+    def busy(self, status: Status, ns: str = PIDNS) -> bool:
+        """Whether a session is on the task *status*, as far as can be told
+        from the pid namespace *ns*: it runs, or is in another one of this
+        boot, where nobody in *ns* can look."""
+        held = status.owner
         return held is not None and (
             self.lives(held)
-            or held.pidns != PIDNS and held.boot_id == self.proc.boot_id)
+            or held.pidns != ns and held.boot_id == self.proc.boot_id)
 
     def drives(self) -> set[str]:
         """The tasks whose drive runs, claimed yet or not."""
@@ -554,15 +555,16 @@ class World:
             raise Broken("counts", f"{name} was claimed {self.claims[name]} "
                                    f"times; its sessions are {new.sessions}")
         cap, at_cap = old.max_sessions, old.sessions >= old.max_sessions
+        put_back = verb == "release" and new.state is State.IN_PROGRESS
         if code == 0:
-            if at_cap and (
-                    verb in ("resume", "answer")
-                    or verb == "release" and new.state is State.IN_PROGRESS
-                    and old.state is State.BLOCKED):
+            # A person gives a task nobody works on one more; a drive that
+            # the usage pause cut short gets back what it used.
+            if at_cap and (verb in ("resume", "answer") or put_back
+                           and not self.cast[who].unit
+                           and not self.busy(old, self.cast[who].ns)):
                 cap = old.sessions + 1
-            elif (verb == "release" and new.state is State.IN_PROGRESS
-                    and self.cast[who].unit and old.owner == self.identity(who)
-                    and self.lately):
+            elif (put_back and self.cast[who].unit
+                    and old.owner == self.identity(who) and self.lately):
                 cap += 1
         if new.max_sessions != cap:
             raise Broken("counts", f"{verb} made the cap of {name} "
@@ -621,7 +623,7 @@ class World:
                                       f"no question")
         if result.malformed:
             raise Broken("place", f"malformed: {result.malformed}")
-        busy = sorted(self.ids[n] for n, t in now.items() if self.busy(t))
+        busy = sorted(self.ids[n] for n, t in now.items() if self.busy(t.status))
         if sorted(s.id for s in result.in_progress_busy) != busy:
             raise Broken("holder", f"the sweep calls busy "
                                    f"{[s.id for s in result.in_progress_busy]}; "
@@ -689,7 +691,7 @@ class World:
                     checked: due.DueCheck) -> None:
         resumable = [s.id for s in result.resumable()]
         pending = [s.id for s in result.pending]
-        busy = {self.ids[name] for name, t in now.items() if self.busy(t)}
+        busy = {self.ids[name] for name, t in now.items() if self.busy(t.status)}
         room = len(busy) < self.parallel
         offered = resumable or (room and pending) or []
         if checked.actionable != offered:
@@ -777,7 +779,7 @@ class World:
         s = t.status
         return (t.folder, s.state, bool(s.sessions),
                 s.sessions >= s.max_sessions, bool(s.stop_asked),
-                s.owner and (self.lives(s.owner), self.busy(t)),
+                s.owner and (self.lives(s.owner), self.busy(s)),
                 frozenset(deps.dep_state(self.paths, dep) for dep in s.after),
                 frozenset(other.status.state for other in now.values()
                           if other is not t))
