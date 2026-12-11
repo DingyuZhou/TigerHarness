@@ -1665,15 +1665,16 @@ def _report_failure(
     is_check = (unit == service_name(team_dir)
                 and dispatches(rc.default_unit_dir() / unit))
     task = drive_task(team_dir, unit)
-    title, ending = drive_feed.drive_end(team_dir, task, env, now)
     if kind in QUIET_RESULTS:
-        result.messages.append(
-            "no drive: `journal due` says why, above"
-            if kind == "exec-condition"
-            else "no drive: another drive took the last drive slot"
-            if exit_status == str(NO_SLOT_EXIT)
-            else f"drive ended: {ending[0].lower()}{ending[1:]}" if title
-            else f"{'check' if is_check else 'drive'} ended: success")
+        if kind == "exec-condition":
+            said = "no drive: `journal due` says why, above"
+        elif exit_status == str(NO_SLOT_EXIT):
+            said = "no drive: another drive took the last drive slot"
+        else:
+            title, ending = drive_feed.drive_end(team_dir, task, env, now)
+            said = (f"drive ended: {ending[0].lower()}{ending[1:]}" if title
+                    else f"{'check' if is_check else 'drive'} ended: success")
+        result.messages.append(said)
         return result
     if _was_stopped(team_dir, env):
         result.messages.append("drive ended: stopped")
@@ -1694,23 +1695,24 @@ def _report_failure(
                 f"{', exit ' + exit_status if exit_status else ''}), so some "
                 f"drives it picked may not have started.{slots}\n{logs}")
     else:
-        # By task, so that one task's failure never hides another's.
-        key = f"{kind}:{exit_status}"
-        text = f"{team_dir.name}: a drive failed"
-        if task:
-            key += f":{task}"
-            text += ": " + drive_feed._safe(title or task, drive_feed.TITLE_MAX)
-        text += f"\n{ending}{slots}"
+        # Why no later drive may start either, as far as can be told. Only
+        # a hint, so no `claude auth status` run after every failed drive.
+        stuck = slots
         if exit_status in (str(NOT_FOUND_EXIT), str(NOT_RUNNABLE_EXIT)):
-            text += " `claude` could not be started."
-        if kind == "exit-code" and exit_status == str(STOPPED_EXIT):
-            text += (" The stop signal came from neither `journal stop` nor "
-                     "`systemctl stop`.")
-        # Only a hint here, so no `claude auth status` run after every
-        # failed drive.
+            stuck += (" `claude` could not be started, so no drive can run "
+                      "until that is fixed.")
         billing = billing_check(team_dir, auth=False)
         if billing:
-            text += " " + billing.describe()
+            stuck += f" {billing.describe()} No drive starts until that is fixed."
+        title, ending = drive_feed.drive_end(team_dir, task, env, now,
+                                             later=not stuck)
+        # By task, so that one task's failure never hides another's.
+        key = f"{kind}:{exit_status}" + (f":{task}" if task else "")
+        text = (f"{team_dir.name}: a drive failed"
+                + (f": {title or task}" if task else "") + f"\n{ending}")
+        if kind == "exit-code" and exit_status == str(STOPPED_EXIT):
+            text += " Something sent it a stop signal."
+        text += stuck
         text += f"\n{logs}"
     from .journal.lock import report_lock
     from .journal.paths import JournalPathError, JournalPaths

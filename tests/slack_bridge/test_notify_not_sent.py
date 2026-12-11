@@ -8,6 +8,7 @@ from __future__ import annotations
 import http.client
 import json
 import socket
+import ssl
 import threading
 from unittest.mock import patch
 
@@ -35,6 +36,7 @@ def journal(tmp_path, monkeypatch):
 def slack(monkeypatch):
     """Serve one connection: ``slack(bytes)`` answers the request with
     those bytes and hangs up; ``slack(None)`` never answers."""
+    monkeypatch.setenv("no_proxy", "*")  # nor through the machine's proxy
     sockets: list[socket.socket] = []
     done = threading.Event()
 
@@ -144,6 +146,19 @@ def test_an_upload_that_is_cut_off(journal, error: Exception) -> None:
         assert notify._put_bytes("https://upload.url", b"data") is False
     count, said = _counted(journal)
     assert count == 1 and said.startswith("upload-URL POST: ")
+
+
+def test_an_upload_to_no_url(journal) -> None:
+    assert notify._put_bytes("not-a-url", b"data") is False
+    assert _counted(journal)[0] == 1
+
+
+def test_a_tls_error_keeps_its_own_words(journal) -> None:
+    """It is a ValueError as well, and what it says helps."""
+    error = ssl.SSLCertVerificationError(1, "certificate verify failed")
+    assert isinstance(error, ValueError)
+    notify._not_sent("POST x", error)
+    assert "certificate verify failed" in _counted(journal)[1]
 
 
 def test_a_file_whose_upload_cannot_start(journal, slack, tmp_path) -> None:

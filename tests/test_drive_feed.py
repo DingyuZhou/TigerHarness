@@ -204,6 +204,29 @@ def test_the_log_channel_comes_from_the_teams_env_file(
     assert notify.SlackNotifier.for_log_channel(team)._creds.target_user_id == "C2"
 
 
+def test_no_secret_of_the_teams_reaches_the_log(
+    team: Path, paths: JournalPaths, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An error from reading a ``.env`` that is not UTF-8 holds the file."""
+    from tests.journal.test_cli import _seed
+
+    _seed(paths, "t1", state=State.IN_PROGRESS, session_ref=None, sessions=3,
+          max_sessions=3)  # out of tries, which a check tells in a DM
+    (team / "configs" / ".env").write_bytes(
+        b"SLACK_BOT_TOKEN=xoxb-secret\nX=\xe9\n")
+    monkeypatch.chdir(team)
+    assert df.open_feed(team, TASK, CLEAN) is None
+    df.unit_ended(team, TASK, CLEAN, 1600.0)
+    df.unit_ended(team, None, CHECK, 1600.0)
+    assert [m.split(": UnicodeDecodeError: 'utf-8' codec")[0]
+            for m in caplog.messages] == [
+        f"drive feed: off for {TASK}", f"drive feed: after {TASK}",
+        "drive feed: looking for tasks out of tries",
+        "drive feed: after the check"]
+    assert "secret" not in caplog.text
+
+
 def test_status_text(team: Path) -> None:
     assert df.status_text(team).startswith("off: configs/.env sets no SLACK_NOTIFY_CHANNEL")
     env = team / "configs" / ".env"
@@ -328,8 +351,7 @@ def test_slack_down_to_the_end_still_tells_how_it_ended(
     slack.down = False
     df.unit_ended(team, TASK, CLEAN, 1000.0)
     assert slack.posts == [(f"Shohoku drive ended: Task {TASK}\n"
-                            f"Not started after less than a minute. A later "
-                            f"check tries it again.", None)]
+                            f"Not started after less than a minute.", None)]
 
 
 def test_a_title_cannot_mention_anyone(team: Path, paths: JournalPaths,
@@ -545,8 +567,7 @@ def _ended(team: Path, paths: JournalPaths, slack: Slack, env: dict,
     (State.NEEDS_INPUT, "needs_input", "", "Waiting for an answer after 10 min."),
     (State.IN_PROGRESS, "active", "",
      "Not finished after 10 min. A later drive resumes it."),
-    (State.PENDING, "active", "",
-     "Not started after 10 min. A later check tries it again."),
+    (State.PENDING, "active", "", "Not started after 10 min."),
     (State.PAUSED, "active", "", "Paused after 10 min. To resume it: "
      f"`tigerharness journal resume {TASK}`."),
 ])
@@ -638,11 +659,13 @@ def test_a_task_out_of_tries_is_not_resumed(
 
 
 @pytest.mark.parametrize("field, value, after", [
+    ("sessions", 1, " A later check tries it again."),
     ("sessions", 5, ""),  # no check picks it
+    ("after", ["other"], ""),
     ("stop_asked", "2026-12-09T08:00:00Z",
      " The Operator asked to stop it, so no drive goes on with it."),
 ])
-def test_a_task_no_check_tries_again(
+def test_whether_a_task_its_drive_never_claimed_is_tried_again(
     team: Path, paths: JournalPaths, slack: Slack, field: str, value: object,
     after: str,
 ) -> None:
@@ -650,7 +673,8 @@ def test_a_task_no_check_tries_again(
     setattr(status, field, value)
     status.max_sessions = 5
     paths.status_json(TASK).write_text(status.to_json())
-    assert _ended(team, paths, slack, {})[0] == "Not started after 10 min." + after
+    assert _ended(team, paths, slack, {"SERVICE_RESULT": "timeout"})[0] == (
+        "Timed out after 10 min. The task is not started." + after)
 
 
 def test_a_long_summary_is_trimmed(team: Path, paths: JournalPaths,
@@ -694,8 +718,34 @@ def test_the_end_of_a_drive_for_the_log_and_the_note(
     record.write_text('{"started": 1000.0}')  # damaged
     assert df.drive_end(team, TASK, CLEAN, 1600.0)[1] == "Not finished." + (
         " A later drive resumes it.")
+    # Nothing promised when no drive can start.
+    _task(paths, TASK, state=State.IN_PROGRESS)
+    for state in (State.IN_PROGRESS, State.PENDING):
+        _task(paths, TASK, state=state)
+        assert df.drive_end(team, TASK, timed_out, 1600.0, later=False)[1] in (
+            "Timed out. The task is not finished.",
+            "Timed out. The task is not started.")
     assert df.drive_end(team, "gone", timed_out, 1600.0) == ("", "Timed out.")
     assert df.drive_end(team, None, timed_out, 1600.0) == ("", "Timed out.")
+
+
+@pytest.mark.parametrize("status, record", [
+    ({"title": 5}, "{}"),
+    ({"state": "done", "next_action": 5}, "{}"),
+    ({}, '{"invocation": "inv1", "started": NaN}'),
+])
+def test_files_edited_by_hand_never_stop_a_report(
+    team: Path, paths: JournalPaths, caplog: pytest.LogCaptureFixture,
+    status: dict, record: str,
+) -> None:
+    """The Operator's note and the usage pause come after it."""
+    data = json.loads(_task(paths, TASK).to_json())
+    paths.status_json(TASK).write_text(json.dumps({**data, **status}))
+    (paths.root / ".drive-feed").mkdir()
+    (paths.root / ".drive-feed" / f"{TASK}.json").write_text(record)
+    timed_out = {**CLEAN, "SERVICE_RESULT": "timeout"}
+    assert df.drive_end(team, TASK, timed_out, 1600.0) == ("", "Timed out.")
+    assert f"at the end of {TASK}: " in caplog.text
 
 
 @pytest.mark.parametrize("damage", ["", "[]", "{}", '{"invocation": "inv1"}'])
@@ -1008,7 +1058,7 @@ def test_trouble_there_leaves_the_feed_alone(
     with monkeypatch.context() as m:
         m.setattr(df, "_dm_notifier", broken)
         _check(team)
-    assert "tasks out of tries: OSError('boom')" in caplog.text
+    assert "tasks out of tries: OSError: boom" in caplog.text
     assert (paths.root / ".drive-feed" / ".board.json").exists()
     caplog.clear()
     monkeypatch.setattr(usage_guard, "tell", broken)

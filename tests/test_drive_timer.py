@@ -1664,13 +1664,14 @@ def test_a_failed_drives_note_reads_on_a_phone(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("env, said", [
-    ({"EXIT_STATUS": "127"}, "Failed (exit 127). The task is not started. A "
-     "later check tries it again. `claude` could not be started."),
-    ({"EXIT_STATUS": "126"}, "Failed (exit 126). The task is not started. A "
-     "later check tries it again. `claude` could not be started."),
+    ({}, "Failed (exit 1). The task is not started. A later check tries it "
+     "again."),
+    ({"EXIT_STATUS": "127"}, "Failed (exit 127). The task is not started. "
+     "`claude` could not be started, so no drive can run until that is fixed."),
+    ({"EXIT_STATUS": "126"}, "Failed (exit 126). The task is not started. "
+     "`claude` could not be started, so no drive can run until that is fixed."),
     ({"EXIT_STATUS": "143"}, "Stopped. The task is not started. A later check "
-     "tries it again. The stop signal came from neither `journal stop` nor "
-     "`systemctl stop`."),
+     "tries it again. Something sent it a stop signal."),
     ({"SERVICE_RESULT": "oom-kill", "EXIT_CODE": "killed", "EXIT_STATUS": "KILL"},
      "Failed (out of memory). The task is not started. A later check tries it "
      "again."),
@@ -1683,6 +1684,29 @@ def test_a_failed_drives_note_says_what_happened(
     slack = FakeSlack()
     dt.report(team, env=_drive_end("t1", **env), notifier=lambda: slack)
     assert slack.sent[0].splitlines()[1] == said
+
+
+@pytest.mark.parametrize("state", ["pending", "in_progress"])
+@pytest.mark.parametrize("cause", ["billing", "slots"])
+def test_a_failed_drives_note_promises_no_drive_that_cannot_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str, cause: str,
+) -> None:
+    from tigerharness import drive_slots
+
+    team = _team(tmp_path)
+    _task(team, state=state)
+    slack = FakeSlack()
+    if cause == "billing":
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+        env, ends = _drive_end("t1"), " No drive starts until that is fixed."
+    else:
+        drive_slots.limit_file().parent.mkdir(parents=True)
+        drive_slots.limit_file().write_text("{")
+        env, ends = _drive_end("t1", EXIT_STATUS="254"), " to write it again."
+    dt.report(team, env=env, notifier=lambda: slack)
+    note = slack.sent[0].splitlines()[1]
+    assert "again. " not in note and "resumes" not in note
+    assert "No drive" in note and note.endswith(ends)
 
 
 def test_a_failed_drive_of_a_task_that_cannot_be_read(tmp_path: Path) -> None:
@@ -1722,9 +1746,13 @@ def test_the_log_says_what_a_clean_drive_left(
     assert res.ok and res.messages == [said]
 
 
+@pytest.mark.parametrize("error", [
+    UnicodeDecodeError("utf-8", b"SLACK_BOT_TOKEN=xoxb-1\xff", 22, 23,
+                       "invalid start byte"), OSError("denied")])
 @pytest.mark.parametrize("load", [True, False])
 def test_a_note_that_crashes_stops_nothing_after_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load: bool,
+    error: Exception,
 ) -> None:
     """The usage guard's pause, and the feed's closing line."""
     from tigerharness import drive_feed, usage_guard
@@ -1737,8 +1765,7 @@ def test_a_note_that_crashes_stops_nothing_after_it(
                         lambda team_dir, task, env, now: after.append(task))
 
     def crash(*args: object) -> None:
-        raise UnicodeDecodeError("utf-8", b"SLACK_BOT_TOKEN=xoxb-1\xff", 22, 23,
-                                 "invalid start byte")
+        raise error
 
     class Broken:
         dm_text = crash
@@ -1746,7 +1773,7 @@ def test_a_note_that_crashes_stops_nothing_after_it(
     for env in (_drive_end("t1"), _gate_failed()):
         res = dt.report(team, env=env, notifier=crash if load else Broken)
         assert not res.ok
-        assert "; the Slack note failed: UnicodeDecodeError: 'utf-8'" in (
+        assert f"; the Slack note failed: {type(error).__name__}: " in (
             res.messages[0])
         assert "xoxb" not in res.messages[0]  # its repr would show the .env
     assert after == ["t1", "usage", None]

@@ -338,8 +338,8 @@ def _not_sent(site: str, exc: Exception) -> dict[str, Any]:
         # Its own text can quote the bot token (one with a quote mark or a
         # line break pasted in), and this goes to the log and to disk.
         exc = ValueError(
-            f"{type(exc).__name__}: the request cannot be made. Does the "
-            f"bot token hold a character it should not?")
+            f"{type(exc).__name__}: the request cannot be made. Does "
+            f"SLACK_BOT_TOKEN hold a character it should not?")
     _record_transport_result(False, exc, site=site)
     return {"ok": False, "error": f"transport: {exc!r}"}
 
@@ -437,9 +437,9 @@ def _resolve_dm_channel(
 def _put_bytes(
     url: str, data: bytes, *, env_file: Mapping[str, str] | None = None
 ) -> bool:
-    req = urllib.request.Request(url, data=data, method="POST")
     ctx = _ssl_context(env_file)
     try:
+        req = urllib.request.Request(url, data=data, method="POST")
         with urllib.request.urlopen(req, timeout=120, context=ctx) as resp:
             status = resp.status
     except _SEND_ERRORS as exc:

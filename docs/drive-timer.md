@@ -474,8 +474,8 @@ read as 85: the gate exits 255, no drive starts, and the Operator gets a
   ([The status feed](#the-status-feed)), and another should the pause come
   to last longer (the weekly limit is reached too). A team with no log
   channel gets them as a DM. A team with nothing to do says nothing. The
-  check's log (`journalctl --user -u claude-drive-<team>`) gets a line for
-  each too.
+  check's log (`journalctl --user -u claude-drive-<team>`) says when work
+  pauses and when it goes on, too.
 
 A session a person opened (the agent app, Remote Control, a `claude -p`
 typed by hand) never pauses, even when it works a task.

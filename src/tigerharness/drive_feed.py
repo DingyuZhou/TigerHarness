@@ -144,6 +144,12 @@ def newest_entry(text: str) -> str:
 # ---------------------------------------------------------------- state
 
 
+def _said(exc: Exception) -> str:
+    """*exc* for the log. Not its repr: that of a ``.env`` which is not
+    UTF-8 holds the whole file, secrets included."""
+    return f"{type(exc).__name__}: {exc}"
+
+
 def _notifier(team_dir: Path) -> "SlackNotifier | None":
     from .slack_bridge.notify import SlackNotifier
 
@@ -360,7 +366,7 @@ def open_feed(team_dir: Path, task: str | None,
         return slack and Feed(team_dir, task, slack,
                               invocation=env.get(INVOCATION_ENV, ""))
     except Exception as exc:
-        log.warning("drive feed: off for %s: %r", task, exc)
+        log.warning("drive feed: off for %s: %s", task, _said(exc))
         return None
 
 
@@ -395,7 +401,8 @@ def _unit_ended(team_dir: Path, task: str | None, env: Mapping[str, str],
         try:
             _tell_out_of_tries(paths, team_dir.name)
         except Exception as exc:
-            log.warning("drive feed: looking for tasks out of tries: %r", exc)
+            log.warning("drive feed: looking for tasks out of tries: %s",
+                        _said(exc))
     try:
         slack = _notifier(team_dir)
         if task is None:
@@ -407,7 +414,7 @@ def _unit_ended(team_dir: Path, task: str | None, env: Mapping[str, str],
             _drive_ended(team_dir, paths, slack, task, env, now)
         _check_board(team_dir, paths, slack)
     except Exception as exc:
-        log.warning("drive feed: after %s: %r", task or "the check", exc)
+        log.warning("drive feed: after %s: %s", task or "the check", _said(exc))
 
 
 def _record_path(paths: "JournalPaths", task: str) -> Path:
@@ -427,23 +434,28 @@ def _record(paths: "JournalPaths", task: str,
 
 
 def drive_end(team_dir: Path, task: str | None, env: Mapping[str, str],
-              now: float) -> tuple[str, str]:
+              now: float, later: bool = True) -> tuple[str, str]:
     """``(title, ending)`` of the drive that just ended, for its unit's log
     and the Operator's note: the title of its *task* ("" when that is None
-    or cannot be read), and what the feed says of the end. It says for how
+    or cannot be read), and how it ended (:func:`_ending`). It says for how
     long the drive ran only before :func:`unit_ended`, and only for a team
-    with a feed."""
+    with a feed. Never raises."""
     from .journal.paths import JournalPaths
 
     if task is None:  # a unit from before parallel drives
         return "", _ending(None, env, None)
     paths = JournalPaths(root=team_dir / "journal")
-    status = _status(paths, task)
     try:
-        ran = now - _record(paths, task, env)["started"]
-    except (KeyError, TypeError):  # no feed, or a damaged record
-        ran = None
-    return status.title if status else "", _ending(status, env, ran)
+        status = _status(paths, task)
+        try:
+            ran = now - _record(paths, task, env)["started"]
+        except (KeyError, TypeError):  # no feed, or a damaged record
+            ran = None
+        return (_safe(status.title, TITLE_MAX) if status else "",
+                _ending(status, env, ran, later))
+    except Exception as exc:  # a file edited by hand, say
+        log.warning("drive feed: at the end of %s: %s", task, _said(exc))
+        return "", _ending(None, env, None)
 
 
 def _drive_ended(team_dir: Path, paths: "JournalPaths", slack: "SlackNotifier",
@@ -468,21 +480,25 @@ _TASK_IS = {"pending": "not started", "in_progress": "not finished",
 
 
 def _ending(status: "Status | None", env: Mapping[str, str],
-            ran: float | None) -> str:
+            ran: float | None, later: bool = True) -> str:
     """How a drive ended, in one line: what became of its task, and first
     why, when the drive was stopped or failed. *ran* is None when nobody
-    knows for how long."""
+    knows for how long; *later* is False when no later drive may start, as
+    far as the caller knows."""
     from .journal.models import ABORTED_PREFIX, State
     from .journal.sweep import at_claim_cap, in_progress_class
 
+    why = _trouble(env)
     task, after = "", ""
     if status:
         task = _TASK_IS[status.state.value]
         if task == "done" and status.next_action.startswith(ABORTED_PREFIX):
             task = "aborted"
-        elif (status.state is State.PENDING
-              and not (status.stop_asked or at_claim_cap(status))):
-            after = " A later check tries it again."
+        elif status.state is State.PENDING and why and not (
+                status.stop_asked or status.after or at_claim_cap(status)):
+            # Not after a clean end: a drive that starts nothing was told
+            # not to (its claim refused over billing, say).
+            after = " A later check tries it again." if later else ""
         elif status.state is State.PAUSED:
             after = f" To resume it: `tigerharness journal resume {status.id}`."
         elif status.stop_asked:
@@ -492,12 +508,11 @@ def _ending(status: "Status | None", env: Mapping[str, str],
                      "with it.")
         elif status.state is State.IN_PROGRESS:
             if not at_claim_cap(status):
-                after = " A later drive resumes it."
+                after = " A later drive resumes it." if later else ""
             elif in_progress_class(status) in ("idle", "crashed"):
                 task = "out of tries"
                 after = (f" To give it one more: `tigerharness journal "
                          f"release {status.id}`.")
-    why = _trouble(env)
     for_long = "" if ran is None else f" after {_took(ran)}"
     if not why:
         return f"{(task or 'ended').capitalize()}{for_long}.{after}"
