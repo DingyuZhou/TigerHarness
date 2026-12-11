@@ -635,20 +635,22 @@ def test_a_task_out_of_tries_is_not_resumed(
     # Another session has it on its last try.
     _capped(paths, TASK, owner=sandbox_proc.me())
     assert _ended(team, paths, slack, {})[0] == "Not finished after 10 min."
-    status.state = State.PENDING
-    paths.status_json(TASK).write_text(status.to_json())
-    assert _ended(team, paths, slack, {})[0] == "Not started after 10 min."
 
 
-def test_a_task_the_operator_stopped_before_it_began_is_not_tried_again(
-    team: Path, paths: JournalPaths, slack: Slack,
+@pytest.mark.parametrize("field, value, after", [
+    ("sessions", 5, ""),  # no check picks it
+    ("stop_asked", "2026-12-09T08:00:00Z",
+     " The Operator asked to stop it, so no drive goes on with it."),
+])
+def test_a_task_no_check_tries_again(
+    team: Path, paths: JournalPaths, slack: Slack, field: str, value: object,
+    after: str,
 ) -> None:
     status = _task(paths, TASK)
-    status.stop_asked = "2026-12-09T08:00:00Z"
+    setattr(status, field, value)
+    status.max_sessions = 5
     paths.status_json(TASK).write_text(status.to_json())
-    assert _ended(team, paths, slack, {})[0] == (
-        "Not started after 10 min. The Operator asked to stop it, so no drive "
-        "goes on with it.")
+    assert _ended(team, paths, slack, {})[0] == "Not started after 10 min." + after
 
 
 def test_a_long_summary_is_trimmed(team: Path, paths: JournalPaths,
