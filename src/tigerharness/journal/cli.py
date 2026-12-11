@@ -42,6 +42,7 @@ from tigerharness.journal.models import (
 from tigerharness.journal.paths import (
     JournalPathError,
     JournalPaths,
+    _is_team_dir,
     default_journal_root,
 )
 from tigerharness.journal.scaffold import (
@@ -74,6 +75,27 @@ def _paths_from_args(args: argparse.Namespace) -> JournalPaths:
     else:
         root = default_journal_root()
     return JournalPaths(root=root)
+
+
+def _per_user_fallback(args: argparse.Namespace) -> bool:
+    """Whether a command reads the per-user journal only because nothing
+    named another: no --journal-dir, no $TIGERHARNESS_JOURNAL_DIR, and the
+    cwd is not a team root."""
+    if args.journal_dir:
+        return False
+    if os.environ.get("TIGERHARNESS_JOURNAL_DIR", "").strip():
+        return False
+    return not _is_team_dir(Path.cwd())
+
+
+def _note_per_user(args: argparse.Namespace, paths: JournalPaths) -> None:
+    """Say, on stderr, that the journal read is the per-user one
+    (:func:`_per_user_fallback`): run in the wrong folder, a command that
+    shows the queue would otherwise call a full one empty."""
+    if _per_user_fallback(args):
+        print(f"note: read the per-user journal, {paths.root}, because "
+              f"{Path.cwd()} is not a team folder. To see a team's tasks, "
+              f"run this from the team's folder.", file=sys.stderr)
 
 
 def _retired_refusal(status: Status, verb: str) -> str:
@@ -111,16 +133,11 @@ def _refuse_xdg_fallback_for_scheduling(
     --journal-dir / $TIGERHARNESS_JOURNAL_DIR is given and the cwd is
     not a team root, refuse with exit 2 naming the cwd and the fix.
     Explicit overrides are honored -- the operator said where."""
-    if args.journal_dir:
+    if not _per_user_fallback(args):
         return None
-    if os.environ.get("TIGERHARNESS_JOURNAL_DIR", "").strip():
-        return None
-    cwd = Path.cwd()
-    if (cwd / "configs" / "personas.yaml").is_file():
-        return None  # team root: lands in the team's own journal/.
     print(
         f"error: refusing to schedule into the per-user journal at "
-        f"{default_journal_root()}: cwd {cwd} is not a team root "
+        f"{default_journal_root()}: cwd {Path.cwd()} is not a team root "
         f"(no configs/personas.yaml). Run from the team's root, or "
         f"pass --journal-dir explicitly to opt in.",
         file=sys.stderr,
@@ -221,18 +238,44 @@ def _cmd_new_task(args: argparse.Namespace, paths: JournalPaths) -> int:
 # list
 # ---------------------------------------------------------------------------
 
-def _read_status_or_none(paths: JournalPaths, task_id: str) -> Status | None:
-    """The task's status, or None when it is missing, unreadable or
-    invalid (an ``id`` that is not its folder's name included)."""
-    try:
-        return read_status(paths.status_json(task_id), task_id)
-    except (JournalModelError, OSError, JournalPathError):
-        return None
+def _read_tray(tray: Path, ids: list[str]) -> tuple[list[Status], list[str]]:
+    """The tasks of *tray* named by *ids*, as ``(statuses, malformed
+    ids)``: malformed is a status.json that is unreadable or invalid (an
+    ``id`` that is not its folder's name included). One that left the tray
+    since it was listed is in neither."""
+    rows: list[Status] = []
+    malformed: list[str] = []
+    for task_id in ids:
+        try:
+            rows.append(read_status(tray / task_id / "status.json", task_id))
+        except FileNotFoundError:
+            log.info("list: %s left %s/ while being read", task_id, tray.name)
+        except (JournalModelError, OSError):
+            malformed.append(task_id)
+    return rows, malformed
+
+
+def _not_in_active(paths: JournalPaths, task_id: str) -> str:
+    """Why ``active/`` holds no task *task_id* (a safe id): the folder it
+    is in instead, or that this journal has no such task."""
+    parked = paths.needs_input_dir(task_id)
+    if (parked / "status.json").is_file():
+        with contextlib.suppress(JournalModelError, OSError):
+            status = read_status(parked / "status.json", task_id)
+            if not status.retired and (status.state is State.NEEDS_INPUT
+                                       or _answer_cut_off(status)):
+                return f"{_awaits_answer(status)} It is in {parked.parent}"
+        return f"task {task_id} is in {parked.parent}, not in active/"
+    closed = paths.task_dir(task_id, archived=True)
+    if (closed / "status.json").is_file():
+        return (f"task {task_id} is closed (finished, or aborted): it is in "
+                f"{closed.parent}")
+    return f"no task with id {task_id!r} in {paths.root}"
 
 
 def _load_task(paths: JournalPaths, task_id: str) -> Status | None:
     """The task in ``active/``, or None after printing why not: no such
-    task, or a status.json that cannot be read or is invalid. Every
+    task there, or a status.json that cannot be read or is invalid. Every
     command that changes a task refuses an invalid one rather than act on
     what it says."""
     try:
@@ -241,8 +284,7 @@ def _load_task(paths: JournalPaths, task_id: str) -> Status | None:
         print(f"error: {exc}", file=sys.stderr)
         return None
     if not path.is_file():
-        print(f"error: no task with id {task_id!r} in {paths.active}",
-              file=sys.stderr)
+        print(f"error: {_not_in_active(paths, task_id)}", file=sys.stderr)
         return None
     try:
         return read_status(path, task_id)
@@ -329,56 +371,75 @@ def _resolve_driver(args: argparse.Namespace, paths: JournalPaths) -> int:
     return 0
 
 
+def _state_cell(paths: JournalPaths, status: Status) -> str:
+    """The STATE column of a task in ``active/``: its state, or the word
+    for why no drive takes it, as the sweep tells them apart."""
+    if is_paused(status):
+        return "paused"
+    if status.stop_asked:
+        return "stopping"
+    if status.retired:
+        return status.state.value
+    if (at_claim_cap(status) and not _attended(status)
+            and status.state in (State.PENDING, State.IN_PROGRESS)):
+        return "out of tries"
+    if status.state is State.PENDING and deps.unmet(paths, status):
+        return "waiting"
+    return status.state.value
+
+
 def cmd_list(args: argparse.Namespace) -> int:
+    """The tasks in ``active/``, then those parked in ``needs_input/``."""
     paths = _paths_from_args(args)
-    if not paths.active.is_dir():
-        if args.format == "json":
-            print(json.dumps({"active": [], "malformed": []}, indent=2))
-        else:
-            print("No active tasks.")
-        return 0
-    rows: list[Status] = []
-    malformed: list[str] = []
-    for task_id in paths.list_active_ids():
-        status = _read_status_or_none(paths, task_id)
-        if status is None:
-            malformed.append(task_id)
-            continue
-        rows.append(status)
+    rows, malformed = _read_tray(paths.active, paths.list_active_ids())
+    seen = {s.id for s in rows}  # one parked since: shown as it was read
+    parked, bad = _read_tray(
+        paths.needs_input,
+        [i for i in paths.list_needs_input_ids() if i not in seen])
+    malformed += bad
+    _note_per_user(args, paths)
 
     if args.format == "json":
         # Status.to_dict() (not dataclasses.asdict) so each row has the
         # exact on-disk shape and round-trips through Status.from_json.
         print(json.dumps(
             {
+                "journal": str(paths.root),
                 "active": [s.to_dict() for s in rows],
+                "needs_input": [s.to_dict() for s in parked],
                 "malformed": malformed,
             },
             indent=2,
         ))
         return 0
 
-    if not rows and not malformed:
-        print("No active tasks.")
+    if not rows and not parked and not malformed:
+        print(f"No active tasks in {paths.root}.")
         return 0
 
+    # A task in the tray waits for an answer whatever its status.json says
+    # (an answer killed before its move left in_progress there), unless it
+    # is done: an abort killed before its move.
+    cells = [(s, _state_cell(paths, s)) for s in rows]
+    cells += [(s, s.state.value if s.state is State.DONE
+               else State.NEEDS_INPUT.value) for s in parked]
+    wide = max([len("ID"), *(len(s.id) for s, _ in cells)])
     print(
-        f"{'ID':40}  {'STATE':12}  {'KIND':8}  "
+        f"{'ID':{wide}}  {'STATE':12}  {'KIND':8}  "
         f"{'PERSONA':12}  TITLE"
     )
     print(
-        f"{'-'*40}  {'-'*12}  {'-'*8}  "
+        f"{'-'*wide}  {'-'*12}  {'-'*8}  "
         f"{'-'*12}  -----"
     )
-    for s in rows:
+    for s, state_cell in cells:
         persona_cell = s.persona if s.persona else "(none)"
-        state_cell = ("paused" if is_paused(s) else
-                      "stopping" if s.stop_asked else s.state.value)
         print(
-            f"{s.id:40}  {state_cell:12}  {s.kind:8}  "
+            f"{s.id:{wide}}  {state_cell:12}  {s.kind:8}  "
             f"{persona_cell:12}  {s.title}"
         )
-    retired = [s.id for s in rows if s.retired and s.state is not State.DONE]
+    retired = [s.id for s in rows + parked
+               if s.retired and s.state is not State.DONE]
     if retired:
         print()
         print(
@@ -422,6 +483,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
         return rc
     driver = getattr(args, "driver", None)
     paths.ensure()
+    _note_per_user(args, paths)
     result = sweep(paths)
     now = time.time()
     try:
@@ -590,8 +652,10 @@ def cmd_due(args: argparse.Namespace) -> int:
 
     paths = _paths_from_args(args)
     c = due.check(paths, Path.cwd())
+    _note_per_user(args, paths)
     if args.format == "json":
         print(json.dumps({
+            "journal": str(paths.root),
             "due": c.code == due.DUE_YES,
             "exit": c.code,
             "summary": c.summary,
@@ -809,11 +873,16 @@ def _append_question_block(
 
 
 def _awaits_answer(status: Status) -> str:
-    """Why a task whose park was killed before its move, so that it is still
-    in ``active/``, is not to be worked."""
+    """Why a parked task is not to be worked."""
     return (f"task {status.id} waits for the Operator's answer. Leave it; "
             f"`tigerharness journal answer {status.id}`, once they have "
             f"answered, puts it back.")
+
+
+def _answer_cut_off(status: Status) -> bool:
+    """Whether a task in ``needs_input/`` is one whose ``answer`` was killed
+    before its move."""
+    return status.state is State.IN_PROGRESS and status.session_ref is None
 
 
 def _wake_watcher(paths: JournalPaths) -> None:
@@ -867,8 +936,7 @@ def _answer_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         print(f"error: {_retired_refusal(status, 'answer')}",
               file=sys.stderr)
         return 1
-    cut_off = (parked and status.state is State.IN_PROGRESS
-               and status.session_ref is None)
+    cut_off = parked and _answer_cut_off(status)
     if status.state is not State.NEEDS_INPUT and not cut_off:
         print(
             f"error: task {task_id!r} is in "
@@ -2167,7 +2235,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     n.set_defaults(func=cmd_new)
 
-    li = sub.add_parser("list", help="List active tasks.")
+    li = sub.add_parser(
+        "list",
+        help="List the tasks on the board, parked ones included.",
+    )
     li.add_argument(
         "--format", choices=["table", "json"], default="table",
     )

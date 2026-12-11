@@ -761,8 +761,8 @@ To go back to tigerharness 0.6.2 and its autodrive:
 
 1. Stop drives: `tigerharness drive-timer remove --team-dir <team-root>`
    (from a terminal, not from inside a drive).
-2. **Release every `in_progress` task** with this version:
-   `tigerharness journal list` shows them, and `tigerharness journal
+2. **Release every `in_progress` and `out of tries` task** with this
+   version: `tigerharness journal list` shows them, and `tigerharness journal
    release <id>` detaches each, crashed ones included (one a session you
    left open still holds needs `--force`). A claim records an
    `owner` key that 0.6.2 rejects, so a task that is still claimed does not

@@ -502,7 +502,10 @@ class TestCmdList:
     def test_empty(self, journal_dir, capsys):
         rc = main(["--journal-dir", str(journal_dir), "list"])
         assert rc == 0
-        assert "No active tasks" in capsys.readouterr().out
+        got = capsys.readouterr()
+        # It says which folder it read; that one was named, so no note.
+        assert got.out == f"No active tasks in {journal_dir}.\n"
+        assert got.err == ""
 
     def test_empty_table_when_active_exists_but_no_tasks(
         self, journal_dir, capsys,
@@ -522,7 +525,8 @@ class TestCmdList:
         ])
         assert rc == 0
         assert json.loads(capsys.readouterr().out) == {
-            "active": [], "malformed": []}
+            "journal": str(journal_dir), "active": [], "needs_input": [],
+            "malformed": []}
 
     def test_renders_table(self, journal_dir, capsys):
         paths = JournalPaths(root=journal_dir)
@@ -611,6 +615,238 @@ class TestCmdList:
         out = capsys.readouterr().out
         assert "Malformed" in out
         assert "20260602-bad-99999999" in out
+
+    @staticmethod
+    def _list(journal_dir, capsys, *extra):
+        assert main(["--journal-dir", str(journal_dir), "list", *extra]) == 0
+        return capsys.readouterr().out
+
+    def _states(self, journal_dir, capsys):
+        """The STATE column by task id, read by the header's offset."""
+        table = self._list(journal_dir, capsys).split("\n\n")[0]
+        header, _, *rows = table.splitlines()
+        at = header.index("STATE")
+        return {row.split()[0]: row[at:header.index("KIND")].strip()
+                for row in rows}
+
+    @staticmethod
+    def _seed_parked(paths, task_id, **over):
+        _seed(paths, task_id, **{"state": State.NEEDS_INPUT, **over})
+        paths.park(task_id)
+
+    def test_a_parked_task_is_shown(self, journal_dir, capsys):
+        """It waits for the Operator: right after a park the list once
+        said "No active tasks."."""
+        paths = JournalPaths(root=journal_dir)
+        self._seed_parked(paths, "p1", persona="Mitsui", title="Which one?")
+        out = self._list(journal_dir, capsys)
+        assert "No active tasks" not in out
+        assert out.splitlines()[-1].split() == [
+            "p1", "needs_input", "task", "Mitsui", "Which", "one?"]
+        # The tasks in active/ come first.
+        _seed(paths, "t1")
+        assert self._states(journal_dir, capsys) == {
+            "t1": "pending", "p1": "needs_input"}
+        payload = json.loads(self._list(journal_dir, capsys, "--format", "json"))
+        assert [s["id"] for s in payload["active"]] == ["t1"]
+        assert [s["id"] for s in payload["needs_input"]] == ["p1"]
+        assert payload["needs_input"][0]["title"] == "Which one?"
+
+    def test_a_tray_task_something_was_cut_off_on(self, journal_dir, capsys):
+        """An answer killed before its move left in_progress in the tray,
+        an abort left done: the one still waits, the other is closed."""
+        paths = JournalPaths(root=journal_dir)
+        self._seed_parked(paths, "p1", state=State.IN_PROGRESS, sessions=1)
+        self._seed_parked(paths, "p2", state=State.DONE)
+        assert self._states(journal_dir, capsys) == {
+            "p1": "needs_input", "p2": "done"}
+
+    def test_an_unreadable_or_retired_task_in_the_tray(
+        self, journal_dir, capsys,
+    ):
+        paths = JournalPaths(root=journal_dir)
+        self._seed_parked(paths, "bad")
+        (paths.needs_input_dir("bad") / "status.json").write_text("{")
+        _seed_workflow(paths, "wf", tray="needs_input", state="needs_input")
+        out = self._list(journal_dir, capsys)
+        assert "Malformed (status.json unreadable): 1\n  - bad" in out
+        assert "Retired (kind=workflow; this version cannot run them): 1" in out
+
+    def test_the_state_says_why_no_drive_takes_it(
+        self, journal_dir, capsys, sandbox_proc,
+    ):
+        paths = JournalPaths(root=journal_dir)
+        gone = sandbox_proc.other(pid=4343)
+        sandbox_proc.kill(4343)
+        last = dict(state=State.IN_PROGRESS, sessions=5)
+        _seed(paths, "busy", session_ref="held",
+              owner=sandbox_proc.other(pid=4242), **last)
+        _seed(paths, "idle", **last)
+        _seed(paths, "crashed", session_ref="gone", owner=gone, **last)
+        _seed(paths, "blocked", state=State.BLOCKED, sessions=5)
+        _seed(paths, "stopped", stop_asked="2026-06-02T08:00:00Z", **last)
+        _seed(paths, "more", state=State.IN_PROGRESS, sessions=4)
+        _seed_workflow(paths, "wf", state="in_progress", sessions=10)
+        _seed(paths, "dep", state=State.DONE)
+        _seed(paths, "ready", after=["dep"])
+        _seed(paths, "waits", after=["dep", "idle"])
+        _seed(paths, "both", after=["idle"], sessions=5)  # as the sweep has it
+        assert self._states(journal_dir, capsys) == {
+            # A session is on its last try: it is not out of them yet.
+            "busy": "in_progress",
+            "idle": "out of tries", "crashed": "out of tries",
+            "blocked": "blocked", "stopped": "paused",
+            "more": "in_progress", "wf": "in_progress",
+            "dep": "done", "ready": "pending", "waits": "waiting",
+            "both": "out of tries",
+        }
+        # The JSON keeps the state on disk.
+        payload = json.loads(self._list(journal_dir, capsys, "--format", "json"))
+        assert {s["id"]: s["state"] for s in payload["active"]}["idle"] == (
+            "in_progress")
+
+    def test_the_longest_id_fits_its_column(self, journal_dir, capsys):
+        paths = JournalPaths(root=journal_dir)
+        long = "20260602-080000-" + "x" * 40 + "-11111111"
+        assert len(long) == 65
+        _seed(paths, long)
+        self._seed_parked(paths, "short")
+        header, rule, *rows = self._list(journal_dir, capsys).splitlines()
+        at = header.index("STATE")
+        assert at == 67 and rule.startswith("-" * 65 + "  --")
+        assert [row[at:at + 12].strip() for row in rows] == [
+            "pending", "needs_input"]
+
+    def test_a_task_that_moves_while_it_is_read(
+        self, journal_dir, capsys, monkeypatch,
+    ):
+        """Another command takes it out of active/ after the listing: not
+        malformed. Parked after it was read, it is shown once."""
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t1")
+        _seed(paths, "t2")
+        from tigerharness.journal import cli
+        real = cli.read_status
+
+        def read(path, task_id):
+            if task_id == "t1":
+                paths.archive("t1")
+            status = real(path, task_id)
+            if path.parent.parent == paths.active:
+                paths.park("t2")
+            return status
+        monkeypatch.setattr(cli, "read_status", read)
+        out = self._list(journal_dir, capsys)
+        assert "Malformed" not in out
+        assert [row.split()[:2] for row in out.splitlines()[2:]] == [
+            ["t2", "pending"]]
+
+
+class TestTheWrongFolder:
+    """Run where no journal is named, a command reads the per-user one,
+    and says so: an empty board there is not the team's."""
+
+    @pytest.fixture(autouse=True)
+    def _cwd(self, tmp_path, monkeypatch):
+        cwd = tmp_path / "cwd"
+        cwd.mkdir()
+        monkeypatch.chdir(cwd)
+        monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+        self.root = tmp_path / "state" / "tigerharness-journal"
+        return cwd
+
+    @pytest.mark.parametrize("argv, code, said", [
+        (["list"], 0, "No active tasks in {root}.\n"),
+        (["due"], 10, "nothing due"), (["sweep"], 0, "Journal: 0 pending"),
+        (["list", "--format", "json"], 0, '"journal": "{root}"'),
+        (["due", "--format", "json"], 10, '"journal": "{root}"'),
+        (["sweep", "--format", "json"], 0, '"actionable": []'),
+    ])
+    def test_it_is_named(self, argv, code, said, _cwd, capsys):
+        assert main(argv) == code
+        got = capsys.readouterr()
+        assert said.format(root=self.root) in got.out
+        if "json" in argv:
+            json.loads(got.out)
+        assert got.err == (
+            f"note: read the per-user journal, {self.root}, because {_cwd} "
+            f"is not a team folder. To see a team's tasks, run this from "
+            f"the team's folder.\n")
+
+    @pytest.mark.parametrize("named", ["flag", "env", "team"])
+    @pytest.mark.parametrize("verb", ["list", "due", "sweep"])
+    def test_no_note_where_the_journal_is_the_one_meant(
+        self, verb, named, _cwd, monkeypatch, capsys,
+    ):
+        argv = [verb]
+        if named == "flag":
+            argv += ["--journal-dir", str(self.root)]
+        elif named == "env":
+            monkeypatch.setenv("TIGERHARNESS_JOURNAL_DIR", str(self.root))
+        else:
+            (_cwd / "configs").mkdir()
+            (_cwd / "configs" / "personas.yaml").write_text("personas: []\n")
+        assert main(argv) in (0, 10)
+        assert capsys.readouterr().err == ""
+
+
+class TestNotInActive:
+    """A task that is parked or closed: the commands that work on one in
+    active/ say where it is instead."""
+
+    VERBS = [["status", "t1"], ["claim", "t1"], ["release", "t1"],
+             ["resume", "t1"], ["after", "t1"],
+             ["step-done", "--task", "t1", "--step", "s", "--output", "n.md"]]
+
+    @pytest.mark.parametrize("argv", VERBS, ids=lambda a: a[0])
+    def test_a_parked_task(self, journal_dir, capsys, argv):
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t1", state=State.NEEDS_INPUT)
+        paths.park("t1")
+        assert main(["--journal-dir", str(journal_dir), *argv]) == 1
+        assert capsys.readouterr().err == (
+            f"error: task t1 waits for the Operator's answer. Leave it; "
+            f"`tigerharness journal answer t1`, once they have answered, "
+            f"puts it back. It is in {paths.needs_input}\n")
+
+    @pytest.mark.parametrize("state, kind, broken", [
+        ("needs_input", "task", False), ("in_progress", "task", False),
+        ("done", "task", False), ("in_progress", "held", False),
+        ("needs_input", "workflow", False), ("needs_input", "task", True),
+    ])
+    def test_answer_is_named_only_when_it_would_work(
+        self, journal_dir, capsys, state, kind, broken,
+    ):
+        """It refuses a tray task that is retired, done (an abort cut off),
+        attached or unreadable."""
+        paths = JournalPaths(root=journal_dir)
+        if kind == "workflow":
+            _seed_workflow(paths, "t1", tray="needs_input", state=state)
+        else:
+            _seed(paths, "t1", state=State(state),
+                  session_ref="held" if kind == "held" else None)
+            paths.park("t1")
+        if broken:
+            (paths.needs_input_dir("t1") / "status.json").write_text("{")
+        def run(verb):
+            rc = main(["--journal-dir", str(journal_dir), verb, "t1"])
+            return rc, capsys.readouterr().err
+        rc, said = run("status")
+        assert rc == 1
+        assert f" in {paths.needs_input}" in said
+        works = run("answer")[0] == 0
+        assert ("journal answer" in said) is works
+        assert (", not in active/\n" in said) is not works
+
+    @pytest.mark.parametrize("argv", VERBS, ids=lambda a: a[0])
+    def test_a_closed_task(self, journal_dir, capsys, argv):
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t1", state=State.DONE)
+        paths.archive("t1")
+        assert main(["--journal-dir", str(journal_dir), *argv]) == 1
+        assert capsys.readouterr().err == (
+            f"error: task t1 is closed (finished, or aborted): it is in "
+            f"{paths.done}\n")
 
 
 # ---------------------------------------------------------------------------
@@ -3240,7 +3476,8 @@ class TestInvalidTaskEntriesAreRefused:
                                                  verb):
         JournalPaths(root=journal_dir).ensure()
         assert main(["--journal-dir", str(journal_dir), verb, "nope"]) == 1
-        assert "no task with id 'nope'" in capsys.readouterr().err
+        assert capsys.readouterr().err == (
+            f"error: no task with id 'nope' in {journal_dir}\n")
 
     @pytest.mark.parametrize("argv", [
         ["claim", "t1"], ["release", "t1"], ["answer", "t1"],

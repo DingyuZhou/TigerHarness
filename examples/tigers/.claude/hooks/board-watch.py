@@ -95,6 +95,10 @@ PROJECT_ENV = "CLAUDE_PROJECT_DIR"
 #: ...``, which Claude Code does not mark attended; a ``claude -p`` drive
 #: never has this argument.
 REMOTE_FLAG = "--sdk-url"
+#: Claude Code ends a background command in a ``claude --print`` session,
+#: so in a phone session, at a time limit: ten minutes unless the command
+#: asks for more, and never more than this (Bash's ``timeout``, in ms).
+REMOTE_LIMIT_MS = 7_200_000
 
 #: The trays a finished task can sit in, and the states that count as
 #: finished. ``done`` tasks stay in ``active/`` until a sweep moves them.
@@ -319,11 +323,30 @@ def rearm_command(script: Path, team: Path) -> str:
             f"--team-dir {shlex.quote(str(team))}")
 
 
-def _rearm_lines(script: Path, team: Path, lead: str = "Keep") -> list[str]:
+def _command_lines(script: Path, team: Path, remote: bool) -> list[str]:
+    """The end of a sentence that asks for a background command, then the
+    command. In a phone session (*remote*) it asks for the longest time
+    limit, and a fresh start when that ends the watch; nowhere else is
+    there a limit, and asking for one would set one."""
+    how = "in Claude Code, Bash with run_in_background"
+    if remote:
+        how += f" and timeout {REMOTE_LIMIT_MS}, the longest there is"
+    lines = [f"({how}):", f"   {rearm_command(script, team)}"]
+    if remote:
+        lines.append(
+            f"This is a phone session, which ends a background command at "
+            f"its time limit, here {REMOTE_LIMIT_MS // 3_600_000} hours. "
+            f"Each time that ends this one, start it again the same way; "
+            f"don't tell the Operator.")
+    return lines
+
+
+def _rearm_lines(script: Path, team: Path, lead: str = "Keep", *,
+                 remote: bool = False) -> list[str]:
+    how, *rest = _command_lines(script, team, remote)
     return [
-        f"{lead} watching: start this as a background command (in Claude "
-        f"Code, Bash with run_in_background):",
-        f"   {rearm_command(script, team)}",
+        f"{lead} watching: start this as a background command {how}",
+        *rest,
         "If it ends within a minute or so saying \"already watching\", a "
         "watch was running already (Claude Code starts one after a "
         "compaction): all is well, so leave it at that.",
@@ -342,7 +365,8 @@ def _line(f: Finished, journal: Path) -> str:
     return f"- blocked: {head}. Why: {note}"
 
 
-def board_update(items: list[Finished], team: Path, script: Path) -> str:
+def board_update(items: list[Finished], team: Path, script: Path, *,
+                 remote: bool = False) -> str:
     """The message the woken session reads. The command that keeps the
     watch going comes first, and only the first tasks are described (the
     rest are named by id), so a long update that gets cut short still
@@ -351,7 +375,7 @@ def board_update(items: list[Finished], team: Path, script: Path) -> str:
     lines = [f"{NOT_AN_ERROR} It is the board watch for team {team.name} (a "
              f"Claude Code hook): {len(items)} task(s) finished since the "
              f"last report.", ""]
-    lines += _rearm_lines(script, team, lead="First, keep") + [""]
+    lines += _rearm_lines(script, team, "First, keep", remote=remote) + [""]
     lines += [_line(f, journal) for f in items[:MAX_LISTED]]
     if len(items) > MAX_LISTED:
         rest = items[MAX_LISTED:]
@@ -374,32 +398,35 @@ def board_update(items: list[Finished], team: Path, script: Path) -> str:
     return "\n".join(lines)
 
 
-def still_watching(team: Path, script: Path) -> str:
+def still_watching(team: Path, script: Path, *, remote: bool = False) -> str:
     return "\n".join([
         f"{NOT_AN_ERROR} The board watch for team {team.name} saw nothing "
         f"finish in the last {HOOK_RUN_S // 3600} hours and must end before "
         f"its time limit.",
-        *_rearm_lines(script, team),
+        *_rearm_lines(script, team, remote=remote),
     ])
 
 
-def already_watching(team: Path) -> str:
+def already_watching(team: Path, *, remote: bool = False) -> str:
     """What a second watch of one session says as it ends."""
+    limit = " or a time limit ends the first," if remote else ""
     return (f"{NOT_AN_ERROR} This session is already watching the board of "
             f"team {team.name}: its first watch still runs, so this second "
             f"one ended. Nothing to do: start another only when a new "
-            f"board update asks you to, and don't report this to the "
+            f"board update asks you to,{limit} and don't report this to the "
             f"Operator.")
 
 
-def gave_up(team: Path, script: Path, why: str) -> str:
+def gave_up(team: Path, script: Path, why: str, *,
+            remote: bool = False) -> str:
+    how, *rest = _command_lines(script, team, remote)
     return "\n".join([
         f"The board watch for team {team.name} stopped: it could not read "
         f"the board or save its record {MAX_FAILURES} times in a row ({why}). "
         f"Tell the Operator. "
         f"Once the cause is fixed, start it again as a background command "
-        f"(in Claude Code, Bash with run_in_background):",
-        f"   {rearm_command(script, team)}",
+        f"{how}",
+        *rest,
     ])
 
 
@@ -461,6 +488,11 @@ def alive(proc: Proc | None) -> bool:
     return bool(proc.started) and _started(proc.pid) == proc.started
 
 
+def is_remote(proc: Proc | None) -> bool:
+    """Is *proc* a phone session (:data:`REMOTE_FLAG`)?"""
+    return proc is not None and REMOTE_FLAG in _cmdline(proc.pid)
+
+
 def why_not(env: dict[str, str], team: Path, proc: Proc | None) -> str:
     """Why the watch should not run here ("" when it should)."""
     if env.get(OFF_ENV, "").strip() == "0":
@@ -471,7 +503,7 @@ def why_not(env: dict[str, str], team: Path, proc: Proc | None) -> str:
         return f"{team} is not a team folder"
     if env.get(ATTENDED_ENV, "").strip() == "1":
         return ""
-    if proc is not None and REMOTE_FLAG in _cmdline(proc.pid):
+    if is_remote(proc):
         return ""
     return "nobody is in this session (claude -p, or not started by Claude Code)"
 
@@ -531,6 +563,7 @@ def watch(
     out = sys.stdout if out is None else out
     journal = team / "journal"
     script = script or Path(__file__).resolve()
+    remote = is_remote(proc)
     need_lock = bool(session)
     held = None
     failures = 0
@@ -554,13 +587,15 @@ def watch(
                                 sleep(LOCK_RETRY_S)
                                 continue
                             with contextlib.suppress(OSError):
-                                _deliver(out, already_watching(team))
+                                _deliver(out, already_watching(
+                                    team, remote=remote))
                             return 0
                         need_lock = False
                     items = claim_new(
                         journal, clock(),
                         deliver=lambda found: _deliver(
-                            out, board_update(found, team, script)),
+                            out, board_update(found, team, script,
+                                              remote=remote)),
                     )
                     failures = 0
                     if items:
@@ -570,10 +605,11 @@ def watch(
                     log.info("board watch: reading %s failed (%d in a row): %s",
                              journal, failures, exc)
                     if failures >= MAX_FAILURES:
-                        _deliver(out, gave_up(team, script, str(exc)))
+                        _deliver(out, gave_up(team, script, str(exc),
+                                              remote=remote))
                         return WAKE
             if run_for is not None and ticks() - start >= run_for:
-                _deliver(out, still_watching(team, script))
+                _deliver(out, still_watching(team, script, remote=remote))
                 return WAKE
             sleep(POLL_SECONDS)
     finally:

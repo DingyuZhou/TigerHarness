@@ -446,11 +446,39 @@ def test_a_second_watch_is_expected_and_needs_nothing(team: Path) -> None:
     # Not "never": an update that comes next has to be obeyed.
     assert ("Nothing to do: start another only when a new board update asks "
             "you to") in end
+    assert "time limit" not in end  # only a phone session's watch has one
     for asks in (bw.board_update([], team, script),
                  bw.still_watching(team, script)):
         told = asks.index('saying "already watching"')
         assert asks.index(bw.rearm_command(script, team)) < told
         assert "all is well, so leave it at that" in asks[told:]
+
+
+def test_a_phone_session_asks_for_the_longest_time_limit(team: Path) -> None:
+    """Claude Code ends a phone session's background commands at a time
+    limit, ten minutes unless they ask for more. Elsewhere there is none,
+    and asking for one would set it."""
+    script = team / BOARD_WATCH_HOOK
+    command = "   " + bw.rearm_command(script, team)
+    for says in (lambda **k: bw.board_update([], team, script, **k),
+                 lambda **k: bw.still_watching(team, script, **k),
+                 lambda **k: bw.gave_up(team, script, "disk full", **k)):
+        lines = says(remote=True).splitlines()
+        at = lines.index(command)
+        assert lines[at - 1].endswith(
+            " as a background command (in Claude Code, Bash with "
+            "run_in_background and timeout 7200000, the longest there is):")
+        assert lines[at + 1] == (
+            "This is a phone session, which ends a background command at "
+            "its time limit, here 2 hours. Each time that ends this one, "
+            "start it again the same way; don't tell the Operator.")
+        other = lines[:at - 1] + lines[at:at + 1] + lines[at + 2:]
+        plain = says().splitlines()
+        at = plain.index(command)
+        assert plain[at - 1].endswith(
+            " as a background command (in Claude Code, Bash with "
+            "run_in_background):")
+        assert plain[:at - 1] + plain[at:] == other
 
 
 # ------------------------------------------------------- whose session
@@ -550,6 +578,37 @@ def test_watch_wakes_the_session_when_a_task_finishes(team: Path) -> None:
     held.close()
 
 
+@pytest.mark.parametrize("args, remote", [
+    (["claude", "--print", "--sdk-url", "wss://x"], True), (["claude"], False),
+])
+def test_watch_knows_a_phone_session(
+    team: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    args: list[str], remote: bool,
+) -> None:
+    """Each of its three messages that ask for a new watch."""
+    monkeypatch.setattr(bw, "PROC", tmp_path / "proc")
+    fake_proc(tmp_path / "proc", 7, args=args)
+
+    def said(**kwargs) -> str:
+        out = io.StringIO()
+        assert bw.watch(team, proc=bw.Proc(7, "777"), out=out, clock=Clock(),
+                        sleep=lambda s: None, **kwargs) == bw.WAKE
+        return out.getvalue()
+    still = said(run_for=0)  # records the baseline too
+    task(team, "active", "t1", "done")
+    update = said()
+
+    def disk_full(*_a, **_k):
+        raise OSError("No space left on device")
+    monkeypatch.setattr(bw, "claim_new", disk_full)
+    broken = said()
+    assert "saw nothing finish" in still and "- done: t1" in update
+    assert "10 times in a row" in broken
+    for text in (still, update, broken):
+        assert ("and timeout 7200000" in text) is remote
+        assert ("This is a phone session" in text) is remote
+
+
 def test_watch_ends_before_the_hook_time_limit(team: Path) -> None:
     clock = Clock()
 
@@ -586,7 +645,9 @@ def test_watch_writes_to_stdout_by_default(
     assert "must end before its time limit" in capsys.readouterr().out
 
 
-def test_one_watch_per_session(team: Path) -> None:
+def test_one_watch_per_session(
+    team: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A second watch for the same session waits a little over two polls
     for the lock, then says so and stops without waking anyone."""
     state = team / "journal" / bw.STATE_DIR
@@ -602,6 +663,15 @@ def test_one_watch_per_session(team: Path) -> None:
         assert bw.watch(team, session="s-1", out=out, clock=clock, sleep=nap,
                         ticks=clock) == 0
         assert out.getvalue() == bw.already_watching(team) + "\n"
+        # A phone session is told of one more reason to start another, as
+        # the message that asked for the first one told it.
+        monkeypatch.setattr(bw, "is_remote", lambda proc: True)
+        out, clock.now = io.StringIO(), 1.7e9
+        assert bw.watch(team, session="s-1", out=out, clock=clock, sleep=nap,
+                        ticks=clock) == 0
+        assert ("only when a new board update asks you to, or a time limit "
+                "ends the first, and don't report") in out.getvalue()
+        monkeypatch.undo()
         assert clock.now - 1.7e9 >= bw.LOCK_WAIT_S > 2 * bw.POLL_SECONDS
         assert not (state / bw.LEDGER).exists()  # it claimed nothing
 

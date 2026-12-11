@@ -425,11 +425,11 @@ without one is refused). Release or finish the task afterwards.
 To go back to 0.6.2:
 
 1. **Release every claimed task first, with 0.7.** `tigerharness journal
-   list` shows them; `tigerharness journal release <id>` detaches each,
-   crashed ones included (one a session you left open still holds needs
-   `--force`). A claim records an `owner` key that 0.6.2
-   rejects, so a task still claimed does not load there (0.6.2's sweep
-   reports it as malformed). Released, blocked, answered and aborted tasks
+   list` shows them, as `in_progress` or `out of tries`; `tigerharness
+   journal release <id>` detaches each, crashed ones included (one a
+   session you left open still holds needs `--force`). A claim records an
+   `owner` key that 0.6.2 rejects, so a task still claimed does not load
+   there (0.6.2's sweep reports it as malformed). Released, blocked, answered and aborted tasks
    carry no `owner`. Resume or abort each paused task too: 0.6.2 does not
    know that state. And clear every wait (`tigerharness journal after <id>
    --clear`): 0.6.2 rejects the `after` key

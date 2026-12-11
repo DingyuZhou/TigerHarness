@@ -312,7 +312,7 @@ covers:
 |---|---|---|---|
 | Scaffold | `tigerharness journal new --prd <file> [--title ...] [--persona ...]` | `journal-new` | Create `active/<task-id>/` with `task.md`, a `pending` `status.json`, a `progress.md` with only a heading, and `artifacts/`. |
 | Drive | none: a drive is an agent session | `drive-journal` | Sweep, then work one task through the six steps above. The [drive timer](drive-timer.md) runs it with `claude -p`. |
-| Inspect | `tigerharness journal list` / `status` / `due` | none | Print the queue in `active/`, one task's `status.json` there, or whether a drive would claim now. Read-only; the sweep that archives and flags runs inside a drive. |
+| Inspect | `tigerharness journal list` / `status` / `due` | none | Print the queue (`active/`, and the parked tasks in `needs_input/`), the `status.json` of a task in `active/`, or whether a drive would claim now. Read-only; the sweep that archives and flags runs inside a drive. |
 
 ### Unattended drives and the billing guard
 

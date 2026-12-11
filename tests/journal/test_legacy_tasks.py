@@ -119,9 +119,9 @@ class TestReadCommands:
     def test_list_text(self, journal, capsys):
         assert _run(journal, "list") == 0
         out = capsys.readouterr().out
-        for tid in (MID_WALK, NOT_COMPILED, COMPILE_FAILED):
+        for tid in (MID_WALK, NOT_COMPILED, COMPILE_FAILED, PARKED):
             assert tid in out
-        assert "Retired (kind=workflow; this version cannot run them): 3" \
+        assert "Retired (kind=workflow; this version cannot run them): 4" \
             in out
         assert "Malformed" not in out
 
