@@ -207,10 +207,10 @@ once and a crashed one be rescued as soon as its process is gone.
 | `in_progress` (busy) | `paused` | driver | `journal stop <id>`, then the session's own release with work left | `stop_asked` set, then cleared; `next_action` rewritten |
 | `in_progress` (busy) | `paused` | Operator | `journal stop <id> --now` | the drive's unit is stopped; `session_ref` and `owner` cleared, `next_action` warns that a step was cut off |
 | `paused` | `in_progress`, or `pending` if never claimed | Operator | `journal resume <id>` | detached (idle); `max_sessions` raised by one when the task is at its cap |
-| `in_progress` | `done` | driver | acceptance criteria met | `next_action` kept unless `--next-action` is given; the next sweep archives it |
+| `in_progress` / `blocked` | `done` | driver | acceptance criteria met | `next_action` kept unless `--next-action` is given; the next sweep archives it |
 | `in_progress` | `blocked` | driver | a real blocker (a person, another team, outside input) | `next_action` names the blocker |
 | `pending` / `in_progress` | `blocked` | `journal claim` | a claim at `max_sessions` | `session_ref` and `owner` cleared, `next_action` names the cap; the claim exits 1 |
-| `in_progress` | `needs_input` | driver | an Operator decision the driver cannot make; park it instead of waiting | `journal release --state needs_input --question <file>` appends to `questions.md`, detaches, and moves the folder to `needs_input/` ([journal-operator-questions.md](journal-operator-questions.md)) |
+| `in_progress` / `blocked` | `needs_input` | driver | an Operator decision the driver cannot make; park it instead of waiting | `journal release --state needs_input --question <file>` appends to `questions.md`, detaches, and moves the folder to `needs_input/` ([journal-operator-questions.md](journal-operator-questions.md)) |
 | `needs_input` | `in_progress` | Operator | answered in `questions.md` | `journal answer <id>` moves it back to `active/`, detached (idle), with a `next_action` |
 | `blocked`, or `in_progress` (idle, crashed) at its claim cap | `in_progress` | a person | the blocker is cleared, or the task is worth one more try | `journal release <id> --next-action "<the resolution>"`. One at its claim cap gets one more claim |
 | any but `done` | `done` | a person | `journal abort <id> [--reason TEXT]` | `session_ref` and `owner` cleared, a postmortem `next_action`, the folder moved to `done/`. Refuses a done task, an id already in `done/`, and a task another live session holds (`--now` ends its drive first) |

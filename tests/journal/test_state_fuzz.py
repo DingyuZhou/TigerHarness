@@ -18,17 +18,19 @@ alive is the fake ``/proc``'s to say, so nothing real is ever ended.
   ``pending`` means never claimed, and only a task never claimed has an
   ``after`` list; no waits form a loop (docs/subscription-backend.md).
 - *offer*: ``due`` offers resumable tasks, else pending ones while there is
-  room; a task the sweep would hand a drive can be claimed, and one it would
-  not cannot (docs/drive-timer.md).
+  room, and starts none while the Claude plan is used up; the drive timer
+  starts as many as the team's setting allows, and no more; a task the sweep
+  would hand a drive can be claimed, and one it would not cannot
+  (docs/drive-timer.md).
 - *way_back*: a task nobody holds can be brought back to a drive by the
   journal's own commands.
 - *moves*: a refused command changes nothing, and no command changes
   another task; a state changes only as the table in
   docs/subscription-backend.md ("State transitions") says.
 - *holder*: a live session keeps its task until it lets go, a person forces
-  it, or ``--now`` ends it; a claim makes the claimer the holder, a
-  release leaves none, and a resume none that is gone
-  (docs/journal-instant-resume.md).
+  it, or ``--now`` ends it; a task is busy as long as its holder runs, or
+  cannot be checked; a claim makes the claimer the holder, a release leaves
+  none, and a resume none that is gone (docs/journal-instant-resume.md).
 - *stop*: a stopped task is not taken until it is resumed, and the session
   working on it hears of the stop, as a drive does when the Claude plan is
   nearly used up (docs/journal.md, "Stopping a task").
@@ -68,13 +70,15 @@ from tests.conftest import FakeUsage, usage_answer
 from tests.journal.fakeproc import PIDNS, FakeProc
 from tigerharness import drive_timer, remote_control, stop_check, usage_guard
 from tigerharness.journal import cli, deps, due, owner
-from tigerharness.journal.models import ABORTED_PREFIX, State, Status
+from tigerharness.journal.models import (
+    ABORTED_PREFIX, JournalModelError, State, Status, read_status,
+)
 from tigerharness.journal.owner import Owner
 from tigerharness.journal.paths import JournalPaths
 from tigerharness.journal.sweep import SweepResult, sweep
 
 STEPS = 120
-DEFAULT_SEEDS = "0-19"
+DEFAULT_SEEDS = "0-39"
 
 FOLDERS = ("active", "needs_input", "done")
 #: The states a task may be in, by folder. ``done`` in ``active/`` waits for
@@ -85,9 +89,9 @@ STATES_IN = {
     "needs_input": {State.NEEDS_INPUT},
     "done": {State.DONE},
 }
-#: "State transitions" in docs/subscription-backend.md: by command, the
-#: states it may move a task from, and to. Any other command, and any other
-#: state, stays as it is.
+#: "State transitions" in docs/subscription-backend.md, and the text below
+#: the table: by command, the states it may move a task from, and to. Any
+#: other command, and any other state, stays as it is.
 P, I, Z, B, N, D = (State.PENDING, State.IN_PROGRESS, State.PAUSED,
                     State.BLOCKED, State.NEEDS_INPUT, State.DONE)
 MOVES: dict[str, dict[State, set[State]]] = {
@@ -169,6 +173,10 @@ class World:
         self.prd = home / "prd.md"
         self.prd.write_text("# A task\n")
         self.usage = usage
+        #: The Claude plan is used up, and how many tasks the team works on
+        #: at once: what the steps made them.
+        self.used_up = False
+        self.parallel = 1
         self.proc = FakeProc(home / "proc")
         patch.chdir(self.team)
         patch.setattr(owner, "PROC_ROOT", self.proc.root)
@@ -254,9 +262,23 @@ class World:
         return any(s.alive and self.identity(name) == held
                    for name, s in self.cast.items())
 
+    def busy(self, t: Task) -> bool:
+        """Whether a session is on *t*, as far as a drive can tell: it runs,
+        or is in a pid namespace of this boot that a drive cannot look in."""
+        held = t.status.owner
+        return held is not None and (
+            self.lives(held)
+            or held.pidns != PIDNS and held.boot_id == self.proc.boot_id)
+
+    def drives(self) -> set[str]:
+        """The tasks whose drive runs, claimed yet or not."""
+        return {self.ids[self.cast[d].job] for d in DRIVES
+                if self.cast[d].alive}
+
     def plan(self, used_up: bool, ago: float = 0.0) -> None:
         """The Claude plan is nearly used up, or has room again since *ago*
         seconds."""
+        self.used_up = used_up
         self._reading(95 if used_up else 10)
         usage_guard._save_pause(self.paths, usage_guard.Pause(
             paused=used_up, why="the plan is used up",
@@ -279,8 +301,12 @@ class World:
                 if name in found:
                     raise Broken("place", f"{name} is in {found[name].folder}/ "
                                           f"and in {folder}/")
-                found[name] = Task(folder, Status.from_json(
-                    (path / "status.json").read_text()))
+                try:
+                    status = read_status(path / "status.json", path.name)
+                except (JournalModelError, OSError) as exc:
+                    raise Broken("place", f"{name} cannot be read: {exc}"
+                                 ) from exc
+                found[name] = Task(folder, status)
         # Sorted, or the same seed would walk another way on another disk.
         return dict(sorted(found.items(), key=lambda kv: int(kv[0][1:])))
 
@@ -357,6 +383,8 @@ class World:
                     code = self.run(who, words)
         except Killed:
             code = None
+        if words[0] == "parallel" and code == 0:
+            self.parallel = int(words[1])
         after = self.tasks()
         self._rule_moves(words, code, after)
         name = next((w for w in words if w in self.ids), "")
@@ -381,7 +409,8 @@ class World:
         elif what == "starts" and not self.cast[args[0]].alive:
             self._start(args[0])
         elif what == "drive" and not self.cast[args[0]].alive:
-            if args[1] in self.ids:
+            # A task's drive is one unit, so it has one at a time.
+            if args[1] in self.ids and self.ids[args[1]] not in self.drives():
                 self._start(args[0], args[1], stubborn="stubborn" in args)
         elif what == "restart":
             self._restart()
@@ -526,8 +555,10 @@ class World:
         if verb == "release" and code == 0 and "--next-action" in words:
             ok = now == words[words.index("--next-action") + 1]
         elif verb == "answer" and code == 0:
-            ok = now == (words[-1] if "--note" in words else
-                         "Operator answered -- read questions.md and continue")
+            # One run again after a kill keeps what the first one noted.
+            ok = now == words[-1] if "--note" in words else now == (
+                "Operator answered -- read questions.md and continue"
+                if old.state is State.NEEDS_INPUT else was)
         elif verb == "abort" and code == 0:
             ok = now.startswith(ABORTED_PREFIX)
         elif verb == "claim" and new.state is State.BLOCKED is not old.state:
@@ -570,6 +601,11 @@ class World:
                                       f"no question")
         if result.malformed:
             raise Broken("place", f"malformed: {result.malformed}")
+        busy = sorted(self.ids[n] for n, t in now.items() if self.busy(t))
+        if sorted(s.id for s in result.in_progress_busy) != busy:
+            raise Broken("holder", f"the sweep calls busy "
+                                   f"{[s.id for s in result.in_progress_busy]}; "
+                                   f"a session is on {busy}")
         filed = [s.id for tasks in (
             result.pending, result.waiting, result.in_progress_idle,
             result.in_progress_busy, result.in_progress_crashed,
@@ -633,28 +669,34 @@ class World:
     def _rule_offer(self, now: dict[str, Task], result: SweepResult,
                     checked: due.DueCheck) -> None:
         resumable = [s.id for s in result.resumable()]
-        room = len(result.in_progress_busy) < checked.parallel
-        offered = resumable or (room and [s.id for s in result.pending]) or []
+        pending = [s.id for s in result.pending]
+        busy = {self.ids[name] for name, t in now.items() if self.busy(t)}
+        room = len(busy) < self.parallel
+        offered = resumable or (room and pending) or []
         if checked.actionable != offered:
             raise Broken("offer", f"due offers {checked.actionable}, not "
                                   f"{offered}")
-        if (checked.code == due.DUE_YES) != bool(
-                offered and not checked.paused):
+        if (checked.code == due.DUE_YES) != bool(offered and not self.used_up):
             raise Broken("offer", f"due exits {checked.code} with {offered} to "
-                                  f"offer ({checked.problems()})")
-        running = {self.ids[name] for name, t in now.items()
-                   if any(self.cast[d].alive and self.identity(d)
-                          == t.status.owner for d in DRIVES)}
+                                  f"offer, and the Claude plan "
+                                  f"{'used up' if self.used_up else 'fine'} "
+                                  f"({checked.problems()})")
+        running = self.drives()
+        start: list[str] = []
+        for tid in (*resumable, *pending):
+            full = len(running) + len(start) >= self.parallel
+            crowd = len(busy | running | set(start)) >= self.parallel
+            if tid not in running and not full and not (
+                    crowd and tid in pending):
+                start.append(tid)
         picks = [s.id for s in result.picks(checked.parallel, running)]
-        if picks and len(picks) + len(running) > checked.parallel:
-            raise Broken("offer", f"{picks} would start beside {running}")
+        if picks != start:
+            raise Broken("offer", f"the drive timer would start {picks}, not "
+                                  f"{start}, beside {sorted(running)}")
         for name, t in now.items():
             if t.folder != "active" or t.status.state is State.DONE:
                 continue
-            to_hand_out = t.status.id in (
-                *resumable, *(s.id for s in result.pending))
-            if t.status.id in picks and not to_hand_out:
-                raise Broken("offer", f"{name} would be started")
+            to_hand_out = t.status.id in (*resumable, *pending)
             like = self._like("offer", t)
             if like in self.tried:
                 continue
@@ -753,9 +795,9 @@ class Walker:
     task: str = ""
     #: How often each kind of step is picked.
     kinds: dict[str, int] = field(default_factory=lambda: {
-        "new": 8, "claim": 18, "release": 18, "stop": 8, "resume": 8,
-        "answer": 7, "abort": 3, "after": 5, "parallel": 2, "step-done": 3,
-        "sweep": 5, "drive": 9, "starts": 5, "dies": 6, "plan": 4,
+        "new": 8, "claim": 30, "release": 18, "stop": 6, "resume": 9,
+        "answer": 9, "abort": 5, "after": 4, "parallel": 2, "step-done": 2,
+        "sweep": 3, "drive": 9, "starts": 5, "dies": 6, "plan": 4,
         "restart": 1})
 
     def step(self) -> Step:
@@ -767,12 +809,18 @@ class Walker:
         if self.world.before:
             self.task = self._task()
             kind = self._pick(kinds)
-            state = self.world.before[self.task].status.state
-            fits = [verb for verb in MOVES if state in MOVES[verb]]
+            t = self.world.before[self.task]
+            fits = [verb for verb in MOVES if t.status.state in MOVES[verb]
+                    and (verb != "release" or t.folder == "active")]
             if kind in MOVES and fits and self._chance(0.7):
                 kind = self._pick({verb: self.kinds[verb] for verb in fits})
         who, words = getattr(self, "_" + kind.replace("-", "_"))()
-        kill = self.rng.choice((1, 2, 3)) if self._chance(0.15) else 0
+        kill = 0
+        if kind in ("answer", "abort") or "needs_input" in words:
+            # Its last write is before the task's folder moves.
+            kill = self.rng.choice((0, 0, 0, 1, 2, 2, 3, 3))
+        elif self._chance(0.15):
+            kill = self.rng.choice((1, 2))
         return who, words, kill
 
     def _pick(self, weights: dict[str, int]) -> str:
@@ -782,8 +830,13 @@ class Walker:
         return self.rng.random() < p
 
     def _task(self) -> str:
-        """A task, mostly one that is not finished."""
+        """A task, mostly one that is not finished, and often one that is
+        halfway through something."""
         now = self.world.before
+        halfway = [n for n, t in now.items() if n in self.world.half_moved
+                   or t.status.stop_asked]
+        if halfway and self._chance(0.4):
+            return self.rng.choice(halfway)
         left = [n for n, t in now.items() if t.status.state is not State.DONE]
         return self.rng.choice(left if left and self._chance(0.95)
                                else list(now))
@@ -797,7 +850,8 @@ class Walker:
     def _holder_of(self, task: str) -> str | None:
         held = self.world.before[task].status.owner
         return next((n for n in (OPERATOR, *SESSIONS)
-                     if held and self.world.identity(n) == held), None)
+                     if held and self.world.cast[n].alive
+                     and self.world.identity(n) == held), None)
 
     def _new(self):
         self.made += 1
@@ -883,8 +937,11 @@ class Walker:
 
 
 def _seeds() -> list[int]:
-    first, _, last = os.environ.get("JOURNAL_FUZZ", DEFAULT_SEEDS).partition("-")
-    return list(range(int(first), int(last or first) + 1))
+    named = os.environ.get("JOURNAL_FUZZ") or DEFAULT_SEEDS
+    first, _, last = named.partition("-")
+    seeds = list(range(int(first), int(last or first) + 1))
+    assert seeds, f"JOURNAL_FUZZ={named} names no seed"
+    return seeds
 
 
 def _walk(world: World, seed: int, steps: list[Step]) -> None:

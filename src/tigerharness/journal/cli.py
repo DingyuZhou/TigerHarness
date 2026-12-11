@@ -808,6 +808,16 @@ def _append_question_block(
     _write_atomic(qpath, existing + head + block)
 
 
+def _wake_watcher(paths: JournalPaths) -> None:
+    """Have the drive timer look at the journal now: its watcher does when
+    ``active/`` itself changes, and a task changed in place does not change
+    it."""
+    try:
+        os.utime(paths.active)
+    except OSError as exc:
+        log.info("cannot wake the drive timer's watcher: %s", exc)
+
+
 def cmd_answer(args: argparse.Namespace) -> int:
     """``journal answer`` under the task's lock: see
     :func:`_answer_locked`."""
@@ -869,10 +879,11 @@ def _answer_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     status.state = State.IN_PROGRESS
     status.session_ref = None  # detach -> idle, resumable immediately
     status.owner = None
-    status.next_action = (
-        args.note if args.note
-        else "Operator answered -- read questions.md and continue"
-    )
+    if args.note or not cut_off:  # the answer that was killed left its own
+        status.next_action = (
+            args.note if args.note
+            else "Operator answered -- read questions.md and continue"
+        )
     if at_claim_cap(status):
         # As resume: no drive would ever be offered the answer otherwise.
         status.max_sessions = status.sessions + 1
@@ -883,6 +894,7 @@ def _answer_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         paths.reactivate(task_id)
     else:
         _write_status_atomic(paths, status)
+        _wake_watcher(paths)
     log.info("answered %s: now in active/ (in_progress idle)", task_id)
     moved = "moved needs_input/ -> active/ " if parked else ""
     print(
@@ -1017,7 +1029,9 @@ def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
         return 1
     if status.state in (State.DONE, State.BLOCKED, State.NEEDS_INPUT):
         log.warning("claim refused: %s is %s", args.task_id, status.state.value)
-        print(f"error: task is {status.state.value}; not claimable",
+        answer = ("" if status.state is not State.NEEDS_INPUT else
+                  f" until `tigerharness journal answer {status.id}`")
+        print(f"error: task is {status.state.value}; not claimable{answer}",
               file=sys.stderr)
         return 1
     # Why this pickup, for the driver's thin worklog entry (written only
@@ -1810,12 +1824,7 @@ def _resume_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
                   "the Operator resumed this task (`journal resume`)"
                   + ("; its last session had ended without releasing it"
                      if cut_off else ""))
-    try:
-        # The drive timer's watcher checks the journal when active/ itself
-        # changes, and nothing above does that.
-        os.utime(paths.active)
-    except OSError as exc:
-        log.info("resume: cannot wake the watcher: %s", exc)
+    _wake_watcher(paths)
     log.info("resume: %s is %s again", status.id, status.state.value)
     waits = deps.unmet(paths, status)
     never = deps.never(waits)

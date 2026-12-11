@@ -21,7 +21,7 @@ uv run pytest --cov=tigerharness --cov-report=term-missing
 uv run pytest tests/journal/test_worklog.py -v
 
 # The random walks over the journal's task states, for longer: seeds 0
-# to 999 (the suite walks the first 20)
+# to 999 (the suite walks the first 40)
 JOURNAL_FUZZ=0-999 uv run pytest -q tests/journal/test_state_fuzz.py
 ```
 

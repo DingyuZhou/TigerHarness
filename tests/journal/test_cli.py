@@ -1593,15 +1593,22 @@ class TestNeedsInputParkAndAnswer:
         assert main([*answer[:-1], "t2"]) == 1
         assert "is in active/ but state=pending" in capsys.readouterr().err
 
-    def test_answer_finishes_one_that_was_cut_off(self, journal_dir, capsys):
+    def test_answer_finishes_one_that_was_cut_off(
+        self, journal_dir, capsys, monkeypatch, sandbox_proc,
+    ):
         """(random walk) `journal answer`, killed between its write and its
         move: no command found the task again."""
         paths = JournalPaths(root=journal_dir)
-        _seed(paths, "t1", state=State.IN_PROGRESS, sessions=1)
+        _seed(paths, "t1", state=State.NEEDS_INPUT, sessions=1)
         shutil.move(paths.active / "t1", paths.needs_input / "t1")
         run = ["--journal-dir", str(journal_dir)]
+        with monkeypatch.context() as m, pytest.raises(KeyboardInterrupt):
+            m.setattr(JournalPaths, "reactivate", _killed)
+            main([*run, "answer", "t1", "--note", "use plan B"])
         assert main([*run, "answer", "t1"]) == 0
         assert "moved needs_input/ -> active/" in capsys.readouterr().out
+        s = Status.from_json(paths.status_json("t1").read_text())
+        assert s.next_action == "use plan B"  # the one that was killed said so
         assert not paths.needs_input_dir("t1").exists()
         assert main([*run, "claim", "t1"]) == 0
 
@@ -1621,8 +1628,12 @@ class TestNeedsInputParkAndAnswer:
             m.setattr(JournalPaths, "park", _killed)
             main(park)
         assert main([*run, "claim", "t1"]) == 1
-        assert "task is needs_input; not claimable" in capsys.readouterr().err
+        assert ("task is needs_input; not claimable until `tigerharness "
+                "journal answer t1`") in capsys.readouterr().err
+        os.utime(paths.active, (1, 1))
         assert main([*run, "answer", "t1"]) == 0
+        # The drive timer's watcher looks at the journal when it changes.
+        assert paths.active.stat().st_mtime > 1
         assert "Answered t1: (state=in_progress, idle)" in capsys.readouterr().out
         s = Status.from_json(paths.status_json("t1").read_text())
         assert (s.state, s.session_ref) == (State.IN_PROGRESS, None)
