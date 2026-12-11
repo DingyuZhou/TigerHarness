@@ -30,7 +30,8 @@ alive is the fake ``/proc``'s to say, so nothing real is ever ended.
 - *holder*: a live session keeps its task until it lets go, a person forces
   it, or ``--now`` ends it; a task is busy as long as its holder runs, or
   cannot be checked; a claim makes the claimer the holder, a release leaves
-  none, and a resume none that is gone (docs/journal-instant-resume.md).
+  none, and a resume none that is gone (docs/journal-instant-resume.md). A
+  session can always let go of its own task.
 - *stop*: a stopped task is not taken until it is resumed, and the session
   working on it hears of the stop, as a drive does when the Claude plan is
   nearly used up (docs/journal.md, "Stopping a task").
@@ -54,6 +55,7 @@ from __future__ import annotations
 import contextlib
 import io
 import itertools
+import logging
 import os
 import random
 import shutil
@@ -96,8 +98,9 @@ P, I, Z, B, N, D = (State.PENDING, State.IN_PROGRESS, State.PAUSED,
                     State.BLOCKED, State.NEEDS_INPUT, State.DONE)
 MOVES: dict[str, dict[State, set[State]]] = {
     "claim": {P: {I}, I: {B}},
-    # From needs_input: in active/, where a park that was killed left it.
-    "release": {I: {Z, B, N, D}, B: {I, N, D}, P: {D}, N: {I, B, D}},
+    # From needs_input, where a park that was killed left it in active/:
+    # parking it again moves the folder.
+    "release": {I: {Z, B, N, D}, B: {I, N, D}, P: {D}, N: set()},
     "stop": {P: {Z}, I: {Z}},
     "resume": {Z: {P, I}},
     "answer": {N: {I}},
@@ -159,9 +162,11 @@ BOXED_NS = "pid:[4026539999]"
 class World:
     """A team with a journal, and the cast at work on it."""
 
-    #: What *offer* and *way_back* held for already (:meth:`_like`): each
-    #: check runs a few commands on a copy of the journal.
-    tried: set[tuple] = set()
+    #: What was found out for *offer* (whether a task like this can be
+    #: claimed) and for *way_back* (it can be brought back), by
+    #: :meth:`_like`: finding out runs commands on a copy of the journal.
+    claimable: dict[tuple, bool] = {}
+    comes_back: set[tuple] = set()
 
     def __init__(self, home: Path, patch: pytest.MonkeyPatch,
                  usage: FakeUsage) -> None:
@@ -173,9 +178,11 @@ class World:
         self.prd = home / "prd.md"
         self.prd.write_text("# A task\n")
         self.usage = usage
-        #: The Claude plan is used up, and how many tasks the team works on
-        #: at once: what the steps made them.
+        #: What the steps made them: whether the Claude plan is used up, or
+        #: was until a moment ago, and how many tasks the team works on at
+        #: once.
         self.used_up = False
+        self.lately = False
         self.parallel = 1
         self.proc = FakeProc(home / "proc")
         patch.chdir(self.team)
@@ -279,6 +286,7 @@ class World:
         """The Claude plan is nearly used up, or has room again since *ago*
         seconds."""
         self.used_up = used_up
+        self.lately = used_up or ago < usage_guard.LATELY_S
         self._reading(95 if used_up else 10)
         usage_guard._save_pause(self.paths, usage_guard.Pause(
             paused=used_up, why="the plan is used up",
@@ -301,14 +309,17 @@ class World:
                 if name in found:
                     raise Broken("place", f"{name} is in {found[name].folder}/ "
                                           f"and in {folder}/")
-                try:
-                    status = read_status(path / "status.json", path.name)
-                except (JournalModelError, OSError) as exc:
-                    raise Broken("place", f"{name} cannot be read: {exc}"
-                                 ) from exc
-                found[name] = Task(folder, status)
+                found[name] = self._read(name, path)
         # Sorted, or the same seed would walk another way on another disk.
         return dict(sorted(found.items(), key=lambda kv: int(kv[0][1:])))
+
+    def _read(self, name: str, path: Path) -> Task:
+        """The task *name*, in the folder *path*."""
+        try:
+            status = read_status(path / "status.json", path.name)
+        except (JournalModelError, OSError) as exc:
+            raise Broken("place", f"{name} cannot be read: {exc}") from exc
+        return Task(path.parent.name, status)
 
     def tree(self) -> dict[str, bytes]:
         """Every file of the journal but its locks."""
@@ -424,12 +435,15 @@ class World:
                   name: str, was: Task, now: Task) -> None:
         """*who* ran the command *words* on task *name*."""
         verb, old, new = words[0], was.status, now.status
+        if (new.state not in STATES_IN[now.folder]
+                and name not in self.half_moved):
+            if code is not None:
+                raise Broken("place", f"{name} is {new.state.value} in "
+                                      f"{now.folder}/")
+            self.half_moved.add(name)
+        self._rule_holder(who, words, code, name, old, new)
         if code is None:
-            # Killed: what it got to is on disk, and that is the record.
-            self.claims[name] = new.sessions
-            if not new.sessions:
-                self.waits[name] = [n for n, tid in self.ids.items()
-                                    if tid in new.after]
+            code = self._got_to(who, words, old, new)
         if verb == "after" and code == 0:
             if "--clear" in words:
                 self.waits[name] = []
@@ -442,14 +456,6 @@ class World:
         if (verb == "resume" and code == 0
                 or new.state in (State.BLOCKED, State.NEEDS_INPUT, State.DONE)):
             self.stopped.discard(name)
-        if new.state not in STATES_IN[now.folder]:
-            if code is not None and name not in self.half_moved:
-                raise Broken("place", f"{name} is {new.state.value} in "
-                                      f"{now.folder}/")
-            self.half_moved.add(name)
-        self._rule_holder(who, words, code, name, old, new)
-        if code is None:
-            return
         claimed = (verb == "claim" and code == 0
                    and old.owner != self.identity(who))
         if claimed:
@@ -461,6 +467,17 @@ class World:
                                   f"{old.state.value}")
         self._rule_counts(who, verb, code, name, old, new)
         self._rule_note(words, code, name, old, new)
+
+    def _got_to(self, who: str, words: tuple[str, ...],
+                old: Status, new: Status) -> int:
+        """The exit code to judge a killed command by. A command's change of
+        a task's status is all there or not there at all, so it is one that
+        was done (0), or one that never ran (1)."""
+        if words[0] == "claim":  # one at the cap changes it, and is refused
+            return 0 if new.owner == self.identity(who) else 1
+        if "--now" in words and new.stop_asked:
+            return 1  # it only asked the session to stop, so far
+        return 0 if new != old else 1
 
     def _rule_moves(self, words: tuple[str, ...], code: int | None,
                     after: dict[str, Task]) -> None:
@@ -507,6 +524,9 @@ class World:
                 self.lives(new.owner) or new.owner.pidns != me.pidns):
             raise Broken("holder", f"resume left {name} held by a session "
                                    f"that is gone")
+        if code and verb == "release" and old.owner == me and not (
+                "needs_input" in words and "--question" not in words):
+            raise Broken("holder", f"{who} cannot let go of {name}")
         # Still alive after the command: `--now` did not end it.
         taken = self.lives(old.owner) and new.owner != old.owner
         if taken and not (
@@ -542,7 +562,7 @@ class World:
                 cap = old.sessions + 1
             elif (verb == "release" and new.state is State.IN_PROGRESS
                     and self.cast[who].unit and old.owner == self.identity(who)
-                    and usage_guard.paused_lately(self.paths)):
+                    and self.lately):
                 cap += 1
         if new.max_sessions != cap:
             raise Broken("counts", f"{verb} made the cap of {name} "
@@ -653,12 +673,11 @@ class World:
             s = now[name].status
             if s.id in checked.actionable:
                 raise Broken("stop", f"{name} was stopped, and is due")
-        pause = usage_guard.asked_to_stop(self.paths)
         for who in SESSIONS:
             s = self.cast[who]
             mine = [t.status for t in now.values()
                     if s.alive and t.status.owner == self.identity(who)]
-            if any(t.stop_asked or pause and s.unit for t in mine):
+            if any(t.stop_asked or self.used_up and s.unit for t in mine):
                 env = {drive_timer.INSIDE_ENV: s.unit} if s.unit else {}
                 with mock.patch.dict(os.environ, env):
                     heard = stop_check.answer({"session_id": s.sid}, self.team)
@@ -697,22 +716,21 @@ class World:
             if t.folder != "active" or t.status.state is State.DONE:
                 continue
             to_hand_out = t.status.id in (*resumable, *pending)
-            like = self._like("offer", t)
-            if like in self.tried:
-                continue
-            code = self.run("probe", ("claim", name), self._copy(now))
-            if (code == 0) != to_hand_out:
+            like = self._like(now, t)
+            if like not in self.claimable:
+                self.claimable[like] = self.run(
+                    "probe", ("claim", name), self._copy(now)) == 0
+            if self.claimable[like] != to_hand_out:
                 raise Broken("offer", f"{name} ({_shown(t)}) "
-                             + (f"is offered, and its claim exits {code}"
+                             + ("is offered, and cannot be claimed"
                                 if to_hand_out else
                                 "is not offered, and can be claimed"))
-            self.tried.add(like)
 
     def _rule_way_back(self, now: dict[str, Task]) -> None:
         for name, t in now.items():
-            like = self._like("way_back", t)
+            like = self._like(now, t)
             if (t.folder == "done" or self.lives(t.status.owner)
-                    or like in self.tried):
+                    or like in self.comes_back):
                 continue
             if t.status.state is State.DONE:  # finished: the sweep is due
                 copy = self._copy(now)
@@ -720,12 +738,12 @@ class World:
                 if not (copy.done / t.status.id).is_dir():
                     raise Broken("way_back", f"{name} ({_shown(t)}) is never "
                                              f"put away")
-            elif not self._comes_back(now, name):
+            elif not self._can_come_back(now, name):
                 raise Broken("way_back", f"no command brings {name} back "
                                          f"({_shown(t)})")
-            self.tried.add(like)
+            self.comes_back.add(like)
 
-    def _comes_back(self, now: dict[str, Task], name: str) -> bool:
+    def _can_come_back(self, now: dict[str, Task], name: str) -> bool:
         """Whether up to three commands let a new session claim *name*."""
         commands = (("resume", name), ("release", name), ("answer", name),
                     ("after", name, "--clear"), ("stop", name),
@@ -742,10 +760,9 @@ class World:
                         continue
                     then = dict(at)
                     for folder in FOLDERS:
-                        path = copy.root / folder / self.ids[name] / "status.json"
-                        if path.is_file():
-                            then[name] = Task(folder, Status.from_json(
-                                path.read_text()))
+                        path = copy.root / folder / self.ids[name]
+                        if path.is_dir():
+                            then[name] = self._read(name, path)
                     key = replace(then[name].status, updated_at="").to_json()
                     if key not in seen:
                         seen.add(key)
@@ -753,13 +770,16 @@ class World:
             todo = reached
         return False
 
-    def _like(self, rule: str, t: Task) -> tuple:
-        """What *rule* says of *t* depends on this and nothing else."""
+    def _like(self, now: dict[str, Task], t: Task) -> tuple:
+        """Whether *t* can be claimed, or brought back, hangs on this and
+        nothing else: itself, what it waits for, and what else there is."""
         s = t.status
-        return (rule, t.folder, s.state, bool(s.sessions),
+        return (t.folder, s.state, bool(s.sessions),
                 s.sessions >= s.max_sessions, bool(s.stop_asked),
-                s.owner and (self.lives(s.owner), s.owner.pidns),
-                frozenset(deps.dep_state(self.paths, dep) for dep in s.after))
+                s.owner and (self.lives(s.owner), self.busy(t)),
+                frozenset(deps.dep_state(self.paths, dep) for dep in s.after),
+                frozenset((other.folder, other.status.state, self.busy(other))
+                          for other in now.values() if other is not t))
 
     def _copy(self, now: dict[str, Task]) -> JournalPaths:
         """A throwaway journal with the same tasks."""
@@ -989,7 +1009,10 @@ def _shortest(steps: list[Step], rule: str,
 
 
 @pytest.mark.parametrize("seed", _seeds())
-def test_walk(seed: int, tmp_path: Path, monkeypatch, sandbox_usage) -> None:
+def test_walk(seed: int, tmp_path: Path, monkeypatch, sandbox_usage,
+              caplog) -> None:
+    # Else a failure's steps are followed by all that the commands logged.
+    caplog.set_level(logging.CRITICAL)
     worlds = itertools.count()
 
     def fresh() -> World:
@@ -998,10 +1021,12 @@ def test_walk(seed: int, tmp_path: Path, monkeypatch, sandbox_usage) -> None:
     steps: list[Step] = []
     try:
         _walk(fresh(), seed, steps)
+        return
     except Broken as exc:
-        short, why = _shortest(steps, exc.rule, fresh)
-        told = "\n".join(
-            f"  {who}: {' '.join(words)}"
-            + (f"   (killed before its write {kill})" if kill else "")
-            for who, words, kill in short)
-        pytest.fail(f"seed {seed} breaks {why}\nafter:\n{told}", pytrace=False)
+        rule = exc.rule
+    short, why = _shortest(steps, rule, fresh)
+    told = "\n".join(
+        f"  {who}: {' '.join(words)}"
+        + (f"   (killed before its write {kill})" if kill else "")
+        for who, words, kill in short)
+    pytest.fail(f"seed {seed} breaks {why}\nafter:\n{told}", pytrace=False)

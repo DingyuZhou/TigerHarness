@@ -1612,6 +1612,16 @@ class TestNeedsInputParkAndAnswer:
         assert not paths.needs_input_dir("t1").exists()
         assert main([*run, "claim", "t1"]) == 0
 
+    def test_the_note_of_the_answer_run_again_wins(self, journal_dir):
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t1", state=State.IN_PROGRESS, sessions=1,
+              next_action="use plan B")
+        shutil.move(paths.active / "t1", paths.needs_input / "t1")
+        assert main(["--journal-dir", str(journal_dir), "answer", "t1",
+                     "--note", "use plan C"]) == 0
+        s = Status.from_json(paths.status_json("t1").read_text())
+        assert s.next_action == "use plan C"
+
     def test_answer_a_park_that_was_cut_off(
         self, tmp_path, journal_dir, capsys, monkeypatch, sandbox_proc,
     ):
@@ -1627,9 +1637,13 @@ class TestNeedsInputParkAndAnswer:
         with monkeypatch.context() as m, pytest.raises(KeyboardInterrupt):
             m.setattr(JournalPaths, "park", _killed)
             main(park)
-        assert main([*run, "claim", "t1"]) == 1
-        assert ("task is needs_input; not claimable until `tigerharness "
-                "journal answer t1`") in capsys.readouterr().err
+        # Nor may it be taken back unanswered.
+        for words in (["claim", "t1"], ["release", "t1"],
+                      ["release", "t1", "--state", "blocked"]):
+            assert main([*run, *words]) == 1
+            assert ("task t1 waits for the Operator's answer. Leave it; "
+                    "`tigerharness journal answer t1`, once they have "
+                    "answered") in capsys.readouterr().err
         os.utime(paths.active, (1, 1))
         assert main([*run, "answer", "t1"]) == 0
         # The drive timer's watcher looks at the journal when it changes.
@@ -1637,6 +1651,17 @@ class TestNeedsInputParkAndAnswer:
         assert "Answered t1: (state=in_progress, idle)" in capsys.readouterr().out
         s = Status.from_json(paths.status_json("t1").read_text())
         assert (s.state, s.session_ref) == (State.IN_PROGRESS, None)
+
+    def test_a_park_that_was_cut_off_can_be_run_again(
+        self, tmp_path, journal_dir,
+    ):
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t1", state=State.NEEDS_INPUT, sessions=1)
+        assert main(["--journal-dir", str(journal_dir), "release", "t1",
+                     "--state", "needs_input", "--question",
+                     self._question(tmp_path)]) == 0
+        assert (paths.needs_input_dir("t1") / "questions.md").is_file()
+        assert not paths.task_dir("t1").exists()
 
     def test_a_park_that_was_cut_off_has_its_question(
         self, tmp_path, journal_dir, monkeypatch, sandbox_proc,

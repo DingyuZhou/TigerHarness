@@ -218,7 +218,7 @@ once and a crashed one be rescued as soon as its process is gone.
 `journal release` refuses a task nobody could be letting go of: a
 `paused` one, and a `pending` one, which no session has claimed and which
 may still be waiting for others (`--state done`, for work done by hand, it
-takes).
+takes). It refuses a `needs_input` one too, but to park it again.
 
 A command that is killed between its write and its move leaves the task's
 folder where it was. The next sweep puts a `done` one away; `journal answer`

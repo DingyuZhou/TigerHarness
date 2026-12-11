@@ -808,6 +808,14 @@ def _append_question_block(
     _write_atomic(qpath, existing + head + block)
 
 
+def _awaits_answer(status: Status) -> str:
+    """Why a task whose park was killed before its move, so that it is still
+    in ``active/``, is not to be worked."""
+    return (f"task {status.id} waits for the Operator's answer. Leave it; "
+            f"`tigerharness journal answer {status.id}`, once they have "
+            f"answered, puts it back.")
+
+
 def _wake_watcher(paths: JournalPaths) -> None:
     """Have the drive timer look at the journal now: its watcher does when
     ``active/`` itself changes, and a task changed in place does not change
@@ -1027,11 +1035,13 @@ def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
               f"Leave it; `tigerharness journal resume {status.id}`, when "
               f"the Operator asks, puts it back.", file=sys.stderr)
         return 1
-    if status.state in (State.DONE, State.BLOCKED, State.NEEDS_INPUT):
+    if status.state is State.NEEDS_INPUT:
+        log.warning("claim refused: %s waits for an answer", status.id)
+        print(f"error: {_awaits_answer(status)}", file=sys.stderr)
+        return 1
+    if status.state in (State.DONE, State.BLOCKED):
         log.warning("claim refused: %s is %s", args.task_id, status.state.value)
-        answer = ("" if status.state is not State.NEEDS_INPUT else
-                  f" until `tigerharness journal answer {status.id}`")
-        print(f"error: task is {status.state.value}; not claimable{answer}",
+        print(f"error: task is {status.state.value}; not claimable",
               file=sys.stderr)
         return 1
     # Why this pickup, for the driver's thin worklog entry (written only
@@ -1280,6 +1290,13 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         print(f"error: task {status.id} is pending: no session has claimed "
               f"it, so there is nothing to release.{waits} `tigerharness "
               f"journal stop {status.id}` holds it back.", file=sys.stderr)
+        return 1
+    if (status.state is State.NEEDS_INPUT
+            and args.state != State.NEEDS_INPUT.value):
+        # Parking it again finishes the park; any other state would take
+        # its question away unanswered.
+        log.warning("release refused: %s waits for an answer", status.id)
+        print(f"error: {_awaits_answer(status)}", file=sys.stderr)
         return 1
     if (status.state is State.IN_PROGRESS and not args.force
             and in_progress_class(status) == "busy"
