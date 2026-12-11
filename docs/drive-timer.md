@@ -362,16 +362,18 @@ tigerharness drive-timer limit 4    # set it (1 to 64), for every team
 
 **The limit** is one file, `~/.config/tigerharness/drive-limit.json`
 (`{"max_drives": N}`), which every team's units read; `limit N` writes it.
-With no file the limit is **3**. On a 4-CPU, 16 GB machine a drive running
-tigerharness's whole test suite peaked at 318 MB (its unit's
-`MemoryPeak`) and kept one CPU busy for the 70 seconds the suite took, so
-memory allows many more; three leaves a CPU for interactive work and bounds
-how fast unattended drives spend the subscription. A new limit takes effect
-at the next check. Running drives are never stopped: after lowering it, new
-drives wait until fewer than the new limit run. A file that is there but
-cannot be read, or holds anything but `{"max_drives": <1 to 64>}`, is not
-read as the default: the gate exits 255, no drive starts, and the Operator
-gets a `gate:slots` note naming the file. `limit N` rewrites it.
+With no file the limit is **3**, chosen on a 4-CPU, 16 GB machine. The 26
+drives measured there on 2026-12-09 and 10 peaked between 120 MB and 2 GB
+(their units' `MemoryPeak`, which counts file cache the kernel can take
+back), and a drive running a test suite keeps about one CPU busy. So three
+leave a CPU and most of the memory for interactive work; there is memory for
+a few more, not for many. The limit also bounds how fast unattended drives
+spend the subscription. A new limit takes effect at the next check. Running
+drives are never stopped: after lowering it, new drives wait until fewer
+than the new limit run. A file that is there but cannot be read, or holds
+anything but `{"max_drives": <1 to 64>}`, is not read as the default: the
+gate exits 255, no drive starts, and the Operator gets a `gate:slots` note
+naming the file. `limit N` rewrites it.
 
 **When every slot is in use,** the gate exits 10 and the check is skipped
 quietly, like an empty queue: no error, no note. `journal due` prints
@@ -573,8 +575,12 @@ their worklogs (a claim writes one note, with its reason), and 16 of them
 were resumes, which only the timer starts. The
 default interval stays 10 minutes: a check that finds nothing costs about
 0.07 seconds of CPU and no model session, so a longer interval saves
-nothing measurable and only delays those resumes, while a shorter one
-buys little now that new tasks and answers start at once.
+nothing measurable and only delays those resumes. A shorter one fills a
+finished drive's place sooner. New tasks and answers start at once either
+way, but a task already waiting does not: over 12 hand-offs on 2026-12-09
+and 10, the next drive started 8 minutes after the last one ended on average
+(96 minutes in all). In the seven of them since each drive has a unit of its
+own, it was 6 minutes.
 
 ## The status feed
 

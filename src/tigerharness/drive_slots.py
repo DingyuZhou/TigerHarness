@@ -58,12 +58,11 @@ from pathlib import Path
 
 log = logging.getLogger("tigerharness.drive_slots")
 
-#: The limit when :func:`limit_file` does not exist. Measured on a 4-CPU,
-#: 16 GB machine (2026-12-09): a drive running tigerharness's test suite
-#: peaked at 318 MB (its unit's ``MemoryPeak``) and kept one CPU busy for
-#: the 70 s the suite took. So memory allows far more; three keeps one CPU
-#: free for interactive work, and bounds how fast unattended drives spend
-#: the subscription.
+#: The limit when :func:`limit_file` does not exist. On the 4-CPU, 16 GB
+#: machine it was chosen on, three drives leave one CPU and most of the
+#: memory for interactive work, and bound how fast unattended drives spend
+#: the subscription. ``docs/drive-timer.md`` ("Drives at once on one
+#: computer") has the measurements.
 DEFAULT_MAX_DRIVES = 3
 #: The largest limit accepted: one slot file is tested per number.
 MAX_DRIVES_CEILING = 64
