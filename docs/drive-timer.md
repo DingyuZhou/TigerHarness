@@ -108,12 +108,13 @@ It exits 1, with a warning, when something could not be looked up, so a list
 that is not whole never looks whole. `--json` is for a script.
 
 A unit is the team's by what its file says, never by its name: its
-`WorkingDirectory=` is inside the team's folder, or it sets none and its
-`ExecStart=` names only paths there. One that names the team's folder but runs
-in another, or names another folder too, is listed as maybe another's.
-`tigerharness dismiss` goes by the same rule: it takes the team's units along
-(it lists them before it asks), and names the doubtful ones for you to look
-at.
+`WorkingDirectory=` is inside the team's folder, or it sets none and
+everything its commands name is inside that folder (the system's own programs
+aside). Any other unit that names the team's folder, a backup of your home
+folder for one, is listed as maybe another's. `tigerharness dismiss` goes by
+the same rule: it takes the team's units in `~/.config/systemd/user` along (it
+lists them before it asks), and only names the doubtful ones and those kept
+elsewhere.
 
 To pause drives without removing anything:
 `systemctl --user stop claude-drive-<team>.timer`. That stops the watcher

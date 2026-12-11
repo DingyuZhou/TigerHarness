@@ -96,9 +96,7 @@ _WORKDIR_LINE_RE = re.compile(r"^WorkingDirectory\s*=\s*(.*?)\s*(?:\s#.*)?$")
 _EXEC_START_LINE_RE = re.compile(r"^ExecStart\s*=\s*(.*?)\s*$")
 _TIMER_UNIT_LINE_RE = re.compile(r"^Unit\s*=\s*(.*?)\s*(?:\s#.*)?$")
 #: ``ExecStart=`` prefixes that change how the command runs, not what it is.
-_EXEC_PREFIX_CHARS = "-@:+!"
-#: The ``--opt=`` of an ``--opt=value`` word, or the ``NAME=`` of ``NAME=value``.
-_OPTION_RE = re.compile(r"^[-\w]+=")
+_EXEC_PREFIX_CHARS = "-@:+!|"
 
 # Generous enough for a unit's stop to drain (the retired bridge's
 # template allowed 120s, which set this ceiling) before our
@@ -289,10 +287,13 @@ def _unit_lines_with_dropins(unit_path: Path) -> list[str]:
 
 
 def _expand(value: str) -> str:
-    """*value* with the specifiers that a path in a user unit is likely to
-    use filled in: ``%h``, the home folder, and ``%%``, a ``%``."""
-    return re.sub("%[h%]", lambda m: str(Path.home()) if m[0] == "%h" else "%",
-                  value)
+    """*value* with the home folder filled in, as a unit may write it
+    (``%h``) or a shell in it (``~/``, ``$HOME``, whose ``$`` a unit
+    doubles), and ``%%`` turned back into ``%``."""
+    home = str(Path.home())
+    value = re.sub("%[h%]", lambda m: home if m[0] == "%h" else "%", value)
+    return re.sub(r"(?<![\w/])~(?=/)|\$?\$(?:HOME\b|\{HOME\})",
+                  lambda m: home, value)
 
 
 def _unit_path_value(raw: str) -> str:
@@ -350,7 +351,7 @@ def _resolves_inside(path: Path | None, root: Path) -> bool:
         return False
     try:
         return path.resolve().is_relative_to(root.resolve())
-    except OSError:
+    except (OSError, RuntimeError):  # RuntimeError: a loop of symlinks
         return False
 
 
@@ -439,7 +440,7 @@ def bridge_units_of_root(root: Path, unit_dir: Path) -> list[Path]:
         try:
             env_paths = _read_env_files_from_unit(unit_path)
             working_dir = _read_working_directory_from_unit(unit_path)
-        except OSError:
+        except (OSError, ValueError):  # ValueError: not text
             continue
         if any(
             _resolves_inside(p, root)
@@ -451,23 +452,10 @@ def bridge_units_of_root(root: Path, unit_dir: Path) -> list[Path]:
     return owned
 
 
-def _shell_words(script: str) -> list[str]:
-    """The words of a shell *script*, apart from its ``;``, ``&&`` and such
-    (by white space only, when a quote does not close)."""
-    lexer = shlex.shlex(script, posix=True, punctuation_chars=True)
-    lexer.whitespace_split, lexer.commenters = True, ""
-    try:
-        return list(lexer)
-    except ValueError:
-        return script.split()
-
-
 def _exec_start_paths(unit_path: Path, working_dir: Path | None) -> list[Path]:
     """Every path an ``ExecStart=`` line of *unit_path* (or a drop-in)
     names: each word with a ``/`` in it (an ``--opt=value`` word counts by
-    its value, and a shell script, as in ``sh -c 'cd /team && ./run'``, by
-    its own words too), the executable's special prefixes (``-@:+!``)
-    dropped. As
+    its value), the executable's special prefixes (``-@:+!|``) dropped. As
     for a relative bridges-config, a relative path resolves against the
     unit's *working_dir*, never this process's cwd, and counts for nothing
     without one. An empty ``ExecStart=`` resets the list, as in systemd.
@@ -485,13 +473,12 @@ def _exec_start_paths(unit_path: Path, working_dir: Path | None) -> list[Path]:
         except ValueError:  # an unbalanced quote: read it word by word
             words = m.group(1).split()
         words[0] = words[0].lstrip(_EXEC_PREFIX_CHARS)
-        words += [w for word in words if re.search(r"\s", word)
-                  for w in _shell_words(word)]
         for word in words:
-            word = _OPTION_RE.sub("", word)
+            if word.startswith("-") and "=" in word:
+                word = word.split("=", 1)[1]
             if "/" not in word:
                 continue
-            path = Path(_expand(word))
+            path = Path(word.replace("%%", "%"))
             if path.is_absolute():
                 paths.append(path)
             elif working_dir is not None:
@@ -519,7 +506,7 @@ def memory_doctor_units_of(team_dir: Path, unit_dir: Path) -> list[Path]:
         try:
             working_dir = _read_working_directory_from_unit(unit_path)
             paths = _exec_start_paths(unit_path, working_dir)
-        except OSError:
+        except (OSError, ValueError):
             continue
         if any(_resolves_inside(p, team_dir) for p in [working_dir, *paths]):
             owned.append(unit_path)
@@ -527,7 +514,7 @@ def memory_doctor_units_of(team_dir: Path, unit_dir: Path) -> list[Path]:
     for timer in timers:
         try:
             lines = _unit_lines_with_dropins(timer)
-        except OSError:
+        except (OSError, ValueError):
             continue
         service = f"{timer.stem}.service"
         for line in lines:
@@ -685,7 +672,9 @@ def build_team_plan(
 
     home = home or Path.home()
     fragment_path = team_dir / "configs" / "slack-bridge.yaml"
-    from .remote_control import INSIDE_ENV, default_unit_dir, owned_units
+    from .remote_control import (
+        INSIDE_ENV, _have_systemctl, default_unit_dir, owned_units,
+    )
 
     removals: list[FileRemoval] = [
         FileRemoval(
@@ -754,8 +743,9 @@ def build_team_plan(
         raise _runs_inside(inside, team)
     # What the team (or whoever worked in it) made itself.
     from . import units
+    systemd = units.Systemd()
     try:
-        found = units.find(team_dir, units.files_in(unit_dir), home=home)
+        found = units.look(team_dir, unit_dir, systemd)
     except OSError as exc:
         raise ValueError(
             f"cannot list the units in {unit_dir} ({exc}), so it cannot be "
@@ -763,7 +753,8 @@ def build_team_plan(
         ) from None
     known = {*rc_units, *drive_units,
              *bridge_units_of_root(teams_root, unit_dir)}
-    own = [u.path for u in found.units if u.here and u.path not in known]
+    ours = [u.path for u in found.units if u.here and u.path not in known]
+    own = [p for p in ours if p.parent == unit_dir]
     inside = units.unit_inside([p.name for p in own])
     if inside:
         raise _runs_inside(inside, team)
@@ -816,6 +807,20 @@ def build_team_plan(
             f"folder's, so dismiss leaves them: {', '.join(theirs)}. Switch "
             f"off what was this team's: `systemctl --user disable --now "
             f"<unit>`, then delete its file in {unit_dir}."
+        )
+    elsewhere = [p for p in ours if p.parent != unit_dir]
+    if elsewhere:
+        manual_reminders.append(
+            f"these units work in the team's folder, but their files are not "
+            f"in {unit_dir}, so dismiss leaves them: "
+            + ", ".join(f"{p.name} (in {p.parent})" for p in elsewhere)
+            + ". Stop each (`systemctl --user stop <unit>`), and delete "
+            "its file where that is yours to do."
+        )
+    if systemd.problems and _have_systemctl():
+        manual_reminders.append(
+            "systemd could not be asked for units of this team that are kept "
+            "outside " + f"{unit_dir}: " + "; ".join(systemd.problems) + "."
         )
     if found.unreadable:
         manual_reminders.append(

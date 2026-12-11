@@ -54,10 +54,11 @@ def _found(team: Path, unit_dir: Path) -> dict[str, bool]:
 
 
 class Systemd:
-    """A stand-in ``systemctl``: *state* is what ``show`` says per unit."""
+    """A stand-in ``systemctl``: *state* is what ``show`` says per unit,
+    *loaded* the files of the loaded units (or file and folder)."""
 
     def __init__(self, state: dict[str, dict] | None = None, *,
-                 loaded: tuple[Path, ...] = (), instances: str = "",
+                 loaded: tuple = (), instances: str = "",
                  timers: str = "", fail: tuple[str, ...] = ()) -> None:
         self.state, self.loaded = state or {}, loaded
         self.texts = {"list-units": instances, "list-timers": timers}
@@ -66,7 +67,10 @@ class Systemd:
     def __call__(self, args: list[str]):
         self.calls.append(args)
         if args[:3] == ["show", "--all", "*"]:
-            out = "\n\n".join(f"FragmentPath={p}" for p in ("", *self.loaded))
+            out = "\n\n".join(
+                f"WorkingDirectory={cwd}\nFragmentPath={p}" for p, cwd in (
+                    ("", ""), *((x if isinstance(x, tuple) else (x, ""))
+                                for x in self.loaded)))
         elif args[0] == "show":
             names = [a for a in args[1:] if not a.startswith("--")]
             out = "\n\n".join("\n".join(
@@ -97,40 +101,74 @@ ON = {"LoadState": "loaded", "ActiveState": "active"}
 
 
 def test_a_unit_works_where_its_file_says(team: Path, unit_dir: Path,
-                                          home: Path) -> None:
+                                          home: Path, monkeypatch) -> None:
     here = {
         "wd": ["WorkingDirectory={team}", "ExecStart=/bin/x"],
         "wd-sub": ["WorkingDirectory={team}/scripts", "ExecStart=/bin/x"],
         "wd-home": ["WorkingDirectory=%h/teams/Shohoku", "ExecStart=/bin/x"],
-        "wd-elsewhere-run": ["WorkingDirectory={team}",
-                             "ExecStart=/bin/x {home}/other/y"],
-        "exec": ["ExecStart=/usr/bin/python3 {team}/scripts/x.py"],
+        "wd-for-others": ["WorkingDirectory={team}",
+                          "ExecStart=/bin/x {home}/other/y"],
+        "exec": ["ExecStart=/usr/bin/python3 -u {team}/scripts/x.py"],
         "exec-home": ["ExecStart=%h/teams/Shohoku/run.sh 100%%"],
+        "exec-prefix": ["ExecStart=-|{team}/run.sh"],
+        "exec-open-quote": ["ExecStart=/bin/sh -c 'run {team}/x"],
         "exec-opt": ["ExecStart=/bin/x --config={team}/a.yaml"],
         "exec-env": ["ExecStart=/usr/bin/env HERE={team} x"],
-        "exec-sh": ["ExecStart=/bin/sh -c 'cd {team};./run >/dev/null'"],
+        "exec-sh": ["ExecStart=/bin/sh -c 'cd {team};run >/dev/null'"],
+        "exec-sh-home": ["ExecStart=/bin/sh -c '~/teams/Shohoku/x && "
+                         "$$HOME/teams/Shohoku/y $HOME/teams/Shohoku'"],
         "exec-sh-quoted": ["ExecStart=/bin/sh -c 'echo \"x; cd {team}/a'"],
-        "exec-root": ["ExecStart=/bin/sh -c 'cd {home}/teams && cd {team}'"],
-        "parent-wd": ["WorkingDirectory={home}/teams",
+        "exec-link": ["ExecStart={team}/.venv/python {team}/x.py"],
+        "exec-space": ["ExecStart=/bin/x '{team}/a file'"],
+        "pre-too": ["ExecStartPre=/bin/x {team}/a", "ExecStart={team}/x"],
+        "holder-wd": ["WorkingDirectory={home}/teams",
                       "ExecStart=/bin/x Shohoku/run.sh"],
         "tilde-wd": ["WorkingDirectory=~", "ExecStart={team}/run.sh"],
         "long": ["ExecStart=/bin/x \\", "# between", "  --dir {team}/a \\",
                  "  --more", "Nice=10"],
     }
+    # dismiss deletes what works here, so whatever may be another folder's,
+    # the Operator's own above all, is not that.
     named = {
         "other-wd": ["WorkingDirectory={home}/other",
                      "ExecStart=/bin/x {team}/a"],
-        "both": ["ExecStart=/bin/rsync {team}/ {home}/teams/Sai/ /backup"],
+        "odd-wd": ["WorkingDirectory=%t/x", "ExecStart={team}/run.sh"],
+        "link-wd": ["WorkingDirectory={team}/elsewhere", "ExecStart=/bin/x"],
+        "both": ["ExecStart=/bin/rsync {team}/ {home}/teams/Sai/"],
         "theirs": ["ExecStart={home}/other/run --out {team}/data"],
+        "theirs-far": ["ExecStart=/mnt/other/run.sh --also {team}/x"],
+        "theirs-tilde": ["ExecStart=/bin/sh -c '~/other/x {team}'"],
+        "theirs-rel": ["ExecStart=/bin/x other/run.py {team}/x"],
+        "theirs-pre": ["ExecStartPre=/bin/x {home}/other",
+                       "ExecStart={team}/x"],
+        "home-backup": ["ExecStart=/bin/rsync -a --exclude={team}/journal "
+                        "{home} /mnt/nas/"],
+        "home-backup-2": ["ExecStart=/bin/restic backup %h --exclude "
+                          "%h/teams/Shohoku/.venv"],
+        "teams-backup": ["ExecStart=/bin/sh -c 'cd {home}/teams; x {team}'"],
+        "colon": ["ExecStart=/bin/x -v /a:{team}:/b"],
+        "pre-only": ["ExecStartPre=-{team}/x", "ExecStart=/mnt/y"],
+        "env-only": ["Environment=\"X=a:$HOME/teams/Shohoku/b\"",
+                     "ExecStart=/bin/x"],
     }
     neither = {
-        "sibling": ["WorkingDirectory={team}x", "ExecStart=/bin/x"],
+        "sibling": ["WorkingDirectory={team}x", "ExecStart=/bin/x {team}-old",
+                    "Environment=X={team}.bak Y=/backup{team}"],
         "elsewhere": ["WorkingDirectory={home}/other", "ExecStart=/bin/x"],
+        "odd": ["WorkingDirectory=%t", "ExecStart=/bin/x a/b"],
         "moved": ["WorkingDirectory={team}", "WorkingDirectory=/elsewhere"],
         "commented": ["#WorkingDirectory={team}", "ExecStart=/bin/x"],
+        "told": ["Description=not in {team}", "ExecStart=/bin/x"],
         "reset": ["ExecStart={team}/old", "ExecStart=", "ExecStart=/bin/x"],
         "not-long": ["Description=x \\\\", "ExecStart=/bin/x"],
     }
+    (team / ".venv").mkdir()
+    (team / ".venv" / "python").symlink_to("/usr/bin/python3")
+    (home / "other").mkdir()
+    (team / "elsewhere").symlink_to(home / "other")
+    # A unit that spells its folder in a way not read here must not be
+    # taken for one in the folder this command runs in.
+    monkeypatch.chdir(team)
     for name, lines in {**here, **named, **neither}.items():
         _unit(unit_dir, f"{name}.service", "[Service]",
               *(ln.format(team=team, home=home) for ln in lines))
@@ -141,15 +179,30 @@ def test_a_unit_works_where_its_file_says(team: Path, unit_dir: Path,
         **{f"{n}.service": False for n in named}}
 
 
-def test_a_neighbour_of_a_team_outside_the_home_folder(
-        tmp_path: Path, unit_dir: Path) -> None:
-    team = tmp_path / "srv" / "Shohoku"
-    team.mkdir(parents=True)
-    both = _unit(unit_dir, "both.service",
-                 f"ExecStart=/bin/x {team} {team.parent}/Sai")
-    mine = _unit(unit_dir, "mine.service", f"ExecStart=/bin/x {team} /srv/x")
-    found = units.find(team, [both, mine], home=tmp_path / "home")
-    assert {u.path: u.here for u in found.units} == {both: False, mine: True}
+def test_a_team_reached_through_a_link(team: Path, unit_dir: Path,
+                                       tmp_path: Path) -> None:
+    link = tmp_path / "link to it"
+    link.symlink_to(team)
+    _unit(unit_dir, "a.service", f"ExecStart=/bin/x '{link}/x y'")
+    _unit(unit_dir, "b.service", f"WorkingDirectory={team}")
+    _unit(unit_dir, "c.service", f"Environment=X='{link}'")
+    for name in (team, link):
+        assert _found(name, unit_dir) == {
+            "a.service": True, "b.service": True,
+            **({"c.service": False} if name == link else {})}
+
+
+def test_systemds_word_for_a_folder_a_file_does_not_spell_out(
+        team: Path, unit_dir: Path, monkeypatch) -> None:
+    monkeypatch.chdir(team)  # "~" is not a folder in here
+    job = _unit(unit_dir, "job@.service", "WorkingDirectory=%h/teams/%i")
+    _unit(unit_dir, "other@.service", "WorkingDirectory=%h/teams/%i")
+    other = unit_dir / "other@.service"
+    systemd = units.Systemd(Systemd(loaded=(
+        (job, "/x"), (job, f"!{team}"), (other, "/x"), (other, "~"))))
+    found = units.look(team, unit_dir, systemd)
+    assert {u.path.name: u.here for u in found.units} == {
+        "job@.service": False}
 
 
 def test_a_backslash_goes_on_only_at_the_end(unit_dir: Path) -> None:
@@ -193,6 +246,23 @@ def test_a_folder_that_cannot_be_listed_is_not_an_empty_one(
     (tmp_path / "file").write_text("")
     with pytest.raises(OSError):
         units.files_in(tmp_path / "file")
+
+
+def test_odd_files_stop_nothing(team: Path, unit_dir: Path,
+                                tmp_path: Path) -> None:
+    for kind in ("service", "timer"):
+        (unit_dir / f"loop.{kind}").symlink_to(unit_dir / f"loop.{kind}")
+        (unit_dir / f"tigermemory-doctor.{kind}").write_bytes(b"\xff\xfe")
+    (unit_dir / "slack-bridge-x.service").write_bytes(b"\xff\xfe")
+    loop = tmp_path / "loop"
+    loop.symlink_to(loop)
+    _unit(unit_dir, "a.service", f"WorkingDirectory={loop}/x")
+    _unit(unit_dir, "b.service", f"WorkingDirectory={team}")
+    assert [r["name"] for r in units.survey(
+        team, runner=Systemd()).rows] == ["b"]
+    assert "a.service" not in [p.name for p in units.find(
+        team, units.files_in(unit_dir)).unreadable]
+    assert _plan(team).service_actions
 
 
 # ------------------------------------------------------------------- the view
@@ -263,7 +333,7 @@ def test_the_view(team: Path, unit_dir: Path, tmp_path: Path) -> None:
         f"  failed:  1 time in the last 7 days, last {when}",
         "",
         "off (made by the team)",
-        "  timer:   OnCalendar=daily; OFF: it starts nothing",
+        "  timer:   OnCalendar=daily; OFF (inactive): it starts nothing",
         "  last:    no run yet since the computer started",
         "",
         "run-u1 (made by the team)",
@@ -355,11 +425,50 @@ def test_what_could_not_be_asked_is_said(team: Path, unit_dir: Path) -> None:
         "systemctl --user list-timers failed (exit 1)",
     ]
 
+    assert [t["on"] for t in found.rows[0]["triggers"]] == [True]
+
     def mute(args):
         return subprocess.CompletedProcess(args, 1, "", None)
 
-    assert units.survey(team, runner=mute).problems[0] == (
+    found = units.survey(team, runner=mute)
+    assert found.problems[0] == (
         "only the unit folder was looked in: systemctl failed (exit 1)")
+    assert "systemd said nothing about a.service, a.timer" in found.problems
+    assert "  timer:   OnCalendar=daily; unknown" in units.render(found)
+
+
+def test_systemds_answer_about_an_alias(team: Path, unit_dir: Path) -> None:
+    _unit(unit_dir, "a.service", f"WorkingDirectory={team}")
+    [row] = units.survey(team, runner=Systemd(
+        {"a.service": {**RAN, "Id": "real.service"}})).rows
+    assert row["last"].startswith("ok, ")
+
+
+def test_templates(team: Path, unit_dir: Path) -> None:
+    for name in ("job@.service", "job@one.service"):
+        _unit(unit_dir, name, f"WorkingDirectory={team}")
+    _unit(unit_dir, "job@.timer", "OnCalendar=daily")
+    systemd = Systemd(
+        {"job@one.service": RAN},
+        instances="job@x.timer loaded active waiting T\n")
+    at = {"__REALTIME_TIMESTAMP": "1000000"}
+    found = units.survey(team, runner=systemd, journal=_journal(
+        {**at, "USER_UNIT": "job@one.service"},
+        {**at, "USER_UNIT": "job@two.service"}))
+    template, one = found.rows
+    assert (template["name"], template["failures"]) == ("job@", 2)
+    assert (one["name"], one["failures"]) == ("job@one", 1)
+    [timer] = template["triggers"]
+    assert (timer["on"], timer["next"]) == (True, "")
+    found = units.survey(team, runner=Systemd({"job@one.service": RAN}))
+    assert "  timer:   OnCalendar=daily; OFF (none running): it starts " \
+        "nothing" in units.render(found)
+    # systemd answers nothing at all when a template is asked about.
+    assert not any("@." in a for c in systemd.calls if c[0] == "show"
+                   for a in c)
+    assert [a.target for a in _plan(team).service_actions
+            if a.kind == "stop_disable_unit"] == [
+        "job@*.timer", "job@*.service", "job@one.service"]
 
 
 def test_a_team_without_units_is_asked_nothing_more(team: Path) -> None:
@@ -408,18 +517,13 @@ def test_the_command_when_the_folder_cannot_be_listed(
                         lambda home=None: tmp_path / "file")
     assert units.main(["--team-dir", str(team)]) == 1
     assert "the unit files cannot be listed" in capsys.readouterr().err
-    assert drive_timer._units_text(
-        team, tmp_path / "file").startswith("cannot be listed: ")
 
 
 def test_drive_timer_status_points_to_it(team: Path, unit_dir: Path) -> None:
     (unit_dir / drive_timer.service_name(team)).write_text(
         f"WorkingDirectory={team}\n")
-    assert ("all timers:   1 service of this team, with what starts each: "
-            "`tigerharness units`") in drive_timer.status(team).messages
-    _unit(unit_dir, "a.service", f"WorkingDirectory={team}")
-    assert any(m.startswith("all timers:   2 services of this team")
-               for m in drive_timer.status(team).messages)
+    assert ("all timers:   `tigerharness units` lists every timer and "
+            "service of this team") in drive_timer.status(team).messages
 
 
 # -------------------------------------------------------------------- dismiss
@@ -518,6 +622,32 @@ def test_dismiss_leaves_the_retired_bridge_to_its_reminder(
                for r in plan.manual_reminders)
 
 
+def test_dismiss_names_what_is_kept_elsewhere(
+        team: Path, unit_dir: Path, tmp_path: Path, monkeypatch) -> None:
+    """A timer made with systemd-run, say: no file of ours to remove."""
+    ghost = _unit(tmp_path / "run", "run-u1.service",
+                  f"WorkingDirectory={team}")
+    timer = _unit(tmp_path / "run", "run-u1.timer", "OnCalendar=daily")
+    monkeypatch.setattr(rc, "_systemctl", Systemd(loaded=(ghost, timer)))
+    plan = _plan(team)
+    assert plan.service_actions == ()
+    [said] = plan.manual_reminders
+    assert (f"leaves them: run-u1.service (in {tmp_path}/run), run-u1.timer "
+            f"(in {tmp_path}/run). Stop each") in said
+
+
+def test_dismiss_says_when_systemd_cannot_be_asked(
+        team: Path, unit_dir: Path, monkeypatch) -> None:
+    monkeypatch.setattr(rc, "_systemctl", Systemd(fail=("show",)))
+    [said] = _plan(team).manual_reminders
+    assert said == (
+        f"systemd could not be asked for units of this team that are kept "
+        f"outside {unit_dir}: only the unit folder was looked in: systemctl "
+        f"failed (exit 1): no bus.")
+    monkeypatch.setattr(rc, "_have_systemctl", lambda: False)
+    assert _plan(team).manual_reminders == ()
+
+
 def test_dismiss_refuses_when_the_units_cannot_be_listed(
         team: Path, monkeypatch) -> None:
     def denied(unit_dir):
@@ -532,6 +662,7 @@ def test_dismiss_refuses_when_the_units_cannot_be_listed(
     ("0::/user.slice/user@1.service/app.slice/web.service\n", "web.service"),
     ("0::/user@1.service/app-job.slice/job@one.two.service/x.scope\n",
      "job@.service"),
+    ("0::/user@1.service/job@one.service\n", "job@.service"),
     ("0::/user@1.service/app.slice/my-web.service\n", None),
     ("", None),
 ])
@@ -546,6 +677,11 @@ def test_dismiss_refuses_inside_a_unit_it_would_stop(
     else:
         with pytest.raises(ValueError, match=f"runs under {inside}"):
             _plan(team)
+
+
+def test_inside_a_unit_file_of_one_instance(monkeypatch) -> None:
+    monkeypatch.setattr(units, "_own_cgroup", lambda: "0::/a@b.service\n")
+    assert units.unit_inside(["x.service", "a@b.service"]) == "a@b.service"
 
 
 def test_own_cgroup(monkeypatch) -> None:

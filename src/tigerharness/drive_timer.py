@@ -728,11 +728,9 @@ def owned_units(team_dir: Path, unit_dir: Path | None = None) -> list[Path]:
 
 def stop_target(unit: Path) -> str:
     """What ``systemctl stop`` takes to stop *unit*: its name, or for a
-    drive template the glob of its running drives (a template itself is
-    never running)."""
-    if unit.name.endswith("@.service"):
-        return unit.name.replace("@.service", "@*.service")
-    return unit.name
+    template the glob of its instances, the running drives, say (a template
+    itself is never running)."""
+    return unit.name.replace("@.", "@*.")
 
 
 def unit_inside(services: list[Path]) -> str | None:
@@ -1357,21 +1355,9 @@ def status(
         lines.append(f"last note:    {key} at "
                      f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(at))}")
     lines += [line.strip() for line in status_lines(team_dir / "journal")]
-    lines.append(f"all timers:   {_units_text(team_dir, unit_dir)}")
+    lines.append("all timers:   `tigerharness units` lists every timer and "
+                 "service of this team")
     return result
-
-
-def _units_text(team_dir: Path, unit_dir: Path) -> str:
-    """``status``'s word on every unit of the team, these and others."""
-    from . import units
-
-    try:
-        found = units.find(team_dir, units.files_in(unit_dir)).units
-    except OSError as exc:
-        return f"cannot be listed: {exc}"
-    n = sum(u.path.suffix == ".service" for u in found)
-    return (f"{n} service{'' if n == 1 else 's'} of this team, with what "
-            f"starts each: `tigerharness units`")
 
 
 class DriveListError(Exception):

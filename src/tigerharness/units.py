@@ -13,25 +13,29 @@ and for ``dismiss`` alike. A service *works here* when
 
 - its ``WorkingDirectory=`` is inside the team's folder, or
 - it has none, or one that holds the team's folder (the home folder, say),
-  and its ``ExecStart=`` names a path inside the team's folder and none
-  elsewhere in the home folder or beside the team, or
+  and everything its commands name is inside the team's folder, the
+  system's own programs aside, or
 - its unit file itself is kept inside the team's folder.
 
-A service whose ``ExecStart=`` names the team's folder otherwise may be
-another folder's (a backup of several teams): it is listed, and ``dismiss``
-names it and leaves it. A timer, watcher or socket goes with the service it
-starts.
+Any other service that names the team's folder, anywhere, may be another
+folder's (a backup of the whole home folder): it is listed, and ``dismiss``
+names it and leaves it. ``dismiss`` deletes what works here, so that test is
+strict, and whatever it cannot be sure of is named instead. A timer, watcher
+or socket goes with the service it starts.
 
-The view reads the files in ``~/.config/systemd/user`` and those of every
-unit systemd has loaded from elsewhere, such as a timer started with
-``systemd-run --user``, which is in no folder anybody looks in.
+Beside the files in ``~/.config/systemd/user``, the view reads those of every
+unit systemd has loaded from elsewhere, such as a timer made with
+``systemd-run --user``, which is in no folder anybody looks in, and takes
+systemd's word for a working directory a file does not spell out (``%i``).
 """
 from __future__ import annotations
 
 import argparse
 import json
 import logging
+import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -57,7 +61,15 @@ _SERVICE_LINE_RE = re.compile(r"^(?:Unit|Service)\s*=\s*(.+?)\s*$")
 _WHEN_LINE_RE = re.compile(
     r"^(On\w+|Path\w+|DirectoryNotEmpty|Listen\w+)\s*=\s*(.+?)\s*$")
 _CATCH_UP_RE = re.compile(r"^Persistent\s*=\s*(1|yes|true|on)$", re.I)
-_INSTANCE_RE = re.compile(r"@.+(?=\.service$)")
+_INSTANCE_RE = re.compile(r"@.+(?=\.(?:service|timer|path|socket)$)")
+_EXEC_LINE_RE = re.compile(r"^(Exec\w+)\s*=\s*(.*)$")
+#: Lines that name a folder without using it.
+_PROSE_LINE_RE = re.compile(r"^(?:Description|Documentation)\s*=")
+#: The ``--opt=`` of an ``--opt=value`` word, or the ``NAME=`` of ``NAME=value``.
+_OPTION_RE = re.compile(r"^[-\w]+=")
+#: Where the system keeps its programs: naming one ties a unit to no folder.
+_SYSTEM = ("/bin/", "/dev/", "/nix/", "/run/current-system/",
+           "/run/wrappers/", "/sbin/", "/usr/")
 
 #: What the view asks systemd about each unit.
 _PROPERTIES = (
@@ -83,7 +95,7 @@ def _journalctl(  # pragma: no cover - replaced by a fake in the suite
 @dataclass(frozen=True)
 class Unit:
     path: Path
-    #: The service it is, or starts.
+    #: The service it is, or starts (a template for an instance).
     service: str
     #: It works in the team's folder. False: it names the folder, but may
     #: be another's.
@@ -108,23 +120,95 @@ def files_in(unit_dir: Path) -> list[Path]:
         return []
 
 
-def _works_in(path: Path, team: Path, home: Path) -> bool | None:
-    """Whether the service *path* works in *team*: True, False when it
-    only names the folder, None when it does neither (the module's
-    docstring has the rule). Raises OSError or ValueError when a file of
-    its cannot be read."""
-    inside = dismiss._resolves_inside
-    cwd = dismiss._read_working_directory_from_unit(path)
-    if inside(cwd, team) or inside(path, team):
-        return True
-    paths = dismiss._exec_start_paths(path, cwd)
-    if not any(inside(p, team) for p in paths):
+def _shell_words(script: str) -> list[str]:
+    """The words of a shell *script*, its ``;``, ``&&`` and such apart (by
+    white space only, when a quote does not close)."""
+    lexer = shlex.shlex(script, posix=True, punctuation_chars=True)
+    lexer.whitespace_split, lexer.commenters = True, ""
+    try:
+        return list(lexer)
+    except ValueError:
+        return script.split()
+
+
+class _Folder:
+    """The team's folder, as unit files name it."""
+
+    def __init__(self, team_dir: Path) -> None:
+        self.real = team_dir.resolve()
+        self.names = {str(self.real), os.path.normpath(team_dir.absolute())}
+        self._mention = re.compile("|".join(
+            rf"(?<![\w.-]){re.escape(n)}(?![\w.-])" for n in self.names))
+
+    def mentioned(self, text: str) -> bool:
+        return bool(self._mention.search(dismiss._expand(text)))
+
+    def holds(self, path: Path) -> bool:
+        """*path* is inside, by its name or where it really is."""
+        return (any(Path(os.path.normpath(path)).is_relative_to(n)
+                    for n in self.names)
+                or dismiss._resolves_inside(path, self.real))
+
+    def named_by(self, word: str, cwd: Path | None) -> list[bool]:
+        """Whether each path a command's *word* names is inside. A word
+        with white space in it is a shell script (``sh -c 'cd /x && y'``),
+        unless it is a path in the folder as it stands."""
+        word = _OPTION_RE.sub("", dismiss._expand(word))
+        path = (cwd or Path()) / word
+        if "/" not in word or word.startswith(_SYSTEM):
+            return []
+        sure = path.is_absolute()
+        if re.search(r"\s", word) and not (sure and self.holds(path)):
+            return [named for part in _shell_words(word)
+                    for named in self.named_by(part, cwd)]
+        return [sure and self.holds(path)]
+
+    def has(self, unit: Path) -> bool | None:
+        """Whether the service *unit* works here: True, False when it only
+        names the folder, None when it does neither (the module's docstring
+        has the rule). Raises OSError or ValueError when a file of its
+        cannot be read."""
+        lines = dismiss._unit_lines_with_dropins(unit)
+        cwd: Path | None = None
+        commands: dict[str, list[str]] = {}
+        named = False
+        for line in lines:
+            m = _EXEC_LINE_RE.match(line)
+            if m:
+                # An empty one resets the list, as in systemd.
+                commands[m[1]] = (commands.get(m[1], []) + _words(m[2])
+                                  if m[2] else [])
+            elif dismiss._WORKDIR_LINE_RE.match(line):
+                value = dismiss._unit_path_value(line.split("=", 1)[1])
+                cwd = Path(value).expanduser() if value else None
+            elif not _PROSE_LINE_RE.match(line):
+                named = named or self.mentioned(line)
+        inside = dismiss._resolves_inside
+        # A folder that holds the team's says nothing about whose it is.
+        free = cwd is None
+        if cwd is not None and not cwd.is_absolute():
+            cwd = None  # it is not spelled out (``%t/x``)
+        elif cwd is not None:
+            free = inside(self.real, cwd)
+        if inside(cwd, self.real) or inside(unit, self.real):
+            return True
+        words = [w for each in commands.values() for w in each]
+        paths = [x for w in words for x in self.named_by(w, cwd)]
+        if free and paths and all(paths):
+            return True
+        if (named or any(paths) or any(map(self.mentioned, words))
+                or (cwd is not None and self.holds(cwd))):
+            return False
         return None
-    if cwd is not None and not inside(team, cwd):
-        return False
-    return not any(
-        (inside(p, home) or inside(p, team.parent))
-        and not inside(p, team) and not inside(team, p) for p in paths)
+
+
+def _words(command: str) -> list[str]:
+    """The words of an ``Exec...=`` line's *command*."""
+    try:
+        words = shlex.split(command)
+    except ValueError:  # an unbalanced quote: read it word by word
+        words = command.split()
+    return [words[0].lstrip(dismiss._EXEC_PREFIX_CHARS), *words[1:]]
 
 
 def _template(name: str) -> str:
@@ -142,20 +226,22 @@ def _service_of(trigger: Path) -> str:
     return service
 
 
-def find(team_dir: Path, files: Iterable[Path], *,
-         home: Path | None = None) -> Found:
-    """Which of the unit *files* are the team's, services first."""
-    team, home = team_dir.resolve(), home or Path.home()
-    files = list(files)
+def find(team_dir: Path, files: Iterable[Path],
+         said: Iterable[str] = ()) -> Found:
+    """Which of the unit *files* are the team's, services first. *said*:
+    the files' names of services that systemd says run in the folder."""
+    folder, files, said = _Folder(team_dir), list(files), set(said)
     units: dict[str, Unit] = {}
     unreadable: list[Path] = []
     for path in files:
         if path.suffix == ".service":
             try:
-                here = _works_in(path, team, home)
-            except (OSError, ValueError):
+                here = folder.has(path)
+            except (OSError, ValueError, RuntimeError):
                 unreadable.append(path)
                 continue
+            if here is None and path.name in said:
+                here = False
             if here is not None:
                 units[path.name] = Unit(path, path.name, here)
     services = dict(units)
@@ -172,6 +258,20 @@ def find(team_dir: Path, files: Iterable[Path], *,
     return Found(tuple(units.values()), tuple(unreadable))
 
 
+def look(team_dir: Path, unit_dir: Path, systemd: "Systemd") -> Found:
+    """Every unit of the team: those in *unit_dir*, and those systemd has
+    loaded from elsewhere. Raises OSError when *unit_dir* cannot be
+    listed."""
+    files = files_in(unit_dir)
+    loaded = systemd.loaded()
+    names = {p.name for p in files}
+    files += [p for p in sorted(loaded) if p.name not in names]
+    return find(team_dir, files, {
+        p.name for p, folders in loaded.items()
+        if any(f.startswith("/") and dismiss._resolves_inside(
+            Path(f), team_dir) for f in folders)})
+
+
 def _own_cgroup() -> str:
     """This process's control groups; "" where they cannot be read."""
     try:
@@ -183,19 +283,22 @@ def _own_cgroup() -> str:
 def unit_inside(names: Iterable[str]) -> str | None:
     """The one of the units *names* that this process runs inside, if any:
     stopping it would end the process."""
-    around = {_template(part) for part in re.split(r"[/\n]", _own_cgroup())}
+    around = set(re.split(r"[/\n]", _own_cgroup()))
+    around |= set(map(_template, around))
     return next((n for n in names if n in around), None)
 
 
 # ------------------------------------------------------------------- the view
 
 
-class _Systemd:
-    """What the view asks systemd and its journal, and what it could not
-    find out (``problems``)."""
+class Systemd:
+    """What is asked of systemd and its journal, and what could not be
+    found out (``problems``)."""
 
-    def __init__(self, runner: rc.Runner, journal: JournalRunner) -> None:
-        self.runner, self.journal = runner, journal
+    def __init__(self, runner: rc.Runner | None = None,
+                 journal: JournalRunner | None = None) -> None:
+        self.runner = runner or rc._systemctl
+        self.journal = journal or _journalctl
         self.problems: list[str] = []
 
     def ask(self, args: list[str], why: str, *, journal: bool = False) -> str:
@@ -212,14 +315,20 @@ class _Systemd:
                                  + (f": {detail}" if detail else ""))
         return proc.stdout
 
-    def loaded_files(self) -> list[Path]:
-        """The file of every unit systemd has loaded: ``--all``, or it
-        leaves out those that are not running now."""
-        out = self.ask(["show", "--all", "*", "--property=FragmentPath"],
+    def loaded(self) -> dict[Path, list[str]]:
+        """The file of every unit systemd has loaded, and the folders it
+        runs in (a template's instances share a file). ``--all``, or it
+        leaves out those not running now."""
+        out = self.ask(["show", "--all", "*", "--property=FragmentPath",
+                        "--property=WorkingDirectory"],
                        "only the unit folder was looked in")
-        return sorted({Path(line.split("=", 1)[1])
-                       for line in out.splitlines()
-                       if line.startswith("FragmentPath=/")})
+        files: dict[Path, list[str]] = {}
+        for unit in _blocks(out):
+            path = Path(unit.get("FragmentPath", ""))
+            if path.suffix in (".service", *TRIGGERS):
+                files.setdefault(path, []).append(
+                    unit.get("WorkingDirectory", "").removeprefix("!"))
+        return files
 
     def show(self, names: list[str]) -> dict[str, dict[str, str]]:
         """What systemd says about each unit."""
@@ -228,9 +337,14 @@ class _Systemd:
         out = self.ask(["show", *names,
                         *(f"--property={p}" for p in _PROPERTIES)],
                        "how the units are cannot be said")
-        blocks = [dict(line.split("=", 1) for line in block.splitlines()
-                       if "=" in line) for block in out.split("\n\n")]
-        return {b["Id"]: b for b in blocks if "Id" in b}
+        said = _blocks(out)
+        if len(said) == len(names):  # an alias answers by its real name
+            return dict(zip(names, said))
+        found = {b["Id"]: b for b in said if "Id" in b}
+        missing = [n for n in names if n not in found]
+        self.problems.append(f"systemd said nothing about "
+                             f"{', '.join(missing)}")
+        return found
 
     def instances(self, templates: list[str]) -> dict[str, list[str]]:
         """Template -> the state of each of its instances."""
@@ -254,7 +368,7 @@ class _Systemd:
         return said
 
     def failures(self) -> dict[str, list[float]]:
-        """Service (a template for its instances) -> when it failed, in
+        """Service (a template, for its instances) -> when it failed, in
         the last :data:`FAILED_DAYS` days."""
         out = self.ask(["--since", f"-{FAILED_DAYS}d",
                         f"MESSAGE_ID={_FAILED_MESSAGE}", "--output=json",
@@ -265,10 +379,18 @@ class _Systemd:
             try:
                 entry = json.loads(line)
                 at = int(entry["__REALTIME_TIMESTAMP"]) / 1e6
-                failed.setdefault(_template(entry["USER_UNIT"]), []).append(at)
+                for name in {entry["USER_UNIT"], _template(entry["USER_UNIT"])}:
+                    failed.setdefault(name, []).append(at)
             except (ValueError, KeyError, TypeError):
                 continue  # a line of some other kind
         return failed
+
+
+def _blocks(out: str) -> list[dict[str, str]]:
+    """The units in ``systemctl show``'s output, as its properties."""
+    return [dict(line.split("=", 1) for line in block.splitlines()
+                 if "=" in line)
+            for block in out.strip().split("\n\n") if block.strip()]
 
 
 @dataclass(frozen=True)
@@ -286,25 +408,22 @@ def survey(team_dir: Path, *, unit_dir: Path | None = None,
     cannot be listed."""
     team_dir = team_dir.resolve()
     unit_dir = unit_dir or rc.default_unit_dir()
-    systemd = _Systemd(runner or rc._systemctl, journal or _journalctl)
-    files = files_in(unit_dir)
-    names = {p.name for p in files}
-    files += [p for p in systemd.loaded_files() if p.name not in names
-              and p.suffix in (".service", *TRIGGERS)]
-    found = find(team_dir, files)
+    systemd = Systemd(runner, journal)
+    found = look(team_dir, unit_dir, systemd)
     systemd.problems += [f"cannot be read, so it may be the team's: {p}"
                          for p in found.unreadable]
     services = [u for u in found.units if u.path.suffix == ".service"]
-    templates = [u.service for u in services if "@." in u.service]
-    said = systemd.show(sorted(u.path.name for u in found.units
-                               if u.path.name not in templates))
-    instances = systemd.instances(templates)
+    names = sorted(u.path.name for u in found.units)
+    # systemd answers nothing at all when a template is asked about.
+    said = systemd.show([n for n in names if "@." not in n])
+    instances = systemd.instances([n for n in names if "@." in n])
     failures = systemd.failures()
     made = _made_by(team_dir, unit_dir)
     rows = []
     for unit in sorted(services, key=lambda u: u.service):
-        triggers = [_trigger(u.path, said.get(u.path.name, {}), systemd)
-                    for u in found.units
+        triggers = [_trigger(u.path, instances.get(u.path.name, [
+                        said.get(u.path.name, {}).get("ActiveState", "")]),
+                        systemd) for u in found.units
                     if u.service == unit.service and u is not unit]
         failed = failures.get(unit.service, [])
         ok, last = (_instances(instances[unit.service])
@@ -340,8 +459,9 @@ def _made_by(team_dir: Path, unit_dir: Path) -> dict[str, str]:
     return made
 
 
-def _trigger(path: Path, said: dict[str, str], systemd: _Systemd) -> dict:
-    """What starts a service, when, and whether it is on."""
+def _trigger(path: Path, states: list[str], systemd: Systemd) -> dict:
+    """What starts a service, when, and whether it is on (``None``: systemd
+    did not say). *states*: its own state, or its instances'."""
     when, catch_up = [], ""
     for line in dismiss._unit_lines_with_dropins(path):
         m = _WHEN_LINE_RE.match(line)
@@ -349,11 +469,12 @@ def _trigger(path: Path, said: dict[str, str], systemd: _Systemd) -> dict:
             when.append(f"{m.group(1)}={m.group(2)}")
         elif _CATCH_UP_RE.match(line):
             catch_up = "catches up a missed run at boot"
-    on = said.get("ActiveState") == "active"
+    on = "active" in states if states != [""] else None
     return {"unit": path.name, "when": ", ".join(when), "catch_up": catch_up,
-            "on": on,
+            "on": on, "state": ", ".join(states) or "none running",
             "next": systemd.next_run(path.name)
-            if on and path.suffix == ".timer" else ""}
+            if on and path.suffix == ".timer" and "@." not in path.name
+            else ""}
 
 
 def _starts(triggers: list[dict], service: str, said: dict[str, str]) -> str:
@@ -417,8 +538,10 @@ def render(found: Survey) -> list[str]:
                  "names this folder, but may be another's")
         lines += ["", f"{row['name']} ({whose})"]
         for t in row["triggers"]:
-            state = (f"next {t['next']}" if t["next"] else "on") \
-                if t["on"] else "OFF: it starts nothing"
+            state = ("unknown" if t["on"] is None else
+                     f"next {t['next']}" if t["next"] else
+                     "on" if t["on"] else
+                     f"OFF ({t['state']}): it starts nothing")
             lines.append(f"  {t['unit'].rsplit('.', 1)[1] + ':':<8} "
                          + "; ".join(x for x in (t["when"], t["catch_up"],
                                                  state) if x))
