@@ -325,6 +325,9 @@ NOT_A_SETTING = {
         "CLAUDE_CODE_USE_POWERSHELL_TOOL", "CLAUDE_CONFIG_DIR",
         "CODEX_API_KEY", "CODEX_HOME", "OPENAI_API_KEY",
     ),
+    "Claude Code's own: `drive-timer run` starts claude without them": (
+        "CLAUDE_CODE_SAFE_MODE", "CLAUDE_CODE_SIMPLE",
+    ),
 }
 
 

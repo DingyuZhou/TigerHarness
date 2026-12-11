@@ -158,7 +158,9 @@ SESSION_ENV_VARS = (
 #: report; ambient in a drive's own test run, it would differ from a test's.
 #: ``JOURNAL_STREAM``, which systemd sets in every unit that logs, is how a
 #: check or a drive knows that its stderr is the system log, where it names
-#: the code it runs on.
+#: the code it runs on. ``CLAUDE_CODE_SAFE_MODE`` and ``CLAUDE_CODE_SIMPLE``
+#: turn every hook off, so ``drive-timer run`` starts claude without them
+#: and says so; ambient, every drive test would print that line.
 DRIVE_ENV_VARS = (
     "TIGERHARNESS_DRIVE_UNIT",
     "ANTHROPIC_API_KEY",
@@ -175,6 +177,8 @@ DRIVE_ENV_VARS = (
     "EXIT_STATUS",
     "INVOCATION_ID",
     "JOURNAL_STREAM",
+    "CLAUDE_CODE_SAFE_MODE",
+    "CLAUDE_CODE_SIMPLE",
 )
 
 #: ``tigerharness ask`` (ADR 0014). With either key set, ``codex exec``
@@ -442,6 +446,29 @@ def guard_team(team: "Path") -> "Path":
         {"hooks": {"PreToolUse": [init.HARD_LIMITS_HOOK_ENTRY]}}, indent=2) + "\n")
     assert init.install_hard_limits_hook(team) == "created"
     return team
+
+
+#: Stands in for ``claude`` where ``drive-timer run`` starts a real child:
+#: run puts the hard-limits guard first in claude's command
+#: (``--settings <json>``, :func:`tigerharness.guard_check.guarded_argv`),
+#: which ``sh`` or ``python`` would refuse. It exits 97 unless it got the
+#: guard there, so a test through it fails when the guard goes missing;
+#: then it drops those two words and runs the rest.
+_CLAUDE_SHIM = """#!/bin/sh
+case "$1 $2" in
+  "--settings {"*hard_limits.py*) shift 2; exec "$@" ;;
+esac
+echo "claude shim: the guard was not given first" >&2
+exit 97
+"""
+
+
+def claude_shim(folder: "Path") -> str:
+    """The path of :data:`_CLAUDE_SHIM`, written into *folder*."""
+    path = folder / "claude-shim"
+    path.write_text(_CLAUDE_SHIM)
+    path.chmod(0o755)
+    return str(path)
 
 
 def usage_answer(five_hour: object = 10, weekly: object = 20, *,

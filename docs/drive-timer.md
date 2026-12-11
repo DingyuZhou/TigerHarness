@@ -231,7 +231,7 @@ For the timer to run without you logged in, run
 4. Each drive's `ExecStart` runs `tigerharness drive-timer run`, which
    first checks that the team's hard-limits guard is in force (it starts
    nothing and exits 77 when not: [the guard check](#the-guard-check)),
-   then takes a drive slot, then starts `claude -p "Use the drive-journal skill to
+   then takes a drive slot, then starts `claude --settings '<the guard>' -p "Use the drive-journal skill to
    work task <task-id>: ..."` as its child, holds the slot while it runs
    and exits as it did. If another team's drive took the last slot since
    the check looked, it starts nothing and exits 75, which the unit counts
@@ -289,7 +289,8 @@ For the timer to run without you logged in, run
    finding the slots unusable, and the note says why; 127 and 126 are a
    `claude` it could not find or start. Exit 77 is a drive refused because
    the guard is not in force: keyed by what is wrong
-   (`guard:hook-edited`, `guard:entry-missing+hooks-off`), not by task, so
+   (`guard:hook-edited`, `guard:entry-missing+hooks-off`,
+   `guard:flag-safe-mode`), not by task, so
    the refused drives of every task due send one note a day, and a new
    problem is told at once.
 
@@ -715,7 +716,7 @@ below is the task id:
 | `ExecStart=/bin/sh -c '...' drive-run <tigerharness> <team> <claude> -p ...` | Runs `drive-timer run --team-dir <team> -- <claude> -p "Use the drive-journal skill to work task %i: ..."`, which holds a drive slot while `claude` runs ([Drives at once on one computer](#drives-at-once-on-one-computer)). `claude` is an argument of the script, so its path may hold a quote. |
 | `SuccessExitStatus=75` | A drive that lost the last slot after the check looked is a quiet skip, not a failure. |
 | `ExecStopPost=-/bin/sh -c '...' drive-report <tigerharness> <team>` | Runs `drive-timer report`, as the check does. |
-| `--permission-mode bypassPermissions` | Nobody is there to approve a tool call. The team's hard-limits guard (a `PreToolUse` hook) still runs. |
+| `--permission-mode bypassPermissions` | Nobody is there to approve a tool call. The hard-limits guard (a `PreToolUse` hook), which `drive-timer run` adds to the command, still runs ([the guard check](#the-guard-check)). |
 | `--output-format json`, `--name drive-<team>-%i` | The session's result lands in the drive's log; the session is easy to find. |
 | No `--max-budget-usd` unless given | Drives run uncapped by design; give a cap at install if you want one. |
 | `Environment=TIGERHARNESS_DRIVE_UNIT=%n` | The drive's session and every command it runs know which unit they live inside. `remove` and `dismiss` refuse in any of the team's units, since stopping them would end the command halfway; run them from a terminal. |
@@ -742,32 +743,62 @@ repoints it) and a second drive unit for the same team.
 ## The guard check
 
 A drive runs with `bypassPermissions`: nobody approves its tool calls, and
-the team's hard-limits guard (`.claude/hooks/hard-limits.py`, a
-`PreToolUse` hook) is what stops it from a force-push, a push to `main` or
-a blanket `git add`. One edit turns the guard off for every later session
-without a word, so `drive-timer run` looks before each drive, before it
-takes a slot, and starts nothing while any of these holds:
+the hard-limits guard (a `PreToolUse` hook) is what stops it from a
+force-push, a push to `main` or a blanket `git add`.
+
+**Every drive carries the guard on its own command line.** `drive-timer
+run` starts `claude --settings '<json>' -p ...`: the `<json>` runs the
+installed package's `hard_limits.py` with the interpreter that runs
+tigerharness (absolute paths, `-I`), before Bash, Edit, Write, MultiEdit
+and NotebookEdit, and sets `disableAllHooks` to `false`. Measured on
+Claude Code 2.1.341, that hook still runs and denies when the team's
+`.claude/settings.json` is thrown away (a `NaN`, one value of the wrong
+type), when a `settings.local.json` in the team or in the git root above
+it sets `disableAllHooks: true`, and under `--setting-sources user`.
+Without its `"disableAllHooks": false`, a local `true` turned it off too.
+So a broken or tampered settings file no longer leaves a drive unguarded.
+
+`run` also starts nothing, exit 77, when the drive's command has
+`--safe-mode` or `--bare` (each turns every hook off) or a `--settings` of
+its own (one of the two would be dropped), and it starts `claude` without
+`CLAUDE_CODE_SAFE_MODE` and `CLAUDE_CODE_SIMPLE` in its environment, saying
+so in the log: `CLAUDE_CODE_SAFE_MODE=1` turns the command line's guard off
+as well (measured).
+
+**The team's copy is checked as the alarm.** Interactive sessions in the
+team folder only have the team's copy, `.claude/hooks/hard-limits.py`, and
+one edit turns it off for every later session without a word. So `run`
+also looks at it before each drive, before it takes a slot, and starts
+nothing while any of these holds:
 
 | What it finds | To put it back |
 |---|---|
-| `.claude/hooks/hard-limits.py` missing, a symlink, unreadable, or not a shipped copy (its sha256 is neither the installed package's nor one an earlier release shipped) | see what changed, delete it, run `tigerharness init --refresh` |
+| `.claude/hooks/hard-limits.py` missing, a symlink, not a regular file, unreadable, or not a shipped copy (its sha256 is neither the installed package's nor one an earlier release shipped) | see what changed, delete it, run `tigerharness init --refresh` |
 | `.claude/settings.json` has no `PreToolUse` entry that runs it: the matcher must cover Bash, Edit, Write, MultiEdit and NotebookEdit (missing, `""`, `*` or a `\|`/`,` list of names; a pattern counts for nothing), and one hook must be exactly `{"type": "command", "command": <a shipped command>}`. A key such as `async`, `if`, `timeout`, `shell` or `onFailure` can keep it from blocking, so a hook with one does not count | `init --refresh` adds a missing entry, and prints the shipped one when the entry there was edited by hand |
 | the command is an older shipped form, without `python3 -I`, and `.claude/hooks/` holds files besides the three shipped hooks: that folder comes first on such a hook's `sys.path`, so a planted `json.py` would run in place of the module | `init --refresh` switches the command to `python3 -I` |
-| `disableAllHooks` is on: the first of the team's `.claude/settings.local.json`, its `.claude/settings.json`, the same two in each folder above it up to the git root, then your user settings, that sets the key decides, and any value but `false` counts | take the key out of that file |
-| one of those settings files cannot be read, or the check itself fails | fix the file; the log says why |
+| `disableAllHooks` is on, read as Claude Code 2.1.341 was measured to read it: first `.claude/settings.local.json` in the team and in each folder above it up to the git root (any of them set to anything but `false` counts), then the team's `.claude/settings.json` (one above the team is not read), then your user settings; the first of those that sets the key decides | take the key out of that file |
+| one of those settings files cannot be read, is not a regular file (a FIFO is refused, not waited on), is not JSON (`NaN` and `Infinity` included), or the check itself fails | fix the file; the log says why |
 
 The drive exits 77, and its report DMs the Operator what is wrong and how
 to put it back, once a day for the same problems however many drives were
-refused. The task stays as it was, so the first check after the fix
-starts its drive. A refusal can mean a session changed the guard: find
-out what did before you put it back.
+refused. It looks again first, at the team's files and at the drive's
+command in its unit file. The task stays as it was, so the first check
+after the fix starts its drive. A refusal can mean a session changed the
+guard: find out what did before you put it back.
 
 The check reads files only. It catches the lasting, silent change; it is
-not a security boundary. A session that can write those files can change
-them again once its drive has started, or get past the guard where no file
-shows it (the environment its hooks run in, the `python3` they find).
-Managed settings, sessions other than drives, and Codex (which runs no
-hooks) are not looked at.
+not a security boundary. What it does not judge, because a drive runs the
+installed guard anyway: whether Claude Code's schema accepts the team's
+settings file, and whether the team's copy is an older shipped guard
+(`init --refresh` puts the current one back). A session that can write the
+team folder can change those files again once its drive has started, and
+can keep the Operator's note from being sent (a blanked token in
+`configs/.env` is enough): the note is there for mistakes, not for a
+determined session. An interactive session still runs the team's copy with
+the first `python3` on its `PATH`, which a file in `~/.local/bin` can
+replace. Managed settings and Codex (which runs no hooks) are not looked
+at, and the report's second look reads the drive's unit file, not a
+systemd drop-in (`run` itself sees the command as started).
 
 ## Billing guard
 

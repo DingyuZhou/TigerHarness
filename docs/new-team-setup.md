@@ -135,7 +135,9 @@ when the vendor's CLI is not on `PATH`.
   module it imports. A timer drive does not start while the guard is not
   in force (its file changed or missing, its `settings.json` entry removed
   or changed, `disableAllHooks` on): the Operator gets a note saying what
-  is wrong and how to put it back
+  is wrong and how to put it back. A timer drive also gets the guard on its
+  own command line, from the installed package, so a broken settings file
+  cannot switch it off for a drive
   ([drive-timer.md](drive-timer.md#the-guard-check)).
 - **The board watch** starts with every session you open in the team
   folder, in the terminal, VS Code or on the phone. When a task on the

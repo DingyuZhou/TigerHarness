@@ -4399,10 +4399,40 @@ class TestEnvFileMode:
         assert not _write_if_missing(tmp_path / "a" / "f", "y", 0o600)
         assert (tmp_path / "a" / "f").read_text() == "x"
 
+    def test_a_link_to_nothing_is_never_written_through(self, tmp_path: Path):
+        """N1: it ended init in a traceback. Writing through it would put
+        the token's template wherever the link points."""
+        team = tmp_path / "tigers"
+        (team / "configs").mkdir(parents=True)
+        target = tmp_path / "elsewhere" / "planted.env"
+        (team / "configs" / ".env").symlink_to(target)
+        create_team(team, include_slack=True)
+        assert not target.exists() and not target.parent.exists()
+        assert (team / "configs" / ".env").is_symlink()
+
     def _refresh(self, tmp_path: Path, capsys) -> str:
         capsys.readouterr()
         assert main(["--refresh", "--dir", str(tmp_path), "--team", "tigers"]) == 0
         return capsys.readouterr().out
+
+    def test_refresh_never_changes_a_file_through_a_linked_folder(
+        self, tmp_path: Path, capsys,
+    ):
+        """N2: a configs/ folder that is a symlink leads outside the team
+        just as a linked configs/.env does."""
+        assert main(["--dir", str(tmp_path), "--team", "tigers", "--persona",
+                     "chief", "--yes", "--no-slack", "--no-remote-control"]) == 0
+        configs = tmp_path / "tigers" / "configs"
+        shared = tmp_path / "shared-configs"
+        configs.rename(shared)
+        configs.symlink_to(shared)
+        (shared / ".env").write_text("SLACK_BOT_TOKEN=xoxb-1\n")
+        (shared / ".env").chmod(0o640)
+        out = self._refresh(tmp_path, capsys)
+        assert ("note: configs/ is a symlink, so configs/.env leads to a file "
+                "that group or others can open (mode 640), so it was left as "
+                "it is") in out
+        assert self._mode(shared / ".env") == 0o640
 
     def test_refresh_makes_an_open_one_private(self, tmp_path: Path, capsys):
         assert main(["--dir", str(tmp_path), "--team", "tigers", "--persona",

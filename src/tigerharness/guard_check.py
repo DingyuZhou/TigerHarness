@@ -9,12 +9,29 @@ no word said: the file changed, its settings entry removed or changed, a
 module planted next to it, ``disableAllHooks``. This module looks for each
 of those and says what it found and how to put it back.
 
+**A drive does not depend on those files.** :func:`guarded_argv` gives
+every drive the guard on its own command line (``--settings``, with
+:func:`drive_settings`): the installed package's ``hard_limits.py``, run
+by the interpreter running tigerharness (an absolute path, so no
+``python3`` found on ``PATH``), with ``disableAllHooks`` false. Claude
+Code still runs that hook when it throws a team's ``settings.json`` away
+(a ``NaN``, one value of the wrong type) and when a ``settings.local.json``
+turns every hook off (measured on 2.1.341, attack-A round 2). So for
+drives this check is the alarm, not the lock: what it finds means
+somebody changed the guard, and interactive sessions, which only have
+the team's copy, are running without it. A copy of an older shipped
+guard counts as in force here (a refresh puts the current one back), and
+the schema Claude Code checks a settings file against is not copied
+here; neither touches a drive, which runs the installed guard.
+:func:`command_problems` looks at the drive's command line for what
+would still turn that hook off.
+
 It reads files only, so it checks the guard's own files; it is not a
 security boundary. A session that can write them can change them again
-once a drive has started, or get past the guard where no file shows it
-(the environment a hook runs in, the ``python3`` it finds). What it
-catches is the lasting, silent change a misled session, or a well-meant
-"fix", leaves behind.
+once a drive has started, or get past the team's copy where no file shows
+it (the environment a hook runs in, the ``python3`` an interactive
+session finds on ``PATH``). What it catches is the lasting, silent change
+a misled session, or a well-meant "fix", leaves behind.
 
 In force means all of:
 
@@ -35,13 +52,19 @@ In force means all of:
   ``.claude/hooks/`` holds nothing but the three shipped hooks and
   ``__pycache__``: that folder comes first on such a hook's ``sys.path``;
 - ``disableAllHooks`` is not on. Claude Code reads the value left after
-  precedence, so the first file that sets it decides, in this order: the
-  team's ``.claude/settings.local.json``, its ``.claude/settings.json``,
-  the same two in each folder above it up to the git root, then the
-  user's settings. Any value but ``false`` counts as on.
+  precedence, in the order measured on 2.1.341 (attack-A round 1, R9 to
+  R11): ``.claude/settings.local.json`` in the team and in each folder
+  above it up to the git root, then the team's ``.claude/settings.json``
+  (a ``settings.json`` above the team is never read), then the user's
+  settings. The first of those three tiers that sets the key decides;
+  which of two local files wins was not measured, so a value other than
+  ``false`` in any of them counts as on. Any value but ``false`` counts.
 
 A settings file that exists but cannot be read is a problem too: what it
-says is not known. So is a check that fails: it proves nothing.
+says is not known. So is one that is not a regular file (a FIFO would
+block the read), and one with ``NaN`` or ``Infinity``, which Python reads
+and Claude Code throws away. So is a check that fails: it proves
+nothing.
 
 Not looked at: managed settings (only root writes them), the ``env`` a
 session gives its hooks, and sessions that are not drives. Codex runs no
@@ -51,9 +74,13 @@ hooks at all.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import re
+import shlex
+import stat
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -83,6 +110,17 @@ _PLAIN_MATCHER = re.compile(r"[A-Za-z0-9_\- ,|]*")
 #: What may sit beside the guard while an old command runs it.
 _SHIPPED_HOOK_FILES = frozenset({HARD_LIMITS_HOOK.name, BOARD_WATCH_HOOK.name,
                                  STOP_CHECK_HOOK.name, "__pycache__"})
+#: ``claude`` flags that turn hooks off (``claude --help``, 2.1.341). For
+#: safe mode that was measured to include the guard given with
+#: ``--settings`` (attack-A round 2, case s0); for ``--bare`` it is the
+#: help's word.
+_HOOKS_OFF_FLAGS = ("--safe-mode", "--bare")
+#: What those flags set: ``drive-timer run`` starts ``claude`` without
+#: them.
+HOOKS_OFF_ENV = frozenset({"CLAUDE_CODE_SAFE_MODE", "CLAUDE_CODE_SIMPLE"})
+#: The fix for a drive command that keeps the guard off.
+_REINSTALL = ("take it out of the drive's ExecStart: `tigerharness "
+              "drive-timer install --force` writes the command again")
 
 
 @dataclass(frozen=True)
@@ -118,7 +156,7 @@ def check(team_dir: Path) -> list[Problem]:
 def problems(team_dir: Path) -> list[Problem]:
     """:func:`check`'s answer, any error raised."""
     found = [_hook_problem(team_dir)]
-    settings, why = billing._read_json(team_dir / ".claude" / "settings.json")
+    settings, why = _read_json(team_dir / ".claude" / "settings.json")
     if why:
         found.append(_unreadable(why, team_dir / ".claude" / "settings.json"))
     else:
@@ -145,10 +183,105 @@ def entry_problem(team_dir: Path) -> Problem | None:
     """What is wrong with the guard's entry in ``.claude/settings.json``
     (None: a shipped entry runs it); ``init --refresh`` asks, for its
     note."""
-    settings, why = billing._read_json(team_dir / ".claude" / "settings.json")
+    settings, why = _read_json(team_dir / ".claude" / "settings.json")
     if why:
         return _unreadable(why, team_dir / ".claude" / "settings.json")
     return _entry_problem(settings)
+
+
+def drive_settings() -> str:
+    """The ``--settings`` JSON every drive gets (:func:`guarded_argv`):
+    the installed package's ``hard_limits.py`` as a ``PreToolUse`` hook on
+    every guarded tool, run by this interpreter with ``-I``, and
+    ``disableAllHooks`` false. Both paths are absolute and quoted for the
+    shell Claude Code runs a hook command in. No ``|| true``: a hook file
+    that is gone makes ``python`` exit 2, which blocks the tool call."""
+    from . import hard_limits
+
+    command = " ".join(shlex.quote(part) for part in (
+        sys.executable, "-I", str(Path(hard_limits.__file__).resolve())))
+    return json.dumps({"disableAllHooks": False, "hooks": {"PreToolUse": [{
+        "matcher": "|".join(GUARDED_TOOLS),
+        "hooks": [{"type": "command", "command": command}]}]}})
+
+
+def guarded_argv(argv: list[str]) -> list[str]:
+    """*argv*, a ``claude`` command, with the guard given right after the
+    program, where no word of the rest (a ``--``, a flag waiting for its
+    value) can take it for something else."""
+    return [argv[0], "--settings", drive_settings(), *argv[1:]]
+
+
+def command_problems(argv: list[str]) -> list[Problem]:
+    """What in the drive's ``claude`` command *argv* would keep the guard
+    :func:`guarded_argv` adds from running: a flag that turns every hook
+    off, a ``--settings`` of its own (which of two wins is not known, so
+    either could be dropped), or an interpreter that is not an absolute
+    path (the hook's command could not start, and a hook that cannot start
+    lets the tool call through)."""
+    found = []
+    words = argv[1:]
+    for flag in (*_HOOKS_OFF_FLAGS, "--settings"):
+        if any(w == flag or w.startswith(flag + "=") for w in words):
+            what = ("which turns every hook off" if flag != "--settings" else
+                    "and the guard comes with a --settings of its own, so "
+                    "one of the two would be dropped")
+            found.append(Problem(f"flag{flag[1:]}", f"the drive's command "
+                                 f"has {flag}, {what}", _REINSTALL))
+    if not os.path.isabs(sys.executable):
+        found.append(Problem("interpreter", f"tigerharness runs under "
+                             f"{sys.executable!r}, not an absolute path, so "
+                             f"the guard's hook could not start",
+                             "run `drive-timer run` from an installed "
+                             "tigerharness"))
+    return found
+
+
+class NotAFileError(OSError):
+    """What :func:`_read_bytes` raises for a FIFO, a device or a folder."""
+
+
+def _read_bytes(path: Path, *, follow: bool) -> bytes:
+    """The bytes of *path*, which must be a regular file. It is opened
+    without blocking, so a FIFO is refused, not waited on; with *follow*
+    false a symlink is refused too (``ELOOP``). Raises
+    :class:`NotAFileError`, or what ``open`` raises."""
+    flags = os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC
+    fd = os.open(path, flags if follow else flags | os.O_NOFOLLOW)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise NotAFileError(f"{path} is not a regular file")
+        with open(fd, "rb", closefd=False) as fh:
+            return fh.read()
+    finally:
+        os.close(fd)
+
+
+def _no_constant(name: str) -> object:
+    raise ValueError(f"{name} is not JSON")
+
+
+def _read_json(path: Path) -> tuple[object, str | None]:
+    """The parsed settings file, or (None, why it could not be checked); a
+    missing file is (None, None). A symlink is followed, as Claude Code
+    follows it (a settings file kept elsewhere is common); what it opens
+    must be a regular file. ``NaN`` and ``Infinity`` are not JSON: Claude
+    Code throws a file with one away."""
+    try:
+        raw = _read_bytes(path, follow=True)
+    except FileNotFoundError:
+        return None, None
+    except NotAFileError:
+        return None, f"{path} (not a regular file)"
+    except OSError as exc:
+        return None, f"{path} (unreadable: {type(exc).__name__})"
+    try:
+        data = json.loads(raw.decode("utf-8"), parse_constant=_no_constant)
+    except ValueError:
+        return None, f"{path} (not valid JSON)"
+    if not isinstance(data, dict):
+        return None, f"{path} (not a JSON object)"
+    return data, None
 
 
 def _hook_problem(team_dir: Path) -> Problem | None:
@@ -161,9 +294,12 @@ def _hook_problem(team_dir: Path) -> Problem | None:
         return Problem("hook-link", f"{rel} is a symlink, not the copy "
                        f"init installs", replace)
     try:
-        sha = hashlib.sha256(path.read_bytes()).hexdigest()
+        sha = hashlib.sha256(_read_bytes(path, follow=False)).hexdigest()
     except FileNotFoundError:
         return Problem("hook-missing", f"{rel} is missing", REFRESH)
+    except NotAFileError:
+        return Problem("hook-unreadable", f"{rel} is not a regular file",
+                       replace)
     except OSError as exc:
         return Problem("hook-unreadable", f"{rel} cannot be read "
                        f"({type(exc).__name__})", replace)
@@ -246,31 +382,35 @@ def _folder_problem(team_dir: Path, settings: object) -> Problem | None:
                        f"guard without `python3 -I`", REFRESH)
     if not others:
         return None
-    shown = ", ".join(others[:3]) + (f" and {len(others) - 3} more"
-                                     if len(others) > 3 else "")
+    # Counted, not named: a session chose those names, and this sentence
+    # reaches the Operator's DM.
     return Problem("hooks-folder", f"the settings run it without "
                    f"`python3 -I` while {HARD_LIMITS_HOOK.parent}/ also "
-                   f"holds {shown}, which could run in place of a module it "
-                   f"imports", f"{REFRESH} (it switches the command to "
-                   f"`python3 -I`)")
+                   f"holds {len(others)} other file(s), which could run in "
+                   f"place of a module it imports", f"{REFRESH} (it switches "
+                   f"the command to `python3 -I`)")
 
 
 def _hooks_off(team_dir: Path) -> Problem | None:
-    files = [folder / ".claude" / name
-             for folder in billing.project_dirs(team_dir)
-             for name in ("settings.local.json", "settings.json")]
-    files.append((billing._config_dir() or billing._default_home() / ".claude")
-                 / "settings.json")
-    for path in files:
-        data, why = billing._read_json(path)
-        if why:
-            return _unreadable(why, path)
-        if isinstance(data, dict) and "disableAllHooks" in data:
-            if data["disableAllHooks"] is False:
-                return None
-            return Problem("hooks-off", f"`disableAllHooks` is on in {path}, "
-                           f"which turns every hook off",
-                           f"take `disableAllHooks` out of {path}")
+    folders = billing.project_dirs(team_dir)
+    tiers = [[folder / ".claude" / "settings.local.json" for folder in folders],
+             [folders[0] / ".claude" / "settings.json"],
+             [(billing._config_dir() or billing._default_home() / ".claude")
+              / "settings.json"]]
+    for tier in tiers:
+        decided = False
+        for path in tier:
+            data, why = _read_json(path)
+            if why:
+                return _unreadable(why, path)
+            if isinstance(data, dict) and "disableAllHooks" in data:
+                if data["disableAllHooks"] is not False:
+                    return Problem("hooks-off", f"`disableAllHooks` is on in "
+                                   f"{path}, which turns every hook off",
+                                   f"take `disableAllHooks` out of {path}")
+                decided = True
+        if decided:
+            return None
     return None
 
 

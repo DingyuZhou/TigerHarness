@@ -12,7 +12,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shlex
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -43,6 +45,20 @@ def _write(team: Path, entry: object, **more: object) -> None:
 
 def _keys(team: Path) -> list[str]:
     return [p.key for p in gc.check(team)]
+
+
+def _check_within(team: Path, seconds: float = 10.0) -> list[gc.Problem]:
+    """:func:`gc.check`, which must answer within *seconds*: a check that
+    waits on a FIFO would hold a drive until its unit's time runs out."""
+    import threading
+
+    box: list[list[gc.Problem]] = []
+    thread = threading.Thread(target=lambda: box.append(gc.check(team)),
+                              daemon=True)
+    thread.start()
+    thread.join(seconds)
+    assert box, "the check is still waiting"
+    return box[0]
 
 
 def test_a_new_team_is_in_force(team: Path) -> None:
@@ -83,11 +99,24 @@ def test_a_guard_that_is_a_symlink(team: Path, tmp_path: Path) -> None:
 
 def test_a_guard_that_cannot_be_read(team: Path) -> None:
     hook = team / HARD_LIMITS_HOOK
-    hook.unlink()
-    hook.mkdir()
+    hook.chmod(0)
+    if os.access(hook, os.R_OK):  # root reads it anyway
+        pytest.skip("runs as root")
     [problem] = gc.check(team)
     assert problem.key == "hook-unreadable"
-    assert "(IsADirectoryError)" in problem.what
+    assert problem.what.endswith("cannot be read (PermissionError)")
+
+
+def test_a_guard_that_is_not_a_file(team: Path) -> None:
+    hook = team / HARD_LIMITS_HOOK
+    hook.unlink()
+    hook.mkdir()
+    [problem] = _check_within(team)
+    assert (problem.key, problem.what) == (
+        "hook-unreadable", ".claude/hooks/hard-limits.py is not a regular file")
+    hook.rmdir()
+    os.mkfifo(hook)  # L5: refused at once, not waited on
+    assert [p.what for p in _check_within(team)] == [problem.what]
 
 
 def test_an_earlier_ship_is_in_force(team: Path, monkeypatch) -> None:
@@ -239,14 +268,15 @@ def test_a_module_planted_beside_an_old_command(team: Path) -> None:
     for name in ("json.py", "re.py", "shlex.py", "zz.so"):
         (hooks / name).write_text("")
     [problem] = gc.check(team)
+    # Counted, not named: a session chose the names, and this reaches the
+    # Operator's DM (N5).
     assert problem == gc.Problem(
         "hooks-folder", "the settings run it without `python3 -I` while "
-        ".claude/hooks/ also holds json.py, re.py, shlex.py and 1 more, "
-        "which could run in place of a module it imports",
+        ".claude/hooks/ also holds 4 other file(s), which could run in "
+        "place of a module it imports",
         f"{gc.REFRESH} (it switches the command to `python3 -I`)")
     (hooks / "re.py").unlink()
-    (hooks / "zz.so").unlink()
-    assert "also holds json.py, shlex.py, which" in gc.check(team)[0].what
+    assert "also holds 3 other file(s), which" in gc.check(team)[0].what
     # With -I the folder is not on sys.path, and the plant does not matter.
     _write(team, HARD_LIMITS_HOOK_ENTRY)
     assert gc.check(team) == []
@@ -308,11 +338,12 @@ def test_any_value_but_false_turns_hooks_off(team: Path, value: object) -> None:
     assert _keys(team) == ["hooks-off"]
 
 
-def test_the_first_file_that_sets_it_decides(
+def test_the_first_tier_that_sets_it_decides(
     team: Path, sandbox_claude_home: Path,
 ) -> None:
     """Local, then the team's settings, then the user's: a project
-    `false` keeps the user's `true` from turning the guard off."""
+    `false` keeps the user's `true` from turning the guard off, and a
+    local `true` beats a project `false`."""
     user = sandbox_claude_home / ".claude" / "settings.json"
     user.parent.mkdir()
     user.write_text(json.dumps({"disableAllHooks": True}))
@@ -339,16 +370,210 @@ def test_the_user_settings_follow_claude_config_dir(
 
 
 def test_a_folder_above_up_to_the_git_root(tmp_path: Path) -> None:
-    """Claude Code reads the settings of a repository the team sits in."""
+    """Claude Code reads the local settings of a repository the team sits
+    in (and of each folder between, which was not measured: read too)."""
     repo = tmp_path / "repo"
     (repo / ".git").mkdir(parents=True)
     team = guard_team(repo / "teams" / "Shohoku")
-    above = repo / ".claude" / "settings.local.json"
-    above.parent.mkdir()
+    for above in (repo / ".claude" / "settings.local.json",
+                  repo / "teams" / ".claude" / "settings.local.json"):
+        above.parent.mkdir()
+        above.write_text('{"disableAllHooks": true}')
+        assert _keys(team) == ["hooks-off"]
+        above.write_text("{broken")
+        assert _keys(team) == ["settings-unreadable"]
+        above.unlink()
+    assert gc.check(team) == []
+
+
+def test_a_local_true_at_the_git_root_beats_the_teams_false(tmp_path: Path) -> None:
+    """M1, measured on Claude Code 2.1.341 (attack-A round 1, R9-R11): it
+    reads settings.local.json at the team and at the git root,
+    settings.json at the team only, and a local true beats the team's
+    false: every hook is off."""
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    team = guard_team(repo / "Shohoku")
+    _write(team, HARD_LIMITS_HOOK_ENTRY, disableAllHooks=False)
+    (repo / ".claude").mkdir()
+    (repo / ".claude" / "settings.local.json").write_text('{"disableAllHooks": true}')
+    assert "hooks-off" in {p.key for p in gc.check(team)}
+
+
+def test_any_local_file_that_turns_hooks_off_counts(
+    tmp_path: Path, sandbox_claude_home: Path,
+) -> None:
+    """Which of two local files wins was not measured: a true in either
+    counts. Two falses decide, before the user's true."""
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    team = guard_team(repo / "Shohoku")
+    (repo / ".claude").mkdir()
+    root = repo / ".claude" / "settings.local.json"
+    local = team / ".claude" / "settings.local.json"
+    user = sandbox_claude_home / ".claude" / "settings.json"
+    user.parent.mkdir()
+    user.write_text('{"disableAllHooks": true}')
+    for mine, theirs in ((False, True), (True, False)):
+        local.write_text(json.dumps({"disableAllHooks": mine}))
+        root.write_text(json.dumps({"disableAllHooks": theirs}))
+        assert _keys(team) == ["hooks-off"], (mine, theirs)
+    root.write_text('{"disableAllHooks": false}')
+    local.write_text('{"disableAllHooks": false}')
+    assert gc.check(team) == []
+
+
+def test_a_settings_json_above_the_team_is_not_read(tmp_path: Path) -> None:
+    """Claude Code never read the git root's settings.json (R9), so what it
+    says, even something unreadable, keeps no drive from starting."""
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    team = guard_team(repo / "Shohoku")
+    (repo / ".claude").mkdir()
+    above = repo / ".claude" / "settings.json"
     above.write_text('{"disableAllHooks": true}')
-    assert _keys(team) == ["hooks-off"]
+    assert gc.check(team) == []
     above.write_text("{broken")
-    assert _keys(team) == ["settings-unreadable"]
+    assert gc.check(team) == []
+
+
+# ------------------------------------------------- reading the files
+
+
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
+def test_a_constant_claude_code_throws_away(team: Path, constant: str) -> None:
+    """M2: Python reads NaN and Infinity; Claude Code throws the whole
+    file away, hooks included (attack-A round 1, R3)."""
+    text = _settings(team).read_text().rstrip()
+    _settings(team).write_text(text[:-1] + f', "zz": {constant}}}\n')
+    assert [p.what for p in gc.check(team)] == [
+        f"{_settings(team)} (not valid JSON), so what it says about hooks "
+        f"is not known"]
+    local = team / ".claude" / "settings.local.json"
+    local.write_text(f'{{"disableAllHooks": {constant}}}')
+    assert str(local) in gc.check(team)[-1].what
+
+
+def test_a_settings_file_that_is_not_a_file(team: Path, tmp_path: Path) -> None:
+    """L5: a FIFO (or a link to one) is refused at once, not waited on."""
+    fifo = tmp_path / "fifo"
+    os.mkfifo(fifo)
+    for path in (team / ".claude" / "settings.local.json", _settings(team)):
+        path.unlink(missing_ok=True)
+        path.symlink_to(fifo) if path == _settings(team) else os.mkfifo(path)
+        found = _check_within(team)
+        assert found[0] == gc.Problem(
+            "settings-unreadable", f"{path} (not a regular file), so what it "
+            f"says about hooks is not known", f"fix {path}"), path
+        path.unlink()
+    _write(team, HARD_LIMITS_HOOK_ENTRY)
+    assert gc.check(team) == []
+
+
+def test_a_settings_file_kept_elsewhere_is_read(team: Path, tmp_path: Path) -> None:
+    """Claude Code follows a symlinked settings file (a dotfile manager
+    keeps one): so does the check."""
+    kept = tmp_path / "dotfiles" / "settings.json"
+    kept.parent.mkdir()
+    kept.write_bytes(_settings(team).read_bytes())
+    _settings(team).unlink()
+    _settings(team).symlink_to(kept)
+    assert gc.check(team) == []
+    kept.write_text('{"disableAllHooks": true}')
+    assert _keys(team) == ["entry-missing", "hooks-off"]
+
+
+def test_a_settings_file_that_cannot_be_opened(team: Path) -> None:
+    _settings(team).chmod(0)
+    if os.access(_settings(team), os.R_OK):  # root reads it anyway
+        pytest.skip("runs as root")
+    assert [p.what for p in gc.check(team)] == [
+        f"{_settings(team)} (unreadable: PermissionError), so what it says "
+        f"about hooks is not known"]
+
+
+# ------------------------------------------- the drive's own command line
+
+
+def test_the_drive_guard_is_the_installed_one_and_it_denies(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    """Item 1: the hook a drive gets on its command line runs the installed
+    guard with this interpreter, through the shell Claude Code uses, even
+    from folders no quoting likes; and it denies."""
+    from tigerharness import hard_limits
+
+    odd = tmp_path / "a b'c $HOME"
+    odd.mkdir()
+    (odd / "python").symlink_to(sys.executable)
+    monkeypatch.setattr(gc.sys, "executable", str(odd / "python"))
+    data = json.loads(gc.drive_settings())
+    assert data["disableAllHooks"] is False
+    [entry] = data["hooks"]["PreToolUse"]
+    assert set(entry) == {"matcher", "hooks"} and gc._left_out(entry["matcher"]) == []
+    [hook] = entry["hooks"]
+    assert hook["type"] == "command" and set(hook) == {"type", "command"}
+    assert shlex.split(hook["command"]) == [
+        str(odd / "python"), "-I", str(Path(hard_limits.__file__).resolve())]
+    team = tmp_path / "team"
+    team.mkdir()
+    event = {"hook_event_name": "PreToolUse", "tool_name": "Bash",
+             "cwd": str(team),
+             "tool_input": {"command": "git push --" + "force origin main"}}
+    run = subprocess.run(["sh", "-c", hook["command"]], input=json.dumps(event),
+                         capture_output=True, text=True, check=False,
+                         env={"PATH": PLAIN_PATH, "CLAUDE_PROJECT_DIR": str(team)})
+    assert run.returncode == 0, run.stderr
+    decision = json.loads(run.stdout)["hookSpecificOutput"]
+    assert decision["permissionDecision"] == "deny"
+
+
+def test_a_drive_guard_whose_file_is_gone_blocks(tmp_path: Path, monkeypatch) -> None:
+    """No `|| true`: python exits 2 for a script that is not there, and
+    Claude Code blocks a tool call on a hook's exit 2."""
+    from tigerharness import hard_limits
+
+    monkeypatch.setattr(hard_limits, "__file__", str(tmp_path / "gone.py"))
+    [entry] = json.loads(gc.drive_settings())["hooks"]["PreToolUse"]
+    run = subprocess.run(["sh", "-c", entry["hooks"][0]["command"]],
+                         input="{}", capture_output=True, text=True,
+                         env={"PATH": PLAIN_PATH})
+    assert run.returncode == 2
+
+
+def test_the_guard_goes_first(monkeypatch) -> None:
+    """Right after the program: a `--` or a flag waiting for its value at
+    the end cannot take it as something else."""
+    argv = ["/bin/claude", "-p", "x", "--name", "--"]
+    assert gc.guarded_argv(argv) == [
+        "/bin/claude", "--settings", gc.drive_settings(), "-p", "x", "--name",
+        "--"]
+    assert argv == ["/bin/claude", "-p", "x", "--name", "--"]  # not changed
+
+
+@pytest.mark.parametrize("word, key", [
+    ("--safe-mode", "flag-safe-mode"), ("--bare", "flag-bare"),
+    ("--settings", "flag-settings"), ("--settings={}", "flag-settings"),
+    ("--safe-mode=1", "flag-safe-mode"),
+])
+def test_a_drive_command_that_keeps_the_guard_off(word: str, key: str) -> None:
+    [problem] = gc.command_problems(["/bin/claude", "-p", "x", word])
+    assert problem.key == key
+    assert problem.what.startswith(f"the drive's command has {word.split('=')[0]}, ")
+    assert problem.fix.startswith("take it out of the drive's ExecStart")
+
+
+def test_a_shipped_drive_command_is_fine() -> None:
+    from tigerharness import drive_timer as dt
+
+    assert gc.command_problems(["--bare", "-p", dt.PROMPT, "--safe-mode-x",
+                                "--permission-mode", "bypassPermissions"]) == []
+
+
+def test_an_interpreter_without_a_path(monkeypatch) -> None:
+    monkeypatch.setattr(gc.sys, "executable", "")
+    [problem] = gc.command_problems(["/bin/claude", "-p", "x"])
+    assert problem.key == "interpreter"
 
 
 # ---------------------------------------------------------- the words

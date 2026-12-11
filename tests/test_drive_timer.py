@@ -1666,9 +1666,68 @@ def test_report_of_a_guard_put_back_before_it_looked(tmp_path: Path) -> None:
     dt.report(team, env=_drive_failed(str(dt.GUARD_EXIT)), notifier=lambda: slack)
     assert slack.sent == [
         "Shohoku: a drive did not start, because the hard-limits guard was "
-        "not in force when it started. A look now finds it in force. The log "
-        "shows what was wrong.\n"
+        "not in force when it started. A look now finds nothing wrong in the "
+        "team's guard files or in the drive's command in its unit file. The "
+        "log shows what was wrong.\n"
         "Logs: `journalctl --user -u claude-drive-shohoku -n 50`"]
+
+
+@pytest.mark.parametrize("edit, key, said", [
+    (lambda line: line + " --safe-mode", "guard:flag-safe-mode",
+     "the drive's command has --safe-mode, which turns every hook off"),
+    (lambda line: line + " 'unclosed", "guard:command-unreadable",
+     "the drive's command cannot be read (ExecStart= does not parse: "),
+])
+def test_report_of_a_drive_refused_for_its_command(
+    tmp_path: Path, edit, key: str, said: str,
+) -> None:
+    """L1: the report looks at the drive's installed command too, so a
+    drive refused for --safe-mode is never told as "nothing wrong now"."""
+    team = guard_team(_team(tmp_path))
+    template = _write_units(rc.default_unit_dir() / SERVICE,
+                            team_dir=team.resolve(), claude_bin=_claude(tmp_path),
+                            tigerharness_bin=_th(tmp_path))
+    template.write_text("\n".join(
+        edit(line) if line.startswith("ExecStart=") else line
+        for line in template.read_text().splitlines()) + "\n")
+    slack = FakeSlack()
+    env = {**_drive_failed(str(dt.GUARD_EXIT)),
+           "TIGERHARNESS_DRIVE_UNIT": "claude-drive-shohoku@t1.service"}
+    res = dt.report(team, env=env, now=1000.0, notifier=lambda: slack)
+    assert res.messages == [f"drive failed ({key}); the Operator was told"]
+    assert said in slack.sent[0]
+    assert "`tigerharness drive-timer install --force`" in slack.sent[0]
+
+
+def test_a_record_from_the_future_holds_no_note_back(tmp_path: Path) -> None:
+    """L3: one write of a far-future time silenced a note for good. It
+    counts as never sent, and is dropped when the record is saved."""
+    state = dt._state_path(tmp_path)
+    state.parent.mkdir(parents=True)
+    state.write_text('{"sent": {"guard:entry-missing": 4102444800.0, '
+                     '"gate:binary": 4102444800}}')
+    sent: list[str] = []
+
+    class Note:
+        def dm_text(self, text: str) -> bool:
+            sent.append(text)
+            return True
+
+    res = dt._note_once(tmp_path, "guard:entry-missing", "x", 1000.0, Note,
+                        dt.Result(ok=True))
+    assert sent == ["x"] and res.ok
+    assert json.loads(state.read_text()) == {
+        "sent": {"guard:entry-missing": 1000.0}}
+
+
+def test_a_time_that_is_not_a_number_is_left_out(tmp_path: Path) -> None:
+    """Python reads Infinity and NaN; kept, Infinity would hold a note back
+    for good, and either would crash `status`'s "last note" line."""
+    state = dt._state_path(tmp_path)
+    state.parent.mkdir(parents=True)
+    state.write_text('{"sent": {"a": Infinity, "b": NaN, "c": -Infinity, '
+                     '"d": 5}}')
+    assert dt._read_state(tmp_path) == {"d": 5.0}
 
 
 def _drive_end(task: str, **env: str) -> dict[str, str]:

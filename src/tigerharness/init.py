@@ -1241,7 +1241,8 @@ def _write_if_missing(path: Path, content: str, mode: int | None = None) -> bool
     Returns True when a file was created, False when one already existed.
     With *mode*, the file is created with that mode (the umask can only
     take bits away), so it is never readable by others, not even for a
-    moment.
+    moment; a symlink there, even one to nothing, counts as a file that
+    exists, and is never written through.
     """
     if path.exists():
         return False
@@ -1249,7 +1250,10 @@ def _write_if_missing(path: Path, content: str, mode: int | None = None) -> bool
     if mode is None:
         path.write_text(content, encoding="utf-8")
         return True
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    except FileExistsError:  # a symlink to nothing: exists() said no
+        return False
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         fh.write(content)
     return True
@@ -1272,9 +1276,10 @@ class EnvMode:
 def make_env_private(team_dir: Path) -> EnvMode:
     """Take group's and others' access to ``configs/.env`` away: init
     creates it 0600, but an older init left it as the umask made it
-    (commonly 0644). A symlink is never changed, since ``chmod`` would
-    change the file it points to, which may be outside the team; it is
-    named in a note when that file is open to others."""
+    (commonly 0644). Nothing reached through a symlink (``configs/.env``
+    or the ``configs`` folder) is changed, since ``chmod`` would change the
+    file it leads to, which may be outside the team; it is named in a note
+    when that file is open to others."""
     path = team_dir / "configs" / ".env"
     try:
         mode = path.stat().st_mode & 0o7777
@@ -1287,8 +1292,10 @@ def make_env_private(team_dir: Path) -> EnvMode:
                                f"token)")
     if not mode & 0o077:
         return EnvMode("private")
-    if path.is_symlink():
-        return EnvMode("left", f"note: configs/.env links to a file that "
+    if path.is_symlink() or path.parent.is_symlink():
+        link = ("configs/.env links" if path.is_symlink() else
+                "configs/ is a symlink, so configs/.env leads")
+        return EnvMode("left", f"note: {link} to a file that "
                                f"group or others can open (mode {mode:o}), "
                                f"so it was left as it is: run `chmod 600` "
                                f"on that file (it holds the Slack token)")
@@ -1944,9 +1951,9 @@ def _hard_limits_settings_note(team_dir: Path, status: str) -> str:
         return ""
     return (
         f"note: .claude/settings.json runs the hard-limits guard through an "
-        f"entry edited by hand ({problem.detail}), so it was left as it is, "
-        f"and no drive starts until it is the shipped entry. Replace it "
-        f"with:\n" + json.dumps(HARD_LIMITS_HOOK_ENTRY, indent=2)
+        f"entry edited by hand ({problem.detail}), which a refresh does not "
+        f"replace, and no drive starts until it is the shipped entry. "
+        f"Replace it with:\n" + json.dumps(HARD_LIMITS_HOOK_ENTRY, indent=2)
     )
 
 

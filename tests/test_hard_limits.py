@@ -895,9 +895,10 @@ def test_refresh_switches_the_first_guard_command_and_notes_its_matcher(
         json.dumps({"hooks": {"PreToolUse": [old]}}))
     out = _refresh(tmp_path, capsys)
     assert "Switched the hard-limits.py command in" in out
+    # N3: its command was switched, so "left as it is" would not be true.
     assert ("runs the hard-limits guard through an entry edited by hand (its "
-            "matcher leaves out Edit, Write, MultiEdit, NotebookEdit), so it "
-            "was left as it is, and no drive starts") in out
+            "matcher leaves out Edit, Write, MultiEdit, NotebookEdit), which a "
+            "refresh does not replace, and no drive starts") in out
     assert json.dumps(HARD_LIMITS_HOOK_ENTRY, indent=2) in out
     entry = json.loads((team / ".claude" / "settings.json").read_text())[
         "hooks"]["PreToolUse"]
