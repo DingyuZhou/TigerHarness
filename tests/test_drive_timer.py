@@ -1438,7 +1438,7 @@ TIMED_OUT = {"SERVICE_RESULT": "timeout", "EXIT_CODE": "killed", "EXIT_STATUS": 
 @pytest.mark.parametrize("env, message", [
     ({}, "not run by systemd"),
     ({"SERVICE_RESULT": "success"}, "drive ended: success"),
-    ({"SERVICE_RESULT": "exec-condition"}, "nothing was due"),
+    ({"SERVICE_RESULT": "exec-condition"}, "no drive: `journal due` says why"),
 ])
 def test_report_quiet(tmp_path: Path, env: dict, message: str) -> None:
     slack = FakeSlack()
@@ -1605,22 +1605,179 @@ def test_report_sends_once_a_day_per_kind(tmp_path: Path) -> None:
     res = dt.report(team, env=_drive_failed(), now=1000.0, notifier=lambda: slack)
     assert res.ok and "the Operator was told" in res.messages[0]
     assert len(slack.sent) == 1
-    note = slack.sent[0]
-    assert f"{SERVICE} did not end cleanly (result exit-code, exited 1)" in note
-    assert "journalctl --user -u claude-drive-shohoku -n 50" in note
+    assert slack.sent[0] == (
+        "Shohoku: a drive failed\nFailed (exit 1).\n"
+        "Logs: `journalctl --user -u claude-drive-shohoku -n 50`")
     state = json.loads((team / "journal" / ".drive-timer.json").read_text())
     assert state == {"sent": {"exit-code:1": 1000.0}}
     # Same kind within a day: quiet. Another kind: sent.
     res = dt.report(team, env=_drive_failed(), now=1000.0 + 3600, notifier=lambda: slack)
     assert res.ok and "already reported today" in res.messages[0]
     dt.report(team, env=_drive_failed("2"), now=2000.0, notifier=lambda: slack)
-    assert len(slack.sent) == 2 and "(result exit-code, exited 2)" in slack.sent[1]
+    assert len(slack.sent) == 2 and "Failed (exit 2)." in slack.sent[1]
     dt.report(team, env=KILLED, now=2000.0, notifier=lambda: slack)
-    assert "(result signal, killed TERM)" in slack.sent[2]
+    assert "Failed (signal TERM)." in slack.sent[2]
     # A day later: sent again.
     dt.report(team, env=_drive_failed(), now=1000.0 + dt.NOTE_EVERY_S,
               notifier=lambda: slack)
     assert len(slack.sent) == 4
+    # The record keeps only what still counts, or it would grow for good.
+    dt.report(team, env=KILLED, now=2000.0 + dt.NOTE_EVERY_S,
+              notifier=lambda: slack)
+    state = json.loads((team / "journal" / ".drive-timer.json").read_text())
+    assert state == {"sent": {"exit-code:1": 1000.0 + dt.NOTE_EVERY_S,
+                              "signal:TERM": 2000.0 + dt.NOTE_EVERY_S}}
+
+
+def _drive_end(task: str, **env: str) -> dict[str, str]:
+    return {"SERVICE_RESULT": "exit-code", "EXIT_CODE": "exited",
+            "EXIT_STATUS": "1", "INVOCATION_ID": "inv1",
+            "TIGERHARNESS_DRIVE_UNIT": f"claude-drive-shohoku@{task}.service",
+            **env}
+
+
+def test_a_failed_drives_note_reads_on_a_phone(tmp_path: Path) -> None:
+    """The task's title, what happened in plain words, whether work goes
+    on, and the log command last."""
+    team = _team(tmp_path)
+    _task(team, title="Fix <the> bug")
+    slack = FakeSlack()
+    logs = "\nLogs: `journalctl --user -u claude-drive-shohoku@t1 -n 50`"
+    dt.report(team, env=_drive_end("t1", SERVICE_RESULT="timeout",
+                                   EXIT_STATUS="143"),
+              notifier=lambda: slack)
+    assert slack.sent == [
+        "Shohoku: a drive failed: Fix &lt;the&gt; bug\n"
+        "Timed out. The task is not finished. A later drive resumes it." + logs]
+    # A team with a status feed knows for how long it ran.
+    feed = team / "journal" / ".drive-feed"
+    feed.mkdir()
+    (feed / "t1.json").write_text(json.dumps({
+        "invocation": "inv1", "started": 1000.0, "title": "T", "ts": None,
+        "summary": ""}))
+    _task(team, state="blocked")
+    dt.report(team, env=_drive_end("t1"), now=1000.0 + 4 * 3600,
+              notifier=lambda: slack)
+    assert slack.sent[1] == (
+        "Shohoku: a drive failed: T\nFailed (exit 1) after 4 h 00 min. The "
+        "task is blocked." + logs)
+
+
+@pytest.mark.parametrize("env, said", [
+    ({}, "Failed (exit 1). The task is not started. A later check tries it "
+     "again."),
+    ({"EXIT_STATUS": "127"}, "Failed (exit 127). The task is not started. "
+     "`claude` could not be started, and drives fail until it can be."),
+    ({"EXIT_STATUS": "126"}, "Failed (exit 126). The task is not started. "
+     "`claude` could not be started, and drives fail until it can be."),
+    ({"EXIT_STATUS": "143"}, "Stopped. The task is not started. A later check "
+     "tries it again. Something sent it a stop signal."),
+    ({"SERVICE_RESULT": "oom-kill", "EXIT_CODE": "killed", "EXIT_STATUS": "KILL"},
+     "Failed (out of memory). The task is not started. A later check tries it "
+     "again."),
+])
+def test_a_failed_drives_note_says_what_happened(
+    tmp_path: Path, env: dict[str, str], said: str,
+) -> None:
+    team = _team(tmp_path)
+    _task(team, state="pending")
+    slack = FakeSlack()
+    dt.report(team, env=_drive_end("t1", **env), notifier=lambda: slack)
+    assert slack.sent[0].splitlines()[1] == said
+
+
+@pytest.mark.parametrize("state", ["pending", "in_progress"])
+@pytest.mark.parametrize("cause", ["billing", "slots"])
+def test_a_failed_drives_note_promises_no_drive_that_cannot_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str, cause: str,
+) -> None:
+    from tigerharness import drive_slots
+
+    team = _team(tmp_path)
+    _task(team, state=state)
+    slack = FakeSlack()
+    if cause == "billing":
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+        env, ends = _drive_end("t1"), " No drive starts until that is fixed."
+    else:
+        drive_slots.limit_file().parent.mkdir(parents=True)
+        drive_slots.limit_file().write_text("{")
+        env, ends = _drive_end("t1", EXIT_STATUS="254"), " to write it again."
+    dt.report(team, env=env, notifier=lambda: slack)
+    note = slack.sent[0].splitlines()[1]
+    assert "again. " not in note and "resumes" not in note
+    assert "No drive" in note and note.endswith(ends)
+
+
+def test_a_failed_drive_of_a_task_that_cannot_be_read(tmp_path: Path) -> None:
+    slack = FakeSlack()
+    dt.report(_team(tmp_path), env=_drive_end("t1"), notifier=lambda: slack)
+    assert slack.sent[0].startswith(
+        "Shohoku: a drive failed: t1\nFailed (exit 1).\nLogs: ")
+
+
+def test_one_tasks_failure_does_not_hide_anothers(tmp_path: Path) -> None:
+    team = _team(tmp_path)
+    slack = FakeSlack()
+    for now, task in ((1.0, "t1"), (2.0, "t2"), (3.0, "t1"), (4.0, "t2")):
+        res = dt.report(team, env=_drive_end(task), now=now,
+                        notifier=lambda: slack)
+    assert [s.splitlines()[0] for s in slack.sent] == [
+        "Shohoku: a drive failed: t1", "Shohoku: a drive failed: t2"]
+    assert res.messages == [
+        "drive failed (exit-code:1:t2); already reported today"]
+
+
+@pytest.mark.parametrize("status, said", [
+    ({}, "drive ended: not finished. A later drive resumes it."),
+    ({"state": "done"}, "drive ended: done."),
+    ({"state": "needs_input"}, "drive ended: waiting for an answer."),
+    ({"state": "nonsense"}, "drive ended: success"),
+])
+def test_the_log_says_what_a_clean_drive_left(
+    tmp_path: Path, status: dict, said: str,
+) -> None:
+    """A drive that ended its turn with the task still claimed (its helper
+    was killed) is a success to systemd."""
+    team = _team(tmp_path)
+    _task(team, **status)
+    res = dt.report(team, env=_drive_end("t1", SERVICE_RESULT="success",
+                                         EXIT_STATUS="0"))
+    assert res.ok and res.messages == [said]
+
+
+@pytest.mark.parametrize("error", [
+    UnicodeDecodeError("utf-8", b"SLACK_BOT_TOKEN=xoxb-1\xff", 22, 23,
+                       "invalid start byte"), OSError("denied")])
+@pytest.mark.parametrize("load", [True, False])
+def test_a_note_that_crashes_stops_nothing_after_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load: bool,
+    error: Exception,
+) -> None:
+    """The usage guard's pause, and the feed's closing line."""
+    from tigerharness import drive_feed, usage_guard
+
+    team = _team(tmp_path)
+    after: list[object] = []
+    monkeypatch.setattr(usage_guard, "after_check",
+                        lambda team_dir, now: after.append("usage"))
+    monkeypatch.setattr(drive_feed, "unit_ended",
+                        lambda team_dir, task, env, now: after.append(task))
+
+    def crash(*args: object) -> None:
+        raise error
+
+    class Broken:
+        dm_text = crash
+
+    for env in (_drive_end("t1"), _gate_failed()):
+        res = dt.report(team, env=env, notifier=crash if load else Broken)
+        assert not res.ok
+        assert f"; the Slack note failed: {type(error).__name__}: " in (
+            res.messages[0])
+        assert "xoxb" not in res.messages[0]  # its repr would show the .env
+    assert after == ["t1", "usage", None]
+    assert not (team / "journal" / ".drive-timer.json").exists()
 
 
 def test_report_names_billing_sources(tmp_path: Path,
@@ -1630,10 +1787,11 @@ def test_report_names_billing_sources(tmp_path: Path,
     slack = FakeSlack()
     dt.report(team, env=TIMED_OUT, notifier=lambda: slack)
     note = slack.sent[0]
-    assert "did not end cleanly (result timeout, killed TERM). " in note
+    assert note.startswith("Shohoku: a drive failed\nTimed out. ")
+    assert note.endswith("\nLogs: `journalctl --user -u claude-drive-shohoku "
+                         "-n 50`")  # the computed name
     assert "would bill the API" in note and "environment: ANTHROPIC_API_KEY" in note
     assert "sk-secret" not in note
-    assert "claude-drive-shohoku.service did not" in note  # computed name
 
 
 def _pending(team: Path) -> None:

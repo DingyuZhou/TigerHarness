@@ -204,7 +204,35 @@ def test_dispatch_counts_running_drives_and_skips_their_tasks(
     run = Systemd([_line("t1"), _line("t2", "activating")])
     assert dt.dispatch(team, runner=run) == 0
     assert run.started == []
-    assert "nothing to start" in capsys.readouterr().out
+    assert "2 running before this check; nothing to start: 2 at work now, so " \
+        "the rest wait\n" in capsys.readouterr().out
+
+
+def test_dispatch_says_why_it_starts_nothing(
+    team: Path, capsys: pytest.CaptureFixture[str], sandbox_proc,
+) -> None:
+    def said(*lines: str) -> str:
+        assert dt.dispatch(team, runner=Systemd(list(lines))) == 0
+        return capsys.readouterr().out.strip().split("check; ")[1]
+
+    paths = _journal(team)
+    assert said() == "nothing to start"
+    # Started, and not claimed yet, so the gate still says it is due.
+    _task(paths, "t1")
+    assert said(_line("t1")) == "nothing to start: each task due has its drive"
+    # A task in somebody's hands takes a place too.
+    _task(paths, "t2")
+    board.write_parallel(paths, 2)
+    _task(paths, "held", state=State.IN_PROGRESS,
+          owner=sandbox_proc.other(pid=4242))
+    assert said(_line("t1")) == (
+        "nothing to start: 2 at work now, so the rest wait")
+    ds.write_limit(1)
+    lease = ds.take(Path("/other"), "claude-drive-other@x.service")
+    try:
+        assert said() == "none started"
+    finally:
+        lease.release()
 
 
 def test_dispatch_with_the_default_is_one_at_a_time(team: Path) -> None:
@@ -439,8 +467,9 @@ def test_a_failed_check_has_its_own_key(team: Path) -> None:
     # A drive failing the same way the same day is still reported.
     drive = _failed(TIGERHARNESS_DRIVE_UNIT="claude-drive-shohoku@t1.service")
     res = dt.report(team, env=drive, now=1001.0, notifier=notes)
-    assert res.messages == ["drive failed (exit-code:1); the Operator was told"]
-    assert "claude-drive-shohoku@t1.service did not end cleanly" in notes.sent[1]
+    assert res.messages == [
+        "drive failed (exit-code:1:t1); the Operator was told"]
+    assert "a drive failed: t1\nFailed (exit 1)." in notes.sent[1]
     assert "journalctl --user -u claude-drive-shohoku@t1 -n 50" in notes.sent[1]
     assert not list((team / "journal").glob(".*.tmp"))
 
@@ -487,9 +516,9 @@ class SlowNotes(Notes):
         return super().dm_text(text)
 
 
-def test_drives_failing_together_send_one_note(team: Path) -> None:
+def test_drives_failing_together_keep_each_others_record(team: Path) -> None:
     # Each drive's ExecStopPost runs report at once; the record's lock
-    # makes the second see the first's record instead of sending again.
+    # makes the second read the first's record before it writes its own.
     _journal(team)
     notes = SlowNotes()
     envs = [_failed(TIGERHARNESS_DRIVE_UNIT=f"claude-drive-shohoku@t{n}.service")
@@ -502,7 +531,8 @@ def test_drives_failing_together_send_one_note(team: Path) -> None:
         t.start()
     for t in threads:
         t.join()
-    assert len(notes.sent) == 1
+    assert len(notes.sent) == 3
+    assert set(dt._read_state(team)) == {f"exit-code:1:t{n}" for n in range(3)}
 
 
 def test_a_report_without_its_lock_still_tells(team: Path, monkeypatch,

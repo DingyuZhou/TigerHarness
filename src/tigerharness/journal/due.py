@@ -181,6 +181,8 @@ class DueCheck:
     usage_error: str | None = None
     #: The team's setting: how many tasks it works on at once.
     parallel: int = board.DEFAULT_PARALLEL
+    #: How many pending tasks wait because the busy ones fill the setting.
+    held: int = 0
     #: Why the board setting cannot be used; None when it can.
     board_error: str | None = None
 
@@ -190,6 +192,15 @@ class DueCheck:
         every one is in use."""
         return (self.slots is not None and not self.slots.free
                 and not self.paused)
+
+    def nothing_due(self) -> str:
+        """For a check that found no task to start: why, and what the
+        journal holds."""
+        why = ""
+        if self.held:
+            why = (f": {len(self.busy)} busy, and the team works on "
+                   f"{self.parallel} at once, so {self.held} pending must wait")
+        return f"nothing due{why}. {self.summary}"
 
     def problems(self) -> list[str]:
         """One sentence per reason this check is :data:`DUE_REFUSED`, for
@@ -306,6 +317,7 @@ def check(paths: JournalPaths, cwd: Path, *,
         paused=paused,
         usage_error=usage_error,
         parallel=parallel,
+        held=0 if actionable else len(result.pending),
     )
 
 

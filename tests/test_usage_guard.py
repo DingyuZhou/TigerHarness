@@ -6,6 +6,7 @@ Nothing here runs the real ``claude`` (``sandbox_usage`` in
 from __future__ import annotations
 
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -476,6 +477,24 @@ class TestThePause:
         assert _over(paths)
         _report(team, NOW + 7800)
         assert len(slack.texts) == 2
+
+    def test_the_checks_log_says_when_work_pauses(
+        self, team, paths, plan, slack, caplog,
+    ) -> None:
+        """At the level units log at, once each."""
+        _seed(paths, "t1")
+        plan(91)
+        _report(team, NOW)
+        _report(team, NOW + 600)
+        plan(20)
+        _report(team, NOW + 1200)
+        _report(team, NOW + 1800)
+        assert [r.getMessage() for r in caplog.records
+                if r.name == ug.log.name and r.levelno >= logging.WARNING] == [
+            f"usage guard: Shohoku pauses: the Claude plan is at 91% of its "
+            f"5-hour limit (resets {_when(NOW + 7200)}); drives pause at 85%",
+            "usage guard: Shohoku's pause is over: the Claude plan is at 20% "
+            "of its 5-hour limit and 20% of its weekly limit"]
 
     def test_a_pause_ends_with_the_limit_not_the_next_check(
         self, team, paths, plan,
@@ -979,7 +998,7 @@ class TestAPlanThatCannotBeRead:
         assert slack.texts[0] == CANNOT and slack.texts.count(CAN) == 1
 
     def test_a_pause_that_stands_comes_first(
-        self, team, paths, plan, slack, work,
+        self, team, paths, plan, slack, work, caplog,
     ) -> None:
         """The last good reading still holds drives for an hour: work does
         not go on yet. When it does, one line says both."""
@@ -988,8 +1007,13 @@ class TestAPlanThatCannotBeRead:
         plan.fail()
         self._checks(team, 10, 20, 30, 40, 50)
         assert len(slack.texts) == 1 and "pauses its work" in slack.texts[0]
+        caplog.clear()
         self._checks(team, 60, 70, 80)
         assert slack.texts[1:] == [f"Shohoku's pause is over: {WHY}"]
+        over = [m for m in caplog.messages if "pause is over" in m]
+        assert len(over) == 1 and over[0].startswith(
+            "usage guard: Shohoku's pause is over: how far the Claude plan is "
+            "used cannot be read: claude could not run")
         assert _over(paths)
         plan()
         self._checks(team, 90, 100)

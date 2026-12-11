@@ -716,8 +716,7 @@ class FakeSlack:
     ({"SERVICE_RESULT": "success", "EXIT_CODE": "exited", "EXIT_STATUS": "0"},
      "drive ended: success"),
     ({"SERVICE_RESULT": "exec-condition"},
-     "no drive: nothing was due, every drive slot was in use, or the Claude "
-     "plan is nearly used up"),
+     "no drive: `journal due` says why, above"),
 ])
 def test_report_is_quiet_about_a_skip(tmp_path: Path, env: dict, message: str) -> None:
     slack = FakeSlack()

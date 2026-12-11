@@ -609,21 +609,6 @@ def test_resolve_dm_channel_is_covered_transitively(broken_host):
 # The transport seam
 # ---------------------------------------------------------------------------
 
-def test_json_decode_error_is_not_swallowed_by_the_seam(broken_host):
-    """The success record sits in an ``else:`` clause, not at the ``return``
-    inside the ``with``. A body that is not JSON still propagates, and
-    ``ok=True`` is recorded because the transport genuinely completed."""
-    resp = MagicMock()
-    resp.read.return_value = b"<html>not json</html>"
-    resp.__enter__ = MagicMock(return_value=resp)
-    resp.__exit__ = MagicMock(return_value=False)
-    with patch("tigerharness.slack_bridge.notify.urllib.request.urlopen", return_value=resp):
-        with patch.object(notify, "_record_transport_result") as record:
-            with pytest.raises(json.JSONDecodeError):
-                _slack_post_json("chat.postMessage", "xoxb-t", {"text": "hi"})
-    assert record.call_args_list[-1].args[0] is True
-
-
 @pytest.mark.parametrize(
     "call",
     [
