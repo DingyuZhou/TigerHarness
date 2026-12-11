@@ -200,6 +200,29 @@ def test_nobody_else_is_told(tmp_path: Path, what: str, stream: str) -> None:
     assert "tigerharness 9" not in log
 
 
+@pytest.mark.parametrize("what, code", [("check", 10), ("drive", 0)])
+def test_a_log_that_went_away_stops_nothing(
+    tmp_path: Path, what: str, code: int,
+) -> None:
+    """The system log restarted: nothing reads its end any more. The line
+    is lost, and that is all."""
+    read, write = os.pipe()
+    os.close(read)
+    at = os.fstat(write)
+    try:
+        # Nothing of the drive's own goes to stderr here.
+        proc = subprocess.run(
+            [sys.executable, "-c", RUN.replace("claude >&2", "claude"),
+             what], cwd=tmp_path, stdout=subprocess.PIPE, stderr=write,
+            text=True, env={**os.environ, "HOME": str(tmp_path),
+                            "JOURNAL_STREAM": f"{at.st_dev}:{at.st_ino}"})
+    finally:
+        os.close(write)
+    assert proc.returncode == code
+    assert proc.stdout.startswith(
+        {"check": "nothing due", "drive": "claude"}[what])
+
+
 @pytest.mark.parametrize("stderr", [None, io.StringIO()])
 def test_a_process_without_a_stderr_stops_nothing(
     stderr: object, monkeypatch: pytest.MonkeyPatch,

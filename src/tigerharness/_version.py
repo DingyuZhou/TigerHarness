@@ -7,6 +7,7 @@ to it, not guessed from the times.
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import subprocess
@@ -61,11 +62,15 @@ def describe(package: Path = Path(__file__).resolve().parent) -> str:
 
 
 def note_in_log() -> None:
-    """Print :func:`describe` on stderr when that is the system log, which
+    """Write :func:`describe` to stderr when that is the system log, which
     it is in a unit of the drive timer. A person who runs the same command,
     and a script that reads what it says, get nothing extra."""
     if _stderr_is_the_log():
-        print(describe(), file=sys.stderr)
+        # A log that went away must not stop a drive. Straight to the file:
+        # in stderr's buffer, what could not be written would fail once more
+        # as Python ends, and change the exit code.
+        with contextlib.suppress(OSError):
+            os.write(sys.stderr.fileno(), f"{describe()}\n".encode())
 
 
 def _stderr_is_the_log() -> bool:
