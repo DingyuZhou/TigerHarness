@@ -575,12 +575,11 @@ their worklogs (a claim writes one note, with its reason), and 16 of them
 were resumes, which only the timer starts. The
 default interval stays 10 minutes: a check that finds nothing costs about
 0.07 seconds of CPU and no model session, so a longer interval saves
-nothing measurable and only delays those resumes. A shorter one fills a
-finished drive's place sooner. New tasks and answers start at once either
-way, but a task already waiting does not: over 12 hand-offs on 2026-12-09
-and 10, the next drive started 8 minutes after the last one ended on average
-(96 minutes in all). In the seven of them since each drive has a unit of its
-own, it was 6 minutes.
+nothing measurable, and delays those resumes and any task that waits for a
+free place. A shorter one (`--interval 5`) starts those sooner. New tasks
+and answers start at once either way, but over 12 hand-offs on 2026-12-09
+and 10 with work already waiting, the next drive started 8 minutes after the
+last one ended on average (96 minutes in all).
 
 ## The status feed
 

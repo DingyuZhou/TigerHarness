@@ -301,7 +301,7 @@ class TestRegistersAreWellFormed:
 
 #: Names the package reads that are nobody's tigerharness setting, with who
 #: sets each, so ``docs/reference.md`` need not list them. Every other name
-#: it reads is one, and the page says it lists them all.
+#: the scan finds is one, and the page says it lists them all.
 NOT_A_SETTING = {
     "Claude Code sets it in its sessions": (
         "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_SESSION_ID",
@@ -334,23 +334,27 @@ class TestTheReferencePageListsEverySetting:
     def _set_by_others(self) -> list[str]:
         return [name for names in NOT_A_SETTING.values() for name in names]
 
-    def test_every_setting_is_in_its_settings_table(self):
+    def _in_the_table(self, names) -> set[str]:
+        """Those of *names* that the page's settings table names."""
         page = (PACKAGE_ROOT.parents[1] / "docs" / "reference.md").read_text(
             encoding="utf-8")
         table = page.partition("\n## Settings\n")[2].partition("\n## ")[0]
         assert "| Variable |" in table, "the settings table has moved"
+        return {name for name in names if re.search(rf"\b{name}\b", table)}
+
+    def test_every_setting_is_in_its_settings_table(self):
         settings = (set(env_name_literals()) - set(EXEMPT_ENV_VARS)
                     - set(NOT_ENV_VAR_LITERALS) - set(self._set_by_others()))
-        missing = [name for name in sorted(settings)
-                   if not re.search(rf"\b{name}\b", table)]
-        assert missing == [], (
+        missing = settings - self._in_the_table(settings)
+        assert missing == set(), (
             "src/ reads these and docs/reference.md's settings table does not "
             "name them: add a row, or say in NOT_A_SETTING who sets them")
 
-    def test_not_a_setting_holds_no_dead_or_double_name(self):
+    def test_not_a_setting_holds_no_dead_or_double_name_and_no_setting(self):
         names = self._set_by_others()
         assert len(names) == len(set(names))
         assert set(names) - set(env_name_literals()) == set()
+        assert self._in_the_table(names) == set()
 
 
 class TestScrubActuallyHappens:
