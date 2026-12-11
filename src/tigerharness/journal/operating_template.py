@@ -199,12 +199,14 @@ first.
 
 ## Notify
 
-When a drive is unattended (the drive timer, or a session left to run
-on its own), tell the Operator when a task is done, blocked, paused, or
-needs input: `tigerharness notify text "<message>" --task <task-id>` (the
-`slack-notify` skill), so the message lands in the task's origin thread
-when it has one. Questions themselves go through `needs_input/` and
-`journal answer`, not a Slack reply, which nothing reads: Slack is
+An unattended drive says how it ended in one Slack message (the
+`slack-notify` skill). Routine news goes to the team's log channel, or
+to a DM when it has none: `tigerharness notify text "<message>" --log`.
+Leave out `--log`, for a DM, only when the task needs the Operator
+(blocked, paused, needs input, their approval), when all of something
+they asked for or will notice is finished and live, or for a risk, a
+security hole or big news. A DM has plain words, no ids. Questions
+themselves go through `needs_input/` and `journal answer`: Slack is
 send-only. Without Slack, the `needs_input/` folder is the signal.
 
 ## Billing

@@ -1485,7 +1485,7 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         )
         print(
             f"Parked {status.id} to needs_input/ (state=needs_input). "
-            f"ACTION: notify the Operator now -- a Slack notification is "
+            f"ACTION: notify the Operator now -- a Slack DM (no --log) is "
             f"MANDATORY when Slack is configured; the needs_input/ tray is "
             f"the fallback signal otherwise. The Operator answers in "
             f"questions.md, then runs "

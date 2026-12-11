@@ -380,7 +380,8 @@ you in the team's folder?
 **To watch unattended work in a channel** as well: the person makes a
 channel, types `/invite @tigers` in it, and puts the channel's ID in the
 same file as `SLACK_NOTIFY_CHANNEL=`. (The ID starts with `C`; it is at the
-bottom of the channel's "About" tab.)
+bottom of the channel's "About" tab.) The team's routine news goes there too,
+so the person's own messages are only those worth an interruption.
 
 ## Step 9. Extra: second opinions from Codex
 

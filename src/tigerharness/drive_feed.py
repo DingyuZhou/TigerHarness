@@ -29,8 +29,9 @@ which holds the Slack thread and, once ``claude`` has ended, its summary.
 **On or off.** The feed is on for a team whose ``configs/.env`` sets
 ``SLACK_NOTIFY_CHANNEL`` (and the bot token). With no log channel nothing
 is posted anywhere: updates every ten minutes do not belong in the
-Operator's DM, which gets each task's outcome and each failure anyway. Only
-the usage guard's lines go there instead.
+Operator's DM, which gets what needs them, each failure, and what else a
+drive chooses to say (the ``slack-notify`` skill). Only the usage guard's
+lines go there instead.
 
 **It never fails or slows a drive.** No function the drive timer calls
 here raises into it, and only threads of the feed's own talk to Slack, so

@@ -18,6 +18,9 @@
 # Text DM to the team's user
 tigerharness notify text "Build finished"
 
+# Routine news: to the team's log channel, or a DM when it has none
+tigerharness notify text "Docs task done" --log
+
 # Reply in a thread, or post to a channel instead of the DM
 tigerharness notify text "Done" --thread 1234.5678
 tigerharness notify text "Deploy at 5" --channel C0123456789
@@ -36,8 +39,16 @@ package is still named `slack_bridge`.
 `--task <id>` threads the message into the task's recorded origin, read
 from the `deferred_origin.json` sidecar only the retired `journal
 materialize` wrote, so it serves tasks made before the upgrade. Without
-one it logs a warning and sends the plain DM. `--thread` and `--channel`
-always win.
+one it logs a warning and sends the plain DM. `--thread`, `--channel` and
+`--log` always win.
+
+**A DM, or the log channel.** The team's sessions DM the user only what they
+would want to be interrupted for: what needs them, something they asked for
+or will notice once it is live, a risk, security, big news. The rest goes to
+the log channel with `--log`. The
+[`slack-notify` skill](../src/tigerharness/_bundled_skills/slack-notify/SKILL.md)
+has the rule, which every unattended drive follows when it ends; edit your
+team's copy to change it.
 
 Exit codes: **0** sent (it prints `Sent to Slack.`), **1** Slack refused
 the send, the network failed (a dropped connection, a reply that is not
@@ -65,7 +76,7 @@ it to the workspace and copy the Bot User OAuth Token (`xoxb-`).
 | `SLACK_ALLOWED_USER_IDS` | comma-separated Slack user ids; the first is the DM target |
 | `SLACK_CEO_USER_ID` | optional; overrides the DM target, the lane file below included |
 | `ALLOWED_SLACK_USER_IDS` | legacy spelling, read after `SLACK_ALLOWED_USER_IDS` |
-| `SLACK_NOTIFY_CHANNEL` | optional; the id of the channel where the drive timer posts its [status feed](drive-timer.md#the-status-feed). Invite the bot to it. `notify text` and `file` ignore it |
+| `SLACK_NOTIFY_CHANNEL` | optional; the id of the team's log channel: `--log` posts there, and the drive timer its [status feed](drive-timer.md#the-status-feed). Invite the bot to it |
 | `SSL_CERT_FILE` | optional CA bundle for hosts that need one |
 
 **Where the file comes from.** Notify parses the first file that exists

@@ -583,7 +583,7 @@ Then upgrade (`uv add 'tigerharness[all]==0.7.0'` in a teams folder with its own
 - A claim records the claiming process (and session); a task is busy while it runs and crashed once it is gone. A per-task lock makes `claim` a compare-and-set.
 - One task per drive; `max_sessions` caps the drives that may claim a task.
 - `journal step-done` records a step of a `kind=task` under any roster persona; `journal abort` closes any task with a reason; `--journal-dir` works after a `journal` verb too.
-- `tigerharness notify` prints `Sent to Slack.` when Slack took the message.
+- `tigerharness notify` prints `Sent to Slack.` when Slack took the message, and `--log` sends routine news to the team's log channel. A drive DMs the Operator only what they need to act on or would want to know.
 - `OPERATING.md` is under 10 KB, and the bundled skills give reasons instead of capitalised rules. Review scales with risk: one independent reviewer by default, three for releases, migrations, and anything touching memory, auth or money.
 - `init --refresh` also installs the three hooks' files, writes agent files from old prompts, sets `autoMemoryDirectory`, re-renders the drive timer's units, and names the leftovers of removed features.
 - `init --model` is gone, and persona names are one word.

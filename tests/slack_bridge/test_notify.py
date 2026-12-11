@@ -9,6 +9,7 @@ import sys
 import urllib.error
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+from urllib.parse import parse_qs
 
 import pytest
 
@@ -896,6 +897,120 @@ class TestResolveTaskOrigin:
         root = self._journal(tmp_path, monkeypatch)
         self._write_origin(root, "active", "t-6", "[1, 2]")
         assert resolve_task_origin("t-6") == ("", "")
+
+
+class TestCliLog:
+    """``--log``: routine news goes to the team's log channel, so that the
+    Operator's DM holds only what they want to hear. What ``urlopen`` is
+    given is checked, not which helper ran: the channel decides whose
+    phone buzzes."""
+
+    SENDS = [["text", "hi"], ["file", "--file", "chart.png"]]
+
+    @pytest.fixture
+    def slack(self, tmp_path, monkeypatch):
+        """Every request a send makes, as (endpoint, payload)."""
+        (tmp_path / "chart.png").write_bytes(b"PNG")
+        (tmp_path / "configs").mkdir()
+        monkeypatch.chdir(tmp_path)
+        seen: list[tuple[str, dict]] = []
+
+        def urlopen(req, timeout, context):
+            body = req.data
+            if req.full_url.endswith("/upload"):
+                fields = {}
+            elif body.startswith(b"{"):
+                fields = json.loads(body)
+            else:
+                fields = {k: v[0] for k, v in parse_qs(body.decode()).items()}
+            seen.append((req.full_url.rsplit("/", 1)[1], fields))
+            resp = MagicMock(status=200)
+            resp.__enter__.return_value = resp
+            resp.read.return_value = json.dumps({
+                "ok": True, "ts": "1.2", "channel": {"id": "D0DM"},
+                "upload_url": "https://files.slack.com/upload",
+                "file_id": "F1"}).encode()
+            return resp
+        monkeypatch.setattr(
+            "tigerharness.slack_bridge.notify.urllib.request.urlopen", urlopen)
+        return seen
+
+    def _env(self, *lines: str) -> None:
+        Path("configs/.env").write_text("\n".join(lines) + "\n")
+
+    @staticmethod
+    def _went_to(seen) -> str:
+        endpoint, payload = seen[-1]
+        return payload["channel" if endpoint == "chat.postMessage"
+                       else "channel_id"]
+
+    TOKEN, USER = "SLACK_BOT_TOKEN=xoxb-t", "SLACK_ALLOWED_USER_IDS=U0OP"
+    CHANNEL = "SLACK_NOTIFY_CHANNEL=C0LOG"
+
+    @pytest.mark.parametrize("argv", SENDS)
+    def test_goes_to_the_log_channel(self, slack, argv, capsys):
+        self._env(self.TOKEN, self.USER, self.CHANNEL)
+        assert main([*argv, "--log"]) == 0
+        assert self._went_to(slack) == "C0LOG"
+        # No DM is opened, not even on the way to the file's upload.
+        assert "conversations.open" not in [e for e, _ in slack]
+        assert capsys.readouterr().out == "Sent to Slack.\n"
+
+    @pytest.mark.parametrize("argv, dm", list(zip(SENDS, ("U0OP", "D0DM"))))
+    def test_without_it_the_dm_as_before(self, slack, argv, dm):
+        self._env(self.TOKEN, self.USER, self.CHANNEL)
+        assert main(argv) == 0
+        assert self._went_to(slack) == dm
+
+    @pytest.mark.parametrize("argv, dm", list(zip(SENDS, ("U0OP", "D0DM"))))
+    @pytest.mark.parametrize("line", [
+        "# SLACK_NOTIFY_CHANNEL=C0LOG", "SLACK_NOTIFY_CHANNEL="])
+    def test_a_team_with_no_log_channel_gets_the_dm(
+        self, slack, argv, dm, line, caplog
+    ):
+        self._env(self.TOKEN, self.USER, line)
+        with caplog.at_level("INFO"):
+            assert main([*argv, "--log"]) == 0
+        assert self._went_to(slack) == dm
+        assert "no log channel (SLACK_NOTIFY_CHANNEL) is set" in caplog.text
+
+    def test_needs_no_user_id(self, slack):
+        self._env(self.TOKEN, self.CHANNEL)
+        assert main(["text", "hi", "--log"]) == 0
+        assert self._went_to(slack) == "C0LOG"
+
+    @pytest.mark.parametrize("argv", SENDS)
+    def test_no_token(self, slack, argv, capsys, caplog):
+        """It names what is missing, not the log channel."""
+        self._env(self.USER, self.CHANNEL)
+        with caplog.at_level("INFO"):
+            assert main([*argv, "--log"]) == 2
+        assert "slack creds not configured" in capsys.readouterr().err
+        assert "SLACK_BOT_TOKEN not set" in caplog.text
+        assert "log channel" not in caplog.text and slack == []
+
+    def test_can_reply_in_a_thread(self, slack):
+        self._env(self.TOKEN, self.USER, self.CHANNEL)
+        assert main(["text", "hi", "--log", "--thread", "7.7"]) == 0
+        assert slack == [("chat.postMessage", {
+            "channel": "C0LOG", "text": "hi", "thread_ts": "7.7"})]
+
+    def test_beats_a_tasks_own_thread(self, slack):
+        self._env(self.TOKEN, self.USER, self.CHANNEL)
+        with patch("tigerharness.slack_bridge.notify.resolve_task_origin"
+                   ) as resolver:
+            assert main(["text", "hi", "--log", "--task", "t1"]) == 0
+        resolver.assert_not_called()
+        assert slack == [("chat.postMessage",
+                          {"channel": "C0LOG", "text": "hi"})]
+
+    @pytest.mark.parametrize("argv", SENDS)
+    def test_not_with_a_channel_of_its_own(self, slack, argv, capsys):
+        self._env(self.TOKEN, self.USER, self.CHANNEL)
+        with pytest.raises(SystemExit) as exc:
+            main([*argv, "--log", "--channel", "C0OPS"])
+        assert exc.value.code == 2 and slack == []
+        assert "not allowed with argument" in capsys.readouterr().err
 
 
 class TestCliTaskRouting:

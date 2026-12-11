@@ -459,6 +459,11 @@ class SlackNotifier:
     def __init__(self, creds: _Creds) -> None:
         self._creds = creds
 
+    @property
+    def target(self) -> str:
+        """Where a send goes that names no channel: a user or channel id."""
+        return self._creds.target_user_id
+
     @classmethod
     def try_load(cls) -> "SlackNotifier | None":
         """Build from env + ``.env``. Returns None if creds incomplete.
@@ -478,7 +483,8 @@ class SlackNotifier:
         ``SLACK_NOTIFY_CHANNEL`` of the environment or the ``.env`` that
         :func:`_read_slack_bridge_dotenv` finds from *base*. None, with
         nothing logged, when that or the bot token is not set: a team need
-        not have one. Only :mod:`tigerharness.drive_feed` posts there."""
+        not have one. :mod:`tigerharness.drive_feed` and ``--log`` post
+        there."""
         env_file = _read_slack_bridge_dotenv(base)
         channel = _resolve_env("SLACK_NOTIFY_CHANNEL", env_file).strip()
         token = _resolve_env("SLACK_BOT_TOKEN", env_file).strip()
@@ -695,6 +701,28 @@ def _routing_from_args(args: argparse.Namespace) -> tuple[str, str]:
     return channel, thread
 
 
+def _open_send(
+    args: argparse.Namespace,
+) -> tuple[SlackNotifier | None, str | None, str | None]:
+    """The notifier, channel and thread of a CLI send. ``--log`` goes to
+    the team's log channel, whatever ``--task`` says; a team that has none
+    gets it where it would go without ``--log``, so nothing is lost. The
+    notifier is None when there is no token or nobody to send to."""
+    if args.log:
+        n = SlackNotifier.for_log_channel()
+        if n is not None:
+            return n, n.target, args.thread or None
+    n = SlackNotifier.try_load()
+    if n is None:
+        print("error: slack creds not configured", file=sys.stderr)
+        return None, None, None
+    if args.log:
+        log.info("notify --log: no log channel (SLACK_NOTIFY_CHANNEL) is "
+                 "set; sending a DM instead")
+    channel, thread = _routing_from_args(args)
+    return n, channel or None, thread or None
+
+
 def _sent() -> int:
     """Say on stdout that Slack took the message, and return exit code 0.
     A stdout that cannot take the line (a reader that left, a full disk)
@@ -707,26 +735,20 @@ def _sent() -> int:
 
 
 def _cmd_text(args: argparse.Namespace) -> int:
-    n = SlackNotifier.try_load()
+    n, channel, thread = _open_send(args)
     if n is None:
-        print("error: slack creds not configured", file=sys.stderr)
         return 2
-    channel, thread = _routing_from_args(args)
-    ok = n.dm_text(
-        args.text, channel=channel or None, thread_ts=thread or None
-    )
+    ok = n.dm_text(args.text, channel=channel, thread_ts=thread)
     return _sent() if ok else 1
 
 
 def _cmd_file(args: argparse.Namespace) -> int:
-    n = SlackNotifier.try_load()
+    n, channel, thread = _open_send(args)
     if n is None:
-        print("error: slack creds not configured", file=sys.stderr)
         return 2
-    channel, thread = _routing_from_args(args)
     ok = n.dm_file(
         args.file, caption=args.comment or "",
-        channel=channel or None, thread_ts=thread or None,
+        channel=channel, thread_ts=thread,
     )
     return _sent() if ok else 1
 
@@ -736,7 +758,8 @@ def main(argv: list[str] | None = None) -> int:
     configure_cli_logging(default="INFO")
     p = argparse.ArgumentParser(
         prog="tigerharness notify",
-        description="DM a user or upload a file to a Slack thread.",
+        description="Send the Operator a Slack message or a file: by DM, or "
+                    "with --log to the team's log channel.",
     )
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -744,13 +767,21 @@ def main(argv: list[str] | None = None) -> int:
         "Journal task id: thread the message into the Slack thread the "
         "task came from. Only a task made from a Slack message before 0.7 "
         "recorded one (0.7 records none); any other task goes to the "
-        "default DM, with a warning. --thread/--channel override it."
+        "default DM, with a warning. --thread/--channel/--log override it."
     )
 
-    t = sub.add_parser("text", help="Send a text DM.")
+    log_help = (
+        "Post to the team's log channel (SLACK_NOTIFY_CHANNEL in "
+        "configs/.env) instead of the operator DM: routine news. A team "
+        "without one gets the DM."
+    )
+
+    t = sub.add_parser("text", help="Send a text message.")
     t.add_argument("text")
-    t.add_argument("--channel", default="",
-                   help="Post to this channel id instead of the operator DM.")
+    to = t.add_mutually_exclusive_group()
+    to.add_argument("--log", action="store_true", help=log_help)
+    to.add_argument("--channel", default="",
+                    help="Post to this channel id instead of the operator DM.")
     t.add_argument("--thread", default="",
                    help="Reply in this thread_ts.")
     t.add_argument("--task", default="", help=task_help)
@@ -759,8 +790,11 @@ def main(argv: list[str] | None = None) -> int:
     f = sub.add_parser("file", help="Upload a file.")
     f.add_argument("--file", required=True, help="Path to the file to upload.")
     f.add_argument("--comment", default="", help="Caption.")
-    f.add_argument("--channel", default="",
-                   help="Upload to this channel id instead of the operator DM.")
+    to = f.add_mutually_exclusive_group()
+    to.add_argument("--log", action="store_true", help=log_help)
+    to.add_argument("--channel", default="",
+                    help="Upload to this channel id instead of the operator "
+                         "DM.")
     f.add_argument("--thread", default="",
                    help="Share into this thread_ts.")
     f.add_argument("--task", default="", help=task_help)

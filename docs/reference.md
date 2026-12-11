@@ -31,7 +31,7 @@ worded for every vendor; Codex reads the same files through the
 - `drive-journal`: claim one task, work it until it is done, blocked or
   needs the Operator, release it;
 - `journal-new`: turn a request into a queued task;
-- `slack-notify`: message the Operator;
+- `slack-notify`: message the Operator, or the team's log channel;
 - `tigerharness-basics`: how to operate the team itself (the CLI, the
   file layout, adding a persona).
 
@@ -95,7 +95,7 @@ command or session.
 | `SLACK_BOT_TOKEN` | `configs/.env` | (none) | Bot token `notify` posts with |
 | `SLACK_ALLOWED_USER_IDS` | `configs/.env` | (none) | Comma-separated Slack user ids; the first is `notify`'s DM target. `ALLOWED_SLACK_USER_IDS`, its old name, still works |
 | `SLACK_CEO_USER_ID` | `configs/.env` | (none) | Overrides that DM target |
-| `SLACK_NOTIFY_CHANNEL` | `configs/.env` | (none) | The channel id for the drive timer's [status feed](drive-timer.md#the-status-feed); without it there is no feed |
+| `SLACK_NOTIFY_CHANNEL` | `configs/.env` | (none) | The id of the team's log channel: the drive timer's [status feed](drive-timer.md#the-status-feed) and `notify --log`; without it there is no feed, and `--log` sends a DM |
 | `SSL_CERT_FILE` | `configs/.env` | `certifi`'s bundle if it is installed, else Python's own | The file of CA certificates that Slack's certificate is checked against, for a computer where sending fails without one; see [notify.md](notify.md#configure) |
 | `TIGERHARNESS_SLACK_ENV` | environment | `./.env`, then `./configs/.env` | The `.env` file `notify` reads |
 | `TIGERHARNESS_JOURNAL_DIR` | environment | the team folder's `journal/` when run from a team folder, else `$XDG_STATE_HOME/tigerharness-journal` (which `journal new` refuses, exit 2) | Overrides the journal root |

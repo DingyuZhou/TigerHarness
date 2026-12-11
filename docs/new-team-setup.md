@@ -260,7 +260,8 @@ used, drives pause, and go on by themselves after the reset.
 
 **The status feed.** With `SLACK_NOTIFY_CHANNEL` set (step 4), each drive
 gets a thread in that channel: its start, an update every ten minutes, how
-it ended ([drive-timer.md](drive-timer.md#the-status-feed)).
+it ended ([drive-timer.md](drive-timer.md#the-status-feed)). The team's
+routine news goes there too, instead of to the Operator's DM.
 
 Pause with `systemctl --user stop claude-drive-<team>.timer` (`start`
 resumes); remove with `tigerharness drive-timer remove`.

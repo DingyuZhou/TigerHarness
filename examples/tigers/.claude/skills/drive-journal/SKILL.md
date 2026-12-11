@@ -170,15 +170,28 @@ Release with the same `--driver` you claimed with:
 ## 6. Notify and end
 
 When nobody is watching (the drive timer, or a session left to run on its
-own), tell the Operator the task is done, blocked, paused or needs input,
-through the `slack-notify` skill:
+own), say how the drive ended in one Slack message. Most drives end with
+routine news, which goes to the team's log channel:
 
-    tigerharness notify text \
-        "<task-id>: <outcome>. <what you need, if anything>" --task <id>
+    tigerharness notify text "<task>: <outcome>" --log
 
-`--task` threads it under the task's Slack origin thread when one is
-recorded, and sends a DM otherwise. The question itself lives in
-`questions.md`; a Slack reply is not how it gets answered.
+Send the Operator a DM instead (no `--log`) only when:
+
+- the task needs them: it is blocked, paused, needs input, or waits for
+  their own review or approval, or something is broken;
+- something they asked for, or will notice, is finished: all of it, and
+  live if it is a change. While it waits for a teammate's review or
+  approval it is routine, a milestone too: whoever makes it live tells
+  them, once; or
+- there is a risk, a security hole or big news they should know now.
+
+(A task out of tries: step 5 says who tells them.)
+
+A DM is read on a phone: plain words, what it means for them first, then
+what you need; no task ids, hashes, branch names or test counts, except in
+a command they need to run. The `slack-notify` skill has examples. The
+question itself lives in `questions.md`; a Slack reply is not how it gets
+answered.
 
 Then say what happened in a line or two and end the turn, without
 sweeping again.

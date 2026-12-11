@@ -165,7 +165,12 @@ def test_review_rule():
 
 def test_notify_rule():
     assert "`slack-notify` skill" in FLAT
-    assert "when a task is done, blocked, paused, or needs input" in FLAT
+    assert ("Routine news goes to the team's log channel, or to a DM when it "
+            "has none: `tigerharness notify text \"<message>\" --log`") in FLAT
+    assert ("only when the task needs the Operator (blocked, paused, needs "
+            "input, their approval), when all of something they asked for or "
+            "will notice is finished and live") in FLAT
+    assert "A DM has plain words, no ids." in FLAT
     assert ("Questions themselves go through `needs_input/` and "
             "`journal answer`") in FLAT
     assert "send-only" in FLAT
