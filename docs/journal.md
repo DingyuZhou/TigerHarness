@@ -222,8 +222,12 @@ tigerharness journal after <task-id> --clear
 tigerharness journal parallel
 tigerharness journal parallel 2
 
-# Quick read-only inspect (no archives, no flags).
-tigerharness journal list           # table format, with a KIND column
+# Quick read-only inspect (no archives, no flags). `list` shows the tasks
+# in active/ and needs_input/; a pending one as `waiting` while a task it
+# waits for is not done, and one with no claims left as `out of tries`.
+# Outside a team folder, `list`, `due` and `sweep` read the per-user
+# journal, and say so.
+tigerharness journal list
 tigerharness journal list --format json
 tigerharness journal status <task-id>
 
@@ -405,6 +409,10 @@ session.
   (about five minutes; a full disk, say), it stops and wakes the session
   to say so. A tray it cannot list counts as a failed read, never as an
   empty tray.
+- In a phone session Claude Code ends a background command at a time
+  limit, ten minutes unless the command asks for more. There the update
+  asks for the longest, two hours, and for a fresh watch each time that
+  ends it.
 - It does not run where nobody is: `claude -p` sessions (drive-timer
   drives, `tigerharness ask`), a session with `TIGERHARNESS_DRIVE_UNIT`
   set, or outside a team folder.

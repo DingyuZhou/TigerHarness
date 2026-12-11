@@ -453,6 +453,33 @@ def test_a_second_watch_is_expected_and_needs_nothing(team: Path) -> None:
         assert "all is well, so leave it at that" in asks[told:]
 
 
+def test_a_phone_session_asks_for_the_longest_time_limit(team: Path) -> None:
+    """Claude Code ends a phone session's background commands at a time
+    limit, ten minutes unless they ask for more. Elsewhere there is none,
+    and asking for one would set it."""
+    script = team / BOARD_WATCH_HOOK
+    command = "   " + bw.rearm_command(script, team)
+    for says in (lambda **k: bw.board_update([], team, script, **k),
+                 lambda **k: bw.still_watching(team, script, **k),
+                 lambda **k: bw.gave_up(team, script, "disk full", **k)):
+        lines = says(remote=True).splitlines()
+        at = lines.index(command)
+        assert lines[at - 1].endswith(
+            " as a background command (in Claude Code, Bash with "
+            "run_in_background and timeout 7200000, the longest there is):")
+        assert lines[at + 1] == (
+            "This is a phone session, which ends a background command at "
+            "its time limit, here 2 hours. Each time that ends this one, "
+            "start it again the same way; don't tell the Operator.")
+        other = lines[:at - 1] + lines[at:at + 1] + lines[at + 2:]
+        plain = says().splitlines()
+        at = plain.index(command)
+        assert plain[at - 1].endswith(
+            " as a background command (in Claude Code, Bash with "
+            "run_in_background):")
+        assert plain[:at - 1] + plain[at:] == other
+
+
 # ------------------------------------------------------- whose session
 
 
@@ -548,6 +575,37 @@ def test_watch_wakes_the_session_when_a_task_finishes(team: Path) -> None:
     held = bw._hold_session(team / "journal" / bw.STATE_DIR, "s-1")
     assert held not in (None, False)
     held.close()
+
+
+@pytest.mark.parametrize("args, remote", [
+    (["claude", "--print", "--sdk-url", "wss://x"], True), (["claude"], False),
+])
+def test_watch_knows_a_phone_session(
+    team: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    args: list[str], remote: bool,
+) -> None:
+    """Each of its three messages that ask for a new watch."""
+    monkeypatch.setattr(bw, "PROC", tmp_path / "proc")
+    fake_proc(tmp_path / "proc", 7, args=args)
+
+    def said(**kwargs) -> str:
+        out = io.StringIO()
+        assert bw.watch(team, proc=bw.Proc(7, "777"), out=out, clock=Clock(),
+                        sleep=lambda s: None, **kwargs) == bw.WAKE
+        return out.getvalue()
+    still = said(run_for=0)  # records the baseline too
+    task(team, "active", "t1", "done")
+    update = said()
+
+    def disk_full(*_a, **_k):
+        raise OSError("No space left on device")
+    monkeypatch.setattr(bw, "claim_new", disk_full)
+    broken = said()
+    assert "saw nothing finish" in still and "- done: t1" in update
+    assert "10 times in a row" in broken
+    for text in (still, update, broken):
+        assert ("and timeout 7200000" in text) is remote
+        assert ("This is a phone session" in text) is remote
 
 
 def test_watch_ends_before_the_hook_time_limit(team: Path) -> None:
