@@ -812,6 +812,10 @@ class Walker:
             t = self.world.before[self.task]
             fits = [verb for verb in MOVES if t.status.state in MOVES[verb]
                     and (verb != "release" or t.folder == "active")]
+            if t.status.stop_asked:
+                fits.append("resume")  # calls the stop off
+            if t.status.state is State.PENDING:
+                fits.append("after")
             if kind in MOVES and fits and self._chance(0.7):
                 kind = self._pick({verb: self.kinds[verb] for verb in fits})
         who, words = getattr(self, "_" + kind.replace("-", "_"))()
@@ -870,6 +874,9 @@ class Walker:
 
     def _release(self):
         who = self._holder_of(self.task) if self._chance(0.7) else None
+        drives = [d for d in DRIVES if self.world.cast[d].alive]
+        if not who and drives and self._chance(0.5):
+            who = self.rng.choice(drives)  # lets go of what is not its own
         words = ["release", self.task]
         state = self.rng.choice(("", "", "", "", "done", "blocked", "blocked",
                                  "needs_input", "needs_input"))
@@ -902,6 +909,11 @@ class Walker:
 
     def _after(self):
         names = list(self.world.before)
+        # The tasks that wait for this one: a loop, if it waits for them.
+        loops = [n for n, t in self.world.before.items()
+                 if self.world.ids[self.task] in t.status.after]
+        if loops and self._chance(0.5):
+            names = loops
         chosen = self.rng.sample(names, min(len(names), self.rng.randint(0, 2)))
         return OPERATOR, ("after", self.task,
                           *(("--clear",) if self._chance(0.2) else chosen))
@@ -924,7 +936,10 @@ class Walker:
         return "world", ("starts", self.rng.choice((*SAME_PROCESS, "boxed")))
 
     def _dies(self):
-        return "world", ("dies", self.rng.choice(SESSIONS),
+        who = self._holder_of(self.task) if self._chance(0.4) else None
+        if who in (None, OPERATOR):  # a terminal's shell is not ended
+            who = self.rng.choice(SESSIONS)
+        return "world", ("dies", who,
                          self.rng.choice(("gone", "zombie", "reused")))
 
     def _plan(self):
