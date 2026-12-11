@@ -331,9 +331,11 @@ uv run tigerharness dismiss             # pick, preview, confirm twice, remove
 It always asks twice: a backup acknowledgement, then the name typed out
 (`<Team>`, or `<Team>/<Name>` for a persona). A persona goes with its agent file, notebooks and roster entry. Dismiss
 refuses a team's last persona (dismiss the team) and its
-`default_persona` (pick a new default first). A team goes with its Remote
-Control and drive-timer units, matched by the folder they run in, never by
-name. Delete the Slack app yourself.
+`default_persona` (pick a new default first). A team goes with every systemd
+user unit that works in its folder: Remote Control, the drive timer, and any
+timer the team made itself. They are matched by the folder they run in, never
+by name (`tigerharness units` [lists them](drive-timer.md#every-timer-of-a-team)
+first, if you like). Delete the Slack app yourself.
 
 ## 9. Keep the team current: `init --refresh`
 

@@ -1,0 +1,559 @@
+"""``tigerharness units``: every systemd user unit of a team in one view,
+and ``dismiss`` taking them all along. Nothing here reaches systemd: the
+units are files in a temp folder and ``systemctl`` and ``journalctl`` are
+stand-ins.
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from tigerharness import cli, dismiss, drive_timer, units
+from tigerharness import remote_control as rc
+
+#: The real one; ``conftest`` hides it.
+OWN_CGROUP = units._own_cgroup
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch) -> Path:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    return home
+
+
+@pytest.fixture
+def team(home: Path) -> Path:
+    team = home / "teams" / "Shohoku"
+    (team / "configs").mkdir(parents=True)
+    (team / "configs" / "personas.yaml").write_text(
+        'personas:\n  - name: Ayako\n    description: "x"\n')
+    return team
+
+
+@pytest.fixture
+def unit_dir() -> Path:
+    """The sandboxed ``~/.config/systemd/user``."""
+    return rc.default_unit_dir()
+
+
+def _unit(unit_dir: Path, name: str, *lines: str) -> Path:
+    path = unit_dir / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n")
+    return path
+
+
+def _found(team: Path, unit_dir: Path) -> dict[str, bool]:
+    return {u.path.name: u.here
+            for u in units.find(team, units.files_in(unit_dir)).units}
+
+
+class Systemd:
+    """A stand-in ``systemctl``: *state* is what ``show`` says per unit."""
+
+    def __init__(self, state: dict[str, dict] | None = None, *,
+                 loaded: tuple[Path, ...] = (), instances: str = "",
+                 timers: str = "", fail: tuple[str, ...] = ()) -> None:
+        self.state, self.loaded = state or {}, loaded
+        self.texts = {"list-units": instances, "list-timers": timers}
+        self.fail, self.calls = fail, []
+
+    def __call__(self, args: list[str]):
+        self.calls.append(args)
+        if args[:2] == ["show", "*"]:
+            out = "\n\n".join(f"FragmentPath={p}" for p in ("", *self.loaded))
+        elif args[0] == "show":
+            names = [a for a in args[1:] if not a.startswith("--")]
+            out = "\n\n".join("\n".join(
+                f"{k}={v}" for k, v in {"Id": n, **self.state.get(
+                    n, {"LoadState": "not-found"})}.items()) for n in names)
+        else:
+            out = self.texts[args[0]]
+        rc_ = 1 if args[0] in self.fail else 0
+        return subprocess.CompletedProcess(args, rc_, out, "no bus\n")
+
+
+def _journal(*entries: object):
+    """A stand-in ``journalctl`` that answers *entries*, one per line."""
+    def run(args: list[str]):
+        return subprocess.CompletedProcess(args, 0, "\n".join(
+            e if isinstance(e, str) else json.dumps(e) for e in entries), "")
+    return run
+
+
+#: How systemd tells of a service that ran and is well.
+RAN = {"LoadState": "loaded", "ActiveState": "inactive", "SubState": "dead",
+       "Result": "success", "ExecMainStatus": "0",
+       "InactiveEnterTimestamp": "Thu 2026-12-10 20:30:55 PST"}
+ON = {"LoadState": "loaded", "ActiveState": "active"}
+
+
+# ---------------------------------------------------------------- whose it is
+
+
+def test_a_unit_works_where_its_file_says(team: Path, unit_dir: Path,
+                                          home: Path) -> None:
+    here = {
+        "wd": ["WorkingDirectory={team}", "ExecStart=/bin/x"],
+        "wd-sub": ["WorkingDirectory={team}/scripts", "ExecStart=/bin/x"],
+        "wd-home": ["WorkingDirectory=%h/teams/Shohoku", "ExecStart=/bin/x"],
+        "wd-elsewhere-run": ["WorkingDirectory={team}",
+                             "ExecStart=/bin/x {home}/other/y"],
+        "exec": ["ExecStart=/usr/bin/python3 {team}/scripts/x.py"],
+        "exec-home": ["ExecStart=%h/teams/Shohoku/run.sh 100%%"],
+        "exec-opt": ["ExecStart=/bin/x --config={team}/a.yaml"],
+        "exec-env": ["ExecStart=/usr/bin/env HERE={team} x"],
+        "exec-sh": ["ExecStart=/bin/sh -c 'cd {team};./run >/dev/null'"],
+        "exec-sh-quoted": ["ExecStart=/bin/sh -c 'echo \"x; cd {team}/a'"],
+        "exec-root": ["ExecStart=/bin/sh -c 'cd {home}/teams && cd {team}'"],
+        "parent-wd": ["WorkingDirectory={home}/teams",
+                      "ExecStart=/bin/x Shohoku/run.sh"],
+        "tilde-wd": ["WorkingDirectory=~", "ExecStart={team}/run.sh"],
+        "long": ["ExecStart=/bin/x \\", "# between", "  --dir {team}/a \\",
+                 "  --more", "Nice=10"],
+    }
+    named = {
+        "other-wd": ["WorkingDirectory={home}/other",
+                     "ExecStart=/bin/x {team}/a"],
+        "both": ["ExecStart=/bin/rsync {team}/ {home}/teams/Sai/ /backup"],
+        "theirs": ["ExecStart={home}/other/run --out {team}/data"],
+    }
+    neither = {
+        "sibling": ["WorkingDirectory={team}x", "ExecStart=/bin/x"],
+        "elsewhere": ["WorkingDirectory={home}/other", "ExecStart=/bin/x"],
+        "moved": ["WorkingDirectory={team}", "WorkingDirectory=/elsewhere"],
+        "commented": ["#WorkingDirectory={team}", "ExecStart=/bin/x"],
+        "reset": ["ExecStart={team}/old", "ExecStart=", "ExecStart=/bin/x"],
+        "not-long": ["Description=x \\\\", "ExecStart=/bin/x"],
+    }
+    for name, lines in {**here, **named, **neither}.items():
+        _unit(unit_dir, f"{name}.service", "[Service]",
+              *(ln.format(team=team, home=home) for ln in lines))
+    kept = _unit(team, "units/linked.service", "[Service]", "ExecStart=/x")
+    (unit_dir / "linked.service").symlink_to(kept)
+    assert _found(team, unit_dir) == {
+        **{f"{n}.service": True for n in here}, "linked.service": True,
+        **{f"{n}.service": False for n in named}}
+
+
+def test_a_neighbour_of_a_team_outside_the_home_folder(
+        tmp_path: Path, unit_dir: Path) -> None:
+    team = tmp_path / "srv" / "Shohoku"
+    team.mkdir(parents=True)
+    both = _unit(unit_dir, "both.service",
+                 f"ExecStart=/bin/x {team} {team.parent}/Sai")
+    mine = _unit(unit_dir, "mine.service", f"ExecStart=/bin/x {team} /srv/x")
+    found = units.find(team, [both, mine], home=tmp_path / "home")
+    assert {u.path: u.here for u in found.units} == {both: False, mine: True}
+
+
+def test_a_backslash_goes_on_only_at_the_end(unit_dir: Path) -> None:
+    path = _unit(unit_dir, "x.service", "A=1 \\", "", "B=2\\\\", "C=3\\")
+    assert dismiss._unit_lines_with_dropins(path) == [
+        "A=1", "B=2\\\\", "C=3"]
+
+
+def test_what_starts_a_unit_goes_with_it(team: Path, unit_dir: Path) -> None:
+    for name, wd in (("a", team), ("b", team), ("t@", team), ("other", "/x")):
+        _unit(unit_dir, f"{name}.service", f"WorkingDirectory={wd}")
+    _unit(unit_dir, "a.timer", "[Timer]", "OnCalendar=daily")
+    _unit(unit_dir, "renamed.timer", "Unit=b.service")
+    _unit(unit_dir, "listen.socket", "Service=b.service")
+    _unit(unit_dir, "one.path", "Unit=t@one.service")
+    _unit(unit_dir, "other.timer", "[Timer]")
+    _unit(unit_dir, "nothing.timer", "[Timer]")
+    _unit(unit_dir, "a.target", "[Unit]")
+    found = units.find(team, units.files_in(unit_dir))
+    assert {u.path.name: u.service for u in found.units} == {
+        "a.service": "a.service", "b.service": "b.service",
+        "t@.service": "t@.service", "a.timer": "a.service",
+        "renamed.timer": "b.service", "listen.socket": "b.service",
+        "one.path": "t@.service"}
+
+
+def test_an_unreadable_unit_is_named_not_dropped(team: Path,
+                                                 unit_dir: Path) -> None:
+    (unit_dir / "folder.service").mkdir()
+    (unit_dir / "folder.timer").mkdir()
+    (unit_dir / "bytes.service").write_bytes(b"\xff\xfe")
+    found = units.find(team, units.files_in(unit_dir))
+    assert not found.units
+    assert {p.name for p in found.unreadable} == {
+        "folder.service", "folder.timer", "bytes.service"}
+
+
+def test_a_folder_that_cannot_be_listed_is_not_an_empty_one(
+        tmp_path: Path) -> None:
+    assert units.files_in(tmp_path / "none") == []
+    (tmp_path / "file").write_text("")
+    with pytest.raises(OSError):
+        units.files_in(tmp_path / "file")
+
+
+# ------------------------------------------------------------------- the view
+
+
+def test_the_view(team: Path, unit_dir: Path, tmp_path: Path) -> None:
+    (unit_dir / drive_timer.service_name(team)).write_text(
+        f"WorkingDirectory={team}\n")
+    _unit(unit_dir, "claude-drive-shohoku@.service",
+          f"WorkingDirectory={team}")
+    _unit(unit_dir, "claude-drive-shohoku.timer", "OnUnitInactiveSec=10min")
+    _unit(unit_dir, "claude-drive-shohoku.path", "PathChanged=/j/active")
+    _unit(unit_dir, "weekly.service", f"WorkingDirectory={team}")
+    _unit(unit_dir, "weekly.timer", "OnCalendar=Mon 06:00", "Persistent=true")
+    _unit(unit_dir, "off.service", f"WorkingDirectory={team}")
+    _unit(unit_dir, "off.timer", "OnCalendar=daily", "Persistent=false")
+    _unit(unit_dir, "tigermemory-doctor.service", f"WorkingDirectory={team}")
+    _unit(unit_dir, "theirs.service", "WorkingDirectory=/x",
+          f"ExecStart=/bin/x {team}")
+    # Started with systemd-run: its file is nowhere anybody looks.
+    ghost = _unit(tmp_path / "run", "run-u1.service",
+                  f"WorkingDirectory={team}")
+    twin = _unit(tmp_path / "run", "weekly.service",
+                 f"WorkingDirectory={team}")
+    systemd = Systemd({
+        "claude-drive-shohoku.service": {**RAN, "Result": "exec-condition"},
+        "claude-drive-shohoku.timer": ON,
+        "claude-drive-shohoku.path": ON,
+        "weekly.service": {**RAN, "ActiveState": "failed",
+                           "Result": "exit-code", "ExecMainStatus": "3"},
+        "weekly.timer": ON,
+        "off.service": {**RAN, "InactiveEnterTimestamp": ""},
+        "off.timer": {**RAN, "ActiveState": "inactive"},
+        "tigermemory-doctor.service": RAN,
+        "theirs.service": RAN,
+        "run-u1.service": {**ON, "Result": "success",
+                           "ExecMainStartTimestamp": "Wed"},
+    }, loaded=(ghost, twin, tmp_path / "x.scope"),
+       instances="claude-drive-shohoku@a.service loaded active running D\n"
+                 "claude-drive-shohoku@b.service loaded failed failed D\n"
+                 "claude-drive-shohoku@c.service loaded activating start D\n"
+                 "other@c.service loaded active running D\n\n",
+       timers="Mon 2026-12-14 06:00:00 PST 3 days - - weekly.timer "
+              "weekly.service\n")
+    at = 1_796_887_660
+    journal = _journal(
+        {"USER_UNIT": "weekly.service", "__REALTIME_TIMESTAMP": f"{at}000000"},
+        {"USER_UNIT": "weekly.service", "__REALTIME_TIMESTAMP": "1000000"},
+        {"USER_UNIT": "claude-drive-shohoku@b.service",
+         "__REALTIME_TIMESTAMP": f"{at}000000"},
+        {"USER_UNIT": "nobody.service", "__REALTIME_TIMESTAMP": "1"},
+        "not json", "[]", {"USER_UNIT": ["x"], "__REALTIME_TIMESTAMP": "1"})
+    found = units.survey(team, runner=systemd, journal=journal)
+    assert found.problems == []
+    import time
+    when = time.strftime("%a %Y-%m-%d %H:%M", time.localtime(at))
+    assert units.render(found) == [
+        f"7 services work in {team}:",
+        "",
+        "claude-drive-shohoku (made by tigerharness)",
+        "  path:    PathChanged=/j/active; on",
+        "  timer:   OnUnitInactiveSec=10min; next not scheduled",
+        "  last:    nothing to do, Thu 2026-12-10 20:30:55 PST",
+        "",
+        "claude-drive-shohoku@ (made by tigerharness)",
+        "  starts:  by name, one per job",
+        "  now:     2 running, 1 FAILED",
+        f"  failed:  1 time in the last 7 days, last {when}",
+        "",
+        "off (made by the team)",
+        "  timer:   OnCalendar=daily; OFF: it starts nothing",
+        "  last:    no run yet since the computer started",
+        "",
+        "run-u1 (made by the team)",
+        "  starts:  nothing starts it by itself",
+        "  last:    running since Wed",
+        "",
+        "theirs (names this folder, but may be another's)",
+        "  starts:  nothing starts it by itself",
+        "  last:    ok, Thu 2026-12-10 20:30:55 PST",
+        "",
+        "tigermemory-doctor (made by an older tigerharness)",
+        "  starts:  nothing starts it by itself",
+        "  last:    ok, Thu 2026-12-10 20:30:55 PST",
+        "",
+        "weekly (made by the team)",
+        "  timer:   OnCalendar=Mon 06:00; catches up a missed run at boot; "
+        "next Mon 2026-12-14 06:00:00 PST",
+        "  last:    FAILED (exit-code, exit 3), Thu 2026-12-10 20:30:55 PST",
+        f"  failed:  2 times in the last 7 days, last {when}",
+    ]
+    row = found.rows[-1]
+    assert (row["name"], row["here"], row["ok"], row["failures"]) == (
+        "weekly", True, False, 2)
+    assert row["file"] == str(unit_dir / "weekly.service")
+    assert [r["ok"] for r in found.rows] == [
+        True, False, True, True, True, True, False]
+    # A template is never asked about by its own name: systemd refuses it,
+    # and the answers about all the others with it.
+    assert not any("claude-drive-shohoku@.service" in c for c in systemd.calls)
+
+
+@pytest.mark.parametrize("said, ok, last", [
+    ({}, False, "unknown"),
+    ({"LoadState": "not-found"}, False,
+     "systemd has not read its file: `systemctl --user daemon-reload` makes "
+     "it"),
+    ({"LoadState": "bad-setting"}, False,
+     "cannot start: systemd calls its file bad-setting"),
+    ({**RAN, "ActiveState": "activating", "SubState": "auto-restart",
+      "Result": "exit-code", "ExecMainStatus": "1",
+      "InactiveEnterTimestamp": ""}, False,
+     "FAILED (exit-code, exit 1), being tried again"),
+    # A run that ended well, waiting for Restart=always to start it again.
+    ({**RAN, "ActiveState": "activating", "SubState": "auto-restart-queued"},
+     True, "ended Thu 2026-12-10 20:30:55 PST, being started again"),
+    ({**RAN, "Result": "timeout"}, False,
+     "FAILED (timeout, exit 0), Thu 2026-12-10 20:30:55 PST"),
+    ({**RAN, "ActiveState": "activating", "SubState": "start",
+      "ExecMainStartTimestamp": "Wed"}, True, "running since Wed"),
+])
+def test_how_a_last_run_reads(said: dict, ok: bool, last: str) -> None:
+    assert units._last_run(said) == (ok, last)
+
+
+@pytest.mark.parametrize("said, starts", [
+    ({"WantedBy": "default.target"}, "with default.target"),
+    ({"RequiredBy": "x.service"}, "with x.service"),
+    ({"OnFailureOf": "x.service"}, "when x.service fails"),
+    ({"OnSuccessOf": "x.service"}, "when x.service ends well"),
+    ({"WantedBy": ""}, "nothing starts it by itself"),
+])
+def test_what_starts_a_service_without_a_timer(said: dict,
+                                               starts: str) -> None:
+    assert units._starts([], "a.service", said) == starts
+
+
+def test_what_could_not_be_asked_is_said(team: Path, unit_dir: Path) -> None:
+    for name in ("a", "t@"):
+        _unit(unit_dir, f"{name}.service", f"WorkingDirectory={team}")
+    _unit(unit_dir, "a.timer", "OnCalendar=daily")
+    (unit_dir / "odd.service").mkdir()
+
+    def no_journal(args):
+        raise FileNotFoundError("journalctl")
+
+    systemd = Systemd({"a.timer": ON, "a.service": RAN},
+                      fail=("show", "list-units", "list-timers"))
+    found = units.survey(team, runner=systemd, journal=no_journal)
+    assert [r["name"] for r in found.rows] == ["a", "t@"]
+    assert found.problems == [
+        "only the unit folder was looked in: systemctl failed (exit 1): "
+        "no bus",
+        f"cannot be read, so it may be the team's: {unit_dir}/odd.service",
+        "how the units are cannot be said: systemctl failed (exit 1): no bus",
+        "how the template units are cannot be said: systemctl failed "
+        "(exit 1): no bus",
+        "what failed this week cannot be said: journalctl could not run: "
+        "journalctl",
+        "systemctl --user list-timers failed (exit 1)",
+    ]
+
+    def mute(args):
+        return subprocess.CompletedProcess(args, 1, "", None)
+
+    assert units.survey(team, runner=mute).problems[0] == (
+        "only the unit folder was looked in: systemctl failed (exit 1)")
+
+
+def test_a_team_without_units_is_asked_nothing_more(team: Path) -> None:
+    systemd = Systemd()
+    found = units.survey(team, runner=systemd)
+    assert units.render(found) == [f"No services work in {team}."]
+    assert len(systemd.calls) == 1
+
+
+# -------------------------------------------------------------- the commands
+
+
+def test_the_command(team: Path, unit_dir: Path, capsys,
+                     monkeypatch) -> None:
+    _unit(unit_dir, "a.service", f"WorkingDirectory={team}")
+    systemd = Systemd({"a.service": RAN})
+    monkeypatch.setattr(rc, "_systemctl", systemd)
+    assert cli.main(["units", "--team-dir", str(team)]) == 0
+    out = capsys.readouterr()
+    assert out.out.splitlines()[0] == f"1 service works in {team}:"
+    assert out.err == ""
+    monkeypatch.chdir(team)
+    assert cli.main(["units", "--json"]) == 0
+    said = json.loads(capsys.readouterr().out)
+    assert said["team_dir"] == str(team) and said["problems"] == []
+    assert said["units"] == [{
+        "name": "a", "file": str(unit_dir / "a.service"), "here": True,
+        "made_by": "the team", "triggers": [],
+        "starts": "nothing starts it by itself", "ok": True,
+        "last": "ok, Thu 2026-12-10 20:30:55 PST", "failures": 0,
+        "last_failure": ""}]
+
+
+def test_the_command_outside_a_team(tmp_path: Path, capsys) -> None:
+    """A wrong folder must not read as "no timers"."""
+    assert units.main(["--team-dir", str(tmp_path)]) == 1
+    assert capsys.readouterr().err == (
+        f"warning: {tmp_path} is not a team's folder (it has no "
+        f"configs/personas.yaml)\n")
+
+
+def test_the_command_when_the_folder_cannot_be_listed(
+        team: Path, tmp_path: Path, capsys, monkeypatch) -> None:
+    (tmp_path / "file").write_text("")
+    monkeypatch.setattr(rc, "default_unit_dir",
+                        lambda home=None: tmp_path / "file")
+    assert units.main(["--team-dir", str(team)]) == 1
+    assert "the unit files cannot be listed" in capsys.readouterr().err
+    assert drive_timer._units_text(
+        team, tmp_path / "file").startswith("cannot be listed: ")
+
+
+def test_drive_timer_status_points_to_it(team: Path, unit_dir: Path) -> None:
+    (unit_dir / drive_timer.service_name(team)).write_text(
+        f"WorkingDirectory={team}\n")
+    assert ("all timers:   1 service of this team, with what starts each: "
+            "`tigerharness units`") in drive_timer.status(team).messages
+    _unit(unit_dir, "a.service", f"WorkingDirectory={team}")
+    assert any(m.startswith("all timers:   2 services of this team")
+               for m in drive_timer.status(team).messages)
+
+
+# -------------------------------------------------------------------- dismiss
+
+
+def _plan(team: Path) -> dismiss.DismissPlan:
+    return dismiss.build_team_plan(team=team.name, teams_root=team.parent)
+
+
+def test_dismiss_takes_the_units_the_team_made(team: Path,
+                                               unit_dir: Path) -> None:
+    for name in ("weekly.service", "claude-rc-shohoku.service",
+                 "claude-drive-shohoku.service", "job@.service"):
+        _unit(unit_dir, name, f"WorkingDirectory={team}")
+    _unit(unit_dir, "weekly.timer", "OnCalendar=daily")
+    _unit(unit_dir, "claude-drive-shohoku.timer", "OnCalendar=daily")
+    for name in ("weekly.conf", "more.conf"):
+        _unit(unit_dir, f"claude-drive-shohoku.service.d/{name}", "Nice=1")
+    _unit(unit_dir, "other.service", "WorkingDirectory=/x")
+    _unit(unit_dir, "other.timer", "OnCalendar=daily")
+    _unit(unit_dir, "theirs.service", "WorkingDirectory=/x",
+          f"ExecStart=/bin/x {team}")
+    _unit(unit_dir, "theirs.timer", "OnCalendar=daily")
+    (unit_dir / "odd.service").mkdir()
+    plan = _plan(team)
+    # Triggers first; the team's own services after the drives, whose stop
+    # may start one.
+    assert [(a.kind, Path(a.target).name) for a in plan.service_actions] == [
+        ("stop_disable_unit", "weekly.timer"),
+        ("remove_unit_file", "weekly.timer"),
+        ("stop_disable_unit", "claude-rc-shohoku.service"),
+        ("remove_unit_file", "claude-rc-shohoku.service"),
+        ("stop_disable_unit", "claude-drive-shohoku.timer"),
+        ("remove_unit_file", "claude-drive-shohoku.timer"),
+        ("stop_disable_unit", "claude-drive-shohoku.service"),
+        ("remove_unit_file", "claude-drive-shohoku.service"),
+        ("remove_dropins", "claude-drive-shohoku.service.d"),
+        ("stop_disable_unit", "job@*.service"),
+        ("remove_unit_file", "job@.service"),
+        ("stop_disable_unit", "weekly.service"),
+        ("remove_unit_file", "weekly.service"),
+        ("daemon_reload", "")]
+    text = dismiss.render_preview(plan)
+    assert "stop & disable weekly.timer (made by the team)" in text
+    assert "stop & disable weekly.service (made by the team)" in text
+    assert "remove its drop-ins (more.conf, weekly.conf) in " in text
+    [theirs] = [r for r in plan.manual_reminders if "theirs" in r]
+    assert "leaves them: theirs.service, theirs.timer. Switch off" in theirs
+    [odd] = [r for r in plan.manual_reminders if "odd.service" in r]
+    assert "cannot be read" in odd
+    calls: list[list[str]] = []
+
+    def run(args, **_kw):
+        calls.append(args[2:])
+        # As systemd does: `disable` takes no glob.
+        bad = args[2] == "disable" and "*" in args[3]
+        return subprocess.CompletedProcess(args, 1 if bad else 0)
+
+    assert dismiss.execute_plan(plan, run_subprocess=run) == 0
+    assert ["stop", "job@*.service"] in calls
+    assert ["disable", "job@.service"] in calls
+    assert sorted(p.name for p in unit_dir.iterdir()) == [
+        "odd.service", "other.service", "other.timer", "theirs.service",
+        "theirs.timer"]
+
+
+def test_dismiss_leaves_a_drop_in_folder_that_holds_more(
+        team: Path, unit_dir: Path) -> None:
+    _unit(unit_dir, "a.service", f"WorkingDirectory={team}")
+    _unit(unit_dir, "a.service.d/x.conf", "Nice=1")
+    note = _unit(unit_dir, "a.service.d/notes.txt", "mine")
+    assert dismiss.execute_plan(
+        _plan(team), run_subprocess=lambda args, **kw:
+        subprocess.CompletedProcess(args, 0)) == 1
+    assert note.exists() and not (unit_dir / "a.service").exists()
+
+
+def test_dismiss_never_follows_a_linked_drop_in_folder(
+        team: Path, unit_dir: Path, tmp_path: Path) -> None:
+    _unit(unit_dir, "a.service", f"WorkingDirectory={team}")
+    real = _unit(tmp_path / "shared", "x.conf", "Nice=1")
+    (unit_dir / "a.service.d").symlink_to(real.parent)
+    assert "remove_dropins" not in {
+        a.kind for a in _plan(team).service_actions}
+
+
+def test_dismiss_leaves_the_retired_bridge_to_its_reminder(
+        team: Path, unit_dir: Path) -> None:
+    """It may serve every team of the root, so it is named, never taken."""
+    (team.parent / "multi-bridge.env").write_text("X=1\n")
+    _unit(unit_dir, "slack-bridge-x.service", f"WorkingDirectory={team}",
+          f"EnvironmentFile={team.parent}/multi-bridge.env")
+    plan = _plan(team)
+    assert plan.service_actions == ()
+    assert any("unit slack-bridge-x.service" in r
+               for r in plan.manual_reminders)
+
+
+def test_dismiss_refuses_when_the_units_cannot_be_listed(
+        team: Path, monkeypatch) -> None:
+    def denied(unit_dir):
+        raise PermissionError(13, "denied")
+
+    monkeypatch.setattr(units, "files_in", denied)
+    with pytest.raises(ValueError, match="cannot list the units in"):
+        _plan(team)
+
+
+@pytest.mark.parametrize("cgroup, inside", [
+    ("0::/user.slice/user@1.service/app.slice/web.service\n", "web.service"),
+    ("0::/user@1.service/app-job.slice/job@one.two.service/x.scope\n",
+     "job@.service"),
+    ("0::/user@1.service/app.slice/my-web.service\n", None),
+    ("", None),
+])
+def test_dismiss_refuses_inside_a_unit_it_would_stop(
+        team: Path, unit_dir: Path, monkeypatch, cgroup: str,
+        inside: str | None) -> None:
+    for name in ("web.service", "job@.service"):
+        _unit(unit_dir, name, f"WorkingDirectory={team}")
+    monkeypatch.setattr(units, "_own_cgroup", lambda: cgroup)
+    if inside is None:
+        assert _plan(team).service_actions
+    else:
+        with pytest.raises(ValueError, match=f"runs under {inside}"):
+            _plan(team)
+
+
+def test_own_cgroup(monkeypatch) -> None:
+    monkeypatch.setattr(Path, "read_text", lambda self, **kw: f"of {self}")
+    assert OWN_CGROUP() == "of /proc/self/cgroup"
+
+    def gone(self, **kw):
+        raise FileNotFoundError(self)
+
+    monkeypatch.setattr(Path, "read_text", gone)
+    assert OWN_CGROUP() == ""

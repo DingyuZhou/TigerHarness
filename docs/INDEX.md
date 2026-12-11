@@ -76,8 +76,10 @@ Remote Control server per team, Slack notify, and a notebook per persona
   persona; a drive's `done` is refused without one. A hand-written note breaks
   that record. See [journal.md](journal.md#the-worklog).
 - **`dismiss` removes only what it can tie to the team by content:** the
-  Remote Control and drive-timer units whose `WorkingDirectory` is the team
-  folder. A 0.6.x Slack bridge unit is named, never removed.
+  systemd user units that work in the team folder, going by their
+  `WorkingDirectory` and `ExecStart` (`tigerharness units` lists them). A
+  unit that may be another folder's, or a 0.6.x Slack bridge's, is named,
+  never removed.
 
 ## At a glance
 

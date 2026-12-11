@@ -91,6 +91,30 @@ take the new render. When the re-render fails (a check refused), the
 refresh exits 1.
 `tigerharness dismiss` removes them with the team.
 
+### Every timer of a team
+
+```bash
+tigerharness units [--team-dir <team-root>] [--json]
+```
+
+A team may make timers of its own beside the drive timer, and one that
+nobody remembers runs on like a ghost. `tigerharness units` lists every
+systemd user unit that works in the team's folder, whoever made it: what
+starts it, when it runs next, how its last run ended, and how often it
+failed in the last seven days. It reads the unit files in
+`~/.config/systemd/user` and those of every unit systemd has loaded from
+elsewhere (a timer made with `systemd-run --user`, say), and changes nothing.
+It exits 1, with a warning, when something could not be looked up, so a list
+that is not whole never looks whole. `--json` is for a script.
+
+A unit is the team's by what its file says, never by its name: its
+`WorkingDirectory=` is inside the team's folder, or it sets none and its
+`ExecStart=` names only paths there. One that names the team's folder but runs
+in another, or names another folder too, is listed as maybe another's.
+`tigerharness dismiss` goes by the same rule: it takes the team's units along
+(it lists them before it asks), and names the doubtful ones for you to look
+at.
+
 To pause drives without removing anything:
 `systemctl --user stop claude-drive-<team>.timer`. That stops the watcher
 too, and `start` resumes both: the timer is the one switch. Drives already

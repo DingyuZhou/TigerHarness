@@ -1,7 +1,9 @@
 """Interactive teardown of a team or persona.
 
-Removes filesystem state, and stops and removes the team's own Remote
-Control and drive-timer units.
+Removes filesystem state, and stops and removes every systemd user unit
+that works in the team's folder: its Remote Control and drive-timer units,
+and those the team made itself, which would otherwise go on failing in a
+folder that is gone (:mod:`tigerharness.units` says whose a unit is).
 
 The inbound Slack bridge was retired in ADR 0014 (phase 5), so dismiss
 no longer tears it down. It still **detects** what an older install left
@@ -95,6 +97,8 @@ _EXEC_START_LINE_RE = re.compile(r"^ExecStart\s*=\s*(.*?)\s*$")
 _TIMER_UNIT_LINE_RE = re.compile(r"^Unit\s*=\s*(.*?)\s*(?:\s#.*)?$")
 #: ``ExecStart=`` prefixes that change how the command runs, not what it is.
 _EXEC_PREFIX_CHARS = "-@:+!"
+#: The ``--opt=`` of an ``--opt=value`` word, or the ``NAME=`` of ``NAME=value``.
+_OPTION_RE = re.compile(r"^[-\w]+=")
 
 # Generous enough for a unit's stop to drain (the retired bridge's
 # template allowed 120s, which set this ceiling) before our
@@ -138,7 +142,8 @@ class FileEdit:
 
 @dataclass(frozen=True)
 class ServiceAction:
-    # "stop_disable_unit" | "remove_unit_file" | "daemon_reload"
+    # "stop_disable_unit" | "remove_unit_file" | "remove_dropins"
+    # | "daemon_reload"
     kind: str
     target: str
     description: str
@@ -256,7 +261,8 @@ def _unit_lines_with_dropins(unit_path: Path) -> list[str]:
     """The setting lines of *unit_path*, then of each ``<unit>.d/*.conf``
     drop-in in file-name order: the order systemd applies them, so a later
     line overrides (``WorkingDirectory=``) or extends (``EnvironmentFile=``)
-    an earlier one. Comment lines (``#`` or ``;``) are dropped. A missing
+    an earlier one. Comment lines (``#`` or ``;``) are dropped, and a line
+    that ends in a backslash goes on in the next, as in systemd. A missing
     unit yields nothing. An unreadable unit or drop-in raises OSError, and
     the caller then skips the unit: without every file, ownership cannot
     be told, and a unit that cannot be told is not this root's.
@@ -267,19 +273,33 @@ def _unit_lines_with_dropins(unit_path: Path) -> list[str]:
         (unit_path.parent / f"{unit_path.name}.d").glob("*.conf"))]
     lines: list[str] = []
     for path in files:
-        for raw_line in path.read_text(encoding="utf-8").splitlines():
-            stripped = raw_line.strip()
-            if stripped and not stripped.startswith(("#", ";")):
-                lines.append(stripped)
+        so_far = ""
+        # The empty line ends one that a trailing backslash left open.
+        for raw_line in [*path.read_text(encoding="utf-8").splitlines(), ""]:
+            if raw_line.strip().startswith(("#", ";")):
+                continue
+            so_far += raw_line
+            if (len(raw_line) - len(raw_line.rstrip("\\"))) % 2:
+                so_far = so_far[:-1] + " "
+                continue
+            if so_far.strip():
+                lines.append(so_far.strip())
+            so_far = ""
     return lines
+
+
+def _expand(value: str) -> str:
+    """*value* with the specifiers that a path in a user unit is likely to
+    use filled in: ``%h``, the home folder, and ``%%``, a ``%``."""
+    return re.sub("%[h%]", lambda m: str(Path.home()) if m[0] == "%h" else "%",
+                  value)
 
 
 def _unit_path_value(raw: str) -> str:
     """A path setting's value as systemd reads it: surrounding quotes
-    dropped, the leading ``-`` ("ignore if missing") dropped, and ``%%``
-    turned back into ``%``."""
-    value = _unquote(_unquote(raw.strip()).removeprefix("-"))
-    return value.replace("%%", "%")
+    dropped, the leading ``-`` ("ignore if missing") dropped, and ``%h``
+    and ``%%`` filled in."""
+    return _expand(_unquote(_unquote(raw.strip()).removeprefix("-")))
 
 
 def _read_env_files_from_unit(unit_path: Path) -> list[Path]:
@@ -431,10 +451,23 @@ def bridge_units_of_root(root: Path, unit_dir: Path) -> list[Path]:
     return owned
 
 
+def _shell_words(script: str) -> list[str]:
+    """The words of a shell *script*, apart from its ``;``, ``&&`` and such
+    (by white space only, when a quote does not close)."""
+    lexer = shlex.shlex(script, posix=True, punctuation_chars=True)
+    lexer.whitespace_split, lexer.commenters = True, ""
+    try:
+        return list(lexer)
+    except ValueError:
+        return script.split()
+
+
 def _exec_start_paths(unit_path: Path, working_dir: Path | None) -> list[Path]:
     """Every path an ``ExecStart=`` line of *unit_path* (or a drop-in)
     names: each word with a ``/`` in it (an ``--opt=value`` word counts by
-    its value), the executable's special prefixes (``-@:+!``) dropped. As
+    its value, and a shell script, as in ``sh -c 'cd /team && ./run'``, by
+    its own words too), the executable's special prefixes (``-@:+!``)
+    dropped. As
     for a relative bridges-config, a relative path resolves against the
     unit's *working_dir*, never this process's cwd, and counts for nothing
     without one. An empty ``ExecStart=`` resets the list, as in systemd.
@@ -452,12 +485,13 @@ def _exec_start_paths(unit_path: Path, working_dir: Path | None) -> list[Path]:
         except ValueError:  # an unbalanced quote: read it word by word
             words = m.group(1).split()
         words[0] = words[0].lstrip(_EXEC_PREFIX_CHARS)
+        words += [w for word in words if re.search(r"\s", word)
+                  for w in _shell_words(word)]
         for word in words:
-            if word.startswith("-") and "=" in word:
-                word = word.split("=", 1)[1]
+            word = _OPTION_RE.sub("", word)
             if "/" not in word:
                 continue
-            path = Path(word.replace("%%", "%"))
+            path = Path(_expand(word))
             if path.is_absolute():
                 paths.append(path)
             elif working_dir is not None:
@@ -613,6 +647,14 @@ def _auto_memory_reminder(team_dir: Path, persona: str) -> str:
             f"which sets it).")
 
 
+def _runs_inside(unit: str, team: str) -> ValueError:
+    """Why a team that *unit* belongs to cannot be dismissed from it."""
+    return ValueError(
+        f"this session runs under {unit}, which dismissing {team!r} would "
+        f"stop halfway through. Run dismiss from a terminal instead."
+    )
+
+
 def build_team_plan(
     *,
     team: str,
@@ -690,69 +732,97 @@ def build_team_plan(
     # The team's Remote Control server (ADR 0014). Ownership is by
     # content -- the unit's WorkingDirectory is this team root -- so a
     # same-named unit serving another root is never touched.
-    rc_units = owned_units(team_dir, default_unit_dir(home))
+    unit_dir = default_unit_dir(home)
+    rc_units = owned_units(team_dir, unit_dir)
     inside = os.environ.get(INSIDE_ENV)
     if inside and inside in {u.name for u in rc_units}:
         # A phone session runs inside the unit: the blocking stop would
         # kill this very process before disable/remove ever ran, leaving
         # the unit enabled and back at the next boot.
-        raise ValueError(
-            f"this session runs under {inside}, which dismissing "
-            f"{team!r} would stop halfway through. Run dismiss from a "
-            f"terminal instead."
-        )
-    for unit_path in rc_units:
-        service_actions.extend([
-            ServiceAction(
-                "stop_disable_unit",
-                unit_path.name,
-                f"stop & disable {unit_path.name} (Remote Control server)",
-            ),
-            ServiceAction(
-                "remove_unit_file",
-                str(unit_path),
-                f"remove unit file {unit_path}",
-            ),
-        ])
+        raise _runs_inside(inside, team)
     # The team's drive timer (ADR 0014), owned the same way: the service's
     # WorkingDirectory is this team root, and its timer goes with it.
     # Timer first, so it cannot start a drive while the service is removed.
     from . import drive_timer
-    drive_units = drive_timer.owned_units(team_dir, default_unit_dir(home))
+    drive_units = drive_timer.owned_units(team_dir, unit_dir)
     inside = drive_timer.unit_inside(
-        drive_timer.owned_services(team_dir, default_unit_dir(home)))
+        drive_timer.owned_services(team_dir, unit_dir))
     if inside:
         # A drive session runs inside one of the team's units: stopping it
         # would kill this very process halfway, as for the Remote Control
         # unit.
+        raise _runs_inside(inside, team)
+    # What the team (or whoever worked in it) made itself.
+    from . import units
+    try:
+        found = units.find(team_dir, units.files_in(unit_dir), home=home)
+    except OSError as exc:
         raise ValueError(
-            f"this session runs under {inside}, which dismissing "
-            f"{team!r} would stop halfway through. Run dismiss from a "
-            f"terminal instead."
-        )
-    for unit_path in drive_units:
-        # A drive template is never running itself; its target is the
-        # glob of its running drives.
+            f"cannot list the units in {unit_dir} ({exc}), so it cannot be "
+            f"told which of them work in {team!r}."
+        ) from None
+    known = {*rc_units, *drive_units,
+             *bridge_units_of_root(teams_root, unit_dir)}
+    own = [u.path for u in found.units if u.here and u.path not in known]
+    inside = units.unit_inside([p.name for p in own])
+    if inside:
+        raise _runs_inside(inside, team)
+    own_services = [p for p in own if p.suffix == ".service"]
+    own_triggers = [p for p in own if p.suffix != ".service"]
+    # Everything that starts something goes first. The team's own services
+    # go last: stopping a drive can start one (its ``OnFailure=``).
+    for unit_path, whose in (
+        *((p, "made by the team") for p in own_triggers),
+        *((p, "Remote Control server") for p in rc_units),
+        *((p, "drive timer") for p in drive_units),
+        *((p, "made by the team") for p in own_services),
+    ):
+        # A template (a drive's, say) is never running itself; its target
+        # is the glob of its running instances.
         target = drive_timer.stop_target(unit_path)
-        service_actions.extend([
+        service_actions += [
             ServiceAction(
                 "stop_disable_unit",
                 target,
-                f"stop & disable {target} (drive timer)",
+                f"stop & disable {target} ({whose})",
             ),
             ServiceAction(
                 "remove_unit_file",
                 str(unit_path),
                 f"remove unit file {unit_path}",
             ),
-        ])
-    if rc_units or drive_units:
+        ]
+        dropins = unit_path.parent / f"{unit_path.name}.d"
+        names = sorted(f.name for f in dropins.glob("*.conf"))
+        if names and not dropins.is_symlink():
+            # Left behind, they would change a new unit of the same name.
+            service_actions.append(ServiceAction(
+                "remove_dropins",
+                str(dropins),
+                f"remove its drop-ins ({', '.join(names)}) in {dropins}",
+            ))
+    if service_actions:
         # One reload, after every unit file is gone.
         service_actions.append(ServiceAction(
             "daemon_reload",
             "",
             "run `systemctl --user daemon-reload`",
         ))
+    theirs = [u.path.name for u in found.units
+              if not u.here and u.path not in known]
+    if theirs:
+        manual_reminders.append(
+            f"these units name the team's folder but may be another "
+            f"folder's, so dismiss leaves them: {', '.join(theirs)}. Switch "
+            f"off what was this team's: `systemctl --user disable --now "
+            f"<unit>`, then delete its file in {unit_dir}."
+        )
+    if found.unreadable:
+        manual_reminders.append(
+            "these unit files cannot be read, so dismiss cannot tell whose "
+            "they are, and leaves them: "
+            + ", ".join(str(p) for p in found.unreadable) + "."
+        )
 
     # The global/XDG journal root is shared across teams -- never
     # auto-delete it on a team dismissal; remind so the operator can
@@ -1018,7 +1088,10 @@ def execute_plan(
                 # is refused at plan time (INSIDE_ENV), so this never
                 # stops its own caller.
                 stopped = systemctl("stop", action.target)
-                if systemctl("disable", action.target) and stopped:
+                # `stop` takes the glob of a template's instances, but
+                # `disable` refuses a glob: it takes the template.
+                name = action.target.replace("@*.", "@.")
+                if systemctl("disable", name) and stopped:
                     out(f"  stopped & disabled {action.target}")
                 else:
                     errors += 1
@@ -1027,6 +1100,12 @@ def execute_plan(
                 if p.exists():
                     p.unlink()
                     out(f"  removed {p}")
+            elif action.kind == "remove_dropins":
+                p = Path(action.target)
+                for conf in p.glob("*.conf"):
+                    conf.unlink()
+                p.rmdir()  # refused, and reported, if it holds more
+                out(f"  removed {p}")
             elif action.kind == "daemon_reload":
                 if systemctl("daemon-reload"):
                     out("  ran systemctl --user daemon-reload")
@@ -1219,7 +1298,7 @@ def main(argv: list[str] | None = None) -> int:
         description=(
             "Interactively dismiss (destroy) a team or persona. "
             "DESTRUCTIVE: removes files, edits configs, and stops and "
-            "removes the team's Remote Control and drive-timer units."
+            "removes the systemd user units that work in the team's folder."
         ),
     )
     parser.add_argument(
