@@ -17,13 +17,17 @@ session. :func:`main` always exits 0.
 Decisions:
 
 - ``deny`` for git and shell actions the Operator never delegates:
-  force-pushes; pushes to ``main``/``master`` (named, through
-  ``HEAD``/``@``, or a bare ``git push`` while that branch is checked
-  out); ``git push --all``/``--branches``/``--mirror``; a push that takes
-  its branch from ``HEAD`` after the same command line switched
-  branches; a blanket ``git add`` (``-A``, ``.``, ``:/``, ``*``, ...) and
-  ``git commit -a``; ``--no-verify``; ``git commit --amend``; ``sudo``
-  and its kin.
+  force-pushes; pushes to ``main``/``master`` (named, as ``heads/main``
+  or ``refs/heads/main``, through ``HEAD``/``@``, or a bare ``git push``
+  while that branch is checked out); ``git push --all``/``--branches``/
+  ``--mirror``; blanket tag pushes (``--tags``, ``--follow-tags``, a
+  ``*`` refspec, more than one tag in one push: a pushed tag can start a
+  release, so a tag is pushed alone, by name); remote deletes
+  (``--delete``, ``--prune``, ``:branch``); a push that takes its branch
+  from ``HEAD`` after the same command line switched branches; a blanket
+  ``git add`` (``-A``, ``.``, ``:/``, ``*``, ...) and ``git commit -a``;
+  ``--no-verify``; ``git commit --amend``; ``sudo`` and its kin. A dry
+  run (``-n``) is judged as the push it rehearses.
 - ``ask`` for a file edit (Edit/Write/MultiEdit/NotebookEdit) outside
   the write zones: the team root, every path in ``configs/repos.yaml``,
   Claude Code's memory and plans under ``~/.claude/``, and temp
@@ -37,6 +41,12 @@ redirects, wrappers such as ``env``/``timeout``/``xargs``, and
 ``bash -c '...'`` strings. Shell commands that write files are not
 path-checked: a command line cannot be judged reliably. That limit stays
 a written rule.
+
+The guard is a seat belt against mistakes, not a wall against a session
+set on getting past it: a git alias, a script file, ``eval``, another
+language's ``subprocess`` or ``git send-pack`` all go around it. The
+stops that hold against that are on the other side of the wire (branch
+rules on GitHub, an approval before a release publishes).
 """
 from __future__ import annotations
 
@@ -351,6 +361,16 @@ _PRIVILEGE = {"sudo", "doas", "run0", "pkexec"}
 _SHELLS = {"bash", "sh", "zsh", "dash"}
 
 
+def _expand(word: str) -> Path:
+    """*word* as a path, ``~`` expanded. A ``~user`` with no such user
+    stays as written, as the shell leaves it: ``Path.expanduser`` raises
+    there, and a raise would let the whole command line through."""
+    try:
+        return Path(word).expanduser()
+    except RuntimeError:
+        return Path(word)
+
+
 def _skip_options(words: list[str], i: int, takes_value: set[str]) -> int:
     """Index of the first word at or after *i* that is not an option."""
     while i < len(words) and words[i].startswith("-"):
@@ -412,6 +432,25 @@ _ADD_VALUE_OPTIONS = {"--chmod", "--pathspec-from-file"}
 _NO_VERIFY = "--no-verify skips the checks that guard every commit"
 _BLANKET_ADD = ("add files by name: a blanket add sweeps in other sessions' "
                 "untracked work")
+_FORCE = "force-pushing is never done by an agent"
+_EVERY_BRANCH = "'git push {flag}' pushes every branch, main included"
+_EVERY_TAG = ("'git push {flag}' pushes tags in bulk, and a pushed tag can "
+              "start a release: push the one tag by name")
+_DELETE = "'git push {flag}' deletes branches or tags on the remote"
+#: git push options an agent never uses, with the reason. git takes any
+#: unambiguous prefix of a long option and refuses an ambiguous one, and
+#: no other push option is a prefix of these names (the suite checks that
+#: against the git it runs on), so every prefix of one is refused: ``--m``
+#: is ``--mirror`` to git, ``--d`` is refused here and by git alike.
+_PUSH_REFUSED = {
+    "-f": _FORCE, "--force": _FORCE, "--force-with-lease": _FORCE,
+    "--force-if-includes": _FORCE,
+    "--all": _EVERY_BRANCH, "--branches": _EVERY_BRANCH,
+    "--mirror": _EVERY_BRANCH,
+    "--tags": _EVERY_TAG, "--follow-tags": _EVERY_TAG,
+    "-d": _DELETE, "--delete": _DELETE, "--prune": _DELETE,
+    "--no-verify": _NO_VERIFY,
+}
 
 
 def _git_args(tokens: list[str], cwd: Path) -> tuple[list[str], Path] | None:
@@ -423,7 +462,7 @@ def _git_args(tokens: list[str], cwd: Path) -> tuple[list[str], Path] | None:
     i = 1
     while i < len(tokens) and tokens[i].startswith("-"):
         if tokens[i] == "-C" and i + 1 < len(tokens):
-            cwd = cwd / Path(tokens[i + 1]).expanduser()
+            cwd = cwd / _expand(tokens[i + 1])
         i += 2 if tokens[i] in _GIT_VALUE_OPTIONS else 1
     return tokens[i:], cwd
 
@@ -525,49 +564,94 @@ def _commit_violation(args: list[str]) -> str | None:
     return None
 
 
-def current_branch(repo: Path) -> str | None:
-    """The checked-out branch in *repo*, or None (detached, not a repo,
-    no git, or too slow)."""
+def _git_out(repo: Path, *args: str) -> str:
+    """What ``git -C <repo> <args>`` prints, or "" when it cannot run
+    (no git, too slow)."""
     try:
         proc = subprocess.run(
-            ["git", "-C", str(repo), "symbolic-ref", "--short", "-q", "HEAD"],
+            ["git", "-C", str(repo), *args],
             capture_output=True, text=True, timeout=5, check=False,
         )
     except (OSError, subprocess.SubprocessError):
-        return None
-    return proc.stdout.strip() or None
+        return ""
+    return proc.stdout
+
+
+def current_branch(repo: Path) -> str | None:
+    """The checked-out branch in *repo*, or None (detached, not a repo,
+    no git, or too slow)."""
+    return _git_out(repo, "symbolic-ref", "--short", "-q", "HEAD").strip() or None
+
+
+def local_tags(repo: Path) -> set[str]:
+    """The tag names in *repo*; empty when git cannot say."""
+    return set(_git_out(repo, "for-each-ref", "--format=%(refname:strip=2)",
+                        "refs/tags").split())
+
+
+def _refused_push_option(flag: str) -> str | None:
+    name = flag.partition("=")[0]
+    for option, why in _PUSH_REFUSED.items():
+        if name == option or (name.startswith("--") and len(name) > 2
+                              and option.startswith(name)):
+            return why.format(flag=flag)
+    return None
+
+
+def _ref_name(side: str) -> tuple[bool, str]:
+    """``(is_tag, name)`` of one side of a refspec, read the way git reads
+    it: ``heads/main`` and ``refs/heads/main`` are ``main``, ``tags/v1``
+    and ``refs/tags/v1`` the tag ``v1``."""
+    for prefix, is_tag in (("refs/heads/", False), ("heads/", False),
+                           ("refs/tags/", True), ("tags/", True)):
+        if side.startswith(prefix):
+            return is_tag, side[len(prefix):]
+    return False, side
 
 
 def _push_violation(args: list[str], repo: Path, switched: bool) -> str | None:
     flags, specs = _options(args, "o", _PUSH_VALUE_OPTIONS)
-    if _abbrev(flags, "--no-verify", "--no-v"):
-        return _NO_VERIFY
-    if "-n" in flags or "--dry-run" in flags:
-        return None  # nothing is pushed
     for flag in flags:
-        if flag == "-f" or flag.startswith("--for"):
-            # --force, --force-with-lease, --force-if-includes, and the
-            # shortenings git accepts for them
-            return "force-pushing is never done by an agent"
-        if any(_abbrev([flag], full, short) for full, short in (
-                ("--all", "--al"), ("--branches", "--br"),
-                ("--mirror", "--mi"))):
-            return f"'git push {flag}' pushes every branch, main included"
+        reason = _refused_push_option(flag)
+        if reason:
+            return reason
     # `git push` / `git push <remote>` push the current branch; so does a
     # HEAD or @ refspec without a ':destination'. Every positional is
     # read as a refspec (the remote too): a remote named main is rare,
     # and erring that way is safe.
-    from_head = len(specs) <= 1 and "--tags" not in flags
-    for spec in specs:
+    from_head = len(specs) <= 1
+    tags, maybe_tags = 0, []
+    words = iter(specs)
+    for spec in words:
+        if spec == "tag":  # `git push origin tag v1` pushes refs/tags/v1
+            spec = "refs/tags/" + next(words, "")
         if spec.startswith("+"):
             return "a '+refspec' is a force-push"
+        if "*" in spec:
+            return (f"the pattern refspec '{spec}' pushes every branch or tag "
+                    f"it matches: name each one")
         src, colon, dst = spec.partition(":")
+        if colon and not src:
+            if not dst:
+                return "a ':' refspec pushes every matching branch, main included"
+            return f"'{spec}' deletes {dst} on the remote"
         if not colon and src in ("HEAD", "@"):
             from_head = True
             continue
-        dst = (dst if colon else src).removeprefix("refs/heads/")
-        if dst in _PROTECTED_BRANCHES:
-            return f"the Operator pushes {dst}, not an agent"
+        src_tag, src_name = _ref_name(src)
+        dst_tag, dst_name = _ref_name(dst) if colon else (src_tag, src_name)
+        if not dst_tag and dst_name in _PROTECTED_BRANCHES:
+            return f"the Operator pushes {dst_name}, not an agent"
+        if src_tag or dst_tag:
+            tags += 1
+        elif src_name == src and not src.startswith("refs/"):
+            maybe_tags.append(src)  # a bare name: a branch or a tag
+    if tags < 2 <= tags + len(maybe_tags):
+        known = local_tags(repo)
+        tags += sum(name in known for name in maybe_tags)
+    if tags > 1:
+        return ("push one tag at a time, by name: a pushed tag can start a "
+                "release")
     if from_head and switched:
         return ("push in its own command after switching branches, or name "
                 "the branch explicitly")
@@ -622,7 +706,7 @@ def _violation(command: str, cwd: Path, state: dict) -> str | None:
                 return reason
             continue
         if words[0] == "cd" and len(words) == 2:
-            cwd = cwd / Path(words[1]).expanduser()
+            cwd = cwd / _expand(words[1])
             continue
         parsed = _git_args(words, cwd)
         if parsed and parsed[0]:
@@ -651,7 +735,7 @@ def _repos_paths(team_root: Path) -> list[Path]:
         m = re.match(r"^\s*[A-Za-z0-9_-]+\s*:\s*([^#]+?)\s*(?:#.*)?$", line)
         if m:
             value = m.group(1).strip().strip("\"'")
-            out.append((team_root / Path(value).expanduser()).resolve())
+            out.append((team_root / _expand(value)).resolve())
     return out
 
 
@@ -678,7 +762,7 @@ def path_outside_zones(
     file_path: str, *, cwd: Path, team_root: Path, home: Path,
 ) -> Path | None:
     """The resolved path when it is outside every write zone, else None."""
-    p = Path(file_path).expanduser()
+    p = _expand(file_path)
     if not p.is_absolute():
         p = cwd / p
     p = p.resolve()

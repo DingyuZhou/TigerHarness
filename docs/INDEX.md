@@ -106,8 +106,8 @@ Remote Control server per team, Slack notify, and a notebook per persona
   timer's status feed there.
 - **Hard limits.** `init` installs `.claude/hooks/hard-limits.py` and
   registers it in `.claude/settings.json`; it denies force-pushes, pushes
-  to `main`, blanket adds, `--amend`, `--no-verify` and `sudo` in every
-  session in the team folder.
+  to `main`, tags pushed in bulk, remote deletes, blanket adds, `--amend`,
+  `--no-verify` and `sudo` in every session in the team folder.
 - **Board watch.** `init` also installs `.claude/hooks/board-watch.py`, a
   `SessionStart` hook: each session in the team folder wakes when a task
   on the board finishes, and does the final check.

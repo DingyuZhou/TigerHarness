@@ -1473,9 +1473,11 @@ _PRIOR_HARD_LIMITS_HASHES: set[str] = {
     "6aba5f2f5497ef3a0960acabeeeadc845d1e68de682e9dccc643de56dfb0a925",
     # 2026-12-08 (a5f610e): anzai: parse shell like the shell in the hard-limits guard (phase 2)
     "fe22dac7f78cd0345ded7764380a2b5e7e5bbf2f29f55b932c402ed9dbb30344",
+    # 2026-12-08 (3afcbd7): anzai: close the gaps an independent review found in the hard-limits guard (phase 2)
+    "4ebd5c1808f99059754d9b9647f92d3750de86d0adeca63f661e77c556c67f73",
 }
 #: sha256 of the current ``hard_limits.py``.
-_CURRENT_HARD_LIMITS_HASH = "4ebd5c1808f99059754d9b9647f92d3750de86d0adeca63f661e77c556c67f73"
+_CURRENT_HARD_LIMITS_HASH = "9b7af1a645c62bbf0efacc943cb04c4f4c55de5b3faa76198bde520f1eb04c95"
 
 
 def install_hard_limits_hook(team_dir: Path) -> str:

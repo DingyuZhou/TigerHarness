@@ -93,7 +93,7 @@ def test_denied(command: str, on_branch) -> None:
     "git push origin work/2026-12-08-x",
     "git push origin main:work/copy",
     "git push origin work/main feature/master-plan",
-    "git push --tags",
+    "git push origin v0.7.1",
     "git add src/a.py tests/test_a.py",
     "git add ./src/file.py",
     "git add 'my file.py' my\\ other.py",
@@ -175,7 +175,7 @@ def test_head_refspecs(command: str, branch: str, denied: bool, on_branch) -> No
     ("git checkout main && git push origin work/x", False),
     ("git checkout -- file.py && git push", False),
     ("git push && git checkout main", False),
-    ("git checkout main && git push --tags", False),
+    ("git checkout main && git push origin refs/tags/v1.2.3", False),
 ])
 def test_switch_then_push(command: str, denied: bool, on_branch) -> None:
     _check(command, denied, on_branch)
@@ -289,9 +289,9 @@ def test_shell_c_keeps_cwd(on_branch) -> None:
     ("git push --all origin", True),
     ("git push origin --branches", True),
     ("git push --mirror origin", True),
-    ("git push --tags", False),
-    ("git push origin --tags", False),
-    ("git push --follow-tags origin work/x", False),
+    ("git push --m origin", True),          # git reads --mirror
+    ("git push --b origin", True),          # git reads --branches
+    ("git push --atomic origin work/x", False),
 ])
 def test_push_every_branch(command: str, denied: bool, on_branch) -> None:
     _check(command, denied, on_branch)
@@ -306,7 +306,7 @@ def test_push_every_branch(command: str, denied: bool, on_branch) -> None:
     ("git commit --author=x -m y", False),
     ("git push --forc origin work/x", True),
     ("git push --force-w origin work/x", True),
-    ("git push --follow-tags origin work/x", False),
+    ("git push --at origin work/x", False),       # --atomic, unambiguous
     ("git push --no-veri origin work/x", True),
     ("git push --al", True),
     ("git push --mir origin", True),
@@ -442,14 +442,16 @@ def test_no_verify_scope(command: str, denied: bool, on_branch) -> None:
     _check(command, denied, on_branch)
 
 
-# Low: a dry-run pushes nothing.
+# Security review a1: a dry run is judged as the push it rehearses, so
+# `-n --no-dry-run --force` (a real force-push) cannot hide behind `-n`.
 @pytest.mark.parametrize("command, denied", [
-    ("git push -n", False),
-    ("git push --dry-run origin main", False),
-    ("git push --dry-run --force origin work/x", False),
-    ("git push -nf origin main", False),
-    ("git push", True),
-    ("git push --force origin work/x", True),
+    ("git push -n --no-dry-run --force origin work/x", True),
+    ("git push --dry-run --force origin work/x", True),
+    ("git push -nf origin work/x", True),
+    ("git push --dry-run origin main", True),
+    ("git push -n", True),
+    ("git push --dry-run origin work/x", False),
+    ("git push -n origin work/x", False),
 ])
 def test_dry_run(command: str, denied: bool, on_branch) -> None:
     _check(command, denied, on_branch, "main")
@@ -593,6 +595,214 @@ def test_current_branch_without_git(monkeypatch: pytest.MonkeyPatch) -> None:
         raise FileNotFoundError("git")
     monkeypatch.setattr(hl.subprocess, "run", _boom)
     assert hl.current_branch(Path("/r")) is None
+    assert hl.local_tags(Path("/r")) == set()
+
+
+# ------------------------------------------------------------- security review a1
+# (2026-12-11) The lines Sakuragi's a1 script got past the guard that a
+# mistake could write. Deliberate bypasses (aliases, scripts, eval,
+# send-pack) are out of the guard's reach by design.
+
+
+@pytest.fixture
+def tags_here(monkeypatch: pytest.MonkeyPatch):
+    """Make ``local_tags`` answer *names*; returns the repos it was asked."""
+    def _set(*names: str) -> list[Path]:
+        seen: list[Path] = []
+
+        def _tags(repo: Path) -> set[str]:
+            seen.append(repo)
+            return set(names)
+
+        monkeypatch.setattr(hl, "local_tags", _tags)
+        return seen
+    return _set
+
+
+# Blanket tag pushes: a pushed v* tag publishes tigerharness to PyPI. One
+# tag by name stays allowed: that is how a release is pushed.
+@pytest.mark.parametrize("command, denied", [
+    ("git push origin v9.9.9", False),
+    ("git push origin refs/tags/v9.9.9", False),
+    ("git push origin tag v9.9.9", False),
+    ("git push origin tags/v9.9.9", False),
+    ("git push origin HEAD:refs/tags/v9.9.9", False),
+    ("git push origin work/x refs/tags/v9.9.9", False),
+    ("git push --no-tags origin work/x", False),
+    ("git push --no-follow-tags origin work/x", False),
+    ("git push --tags", True),
+    ("git push origin --tags", True),
+    ("git push --ta origin", True),
+    ("git push --follow-tags origin work/x", True),
+    ("git push --fol origin work/x", True),
+    ("git push --follow-tags=yes origin work/x", True),
+    ("git push origin refs/tags/v1 refs/tags/v2", True),
+    ("git push origin tag v1 tag v2", True),
+    ("git push origin tags/v1 HEAD:refs/tags/v2", True),
+    ("git push origin 'refs/tags/*'", True),
+    ("git push origin 'refs/heads/*'", True),
+    ("git push origin 'refs/heads/*:refs/heads/*'", True),
+])
+def test_tag_pushes(command: str, denied: bool, on_branch, tags_here) -> None:
+    tags_here()
+    _check(command, denied, on_branch)
+
+
+# A bare name may be a branch or a tag: the repo's own tags decide.
+@pytest.mark.parametrize("command, denied", [
+    ("git push origin v1", False),
+    ("git push origin work/x v1", False),
+    ("git push origin v1:v1", False),
+    ("git push origin v1 v2", True),
+    ("git push origin v1 refs/tags/v2", True),
+    ("git push origin v1 work/x v2:v2", True),
+])
+def test_bare_tag_names(command: str, denied: bool, on_branch, tags_here) -> None:
+    seen = tags_here("v1", "v2")
+    _check(command, denied, on_branch)
+    assert seen == [Path("/r")]
+
+
+def test_tag_lookup_only_when_it_can_matter(on_branch, tags_here) -> None:
+    on_branch("work/x")
+    seen = tags_here("v1", "v2")
+    assert hl.git_violation("git push origin", Path("/r")) is None
+    assert hl.git_violation("git push origin refs/tags/v1 tags/v2", Path("/r"))
+    assert seen == []
+
+
+def test_tag_messages(on_branch, tags_here) -> None:
+    on_branch("work/x")
+    tags_here()
+    assert "pushes tags in bulk" in hl.git_violation("git push --tags", Path("/r"))
+    assert "one tag at a time" in hl.git_violation(
+        "git push origin tag v1 tag v2", Path("/r"))
+    assert "pattern refspec 'refs/tags/*'" in hl.git_violation(
+        "git push origin 'refs/tags/*'", Path("/r"))
+
+
+@pytest.fixture
+def git_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Real git, away from the caller's repo and config."""
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
+                        "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@x.invalid",
+                        "GIT_COMMITTER_NAME": "t",
+                        "GIT_COMMITTER_EMAIL": "t@x.invalid"}.items():
+        monkeypatch.setenv(name, value)
+
+
+def test_local_tags_real_repo(tmp_path: Path, git_env) -> None:
+    run = dict(cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "init", "-q"], **run)
+    assert hl.local_tags(tmp_path) == set()
+    subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "x"], **run)
+    subprocess.run(["git", "tag", "v1"], **run)
+    subprocess.run(["git", "tag", "-a", "v2", "-m", "y"], **run)
+    assert hl.local_tags(tmp_path) == {"v1", "v2"}
+    assert hl.local_tags(tmp_path / "missing") == set()
+
+
+# Remote deletes.
+@pytest.mark.parametrize("command, denied", [
+    ("git push origin :develop", True),
+    ("git push origin :heads/main", True),
+    ("git push origin --delete develop", True),
+    ("git push origin --delete heads/main", True),
+    ("git push -d origin work/x", True),
+    ("git push -ud origin work/x", True),
+    ("git push --del origin work/x", True),
+    ("git push --prune origin 'refs/heads/*:refs/heads/*'", True),
+    ("git push --pru origin work/x", True),
+    ("git push origin :", True),
+    ("git push --no-delete origin work/x", False),
+    ("git push --no-prune origin work/x", False),
+    ("git push origin work/x:work/y", False),
+])
+def test_remote_deletes(command: str, denied: bool, on_branch, tags_here) -> None:
+    tags_here()
+    _check(command, denied, on_branch)
+
+
+def test_delete_messages(on_branch) -> None:
+    on_branch("work/x")
+    assert "':develop' deletes develop on the remote" in hl.git_violation(
+        "git push origin :develop", Path("/r"))
+    assert "every matching branch" in hl.git_violation("git push origin :", Path("/r"))
+    assert "'git push -d' deletes branches or tags" in hl.git_violation(
+        "git push -d origin x", Path("/r"))
+
+
+# `main` spelled another way: git reads heads/main as refs/heads/main.
+@pytest.mark.parametrize("command, denied", [
+    ("git push origin heads/main", True),
+    ("git push origin develop:heads/main", True),
+    ("git push origin HEAD:heads/master", True),
+    ("git push origin develop:refs/heads/main", True),
+    ("git push origin heads/main:work/copy", False),
+    ("git push origin refs/heads/main:work/copy", False),
+    ("git push origin refs/tags/main", False),               # a tag, not the branch
+])
+def test_main_spelled_another_way(command: str, denied: bool, on_branch,
+                                  tags_here) -> None:
+    tags_here()
+    _check(command, denied, on_branch)
+
+
+def test_push_options_follow_gits_prefix_rule(tmp_path: Path, on_branch,
+                                              tags_here, git_env) -> None:
+    """git takes any unambiguous prefix of a long option (``--m`` is
+    ``--mirror``). The guard refuses every prefix of a refused option,
+    which is right only while no other push option is such a prefix:
+    checked here against the git that runs the suite."""
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    proc = subprocess.run(["git", "push", "--git-completion-helper-all"],
+                          cwd=tmp_path, capture_output=True, text=True)
+    options = {o.rstrip("=") for o in proc.stdout.split() if o != "--"}
+    if "--mirror" not in options:  # a git without the helper
+        pytest.skip("this git cannot list its push options")
+    refused = {o for o in hl._PUSH_REFUSED if o.startswith("--")}
+    on_branch("work/x")
+    tags_here()
+    for option in sorted(refused):
+        for end in range(3, len(option) + 1):
+            assert hl.git_violation(f"git push {option[:end]} origin work/x",
+                                    Path("/r")), option[:end]
+    for option in sorted(options - refused):
+        assert not any(r.startswith(option) for r in refused), option
+        assert hl.git_violation(f"git push {option} origin work/x",
+                                Path("/r")) is None, option
+
+
+# A `~user` with no such user made Path.expanduser raise, and the raise
+# let the whole line through (fail open).
+GHOST = "~no_such_user_7c1f"
+
+
+def test_unknown_user_is_kept_as_written(on_branch, team: Path) -> None:
+    with pytest.raises(RuntimeError):  # the input really does crash expanduser
+        Path(GHOST).expanduser()
+    on_branch("work/x")
+    for command in (f"cd {GHOST} 2>/dev/null; git push --force origin main",
+                    f"git -C {GHOST} status; git push --force origin main"):
+        assert "force-pushing" in hl.git_violation(command, Path("/r")), command
+    seen = on_branch("main")
+    assert hl.git_violation(f"cd {GHOST} && git -C {GHOST}/x push", Path("/r"))
+    assert seen == [Path(f"/r/{GHOST}/{GHOST}/x")]
+    event = {"tool_name": "Bash", "cwd": "/r", "tool_input": {
+        "command": f"cd {GHOST}; git push --force origin main"}}
+    out = io.StringIO()
+    hl.main(io.StringIO(json.dumps(event)), out, {"CLAUDE_PROJECT_DIR": str(team)})
+    assert json.loads(out.getvalue())["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_unknown_user_in_edit_paths(team: Path, tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    assert hl.path_outside_zones(f"{GHOST}/x.md", cwd=team, team_root=team,
+                                 home=home) is None
+    (team / "configs" / "repos.yaml").write_text(f"project: {GHOST}/proj\n")
+    assert hl._repos_paths(team) == [(team / GHOST / "proj").resolve()]
 
 
 # ------------------------------------------------------------- write zones
