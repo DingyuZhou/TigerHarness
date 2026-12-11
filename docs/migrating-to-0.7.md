@@ -80,24 +80,29 @@ driving when you upgrade.
    in your shell if it is set there. Then run
    `tigerharness autodrive stop` from the team folder. This also ends a
    drive that is running, in the middle of its work. Its task keeps its
-   log, and a drive on 0.7 resumes it, unless it is a workflow task
-   (number 5 below).
+   log, and a drive on 0.7 resumes it, with two exceptions: a workflow
+   task (number 5 below), and one that has used all its sessions (0.6.x
+   gives a task three), which 0.7's `journal sweep` lists at its claim
+   cap. For that one, `journal stop <id>` and then `journal resume <id>`
+   allow one more drive.
 2. Check `tigerharness journal list`: release each `in_progress` task with
    `tigerharness journal release <id>` so none is attached.
 3. Leave the requests in `journal/deferred/` where they are. 0.7 never
    reads that inbox, but the refresh in
    [step 5](#5-refresh-each-team-and-read-its-notes) tells you how many
-   are there. Make each a task, `journal new --title "<its title>" --prd
-   journal/deferred/<id>/payload.md` (the title is in `deferred.json`
-   beside it), then delete its folder.
-   (0.6.x's `journal materialize` makes most of them workflow tasks,
-   which 0.7 does not run.)
+   are there. Then make each a task: `tigerharness journal new --title
+   "<title>" --prd journal/deferred/<id>/payload.md`, with the title from
+   the `deferred.json` beside it, and `--persona <Name>` when that file
+   names one. Then delete its folder. (0.6.x's `journal materialize`
+   makes most of them workflow tasks, which 0.7 does not run.)
 4. Recurring schedules go too: list them with
    `tigerharness journal schedule list` and set up any you still need
    another way. 0.7 does not read `journal/schedule/`.
-5. Finish unfinished workflow tasks on 0.6.x if you want them done. On
-   0.7 they are listed as retired, never driven, and `journal abort <id>`
-   closes them ([journal.md](journal.md#retired-workflow-tasks)).
+5. Finish unfinished workflow tasks on 0.6.x if you want them done. Tell
+   the session to drive that task and no other: by itself it goes on
+   through the queue, then materializes what is in `journal/deferred/`.
+   On 0.7 they are listed as retired, never driven, and `journal abort
+   <id>` closes them ([journal.md](journal.md#retired-workflow-tasks)).
 6. Run `tigerharness autodrive status` once more: it must say `stopped`.
 
 ### 2. Retire the Slack bridge
