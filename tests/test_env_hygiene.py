@@ -26,6 +26,7 @@ names, that rots in exactly the same silence as the first.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -296,6 +297,64 @@ class TestRegistersAreWellFormed:
             f"{overlap} are recorded both as an unscrubbed env var and as "
             f"not an env var at all"
         )
+
+
+#: Names the package reads that are nobody's tigerharness setting, with who
+#: sets each, so ``docs/reference.md`` need not list them. Every other name
+#: the scan finds is one, and the page says it lists them all.
+NOT_A_SETTING = {
+    "Claude Code sets it in its sessions": (
+        "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_SESSION_ID",
+        "CLAUDE_PID", "CLAUDE_PROJECT_DIR",
+    ),
+    "systemd sets it in a unit": (
+        "EXIT_CODE", "EXIT_STATUS", "INVOCATION_ID", "SERVICE_RESULT",
+    ),
+    "a unit tigerharness wrote sets it": (
+        "TIGERHARNESS_DRIVE_UNIT", "TIGERHARNESS_RC_UNIT",
+    ),
+    "uv or a virtual environment sets it": (
+        "UV_RUN_RECURSION_DEPTH", "VIRTUAL_ENV",
+    ),
+    "Claude Code's or Codex's own: read to see who would be billed": (
+        "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE",
+        "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_CCR_V2",
+        "CLAUDE_CODE_USE_COWORK_PLUGINS",
+        "CLAUDE_CODE_USE_NATIVE_FILE_SEARCH",
+        "CLAUDE_CODE_USE_POWERSHELL_TOOL", "CLAUDE_CONFIG_DIR",
+        "CODEX_API_KEY", "CODEX_HOME", "OPENAI_API_KEY",
+    ),
+}
+
+
+class TestTheReferencePageListsEverySetting:
+    """``docs/reference.md`` says it lists every setting. Until 2026-12-10 it
+    left out ``SSL_CERT_FILE``, which only ``docs/notify.md`` named."""
+
+    def _set_by_others(self) -> list[str]:
+        return [name for names in NOT_A_SETTING.values() for name in names]
+
+    def _in_the_table(self, names) -> set[str]:
+        """Those of *names* that the page's settings table names."""
+        page = (PACKAGE_ROOT.parents[1] / "docs" / "reference.md").read_text(
+            encoding="utf-8")
+        table = page.partition("\n## Settings\n")[2].partition("\n## ")[0]
+        assert "| Variable |" in table, "the settings table has moved"
+        return {name for name in names if re.search(rf"\b{name}\b", table)}
+
+    def test_every_setting_is_in_its_settings_table(self):
+        settings = (set(env_name_literals()) - set(EXEMPT_ENV_VARS)
+                    - set(NOT_ENV_VAR_LITERALS) - set(self._set_by_others()))
+        missing = settings - self._in_the_table(settings)
+        assert missing == set(), (
+            "src/ reads these and docs/reference.md's settings table does not "
+            "name them: add a row, or say in NOT_A_SETTING who sets them")
+
+    def test_not_a_setting_holds_no_dead_or_double_name_and_no_setting(self):
+        names = self._set_by_others()
+        assert len(names) == len(set(names))
+        assert set(names) - set(env_name_literals()) == set()
+        assert self._in_the_table(names) == set()
 
 
 class TestScrubActuallyHappens:
