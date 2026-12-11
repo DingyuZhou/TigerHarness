@@ -120,10 +120,9 @@ def test_a_unit_works_where_its_file_says(team: Path, unit_dir: Path,
         "script": ["ExecStart=/usr/bin/python3.13 -u {team}/scripts/x.py -c"],
         "script-sh": ["ExecStart=/bin/bash -eu {team}/x.sh {home}/other"],
         "script-path": ["ExecStart=sh %h/teams/Shohoku/x.sh"],
-        "script-home": ["ExecStart=/bin/sh teams/Shohoku/x.sh"],
         "pre-too": ["ExecStartPre=-/bin/sh {team}/a", "ExecStart={team}/x"],
         "holder-wd": ["WorkingDirectory={home}/teams",
-                      "ExecStart=/bin/sh Shohoku/run.sh"],
+                      "ExecStart=/bin/sh {team}/run.sh"],
         "tilde-wd": ["WorkingDirectory=~", "ExecStart={team}/run.sh"],
         "maybe-wd": ["WorkingDirectory=-{team}", "ExecStart={team}/run.sh"],
         "maybe-wd-far": ["WorkingDirectory=-/mnt", "ExecStart={team}/x"],
@@ -137,6 +136,16 @@ def test_a_unit_works_where_its_file_says(team: Path, unit_dir: Path,
                      "ExecStart={team}/run.sh"],
         # It runs on elsewhere when its folder is gone.
         "maybe-wd-x": ["WorkingDirectory=-{team}", "ExecStart=/bin/x"],
+        "maybe-wd-c": ["WorkingDirectory=-{team}",
+                       "ExecStart=/bin/sh -c '%h/bin/backup.sh'"],
+        "maybe-wd-o": ["WorkingDirectory=-{team}/x",
+                       "ExecStart=/bin/bash -o pipefail -c %h/b.sh"],
+        "maybe-wd-m": ["WorkingDirectory=-{team}",
+                       "ExecStart=/bin/python3 -m http.server"],
+        # A script that is looked for in more than one place.
+        "script-rel": ["WorkingDirectory={home}/teams",
+                       "ExecStart=/bin/sh Shohoku/run.sh"],
+        "script-home": ["ExecStart=/bin/sh teams/Shohoku/x.sh"],
         "odd-wd": ["WorkingDirectory=%t/x", "ExecStart={team}/run.sh"],
         "link-wd": ["WorkingDirectory={team}/elsewhere", "ExecStart=/bin/x"],
         "word": ["ExecStart=/bin/x {team}/run.sh"],
@@ -171,6 +180,7 @@ def test_a_unit_works_where_its_file_says(team: Path, unit_dir: Path,
         "sh-cd-root": ["ExecStart=/bin/sh -c 'cd ~/teams && ./Shohoku/x'"],
         "sh-cd-name": ["ExecStart=/bin/sh -c 'cd {home}/teams; x Shohoku'"],
         "sh-quote": ["ExecStart=/bin/sh -c 'cd \"$HOME\"/teams/Shohoku; x'"],
+        "sh-escape": ["ExecStart=/bin/sh -c \"cd \\\"%h\\\"/teams/Shohoku\""],
         "sh-tilde": ["ExecStart=/bin/sh -c '~/other/x ~/teams/Shohoku'"],
         "sh-var": ["ExecStart=/bin/sh -c '$$HOME/teams/Shohoku/y'"],
         "sh-none": ["ExecStart=/bin/sh", "Environment=X={team}"],
@@ -233,6 +243,14 @@ def test_a_team_outside_the_home_folder(tmp_path: Path, home: Path,
         "a.service": True, "b.service": True, "c.service": False}
 
 
+def test_a_long_command_is_read_fast(team: Path, unit_dir: Path) -> None:
+    folder = units._Folder(team)
+    seen: list[Path] = []
+    folder.holds = lambda path: seen.append(path)  # type: ignore[assignment]
+    assert not folder.named_by("cd ~/teams && echo x; " * 60, Path("/"))
+    assert len(seen) < 20
+
+
 def test_a_word_is_not_the_folder(home: Path, unit_dir: Path) -> None:
     team = home / "Crew"
     team.mkdir()
@@ -292,10 +310,14 @@ def test_what_watches_the_folder_names_it(team: Path, unit_dir: Path) -> None:
     _unit(unit_dir, "own.path", f"PathExists={team}/x", "Unit=own@1.service")
     _unit(unit_dir, "other.timer", f"Description=not of {team}")
     _unit(unit_dir, "gone.path", f"PathModified={team}/journal")
+    _unit(unit_dir, "kept.service", "ExecStart=/bin/x")
+    (unit_dir / "kept.timer").symlink_to(
+        _unit(team, "units/kept.timer", "OnCalendar=daily"))
     assert _found(team, unit_dir) == {
         "ping.service": False, "ping.path": False,
         "job@.service": False, "job.socket": False,
-        "own@1.service": False, "own.path": False}
+        "own@1.service": False, "own.path": False,
+        "kept.service": False, "kept.timer": False}
 
 
 def test_a_backslash_goes_on_only_at_the_end(unit_dir: Path) -> None:
@@ -310,6 +332,8 @@ def test_what_starts_a_unit_goes_with_it(team: Path, unit_dir: Path) -> None:
     _unit(unit_dir, "a.timer", "[Timer]", "OnCalendar=daily")
     _unit(unit_dir, "renamed.timer", "Unit=b.service")
     _unit(unit_dir, "listen.socket", "Service=b.service")
+    _unit(unit_dir, "t.socket", "Accept=yes")
+    _unit(unit_dir, "a.socket", "Accept=no")
     _unit(unit_dir, "one.path", "Unit=t@one.service")
     _unit(unit_dir, "other.timer", "[Timer]")
     _unit(unit_dir, "nothing.timer", "[Timer]")
@@ -319,7 +343,8 @@ def test_what_starts_a_unit_goes_with_it(team: Path, unit_dir: Path) -> None:
         "a.service": "a.service", "b.service": "b.service",
         "t@.service": "t@.service", "a.timer": "a.service",
         "renamed.timer": "b.service", "listen.socket": "b.service",
-        "one.path": "t@.service"}
+        "one.path": "t@.service", "t.socket": "t@.service",
+        "a.socket": "a.service"}
 
 
 def test_an_unreadable_unit_is_named_not_dropped(team: Path,
@@ -327,10 +352,13 @@ def test_an_unreadable_unit_is_named_not_dropped(team: Path,
     (unit_dir / "folder.service").mkdir()
     (unit_dir / "folder.timer").mkdir()
     (unit_dir / "bytes.service").write_bytes(b"\xff\xfe")
+    for kind in ("service", "timer"):
+        _unit(unit_dir, f"nul.{kind}", "X=/a\0b")
     found = units.find(team, units.files_in(unit_dir))
     assert not found.units
     assert {p.name for p in found.unreadable} == {
-        "folder.service", "folder.timer", "bytes.service"}
+        "folder.service", "folder.timer", "bytes.service", "nul.service",
+        "nul.timer"}
 
 
 def test_a_folder_that_cannot_be_listed_is_not_an_empty_one(
@@ -707,23 +735,32 @@ def test_dismiss_never_follows_a_linked_drop_in_folder(
         a.kind for a in _plan(team).service_actions}
 
 
-def test_dismiss_leaves_an_alias_to_systemd(team: Path,
-                                            unit_dir: Path) -> None:
+def test_dismiss_leaves_an_alias_to_systemd(
+        team: Path, unit_dir: Path, tmp_path: Path, monkeypatch) -> None:
     """Disabling a unit removes its aliases; one disabled after that is an
-    error. A unit file linked in from elsewhere is no alias."""
+    error. A link to what stays, or to a file that is no unit, is no
+    alias."""
     _unit(unit_dir, "real.service", f"WorkingDirectory={team}")
-    kept = _unit(team, "units/kept.service", "ExecStart=/x")
     _unit(unit_dir, "claude-rc-x.service", f"WorkingDirectory={team}")
+    _unit(unit_dir, "odd.service.v2", f"WorkingDirectory={team}")
+    kept = _unit(team, "units/kept.service", "ExecStart=/x")
+    far = _unit(tmp_path / "far", "far.service", f"WorkingDirectory={team}")
     for name, target in (("a.service", "real.service"),
                          ("rc.service", "claude-rc-x.service"),
                          ("z.service", unit_dir / "real.service"),
                          ("kept.service", kept), ("k.service", "kept.service"),
-                         ("odd.service", "odd.service.v2")):
+                         ("odd.service", "odd.service.v2"),
+                         ("near.service", far)):
         (unit_dir / name).symlink_to(target)
-    _unit(unit_dir, "odd.service.v2", f"WorkingDirectory={team}")
-    assert [a.target for a in _plan(team).service_actions
-            if a.kind == "stop_disable_unit"] == [
-        "claude-rc-x.service", "kept.service", "odd.service", "real.service"]
+    linked = tmp_path / "linked"
+    linked.symlink_to(unit_dir)
+    monkeypatch.setattr(rc, "_systemctl", Systemd(loaded=(far,)))
+    for where in (unit_dir, linked):
+        monkeypatch.setattr(rc, "default_unit_dir", lambda home=None: where)
+        assert [a.target for a in _plan(team).service_actions
+                if a.kind == "stop_disable_unit"] == [
+            "claude-rc-x.service", "kept.service", "near.service",
+            "odd.service", "real.service"]
 
 
 def test_dismiss_leaves_the_retired_bridge_to_its_reminder(

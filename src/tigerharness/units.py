@@ -14,7 +14,7 @@ and for ``dismiss`` alike. A service *works here* when
 - its ``WorkingDirectory=`` is inside the team's folder, or
 - it has none, one that it can do without (``-/x``) or one that holds the
   team's folder (the home folder, say), and each of its commands runs a
-  program inside the team's folder, or one shell or Python script there, or
+  program inside the team's folder, or a shell or Python script there, or
 - its unit file itself is kept inside the team's folder.
 
 Such a service cannot run once the team's folder is gone, so ``dismiss``
@@ -61,6 +61,7 @@ _JOURNAL_TIMEOUT_S = 60.0
 _SERVICE_LINE_RE = re.compile(r"^(?:Unit|Service)\s*=\s*(.+?)\s*$")
 _WHEN_LINE_RE = re.compile(
     r"^(On\w+|Path\w+|DirectoryNotEmpty|Listen\w+)\s*=\s*(.+?)\s*$")
+_ACCEPT_RE = re.compile(r"^Accept\s*=\s*(1|yes|true|on)$", re.I)
 _CATCH_UP_RE = re.compile(r"^Persistent\s*=\s*(1|yes|true|on)$", re.I)
 _INSTANCE_RE = re.compile(r"@.+(?=\.(?:service|timer|path|socket)$)")
 _EXEC_LINE_RE = re.compile(r"^(Exec\w+)\s*=\s*(.*)$")
@@ -145,9 +146,10 @@ class _Folder:
                     for n in self.names)
                 or dismiss._resolves_inside(path, self.real))
 
-    def runs(self, command: str, start: Path) -> bool:
-        """Whether an ``Exec...=`` *command*, run in *start*, runs a program
-        that is inside, or a shell or Python a script that is."""
+    def runs(self, command: str) -> bool:
+        """Whether an ``Exec...=`` *command* runs a program that is inside,
+        or a shell or Python a script that is (by its full path: one that
+        is looked for may be found elsewhere)."""
         try:
             first, *words = map(dismiss._expand, shlex.split(command))
         except ValueError:  # an unbalanced quote
@@ -156,24 +158,22 @@ class _Folder:
         if ";" in words or set("@|") & set(first.removesuffix(program)):
             # Two commands, one that goes by another name, or a shell's.
             return False
-        if program.startswith("/") and self.holds(Path(program)):
-            return True
-        script = next((w for w in words
-                       if not _PLAIN_OPTION_RE.fullmatch(w)), "")
-        return bool(_RUNS_A_SCRIPT_RE.fullmatch(Path(program).name)
-                    and script and self.holds(start / script))
+        what = [program]
+        if _RUNS_A_SCRIPT_RE.fullmatch(Path(program).name):
+            what += [w for w in words if not _PLAIN_OPTION_RE.fullmatch(w)][:1]
+        return any(w.startswith("/") and self.holds(Path(w)) for w in what)
 
     def named_by(self, text: str, start: Path) -> bool:
         """Whether *text*, such as a command run in *start*, names the
         folder at all."""
-        text = dismiss._expand(re.sub("[\"']", "", text))
+        text = dismiss._expand(re.sub(r"[\"'\\]", "", text))
         if self._mention.search(text):
             return True
-        words = [w.lstrip(dismiss._EXEC_PREFIX_CHARS)
-                 for w in _WORD_RE.findall(text)]
+        words = {w.lstrip(dismiss._EXEC_PREFIX_CHARS)
+                 for w in _WORD_RE.findall(text)}
         # A shell may ``cd`` to a folder it names.
-        places = [start, *(start / w for w in words if
-                           dismiss._resolves_inside(self.real, start / w))]
+        places = {start, *(start / w for w in words if
+                           dismiss._resolves_inside(self.real, start / w))}
         return any(self.holds(p / w) for p in places for w in words)
 
     def has(self, unit: Path) -> bool | None:
@@ -207,7 +207,7 @@ class _Folder:
         all_of_them = [c for each in commands.values() for c in each]
         # A folder that holds the team's says nothing about whose it is.
         if ((not needed or inside(self.real, start)) and all_of_them
-                and all(self.runs(c, start) for c in all_of_them)):
+                and all(self.runs(c) for c in all_of_them)):
             return True
         if (named or (cwd and self.holds(start))
                 or any(self.named_by(c, start) for c in all_of_them)):
@@ -233,6 +233,8 @@ def _service_of(trigger: Path, lines: list[str]) -> str:
         m = _SERVICE_LINE_RE.match(line)
         if m:
             service = dismiss._unquote(m.group(1))
+        elif _ACCEPT_RE.match(line):  # a service per connection
+            service = f"{trigger.stem}@.service"
     return service
 
 
@@ -248,11 +250,13 @@ def find(team_dir: Path, files: Iterable[Path],
         if path.suffix in TRIGGERS:
             try:
                 lines = _lines(path)
+                names_it = folder.holds(path) or any(
+                    folder.named_by(line, _ROOT) for line in lines)
             except (OSError, ValueError):
                 unreadable.append(path)
                 continue
             triggers[path] = name = _service_of(path, lines)
-            if any(folder.named_by(line, _ROOT) for line in lines):
+            if names_it:
                 named |= {name, _template(name)}
     for path in files:
         if path.suffix == ".service":

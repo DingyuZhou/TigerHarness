@@ -53,7 +53,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterable
 
 from .init import discover_teams, list_personas_in_team
 from .journal.scaffold import persona_file
@@ -634,6 +634,16 @@ def _auto_memory_reminder(team_dir: Path, persona: str) -> str:
             f"which sets it).")
 
 
+def _is_alias(unit: Path, others: Iterable[str]) -> bool:
+    """Whether *unit* is a link to one of the *others* in its own folder:
+    disabling that one removes the link too."""
+    if not unit.is_symlink():
+        return False
+    target = unit.parent / os.readlink(unit)
+    return (target.name in others
+            and target.parent.resolve() == unit.parent.resolve())
+
+
 def _runs_inside(unit: str, team: str) -> ValueError:
     """Why a team that *unit* belongs to cannot be dismissed from it."""
     return ValueError(
@@ -754,10 +764,9 @@ def build_team_plan(
     known = {*rc_units, *drive_units,
              *bridge_units_of_root(teams_root, unit_dir)}
     ours = [u.path for u in found.units if u.here and u.path not in known]
-    # Disabling a unit removes its aliases, links to its file, with it.
-    own = [p for p in ours if p.parent == unit_dir and not (
-        p.is_symlink() and Path(os.path.normpath(
-            unit_dir / os.readlink(p))) in {*ours, *known})]
+    here = {p.name for p in (*ours, *known) if p.parent == unit_dir}
+    own = [p for p in ours
+           if p.parent == unit_dir and not _is_alias(p, here)]
     inside = units.unit_inside([p.name for p in own])
     if inside:
         raise _runs_inside(inside, team)
