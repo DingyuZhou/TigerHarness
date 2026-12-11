@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from tigerharness._logging import ALSO_PRINTED
 
 log = logging.getLogger("tigerharness.slack_bridge.notify")
 
@@ -237,18 +238,22 @@ class _Creds:
     )
 
 
-def _load_creds() -> _Creds | None:
-    """Returns None if either piece is missing."""
+def _load_creds(*, caller_says_why: bool = False) -> _Creds | None:
+    """Returns None if either piece is missing. A caller that prints why
+    itself passes *caller_says_why*, so that the console says it once
+    (:data:`tigerharness._logging.ALSO_PRINTED`)."""
+    said = ALSO_PRINTED if caller_says_why else None
     env_file = _read_slack_bridge_dotenv()
     token = _resolve_env("SLACK_BOT_TOKEN", env_file).strip()
     target = _resolve_target_user_id(env_file)
     if not token:
-        log.warning("notify: SLACK_BOT_TOKEN not set; skipping")
+        log.warning("notify: SLACK_BOT_TOKEN not set; skipping", extra=said)
         return None
     if not target:
         log.warning(
             "notify: no target user id (set SLACK_CEO_USER_ID or "
-            "SLACK_ALLOWED_USER_IDS); skipping"
+            "SLACK_ALLOWED_USER_IDS); skipping",
+            extra=said,
         )
         return None
     return _Creds(
@@ -490,14 +495,17 @@ class SlackNotifier:
         return self._creds.target_user_id
 
     @classmethod
-    def try_load(cls) -> "SlackNotifier | None":
-        """Build from env + ``.env``. Returns None if creds incomplete.
+    def try_load(
+        cls, *, caller_says_why: bool = False,
+    ) -> "SlackNotifier | None":
+        """Build from env + ``.env``. Returns None if creds incomplete;
+        *caller_says_why* as for :func:`_load_creds`.
 
         The parsed ``.env`` is carried on the returned notifier's
         ``_Creds`` rather than exported into ``os.environ``, so the
         process this runs in is unchanged by having sent a message.
         """
-        creds = _load_creds()
+        creds = _load_creds(caller_says_why=caller_says_why)
         if creds is None:
             return None
         return cls(creds)
@@ -737,7 +745,7 @@ def _open_send(
         n = SlackNotifier.for_log_channel()
         if n is not None:
             return n, n.target, args.thread or None
-    n = SlackNotifier.try_load()
+    n = SlackNotifier.try_load(caller_says_why=True)
     if n is None:
         print("error: slack creds not configured: notify found no bot "
               "token or member ID, or only the example ones. Put yours in "

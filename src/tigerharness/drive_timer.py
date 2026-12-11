@@ -114,6 +114,7 @@ from pathlib import Path
 from typing import Callable, Mapping
 
 from . import _version
+from ._logging import ALSO_PRINTED
 from . import remote_control as rc
 from .journal.models import Status
 from .journal.sweep import SweepResult
@@ -771,7 +772,8 @@ class Result(rc.Result):
     def fail(self, message: str) -> "Result":
         self.ok = False
         self.messages.append(message)
-        log.warning("drive-timer: %s", message)
+        # Every Result is printed by the command that asked for it.
+        log.warning("drive-timer: %s", message, extra=ALSO_PRINTED)
         return self
 
 
@@ -2166,7 +2168,8 @@ def _usage_cmd(value: str | None) -> int:
     except usage_guard.LineError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    for line in usage_guard.status_lines(usage_guard.read()):
+    reading = usage_guard.read(caller_says_why=True)  # its error is a line
+    for line in usage_guard.status_lines(reading):
         print(line)
     return 0
 
