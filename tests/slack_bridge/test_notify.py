@@ -974,6 +974,40 @@ class TestCliLog:
         assert self._went_to(slack) == dm
         assert "no log channel (SLACK_NOTIFY_CHANNEL) is set" in caplog.text
 
+    @pytest.mark.parametrize("argv", SENDS)
+    @pytest.mark.parametrize("log", [[], ["--log"]])
+    @pytest.mark.parametrize("source", ["init", "example"])
+    def test_a_fresh_env_is_not_set_up(self, slack, argv, log, source,
+                                       capsys):
+        """A team that never set Slack up still has the example values:
+        they mean "not set" (exit 2), never a token to send. Sent, Slack
+        answers invalid_auth (exit 1), which reads as a typo in a real one.
+        The files are the real ones, the channel line uncommented too."""
+        from tigerharness.init import _ENV_TEMPLATE
+
+        root = Path(__file__).resolve().parents[2]
+        text = (_ENV_TEMPLATE if source == "init" else
+                (root / "examples" / "env.example").read_text())
+        Path("configs/.env").write_text(
+            text.replace("# SLACK_NOTIFY_CHANNEL=", "SLACK_NOTIFY_CHANNEL="))
+        assert main([*argv, *log]) == 2
+        assert slack == []
+        assert "or only the example ones" in capsys.readouterr().err
+
+    def test_an_example_channel_is_no_log_channel(self, slack):
+        self._env(self.TOKEN, self.USER, "SLACK_NOTIFY_CHANNEL=C0123ABCDEF")
+        assert main(["text", "hi", "--log"]) == 0
+        assert self._went_to(slack) == "U0OP"
+
+    def test_an_example_id_left_in_front_is_skipped(self, slack):
+        self._env(self.TOKEN, "SLACK_ALLOWED_USER_IDS=U0123ABCDEF, U0OP")
+        assert main(["text", "hi"]) == 0
+        assert self._went_to(slack) == "U0OP"
+
+    def test_an_exported_example_value_is_not_set(self, monkeypatch):
+        monkeypatch.setenv("SLACK_BOT_TOKEN", " xoxb-your-bot-token ")
+        assert _resolve_env("SLACK_BOT_TOKEN", {"SLACK_BOT_TOKEN": "x"}) == ""
+
     def test_needs_no_user_id(self, slack):
         self._env(self.TOKEN, self.CHANNEL)
         assert main(["text", "hi", "--log"]) == 0

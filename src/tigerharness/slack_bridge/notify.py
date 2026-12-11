@@ -101,10 +101,21 @@ def _read_slack_bridge_dotenv(base: Path | None = None) -> dict[str, str]:
     return {}
 
 
+#: The example values a fresh ``configs/.env`` holds: ``init``'s template
+#: and ``examples/env.example``, now and before. A team that never set
+#: Slack up still has them, and they mean "not set": sent as a token, Slack
+#: answers ``invalid_auth`` (exit 1), which reads as a typo in a real one.
+_EXAMPLE_VALUES = frozenset({
+    "xoxb-your-bot-token", "xoxb-REPLACE-ME",
+    "U0123ABCDEF", "U0123ABC", "C0123ABCDEF", "C0123ABC",
+})
+
+
 def _resolve_env(name: str, env_file: Mapping[str, str] | None = None) -> str:
     """One name, resolved ``os.environ`` first and the parsed ``.env``
     second. The single statement of precedence for every name in this
-    module.
+    module. A value still at its example (:data:`_EXAMPLE_VALUES`) is
+    the empty string: not set.
 
     "First" means **present**, not non-empty, which is a faithful port of
     the old loader's ``if key not in os.environ`` guard: a variable
@@ -113,8 +124,10 @@ def _resolve_env(name: str, env_file: Mapping[str, str] | None = None) -> str:
     rather than silently falling through to the file.
     """
     if name in os.environ:
-        return os.environ[name]
-    return (env_file or {}).get(name, "")
+        value = os.environ[name]
+    else:
+        value = (env_file or {}).get(name, "")
+    return "" if value.strip() in _EXAMPLE_VALUES else value
 
 
 def _resolve_target_user_id(env_file: Mapping[str, str] | None = None) -> str | None:
@@ -154,7 +167,7 @@ def _resolve_target_user_id(env_file: Mapping[str, str] | None = None) -> str | 
         return from_yaml
     for env_name in ("SLACK_ALLOWED_USER_IDS", "ALLOWED_SLACK_USER_IDS"):
         for entry in re.split(r"[,\s]+", _resolve_env(env_name, env_file)):
-            if entry:
+            if entry and entry not in _EXAMPLE_VALUES:
                 return entry
     return None
 
@@ -266,11 +279,14 @@ def _ssl_context(env_file: Mapping[str, str] | None = None) -> ssl.SSLContext:
     A configured rung that does not work falls through to the next one
     rather than raising -- one typo in an ``.env`` must not take down every
     notification on the subsystem whose failure cannot notify anyone. That
-    is only safe because the fall-through is logged at WARNING and because
-    reaching the last rung is itself logged; a degrade here is attributed,
-    not silent. ``certifi`` merely being absent logs at DEBUG, since it is
-    not an actionable misconfiguration and rung 1 may still be serving the
-    host correctly.
+    is only safe because the fall-through is logged at WARNING, and so is
+    reaching the last rung after one; a degrade here is attributed, not
+    silent. With nothing configured (no ``SSL_CERT_FILE``, no ``certifi``,
+    which the 0.7 install has not got) the interpreter default is the
+    normal path and logs at DEBUG: a WARNING on every post from a
+    working host is how people learn to ignore the log. On a host whose
+    default trusts nothing, the post fails, and
+    :func:`_record_transport_result` names the remedy there.
     """
     candidates: list[tuple[str, str]] = []
     cert_file = _resolve_env("SSL_CERT_FILE", env_file).strip()
@@ -294,7 +310,8 @@ def _ssl_context(env_file: Mapping[str, str] | None = None) -> ssl.SSLContext:
                 "notify: TLS trust store %s=%s is unusable (%r); "
                 "falling through to the next rung", rung, path, exc,
             )
-    log.warning(
+    log.log(
+        logging.WARNING if candidates else logging.DEBUG,
         "notify: falling back to the interpreter's default TLS trust store; "
         "set SSL_CERT_FILE or install certifi if verification fails"
     )
@@ -318,6 +335,14 @@ def _record_transport_result(
         record_transport(True)
         return
     log.warning("notify: slack transport failed (%s): %r", site, exc)
+    # urlopen wraps a failed handshake in URLError(reason=...).
+    if isinstance(exc, ssl.SSLCertVerificationError) or isinstance(
+            getattr(exc, "reason", None), ssl.SSLCertVerificationError):
+        log.warning(
+            "notify: this computer's TLS trust store does not know Slack's "
+            "certificate: set SSL_CERT_FILE in configs/.env to a CA bundle "
+            "(such as /etc/ssl/certs/ca-certificates.crt), or install certifi"
+        )
     record_transport(False, error=f"{site}: {exc!r}")
 
 
@@ -714,7 +739,11 @@ def _open_send(
             return n, n.target, args.thread or None
     n = SlackNotifier.try_load()
     if n is None:
-        print("error: slack creds not configured", file=sys.stderr)
+        print("error: slack creds not configured: notify found no bot "
+              "token or member ID, or only the example ones. Put yours in "
+              "configs/.env as SLACK_BOT_TOKEN and SLACK_ALLOWED_USER_IDS, "
+              "and run notify from the team's folder (the same name set in "
+              "your shell wins over the file).", file=sys.stderr)
         return None, None, None
     if args.log:
         log.info("notify --log: no log channel (SLACK_NOTIFY_CHANNEL) is "

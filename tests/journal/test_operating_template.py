@@ -428,6 +428,8 @@ def command_errors(command: str, monkeypatch) -> list[str]:
         tokens.append(token)
     if tokens[1:2] in (["--help"], ["-h"], ["help"], ["..."], ["\u2026"]):
         return []  # the help, or `tigerharness ...`: any command
+    if tokens[1:] in (["--version"], ["-V"]):
+        return []  # the top-level dispatch answers these, no parser
     found = _parser_for(tokens[1:], monkeypatch)
     if found is None:
         return [f"unknown command: {tokens[1]}"]

@@ -1341,6 +1341,12 @@ def _scaffold_repos_yaml(team_dir: Path) -> Path | None:
     if project is not None:
         rel = os.path.relpath(project, team_dir.resolve())
         project_line = f"project: {rel}"
+        print(
+            f"note: configs/repos.yaml names {rel} as the team's project: "
+            f"a TigerHarness checkout found nearby. Change its 'project:' "
+            f"line if the team works on something else.",
+            file=sys.stderr,
+        )
     else:
         project_line = (
             "# project: ../my-project"
@@ -3749,9 +3755,15 @@ def main(argv: list[str] | None = None) -> int:
     # team's charter is already there and presumably edited.
     charter_path = team_dir / "charter" / "README.md"
     if charter_path in created:
+        # Name only what is left: --goal (or the goal prompt) fills the
+        # Mission, and a step that names a TODO the file no longer has
+        # sends a new user looking for it.
+        left = "the project the team owns, what it does not own, and its write zone"
+        if "> TODO:" in charter_path.read_text(encoding="utf-8"):
+            left = "the Mission, " + left
         steps.append(
             f"Customize {_format_path(charter_path, search_root)} -- "
-            f"fill in the Mission and 'Primary project this team owns' TODOs"
+            f"fill in its TODOs: {left}"
         )
     env_path = team_dir / "configs" / ".env"
     if env_path in created:

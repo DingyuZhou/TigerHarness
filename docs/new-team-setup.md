@@ -192,7 +192,8 @@ Notify reads the first of `$TIGERHARNESS_SLACK_ENV`, `./.env` and
 
 **Check:** `uv run tigerharness notify text "setup check"; echo "exit=$?"`.
 The DM arrives and `exit=0`. `exit=2`: no token or user id found (usually
-another `.env`, or none). `exit=1`: Slack refused, and the log line says
+another `.env`, or none, or one that still has the template's example
+values). `exit=1`: Slack refused, and the log line says
 why. A channel needs the bot invited first. A bad `SSL_CERT_FILE` only
 logs a warning and falls back, so read the log too
 ([notify.md](notify.md)).

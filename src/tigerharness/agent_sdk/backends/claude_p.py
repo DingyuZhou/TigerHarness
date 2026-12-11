@@ -183,8 +183,7 @@ class ClaudePBackend:
         if shutil.which(self.cli) is None and not os.path.isfile(self.cli):
             raise CLIError(
                 f"`{self.cli}` not found on PATH. Install Claude Code "
-                "(https://docs.claude.com/en/docs/claude-code/quickstart) "
-                "or pass `cli=` to ClaudePBackend()."
+                "(https://docs.claude.com/en/docs/claude-code/quickstart)."
             )
 
         argv: list[str] = [

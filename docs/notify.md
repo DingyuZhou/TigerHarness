@@ -101,6 +101,17 @@ the file.
 then the interpreter default. A bundle that is missing or unreadable logs
 a WARNING and falls through to the next rung, so a send can succeed on a
 trust store you did not intend. Read the log, not only the exit code.
+With neither set (the usual 0.7 install has no `certifi`), the interpreter
+default is the normal path and says nothing. On a computer whose own
+store does not know Slack's certificate, the send fails, and the log line
+says to set `SSL_CERT_FILE`.
+
+**Example values** are not set. `init`'s template and
+`examples/env.example` hold example values (`xoxb-your-bot-token`,
+`U0123ABCDEF` and the like). Until you replace them, notify treats them as
+missing (exit 2), so a team that never set Slack up sends nothing. A
+`--channel` send needs the member ID too: with the example ID (or none)
+left, it exits 2 as well. A `--log` send to a set log channel does not.
 
 Notify uses only the standard library (`urllib`). It needs no extra;
 pyyaml is used only to read the deprecated lane file above.

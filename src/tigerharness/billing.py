@@ -334,7 +334,8 @@ def auth_status_sources(
     if not isinstance(data, dict):
         return [], [f"{label} (not a JSON object; exit {proc.returncode})"]
     if data.get("loggedIn") is not True:
-        return [], [f"{label} (not logged in; exit {proc.returncode})"]
+        return [], [f"{label} (not logged in; exit {proc.returncode}): "
+                    "sign in with `claude auth login`"]
     method, provider = data.get("authMethod"), data.get("apiProvider")
     accepted = {SUBSCRIPTION_AUTH["authMethod"]}
     if setup_token:
