@@ -456,7 +456,7 @@ _RETIRED_SKILLS: dict[str, set[str]] = {
 # _PRIOR_SKILL_HASHES (so existing teams auto-refresh) and (ii) update the
 # entry here to the new hash.
 _CURRENT_SKILL_HASHES: dict[str, str] = {
-    "drive-journal": "6f344e8ebc9a09c2b8dea974c73a133a6b785c5e95b0b092563125bbf093ac23",
+    "drive-journal": "b9e35f40a15bc8259b093a04f318a68dd9a130b87011b9b1170cdcc0c547b8fe",
     "journal-new": "27fe1226178a31fdc391fa10d83b6bfe984da102df80ab81dfff3ff477f4bd27",
     "slack-notify": "26e887d79c18f5c5a2dfc2bdae752e2435372a2656d080886a895b48dcb084f8",
     "tigerharness-basics": "b0a67c6af439cfb2e2ddd84f6e498fbb8d021a14e337de4a7c9f8739118f60d9",

@@ -816,13 +816,50 @@ def test_every_check_looks_and_no_drive_does(
 def test_it_says_what_waits_for_the_task(team: Path, paths: JournalPaths,
                                          dm: Slack) -> None:
     _capped(paths, TASK, tries=1)
-    _task(paths, "t2", after=[TASK])
+    waiting = _task(paths, "t2", after=[TASK])
+    waiting.title = "Tell <!channel>"
+    paths.status_json("t2").write_text(waiting.to_json())
     _task(paths, "t3", after=["t2"])
     _task(paths, "t4", after=["t2", TASK], state=State.PAUSED)
     _check(team)
     assert dm.texts[0].splitlines()[1] == (
         "It is not done after 1 try, so no drive works on it any more. "
-        "Waiting for it: Task t2, Task t4")
+        "Waiting for it: Tell &lt;!channel&gt;, Task t4")
+
+
+def test_each_message_is_recorded_before_the_next(
+    team: Path, paths: JournalPaths, dm: Slack,
+) -> None:
+    """The report ends after ten seconds, whatever Slack still has to
+    answer, and what went out by then is not said again."""
+    _capped(paths, "t1")
+    _capped(paths, "t2")
+    record = paths.root / ".drive-feed" / ".out-of-tries.json"
+    post, before = dm.post_text, []
+
+    def seen(text: str, **kw: object) -> str | None:
+        before.append(json.loads(record.read_text()) if record.exists() else {})
+        return post(text, **kw)
+
+    dm.post_text = seen
+    _check(team)
+    assert before == [{}, {"t1": 5}]
+
+
+def test_a_record_that_cannot_be_kept_silences_no_task(
+    team: Path, paths: JournalPaths, dm: Slack,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    _capped(paths, "t1")
+    _capped(paths, "t2")
+
+    def full(path: Path, data: dict) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(df, "_write", full)
+    _check(team)
+    assert len(dm.posts) == 2
+    assert "cannot save that t2 is out of tries: disk full" in caplog.text
 
 
 def test_only_a_task_out_of_tries_is_told(team: Path, paths: JournalPaths,
@@ -920,26 +957,20 @@ def test_trouble_there_leaves_the_feed_alone(
 
     _capped(paths, TASK)
     _task(paths, "t2")
-    write = df._write
-
-    def no_tries(path: Path, data: dict) -> None:
-        if path.name == ".out-of-tries.json":
-            raise OSError("disk full")
-        write(path, data)
-
-    monkeypatch.setattr(df, "_write", no_tries)
-    _check(team)
-    assert "tasks out of tries: OSError('disk full')" in caplog.text
-    assert (paths.root / ".drive-feed" / ".board.json").exists()
-    monkeypatch.setattr(df, "_write", write)
 
     def broken(*args: object) -> None:
         raise OSError("boom")
 
+    with monkeypatch.context() as m:
+        m.setattr(df, "_dm_notifier", broken)
+        _check(team)
+    assert "tasks out of tries: OSError('boom')" in caplog.text
+    assert (paths.root / ".drive-feed" / ".board.json").exists()
+    caplog.clear()
     monkeypatch.setattr(usage_guard, "tell", broken)
     _check(team)
     _check(team)
-    assert len(dm.posts) == 2 and "boom" in caplog.text
+    assert len(dm.posts) == 1 and "boom" in caplog.text
 
 
 # ---------------------------------------------------------------- the drive timer

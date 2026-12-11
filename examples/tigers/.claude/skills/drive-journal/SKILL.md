@@ -154,7 +154,8 @@ Release with the same `--driver` you claimed with:
   --next-action "<where to pick up>"`. The task becomes idle and the next
   drive resumes it; one the Operator asked to stop becomes `paused`. If
   the release says the task is out of tries, leave it at that: one more
-  try is a person's to give.
+  try is a person's to give. The drive timer tells the Operator; on a team
+  without one, you do (step 6).
 - done: `tigerharness journal release <id> --driver <p> --state done
   --output <note.md>`. The note is the task persona's record of the work,
   so the gate refuses `done` without it. Write it from `progress.md`,

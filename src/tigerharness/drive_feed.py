@@ -549,9 +549,14 @@ def _tell_out_of_tries(paths: "JournalPaths", team: str) -> None:
             text += f" Waiting for it: {_safe(waits, ENTRY_MAX)}"
         text += (f"\nTo give it one more try: `tigerharness journal release "
                  f"{task.id}`")
-        if _post(slack, text) is not None:
-            told[task.id] = task.sessions
+        if _post(slack, text) is None:
+            continue
+        told[task.id] = task.sessions
+        try:  # at once: the report may be cut off before the next post ends
             _write(path, told)
+        except OSError as exc:  # it is told again, but so are the others
+            log.warning("drive feed: cannot save that %s is out of tries: %s",
+                        task.id, exc)
 
 
 def _drive_runs(team_dir: Path) -> bool:
