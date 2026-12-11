@@ -250,6 +250,8 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "cca9e089f6f7609654a4bc63cba75763b8ee49c03021c7edfd84f96ddb834795",
     },
     "tigerharness-basics": {
+        # 2026-12-10 (2c10354): before `tigerharness units`
+        "b0a67c6af439cfb2e2ddd84f6e498fbb8d021a14e337de4a7c9f8739118f60d9",
         # 2026-12-10 (a8604eb): before the docs audit corrected its wording.
         "72682a887fc688450ebd089111b146746e1fe5046cfa53fd37bf04d46d109c33",
         # 2026-12-10 (a4da655): before the usage line (`drive-timer usage`)
@@ -459,7 +461,7 @@ _CURRENT_SKILL_HASHES: dict[str, str] = {
     "drive-journal": "b9e35f40a15bc8259b093a04f318a68dd9a130b87011b9b1170cdcc0c547b8fe",
     "journal-new": "27fe1226178a31fdc391fa10d83b6bfe984da102df80ab81dfff3ff477f4bd27",
     "slack-notify": "26e887d79c18f5c5a2dfc2bdae752e2435372a2656d080886a895b48dcb084f8",
-    "tigerharness-basics": "b0a67c6af439cfb2e2ddd84f6e498fbb8d021a14e337de4a7c9f8739118f60d9",
+    "tigerharness-basics": "bde90a7d2d3d4c4b5254681d419dc491793b1b7eb0ada1f9e991307236418ded",
 }
 
 

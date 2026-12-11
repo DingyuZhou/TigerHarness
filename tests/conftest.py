@@ -245,6 +245,7 @@ NOT_ENV_VAR_LITERALS = {
     "PROMPT_FILE": "argparse metavar of the prompt argument (ask.py)",
     "TASK_ID": "argparse metavar of journal new --after (journal/cli.py)",
     "AFTER_ID": "argparse metavar of journal after's ids (journal/cli.py)",
+    "USER_UNIT": "field of a systemd journal entry (units.py)",
 }
 
 #: Scrubbed names that do **not** appear in the package source, kept on
@@ -315,10 +316,13 @@ def sandbox_systemd_user(
     check finds nothing missing here; its tests call the real one. The
     same goes for ``systemctl`` on the unit's PATH (the dispatcher runs
     it): found here, and its tests call the real check.
+
+    ``tigerharness.units`` also reads the user's systemd journal, which is
+    empty here, and this process's control groups, which name no unit.
     """
     import subprocess
 
-    from tigerharness import drive_timer, remote_control
+    from tigerharness import drive_timer, remote_control, units
 
     calls: list[list[str]] = []
     sandbox = tmp_path_factory.mktemp("systemd-user")
@@ -349,6 +353,10 @@ def sandbox_systemd_user(
     monkeypatch.setattr(drive_timer, "_guard_programs_missing",
                         lambda team_dir, path_env: [])
     monkeypatch.setattr(drive_timer, "_systemctl_on", lambda path_env: True)
+    monkeypatch.setattr(
+        units, "_journalctl",
+        lambda args: subprocess.CompletedProcess(args, 0, "", ""))
+    monkeypatch.setattr(units, "_own_cgroup", lambda: "")
     return calls
 
 

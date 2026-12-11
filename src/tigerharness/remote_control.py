@@ -301,7 +301,7 @@ WantedBy=default.target
 def _unit_lines(unit_path: Path) -> list[str]:
     try:
         return unit_path.read_text(encoding="utf-8").splitlines()
-    except OSError:
+    except (OSError, ValueError):  # ValueError: not text
         return []
 
 

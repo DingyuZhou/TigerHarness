@@ -103,6 +103,38 @@ take the new render. When the re-render fails (a check refused), the
 refresh exits 1.
 `tigerharness dismiss` removes them with the team.
 
+### Every timer of a team
+
+```bash
+tigerharness units [--team-dir <team-root>] [--json]
+```
+
+A team may make timers of its own beside the drive timer, and one that
+nobody remembers runs on like a ghost. `tigerharness units` lists every
+systemd user unit that works in the team's folder, whoever made it: what
+starts it, when it runs next, how its last run ended, and how often it
+failed in the last seven days. It reads the unit files in
+`~/.config/systemd/user` and those of every unit systemd has loaded from
+elsewhere (a timer made with `systemd-run --user`, say), and changes nothing.
+It exits 1, with a warning, when something could not be looked up, so a list
+that is not whole never looks whole. `--json` is for a script.
+
+A unit is the team's by what its file says, never by its name. One of these
+must hold:
+
+- its `WorkingDirectory=` is inside the team's folder;
+- it sets none, one it can do without (`-/x`) or one that holds the team's
+  folder (your home folder, say), and each of its commands runs a program in
+  the team's folder, or a shell or Python script there
+  (`python3 <team-root>/x.py`, but not `sh -c '...'`);
+- the unit file itself is kept in the team's folder.
+
+Any other unit that names the team's folder, a backup of your home folder for
+one, is listed as maybe another's. `tigerharness dismiss` goes by the same
+rule: it takes the team's units in `~/.config/systemd/user` along (it lists
+them before it asks), and only names the doubtful ones and those kept
+elsewhere.
+
 To pause drives without removing anything:
 `systemctl --user stop claude-drive-<team>.timer`. That stops the watcher
 too, and `start` resumes both: the timer is the one switch. Drives already

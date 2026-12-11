@@ -21,6 +21,8 @@ Run `tigerharness --help` for the list:
   under `journal/`.
 - `tigerharness drive-timer` (alias: `dt`) — a systemd user timer and
   watcher that work the journal unattended through `claude -p`.
+- `tigerharness units` — every timer and service that works in the team's
+  folder: when each runs next, how its last run ended. Read-only.
 - `tigerharness remote-control` (alias: `rc`) — the team's always-on
   Remote Control server, so the Claude apps can open sessions here.
 - `tigerharness ask` — send one prompt to another vendor's CLI (an
@@ -97,7 +99,8 @@ byte-identical to a version tigerharness shipped:
 
 Walks you through picking a team or persona, shows the removal plan, and
 asks before deleting anything. A persona goes with its agent file and
-notebook. `--dry-run` prints the plan and deletes nothing; try it first.
+notebook; a team with every systemd user unit that works in its folder, its
+own timers included. `--dry-run` prints the plan and deletes nothing; try it first.
 `--dir` is the teams root.
 
 ## `tigerharness journal` (alias: `j`)
