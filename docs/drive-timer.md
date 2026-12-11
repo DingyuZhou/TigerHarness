@@ -735,9 +735,9 @@ ignored anyway.
 ## Coming from autodrive
 
 The drive timer replaces `tigerharness autodrive` and its
-`TIGERHARNESS_AUTODRIVE_*` settings. Stop the daemon with 0.6.x
-(`tigerharness autodrive stop`) and drain `journal/deferred/` *before*
-upgrading, since 0.7 has neither command; then install the timer. The
+`TIGERHARNESS_AUTODRIVE_*` settings. Switch its auto-start off and stop
+the daemon with 0.6.x (`tigerharness autodrive stop`) *before* upgrading,
+since 0.7 has no such command; install the timer after. The
 full order, with the checks that prove the timer works, is in
 [migrating-to-0.7.md](migrating-to-0.7.md) (steps 1 and 8).
 

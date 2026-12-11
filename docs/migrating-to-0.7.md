@@ -79,13 +79,17 @@ driving when you upgrade.
    `TIGERHARNESS_AUTODRIVE_AUTOSTART` `0` in `configs/.env`, and unset it
    in your shell if it is set there. Then run
    `tigerharness autodrive stop` from the team folder. This also ends a
-   drive that is running, in the middle of its work; its task keeps its
-   log, and a later drive resumes it.
+   drive that is running, in the middle of its work. Its task keeps its
+   log, and a drive on 0.7 resumes it, unless it is a workflow task
+   (number 5 below).
 2. Check `tigerharness journal list`: release each `in_progress` task with
    `tigerharness journal release <id>` so none is attached.
 3. Leave the requests in `journal/deferred/` where they are. 0.7 never
-   reads that inbox, but the refresh in step 5 tells you how many are
-   there: queue each as a task with `journal new`, then delete it.
+   reads that inbox, but the refresh in
+   [step 5](#5-refresh-each-team-and-read-its-notes) tells you how many
+   are there. Make each a task, `journal new --title "<its title>" --prd
+   journal/deferred/<id>/payload.md` (the title is in `deferred.json`
+   beside it), then delete its folder.
    (0.6.x's `journal materialize` makes most of them workflow tasks,
    which 0.7 does not run.)
 4. Recurring schedules go too: list them with
@@ -180,7 +184,9 @@ After the upgrade the same commands are `tigerharness memory export`.
   everywhere: `name`, `prompt_file` and `default_persona` in
   `configs/personas.yaml`, and its folders in `personas/` and `memories/`.
   A task already queued for it keeps the old name and would run without
-  that persona's instructions: queue it again after the upgrade.
+  that persona's instructions: after the upgrade, and before you install
+  the drive timer, queue it again under the new name and close the old
+  one with `journal abort <id>`.
 - It leaves out the team's event log, `memories/team/events.md`. Copy that
   file elsewhere if you want to keep it.
 - It warns when a `MEMORY.md` passes 200 lines or 25 KB; only that much
@@ -543,7 +549,7 @@ Do steps 1 to 4 before the upgrade: 0.7 has no `autodrive stop`, and a bridge or
 
 With 0.6 still installed:
 
-1. Stop autodrive for good: set `TIGERHARNESS_AUTODRIVE_AUTOSTART=0` in `configs/.env` (queueing a task would start it again), then run `tigerharness autodrive stop`. Release each task still `in_progress` (`tigerharness journal release <id>`). Leave what is in `journal/deferred/`: you queue it again in step 5.
+1. Stop autodrive for good: set `TIGERHARNESS_AUTODRIVE_AUTOSTART=0` in `configs/.env` (queueing a task would start it again), then run `tigerharness autodrive stop` (it also cuts off a drive that is running). Release each task still `in_progress` (`tigerharness journal release <id>`). Leave what is in `journal/deferred/`: you queue it again in step 5.
 2. Stop and remove the Slack bridge's systemd unit. Move the allowed Slack user id from `configs/slack-bridge.yaml` to `SLACK_ALLOWED_USER_IDS` in `configs/.env`.
 3. Stop and remove whatever runs tiger-memory: the doctor's timer and service, and the SessionStart sweep hook in `.claude/settings.json`.
 4. Copy the memories into notebooks: `uvx --from 'tigerharness[all]==0.7.0' tigerharness memory export`. It skips a persona whose name is not one word: rename it first, in `configs/personas.yaml` and its folders in `personas/` and `memories/`.
