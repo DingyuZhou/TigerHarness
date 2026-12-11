@@ -111,9 +111,10 @@ A unit is the team's by what its file says, never by its name. One of these
 must hold:
 
 - its `WorkingDirectory=` is inside the team's folder;
-- it sets none, or one that holds the team's folder (your home folder, say),
-  and each of its commands runs a program in the team's folder, or a shell or
-  Python script there (`python3 <team-root>/x.py`, but not `sh -c '...'`);
+- it sets none, one it can do without (`-/x`) or one that holds the team's
+  folder (your home folder, say), and each of its commands runs a program in
+  the team's folder, or a shell or Python script there
+  (`python3 <team-root>/x.py`, but not `sh -c '...'`);
 - the unit file itself is kept in the team's folder.
 
 Any other unit that names the team's folder, a backup of your home folder for

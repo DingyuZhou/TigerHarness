@@ -113,7 +113,7 @@ def test_a_unit_works_where_its_file_says(team: Path, unit_dir: Path,
         # Elsewhere, what it runs must be the team's.
         "exec": ["ExecStart={team}/run.sh"],
         "exec-home": ["ExecStart=%h/teams/Shohoku/run.sh 100%%"],
-        "exec-prefix": ["ExecStart=-|{team}/run.sh"],
+        "exec-prefix": ["ExecStart=-:{team}/run.sh"],
         "exec-space": ["ExecStart='{team}/a file' x"],
         "exec-link": ["ExecStart={team}/.venv/python -m x"],
         "exec-for-others": ["ExecStart={team}/run.sh {home}/other"],
@@ -125,6 +125,8 @@ def test_a_unit_works_where_its_file_says(team: Path, unit_dir: Path,
         "holder-wd": ["WorkingDirectory={home}/teams",
                       "ExecStart=/bin/sh Shohoku/run.sh"],
         "tilde-wd": ["WorkingDirectory=~", "ExecStart={team}/run.sh"],
+        "maybe-wd": ["WorkingDirectory=-{team}", "ExecStart={team}/run.sh"],
+        "maybe-wd-far": ["WorkingDirectory=-/mnt", "ExecStart={team}/x"],
         "long": ["ExecStart={team}/x \\", "# between", "  --dir /a \\",
                  "  --more", "Nice=10"],
     }
@@ -133,6 +135,8 @@ def test_a_unit_works_where_its_file_says(team: Path, unit_dir: Path,
     named = {
         "other-wd": ["WorkingDirectory={home}/other",
                      "ExecStart={team}/run.sh"],
+        # It runs on elsewhere when its folder is gone.
+        "maybe-wd-x": ["WorkingDirectory=-{team}", "ExecStart=/bin/x"],
         "odd-wd": ["WorkingDirectory=%t/x", "ExecStart={team}/run.sh"],
         "link-wd": ["WorkingDirectory={team}/elsewhere", "ExecStart=/bin/x"],
         "word": ["ExecStart=/bin/x {team}/run.sh"],
@@ -154,6 +158,7 @@ def test_a_unit_works_where_its_file_says(team: Path, unit_dir: Path,
         "theirs-first": ["ExecStart={home}/other/x", "ExecStart={team}/x"],
         "theirs-stop": ["ExecStart={team}/x", "ExecStop={home}/other/x"],
         "theirs-as": ["ExecStart=@/bin/sh {team}/x -c {home}/other/x"],
+        "theirs-shell": ["ExecStart=|{team}/x; {home}/other/x"],
         # A shell's script may do anything, whatever it starts with.
         "sh-c": ["ExecStart=/bin/sh -c {team}/x"],
         "sh-lc": ["ExecStart=/bin/bash -lc '{team}/a && {home}/other/b'"],
@@ -163,6 +168,9 @@ def test_a_unit_works_where_its_file_says(team: Path, unit_dir: Path,
                       "{home}/Documents > {team}/bk/d.tgz'"],
         "sh-cd": ["ExecStart=/bin/sh -c 'cd {team};run >/dev/null'"],
         "sh-cd-rel": ["ExecStart=/bin/sh -c 'cd teams/Shohoku && ./x'"],
+        "sh-cd-root": ["ExecStart=/bin/sh -c 'cd ~/teams && ./Shohoku/x'"],
+        "sh-cd-name": ["ExecStart=/bin/sh -c 'cd {home}/teams; x Shohoku'"],
+        "sh-quote": ["ExecStart=/bin/sh -c 'cd \"$HOME\"/teams/Shohoku; x'"],
         "sh-tilde": ["ExecStart=/bin/sh -c '~/other/x ~/teams/Shohoku'"],
         "sh-var": ["ExecStart=/bin/sh -c '$$HOME/teams/Shohoku/y'"],
         "sh-none": ["ExecStart=/bin/sh", "Environment=X={team}"],
@@ -179,6 +187,7 @@ def test_a_unit_works_where_its_file_says(team: Path, unit_dir: Path,
         "pre-only": ["ExecStartPre=-{team}/x", "ExecStart=/mnt/y"],
         "env-only": ["Environment=\"X=a:$HOME/teams/Shohoku/b\"",
                      "ExecStart=/bin/x"],
+        "env-link": ["EnvironmentFile=%h/link/.env", "ExecStart=/bin/x"],
         "env-file": ["EnvironmentFile=-{team}/.env", "ExecStart=/bin/x"],
     }
     neither = {
@@ -188,6 +197,8 @@ def test_a_unit_works_where_its_file_says(team: Path, unit_dir: Path,
         "odd": ["WorkingDirectory=%t", "ExecStart=/bin/x teams/Shohoku/x"],
         "moved": ["WorkingDirectory={team}", "WorkingDirectory=/elsewhere"],
         "commented": ["#WorkingDirectory={team}", "ExecStart=/bin/x"],
+        "parent": ["ExecStart=/bin/sh -c 'cd {home}/teams && ./Sai/x'",
+                   "SyslogIdentifier=Shohoku"],
         "told": ["Description=not in {team}", "ExecStart=/bin/x"],
         "reset": ["ExecStart={team}/old", "ExecStart=", "ExecStart=/bin/x"],
         "not-long": ["Description=x \\\\", "ExecStart=/bin/x"],
@@ -210,6 +221,27 @@ def test_a_unit_works_where_its_file_says(team: Path, unit_dir: Path,
         **{f"{n}.service": False for n in named}}
 
 
+def test_a_team_outside_the_home_folder(tmp_path: Path, home: Path,
+                                        unit_dir: Path) -> None:
+    team = tmp_path / "srv" / "Crew"
+    team.mkdir(parents=True)
+    _unit(unit_dir, "a.service", f"ExecStart={team}/x")
+    _unit(unit_dir, "b.service", "WorkingDirectory=/x", "WorkingDirectory=",
+          f"ExecStart={team}/x")
+    _unit(unit_dir, "c.service", f"ExecStart=/bin/x {team}")
+    assert _found(team, unit_dir) == {
+        "a.service": True, "b.service": True, "c.service": False}
+
+
+def test_a_word_is_not_the_folder(home: Path, unit_dir: Path) -> None:
+    team = home / "Crew"
+    team.mkdir()
+    _unit(unit_dir, "a.service", "SyslogIdentifier=Crew", "ExecStart=/bin/x")
+    _unit(unit_dir, "a.timer", "Unit=a.service", "[X-Crew]", "X-By=Crew")
+    _unit(unit_dir, "b.service", "ExecStart=/bin/x Crew")
+    assert _found(team, unit_dir) == {"b.service": False}
+
+
 def test_a_team_reached_through_a_link(team: Path, unit_dir: Path,
                                        tmp_path: Path) -> None:
     link = tmp_path / "link to it"
@@ -230,17 +262,40 @@ def test_systemds_word_for_what_a_file_does_not_spell_out(
     monkeypatch.chdir(team)  # "~" and "" are not a folder in here
     (home / "link").symlink_to(team)
     jobs = {n: _unit(unit_dir, f"{n}@.service", "WorkingDirectory=%h/%i")
-            for n in ("job", "linked", "run", "other")}
+            for n in ("job", "linked", "run", "env", "other")}
     systemd = units.Systemd(Systemd(loaded=(
         (jobs["job"], "/x"), (jobs["job"], f"!{team}"),
         (jobs["linked"], f"{home}/link"),
         (jobs["run"], "", f"{{ path={team}/a ; argv[]={team}/a ; }}",
          "{ path=/bin/x ; argv[]=/bin/x a\nb ; }"),
+        (jobs["env"], f"/x\nEnvironmentFiles={team}/.env"),
         (jobs["other"], "/x", "{ path=/bin/x ; }"), (jobs["other"], "~"))))
     found = units.look(team, unit_dir, systemd)
     assert {u.path.name: u.here for u in found.units} == {
         "job@.service": False, "linked@.service": False,
-        "run@.service": False}
+        "run@.service": False, "env@.service": False}
+    [asked] = [c for c in systemd.runner.calls if c[0] == "show"]
+    assert "--property=EnvironmentFiles" in asked
+    # What a drop-in adds to a unit kept elsewhere.
+    ssh = _unit(unit_dir.parent / "etc", "ssh.service", "ExecStart=/x")
+    found = units.look(team, unit_dir, units.Systemd(Systemd(loaded=(
+        (ssh, f"/x\nExecStartPost={{ path={team}/hook ; }}"),))))
+    assert [(u.path, u.here) for u in found.units] == [(ssh, False)]
+
+
+def test_what_watches_the_folder_names_it(team: Path, unit_dir: Path) -> None:
+    for name in ("ping", "job@", "own@1", "other"):
+        _unit(unit_dir, f"{name}.service", "ExecStart=/bin/x")
+    _unit(unit_dir, "ping.path", f"PathModified={team}/journal")
+    _unit(unit_dir, "job.socket", f"ListenStream={team}/x.sock",
+          "Service=job@1.service")
+    _unit(unit_dir, "own.path", f"PathExists={team}/x", "Unit=own@1.service")
+    _unit(unit_dir, "other.timer", f"Description=not of {team}")
+    _unit(unit_dir, "gone.path", f"PathModified={team}/journal")
+    assert _found(team, unit_dir) == {
+        "ping.service": False, "ping.path": False,
+        "job@.service": False, "job.socket": False,
+        "own@1.service": False, "own.path": False}
 
 
 def test_a_backslash_goes_on_only_at_the_end(unit_dir: Path) -> None:
@@ -293,6 +348,9 @@ def test_odd_files_stop_nothing(team: Path, unit_dir: Path,
         (unit_dir / f"tigermemory-doctor.{kind}").write_bytes(b"\xff\xfe")
     for name in ("slack-bridge-x", "claude-rc-x", "claude-drive-x"):
         (unit_dir / f"{name}.service").write_bytes(b"\xff\xfe")
+    (tmp_path / "odd.env").write_bytes(b"\xff\xfe")
+    _unit(unit_dir, "slack-bridge-y.service",
+          f"EnvironmentFile={tmp_path}/odd.env")
     loop = tmp_path / "loop"
     loop.symlink_to(loop)
     _unit(unit_dir, "a.service", f"WorkingDirectory={loop}/x")
@@ -610,7 +668,7 @@ def test_dismiss_takes_the_units_the_team_made(team: Path,
     assert "stop & disable weekly.service (made by the team)" in text
     assert "remove its drop-ins (more.conf, weekly.conf) in " in text
     [theirs] = [r for r in plan.manual_reminders if "theirs" in r]
-    assert "leaves them: theirs.service, theirs.timer. Switch off" in theirs
+    assert "leaves them: theirs.service, theirs.timer. Look at" in theirs
     [odd] = [r for r in plan.manual_reminders if "odd.service" in r]
     assert "cannot be read" in odd
     calls: list[list[str]] = []
@@ -655,13 +713,17 @@ def test_dismiss_leaves_an_alias_to_systemd(team: Path,
     error. A unit file linked in from elsewhere is no alias."""
     _unit(unit_dir, "real.service", f"WorkingDirectory={team}")
     kept = _unit(team, "units/kept.service", "ExecStart=/x")
+    _unit(unit_dir, "claude-rc-x.service", f"WorkingDirectory={team}")
     for name, target in (("a.service", "real.service"),
+                         ("rc.service", "claude-rc-x.service"),
                          ("z.service", unit_dir / "real.service"),
-                         ("kept.service", kept)):
+                         ("kept.service", kept), ("k.service", "kept.service"),
+                         ("odd.service", "odd.service.v2")):
         (unit_dir / name).symlink_to(target)
+    _unit(unit_dir, "odd.service.v2", f"WorkingDirectory={team}")
     assert [a.target for a in _plan(team).service_actions
             if a.kind == "stop_disable_unit"] == [
-        "kept.service", "real.service"]
+        "claude-rc-x.service", "kept.service", "odd.service", "real.service"]
 
 
 def test_dismiss_leaves_the_retired_bridge_to_its_reminder(

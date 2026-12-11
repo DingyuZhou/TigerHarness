@@ -12,9 +12,9 @@ incident), and :func:`find` is the one place that decides it, for this view
 and for ``dismiss`` alike. A service *works here* when
 
 - its ``WorkingDirectory=`` is inside the team's folder, or
-- it has none, or one that holds the team's folder (the home folder, say),
-  and each of its commands runs a program inside the team's folder, or one
-  shell or Python script there, or
+- it has none, one that it can do without (``-/x``) or one that holds the
+  team's folder (the home folder, say), and each of its commands runs a
+  program inside the team's folder, or one shell or Python script there, or
 - its unit file itself is kept inside the team's folder.
 
 Such a service cannot run once the team's folder is gone, so ``dismiss``
@@ -66,12 +66,20 @@ _INSTANCE_RE = re.compile(r"@.+(?=\.(?:service|timer|path|socket)$)")
 _EXEC_LINE_RE = re.compile(r"^(Exec\w+)\s*=\s*(.*)$")
 #: Lines that name a folder without using it.
 _PROSE_LINE_RE = re.compile(r"^(?:Description|Documentation)\s*=")
-#: What may be a path in a command, whatever quotes or operators are around.
-_WORD_RE = re.compile(r"[^\s\"'`;&|<>(){}=:,]+")
+#: What may be a path in a command, whatever operators are around.
+_WORD_RE = re.compile(r"[^\s`;&|<>(){}=:,]+")
+_ROOT = Path("/")
 #: Programs that run the script they are given, and the options of theirs
 #: that leave the next word the script (``-c`` makes it a command, say).
 _RUNS_A_SCRIPT_RE = re.compile(r"python[\d.]*|(?:ba|da)?sh")
 _PLAIN_OPTION_RE = re.compile(r"-[BEIelux]+")
+
+#: What systemd is asked of every unit, to see which name the folder.
+_NAMES_A_FOLDER = (
+    "FragmentPath", "DropInPaths", "WorkingDirectory", "Environment",
+    "EnvironmentFiles", "ExecCondition", "ExecStartPre", "ExecStart",
+    "ExecStartPost", "ExecReload", "ExecStop", "ExecStopPost",
+)
 
 #: What the view asks systemd about each unit.
 _PROPERTIES = (
@@ -131,9 +139,6 @@ class _Folder:
         self._mention = re.compile("|".join(
             rf"(?<!\w){re.escape(n)}(?![\w.-])" for n in self.names))
 
-    def mentioned(self, text: str) -> bool:
-        return bool(self._mention.search(dismiss._expand(text)))
-
     def holds(self, path: Path) -> bool:
         """*path* is inside, by its name or where it really is."""
         return (any(Path(os.path.normpath(path)).is_relative_to(n)
@@ -148,8 +153,9 @@ class _Folder:
         except ValueError:  # an unbalanced quote
             return False
         program = first.lstrip(dismiss._EXEC_PREFIX_CHARS)
-        if ";" in words or "@" in first.removesuffix(program):
-            return False  # two commands, or one that goes by another name
+        if ";" in words or set("@|") & set(first.removesuffix(program)):
+            # Two commands, one that goes by another name, or a shell's.
+            return False
         if program.startswith("/") and self.holds(Path(program)):
             return True
         script = next((w for w in words
@@ -157,40 +163,50 @@ class _Folder:
         return bool(_RUNS_A_SCRIPT_RE.fullmatch(Path(program).name)
                     and script and self.holds(start / script))
 
-    def named_by(self, command: str, start: Path) -> bool:
-        """Whether a *command*, run in *start*, names the folder at all."""
-        command = dismiss._expand(command)
-        return self.mentioned(command) or any(
-            self.holds(start / word.lstrip(dismiss._EXEC_PREFIX_CHARS))
-            for word in _WORD_RE.findall(command))
+    def named_by(self, text: str, start: Path) -> bool:
+        """Whether *text*, such as a command run in *start*, names the
+        folder at all."""
+        text = dismiss._expand(re.sub("[\"']", "", text))
+        if self._mention.search(text):
+            return True
+        words = [w.lstrip(dismiss._EXEC_PREFIX_CHARS)
+                 for w in _WORD_RE.findall(text)]
+        # A shell may ``cd`` to a folder it names.
+        places = [start, *(start / w for w in words if
+                           dismiss._resolves_inside(self.real, start / w))]
+        return any(self.holds(p / w) for p in places for w in words)
 
     def has(self, unit: Path) -> bool | None:
         """Whether the service *unit* works here: True, False when it only
         names the folder, None when it does neither (the module's docstring
         has the rule). Raises OSError or ValueError when a file of its
         cannot be read."""
-        cwd = ""
+        cwd, needed = "", False
         commands: dict[str, list[str]] = {}
         named = False
-        for line in dismiss._unit_lines_with_dropins(unit):
+        for line in _lines(unit):
             m = _EXEC_LINE_RE.match(line)
             if m:
                 # An empty one resets the list, as in systemd.
                 commands[m[1]] = ([*commands.get(m[1], []), m[2]]
                                   if m[2] else [])
             elif dismiss._WORKDIR_LINE_RE.match(line):
-                cwd = dismiss._unit_path_value(line.split("=", 1)[1])
-            elif not _PROSE_LINE_RE.match(line):
-                named = named or self.mentioned(line)
+                value = line.split("=", 1)[1].strip()
+                cwd = dismiss._unit_path_value(value)
+                # With a "-" it runs on without that folder.
+                needed = bool(cwd) and not dismiss._unquote(
+                    value).startswith("-")
+            else:
+                named = named or self.named_by(line, _ROOT)
         inside = dismiss._resolves_inside
         # systemd's default is the home folder. One that is not spelled out
         # (``%t/x``) is taken for "/%t/x", where nothing is.
-        start = Path("/", Path(cwd).expanduser()) if cwd else Path.home()
-        if (cwd and inside(start, self.real)) or inside(unit, self.real):
+        start = _ROOT / Path(cwd).expanduser() if cwd else Path.home()
+        if (needed and inside(start, self.real)) or inside(unit, self.real):
             return True
         all_of_them = [c for each in commands.values() for c in each]
         # A folder that holds the team's says nothing about whose it is.
-        if ((not cwd or inside(self.real, start)) and all_of_them
+        if ((not needed or inside(self.real, start)) and all_of_them
                 and all(self.runs(c, start) for c in all_of_them)):
             return True
         if (named or (cwd and self.holds(start))
@@ -199,15 +215,21 @@ class _Folder:
         return None
 
 
+def _lines(path: Path) -> list[str]:
+    """The lines of the unit file *path* that set something."""
+    return [line for line in dismiss._unit_lines_with_dropins(path)
+            if not _PROSE_LINE_RE.match(line)]
+
+
 def _template(name: str) -> str:
     """``x@y.service`` -> ``x@.service``; any other name as it is."""
     return _INSTANCE_RE.sub("@", name)
 
 
-def _service_of(trigger: Path) -> str:
-    """The service *trigger* starts."""
+def _service_of(trigger: Path, lines: list[str]) -> str:
+    """The service that *trigger*, whose file says *lines*, starts."""
     service = f"{trigger.stem}.service"
-    for line in dismiss._unit_lines_with_dropins(trigger):
+    for line in lines:
         m = _SERVICE_LINE_RE.match(line)
         if m:
             service = dismiss._unquote(m.group(1))
@@ -218,9 +240,20 @@ def find(team_dir: Path, files: Iterable[Path],
          said: Iterable[str] = ()) -> Found:
     """Which of the unit *files* are the team's, services first. *said*:
     the files' names of services that, systemd says, name the folder."""
-    folder, files, said = _Folder(team_dir), list(files), set(said)
+    folder, files, named = _Folder(team_dir), list(files), set(said)
     units: dict[str, Unit] = {}
     unreadable: list[Path] = []
+    triggers: dict[Path, str] = {}
+    for path in files:
+        if path.suffix in TRIGGERS:
+            try:
+                lines = _lines(path)
+            except (OSError, ValueError):
+                unreadable.append(path)
+                continue
+            triggers[path] = name = _service_of(path, lines)
+            if any(folder.named_by(line, _ROOT) for line in lines):
+                named |= {name, _template(name)}
     for path in files:
         if path.suffix == ".service":
             try:
@@ -228,21 +261,15 @@ def find(team_dir: Path, files: Iterable[Path],
             except (OSError, ValueError, RuntimeError):
                 unreadable.append(path)
                 continue
-            if here is None and path.name in said:
+            if here is None and path.name in named:
                 here = False
             if here is not None:
                 units[path.name] = Unit(path, path.name, here)
     services = dict(units)
-    for path in files:
-        if path.suffix in TRIGGERS:
-            try:
-                name = _service_of(path)
-            except (OSError, ValueError):
-                unreadable.append(path)
-                continue
-            service = services.get(name) or services.get(_template(name))
-            if service:
-                units[path.name] = Unit(path, service.service, service.here)
+    for path, name in triggers.items():
+        service = services.get(name) or services.get(_template(name))
+        if service:
+            units[path.name] = Unit(path, service.service, service.here)
     return Found(tuple(units.values()), tuple(unreadable))
 
 
@@ -257,9 +284,7 @@ def look(team_dir: Path, unit_dir: Path, systemd: "Systemd") -> Found:
     folder = _Folder(team_dir)
     return find(team_dir, files, {
         path.name for path, said in loaded.items() for unit in said
-        if folder.mentioned(unit.get("ExecStart", ""))
-        or folder.holds(Path("/", unit.get("WorkingDirectory", "")
-                             .removeprefix("!")))})
+        if any(folder.named_by(value, _ROOT) for value in unit.values())})
 
 
 def _own_cgroup() -> str:
@@ -309,9 +334,8 @@ class Systemd:
         """The file of every unit systemd has loaded, and what it says of
         each (a template's instances share a file). ``--all``, or it leaves
         out those not running now."""
-        out = self.ask(["show", "--all", "*", "--property=FragmentPath",
-                        "--property=WorkingDirectory",
-                        "--property=ExecStart"],
+        out = self.ask(["show", "--all", "*",
+                        *(f"--property={p}" for p in _NAMES_A_FOLDER)],
                        "only the unit folder was looked in")
         files: dict[Path, list[dict[str, str]]] = {}
         for unit in _blocks(out):

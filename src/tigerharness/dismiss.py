@@ -400,7 +400,7 @@ def _read_bridges_config_from_env(
     """
     try:
         text = env_path.read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, ValueError):  # ValueError: not text
         return None
     for raw_line in text.splitlines():
         stripped = raw_line.strip()
@@ -754,9 +754,10 @@ def build_team_plan(
     known = {*rc_units, *drive_units,
              *bridge_units_of_root(teams_root, unit_dir)}
     ours = [u.path for u in found.units if u.here and u.path not in known]
-    # Disabling a unit removes its aliases (links to it in the same folder).
+    # Disabling a unit removes its aliases, links to its file, with it.
     own = [p for p in ours if p.parent == unit_dir and not (
-        p.is_symlink() and p.resolve().parent == unit_dir.resolve())]
+        p.is_symlink() and Path(os.path.normpath(
+            unit_dir / os.readlink(p))) in {*ours, *known})]
     inside = units.unit_inside([p.name for p in own])
     if inside:
         raise _runs_inside(inside, team)
@@ -806,9 +807,10 @@ def build_team_plan(
     if theirs:
         manual_reminders.append(
             f"these units name the team's folder but may be another "
-            f"folder's, so dismiss leaves them: {', '.join(theirs)}. Switch "
-            f"off what was this team's: `systemctl --user disable --now "
-            f"<unit>`, then delete its file in {unit_dir}."
+            f"folder's, so dismiss leaves them: {', '.join(theirs)}. Look at "
+            f"each (`systemctl --user cat <unit>`): take out what was this "
+            f"team's, or switch it off (`systemctl --user disable --now "
+            f"<unit>`) if all of it was."
         )
     elsewhere = [p for p in ours if p.parent != unit_dir]
     if elsewhere:
