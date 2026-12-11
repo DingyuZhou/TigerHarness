@@ -8,8 +8,7 @@ doc.
 
 When you remove or rename a doc, repoint its citers in the SAME change; this
 guard holds you to it. ``ALLOWLIST`` holds references that are intentionally
-NOT repo-root docs (external Claude Agent SDK pages and agent_sdk's own local
-docs) — add to it only for a genuinely external reference.
+NOT repo-root docs — add to it only for a genuinely external reference.
 """
 from __future__ import annotations
 
@@ -21,13 +20,7 @@ _DOC_REF_RE = re.compile(r"docs/[A-Za-z0-9_./-]+\.md")
 _INDEX_LINK_RE = re.compile(r"\]\(([A-Za-z0-9_./-]+\.md)(?:#[\w-]+)?\)")
 
 # References that legitimately do NOT resolve to a repo-root docs/ file.
-ALLOWLIST: frozenset = frozenset({
-    # agent_sdk's own local docs (live under src/.../agent_sdk/docs/)
-    "docs/agent_sdk_comparison.md", "docs/HANDOFF.md",
-    # external Claude Agent SDK doc pages (cited in the SDK comparison prose)
-    "docs/agents.md", "docs/tools.md", "docs/streaming.md",
-    "docs/results.md", "docs/running_agents.md",
-})
+ALLOWLIST: frozenset = frozenset()
 
 
 def _scan_files() -> list[Path]:
@@ -91,9 +84,10 @@ class TestNoDanglingDocRefs:
         assert dangling_doc_refs([f]) == [(str(f), ref)]
 
     def test_allowlisted_ref_is_not_flagged(self, tmp_path):
+        ref = "docs/" + "someone-elses.md"
         f = tmp_path / "y.py"
-        f.write_text("see docs/agents.md\n", encoding="utf-8")
-        assert dangling_doc_refs([f]) == []
+        f.write_text(f"see {ref}\n", encoding="utf-8")
+        assert dangling_doc_refs([f], allowlist={ref}) == []
 
 
 class TestIndexCoverage:

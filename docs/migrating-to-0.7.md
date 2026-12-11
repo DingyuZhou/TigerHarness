@@ -22,9 +22,8 @@ folder that holds your team folders (and, for a scoped install, the venv);
    merging or checking out 0.7 *is* the upgrade
    ([how to tell](#is-the-install-editable-then-merging-is-upgrading)),
    so the whole list comes before that.
-   - [ ] Autodrive stopped in each team (`tigerharness autodrive stop`),
-     no drive running, no task in `journal/active/` still claimed, and
-     `journal/deferred/` empty
+   - [ ] Autodrive switched off and stopped in each team, no drive
+     running, and no task in `journal/active/` still claimed
      ([step 1](#1-stop-drives-and-drain-the-journal)).
    - [ ] The Slack bridge's unit stopped and removed
      ([step 2](#2-retire-the-slack-bridge)).
@@ -75,25 +74,36 @@ claim, which has none, as crashed. A drive on 0.7 would therefore take
 over a task that a 0.6.x session is still working, so nothing may be
 driving when you upgrade.
 
-1. In each team that runs one, stop the autodrive daemon:
-   `tigerharness autodrive stop` from the team folder
-   (`tigerharness autodrive status` confirms it).
-2. Let any running drive finish, or end it. Then check
-   `tigerharness journal list`: release each `in_progress` task with
+1. In each team that runs autodrive, switch its auto-start off first, or
+   the next command that queues work starts the daemon again: make
+   `TIGERHARNESS_AUTODRIVE_AUTOSTART` `0` in `configs/.env`, and unset it
+   in your shell if it is set there. Then run
+   `tigerharness autodrive stop` from the team folder. This also ends a
+   drive that is running, in the middle of its work. Its task keeps its
+   log, and a drive on 0.7 resumes it, with two exceptions: a workflow
+   task (number 5 below), and one that has used all its sessions (0.6.x
+   gives a task three), which 0.7's `journal sweep` lists at its claim
+   cap. For that one, `journal stop <id>` and then `journal resume <id>`
+   allow one more drive.
+2. Check `tigerharness journal list`: release each `in_progress` task with
    `tigerharness journal release <id>` so none is attached.
-3. Empty `journal/deferred/`. 0.7 has no deferred inbox and never reads
-   it. Materialize each entry with 0.6.x
-   (`tigerharness journal materialize <id>`), or note its request and
-   queue it as a task with `journal new` after the upgrade. An entry
-   deferred as a workflow materializes into a workflow task, which 0.7
-   retires, so either finish that task on 0.6.x or re-queue the request
-   as a task.
+3. Leave the requests in `journal/deferred/` where they are. 0.7 never
+   reads that inbox, but the refresh in
+   [step 5](#5-refresh-each-team-and-read-its-notes) tells you how many
+   are there. Then make each a task: `tigerharness journal new --title
+   "<title>" --prd journal/deferred/<id>/payload.md`, with the title from
+   the `deferred.json` beside it, and `--persona <Name>` when that file
+   names one. Then delete its folder. (0.6.x's `journal materialize`
+   makes most of them workflow tasks, which 0.7 does not run.)
 4. Recurring schedules go too: list them with
    `tigerharness journal schedule list` and set up any you still need
    another way. 0.7 does not read `journal/schedule/`.
-5. Finish unfinished workflow tasks on 0.6.x if you want them done. On
-   0.7 they are listed as retired, never driven, and `journal abort <id>`
-   closes them ([journal.md](journal.md#retired-workflow-tasks)).
+5. Finish unfinished workflow tasks on 0.6.x if you want them done. Tell
+   the session to drive that task and no other: by itself it goes on
+   through the queue, then materializes what is in `journal/deferred/`.
+   On 0.7 they are listed as retired, never driven, and `journal abort
+   <id>` closes them ([journal.md](journal.md#retired-workflow-tasks)).
+6. Run `tigerharness autodrive status` once more: it must say `stopped`.
 
 ### 2. Retire the Slack bridge
 
@@ -174,6 +184,16 @@ After the upgrade the same commands are `tigerharness memory export`.
 - It never writes into a non-empty folder. A persona that already has a
   notebook is skipped and reported: export it with `--persona <Name>
   --out <somewhere else>` and merge by hand.
+- It skips a persona whose name is not one word, such as `Chuan Ying`,
+  with a note. In 0.7 a name is one word, so rename that persona first,
+  everywhere: `name`, `prompt_file` and `default_persona` in
+  `configs/personas.yaml`, and its folders in `personas/` and `memories/`.
+  A task already queued for it keeps the old name and would run without
+  that persona's instructions: after the upgrade, and before you install
+  the drive timer, queue it again under the new name and close the old
+  one with `journal abort <id>`.
+- It leaves out the team's event log, `memories/team/events.md`. Copy that
+  file elsewhere if you want to keep it.
 - It warns when a `MEMORY.md` passes 200 lines or 25 KB; only that much
   loads at session start.
 - It only adds files. The stores stay as they were until you delete them
@@ -191,6 +211,9 @@ near-duplicates; treat topic notes as history
   `pip install -U 'tigerharness[all]==0.7.0'`. The `[memory]` and
   `[anthropic]` extras are gone; pip warns about them and installs
   without them.
+- **One install for the whole computer:** `uv tool upgrade tigerharness`,
+  or `pipx upgrade tigerharness`. The commands below are then
+  `tigerharness ...`, without `uv run`.
 - **An editable install:** merge or check out 0.7 in the checkout, then
   run `uv sync` in the teams root so the venv drops the bridge's
   dependencies and the `tiger-memory` script (`ls .venv/bin/tiger-memory`
@@ -302,6 +325,7 @@ Once the notebooks are curated (step 4):
 ```bash
 git rm -r --ignore-unmatch memories/ configs/tiger-memory.defaults.yaml
 rm -rf memories/ configs/tiger-memory.defaults.yaml journal/.drive-sessions.json
+rm -f journal/.autodrive.lock journal/.autodrive.log   # the old daemon's
 rm -rf ~/.local/state/slack-bridge/<team>/   # the bridge's per-team state
 ```
 
@@ -311,10 +335,10 @@ after it (each `memories/<Name>/briefing/`, the sweep's state and staging
 files, `journal/.drive-sessions.json`), so the `rm -rf` line removes the
 rest.
 
-Also delete from `configs/.env` the `TIGERHARNESS_AUTODRIVE_*` and
-`TIGERHARNESS_JOURNAL_SLACK_DRIVES` lines (nothing reads them), and, if
-you no longer want them, `configs/workflow.yaml` and `workflow/` (inert in
-0.7). The old `memories/` rules in `.gitignore` can go once `memories/`
+Also delete from `configs/.env` the `TIGERHARNESS_AUTODRIVE_*`,
+`TIGERHARNESS_JOURNAL_SLACK_DRIVES` and `TIGERHARNESS_PERSONAS_CONFIG` lines
+(nothing reads them), and, if you no longer want them,
+`configs/workflow.yaml` and `workflow/` (inert in 0.7). The old `memories/` rules in `.gitignore` can go once `memories/`
 is gone. Run `init --refresh` again: it names anything still left.
 
 ### 8. Install the drive timer
@@ -324,6 +348,10 @@ The drive timer replaces autodrive: a systemd user timer that runs
 as soon as a task lands in `journal/active/`. Only when a task is
 actionable does that start a `claude -p` drive, one at a time unless you
 raise `tigerharness journal parallel` ([drive-timer.md](drive-timer.md)).
+Two things autodrive did and the timer does not: it works only the team's
+own `journal/` folder, so a journal kept elsewhere (`--journal-dir`,
+`TIGERHARNESS_JOURNAL_DIR`) has to move there, and its drives always run
+Claude, also for a persona with `vendor: chatgpt`.
 
 ```bash
 uv run tigerharness drive-timer install --team-dir <team>
@@ -473,7 +501,7 @@ them. `journal/.locks/` is never read by 0.6.2.
 | `tigerharness autodrive start\|stop\|status` (alias `ad`), `TIGERHARNESS_AUTODRIVE_*` in `configs/.env` | `tigerharness drive-timer install\|show\|remove\|status\|limit\|usage`; its settings are install flags (`--interval`, `--model`, `--max-budget-usd`, `--max-turns`) |
 | (none) | `tigerharness journal due`: the timer's read-only gate; exit 0 work is due, 10 nothing is (or every drive slot on the computer is in use, or the Claude plan is nearly used up), 255 a person is needed |
 | `TIGERHARNESS_JOURNAL_SLACK_DRIVES`, `claim --allow-api-drive`, the rule against driving from `claude -p` | gone: any session may drive. The one guard is billing: `journal due` exits 255, and `claim` inside the timer's unit exits 2, when a session would bill the API |
-| drive lanes: the sweep's `[mine]` view, `claim` / `step-done` exit 3, `--any-lane`, the `handoff:` cue | gone: any session takes any task. `--driver` stays on `sweep`, `claim` and `release` as the record of who drove |
+| drive lanes: the sweep's `[mine]` view, `claim` / `step-done` exit 3, `--any-lane`, the `handoff:` cue | gone: any session takes any task, and a drive always runs Claude, whatever the persona's `vendor`. `--driver` stays on `sweep`, `claim` and `release` as the record of who drove |
 | `journal defer`, `journal materialize`, `journal schedule add\|list\|rm` | gone: queue with `journal new`; `journal/deferred/` and `journal/schedule/` are not read |
 | `kind=workflow`: `journal new --kind workflow`, `--playbook`, `--team`, `--captain`, `--task-brief`, `--brief-file`, and the verbs `compile-context`, `compile-prompts`, `validate-graph`, `land-compile`, `compile-fail`, `compile-retry`, `append-steps`, `validate-personas` | gone: `--kind` takes only `task`. Old workflow tasks load, are listed as retired, and are never driven; `journal abort` closes them, 0.6.2 finishes them |
 | `journal step-done --task --step --verdict APPROVE\|REVISE\|BLOCK --output` (a workflow graph step) | `journal step-done --task --step --output [--persona] [--verdict pass\|fail\|n/a]`: records one finished step of a `kind=task` (an independent review, say) under the assigned persona or `--persona`; changes no state |
@@ -499,97 +527,65 @@ them. `journal/.locks/` is never read by 0.6.2.
 
 ## Release notes: tigerharness 0.7.0
 
-These are the notes for the v0.7.0 GitHub Release; tigerharness keeps no
-CHANGELOG file.
+<!-- The text of the v0.7.0 GitHub Release (there is no CHANGELOG file). Pasted there, only full links work and every line end shows: one line per paragraph. -->
 
-tigerharness 0.7 is a smaller harness for a stronger model. It keeps what
-no model supplies on its own (durable task state, human control, an
-independent check, a way to reach the Operator) and hands the rest to
-Claude Code. The source shrank from about 38,500 lines to about 22,500.
-A 0.6.x team moves over with this page; 0.6.2 stays on PyPI for teams
-that are not ready.
+tigerharness 0.7 is a smaller harness for a stronger model. It keeps what no model supplies on its own (durable task state, human control, an independent check, a way to reach the Operator) and hands the rest to Claude Code. The source shrank from about 38,500 lines to about 22,500.
 
-**New**
+**0.7 breaks 0.6.** The inbound Slack bridge, tiger-memory, autodrive, drive lanes and workflow tasks are gone, and a 0.6 team needs a few steps to move over (below). Not ready? Pin `tigerharness[all]==0.6.2`: it stays on PyPI.
 
-- `tigerharness remote-control install|show|remove`: an always-on Claude
-  Code Remote Control server per team (a systemd user unit), so the
-  Operator can open sessions in the team folder from the Claude app.
-  `init` offers it for every new team.
-- `tigerharness drive-timer install|show|remove|status|limit|usage` and
-  `tigerharness journal due`: work the journal on a systemd timer, and at
-  once when a task lands (a watcher on `journal/active/`). An idle check
-  costs a file walk; a drive is one `claude -p` session on one task;
-  failures DM the Operator. Off by default.
-- A billing guard: unattended drives refuse to run when a session would
-  bill the API instead of the claude.ai subscription.
-- A usage line: drives pause when the Claude plan's 5-hour or weekly limit
-  is 85% used (`tigerharness drive-timer usage N` changes it), and go on
-  by themselves after the reset ([drive-timer.md](drive-timer.md#the-usage-line)).
-- Several tasks at once: `tigerharness journal parallel N` (default 1) per
-  team, inside a drive limit the computer's teams share
-  (`tigerharness drive-timer limit N`, default 3). `journal new --after
-  <id>` and `journal after` make a task wait for another.
-- A status feed: with `SLACK_NOTIFY_CHANNEL` set, each drive gets a thread
-  in that channel ([drive-timer.md](drive-timer.md#the-status-feed)).
-- A hard-limits guard, `.claude/hooks/hard-limits.py`, run by Claude Code
-  before every Bash and file-edit call in the team folder: it denies
-  force-pushes, pushes to `main`, blanket adds, `--amend`, `--no-verify`
-  and `sudo`, and asks before edits outside the write zones.
-- A board watch, `.claude/hooks/board-watch.py`, started by Claude Code
-  with every session in the team folder (terminal, VS Code or phone):
-  when a task on the board finishes, the session wakes and does the
-  final check. A finish while no session was open is reported by the
-  next one. `init --refresh` adds it to an existing team's
-  `.claude/settings.json`.
-- `tigerharness journal stop|resume <id>`: pause one running task and let
-  it go on later. `stop` lets its session finish its step, told by a stop
-  check (`.claude/hooks/stop-check.py`, which `init --refresh` also adds);
-  `stop --now` ends its drive at once, as does `abort --now`
-  ([journal.md](journal.md#stopping-a-task)).
-- Native personas: each persona is an agent file,
-  `.claude/agents/<Name>.md`, with a notebook in
-  `.claude/agent-memory/<Name>/` (Claude Code's agent memory); the
-  default persona's notebook loads through `autoMemoryDirectory`.
-- `tigerharness memory export`: a one-time copy of tiger-memory stores
-  into notebooks.
-- `tigerharness ask codex|claude`: one prompt to another vendor's CLI,
-  read-only by default, for an independent review.
-- `tigerharness notify text|file`, the new name of `slack-bridge text|file`.
+### Retired, and what to use instead
 
-**Changed**
+| Gone in 0.7 | Use instead |
+|---|---|
+| The inbound Slack bridge (Socket Mode, lanes, thread persistence, idle compaction, `gen-service`) | Remote Control: open a session in the team from the Claude app. Slack only sends: `tigerharness notify`, the new name of `slack-bridge text\|file` |
+| tiger-memory: its CLI, sweep, briefing and the `[memory]` extra | a notebook per persona (Claude Code's agent memory); `tigerharness memory export` copies the old stores over once |
+| The autodrive daemon | `tigerharness drive-timer`: systemd starts a drive when a task is due |
+| Drive lanes: a persona with `vendor: chatgpt` worked on Codex | every drive runs Claude, and any session may work any task. Call Codex for one prompt with `tigerharness ask codex` |
+| `kind=workflow` tasks and their compiler | plain tasks, with an independent review before done. Old workflow tasks are listed as retired and never driven |
+| The journal's `defer`, `materialize` and `schedule` verbs | `journal new` |
+| A persona's `personas/<Name>/prompt.md`; `default_model` and `model:` in the roster | its agent file, `.claude/agents/<Name>.md`, with its own `model:` line (`inherit`: the model of the session it works in) |
+| The `anthropic_sdk` and `openai_sdk` backends and the `[anthropic]` extra | `claude_p` and `codex_exec`, which run on your subscriptions |
 
-- `tigerharness notify` prints `Sent to Slack.` when Slack took the
-  message, and `--journal-dir` works after a `journal` verb too.
-- A claim records the claiming process (and session); a task is busy
-  while it runs and crashed once it is gone. A per-task lock makes
-  `claim` a compare-and-set.
-- One task per drive; `max_sessions` caps the drives that may claim a
-  task.
-- `journal step-done` records a step of a `kind=task` under any roster
-  persona; `journal abort` closes any task with a reason.
-- `OPERATING.md` is under 10 KB, and the bundled skills give reasons
-  instead of capitalised rules. Review scales with risk: one independent
-  reviewer by default, three for releases, migrations, and anything
-  touching memory, auth or money.
-- `init --refresh` also installs the hard-limits guard, writes agent
-  files from old prompts, sets `autoMemoryDirectory`, re-renders the
-  drive timer's units, and names the leftovers of removed features.
-- A persona's model is the `model:` line of its agent file, which `init`
-  writes as `inherit`: every persona runs on the model of the session it
-  works in unless one is pinned there. The roster's `default_model` and
-  per-persona `model:` are no longer read, and `init --model` is gone.
-- Persona names are one word.
+Every command, flag, setting and file that changed: [CLI and config that changed](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/migrating-to-0.7.md#cli-and-config-that-changed).
 
-**Removed**
+### Moving a 0.6 team to 0.7
 
-- The inbound Slack bridge (Socket Mode, lanes, thread persistence, idle
-  compaction, `gen-service`). Slack is send-only.
-- tiger-memory, its CLI and the `[memory]` extra.
-- The autodrive daemon.
-- `kind=workflow` and its compiler, `defer`, `materialize`, `schedule`,
-  and drive lanes.
-- The `anthropic_sdk` and `openai_sdk` backends and the `[anthropic]`
-  extra.
+Do steps 1 to 4 before the upgrade: 0.7 has no `autodrive stop`, and a bridge or a memory sweep left running only fails on it. Teams that share one install move together, so do them in each. Each step in full, with its checks, and the way back to 0.6.2: [the migration guide](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/migrating-to-0.7.md).
 
-**Requirements:** Python 3.11+ on Linux (systemd user units, `/proc`), and
-the Claude Code CLI signed in with the claude.ai login.
+With 0.6 still installed:
+
+1. Stop autodrive for good: set `TIGERHARNESS_AUTODRIVE_AUTOSTART=0` in `configs/.env` (queueing a task would start it again), then run `tigerharness autodrive stop` (it also cuts off a drive that is running). Release each task still `in_progress` (`tigerharness journal release <id>`). Leave what is in `journal/deferred/`: you queue it again in step 5.
+2. Stop and remove the Slack bridge's systemd unit. Move the allowed Slack user id from `configs/slack-bridge.yaml` to `SLACK_ALLOWED_USER_IDS` in `configs/.env`.
+3. Stop and remove whatever runs tiger-memory: the doctor's timer and service, and the SessionStart sweep hook in `.claude/settings.json`.
+4. Copy the memories into notebooks: `uvx --from 'tigerharness[all]==0.7.0' tigerharness memory export`. It skips a persona whose name is not one word: rename it first, in `configs/personas.yaml` and its folders in `personas/` and `memories/`.
+
+Then upgrade (`uv add 'tigerharness[all]==0.7.0'` in a teams folder with its own install, `uv tool upgrade tigerharness` for one install on the whole computer), and in each team:
+
+5. Run `tigerharness init --refresh`, and do what each of its notes says. One prints the entry that switches the hard-limits guard on; add it to `.claude/settings.json`. Another counts the requests in `journal/deferred/`: make each a task with `tigerharness journal new`. Then bring `AGENTS.md`, the agent files and the charter up to date.
+6. `tigerharness drive-timer install` for unattended work, and `tigerharness remote-control install` for your phone.
+
+### New
+
+- **Remote Control** (`tigerharness remote-control install|show|remove`): an always-on Claude Code Remote Control server per team, a systemd user unit, so the Operator can open sessions in the team folder from the Claude app. `init` offers it for every new team.
+- **The drive timer** (`tigerharness drive-timer install|show|remove|status|limit|usage` and `tigerharness journal due`): works the journal on a systemd timer, and at once when a task lands. An idle check costs a file walk; a drive is one `claude -p` session on one task; failures DM the Operator. Off by default.
+- **Guards on unattended work.** Drives refuse to run when a session would bill the API instead of the claude.ai subscription. They also pause when the Claude plan's 5-hour or weekly limit is 85% used (`drive-timer usage N` changes it), as far as that can be read, and go on by themselves after the reset ([the usage line](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/drive-timer.md#the-usage-line)).
+- **Several tasks at once**: `tigerharness journal parallel N` (default 1) per team, inside a drive limit the computer's teams share (`tigerharness drive-timer limit N`, default 3). `journal new --after <id>` and `journal after` make a task wait for another.
+- **Stopping a task safely** (`tigerharness journal stop|resume <id>`): `stop` lets its session finish the step it is on, told by a hook (the stop check); `stop --now` ends its drive at once, as does `abort --now` ([stopping a task](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/journal.md#stopping-a-task)).
+- **A status feed**: with `SLACK_NOTIFY_CHANNEL` set, each drive gets a thread in that channel ([the status feed](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/drive-timer.md#the-status-feed)).
+- **A hard-limits guard**, `.claude/hooks/hard-limits.py`, run by Claude Code before every Bash and file-edit call in the team folder: it denies force-pushes, pushes to `main`, blanket adds, `--amend`, `--no-verify` and `sudo`, and asks before Claude's edit tools change a file outside the write zones.
+- **A board watch**, `.claude/hooks/board-watch.py`, started by Claude Code with every session in the team folder (terminal, VS Code or phone): when a task on the board finishes, the session wakes and does the final check. A finish while no session was open is reported by the next one.
+- **Native personas**: each persona is an agent file, `.claude/agents/<Name>.md`, with a notebook in `.claude/agent-memory/<Name>/`; the default persona's notebook loads through `autoMemoryDirectory`.
+- **A second opinion** (`tigerharness ask codex|claude`): one prompt to another vendor's CLI, read-only by default, for an independent review.
+- **A README an AI can set a team up from**, step by step, with a check after each step.
+
+### Changed
+
+- A claim records the claiming process (and session); a task is busy while it runs and crashed once it is gone. A per-task lock makes `claim` a compare-and-set.
+- One task per drive; `max_sessions` caps the drives that may claim a task.
+- `journal step-done` records a step of a `kind=task` under any roster persona; `journal abort` closes any task with a reason; `--journal-dir` works after a `journal` verb too.
+- `tigerharness notify` prints `Sent to Slack.` when Slack took the message.
+- `OPERATING.md` is under 10 KB, and the bundled skills give reasons instead of capitalised rules. Review scales with risk: one independent reviewer by default, three for releases, migrations, and anything touching memory, auth or money.
+- `init --refresh` also installs the three hooks' files, writes agent files from old prompts, sets `autoMemoryDirectory`, re-renders the drive timer's units, and names the leftovers of removed features.
+- `init --model` is gone, and persona names are one word.
+
+**Requirements:** Python 3.11+ on Linux (systemd user units, `/proc`), and the Claude Code CLI signed in with the claude.ai login.

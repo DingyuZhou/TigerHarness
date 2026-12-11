@@ -297,12 +297,20 @@ git push origin v0.7.1
 
 # 5. Once green, confirm on PyPI:
 curl -fsS https://pypi.org/pypi/tigerharness/0.7.1/json >/dev/null && echo OK
+
+# 6. Publish the release notes: on GitHub, Releases -> Draft a new release ->
+#    choose the tag, and paste them in.
 ```
 
 Release notes go in the GitHub Release for the tag (pyproject's
 `Changelog` URL points there); there is no CHANGELOG file. A release that
 needs team-side steps also gets a migration doc, as 0.7 did
-([docs/migrating-to-0.7.md](docs/migrating-to-0.7.md)).
+([docs/migrating-to-0.7.md](docs/migrating-to-0.7.md)). That page ends with
+the text of the 0.7.0 release, ready to paste:
+
+```bash
+sed '1,/^## Release notes/d' docs/migrating-to-0.7.md
+```
 
 The workflow takes ~1-2 minutes. After it lands, downstream consumers
 can bump with `uv lock --upgrade-package tigerharness` (or

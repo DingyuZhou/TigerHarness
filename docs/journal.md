@@ -149,9 +149,9 @@ sweep lists it as MISPLACED.
 **Scheduling from a phone session.** A Remote Control session queues a
 big ask with the same `journal new --kind task` a terminal uses (the
 journal-new skill's "Stay lean" section). There is no separate inbox and
-no recurring schedule; a 0.6.x team empties its `journal/deferred/` and
-`journal/schedule/` before upgrading
-([migrating-to-0.7.md](migrating-to-0.7.md#before-you-upgrade)).
+no recurring schedule: 0.7 reads neither `journal/deferred/` nor
+`journal/schedule/`, and what a 0.6.x team does with what is in them is in
+[migrating-to-0.7.md](migrating-to-0.7.md#1-stop-drives-and-drain-the-journal).
 
 **Scheduling starts nothing.** `journal new` and `answer` only write the
 queue. To have queued work driven while nobody is at the keyboard,

@@ -110,6 +110,36 @@ def test_readme_links_work_on_pypi():
     assert relative == [], "PyPI shows the README: use full https:// links"
 
 
+def wrapped_lines(text: str) -> list[str]:
+    """The lines of *text* that go on from the line before: not a heading's
+    first line, a list item, a table row or code."""
+    lines = _prose(text)
+    return [
+        line for before, line in zip(lines, lines[1:])
+        if before.strip() and not before.startswith("#") and line.strip()
+        and not re.match(r"\s*(\||- |\d+\. )", line)
+    ]
+
+
+def test_wrapped_lines_are_told_from_lists_tables_and_code():
+    assert wrapped_lines(
+        "## Head\ntext\n\n- a\n  - b\n1. c\n\n| d | e |\n|---|---|\n\n"
+        "```\none\ntwo\n```\n") == []
+    assert wrapped_lines("one\ntwo\n\n- a\n  b\n") == ["two", "  b"]
+
+
+def test_release_notes_can_be_pasted_into_a_github_release():
+    """There a relative link goes nowhere, and a line end inside a
+    paragraph shows as a line break."""
+    page = (_REPO_ROOT / "docs" / "migrating-to-0.7.md").read_text(
+        encoding="utf-8")
+    _, found, notes = page.partition("\n## Release notes")
+    assert found and _links(notes)
+    assert [x for x in _links(notes) if not x.startswith("https://")] == []
+    assert wrapped_lines(notes) == [], (
+        "keep each paragraph and list item on one line")
+
+
 def test_the_guard_sees_a_broken_link(tmp_path):
     (tmp_path / "there.md").write_text("# A `b` & c!\n## Twice\n## Twice\n")
     page = tmp_path / "page.md"
