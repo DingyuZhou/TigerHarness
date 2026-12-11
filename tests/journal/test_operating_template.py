@@ -168,7 +168,8 @@ def test_notify_rule():
     assert ("Routine news goes to the team's log channel, or to a DM when it "
             "has none: `tigerharness notify text \"<message>\" --log`") in FLAT
     assert ("only when the task needs the Operator (blocked, paused, needs "
-            "input), finished all of something they asked for") in FLAT
+            "input), when all of something they asked for or will notice is "
+            "finished and live") in FLAT
     assert "A DM has plain words, no ids." in FLAT
     assert ("Questions themselves go through `needs_input/` and "
             "`journal answer`") in FLAT

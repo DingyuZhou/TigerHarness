@@ -14,11 +14,12 @@ have the package.
 
 A DM interrupts the Operator. Send one only when:
 
-- you need them: a decision, a question, a block, something broken;
-- something they asked for is finished, all of it, with no review or
-  approval left to wait for: one message for the whole ask, not one for
-  each task or step of it;
-- what they can do or see has changed;
+- you need them: a decision, a question, a block, a task out of tries,
+  something broken;
+- something they asked for, or will notice because it changes what they can
+  do or see, is finished: all of it, and live, with no review or approval
+  left to wait for. Until then it is routine, and whoever finishes it tells
+  them, once: not once for each task or step;
 - it is about security, a risk or the big picture (a milestone, say).
 
 Anything else is routine, such as a task done, a branch merged or a check
@@ -28,15 +29,17 @@ passed. It goes to the team's log channel:
 tigerharness notify text "Docs cleanup: done, waiting for approval." --log
 ```
 
-`--log` is always safe to add: a team that has no log channel
+`--log` is safe on any team: one that has no log channel
 (`SLACK_NOTIFY_CHANNEL` in `configs/.env`) gets a DM. When you can't decide,
-use `--log`, unless something is broken or you need an answer.
+use `--log`, unless something is broken or you need an answer. If Slack
+refuses the channel (exit 1), send it again without `--log`.
 
 ## Write a DM for a phone
 
 Say what it means for them first, then what you need, in a few plain words.
 Leave out task ids, commit hashes, branch names, file paths and test counts,
-except in a command they need to run.
+except in a command they need to run. (In double quotes bash runs what is
+between backticks: put a message that has them in single quotes.)
 
 - Not: "20261210-cli-papercuts: done. `work/cli-papercuts` at `e4db66b`, 3622
   tests pass, two lows fixed."

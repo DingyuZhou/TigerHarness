@@ -43,9 +43,8 @@ one it logs a warning and sends the plain DM. `--thread`, `--channel` and
 `--log` always win.
 
 **A DM, or the log channel.** The team's sessions DM the user only what they
-would want to be interrupted for: what needs them, the result of something
-they asked for, a change in what they can do or see, security, a risk, the
-big picture. The rest goes to the log channel with `--log`. The
+would want to be interrupted for: what needs them, something they asked for
+or will notice once it is live, security, a risk, the big picture. The rest goes to the log channel with `--log`. The
 [`slack-notify` skill](../src/tigerharness/_bundled_skills/slack-notify/SKILL.md)
 has the rule, which every unattended drive follows when it ends; edit your
 team's copy to change it.

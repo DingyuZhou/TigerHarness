@@ -712,12 +712,13 @@ def _open_send(
         n = SlackNotifier.for_log_channel()
         if n is not None:
             return n, n.target, args.thread or None
-        log.info("notify --log: no log channel (SLACK_NOTIFY_CHANNEL) is "
-                 "set; sending a DM instead")
     n = SlackNotifier.try_load()
     if n is None:
         print("error: slack creds not configured", file=sys.stderr)
         return None, None, None
+    if args.log:
+        log.info("notify --log: no log channel (SLACK_NOTIFY_CHANNEL) is "
+                 "set; sending a DM instead")
     channel, thread = _routing_from_args(args)
     return n, channel or None, thread or None
 
@@ -766,7 +767,7 @@ def main(argv: list[str] | None = None) -> int:
         "Journal task id: thread the message into the Slack thread the "
         "task came from. Only a task made from a Slack message before 0.7 "
         "recorded one (0.7 records none); any other task goes to the "
-        "default DM, with a warning. --thread/--channel override it."
+        "default DM, with a warning. --thread/--channel/--log override it."
     )
 
     log_help = (
@@ -775,7 +776,7 @@ def main(argv: list[str] | None = None) -> int:
         "without one gets the DM."
     )
 
-    t = sub.add_parser("text", help="Send a text DM.")
+    t = sub.add_parser("text", help="Send a text message.")
     t.add_argument("text")
     to = t.add_mutually_exclusive_group()
     to.add_argument("--log", action="store_true", help=log_help)

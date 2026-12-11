@@ -345,8 +345,8 @@ the task is paused.
 
 **Nothing is reported as a failure.** A stopped drive DMs nobody; the
 [status feed](drive-timer.md#the-status-feed) says that it was stopped. A
-session that stops on request tells the Operator itself, as it does when a
-task is done, and the feed then says how to resume the task.
+session that stops on request tells the Operator itself, and the feed then
+says how to resume the task.
 
 **`release` is not a way to stop a task.** It only lets go of one, so from
 any session but the one at work it is refused while that session runs: a

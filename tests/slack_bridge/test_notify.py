@@ -980,11 +980,14 @@ class TestCliLog:
         assert self._went_to(slack) == "C0LOG"
 
     @pytest.mark.parametrize("argv", SENDS)
-    def test_no_creds_at_all(self, slack, argv, capsys):
-        self._env("")
-        assert main([*argv, "--log"]) == 2
+    def test_no_token(self, slack, argv, capsys, caplog):
+        """It names what is missing, not the log channel."""
+        self._env(self.USER, self.CHANNEL)
+        with caplog.at_level("INFO"):
+            assert main([*argv, "--log"]) == 2
         assert "slack creds not configured" in capsys.readouterr().err
-        assert slack == []
+        assert "SLACK_BOT_TOKEN not set" in caplog.text
+        assert "log channel" not in caplog.text and slack == []
 
     def test_can_reply_in_a_thread(self, slack):
         self._env(self.TOKEN, self.USER, self.CHANNEL)
