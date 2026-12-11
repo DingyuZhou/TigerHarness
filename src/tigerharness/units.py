@@ -377,11 +377,12 @@ def _instances(states: list[str]) -> tuple[bool, str]:
                         + (f", {failed} FAILED" if failed else ""))
 
 
-def _last_run(said: dict[str, str]) -> tuple[bool, str]:
-    """Whether a service is well, and how its last run ended in words."""
+def _last_run(said: dict[str, str]) -> tuple[bool | None, str]:
+    """Whether a service is well (None: systemd did not say), and how its
+    last run ended in words."""
     load, active = said.get("LoadState"), said.get("ActiveState", "")
     if not load:
-        return False, "unknown"
+        return None, "unknown"
     if load == "not-found":
         return False, ("systemd has not read its file: `systemctl --user "
                        "daemon-reload` makes it")

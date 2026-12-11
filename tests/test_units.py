@@ -296,7 +296,7 @@ def test_the_view(team: Path, unit_dir: Path, tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("said, ok, last", [
-    ({}, False, "unknown"),
+    ({}, None, "unknown"),
     ({"LoadState": "not-found"}, False,
      "systemd has not read its file: `systemctl --user daemon-reload` makes "
      "it"),
@@ -314,7 +314,7 @@ def test_the_view(team: Path, unit_dir: Path, tmp_path: Path) -> None:
     ({**RAN, "ActiveState": "activating", "SubState": "start",
       "ExecMainStartTimestamp": "Wed"}, True, "running since Wed"),
 ])
-def test_how_a_last_run_reads(said: dict, ok: bool, last: str) -> None:
+def test_how_a_last_run_reads(said: dict, ok: bool | None, last: str) -> None:
     assert units._last_run(said) == (ok, last)
 
 
