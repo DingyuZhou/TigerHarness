@@ -179,9 +179,10 @@ Send the Operator a DM instead (no `--log`) only when:
 
 - the task needs them: it is blocked, paused, needs input, or waits for
   their own review or approval, or something is broken;
-- something they asked for, or will notice, is finished: all of it, and a
-  change is live. While it waits for a teammate's review or approval it is
-  routine, a milestone too: whoever makes it live tells them, once; or
+- something they asked for, or will notice, is finished: all of it, and
+  live if it is a change. While it waits for a teammate's review or
+  approval it is routine, a milestone too: whoever makes it live tells
+  them, once; or
 - there is a risk, a security hole or big news they should know now.
 
 (A task out of tries: step 5 says who tells them.)

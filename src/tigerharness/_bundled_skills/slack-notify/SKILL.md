@@ -17,8 +17,8 @@ A DM interrupts the Operator. Send one only when:
 - you need them: a decision, a question, their own review or approval, a
   block, something broken;
 - something they asked for, or will notice because it changes what they can
-  do or see, is finished: all of it, and a change is live. While it waits
-  for a teammate's review or approval it is routine, a milestone too:
+  do or see, is finished: all of it, and live if it is a change. While it
+  waits for a teammate's review or approval it is routine, a milestone too:
   whoever makes it live tells them, once, not once for each task or step;
 - there is a risk, a security hole or big news they should know now.
 
