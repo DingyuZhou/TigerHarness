@@ -108,6 +108,7 @@ tests/
     test_drive_timer*.py     Drive timer tests
     test_remote_control*.py  Remote Control unit tests
     test_hard_limits.py      The hard-limits guard (and its shipped hash)
+    test_release_workflow.py The release and CI workflows (pins, the PyPI gate)
     test_board_watch.py      The board watch (and its shipped hash)
     test_vendors.py          Vendor / policy resolution tests
     test_init.py             Scaffolder tests
@@ -260,7 +261,20 @@ uv build
 Releases are published to PyPI by [`.github/workflows/release.yml`](.github/workflows/release.yml),
 which fires whenever a `v*` tag is pushed. It uses **PyPI Trusted
 Publishing** (OIDC) — no API token in any secret, no manual
-`twine upload`.
+`twine upload`. Between a pushed tag and PyPI:
+
+- The job runs in the `pypi` environment: once the Operator has done
+  [the approval gate](#the-approval-gate-the-operators-one-time-setup),
+  every release waits for their approval in GitHub.
+- A step refuses to publish a tag whose commit is not on `main`.
+- Every action the workflows run is pinned to a full commit SHA, its
+  version in a comment. To move a pin, take the commit from
+  `git ls-remote https://github.com/<owner>/<repo>` (for an annotated
+  tag, its `^{}` line) and check every `with:` key against that commit's
+  `action.yml`.
+
+The team's hard-limits guard refuses `git push --tags` and
+`--follow-tags`: push the one tag by name.
 
 ### One-time setup (per project)
 
@@ -274,12 +288,37 @@ PyPI side. This is a one-time manual step.
    - **Owner:** `DingyuZhou`  *(GitHub URL slug — no spaces, exact case)*
    - **Repository name:** `TigerHarness`
    - **Workflow name:** `release.yml`
-   - **Environment name:** *(leave blank)*
+   - **Environment name:** `pypi`
 3. Click **Add**.
 
 If you forget this step, the workflow's "Publish to PyPI" step fails
 with a 4xx from PyPI. The build step before it still succeeds, so the
 wheel is built correctly — re-run the workflow after registering.
+
+### The approval gate: the Operator's one-time setup
+
+Until this is done, a pushed `v*` tag on `main` publishes without asking:
+GitHub creates the `pypi` environment on the first run, with no rules.
+Do it in this order:
+
+1. **GitHub** → the repository → **Settings** → **Environments** →
+   **New environment** named `pypi` (or open it, if a release already
+   made it).
+   - Tick **Required reviewers** and add yourself.
+   - Leave **Prevent self-review** off: this machine pushes with your
+     key, so GitHub counts you as the one who started every run, and with
+     it on nobody could approve.
+   - Under **Deployment branches and tags**, choose **Selected branches
+     and tags** and add a tag rule, `v*`.
+   - Save.
+2. **PyPI**, only once the commit you will tag has `environment: pypi` in
+   its `release.yml` (anything on `main` after this change): in the
+   publishing settings above, add the GitHub publisher again (owner,
+   repository and workflow as above) with **Environment name** `pypi`,
+   then remove the old one with no environment. While the old one stays, a run outside the
+   environment is still accepted.
+3. Check: the next release run shows "Waiting for review" in **Actions**
+   until you approve it there (web or the GitHub app).
 
 ### Per-release recipe
 
@@ -292,11 +331,12 @@ $EDITOR pyproject.toml          # e.g. 0.7.0 -> 0.7.1
 # 2. Commit the bump on a branch, open + merge a PR, then on main:
 git checkout main && git pull --ff-only
 
-# 3. Tag the merge commit. The tag name must match `v*`.
+# 3. Tag the merge commit (it must be on main). The tag name must match `v*`.
 git tag -a v0.7.1 -m "v0.7.1 -- short summary"
-git push origin v0.7.1
+git push origin v0.7.1          # this one tag, never --tags
 
-# 4. Watch the workflow:
+# 4. Approve the run (the Operator): Actions -> the run -> Review
+#    deployments -> pypi -> Approve. Then watch it:
 # https://github.com/DingyuZhou/TigerHarness/actions/workflows/release.yml
 
 # 5. Once green, confirm on PyPI:
@@ -338,6 +378,7 @@ number is the one that breaks. A downstream pin of `~=0.7.0` allows only
 ### Re-running a failed release
 
 The workflow triggers on tag push, so the cleanest re-trigger is via
-the GitHub UI: open the failed run and click **"Re-run failed jobs"**.
+the GitHub UI: open the failed run and click **"Re-run failed jobs"**
+(once the approval gate is set up, it waits for approval again).
 Avoid deleting + re-pushing the tag — anyone who fetched the original
 will see history churn.
