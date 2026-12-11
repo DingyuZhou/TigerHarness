@@ -156,6 +156,9 @@ SESSION_ENV_VARS = (
 #: would report a failure that never happened. ``INVOCATION_ID``, which
 #: systemd sets in every unit, is what ties a drive's feed record to its
 #: report; ambient in a drive's own test run, it would differ from a test's.
+#: ``JOURNAL_STREAM``, which systemd sets in every unit that logs, is how a
+#: check or a drive knows that its stderr is the system log, where it names
+#: the code it runs on.
 DRIVE_ENV_VARS = (
     "TIGERHARNESS_DRIVE_UNIT",
     "ANTHROPIC_API_KEY",
@@ -171,6 +174,7 @@ DRIVE_ENV_VARS = (
     "EXIT_CODE",
     "EXIT_STATUS",
     "INVOCATION_ID",
+    "JOURNAL_STREAM",
 )
 
 #: ``tigerharness ask`` (ADR 0014). With either key set, ``codex exec``
