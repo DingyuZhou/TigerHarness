@@ -124,9 +124,15 @@ def test_one_task_per_drive_and_compaction():
     assert "early_exit" not in OPERATING_MD
 
 
-def test_claim_cap_blocks():
-    assert ("A claim when `sessions` has reached `max_sessions` (default 5) "
-            "moves the task to `blocked`") in FLAT
+def test_out_of_tries():
+    """No drive claims such a task, so it never becomes blocked by itself;
+    and an agent must not give itself the one more that `release` gives."""
+    assert ("claimed `max_sessions` times (default 5) without finishing is "
+            "**out of tries**: no drive takes it") in FLAT
+    assert "the drive timer tells the Operator" in FLAT
+    assert "A claim of it anyway moves it to `blocked`" in FLAT
+    assert ("`tigerharness journal release <task-id>`, run by a person, "
+            "gives it one more; a drive leaves that to them") in FLAT
 
 
 def test_done_note_is_the_gate_and_comes_from_the_record():

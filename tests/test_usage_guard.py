@@ -1215,21 +1215,30 @@ class TestADrive:
             c = due.check(paths, team, now=NOW)
             assert (c.code, c.actionable) == (due.DUE_YES, ["t1"])
 
-    @pytest.mark.parametrize("state, sessions, cap", [
-        (State.IN_PROGRESS, 2, 5),  # idle
-        (State.BLOCKED, 2, 5),
-        (State.BLOCKED, 5, 6),      # at its cap: the one more it is given
+    @pytest.mark.parametrize("state, sessions", [
+        (State.IN_PROGRESS, 2),  # idle
+        (State.IN_PROGRESS, 5),
+        (State.BLOCKED, 2),
+        (State.BLOCKED, 5),
     ])
     def test_a_release_that_lets_go_of_no_claim_gives_none_back(
-        self, paths, drive, capsys, state, sessions, cap,
+        self, paths, drive, state, sessions,
     ) -> None:
         drive()
         _seed(paths, "t1", state=state, sessions=sessions)
         for _ in range(3):
             self._run(paths, "release", "t1")
         status = self._status(paths)
-        assert (status.state, status.max_sessions) == (State.IN_PROGRESS, cap)
-        assert capsys.readouterr().out.count("so it gets one more.") == cap - 5
+        assert (status.state, status.max_sessions) == (State.IN_PROGRESS, 5)
+
+    def test_the_last_claim_is_given_back_too(self, paths, drive,
+                                              capsys) -> None:
+        drive()
+        _seed(paths, "t1", state=State.IN_PROGRESS, sessions=4)
+        self._run(paths, "claim", "t1")
+        self._run(paths, "release", "t1")
+        assert self._status(paths).max_sessions == 6
+        assert "out of tries" not in capsys.readouterr().out
 
     def test_a_task_the_operator_stopped_too_counts_its_claim(
         self, paths, drive,

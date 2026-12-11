@@ -528,9 +528,9 @@ def cmd_sweep(args: argparse.Namespace) -> int:
                       f"the wait; `journal abort {s.id}` closes it.")
     if result.at_cap:
         print()
-        print("At the claim cap (not picked: the next claim would only "
-              "block them; a person decides: `journal stop`, then `journal "
-              "resume`, allows one more drive):")
+        print("At the claim cap (out of tries, so not picked; a person "
+              "decides: `tigerharness journal release <id>` allows one more "
+              "drive, `journal abort <id>` closes it):")
         for s in result.at_cap:
             print(f"  - {s.id}  [{s.state.value}]  {s.title}  "
                   f"({s.sessions}/{s.max_sessions} claims)")
@@ -1204,7 +1204,9 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     (default ``in_progress`` = clean stop; ``done`` / ``blocked`` for
     terminal stops) and optional ``--next-action``, then refreshes
     ``updated_at``. With work left and a stop asked for (``journal
-    stop``), the task becomes ``paused`` instead of resumable.
+    stop``), the task becomes ``paused`` instead of resumable. A task at
+    its claim cap that a person puts back (blocked, idle or crashed, and
+    not from inside a drive) gets one more claim.
 
     Refused while another session, whose process runs, holds the task:
     detaching it would let a second session start beside it. ``--force``
@@ -1292,10 +1294,16 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     # relocates the task dir out of active/).
     origin_line = _origin_thread_line(paths.task_dir(status.id))
 
-    one_more = (status.state is State.BLOCKED
-                and new_state is State.IN_PROGRESS and at_claim_cap(status))
+    # A person put it back: with no claim left no drive could take it. A
+    # drive never does that for itself, nor the session that held the last
+    # claim as it lets go: either would undo the cap.
+    one_more = (new_state is State.IN_PROGRESS and at_claim_cap(status)
+                and not status.stop_asked  # `journal resume` adds it then
+                and not os.environ.get(DRIVE_UNIT_ENV)
+                and (status.state is State.BLOCKED
+                     or status.state is State.IN_PROGRESS
+                     and in_progress_class(status) in ("idle", "crashed")))
     if one_more:
-        # A person put it back: with no claim left no drive could take it.
         status.max_sessions = status.sessions + 1
     if status.stop_asked and new_state is State.IN_PROGRESS:
         new_state = State.PAUSED
@@ -1347,6 +1355,11 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         print(f"Released {status.id} (state={new_state.value}, detached)")
     if one_more:
         print("It had used up its claims, so it gets one more.")
+    elif new_state is State.IN_PROGRESS and at_claim_cap(status):
+        print(f"It is out of tries: it has used up its claims "
+              f"({status.sessions} of {status.max_sessions}), so no drive "
+              f"takes it. A person can give it one more: `tigerharness "
+              f"journal release {status.id}`.")
     if origin_line:
         print(origin_line)
     return 0
@@ -2207,7 +2220,8 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Release this session's hold on a task (the hand-off / stop): "
             "clear session_ref so the next session resumes instantly. Use "
-            "--state done/blocked for terminal stops."
+            "--state done/blocked for terminal stops. Run by a person on a "
+            "task that is out of tries, it gives it one more."
         ),
     )
     rl.add_argument("task_id")

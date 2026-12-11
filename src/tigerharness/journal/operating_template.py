@@ -76,9 +76,12 @@ show the queue and one task.
 - `done` -- the next sweep moves it to `done/`.
 
 `next_action` is the hand-off note for whoever resumes. `sessions`
-counts claims. A claim when `sessions` has reached `max_sessions`
-(default 5) moves the task to `blocked` instead: that many drives did not
-finish it, and a person should look.
+counts claims. A task that has been claimed `max_sessions` times (default
+5) without finishing is **out of tries**: no drive takes it, the sweep
+lists it as "at the claim cap", and the drive timer tells the Operator. A
+claim of it anyway moves it to `blocked`. `tigerharness journal release
+<task-id>`, run by a person, gives it one more; a drive leaves that to
+them.
 
 **Retired** tasks (`kind=workflow`, from 0.6.x) are listed
 apart, never picked and never count as busy. `tigerharness journal

@@ -83,8 +83,8 @@ driving when you upgrade.
    log, and a drive on 0.7 resumes it, with two exceptions: a workflow
    task (number 5 below), and one that has used all its sessions (0.6.x
    gives a task three), which 0.7's `journal sweep` lists at its claim
-   cap. For that one, `journal stop <id>` and then `journal resume <id>`
-   allow one more drive.
+   cap. For that one, `journal release <id>`, once you are on 0.7, allows
+   one more drive.
 2. Check `tigerharness journal list`: release each `in_progress` task with
    `tigerharness journal release <id>` so none is attached.
 3. Leave the requests in `journal/deferred/` where they are. 0.7 never

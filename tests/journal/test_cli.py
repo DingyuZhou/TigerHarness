@@ -778,6 +778,7 @@ class TestCmdSweep:
         assert main(["--journal-dir", str(journal_dir), "sweep"]) == 0
         out = capsys.readouterr().out
         assert "2 at the claim cap" in out
+        assert "`tigerharness journal release <id>` allows one more" in out
         assert "c1  [in_progress]  Task c1  (5/5 claims)" in out
         assert "p1  [pending]  Task p1  (1/1 claims)" in out
         assert "Actionable" not in out
@@ -1089,25 +1090,93 @@ class TestCmdClaimRelease:
         assert "blocked at the claim cap: 3 drives" in s.next_action
         assert "progress.md" in s.next_action
 
-    @pytest.mark.parametrize("state, sessions, cap", [
-        (State.BLOCKED, 3, 4),        # out of claims: one more
-        (State.BLOCKED, 2, 3),        # claims left: none added
-        (State.IN_PROGRESS, 3, 3),    # a drive letting go adds none
+    OUT_OF_TRIES = ("It is out of tries: it has used up its claims (3 of 3), "
+                    "so no drive takes it. A person can give it one more: "
+                    "`tigerharness journal release t1`.")
+
+    @pytest.mark.parametrize("state, held, sessions, cap", [
+        (State.BLOCKED, None, 3, 4),            # out of claims: one more
+        (State.BLOCKED, None, 2, 3),            # claims left: none added
+        (State.IN_PROGRESS, None, 3, 4),        # idle, and out of claims
+        (State.IN_PROGRESS, "crashed", 3, 4),
+        (State.IN_PROGRESS, None, 2, 3),
+        (State.IN_PROGRESS, "me", 3, 3),        # a drive letting go adds none
+        (State.IN_PROGRESS, "unknown", 3, 3),   # it may be at work yet
     ])
-    def test_release_lets_a_blocked_task_run_again(
-        self, journal_dir, capsys, sandbox_proc, state, sessions, cap,
+    def test_release_lets_a_task_run_again(
+        self, journal_dir, capsys, sandbox_proc, state, held, sessions, cap,
     ):
-        """`release` is how a person puts a blocked task back; at its
-        claim cap no drive would ever be offered it."""
+        """`release` is how a person puts a task back; at its claim cap no
+        drive would ever be offered it. The session that had its last
+        claim does not refill it as it lets go, and says where that leaves
+        the task."""
         paths = JournalPaths(root=journal_dir)
-        _seed(paths, "t1", state=state, sessions=sessions, max_sessions=3)
+        owner = {None: None, "me": sandbox_proc.me(),
+                 "crashed": sandbox_proc.owner(99),
+                 "unknown": sandbox_proc.owner(4242, 700,
+                                               uid=os.getuid() + 1)}[held]
+        _seed(paths, "t1", state=state, sessions=sessions, max_sessions=3,
+              owner=owner, session_ref="tok" if held else None)
         run = ["--journal-dir", str(journal_dir)]
         assert main([*run, "release", "t1"]) == 0
-        assert ("it gets one more" in capsys.readouterr().out) == (cap == 4)
+        out = capsys.readouterr().out
+        assert ("it gets one more" in out) == (cap == 4)
+        assert (self.OUT_OF_TRIES in out) == (sessions == cap)
         s = Status.from_json(paths.status_json("t1").read_text())
         assert (s.state, s.max_sessions) == (State.IN_PROGRESS, cap)
-        claimed = main([*run, "claim", "t1"])
-        assert claimed == (0 if sessions < cap else 1)
+        if sessions == cap:
+            # What the message says works: nobody holds the task now.
+            assert main([*run, "release", "t1"]) == 0
+            assert "it gets one more" in capsys.readouterr().out
+        assert main([*run, "claim", "t1"]) == 0
+
+    @pytest.mark.parametrize("state, held", [
+        (State.BLOCKED, False), (State.IN_PROGRESS, False),
+        (State.IN_PROGRESS, True)])
+    def test_a_drive_never_refills_a_task(
+        self, journal_dir, capsys, sandbox_proc, monkeypatch, state, held,
+    ):
+        """Or the cap would stop nothing."""
+        monkeypatch.setenv("TIGERHARNESS_DRIVE_UNIT", "claude-drive-t@x.service")
+        paths = JournalPaths(root=journal_dir)
+        crashed = (dict(owner=sandbox_proc.owner(99), session_ref="tok")
+                   if held else {})
+        _seed(paths, "t1", state=state, sessions=3, max_sessions=3, **crashed)
+        for _ in range(2):
+            assert main(["--journal-dir", str(journal_dir), "release",
+                         "t1"]) == 0
+            assert self.OUT_OF_TRIES in capsys.readouterr().out
+        s = Status.from_json(paths.status_json("t1").read_text())
+        assert (s.state, s.max_sessions) == (State.IN_PROGRESS, 3)
+
+    @pytest.mark.parametrize("to", ["blocked", "needs_input", "done"])
+    def test_out_of_tries_is_said_only_of_work_left(
+        self, journal_dir, capsys, tmp_path, to,
+    ):
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t1", state=State.IN_PROGRESS, sessions=3,
+              max_sessions=3)
+        question = tmp_path / "q.md"
+        question.write_text("Which?\n")
+        assert main(["--journal-dir", str(journal_dir), "release", "t1",
+                     "--state", to, "--question", str(question)]) == 0
+        out = capsys.readouterr().out
+        assert "out of tries" not in out and "one more" not in out
+
+    def test_a_stopped_task_out_of_tries_is_paused(
+        self, journal_dir, capsys, sandbox_proc,
+    ):
+        """`journal resume` gives it one more."""
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t1", state=State.IN_PROGRESS, sessions=3,
+              max_sessions=3, owner=sandbox_proc.owner(99),
+              session_ref="tok", stop_asked="2026-12-10T08:00:00Z")
+        run = ["--journal-dir", str(journal_dir)]
+        assert main([*run, "release", "t1"]) == 0
+        out = capsys.readouterr().out
+        assert "now paused" in out and "one more" not in out
+        s = Status.from_json(paths.status_json("t1").read_text())
+        assert (s.state, s.max_sessions) == (State.PAUSED, 3)
 
     def test_releasing_a_blocked_task_as_done_adds_no_claim(
         self, journal_dir, capsys,
