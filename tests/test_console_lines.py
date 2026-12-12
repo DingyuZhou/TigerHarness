@@ -33,6 +33,7 @@ from tigerharness.journal.owner import identify
 from tigerharness.journal.paths import JournalPaths
 from tigerharness.journal.sweep import sweep
 from tigerharness.slack_bridge import notify
+from tests.journal.test_cli import _seed
 
 SRC = Path(_logging.__file__).resolve().parent
 OLD = "2026-06-02T08:00:00Z"
@@ -235,6 +236,28 @@ def test_claim_where_nobody_can_be_identified(fresh_root, capsys,
                            "session claiming t1 (cannot read the boot id")
 
 
+def test_stop_now_of_a_drive_that_will_not_end(fresh_root, capsys,
+                                                monkeypatch, sandbox_proc,
+                                                tmp_path):
+    """It printed two lines: stop --now's warning, and the error."""
+    fresh_root()
+    team = tmp_path / "Tigers"
+    (team / "configs").mkdir(parents=True)
+    (team / "configs" / "personas.yaml").write_text("personas: []\n")
+    paths = JournalPaths(root=team / "journal")
+    _seed(paths, "t1", state=State.IN_PROGRESS, session_ref="held",
+          sessions=1,
+          owner=sandbox_proc.other(unit="claude-drive-tigers@t1.service"))
+    monkeypatch.setattr(dt, "stop_drive", lambda unit: "failed (exit 1)")
+    assert journal_main(["stop", "t1", "--now",
+                         "--journal-dir", str(paths.root)]) == 1
+    [line] = capsys.readouterr().err.splitlines()
+    assert line == ('error: not stopped: t1 "Task t1": its session could '
+                    'not be ended: failed (exit 1). The stop stays asked '
+                    'for: the task is paused as soon as that session ends, '
+                    'and nothing else takes it. Run this again to retry.')
+
+
 def test_drive_timer_status_before_install(fresh_root, capsys, tmp_path):
     fresh_root()
     team = tmp_path / "team"
@@ -378,6 +401,7 @@ SAYS_SOMETHING_ELSE: dict[str, str] = {}
 
 _LOG_NAMES = {"log", "logger", "_log", "LOG", "_logger"}
 _LOUD = {"warning", "error", "exception", "critical"}
+_MARKS = {"ALSO_PRINTED", "said"}
 
 
 def _is_loud_log(stmt: ast.stmt) -> bool:
@@ -399,7 +423,9 @@ def _prints_to_stderr(stmt: ast.stmt) -> bool:
 
 def _log_then_print(source: str) -> tuple[list[int], list[int]]:
     """The lines of the log calls a print to stderr follows in the same
-    block: (without ``extra=``, with it)."""
+    block: (unmarked, marked). Marked is ``extra=ALSO_PRINTED``, or
+    ``extra=said`` where a function sets ``said`` from its
+    ``caller_says_why``; any other ``extra=`` hides nothing."""
     bare, marked = [], []
     for node in ast.walk(ast.parse(source)):
         for field in ("body", "orelse", "finalbody"):
@@ -409,7 +435,9 @@ def _log_then_print(source: str) -> tuple[list[int], list[int]]:
             for i, stmt in enumerate(block):
                 if _is_loud_log(stmt) and any(
                         _prints_to_stderr(s) for s in block[i + 1:]):
-                    has = any(k.arg == "extra" for k in stmt.value.keywords)
+                    has = any(k.arg == "extra"
+                              and ast.unparse(k.value) in _MARKS
+                              for k in stmt.value.keywords)
                     (marked if has else bare).append(stmt.lineno)
     return bare, marked
 
@@ -446,5 +474,12 @@ def test_the_guard_finds_the_shape():
         def decide():
             log.info("decision")
             print("error: x", file=sys.stderr)
+
+        def hides_nothing(x):
+            log.warning("refused: %s", x, extra={})
+            print(f"error: {x}", file=sys.stderr)
+            log.warning("refused: %s", x, extra=said)
+            print(f"error: {x}", file=sys.stderr)
     """)
-    assert _log_then_print(source) == ([4], [10])
+    bare, marked = _log_then_print(source)
+    assert (sorted(bare), sorted(marked)) == ([4, 20], [10, 22])
