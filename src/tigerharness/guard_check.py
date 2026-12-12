@@ -439,7 +439,7 @@ def _finds(shape: re.Match, tool: str) -> bool:
     anywhere in it, from its start after ``^``, at its end before ``$``.
     In a group the anchors hold for every name; without one, ``^`` holds
     for the first and ``$`` for the last (regular-expression precedence).
-    Measured on 2.1.341 against a Write call (drive 3, r5): ``(rit)``,
+    Measured on 2.1.341 against a Write call (drive 3, r6): ``(rit)``,
     ``^(Wri)``, ``(ite)$``, ``^Wr|zz``, ``zz|te$`` and ``(?:zz|rit)`` ran a
     hook; ``^(rit)``, ``(Wri)$``, ``^rit|zz`` and ``zz|Wr$`` did not."""
     grouped = shape["group"] is not None

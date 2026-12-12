@@ -173,7 +173,7 @@ ALL = "Bash, Edit, Write, MultiEdit, NotebookEdit"
     ("Bash", "Edit, Write, MultiEdit, NotebookEdit"),
     ("Bash|Edit|Write|MultiEdit", "NotebookEdit"),
     ("^(Bash|Edit|Write|MultiEdit)$", "NotebookEdit"),
-    # Read as Claude Code reads them (drive 3, r5: ten matchers on a Write
+    # Read as Claude Code reads them (drive 3, r6: ten matchers on a Write
     # call): found anywhere unless anchored; in a group the anchors hold
     # for every name, without one for the first and the last.
     ("(?:Bash|Edit)", "Write"),
