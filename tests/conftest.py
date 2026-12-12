@@ -295,6 +295,31 @@ def scrub_ambient_env(monkeypatch: pytest.MonkeyPatch) -> None:
     scrub_env(monkeypatch)
 
 
+#: Scrubbed, then set again by :func:`sandbox_state_home` to a temp folder.
+#: (Named so ``test_env_hygiene`` does not take it for a scrub family.)
+SANDBOXED_ENV_NAMES = ("XDG_STATE_HOME",)
+
+
+@pytest.fixture(autouse=True)
+def sandbox_state_home(
+    scrub_ambient_env: None, monkeypatch: pytest.MonkeyPatch,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> "Path":
+    """Autouse: the journal's last-resort root is a per-test temp folder.
+
+    Scrubbing ``XDG_STATE_HOME`` alone left ``default_journal_root`` on
+    its last rung, ``~/.local/state/tigerharness-journal``: the real
+    one, whenever a test runs from a folder that is no team root (the
+    checkout, where the suite starts). The notify tests post from there,
+    so every run left its fake Slack failures in the real
+    ``.notify_health.json``, where they read as a live one (2026-12-12).
+    Returns the folder; the journal root under it does not exist until a
+    test makes it."""
+    state = tmp_path_factory.mktemp("state-home")
+    monkeypatch.setenv("XDG_STATE_HOME", str(state))
+    return state
+
+
 
 @pytest.fixture(autouse=True)
 def sandbox_systemd_user(

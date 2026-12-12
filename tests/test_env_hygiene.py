@@ -35,6 +35,7 @@ from tests import conftest
 from tests.conftest import (
     EXEMPT_ENV_VARS,
     NOT_ENV_VAR_LITERALS,
+    SANDBOXED_ENV_NAMES,
     SCRUBBED_ENV_VARS,
     SCRUBBED_NOT_IN_SOURCE,
 )
@@ -381,11 +382,51 @@ class TestScrubActuallyHappens:
     removed the variables."""
 
     @pytest.mark.parametrize("var", sorted(SCRUBBED_ENV_VARS))
-    def test_scrubbed_var_absent_during_tests(self, var: str):
+    def test_scrubbed_var_absent_during_tests(
+        self, var: str, tmp_path_factory: pytest.TempPathFactory,
+    ):
+        if var in SANDBOXED_ENV_NAMES:
+            # Not the ambient value: the sandbox's temp folder.
+            assert Path(os.environ[var]).is_relative_to(
+                tmp_path_factory.getbasetemp())
+            return
         assert var not in os.environ, (
             f"{var} leaked into the test env; the autouse scrub in "
             f"tests/conftest.py did not run or no longer lists it"
         )
+
+
+class TestTheJournalFallbackIsSandboxed:
+    """A test run from a folder that is no team root (the checkout) gets
+    the journal's last-resort root. Before ``sandbox_state_home`` that was
+    the real ``~/.local/state/tigerharness-journal``, and every suite run
+    wrote its fake Slack timeouts into the real ``.notify_health.json``
+    (2026-12-12). The fixture is not requested here, so the test also
+    fails when it stops being autouse."""
+
+    def test_a_failed_send_from_outside_a_team_lands_in_the_sandbox(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        tmp_path_factory: pytest.TempPathFactory,
+    ):
+        from unittest.mock import patch
+
+        from tigerharness.journal.paths import default_journal_root
+        from tigerharness.slack_bridge import notify
+
+        monkeypatch.chdir(tmp_path)  # no configs/personas.yaml: no team
+        root = default_journal_root()
+        # Checked before anything writes, so a broken sandbox fails here
+        # instead of touching the real folder.
+        assert root.parent.is_relative_to(tmp_path_factory.getbasetemp())
+        assert root.parent.name.startswith("state-home")
+        root.mkdir()
+        with patch("tigerharness.slack_bridge.notify.urllib.request.urlopen",
+                   side_effect=TimeoutError("timed out")):
+            result = notify._slack_post_json(
+                "chat.postMessage", "xoxb-t", {}, timeout=0.1)
+        assert result["ok"] is False
+        health = (root / ".notify_health.json").read_text()
+        assert "POST chat.postMessage: TimeoutError('timed out')" in health
 
 
 class TestNothingWritesTheProcessEnvironment:
