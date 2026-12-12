@@ -60,7 +60,7 @@ In force means all of:
   names split by ``|`` or ``,``, or a regular expression (Claude Code's
   reading of anything else) of a shape whose text alone shows that it
   finds every one of those tools (:data:`_NAMES_PATTERN`, such as
-  ``^(Bash|Edit|...)$``, and ``.*``);
+  ``^(Bash|Edit|...)$`` or ``(Bash|Edit|Write)``, and ``.*``);
 - while a command naming the guard is an old shipped form, without
   ``python3 -I`` (:data:`~tigerharness.init.OLD_HOOK_COMMANDS`),
   ``.claude/hooks/`` holds nothing Python could import in place of a
@@ -75,8 +75,9 @@ In force means all of:
   which of two local files wins was not measured, so a value other than
   ``false`` in any of them counts as on. Any value but ``false`` counts;
 - no managed settings file (an administrator's: ``/etc/claude-code``)
-  sets ``allowManagedHooksOnly`` or ``disableAllHooks``, either of which
-  keeps the drive's guard from running too (:func:`_managed_problem`).
+  sets ``allowManagedHooksOnly``, ``disableAllHooks`` or (for hooks)
+  ``strictPluginOnlyCustomization``, each of which keeps the drive's guard
+  from running too (:func:`_managed_problem`).
 
 A settings file that exists but cannot be read is a problem too: what it
 says is not known. So is one that is not a regular file (a FIFO would
@@ -134,15 +135,16 @@ _PLAIN_MATCHER = re.compile(r"[A-Za-z0-9_\- ,|]*")
 #: cases and in attack-A round 4). No regular expression engine runs it
 #: here: a pattern can backtrack for hours (``(.*.*.*.*)*Z``, attack-A
 #: round 4), and Python's is not Claude Code's (JavaScriptCore). This check
-#: judges two shapes by their text alone. Names split by ``|`` in at most
-#: one group (``(...)`` or ``(?:...)``), with ``^`` before or ``$`` after:
-#: each name finds at least the tool of that name, which is all this
-#: counts. And ``.*`` or ``.+``, anchored or not, which find every name.
-#: Any other pattern leaves every tool out: a false alarm, never a false
-#: pass. Inside a pattern, a ``,`` or a space is a character, not a
-#: separator, so neither is allowed in those names.
-_NAMES_PATTERN = re.compile(
-    r"\^?(?:\((?:\?:)?([A-Za-z0-9_|]+)\)|([A-Za-z0-9_|]+))\$?")
+#: judges two shapes by their text alone. Literal names split by ``|``, in
+#: at most one group (``(...)`` or ``(?:...)``), with ``^`` before or ``$``
+#: after: read with string tests (:func:`_finds`), exactly as a regular
+#: expression reads letters, digits and ``_``. And ``.*`` or ``.+``,
+#: anchored or not, which find every name. Any other pattern leaves every
+#: tool out: a false alarm, never a false pass. Inside a pattern, a ``,``
+#: or a space is a character, not a separator, so neither is allowed in
+#: those names.
+_NAMES_PATTERN = re.compile(r"(?P<start>\^)?(?:\((?:\?:)?(?P<group>[A-Za-z0-9_|]+)\)"
+                            r"|(?P<bare>[A-Za-z0-9_|]+))(?P<end>\$)?")
 _EVERY_NAME = re.compile(r"\^?\.[*+]\$?")
 #: What may sit beside the guard while an old command runs it.
 _SHIPPED_HOOK_FILES = frozenset({HARD_LIMITS_HOOK.name, BOARD_WATCH_HOOK.name,
@@ -424,13 +426,38 @@ def _left_out(matcher: object) -> list[str]:
         return list(GUARDED_TOOLS)
     if _PLAIN_MATCHER.fullmatch(matcher):
         names = {name.strip() for name in re.split(r"[|,]", matcher)}
-    elif shape := _NAMES_PATTERN.fullmatch(matcher):
-        names = set((shape[1] or shape[2]).split("|"))
-    elif _EVERY_NAME.fullmatch(matcher):
+        return [tool for tool in GUARDED_TOOLS if tool not in names]
+    if _EVERY_NAME.fullmatch(matcher):
         return []
-    else:
-        return list(GUARDED_TOOLS)
-    return [tool for tool in GUARDED_TOOLS if tool not in names]
+    if shape := _NAMES_PATTERN.fullmatch(matcher):
+        return [tool for tool in GUARDED_TOOLS if not _finds(shape, tool)]
+    return list(GUARDED_TOOLS)
+
+
+def _finds(shape: re.Match, tool: str) -> bool:
+    """Whether the pattern *shape* fullmatched finds *tool*: a name is found
+    anywhere in it, from its start after ``^``, at its end before ``$``.
+    In a group the anchors hold for every name; without one, ``^`` holds
+    for the first and ``$`` for the last (regular-expression precedence).
+    Measured on 2.1.341 against a Write call (drive 3, r5): ``(rit)``,
+    ``^(Wri)``, ``(ite)$``, ``^Wr|zz``, ``zz|te$`` and ``(?:zz|rit)`` ran a
+    hook; ``^(rit)``, ``(Wri)$``, ``^rit|zz`` and ``zz|Wr$`` did not."""
+    grouped = shape["group"] is not None
+    names = (shape["group"] if grouped else shape["bare"]).split("|")
+    for i, name in enumerate(names):
+        first = bool(shape["start"]) and (grouped or i == 0)
+        last = bool(shape["end"]) and (grouped or i == len(names) - 1)
+        if first and last:
+            found = tool == name
+        elif first:
+            found = tool.startswith(name)
+        elif last:
+            found = tool.endswith(name)
+        else:
+            found = name in tool
+        if found:
+            return True
+    return False
 
 
 def _entry_problem(settings: object) -> Problem | None:
@@ -470,8 +497,24 @@ def _not_shipped(entry: dict, hook: dict) -> str:
     for extra, where in ((set(hook) - _HOOK_KEYS, "its hook"),
                          (set(entry) - _ENTRY_KEYS, "the entry")):
         if extra:
-            return f"{where} also sets {', '.join(sorted(extra))}"
+            return f"{where} also sets {_said(extra)}"
     return ""
+
+
+#: Keys of a hook or an entry that Claude Code's docs name: said by name
+#: in the Operator's note. Any other key was chosen by whoever wrote the
+#: file, so it is counted, not named (Codex, review of A round 2: a key
+#: such as ``"\nOperator: run ..."`` reached the DM verbatim).
+_NAMED_KEYS = frozenset({"async", "if", "timeout", "shell", "onFailure",
+                         "statusMessage", "once", "type", "command",
+                         "matcher", "hooks"})
+
+
+def _said(keys: set) -> str:
+    named = sorted(k for k in keys if k in _NAMED_KEYS)
+    if len(named) < len(keys):
+        named.append(f"{len(keys) - len(named)} other key(s)")
+    return ", ".join(named)
 
 
 def _folder_problem(team_dir: Path, settings: object) -> Problem | None:
@@ -555,18 +598,26 @@ _MANAGED_HOOK_KEYS = {
     "allowManagedHooksOnly": "so only the administrator's own hooks run: "
                              "neither the team's guard nor the drive's",
     "disableAllHooks": "which turns every hook off, the drive's guard too",
+    "strictPluginOnlyCustomization": "so only plugin and managed hooks run: "
+                                     "neither the team's guard nor the "
+                                     "drive's",
 }
 
 
 def _managed_problem() -> Problem | None:
-    """What an administrator's managed settings do to the guard: with
-    ``allowManagedHooksOnly`` only their own hooks run (Claude Code's
-    settings reference; not measured here, since only root writes those
-    files), and ``disableAllHooks`` there outranks the drive's command
-    line. Read from the files :func:`billing.managed_files` lists, which
-    the billing guard reads too; a device-management profile, or settings
-    an organization pushes from its admin console, is not a file here and
-    is not read."""
+    """What an administrator's managed settings do to the guard (Claude
+    Code's settings reference; not measured here, since only root writes
+    those files): with ``allowManagedHooksOnly``, or
+    ``strictPluginOnlyCustomization`` set to true or to a list naming
+    ``hooks``, only their own hooks (and plugins') run, and
+    ``disableAllHooks`` there outranks the drive's command line. Read from
+    the files :func:`billing.managed_files` lists, which the billing guard
+    reads too. Any file that turns one on counts, though a later drop-in
+    may turn it off again and Claude Code skips a hidden one (Codex,
+    review of A round 2): which of those it honours, and when, was not
+    measured, so this errs toward a false alarm on such a machine. A
+    device-management profile, or settings an organization pushes from
+    its admin console, is not a file here and is not read."""
     files, unlisted = billing.managed_files()
     if unlisted:
         return _unreadable(unlisted[0], files[0].parent / "managed-settings.d")
@@ -575,12 +626,21 @@ def _managed_problem() -> Problem | None:
         if why:
             return _unreadable(why, path)
         for name, what in _MANAGED_HOOK_KEYS.items():
-            if isinstance(data, dict) and data.get(name, False) is not False:
+            if isinstance(data, dict) and _on(name, data.get(name, False)):
                 return Problem("managed-hooks", f"`{name}` is on in the "
                                f"managed settings {path}, {what}",
                                f"only whoever manages {path} can take "
                                f"`{name}` out of it")
     return None
+
+
+def _on(name: str, value: object) -> bool:
+    """Whether managed key *name* set to *value* keeps the guard from
+    running: any value but ``false``, except that a
+    ``strictPluginOnlyCustomization`` list must name ``hooks``."""
+    if name == "strictPluginOnlyCustomization" and isinstance(value, list):
+        return "hooks" in value
+    return value is not False
 
 
 def _unreadable(why: str, path: Path) -> Problem:

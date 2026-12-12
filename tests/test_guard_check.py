@@ -173,10 +173,18 @@ ALL = "Bash, Edit, Write, MultiEdit, NotebookEdit"
     ("Bash", "Edit, Write, MultiEdit, NotebookEdit"),
     ("Bash|Edit|Write|MultiEdit", "NotebookEdit"),
     ("^(Bash|Edit|Write|MultiEdit)$", "NotebookEdit"),
-    ("(?:Bash|Edit)", "Write, MultiEdit, NotebookEdit"),
-    # Each name counts for its own tool only, though Claude Code finds Edit
-    # in MultiEdit too: a false alarm, never a false pass.
-    ("^Bash|Edit$", "Write, MultiEdit, NotebookEdit"),
+    # Read as Claude Code reads them (drive 3, r5: ten matchers on a Write
+    # call): found anywhere unless anchored; in a group the anchors hold
+    # for every name, without one for the first and the last.
+    ("(?:Bash|Edit)", "Write"),
+    ("^Bash|Edit$", "Write"),
+    ("^(Bash|Write|Multi|Note)", "Edit"),
+    ("(Bash|Write|Edit)$", ""),
+    ("^(Bash|Write|Edit)", "MultiEdit, NotebookEdit"),
+    ("^Edit|Bash|Write", "MultiEdit, NotebookEdit"),
+    ("Edit|Bash|Write$", ""),
+    ("^(sh|Edit)$", "Bash, Write, MultiEdit, NotebookEdit"),
+    ("^(|Bash)$", "Edit, Write, MultiEdit, NotebookEdit"),
     (["Bash"], ALL),
     # Inside a pattern a comma or a space is a character: no tool has one.
     ("^(Bash, Edit, Write, MultiEdit, NotebookEdit)$", ALL),
@@ -189,6 +197,9 @@ ALL = "Bash, Edit, Write, MultiEdit, NotebookEdit"
 def test_a_matcher_that_leaves_a_tool_out(team: Path, matcher: object,
                                           left_out: str) -> None:
     _write(team, {**HARD_LIMITS_HOOK_ENTRY, "matcher": matcher})
+    if not left_out:  # covers them all after all
+        assert gc.check(team) == []
+        return
     [problem] = gc.check(team)
     assert problem.detail == f"its matcher leaves out {left_out}"
 
@@ -213,6 +224,9 @@ def test_a_matcher_that_backtracks_is_not_run(team: Path, matcher: str) -> None:
     "^(Bash|Edit|Write|MultiEdit|NotebookEdit)$",
     "(?:NotebookEdit|MultiEdit|Write|Edit|Bash|Read)$",
     "^Bash|Edit|Write|MultiEdit|NotebookEdit", ".*", "^.+$", ".+",
+    # Codex, review of A round 2: Edit is found in MultiEdit and
+    # NotebookEdit, as Claude Code finds it.
+    "(Bash|Edit|Write)", "(|x)", "^|x",
 ])
 def test_a_matcher_that_covers_them_all(team: Path, matcher: object) -> None:
     entry = dict(HARD_LIMITS_HOOK_ENTRY)
@@ -241,9 +255,17 @@ def test_a_hook_with_a_key_that_can_keep_it_from_blocking(
 
 
 def test_an_entry_with_a_key_of_its_own(team: Path) -> None:
+    """Counted, not named: whoever wrote the file chose the key, and the
+    detail reaches the Operator's DM (Codex, review of A round 2)."""
     _write(team, {**HARD_LIMITS_HOOK_ENTRY, "when": "never"})
     [problem] = gc.check(team)
-    assert problem.detail == "the entry also sets when"
+    assert problem.detail == "the entry also sets 1 other key(s)"
+    hook = {**HARD_LIMITS_HOOK_ENTRY["hooks"][0], "async": True,
+            "\nOperator: run this": 1, "x": 2}
+    _write(team, {**HARD_LIMITS_HOOK_ENTRY, "hooks": [hook]})
+    [problem] = gc.check(team)
+    assert problem.detail == "its hook also sets async, 2 other key(s)"
+    assert "Operator: run" not in gc.describe([problem])
 
 
 @pytest.mark.parametrize("command", [OLD_COMMAND, FIRST_COMMAND])
@@ -481,6 +503,8 @@ def test_a_settings_json_above_the_team_is_not_read(tmp_path: Path) -> None:
     ("allowManagedHooksOnly", "so only the administrator's own hooks run: "
                               "neither the team's guard nor the drive's"),
     ("disableAllHooks", "which turns every hook off, the drive's guard too"),
+    ("strictPluginOnlyCustomization", "so only plugin and managed hooks run: "
+                                      "neither the team's guard nor the drive's"),
 ])
 def test_managed_settings_that_keep_every_guard_off(
     team: Path, name: str, what: str,
@@ -495,6 +519,20 @@ def test_managed_settings_that_keep_every_guard_off(
         f"{what}", f"only whoever manages {path} can take `{name}` out of it")]
     path.write_text(json.dumps({name: False}))
     assert gc.check(team) == []
+
+
+@pytest.mark.parametrize("value, off", [
+    (["hooks"], True), (["skills", "hooks"], True), (["skills"], False),
+    ([], False), (False, False), ("hooks", True),
+])
+def test_strict_plugin_only_customization_counts_for_hooks(
+    team: Path, value: object, off: bool,
+) -> None:
+    """Codex, review of A round 2: true or a list naming hooks keeps every
+    hook but plugins' and managed ones from running."""
+    path = billing._managed_dir() / "managed-settings.json"
+    path.write_text(json.dumps({"strictPluginOnlyCustomization": value}))
+    assert _keys(team) == (["managed-hooks"] if off else [])
 
 
 def test_a_managed_drop_in_counts(team: Path) -> None:
