@@ -39,19 +39,21 @@ Decisions:
   (``-c remote.<name>.url=``, ``pushurl``, ``proxy``,
   ``url.<base>.insteadOf``/``pushInsteadOf``, ``remote.pushDefault``,
   ``branch.<name>.remote``/``pushRemote``, ``include.path``,
-  ``core.sshCommand``/``gitProxy``, ``http.proxy``/``ssl*``;
+  ``core.sshCommand``/``gitProxy``, ``http.proxy``/``ssl*``/``curlopt*``;
   ``--git-dir``, ``--exec-path``; ``GIT_DIR``, ``GIT_CONFIG*``,
   ``GIT_SSH*``, ``GIT_SSL_*``, ``GIT_PROXY_COMMAND``, ``GIT_EXEC_PATH``,
-  the proxy variables, ``PATH``, ``LD_PRELOAD``, ``HOME`` or
-  ``XDG_CONFIG_HOME`` set on the line, or exported earlier in it with
-  ``export``, ``declare -x`` or after ``set -a``/``-k``). A "backup" to a
+  the proxy variables, the CA files (``SSL_CERT_*``, ``CURL_CA_BUNDLE``),
+  ``PATH``, ``LD_PRELOAD``, ``HOME`` or ``XDG_CONFIG_HOME`` set on the
+  line, or exported earlier in it with ``export``, ``declare -x`` or after
+  ``set -a``/``-k``). A "backup" to a
   stranger's server is the mistake a misled agent makes. A push is judged
   in every folder the line may have moved the shell to by then (``cd``,
   ``pushd``, ``env -C``, ``git -C``; a ``cd`` that may not run, or not in
   this shell, keeps the old folder too); where the guard cannot follow
   the folder (``cd -``, ``popd``, a ``$`` in a path, CDPATH, a ``cd`` in a
-  loop or function, ``eval``, ``source``, ``trap``), a push needs ``git
-  -C <absolute path>``.
+  loop or function, ``eval``, ``source``, ``trap``, ``alias``, a command
+  name the shell works out), a push needs ``git -C <absolute path>``. A
+  line nested too deep to read is refused.
 - ``ask`` for what would make a stranger's address a remote:
   ``git remote add``/``set-url``, a ``git config`` write of one of the
   settings above, and a file edit inside a ``.git`` folder.
@@ -121,9 +123,10 @@ class _Lexer:
     """One pass over a command line, the way the shell reads it.
 
     :meth:`run` returns ``(kind, text, subs)`` tokens -- kind ``"w"`` for
-    a word (quotes removed) or ``"op"`` for an operator -- or None when a
-    quote is left open. *subs* are the command substitutions (``$(...)``
-    and backticks) inside a double-quoted part of the word: the shell
+    a word (quotes removed, ``$'...'`` and ``$"..."`` too) or ``"op"`` for
+    an operator -- or None when a quote is left open. *subs* are the
+    command substitutions (``$(...)`` and backticks) inside a
+    double-quoted part of the word: the shell
     runs them, so they are checked as commands of their own. An unquoted
     ``$(`` needs no such care: its ``(`` is an operator, so its contents
     are read as commands in line.
@@ -160,6 +163,8 @@ class _Lexer:
             kind = self.stack[-1][0] if self.stack else ""
             if kind == "sq":
                 self._single_quoted(c)
+            elif kind == "ansi":
+                self._ansi_quoted(c, nxt)
             elif c == "\\" and nxt == "\n":
                 self.i += 2  # a line continuation: both characters go
             elif kind == "dq":
@@ -206,6 +211,20 @@ class _Lexer:
             return
         self.stack.pop()
         self._step(c, c if self.stack else "")  # a top-level quote goes
+
+    def _ansi_quoted(self, c: str, nxt: str) -> None:
+        """Inside bash's ``$'...'``, where a backslash escapes the next
+        character (``\\n`` and the like come out as the letter: close
+        enough for a command name)."""
+        top = len(self.stack) == 1
+        if c == "\\" and nxt:
+            self._add(nxt if top else c + nxt)
+            self.last, self.i = "\\", self.i + 2
+        elif c == "'":
+            self.stack.pop()
+            self._step(c, c if self.stack else "")
+        else:
+            self._step(c)
 
     def _double_quoted(self, c: str, nxt: str) -> None:
         top = len(self.stack) == 1
@@ -263,6 +282,12 @@ class _Lexer:
         elif c == "\\":
             self._add(nxt if top else c + nxt)
             self.last, self.i = "\\", self.i + 2
+        elif c == "$" and nxt == "'":  # bash's ANSI-C quotes
+            self._step(c, "" if top else c)
+            self.stack.append(["ansi", 0, 0])
+            self._step(nxt, "" if top else nxt)
+        elif c == "$" and nxt == '"' and top:  # a translated "...": a "..."
+            self.last, self.i = c, self.i + 1
         elif c in "'\"":
             self.stack.append(["sq" if c == "'" else "dq", 0, 0])
             self._step(c, "" if top else c)
@@ -369,7 +394,9 @@ def _segments(command: str) -> list[_Item]:
     known = tokens is not None
     if tokens is None:
         spaced = re.sub(r"([;&|()<>`])", r" \1 ", command.replace("\n", ";"))
-        tokens = [("op" if t in _META else "w", t, []) for t in spaced.split()]
+        tokens = [("op", t, []) if t in _META else
+                  ("w", t.replace("'", "").replace('"', ""), [])
+                  for t in spaced.split()]
     items: list[_Item] = []
     current: tuple[list[str], list[str], str] | None = None
     last, target = "", False
@@ -496,15 +523,20 @@ def _env_options(words: list[str], i: int) -> tuple[int, list[tuple[str, str]]]:
 def _command_words(words: list[str],
                    env_values: list[tuple[str, str]] | None = None,
                    ) -> list[str]:
-    """*words* from the command that actually runs: leading keywords,
-    ``NAME=value`` assignments and wrappers (``env``, ``timeout 5``,
-    ``xargs -I{}``, ...) with their options are stripped. The values of
+    """*words* from the command that actually runs: leading keywords
+    (``function NAME`` and ``coproc`` too), ``NAME=value`` assignments and
+    wrappers (``env``, ``timeout 5``, ``xargs -I{}``, ...) with their
+    options are stripped. The values of
     ``env``'s options are added to *env_values*, when given."""
     i = 0
     while i < len(words):
         name = os.path.basename(words[i])
         if words[i] in _KEYWORDS or _ASSIGNMENT.match(words[i]):
             i += 1
+        elif words[i] == "function":  # `function NAME { body`: the body
+            i += 2
+        elif words[i] == "coproc":  # `coproc [NAME {] command`
+            i += 2 if words[i + 2:i + 3] == ["{"] else 1
         elif name == "env":
             i, found = _env_options(words, i + 1)
             if env_values is not None:
@@ -568,16 +600,20 @@ _ROUTE_SETTINGS = re.compile(
     r"|url\..+\.(?:insteadof|pushinsteadof)"
     r"|remote\.pushdefault|branch\..+\.(?:remote|pushremote)"
     r"|include\.path|includeif\..+\.path|core\.(?:sshcommand|gitproxy)"
-    r"|http\.(?:.+\.)?(?:proxy|ssl)\w*", re.S)
+    r"|http\.(?:.+\.)?(?:proxy|ssl|curlopt)\w*", re.S)
 #: Variables that, set for a push, change which repository or settings it
 #: reads, how it connects, or which programs it runs (any ``GIT_CONFIG*``
-#: too; the proxy names in both cases, as curl reads both).
+#: and ``GIT_SSL_*`` too; the proxy names in both cases, as curl reads
+#: both; the CA files a TLS check trusts, ``SSL_CERT_*`` too).
 _ROUTE_VARIABLES = frozenset({
     "GIT_DIR", "GIT_COMMON_DIR", "GIT_SSH", "GIT_SSH_COMMAND", "HOME",
     "XDG_CONFIG_HOME", "GIT_PROXY_COMMAND", "GIT_SSL_NO_VERIFY",
     "GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "GIT_EXEC_PATH", "PATH",
-    "LD_PRELOAD", "LD_LIBRARY_PATH", "http_proxy", "HTTP_PROXY",
-    "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"})
+    "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "http_proxy", "HTTP_PROXY",
+    "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY", "CURL_CA_BUNDLE",
+    "NIX_SSL_CERT_FILE"})
+#: Name starts of more such variables.
+_ROUTE_PREFIXES = ("GIT_CONFIG", "GIT_SSL_", "SSL_CERT_")
 _TAG_VALUE_OPTIONS = {"--message", "--file", "--local-user", "--trailer",
                       "--cleanup"}
 #: ``git tag`` options that list, delete or verify tags instead of making
@@ -689,26 +725,24 @@ def _push_setting_violation(settings: list[_Setting]) -> str | None:
     return None
 
 
-def _push_lead_violation(lead: list[str], state: dict, args: list[str],
+def _push_lead_violation(lead: list[str], state: dict,
                          env_values: list[tuple[str, str]]) -> str | None:
     """Why what runs a push (*lead*: the assignments and wrappers before
-    ``git``; *env_values*: its ``env`` options' values), or a variable
-    exported earlier on the line, makes it refused here, or None.
-    ``xargs`` adds arguments this guard cannot read, the destination among
-    them, and ``env --env0-from`` variables. After ``set -a`` or ``set
-    -k`` on the line, an assignment counts as exported, one among the
-    push's own *args* too."""
+    ``git``, and after ``set -k`` the assignments among its words;
+    *env_values*: its ``env`` options' values), or a variable exported
+    earlier on the line, makes it refused here, or None. ``xargs`` adds
+    arguments this guard cannot read, the destination among them, and
+    ``env --env0-from`` variables."""
     if any(os.path.basename(word) == "xargs" for word in lead):
         return ("a push through xargs takes its arguments from input this "
                 "guard cannot read: write them out")
     if any(what == "E" for what, _ in env_values):
         return ("a push through 'env --env0-from' takes variables from a "
                 "file this guard cannot read: set them on the line")
-    words = lead + args if state["export_all"] else lead
-    assigned = {w.partition("=")[0].rstrip("+") for w in words
+    assigned = {w.partition("=")[0].rstrip("+") for w in lead
                 if _ASSIGNMENT.match(w)}
     for name in sorted(assigned | state["exported"]):
-        if name in _ROUTE_VARIABLES or name.startswith("GIT_CONFIG"):
+        if name in _ROUTE_VARIABLES or name.startswith(_ROUTE_PREFIXES):
             return (f"'{name}' set for a push changes which repository or "
                     f"settings it reads, or how it connects, so where it "
                     f"goes cannot be checked: push without it")
@@ -1036,7 +1070,7 @@ def _git_violation(sub: str, rest: list[str], repo: Path | None,
         return _commit_violation(rest)
     elif sub == "push":
         return (_push_setting_violation(settings)
-                or _push_lead_violation(lead, state, rest, env_values)
+                or _push_lead_violation(lead, state, env_values)
                 or _push_violation(rest, repo, state))
     elif sub in ("merge", "rebase", "am"):
         if _abbrev(_options(rest)[0], "--no-verify", "--no-v"):
@@ -1097,10 +1131,15 @@ def git_decision(command: str, cwd: Path | None = None,
     cwd = cwd or Path.cwd()
     state = {"switched": False, "new_tags": set(), "exported": set(),
              "ask": None, "team_root": team_root or cwd,
-             "export_all": False, "compound": False, "opaque": False,
+             "export_all": False, "keyword": False, "compound": False,
+             "opaque": False,
              "several": False,
              "cdpath": "CDPATH" in command or bool(os.environ.get("CDPATH"))}
-    reason = _violation(command, [cwd], state)
+    try:
+        reason = _violation(command, [cwd], state)
+    except RecursionError:  # a raise would let the line through
+        reason = ("this command line nests too deep for the guard to read: "
+                  "write it out flat")
     if reason:
         return "deny", reason
     return ("ask", state["ask"]) if state["ask"] else None
@@ -1131,8 +1170,10 @@ _COMPOUND = {"if", "then", "else", "elif", "while", "until", "for",
 #: (a function's), as does a function defined with ``name()``.
 _REPEATING = {"while", "until", "for", "select", "function"}
 #: Commands that may move the shell in ways this guard cannot read: they
-#: run text as commands, now or on a signal.
-_OPAQUE = {"eval", "source", ".", "trap"}
+#: run text as commands, now, on a signal, or as a later command's name.
+#: A command whose name the shell works out (``$x``, a backtick, a brace)
+#: counts too.
+_OPAQUE = {"eval", "source", ".", "trap", "alias"}
 _FOLDER_COMMANDS = {"cd", "pushd", "popd"}
 #: A word the shell expands (a variable, a substitution, a glob, a brace)
 #: names some folder other than itself.
@@ -1142,8 +1183,8 @@ _MAX_FOLDERS = 16
 _UNKNOWN_FOLDER = (
     "this guard cannot follow the folder this push runs in (after `cd -`, "
     "`popd`, a `$` or a wildcard in a path, CDPATH, a `cd` in a loop or a "
-    "function, eval, source or trap): name the repository with `git -C "
-    "<absolute path> push`")
+    "function, eval, source, trap or alias): name the repository with `git "
+    "-C <absolute path> push`")
 
 _Folders = list  # of Path | None, without repeats
 
@@ -1221,20 +1262,18 @@ def _cd_target(command: list[str], folder: Path | None,
     return None if moved is None else Path(os.path.normpath(moved))
 
 
-def _set_exports(args: list[str]) -> bool:
-    """Whether ``set <args>`` turns on ``allexport`` (``-a``) or
-    ``keyword`` (``-k``, which puts an assignment anywhere among a
-    command's words in its environment)."""
+def _set_flags(args: list[str], state: dict) -> None:
+    """Note what ``set <args>`` (or a shell's own flags) turns on:
+    ``allexport`` (``-a``: an assignment is exported) and ``keyword``
+    (``-k``: an assignment anywhere among a command's words goes into its
+    environment, ``git GIT_DIR=x push`` too)."""
     for i, word in enumerate(args):
         if word == "--":
             break
         if word[:1] == "-" and word[1:2] != "-":
-            if set(word[1:]) & set("ak"):
-                return True
-            if "o" in word and args[i + 1:i + 2] in (["allexport"],
-                                                      ["keyword"]):
-                return True
-    return False
+            named = args[i + 1:i + 2] if "o" in word else []
+            state["export_all"] |= "a" in word or named == ["allexport"]
+            state["keyword"] |= "k" in word or named == ["keyword"]
 
 
 def _repeats_a_move(items: list[_Item]) -> bool:
@@ -1297,13 +1336,19 @@ def _command(words: list[str], subs: list[str], here: _Folders,
     env_values: list[tuple[str, str]] = []
     command = _command_words(words, env_values)
     lead = words[:len(words) - len(command)]
+    if state["keyword"] and command:  # set -k: assignments are no words
+        lead += [w for w in command[1:] if _ASSIGNMENT.match(w)]
+        command = [command[0], *(w for w in command[1:]
+                                 if not _ASSIGNMENT.match(w))]
     if any(w in _COMPOUND for w in lead + command[:1]):
         state["compound"] = True
+    if before == "`" or (command and not _EXPANDS.isdisjoint(command[0])):
+        state["opaque"] = True  # a command name the shell works out
     moved = [v for what, v in env_values if what == "C"]
     runs_in = _union([_chain(f, moved) for f in here])
     split = [v for what, v in env_values if what == "S"]
-    if split:  # env -S: its string is the command line
-        line = " ".join([*split, *map(shlex.quote, command)])
+    if split:  # env -S: env reads its string as more of its own words
+        line = " ".join(["env", *split, *map(shlex.quote, command)])
         return _violation(line, runs_in, state), here, here
     if not command:
         if state["export_all"]:
@@ -1314,6 +1359,9 @@ def _command(words: list[str], subs: list[str], here: _Folders,
     if name in _PRIVILEGE:
         return f"{name} is not available to agents", here, here
     if name in _SHELLS:
+        _set_flags(command[1:], state)
+        if any(w.startswith("SHELLOPTS=") for w in lead):
+            state["export_all"] = state["keyword"] = True
         script = _shell_script(command[1:])
         return (_violation(script, runs_in, state) if script else None,
                 here, here)
@@ -1324,7 +1372,7 @@ def _command(words: list[str], subs: list[str], here: _Folders,
                                   for w in command[1:] if w[:1] not in "-+"}
         return None, here, here
     if command[0] == "set":
-        state["export_all"] |= _set_exports(command[1:])
+        _set_flags(command[1:], state)
         return None, here, here
     if command[0] in _OPAQUE:
         state["opaque"] = True

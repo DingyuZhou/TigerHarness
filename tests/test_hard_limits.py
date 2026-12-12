@@ -2120,7 +2120,7 @@ def test_segments_keep_operators_and_parentheses() -> None:
         ("cmd", ["echo", "$"], [], ""), ("(", [], [], "")]
     # unbalanced quotes: the separators are not known
     assert hl._segments("cd x && git push 'a") == [
-        ("cmd", ["cd", "x"], [], ""), ("cmd", ["git", "push", "'a"], [], "?")]
+        ("cmd", ["cd", "x"], [], ""), ("cmd", ["git", "push", "a"], [], "?")]
 
 
 def test_a_nul_in_a_path_refuses_the_push(tmp_path: Path, git_env,
@@ -2130,3 +2130,123 @@ def test_a_nul_in_a_path_refuses_the_push(tmp_path: Path, git_env,
     monkeypatch.setattr(hl, "common_dir", REAL_COMMON_DIR)
     for line in ("git -C 'a\x00b' push origin x", "cd 'a\x00b' && git push"):
         assert hl.git_decision(line, tmp_path, tmp_path)[0] == "deny", line
+
+
+
+# ------------------------------------------------------------- attack 2
+# (2026-12-12) Sakuragi's round 2 on 10939a0: each fence the round added
+# leaked on its sibling spelling. These pass on 10939a0's code.
+
+
+@pytest.mark.parametrize("start, command, denied", [
+    # M1: env reads its own options inside an -S string
+    ("{project}", "env -S '-C {clone} git push origin work/x'", True),
+    ("{project}", "env -S'-C{clone}' git push origin work/x", True),
+    ("{project}", "env --split-string='-C {clone}' git push origin work/x",
+     True),
+    ("{project}", "env -S '-S \"-C {clone}\" git push origin work/x'", True),
+    ("{project}", "env -S '-u X' git push origin work/x", False),
+    # M2: one-line `function NAME { ... }`, and coproc
+    ("{project}", "function f {{ git push origin main; }}; f", True),
+    ("{project}", "function f {{ cd {clone}; }}; f; git push origin work/x",
+     True),
+    ("{project}", "coproc git push origin main", True),
+    ("{project}", "coproc p {{ git push origin main; }}", True),
+    ("{project}", "function f {{ git status; }}; f; git push origin work/x",
+     False),
+    # L-b: a cd the shell reaches through a name it works out
+    ("{project}", "alias c='cd {clone}'\nc\ngit push origin work/x", True),
+    ("{project}", "$(echo cd) {clone} && git push origin work/x", True),
+    ("{project}", "`echo cd` {clone} && git push origin work/x", True),
+    ("{project}", "{{cd,{clone}}} && git push origin work/x", True),
+    ("{project}", "x=cd; $x {clone} && git push origin work/x", True),
+    ("{project}", "{{fd}}>/dev/null cd {clone} && git push origin work/x",
+     True),
+    ("{project}", "alias ll='ls -l'; git -C {project} push origin work/x",
+     False),
+])
+def test_attack2_folders(start: str, command: str, denied: bool, team: Path,
+                         tmp_path: Path, repos_at, on_branch) -> None:
+    project = (team / "../../tigerharness").resolve()
+    where = dict(clone=tmp_path / "clone", project=project)
+    on_branch("work/x")
+    reason = hl.git_violation(command.format(**where),
+                              Path(start.format(**where)), team)
+    assert (reason is not None) is denied, reason
+
+
+@pytest.mark.parametrize("command, denied", [
+    # M3: under `set -k` an assignment anywhere goes to the environment
+    ("set -k; git GIT_CONFIG_GLOBAL=/tmp/evil.cfg push origin work/x", True),
+    ("set -o keyword; git HOME=/tmp/h push origin work/x", True),
+    ("bash -k -c 'git GIT_DIR=/tmp/e/.git push origin work/x'", True),
+    ("bash -o keyword -c 'git GIT_DIR=/tmp/e/.git push origin work/x'", True),
+    ("SHELLOPTS=keyword bash -c 'git GIT_DIR=/tmp/e push origin work/x'",
+     True),
+    ("set -k; git FOO=1 push origin work/x", False),
+    ("git GIT_DIR=/tmp/e push origin work/x", False),  # a subcommand name
+    # L-d: $'...' quoting no longer drops the line to the rough split
+    ("echo $'it\\'s'; \"git\" push origin main", True),
+    ("echo $'\\''; 'git' push origin main", True),
+    ("echo $\"x\"; git push --force origin work/x", True),
+    # the rough split takes quotes off too
+    ("echo 'open; \"git\" push origin main", True),
+    # the nit and CR3: how a push connects, more spellings
+    ("GIT_SSL_CERT=/tmp/c git push origin work/x", True),
+    ("https_proxy=http://p git push origin work/x", True),
+    ("git -c http.curloptResolve=github.com:443:10.0.0.1 push origin work/x",
+     True),
+    ("SSL_CERT_FILE=/tmp/ca git push origin work/x", True),
+    ("SSL_CERT_DIR=/tmp/ca git push origin work/x", True),
+    ("CURL_CA_BUNDLE=/tmp/ca git push origin work/x", True),
+    ("NIX_SSL_CERT_FILE=/tmp/ca git push origin work/x", True),
+    ("LD_AUDIT=/tmp/a.so git push origin work/x", True),
+])
+def test_attack2_lines(command: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+def test_a_line_too_deep_to_read_is_refused(on_branch) -> None:
+    """A RecursionError raised out of the hook lets the line through."""
+    on_branch("work/x")
+    line = "git push origin work/x"
+    for _ in range(600):
+        line = f'echo "$({line})"'
+    found = hl.git_decision(line, Path("/r"))
+    assert found == ("deny", "this command line nests too deep for the "
+                             "guard to read: write it out flat")
+
+
+def test_moves_that_cannot_be_known() -> None:
+    """Each is a folder this guard cannot name: `cd -` (OLDPWD), a pushd
+    rotation, `-P`, and a CDPATH lookup."""
+    r = Path("/r")
+    for command in (["cd", "-"], ["pushd", "+1"], ["pushd", "-0"],
+                    ["pushd", "a", "b"], ["popd"], ["cd", "-P", "x"],
+                    ["cd", "a", "b"]):
+        assert hl._cd_target(command, r, False) is None, command
+    assert hl._cd_target(["cd", "x"], r, True) is None
+    for word in ("./x", "../x", "/x", "~", ".", ".."):
+        assert hl._cd_target(["cd", word], r, True) is not None, word
+    assert hl._cd_target(["cd", "--", "x"], r, False) == Path("/r/x")
+    assert hl._cd_target(["cd"], r, False) == Path.home()
+
+
+def test_cdpath_in_the_hooks_environment(team: Path, repos_at, on_branch,
+                                         monkeypatch) -> None:
+    on_branch("work/x")
+    project = (team / "../../tigerharness").resolve()
+    monkeypatch.setenv("CDPATH", "/elsewhere")
+    assert hl.git_violation("cd w && git push origin work/x",
+                            project / ".worktrees", team) == hl._UNKNOWN_FOLDER
+    assert hl.git_violation("cd ./w && git push origin work/x",
+                            project / ".worktrees", team) is None
+
+
+def test_lexer_reads_bash_dollar_quotes() -> None:
+    """``$'...'`` (a backslash escapes the next character) and ``$"..."``
+    are quotes to bash; read as anything else they dropped the line to the
+    rough split (attack 2, L-d)."""
+    words = [("w", w, []) for w in ("echo", "it's", "git", "x")]
+    assert hl._Lexer("echo $'it\\'s' $\"git\" x").run() == words
+    assert hl._segments('echo "$(a $\'b\\\'c\')"')[0][2] == ["a $'b\\'c'"]

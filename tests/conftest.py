@@ -256,7 +256,8 @@ EXEMPT_ENV_VARS = {
        for name in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_SSH",
                     "GIT_SSH_COMMAND", "XDG_CONFIG_HOME", "GIT_CONFIG",
                     "GIT_PROXY_COMMAND", "GIT_SSL_NO_VERIFY",
-                    "GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "GIT_EXEC_PATH")},
+                    "GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "GIT_EXEC_PATH",
+                    "CURL_CA_BUNDLE", "NIX_SSL_CERT_FILE")},
 }
 
 #: Literals that match the env-var *shape* but are not environment variables.
