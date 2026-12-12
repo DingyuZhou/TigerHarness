@@ -47,7 +47,9 @@ Decisions:
   for the ``bash -c`` around it, or anywhere earlier on the line: one set
   there may be exported already (``HOME``, ``PATH``) or by ``set -a``;
   a ``NAME=value`` among its words counts too, as keyword mode, ``set
-  -k``, would take it). A "backup" to a
+  -k``, would take it, and so does a name set another way: ``read HOME``,
+  ``for HOME in``, ``printf -v``, a nameref, ``${NAME:=...}``,
+  arithmetic). A "backup" to a
   stranger's server is the mistake a misled agent makes. A push is judged
   in every folder the line may have moved the shell to by then (``cd``,
   ``pushd``, ``env -C``, ``git -C``; a ``cd`` that may not run, or not in
@@ -132,7 +134,9 @@ def _ansi_escape(text: str, j: int) -> tuple[str, int]:
     ``$'...'`` whose backslash sits just before *text[j]*: a letter,
     ``\\NNN`` (octal), ``\\xHH``, ``\\uHHHH``, ``\\UHHHHHHHH`` or
     ``\\cX``, as bash decodes them. bash keeps any other one as
-    written."""
+    written. bash finds the quote's end by pairs (a backslash and one
+    character), so ``\\c`` never takes a backslash: ``$'\\c\\\\'`` ends at
+    its last quote."""
     c = text[j]
     if c in _ANSI_LETTERS:
         return _ANSI_LETTERS[c], 1
@@ -148,9 +152,45 @@ def _ansi_escape(text: str, j: int) -> tuple[str, int]:
             n += 1
         if n:
             return chr(min(int(text[j + 1:j + 1 + n], 16), 0x10FFFF)), n + 1
-    if c == "c" and text[j + 1:j + 2] not in ("", "'"):
+    if c == "c" and text[j + 1:j + 2] not in ("", "'", "\\"):
         return chr(ord(text[j + 1]) & 0x1F), 2
     return "\\" + c, 1
+
+
+def _unbacktick(text: str) -> str:
+    """The command line inside an old-style backtick substitution: there
+    a backslash before ``$``, a backtick or a backslash goes (so ``\\```
+    opens a nested substitution)."""
+    out, i = [], 0
+    while i < len(text):
+        if text[i] == "\\" and text[i + 1:i + 2] in ("$", "`", "\\"):
+            out.append(text[i + 1])
+            i += 2
+        else:
+            out.append(text[i])
+            i += 1
+    return "".join(out)
+
+
+def _quoted_delimiter(text: str, j: int, quote: str) -> tuple[str, int]:
+    """``(its text, where it ends)`` for the quoted part of a heredoc
+    delimiter whose text starts at *text[j]*, as bash reads it: ``'...'``
+    as written, ``"..."`` with a backslash before ``$ ` " \\`` dropped,
+    ``$'...'`` decoded (:func:`_ansi_escape`)."""
+    out = []
+    while j < len(text) and text[j] != quote[-1]:
+        c, nxt = text[j], text[j + 1:j + 2]
+        if c == "\\" and nxt and quote == "$'":
+            got, used = _ansi_escape(text, j + 1)
+            out.append(got)
+            j += 1 + used
+        elif c == "\\" and quote == '"' and nxt in ("$", "`", '"', "\\"):
+            out.append(nxt)
+            j += 2
+        else:
+            out.append(c)
+            j += 1
+    return "".join(out), j + 1
 
 
 class _Lexer:
@@ -189,6 +229,9 @@ class _Lexer:
         self.pending: list[tuple[str, bool]] = []
         #: The previous source character (the comment test needs it).
         self.last = "\n"
+        #: Where the text of an open top-level backtick substitution
+        #: starts, or None.
+        self.tick: int | None = None
 
     def run(self) -> list[tuple[str, str, list[str]]] | None:
         t = self.text
@@ -231,11 +274,13 @@ class _Lexer:
         self.last = c
         self.i += 1
 
-    def _close_substitution(self, start: int) -> None:
-        """A ``cmd``/``bt`` frame just closed. When it sat directly in a
-        top-level double quote, its text is a command to check."""
+    def _close_substitution(self, start: int, kind: str = "cmd") -> None:
+        """A ``cmd``/``bt`` frame (*kind*) just closed. When it sat
+        directly in a top-level double quote, its text is a command to
+        check (a backtick's unescaped: :func:`_unbacktick`)."""
         if len(self.stack) == 1:
-            self.subs.append("".join(self.word[start:]))
+            text = "".join(self.word[start:])
+            self.subs.append(_unbacktick(text) if kind == "bt" else text)
 
     # -- one handler per frame kind
 
@@ -248,21 +293,24 @@ class _Lexer:
 
     def _ansi_quoted(self, c: str, nxt: str) -> None:
         """Inside bash's ``$'...'``, where a backslash starts an escape
-        bash decodes (``$'\\x63d'`` is ``cd``). Inside a substitution the
+        bash decodes (``$'\\x63d'`` is ``cd``), and a NUL ends what the
+        quote gives (``$'git\\0x'`` is ``git``). Inside a substitution the
         text stays as written: it is read again as a command line."""
-        top = len(self.stack) == 1
-        if c == "\\" and nxt and top:
-            text, used = _ansi_escape(self.text, self.i + 1)
-            self._add(text)
-            self.last, self.i = "\\", self.i + 1 + used
-        elif c == "\\" and nxt:
-            self._add(c + nxt)
-            self.last, self.i = "\\", self.i + 2
-        elif c == "'":
+        frame, top = self.stack[-1], len(self.stack) == 1
+        if c == "'":
             self.stack.pop()
             self._step(c, c if self.stack else "")
-        else:
-            self._step(c)
+            return
+        if c == "\\" and nxt and not top:
+            self._add(c + nxt)
+            self.last, self.i = c, self.i + 2
+            return
+        text, used = (_ansi_escape(self.text, self.i + 1) if c == "\\" and nxt
+                      else (c, 0))
+        self.last, self.i = c, self.i + 1 + used
+        if top and (frame[1] or "\x00" in text):
+            text, frame[1] = ("" if frame[1] else text.partition("\x00")[0]), 1
+        self._add(text)
 
     def _double_quoted(self, c: str, nxt: str) -> None:
         top = len(self.stack) == 1
@@ -287,7 +335,7 @@ class _Lexer:
             return
         if c == "`":
             start = self.stack.pop()[2]
-            self._close_substitution(start)
+            self._close_substitution(start, "bt")
         self._step(c)
 
     def _arithmetic(self, c: str) -> None:
@@ -363,7 +411,13 @@ class _Lexer:
             return
         op = next(o for o in _OPERATORS if t.startswith(o, self.i))
         self.tokens.append(("op", op, []))
-        self.i += len(op)
+        start, self.i = self.i, self.i + len(op)
+        if op == "`" and self.tick is None:
+            self.tick = self.i
+        elif op == "`":  # inside, `\`` opens a nested substitution
+            text, self.tick = t[self.tick:start], None
+            if "\\`" in text:
+                self.tokens[-1][2].append(_unbacktick(text))
         if op == "\n":
             self._bodies()
 
@@ -378,13 +432,12 @@ class _Lexer:
         start, delim = j, []
         while j < len(t) and t[j] not in _META:
             ch = t[j]
-            if ch == "$" and t[j + 1:j + 2] in ("'", '"'):
-                j += 1  # `<<$'EOF'` ends at a line `EOF`, as bash reads it
-            elif ch in "'\"":
-                end = t.find(ch, j + 1)
-                end = len(t) if end < 0 else end
-                delim.append(t[j + 1:end])
-                j = end + 1
+            if ch == "$" and t[j + 1:j + 2] == '"':
+                j += 1  # `<<$"EOF"` is `<<"EOF"`
+            elif ch in "'\"" or (ch == "$" and t[j + 1:j + 2] == "'"):
+                quote = "$'" if ch == "$" else ch
+                text, j = _quoted_delimiter(t, j + len(quote), quote)
+                delim.append(text)
             elif ch == "\\":
                 delim.append(t[j + 1:j + 2])
                 j += 2
@@ -432,8 +485,9 @@ def _segments(command: str) -> list[_Item] | None:
     is ``("(", [], [], before)`` or ``(")", [], [], "")``. Redirect
     targets are left out. A backtick substitution comes before the
     command it sits in, its commands after ``"`"``; one that stands where
-    the command's name goes leaves the word ``"`"`` there, a name the
-    shell works out."""
+    the command's name goes leaves the word ``"`"`` there (its output may
+    be the name, or nothing, and then the next word is:
+    :func:`_command_words` reads on)."""
     tokens = _Lexer(command).run()
     if tokens is None:
         return None
@@ -458,6 +512,7 @@ def _segments(command: str) -> list[_Item] | None:
             if current is None or not _command_words(current[0])[1]:
                 words, inner, before = current or ([], [], before)
                 current = ([*words, "`"], inner, before)
+            current[1].extend(subs)  # one with a nested substitution
             last, target = text, False
             continue
         if kind == "op":
@@ -666,7 +721,8 @@ def _command_words(words: list[str],
                    ) -> tuple[list[str], list[str]]:
     """``(lead, command)``: *words* split where the command that actually
     runs begins. The lead is its leading keywords (``function NAME`` and
-    ``coproc [NAME]`` too), ``NAME=value`` assignments and wrappers
+    ``coproc [NAME]`` too), a backtick substitution where the name goes
+    (``"`"``), ``NAME=value`` assignments and wrappers
     (``env``, ``timeout 5``, ``xargs -I{}``, ...) with their options; an
     ``env -S`` string's words take its place. The values of ``env``'s
     options are added to *env_values*, when given."""
@@ -674,14 +730,13 @@ def _command_words(words: list[str],
     i = 0
     while i < len(words):
         name = os.path.basename(words[i])
-        if words[i] in _KEYWORDS or _ASSIGNMENT.match(words[i]):
-            i += 1
+        if (words[i] in _KEYWORDS or words[i] == "`"
+                or _ASSIGNMENT.match(words[i])):
+            i += 1  # (a backtick's output may be nothing: read on)
         elif words[i] == "function":  # `function NAME { body`: the body
             i += 2
         elif words[i] == "coproc":  # `coproc [NAME compound-command]`
-            then = words[i + 2:i + 3]
-            i += 2 if then and (then[0] in _COMPOUND or then[0] == "[["
-                                or then[0].startswith("((")) else 1
+            i += 2 if words[i + 2:i + 3] and words[i + 2] in _COMPOUND else 1
         elif name == "env":
             i, found = _env_options(words, i + 1)
             if env_values is not None:
@@ -1453,7 +1508,7 @@ def _may_hide_a_limit(command: str) -> bool:
     """Whether *command*, which the lexer cannot read, may hold something
     this guard refuses: git or a privilege command, spelled through
     quotes or backslashes, or a ``$'...'`` escape that may spell it."""
-    plain = command
+    plain = command.replace("\\\n", "")
     for mark in "\\'\"$`":
         plain = plain.replace(mark, "")
     return "$'" in command or any(name in plain
@@ -1506,13 +1561,55 @@ def _command(words: list[str], subs: list[str], here: _Folders,
         reason = _violation(sub, here, state)
         if reason:
             return reason, here, here
+    for word in words:
+        state["exported"] |= _route_names_set(word)
     found = _reading(words, [], here, before, state)
     plain, keyed = _unkeyed(words)
     if found[0] or not keyed:
         return found
     again = _reading(plain, keyed, here, before, state)
-    return (again[0], _union(found[1], again[1]),
-            _union(found[2], again[2]))
+    reason = again[0] and (
+        f"{again[0]} (read as bash runs it after `set -k`: its NAME=value "
+        f"words go to the environment; write an option's value as "
+        f"--option=value)")
+    return reason, _union(found[1], again[1]), _union(found[2], again[2])
+
+
+def _route_name(name: str) -> bool:
+    return name in _ROUTE_VARIABLES or name.startswith(_ROUTE_PREFIXES)
+
+
+def _identifier(text: str, k: int) -> str:
+    """The shell name (letters, digits, ``_``) starting at *text[k]*."""
+    end = k
+    while end < len(text) and (text[end].isascii() and text[end].isalnum()
+                               or text[end] == "_"):
+        end += 1
+    return text[k:end]
+
+
+def _route_names_set(word: str) -> set[str]:
+    """The variables of :data:`_ROUTE_VARIABLES` that *word* may set
+    other than as ``NAME=value``: named alone (``read HOME``, ``for HOME
+    in``, ``printf -v HOME``), as a nameref's target (``declare -n
+    R=HOME``), in ``${NAME=...}``/``${NAME:=...}``, or anywhere in
+    arithmetic (``((HOME=1))``)."""
+    found = {n for n in (word, word.partition("=")[2]) if _route_name(n)}
+    k = word.find("{")
+    while k >= 0:
+        name = _identifier(word, k + 1)
+        after = word[k + 1 + len(name):k + 3 + len(name)]
+        if _route_name(name) and (after[:1] == "=" or after == ":="):
+            found.add(name)
+        k = word.find("{", k + 1)
+    if "((" in word:
+        k = 0
+        while k < len(word):
+            name = _identifier(word, k)
+            if _route_name(name):
+                found.add(name)
+            k += len(name) or 1
+    return found
 
 
 def _reading(words: list[str], keyed: list[str], here: _Folders,
@@ -1527,8 +1624,8 @@ def _reading(words: list[str], keyed: list[str], here: _Folders,
         return _ENV_SPLIT_UNKNOWN, here, here
     if any(w in _COMPOUND for w in lead + command[:1]):
         state["compound"] = True
-    if command and command[0] not in ("[", "[[") and not _EXPANDS.isdisjoint(
-            command[0]):
+    if "`" in lead or (command and command[0] not in ("[", "[[")
+                       and not _EXPANDS.isdisjoint(command[0])):
         state["opaque"] = True  # a command name the shell works out
     moved = [v for what, v in env_values if what == "C"]
     runs_in = _union([_chain(f, moved) for f in here])

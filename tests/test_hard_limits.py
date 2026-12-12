@@ -2401,3 +2401,87 @@ def test_env_split(text: str, words: list[str] | None) -> None:
 ])
 def test_lexer_decodes_ansi_escapes(text: str, word: str) -> None:
     assert hl._Lexer(text).run() == [("w", word, [])]
+
+
+# ------------------------------------------------------------- attack 4
+# (2026-12-12) Sakuragi's round 4 on de55f56: a backtick before the name,
+# `\c` before a backslash, HOME set without NAME=value, and lows. These
+# fail on de55f56's code.
+
+
+@pytest.mark.parametrize("command, denied", [
+    # N-1: a backtick's output may be nothing, and the next word runs
+    ("`true` git push origin main", True),
+    ("`true` git push --force origin work/x", True),
+    ("`true`git push origin main", True),
+    ("env `true` git push origin main", True),
+    ("timeout 5 `true` git push origin main", True),
+    ("> `echo f` git push --force origin work/x", True),
+    ("`true` sudo ls", True),
+    ("V=`date` git push --force origin work/x", True),
+    ("2>/dev/null `true` git push origin main", True),
+    # N-2: bash pairs `\c` and `\\`, so the quote ends at the next '
+    ("echo $'\\c\\\\'; git push origin main; echo '\\'", True),
+    ("echo $'\\c\\\\'; git push --force origin work/x # '", True),
+    # N-3: a route variable set without NAME=value
+    ("read HOME <<< /tmp/e; git push origin work/x", True),
+    ("for HOME in /tmp/e; do git push origin work/x; done", True),
+    ("printf -v HOME %s /tmp/e; git push origin work/x", True),
+    ("declare -n R=HOME; R=/tmp/e; git push origin work/x", True),
+    ("select HOME in /tmp/e; do git push origin work/x; done", True),
+    (": ${GIT_DIR:=/tmp/e}; git push origin work/x", True),
+    ("(( HOME = 1 )); git push origin work/x", True),
+    ("echo $HOME ${PATH:-x}; git push origin work/x", False),
+    # L-A: a line continuation inside git, with a quote left open
+    ("gi\\\nt push origin main\necho 'open", True),
+    ("su\\\ndo ls\necho 'open", True),
+    # L-B, L-E: heredoc delimiters bash decodes
+    ("cat <<$'\\x45OF'\nx\nEOF\ngit push origin main\n\\x45OF", True),
+    ('cat <<"E\\"OF"\nx\nE"OF\ngit push origin main\nE\\', True),
+    # L-C: a NUL ends what a $'...' gives
+    ("$'git\\0' push origin main", True),
+    ("git push $'--force\\x00' origin work/x", True),
+    ("$'git\\0xyz' status; git push origin work/x", False),
+    # L-D: an escaped backtick inside backticks nests
+    ("echo `echo \\`git push origin main\\``", True),
+    ('echo "`echo \\`git push origin main\\``"', True),
+    ("echo `echo \\$x`; git push origin work/x", False),
+    # controls
+    ("$(true) git push origin main", True),
+    ("echo `date`; git push origin work/x", False),
+    ("git push -o ci.skip origin work/x", False),
+])
+def test_attack4_lines(command: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+def test_a_push_refused_as_keyword_mode_reads_it_says_so(on_branch) -> None:
+    """L-F: after `set -k` bash takes `ci_skip=1` out of git's words, and
+    `-o` takes `origin`; the reason says why, and how to write it."""
+    on_branch("work/x")
+    reason = hl.git_violation("git push -o ci_skip=1 origin work/x", Path("/r"))
+    assert reason.endswith("(read as bash runs it after `set -k`: its "
+                           "NAME=value words go to the environment; write an "
+                           "option's value as --option=value)")
+    assert hl.git_violation("git push --push-option=ci_skip=1 origin work/x",
+                            Path("/r")) is None
+
+
+@pytest.mark.parametrize("word, names", [
+    ("HOME", {"HOME"}), ("R=HOME", {"HOME"}), ("${GIT_DIR:=/x}", {"GIT_DIR"}),
+    ("${GIT_DIR=/x}", {"GIT_DIR"}), ("a{b{HOME:=1}", {"HOME"}),
+    ("((HOME=1))", {"HOME"}), ("$((PATH+1))", {"PATH"}),
+    ("GIT_CONFIG_GLOBAL", {"GIT_CONFIG_GLOBAL"}),
+    ("${HOME}", set()), ("${HOME:-x}", set()), ("$HOME/x", set()),
+    ("fix the PATH bug", set()), ("${", set()), ("(( x ))", set()),
+    ("HOMEX", set()), ("${HOMEé=1}", set()),
+])
+def test_route_names_set(word: str, names: set[str]) -> None:
+    assert hl._route_names_set(word) == names
+
+
+def test_unbacktick_and_heredoc_delimiters() -> None:
+    assert hl._unbacktick("a \\`b\\` \\$c \\\\d \\e") == "a `b` $c \\d \\e"
+    assert hl._quoted_delimiter("E\\\"OF\"x", 0, '"') == ('E"OF', 6)
+    assert hl._quoted_delimiter("\\x45OF'", 0, "$'") == ("EOF", 7)
+    assert hl._quoted_delimiter("a\\b'", 0, "'") == ("a\\b", 4)
