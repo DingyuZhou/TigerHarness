@@ -77,6 +77,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from tigerharness import drive_slots, usage_guard
+from tigerharness._logging import ALSO_PRINTED
 from tigerharness.billing import BillingCheck, billing_check
 from tigerharness.journal import board, deps
 from tigerharness.journal.models import _utcnow_iso
@@ -121,7 +122,9 @@ def record_refusal(paths: JournalPaths, billing: BillingCheck,
     except OSError as exc:
         log.warning("due: could not write %s: %s", marker, exc)
         return
-    log.warning("due: billing refusal recorded in %s", marker)
+    # The claim that records it prints the refusal, marker named.
+    log.warning("due: billing refusal recorded in %s", marker,
+                extra=ALSO_PRINTED)
 
 
 def read_refusal(paths: JournalPaths, now: float) -> tuple[str, list[str]] | None:
@@ -245,27 +248,32 @@ class DueCheck:
 
 
 def check(paths: JournalPaths, cwd: Path, *,
-          now: float | None = None) -> DueCheck:
+          now: float | None = None,
+          caller_says_why: bool = False) -> DueCheck:
     """Classify the journal at *paths* for a drive started in *cwd*.
 
     Never raises: any failure to read the journal is a :data:`DUE_REFUSED`
     answer with :attr:`DueCheck.error` set. Billing is checked (against
     *cwd*, where the drive's session will look for settings) only when
     there is work, so an idle queue never fails on it. *now* (epoch
-    seconds) is for tests.
+    seconds) is for tests. A caller that prints the error itself passes
+    *caller_says_why*, so that the console shows it once
+    (:data:`tigerharness._logging.ALSO_PRINTED`).
     """
+    said = ALSO_PRINTED if caller_says_why else None
     try:
         if paths.root.exists() and not paths.root.is_dir():
             raise NotADirectoryError(f"{paths.root} is not a directory")
         result = sweep(paths, read_only=True)
     except Exception as exc:  # every failure must be 255, never a skip
-        log.warning("due: cannot read the journal at %s: %s", paths.root, exc)
+        log.warning("due: cannot read the journal at %s: %s", paths.root, exc,
+                    extra=said)
         return DueCheck(code=DUE_REFUSED,
                         error=f"{type(exc).__name__}: {exc}")
     try:
         parallel = board.read_parallel(paths)[0]
     except board.BoardError as exc:
-        log.warning("due: %s", exc)
+        log.warning("due: %s", exc, extra=said)
         return DueCheck(code=DUE_REFUSED, summary=result.to_summary(),
                         board_error=str(exc))
     now = time.time() if now is None else now

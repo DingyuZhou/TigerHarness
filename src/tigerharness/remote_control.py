@@ -51,6 +51,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+from ._logging import ALSO_PRINTED
+
 log = logging.getLogger("tigerharness.remote_control")
 
 UNIT_PREFIX = "claude-rc-"
@@ -354,7 +356,9 @@ class Result:
     def fail(self, message: str) -> "Result":
         self.ok = False
         self.messages.append(message)
-        log.warning("remote-control: %s", message)
+        # Every Result is printed by the command that asked for it (or
+        # joined into its reason, as drive_timer.stop_drive does).
+        log.warning("remote-control: %s", message, extra=ALSO_PRINTED)
         return self
 
 

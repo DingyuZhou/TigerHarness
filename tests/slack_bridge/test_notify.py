@@ -126,7 +126,7 @@ class TestCliSaysItSent:
     @pytest.fixture
     def slack(self, monkeypatch):
         fake = MagicMock()
-        monkeypatch.setattr(SlackNotifier, "try_load", lambda: fake)
+        monkeypatch.setattr(SlackNotifier, "try_load", lambda **_: fake)
         return fake
 
     @pytest.mark.parametrize("argv", SENDS)
@@ -156,7 +156,7 @@ class TestCliSaysItSent:
                 "from tigerharness.slack_bridge import notify\n"
                 "class Slack:\n"
                 "    def dm_text(self, *a, **k): return True\n"
-                "notify.SlackNotifier.try_load = lambda: Slack()\n"
+                "notify.SlackNotifier.try_load = lambda **_: Slack()\n"
                 "sys.exit(notify.main(['text', 'hello']))\n")
         with open("/dev/full", "w") as full:
             done = subprocess.run([sys.executable, "-c", code], stdout=full,

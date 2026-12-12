@@ -40,6 +40,7 @@ from collections.abc import Collection
 from pathlib import Path
 from dataclasses import dataclass, field
 
+from tigerharness._logging import ALSO_PRINTED
 from tigerharness.journal import deps as _deps, owner as _owner
 from tigerharness.journal.lock import TaskLockTimeout, task_lock
 from tigerharness.journal.models import (
@@ -334,6 +335,7 @@ def sweep(
     *,
     read_only: bool = False,
     proc_root: Path | None = None,
+    caller_says_why: bool = False,
 ) -> SweepResult:
     """Run one sweep over ``paths.active`` and return the classification.
 
@@ -347,8 +349,11 @@ def sweep(
     other writes.
 
     ``proc_root`` is the ``/proc`` owners are checked against (a fake
-    tree in tests; see :func:`in_progress_class`).
+    tree in tests; see :func:`in_progress_class`). A caller that prints
+    the misplaced tasks itself passes *caller_says_why*, so that the
+    console names each once (:data:`tigerharness._logging.ALSO_PRINTED`).
     """
+    said = ALSO_PRINTED if caller_says_why else None
     result = SweepResult()
     # Every status read, by id, so a waiting task's dependencies in
     # active/ are not read twice; pending tasks are split once all are in.
@@ -380,7 +385,7 @@ def sweep(
             log.warning(
                 "sweep: %s is MISPLACED -- scheduled into %s but "
                 "sitting in %s", task_id, status.journal_root,
-                paths.root,
+                paths.root, extra=said,
             )
 
         if status.state is State.DONE:

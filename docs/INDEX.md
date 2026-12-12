@@ -119,7 +119,11 @@ Remote Control server per team, Slack notify, and a notebook per persona
   and `codex exec` CLIs.
 - **Logs.** Every CLI reads `TIGERHARNESS_LOG_LEVEL` (default `WARNING`;
   `notify` runs at `INFO`); modules that make decisions have a named
-  logger, which `tests/test_logging_audit.py` enforces.
+  logger, which `tests/test_logging_audit.py` enforces. The console says
+  a problem once, as `warning: ...`; a unit's log, and anyone who sets
+  the variable, gets every line with its level and logger (`WARNING
+  tigerharness.journal.cli: ...`). `src/tigerharness/_logging.py` has
+  the rule.
 
 ## Current reference vs history
 
