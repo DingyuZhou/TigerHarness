@@ -131,8 +131,13 @@ when the vendor's CLI is not on `PATH`.
   in one of the team's own repositories (the team folder, each path in
   `configs/repos.yaml`, their worktrees) and go to a remote that
   repository already has, by name: not to a URL or a path, and not with
-  settings on its own command line that move it (`-c remote.<name>.url=`,
-  `url.<base>.insteadOf`, `--git-dir`, `GIT_DIR`, ...). It asks before
+  settings on its own command line that move it or change how it
+  connects (`-c remote.<name>.url=`, `url.<base>.insteadOf`,
+  `http.proxy`, `--git-dir`, `GIT_DIR`, `HTTPS_PROXY`, ...). A push is
+  judged in every folder a `cd` before it on the line may have left the
+  shell in; where the guard cannot tell (`cd -`, a `$` in the path, a
+  `cd` in a loop, `eval`), name the repository with `git -C <absolute
+  path> push`. It asks before
   `git remote add` or `set-url`, a `git config` write of where pushes go,
   and an edit in a `.git` folder, and before a
   file edit outside the write zones (the team folder, each path in

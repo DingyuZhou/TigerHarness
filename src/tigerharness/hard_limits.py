@@ -34,13 +34,24 @@ Decisions:
   outside the team's own repositories (the team root and the paths in
   ``configs/repos.yaml``, their worktrees included: the same git common
   folder), one to a destination that is not a remote the repository
-  already has (a URL, a path, a name it lacks), and one whose own command
-  line changes where it goes (``-c remote.<name>.url=``, ``pushurl``,
+  already has an address for (a URL, a path, a name it lacks), and one
+  whose own command line changes where it goes or how it connects
+  (``-c remote.<name>.url=``, ``pushurl``, ``proxy``,
   ``url.<base>.insteadOf``/``pushInsteadOf``, ``remote.pushDefault``,
   ``branch.<name>.remote``/``pushRemote``, ``include.path``,
-  ``core.sshCommand``; ``--git-dir``; ``GIT_DIR``, ``GIT_CONFIG*``,
-  ``GIT_SSH*``, ``HOME`` or ``XDG_CONFIG_HOME`` set on the line). A
-  "backup" to a stranger's server is the mistake a misled agent makes.
+  ``core.sshCommand``/``gitProxy``, ``http.proxy``/``ssl*``;
+  ``--git-dir``, ``--exec-path``; ``GIT_DIR``, ``GIT_CONFIG*``,
+  ``GIT_SSH*``, ``GIT_SSL_*``, ``GIT_PROXY_COMMAND``, ``GIT_EXEC_PATH``,
+  the proxy variables, ``PATH``, ``LD_PRELOAD``, ``HOME`` or
+  ``XDG_CONFIG_HOME`` set on the line, or exported earlier in it with
+  ``export``, ``declare -x`` or after ``set -a``/``-k``). A "backup" to a
+  stranger's server is the mistake a misled agent makes. A push is judged
+  in every folder the line may have moved the shell to by then (``cd``,
+  ``pushd``, ``env -C``, ``git -C``; a ``cd`` that may not run, or not in
+  this shell, keeps the old folder too); where the guard cannot follow
+  the folder (``cd -``, ``popd``, a ``$`` in a path, CDPATH, a ``cd`` in a
+  loop or function, ``eval``, ``source``, ``trap``), a push needs ``git
+  -C <absolute path>``.
 - ``ask`` for what would make a stranger's address a remote:
   ``git remote add``/``set-url``, a ``git config`` write of one of the
   settings above, and a file edit inside a ``.git`` folder.
@@ -54,8 +65,9 @@ Decisions:
 
 A Bash command line is read the way the shell reads it: quotes,
 comments, line continuations, heredoc bodies (data, never commands),
-redirects, wrappers such as ``env``/``timeout``/``xargs``, and
-``bash -c '...'`` strings. Shell commands that write files are not
+redirects, ``&&``/``||``/``;``/pipes and ``( )`` subshells, wrappers such
+as ``env`` (with GNU env's options, ``-S`` strings read as command lines),
+``timeout`` and ``xargs``, and ``bash -c '...'`` strings. Shell commands that write files are not
 path-checked: a command line cannot be judged reliably. That limit stays
 a written rule.
 
@@ -65,8 +77,8 @@ language's ``subprocess``, ``git send-pack`` or ``git subtree push`` all
 go around it, and so do ``curl`` and a ``git bundle`` sent with it. Of
 git's settings it reads the ``-c``/``--config-env`` ones on the push's
 own command line, the ``git config`` writes above, and the repository's
-remote names; it trusts the rest of the repository's settings as they
-are. So a setting that widens a push (``remote.<name>.push``,
+remote addresses; it trusts the rest of the repository's settings as
+they are. So a setting that widens a push (``remote.<name>.push``,
 ``push.default``) and one made where it cannot see (a shell write to
 ``.git/config``, a variable exported by an earlier Bash call, a new
 entry in ``configs/repos.yaml``) is out of its reach. The stops that
@@ -79,6 +91,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -338,29 +351,52 @@ class _Lexer:
         self.last = "\n"
 
 
-def _segments(command: str) -> list[tuple[list[str], list[str]]]:
-    """*command* as simple commands: ``(words, substitutions)`` pairs,
-    split the way the shell splits them. Redirect targets are left out.
-    Unbalanced quotes fall back to a plain split on the separators."""
+#: One piece of a command line (:func:`_segments`): ``(kind, words,
+#: substitutions, before)``.
+_Item = tuple[str, list[str], list[str], str]
+
+
+def _segments(command: str) -> list[_Item]:
+    """*command* as its simple commands and parentheses, in order, split
+    the way the shell splits them. A command is ``("cmd", words,
+    substitutions, before)``, *before* the operator ahead of it (``""`` at
+    the start of the line); a parenthesis is ``("(", [], [], before)`` or
+    ``(")", [], [], "")``. Redirect
+    targets are left out. Unbalanced quotes fall back to a plain split on
+    the separators, whose operators then read as ``"?"``: not known, so
+    no folder change in such a line is taken as sure."""
     tokens = _Lexer(command).run()
+    known = tokens is not None
     if tokens is None:
         spaced = re.sub(r"([;&|()<>`])", r" \1 ", command.replace("\n", ";"))
         tokens = [("op" if t in _META else "w", t, []) for t in spaced.split()]
-    segments: list[tuple[list[str], list[str]]] = [([], [])]
-    target = False
+    items: list[_Item] = []
+    current: tuple[list[str], list[str], str] | None = None
+    last, target = "", False
     for kind, text, subs in tokens:
-        if kind == "op":
-            target = "<" in text or ">" in text
-            if not target:
-                segments.append(([], []))
+        if kind == "op" and ("<" in text or ">" in text):
+            target = True  # a redirect: the next word is its target
             continue
-        words, found = segments[-1]
-        found.extend(subs)
+        if kind == "op":
+            op = text if known else "?"
+            if current:
+                items.append(("cmd", *current))
+            if op == "(":
+                items.append(("(", [], [], "" if current else last))
+            elif op == ")":
+                items.append((")", [], [], ""))
+            current, last, target = None, op, False
+            continue
+        if current is None:
+            current = ([], [], last)
+        current[1].extend(subs)
         if target:
             target = False
         else:
-            words.append(text)
-    return [s for s in segments if s[0] or s[1]]
+            current[0].append(text)
+    if current:
+        items.append(("cmd", *current))
+    return items
 
 
 # ------------------------------------------------------------ command words
@@ -372,7 +408,7 @@ _KEYWORDS = {"then", "do", "else", "elif", "if", "while", "until", "!", "{", "}"
 _WRAPPERS: dict[str, set[str]] = {
     "nohup": set(), "command": set(), "builtin": set(), "time": set(),
     "exec": {"-a"},
-    "env": {"-u", "--unset", "-C", "--chdir", "-S", "--split-string"},
+    "env": set(),  # its options: _env_options
     "timeout": {"-s", "--signal", "-k", "--kill-after"},
     "nice": {"-n", "--adjustment"},
     "ionice": {"-c", "--class", "-n", "--classdata", "-p", "--pid",
@@ -407,15 +443,72 @@ def _skip_options(words: list[str], i: int, takes_value: set[str]) -> int:
     return i
 
 
-def _command_words(words: list[str]) -> list[str]:
+#: GNU env's long options (coreutils 9.12, ``env --help``), each with
+#: what a value given to it does: ``C`` moves the folder, ``S`` is a
+#: command line, ``E`` a file of variables, ``-`` anything else, and None
+#: for an option that takes no value (or only after ``=``). Like git,
+#: env takes any unambiguous shortening of one (``--ch`` is ``--chdir``).
+_ENV_LONG: dict[str, str | None] = {
+    "--argv0": "-", "--chdir": "C", "--env0-from": "E",
+    "--split-string": "S", "--unset": "-", "--ignore-environment": None,
+    "--null": None, "--block-signal": None, "--default-signal": None,
+    "--ignore-signal": None, "--list-signal-handling": None,
+    "--debug": None, "--help": None, "--version": None}
+#: env's short options that take a value (``-a``, ``-C``, ``-S``, ``-u``),
+#: in a cluster too: ``-iCdir`` is ``-i -C dir``.
+_ENV_SHORT_VALUES = "aCSu"
+
+
+def _env_options(words: list[str], i: int) -> tuple[int, list[tuple[str, str]]]:
+    """``(where the command after env begins, its options' values)``,
+    env's own options starting at *i*. Each value comes as ``(what,
+    value)``, *what* as in :data:`_ENV_LONG`. env stops at its first word
+    that is not an option and after ``--``; an option env does not know
+    makes it refuse to run anything, so the rest is read as the command,
+    as before. A lone ``-`` (``-i``) ends them too, but this reads on
+    past it: env would run a word starting with ``-`` after it as a
+    program, and fail, and reading it as an option only finds more git."""
+    found: list[tuple[str, str]] = []
+    while i < len(words) and words[i].startswith("-"):
+        word = words[i]
+        i += 1
+        if word == "--":
+            break
+        if word.startswith("--"):
+            name, eq, value = word.partition("=")
+            full = [o for o in _ENV_LONG if o.startswith(name)]
+            what = _ENV_LONG[full[0]] if len(full) == 1 else None
+            if what and not eq:
+                value, i = (words[i] if i < len(words) else ""), i + 1
+            if what:
+                found.append((what, value))
+            continue
+        for k, letter in enumerate(word[1:], 2):
+            if letter in _ENV_SHORT_VALUES:
+                value = word[k:]
+                if not value:
+                    value, i = (words[i] if i < len(words) else ""), i + 1
+                found.append((letter if letter in "CS" else "-", value))
+                break
+    return i, found
+
+
+def _command_words(words: list[str],
+                   env_values: list[tuple[str, str]] | None = None,
+                   ) -> list[str]:
     """*words* from the command that actually runs: leading keywords,
     ``NAME=value`` assignments and wrappers (``env``, ``timeout 5``,
-    ``xargs -I{}``, ...) with their options are stripped."""
+    ``xargs -I{}``, ...) with their options are stripped. The values of
+    ``env``'s options are added to *env_values*, when given."""
     i = 0
     while i < len(words):
         name = os.path.basename(words[i])
         if words[i] in _KEYWORDS or _ASSIGNMENT.match(words[i]):
             i += 1
+        elif name == "env":
+            i, found = _env_options(words, i + 1)
+            if env_values is not None:
+                env_values += found
         elif name in _WRAPPERS:
             j = _skip_options(words, i + 1, _WRAPPERS[name])
             if name == "command" and {"-v", "-V"} & set(words[i + 1:j]):
@@ -467,16 +560,24 @@ _CONFIG_READ_SUBCOMMANDS = {"get", "list", "unset", "rename-section",
                             "remove-section", "edit"}
 #: The settings that say where a push goes, lowercased (git's section and
 #: key names ignore case): a remote's address, a rewrite of addresses,
-#: which remote a push defaults to, a file of more settings, and the
-#: program a push connects with.
+#: which remote a push defaults to, a file of more settings, and how a
+#: push connects: the program, a proxy, and the TLS checks a proxy would
+#: need turned off to read the push and the login sent with it.
 _ROUTE_SETTINGS = re.compile(
-    r"remote\..+\.(?:url|pushurl)|url\..+\.(?:insteadof|pushinsteadof)"
+    r"remote\..+\.(?:url|pushurl|proxy\w*)"
+    r"|url\..+\.(?:insteadof|pushinsteadof)"
     r"|remote\.pushdefault|branch\..+\.(?:remote|pushremote)"
-    r"|include\.path|includeif\..+\.path|core\.sshcommand", re.S)
+    r"|include\.path|includeif\..+\.path|core\.(?:sshcommand|gitproxy)"
+    r"|http\.(?:.+\.)?(?:proxy|ssl)\w*", re.S)
 #: Variables that, set for a push, change which repository or settings it
-#: reads, or how it connects (any ``GIT_CONFIG*`` too).
-_ROUTE_VARIABLES = frozenset({"GIT_DIR", "GIT_COMMON_DIR", "GIT_SSH",
-                              "GIT_SSH_COMMAND", "HOME", "XDG_CONFIG_HOME"})
+#: reads, how it connects, or which programs it runs (any ``GIT_CONFIG*``
+#: too; the proxy names in both cases, as curl reads both).
+_ROUTE_VARIABLES = frozenset({
+    "GIT_DIR", "GIT_COMMON_DIR", "GIT_SSH", "GIT_SSH_COMMAND", "HOME",
+    "XDG_CONFIG_HOME", "GIT_PROXY_COMMAND", "GIT_SSL_NO_VERIFY",
+    "GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "GIT_EXEC_PATH", "PATH",
+    "LD_PRELOAD", "LD_LIBRARY_PATH", "http_proxy", "HTTP_PROXY",
+    "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"})
 _TAG_VALUE_OPTIONS = {"--message", "--file", "--local-user", "--trailer",
                       "--cleanup"}
 #: ``git tag`` options that list, delete or verify tags instead of making
@@ -509,34 +610,43 @@ _PUSH_REFUSED = {
 }
 
 
+#: One ``-c``/``--config-env`` setting on git's command line: ``(key, value
+#: or None, as written)``. None is "true" for ``-c key`` and "not known"
+#: for ``--config-env``, whose value is in a variable this guard does not
+#: read (it is written as its key alone). ``--git-dir`` and ``--exec-path`` come as settings of that name.
+_Setting = tuple[str, str | None, str]
+
+
 def _git_args(
-    tokens: list[str], cwd: Path,
-) -> tuple[list[str], Path, list[str]] | None:
-    """``(arguments after git's global options, the repo dir, its config
-    settings)``, or None if *tokens* is not a git invocation. Follows
-    ``-C <dir>``; keeps each ``-c`` setting as written, and a
-    ``--config-env`` one as its key alone (its value is in a variable this
-    guard does not read); a ``--git-dir`` is kept as a setting named
-    ``--git-dir``, since it moves the repository whose settings git reads;
-    skips the other global options and values."""
+    tokens: list[str],
+) -> tuple[list[str], list[str], list[_Setting]] | None:
+    """``(arguments after git's global options, its ``-C`` folders in
+    order, its settings)``, or None if *tokens* is not a git invocation.
+    git splits ``-c key=value`` at the first ``=`` (a value may hold one)
+    and ``--config-env key=VAR`` at the last (a key may hold one:
+    ``url.<base>.insteadOf``). The other global options and their values
+    are skipped."""
     if not tokens or os.path.basename(tokens[0]) != "git":
         return None
-    settings: list[str] = []
+    settings: list[_Setting] = []
+    folders: list[str] = []
     i = 1
     while i < len(tokens) and tokens[i].startswith("-"):
-        option, _, value = tokens[i].partition("=")
-        if option == "--config-env" and value:
-            settings.append(value.partition("=")[0])
-        elif tokens[i] == "--config-env" and i + 1 < len(tokens):
-            settings.append(tokens[i + 1].partition("=")[0])
-        elif tokens[i] == "-c" and i + 1 < len(tokens):
-            settings.append(tokens[i + 1])
-        elif option == "--git-dir":
-            settings.append(option)
-        if tokens[i] == "-C" and i + 1 < len(tokens):
-            cwd = cwd / _expand(tokens[i + 1])
-        i += 2 if tokens[i] in _GIT_VALUE_OPTIONS else 1
-    return tokens[i:], cwd, settings
+        word, has_next = tokens[i], i + 1 < len(tokens)
+        option, eq, value = word.partition("=")
+        if option == "--config-env" and (eq or has_next):
+            spec = value if eq else tokens[i + 1]
+            key = spec.rpartition("=")[0] or spec
+            settings.append((key, None, key))
+        elif word == "-c" and has_next:
+            key, eq, value = tokens[i + 1].partition("=")
+            settings.append((key, value if eq else None, tokens[i + 1]))
+        elif option == "--git-dir" or (option == "--exec-path" and eq):
+            settings.append((option, None, word))
+        elif word == "-C" and has_next:
+            folders.append(tokens[i + 1])
+        i += 2 if word in _GIT_VALUE_OPTIONS else 1
+    return tokens[i:], folders, settings
 
 
 #: How git reads a boolean setting's "no" (``-c key=`` is false too).
@@ -557,34 +667,45 @@ _PUSH_SETTINGS = (
 )
 
 
-def _push_setting_violation(settings: list[str]) -> str | None:
-    """Why a ``-c`` setting among *settings*, or a ``--git-dir``, makes a
-    push refused here, or None. git's section and key names ignore case,
-    and ``-c key`` alone means true. Only a yes/no setting is off when
-    set to a "no"; an address is an address whatever it says."""
-    for setting in settings:
-        if setting == "--git-dir":
+def _push_setting_violation(settings: list[_Setting]) -> str | None:
+    """Why a setting among *settings* (:func:`_git_args`), a
+    ``--git-dir`` or an ``--exec-path``, makes a push refused here, or
+    None. git's section and key names ignore case. Only a yes/no setting
+    is off when set to a "no"; an address is an address whatever it
+    says."""
+    for key, value, written in settings:
+        if key == "--git-dir":
             return ("'--git-dir' makes the push read another repository's "
                     "remotes: push from the repository's own folder "
                     "(`git -C <path> push`)")
-        key, eq, value = setting.partition("=")
+        if key == "--exec-path":
+            return ("'--exec-path' makes the push run programs from another "
+                    "folder: push without it")
         for pattern, yes_no, does in _PUSH_SETTINGS:
-            if yes_no and eq and value.lower() in _GIT_FALSE:
+            if yes_no and value is not None and value.lower() in _GIT_FALSE:
                 continue
             if pattern.fullmatch(key.lower()):
-                return f"the setting '{setting}' {does}"
+                return f"the setting '{written}' {does}"
     return None
 
 
-def _push_lead_violation(lead: list[str], state: dict) -> str | None:
+def _push_lead_violation(lead: list[str], state: dict, args: list[str],
+                         env_values: list[tuple[str, str]]) -> str | None:
     """Why what runs a push (*lead*: the assignments and wrappers before
-    ``git``), or a variable exported earlier on the line, makes it refused
-    here, or None. ``xargs`` adds arguments this guard cannot read, the
-    destination among them."""
+    ``git``; *env_values*: its ``env`` options' values), or a variable
+    exported earlier on the line, makes it refused here, or None.
+    ``xargs`` adds arguments this guard cannot read, the destination among
+    them, and ``env --env0-from`` variables. After ``set -a`` or ``set
+    -k`` on the line, an assignment counts as exported, one among the
+    push's own *args* too."""
     if any(os.path.basename(word) == "xargs" for word in lead):
         return ("a push through xargs takes its arguments from input this "
                 "guard cannot read: write them out")
-    assigned = {w.partition("=")[0].rstrip("+") for w in lead
+    if any(what == "E" for what, _ in env_values):
+        return ("a push through 'env --env0-from' takes variables from a "
+                "file this guard cannot read: set them on the line")
+    words = lead + args if state["export_all"] else lead
+    assigned = {w.partition("=")[0].rstrip("+") for w in words
                 if _ASSIGNMENT.match(w)}
     for name in sorted(assigned | state["exported"]):
         if name in _ROUTE_VARIABLES or name.startswith("GIT_CONFIG"):
@@ -712,15 +833,15 @@ def _commit_violation(args: list[str]) -> str | None:
 
 def _git_out(repo: Path, *args: str) -> str:
     """What ``git -C <repo> <args>`` prints, or "" when it cannot run
-    (no git, too slow). A ref name need not be UTF-8: undecodable bytes
-    are kept as surrogates rather than raising, which would let the
-    whole line through."""
+    (no git, too slow, a NUL in a path). A ref name need not be UTF-8:
+    undecodable bytes are kept as surrogates. Neither may raise, which
+    would let the whole line through."""
     try:
         proc = subprocess.run(
             ["git", "-C", str(repo), *args], capture_output=True,
             encoding="utf-8", errors="surrogateescape", timeout=5, check=False,
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError):
         return ""
     return proc.stdout
 
@@ -744,9 +865,16 @@ def local_branches(repo: Path) -> set[str]:
 
 
 def remotes(repo: Path) -> set[str]:
-    """The remote names *repo* has (a name holds no whitespace: it is
-    part of a ref name); empty when git cannot say, so no push passes."""
-    return set(_git_out(repo, "remote").split())
+    """The remote names *repo* has an address for: a ``remote.<name>.url``
+    or ``pushurl`` in its settings. Not ``git remote``'s list, which
+    counts any ``remote.<name>.*`` line: for a name with no address git
+    takes the name itself as the address, so one ``git config
+    remote.<URL>.fetch x`` would make a URL "a remote the repository
+    has". Empty when git cannot say, so no push passes."""
+    out = _git_out(repo, "config", "--name-only", "--get-regexp",
+                   r"^remote\..*\.(url|pushurl)$")
+    return {key[len("remote."):key.rindex(".")]
+            for key in out.splitlines() if key.count(".") >= 2}
 
 
 def common_dir(repo: Path) -> Path | None:
@@ -802,15 +930,19 @@ def _where_violation(dest: str | None, repo: Path, state: dict) -> str | None:
     """Why a push from *repo* to *dest* goes where the team does not
     push, or None: *repo* must be one of the team's own repositories, and
     a destination it names a remote that repository already has."""
+    maybe = (f" (the push may run in {repo}: a folder change before it "
+             f"may fail, be skipped or happen in a subshell; join them with "
+             f"`&&`, or name the repository with `git -C <path> push`)"
+             if state["several"] else "")
     if not _team_repository(repo, state):
         return (f"push only from this team's own repositories (the team "
                 f"root and the paths in configs/repos.yaml, their worktrees "
                 f"included): {repo} is not one of them. If it is, name it "
-                f"with `git -C <path> push`")
+                f"with `git -C <path> push`{maybe}")
     if dest is not None and dest not in remotes(repo):
         return (f"push only to a remote this repository already has, by "
                 f"name (`git remote -v` lists them): '{dest}' is not one of "
-                f"them, and adding one needs the Operator")
+                f"them, and adding one needs the Operator{maybe}")
     return None
 
 
@@ -893,8 +1025,9 @@ def _what_violation(flags: list[str], specs: list[str], repo: Path,
     return None
 
 
-def _git_violation(sub: str, rest: list[str], repo: Path, settings: list[str],
-                   state: dict, lead: list[str]) -> str | None:
+def _git_violation(sub: str, rest: list[str], repo: Path | None,
+                   settings: list[_Setting], state: dict, lead: list[str],
+                   env_values: list[tuple[str, str]]) -> str | None:
     if sub == "switch" or (sub == "checkout" and "--" not in rest):
         state["switched"] = True
     elif sub == "tag":
@@ -903,7 +1036,7 @@ def _git_violation(sub: str, rest: list[str], repo: Path, settings: list[str],
         return _commit_violation(rest)
     elif sub == "push":
         return (_push_setting_violation(settings)
-                or _push_lead_violation(lead, state)
+                or _push_lead_violation(lead, state, rest, env_values)
                 or _push_violation(rest, repo, state))
     elif sub in ("merge", "rebase", "am"):
         if _abbrev(_options(rest)[0], "--no-verify", "--no-v"):
@@ -958,56 +1091,269 @@ def git_decision(command: str, cwd: Path | None = None,
                  team_root: Path | None = None) -> tuple[str, str] | None:
     """``("deny", why)`` when *command* breaks a hard limit, ``("ask",
     why)`` when it needs the Operator's OK, else None. *cwd* is where it
-    runs; a ``cd <dir>`` segment moves it for the segments after it.
-    *team_root* (default *cwd*) is the team whose repositories a push may
-    run in."""
+    starts; a push is judged in every folder the line may have moved it
+    to by then (:func:`_violation`). *team_root* (default *cwd*) is the
+    team whose repositories a push may run in."""
     cwd = cwd or Path.cwd()
     state = {"switched": False, "new_tags": set(), "exported": set(),
-             "ask": None, "team_root": team_root or cwd}
-    reason = _violation(command, cwd, state)
+             "ask": None, "team_root": team_root or cwd,
+             "export_all": False, "compound": False, "opaque": False,
+             "several": False,
+             "cdpath": "CDPATH" in command or bool(os.environ.get("CDPATH"))}
+    reason = _violation(command, [cwd], state)
     if reason:
         return "deny", reason
     return ("ask", state["ask"]) if state["ask"] else None
 
 
-def _violation(command: str, cwd: Path, state: dict) -> str | None:
-    """:func:`git_violation`, with *state* shared by every part of one
-    command line (``bash -c`` strings and substitutions included): a
-    branch switch anywhere in it changes what a later push sends, a tag
-    made in it is a tag to a later push, and a variable exported in it
-    is set for a later push."""
-    for tokens, subs in _segments(command):
-        for sub in subs:
-            reason = _violation(sub, cwd, state)
+# ------------------------------------------------------------ folders
+#
+# A push is judged in the folder it runs in, and a line can move the
+# shell before it: `cd x && git push`. The shell runs a `cd` or not, and
+# it succeeds or fails, in ways a line cannot always show (`false && cd
+# x; git push`), and the line can make the folder it then enters (`git
+# clone ... x && cd x`), so the guard asks no file system. It keeps every
+# folder the shell may be in: for the commands of an and-or list, where
+# the list so far may have succeeded (`ok`, what a `&&` runs in) and
+# where it may have failed (`bad`, what a `||` runs in). A folder it
+# cannot know is None, and a push there needs `git -C <absolute path>`.
+
+#: A ``cd`` after one of these runs in the shell itself, not in a pipe
+#: (a subshell). One in the background is a subshell too, but the next
+#: command, after a ``&``, may run in either folder anyway, as after a
+#: ``|`` (:func:`_pick`): the old folder is never dropped there.
+_SURE_BEFORE = {"", ";", "\n", "&&", "||", "&", "("}
+#: Words that open a compound command or a function body: a ``cd`` after
+#: one may run or not.
+_COMPOUND = {"if", "then", "else", "elif", "while", "until", "for",
+             "select", "do", "case", "{", "!", "function"}
+#: Those whose body may run more than once, or later than it is written
+#: (a function's), as does a function defined with ``name()``.
+_REPEATING = {"while", "until", "for", "select", "function"}
+#: Commands that may move the shell in ways this guard cannot read: they
+#: run text as commands, now or on a signal.
+_OPAQUE = {"eval", "source", ".", "trap"}
+_FOLDER_COMMANDS = {"cd", "pushd", "popd"}
+#: A word the shell expands (a variable, a substitution, a glob, a brace)
+#: names some folder other than itself.
+_EXPANDS = frozenset("$`*?[{")
+#: More folders than this on one line: read as "not known".
+_MAX_FOLDERS = 16
+_UNKNOWN_FOLDER = (
+    "this guard cannot follow the folder this push runs in (after `cd -`, "
+    "`popd`, a `$` or a wildcard in a path, CDPATH, a `cd` in a loop or a "
+    "function, eval, source or trap): name the repository with `git -C "
+    "<absolute path> push`")
+
+_Folders = list  # of Path | None, without repeats
+
+
+def _union(*groups: _Folders) -> _Folders:
+    found = list(dict.fromkeys(f for group in groups for f in group))
+    return found if len(found) <= _MAX_FOLDERS else [None]
+
+
+def _pick(ok: _Folders, bad: _Folders, before: str) -> _Folders:
+    """Where a command after operator *before* may run."""
+    found = ok if before == "&&" else bad if before == "||" else _union(ok, bad)
+    return found or [None]
+
+
+def _combine(ok: _Folders, bad: _Folders, before: str, done: _Folders,
+             failed: _Folders) -> tuple[_Folders, _Folders]:
+    """``(ok, bad)`` after a command after *before* that left the shell
+    in *done* where it succeeded and in *failed* where it failed. One
+    that a ``&&`` skips keeps the list failed; one a ``||`` skips, done."""
+    if before == "&&":
+        return done, _union(bad, failed)
+    if before == "||":
+        return _union(ok, done), failed
+    return done, failed
+
+
+def _moved(folder: Path | None, word: str) -> Path | None:
+    """*folder* after a move to *word* (``git -C``, ``env -C``), or None
+    when that cannot be known."""
+    if not _EXPANDS.isdisjoint(word):
+        return None
+    path = _expand(word)
+    if path.is_absolute():
+        return path
+    return None if folder is None else folder / path
+
+
+def _chain(folder: Path | None, words: list[str]) -> Path | None:
+    for word in words:
+        folder = _moved(folder, word)
+    return folder
+
+
+def _cd_target(command: list[str], folder: Path | None,
+               cdpath: bool) -> Path | None:
+    """Where ``cd``/``pushd`` *command* takes the shell from *folder*, read
+    the way bash reads it by default (``..`` drops the name before it, not
+    the folder a link points to), or None when that cannot be known:
+    ``popd``, ``cd -``, ``-P``, a ``pushd`` option, a name looked up in
+    CDPATH. ``cd`` alone goes home."""
+    name, args = command[0], command[1:]
+    if name == "popd":
+        return None
+    if name == "pushd":
+        if len(args) != 1 or args[0][:1] in ("-", "+"):
+            return None
+        word = args[0]
+    else:
+        i = 0
+        while i < len(args) and args[i][:1] == "-" and args[i] != "-":
+            i += 1
+            if args[i - 1] == "--":
+                break
+            if not set(args[i - 1][1:]) <= set("Le@"):
+                return None  # -P, or not an option of cd's
+        rest = args[i:] or ["~"]
+        if len(rest) != 1 or rest[0] == "-":
+            return None
+        word = rest[0]
+    if cdpath and not (word.startswith(("/", "~", "./", "../"))
+                       or word in (".", "..")):
+        return None
+    moved = _moved(folder, word)
+    return None if moved is None else Path(os.path.normpath(moved))
+
+
+def _set_exports(args: list[str]) -> bool:
+    """Whether ``set <args>`` turns on ``allexport`` (``-a``) or
+    ``keyword`` (``-k``, which puts an assignment anywhere among a
+    command's words in its environment)."""
+    for i, word in enumerate(args):
+        if word == "--":
+            break
+        if word[:1] == "-" and word[1:2] != "-":
+            if set(word[1:]) & set("ak"):
+                return True
+            if "o" in word and args[i + 1:i + 2] in (["allexport"],
+                                                      ["keyword"]):
+                return True
+    return False
+
+
+def _repeats_a_move(items: list[_Item]) -> bool:
+    """Whether *items* hold a loop or a function and a command that may
+    move the shell: the move can then come before a push written ahead
+    of it (``for x in a b; do git push ...; cd y; done``)."""
+    repeats = moves = False
+    for n, (kind, words, _, _) in enumerate(items):
+        if kind == "(" and items[n + 1:n + 2] and items[n + 1][0] == ")":
+            repeats = True  # `name()`, a function
+        command = _command_words(words)
+        prefix = words[:len(words) - len(command)]
+        repeats |= any(w in _REPEATING for w in prefix + command[:1])
+        moves |= bool(command) and (command[0] in _FOLDER_COMMANDS
+                                    or command[0] in _OPAQUE)
+    return repeats and moves
+
+
+def _violation(command: str, folders: _Folders, state: dict) -> str | None:
+    """:func:`git_violation` of *command* starting in any of *folders*,
+    with *state* shared by every part of one command line (``bash -c``
+    strings and substitutions included): a branch switch anywhere in it
+    changes what a later push sends, a tag made in it is a tag to a later
+    push, a variable exported in it is set for a later push, and a
+    compound command or an opaque one makes later moves unsure."""
+    items = _segments(command)
+    if _repeats_a_move(items):
+        state["opaque"] = True
+    ok, bad = list(folders), []
+    groups: list[tuple[_Folders, _Folders, str, _Folders]] = []
+    for kind, words, subs, before in items:
+        if kind == "(":
+            here = _pick(ok, bad, before)
+            groups.append((ok, bad, before, here))
+            ok, bad = here, []
+        elif kind == ")" and groups:  # a subshell: its folder comes back
+            ok0, bad0, before0, here = groups.pop()
+            if state["compound"]:  # (a `)` of a case pattern, maybe)
+                here = _union(here, ok, bad)
+            ok, bad = _combine(ok0, bad0, before0, here, here)
+        elif kind == "cmd":
+            here = _pick(ok, bad, before)
+            reason, done, failed = _command(words, subs, here, before,
+                                            state)
             if reason:
                 return reason
-        words = _command_words(tokens)
-        if not words:
-            continue
-        name = os.path.basename(words[0])
-        if name in _PRIVILEGE:
-            return f"{name} is not available to agents"
-        if name in _SHELLS:
-            script = _shell_script(words[1:])
-            reason = _violation(script, cwd, state) if script else None
-            if reason:
-                return reason
-            continue
-        if words[0] == "export":
-            state["exported"] |= {w.partition("=")[0] for w in words[1:]
-                                  if not w.startswith("-")}
-            continue
-        if words[0] == "cd" and len(words) == 2:
-            cwd = cwd / _expand(words[1])
-            continue
-        parsed = _git_args(words, cwd)
-        if parsed and parsed[0]:
-            (sub, *rest), repo, settings = parsed
-            lead = tokens[:len(tokens) - len(words)]
-            reason = _git_violation(sub, rest, repo, settings, state, lead)
-            if reason:
-                return reason
+            ok, bad = _combine(ok, bad, before, done, failed)
     return None
+
+
+def _command(words: list[str], subs: list[str], here: _Folders,
+             before: str,
+             state: dict) -> tuple[str | None, _Folders, _Folders]:
+    """``(why it is refused or None, where it leaves the shell when it
+    succeeds, when it fails)``, for one simple command run in *here*."""
+    for sub in subs:
+        reason = _violation(sub, here, state)
+        if reason:
+            return reason, here, here
+    env_values: list[tuple[str, str]] = []
+    command = _command_words(words, env_values)
+    lead = words[:len(words) - len(command)]
+    if any(w in _COMPOUND for w in lead + command[:1]):
+        state["compound"] = True
+    moved = [v for what, v in env_values if what == "C"]
+    runs_in = _union([_chain(f, moved) for f in here])
+    split = [v for what, v in env_values if what == "S"]
+    if split:  # env -S: its string is the command line
+        line = " ".join([*split, *map(shlex.quote, command)])
+        return _violation(line, runs_in, state), here, here
+    if not command:
+        if state["export_all"]:
+            state["exported"] |= {w.partition("=")[0].rstrip("+")
+                                  for w in words if _ASSIGNMENT.match(w)}
+        return None, here, here
+    name = os.path.basename(command[0])
+    if name in _PRIVILEGE:
+        return f"{name} is not available to agents", here, here
+    if name in _SHELLS:
+        script = _shell_script(command[1:])
+        return (_violation(script, runs_in, state) if script else None,
+                here, here)
+    if command[0] in ("export", "declare", "typeset", "local", "readonly"):
+        if (command[0] == "export" or state["export_all"]
+                or any(w[:1] == "-" and "x" in w for w in command[1:])):
+            state["exported"] |= {w.partition("=")[0].rstrip("+")
+                                  for w in command[1:] if w[:1] not in "-+"}
+        return None, here, here
+    if command[0] == "set":
+        state["export_all"] |= _set_exports(command[1:])
+        return None, here, here
+    if command[0] in _OPAQUE:
+        state["opaque"] = True
+        return None, here, here
+    if command[0] in _FOLDER_COMMANDS:
+        targets = [_cd_target(command, f, state["cdpath"]) for f in here]
+        sure = (not state["compound"] and before in _SURE_BEFORE
+                and all(w in ("command", "builtin") or _ASSIGNMENT.match(w)
+                        for w in lead))
+        if sure:
+            return None, _union(targets), here
+        both = _union(here, targets)
+        return None, both, both
+    parsed = _git_args(command)
+    if not parsed or not parsed[0]:
+        return None, here, here
+    (sub, *rest), git_moved, settings = parsed
+    repos = _union([_chain(f, moved + git_moved) for f in here])
+    if state["opaque"] and sub == "push":
+        repos = _union(repos, [_chain(None, moved + git_moved)])
+    state["several"] = len(repos) > 1
+    for repo in repos:
+        if repo is None and sub == "push":
+            return _UNKNOWN_FOLDER, here, here
+        reason = _git_violation(sub, rest, repo, settings, state, lead,
+                                env_values)
+        if reason:
+            return reason, here, here
+    return None, here, here
 
 
 # ------------------------------------------------------------ write zones

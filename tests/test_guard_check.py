@@ -714,7 +714,7 @@ def test_the_drive_guard_empties_only_what_empty_turns_off() -> None:
     LD_SHOW_AUXV="" prints ahead of the guard's answer (the test above runs
     it), MALLOC_TOP_PAD_="" sets 0 in every process of the drive, and
     LD_TRACE_LOADED_OBJECTS="" ends the guard's process before it runs."""
-    env = json.loads(gc.drive_settings({}))["env"]
+    env = json.loads(gc.drive_settings())["env"]
     assert set(env) == gc.EMPTIED_ENV | gc.ROUTE_ENV
     assert gc.EMPTIED_ENV <= gc.START_ENV
     assert not gc.ROUTE_ENV & gc.START_ENV
@@ -823,27 +823,24 @@ def test_hostile_json_does_not_crash_it(team: Path) -> None:
 # and a project .mcp.json server starts without asking.
 
 
-def test_the_drive_empties_the_route_variables_the_operator_leaves_unset(
+def test_the_drive_empties_the_route_variables_whoever_set_them(
         monkeypatch) -> None:
-    for name in gc.ROUTE_ENV:
-        monkeypatch.delenv(name, raising=False)
-    env = json.loads(gc.drive_settings())["env"]
-    assert gc.ROUTE_ENV <= set(env)
-    assert {env[name] for name in gc.ROUTE_ENV} == {""}
-
-
-def test_an_address_the_operator_set_is_left_to_them(monkeypatch) -> None:
-    """Their own proxy keeps working, and its value (it may hold a
-    password) never reaches the command line, which any user can read."""
+    """A team file, or the drive's own environment, which any session can
+    change for every later drive (``systemctl --user set-environment``):
+    the drive empties both (measured on 2.1.346: "" in ``--settings``
+    undid an inherited ``HTTPS_PROXY``, which otherwise hung the drive).
+    No value reaches the command line, which any user can read."""
     secret = "http://user:pw@proxy.invalid:3128"
-    monkeypatch.setenv("HTTPS_PROXY", secret)
-    monkeypatch.setenv("https_proxy", "")
+    for name in gc.ROUTE_ENV:
+        monkeypatch.setenv(name, secret)
     settings = gc.drive_settings()
     env = json.loads(settings)["env"]
-    assert "HTTPS_PROXY" not in env and env["https_proxy"] == ""
+    assert gc.ROUTE_ENV <= set(env)
+    assert {env[name] for name in gc.ROUTE_ENV} == {""}
     assert "proxy.invalid" not in settings
-    assert "HTTPS_PROXY" not in json.loads(gc.drive_settings(
-        {"HTTPS_PROXY": secret}))["env"]
+    for name in gc.ROUTE_ENV:
+        monkeypatch.delenv(name)
+    assert gc.drive_settings() == settings
 
 
 def test_the_drive_connects_no_mcp_server() -> None:

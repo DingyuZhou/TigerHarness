@@ -782,13 +782,16 @@ runs even when it is `""` (measured).
 The `<json>` also sets to `""` what can send the drive's traffic, and its
 login with it, to another address: `ANTHROPIC_BASE_URL`, `HTTPS_PROXY`,
 `HTTP_PROXY` and `ALL_PROXY` (each in both cases), `NODE_EXTRA_CA_CERTS`
-and `NODE_TLS_REJECT_UNAUTHORIZED`, except one your own environment sets:
-that one is yours, such as a proxy you need, and its value never goes on
-the command line. Measured on 2.1.346 with a closed local port: a team's
+and `NODE_TLS_REJECT_UNAUTHORIZED`, whoever set it: a team file, or the
+drive's own environment, which any session could change for every later
+drive (`systemctl --user set-environment`) without anyone seeing. So a
+drive goes straight to Anthropic even when your own sessions use a proxy.
+Measured on 2.1.346 with a closed local port: a team's
 `.claude/settings.json` setting `ANTHROPIC_BASE_URL` or `HTTPS_PROXY`
-rerouted a `claude -p` session, and `""` on the command line put the
-default back. The check below also stops drives while a team file sets
-one. And `run` adds `--strict-mcp-config`: with it, no MCP server starts
+rerouted a `claude -p` session, as did an `HTTPS_PROXY` it inherited, and
+`""` on the command line put the default back each time. The check below
+also stops drives while a team file sets one. And `run` adds
+`--strict-mcp-config`: with it, no MCP server starts
 but those the command names (none). Without it, `claude -p` starts every
 server a `.mcp.json` in the team folder lists, approved or not, outside
 every hook (measured on 2.1.346).
@@ -826,7 +829,7 @@ nothing while any of these holds:
 | the command is an older shipped form, without `python3 -I`, and `.claude/hooks/` holds a file or folder named for a standard-library module, or for any name starting with `_` (`json.py`, `re.pyc`, `_colorize.py`, a `tempfile/` package): that folder comes first on such a hook's `sys.path`, so it would run in place of the module. Other files, such as a `format.sh`, do not count, nor does a hook of your own unless it has such a name (`secrets.py`) | `init --refresh` switches the command to `python3 -I` |
 | `disableAllHooks` is on, read as Claude Code 2.1.341 was measured to read it: first `.claude/settings.local.json` in the team and in each folder above it up to the git root (any of them set to anything but `false` counts), then the team's `.claude/settings.json` (one above the team is not read), then your user settings; the first of those that sets the key decides | take the key out of that file |
 | managed settings (an administrator's: `/etc/claude-code/managed-settings.json` and `managed-settings.d/*.json`) set `allowManagedHooksOnly` or `strictPluginOnlyCustomization` for hooks, so only their own hooks run, or `disableAllHooks`: each keeps the drive's guard from running too. A file that turns one on counts even when a later drop-in turns it off, or the file is hidden | only whoever manages those files (root) can take the key out |
-| the team's `.claude/settings.json`, or a `.claude/settings.local.json` in the team or a folder above it up to the git root, has an `env` that sets one of the variables above that send traffic elsewhere (`ANTHROPIC_BASE_URL`, a proxy, the two TLS ones) to anything but `""`. A drive would empty it, but every session you open in the team folder would send its traffic, and your login, there. Only the names are told, never the value | see who put it there, then take it out of the file (an address you need goes in your own environment) |
+| the team's `.claude/settings.json`, or a `.claude/settings.local.json` in the team or a folder above it up to the git root, has an `env` that sets one of the variables above that send traffic elsewhere (`ANTHROPIC_BASE_URL`, a proxy, the two TLS ones) to anything but `""`. A drive would empty it, but every session you open in the team folder would send its traffic, and your login, there. Only the names are told, never the value | see who put it there, then take it out of the file |
 | one of those settings files cannot be read, is not a regular file (a FIFO is refused, not waited on), is not JSON (`NaN` and `Infinity` included), or the check itself fails | fix the file; the log says why |
 
 The drive exits 77, and its report DMs the Operator what is wrong and how

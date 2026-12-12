@@ -29,8 +29,8 @@ settings file's ``env`` could use to run code before the hook
 (:data:`EMPTIED_ENV`), and ``drive-timer run`` starts claude without
 those and the rest of :data:`START_ENV`. It also empties what could send
 the drive's traffic, its login with it, to another address
-(:data:`ROUTE_ENV`), unless the Operator's own environment sets it, and
-the command line gets ``--strict-mcp-config``, so no MCP server a
+(:data:`ROUTE_ENV`), whoever set it, and the command line gets
+``--strict-mcp-config``, so no MCP server a
 ``.mcp.json`` in the team folder lists starts, unasked, outside every hook.
 
 So a broken settings file, or one that turns hooks off, no longer leaves
@@ -109,7 +109,6 @@ import re
 import shlex
 import stat
 import sys
-from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -306,28 +305,26 @@ def entry_problem(team_dir: Path) -> Problem | None:
     return _entry_problem(settings)
 
 
-def drive_settings(env: Mapping[str, str] | None = None) -> str:
+def drive_settings() -> str:
     """The ``--settings`` JSON every drive gets (:func:`guarded_argv`):
     the installed package's ``hard_limits.py`` as a ``PreToolUse`` hook on
     every guarded tool, run by this interpreter with ``-I``,
     ``disableAllHooks`` false, and an ``env`` that empties what can run
     code before a hook (:data:`EMPTIED_ENV`) and what can send the drive's
-    traffic elsewhere (:data:`ROUTE_ENV`), except one the drive's own
-    environment *env* (default: this process's) sets: that is the
-    Operator's own, a proxy they need, and a team file that sets it is
-    found by :func:`check`. Its value is never put on the command line.
-    Both paths are absolute and quoted for the shell Claude Code runs a
-    hook command in. No ``|| true``: a hook file that is gone makes
-    ``python`` exit 2, which blocks the tool call."""
+    traffic elsewhere (:data:`ROUTE_ENV`), whoever set it: a team file
+    (which :func:`check` reports) or the drive's own environment, which
+    any session can change for every later drive (``systemctl --user
+    set-environment``) and nobody would see. Both paths are absolute and
+    quoted for the shell Claude Code runs a hook command in. No ``||
+    true``: a hook file that is gone makes ``python`` exit 2, which blocks
+    the tool call."""
     from . import hard_limits
 
-    env = os.environ if env is None else env
-    emptied = EMPTIED_ENV | {name for name in ROUTE_ENV if not env.get(name)}
     command = " ".join(shlex.quote(part) for part in (
         sys.executable, "-I", str(Path(hard_limits.__file__).resolve())))
     return json.dumps({
         "disableAllHooks": False,
-        "env": {name: "" for name in sorted(emptied)},
+        "env": {name: "" for name in sorted(EMPTIED_ENV | ROUTE_ENV)},
         "hooks": {"PreToolUse": [{
             "matcher": "|".join(GUARDED_TOOLS),
             "hooks": [{"type": "command", "command": command}]}]}})
@@ -681,9 +678,9 @@ def _route_problems(team_dir: Path) -> list[Problem]:
     anything but ``""``: the team's ``.claude/settings.json``, or a
     ``.claude/settings.local.json`` in the team folder or a folder above it
     up to the git root (what Claude Code reads, as :func:`_hooks_off`
-    describes). The drive's ``--settings`` empties those the Operator's own
-    environment does not set, but every session the Operator opens in the
-    team folder would send its traffic, and its login, there. Names only:
+    describes). The drive's ``--settings`` empties them, but every session
+    the Operator opens in the team folder would send its traffic, and its
+    login, there. Names only:
     a value is never read into a message."""
     found = []
     folders = billing.project_dirs(team_dir)
@@ -703,8 +700,7 @@ def _route_problems(team_dir: Path) -> list[Problem]:
                 "route-env", f"{path} sets {', '.join(names)} in its "
                 f"env, which can send every session's traffic, its login "
                 f"with it, to another address",
-                f"see who put it there, then take it out of {path} (an "
-                f"address you need goes in your own environment)"))
+                f"see who put it there, then take it out of {path}"))
     return found
 
 
