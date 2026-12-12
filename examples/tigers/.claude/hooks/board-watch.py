@@ -32,7 +32,11 @@ ask``), when ``TIGERHARNESS_DRIVE_UNIT`` is set (a drive), when
 its session's process (``CLAUDE_PID``) is gone, so a session that died
 leaves no watch behind to swallow the next report. A task closed with
 ``journal abort`` is not reported: a person closed it. Nor does a watch
-wake its session for a task that session released as done itself.
+wake its session for a task that session released as done itself, and
+nor does the next session hear of one when the session closes right
+after: Claude Code ends the watch with SIGTERM as its session closes,
+and the watch records those finishes, and no others, on its way out (it
+does the same when it finds its session gone).
 
 ``tigerharness init`` copies this file into
 ``<team>/.claude/hooks/board-watch.py`` and registers the hook in
@@ -41,7 +45,9 @@ wake its session for a task that session released as done itself.
 task.
 
 Exit codes: 2, a message for the session was printed (Claude Code wakes
-the session on 2); 0, nothing to say, or the watch did not start.
+the session on 2); 0, nothing to say, or the watch did not start. When
+its session closes it ends by SIGTERM, as it always did, once its last
+record is written.
 """
 from __future__ import annotations
 
@@ -52,6 +58,7 @@ import json
 import logging
 import os
 import shlex
+import signal
 import sys
 import tempfile
 import time
@@ -114,6 +121,13 @@ ABORT_MARK = "Aborted by `tigerharness journal abort`"
 STATE_DIR = ".board-watch"
 LEDGER = "reported.json"
 LEDGER_LOCK = "reported.lock"
+#: The record is written aside under this prefix, then put in place.
+STAGED_PREFIX = ".reported-"
+#: How long the last record (:func:`record_own`) waits for another watch
+#: to let go of the record: it runs in the second or so Claude Code leaves
+#: between its SIGTERM and its kill, and after a crash nothing kills it.
+LAST_LOCK_WAIT_S = 1.0
+LAST_LOCK_RETRY_S = 0.05
 TITLE_MAX = 90
 PERSONA_MAX = 40
 NOTE_MAX = 200
@@ -258,7 +272,7 @@ def _stage_ledger(path: Path, keys: Iterable[str], now: float) -> Path:
         .strftime("%Y-%m-%dT%H:%M:%SZ"),
         "reported": sorted(set(keys)),
     }, indent=1) + "\n"
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".reported-")
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=STAGED_PREFIX)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(body)
@@ -266,6 +280,16 @@ def _stage_ledger(path: Path, keys: Iterable[str], now: float) -> Path:
         Path(tmp).unlink(missing_ok=True)
         raise
     return Path(tmp)
+
+
+def _sweep_staged(state: Path) -> None:
+    """Delete records written aside and never put in place. Called under
+    the ledger lock, which every writer holds while it stages: any such
+    file then is left over from a watch that was stopped (a SIGKILL, or a
+    SIGTERM between two steps)."""
+    for left in state.glob(STAGED_PREFIX + "*"):
+        with contextlib.suppress(OSError):
+            left.unlink()
 
 
 def _settled(keys: Iterable[str]) -> set[str]:
@@ -296,6 +320,7 @@ def claim_new(journal: Path, now: float,
     path = state / LEDGER
     with open(state / LEDGER_LOCK, "a", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        _sweep_staged(state)
         known = _load_ledger(path)
         found, ids, complete = scan(journal, _settled(known or ()))
         if known is None:
@@ -319,18 +344,59 @@ def claim_new(journal: Path, now: float,
         try:
             if report and deliver is not None:
                 deliver(report)
-        except BaseException:
+            try:
+                os.replace(staged, path)
+            except OSError as exc:
+                if not report:
+                    raise
+                log.info("board watch: reported, but the record of %s could "
+                         "not be written: %s", journal, exc)
+        finally:
+            # Gone once in place; still here when anything stopped it, even
+            # the session closing between the delivery and the record.
             staged.unlink(missing_ok=True)
-            raise
+        return report
+
+
+def record_own(journal: Path, now: float, session: str) -> list[Finished]:
+    """Record the finishes *session* released as done itself, and nothing
+    else: the watch's last act as its session ends, so that the next
+    session is not woken for a task this one finished just before it
+    closed. Every other finish not recorded yet stays for the next session
+    to report. Nothing is printed, and nothing is created: on a board no
+    watch has recorded yet, the first watch records everything anyway.
+    When another watch holds the record for :data:`LAST_LOCK_WAIT_S`, it
+    gives up, and the next session reports the finish, as before."""
+    path = journal / STATE_DIR / LEDGER
+    if not session or not path.is_file():
+        return []
+    with open(journal / STATE_DIR / LEDGER_LOCK, "a", encoding="utf-8") as lock:
+        deadline = time.monotonic() + LAST_LOCK_WAIT_S
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    log.info("board watch: the record of %s stayed locked; "
+                             "its last record is skipped", journal)
+                    return []
+                time.sleep(LAST_LOCK_RETRY_S)
+        known = _load_ledger(path)
+        if known is None:
+            return []
+        seen = set(known)
+        found, _ids, _complete = scan(journal, _settled(known))
+        mine = [f for f in found
+                if f.key not in seen and _own(journal, f, session)]
+        if not mine:
+            return []
+        staged = _stage_ledger(path, known + [f.key for f in mine], now)
         try:
             os.replace(staged, path)
-        except OSError as exc:
+        finally:
             staged.unlink(missing_ok=True)
-            if not report:
-                raise
-            log.info("board watch: reported, but the record of %s could not "
-                     "be written: %s", journal, exc)
-        return report
+        return mine
 
 
 # --------------------------------------------------------------- messages
@@ -533,6 +599,39 @@ def why_not(env: dict[str, str], team: Path, proc: Proc | None) -> str:
 
 # ------------------------------------------------------------- the watch
 
+class SessionClosing(BaseException):
+    """Claude Code is closing the watch's session: it sent SIGTERM.
+
+    Measured on Claude Code 2.1.346 (2026-12-11): ``/exit``, Ctrl-C twice,
+    a closed terminal (SIGHUP) and a SIGTERM to Claude Code all send this
+    watch SIGTERM while the session's process still runs, then kill it
+    about 1.5 s later; so does "Exit and stop tasks" for a watch started
+    again as a background command. A ``BaseException``, so that no
+    ``except OSError`` along the way takes it for a failed read."""
+
+
+def _closing(signum: int, frame: object) -> None:
+    raise SessionClosing(signum)
+
+
+@contextlib.contextmanager
+def _sigterm_closes():
+    """Inside, SIGTERM raises :class:`SessionClosing` wherever the watch
+    is, as Python's default would stop it there; the previous handler
+    comes back on the way out. Outside the main thread, where Python sets
+    no handler, SIGTERM keeps what it had."""
+    try:
+        before = signal.signal(signal.SIGTERM, _closing)
+    except ValueError:
+        yield
+        return
+    try:
+        yield
+    finally:
+        # None: a handler not set from Python, which cannot be put back.
+        signal.signal(signal.SIGTERM, before or signal.SIG_DFL)
+
+
 def _hold_session(state: Path, session: str):
     """Hold this session's watch lock: the open file, or None when the
     session id has nothing usable, or False when another watch of the
@@ -582,7 +681,9 @@ def watch(
     docstring for the exit codes. *run_for* bounds the wait (the hook's
     time limit), measured on *ticks* so a wall-clock step cannot stretch
     it; None waits until something finishes. The watch ends quietly once
-    *proc*, its session, is gone."""
+    *proc*, its session, is gone, or when SIGTERM says it is closing; on
+    the way out it records what the session finished itself
+    (:func:`record_own`)."""
     out = sys.stdout if out is None else out
     journal = team / "journal"
     script = script or Path(__file__).resolve()
@@ -592,53 +693,86 @@ def watch(
     failures = 0
     start = ticks()
     try:
-        while True:
-            if not alive(proc):
-                log.info("board watch for %s ended with its session", team)
-                return 0
-            if journal.is_dir():
-                try:
-                    if need_lock:
-                        state = journal / STATE_DIR
-                        state.mkdir(exist_ok=True)
-                        _prune_session_locks(state, clock())
-                        held = _hold_session(state, session)
-                        if held is False:
-                            if ticks() - start < LOCK_WAIT_S:
-                                # Maybe a watch left by this session's
-                                # crash: it ends at its next poll.
-                                sleep(LOCK_RETRY_S)
-                                continue
-                            with contextlib.suppress(OSError):
-                                _deliver(out, already_watching(
-                                    team, remote=remote))
-                            return 0
-                        need_lock = False
-                    items = claim_new(
-                        journal, clock(),
-                        deliver=lambda found: _deliver(
-                            out, board_update(found, team, script,
-                                              remote=remote)),
-                        session=session,
-                    )
-                    failures = 0
-                    if items:
+        try:
+            with _sigterm_closes():
+                while True:
+                    if not alive(proc):
+                        log.info("board watch for %s ended with its session",
+                                 team)
+                        break
+                    if journal.is_dir():
+                        try:
+                            if need_lock:
+                                state = journal / STATE_DIR
+                                state.mkdir(exist_ok=True)
+                                _prune_session_locks(state, clock())
+                                held = _hold_session(state, session)
+                                if held is False:
+                                    if ticks() - start < LOCK_WAIT_S:
+                                        # Maybe a watch left by this
+                                        # session's crash: it ends at its
+                                        # next poll.
+                                        sleep(LOCK_RETRY_S)
+                                        continue
+                                    with contextlib.suppress(OSError):
+                                        _deliver(out, already_watching(
+                                            team, remote=remote))
+                                    return 0
+                                need_lock = False
+                            items = claim_new(
+                                journal, clock(),
+                                deliver=lambda found: _deliver(
+                                    out, board_update(found, team, script,
+                                                      remote=remote)),
+                                session=session,
+                            )
+                            failures = 0
+                            if items:
+                                return WAKE
+                        except OSError as exc:
+                            failures += 1
+                            log.info("board watch: reading %s failed (%d in a "
+                                     "row): %s", journal, failures, exc)
+                            if failures >= MAX_FAILURES:
+                                _deliver(out, gave_up(team, script, str(exc),
+                                                      remote=remote))
+                                return WAKE
+                    if run_for is not None and ticks() - start >= run_for:
+                        _deliver(out, still_watching(team, script,
+                                                     remote=remote))
                         return WAKE
-                except OSError as exc:
-                    failures += 1
-                    log.info("board watch: reading %s failed (%d in a row): %s",
-                             journal, failures, exc)
-                    if failures >= MAX_FAILURES:
-                        _deliver(out, gave_up(team, script, str(exc),
-                                              remote=remote))
-                        return WAKE
-            if run_for is not None and ticks() - start >= run_for:
-                _deliver(out, still_watching(team, script, remote=remote))
-                return WAKE
-            sleep(POLL_SECONDS)
+                    sleep(POLL_SECONDS)
+        except SessionClosing as exc:
+            log.info("board watch for %s: its session is closing", team)
+            closing: SessionClosing | None = exc
+        else:
+            closing = None
+        # The session ended or is closing (Claude Code kills this process
+        # about 1.5 s after the SIGTERM). Whatever was in hand when it came
+        # was dropped, as Python's default would have; a SIGTERM now stops
+        # the process at once.
+        try:
+            mine = record_own(journal, clock(), session)
+        except OSError as exc:
+            log.info("board watch: the last record of %s failed: %s",
+                     journal, exc)
+        else:
+            if mine:
+                log.info("board watch: recorded %d task(s) its session "
+                         "finished itself", len(mine))
+        if closing is not None:
+            raise closing
+        return 0
     finally:
         if held:
             held.close()
+
+
+def _end_by_sigterm() -> None:
+    """End the process the way SIGTERM's default does, so that Claude Code
+    sees the watch end as it did before it recorded anything."""
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    os.kill(os.getpid(), signal.SIGTERM)
 
 
 def main(argv: list[str] | None = None, env: dict[str, str] | None = None,
@@ -682,6 +816,9 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None,
     try:
         return watch(team, session=session, proc=proc,
                      run_for=HOOK_RUN_S if args.hook else None, out=out)
+    except SessionClosing:
+        _end_by_sigterm()
+        return 0  # only where SIGTERM does not end the process
     except OSError as exc:
         # The message itself could not be written: nobody to tell.
         log.info("board watch stopped: %s", exc)
