@@ -234,8 +234,9 @@ brief=$(mktemp)
 cat > "$brief" << 'EOF'
 # Say hello
 
-Read charter/README.md. Then write knowledge/hello.md: in five short
-lines, what this team is for and what it may change.
+Read charter/README.md and list the team's folder. Then write
+knowledge/hello.md: five short lines that tell a new teammate which file
+to open for what, starting with the charter.
 EOF
 tigerharness journal new --prd "$brief"
 tigerharness journal list
