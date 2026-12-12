@@ -281,9 +281,14 @@ that copy):
 
 The team's hard-limits guard refuses `git push --tags`, `--follow-tags`
 and `git -c push.followTags=true push`, and counts a tag made earlier on
-the same command line: push the one tag by name. A `push.followTags`
-set in a git config file or a `GIT_CONFIG_*` variable is out of its
-reach: keep it unset where agents work.
+the same command line: push the one tag by name. It refuses `--mirror`
+and `git -c remote.<name>.mirror=true push` too. Those two keys,
+`push.followTags` and `remote.<name>.mirror`, are the only git config it
+reads, and only as `-c` or `--config-env` on the push's own command line.
+Other settings that widen a push (`remote.<name>.push`,
+`push.default`), and any setting made elsewhere (a `git config` write, a
+config file, a `GIT_CONFIG_*` variable), are out of its reach: keep them
+unset where agents work.
 
 ### One-time setup (per project)
 

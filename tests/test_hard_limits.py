@@ -601,6 +601,7 @@ def test_git_that_cannot_answer_reads_as_nothing(
     monkeypatch.setattr(hl.subprocess, "run", _boom)
     assert hl.current_branch(Path("/r")) is None
     assert hl.local_tags(Path("/r")) == set()
+    assert hl.local_branches(Path("/r")) == set()
 
 
 # ------------------------------------------------------------- security review a1
@@ -702,14 +703,89 @@ def test_the_remote_is_never_a_tag(on_branch, tags_here) -> None:
     ('git push origin a b "$(git tag a; git tag b)"', True),
     ("git tag a && git push origin a work/x", False),
     ("git tag --message a v1; git tag -u b v2; git push origin a b", False),
+    # each half of the value options alone (round 2, F2): -m/-u, then long
+    ("git tag -m a v1; git tag -u b v2; git push origin a b", False),
+    ("git tag --message a v1; git tag --local-user b v2; git push origin a b",
+     False),
     ("git tag -l a; git tag -d b; git tag --verify c; git push origin a b c", False),
     ("git tag && git tag --list 'v*' && git push origin a b", False),
     ("git push origin a b && git tag a && git tag b", False),
 ])
 def test_tags_made_on_the_same_line(command: str, denied: bool, on_branch,
-                                    tags_here) -> None:
+                                    tags_here, branches_here) -> None:
     tags_here()
+    branches_here()
     _check(command, denied, on_branch)
+
+
+@pytest.fixture
+def branches_here(monkeypatch: pytest.MonkeyPatch):
+    """Make ``local_branches`` answer *names*; returns the repos it was
+    asked."""
+    def _set(*names: str) -> list[Path]:
+        seen: list[Path] = []
+
+        def _branches(repo: Path) -> set[str]:
+            seen.append(repo)
+            return set(names)
+
+        monkeypatch.setattr(hl, "local_branches", _branches)
+        return seen
+    return _set
+
+
+# (security review B, round 2, F1) Tagging a branch's tip by name, then
+# pushing that branch with the one tag, pushes one tag: git pushes a bare
+# name that is a branch as the branch, and a list filter (--contains,
+# --merged, --points-at, ...: each "implies --list") makes no tag.
+@pytest.mark.parametrize("command, denied", [
+    ("git tag -a v0.7.0 -m rel develop && git push origin develop v0.7.0",
+     False),
+    ("git tag -a v0.7.0 -m rel develop && "
+     "git push origin develop refs/tags/v0.7.0", False),
+    ("git tag v0.7.0 feat-a && git push -u origin feat-a v0.7.0", False),
+    ("git tag --merged develop --no-merged feat-a; "
+     "git push origin develop feat-a", False),
+    ("git tag --contains=develop --no-contains feat-a; "
+     "git tag --points-at develop x; git push origin develop x", False),
+    # still one tag at a time
+    ("git tag v1 develop && git tag v2 && git push origin v1 v2", True),
+    ("git tag a develop && git push origin develop a refs/tags/b", True),
+    ("git tag --merged develop a; git tag a; git tag b; git push origin a b",
+     True),
+])
+def test_a_branch_named_on_a_tag_line_is_no_tag(
+        command: str, denied: bool, on_branch, tags_here,
+        branches_here) -> None:
+    tags_here()
+    seen = branches_here("develop", "feat-a", "work/x")
+    _check(command, denied, on_branch)
+    assert set(seen) <= {Path("/r")}
+
+
+@pytest.mark.parametrize("args, made", [
+    ("--contains a b", set()),
+    ("--contains=a b", set()),
+    ("--no-contains a b", set()),
+    ("--merged a b", set()),
+    ("--no-merged=a b", set()),
+    ("--points-at a b", set()),
+    ("-a v1 -m x develop", {"v1", "develop"}),
+])
+def test_list_filters_make_no_tag(args: str, made: set[str]) -> None:
+    assert hl._new_tags(args.split()) == made
+
+
+def test_branch_lookup_only_for_a_name_made_on_the_line(
+        on_branch, tags_here, branches_here) -> None:
+    on_branch("work/x")
+    tags_here("v1")
+    seen = branches_here("develop")
+    assert hl.git_violation("git push origin develop v1", Path("/r")) is None
+    assert seen == []
+    assert hl.git_violation(
+        "git tag v2 develop; git -C /s push origin develop v2", Path("/r")) is None
+    assert seen == [Path("/s")]
 
 
 # push.followTags is --follow-tags in a setting: on the command line, the
@@ -747,6 +823,37 @@ def test_follow_tags_setting_message(on_branch, tags_here) -> None:
     assert hl.git_violation("git --config-env=push.followTags=V push",
                             Path("/r")).startswith(
         "the setting 'push.followTags' turns on")
+
+
+# (security review B, round 2, F3) remote.<name>.mirror is --mirror in a
+# setting. Section and key ignore case; the remote's name may hold dots;
+# remote.mirror (no remote named) mirrors nothing (git 2.56.1, dry run).
+@pytest.mark.parametrize("command, denied", [
+    ("git -c remote.origin.mirror=true push origin", True),
+    ("git -c REMOTE.origin.MIRROR=yes push", True),
+    ("git -c remote.origin.mirror push origin", True),
+    ("git -c remote.work.v2.mirror=1 push work.v2", True),
+    ("git --config-env=remote.origin.mirror=M push origin", True),
+    ("git --config-env remote.origin.mirror=M push origin", True),
+    ("git -c remote.origin.mirror=false push origin work/x", False),
+    ("git -c remote.origin.mirror=Off push origin work/x", False),
+    ("git -c remote.mirror=true push origin work/x", False),
+    ("git -c remote.origin.mirrors=true push origin work/x", False),
+    ("git -c remote.origin.mirror=true fetch origin", False),
+])
+def test_mirror_setting(command: str, denied: bool, on_branch,
+                        tags_here) -> None:
+    tags_here()
+    _check(command, denied, on_branch)
+
+
+def test_mirror_setting_message(on_branch, tags_here) -> None:
+    on_branch("work/x")
+    tags_here()
+    assert hl.git_violation("git -c remote.origin.mirror=on push",
+                            Path("/r")) == (
+        "the setting 'remote.origin.mirror=on' turns on --mirror, which "
+        "pushes every branch, main included")
 
 
 # Only a destination that is a tag makes a tag push. A full destination
@@ -798,6 +905,17 @@ def test_local_tags_real_repo(tmp_path: Path, git_env) -> None:
     subprocess.run(["git", "tag", "-a", "v2", "-m", "y"], **run)
     assert hl.local_tags(tmp_path) == {"v1", "v2"}
     assert hl.local_tags(tmp_path / "missing") == set()
+
+
+def test_local_branches_real_repo(tmp_path: Path, git_env) -> None:
+    run = dict(cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "init", "-q", "-b", "develop"], **run)
+    assert hl.local_branches(tmp_path) == set()
+    subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "x"], **run)
+    subprocess.run(["git", "branch", "work/x"], **run)
+    subprocess.run(["git", "tag", "v1"], **run)
+    assert hl.local_branches(tmp_path) == {"develop", "work/x"}
+    assert hl.local_branches(tmp_path / "missing") == set()
 
 
 def test_names_git_cannot_decode_keep_the_guard_on(tmp_path: Path, git_env) -> None:

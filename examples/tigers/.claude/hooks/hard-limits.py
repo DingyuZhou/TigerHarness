@@ -20,7 +20,8 @@ Decisions:
   force-pushes; pushes to ``main``/``master`` (named, as ``heads/main``
   or ``refs/heads/main``, through ``HEAD``/``@``, or a bare ``git push``
   while that branch is checked out); ``git push --all``/``--branches``/
-  ``--mirror``; blanket tag pushes (``--tags``, ``--follow-tags`` or
+  ``--mirror`` (or ``git -c remote.<name>.mirror=true push``); blanket
+  tag pushes (``--tags``, ``--follow-tags`` or
   ``git -c push.followTags=true``, a ``*`` refspec, more than one tag in
   one push, a tag made earlier on the same line counted: a pushed tag
   can start a release, so a tag is pushed alone, by name); remote deletes
@@ -45,11 +46,15 @@ a written rule.
 
 The guard is a seat belt against mistakes, not a wall against a session
 set on getting past it: a git alias, a script file, ``eval``, another
-language's ``subprocess``, ``git send-pack`` or git config set outside
-``-c`` (``push.followTags`` in a config file or a ``GIT_CONFIG_*``
-variable) all go around it. The stops that hold against that are on the
-other side of the wire (branch rules on GitHub, an approval before a
-release publishes).
+language's ``subprocess`` or ``git send-pack`` all go around it. Of git's
+config it reads two keys, and only as ``-c``/``--config-env`` on the
+push's own command line: ``push.followTags`` and
+``remote.<name>.mirror``. Every other setting that widens a push
+(``remote.<name>.push``, ``push.default``) and every setting made
+elsewhere (a ``git config`` write, a config file, a ``GIT_CONFIG_*``
+variable) is out of its reach. The stops that hold against that are on
+the other side of the wire (branch rules on GitHub, an approval before
+a release publishes).
 """
 from __future__ import annotations
 
@@ -433,6 +438,11 @@ _COMMIT_VALUE_OPTIONS = {
 _PUSH_VALUE_OPTIONS = {"--push-option", "--repo", "--receive-pack", "--exec"}
 _TAG_VALUE_OPTIONS = {"--message", "--file", "--local-user", "--trailer",
                       "--cleanup"}
+#: ``git tag`` options that list, delete or verify tags instead of making
+#: one (git's docs: each filter "implies --list").
+_TAG_NOT_MAKING = {"-l", "--list", "-d", "--delete", "-v", "--verify",
+                   "--contains", "--no-contains", "--merged", "--no-merged",
+                   "--points-at"}
 _ADD_VALUE_OPTIONS = {"--chmod", "--pathspec-from-file"}
 _NO_VERIFY = "--no-verify skips the checks that guard every commit"
 _BLANKET_ADD = ("add files by name: a blanket add sweeps in other sessions' "
@@ -488,15 +498,28 @@ def _git_args(
 _GIT_FALSE = {"false", "no", "off", "0", ""}
 
 
-def _follow_tags_setting(settings: list[str]) -> str | None:
-    """The ``-c push.followTags`` setting among *settings* that turns it
-    on, or None. git's keys ignore case, and ``-c key`` alone means
-    true."""
+#: The ``-c`` settings that turn a push into one refused here: the
+#: lowercased key's pattern, and what the setting does.
+_PUSH_SETTINGS = (
+    (re.compile(r"push\.followtags"),
+     "turns on --follow-tags, which pushes tags in bulk, and a pushed tag "
+     "can start a release: push the one tag by name"),
+    (re.compile(r"remote\..+\.mirror", re.S),
+     "turns on --mirror, which pushes every branch, main included"),
+)
+
+
+def _push_setting_violation(settings: list[str]) -> str | None:
+    """Why a ``-c`` setting among *settings* makes a push refused here,
+    or None. git's section and key names ignore case, and ``-c key``
+    alone means true."""
     for setting in settings:
         key, eq, value = setting.partition("=")
-        if key.lower() == "push.followtags" and not (
-                eq and value.lower() in _GIT_FALSE):
-            return setting
+        if eq and value.lower() in _GIT_FALSE:
+            continue
+        for pattern, does in _PUSH_SETTINGS:
+            if pattern.fullmatch(key.lower()):
+                return f"the setting '{setting}' {does}"
     return None
 
 
@@ -506,8 +529,9 @@ def _new_tags(args: list[str]) -> set[str]:
     past this guard's reading, ``--mess``), or none when it lists,
     deletes or verifies tags instead. More names only refuse more."""
     flags, names = _options(args, "mFu", _TAG_VALUE_OPTIONS)
-    modes = {"-l", "--list", "-d", "--delete", "-v", "--verify"}
-    return set() if modes & set(flags) else set(names)
+    if any(flag.partition("=")[0] in _TAG_NOT_MAKING for flag in flags):
+        return set()
+    return set(names)
 
 
 def _options(
@@ -634,6 +658,12 @@ def local_tags(repo: Path) -> set[str]:
                         "refs/tags").split())
 
 
+def local_branches(repo: Path) -> set[str]:
+    """The branch names in *repo*; empty when git cannot say."""
+    return set(_git_out(repo, "for-each-ref", "--format=%(refname:strip=2)",
+                        "refs/heads").split())
+
+
 def _refused_push_option(flag: str) -> str | None:
     name = flag.partition("=")[0]
     for option, why in _PUSH_REFUSED.items():
@@ -698,7 +728,10 @@ def _push_violation(args: list[str], repo: Path, state: dict) -> str | None:
         elif src_name == src and not src.startswith("refs/"):
             maybe_tags.append(src)  # a bare name: a branch or a tag
     if tags < 2 <= tags + len(maybe_tags):
-        known = local_tags(repo) | state["new_tags"]
+        made = state["new_tags"].intersection(maybe_tags)
+        if made:  # a bare name that is a branch goes as the branch
+            made -= local_branches(repo)
+        known = local_tags(repo) | made
         tags += sum(name in known for name in maybe_tags)
     if tags > 1:
         return ("push one tag at a time, by name: a pushed tag can start a "
@@ -722,12 +755,8 @@ def _git_violation(sub: str, rest: list[str], repo: Path, settings: list[str],
     elif sub == "commit":
         return _commit_violation(rest)
     elif sub == "push":
-        setting = _follow_tags_setting(settings)
-        if setting:
-            return (f"the setting '{setting}' turns on --follow-tags, which "
-                    f"pushes tags in bulk, and a pushed tag can start a "
-                    f"release: push the one tag by name")
-        return _push_violation(rest, repo, state)
+        return (_push_setting_violation(settings)
+                or _push_violation(rest, repo, state))
     elif sub in ("merge", "rebase", "am"):
         if _abbrev(_options(rest)[0], "--no-verify", "--no-v"):
             return _NO_VERIFY

@@ -1477,7 +1477,7 @@ _PRIOR_HARD_LIMITS_HASHES: set[str] = {
     "4ebd5c1808f99059754d9b9647f92d3750de86d0adeca63f661e77c556c67f73",
 }
 #: sha256 of the current ``hard_limits.py``.
-_CURRENT_HARD_LIMITS_HASH = "51416595efb9b5dc58a58124e8a51f0058a287ebdc59d0f6dc61dcb3a54afb6d"
+_CURRENT_HARD_LIMITS_HASH = "6ab89079d113af958d23453555e9b4127e4ec540d1ba45edb2318293334874d9"
 
 
 def install_hard_limits_hook(team_dir: Path) -> str:
