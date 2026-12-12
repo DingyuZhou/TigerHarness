@@ -234,3 +234,183 @@ def test_an_http_error_status_is_not_a_transport_failure(team_journal):
     ):
         assert _put_bytes("https://upload.url", b"data") is False
     assert not (team_journal / notify_health.SIDECAR_NAME).exists()
+
+
+# ---------------------------------------------------------------------------
+# Counted in the journal of the team whose .env the send read
+# ---------------------------------------------------------------------------
+
+def _team(root, name: str = "team"):
+    """A team root (``configs/personas.yaml``) with a journal and a
+    ``configs/.env`` holding a bot token and the Operator's id."""
+    team = root / name
+    (team / "configs").mkdir(parents=True)
+    (team / "configs" / "personas.yaml").write_text("default_persona: Anzai\n")
+    (team / "configs" / ".env").write_text(
+        "SLACK_BOT_TOKEN=xoxb-test\nSLACK_ALLOWED_USER_IDS=U0OPERATOR\n"
+        "SLACK_NOTIFY_CHANNEL=C0LOG\n")
+    (team / "journal").mkdir()
+    return team
+
+
+@pytest.fixture
+def nowhere(monkeypatch):
+    """Every send goes to a port on localhost that nobody listens on: the
+    connection is refused, a real transport failure, and nothing leaves
+    this computer."""
+    import socket
+
+    from tigerharness.slack_bridge import notify
+
+    with socket.create_server(("127.0.0.1", 0)) as sock:
+        port = sock.getsockname()[1]
+    monkeypatch.setattr(notify, "_API_BASE", f"http://127.0.0.1:{port}")
+    monkeypatch.setenv("no_proxy", "*")  # nor through the machine's proxy
+    monkeypatch.delenv("TIGERHARNESS_JOURNAL_DIR", raising=False)
+
+
+def _count(journal) -> int:
+    data = json.loads((journal / notify_health.SIDECAR_NAME).read_text())
+    return data["consecutive_failures"]
+
+
+def test_a_unit_that_names_its_team_only_by_its_env_file(
+        tmp_path, monkeypatch, nowhere, sandbox_state_home):
+    """The brief's case: a unit run from the home folder (not a team root)
+    whose ``TIGERHARNESS_SLACK_ENV`` is a team's ``configs/.env``. Its
+    failed send is counted in that team's journal, and ``drive-timer
+    status`` for that team prints it: writer and reader at one file, with
+    no path handed between them. The per-user fallback gets nothing."""
+    from tigerharness.slack_bridge import notify
+
+    team = _team(tmp_path)
+    home = tmp_path / "home"
+    home.mkdir()
+    fallback = sandbox_state_home / "tigerharness-journal"
+    fallback.mkdir()  # it exists on a real computer
+    monkeypatch.chdir(home)
+    monkeypatch.setenv("TIGERHARNESS_SLACK_ENV", str(team / "configs" / ".env"))
+
+    assert notify.main(["text", "the drive failed"]) == 1
+
+    assert _count(team / "journal") == 1
+    out = _status_text(team)
+    assert "notify_failures:   1 (last " in out
+    assert "notify_last_error: POST chat.postMessage: URLError(" in out
+    assert list(fallback.iterdir()) == [] and list(home.iterdir()) == []
+
+
+def test_a_send_with_no_team_records_nothing(
+        tmp_path, monkeypatch, nowhere, sandbox_state_home):
+    """No team named by the file, the environment or the current folder:
+    nothing is written, not even into the per-user fallback journal, which
+    no reader looks at. The sender has its exit code and log line."""
+    from tigerharness.slack_bridge import notify
+
+    loose = tmp_path / "loose"
+    (loose / "configs").mkdir(parents=True)  # a configs/ that is no team's
+    (loose / "configs" / ".env").write_text(
+        "SLACK_BOT_TOKEN=xoxb-test\nSLACK_ALLOWED_USER_IDS=U0OPERATOR\n")
+    fallback = sandbox_state_home / "tigerharness-journal"
+    fallback.mkdir()
+    monkeypatch.chdir(loose)
+
+    assert notify.main(["text", "hello"]) == 1
+
+    assert list(fallback.iterdir()) == []
+    assert sorted(p.name for p in loose.rglob("*")) == [".env", "configs"]
+
+
+def test_the_env_file_s_team_comes_first(tmp_path, monkeypatch, nowhere):
+    """Run from team B with ``TIGERHARNESS_JOURNAL_DIR`` set, on team A's
+    file: the token is A's, and A's journal is where A's readers look."""
+    from tigerharness.slack_bridge import notify
+
+    a, b = _team(tmp_path, "A"), _team(tmp_path, "B")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(b)
+    monkeypatch.setenv("TIGERHARNESS_JOURNAL_DIR", str(elsewhere))
+    monkeypatch.setenv("TIGERHARNESS_SLACK_ENV", str(a / "configs" / ".env"))
+
+    assert notify.main(["text", "hello"]) == 1
+
+    assert _count(a / "journal") == 1
+    assert list(elsewhere.iterdir()) == []
+    assert not (b / "journal" / notify_health.SIDECAR_NAME).exists()
+
+
+def test_a_dotenv_in_the_team_root_names_the_team_too(
+        tmp_path, monkeypatch, nowhere):
+    """``<team>/.env``, the other place notify reads from a team's folder;
+    named here by a relative path, run from the team's parent."""
+    from tigerharness.slack_bridge import notify
+
+    team = _team(tmp_path)
+    (team / "configs" / ".env").rename(team / ".env")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("TIGERHARNESS_SLACK_ENV", "team/.env")
+    assert notify._read_slack_bridge_dotenv().path == team / ".env"
+
+    assert notify.main(["text", "hello"]) == 1
+
+    assert _count(team / "journal") == 1
+
+
+def test_the_log_channel_sender_counts_in_its_own_team(
+        tmp_path, monkeypatch, nowhere):
+    """The drive feed asks for its team's notifier by folder, whatever the
+    current folder is: its failures land in that team."""
+    from tigerharness.slack_bridge.notify import SlackNotifier
+
+    team = _team(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    slack = SlackNotifier.for_log_channel(team)
+    assert slack is not None and slack.target == "C0LOG"
+
+    assert slack.post_text("drive started") is None
+
+    assert _count(team / "journal") == 1
+
+
+def test_a_send_that_gets_through_resets_the_same_file(tmp_path, monkeypatch):
+    """The reset finds the file the failures went to; a reset elsewhere
+    would leave the team's count, and the board watch's alert, up for
+    good."""
+    from unittest.mock import MagicMock, patch
+
+    from tigerharness.slack_bridge import notify
+
+    team = _team(tmp_path)
+    _write_sidecar(team / "journal", count=4, error="POST x: TimeoutError()")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("TIGERHARNESS_JOURNAL_DIR", raising=False)
+    monkeypatch.setenv("TIGERHARNESS_SLACK_ENV", str(team / "configs" / ".env"))
+    resp = MagicMock()
+    resp.read.return_value = b'{"ok": true, "ts": "1.2"}'
+    resp.__enter__ = MagicMock(return_value=resp)
+    resp.__exit__ = MagicMock(return_value=False)
+    with patch("tigerharness.slack_bridge.notify.urllib.request.urlopen",
+               return_value=resp):
+        assert notify.main(["text", "hello"]) == 0
+
+    assert _count(team / "journal") == 0
+
+
+def test_journal_for_each_rung(tmp_path, monkeypatch):
+    team = _team(tmp_path)
+    loose = tmp_path / "loose"
+    (loose / "configs").mkdir(parents=True)
+    monkeypatch.chdir(loose)
+    monkeypatch.delenv("TIGERHARNESS_JOURNAL_DIR", raising=False)
+    journal_for = notify_health.journal_for
+    assert journal_for(team / "configs" / ".env") == team / "journal"
+    assert journal_for(team / ".env") == team / "journal"
+    # A configs/ folder of no team, and no file at all: no journal...
+    assert journal_for(loose / "configs" / ".env") is None
+    assert journal_for(None) is None
+    # ...unless the environment or the current folder names one.
+    monkeypatch.chdir(team)
+    assert journal_for(loose / "configs" / ".env") == team / "journal"
+    monkeypatch.setenv("TIGERHARNESS_JOURNAL_DIR", str(loose))
+    assert journal_for(None) == loose

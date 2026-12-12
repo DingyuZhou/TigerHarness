@@ -45,10 +45,24 @@ _API_BASE = "https://slack.com/api"
 # Credential resolution
 # ---------------------------------------------------------------------------
 
-def _read_slack_bridge_dotenv(base: Path | None = None) -> dict[str, str]:
+class _DotEnv(dict):
+    """A parsed ``.env``: a plain dict of its names and values, plus
+    :attr:`path`, the file they came from (None: no file was found).
+    Every transport already carries this dict (for ``SSL_CERT_FILE``), so
+    it carries the path too, and a send's health is counted in the journal
+    of the team whose file it is (:func:`_record_transport_result`)."""
+
+    def __init__(self, values: Mapping[str, str] | None = None,
+                 path: Path | None = None) -> None:
+        super().__init__(values or {})
+        self.path = path
+
+
+def _read_slack_bridge_dotenv(base: Path | None = None) -> _DotEnv:
     """Parse the first slack-bridge ``.env`` that exists into a dict,
     **without touching** ``os.environ``. Returns ``{}`` when no candidate
-    file exists.
+    file exists. The dict's ``path`` is the file, made absolute, so a
+    relative ``TIGERHARNESS_SLACK_ENV`` still names its team.
 
     Candidates, first existing one winning outright:
     ``$TIGERHARNESS_SLACK_ENV`` -> ``<base>/configs/.env`` ->
@@ -92,7 +106,7 @@ def _read_slack_bridge_dotenv(base: Path | None = None) -> dict[str, str]:
         # Declared inside the loop, and returned from inside it, so "the
         # first existing file wins outright" is the shape of the code
         # rather than a comment on it: later candidates are never merged in.
-        parsed: dict[str, str] = {}
+        parsed = _DotEnv(path=Path(os.path.abspath(env_path)))
         for line in env_path.read_text().splitlines():
             line = line.strip()
             if not line or line.startswith("#") or "=" not in line:
@@ -103,7 +117,7 @@ def _read_slack_bridge_dotenv(base: Path | None = None) -> dict[str, str]:
             if key:
                 parsed[key] = value
         return parsed
-    return {}
+    return _DotEnv()
 
 
 #: The example values a fresh ``configs/.env`` holds: ``init``'s template
@@ -328,20 +342,24 @@ def _ssl_context(env_file: Mapping[str, str] | None = None) -> ssl.SSLContext:
 
 
 def _record_transport_result(
-    ok: bool, exc: BaseException | None = None, *, site: str = ""
+    ok: bool, exc: BaseException | None = None, *, site: str = "",
+    env_file: Mapping[str, str] | None = None,
 ) -> None:
     """Observe the outcome of one HTTP attempt.
 
     ``ok`` means **Slack answered** -- not that the post succeeded. A
     Slack ``{"ok": false}`` body counts as ``ok=True`` here. What counts
     as a failure is a send that did not get through (:data:`_SEND_ERRORS`)
-    or that something other than Slack answered. Never raises into the
-    notify path.
+    or that something other than Slack answered. *env_file* is the
+    send's parsed ``.env``: its ``path`` picks the team journal the
+    outcome is counted in (:func:`.notify_health.journal_for`). Never
+    raises into the notify path.
     """
     from .notify_health import record_transport
 
+    env_path = getattr(env_file, "path", None)
     if ok:
-        record_transport(True)
+        record_transport(True, env_path=env_path)
         return
     log.warning("notify: slack transport failed (%s): %r", site, exc)
     # urlopen wraps a failed handshake in URLError(reason=...).
@@ -352,7 +370,7 @@ def _record_transport_result(
             "certificate: set SSL_CERT_FILE in configs/.env to a CA bundle "
             "(such as /etc/ssl/certs/ca-certificates.crt), or install certifi"
         )
-    record_transport(False, error=f"{site}: {exc!r}")
+    record_transport(False, error=f"{site}: {exc!r}", env_path=env_path)
 
 
 # ---------------------------------------------------------------------------
@@ -365,16 +383,17 @@ def _record_transport_result(
 _SEND_ERRORS = (OSError, http.client.HTTPException, ValueError)
 
 
-def _not_sent(site: str, exc: Exception) -> dict[str, Any]:
-    """Count a send that failed with *exc*, and return what its caller
-    answers for it."""
+def _not_sent(site: str, exc: Exception,
+              env_file: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """Count a send that failed with *exc* (in *env_file*'s team), and
+    return what its caller answers for it."""
     if isinstance(exc, ValueError) and not isinstance(exc, OSError):
         # Its own text can quote the bot token (one with a quote mark or a
         # line break pasted in), and this goes to the log and to disk.
         exc = ValueError(
             f"{type(exc).__name__}: the request cannot be made. Does "
             f"SLACK_BOT_TOKEN hold a character it should not?")
-    _record_transport_result(False, exc, site=site)
+    _record_transport_result(False, exc, site=site, env_file=env_file)
     return {"ok": False, "error": f"transport: {exc!r}"}
 
 
@@ -394,15 +413,15 @@ def _slack_post(
         with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
             raw = resp.read()
     except _SEND_ERRORS as exc:
-        return _not_sent(site, exc)
+        return _not_sent(site, exc, env_file)
     try:
         answer = json.loads(raw)
     except ValueError:
         answer = None
     if not isinstance(answer, dict):  # a Wi-Fi sign-in page, say
         return _not_sent(site, http.client.HTTPException(
-            f"the reply is not from Slack: {raw[:80]!r}"))
-    _record_transport_result(True)
+            f"the reply is not from Slack: {raw[:80]!r}"), env_file)
+    _record_transport_result(True, env_file=env_file)
     return answer
 
 
@@ -477,9 +496,9 @@ def _put_bytes(
         with urllib.request.urlopen(req, timeout=120, context=ctx) as resp:
             status = resp.status
     except _SEND_ERRORS as exc:
-        _not_sent("upload-URL POST", exc)
+        _not_sent("upload-URL POST", exc, env_file)
         return False
-    _record_transport_result(True)
+    _record_transport_result(True, env_file=env_file)
     return 200 <= status < 300
 
 

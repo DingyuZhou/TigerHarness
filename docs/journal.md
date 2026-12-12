@@ -419,6 +419,15 @@ session.
   crash takes the watch over at the old watch's next poll.
 - A team with no `journal/` yet is watched from its first `journal new`;
   the watch never creates the folder, and it never changes a task.
+- It also tells a session when the team's Slack notices stop getting
+  through, which Slack cannot: when `journal/.notify_health.json` counts
+  three failed sends in a row ([notify.md](notify.md#when-nothing-arrives)),
+  once, and once more when a send gets through again. The session tells
+  the Operator there. `journal/.board-watch/notify.json` records the
+  alert, the same way as finishes, so one session hears each. The alert
+  names the kind of error only (`POST chat.postMessage: TimeoutError`):
+  the rest of it can quote whatever answered in Slack's place, and the
+  session reads an update as the watch's own words.
 - If it cannot read the board or save its record ten times in a row
   (about five minutes; a full disk, say), it stops and wakes the session
   to say so. A tray it cannot list counts as a failed read, never as an

@@ -7,10 +7,13 @@ reads. So it also writes a tiny JSON sidecar next to the journal, and
 where the operator already looks when he asks "why have I heard nothing?".
 
 The data travels writer -> file -> reader so that ``slack_bridge`` need not
-import the reader. Both halves anchor to the team's journal: the writer via
-``default_journal_root()`` (the team root's ``journal/`` when a session runs
-there, as a drive does), the reader via the ``<team>/journal`` folder of
-the team it was asked about.
+import the reader. Both halves anchor to the team's journal: the writer to
+the ``journal/`` of the team whose ``.env`` the send read
+(:func:`journal_for`), the readers to the ``<team>/journal`` folder of the
+team they watch: ``tigerharness drive-timer status`` prints the count, and
+the board watch (:mod:`tigerharness.board_watch`) wakes a live session
+when a run of failures starts and once more when it ends. A send with no
+team records nothing: no reader would ever look at the file.
 
 Nothing here may raise into the notify path: a notifier that crashes
 because it could not record that it failed is worse than the bug this
@@ -51,18 +54,46 @@ def _write_atomic(path: Path, payload: dict) -> None:
     os.replace(tmp, path)
 
 
-def record_transport(ok: bool, error: str = "") -> None:
+def journal_for(env_path: Path | None) -> Path | None:
+    """The journal a send's health is counted in, or None: nowhere.
+
+    1. The team whose ``.env`` the send read, *env_path*: the folder
+       holding it, or the one above when that is ``configs/`` (where
+       ``init`` puts it), if it holds ``configs/personas.yaml``. So a unit
+       that names its team only through ``TIGERHARNESS_SLACK_ENV``, run
+       from anywhere, counts in that team, and so does the drive feed,
+       which reads its team's file whatever the current folder is.
+    2. ``$TIGERHARNESS_JOURNAL_DIR``, else the current folder's
+       ``journal/`` when it is a team root
+       (:func:`~tigerharness.journal.paths.named_journal_root`): a token
+       that came from the environment.
+    3. None. The per-user fallback journal has no reader: both readers
+       take a team's ``journal/``, so a count there would only go stale.
+       The sender still has its exit code and the WARNING line.
+    """
+    from tigerharness.journal.paths import _is_team_dir, named_journal_root
+
+    if env_path is not None:
+        folder = env_path.parent
+        team = folder.parent if folder.name == "configs" else folder
+        if _is_team_dir(team):
+            return team / "journal"
+    return named_journal_root()
+
+
+def record_transport(ok: bool, error: str = "", *,
+                     env_path: Path | None = None) -> None:
     """Update the consecutive-failure counter for one transport attempt.
 
-    ``ok=True`` resets the count; ``ok=False`` increments it. A missing
-    journal root is a no-op, and every failure to record is logged and
-    swallowed -- never propagated to the caller.
+    ``ok=True`` resets the count; ``ok=False`` increments it. *env_path*
+    is the ``.env`` the send read (None: none), which picks the journal
+    (:func:`journal_for`). No journal, or one that does not exist, is a
+    no-op, and every failure to record is logged and swallowed -- never
+    propagated to the caller.
     """
     try:
-        from tigerharness.journal.paths import default_journal_root
-
-        root = default_journal_root()
-        if not root.is_dir():
+        root = journal_for(env_path)
+        if root is None or not root.is_dir():
             return
         path = root / SIDECAR_NAME
         previous = _read_raw(path)

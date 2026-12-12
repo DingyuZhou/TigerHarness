@@ -65,8 +65,11 @@ class Slack:
 
 @pytest.fixture
 def team(tmp_path: Path) -> Path:
+    """A team root as ``init`` makes it: ``configs/personas.yaml`` is what
+    tells one apart (notify counts its failed sends in such a team)."""
     team = tmp_path / "Shohoku"
     (team / "configs").mkdir(parents=True)
+    (team / "configs" / "personas.yaml").write_text("default_persona: P\n")
     return guard_team(team.resolve())
 
 
@@ -99,6 +102,14 @@ def _until(what) -> None:
     while not what():
         assert time.monotonic() < deadline, "it never happened"
         time.sleep(0.01)
+
+
+def _text(path: Path) -> str:
+    """The file's text, or "" while it is not there."""
+    try:
+        return path.read_text()
+    except FileNotFoundError:
+        return ""
 
 
 def _record(paths: JournalPaths) -> dict:
@@ -1153,6 +1164,10 @@ def test_out_of_tries_end_to_end(
     assert time.monotonic() - began < 5
     server.answer.set()
     _until(lambda: server.posts)
+    # The post that timed out is counted in this team's journal, where
+    # `drive-timer status` and the board watch read it.
+    health = paths.root / ".notify_health.json"
+    _until(lambda: '"consecutive_failures": 1' in _text(health))
     server.posts.clear()
     monkeypatch.setattr(df, "POST_TIMEOUT_S", 30.0)
     for _ in range(2):
@@ -1160,6 +1175,7 @@ def test_out_of_tries_end_to_end(
     [post] = [p for p in server.posts if "out of tries" in p["text"]]
     assert (post["path"], post["channel"], post["auth"]) == (
         "/chat.postMessage", "U0OPERATOR", "Bearer xoxb-test")
+    assert json.loads(health.read_text())["consecutive_failures"] == 0
 
 
 def test_a_drive_end_to_end(team: Path, paths: JournalPaths, server: SlackServer,
