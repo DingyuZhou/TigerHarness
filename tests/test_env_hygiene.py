@@ -396,16 +396,17 @@ class TestScrubActuallyHappens:
         )
 
 
-class TestNoTestWritesTheRealStateFolder:
+class TestTheJournalFallbackIsSandboxed:
     """A test run from a folder that is no team root (the checkout) gets
     the journal's last-resort root. Before ``sandbox_state_home`` that was
     the real ``~/.local/state/tigerharness-journal``, and every suite run
     wrote its fake Slack timeouts into the real ``.notify_health.json``
-    (2026-12-12)."""
+    (2026-12-12). The fixture is not requested here, so the test also
+    fails when it stops being autouse."""
 
     def test_a_failed_send_from_outside_a_team_lands_in_the_sandbox(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-        sandbox_state_home: Path,
+        tmp_path_factory: pytest.TempPathFactory,
     ):
         from unittest.mock import patch
 
@@ -416,7 +417,8 @@ class TestNoTestWritesTheRealStateFolder:
         root = default_journal_root()
         # Checked before anything writes, so a broken sandbox fails here
         # instead of touching the real folder.
-        assert root == sandbox_state_home / "tigerharness-journal"
+        assert root.parent.is_relative_to(tmp_path_factory.getbasetemp())
+        assert root.parent.name.startswith("state-home")
         root.mkdir()
         with patch("tigerharness.slack_bridge.notify.urllib.request.urlopen",
                    side_effect=TimeoutError("timed out")):
