@@ -120,7 +120,7 @@ def test_denied(command: str, on_branch) -> None:
     "ls -la && echo done",
     "",
     "   ;  ",
-    "git log --format='%h unbalanced",
+    "rg 'unbalanced",  # an open quote, but nothing to refuse in it
     f"rg '{BLANKET}' src && grep -rn 'git push --force' .",
     f"echo \"{PUSH_MAIN}\" && echo sudo",
 ])
@@ -1937,9 +1937,13 @@ def test_attack1_settings(command: str, denied: bool, on_branch) -> None:
     ("set -k; git push origin work/x GIT_DIR=/tmp/e/.git", True),
     ("set -o keyword; git push origin work/x HOME=/tmp/h", True),
     ("set -euo pipefail; git push origin work/x", False),
-    ("GIT_DIR=/tmp/e/.git; git push origin work/x", False),  # not exported
-    ("declare GIT_DIR=/tmp/e/.git; git push origin work/x", False),
-    ("declare +x GIT_DIR; git push origin work/x", False),
+    # set, not exported: but HOME and PATH are exported already, and
+    # `shopt -so allexport` exports the rest (attack 3)
+    ("GIT_DIR=/tmp/e/.git; git push origin work/x", True),
+    ("HOME=/tmp/h; git push origin work/x", True),
+    ("declare GIT_DIR=/tmp/e/.git; git push origin work/x", True),
+    ("declare +x GIT_DIR; git push origin work/x", True),
+    ("REPO=x; git push origin work/x", False),
     ("set -- -a; git push origin work/x", False),
     # env's own options, read the way GNU env reads them
     ("env --env0-from=/tmp/vars git push origin work/x", True),
@@ -1971,11 +1975,15 @@ def test_env_finds_the_command_it_runs(command: str, on_branch) -> None:
 
 def test_env_options() -> None:
     assert hl._env_options(["-i", "-C", "d", "-u", "X", "git"], 0) == (
-        5, [("C", "d"), ("-", "X")])
-    assert hl._env_options(["--chd=d", "--split", "s", "--", "-x"], 0) == (
-        4, [("C", "d"), ("S", "s")])
+        5, [("-", "X"), ("C", "d")])
     assert hl._env_options(["--i", "git"], 0) == (1, [])  # ambiguous
     assert hl._env_options(["-C"], 0) == (2, [("C", "")])
+    # -S: its words go where it stood, read as more options; env keeps
+    # its last -C (attack 3, M-5)
+    words = ["--chd=d", "--split", "-C e s", "--", "-x"]
+    assert hl._env_options(words, 0) == (5, [("C", "e")])
+    assert words[3:] == ["-C", "e", "s", "--", "-x"]
+    assert hl._env_options(["-S", "${X} git"], 0) == (2, [("?", "${X} git")])
 
 
 @pytest.mark.parametrize("start, command, denied", [
@@ -2118,9 +2126,20 @@ def test_segments_keep_operators_and_parentheses() -> None:
         ("cmd", ["d"], [], ";")]
     assert hl._segments("echo $(cd x)")[:2] == [
         ("cmd", ["echo", "$"], [], ""), ("(", [], [], "")]
-    # unbalanced quotes: the separators are not known
-    assert hl._segments("cd x && git push 'a") == [
-        ("cmd", ["cd", "x"], [], ""), ("cmd", ["git", "push", "a"], [], "?")]
+    assert hl._segments("cd x && git push 'a") is None  # a quote left open
+    # a backtick substitution: its commands first, then the one it is in
+    assert hl._segments("echo `cd x` y; z") == [
+        ("cmd", ["cd", "x"], [], "`"), ("cmd", ["echo", "y"], [], ""),
+        ("cmd", ["z"], [], ";")]
+    # one where the command's name goes: the name is worked out
+    assert hl._segments("X=1 `echo git` push") == [
+        ("cmd", ["echo", "git"], [], "`"), ("cmd", ["X=1", "`", "push"], [], "")]
+    assert hl._segments("a; `b`") == [
+        ("cmd", ["a"], [], ""), ("cmd", ["b"], [], "`"), ("cmd", ["`"], [], ";")]
+    # one left open: everything is still read
+    assert hl._segments("a `b") == [("cmd", ["b"], [], "`"), ("cmd", ["a"], [], "")]
+    assert hl._segments("`b") == [("cmd", ["b"], [], "`")]
+    assert hl._segments("echo `` x") == [("cmd", ["echo", "x"], [], "")]
 
 
 def test_a_nul_in_a_path_refuses_the_push(tmp_path: Path, git_env,
@@ -2184,7 +2203,9 @@ def test_attack2_folders(start: str, command: str, denied: bool, team: Path,
     ("SHELLOPTS=keyword bash -c 'git GIT_DIR=/tmp/e push origin work/x'",
      True),
     ("set -k; git FOO=1 push origin work/x", False),
-    ("git GIT_DIR=/tmp/e push origin work/x", False),  # a subcommand name
+    # (without -k a subcommand name, and git fails; keyword mode is read
+    # on every line since attack 3)
+    ("git GIT_DIR=/tmp/e push origin work/x", True),
     # L-d: $'...' quoting no longer drops the line to the rough split
     ("echo $'it\\'s'; \"git\" push origin main", True),
     ("echo $'\\''; 'git' push origin main", True),
@@ -2250,3 +2271,133 @@ def test_lexer_reads_bash_dollar_quotes() -> None:
     words = [("w", w, []) for w in ("echo", "it's", "git", "x")]
     assert hl._Lexer("echo $'it\\'s' $\"git\" x").run() == words
     assert hl._segments('echo "$(a $\'b\\\'c\')"')[0][2] == ["a $'b\\'c'"]
+
+
+# ------------------------------------------------------------- attack 3
+# (2026-12-12) Sakuragi's round 3 on 0d3026b: env -S read with the shell's
+# rules, `$$'`, keyword mode reached other ways, coproc NAME, env's last
+# -C, a variable before `bash -c`, `$'\x..'`, a quote left open, and two
+# over-refusals. These fail on 0d3026b's code.
+
+
+@pytest.mark.parametrize("command, denied", [
+    # M-1: env splits an -S string by its own rules, not the shell's
+    ("env -S '\\c' git push origin main", True),
+    ("env -S '#x' git push origin main", True),
+    ("env -S 'git\\_push\\_origin\\_main'", True),
+    ("env -S \"git push origin 'main'\"", True),
+    ("env -S 'git push \"origin\" work/x'", False),
+    ("env -S '${X}' true", True),  # env fills in a variable: not known
+    # M-2: `$$'` is the pid, then a plain quote
+    ("echo $$'\\'; git push origin main; echo '\\'", True),
+    # M-3: keyword mode, however it came on, and an assignment in a
+    # wrapper's value slot
+    ("set -k; timeout X=1 5 git push --force origin main", True),
+    ("set -k; nice -n X=1 5 git push --force origin main", True),
+    ("set -k; env -u A=1 X git push --force origin main", True),
+    ("shopt -so keyword; git GIT_DIR=/tmp/e push origin work/x", True),
+    ("eval set -k; git GIT_DIR=/tmp/e push origin work/x", True),
+    ("trap 'set -k' DEBUG; git GIT_DIR=/tmp/e push origin work/x", True),
+    ("BASH_ENV=/tmp/k bash -c 'git GIT_DIR=/tmp/e push origin work/x'",
+     True),
+    ("shopt -so allexport; GIT_DIR=/tmp/e; git push origin work/x", True),
+    ("set -k; timeout 5 git push origin work/x", False),
+    # M-6: what runs the `bash -c` runs the push in it
+    ("GIT_DIR=/tmp/e bash -c 'git push origin work/x'", True),
+    ("GIT_DIR=/tmp/e env -S 'git push origin work/x'", True),
+    ("GIT_DIR=/tmp/e bash -c 'cd . && git push origin work/x'", True),
+    ("env --env0-from=/tmp/v bash -c 'git push origin work/x'", True),
+    ("xargs bash -c 'git push origin work/x'", True),
+    ("GIT_DIR=/tmp/e bash -c 'echo x'; git push origin work/x", False),
+    # L-3: a quote left open on a later line; bash runs the lines before
+    ("g\\it push origin main\necho 'open", True),
+    ("$'\\x67it' push origin main\necho 'open", True),
+    ("su\\do ls\necho 'open", True),
+    ("echo hi\necho 'open", False),
+    # L-2: `[`, `[[` and a backtick argument name nothing worked out
+    ("[ -n x ] && git push origin work/x", False),
+    ("[[ -n x ]] && git push origin work/x", False),
+    ("echo `date`; git push origin work/x", False),
+    ("if [ -n \"$(git log -1 --format=%H)\" ]; then git push origin work/x;"
+     " fi", False),
+    ("`echo git` status; git push origin work/x", True),
+    ("echo x; `echo cd` /tmp; git push origin work/x", True),
+    # the team's own flows
+    ("git commit -m \"$(cat <<'EOF'\nfix: it's done\nEOF\n)\" && "
+     "git push origin work/x", False),
+    ("git tag -a v0.7.1 -m $'v0.7.1\\n\\nnotes' && git push origin v0.7.1",
+     False),
+])
+def test_attack3_lines(command: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+@pytest.mark.parametrize("start, command, denied", [
+    # M-1, with a folder
+    ("{project}", "env -S '\\c' git -C {clone} push origin work/x", True),
+    # M-4: coproc NAME before a loop
+    ("{project}", "coproc N for i in 1 2; do git push origin work/x; "
+                  "cd {clone}; done", True),
+    ("{project}", "coproc N while true; do git push origin work/x; "
+                  "cd {clone}; done", True),
+    # M-5: env moves once, to its last -C, from where it started
+    ("{project}", "env -C .worktrees -C w git push origin work/x", True),
+    ("{project}", "env --chdir=.worktrees --chdir=w git push origin work/x",
+     True),
+    ("{project}", "env -C .worktrees -S '-C w' git push origin work/x", True),
+    ("{project}", "env -C .worktrees env -C w git push origin work/x", False),
+    ("{team}", "env -C {clone} -S '-C {project}' git push origin work/x",
+     False),
+    # L-1: bash decodes $'...' escapes
+    ("{project}", "$'\\x63d' {clone} && git push origin work/x", True),
+    ("{project}", "$'\\143d' {clone} && git push origin work/x", True),
+    ("{clone}", "cd $'{project}' && git push origin work/x", False),
+    # L-4: a heredoc delimiter in $'...' or $"..."
+    ("{project}", "cat <<$'EOF'\nx\nEOF\ngit push origin main\n$EOF", True),
+    ("{project}", "cat <<$\"EOF\"\nx\nEOF\ngit push origin main\n$EOF", True),
+])
+def test_attack3_folders(start: str, command: str, denied: bool, team: Path,
+                         tmp_path: Path, repos_at, on_branch) -> None:
+    project = (team / "../../tigerharness").resolve()
+    where = dict(clone=tmp_path / "clone", project=project, team=team)
+    on_branch("work/x")
+    reason = hl.git_violation(command.format(**where),
+                              Path(start.format(**where)), team)
+    assert (reason is not None) is denied, reason
+
+
+@pytest.mark.parametrize("text, words", [
+    ("a  b\tc", ["a", "b", "c"]),
+    ("a\\_b", ["a", "b"]),
+    ("\\_a \\_\\_b", ["a", "b"]),
+    ("\"a\\_b\"", ["a b"]),
+    ("a \\c b", ["a"]),
+    ("#a b", []),
+    ("a #b", ["a"]),
+    ("a#b", ["a#b"]),
+    ("'' x", ["", "x"]),
+    ("'a\\b' 'c\\'d' 'e\\\\f'", ["a\\b", "c'd", "e\\f"]),
+    ("\\#a \\$b \\\"c \\'d \\\\e", ["#a", "$b", '"c', "'d", "\\e"]),
+    ("a\\tb", ["a\tb"]),
+    ("'$x'", ["$x"]),
+    ("${X}", None),
+    ("\"$X\"", None),
+    ("'open", None),
+    ("\\q", None),
+    ("x\\", None),
+    ("\"\\c\"", None),
+])
+def test_env_split(text: str, words: list[str] | None) -> None:
+    """GNU env 9.12's -S rules (``env.c``), not the shell's."""
+    assert hl._env_split(text) == words
+
+
+@pytest.mark.parametrize("text, word", [
+    ("$'\\x63d'", "cd"), ("$'\\143d'", "cd"), ("$'\\u0067it'", "git"),
+    ("$'\\U00000067it'", "git"), ("$'\\n\\t\\e\\a'", "\n\t\x1b\a"),
+    ("$'\\xz'", "\\xz"), ("$'\\q'", "\\q"), ("$'\\cA'", "\x01"),
+    ("$'\\c'", "\\c"), ("$'\\777'", chr(0o777 % 256)),
+    ("$'\\UFFFFFFFF'", chr(0x10FFFF)), ("$$'x'", "$$x"),
+])
+def test_lexer_decodes_ansi_escapes(text: str, word: str) -> None:
+    assert hl._Lexer(text).run() == [("w", word, [])]

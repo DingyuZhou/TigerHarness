@@ -43,9 +43,11 @@ Decisions:
   ``--git-dir``, ``--exec-path``; ``GIT_DIR``, ``GIT_CONFIG*``,
   ``GIT_SSH*``, ``GIT_SSL_*``, ``GIT_PROXY_COMMAND``, ``GIT_EXEC_PATH``,
   the proxy variables, the CA files (``SSL_CERT_*``, ``CURL_CA_BUNDLE``),
-  ``PATH``, ``LD_PRELOAD``, ``HOME`` or ``XDG_CONFIG_HOME`` set on the
-  line, or exported earlier in it with ``export``, ``declare -x`` or after
-  ``set -a``/``-k``). A "backup" to a
+  ``PATH``, ``LD_PRELOAD``, ``HOME`` or ``XDG_CONFIG_HOME`` set for it,
+  for the ``bash -c`` around it, or anywhere earlier on the line: one set
+  there may be exported already (``HOME``, ``PATH``) or by ``set -a``;
+  a ``NAME=value`` among its words counts too, as keyword mode, ``set
+  -k``, would take it). A "backup" to a
   stranger's server is the mistake a misled agent makes. A push is judged
   in every folder the line may have moved the shell to by then (``cd``,
   ``pushd``, ``env -C``, ``git -C``; a ``cd`` that may not run, or not in
@@ -53,7 +55,9 @@ Decisions:
   the folder (``cd -``, ``popd``, a ``$`` in a path, CDPATH, a ``cd`` in a
   loop or function, ``eval``, ``source``, ``trap``, ``alias``, a command
   name the shell works out), a push needs ``git -C <absolute path>``. A
-  line nested too deep to read is refused.
+  line nested too deep to read is refused, and so is one that leaves a
+  quote open while it may hold git or ``sudo`` (bash still runs the lines
+  before it).
 - ``ask`` for what would make a stranger's address a remote:
   ``git remote add``/``set-url``, a ``git config`` write of one of the
   settings above, and a file edit inside a ``.git`` folder.
@@ -68,8 +72,8 @@ Decisions:
 A Bash command line is read the way the shell reads it: quotes,
 comments, line continuations, heredoc bodies (data, never commands),
 redirects, ``&&``/``||``/``;``/pipes and ``( )`` subshells, wrappers such
-as ``env`` (with GNU env's options, ``-S`` strings read as command lines),
-``timeout`` and ``xargs``, and ``bash -c '...'`` strings. Shell commands that write files are not
+as ``env`` (with GNU env's options, and ``-S`` strings split by env's
+own rules), ``timeout`` and ``xargs``, and ``bash -c '...'`` strings. Shell commands that write files are not
 path-checked: a command line cannot be judged reliably. That limit stays
 a written rule.
 
@@ -93,7 +97,6 @@ import json
 import logging
 import os
 import re
-import shlex
 import subprocess
 import sys
 import tempfile
@@ -117,6 +120,37 @@ _OPERATORS = sorted(
      "<>", ">|", "&>", ";", "&", "|", "(", ")", "<", ">", "\n", "`"],
     key=len, reverse=True,
 )
+#: bash's one-letter escapes in ``$'...'``.
+_ANSI_LETTERS = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f",
+                 "n": "\n", "r": "\r", "t": "\t", "v": "\v", "\\": "\\",
+                 "'": "'", '"': '"', "?": "?"}
+_HEX = "0123456789abcdefABCDEF"
+
+
+def _ansi_escape(text: str, j: int) -> tuple[str, int]:
+    """``(what it stands for, characters used)`` for the escape in a
+    ``$'...'`` whose backslash sits just before *text[j]*: a letter,
+    ``\\NNN`` (octal), ``\\xHH``, ``\\uHHHH``, ``\\UHHHHHHHH`` or
+    ``\\cX``, as bash decodes them. bash keeps any other one as
+    written."""
+    c = text[j]
+    if c in _ANSI_LETTERS:
+        return _ANSI_LETTERS[c], 1
+    if c in "01234567":
+        n = 1
+        while n < 3 and text[j + n:j + n + 1] in tuple("01234567"):
+            n += 1
+        return chr(int(text[j:j + n], 8) % 256), n
+    if c in "xuU":
+        most = {"x": 2, "u": 4, "U": 8}[c]
+        n = 0
+        while n < most and text[j + 1 + n:j + 2 + n] in tuple(_HEX):
+            n += 1
+        if n:
+            return chr(min(int(text[j + 1:j + 1 + n], 16), 0x10FFFF)), n + 1
+    if c == "c" and text[j + 1:j + 2] not in ("", "'"):
+        return chr(ord(text[j + 1]) & 0x1F), 2
+    return "\\" + c, 1
 
 
 class _Lexer:
@@ -213,12 +247,16 @@ class _Lexer:
         self._step(c, c if self.stack else "")  # a top-level quote goes
 
     def _ansi_quoted(self, c: str, nxt: str) -> None:
-        """Inside bash's ``$'...'``, where a backslash escapes the next
-        character (``\\n`` and the like come out as the letter: close
-        enough for a command name)."""
+        """Inside bash's ``$'...'``, where a backslash starts an escape
+        bash decodes (``$'\\x63d'`` is ``cd``). Inside a substitution the
+        text stays as written: it is read again as a command line."""
         top = len(self.stack) == 1
-        if c == "\\" and nxt:
-            self._add(nxt if top else c + nxt)
+        if c == "\\" and nxt and top:
+            text, used = _ansi_escape(self.text, self.i + 1)
+            self._add(text)
+            self.last, self.i = "\\", self.i + 1 + used
+        elif c == "\\" and nxt:
+            self._add(c + nxt)
             self.last, self.i = "\\", self.i + 2
         elif c == "'":
             self.stack.pop()
@@ -282,6 +320,9 @@ class _Lexer:
         elif c == "\\":
             self._add(nxt if top else c + nxt)
             self.last, self.i = "\\", self.i + 2
+        elif c == "$" and nxt == "$":  # the shell's pid: `$$'x'` is no $'
+            self._step(c)
+            self._step(nxt)
         elif c == "$" and nxt == "'":  # bash's ANSI-C quotes
             self._step(c, "" if top else c)
             self.stack.append(["ansi", 0, 0])
@@ -337,7 +378,9 @@ class _Lexer:
         start, delim = j, []
         while j < len(t) and t[j] not in _META:
             ch = t[j]
-            if ch in "'\"":
+            if ch == "$" and t[j + 1:j + 2] in ("'", '"'):
+                j += 1  # `<<$'EOF'` ends at a line `EOF`, as bash reads it
+            elif ch in "'\"":
                 end = t.find(ch, j + 1)
                 end = len(t) if end < 0 else end
                 delim.append(t[j + 1:end])
@@ -381,31 +424,44 @@ class _Lexer:
 _Item = tuple[str, list[str], list[str], str]
 
 
-def _segments(command: str) -> list[_Item]:
+def _segments(command: str) -> list[_Item] | None:
     """*command* as its simple commands and parentheses, in order, split
-    the way the shell splits them. A command is ``("cmd", words,
-    substitutions, before)``, *before* the operator ahead of it (``""`` at
-    the start of the line); a parenthesis is ``("(", [], [], before)`` or
-    ``(")", [], [], "")``. Redirect
-    targets are left out. Unbalanced quotes fall back to a plain split on
-    the separators, whose operators then read as ``"?"``: not known, so
-    no folder change in such a line is taken as sure."""
+    the way the shell splits them, or None when a quote is left open. A
+    command is ``("cmd", words, substitutions, before)``, *before* the
+    operator ahead of it (``""`` at the start of the line); a parenthesis
+    is ``("(", [], [], before)`` or ``(")", [], [], "")``. Redirect
+    targets are left out. A backtick substitution comes before the
+    command it sits in, its commands after ``"`"``; one that stands where
+    the command's name goes leaves the word ``"`"`` there, a name the
+    shell works out."""
     tokens = _Lexer(command).run()
-    known = tokens is not None
     if tokens is None:
-        spaced = re.sub(r"([;&|()<>`])", r" \1 ", command.replace("\n", ";"))
-        tokens = [("op", t, []) if t in _META else
-                  ("w", t.replace("'", "").replace('"', ""), [])
-                  for t in spaced.split()]
+        return None
     items: list[_Item] = []
     current: tuple[list[str], list[str], str] | None = None
     last, target = "", False
+    #: The command each open backtick interrupted, and the operator
+    #: before it.
+    ticks: list[tuple[tuple[list[str], list[str], str] | None, str]] = []
     for kind, text, subs in tokens:
         if kind == "op" and ("<" in text or ">" in text):
             target = True  # a redirect: the next word is its target
             continue
+        if kind == "op" and text == "`" and not ticks:
+            ticks.append((current, last))
+            current, last, target = None, text, False
+            continue
+        if kind == "op" and text == "`":
+            if current:
+                items.append(("cmd", *current))
+            current, before = ticks.pop()
+            if current is None or not _command_words(current[0])[1]:
+                words, inner, before = current or ([], [], before)
+                current = ([*words, "`"], inner, before)
+            last, target = text, False
+            continue
         if kind == "op":
-            op = text if known else "?"
+            op = text
             if current:
                 items.append(("cmd", *current))
             if op == "(":
@@ -423,6 +479,9 @@ def _segments(command: str) -> list[_Item]:
             current[0].append(text)
     if current:
         items.append(("cmd", *current))
+    for outer, _ in ticks:  # a backtick left open: bash runs none of it,
+        if outer:           # and reading it all only refuses more
+            items.append(("cmd", *outer))
     return items
 
 
@@ -445,6 +504,8 @@ _WRAPPERS: dict[str, set[str]] = {
               "--max-procs", "--max-chars", "--delimiter", "--arg-file"},
 }
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
+#: Builtins that set variables (and may export them).
+_DECLARE = {"export", "declare", "typeset", "local", "readonly"}
 _PRIVILEGE = {"sudo", "doas", "run0", "pkexec"}
 _SHELLS = {"bash", "sh", "zsh", "dash"}
 
@@ -494,40 +555,122 @@ def _env_options(words: list[str], i: int) -> tuple[int, list[tuple[str, str]]]:
     makes it refuse to run anything, so the rest is read as the command,
     as before. A lone ``-`` (``-i``) ends them too, but this reads on
     past it: env would run a word starting with ``-`` after it as a
-    program, and fail, and reading it as an option only finds more git."""
+    program, and fail, and reading it as an option only finds more git.
+
+    An ``-S`` string is split by env's rules (:func:`_env_split`) and its
+    words go into *words* where it stood, as env puts them, to be read as
+    more options and the command; one this guard cannot split comes as
+    ``("?", string)``. env moves to its last ``-C`` folder only, from
+    where it started: only that one is kept."""
     found: list[tuple[str, str]] = []
     while i < len(words) and words[i].startswith("-"):
         word = words[i]
         i += 1
         if word == "--":
             break
+        what, value = None, ""
         if word.startswith("--"):
             name, eq, value = word.partition("=")
             full = [o for o in _ENV_LONG if o.startswith(name)]
             what = _ENV_LONG[full[0]] if len(full) == 1 else None
             if what and not eq:
                 value, i = (words[i] if i < len(words) else ""), i + 1
-            if what:
-                found.append((what, value))
+        else:
+            for k, letter in enumerate(word[1:], 2):
+                if letter in _ENV_SHORT_VALUES:
+                    value = word[k:]
+                    if not value:
+                        value, i = (words[i] if i < len(words) else ""), i + 1
+                    what = letter if letter in "CS" else "-"
+                    break
+        split = _env_split(value) if what == "S" else None
+        if split is not None:
+            words[i:i] = split
+        elif what:
+            found.append(("?" if what == "S" else what, value))
+    last = [pair for pair in found if pair[0] == "C"][-1:]
+    return i, [pair for pair in found if pair[0] != "C"] + last
+
+
+#: Where env's ``-S`` splitting stops for good: the rest of the string
+#: is dropped.
+_ENV_END = object()
+
+
+def _env_split(text: str) -> list[str] | None:
+    """The words GNU env (coreutils 9.12, ``env.c``) makes of an ``-S``
+    string, or None when this guard cannot know them: a ``${NAME}`` (env
+    puts the variable's value there), or a string env refuses (an escape
+    it does not know, an open quote). Its rules are not the shell's:
+    blanks and ``\\_`` split words, ``#`` at the start of a word and
+    ``\\c`` end the string, a backslash in single quotes escapes only
+    ``\\`` and ``'``."""
+    words: list[str] = []
+    word: list[str] | None = None
+    quote, i = "", 0
+    while i < len(text):
+        c, nxt = text[i], text[i + 1:i + 2]
+        i += 1
+        if c in "'\"" and quote in ("", c):
+            quote = "" if quote else c
+            word = word if word is not None else []
             continue
-        for k, letter in enumerate(word[1:], 2):
-            if letter in _ENV_SHORT_VALUES:
-                value = word[k:]
-                if not value:
-                    value, i = (words[i] if i < len(words) else ""), i + 1
-                found.append((letter if letter in "CS" else "-", value))
+        if c in " \t\n\v\f\r" and not quote:
+            if word is not None:
+                words.append("".join(word))
+            word = None
+            continue
+        if c == "#" and word is None and not quote:
+            break
+        if c == "$" and quote != "'":
+            return None
+        if c == "\\" and not (quote == "'" and nxt not in ("\\", "'")):
+            i += 1
+            got = _env_escape(nxt, quote)
+            if got is None:
+                return None
+            if got is _ENV_END:
                 break
-    return i, found
+            if got == "" and word is not None:  # \_ outside double quotes
+                words.append("".join(word))
+                word = None
+                continue
+            if got == "":
+                continue
+            c = got
+        word = word if word is not None else []
+        word.append(c)
+    else:
+        if quote:
+            return None
+    if word is not None:
+        words.append("".join(word))
+    return words
+
+
+def _env_escape(letter: str, quote: str) -> str | object | None:
+    """What env's ``-S`` makes of a backslash before *letter* inside
+    *quote*: a character, ``""`` for a word break, :data:`_ENV_END`, or
+    None where env refuses the string."""
+    if letter in "\"#$'\\" and letter:
+        return letter
+    if letter == "_":
+        return " " if quote == '"' else ""
+    if letter == "c":
+        return None if quote == '"' else _ENV_END
+    return {"f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v"}.get(letter)
 
 
 def _command_words(words: list[str],
                    env_values: list[tuple[str, str]] | None = None,
-                   ) -> list[str]:
-    """*words* from the command that actually runs: leading keywords
-    (``function NAME`` and ``coproc`` too), ``NAME=value`` assignments and
-    wrappers (``env``, ``timeout 5``, ``xargs -I{}``, ...) with their
-    options are stripped. The values of
-    ``env``'s options are added to *env_values*, when given."""
+                   ) -> tuple[list[str], list[str]]:
+    """``(lead, command)``: *words* split where the command that actually
+    runs begins. The lead is its leading keywords (``function NAME`` and
+    ``coproc [NAME]`` too), ``NAME=value`` assignments and wrappers
+    (``env``, ``timeout 5``, ``xargs -I{}``, ...) with their options; an
+    ``env -S`` string's words take its place. The values of ``env``'s
+    options are added to *env_values*, when given."""
+    words = list(words)
     i = 0
     while i < len(words):
         name = os.path.basename(words[i])
@@ -535,8 +678,10 @@ def _command_words(words: list[str],
             i += 1
         elif words[i] == "function":  # `function NAME { body`: the body
             i += 2
-        elif words[i] == "coproc":  # `coproc [NAME {] command`
-            i += 2 if words[i + 2:i + 3] == ["{"] else 1
+        elif words[i] == "coproc":  # `coproc [NAME compound-command]`
+            then = words[i + 2:i + 3]
+            i += 2 if then and (then[0] in _COMPOUND or then[0] == "[["
+                                or then[0].startswith("((")) else 1
         elif name == "env":
             i, found = _env_options(words, i + 1)
             if env_values is not None:
@@ -544,11 +689,11 @@ def _command_words(words: list[str],
         elif name in _WRAPPERS:
             j = _skip_options(words, i + 1, _WRAPPERS[name])
             if name == "command" and {"-v", "-V"} & set(words[i + 1:j]):
-                return []  # `command -v sudo` only looks the name up
+                return words, []  # `command -v sudo` only looks it up
             i = j + (name == "timeout")  # timeout's duration
         else:
             break
-    return words[i:]
+    return words[:i], words[i:]
 
 
 def _shell_script(args: list[str]) -> str | None:
@@ -728,18 +873,21 @@ def _push_setting_violation(settings: list[_Setting]) -> str | None:
 def _push_lead_violation(lead: list[str], state: dict,
                          env_values: list[tuple[str, str]]) -> str | None:
     """Why what runs a push (*lead*: the assignments and wrappers before
-    ``git``, and after ``set -k`` the assignments among its words;
-    *env_values*: its ``env`` options' values), or a variable exported
-    earlier on the line, makes it refused here, or None. ``xargs`` adds
+    ``git``, and the assignments among its words that keyword mode would
+    take out; *env_values*: its ``env`` options' values), what runs the
+    ``bash -c`` around it (``state["outer"]``), or a variable set earlier
+    on the line, makes it refused here, or None. ``xargs`` adds
     arguments this guard cannot read, the destination among them, and
     ``env --env0-from`` variables."""
-    if any(os.path.basename(word) == "xargs" for word in lead):
+    leads = [(lead, env_values), *state["outer"]]
+    words = [w for each, _ in leads for w in each]
+    if any(os.path.basename(word) == "xargs" for word in words):
         return ("a push through xargs takes its arguments from input this "
                 "guard cannot read: write them out")
-    if any(what == "E" for what, _ in env_values):
+    if any(what == "E" for _, values in leads for what, _ in values):
         return ("a push through 'env --env0-from' takes variables from a "
                 "file this guard cannot read: set them on the line")
-    assigned = {w.partition("=")[0].rstrip("+") for w in lead
+    assigned = {w.partition("=")[0].rstrip("+") for w in words
                 if _ASSIGNMENT.match(w)}
     for name in sorted(assigned | state["exported"]):
         if name in _ROUTE_VARIABLES or name.startswith(_ROUTE_PREFIXES):
@@ -1131,9 +1279,8 @@ def git_decision(command: str, cwd: Path | None = None,
     cwd = cwd or Path.cwd()
     state = {"switched": False, "new_tags": set(), "exported": set(),
              "ask": None, "team_root": team_root or cwd,
-             "export_all": False, "keyword": False, "compound": False,
-             "opaque": False,
-             "several": False,
+             "compound": False, "opaque": False, "several": False,
+             "outer": [],
              "cdpath": "CDPATH" in command or bool(os.environ.get("CDPATH"))}
     try:
         reason = _violation(command, [cwd], state)
@@ -1262,20 +1409,6 @@ def _cd_target(command: list[str], folder: Path | None,
     return None if moved is None else Path(os.path.normpath(moved))
 
 
-def _set_flags(args: list[str], state: dict) -> None:
-    """Note what ``set <args>`` (or a shell's own flags) turns on:
-    ``allexport`` (``-a``: an assignment is exported) and ``keyword``
-    (``-k``: an assignment anywhere among a command's words goes into its
-    environment, ``git GIT_DIR=x push`` too)."""
-    for i, word in enumerate(args):
-        if word == "--":
-            break
-        if word[:1] == "-" and word[1:2] != "-":
-            named = args[i + 1:i + 2] if "o" in word else []
-            state["export_all"] |= "a" in word or named == ["allexport"]
-            state["keyword"] |= "k" in word or named == ["keyword"]
-
-
 def _repeats_a_move(items: list[_Item]) -> bool:
     """Whether *items* hold a loop or a function and a command that may
     move the shell: the move can then come before a push written ahead
@@ -1284,12 +1417,47 @@ def _repeats_a_move(items: list[_Item]) -> bool:
     for n, (kind, words, _, _) in enumerate(items):
         if kind == "(" and items[n + 1:n + 2] and items[n + 1][0] == ")":
             repeats = True  # `name()`, a function
-        command = _command_words(words)
-        prefix = words[:len(words) - len(command)]
+        prefix, command = _command_words(words)
         repeats |= any(w in _REPEATING for w in prefix + command[:1])
         moves |= bool(command) and (command[0] in _FOLDER_COMMANDS
                                     or command[0] in _OPAQUE)
     return repeats and moves
+
+
+def _unkeyed(words: list[str]) -> tuple[list[str], list[str]]:
+    """``(words, assignments)``: *words* with every ``NAME=value`` word
+    after the first word that is not one taken out, and those taken out.
+    That is how bash reads a command in keyword mode (``set -k``, ``shopt
+    -so keyword``, and ways this guard does not follow: ``eval``, a
+    trap, ``BASH_ENV``): ``timeout X=1 5 git push`` runs ``git push``
+    with ``X`` set."""
+    start = 0
+    while start < len(words) and _ASSIGNMENT.match(words[start]):
+        start += 1
+    keyed = [w for w in words[start:] if _ASSIGNMENT.match(w)]
+    rest = [w for w in words[start:] if not _ASSIGNMENT.match(w)]
+    return words[:start] + rest, keyed
+
+
+#: A line with a quote left open: bash runs the lines before it, which
+#: this guard cannot cut out reliably.
+_OPEN_QUOTE = ("this command line leaves a quote open, so the guard cannot "
+               "read it (bash still runs the lines before it): close the "
+               "quote")
+_ENV_SPLIT_UNKNOWN = (
+    "env -S with a ${...} or a sequence env refuses: this guard cannot "
+    "read what it runs: write the command out")
+
+
+def _may_hide_a_limit(command: str) -> bool:
+    """Whether *command*, which the lexer cannot read, may hold something
+    this guard refuses: git or a privilege command, spelled through
+    quotes or backslashes, or a ``$'...'`` escape that may spell it."""
+    plain = command
+    for mark in "\\'\"$`":
+        plain = plain.replace(mark, "")
+    return "$'" in command or any(name in plain
+                                  for name in ("git", *_PRIVILEGE))
 
 
 def _violation(command: str, folders: _Folders, state: dict) -> str | None:
@@ -1297,9 +1465,11 @@ def _violation(command: str, folders: _Folders, state: dict) -> str | None:
     with *state* shared by every part of one command line (``bash -c``
     strings and substitutions included): a branch switch anywhere in it
     changes what a later push sends, a tag made in it is a tag to a later
-    push, a variable exported in it is set for a later push, and a
+    push, a variable set in it may be set for a later push, and a
     compound command or an opaque one makes later moves unsure."""
     items = _segments(command)
+    if items is None:
+        return _OPEN_QUOTE if _may_hide_a_limit(command) else None
     if _repeats_a_move(items):
         state["opaque"] = True
     ok, bad = list(folders), []
@@ -1328,52 +1498,60 @@ def _command(words: list[str], subs: list[str], here: _Folders,
              before: str,
              state: dict) -> tuple[str | None, _Folders, _Folders]:
     """``(why it is refused or None, where it leaves the shell when it
-    succeeds, when it fails)``, for one simple command run in *here*."""
+    succeeds, when it fails)``, for one simple command run in *here*. A
+    command with ``NAME=value`` words among its arguments is judged twice:
+    as written, and as bash runs it in keyword mode (:func:`_unkeyed`),
+    which this guard does not try to follow."""
     for sub in subs:
         reason = _violation(sub, here, state)
         if reason:
             return reason, here, here
+    found = _reading(words, [], here, before, state)
+    plain, keyed = _unkeyed(words)
+    if found[0] or not keyed:
+        return found
+    again = _reading(plain, keyed, here, before, state)
+    return (again[0], _union(found[1], again[1]),
+            _union(found[2], again[2]))
+
+
+def _reading(words: list[str], keyed: list[str], here: _Folders,
+             before: str,
+             state: dict) -> tuple[str | None, _Folders, _Folders]:
+    """:func:`_command` for one reading of *words*, with *keyed* the
+    assignments keyword mode took out of them."""
     env_values: list[tuple[str, str]] = []
-    command = _command_words(words, env_values)
-    lead = words[:len(words) - len(command)]
-    if state["keyword"] and command:  # set -k: assignments are no words
-        lead += [w for w in command[1:] if _ASSIGNMENT.match(w)]
-        command = [command[0], *(w for w in command[1:]
-                                 if not _ASSIGNMENT.match(w))]
+    lead, command = _command_words(words, env_values)
+    lead += keyed
+    if any(what == "?" for what, _ in env_values):
+        return _ENV_SPLIT_UNKNOWN, here, here
     if any(w in _COMPOUND for w in lead + command[:1]):
         state["compound"] = True
-    if before == "`" or (command and not _EXPANDS.isdisjoint(command[0])):
+    if command and command[0] not in ("[", "[[") and not _EXPANDS.isdisjoint(
+            command[0]):
         state["opaque"] = True  # a command name the shell works out
     moved = [v for what, v in env_values if what == "C"]
     runs_in = _union([_chain(f, moved) for f in here])
-    split = [v for what, v in env_values if what == "S"]
-    if split:  # env -S: env reads its string as more of its own words
-        line = " ".join(["env", *split, *map(shlex.quote, command)])
-        return _violation(line, runs_in, state), here, here
-    if not command:
-        if state["export_all"]:
-            state["exported"] |= {w.partition("=")[0].rstrip("+")
-                                  for w in words if _ASSIGNMENT.match(w)}
+    if not command or command[0] in _DECLARE:
+        # A later push on the line may see a variable set here: one the
+        # environment exports already (HOME, PATH), or one exported by
+        # `set -a`, `shopt -so allexport` or a way this guard cannot see.
+        names = [w for w in lead if _ASSIGNMENT.match(w)]
+        names += [w for w in command[1:] if w[:1] not in "-+"]
+        state["exported"] |= {w.partition("=")[0].rstrip("+") for w in names}
         return None, here, here
     name = os.path.basename(command[0])
     if name in _PRIVILEGE:
         return f"{name} is not available to agents", here, here
     if name in _SHELLS:
-        _set_flags(command[1:], state)
-        if any(w.startswith("SHELLOPTS=") for w in lead):
-            state["export_all"] = state["keyword"] = True
         script = _shell_script(command[1:])
-        return (_violation(script, runs_in, state) if script else None,
-                here, here)
-    if command[0] in ("export", "declare", "typeset", "local", "readonly"):
-        if (command[0] == "export" or state["export_all"]
-                or any(w[:1] == "-" and "x" in w for w in command[1:])):
-            state["exported"] |= {w.partition("=")[0].rstrip("+")
-                                  for w in command[1:] if w[:1] not in "-+"}
-        return None, here, here
-    if command[0] == "set":
-        _set_flags(command[1:], state)
-        return None, here, here
+        if not script:
+            return None, here, here
+        state["outer"].append((lead, env_values))
+        try:
+            return _violation(script, runs_in, state), here, here
+        finally:
+            state["outer"].pop()
     if command[0] in _OPAQUE:
         state["opaque"] = True
         return None, here, here
