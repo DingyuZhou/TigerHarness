@@ -22,6 +22,15 @@ first watch on a board records what is already finished and reports only
 what finishes after it. A team with no ``journal/`` yet is watched from
 the moment its first task creates one.
 
+It also wakes a session when the team's Slack notices stop getting
+through, which Slack itself cannot say: once when the notifier's record,
+``journal/.notify_health.json``, counts :data:`NOTIFY_ALERT_AT` failed
+sends in a row, and once more when a send gets through again. The alert
+is recorded in ``journal/.board-watch/notify.json``, the same way and
+under the same lock as finishes, so one session hears each. It repeats
+only the kind of error: the rest can quote whatever answered in Slack's
+place, and an update reaches a session as the watch's own words.
+
 It runs only where a person is: a session Claude Code marks attended
 (``CLAUDE_CODE_SESSION_ATTENDED=1``: the terminal, VS Code) or a Remote
 Control session (the phone; its process runs with ``--sdk-url``). It
@@ -135,6 +144,28 @@ NOTE_MAX = 200
 #: watch that ended; it is deleted.
 STALE_LOCK_S = 2 * 86400
 
+#: The notifier's count of sends in a row that did not reach Slack, in the
+#: journal (``tigerharness.slack_bridge.notify_health`` writes it).
+NOTIFY_HEALTH = ".notify_health.json"
+#: Failures in a row that wake a session. One timeout is not news; a
+#: notifier that stays broken is, and nobody hears of it on Slack.
+NOTIFY_ALERT_AT = 3
+#: The watch's record of the Slack alert it gave, beside the finishes'.
+NOTIFY_RECORD = "notify.json"
+#: The longest error name and time an alert repeats.
+CAUSE_MAX = 40
+#: The sends ``notify`` makes, as its record names them: an alert names
+#: one of these or none. ``tests/test_board_watch.py`` checks the list
+#: against ``notify``'s own calls.
+KNOWN_SITES = frozenset({
+    "POST chat.postMessage", "POST conversations.open",
+    "POST files.getUploadURLExternal", "POST files.completeUploadExternal",
+    "upload-URL POST",
+})
+#: What reading a file that is not the JSON it should be raises: bad
+#: text, or nesting deeper than the parser's recursion limit.
+BAD_JSON = (ValueError, RecursionError)
+
 
 @dataclass(frozen=True)
 class Finished:
@@ -171,7 +202,7 @@ def _read_finished(task_dir: Path, tray: str) -> Finished | None:
     the next read sees it)."""
     try:
         data = json.loads((task_dir / "status.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, *BAD_JSON):
         return None
     if not isinstance(data, dict) or data.get("state") not in FINISHED:
         return None
@@ -242,7 +273,7 @@ def _own(journal: Path, item: Finished, session: str) -> bool:
         try:
             data = json.loads((journal / tray / item.task_id / DONE_BY)
                               .read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, *BAD_JSON):
             continue
         return (isinstance(data, dict) and data.get("session") == session
                 and data.get("sessions") == item.sessions)
@@ -254,7 +285,7 @@ def _load_ledger(path: Path) -> list[str] | None:
     the record is unreadable, which is treated the same way)."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, *BAD_JSON):
         return None
     keys = data.get("reported") if isinstance(data, dict) else None
     if not isinstance(keys, list):
@@ -262,16 +293,26 @@ def _load_ledger(path: Path) -> list[str] | None:
     return [k for k in keys if isinstance(k, str)]
 
 
+def _stamp(now: float) -> str:
+    return datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def _stage_ledger(path: Path, keys: Iterable[str], now: float) -> Path:
     """Write the record to a temp file beside *path* and return it; it
     takes effect with ``os.replace`` (a rename, which needs no free
     space). A full disk fails here, before anything is printed."""
-    body = json.dumps({
+    return _stage(path, {
         "version": 1,
-        "updated_at": datetime.fromtimestamp(now, timezone.utc)
-        .strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "updated_at": _stamp(now),
         "reported": sorted(set(keys)),
-    }, indent=1) + "\n"
+    })
+
+
+def _stage(path: Path, record: dict) -> Path:
+    """Write *record* aside, as :func:`_stage_ledger` says. Every record
+    in the watch's folder is staged under one prefix, so one sweep
+    (:func:`_sweep_staged`) clears what a stopped watch left."""
+    body = json.dumps(record, indent=1) + "\n"
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=STAGED_PREFIX)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -399,6 +440,132 @@ def record_own(journal: Path, now: float, session: str) -> list[Finished]:
         return mine
 
 
+# ------------------------------------------------------- Slack's health
+
+@dataclass(frozen=True)
+class NotifyHealth:
+    """What the notifier's record says, cut to what an alert may repeat."""
+
+    #: Sends in a row that did not reach Slack; 0 once one got through.
+    count: int
+    #: When the record last changed (the last failure, or the send that
+    #: got through), "" when it does not look like a time.
+    at: str
+    #: ``<site>: <ExceptionName>`` of the last failure, or "".
+    cause: str
+
+
+@dataclass(frozen=True)
+class NotifyNews:
+    """An alert to give: sends started failing (*failing*), or got through
+    again after the alert for *alerted* failures in a row."""
+
+    failing: bool
+    health: NotifyHealth
+    alerted: int = 0
+
+
+def _plain(text: str, extra: str) -> bool:
+    return (0 < len(text) <= CAUSE_MAX and text.isascii()
+            and all(c.isalnum() or c in extra for c in text))
+
+
+def _cause(error: str) -> str:
+    """``<site>: <ExceptionName>`` from the notifier's last error, or "".
+
+    The rest is left out on purpose. The error can quote whatever answered
+    in Slack's place (a Wi-Fi sign-in page, or anyone on the network), and
+    a board update reaches a session as the watch's own words: the site
+    must be one ``notify`` uses (:data:`KNOWN_SITES`), and the name a
+    plain identifier. Read with string tests, not a regex engine: this is
+    text a process wrote."""
+    site, sep, rest = error.partition(": ")
+    name = rest.split("(", 1)[0]
+    if site in KNOWN_SITES and _plain(name, "_") and name.isidentifier():
+        return f"{site}: {name}"
+    return ""
+
+
+def read_notify_health(journal: Path) -> NotifyHealth | None:
+    """The notifier's record in *journal*; a count of 0 when there is
+    none, and None when it cannot be read as the notifier writes it (the
+    next read may)."""
+    try:
+        text = (journal / NOTIFY_HEALTH).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return NotifyHealth(0, "", "")
+    except OSError:
+        return None
+    try:
+        data = json.loads(text)
+        count = int(data["consecutive_failures"])
+    except (*BAD_JSON, TypeError, KeyError, OverflowError):
+        return None
+    at = str(data.get("updated_at") or "")
+    if not (len(at) <= CAUSE_MAX and all(c in "0123456789-:.TZ" for c in at)):
+        at = ""
+    return NotifyHealth(max(count, 0), at,
+                        _cause(str(data.get("last_error") or "")))
+
+
+def _load_alerted(path: Path) -> int:
+    """How many failures in a row the open alert reported; 0 when none is
+    open (or the record is unreadable: then a run still failing is
+    reported again, once)."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        alerted = int(data["alerted"])
+    except (OSError, *BAD_JSON, TypeError, KeyError, OverflowError):
+        return 0
+    return max(alerted, 0)
+
+
+def claim_notify(journal: Path, now: float,
+                 deliver: Callable[[NotifyNews], None] | None = None,
+                 ) -> NotifyNews | None:
+    """Claim the Slack alert no session has given yet, if there is one.
+
+    When :data:`NOTIFY_ALERT_AT` sends in a row have failed and no alert
+    is open, that is news; so is a count back below it while one is open
+    (a send got through, or the record was reset). Under the ledger lock,
+    as :func:`claim_new` does it: the new record
+    (``.board-watch/notify.json``) is written aside, *deliver* gets the
+    news, and only then the record is put in place. So one session hears
+    it, a failed print is heard later, and a full disk prints nothing. A
+    notifier's record that cannot be read changes nothing."""
+    state = journal / STATE_DIR
+    state.mkdir(exist_ok=True)
+    path = state / NOTIFY_RECORD
+    with open(state / LEDGER_LOCK, "a", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        _sweep_staged(state)
+        health = read_notify_health(journal)
+        if health is None:
+            return None
+        alerted = _load_alerted(path)
+        if not alerted and health.count >= NOTIFY_ALERT_AT:
+            news = NotifyNews(True, health)
+            open_alert = health.count
+        elif alerted and health.count < NOTIFY_ALERT_AT:
+            news = NotifyNews(False, health, alerted)
+            open_alert = 0
+        else:
+            return None
+        staged = _stage(path, {"version": 1, "updated_at": _stamp(now),
+                               "alerted": open_alert})
+        try:
+            if deliver is not None:
+                deliver(news)
+            try:
+                os.replace(staged, path)
+            except OSError as exc:
+                log.info("board watch: the Slack alert was given, but the "
+                         "record of %s could not be written: %s", journal, exc)
+        finally:
+            staged.unlink(missing_ok=True)
+        return news
+
+
 # --------------------------------------------------------------- messages
 
 NOT_AN_ERROR = "This is not an error."
@@ -485,6 +652,51 @@ def board_update(items: list[Finished], team: Path, script: Path, *,
         "3. Tell the Operator what you found, in a line or two.",
     ]
     return "\n".join(lines)
+
+
+def notify_update(news: NotifyNews, team: Path, script: Path, *,
+                  remote: bool = False) -> str:
+    """The message a session reads when Slack sends start failing, or get
+    through again. It repeats nothing of the error but its kind
+    (:func:`_cause`)."""
+    h = news.health
+    head = (f"{NOT_AN_ERROR} It is the board watch for team {team.name} (a "
+            f"Claude Code hook): ")
+    keep = _rearm_lines(script, team, "First, keep", remote=remote)
+    if news.failing:
+        when = f", the last at {h.at}" if h.at else ""
+        cause = f" ({h.cause})" if h.cause else ""
+        return "\n".join([
+            f"{head}the team's Slack notices are not getting through. "
+            f"{h.count} sends in a row failed{when}{cause}. Until one gets "
+            f"through, nothing the team sends reaches the Operator on "
+            f"Slack: drive notes, DMs, the log channel.",
+            "", *keep, "",
+            "Then:",
+            "1. Tell the Operator here, in this session, not on Slack (that "
+            "is what fails): the team's Slack notices are not arriving, so "
+            "for now the news is on the board.",
+            f"2. If you can, find the cause: "
+            f"{team / 'journal' / NOTIFY_HEALTH} has the last error, and "
+            f"tigerharness's notify guide (docs/notify.md, \"When nothing "
+            f"arrives\") lists what to check. The watch says so once more "
+            f"when a send gets through again.",
+        ])
+    if h.count:
+        how = (f"A send got through since, though {h.count} failed after "
+               f"it.")
+    elif h.at:
+        how = f"A send got through at {h.at}."
+    else:
+        how = "The count of failed sends was reset."
+    return "\n".join([
+        f"{head}the team's Slack notices get through again. {how} (It "
+        f"reported {news.alerted} failed sends in a row earlier.)",
+        "", *keep, "",
+        "Then tell the Operator in a line, here: Slack notices from the team "
+        "work again, and what was sent while they failed did not arrive "
+        "(the board has it).",
+    ])
 
 
 def still_watching(team: Path, script: Path, *, remote: bool = False) -> str:
@@ -726,8 +938,16 @@ def watch(
                                                       remote=remote)),
                                 session=session,
                             )
-                            failures = 0
                             if items:
+                                return WAKE
+                            news = claim_notify(
+                                journal, clock(),
+                                deliver=lambda found: _deliver(
+                                    out, notify_update(found, team, script,
+                                                       remote=remote)),
+                            )
+                            failures = 0
+                            if news is not None:
                                 return WAKE
                         except OSError as exc:
                             failures += 1
@@ -796,7 +1016,7 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None,
         stdin = sys.stdin if stdin is None else stdin
         try:
             event = json.loads(stdin.read() or "{}")
-        except ValueError:
+        except BAD_JSON:
             event = {}
         if not session and isinstance(event, dict):
             session = str(event.get("session_id") or "")

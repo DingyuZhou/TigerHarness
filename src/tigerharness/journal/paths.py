@@ -41,18 +41,28 @@ def _is_team_dir(p: Path) -> bool:
         return False
 
 
-def default_journal_root() -> Path:
-    """Resolve the journal root per the priority above. Pure function:
-    no filesystem mutation, no ``mkdir``. ``~`` is expanded in the env
-    override so ``TIGERHARNESS_JOURNAL_DIR=~/journal`` works as a
-    well-known shell convention rather than creating a literal ``~/``
-    directory."""
+def named_journal_root() -> Path | None:
+    """Rungs 1 and 2 of :func:`default_journal_root`: the journal the
+    environment names, else the current folder's when it is a team root.
+    None when only the per-user fallback would be left. Pure, as that one
+    is; ``~`` is expanded in the env override so
+    ``TIGERHARNESS_JOURNAL_DIR=~/journal`` works as a well-known shell
+    convention rather than creating a literal ``~/`` directory."""
     override = os.environ.get("TIGERHARNESS_JOURNAL_DIR", "").strip()
     if override:
         return Path(override).expanduser()
     cwd = Path.cwd()
     if _is_team_dir(cwd):
         return cwd / "journal"
+    return None
+
+
+def default_journal_root() -> Path:
+    """Resolve the journal root per the priority above. Pure function:
+    no filesystem mutation, no ``mkdir``."""
+    named = named_journal_root()
+    if named is not None:
+        return named
     base = os.environ.get("XDG_STATE_HOME") or str(
         Path.home() / ".local" / "state"
     )

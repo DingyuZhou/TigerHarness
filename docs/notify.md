@@ -124,12 +124,24 @@ pyyaml is used only to read the deprecated lane file above.
 - Run `tigerharness notify text "check"` from the team root and read the
   exit code and the log line.
 - A send that does not get through to Slack (network, TLS, an HTTP error, a
-  reply that is cut short or not from Slack) is counted
-  in `.notify_health.json` in the journal root (the team's `journal/` when
-  notify runs there). `tigerharness drive-timer status` prints
-  `notify_failures:` and `notify_last_error:` until one gets through. A
+  reply that is cut short or not from Slack) is counted in
+  `journal/.notify_health.json` of the team whose `.env` it read: the
+  folder holding `configs/.env` (or `.env`), when that folder has
+  `configs/personas.yaml` (for a link, the folder holding the file it
+  links to). So a unit that names its team only through
+  `TIGERHARNESS_SLACK_ENV` counts in that team, wherever it runs. A token
+  from the environment instead counts in `$TIGERHARNESS_JOURNAL_DIR`, or
+  in the team folder notify runs in. With no team at all nothing is
+  counted (no one would read it): read the exit code and the log line. A
   send Slack refuses (a bad token, a bot not in the channel) got through,
-  so it is not counted: read the exit code and the log line.
+  so it is not counted either.
+- Two things read the count. `tigerharness drive-timer status` prints
+  `notify_failures:` and `notify_last_error:` until a send gets through.
+  The [board watch](journal.md#board-watch-a-session-follows-up-when-a-task-finishes)
+  wakes an open session in the team folder once when three sends in a row
+  have failed, and once more when one gets through again, so someone
+  hears of it without Slack; with no session open, the next one you open
+  does.
 - A 2 with a token in `configs/.env` usually means notify ran from another
   directory and found a different file (or none). Set
   `TIGERHARNESS_SLACK_ENV`.

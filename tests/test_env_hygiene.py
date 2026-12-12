@@ -402,9 +402,13 @@ class TestTheJournalFallbackIsSandboxed:
     the real ``~/.local/state/tigerharness-journal``, and every suite run
     wrote its fake Slack timeouts into the real ``.notify_health.json``
     (2026-12-12). The fixture is not requested here, so the test also
-    fails when it stops being autouse."""
+    fails when it stops being autouse.
 
-    def test_a_failed_send_from_outside_a_team_lands_in_the_sandbox(
+    Since notify counts a failed send only in a team's journal (no reader
+    looks at the fallback), a send from outside a team writes nothing
+    there at all; journal commands run outside a team still use it."""
+
+    def test_the_fallback_is_sandboxed_and_a_send_outside_a_team_skips_it(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
         tmp_path_factory: pytest.TempPathFactory,
     ):
@@ -425,8 +429,7 @@ class TestTheJournalFallbackIsSandboxed:
             result = notify._slack_post_json(
                 "chat.postMessage", "xoxb-t", {}, timeout=0.1)
         assert result["ok"] is False
-        health = (root / ".notify_health.json").read_text()
-        assert "POST chat.postMessage: TimeoutError('timed out')" in health
+        assert list(root.iterdir()) == []
 
 
 class TestNothingWritesTheProcessEnvironment:

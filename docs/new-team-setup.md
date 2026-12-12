@@ -146,8 +146,9 @@ when the vendor's CLI is not on `PATH`.
   folder, in the terminal, VS Code or on the phone. When a task on the
   board finishes (done, blocked or needing your answer), the session
   wakes and does the final check; a task that finished while no session
-  was open is reported by the next one. It costs no tokens while it
-  waits and skips timer drives. See
+  was open is reported by the next one. It also says when the team's
+  Slack notices keep failing, and when they work again. It costs no
+  tokens while it waits and skips timer drives. See
   [journal.md](journal.md#board-watch-a-session-follows-up-when-a-task-finishes).
 - **The stop check** runs after every tool call in the team folder. It
   says nothing until you ask for its session's task to stop
