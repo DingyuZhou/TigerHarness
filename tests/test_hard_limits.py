@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from tigerharness import guard_check
 from tigerharness import hard_limits as hl
 from tigerharness import init as init_mod
 from tigerharness.init import (
@@ -823,41 +824,161 @@ def test_new_team_gets_guard_and_registration(tmp_path: Path) -> None:
     assert settings["hooks"]["PreToolUse"] == [HARD_LIMITS_HOOK_ENTRY]
 
 
-def test_refresh_installs_guard_and_explains_settings(
+def test_refresh_installs_the_guard_and_its_entry(
     tmp_path: Path, capsys: pytest.CaptureFixture[str],
 ) -> None:
+    """A team without the guard's entry gets it: no drive starts without
+    it, and a removed entry looks the same as one never added."""
     team = _new_team(tmp_path)
     (team / HARD_LIMITS_HOOK).unlink()
     (team / ".claude" / "settings.json").write_text("{}\n")
     out = _refresh(tmp_path, capsys)
     assert "Installed the hard-limits guard" in out
-    assert "does not run the hard-limits guard yet" in out
-    # The guard's entry is never added; the other two hooks' are.
+    assert "Added the hard-limits guard to .claude/settings.json" in out
+    assert "note:" not in out
     assert json.loads((team / ".claude" / "settings.json").read_text()) == {
-        "hooks": {"SessionStart": [BOARD_WATCH_HOOK_ENTRY],
+        "hooks": {"PreToolUse": [HARD_LIMITS_HOOK_ENTRY],
+                  "SessionStart": [BOARD_WATCH_HOOK_ENTRY],
                   "PostToolUse": [STOP_CHECK_HOOK_ENTRY]}}
-    # Second refresh: files current, but the settings step is still open,
-    # so it must not claim there is nothing to do.
+    assert guard_check.check(team) == []
     out = _refresh(tmp_path, capsys)
-    assert "Installed the hard-limits guard" not in out
-    assert "Nothing to do" not in out
-    assert "already up to date" in out
-    assert "does not run the hard-limits guard yet" in out
-    assert out.index("already up to date") < out.index("does not run")
+    assert "Nothing to do" in out and "Added" not in out
 
 
-def test_refresh_asks_for_the_fallback_on_an_old_command(
+#: The settings an 0.7 team had before `python3 -I`, written out literally
+#: (the old format, not today's writer with a word removed).
+OLD_SETTINGS = {"hooks": {
+    "PreToolUse": [{"matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit",
+                    "hooks": [{"type": "command", "command":
+                               'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/'
+                               'hard-limits.py" || true'}]}],
+    "SessionStart": [{"hooks": [{"type": "command", "command":
+                                 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/'
+                                 'board-watch.py" --hook',
+                                 "asyncRewake": True, "timeout": 86400}]}],
+    "PostToolUse": [{"hooks": [{"type": "command", "command":
+                                'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/'
+                                'stop-check.py" || true', "timeout": 10}]}],
+}, "env": {"KEEP": "1"}}
+
+
+def test_refresh_switches_old_commands_to_isolated(
     tmp_path: Path, capsys: pytest.CaptureFixture[str],
 ) -> None:
+    """a2's planted json.py: each shipped command, exactly as an older
+    init wrote it, becomes its `python3 -I` form; every other key stays."""
+    team = _new_team(tmp_path)
+    settings = team / ".claude" / "settings.json"
+    settings.write_text(json.dumps(OLD_SETTINGS, indent=2) + "\n")
+    out = _refresh(tmp_path, capsys)
+    assert ("Switched the hard-limits.py, board-watch.py and stop-check.py "
+            "commands in .claude/settings.json to `python3 -I`") in out
+    assert "Nothing to do" not in out and "note:" not in out
+    assert json.loads(settings.read_text()) == {"hooks": {
+        "PreToolUse": [HARD_LIMITS_HOOK_ENTRY],
+        "SessionStart": [BOARD_WATCH_HOOK_ENTRY],
+        "PostToolUse": [STOP_CHECK_HOOK_ENTRY]}, "env": {"KEEP": "1"}}
+    out = _refresh(tmp_path, capsys)
+    assert "Nothing to do" in out and "Switched" not in out
+
+
+def test_refresh_switches_the_first_guard_command_and_notes_its_matcher(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The guard's first command (no `|| true`) is switched too; a matcher
+    changed by hand is left, with the shipped entry to put in its place
+    (and the word the landing passes on: edited)."""
     team = _new_team(tmp_path)
     old = {"matcher": "Bash", "hooks": [{"type": "command", "command":
            'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/hard-limits.py"'}]}
     (team / ".claude" / "settings.json").write_text(
         json.dumps({"hooks": {"PreToolUse": [old]}}))
     out = _refresh(tmp_path, capsys)
-    assert "Nothing to do" not in out
-    assert 'without "|| true"' in out
-    assert HARD_LIMITS_HOOK_ENTRY["hooks"][0]["command"] in out
+    assert "Switched the hard-limits.py command in" in out
+    # N3: its command was switched, so "left as it is" would not be true.
+    assert ("runs the hard-limits guard through an entry edited by hand (its "
+            "matcher leaves out Edit, Write, MultiEdit, NotebookEdit), which a "
+            "refresh does not replace, and no drive starts") in out
+    assert json.dumps(HARD_LIMITS_HOOK_ENTRY, indent=2) in out
+    entry = json.loads((team / ".claude" / "settings.json").read_text())[
+        "hooks"]["PreToolUse"]
+    assert entry == [{"matcher": "Bash", "hooks": [
+        {"type": "command", "command": init_mod.HARD_LIMITS_COMMAND}]}]
+    out = _refresh(tmp_path, capsys)
+    assert "already up to date" in out and "edited by hand" in out
+
+
+def test_refresh_leaves_a_hand_made_hook_command(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    team = _new_team(tmp_path)
+    settings = team / ".claude" / "settings.json"
+    data = json.loads(settings.read_text())
+    mine = 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/stop-check.py" -v'
+    data["hooks"]["PostToolUse"][0]["hooks"][0]["command"] = mine
+    data["hooks"]["PostToolUse"].append(  # named twice, noted once
+        {"hooks": [{"type": "command", "command": mine + " again"}]})
+    data["hooks"]["Stop"] = [{"hooks": [{"type": "command", "command": 1}]}]
+    settings.write_text(json.dumps(data))
+    before = settings.read_text()
+    out = _refresh(tmp_path, capsys)
+    assert out.count("note: .claude/settings.json runs stop-check.py through "
+                     "a command edited by hand, so it was left as it is. The "
+                     "shipped command is: " + init_mod.STOP_CHECK_COMMAND) == 1
+    assert "already up to date" in out and "Switched" not in out
+    assert settings.read_text() == before
+
+
+@pytest.mark.parametrize("error, said", [
+    (init_mod._ChangedUnderUs(), "it changed while being rewritten"),
+    (PermissionError(13, "denied"), "PermissionError: [Errno 13] denied"),
+])
+def test_refresh_says_when_it_cannot_switch_the_commands(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch, error: Exception, said: str,
+) -> None:
+    team = _new_team(tmp_path)
+    settings = team / ".claude" / "settings.json"
+    settings.write_text(json.dumps(OLD_SETTINGS))
+
+    def replace(*args, **kwargs):
+        raise error
+    monkeypatch.setattr(init_mod, "_replace_file", replace)
+    out = _refresh(tmp_path, capsys)
+    assert (f"note: .claude/settings.json could not be rewritten ({said}), "
+            f"so its hooks still run without `python3 -I`") in out
+    assert json.loads(settings.read_text()) == OLD_SETTINGS
+
+
+@pytest.mark.parametrize("body", ["not json", "[1]", '{"hooks": []}'])
+def test_refresh_does_not_switch_what_it_cannot_read(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], body: str,
+) -> None:
+    """A file it cannot merge is left as it is; the merge's note asks for
+    the guard's entry by hand."""
+    team = _new_team(tmp_path)
+    settings = team / ".claude" / "settings.json"
+    settings.write_text(body)
+    out = _refresh(tmp_path, capsys)
+    assert settings.read_text() == body
+    assert "sessions here do not run the hard-limits guard, and no drive " \
+        "starts" in out
+    assert init_mod.migrate_hook_commands(team).migrated == []
+
+
+def test_migration_of_a_symlink_or_undecodable_file(tmp_path: Path) -> None:
+    team = tmp_path / "t"
+    (team / ".claude").mkdir(parents=True)
+    settings = team / ".claude" / "settings.json"
+    assert init_mod.migrate_hook_commands(team).status == "none"
+    settings.write_bytes(b"\xff\xfe")
+    assert init_mod.migrate_hook_commands(team).status == "unreadable"
+    real = tmp_path / "real.json"
+    real.write_text(json.dumps(OLD_SETTINGS))
+    settings.unlink()
+    settings.symlink_to(real)
+    assert init_mod.migrate_hook_commands(team).status == "unreadable"
+    assert json.loads(real.read_text()) == OLD_SETTINGS
 
 
 def test_refresh_replaces_an_earlier_ship(

@@ -51,9 +51,13 @@ def _read_slack_bridge_dotenv(base: Path | None = None) -> dict[str, str]:
     file exists.
 
     Candidates, first existing one winning outright:
-    ``$TIGERHARNESS_SLACK_ENV`` -> ``<base>/.env`` ->
-    ``<base>/configs/.env`` -> ``<package parent>/.env``. *base* is the
-    current directory unless the caller knows the team's folder.
+    ``$TIGERHARNESS_SLACK_ENV`` -> ``<base>/configs/.env`` ->
+    ``<base>/.env`` -> ``<package parent>/.env``. *base* is the
+    current directory unless the caller knows the team's folder. The
+    team's own ``configs/.env`` (where ``tigerharness init`` writes it,
+    gitignored, 0600) comes before ``<base>/.env``, so a ``.env`` dropped
+    in the team root cannot take over the token, the Operator's id or the
+    log channel, nor mute the notes with an empty token.
 
     This used to write every parsed key into ``os.environ`` and leave it
     there for the life of the process -- so one Slack post exported a
@@ -72,12 +76,12 @@ def _read_slack_bridge_dotenv(base: Path | None = None) -> dict[str, str]:
     if env_override:
         candidates.append(Path(env_override).expanduser())
     base = base or Path.cwd()
-    candidates.append(base / ".env")
     # `tigerharness init` puts the team's .env at <team>/configs/.env.
     # When an agent is invoked from the team root (the default for
     # detached personas), this candidate lets `notify` find the
     # right team's bot tokens without an explicit TIGERHARNESS_SLACK_ENV.
     candidates.append(base / "configs" / ".env")
+    candidates.append(base / ".env")
     # Also check our own package's parent dir
     pkg_env = Path(__file__).resolve().parents[1] / ".env"
     candidates.append(pkg_env)

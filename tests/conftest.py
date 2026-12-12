@@ -35,6 +35,8 @@ import os
 
 import pytest
 
+from tigerharness.guard_check import START_ENV
+
 #: Every Slack-family env var read from ``os.environ`` in ``src/``.
 #: Notify-read: SLACK_ENV, BOT_TOKEN, CEO_USER_ID, both allowlist
 #: spellings (canonical + legacy fallback), and the log channel the drive
@@ -158,7 +160,12 @@ SESSION_ENV_VARS = (
 #: report; ambient in a drive's own test run, it would differ from a test's.
 #: ``JOURNAL_STREAM``, which systemd sets in every unit that logs, is how a
 #: check or a drive knows that its stderr is the system log, where it names
-#: the code it runs on.
+#: the code it runs on. ``CLAUDE_CODE_SAFE_MODE`` and ``CLAUDE_CODE_SIMPLE``
+#: turn every hook off, so ``drive-timer run`` starts claude without them
+#: and says so; ambient, every drive test would print that line. So it does
+#: for ``guard_check.START_ENV`` (``CLAUDE_CODE_SHELL_PREFIX``, the shell's
+#: and glibc's loader names), and a user manager here sets
+#: ``LD_LIBRARY_PATH`` and ``TZDIR``.
 DRIVE_ENV_VARS = (
     "TIGERHARNESS_DRIVE_UNIT",
     "ANTHROPIC_API_KEY",
@@ -175,6 +182,9 @@ DRIVE_ENV_VARS = (
     "EXIT_STATUS",
     "INVOCATION_ID",
     "JOURNAL_STREAM",
+    "CLAUDE_CODE_SAFE_MODE",
+    "CLAUDE_CODE_SIMPLE",
+    *sorted(START_ENV),
 )
 
 #: ``tigerharness ask`` (ADR 0014). With either key set, ``codex exec``
@@ -257,6 +267,12 @@ SCRUBBED_NOT_IN_SOURCE = {
     # rung tests start from a known capath rather than the dev shell's. See
     # ``TLS_ENV_VARS`` for why neither TLS var makes a context trust nothing.
     "SSL_CERT_DIR": "read by OpenSSL beneath us, never named in src/",
+    # Names in ``guard_check.START_ENV`` that the scan's shape does not
+    # match (no ``_``, or a trailing one): read beneath us, by glibc or by
+    # the shell a hook runs in.
+    **{name: "glibc or the shell reads it; guard_check.START_ENV names it"
+       for name in sorted(START_ENV)
+       if "_" not in name or name.endswith("_")},
 }
 
 
@@ -426,6 +442,45 @@ def sandbox_auth_status(
     managed = tmp_path_factory.mktemp("managed")
     monkeypatch.setattr(billing, "_managed_dir", lambda: managed)
     return calls
+
+
+def guard_team(team: "Path") -> "Path":
+    """Give *team* the hard-limits guard as ``init`` installs it: the hook
+    file and its ``.claude/settings.json`` entry. ``drive-timer run``
+    starts no drive without it (:mod:`tigerharness.guard_check`), so every
+    test that runs one builds its team with this."""
+    import json
+
+    from tigerharness import init
+
+    (team / ".claude").mkdir(parents=True, exist_ok=True)
+    (team / ".claude" / "settings.json").write_text(json.dumps(
+        {"hooks": {"PreToolUse": [init.HARD_LIMITS_HOOK_ENTRY]}}, indent=2) + "\n")
+    assert init.install_hard_limits_hook(team) == "created"
+    return team
+
+
+#: Stands in for ``claude`` where ``drive-timer run`` starts a real child:
+#: run puts the hard-limits guard first in claude's command
+#: (``--settings <json>``, :func:`tigerharness.guard_check.guarded_argv`),
+#: which ``sh`` or ``python`` would refuse. It exits 97 unless it got the
+#: guard there, so a test through it fails when the guard goes missing;
+#: then it drops those two words and runs the rest.
+_CLAUDE_SHIM = """#!/bin/sh
+case "$1 $2" in
+  "--settings {"*hard_limits.py*) shift 2; exec "$@" ;;
+esac
+echo "claude shim: the guard was not given first" >&2
+exit 97
+"""
+
+
+def claude_shim(folder: "Path") -> str:
+    """The path of :data:`_CLAUDE_SHIM`, written into *folder*."""
+    path = folder / "claude-shim"
+    path.write_text(_CLAUDE_SHIM)
+    path.chmod(0o755)
+    return str(path)
 
 
 def usage_answer(five_hour: object = 10, weekly: object = 20, *,

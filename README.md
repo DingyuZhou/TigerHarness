@@ -302,7 +302,8 @@ tigerharness drive-timer show
 > ask before each action. A guard refuses risky git commands, such as a
 > force-push or a push to the main branch, and file edits outside your team
 > and project folders. It cannot catch everything. Think of it as a seat
-> belt. Shall I turn it on?
+> belt: Claude works as you, so a web page or file that misleads it could
+> make it do what you can do. Shall I turn it on?
 
 ```bash
 cd ~/teams/tigers
@@ -482,6 +483,7 @@ what is running, and how much of your plan is used.
 | Your phone | [Remote Control](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/remote-control.md) |
 | Teammates and their notebooks | [personas](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/native-personas.md) |
 | Moving from 0.6 | [migrating to 0.7](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/migrating-to-0.7.md) |
+| What it guards, what it leaves to you, reporting a vulnerability | [security](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/security.md) |
 | A team's files, as `init` writes them | [example team](https://github.com/DingyuZhou/TigerHarness/tree/main/examples/tigers) |
 | Helping build it | [contributing](https://github.com/DingyuZhou/TigerHarness/blob/main/CONTRIBUTING.md) |
 

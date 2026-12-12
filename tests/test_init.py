@@ -1831,8 +1831,8 @@ class TestRefreshSkills:
         self, tmp_path: Path, capsys: pytest.CaptureFixture,
     ):
         """A team dir with no .claude/settings.json (only skills) refreshes
-        without crashing: it gets a settings.json holding only the board
-        watch's and the stop check's entries, and a note for the guard's."""
+        without crashing: it gets a settings.json holding the guard's, the
+        board watch's and the stop check's entries."""
         rc = main([
             "--dir", str(tmp_path),
             "--persona", "chief", "--team", "tigers", "--yes",
@@ -1845,10 +1845,12 @@ class TestRefreshSkills:
         assert rc == 0
         out = capsys.readouterr().out
         assert "Added the board watch to .claude/settings.json" in out
-        assert "does not run the hard-limits guard yet" in out
+        assert "Added the hard-limits guard to .claude/settings.json" in out
+        assert "note: .claude" not in out
         assert "Nothing to do" not in out
         assert json.loads(settings.read_text()) == {
-            "hooks": {"SessionStart": [BOARD_WATCH_HOOK_ENTRY],
+            "hooks": {"PreToolUse": [HARD_LIMITS_HOOK_ENTRY],
+                      "SessionStart": [BOARD_WATCH_HOOK_ENTRY],
                       "PostToolUse": [STOP_CHECK_HOOK_ENTRY]}}
 
     def test_explicit_team_flag(
@@ -4382,3 +4384,134 @@ class TestNativePersonaCli:
         assert main(["--dir", str(tmp_path), "--persona", "scout",
                      "--team", "tigers", "--yes"]) == 1
         assert "init --refresh" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# configs/.env is private (a4: init left it as the umask made it, 0644)
+# ---------------------------------------------------------------------------
+
+class TestEnvFileMode:
+    @pytest.fixture(autouse=True)
+    def open_umask(self):
+        """The common umask, under which the old init wrote 0644."""
+        old = os.umask(0o022)
+        yield
+        os.umask(old)
+
+    @staticmethod
+    def _mode(path: Path) -> int:
+        return path.stat().st_mode & 0o777
+
+    def test_a_new_team_gets_it_private(self, tmp_path: Path):
+        team = tmp_path / "tigers"
+        create_team(team, include_slack=True)
+        assert self._mode(team / "configs" / ".env") == 0o600
+
+    def test_slack_added_to_an_existing_team_gets_it_private(self, tmp_path: Path):
+        init(persona="chief", team="tigers", include_slack=False,
+             search_root=tmp_path)
+        team_dir, _, _ = init(persona="scout", team="tigers",
+                              include_slack=True, search_root=tmp_path)
+        assert self._mode(team_dir / "configs" / ".env") == 0o600
+
+    def test_write_if_missing_keeps_its_plain_mode_by_default(self, tmp_path: Path):
+        assert _write_if_missing(tmp_path / "a" / "f", "x")
+        assert self._mode(tmp_path / "a" / "f") == 0o644
+        assert not _write_if_missing(tmp_path / "a" / "f", "y", 0o600)
+        assert (tmp_path / "a" / "f").read_text() == "x"
+
+    def test_a_link_to_nothing_is_never_written_through(self, tmp_path: Path):
+        """N1: it ended init in a traceback. Writing through it would put
+        the token's template wherever the link points."""
+        team = tmp_path / "tigers"
+        (team / "configs").mkdir(parents=True)
+        target = tmp_path / "elsewhere" / "planted.env"
+        (team / "configs" / ".env").symlink_to(target)
+        create_team(team, include_slack=True)
+        assert not target.exists() and not target.parent.exists()
+        assert (team / "configs" / ".env").is_symlink()
+
+    def _refresh(self, tmp_path: Path, capsys) -> str:
+        capsys.readouterr()
+        assert main(["--refresh", "--dir", str(tmp_path), "--team", "tigers"]) == 0
+        return capsys.readouterr().out
+
+    def test_refresh_never_changes_a_file_through_a_linked_folder(
+        self, tmp_path: Path, capsys,
+    ):
+        """N2: a configs/ folder that is a symlink leads outside the team
+        just as a linked configs/.env does."""
+        assert main(["--dir", str(tmp_path), "--team", "tigers", "--persona",
+                     "chief", "--yes", "--no-slack", "--no-remote-control"]) == 0
+        configs = tmp_path / "tigers" / "configs"
+        shared = tmp_path / "shared-configs"
+        configs.rename(shared)
+        configs.symlink_to(shared)
+        (shared / ".env").write_text("SLACK_BOT_TOKEN=xoxb-1\n")
+        (shared / ".env").chmod(0o640)
+        out = self._refresh(tmp_path, capsys)
+        assert ("note: configs/ is a symlink, so configs/.env leads to a file "
+                "that group or others can open (mode 640), so it was left as "
+                "it is") in out
+        assert self._mode(shared / ".env") == 0o640
+
+    def test_refresh_makes_an_open_one_private(self, tmp_path: Path, capsys):
+        assert main(["--dir", str(tmp_path), "--team", "tigers", "--persona",
+                     "chief", "--yes", "--no-slack", "--no-remote-control"]) == 0
+        env = tmp_path / "tigers" / "configs" / ".env"
+        env.write_text("SLACK_BOT_TOKEN=xoxb-1\n")
+        env.chmod(0o644)
+        out = self._refresh(tmp_path, capsys)
+        assert ("Made configs/.env private (mode 600, was 644): it holds the "
+                "Slack token.") in out
+        assert "Nothing to do" not in out
+        assert self._mode(env) == 0o600
+        assert env.read_text() == "SLACK_BOT_TOKEN=xoxb-1\n"
+        out = self._refresh(tmp_path, capsys)
+        assert "Nothing to do" in out and "configs/.env" not in out
+
+    def test_refresh_never_changes_what_a_link_points_to(
+        self, tmp_path: Path, capsys,
+    ):
+        """chmod follows a link, and its file may be outside the team."""
+        assert main(["--dir", str(tmp_path), "--team", "tigers", "--persona",
+                     "chief", "--yes", "--no-slack", "--no-remote-control"]) == 0
+        shared = tmp_path / "shared.env"
+        shared.write_text("SLACK_BOT_TOKEN=xoxb-1\n")
+        shared.chmod(0o640)
+        (tmp_path / "tigers" / "configs" / ".env").symlink_to(shared)
+        out = self._refresh(tmp_path, capsys)
+        assert "Nothing to do" in out
+        assert ("note: configs/.env links to a file that group or others can "
+                "open (mode 640), so it was left as it is") in out
+        assert self._mode(shared) == 0o640
+        shared.chmod(0o600)
+        assert "configs/.env" not in self._refresh(tmp_path, capsys)
+
+    def test_what_cannot_be_made_private_is_said(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ):
+        from tigerharness import init as init_mod
+
+        team = tmp_path / "t"
+        assert init_mod.make_env_private(team).status == "missing"
+        (team / "configs").mkdir(parents=True)
+        env = team / "configs" / ".env"
+        env.write_text("x")
+        env.chmod(0o604)
+
+        def chmod(path, mode):
+            raise PermissionError(1, "not yours")
+        monkeypatch.setattr(init_mod.os, "chmod", chmod)
+        got = init_mod.make_env_private(team)
+        assert (got.status, got.line) == ("left", (
+            "note: group or others can open configs/.env (mode 604), and it "
+            "could not be made private: PermissionError: [Errno 1] not yours"))
+        monkeypatch.undo()
+        env.unlink()
+        (team / "configs").rmdir()
+        (team / "configs").write_text("not a folder")
+        got = init_mod.make_env_private(team)
+        assert got.status == "left"
+        assert got.line.startswith("note: configs/.env cannot be checked "
+                                   "(NotADirectoryError: ")

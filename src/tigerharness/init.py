@@ -45,7 +45,7 @@ import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Iterator
 
 from ._create_once import create_once
 from .vendors import (
@@ -254,6 +254,8 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "cca9e089f6f7609654a4bc63cba75763b8ee49c03021c7edfd84f96ddb834795",
     },
     "tigerharness-basics": {
+        # 2026-12-11 (806a162): before refresh added the guard's entry and `python3 -I`
+        "8dfbfd7c1393646d9dbdc06a46e8acfcf043803eadeac1b35bb06318fb2807d4",
         # 2026-12-10 (fe98366): before the log channel (`notify --log`); every outcome was a DM
         "9a513676a63e1b61f243be4ea9a339a0e453eb5857a8313697c1a17468b6d71d",
         # 2026-12-10 (cb1f460): the usage line's default was 85
@@ -469,7 +471,7 @@ _CURRENT_SKILL_HASHES: dict[str, str] = {
     "drive-journal": "2e06c23b99130637e760273d523db3d16f233a0261a4ebcf6b091e2f6dd6b736",
     "journal-new": "27fe1226178a31fdc391fa10d83b6bfe984da102df80ab81dfff3ff477f4bd27",
     "slack-notify": "daa09766581846796fa58264c5d2f005c2adf4e4f700d2b35e0c2b70338e828e",
-    "tigerharness-basics": "8dfbfd7c1393646d9dbdc06a46e8acfcf043803eadeac1b35bb06318fb2807d4",
+    "tigerharness-basics": "147a095c85e83292fe2cfaae001bf683af80a91db9ac87251d10771aa9ce3306",
 }
 
 
@@ -1233,16 +1235,81 @@ def _command_prefix() -> str:
 # Filesystem helpers
 # ---------------------------------------------------------------------------
 
-def _write_if_missing(path: Path, content: str) -> bool:
+def _write_if_missing(path: Path, content: str, mode: int | None = None) -> bool:
     """Write *content* to *path* iff it doesn't already exist.
 
     Returns True when a file was created, False when one already existed.
+    With *mode*, the file is created with that mode (the umask can only
+    take bits away), so it is never readable by others, not even for a
+    moment; a symlink there, even one to nothing, counts as a file that
+    exists, and is never written through.
     """
     if path.exists():
         return False
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8")
+    if mode is None:
+        path.write_text(content, encoding="utf-8")
+        return True
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    except FileExistsError:  # a symlink to nothing: exists() said no
+        return False
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(content)
     return True
+
+
+#: ``configs/.env`` holds the Slack token: only its owner reads it.
+ENV_FILE_MODE = 0o600
+
+
+@dataclass
+class EnvMode:
+    """What :func:`make_env_private` did: ``status`` is ``"tightened"``,
+    ``"private"`` (nothing to do), ``"missing"`` or ``"left"`` (others
+    can still read it; ``line`` says why)."""
+
+    status: str
+    line: str = ""
+
+
+def make_env_private(team_dir: Path) -> EnvMode:
+    """Take group's and others' access to ``configs/.env`` away: init
+    creates it 0600, but an older init left it as the umask made it
+    (commonly 0644). Nothing reached through a symlink (``configs/.env``
+    or the ``configs`` folder) is changed, since ``chmod`` would change the
+    file it leads to, which may be outside the team; it is named in a note
+    when that file is open to others."""
+    path = team_dir / "configs" / ".env"
+    try:
+        mode = path.stat().st_mode & 0o7777
+    except FileNotFoundError:
+        return EnvMode("missing")
+    except OSError as exc:
+        return EnvMode("left", f"note: configs/.env cannot be checked "
+                               f"({type(exc).__name__}: {exc}); make sure "
+                               f"only you can read it (it holds the Slack "
+                               f"token)")
+    if not mode & 0o077:
+        return EnvMode("private")
+    if path.is_symlink() or path.parent.is_symlink():
+        link = ("configs/.env links" if path.is_symlink() else
+                "configs/ is a symlink, so configs/.env leads")
+        return EnvMode("left", f"note: {link} to a file that "
+                               f"group or others can open (mode {mode:o}), "
+                               f"so it was left as it is: run `chmod 600` "
+                               f"on that file (it holds the Slack token)")
+    try:
+        os.chmod(path, mode & 0o700)
+    except OSError as exc:
+        return EnvMode("left", f"note: group or others can open "
+                               f"configs/.env (mode {mode:o}), and it could "
+                               f"not be made private: "
+                               f"{type(exc).__name__}: {exc}")
+    log.info("made %s private (mode %o, was %o)", path, mode & 0o700, mode)
+    return EnvMode("tightened", f"Made configs/.env private (mode "
+                                f"{mode & 0o700:o}, was {mode:o}): it holds "
+                                f"the Slack token.")
 
 
 def discover_teams(search_root: Path) -> list[Path]:
@@ -1456,14 +1523,21 @@ def _scaffold_claude_dir(team_dir: Path) -> list[Path]:
 #: The team's hard-limits guard (ADR 0014): ``tigerharness.hard_limits``
 #: copied into the team and run by Claude Code before every Bash and
 #: file-edit call. Standard library only, so the system ``python3`` runs it.
+#: ``-I`` (isolated, as for every hook here): the hook's own folder is not
+#: on ``sys.path`` and ``PYTHON*`` variables are ignored, so a ``json.py``
+#: planted next to it cannot run in place of the module it imports.
 #: ``|| true``: a missing or broken guard file must not block every tool
 #: call (``python3 missing.py`` exits 2, and exit 2 blocks).
 HARD_LIMITS_HOOK = Path(".claude") / "hooks" / "hard-limits.py"
+HARD_LIMITS_COMMAND = 'python3 -I "$CLAUDE_PROJECT_DIR/.claude/hooks/hard-limits.py" || true'
+#: The tools the guard must run before; ``drive-timer run`` refuses a drive
+#: when the guard's matcher leaves one out (:mod:`tigerharness.guard_check`).
+GUARDED_TOOLS = ("Bash", "Edit", "Write", "MultiEdit", "NotebookEdit")
 HARD_LIMITS_HOOK_ENTRY: dict = {
-    "matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit",
+    "matcher": "|".join(GUARDED_TOOLS),
     "hooks": [{
         "type": "command",
-        "command": 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/hard-limits.py" || true',
+        "command": HARD_LIMITS_COMMAND,
     }],
 }
 
@@ -1525,10 +1599,11 @@ def _install_hook_copy(source_file: Path, target: Path,
 #: so the watch ends just before it. No ``|| true`` here, unlike the guard:
 #: that would turn the waking exit code 2 into 0.
 BOARD_WATCH_HOOK = Path(".claude") / "hooks" / "board-watch.py"
+BOARD_WATCH_COMMAND = 'python3 -I "$CLAUDE_PROJECT_DIR/.claude/hooks/board-watch.py" --hook'
 BOARD_WATCH_HOOK_ENTRY: dict = {
     "hooks": [{
         "type": "command",
-        "command": 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/board-watch.py" --hook',
+        "command": BOARD_WATCH_COMMAND,
         "asyncRewake": True,
         "timeout": 86400,
     }],
@@ -1567,10 +1642,34 @@ def install_board_watch_hook(team_dir: Path) -> str:
 #: once the Operator asked to stop the task the session works on. ``|| true``
 #: as for the guard: a missing file must not trouble every tool call.
 STOP_CHECK_HOOK = Path(".claude") / "hooks" / "stop-check.py"
+STOP_CHECK_COMMAND = 'python3 -I "$CLAUDE_PROJECT_DIR/.claude/hooks/stop-check.py" || true'
+
+#: Every command an earlier tigerharness wrote into ``.claude/settings.json``
+#: for one of the three hooks, and the command that replaces it.
+#: ``init --refresh`` swaps a command that is exactly one of these for its
+#: replacement (:func:`migrate_hook_commands`); any other command naming a
+#: hook was made by hand and is left alone. ``drive-timer run`` accepts the
+#: guard's old forms too (:mod:`tigerharness.guard_check`), so a team runs
+#: between an upgrade and its refresh. **When a shipped command changes,
+#: add the old one here.**
+OLD_HOOK_COMMANDS: dict[str, str] = {
+    # 2026-12-08 (caf2505): the guard, before `|| true`.
+    'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/hard-limits.py"':
+        HARD_LIMITS_COMMAND,
+    # 2026-12-08 (3afcbd7) to 2026-12-11: before `-I`.
+    'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/hard-limits.py" || true':
+        HARD_LIMITS_COMMAND,
+    # 2026-12-09 (f167b7f) to 2026-12-11: before `-I`.
+    'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/board-watch.py" --hook':
+        BOARD_WATCH_COMMAND,
+    # 2026-12-09 (3ab8719) to 2026-12-11: before `-I`.
+    'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/stop-check.py" || true':
+        STOP_CHECK_COMMAND,
+}
 STOP_CHECK_HOOK_ENTRY: dict = {
     "hooks": [{
         "type": "command",
-        "command": 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/stop-check.py" || true',
+        "command": STOP_CHECK_COMMAND,
         "timeout": 10,
     }],
 }
@@ -1616,16 +1715,29 @@ def _hook_commands(team_dir: Path, event: str, script: str) -> list[str]:
         )
     except (OSError, ValueError):
         return []
+    commands = [str(h.get("command", ""))
+                for _, h in hook_objects(settings, event)]
+    return [c for c in commands if script in c]
 
-    def pick(obj, key: str, kind: type):
+
+def hook_objects(settings: object,
+                 event: str | None = None) -> Iterator[tuple[dict, dict]]:
+    """``(entry, hook)`` for each hook object of a parsed settings file:
+    the *event* ones, or every event's. A part that is not the shape
+    Claude Code reads (``{"hooks": {EVENT: [{"hooks": [{...}]}]}}``) is
+    passed over."""
+    def pick(obj: object, key: str, kind: type) -> Any:
         value = obj.get(key) if isinstance(obj, dict) else None
         return value if isinstance(value, kind) else kind()
 
-    entries = pick(pick(settings, "hooks", dict), event, list)
-    commands = [str(h.get("command", ""))
-                for e in entries for h in pick(e, "hooks", list)
-                if isinstance(h, dict)]
-    return [c for c in commands if script in c]
+    hooks = pick(settings, "hooks", dict)
+    for name, entries in hooks.items():
+        if event is not None and name != event:
+            continue
+        for entry in entries if isinstance(entries, list) else []:
+            for hook in pick(entry, "hooks", list):
+                if isinstance(hook, dict):
+                    yield entry, hook
 
 
 def _board_watch_off(team_dir: Path) -> bool:
@@ -1662,6 +1774,108 @@ def add_stop_check_to_settings(team_dir: Path) -> str:
     (:func:`_merge_hook`)."""
     return _merge_hook(team_dir, "PostToolUse", STOP_CHECK_HOOK_ENTRY,
                        STOP_CHECK_HOOK.name)
+
+
+def add_hard_limits_to_settings(team_dir: Path) -> str:
+    """Run the hard-limits guard in an existing team's sessions
+    (:func:`_merge_hook`). Without it no drive starts
+    (:mod:`tigerharness.guard_check`), and an entry somebody removed looks
+    the same on disk as one never added, so the refresh puts it in."""
+    return _merge_hook(team_dir, "PreToolUse", HARD_LIMITS_HOOK_ENTRY,
+                       HARD_LIMITS_HOOK.name)
+
+
+@dataclass
+class HookMigration:
+    """What :func:`migrate_hook_commands` did: ``status`` is ``"migrated"``,
+    ``"none"`` (nothing to switch), ``"unreadable"`` (left as it is;
+    :func:`_merge_hook`'s note covers that file) or ``"failed"`` (it
+    changed meanwhile, or could not be written). ``migrated`` names the
+    hooks switched; ``hand_made`` the board watch or stop check when a
+    command made by hand runs it (the guard's own note covers the guard)."""
+
+    status: str
+    migrated: list[str] = field(default_factory=list)
+    hand_made: list[str] = field(default_factory=list)
+    why: str = ""
+
+
+def migrate_hook_commands(team_dir: Path) -> HookMigration:
+    """Switch each hook command in ``.claude/settings.json`` that is exactly
+    an old shipped form (:data:`OLD_HOOK_COMMANDS`) to its ``python3 -I``
+    replacement, keeping the rest of the file and every other key of that
+    hook. A command made by hand is never changed."""
+    path = team_dir / ".claude" / "settings.json"
+    if path.is_symlink():
+        return HookMigration("unreadable")
+    try:
+        before = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return HookMigration("none")
+    except (OSError, UnicodeDecodeError):
+        return HookMigration("unreadable")
+    try:
+        data = json.loads(before)
+    except ValueError:
+        return HookMigration("unreadable")
+    shipped = {HARD_LIMITS_COMMAND, BOARD_WATCH_COMMAND, STOP_CHECK_COMMAND}
+    migrated, hand_made = [], []
+    for _, hook in hook_objects(data):
+        command = hook.get("command")
+        if not isinstance(command, str):
+            continue
+        if command in OLD_HOOK_COMMANDS:
+            hook["command"] = OLD_HOOK_COMMANDS[command]
+            migrated.append(_hook_script(command))
+        elif command not in shipped:
+            hand_made.append(_hook_script(command))
+    result = HookMigration(
+        "none", list(dict.fromkeys(migrated)),
+        [s for s in dict.fromkeys(hand_made)
+         if s and s != HARD_LIMITS_HOOK.name])
+    if not result.migrated:
+        return result
+    try:
+        _replace_file(path, json.dumps(data, indent=2, ensure_ascii=False)
+                      + "\n", expected=before)
+    except _ChangedUnderUs:
+        return HookMigration("failed", hand_made=result.hand_made,
+                             why="it changed while being rewritten")
+    except OSError as exc:
+        return HookMigration("failed", hand_made=result.hand_made,
+                             why=f"{type(exc).__name__}: {exc}")
+    log.info("switched the hook commands of %s to python3 -I in %s",
+             ", ".join(result.migrated), path)
+    result.status = "migrated"
+    return result
+
+
+def _hook_script(command: str) -> str:
+    """Which of the three shipped hooks *command* names ("" for none)."""
+    for hook in (HARD_LIMITS_HOOK, BOARD_WATCH_HOOK, STOP_CHECK_HOOK):
+        if hook.name in command:
+            return hook.name
+    return ""
+
+
+def _migration_notes(migration: HookMigration) -> list[str]:
+    """The ``--refresh`` notes :func:`migrate_hook_commands` leaves: a
+    file it could not rewrite, and each hook a hand-made command runs."""
+    notes = []
+    if migration.status == "failed":
+        notes.append(
+            f"note: .claude/settings.json could not be rewritten "
+            f"({migration.why}), so its hooks still run without "
+            f"`python3 -I`, and a file planted next to a hook could run in "
+            f"place of a module it imports. Run --refresh again.")
+    shipped = {BOARD_WATCH_HOOK.name: BOARD_WATCH_COMMAND,
+               STOP_CHECK_HOOK.name: STOP_CHECK_COMMAND}
+    for script in migration.hand_made:
+        notes.append(
+            f"note: .claude/settings.json runs {script} through a command "
+            f"edited by hand, so it was left as it is. The shipped command "
+            f"is: {shipped[script]}")
+    return notes
 
 
 def _merge_hook(team_dir: Path, event: str, entry: dict, script: str) -> str:
@@ -1725,24 +1939,34 @@ def _settings_note(status: str, missing: str, event: str, entry: dict) -> str:
     )
 
 
-def _hard_limits_settings_note(team_dir: Path) -> str:
+def _hard_limits_settings_note(team_dir: Path, status: str) -> str:
     """What the operator still has to change in ``.claude/settings.json``
-    for the guard ("" when nothing). init never rewrites that file."""
-    commands = _hard_limits_commands(team_dir)
-    if not commands:
-        return (
-            "note: .claude/settings.json does not run the hard-limits "
-            "guard yet. Add this to its \"hooks\" -> \"PreToolUse\" list:\n"
-            + json.dumps(HARD_LIMITS_HOOK_ENTRY, indent=2)
-        )
-    if not any(c.rstrip().endswith("|| true") for c in commands):
-        return (
-            "note: .claude/settings.json runs the hard-limits guard without "
-            "\"|| true\", so a missing guard file would block every tool "
-            "call. Change that hook's \"command\" to:\n  "
-            + HARD_LIMITS_HOOK_ENTRY["hooks"][0]["command"]
-        )
-    return ""
+    for the guard ("" when nothing), once
+    :func:`add_hard_limits_to_settings` answered *status*: the entry to add
+    by hand when the file could not be merged, or the shipped entry when
+    the one there was edited by hand (a refresh never rewrites that; drives
+    refuse to start until it is the shipped one)."""
+    from .guard_check import entry_problem
+
+    if status == "unreadable":
+        return _settings_note(status, "run the hard-limits guard, and no "
+                              "drive starts", "PreToolUse",
+                              HARD_LIMITS_HOOK_ENTRY)
+    problem = entry_problem(team_dir)
+    if problem is None or problem.key != "entry-changed":
+        return ""
+    return (
+        f"note: .claude/settings.json runs the hard-limits guard through an "
+        f"entry edited by hand ({problem.detail}), which a refresh does not "
+        f"replace, and no drive starts until it is the shipped entry. "
+        f"Replace it with:\n" + json.dumps(HARD_LIMITS_HOOK_ENTRY, indent=2)
+    )
+
+
+def _and_names(names: list[str]) -> str:
+    """``a``, ``a and b``, ``a, b and c``."""
+    return (", ".join(names[:-1]) + " and " + names[-1] if len(names) > 1
+            else names[0])
 
 
 def _print_hook_note(status: str, what: str, path: str) -> None:
@@ -2095,7 +2319,7 @@ def create_team(
 
     if include_slack:
         env = team_dir / "configs" / ".env"
-        if _write_if_missing(env, _ENV_TEMPLATE):
+        if _write_if_missing(env, _ENV_TEMPLATE, ENV_FILE_MODE):
             created.append(env)
 
     skills = team_dir / "skills" / "README.md"
@@ -2960,7 +3184,7 @@ def init(
                 file=sys.stderr,
             )
     elif include_slack:
-        if _write_if_missing(env_path, _ENV_TEMPLATE):
+        if _write_if_missing(env_path, _ENV_TEMPLATE, ENV_FILE_MODE):
             created.append(env_path)
 
     for p in add_persona(
@@ -3540,8 +3764,11 @@ def main(argv: list[str] | None = None) -> int:
         agent_files = write_missing_agent_files(team_dir)
         auto_memory = sync_auto_memory_directory(team_dir)
         link = ensure_agents_skills_link(team_dir)
+        # The old commands first, so the merges below see the new ones.
+        migration = migrate_hook_commands(team_dir)
         guard = install_hard_limits_hook(team_dir)
         guard_path = _format_path(team_dir / HARD_LIMITS_HOOK, search_root)
+        guard_settings = add_hard_limits_to_settings(team_dir)
         watch = install_board_watch_hook(team_dir)
         watch_path = _format_path(team_dir / BOARD_WATCH_HOOK, search_root)
         watch_settings = add_board_watch_to_settings(team_dir)
@@ -3549,13 +3776,15 @@ def main(argv: list[str] | None = None) -> int:
         check_path = _format_path(team_dir / STOP_CHECK_HOOK, search_root)
         check_settings = add_stop_check_to_settings(team_dir)
         settings_note = "\n".join(note for note in (
-            _hard_limits_settings_note(team_dir),
+            _hard_limits_settings_note(team_dir, guard_settings),
+            *_migration_notes(migration),
             _settings_note(watch_settings, "start the board watch",
                            "SessionStart", BOARD_WATCH_HOOK_ENTRY),
             _settings_note(check_settings, "hear when the Operator asks to "
                            "stop their task", "PostToolUse",
                            STOP_CHECK_HOOK_ENTRY),
         ) if note)
+        env_mode = make_env_private(team_dir)
         timer = _refresh_drive_timer(team_dir)
         timer_quiet = timer is None or (timer.ok and not timer.changed
                                         and not timer.messages)
@@ -3575,7 +3804,9 @@ def main(argv: list[str] | None = None) -> int:
                 and watch in ("current", "hand-edited")
                 and check in ("current", "hand-edited")
                 and watch_settings != "added"
-                and check_settings != "added" and timer_quiet):
+                and check_settings != "added" and timer_quiet
+                and guard_settings != "added" and not migration.migrated
+                and env_mode.status != "tightened"):
             where = _format_path(team_dir, search_root)
             if settings_note:
                 # Files are current, but the operator still has a step.
@@ -3599,6 +3830,8 @@ def main(argv: list[str] | None = None) -> int:
             _print_hook_note(watch, "board watch", watch_path)
             _print_hook_note(check, "stop check", check_path)
             _print_guard_notes(guard, guard_path, settings_note)
+            if env_mode.line:
+                print(env_mode.line)
             return refresh_rc
         _print_hook_changes(watch, "board watch", watch_path)
         if watch_settings == "added":
@@ -3615,6 +3848,16 @@ def main(argv: list[str] | None = None) -> int:
         elif guard == "updated":
             print(f"Refreshed the unmodified hard-limits guard to the "
                   f"current shipped version: {guard_path}")
+        if guard_settings == "added":
+            print("Added the hard-limits guard to .claude/settings.json "
+                  "(PreToolUse): sessions and drives started here from now "
+                  "on run it before every Bash and file-edit call.")
+        if migration.migrated:
+            print(f"Switched the {_and_names(migration.migrated)} command"
+                  f"{'s' if len(migration.migrated) > 1 else ''} in "
+                  f".claude/settings.json to `python3 -I`: a file planted "
+                  f"next to a hook can no longer run in place of a module "
+                  f"it imports.")
         if sync.created:
             print(f"Installed {len(sync.created)} new skill(s):")
             for p in sync.created:
@@ -3682,6 +3925,8 @@ def main(argv: list[str] | None = None) -> int:
         _print_contract_notes(team_dir, search_root, operating, agents)
         _print_persona_notes(agent_files, auto_memory)
         _print_guard_notes(guard, guard_path, settings_note)
+        if env_mode.line:
+            print(env_mode.line)
         return refresh_rc
 
     search_root = Path(args.dir).resolve()
