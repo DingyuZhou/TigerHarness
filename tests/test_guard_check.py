@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import guard_team
+from tigerharness import billing
 from tigerharness import guard_check as gc
 from tigerharness import init as init_mod
 from tigerharness.init import HARD_LIMITS_HOOK, HARD_LIMITS_HOOK_ENTRY
@@ -168,13 +169,25 @@ def test_the_command_swapped(team: Path) -> None:
     ("NoSuchTool", "Bash, Edit, Write, MultiEdit, NotebookEdit"),
     ("Bash", "Edit, Write, MultiEdit, NotebookEdit"),
     ("Bash|Edit|Write|MultiEdit", "NotebookEdit"),
-    ("Ba.*", "Bash, Edit, Write, MultiEdit, NotebookEdit"),
+    ("Ba.*", "Edit, Write, MultiEdit, NotebookEdit"),
+    ("^(Bash|Edit|Write|MultiEdit)$", "NotebookEdit"),
+    ("Bash|.*Edit", "Write"),
     (["Bash"], "Bash, Edit, Write, MultiEdit, NotebookEdit"),
+    # Outside the syntax Python and JavaScript read alike: not judged.
+    ("(?i)bash|edit|write|multiedit|notebookedit",
+     "Bash, Edit, Write, MultiEdit, NotebookEdit"),
+    ("(?P<t>.*)", "Bash, Edit, Write, MultiEdit, NotebookEdit"),
+    (".*+", "Bash, Edit, Write, MultiEdit, NotebookEdit"),
+    ("[A-Z].*", "Bash, Edit, Write, MultiEdit, NotebookEdit"),
+    (r"\w+", "Bash, Edit, Write, MultiEdit, NotebookEdit"),
+    # Not a pattern at all, to either: the hook never runs.
+    ("^(Bash|.*", "Bash, Edit, Write, MultiEdit, NotebookEdit"),
+    ("Bash|*", "Bash, Edit, Write, MultiEdit, NotebookEdit"),
 ])
 def test_a_matcher_that_leaves_a_tool_out(team: Path, matcher: object,
                                           left_out: str) -> None:
-    """A pattern counts for nothing: Claude Code reads it as a regular
-    expression, which this check does not judge."""
+    """A pattern is judged as Claude Code tests it (found anywhere in the
+    tool's name), and only in the syntax Python reads the same way."""
     _write(team, {**HARD_LIMITS_HOOK_ENTRY, "matcher": matcher})
     [problem] = gc.check(team)
     assert problem.detail == f"its matcher leaves out {left_out}"
@@ -182,6 +195,11 @@ def test_a_matcher_that_leaves_a_tool_out(team: Path, matcher: object,
 
 @pytest.mark.parametrize("matcher", [
     None, "", "*", "NotebookEdit , MultiEdit,Write|Edit|Bash|Read",
+    # Codex's case (drive 2): a valid pattern that covers them all.
+    "^(Bash|Edit|Write|MultiEdit|NotebookEdit)$",
+    # As a pattern, Edit is found in MultiEdit and NotebookEdit (as a
+    # plain list, Bash|Write|Edit leaves them out).
+    "^(?:Bash|Write|.*Edit)$", ".*", "B.sh|Edit|Write",
 ])
 def test_a_matcher_that_covers_them_all(team: Path, matcher: object) -> None:
     entry = dict(HARD_LIMITS_HOOK_ENTRY)
@@ -262,21 +280,27 @@ def test_a_module_planted_beside_an_old_command(team: Path) -> None:
                   "hooks": [{"type": "command", "command": OLD_COMMAND}]})
     hooks = team / HARD_LIMITS_HOOK.parent
     (hooks / "__pycache__").mkdir()
-    for name in ("board-watch.py", "stop-check.py"):
+    (hooks / "lib").mkdir()
+    # The shipped neighbours, and names no import of the guard asks for
+    # (Codex, drive 2: a format.sh or README.md stopped every drive).
+    for name in ("board-watch.py", "stop-check.py", "format.sh", "README.md",
+                 "my_hook.py", "test.sh", "json", "json.md"):
         (hooks / name).write_text("")
-    assert gc.check(team) == []  # the shipped neighbours are fine
-    for name in ("json.py", "re.py", "shlex.py", "zz.so"):
+    assert gc.check(team) == []
+    for name in ("json.py", "re.pyc", "shlex.cpython-313-aarch64-linux-gnu.so",
+                 "_colorize.py"):  # 3.13's, missing from 3.12's list
         (hooks / name).write_text("")
+    (hooks / "tempfile").mkdir()  # a package
     [problem] = gc.check(team)
     # Counted, not named: a session chose the names, and this reaches the
     # Operator's DM (N5).
     assert problem == gc.Problem(
         "hooks-folder", "the settings run it without `python3 -I` while "
-        ".claude/hooks/ also holds 4 other file(s), which could run in "
-        "place of a module it imports",
+        ".claude/hooks/ also holds 5 file(s) named for a standard-library "
+        "module, which could run in place of one it imports",
         f"{gc.REFRESH} (it switches the command to `python3 -I`)")
-    (hooks / "re.py").unlink()
-    assert "also holds 3 other file(s), which" in gc.check(team)[0].what
+    (hooks / "re.pyc").unlink()
+    assert "also holds 4 file(s) named" in gc.check(team)[0].what
     # With -I the folder is not on sys.path, and the plant does not matter.
     _write(team, HARD_LIMITS_HOOK_ENTRY)
     assert gc.check(team) == []
@@ -286,9 +310,9 @@ def test_a_hooks_folder_that_cannot_be_listed(team: Path, monkeypatch) -> None:
     _write(team, {**HARD_LIMITS_HOOK_ENTRY,
                   "hooks": [{"type": "command", "command": FIRST_COMMAND}]})
 
-    def listdir(path):
+    def scandir(path):
         raise PermissionError(13, "denied")
-    monkeypatch.setattr(gc.os, "listdir", listdir)
+    monkeypatch.setattr(gc.os, "scandir", scandir)
     [problem] = gc.check(team)
     assert problem.key == "hooks-folder"
     assert problem.what.endswith("cannot be listed (PermissionError), and the "
@@ -435,6 +459,63 @@ def test_a_settings_json_above_the_team_is_not_read(tmp_path: Path) -> None:
     assert gc.check(team) == []
     above.write_text("{broken")
     assert gc.check(team) == []
+
+
+# ------------------------------------------------------ managed settings
+
+
+@pytest.mark.parametrize("name, what", [
+    ("allowManagedHooksOnly", "so only the administrator's own hooks run: "
+                              "neither the team's guard nor the drive's"),
+    ("disableAllHooks", "which turns every hook off, the drive's guard too"),
+])
+def test_managed_settings_that_keep_every_guard_off(
+    team: Path, name: str, what: str,
+) -> None:
+    """Codex, drive 2: an administrator's policy drops the guard the drive
+    carries as well, and the check never read it. The managed folder is
+    the suite's per-test one (``sandbox_auth_status``)."""
+    path = billing._managed_dir() / "managed-settings.json"
+    path.write_text(json.dumps({name: True, "other": 1}))
+    assert gc.check(team) == [gc.Problem(
+        "managed-hooks", f"`{name}` is on in the managed settings {path}, "
+        f"{what}", f"only whoever manages {path} can take `{name}` out of it")]
+    path.write_text(json.dumps({name: False}))
+    assert gc.check(team) == []
+
+
+def test_a_managed_drop_in_counts(team: Path) -> None:
+    drop = billing._managed_dir() / "managed-settings.d"
+    drop.mkdir()
+    (drop / "10-notes.txt").write_text('{"allowManagedHooksOnly": true}')
+    (drop / "20-models.json").write_text('{"availableModels": []}')
+    assert gc.check(team) == []  # not a drop-in, and a drop-in about else
+    (drop / "30-hooks.json").write_text('{"allowManagedHooksOnly": 1}')
+    [problem] = gc.check(team)
+    assert problem.key == "managed-hooks"
+    assert str(drop / "30-hooks.json") in problem.what
+
+
+def test_managed_settings_that_cannot_be_read(team: Path, monkeypatch) -> None:
+    """What they say is not known, so the drive does not start (the billing
+    guard refuses then too)."""
+    managed = billing._managed_dir()
+    (managed / "managed-settings.json").write_text("{broken")
+    assert _keys(team) == ["settings-unreadable"]
+    (managed / "managed-settings.json").unlink()
+    (managed / "managed-settings.d").mkdir()
+    real = billing.os.listdir
+
+    def listdir(path):
+        if Path(path).name == "managed-settings.d":
+            raise PermissionError(13, "denied")
+        return real(path)
+    monkeypatch.setattr(billing.os, "listdir", listdir)
+    [problem] = gc.check(team)
+    assert problem == gc.Problem(
+        "settings-unreadable", f"{managed / 'managed-settings.d'} (unreadable: "
+        f"PermissionError), so what it says about hooks is not known",
+        f"fix {managed / 'managed-settings.d'}")
 
 
 # ------------------------------------------------- reading the files

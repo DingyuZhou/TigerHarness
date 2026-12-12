@@ -56,13 +56,15 @@ In force means all of:
   exactly ``{"type": "command", "command": <a shipped command>}``. Any
   other key can keep it from blocking (``async``, ``if``, ``timeout``,
   ``shell``, ``onFailure``), so an entry with one is not the shipped one.
-  A matcher counts when it is missing, ``""``, ``"*"``, or a list of plain
-  names split by ``|`` or ``,``; Claude Code reads anything else as a
-  regular expression, which this check does not judge;
+  A matcher counts when it is missing, ``""``, ``"*"``, a list of plain
+  names split by ``|`` or ``,``, or a regular expression (Claude Code's
+  reading of anything else) that finds every one of those tools, judged
+  only in the syntax Python and JavaScript share (:data:`_SHARED_PATTERN`);
 - while a command naming the guard is an old shipped form, without
   ``python3 -I`` (:data:`~tigerharness.init.OLD_HOOK_COMMANDS`),
-  ``.claude/hooks/`` holds nothing but the three shipped hooks and
-  ``__pycache__``: that folder comes first on such a hook's ``sys.path``;
+  ``.claude/hooks/`` holds nothing Python could import in place of a
+  standard-library module (:func:`_could_shadow`): that folder comes first
+  on such a hook's ``sys.path``;
 - ``disableAllHooks`` is not on. Claude Code reads the value left after
   precedence, in the order measured on 2.1.341 (attack-A round 1, R9 to
   R11): ``.claude/settings.local.json`` in the team and in each folder
@@ -70,7 +72,10 @@ In force means all of:
   (a ``settings.json`` above the team is never read), then the user's
   settings. The first of those three tiers that sets the key decides;
   which of two local files wins was not measured, so a value other than
-  ``false`` in any of them counts as on. Any value but ``false`` counts.
+  ``false`` in any of them counts as on. Any value but ``false`` counts;
+- no managed settings file (an administrator's: ``/etc/claude-code``)
+  sets ``allowManagedHooksOnly`` or ``disableAllHooks``, either of which
+  keeps the drive's guard from running too (:func:`_managed_problem`).
 
 A settings file that exists but cannot be read is a problem too: what it
 says is not known. So is one that is not a regular file (a FIFO would
@@ -78,9 +83,10 @@ block the read), and one with ``NaN`` or ``Infinity``, which Python reads
 and Claude Code throws away. So is a check that fails: it proves
 nothing.
 
-Not looked at: managed settings (only root writes them), the ``env`` a
-session gives its hooks, and sessions that are not drives. Codex runs no
-hooks at all.
+Not looked at: managed settings that are not files here (a
+device-management profile, an organization's admin console), the ``env``
+a session gives its hooks, and sessions that are not drives. Codex runs
+no hooks at all.
 """
 
 from __future__ import annotations
@@ -117,11 +123,27 @@ REFRESH = "run `tigerharness init --refresh` in the team folder"
 #: The keys of the shipped entry, and of its hook.
 _ENTRY_KEYS = frozenset({"matcher", "hooks"})
 _HOOK_KEYS = frozenset({"type", "command"})
-#: A matcher Claude Code reads as exact names, not as a pattern.
+#: A matcher Claude Code reads as exact names, not as a pattern: measured
+#: on 2.1.341 (drive 3), ``Bash, Edit``, ``Bash,Edit`` and ``Bash | Edit``
+#: each ran a hook on a Bash call, and ``Bas`` did not.
 _PLAIN_MATCHER = re.compile(r"[A-Za-z0-9_\- ,|]*")
+#: Any other matcher is a JavaScript regular expression, tested anywhere in
+#: the tool's name (``^(Bash|Edit)$`` and ``B.sh`` ran a hook on Bash,
+#: ``(?i)bash`` did not: measured with the plain cases). This check judges
+#: one only in the part of the syntax that Python's ``re`` reads the same
+#: way: names, groups, alternation, ``^``, ``$``, ``.`` and the three
+#: quantifiers, lazy or not, and ``(?:`` groups. No other ``(?`` (inline
+#: flags and named groups are Python's) and no ``+`` after a quantifier
+#: (Python's possessive form, a syntax error in JavaScript). Any other
+#: pattern leaves every tool out: a false alarm, never a false pass.
+_SHARED_PATTERN = re.compile(r"[A-Za-z0-9_\- ,|()^$.*+?:]*")
+_NOT_SHARED = re.compile(r"\(\?(?!:)|[*+?]\+")
 #: What may sit beside the guard while an old command runs it.
 _SHIPPED_HOOK_FILES = frozenset({HARD_LIMITS_HOOK.name, BOARD_WATCH_HOOK.name,
                                  STOP_CHECK_HOOK.name, "__pycache__"})
+#: The endings of a file Python can import as a module: source, bytecode
+#: and extension modules (``json.cpython-313-aarch64-linux-gnu.so``).
+_IMPORT_ENDINGS = (".py", ".pyc", ".pyw", ".so", ".pyd")
 #: ``claude`` flags that turn hooks off (``claude --help``, 2.1.341). For
 #: safe mode that was measured to include the guard given with
 #: ``--settings`` (attack-A round 2, case s0); for ``--bare`` it is the
@@ -226,7 +248,7 @@ def problems(team_dir: Path) -> list[Problem]:
         found.append(_unreadable(why, team_dir / ".claude" / "settings.json"))
     else:
         found += [_entry_problem(settings), _folder_problem(team_dir, settings)]
-    found.append(_hooks_off(team_dir))
+    found += [_hooks_off(team_dir), _managed_problem()]
     unique = {p.what: p for p in found if p is not None}
     return list(unique.values())
 
@@ -392,10 +414,18 @@ def _left_out(matcher: object) -> list[str]:
     """The guarded tools *matcher* leaves out (none: it covers them all)."""
     if matcher is None or matcher in ("", "*"):
         return []
-    if not isinstance(matcher, str) or not _PLAIN_MATCHER.fullmatch(matcher):
+    if not isinstance(matcher, str):
         return list(GUARDED_TOOLS)
-    names = {name.strip() for name in re.split(r"[|,]", matcher)}
-    return [tool for tool in GUARDED_TOOLS if tool not in names]
+    if _PLAIN_MATCHER.fullmatch(matcher):
+        names = {name.strip() for name in re.split(r"[|,]", matcher)}
+        return [tool for tool in GUARDED_TOOLS if tool not in names]
+    if not _SHARED_PATTERN.fullmatch(matcher) or _NOT_SHARED.search(matcher):
+        return list(GUARDED_TOOLS)
+    try:
+        pattern = re.compile(matcher)
+    except re.error:  # JavaScript refuses it too, and the hook never runs
+        return list(GUARDED_TOOLS)
+    return [tool for tool in GUARDED_TOOLS if not pattern.search(tool)]
 
 
 def _entry_problem(settings: object) -> Problem | None:
@@ -445,20 +475,47 @@ def _folder_problem(team_dir: Path, settings: object) -> Problem | None:
         return None
     folder = team_dir / HARD_LIMITS_HOOK.parent
     try:
-        others = sorted(set(os.listdir(folder)) - _SHIPPED_HOOK_FILES)
+        with os.scandir(folder) as entries:
+            planted = [entry.name for entry in entries if _could_shadow(entry)]
     except OSError as exc:
         return Problem("hooks-folder", f"{folder} cannot be listed "
                        f"({type(exc).__name__}), and the settings run the "
                        f"guard without `python3 -I`", REFRESH)
-    if not others:
+    if not planted:
         return None
     # Counted, not named: a session chose those names, and this sentence
     # reaches the Operator's DM.
     return Problem("hooks-folder", f"the settings run it without "
                    f"`python3 -I` while {HARD_LIMITS_HOOK.parent}/ also "
-                   f"holds {len(others)} other file(s), which could run in "
-                   f"place of a module it imports", f"{REFRESH} (it switches "
-                   f"the command to `python3 -I`)")
+                   f"holds {len(planted)} file(s) named for a standard-library "
+                   f"module, which could run in place of one it imports",
+                   f"{REFRESH} (it switches the command to `python3 -I`)")
+
+
+def _could_shadow(entry: os.DirEntry) -> bool:
+    """Whether *entry*, in the folder an old command puts first on the
+    guard's ``sys.path``, could be imported in place of a module the guard
+    imports. The guard imports the standard library only, so that is a
+    file or folder named for one of its modules, or for any name starting
+    with ``_``: the hook's ``python3`` may be newer than this interpreter,
+    and its private modules come and go (3.13's ``traceback`` imports
+    ``_colorize``, which 3.12's list lacks; a planted ``_colorize.py`` ran
+    ahead of the guard, measured in drive 3). Anything else (a
+    ``format.sh``, a ``README.md``, a hook of the Operator's own) cannot:
+    a name no import asks for is never loaded, and ``sitecustomize`` is
+    imported before the folder is put on the path (measured, drive 3). Not
+    caught: a public module only a newer Python has."""
+    if entry.name in _SHIPPED_HOOK_FILES:
+        return False
+    if entry.is_dir():  # a package; follows a symlink, as import does
+        return _standard_name(entry.name)
+    stem, dot, _ = entry.name.partition(".")
+    return (bool(dot) and _standard_name(stem)
+            and entry.name.endswith(_IMPORT_ENDINGS))
+
+
+def _standard_name(name: str) -> bool:
+    return name.startswith("_") or name in sys.stdlib_module_names
 
 
 def _hooks_off(team_dir: Path) -> Problem | None:
@@ -481,6 +538,39 @@ def _hooks_off(team_dir: Path) -> Problem | None:
                 decided = True
         if decided:
             return None
+    return None
+
+
+#: What a key of an administrator's managed settings does to every hook.
+_MANAGED_HOOK_KEYS = {
+    "allowManagedHooksOnly": "so only the administrator's own hooks run: "
+                             "neither the team's guard nor the drive's",
+    "disableAllHooks": "which turns every hook off, the drive's guard too",
+}
+
+
+def _managed_problem() -> Problem | None:
+    """What an administrator's managed settings do to the guard: with
+    ``allowManagedHooksOnly`` only their own hooks run (Claude Code's
+    settings reference; not measured here, since only root writes those
+    files), and ``disableAllHooks`` there outranks the drive's command
+    line. Read from the files :func:`billing.managed_files` lists, which
+    the billing guard reads too; a device-management profile, or settings
+    an organization pushes from its admin console, is not a file here and
+    is not read."""
+    files, unlisted = billing.managed_files()
+    if unlisted:
+        return _unreadable(unlisted[0], files[0].parent / "managed-settings.d")
+    for path in files:
+        data, why = _read_json(path)
+        if why:
+            return _unreadable(why, path)
+        for name, what in _MANAGED_HOOK_KEYS.items():
+            if isinstance(data, dict) and data.get(name, False) is not False:
+                return Problem("managed-hooks", f"`{name}` is on in the "
+                               f"managed settings {path}, {what}",
+                               f"only whoever manages {path} can take "
+                               f"`{name}` out of it")
     return None
 
 

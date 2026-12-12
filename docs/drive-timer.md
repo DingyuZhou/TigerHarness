@@ -757,7 +757,9 @@ type), when a `settings.local.json` in the team or in the git root above
 it sets `disableAllHooks: true`, and under `--setting-sources user`.
 Without its `"disableAllHooks": false`, a local `true` turned it off too.
 So a broken settings file, or one that turns hooks off, no longer leaves a
-drive unguarded.
+drive unguarded. An administrator's managed settings outrank the command
+line: with `allowManagedHooksOnly` or `disableAllHooks` there, no guard
+runs, and the check below stops the drives.
 
 The same `<json>` has an `env` that sets to `""` what can run code before
 a hook or set how the loader starts it: `CLAUDE_CODE_SHELL_PREFIX`; what
@@ -806,9 +808,10 @@ nothing while any of these holds:
 | What it finds | To put it back |
 |---|---|
 | `.claude/hooks/hard-limits.py` missing, a symlink, not a regular file, unreadable, or not a shipped copy (its sha256 is neither the installed package's nor one an earlier release shipped) | see what changed, delete it, run `tigerharness init --refresh` |
-| `.claude/settings.json` has no `PreToolUse` entry that runs it: the matcher must cover Bash, Edit, Write, MultiEdit and NotebookEdit (missing, `""`, `*` or a `\|`/`,` list of names; a pattern counts for nothing), and one hook must be exactly `{"type": "command", "command": <a shipped command>}`. A key such as `async`, `if`, `timeout`, `shell` or `onFailure` can keep it from blocking, so a hook with one does not count | `init --refresh` adds a missing entry, and prints the shipped one when the entry there was edited by hand |
-| the command is an older shipped form, without `python3 -I`, and `.claude/hooks/` holds files besides the three shipped hooks: that folder comes first on such a hook's `sys.path`, so a planted `json.py` would run in place of the module | `init --refresh` switches the command to `python3 -I` |
+| `.claude/settings.json` has no `PreToolUse` entry that runs it: the matcher must cover Bash, Edit, Write, MultiEdit and NotebookEdit (missing, `""`, `*`, a `\|`/`,` list of names, or a regular expression that finds each name, judged only in the syntax Python and JavaScript read alike: names, groups, `\|`, `^`, `$`, `.`, `*`, `+`, `?`; any other pattern counts for nothing), and one hook must be exactly `{"type": "command", "command": <a shipped command>}`. A key such as `async`, `if`, `timeout`, `shell` or `onFailure` can keep it from blocking, so a hook with one does not count | `init --refresh` adds a missing entry, and prints the shipped one when the entry there was edited by hand |
+| the command is an older shipped form, without `python3 -I`, and `.claude/hooks/` holds a file or folder named for a standard-library module, or for any name starting with `_` (`json.py`, `re.pyc`, `_colorize.py`, a `tempfile/` package): that folder comes first on such a hook's `sys.path`, so it would run in place of the module. Other files, such as a `format.sh` or a hook of your own, do not count | `init --refresh` switches the command to `python3 -I` |
 | `disableAllHooks` is on, read as Claude Code 2.1.341 was measured to read it: first `.claude/settings.local.json` in the team and in each folder above it up to the git root (any of them set to anything but `false` counts), then the team's `.claude/settings.json` (one above the team is not read), then your user settings; the first of those that sets the key decides | take the key out of that file |
+| managed settings (an administrator's: `/etc/claude-code/managed-settings.json` and `managed-settings.d/*.json`) set `allowManagedHooksOnly`, so only their own hooks run, or `disableAllHooks`: either keeps the drive's guard from running too | only whoever manages those files (root) can take the key out |
 | one of those settings files cannot be read, is not a regular file (a FIFO is refused, not waited on), is not JSON (`NaN` and `Infinity` included), or the check itself fails | fix the file; the log says why |
 
 The drive exits 77, and its report DMs the Operator what is wrong and how
@@ -828,8 +831,9 @@ can keep the Operator's note from being sent (a blanked token in
 `configs/.env` is enough): the note is there for mistakes, not for a
 determined session. An interactive session still runs the team's copy with
 the first `python3` on its `PATH`, which a file in `~/.local/bin` can
-replace. Managed settings and Codex (which runs no hooks) are not looked
-at, and the report's second look reads the drive's unit file, not a
+replace. Managed settings that are not files here (a device-management
+profile, an organization's admin console) and Codex (which runs no hooks)
+are not looked at, and the report's second look reads the drive's unit file, not a
 systemd drop-in (`run` itself sees the command as started).
 
 ## Billing guard
