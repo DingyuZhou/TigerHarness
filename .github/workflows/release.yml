@@ -1,9 +1,32 @@
 # Publishes to PyPI when a version tag is pushed (e.g. `git push origin v0.7.0`).
 # Push that one tag, never `git push --tags`: old `v*` tags that only your
-# computer has can start releases of their own.
+# computer has can start releases of their own. (The team's hard-limits
+# guard refuses `--tags` and `--follow-tags`.)
+#
+# What stands between a pushed tag and PyPI. GitHub runs this file as the
+# tagged commit has it: a tag on an older commit, or on one where this
+# file was edited, runs that copy instead.
+# - The job runs in the `pypi` environment. Once the Operator is its
+#   required reviewer (CONTRIBUTING.md, "The approval gate"), every run
+#   waits for their approval in GitHub before any step runs. Until then
+#   GitHub creates the environment on the first run, with no rules, and
+#   the job publishes as it always did.
+# - A step refuses to publish a tag whose commit is not on `main`. It
+#   catches honest mistakes, on commits that carry it.
+# - The lock for every commit is on PyPI: the publisher bound to the
+#   `pypi` environment (the approval gate, step 2), so PyPI refuses a run
+#   outside it. Until then, a tag on any commit older than this check
+#   publishes with no check at all.
+# - Every action is pinned to a full commit SHA, its version in the
+#   comment: a tag or branch can be moved upstream, a commit cannot. To
+#   move a pin, take the commit from `git ls-remote
+#   https://github.com/<owner>/<repo>` (for an annotated tag, its `^{}`
+#   line) and check every `with:` key against that commit's action.yml.
+#
 # Uses OIDC Trusted Publishing — no API token stored as a secret. The publisher
 # must be registered once on https://pypi.org/manage/project/tigerharness/settings/publishing/
-# with: owner=DingyuZhou, repo=TigerHarness, workflow=release.yml.
+# with: owner=DingyuZhou, repo=TigerHarness, workflow=release.yml,
+# environment=pypi.
 name: Release to PyPI
 
 on:
@@ -11,20 +34,44 @@ on:
     tags:
       - "v*"
 
+permissions:
+  contents: read
+
 jobs:
   publish:
     name: Build and publish
     runs-on: ubuntu-latest
+    environment: pypi
+    # A job's permissions replace the workflow's: this job gets only the
+    # OIDC token PyPI needs (checking out this public repo needs no more).
     permissions:
       id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0  # every branch, so the next step can see main
+          persist-credentials: false
+
+      - name: Refuse a tag that is not on main
+        run: |
+          tagged=$(git rev-parse HEAD)
+          if ! git rev-parse --verify --quiet refs/remotes/origin/main >/dev/null; then
+            echo "::error::Not published: origin/main was not fetched, so tag $GITHUB_REF_NAME could not be checked."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$tagged" refs/remotes/origin/main; then
+            echo "::error::Not published: tag $GITHUB_REF_NAME points at $tagged, which is not on main. Tag a commit on main."
+            exit 1
+          fi
+          echo "Tag $GITHUB_REF_NAME ($tagged) is on main."
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v3
+        uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          enable-cache: false  # a release builds from nothing cached
 
       - name: Build sdist and wheel
         run: uv build
 
       - name: Publish to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

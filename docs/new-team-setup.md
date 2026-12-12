@@ -124,21 +124,24 @@ when the vendor's CLI is not on `PATH`.
   new clone.
 - **The hard-limits guard** runs before every Bash and file-edit call in
   the team folder: your sessions, phone sessions and timer drives. It
-  denies force-pushes, pushes to `main` or `master`, blanket `git add`,
+  denies force-pushes, pushes to `main` or `master`, tags pushed in bulk
+  (`--tags`, `--follow-tags`, two tags at once: push one tag by name),
+  remote deletes (`--delete`, `--prune`, `:branch`), blanket `git add`,
   `git commit -a`, `--amend`, `--no-verify` and `sudo`, and asks before a
   file edit outside the write zones (the team folder, each path in
   `configs/repos.yaml`, Claude Code's memory under `~/.claude/`, temp
   folders). With nobody there to answer, as in a timer drive, asking means
   no. It runs on the system `python3` and lets a call through when it
-  cannot run, so a broken guard never locks a session. Each hook runs as
-  `python3 -I`, so a `.py` file put next to it cannot run in place of a
-  module it imports. A timer drive does not start while the guard is not
-  in force (its file changed or missing, its `settings.json` entry removed
-  or changed, `disableAllHooks` on): the Operator gets a note saying what
-  is wrong and how to put it back. A timer drive also gets the guard on its
-  own command line, from the installed package, so a broken settings file
-  cannot switch it off for a drive
-  ([drive-timer.md](drive-timer.md#the-guard-check)).
+  cannot run, so a broken guard never locks a session. It is a seat belt
+  against mistakes, not a wall: a git alias, a script or another
+  language gets past it. Each hook runs as `python3 -I`, so a `.py` file
+  put next to it cannot run in place of a module it imports. A timer drive
+  does not start while the guard is not in force (its file changed or
+  missing, its `settings.json` entry removed or changed, `disableAllHooks`
+  on): the Operator gets a note saying what is wrong and how to put it
+  back. A timer drive also gets the guard on its own command line, from
+  the installed package, so a broken settings file cannot switch it off
+  for a drive ([drive-timer.md](drive-timer.md#the-guard-check)).
 - **The board watch** starts with every session you open in the team
   folder, in the terminal, VS Code or on the phone. When a task on the
   board finishes (done, blocked or needing your answer), the session

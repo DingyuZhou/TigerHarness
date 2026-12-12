@@ -15,17 +15,19 @@
 # `with:` keys an action does not declare. There is no warning and no
 # failure, so a bogus input looks correct forever -- both cells ran
 # 3.12.3 for months while the log said `pytest (py3.11)`. Verify a key
-# against the pinned tag's own action.yml; release notes are how this
+# against the pinned commit's own action.yml; release notes are how this
 # one got in.
 #
-# The tag is an exact, immutable version rather than a floating major
-# because upstream stopped publishing major/minor tags at v8.0.0 as
-# supply-chain hardening (`@v8` and friends do not resolve at all).
-# Bumping it also inherits two upstream default changes: `enable-cache`
-# is `auto` (it was `false` at v3), and `prune-cache` has defaulted to
-# `false` since v9.0.0 -- so this job now caches, and that cache is
-# larger. The cache key embeds the `python-version` input, so the two
-# matrix cells stay partitioned.
+# Every action is pinned to a full commit SHA, its version in the
+# comment: a tag can be moved upstream, a commit cannot. (setup-uv also
+# stopped publishing major/minor tags at v8.0.0, so `@v8` and friends do
+# not resolve at all.) To move a pin, take the commit from `git
+# ls-remote https://github.com/<owner>/<repo>` (for an annotated tag,
+# its `^{}` line). Bumping setup-uv past v3 also inherited two upstream
+# default changes: `enable-cache` is `auto` (it was `false` at v3), and
+# `prune-cache` has defaulted to `false` since v9.0.0 -- so this job now
+# caches, and that cache is larger. The cache key embeds the
+# `python-version` input, so the two matrix cells stay partitioned.
 name: CI
 
 on:
@@ -34,6 +36,9 @@ on:
     branches:
       - main
       - develop
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -46,10 +51,10 @@ jobs:
         # Floor (requires-python >=3.11) and current stable.
         python-version: ["3.11", "3.13"]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v10.0.1
+        uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
         with:
           python-version: ${{ matrix.python-version }}
 
