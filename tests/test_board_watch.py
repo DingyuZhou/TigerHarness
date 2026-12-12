@@ -8,8 +8,11 @@ import json
 import logging
 import os
 import shlex
+import signal
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -418,6 +421,28 @@ def test_a_report_whose_record_cannot_be_put_in_place_is_still_returned(
     found = bw.claim_new(team / "journal", 1.0, deliver=delivered.append)
     assert [f.task_id for f in found] == ["t1"]
     assert [[f.task_id for f in d] for d in delivered] == [["t1"]]
+    assert ledger(team) == []
+    assert sorted(p.name for p in (team / "journal" / bw.STATE_DIR).iterdir()) == [
+        bw.LEDGER, bw.LEDGER_LOCK]
+
+
+def test_a_stop_between_the_delivery_and_the_record_leaves_no_temp_file(
+    team: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The session closing (SIGTERM) can land after the update is printed
+    and before the record is put in place: the finish is then not
+    recorded, and the record written aside goes too."""
+    baseline(team)
+    task(team, "active", "t1", "done")
+
+    def stop(src, dst):
+        raise bw.SessionClosing(15)
+    monkeypatch.setattr(bw.os, "replace", stop)
+    delivered: list = []
+    with pytest.raises(bw.SessionClosing):
+        bw.claim_new(team / "journal", 1.0, deliver=delivered.append)
+    assert [[f.task_id for f in d] for d in delivered] == [["t1"]]
+    monkeypatch.undo()
     assert ledger(team) == []
     assert sorted(p.name for p in (team / "journal" / bw.STATE_DIR).iterdir()) == [
         bw.LEDGER, bw.LEDGER_LOCK]
@@ -887,6 +912,321 @@ def test_a_watch_whose_session_dies_claims_nothing(
     assert ledger(team) == []
 
 
+def test_a_watch_whose_session_died_records_only_its_own_finish(
+    team: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A crash (Claude Code killed outright) sends the watch nothing: it
+    finds the session gone at its next poll, and makes the same last pass
+    as for a SIGTERM."""
+    paths = JournalPaths(root=team / "journal")
+    task(team, "done", "t-old", "done")
+    baseline(team)
+    me = bw.Proc(os.getpid(), bw._started(os.getpid()))
+
+    def nap(seconds: float) -> None:
+        release_done(paths, "t-mine", "s-1", monkeypatch)
+        release_done(paths, "t-drive", "s-drive", monkeypatch)
+        task(team, "active", "t-unknown", "done")
+        monkeypatch.setattr(bw, "alive", lambda proc: False)
+    out = io.StringIO()
+    assert bw.watch(team, session="s-1", proc=me, out=out, clock=Clock(),
+                    sleep=nap) == 0
+    assert out.getvalue() == ""
+    assert ledger(team) == ["t-mine:done:1", "t-old:done:1"]
+    told = bw.claim_new(paths.root, 1.0, session="s-2")
+    assert sorted(f.task_id for f in told) == ["t-drive", "t-unknown"]
+
+
+@pytest.fixture
+def sigterm_trap():
+    """SIGTERM, for the length of a test, raises instead of ending pytest:
+    the handler a watch must put back, and what reaches the test when the
+    watch sets none."""
+    class Trapped(Exception):
+        pass
+
+    def trap(signum, frame):
+        raise Trapped("SIGTERM reached the test: the watch set no handler")
+    before = signal.signal(signal.SIGTERM, trap)
+    try:
+        yield trap
+    finally:
+        signal.signal(signal.SIGTERM, before)
+
+
+def test_sigterm_ends_the_watch_and_records_its_own_finish(
+    team: Path, monkeypatch: pytest.MonkeyPatch, sigterm_trap,
+) -> None:
+    paths = JournalPaths(root=team / "journal")
+    task(team, "done", "t-old", "done")  # recorded by the first poll
+    clock = Clock()
+
+    def nap(seconds: float) -> None:
+        clock.naps += 1
+        assert clock.naps == 1, "it watched on after the SIGTERM"
+        release_done(paths, "t-mine", "s-1", monkeypatch)
+        release_done(paths, "t-drive", "s-drive", monkeypatch)
+        os.kill(os.getpid(), signal.SIGTERM)
+    out = io.StringIO()
+    with pytest.raises(bw.SessionClosing):
+        bw.watch(team, session="s-1", out=out, clock=clock, sleep=nap)
+    assert out.getvalue() == ""
+    assert ledger(team) == ["t-mine:done:1", "t-old:done:1"]
+    assert signal.getsignal(signal.SIGTERM) is sigterm_trap
+    # The session's lock is free for a resumed session's watch.
+    held = bw._hold_session(paths.root / bw.STATE_DIR, "s-1")
+    assert held not in (None, False)
+    held.close()
+    told = bw.claim_new(paths.root, 1.0, session="s-2")
+    assert [f.task_id for f in told] == ["t-drive"]
+
+
+def test_sigterm_during_a_delivery_leaves_the_finish_for_the_next_session(
+    team: Path, monkeypatch: pytest.MonkeyPatch, sigterm_trap,
+) -> None:
+    """The update went to a session that is closing, so nobody read it:
+    it is not recorded, and the next session reports it."""
+    paths = JournalPaths(root=team / "journal")
+    baseline(team)
+    release_done(paths, "t-drive", "s-drive", monkeypatch)
+
+    class Closing(io.StringIO):
+        def write(self, s: str) -> int:
+            os.kill(os.getpid(), signal.SIGTERM)
+            return super().write(s)  # pragma: no cover - the signal comes first
+    with pytest.raises(bw.SessionClosing):
+        bw.watch(team, session="s-1", out=Closing(), clock=Clock(),
+                 sleep=_boom)
+    assert ledger(team) == []
+    assert sorted(p.name for p in (paths.root / bw.STATE_DIR).iterdir()) == [
+        bw.LEDGER, bw.LEDGER_LOCK, "session-s-1.lock"]
+    told = bw.claim_new(paths.root, 1.0, session="s-2")
+    assert [f.task_id for f in told] == ["t-drive"]
+
+
+def test_a_failed_last_record_still_ends_as_before(
+    team: Path, monkeypatch: pytest.MonkeyPatch, sigterm_trap,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    paths = JournalPaths(root=team / "journal")
+
+    def nap(seconds: float) -> None:
+        release_done(paths, "t-mine", "s-1", monkeypatch)
+        _fail_replace(monkeypatch)
+        os.kill(os.getpid(), signal.SIGTERM)
+    out = io.StringIO()
+    with caplog.at_level(logging.INFO, logger="tigerharness.board_watch"), \
+            pytest.raises(bw.SessionClosing):
+        bw.watch(team, session="s-1", out=out, clock=Clock(), sleep=nap)
+    assert out.getvalue() == ""
+    assert ledger(team) == []
+    assert "the last record" in caplog.text and "Read-only" in caplog.text
+
+
+def test_main_ends_by_sigterm_when_its_session_closes(
+    team: Path, monkeypatch: pytest.MonkeyPatch, sigterm_trap,
+) -> None:
+    """After its last record, the watch ends as SIGTERM's default would:
+    Claude Code sees it end as it did before (the same status)."""
+    def closing(*a, **k):
+        raise bw.SessionClosing(signal.SIGTERM)
+    kills: list = []
+    monkeypatch.setattr(bw, "watch", closing)
+    monkeypatch.setattr(bw.os, "kill", lambda pid, sig: kills.append(
+        (pid, sig, signal.getsignal(sig))))
+    assert bw.main(["--team-dir", str(team)], env=ATTENDED,
+                   out=io.StringIO()) == 0
+    assert kills == [(os.getpid(), signal.SIGTERM, signal.SIG_DFL)]
+
+
+def test_a_watch_outside_the_main_thread_keeps_sigterm_as_it_is(
+    team: Path,
+) -> None:
+    """Python sets signal handlers only in the main thread."""
+    before = signal.getsignal(signal.SIGTERM)
+    result: list[int] = []
+    worker = threading.Thread(target=lambda: result.append(bw.watch(
+        team, run_for=0, out=io.StringIO(), sleep=_boom)))
+    worker.start()
+    worker.join(30)
+    assert result == [bw.WAKE]
+    assert signal.getsignal(signal.SIGTERM) is before
+
+
+def test_a_handler_python_cannot_name_comes_back_as_the_default(
+    team: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``signal.signal`` answers None for a handler set outside Python."""
+    calls: list = []
+
+    def fake_signal(signum, handler):
+        calls.append(handler)
+        return None
+    monkeypatch.setattr(bw.signal, "signal", fake_signal)
+    assert bw.watch(team, run_for=0, out=io.StringIO(), sleep=_boom) == bw.WAKE
+    assert calls == [bw._closing, signal.SIG_DFL]
+
+
+# ---------------------------------------------------- the last record
+
+
+def test_record_own_takes_only_the_session_s_own_done_finishes(
+    team: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    paths = JournalPaths(root=team / "journal")
+    task(team, "done", "t-old", "done")
+    baseline(team)
+    release_done(paths, "t-mine", "s-1", monkeypatch)
+    release_done(paths, "t-drive", "s-drive", monkeypatch)
+    question = tmp_path / "q.md"
+    question.write_text("Which one?\n")
+    release(paths, "t-parked", "s-1", monkeypatch, "--state", "needs_input",
+            "--question", str(question))
+    task(team, "done", "t-aborted", "done", sessions=0,
+         next_action=bw.ABORT_MARK + ".")
+    mine = bw.record_own(paths.root, 1.0, "s-1")
+    assert [f.task_id for f in mine] == ["t-mine"]
+    assert ledger(team) == ["t-mine:done:1", "t-old:done:1"]
+    # Once is enough: nothing new to write the second time.
+    stamp = (paths.root / bw.STATE_DIR / bw.LEDGER).stat().st_mtime_ns
+    assert bw.record_own(paths.root, 2.0, "s-1") == []
+    assert (paths.root / bw.STATE_DIR / bw.LEDGER).stat().st_mtime_ns == stamp
+    told = bw.claim_new(paths.root, 3.0, session="s-2")
+    assert sorted(f.task_id for f in told) == ["t-drive", "t-parked"]
+
+
+def test_record_own_creates_nothing_and_needs_a_session(
+    team: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = JournalPaths(root=team / "journal")
+    release_done(paths, "t-mine", "s-1", monkeypatch)
+    # No watch has recorded this board yet: the first one records it all.
+    assert bw.record_own(paths.root, 1.0, "s-1") == []
+    assert not (paths.root / bw.STATE_DIR).exists()
+    assert bw.record_own(team / "nowhere", 1.0, "s-1") == []
+    baseline(team)
+    assert bw.record_own(paths.root, 1.0, "") == []
+    assert ledger(team) == ["t-mine:done:1"]
+
+
+def test_record_own_leaves_an_unreadable_record_to_the_next_watch(
+    team: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = JournalPaths(root=team / "journal")
+    state = paths.root / bw.STATE_DIR
+    state.mkdir()
+    (state / bw.LEDGER).write_text("{not json")
+    release_done(paths, "t-mine", "s-1", monkeypatch)
+    assert bw.record_own(paths.root, 1.0, "s-1") == []
+    assert (state / bw.LEDGER).read_text() == "{not json"
+
+
+def test_record_own_gives_up_on_a_record_held_too_long(
+    team: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """It runs in the second before Claude Code's kill, and after a crash
+    nothing kills it: it never waits on another watch for long."""
+    paths = JournalPaths(root=team / "journal")
+    baseline(team)
+    release_done(paths, "t-mine", "s-1", monkeypatch)
+    monkeypatch.setattr(bw, "LAST_LOCK_WAIT_S", 0.2)
+    result: list = []
+    with open(paths.root / bw.STATE_DIR / bw.LEDGER_LOCK, "a") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)  # another watch, mid-poll
+        worker = threading.Thread(
+            target=lambda: result.append(bw.record_own(paths.root, 1.0, "s-1")),
+            daemon=True)
+        try:
+            worker.start()
+            worker.join(10)
+            assert result == [[]], "it kept waiting for the record"
+        finally:
+            fcntl.flock(other, fcntl.LOCK_UN)
+            worker.join(10)
+    assert ledger(team) == []
+    # Once the record is free, it is taken at once.
+    assert [f.task_id for f in bw.record_own(paths.root, 2.0, "s-1")] == ["t-mine"]
+
+
+def test_record_own_waits_for_a_record_held_for_a_moment(
+    team: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A close that overlaps another watch's poll (a few milliseconds under
+    the lock) waits for it instead of giving up: giving up would wake the
+    next session for this one's own finish."""
+    paths = JournalPaths(root=team / "journal")
+    baseline(team)
+    release_done(paths, "t-mine", "s-1", monkeypatch)
+    monkeypatch.setattr(bw, "LAST_LOCK_WAIT_S", 1.0)
+    real_sleep = time.sleep
+    tried = threading.Event()
+    result: list = []
+
+    def nap(seconds: float) -> None:
+        if threading.current_thread() is worker:
+            tried.set()
+        real_sleep(seconds)
+    worker = threading.Thread(
+        target=lambda: result.append(bw.record_own(paths.root, 1.0, "s-1")),
+        daemon=True)
+    monkeypatch.setattr(bw.time, "sleep", nap)
+    with open(paths.root / bw.STATE_DIR / bw.LEDGER_LOCK, "a") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)  # another watch, mid-poll
+        try:
+            worker.start()
+            assert tried.wait(5), "it never found the record held"
+            real_sleep(0.1)  # the other watch finishes its poll
+            assert result == [], "it gave up while the record was held"
+        finally:
+            fcntl.flock(other, fcntl.LOCK_UN)
+            worker.join(10)
+    assert [[f.task_id for f in r] for r in result] == [["t-mine"]]
+    assert ledger(team) == ["t-mine:done:1"]
+
+
+def test_a_record_left_aside_by_a_stopped_watch_is_swept(team: Path) -> None:
+    """A watch killed between writing the record aside and putting it in
+    place (SIGKILL can land anywhere) leaves a temp file; the next read of
+    the board, under the same lock, deletes it."""
+    baseline(team)
+    state = team / "journal" / bw.STATE_DIR
+    (state / (bw.STAGED_PREFIX + "x1y2")).write_text("{}")
+    (state / "notes.txt").write_text("not ours")
+    assert bw.claim_new(team / "journal", 1.0) == []
+    assert sorted(p.name for p in state.iterdir()) == [
+        "notes.txt", bw.LEDGER, bw.LEDGER_LOCK]
+
+
+def test_a_left_record_that_cannot_be_deleted_is_left(
+    team: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    baseline(team)
+    state = team / "journal" / bw.STATE_DIR
+    (state / (bw.STAGED_PREFIX + "x1y2")).write_text("{}")
+    real = Path.unlink
+
+    def unlink(self, missing_ok=False):
+        if self.name.startswith(bw.STAGED_PREFIX + "x1"):
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return real(self, missing_ok=missing_ok)
+    monkeypatch.setattr(Path, "unlink", unlink)
+    task(team, "active", "t1", "done")
+    assert [f.task_id for f in bw.claim_new(team / "journal", 1.0)] == ["t1"]
+
+
+def test_record_own_that_cannot_be_put_in_place_leaves_no_temp_file(
+    team: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = JournalPaths(root=team / "journal")
+    baseline(team)
+    release_done(paths, "t-mine", "s-1", monkeypatch)
+    _fail_replace(monkeypatch)
+    with pytest.raises(OSError, match="Read-only"):
+        bw.record_own(paths.root, 1.0, "s-1")
+    assert sorted(p.name for p in (paths.root / bw.STATE_DIR).iterdir()) == [
+        bw.LEDGER, bw.LEDGER_LOCK]
+
+
 def test_watch_waits_for_a_journal_and_does_not_create_one(tmp_path: Path) -> None:
     team = tmp_path / "fresh"
     (team / "configs").mkdir(parents=True)
@@ -1164,6 +1504,60 @@ def test_installed_copy_of_a_dead_session_claims_nothing(
     proc = _run_copy(team, {**ATTENDED, "CLAUDE_PID": str(dead_pid)})
     assert (proc.returncode, proc.stdout, proc.stderr) == (0, "", "")
     assert ledger(team) == []
+
+
+def test_a_session_that_closes_right_after_its_own_finish(
+    team: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Haruko's first-drive finding 2, as Claude Code really does it. A
+    person's session releases its task as done and closes before the
+    watch's next poll. Claude Code then sends the watch SIGTERM while the
+    session still runs, and kills it about 1.5 s later (measured on 2.1.346
+    for /exit, Ctrl-C, a closed terminal, a SIGTERM and a re-armed
+    background watch). The watch records that finish on its way out, so the
+    next session is not woken for it; a drive's finish in the same window
+    is still reported, once, by the next session."""
+    assert install_board_watch_hook(team) == "created"
+    paths = JournalPaths(root=team / "journal")
+    # Two finishes already recorded. One's folder then goes: the watch's
+    # first poll drops its key, which shows that poll is over. The other
+    # must still be recorded at the end.
+    task(team, "done", "t-old", "done")
+    folder = task(team, "done", "t-gone", "done")
+    baseline(team)
+    for f in folder.iterdir():
+        f.unlink()
+    folder.rmdir()
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"session_id": "s-1", "source": "startup"}))
+    with event.open() as stdin:
+        watch = subprocess.Popen(
+            ["python3", "-I", str(team / BOARD_WATCH_HOOK), "--hook"],
+            stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True,
+            env={**PLAIN_PATH, "CLAUDE_PROJECT_DIR": str(team), **ATTENDED,
+                 "CLAUDE_PID": str(os.getpid()), "CLAUDE_CODE_SESSION_ID": "s-1"},
+        )
+    try:
+        for _ in range(200):
+            if ledger(team) == ["t-old:done:1"]:
+                break
+            assert watch.poll() is None, watch.stderr.read()
+            time.sleep(0.05)
+        assert ledger(team) == ["t-old:done:1"], "its first poll never ended"
+        release_done(paths, "t-mine", "s-1", monkeypatch)
+        release_done(paths, "t-drive", "s-drive", monkeypatch)
+        watch.terminate()
+        out, err = watch.communicate(timeout=5)
+    finally:
+        if watch.poll() is None:  # pragma: no cover - only when it hangs
+            watch.kill()
+            watch.wait()
+    # It ends by the signal, as before: only the record is new.
+    assert (watch.returncode, out, err) == (-signal.SIGTERM, "", "")
+    assert ledger(team) == ["t-mine:done:1", "t-old:done:1"]
+    told = bw.claim_new(paths.root, 1.0, session="s-2")
+    assert [f.task_id for f in told] == ["t-drive"]
 
 
 def test_hook_entry_matches_the_watch() -> None:

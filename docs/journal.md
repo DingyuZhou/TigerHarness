@@ -402,6 +402,15 @@ session.
   --state done` leaves the session's id in the task's folder
   (`.done-by.json`), and that session's watch records the finish without
   reporting it. One it parked or that ended blocked still wakes it.
+  Closing the session right after the release (before the watch's next
+  read) changes nothing: when a session closes, Claude Code sends its
+  watch SIGTERM and kills it about 1.5 seconds later, and in between the
+  watch records the session's own done finishes, and only those. So your
+  next session is not woken for the task you just watched finish, and a
+  drive's finish in those same seconds is still reported to it. If Claude
+  Code itself is killed instead (a crash), the watch notices only at its
+  next read, within 30 seconds, and records it then: a session opened in
+  between may still hear of it.
 - One watch runs per session. A second one for the same session (after
   `/compact`, say) waits two polls for the first, then says the session
   is "already watching" and exits: nothing to do. A watch
