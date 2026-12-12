@@ -121,6 +121,13 @@ ABORT_MARK = "Aborted by `tigerharness journal abort`"
 STATE_DIR = ".board-watch"
 LEDGER = "reported.json"
 LEDGER_LOCK = "reported.lock"
+#: The record is written aside under this prefix, then put in place.
+STAGED_PREFIX = ".reported-"
+#: How long the last record (:func:`record_own`) waits for another watch
+#: to let go of the record: it runs in the second or so Claude Code leaves
+#: between its SIGTERM and its kill, and after a crash nothing kills it.
+LAST_LOCK_WAIT_S = 1.0
+LAST_LOCK_RETRY_S = 0.05
 TITLE_MAX = 90
 PERSONA_MAX = 40
 NOTE_MAX = 200
@@ -265,7 +272,7 @@ def _stage_ledger(path: Path, keys: Iterable[str], now: float) -> Path:
         .strftime("%Y-%m-%dT%H:%M:%SZ"),
         "reported": sorted(set(keys)),
     }, indent=1) + "\n"
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".reported-")
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=STAGED_PREFIX)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(body)
@@ -273,6 +280,16 @@ def _stage_ledger(path: Path, keys: Iterable[str], now: float) -> Path:
         Path(tmp).unlink(missing_ok=True)
         raise
     return Path(tmp)
+
+
+def _sweep_staged(state: Path) -> None:
+    """Delete records written aside and never put in place. Called under
+    the ledger lock, which every writer holds while it stages: any such
+    file then is left over from a watch that was stopped (a SIGKILL, or a
+    SIGTERM between two steps)."""
+    for left in state.glob(STAGED_PREFIX + "*"):
+        with contextlib.suppress(OSError):
+            left.unlink()
 
 
 def _settled(keys: Iterable[str]) -> set[str]:
@@ -303,6 +320,7 @@ def claim_new(journal: Path, now: float,
     path = state / LEDGER
     with open(state / LEDGER_LOCK, "a", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        _sweep_staged(state)
         known = _load_ledger(path)
         found, ids, complete = scan(journal, _settled(known or ()))
         if known is None:
@@ -346,12 +364,24 @@ def record_own(journal: Path, now: float, session: str) -> list[Finished]:
     session is not woken for a task this one finished just before it
     closed. Every other finish not recorded yet stays for the next session
     to report. Nothing is printed, and nothing is created: on a board no
-    watch has recorded yet, the first watch records everything anyway."""
+    watch has recorded yet, the first watch records everything anyway.
+    When another watch holds the record for :data:`LAST_LOCK_WAIT_S`, it
+    gives up, and the next session reports the finish, as before."""
     path = journal / STATE_DIR / LEDGER
     if not session or not path.is_file():
         return []
     with open(journal / STATE_DIR / LEDGER_LOCK, "a", encoding="utf-8") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        deadline = time.monotonic() + LAST_LOCK_WAIT_S
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    log.info("board watch: the record of %s stayed locked; "
+                             "its last record is skipped", journal)
+                    return []
+                time.sleep(LAST_LOCK_RETRY_S)
         known = _load_ledger(path)
         if known is None:
             return []
