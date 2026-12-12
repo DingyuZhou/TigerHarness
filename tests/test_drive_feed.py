@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from tests.journal.test_parallel import _task
+from tests.conftest import claude_shim, guard_team
 from tigerharness import drive_feed as df
 from tigerharness import drive_slots as ds
 from tigerharness import drive_timer as dt
@@ -66,7 +67,7 @@ class Slack:
 def team(tmp_path: Path) -> Path:
     team = tmp_path / "Shohoku"
     (team / "configs").mkdir(parents=True)
-    return team.resolve()
+    return guard_team(team.resolve())
 
 
 @pytest.fixture
@@ -450,7 +451,8 @@ drive_feed._notifier = lambda team_dir: Hung()
 drive_feed.JOIN_S = drive_feed.ENDED_S = 0.2
 drive_slots._home = lambda: Path(sys.argv[1])
 team, env = Path(sys.argv[2]), %r
-code = drive_timer.run_drive(team, [sys.executable, "-c", "print('hi')"], env=env)
+code = drive_timer.run_drive(team, [sys.argv[3], sys.executable, "-c",
+                                    "print('hi')"], env=env)
 result = drive_timer.report(team, env=env)
 sys.exit(7 if (code, result.ok) == (0, True) else 1)
 """ % CLEAN
@@ -464,7 +466,8 @@ def test_the_processes_end_while_a_post_hangs(
     seconds, and call a good drive failed.)"""
     _task(paths, TASK)
     done = subprocess.run([sys.executable, "-c", _HUNG, str(sandbox_drive_slots),
-                           str(team)], capture_output=True, text=True, timeout=30)
+                           str(team), claude_shim(team.parent)],
+                          capture_output=True, text=True, timeout=30)
     assert (done.returncode, done.stdout) == (7, "hi\n"), done.stderr
     assert "no answer from Slack in 0.2 s" in done.stderr
     assert df.JOIN_S + df.ENDED_S < 30
@@ -493,7 +496,8 @@ def test_output_that_cannot_be_parsed(team: Path, paths: JournalPaths, slack: Sl
     """It still reaches the log, and the drive's exit code stands."""
     deep = "[" * 100_000
     _task(paths, TASK)
-    argv = [sys.executable, "-c", "print('[' * 100_000)"]
+    argv = [claude_shim(team.parent), sys.executable, "-c",
+            "print('[' * 100_000)"]
     assert dt.run_drive(team, argv, env=CLEAN) == 0
     assert capfd.readouterr().out == deep + "\n"
     assert "at the drive's end: RecursionError" in caplog.text
@@ -1116,10 +1120,10 @@ def server(monkeypatch: pytest.MonkeyPatch, team: Path):
     server.server.server_close()
 
 
-def _claude(out: str, code: int = 0, *wait_for: object) -> list[str]:
+def _claude(team: Path, out: str, code: int = 0, *wait_for: object) -> list[str]:
     """A stand-in for ``claude``: prints *out* and exits *code*, once the
     file *wait_for* (if any) is there and holds a thread."""
-    return [sys.executable, "-c", f"""
+    return [claude_shim(team.parent), sys.executable, "-c", f"""
 import sys, time
 for path in {[str(w) for w in wait_for]!r}:
     for _ in range(1500):
@@ -1172,7 +1176,7 @@ def test_a_drive_end_to_end(team: Path, paths: JournalPaths, server: SlackServer
         real(feed)
 
     monkeypatch.setattr(df.Feed, "start", start)
-    assert dt.run_drive(team, _claude(RESULT, 0, record), env=CLEAN) == 0
+    assert dt.run_drive(team, _claude(team, RESULT, 0, record), env=CLEAN) == 0
     assert capfd.readouterr().out == RESULT + "\n"  # still in the unit's log
     _task(paths, TASK, state=State.DONE)
     paths.archive(TASK)
@@ -1205,7 +1209,7 @@ def test_a_slow_slack_slows_no_drive(team: Path, paths: JournalPaths,
 
     monkeypatch.setattr(df.Feed, "finish", finish)
     began = time.monotonic()
-    assert dt.run_drive(team, _claude("x", 3), env=CLEAN) == 3
+    assert dt.run_drive(team, _claude(team, "x", 3), env=CLEAN) == 3
     assert time.monotonic() - began < 8
     assert held == [0] and _record(paths)["ts"] is None
 
@@ -1230,7 +1234,8 @@ def test_only_a_drives_own_unit_has_a_feed(team: Path, paths: JournalPaths,
                                            capfd: pytest.CaptureFixture[str]) -> None:
     """Not a run by hand, a unit from before parallel drives, or another
     team's drive: ``claude`` gets the caller's standard output itself."""
-    assert dt.run_drive(team, ["/bin/sh", "-c", "echo hi"], env=env) == 0
+    assert dt.run_drive(team, [claude_shim(team.parent), "/bin/sh", "-c",
+                               "echo hi"], env=env) == 0
     assert capfd.readouterr().out == "hi\n"
     assert server.posts == [] and not (paths.root / ".drive-feed").exists()
 
@@ -1248,7 +1253,8 @@ def test_claudes_errors_go_straight_to_the_log(
         real(feed)
 
     monkeypatch.setattr(df.Feed, "finish", finish)
-    assert dt.run_drive(team, ["/bin/sh", "-c", "echo out; echo err >&2"],
+    assert dt.run_drive(team, [claude_shim(team.parent), "/bin/sh", "-c",
+                               "echo out; echo err >&2"],
                         env=CLEAN) == 0
     assert [(s.out, s.err) for s in seen] == [("", "err\n")]
     assert capfd.readouterr().out == "out\n"
@@ -1258,7 +1264,8 @@ def test_a_team_with_no_log_channel_keeps_no_record(
     team: Path, paths: JournalPaths,
 ) -> None:
     _task(paths, TASK)
-    assert dt.run_drive(team, ["/bin/sh", "-c", "exit 0"], env=CLEAN) == 0
+    assert dt.run_drive(team, [claude_shim(team.parent), "/bin/sh", "-c",
+                               "exit 0"], env=CLEAN) == 0
     assert dt.report(team, env=CLEAN).ok
     assert not (paths.root / ".drive-feed").exists()
 
@@ -1295,7 +1302,7 @@ def test_the_feeds_thread_takes_no_signal(team: Path, paths: JournalPaths,
     from someone else is passed on to ``claude``."""
     wrapper = subprocess.Popen([sys.executable, "-c", _WRAPPER,
                                 str(sandbox_drive_slots), str(team),
-                                sys.executable, "-c",
+                                claude_shim(team.parent), sys.executable, "-c",
                                 "import time; time.sleep(60)"])
     try:
         record = paths.root / ".drive-feed" / f"{TASK}.json"

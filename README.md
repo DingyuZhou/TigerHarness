@@ -163,6 +163,7 @@ file, if it is not there yet, so that their own terminals find
 `tigerharness`. The third does the same for this shell.)
 
 **Good:** a list of commands that includes `drive-timer`.
+(`tigerharness --version` names the version, from 0.7.0 on.)
 
 **If not:**
 
@@ -233,8 +234,9 @@ brief=$(mktemp)
 cat > "$brief" << 'EOF'
 # Say hello
 
-Read charter/README.md. Then write knowledge/hello.md: in five short
-lines, what this team is for and what it may change.
+Read charter/README.md and list the team's folder. Then write
+knowledge/hello.md: five short lines that tell a new teammate which file
+to open for what, starting with the charter.
 EOF
 tigerharness journal new --prd "$brief"
 tigerharness journal list
@@ -247,7 +249,8 @@ tigerharness journal due; echo "exit $?"
 **If not:** the line above it gives the reason. Tell the person what it says.
 
 - *`exit 255`*: usually, Claude Code is set to bill an API key instead of the
-  subscription. They need to fix that before going on.
+  subscription, or it is not signed in (the line says `not logged in`: back
+  to step 1). They need to fix that before going on.
 - *`exit 10`*: most of their Claude plan is used up for now, or other teams'
   sessions are running. The task is safely in the queue. They can go on, or
   come back later.
@@ -299,7 +302,8 @@ tigerharness drive-timer show
 > ask before each action. A guard refuses risky git commands, such as a
 > force-push or a push to the main branch, and file edits outside your team
 > and project folders. It cannot catch everything. Think of it as a seat
-> belt. Shall I turn it on?
+> belt: Claude works as you, so a web page or file that misleads it could
+> make it do what you can do. Shall I turn it on?
 
 ```bash
 cd ~/teams/tigers
@@ -374,8 +378,9 @@ tigerharness notify text "Hello from the team"; echo "exit $?"
 **Good:** the message arrives, and it prints `Sent to Slack.` and `exit 0`.
 
 **If not:** `exit 1` means Slack refused it, and the line above says why (a
-typo in the token, most often). `exit 2` means it found no token or ID: are
-you in the team's folder?
+typo in the token, most often). `exit 2` means it found no token or ID, or
+only the file's example ones: are you in the team's folder, and is the file
+saved?
 
 **To watch unattended work in a channel** as well: the person makes a
 channel, types `/invite @tigers` in it, and puts the channel's ID in the
@@ -394,7 +399,8 @@ echo "Say hello in five words." | tigerharness ask codex -
 ```
 
 **Good:** an answer. **If not:** `exit 3` means Codex would bill an API key
-instead of the subscription.
+instead of the subscription. `exit 1` with `not found on PATH`: Codex is not
+installed yet, or not on this shell's PATH.
 
 ## When you are done
 
@@ -477,6 +483,7 @@ what is running, and how much of your plan is used.
 | Your phone | [Remote Control](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/remote-control.md) |
 | Teammates and their notebooks | [personas](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/native-personas.md) |
 | Moving from 0.6 | [migrating to 0.7](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/migrating-to-0.7.md) |
+| What it guards, what it leaves to you, reporting a vulnerability | [security](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/security.md) |
 | A team's files, as `init` writes them | [example team](https://github.com/DingyuZhou/TigerHarness/tree/main/examples/tigers) |
 | Helping build it | [contributing](https://github.com/DingyuZhou/TigerHarness/blob/main/CONTRIBUTING.md) |
 

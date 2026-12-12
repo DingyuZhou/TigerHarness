@@ -48,6 +48,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
 from . import billing, drive_slots
+from ._logging import ALSO_PRINTED
 
 if TYPE_CHECKING:
     from .journal.paths import JournalPaths
@@ -250,9 +251,12 @@ def last() -> Reading:
         return Reading()
 
 
-def read(now: float | None = None) -> Reading:
+def read(now: float | None = None, *,
+         caller_says_why: bool = False) -> Reading:
     """How far the plan is used: the reading on file while it is fresh
-    (:data:`FRESH_S`), else a new one. Never raises."""
+    (:data:`FRESH_S`), else a new one. Never raises. A caller that prints
+    the reading's error itself passes *caller_says_why*, so that the
+    console shows it once (:data:`tigerharness._logging.ALSO_PRINTED`)."""
     now = time.time() if now is None else now
     reading = last()
     if 0 <= now - reading.tried_at < FRESH_S:
@@ -262,7 +266,8 @@ def read(now: float | None = None) -> Reading:
     except Exception as exc:  # whatever it answers must not stop work
         why = (str(exc) if isinstance(exc, _NoReading)
                else f"claude's answer is not understood ({exc!r})")
-        log.warning("usage guard: cannot read the plan usage: %s", why)
+        log.warning("usage guard: cannot read the plan usage: %s", why,
+                    extra=ALSO_PRINTED if caller_says_why else None)
         since = reading.failing_since if reading.failures else now
         reading = replace(reading, tried_at=now, error=why,
                           failures=reading.failures + 1,

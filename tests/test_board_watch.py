@@ -1286,10 +1286,7 @@ def test_refresh_respects_the_off_switch(
     assert add_board_watch_to_settings(team) == "off"
 
 
-@pytest.mark.parametrize("body", [
-    "{not json", "[]", '{"hooks": []}',
-    '{"hooks": {"SessionStart": {}, "PostToolUse": {}}}',
-])
+@pytest.mark.parametrize("body", ["{not json", "[]", '{"hooks": []}'])
 def test_refresh_leaves_an_odd_settings_file_alone(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], body: str,
 ) -> None:
@@ -1299,7 +1296,24 @@ def test_refresh_leaves_an_odd_settings_file_alone(
     assert "could not be merged" in out
     assert json.dumps(BOARD_WATCH_HOOK_ENTRY, indent=2) in out
     assert json.dumps(init_mod.STOP_CHECK_HOOK_ENTRY, indent=2) in out
+    assert json.dumps(init_mod.HARD_LIMITS_HOOK_ENTRY, indent=2) in out
     assert _settings(team).read_text() == body
+
+
+def test_refresh_merges_only_where_the_shape_is_right(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Odd SessionStart and PostToolUse slots are left with a note each;
+    the PreToolUse slot is fine, so the guard's entry goes in."""
+    team = _new_team(tmp_path)
+    _settings(team).write_text(
+        '{"hooks": {"SessionStart": {}, "PostToolUse": {}}}')
+    out = _refresh(tmp_path, capsys)
+    assert out.count("could not be merged") == 2
+    assert "Added the hard-limits guard to .claude/settings.json" in out
+    assert json.loads(_settings(team).read_text()) == {"hooks": {
+        "SessionStart": {}, "PostToolUse": {},
+        "PreToolUse": [init_mod.HARD_LIMITS_HOOK_ENTRY]}}
 
 
 def test_settings_merge_edge_cases(
@@ -1332,7 +1346,7 @@ def test_refresh_writes_settings_for_a_team_without_one(
     _settings(team).unlink()
     out = _refresh(tmp_path, capsys)
     assert "Added the board watch to .claude/settings.json" in out
-    assert "does not run the hard-limits guard yet" in out
+    assert "Added the hard-limits guard to .claude/settings.json" in out
     assert json.loads(_settings(team).read_text())["hooks"][
         "SessionStart"] == [BOARD_WATCH_HOOK_ENTRY]
 

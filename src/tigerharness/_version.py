@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 
 from . import __version__
+from ._logging import stderr_is_the_log
 
 log = logging.getLogger("tigerharness._version")
 
@@ -65,20 +66,9 @@ def note_in_log() -> None:
     """Write :func:`describe` to stderr when that is the system log, which
     it is in a unit of the drive timer. A person who runs the same command,
     and a script that reads what it says, get nothing extra."""
-    if _stderr_is_the_log():
+    if stderr_is_the_log():
         # A log that went away must not stop a drive. Straight to the file:
         # in stderr's buffer, what could not be written would fail once more
         # as Python ends, and change the exit code.
         with contextlib.suppress(OSError):
             os.write(sys.stderr.fileno(), f"{describe()}\n".encode())
-
-
-def _stderr_is_the_log() -> bool:
-    """systemd names the log's own connection, as device and inode, in
-    ``JOURNAL_STREAM`` (systemd.exec(5)). Everything the unit starts
-    inherits the variable, so it alone says nothing."""
-    try:
-        at = os.fstat(sys.stderr.fileno())
-    except (OSError, ValueError, AttributeError):  # closed, or no file
-        return False
-    return os.environ.get("JOURNAL_STREAM") == f"{at.st_dev}:{at.st_ino}"

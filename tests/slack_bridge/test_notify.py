@@ -126,7 +126,7 @@ class TestCliSaysItSent:
     @pytest.fixture
     def slack(self, monkeypatch):
         fake = MagicMock()
-        monkeypatch.setattr(SlackNotifier, "try_load", lambda: fake)
+        monkeypatch.setattr(SlackNotifier, "try_load", lambda **_: fake)
         return fake
 
     @pytest.mark.parametrize("argv", SENDS)
@@ -156,7 +156,7 @@ class TestCliSaysItSent:
                 "from tigerharness.slack_bridge import notify\n"
                 "class Slack:\n"
                 "    def dm_text(self, *a, **k): return True\n"
-                "notify.SlackNotifier.try_load = lambda: Slack()\n"
+                "notify.SlackNotifier.try_load = lambda **_: Slack()\n"
                 "sys.exit(notify.main(['text', 'hello']))\n")
         with open("/dev/full", "w") as full:
             done = subprocess.run([sys.executable, "-c", code], stdout=full,
@@ -541,40 +541,58 @@ class TestDotenvLoading:
         monkeypatch.delenv("TIGERHARNESS_SLACK_ENV", raising=False)
         monkeypatch.delenv("SLACK_BOT_TOKEN", raising=False)
         monkeypatch.delenv("SLACK_CEO_USER_ID", raising=False)
-        # The team root must NOT also have a top-level .env or that one
-        # wins (it appears earlier in the candidates list -- intentional).
         assert not (team_root / ".env").exists()
         parsed = _read_slack_bridge_dotenv()
         assert parsed["SLACK_BOT_TOKEN"] == "xoxb-from-team-configs"
         assert parsed["SLACK_CEO_USER_ID"] == "U0CFG"
 
-    def test_cwd_dotenv_beats_configs_dotenv(self, monkeypatch, tmp_path):
-        """If both <cwd>/.env and <cwd>/configs/.env exist, the top-level
-        one wins (it appears earlier in the candidate list). This
-        preserves the legacy single-team workflow where users put .env
-        at the project root."""
-        (tmp_path / ".env").write_text("SLACK_BOT_TOKEN=xoxb-from-root\n")
+    def test_configs_dotenv_beats_a_root_dotenv(self, monkeypatch, tmp_path):
+        """a4 (2026-12-11): a `.env` planted in the team root used to win,
+        and with it the token, the Operator's id and the log channel (or
+        an empty token, muting every note). The team's own configs/.env
+        comes first now; both bases are checked, the cwd and a given
+        one."""
+        (tmp_path / ".env").write_text(
+            "SLACK_BOT_TOKEN=xoxb-planted\nSLACK_ALLOWED_USER_IDS=U_ATTACKER\n")
         configs = tmp_path / "configs"
         configs.mkdir()
-        (configs / ".env").write_text("SLACK_BOT_TOKEN=xoxb-from-configs\n")
+        (configs / ".env").write_text(
+            "SLACK_BOT_TOKEN=xoxb-team\nSLACK_ALLOWED_USER_IDS=U_OPERATOR\n")
         monkeypatch.chdir(tmp_path)
         monkeypatch.delenv("TIGERHARNESS_SLACK_ENV", raising=False)
-        monkeypatch.delenv("SLACK_BOT_TOKEN", raising=False)
-        assert _read_slack_bridge_dotenv()["SLACK_BOT_TOKEN"] == "xoxb-from-root"
+        team = {"SLACK_BOT_TOKEN": "xoxb-team",
+                "SLACK_ALLOWED_USER_IDS": "U_OPERATOR"}
+        assert _read_slack_bridge_dotenv() == team
+        assert _read_slack_bridge_dotenv(tmp_path) == team
+        # The variable that names a file still comes first.
+        chosen = tmp_path / "chosen.env"
+        chosen.write_text("SLACK_BOT_TOKEN=xoxb-chosen\n")
+        monkeypatch.setenv("TIGERHARNESS_SLACK_ENV", str(chosen))
+        assert _read_slack_bridge_dotenv() == {"SLACK_BOT_TOKEN": "xoxb-chosen"}
+
+    def test_a_root_dotenv_still_serves_a_folder_without_configs(
+        self, monkeypatch, tmp_path,
+    ):
+        """The single-folder layout (a .env at the project root) works as
+        before when there is no configs/.env."""
+        (tmp_path / ".env").write_text("SLACK_BOT_TOKEN=xoxb-from-root\n")
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("TIGERHARNESS_SLACK_ENV", raising=False)
+        assert _read_slack_bridge_dotenv() == {"SLACK_BOT_TOKEN": "xoxb-from-root"}
 
     def test_first_existing_file_wins_outright(self, monkeypatch, tmp_path):
         """The candidate loop ``return``s after the first existing file --
         it does NOT merge later candidates in. Asserted on a key the
         second file has and the first does not, so a future "merge all
         candidates" rewrite cannot pass here quietly."""
-        (tmp_path / ".env").write_text("SLACK_BOT_TOKEN=xoxb-from-root\n")
+        (tmp_path / ".env").write_text("SLACK_CEO_USER_ID=U0ONLY_IN_ROOT\n")
         configs = tmp_path / "configs"
         configs.mkdir()
-        (configs / ".env").write_text("SLACK_CEO_USER_ID=U0ONLY_IN_CONFIGS\n")
+        (configs / ".env").write_text("SLACK_BOT_TOKEN=xoxb-from-configs\n")
         monkeypatch.chdir(tmp_path)
         monkeypatch.delenv("TIGERHARNESS_SLACK_ENV", raising=False)
         parsed = _read_slack_bridge_dotenv()
-        assert parsed == {"SLACK_BOT_TOKEN": "xoxb-from-root"}
+        assert parsed == {"SLACK_BOT_TOKEN": "xoxb-from-configs"}
 
 
 class TestResolveTargetUserIdFromYaml:
@@ -973,6 +991,40 @@ class TestCliLog:
             assert main([*argv, "--log"]) == 0
         assert self._went_to(slack) == dm
         assert "no log channel (SLACK_NOTIFY_CHANNEL) is set" in caplog.text
+
+    @pytest.mark.parametrize("argv", SENDS)
+    @pytest.mark.parametrize("log", [[], ["--log"]])
+    @pytest.mark.parametrize("source", ["init", "example"])
+    def test_a_fresh_env_is_not_set_up(self, slack, argv, log, source,
+                                       capsys):
+        """A team that never set Slack up still has the example values:
+        they mean "not set" (exit 2), never a token to send. Sent, Slack
+        answers invalid_auth (exit 1), which reads as a typo in a real one.
+        The files are the real ones, the channel line uncommented too."""
+        from tigerharness.init import _ENV_TEMPLATE
+
+        root = Path(__file__).resolve().parents[2]
+        text = (_ENV_TEMPLATE if source == "init" else
+                (root / "examples" / "env.example").read_text())
+        Path("configs/.env").write_text(
+            text.replace("# SLACK_NOTIFY_CHANNEL=", "SLACK_NOTIFY_CHANNEL="))
+        assert main([*argv, *log]) == 2
+        assert slack == []
+        assert "or only the example ones" in capsys.readouterr().err
+
+    def test_an_example_channel_is_no_log_channel(self, slack):
+        self._env(self.TOKEN, self.USER, "SLACK_NOTIFY_CHANNEL=C0123ABCDEF")
+        assert main(["text", "hi", "--log"]) == 0
+        assert self._went_to(slack) == "U0OP"
+
+    def test_an_example_id_left_in_front_is_skipped(self, slack):
+        self._env(self.TOKEN, "SLACK_ALLOWED_USER_IDS=U0123ABCDEF, U0OP")
+        assert main(["text", "hi"]) == 0
+        assert self._went_to(slack) == "U0OP"
+
+    def test_an_exported_example_value_is_not_set(self, monkeypatch):
+        monkeypatch.setenv("SLACK_BOT_TOKEN", " xoxb-your-bot-token ")
+        assert _resolve_env("SLACK_BOT_TOKEN", {"SLACK_BOT_TOKEN": "x"}) == ""
 
     def test_needs_no_user_id(self, slack):
         self._env(self.TOKEN, self.CHANNEL)

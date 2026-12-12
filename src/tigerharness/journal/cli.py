@@ -63,6 +63,7 @@ from tigerharness.journal.sweep import (
 )
 from tigerharness.journal import board, deps, owner as _owner, worklog
 from tigerharness import drive_timer, usage_guard
+from tigerharness._logging import ALSO_PRINTED
 from tigerharness.billing import billing_check
 from tigerharness.drive_timer import INSIDE_ENV as DRIVE_UNIT_ENV
 
@@ -289,7 +290,8 @@ def _load_task(paths: JournalPaths, task_id: str) -> Status | None:
     try:
         return read_status(path, task_id)
     except (JournalModelError, OSError) as exc:
-        log.warning("task %s is unreadable or invalid: %s", task_id, exc)
+        log.warning("task %s is unreadable or invalid: %s", task_id, exc,
+                    extra=ALSO_PRINTED)
         print(f"error: task {task_id!r} cannot be read or is invalid "
               f"({path}): {exc}", file=sys.stderr)
         return None
@@ -340,7 +342,7 @@ def _resolve_persona(paths: JournalPaths, given: str,
     aliases = read_team_alias_map(team_root)
     if not aliases:
         log.warning("cannot read the roster in %s; %s %r taken as given",
-                    roster, flag, name)
+                    roster, flag, name, extra=ALSO_PRINTED)
         print(
             f"warning: cannot read the roster in {roster} (PyYAML missing, "
             f"or the file is malformed or lists nobody); taking {flag} "
@@ -484,7 +486,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
     driver = getattr(args, "driver", None)
     paths.ensure()
     _note_per_user(args, paths)
-    result = sweep(paths)
+    result = sweep(paths, caller_says_why=True)  # it prints the misplaced
     now = time.time()
     try:
         parallel, board_error = board.read_parallel(paths)[0], None
@@ -653,7 +655,7 @@ def cmd_due(args: argparse.Namespace) -> int:
 
     paths = _paths_from_args(args)
     _version.note_in_log()  # a check of the drive timer starts here
-    c = due.check(paths, Path.cwd())
+    c = due.check(paths, Path.cwd(), caller_says_why=True)
     _note_per_user(args, paths)
     if args.format == "json":
         print(json.dumps({
@@ -793,7 +795,8 @@ def _write_task_work_entry(
         )
         return 1
     if not output_text.strip():
-        log.warning("release done-gate refused: empty note at %s (the note is the ticket)", output_path)
+        log.warning("release done-gate refused: empty note at %s (the note is the ticket)", output_path,
+                    extra=ALSO_PRINTED)
         print(
             f"error: --output {output_path!r} is empty; the work note "
             f"cannot be blank. Refusing to mark done.",
@@ -852,6 +855,7 @@ def _read_question_or_refuse(question_path: str | None) -> tuple[str | None, int
         log.warning(
             "release park gate refused: empty question at %s "
             "(the question is the ticket)", question_path,
+            extra=ALSO_PRINTED,
         )
         print(
             f"error: --question {question_path!r} is empty; the question "
@@ -953,18 +957,27 @@ def _answer_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     if status.retired:
         # As release: a rewrite would strand it for tigerharness 0.6.2.
         log.warning("answer refused: %s is a retired kind=%s task",
-                    task_id, status.kind)
+                    task_id, status.kind, extra=ALSO_PRINTED)
         print(f"error: {_retired_refusal(status, 'answer')}",
               file=sys.stderr)
         return 1
     cut_off = parked and _answer_cut_off(status)
     if status.state is not State.NEEDS_INPUT and not cut_off:
-        print(
-            f"error: task {task_id!r} is in "
-            f"{'needs_input' if parked else 'active'}/ but "
-            f"state={status.state.value}; refusing to answer.",
-            file=sys.stderr,
-        )
+        if parked:
+            print(
+                f"error: task {task_id!r} is in needs_input/ but "
+                f"state={status.state.value}; refusing to answer.",
+                file=sys.stderr,
+            )
+        else:
+            # The usual case: a person answering a task that asked nothing.
+            print(
+                f"error: task {task_id!r} has no question waiting for an "
+                f"answer: it is {status.state.value}. Only a task parked "
+                f"for the Operator (`journal list` shows needs_input) takes "
+                f"one.",
+                file=sys.stderr,
+            )
         return 1
     if parked and paths.task_dir(task_id).exists():
         print(
@@ -1047,7 +1060,8 @@ def cmd_claim(args: argparse.Namespace) -> int:
             from tigerharness.journal import due
 
             log.warning("claim refused: %s inside %s: %s",
-                        args.task_id, unit, billing.describe())
+                        args.task_id, unit, billing.describe(),
+                        extra=ALSO_PRINTED)
             # The session ends "successfully" after this refusal, so the
             # timer would never say anything: the marker makes the next
             # gates refuse, which fails the unit and DMs the Operator.
@@ -1061,10 +1075,10 @@ def cmd_claim(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 2
-    me, why = _owner.identify()
+    me, why = _owner.identify(caller_says_why=True)
     if me is None:
         log.warning("claim refused: %s: no owner identity (%s)",
-                    args.task_id, why)
+                    args.task_id, why, extra=ALSO_PRINTED)
         print(
             f"error: claim refused: cannot identify the session claiming "
             f"{args.task_id} ({why}). Another drive could not tell whether "
@@ -1114,22 +1128,25 @@ def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
         return 1
     if status.retired:
         log.warning("claim refused: %s is a retired kind=%s task",
-                    args.task_id, status.kind)
+                    args.task_id, status.kind, extra=ALSO_PRINTED)
         print(f"error: {_retired_refusal(status, 'claim')}", file=sys.stderr)
         return 1
 
     if is_paused(status):
-        log.warning("claim refused: %s is paused", status.id)
+        log.warning("claim refused: %s is paused", status.id,
+                    extra=ALSO_PRINTED)
         print(f"error: task {status.id} is paused: the Operator stopped it. "
               f"Leave it; `tigerharness journal resume {status.id}`, when "
               f"the Operator asks, puts it back.", file=sys.stderr)
         return 1
     if status.state is State.NEEDS_INPUT:
-        log.warning("claim refused: %s waits for an answer", status.id)
+        log.warning("claim refused: %s waits for an answer", status.id,
+                    extra=ALSO_PRINTED)
         print(f"error: {_awaits_answer(status)}", file=sys.stderr)
         return 1
     if status.state in (State.DONE, State.BLOCKED):
-        log.warning("claim refused: %s is %s", args.task_id, status.state.value)
+        log.warning("claim refused: %s is %s", args.task_id, status.state.value,
+                    extra=ALSO_PRINTED)
         print(f"error: task is {status.state.value}; not claimable",
               file=sys.stderr)
         return 1
@@ -1145,7 +1162,8 @@ def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
                 _print_claim(args, status, already_held=True)
                 return 0
             log.warning("claim refused: %s %s (held by %s)", args.task_id,
-                        klass, _owner.describe(status.owner))
+                        klass, _owner.describe(status.owner),
+                        extra=ALSO_PRINTED)
             print(f"error: {_busy_refusal(status, me, klass)}",
                   file=sys.stderr)
             return 1
@@ -1157,7 +1175,8 @@ def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
     waits = deps.unmet(paths, status) if status.state is State.PENDING else []
     if waits:
         named = ", ".join(f"{dep} ({state})" for dep, state in waits)
-        log.warning("claim refused: %s waits for %s", status.id, named)
+        log.warning("claim refused: %s waits for %s", status.id, named,
+                    extra=ALSO_PRINTED)
         when = ("never starts by itself: a task it waits for was aborted, "
                 "or is missing or unreadable"
                 if deps.never(waits)
@@ -1193,7 +1212,8 @@ def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
         status.updated_at = _utcnow_iso()
         _write_status_atomic(paths, status)
         log.warning("claim refused: %s hit the claim cap (%d/%d); blocked",
-                    status.id, status.sessions, status.max_sessions)
+                    status.id, status.sessions, status.max_sessions,
+                    extra=ALSO_PRINTED)
         print(
             f"error: task {status.id} has been claimed {status.sessions} "
             f"times without finishing (max_sessions={status.max_sessions}); "
@@ -1344,7 +1364,7 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         # Rewriting it would drop the compile keys tigerharness 0.6.2
         # needs to load it, closing the one way to finish it.
         log.warning("release refused: %s is a retired kind=%s task",
-                    args.task_id, status.kind)
+                    args.task_id, status.kind, extra=ALSO_PRINTED)
         print(f"error: {_retired_refusal(status, 'release')}",
               file=sys.stderr)
         return 1
@@ -1352,7 +1372,8 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         # Don't resurrect a terminal task. `release` is the driver's
         # in_progress -> exit transition; a done task is awaiting archive,
         # and flipping it back would re-surface it as actionable.
-        log.warning("release refused: %s already done", args.task_id)
+        log.warning("release refused: %s already done", args.task_id,
+                    extra=ALSO_PRINTED)
         print("error: task is done; refusing to release (would resurrect "
               "an archived/terminal task).", file=sys.stderr)
         return 1
@@ -1364,7 +1385,8 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         )
         return 1
     if status.state is State.PAUSED:
-        log.warning("release refused: %s is paused", status.id)
+        log.warning("release refused: %s is paused", status.id,
+                    extra=ALSO_PRINTED)
         print(f"error: task {status.id} is paused, so no session holds it. "
               f"`tigerharness journal resume {status.id}` lets a drive take "
               f"it again.", file=sys.stderr)
@@ -1372,7 +1394,8 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     if status.state is State.PENDING and args.state != State.DONE.value:
         # Any other state would call it started, without the tasks it waits
         # for being done.
-        log.warning("release refused: %s is pending", status.id)
+        log.warning("release refused: %s is pending", status.id,
+                    extra=ALSO_PRINTED)
         waits = ("" if not status.after else
                  f" It waits for {', '.join(status.after)}; `tigerharness "
                  f"journal after {status.id} --clear` lifts that.")
@@ -1384,14 +1407,15 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
             and args.state != State.NEEDS_INPUT.value):
         # Parking it again finishes the park; any other state would take
         # its question away unanswered.
-        log.warning("release refused: %s waits for an answer", status.id)
+        log.warning("release refused: %s waits for an answer", status.id,
+                    extra=ALSO_PRINTED)
         print(f"error: {_awaits_answer(status)}", file=sys.stderr)
         return 1
     if (status.state is State.IN_PROGRESS and not args.force
             and in_progress_class(status) == "busy"
             and status.owner != _owner.current_owner()):
         log.warning("release refused: %s is held by %s", status.id,
-                    _owner.describe(status.owner))
+                    _owner.describe(status.owner), extra=ALSO_PRINTED)
         print(
             f"error: task {status.id} is being worked by another session "
             f"that still runs ({_owner.describe(status.owner)}), so this one "
@@ -1558,7 +1582,7 @@ def _step_done_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         return 1
     if status.retired:
         log.warning("step-done refused: %s is a retired kind=%s task",
-                    status.id, status.kind)
+                    status.id, status.kind, extra=ALSO_PRINTED)
         print(f"error: {_retired_refusal(status, 'record a step')}",
               file=sys.stderr)
         return 1
@@ -1597,7 +1621,8 @@ def _step_done_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         )
         return 1
     if not output_text.strip():
-        log.warning("step-done refused: %s empty note (the note is the ticket)", step)
+        log.warning("step-done refused: %s empty note (the note is the ticket)", step,
+                    extra=ALSO_PRINTED)
         print(
             f"error: --output {args.output!r} is empty; the step note "
             "cannot be blank. Nothing recorded.",
@@ -1638,7 +1663,7 @@ def _step_done_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
             fh.write(line)
     except OSError as exc:
         log.warning("step-done: note written but progress.md append failed "
-                    "for %s: %s", status.id, exc)
+                    "for %s: %s", status.id, exc, extra=ALSO_PRINTED)
         print(
             f"warning: the note is recorded ({stamped.path}), but the "
             f"progress.md line could not be appended: {exc}",
@@ -1655,7 +1680,7 @@ def _step_done_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         _write_status_atomic(paths, status)
     except OSError as exc:
         log.warning("step-done: note written but updated_at not refreshed "
-                    "for %s: %s", status.id, exc)
+                    "for %s: %s", status.id, exc, extra=ALSO_PRINTED)
         print(
             f"warning: the note is recorded ({stamped.path}), but the "
             f"task's updated_at could not be refreshed: {exc}",
@@ -1766,7 +1791,8 @@ def _end_session(paths: JournalPaths, status: Status) -> str:
     why = drive_timer.stop_drive(unit)
     if _owner.is_alive(owner) is not _owner.Liveness.DEAD:
         why = why or f"it still runs ({_owner.describe(owner)})"
-        log.warning("stop --now: %s: %s", status.id, why)
+        log.warning("stop --now: %s: %s", status.id, why,
+                    extra=ALSO_PRINTED)
         return (f"its session could not be ended: {why}. The stop stays "
                 f"asked for: the task is paused as soon as that session "
                 f"ends, and nothing else takes it. Run this again to retry")
@@ -2004,7 +2030,7 @@ def _abort_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     held = _attended(status) and status.owner != _owner.current_owner()
     if held and not args.now:
         log.warning("abort refused: %s held by %s", status.id,
-                    _owner.describe(status.owner))
+                    _owner.describe(status.owner), extra=ALSO_PRINTED)
         print(
             f"error: task {status.id} is held by a session that is running, "
             f"or cannot be checked ({_owner.describe(status.owner)}); "

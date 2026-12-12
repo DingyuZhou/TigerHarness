@@ -1,0 +1,96 @@
+# Security: what TigerHarness trusts, what it guards, what it leaves to you
+
+TigerHarness starts Claude Code sessions for you, some of them unattended.
+This page says what those sessions can do, what TigerHarness puts in their
+way, and what only you can put in their way. To report a vulnerability,
+see [the last section](#reporting-a-vulnerability).
+
+## At a glance
+
+- **A session works as you.** It runs as your user, with your files, your
+  SSH keys, your Claude and Codex logins and the team's Slack token. A timer
+  drive runs `claude -p` with `bypassPermissions`: nobody approves its tool
+  calls one by one.
+- **The hard-limits guard is a seat belt, not a wall.** It stops the
+  mistakes an agent is likely to make (a force-push, a push to `main`, an
+  edit outside your folders). A session that sets out to get past it can.
+- **What holds against a session that turns against you is outside it:**
+  the credentials you keep off the machine, and the settings on GitHub,
+  PyPI and your other accounts. Those are yours to set.
+
+## What TigerHarness trusts
+
+- You, your user account, and the `claude` and `codex` programs you
+  installed.
+- The installed `tigerharness` package: every timer drive runs the guard
+  from it.
+- The team folder. Its always-loaded files (`AGENTS.md`, `CLAUDE.md`, the
+  agent files, the notebooks, the skills, the journal's `OPERATING.md` and
+  task briefs) steer every later session. Any session can write them, so
+  whatever a misled session writes there, later sessions read as yours.
+
+## What it does not trust
+
+- **Text a session reads:** web pages, issues and pull requests, other
+  people's repositories, tool output, files you were sent. Such text can
+  carry instructions (prompt injection). Neither TigerHarness nor the model
+  can always tell them from yours, and a session that follows them acts
+  with your rights.
+- **A folder you ask about.** `tigerharness ask` loads none of the
+  folder's own Claude settings, hooks, MCP servers or `CLAUDE.md`, and
+  Codex runs in its sandbox, read-only unless you pass `--write`
+  ([ask.md](ask.md)).
+- **A `.env` file where you run `notify`.** The team's `configs/.env`
+  comes first, so a dropped `.env` cannot take over the Slack token or
+  where messages go ([notify.md](notify.md#configure)).
+
+## What it guards
+
+| Guard | What it does | More |
+|---|---|---|
+| The hard-limits guard | Before each Bash and file-edit call, in your sessions, phone sessions and timer drives: denies force-pushes, pushes to `main` or `master`, tags pushed in bulk, remote deletes, blanket `git add`, `git commit -a`, `--amend`, `--no-verify` and `sudo`; asks before an edit outside the write zones (asking means no in a timer drive). It lets a call through when it cannot run, so a broken guard never locks a session. | [new-team-setup.md](new-team-setup.md#what-init-creates) |
+| The guard in every timer drive | `drive-timer run` gives each drive the guard on its own command line, from the installed package, so a broken team settings file cannot switch it off. An administrator's managed settings can (`allowManagedHooksOnly`, `disableAllHooks`, `strictPluginOnlyCustomization`): the guard check reads those files and then stops the drives, but cannot see a policy pushed from a device-management profile or an organization's admin console. It starts `claude` without the variables that turn hooks off or run code before them. | [drive-timer.md](drive-timer.md#the-guard-check) |
+| The guard check | Before each drive: a changed or missing team guard, a settings entry that turns it off, or managed settings that let no guard run, stops the drive and tells you how to put it back. | [drive-timer.md](drive-timer.md#the-guard-check) |
+| The billing guard | A timer drive starts only when `claude` bills your subscription, not an API key. | [drive-timer.md](drive-timer.md#billing-guard) |
+| Secrets | `init` creates `configs/.env` readable by you only and keeps it out of git; nothing logs the token. | [notify.md](notify.md#configure) |
+| Units | TigerHarness installs systemd user units only. `tigerharness units` lists them and `dismiss` removes them. | [drive-timer.md](drive-timer.md#every-timer-of-a-team) |
+
+## What it leaves to you
+
+A session that sets out to get past the guard can: another interpreter,
+a script it writes, a git alias, or a line it plants in a settings file
+([what no guard in the session survives](drive-timer.md#the-guard-check)).
+Codex sessions run no hooks at all. And whatever your user can do, a
+session can: read your keys and logins, add a unit or a shell startup line
+that runs later, change the team's files that later sessions read.
+TigerHarness has no sandbox of its own. So:
+
+1. **Keep strong credentials off the machine the drives run on.** No
+   GitHub token that can approve deployments, change settings or merge
+   for you. Prefer an SSH key that can push only where the drives need
+   to push.
+2. **Put the stops that matter on the server.** On every repository the
+   drives push to: a ruleset or branch protection on the default branch
+   (no force-push, no deletion). If a tag push publishes a package: a
+   GitHub environment with you as the required reviewer, named in the
+   package index's trusted publisher, so nothing ships without your click.
+3. **Turn on two-factor login on claude.ai.** Remote Control opens
+   sessions in your team folder from any device signed in to your account
+   ([remote-control.md](remote-control.md)).
+4. **Mind what the drives read.** A task that reads the web or other
+   people's code carries more risk than one that reads your own. Look at
+   what changed in the team's always-loaded files now and then
+   (`git log -p -- AGENTS.md .claude/`).
+5. **Want a wall?** Run the drives under a separate user account, in a
+   container or in a virtual machine.
+
+## Reporting a vulnerability
+
+Please report it privately: on
+[the repository](https://github.com/DingyuZhou/TigerHarness), open the
+**Security** tab and choose **Report a vulnerability**. Do not open a
+public issue with the details. If that button is missing, open an issue
+that asks for a private way to report, with no details in it.
+
+Say what an attacker, or a misled agent, could do, and how to reproduce
+it. Fixes ship in a new release on PyPI.

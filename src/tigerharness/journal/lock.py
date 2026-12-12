@@ -29,6 +29,7 @@ import time
 from contextlib import contextmanager
 from typing import Iterator
 
+from tigerharness._logging import ALSO_PRINTED
 from tigerharness.journal.ids import is_safe_task_id
 from tigerharness.journal.paths import JournalPathError, JournalPaths
 
@@ -118,8 +119,10 @@ def _flock(paths: JournalPaths, name: str, what: str,
                      os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o644)
     except OSError as exc:
         # Callers report a JournalPathError as a one-line error and exit
-        # 1; an OSError would be a traceback in the middle of a drive.
-        log.warning("lock: cannot open the lock for %s: %s", name, exc)
+        # 1; an OSError would be a traceback in the middle of a drive. The
+        # console shows that line alone; a unit's journal keeps this too.
+        log.warning("lock: cannot open the lock for %s: %s", name, exc,
+                    extra=ALSO_PRINTED)
         raise JournalPathError(f"cannot lock {what}: {exc}") from exc
     try:
         deadline = time.monotonic() + (WAIT_S if wait_s is None else wait_s)
@@ -130,7 +133,9 @@ def _flock(paths: JournalPaths, name: str, what: str,
             except BlockingIOError:
                 pass
             if time.monotonic() >= deadline:
-                log.warning("lock: %s still locked after the wait", name)
+                # Its catcher prints it, or (the sweep) has no problem.
+                log.warning("lock: %s still locked after the wait", name,
+                            extra=ALSO_PRINTED)
                 raise TaskLockTimeout(
                     f"{what} is locked by another journal command that has "
                     f"not finished; try again")

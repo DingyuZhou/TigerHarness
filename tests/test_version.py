@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.conftest import claude_shim, guard_team
 from tigerharness import __version__, _version
 
 PLAIN = f"tigerharness {__version__}"
@@ -148,7 +149,7 @@ from tigerharness.journal.cli import main
 _version.describe = lambda: "tigerharness 9"
 if sys.argv[1] == "drive":
     sys.exit(drive_timer.run_drive(
-        Path.cwd(), ["/bin/sh", "-c", "echo claude >&2"], env={}))
+        Path.cwd(), [sys.argv[2], "/bin/sh", "-c", "echo claude >&2"], env={}))
 if sys.argv[1] == "broken":
     due.check = None
 sys.exit(main(["--journal-dir", "journal", "due"]))
@@ -159,12 +160,15 @@ def _unit(tmp_path: Path, what: str, env: dict[str, str] | None = None,
           ) -> tuple[str, str, int]:
     """Run *what* as its unit does, with a file for the system log: what
     the log got, what stdout got, and the exit code. *env* as systemd would
-    set it, or with *env* on top."""
+    set it, or with *env* on top. The folder is the team, with its guard
+    (no drive starts without one)."""
+    guard_team(tmp_path)
     log = tmp_path / "log"
     with open(log, "w") as fh:
         at = os.fstat(fh.fileno())
         proc = subprocess.run(
-            [sys.executable, "-c", RUN, what], cwd=tmp_path,
+            [sys.executable, "-c", RUN, what, claude_shim(tmp_path)],
+            cwd=tmp_path,
             stdout=subprocess.PIPE, stderr=fh, text=True,
             env={**os.environ, "HOME": str(tmp_path),
                  "JOURNAL_STREAM": f"{at.st_dev}:{at.st_ino}",
@@ -206,6 +210,7 @@ def test_a_log_that_went_away_stops_nothing(
 ) -> None:
     """The system log restarted: nothing reads its end any more. The line
     is lost, and that is all."""
+    guard_team(tmp_path)
     read, write = os.pipe()
     os.close(read)
     at = os.fstat(write)
@@ -213,7 +218,8 @@ def test_a_log_that_went_away_stops_nothing(
         # Nothing of the drive's own goes to stderr here.
         proc = subprocess.run(
             [sys.executable, "-c", RUN.replace("claude >&2", "claude"),
-             what], cwd=tmp_path, stdout=subprocess.PIPE, stderr=write,
+             what, claude_shim(tmp_path)], cwd=tmp_path,
+            stdout=subprocess.PIPE, stderr=write,
             text=True, env={**os.environ, "HOME": str(tmp_path),
                             "JOURNAL_STREAM": f"{at.st_dev}:{at.st_ino}"})
     finally:

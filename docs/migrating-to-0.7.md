@@ -248,8 +248,8 @@ ones a 0.6.x team sees (any other note says what to do):
 | a retired skill was left in place | you edited it; delete it once you no longer need it |
 | `AGENTS.md` still has a passage, reworded | edit it by hand (step 6) |
 | `journal/OPERATING.md` was edited | delete it and refresh again to take 0.7's, then re-apply any edit you still want |
-| `.claude/settings.json` does not run the guard (it prints the entry) | add that entry under `hooks.PreToolUse`; until you do, the hard limits do not apply. `init` adds only the board watch's and the stop check's entries to `settings.json` itself |
-| `.claude/settings.json` could not be merged (it prints the entries it could not add) | the file is a symlink, not a JSON object, or has an odd `hooks` shape: add them by hand, the board watch's under `hooks.SessionStart` (without it sessions do not wake when a task finishes), the stop check's under `hooks.PostToolUse` (without it a session does not hear a stop) |
+| `.claude/settings.json` runs the guard through an entry edited by hand (it prints the shipped entry) | put the shipped entry in its place under `hooks.PreToolUse`; until you do, no timer drive starts |
+| `.claude/settings.json` could not be merged (it prints the entries it could not add) | the file is a symlink, not a JSON object, or has an odd `hooks` shape: add them by hand, the guard's under `hooks.PreToolUse` (without it the hard limits do not apply, and no timer drive starts), the board watch's under `hooks.SessionStart` (without it sessions do not wake when a task finishes), the stop check's under `hooks.PostToolUse` (without it a session does not hear a stop) |
 | a persona name is not one word, or has no prompt to start from | write its agent file by hand, or rename it in the roster |
 | another file in `.claude/agents/` already looks like a persona's (its file name or `name:` contains the persona's name or a roster alias), so no `<Name>.md` was written | rename that file to `.claude/agents/<Name>.md` and add `memory: project` to its front matter, or merge the two by hand. The match is loose: a file that only happens to contain the name (`listed.md` for a persona `Li`) also counts, so check the file it names |
 | `.claude/agents/` holds files that match no roster persona | nothing; they stay as they are |
@@ -561,7 +561,7 @@ With 0.6 still installed:
 
 Then upgrade (`uv add 'tigerharness[all]==0.7.0'` in a teams folder with its own install, `uv tool upgrade tigerharness` for one install on the whole computer), and in each team:
 
-5. Run `tigerharness init --refresh`, and do what each of its notes says. One prints the entry that switches the hard-limits guard on; add it to `.claude/settings.json`. Another counts the requests in `journal/deferred/`: make each a task with `tigerharness journal new`. Then bring `AGENTS.md`, the agent files and the charter up to date.
+5. Run `tigerharness init --refresh`, and do what each of its notes says. It adds the hard-limits guard's entry to `.claude/settings.json` itself. One note counts the requests in `journal/deferred/`: make each a task with `tigerharness journal new`. Then bring `AGENTS.md`, the agent files and the charter up to date.
 6. `tigerharness drive-timer install` for unattended work, and `tigerharness remote-control install` for your phone.
 
 ### New

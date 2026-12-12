@@ -97,9 +97,9 @@ command or session.
 | `SLACK_CEO_USER_ID` | `configs/.env` | (none) | Overrides that DM target |
 | `SLACK_NOTIFY_CHANNEL` | `configs/.env` | (none) | The id of the team's log channel: the drive timer's [status feed](drive-timer.md#the-status-feed) and `notify --log`; without it there is no feed, and `--log` sends a DM |
 | `SSL_CERT_FILE` | `configs/.env` | `certifi`'s bundle if it is installed, else Python's own | The file of CA certificates that Slack's certificate is checked against, for a computer where sending fails without one; see [notify.md](notify.md#configure) |
-| `TIGERHARNESS_SLACK_ENV` | environment | `./.env`, then `./configs/.env` | The `.env` file `notify` reads |
+| `TIGERHARNESS_SLACK_ENV` | environment | `./configs/.env`, then `./.env` | The `.env` file `notify` reads |
 | `TIGERHARNESS_JOURNAL_DIR` | environment | the team folder's `journal/` when run from a team folder, else `$XDG_STATE_HOME/tigerharness-journal` (which `journal new` refuses, exit 2) | Overrides the journal root |
-| `TIGERHARNESS_LOG_LEVEL` | environment | `WARNING` (`notify`: `INFO`) | Log level for every tigerharness CLI |
+| `TIGERHARNESS_LOG_LEVEL` | environment | `WARNING` (`notify`: `INFO`) | Log level for every tigerharness CLI. Set to a level, it also shows the log as a unit's journal has it: each line with its level and logger, and a warning the command also prints in its own words |
 | `TIGERHARNESS_BOARD_WATCH` | environment | on | `0` turns the [board watch](journal.md#board-watch-a-session-follows-up-when-a-task-finishes) off |
 | `TIGERHARNESS_PERSONAS_CONFIG` | `.claude/settings.json` of a 0.6.x team | (none) | Read by nothing: 0.6.x `init` wrote it, and `init --refresh` names it for you to delete |
 

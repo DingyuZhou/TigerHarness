@@ -1882,7 +1882,8 @@ class TestNeedsInputParkAndAnswer:
                     in capsys.readouterr().err)
         _seed(paths, "t2")
         assert main([*answer[:-1], "t2"]) == 1
-        assert "is in active/ but state=pending" in capsys.readouterr().err
+        assert "has no question waiting for an answer: it is pending" in (
+            capsys.readouterr().err)
 
     def test_answer_finishes_one_that_was_cut_off(
         self, journal_dir, capsys, monkeypatch, sandbox_proc,
@@ -1968,6 +1969,18 @@ class TestNeedsInputParkAndAnswer:
                   "needs_input", "--question", self._question(tmp_path)])
         s = Status.from_json(paths.status_json("t1").read_text())
         assert (s.state, s.session_ref) == (State.IN_PROGRESS, "tok")
+
+    def test_answer_a_task_that_asked_nothing(self, journal_dir, capsys):
+        """The usual wrong turn: answering a task that is not parked. The
+        refusal says so in a user's words, not as a folder/state mismatch."""
+        paths = JournalPaths(root=journal_dir)
+        _seed(paths, "t1", state=State.PENDING)
+        before = paths.status_json("t1").read_bytes()
+        assert main(["--journal-dir", str(journal_dir), "answer", "t1"]) == 1
+        err = capsys.readouterr().err
+        assert "has no question waiting for an answer: it is pending" in err
+        assert "refusing" not in err
+        assert paths.status_json("t1").read_bytes() == before
 
     def test_answer_active_collision_refused(self, tmp_path, journal_dir, capsys):
         paths = JournalPaths(root=journal_dir)

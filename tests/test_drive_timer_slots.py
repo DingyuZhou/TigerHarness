@@ -19,8 +19,10 @@ from pathlib import Path
 
 import pytest
 
+from tests.conftest import claude_shim, guard_team
 from tigerharness import drive_slots as ds
 from tigerharness import drive_timer as dt
+from tigerharness import guard_check as gc
 from tigerharness import remote_control as rc
 from tigerharness.journal.paths import JournalPaths
 
@@ -31,7 +33,7 @@ def _team(tmp_path: Path) -> Path:
     team = tmp_path / "Shohoku"
     (team / "configs").mkdir(parents=True)
     (team / "configs" / "personas.yaml").write_text("personas: []\n")
-    return team
+    return guard_team(team)
 
 
 def _pending(team: Path, task_id: str = "t1") -> None:
@@ -97,13 +99,89 @@ def test_run_holds_a_slot_while_claude_runs(tmp_path: Path) -> None:
                         env={dt.INSIDE_ENV: SERVICE})
     assert code == 0
     [(argv, kw)] = calls
-    assert argv == ["/bin/claude", "-p", "x"]
+    assert argv == ["/bin/claude", "--settings", gc.drive_settings(), "-p", "x"]
     assert kw["close_fds"] is True and kw["stdout"] is None
-    assert set(kw) == {"close_fds", "preexec_fn", "stdout"}
+    assert set(kw) == {"close_fds", "preexec_fn", "stdout", "env"}
     [holder] = seen[0].held
     assert (holder.team, holder.unit, holder.pid) == (str(team.resolve()),
                                                        SERVICE, os.getpid())
     assert ds.peek().held == []  # freed when the drive ended
+
+
+@pytest.mark.parametrize("tamper", ["file", "entry", "off"])
+def test_run_starts_nothing_while_the_guard_is_not_in_force(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], tamper: str,
+) -> None:
+    """a2: no claude, no slot, a code of its own, and a line that names
+    what is wrong and how to put it back."""
+    team = _team(tmp_path)
+    if tamper == "file":
+        (team / ".claude" / "hooks" / "hard-limits.py").write_text("pass\n")
+    elif tamper == "entry":
+        (team / ".claude" / "settings.json").write_text('{"hooks": {}}')
+    else:
+        (team / ".claude" / "settings.local.json").write_text(
+            '{"disableAllHooks": true}')
+    started: list = []
+    code = dt.run_drive(team, ["/bin/claude", "-p", "x"], env={},
+                        popen=lambda argv, **kw: started.append(argv))
+    assert (code, started, ds.peek().held) == (dt.GUARD_EXIT, [], [])
+    err = capsys.readouterr().err
+    assert err.startswith(f"drive-timer run: no drive started in "
+                          f"{team.resolve()}: the hard-limits guard is not "
+                          f"in force: ")
+    assert "To put it back: " in err
+
+
+@pytest.mark.parametrize("word", ["--safe-mode", "--bare", "--settings",
+                                  "--settings={}"])
+def test_run_refuses_a_command_that_keeps_the_guard_off(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], word: str,
+) -> None:
+    """L1: --safe-mode and --bare turn every hook off, the guard given on
+    the command line too; a --settings of the command's own would leave one
+    of the two dropped."""
+    started: list = []
+    code = dt.run_drive(_team(tmp_path), ["/bin/claude", "-p", "x", word],
+                        env={}, popen=lambda argv, **kw: started.append(argv))
+    assert (code, started, ds.peek().held) == (dt.GUARD_EXIT, [], [])
+    flag = word.split("=")[0]
+    assert (f"the hard-limits guard is not in force: the drive's command has "
+            f"{flag}, ") in capsys.readouterr().err
+
+
+def test_run_starts_claude_without_what_turns_hooks_off(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """L1: CLAUDE_CODE_SAFE_MODE turns the guard on claude's command line
+    off as well (measured on 2.1.341, attack-A round 2, case s0), and
+    CLAUDE_CODE_SHELL_PREFIX, LD_PRELOAD or SHELLOPTS with PS4 skip it
+    (sp1, lp1, so1): claude starts without them, and the log says so."""
+    gone = ("CLAUDE_CODE_SAFE_MODE", "CLAUDE_CODE_SIMPLE",
+            "CLAUDE_CODE_SHELL_PREFIX", "LD_PRELOAD", "LD_TRACE_LOADED_OBJECTS",
+            "TZDIR", "SHELLOPTS", "PS4", "BASH_ENV")
+    for name in (*gone, "PROBE_KEPT"):
+        monkeypatch.setenv(name, "1")
+    envs: list[dict] = []
+
+    def popen(argv, **kw):
+        envs.append(kw["env"])
+        return FakeChild(0)
+
+    assert dt.run_drive(_team(tmp_path), ["/bin/claude", "-p", "x"], env={},
+                        popen=popen) == 0
+    assert envs == [{k: v for k, v in os.environ.items() if k not in gone}]
+    assert envs[0]["PROBE_KEPT"] == "1"
+    err = capsys.readouterr().err
+    assert ("drive-timer run: CLAUDE_CODE_SAFE_MODE is set here; /bin/claude "
+            "starts without it, since it can turn every hook off") in err
+    assert "drive-timer run: CLAUDE_CODE_SIMPLE is set here" in err
+    assert ("drive-timer run: LD_PRELOAD is set here; /bin/claude starts "
+            "without it, since it can run something before the guard, or "
+            "glibc keeps it from setuid programs") in err
+    for name in gone[2:]:
+        assert f"drive-timer run: {name} is set here" in err
 
 
 def test_run_names_the_unit_from_the_team_outside_systemd(tmp_path: Path) -> None:
@@ -121,13 +199,14 @@ def test_run_exits_as_claude_did(tmp_path: Path, code: int) -> None:
     assert ds.peek().held == []
 
 
-@pytest.mark.parametrize("code", [75, 254, 126, 127])
+@pytest.mark.parametrize("code", [75, 254, 126, 127, 77])
 def test_claude_using_a_wrapper_code_is_reported_as_one(
     tmp_path: Path, code: int, capsys: pytest.CaptureFixture[str],
 ) -> None:
     """claude's own exit 75 must not become a quiet skip, nor its 254 a
-    slot problem: the wrapper owns those codes."""
-    assert dt.RESERVED_EXITS == {75, 254, 126, 127}
+    slot problem, nor its 77 a guard refusal: the wrapper owns those
+    codes."""
+    assert dt.RESERVED_EXITS == {75, 254, 126, 127, 77}
     assert dt.run_drive(_team(tmp_path), ["c"], env={},
                         popen=lambda argv, **kw: FakeChild(code)) == 1
     assert f"c exited {code}, which is one of this wrapper's own codes; " \
@@ -205,7 +284,9 @@ status = {l.split(":")[0]: l.split()[1] for l in open("/proc/self/status")
           if l.startswith(("SigIgn:", "SigBlk:"))}
 mask = lambda key: [s for s in (1, 2, 15, 17) if int(status[key], 16) >> (s - 1) & 1]
 print(json.dumps({"fds": fds, "held": len(drive_slots.peek().held),
-                  "ignored": mask("SigIgn"), "blocked": mask("SigBlk")}))
+                  "ignored": mask("SigIgn"), "blocked": mask("SigBlk"),
+                  "env": sorted(k for k in os.environ if k in (
+                      "PROBE_KEPT", "CLAUDE_CODE_SAFE_MODE", "CLAUDE_CODE_SIMPLE"))}))
 sys.exit(int(sys.argv[2]))
 """.replace("import os, sys", "import json, os, sys")
 
@@ -213,17 +294,24 @@ sys.exit(int(sys.argv[2]))
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
 def test_a_real_claude_neither_gets_the_lock_nor_loses_its_signals(
     tmp_path: Path, sandbox_drive_slots: Path, capfd: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A real child: the slot is held while it runs, the lock file is not
     among its open files, and SIGHUP, SIGINT, SIGTERM and SIGCHLD are
-    neither ignored nor blocked in it, though the wrapper blocks them."""
-    code = dt.run_drive(_team(tmp_path), [sys.executable, "-c", _PROBE_CHILD,
-                                          str(sandbox_drive_slots), "5"], env={})
+    neither ignored nor blocked in it, though the wrapper blocks them. It
+    gets the wrapper's environment but the two variables that turn every
+    hook off."""
+    for name in (*gc.HOOKS_OFF_ENV, "PROBE_KEPT"):
+        monkeypatch.setenv(name, "1")
+    code = dt.run_drive(_team(tmp_path), [
+        claude_shim(tmp_path), sys.executable, "-c", _PROBE_CHILD,
+        str(sandbox_drive_slots), "5"], env={})
     assert code == 5
     report = json.loads(capfd.readouterr().out.strip().splitlines()[-1])
     assert report["held"] == 1
     assert not [f for f in report["fds"] if "drive-slots" in f], report["fds"]
     assert report["ignored"] == [] and report["blocked"] == []
+    assert report["env"] == ["PROBE_KEPT"]
     assert ds.peek().held == []
 
 
@@ -413,8 +501,8 @@ def _start_wrapper(tmp_path: Path, home: Path) -> tuple[subprocess.Popen, Path, 
     import time
     log = tmp_path / "child.log"
     wrapper = subprocess.Popen([sys.executable, "-c", _WRAPPER, str(home),
-                                str(_team(tmp_path)), sys.executable, "-c",
-                                _SLEEPER, str(log)])
+                                str(_team(tmp_path)), claude_shim(tmp_path),
+                                sys.executable, "-c", _SLEEPER, str(log)])
     deadline = time.monotonic() + 30
     while not (log.exists() and log.read_text().startswith("pid ")):
         assert time.monotonic() < deadline, "the child never started"
@@ -453,7 +541,8 @@ def test_a_wrapper_started_with_sigchld_ignored_sees_claude_end(
     ignoring = "import signal; signal.signal(signal.SIGCHLD, signal.SIG_IGN)\n"
     wrapper = subprocess.Popen([sys.executable, "-c", ignoring + _WRAPPER,
                                 str(sandbox_drive_slots), str(_team(tmp_path)),
-                                sys.executable, "-c", "raise SystemExit(5)"])
+                                claude_shim(tmp_path), sys.executable, "-c",
+                                "raise SystemExit(5)"])
     try:
         assert wrapper.wait(timeout=20) == 5
     finally:
@@ -488,14 +577,16 @@ def test_claude_dies_with_a_killed_wrapper(tmp_path: Path,
 
 def test_main_run_passes_the_command_after_the_separator(tmp_path: Path) -> None:
     team = _team(tmp_path)
-    code = dt.main(["run", "--team-dir", str(team), "--", sys.executable,
-                    "-c", "import sys; sys.exit(len(sys.argv))", "--team-dir", "x"])
+    code = dt.main(["run", "--team-dir", str(team), "--", claude_shim(tmp_path),
+                    sys.executable, "-c", "import sys; sys.exit(len(sys.argv))",
+                    "--team-dir", "x"])
     assert code == 3  # -c, --team-dir and x reached the child
 
 
 def test_main_run_without_the_separator(tmp_path: Path) -> None:
-    code = dt.main(["run", "--team-dir", str(_team(tmp_path)), sys.executable,
-                    "-c", "raise SystemExit(4)"])
+    code = dt.main(["run", "--team-dir", str(_team(tmp_path)),
+                    claude_shim(tmp_path), sys.executable, "-c",
+                    "raise SystemExit(4)"])
     assert code == 4
 
 
