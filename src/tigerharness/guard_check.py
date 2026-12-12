@@ -58,8 +58,9 @@ In force means all of:
   ``shell``, ``onFailure``), so an entry with one is not the shipped one.
   A matcher counts when it is missing, ``""``, ``"*"``, a list of plain
   names split by ``|`` or ``,``, or a regular expression (Claude Code's
-  reading of anything else) that finds every one of those tools, judged
-  only in the syntax Python and JavaScript share (:data:`_SHARED_PATTERN`);
+  reading of anything else) of a shape whose text alone shows that it
+  finds every one of those tools (:data:`_NAMES_PATTERN`, such as
+  ``^(Bash|Edit|...)$``, and ``.*``);
 - while a command naming the guard is an old shipped form, without
   ``python3 -I`` (:data:`~tigerharness.init.OLD_HOOK_COMMANDS`),
   ``.claude/hooks/`` holds nothing Python could import in place of a
@@ -128,16 +129,21 @@ _HOOK_KEYS = frozenset({"type", "command"})
 #: each ran a hook on a Bash call, and ``Bas`` did not.
 _PLAIN_MATCHER = re.compile(r"[A-Za-z0-9_\- ,|]*")
 #: Any other matcher is a JavaScript regular expression, tested anywhere in
-#: the tool's name (``^(Bash|Edit)$`` and ``B.sh`` ran a hook on Bash,
-#: ``(?i)bash`` did not: measured with the plain cases). This check judges
-#: one only in the part of the syntax that Python's ``re`` reads the same
-#: way: names, groups, alternation, ``^``, ``$``, ``.`` and the three
-#: quantifiers, lazy or not, and ``(?:`` groups. No other ``(?`` (inline
-#: flags and named groups are Python's) and no ``+`` after a quantifier
-#: (Python's possessive form, a syntax error in JavaScript). Any other
-#: pattern leaves every tool out: a false alarm, never a false pass.
-_SHARED_PATTERN = re.compile(r"[A-Za-z0-9_\- ,|()^$.*+?:]*")
-_NOT_SHARED = re.compile(r"\(\?(?!:)|[*+?]\+")
+#: the tool's name (``^(Bash|Edit)$``, ``(Bash)``, ``B.sh`` and ``a.h`` ran
+#: a hook on Bash; ``^a.h``, ``(?i)bash`` did not: measured with the plain
+#: cases and in attack-A round 4). No regular expression engine runs it
+#: here: a pattern can backtrack for hours (``(.*.*.*.*)*Z``, attack-A
+#: round 4), and Python's is not Claude Code's (JavaScriptCore). This check
+#: judges two shapes by their text alone. Names split by ``|`` in at most
+#: one group (``(...)`` or ``(?:...)``), with ``^`` before or ``$`` after:
+#: each name finds at least the tool of that name, which is all this
+#: counts. And ``.*`` or ``.+``, anchored or not, which find every name.
+#: Any other pattern leaves every tool out: a false alarm, never a false
+#: pass. Inside a pattern, a ``,`` or a space is a character, not a
+#: separator, so neither is allowed in those names.
+_NAMES_PATTERN = re.compile(
+    r"\^?(?:\((?:\?:)?([A-Za-z0-9_|]+)\)|([A-Za-z0-9_|]+))\$?")
+_EVERY_NAME = re.compile(r"\^?\.[*+]\$?")
 #: What may sit beside the guard while an old command runs it.
 _SHIPPED_HOOK_FILES = frozenset({HARD_LIMITS_HOOK.name, BOARD_WATCH_HOOK.name,
                                  STOP_CHECK_HOOK.name, "__pycache__"})
@@ -418,14 +424,13 @@ def _left_out(matcher: object) -> list[str]:
         return list(GUARDED_TOOLS)
     if _PLAIN_MATCHER.fullmatch(matcher):
         names = {name.strip() for name in re.split(r"[|,]", matcher)}
-        return [tool for tool in GUARDED_TOOLS if tool not in names]
-    if not _SHARED_PATTERN.fullmatch(matcher) or _NOT_SHARED.search(matcher):
+    elif shape := _NAMES_PATTERN.fullmatch(matcher):
+        names = set((shape[1] or shape[2]).split("|"))
+    elif _EVERY_NAME.fullmatch(matcher):
+        return []
+    else:
         return list(GUARDED_TOOLS)
-    try:
-        pattern = re.compile(matcher)
-    except re.error:  # JavaScript refuses it too, and the hook never runs
-        return list(GUARDED_TOOLS)
-    return [tool for tool in GUARDED_TOOLS if not pattern.search(tool)]
+    return [tool for tool in GUARDED_TOOLS if tool not in names]
 
 
 def _entry_problem(settings: object) -> Problem | None:
@@ -488,7 +493,8 @@ def _folder_problem(team_dir: Path, settings: object) -> Problem | None:
     return Problem("hooks-folder", f"the settings run it without "
                    f"`python3 -I` while {HARD_LIMITS_HOOK.parent}/ also "
                    f"holds {len(planted)} file(s) named for a standard-library "
-                   f"module, which could run in place of one it imports",
+                   f"or private (`_`) module, which could run in place of one "
+                   f"it imports",
                    f"{REFRESH} (it switches the command to `python3 -I`)")
 
 
@@ -501,17 +507,20 @@ def _could_shadow(entry: os.DirEntry) -> bool:
     and its private modules come and go (3.13's ``traceback`` imports
     ``_colorize``, which 3.12's list lacks; a planted ``_colorize.py`` ran
     ahead of the guard, measured in drive 3). Anything else (a
-    ``format.sh``, a ``README.md``, a hook of the Operator's own) cannot:
-    a name no import asks for is never loaded, and ``sitecustomize`` is
+    ``format.sh``, a ``README.md``, most hooks of the Operator's own)
+    cannot: a name no import asks for is never loaded, and ``sitecustomize`` is
     imported before the folder is put on the path (measured, drive 3). Not
-    caught: a public module only a newer Python has."""
+    caught: a public module only a newer Python has. Counted though the
+    guard never imports it: a hook of the Operator's own with such a name
+    (``secrets.py``, ``_mine.py``; attack-A round 4), until ``init
+    --refresh`` switches the command to ``-I``."""
     if entry.name in _SHIPPED_HOOK_FILES:
         return False
     if entry.is_dir():  # a package; follows a symlink, as import does
         return _standard_name(entry.name)
     stem, dot, _ = entry.name.partition(".")
-    return (bool(dot) and _standard_name(stem)
-            and entry.name.endswith(_IMPORT_ENDINGS))
+    return (bool(dot) and stem != "__init__"  # never a top-level import
+            and _standard_name(stem) and entry.name.endswith(_IMPORT_ENDINGS))
 
 
 def _standard_name(name: str) -> bool:

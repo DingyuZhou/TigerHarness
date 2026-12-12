@@ -165,41 +165,54 @@ def test_the_command_swapped(team: Path) -> None:
                            "init --refresh` prints")
 
 
+ALL = "Bash, Edit, Write, MultiEdit, NotebookEdit"
+
+
 @pytest.mark.parametrize("matcher, left_out", [
-    ("NoSuchTool", "Bash, Edit, Write, MultiEdit, NotebookEdit"),
+    ("NoSuchTool", ALL),
     ("Bash", "Edit, Write, MultiEdit, NotebookEdit"),
     ("Bash|Edit|Write|MultiEdit", "NotebookEdit"),
-    ("Ba.*", "Edit, Write, MultiEdit, NotebookEdit"),
     ("^(Bash|Edit|Write|MultiEdit)$", "NotebookEdit"),
-    ("Bash|.*Edit", "Write"),
-    (["Bash"], "Bash, Edit, Write, MultiEdit, NotebookEdit"),
-    # Outside the syntax Python and JavaScript read alike: not judged.
-    ("(?i)bash|edit|write|multiedit|notebookedit",
-     "Bash, Edit, Write, MultiEdit, NotebookEdit"),
-    ("(?P<t>.*)", "Bash, Edit, Write, MultiEdit, NotebookEdit"),
-    (".*+", "Bash, Edit, Write, MultiEdit, NotebookEdit"),
-    ("[A-Z].*", "Bash, Edit, Write, MultiEdit, NotebookEdit"),
-    (r"\w+", "Bash, Edit, Write, MultiEdit, NotebookEdit"),
-    # Not a pattern at all, to either: the hook never runs.
-    ("^(Bash|.*", "Bash, Edit, Write, MultiEdit, NotebookEdit"),
-    ("Bash|*", "Bash, Edit, Write, MultiEdit, NotebookEdit"),
+    ("(?:Bash|Edit)", "Write, MultiEdit, NotebookEdit"),
+    # Each name counts for its own tool only, though Claude Code finds Edit
+    # in MultiEdit too: a false alarm, never a false pass.
+    ("^Bash|Edit$", "Write, MultiEdit, NotebookEdit"),
+    (["Bash"], ALL),
+    # Inside a pattern a comma or a space is a character: no tool has one.
+    ("^(Bash, Edit, Write, MultiEdit, NotebookEdit)$", ALL),
+    # Any other shape is not judged, however much it would find.
+    ("Ba.*", ALL), ("Bash|.*Edit", ALL), ("B.sh|Edit|Write", ALL),
+    ("(?i)bash|edit|write|multiedit|notebookedit", ALL), ("[A-Z].*", ALL),
+    (r"\w+", ALL), ("((Bash|Edit|Write|MultiEdit|NotebookEdit))", ALL),
+    ("^(Bash|.*", ALL), ("Bash|*", ALL), (".*+", ALL),
 ])
 def test_a_matcher_that_leaves_a_tool_out(team: Path, matcher: object,
                                           left_out: str) -> None:
-    """A pattern is judged as Claude Code tests it (found anywhere in the
-    tool's name), and only in the syntax Python reads the same way."""
     _write(team, {**HARD_LIMITS_HOOK_ENTRY, "matcher": matcher})
     [problem] = gc.check(team)
     assert problem.detail == f"its matcher leaves out {left_out}"
 
 
 @pytest.mark.parametrize("matcher", [
+    "(.*.*.*.*)*Z", "(.|.|.|.|.|.)*Z", ".*" * 30 + "Z", "(a+)+" * 20 + "!",
+])
+def test_a_matcher_that_backtracks_is_not_run(team: Path, matcher: str) -> None:
+    """Attack-A round 4: an engine took 20 s for ``(.*.*.*)*Z`` and never
+    finished the others, and a hung check silences the alarm. No pattern
+    is run, so each answers at once. Against code that runs one, this test
+    hangs rather than fails (the engine holds the GIL, so the time limit
+    cannot fire): measured on 0570141, killed after 120 s."""
+    _write(team, {**HARD_LIMITS_HOOK_ENTRY, "matcher": matcher})
+    [problem] = _check_within(team)
+    assert problem.detail == f"its matcher leaves out {ALL}"
+
+
+@pytest.mark.parametrize("matcher", [
     None, "", "*", "NotebookEdit , MultiEdit,Write|Edit|Bash|Read",
     # Codex's case (drive 2): a valid pattern that covers them all.
     "^(Bash|Edit|Write|MultiEdit|NotebookEdit)$",
-    # As a pattern, Edit is found in MultiEdit and NotebookEdit (as a
-    # plain list, Bash|Write|Edit leaves them out).
-    "^(?:Bash|Write|.*Edit)$", ".*", "B.sh|Edit|Write",
+    "(?:NotebookEdit|MultiEdit|Write|Edit|Bash|Read)$",
+    "^Bash|Edit|Write|MultiEdit|NotebookEdit", ".*", "^.+$", ".+",
 ])
 def test_a_matcher_that_covers_them_all(team: Path, matcher: object) -> None:
     entry = dict(HARD_LIMITS_HOOK_ENTRY)
@@ -284,7 +297,7 @@ def test_a_module_planted_beside_an_old_command(team: Path) -> None:
     # The shipped neighbours, and names no import of the guard asks for
     # (Codex, drive 2: a format.sh or README.md stopped every drive).
     for name in ("board-watch.py", "stop-check.py", "format.sh", "README.md",
-                 "my_hook.py", "test.sh", "json", "json.md"):
+                 "my_hook.py", "test.sh", "json", "json.md", "__init__.py"):
         (hooks / name).write_text("")
     assert gc.check(team) == []
     for name in ("json.py", "re.pyc", "shlex.cpython-313-aarch64-linux-gnu.so",
@@ -297,7 +310,7 @@ def test_a_module_planted_beside_an_old_command(team: Path) -> None:
     assert problem == gc.Problem(
         "hooks-folder", "the settings run it without `python3 -I` while "
         ".claude/hooks/ also holds 5 file(s) named for a standard-library "
-        "module, which could run in place of one it imports",
+        "or private (`_`) module, which could run in place of one it imports",
         f"{gc.REFRESH} (it switches the command to `python3 -I`)")
     (hooks / "re.pyc").unlink()
     assert "also holds 4 file(s) named" in gc.check(team)[0].what
