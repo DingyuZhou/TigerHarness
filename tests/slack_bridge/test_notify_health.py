@@ -414,3 +414,85 @@ def test_journal_for_each_rung(tmp_path, monkeypatch):
     assert journal_for(loose / "configs" / ".env") == team / "journal"
     monkeypatch.setenv("TIGERHARNESS_JOURNAL_DIR", str(loose))
     assert journal_for(None) == loose
+
+
+def test_every_step_of_a_file_upload_counts_in_the_team(
+        tmp_path, monkeypatch):
+    """A file sent from outside the team, failing at the DM channel, then
+    at the upload itself: each failure is counted in the team of the
+    ``.env``, and the steps that got through reset that same count."""
+    import urllib.error
+    from unittest.mock import MagicMock, patch
+
+    from tigerharness.slack_bridge import notify
+
+    team = _team(tmp_path)
+    report = tmp_path / "report.txt"
+    report.write_text("the report")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("TIGERHARNESS_JOURNAL_DIR", raising=False)
+    monkeypatch.setenv("TIGERHARNESS_SLACK_ENV", str(team / "configs" / ".env"))
+    answers = {
+        "conversations.open": {"ok": True, "channel": {"id": "D1"}},
+        "files.getUploadURLExternal": {
+            "ok": True, "upload_url": "https://files.invalid/u", "file_id": "F1"},
+    }
+    failing: set[str] = set()
+
+    def urlopen(req, timeout, context):
+        url = req.full_url
+        step = "upload" if url.startswith("https://files.invalid") else url.rsplit("/", 1)[1]
+        if step in failing:
+            raise urllib.error.URLError(ConnectionRefusedError(111, "refused"))
+        resp = MagicMock(status=200)
+        resp.read.return_value = json.dumps(answers.get(step, {})).encode()
+        resp.__enter__ = MagicMock(return_value=resp)
+        resp.__exit__ = MagicMock(return_value=False)
+        return resp
+
+    journal = team / "journal"
+    with patch("tigerharness.slack_bridge.notify.urllib.request.urlopen", urlopen):
+        failing.add("conversations.open")
+        assert notify.main(["file", "--file", str(report)]) == 1
+        data = json.loads((journal / notify_health.SIDECAR_NAME).read_text())
+        assert data["consecutive_failures"] == 1
+        assert data["last_error"].startswith("POST conversations.open: URLError(")
+
+        failing.clear()
+        failing.add("upload")
+        assert notify.main(["file", "--file", str(report)]) == 1
+        data = json.loads((journal / notify_health.SIDECAR_NAME).read_text())
+        # Reset by the two steps that got through, then counted again.
+        assert data["consecutive_failures"] == 1
+        assert data["last_error"].startswith("upload-URL POST: URLError(")
+    assert not (tmp_path / "journal").exists()
+
+
+def test_a_linked_env_file_counts_in_the_team_it_links_to(
+        tmp_path, monkeypatch, nowhere):
+    """``TIGERHARNESS_SLACK_ENV`` may name a link kept elsewhere: the team
+    is the one that holds the file it links to."""
+    from tigerharness.slack_bridge import notify
+
+    team = _team(tmp_path)
+    links = tmp_path / "links"
+    links.mkdir()
+    (links / "slack.env").symlink_to(team / "configs" / ".env")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("TIGERHARNESS_SLACK_ENV", str(links / "slack.env"))
+
+    assert notify.main(["text", "hello"]) == 1
+
+    assert _count(team / "journal") == 1
+    assert sorted(p.name for p in links.iterdir()) == ["slack.env"]
+
+
+def test_a_link_that_cannot_be_followed_names_no_team(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    def cannot(self, strict=False):
+        raise RuntimeError("Symlink loop")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("TIGERHARNESS_JOURNAL_DIR", raising=False)
+    monkeypatch.setattr(Path, "resolve", cannot)
+    assert notify_health.journal_for(tmp_path / "x" / ".env") is None

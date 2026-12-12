@@ -152,8 +152,19 @@ NOTIFY_HEALTH = ".notify_health.json"
 NOTIFY_ALERT_AT = 3
 #: The watch's record of the Slack alert it gave, beside the finishes'.
 NOTIFY_RECORD = "notify.json"
-#: The longest send site and error name an alert repeats.
+#: The longest error name and time an alert repeats.
 CAUSE_MAX = 40
+#: The sends ``notify`` makes, as its record names them: an alert names
+#: one of these or none. ``tests/test_board_watch.py`` checks the list
+#: against ``notify``'s own calls.
+KNOWN_SITES = frozenset({
+    "POST chat.postMessage", "POST conversations.open",
+    "POST files.getUploadURLExternal", "POST files.completeUploadExternal",
+    "upload-URL POST",
+})
+#: What reading a file that is not the JSON it should be raises: bad
+#: text, or nesting deeper than the parser's recursion limit.
+BAD_JSON = (ValueError, RecursionError)
 
 
 @dataclass(frozen=True)
@@ -191,7 +202,7 @@ def _read_finished(task_dir: Path, tray: str) -> Finished | None:
     the next read sees it)."""
     try:
         data = json.loads((task_dir / "status.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, *BAD_JSON):
         return None
     if not isinstance(data, dict) or data.get("state") not in FINISHED:
         return None
@@ -262,7 +273,7 @@ def _own(journal: Path, item: Finished, session: str) -> bool:
         try:
             data = json.loads((journal / tray / item.task_id / DONE_BY)
                               .read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, *BAD_JSON):
             continue
         return (isinstance(data, dict) and data.get("session") == session
                 and data.get("sessions") == item.sessions)
@@ -274,7 +285,7 @@ def _load_ledger(path: Path) -> list[str] | None:
     the record is unreadable, which is treated the same way)."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, *BAD_JSON):
         return None
     keys = data.get("reported") if isinstance(data, dict) else None
     if not isinstance(keys, list):
@@ -464,11 +475,13 @@ def _cause(error: str) -> str:
 
     The rest is left out on purpose. The error can quote whatever answered
     in Slack's place (a Wi-Fi sign-in page, or anyone on the network), and
-    a board update reaches a session as the watch's own words. Read with
-    string tests, not a regex engine: this is text a process wrote."""
+    a board update reaches a session as the watch's own words: the site
+    must be one ``notify`` uses (:data:`KNOWN_SITES`), and the name a
+    plain identifier. Read with string tests, not a regex engine: this is
+    text a process wrote."""
     site, sep, rest = error.partition(": ")
     name = rest.split("(", 1)[0]
-    if sep and _plain(site, " .-_") and _plain(name, "_") and name.isidentifier():
+    if site in KNOWN_SITES and _plain(name, "_") and name.isidentifier():
         return f"{site}: {name}"
     return ""
 
@@ -486,7 +499,7 @@ def read_notify_health(journal: Path) -> NotifyHealth | None:
     try:
         data = json.loads(text)
         count = int(data["consecutive_failures"])
-    except (ValueError, TypeError, KeyError, OverflowError):
+    except (*BAD_JSON, TypeError, KeyError, OverflowError):
         return None
     at = str(data.get("updated_at") or "")
     if not (len(at) <= CAUSE_MAX and all(c in "0123456789-:.TZ" for c in at)):
@@ -502,7 +515,7 @@ def _load_alerted(path: Path) -> int:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         alerted = int(data["alerted"])
-    except (OSError, ValueError, TypeError, KeyError, OverflowError):
+    except (OSError, *BAD_JSON, TypeError, KeyError, OverflowError):
         return 0
     return max(alerted, 0)
 
@@ -1003,7 +1016,7 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None,
         stdin = sys.stdin if stdin is None else stdin
         try:
             event = json.loads(stdin.read() or "{}")
-        except ValueError:
+        except BAD_JSON:
             event = {}
         if not session and isinstance(event, dict):
             session = str(event.get("session_id") or "")

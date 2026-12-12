@@ -59,7 +59,8 @@ def journal_for(env_path: Path | None) -> Path | None:
 
     1. The team whose ``.env`` the send read, *env_path*: the folder
        holding it, or the one above when that is ``configs/`` (where
-       ``init`` puts it), if it holds ``configs/personas.yaml``. So a unit
+       ``init`` puts it), if it holds ``configs/personas.yaml``; when the
+       path names no team, the same for the file it links to. So a unit
        that names its team only through ``TIGERHARNESS_SLACK_ENV``, run
        from anywhere, counts in that team, and so does the drive feed,
        which reads its team's file whatever the current folder is.
@@ -74,11 +75,20 @@ def journal_for(env_path: Path | None) -> Path | None:
     from tigerharness.journal.paths import _is_team_dir, named_journal_root
 
     if env_path is not None:
-        folder = env_path.parent
-        team = folder.parent if folder.name == "configs" else folder
-        if _is_team_dir(team):
-            return team / "journal"
+        for path in (env_path, _target(env_path)):
+            folder = path.parent
+            team = folder.parent if folder.name == "configs" else folder
+            if _is_team_dir(team):
+                return team / "journal"
     return named_journal_root()
+
+
+def _target(path: Path) -> Path:
+    """The file *path* links to, itself when that cannot be found."""
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError):  # RuntimeError: a loop, before 3.13
+        return path
 
 
 def record_transport(ok: bool, error: str = "", *,

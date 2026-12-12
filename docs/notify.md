@@ -127,7 +127,8 @@ pyyaml is used only to read the deprecated lane file above.
   reply that is cut short or not from Slack) is counted in
   `journal/.notify_health.json` of the team whose `.env` it read: the
   folder holding `configs/.env` (or `.env`), when that folder has
-  `configs/personas.yaml`. So a unit that names its team only through
+  `configs/personas.yaml` (for a link, the folder holding the file it
+  links to). So a unit that names its team only through
   `TIGERHARNESS_SLACK_ENV` counts in that team, wherever it runs. A token
   from the environment instead counts in `$TIGERHARNESS_JOURNAL_DIR`, or
   in the team folder notify runs in. With no team at all nothing is
