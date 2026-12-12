@@ -1148,6 +1148,42 @@ def test_record_own_gives_up_on_a_record_held_too_long(
     assert [f.task_id for f in bw.record_own(paths.root, 2.0, "s-1")] == ["t-mine"]
 
 
+def test_record_own_waits_for_a_record_held_for_a_moment(
+    team: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A close that overlaps another watch's poll (a few milliseconds under
+    the lock) waits for it instead of giving up: giving up would wake the
+    next session for this one's own finish."""
+    paths = JournalPaths(root=team / "journal")
+    baseline(team)
+    release_done(paths, "t-mine", "s-1", monkeypatch)
+    monkeypatch.setattr(bw, "LAST_LOCK_WAIT_S", 1.0)
+    real_sleep = time.sleep
+    tried = threading.Event()
+    result: list = []
+
+    def nap(seconds: float) -> None:
+        if threading.current_thread() is worker:
+            tried.set()
+        real_sleep(seconds)
+    worker = threading.Thread(
+        target=lambda: result.append(bw.record_own(paths.root, 1.0, "s-1")),
+        daemon=True)
+    monkeypatch.setattr(bw.time, "sleep", nap)
+    with open(paths.root / bw.STATE_DIR / bw.LEDGER_LOCK, "a") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)  # another watch, mid-poll
+        try:
+            worker.start()
+            assert tried.wait(5), "it never found the record held"
+            real_sleep(0.1)  # the other watch finishes its poll
+            assert result == [], "it gave up while the record was held"
+        finally:
+            fcntl.flock(other, fcntl.LOCK_UN)
+            worker.join(10)
+    assert [[f.task_id for f in r] for r in result] == [["t-mine"]]
+    assert ledger(team) == ["t-mine:done:1"]
+
+
 def test_a_record_left_aside_by_a_stopped_watch_is_swept(team: Path) -> None:
     """A watch killed between writing the record aside and putting it in
     place (SIGKILL can land anywhere) leaves a temp file; the next read of
