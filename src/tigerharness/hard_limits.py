@@ -30,12 +30,27 @@ Decisions:
   ``git add`` (``-A``, ``.``, ``:/``, ``*``, ...) and ``git commit -a``;
   ``--no-verify``; ``git commit --amend``; ``sudo`` and its kin. A dry
   run (``-n``) is judged as the push it rehearses.
+- ``deny`` for a push that goes where the team does not push: one run
+  outside the team's own repositories (the team root and the paths in
+  ``configs/repos.yaml``, their worktrees included: the same git common
+  folder), one to a destination that is not a remote the repository
+  already has (a URL, a path, a name it lacks), and one whose own command
+  line changes where it goes (``-c remote.<name>.url=``, ``pushurl``,
+  ``url.<base>.insteadOf``/``pushInsteadOf``, ``remote.pushDefault``,
+  ``branch.<name>.remote``/``pushRemote``, ``include.path``,
+  ``core.sshCommand``; ``--git-dir``; ``GIT_DIR``, ``GIT_CONFIG*``,
+  ``GIT_SSH*``, ``HOME`` or ``XDG_CONFIG_HOME`` set on the line). A
+  "backup" to a stranger's server is the mistake a misled agent makes.
+- ``ask`` for what would make a stranger's address a remote:
+  ``git remote add``/``set-url``, a ``git config`` write of one of the
+  settings above, and a file edit inside a ``.git`` folder.
 - ``ask`` for a file edit (Edit/Write/MultiEdit/NotebookEdit) outside
   the write zones: the team root, every path in ``configs/repos.yaml``,
   Claude Code's memory and plans under ``~/.claude/``, and temp
   directories. The
   Operator may approve such a write for one session; with nobody there
-  to ask (a headless drive), ``ask`` means no.
+  to ask (a headless drive), ``ask`` means no (measured on Claude Code
+  2.1.346 for a Bash call in ``claude -p`` with bypassPermissions).
 
 A Bash command line is read the way the shell reads it: quotes,
 comments, line continuations, heredoc bodies (data, never commands),
@@ -46,15 +61,17 @@ a written rule.
 
 The guard is a seat belt against mistakes, not a wall against a session
 set on getting past it: a git alias, a script file, ``eval``, another
-language's ``subprocess`` or ``git send-pack`` all go around it. Of git's
-config it reads two keys, and only as ``-c``/``--config-env`` on the
-push's own command line: ``push.followTags`` and
-``remote.<name>.mirror``. Every other setting that widens a push
-(``remote.<name>.push``, ``push.default``) and every setting made
-elsewhere (a ``git config`` write, a config file, a ``GIT_CONFIG_*``
-variable) is out of its reach. The stops that hold against that are on
-the other side of the wire (branch rules on GitHub, an approval before
-a release publishes).
+language's ``subprocess``, ``git send-pack`` or ``git subtree push`` all
+go around it, and so do ``curl`` and a ``git bundle`` sent with it. Of
+git's settings it reads the ``-c``/``--config-env`` ones on the push's
+own command line, the ``git config`` writes above, and the repository's
+remote names; it trusts the rest of the repository's settings as they
+are. So a setting that widens a push (``remote.<name>.push``,
+``push.default``) and one made where it cannot see (a shell write to
+``.git/config``, a variable exported by an earlier Bash call, a new
+entry in ``configs/repos.yaml``) is out of its reach. The stops that
+hold against that are on the other side of the wire (branch rules on
+GitHub, an approval before a release publishes).
 """
 from __future__ import annotations
 
@@ -435,7 +452,31 @@ _COMMIT_VALUE_OPTIONS = {
     "--fixup", "--squash", "--reuse-message", "--reedit-message", "--cleanup",
     "--pathspec-from-file",
 }
+#: git push's long options that take a value (``git push -h``). git takes
+#: any shortening of one too (``--rep x`` is ``--repo x``), so the push
+#: reads them with ``abbrev``: a value read as the destination would let
+#: ``git push --rece origin <URL>`` past the destination check.
 _PUSH_VALUE_OPTIONS = {"--push-option", "--repo", "--receive-pack", "--exec"}
+_CONFIG_VALUE_OPTIONS = {"--file", "--blob", "--type", "--default",
+                         "--comment", "--value", "--url"}
+#: ``git config`` actions that never write: the old option forms (and
+#: any shortening of them) and the new subcommands.
+_CONFIG_READ_FLAGS = ("--get", "--list", "--unset", "--remove-section",
+                      "--rename-section", "--edit")
+_CONFIG_READ_SUBCOMMANDS = {"get", "list", "unset", "rename-section",
+                            "remove-section", "edit"}
+#: The settings that say where a push goes, lowercased (git's section and
+#: key names ignore case): a remote's address, a rewrite of addresses,
+#: which remote a push defaults to, a file of more settings, and the
+#: program a push connects with.
+_ROUTE_SETTINGS = re.compile(
+    r"remote\..+\.(?:url|pushurl)|url\..+\.(?:insteadof|pushinsteadof)"
+    r"|remote\.pushdefault|branch\..+\.(?:remote|pushremote)"
+    r"|include\.path|includeif\..+\.path|core\.sshcommand", re.S)
+#: Variables that, set for a push, change which repository or settings it
+#: reads, or how it connects (any ``GIT_CONFIG*`` too).
+_ROUTE_VARIABLES = frozenset({"GIT_DIR", "GIT_COMMON_DIR", "GIT_SSH",
+                              "GIT_SSH_COMMAND", "HOME", "XDG_CONFIG_HOME"})
 _TAG_VALUE_OPTIONS = {"--message", "--file", "--local-user", "--trailer",
                       "--cleanup"}
 #: ``git tag`` options that list, delete or verify tags instead of making
@@ -475,7 +516,9 @@ def _git_args(
     settings)``, or None if *tokens* is not a git invocation. Follows
     ``-C <dir>``; keeps each ``-c`` setting as written, and a
     ``--config-env`` one as its key alone (its value is in a variable this
-    guard does not read); skips the other global options and values."""
+    guard does not read); a ``--git-dir`` is kept as a setting named
+    ``--git-dir``, since it moves the repository whose settings git reads;
+    skips the other global options and values."""
     if not tokens or os.path.basename(tokens[0]) != "git":
         return None
     settings: list[str] = []
@@ -488,6 +531,8 @@ def _git_args(
             settings.append(tokens[i + 1].partition("=")[0])
         elif tokens[i] == "-c" and i + 1 < len(tokens):
             settings.append(tokens[i + 1])
+        elif option == "--git-dir":
+            settings.append(option)
         if tokens[i] == "-C" and i + 1 < len(tokens):
             cwd = cwd / _expand(tokens[i + 1])
         i += 2 if tokens[i] in _GIT_VALUE_OPTIONS else 1
@@ -501,25 +546,51 @@ _GIT_FALSE = {"false", "no", "off", "0", ""}
 #: The ``-c`` settings that turn a push into one refused here: the
 #: lowercased key's pattern, and what the setting does.
 _PUSH_SETTINGS = (
-    (re.compile(r"push\.followtags"),
+    (re.compile(r"push\.followtags"), True,
      "turns on --follow-tags, which pushes tags in bulk, and a pushed tag "
      "can start a release: push the one tag by name"),
-    (re.compile(r"remote\..+\.mirror", re.S),
+    (re.compile(r"remote\..+\.mirror", re.S), True,
      "turns on --mirror, which pushes every branch, main included"),
+    (_ROUTE_SETTINGS, False,
+     "changes where the push goes: push to a remote this repository "
+     "already has, as its settings say"),
 )
 
 
 def _push_setting_violation(settings: list[str]) -> str | None:
-    """Why a ``-c`` setting among *settings* makes a push refused here,
-    or None. git's section and key names ignore case, and ``-c key``
-    alone means true."""
+    """Why a ``-c`` setting among *settings*, or a ``--git-dir``, makes a
+    push refused here, or None. git's section and key names ignore case,
+    and ``-c key`` alone means true. Only a yes/no setting is off when
+    set to a "no"; an address is an address whatever it says."""
     for setting in settings:
+        if setting == "--git-dir":
+            return ("'--git-dir' makes the push read another repository's "
+                    "remotes: push from the repository's own folder "
+                    "(`git -C <path> push`)")
         key, eq, value = setting.partition("=")
-        if eq and value.lower() in _GIT_FALSE:
-            continue
-        for pattern, does in _PUSH_SETTINGS:
+        for pattern, yes_no, does in _PUSH_SETTINGS:
+            if yes_no and eq and value.lower() in _GIT_FALSE:
+                continue
             if pattern.fullmatch(key.lower()):
                 return f"the setting '{setting}' {does}"
+    return None
+
+
+def _push_lead_violation(lead: list[str], state: dict) -> str | None:
+    """Why what runs a push (*lead*: the assignments and wrappers before
+    ``git``), or a variable exported earlier on the line, makes it refused
+    here, or None. ``xargs`` adds arguments this guard cannot read, the
+    destination among them."""
+    if any(os.path.basename(word) == "xargs" for word in lead):
+        return ("a push through xargs takes its arguments from input this "
+                "guard cannot read: write them out")
+    assigned = {w.partition("=")[0].rstrip("+") for w in lead
+                if _ASSIGNMENT.match(w)}
+    for name in sorted(assigned | state["exported"]):
+        if name in _ROUTE_VARIABLES or name.startswith("GIT_CONFIG"):
+            return (f"'{name}' set for a push changes which repository or "
+                    f"settings it reads, or how it connects, so where it "
+                    f"goes cannot be checked: push without it")
     return None
 
 
@@ -536,7 +607,7 @@ def _new_tags(args: list[str]) -> set[str]:
 
 def _options(
     args: list[str], takes_value: str = "", long_values: set[str] | None = None,
-    ends_cluster: str | None = None,
+    ends_cluster: str | None = None, abbrev: bool = False,
 ) -> tuple[list[str], list[str]]:
     """``(flags, positionals)`` of a git subcommand's *args*.
 
@@ -544,7 +615,10 @@ def _options(
     *ends_cluster* (default *takes_value*), whose value is the rest of the
     token. A short option in *takes_value* or a long one in *long_values*
     written alone takes the next argument as its value; values are
-    neither flags nor positionals. Everything after ``--`` is positional.
+    neither flags nor positionals. With *abbrev*, so does any shortening
+    of a long one (git's rule; an ambiguous one git refuses, so taking a
+    value for it costs nothing), and the flag is kept as ``--opt=value``.
+    Everything after ``--`` is positional.
     """
     long_values = long_values or set()
     ends_cluster = takes_value if ends_cluster is None else ends_cluster
@@ -558,6 +632,11 @@ def _options(
             positional += args[i:]
             break
         if arg.startswith("--"):
+            if abbrev and "=" not in arg and len(arg) > 2 and i < len(args) \
+                    and any(o.startswith(arg) for o in long_values):
+                flags.append(f"{arg}={args[i]}")
+                i += 1
+                continue
             flags.append(arg)
             i += arg in long_values
         elif arg.startswith("-") and len(arg) > 1:
@@ -664,6 +743,20 @@ def local_branches(repo: Path) -> set[str]:
                         "refs/heads").split())
 
 
+def remotes(repo: Path) -> set[str]:
+    """The remote names *repo* has (a name holds no whitespace: it is
+    part of a ref name); empty when git cannot say, so no push passes."""
+    return set(_git_out(repo, "remote").split())
+
+
+def common_dir(repo: Path) -> Path | None:
+    """The git common folder of *repo*, resolved: one for a repository
+    and all its worktrees. None when git cannot say (not a repository, no
+    git, too slow, a folder git will not trust)."""
+    out = _git_out(repo, "rev-parse", "--git-common-dir").rstrip("\n")
+    return (repo / out).resolve() if out else None
+
+
 def _refused_push_option(flag: str) -> str | None:
     name = flag.partition("=")[0]
     for option, why in _PUSH_REFUSED.items():
@@ -685,7 +778,61 @@ def _ref_name(side: str) -> tuple[bool, str]:
 
 
 def _push_violation(args: list[str], repo: Path, state: dict) -> str | None:
-    flags, specs = _options(args, "o", _PUSH_VALUE_OPTIONS)
+    flags, specs = _options(args, "o", _PUSH_VALUE_OPTIONS, abbrev=True)
+    return (_what_violation(flags, specs, repo, state)
+            or _where_violation(_destination(flags, specs), repo, state))
+
+
+def _destination(flags: list[str], specs: list[str]) -> str | None:
+    """Where a push with *flags* and positionals *specs* says it goes:
+    its first positional, else the last ``--repo`` (or a shortening of
+    it, ``--rep``), else None (git takes it from the repository's own
+    settings)."""
+    if specs:
+        return specs[0]
+    named = None
+    for flag in flags:
+        name, eq, value = flag.partition("=")
+        if eq and len(name) > 2 and "--repo".startswith(name):
+            named = value
+    return named
+
+
+def _where_violation(dest: str | None, repo: Path, state: dict) -> str | None:
+    """Why a push from *repo* to *dest* goes where the team does not
+    push, or None: *repo* must be one of the team's own repositories, and
+    a destination it names a remote that repository already has."""
+    if not _team_repository(repo, state):
+        return (f"push only from this team's own repositories (the team "
+                f"root and the paths in configs/repos.yaml, their worktrees "
+                f"included): {repo} is not one of them. If it is, name it "
+                f"with `git -C <path> push`")
+    if dest is not None and dest not in remotes(repo):
+        return (f"push only to a remote this repository already has, by "
+                f"name (`git remote -v` lists them): '{dest}' is not one of "
+                f"them, and adding one needs the Operator")
+    return None
+
+
+def _team_repository(repo: Path, state: dict) -> bool:
+    """Whether *repo* is one of the team's own repositories: its git
+    common folder is that of the team root or of a ``configs/repos.yaml``
+    path (so a worktree of one counts, and a clone inside one does not).
+    The team's folders are looked up once per command line."""
+    here = common_dir(repo)
+    if here is None:
+        return False
+    if "team_dirs" not in state:
+        root = state["team_root"]
+        roots = dict.fromkeys([root, *_repos_paths(root)])
+        state["team_dirs"] = {common_dir(p) for p in roots} - {None}
+    return here in state["team_dirs"]
+
+
+def _what_violation(flags: list[str], specs: list[str], repo: Path,
+                    state: dict) -> str | None:
+    """Why a push with *flags* and positionals *specs* sends what an
+    agent never pushes, or None."""
     for flag in flags:
         reason = _refused_push_option(flag)
         if reason:
@@ -747,7 +894,7 @@ def _push_violation(args: list[str], repo: Path, state: dict) -> str | None:
 
 
 def _git_violation(sub: str, rest: list[str], repo: Path, settings: list[str],
-                   state: dict) -> str | None:
+                   state: dict, lead: list[str]) -> str | None:
     if sub == "switch" or (sub == "checkout" and "--" not in rest):
         state["switched"] = True
     elif sub == "tag":
@@ -756,27 +903,79 @@ def _git_violation(sub: str, rest: list[str], repo: Path, settings: list[str],
         return _commit_violation(rest)
     elif sub == "push":
         return (_push_setting_violation(settings)
+                or _push_lead_violation(lead, state)
                 or _push_violation(rest, repo, state))
     elif sub in ("merge", "rebase", "am"):
         if _abbrev(_options(rest)[0], "--no-verify", "--no-v"):
             return _NO_VERIFY
     elif sub in ("add", "stage"):
         return _add_violation(rest)
+    elif sub == "remote":
+        action = _options(rest)[1][:1]
+        if action in (["add"], ["set-url"]):
+            _ask(state, f"'git remote {action[0]}' makes an address a place "
+                        f"pushes go")
+    elif sub == "config":
+        key = _config_route_write(rest)
+        if key:
+            _ask(state, f"'git config' setting {key} changes where pushes go")
     return None
 
 
-def git_violation(command: str, cwd: Path | None = None) -> str | None:
-    """Why *command* breaks a hard limit, or None. *cwd* is where it runs;
-    a ``cd <dir>`` segment moves it for the segments after it."""
-    return _violation(command, cwd or Path.cwd(),
-                      {"switched": False, "new_tags": set()})
+def _ask(state: dict, reason: str) -> None:
+    """Note that the command line needs the Operator's OK (the first
+    reason is the one given), unless something on it is refused."""
+    state["ask"] = state["ask"] or reason
+
+
+def _config_route_write(args: list[str]) -> str | None:
+    """The setting a ``git config <args>`` writes that says where pushes
+    go (:data:`_ROUTE_SETTINGS`), or None. A write is ``set``, or the old
+    form with a value after the name; a doubt reads as a write, since a
+    question too many costs less than an address let through."""
+    flags, names = _options(args, "f", _CONFIG_VALUE_OPTIONS, abbrev=True)
+    keys = [n for n in names if _ROUTE_SETTINGS.fullmatch(n.lower())]
+    if not keys:
+        return None
+    if names[0] == "set":
+        return keys[0]
+    reads = any(f.partition("=")[0].startswith(_CONFIG_READ_FLAGS)
+                for f in flags) or {"-l", "-e"} & set(flags)
+    if reads or names[0] in _CONFIG_READ_SUBCOMMANDS or len(names) < 2:
+        return None
+    return keys[0]
+
+
+def git_violation(command: str, cwd: Path | None = None,
+                  team_root: Path | None = None) -> str | None:
+    """Why *command* breaks a hard limit, or None (it may still need the
+    Operator's OK: :func:`git_decision`)."""
+    found = git_decision(command, cwd, team_root)
+    return found[1] if found and found[0] == "deny" else None
+
+
+def git_decision(command: str, cwd: Path | None = None,
+                 team_root: Path | None = None) -> tuple[str, str] | None:
+    """``("deny", why)`` when *command* breaks a hard limit, ``("ask",
+    why)`` when it needs the Operator's OK, else None. *cwd* is where it
+    runs; a ``cd <dir>`` segment moves it for the segments after it.
+    *team_root* (default *cwd*) is the team whose repositories a push may
+    run in."""
+    cwd = cwd or Path.cwd()
+    state = {"switched": False, "new_tags": set(), "exported": set(),
+             "ask": None, "team_root": team_root or cwd}
+    reason = _violation(command, cwd, state)
+    if reason:
+        return "deny", reason
+    return ("ask", state["ask"]) if state["ask"] else None
 
 
 def _violation(command: str, cwd: Path, state: dict) -> str | None:
     """:func:`git_violation`, with *state* shared by every part of one
     command line (``bash -c`` strings and substitutions included): a
-    branch switch anywhere in it changes what a later push sends, and a
-    tag made in it is a tag to a later push."""
+    branch switch anywhere in it changes what a later push sends, a tag
+    made in it is a tag to a later push, and a variable exported in it
+    is set for a later push."""
     for tokens, subs in _segments(command):
         for sub in subs:
             reason = _violation(sub, cwd, state)
@@ -794,13 +993,18 @@ def _violation(command: str, cwd: Path, state: dict) -> str | None:
             if reason:
                 return reason
             continue
+        if words[0] == "export":
+            state["exported"] |= {w.partition("=")[0] for w in words[1:]
+                                  if not w.startswith("-")}
+            continue
         if words[0] == "cd" and len(words) == 2:
             cwd = cwd / _expand(words[1])
             continue
         parsed = _git_args(words, cwd)
         if parsed and parsed[0]:
             (sub, *rest), repo, settings = parsed
-            reason = _git_violation(sub, rest, repo, settings, state)
+            lead = tokens[:len(tokens) - len(words)]
+            reason = _git_violation(sub, rest, repo, settings, state, lead)
             if reason:
                 return reason
     return None
@@ -869,9 +1073,13 @@ def decide(event: dict, *, team_root: Path, home: Path) -> dict | None:
     tool_input = event.get("tool_input") or {}
     cwd = Path(event.get("cwd") or team_root)
     if tool == "Bash":
-        reason = git_violation(str(tool_input.get("command", "")), cwd)
-        if reason:
-            return _decision("deny", f"Hard limit: {reason}.")
+        found = git_decision(str(tool_input.get("command", "")), cwd,
+                             team_root)
+        if found and found[0] == "deny":
+            return _decision("deny", f"Hard limit: {found[1]}.")
+        if found:
+            return _decision("ask", f"{found[1]}: it needs the Operator's "
+                                    f"OK for this session.")
         return None
     if tool in EDIT_TOOLS:
         target = tool_input.get("file_path") or tool_input.get("notebook_path")
@@ -887,7 +1095,22 @@ def decide(event: dict, *, team_root: Path, home: Path) -> dict | None:
                 f"root and configs/repos.yaml). It needs the Operator's OK "
                 f"for this session.",
             )
+        if _in_git_folder(str(target), cwd):
+            return _decision(
+                "ask",
+                f"{target} is in a .git folder, whose settings say where "
+                f"pushes go and whose hooks run code. It needs the "
+                f"Operator's OK for this session.",
+            )
     return None
+
+
+def _in_git_folder(file_path: str, cwd: Path) -> bool:
+    """Whether *file_path* is a ``.git`` folder or file, or inside one,
+    as written or once links are followed."""
+    p = _expand(file_path)
+    p = p if p.is_absolute() else cwd / p
+    return ".git" in p.parts or ".git" in p.resolve().parts
 
 
 def _decision(kind: str, reason: str) -> dict:

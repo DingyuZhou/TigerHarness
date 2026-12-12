@@ -332,6 +332,11 @@ NOT_A_SETTING = {
     ),
     "the shell a hook runs in reads it: `drive-timer run` starts claude "
     "without it": ("BASH_ENV", "BASH_XTRACEFD"),
+    "Claude Code or its proxy and TLS code reads it: a drive's settings "
+    "empty it unless the Operator's own environment sets it": (
+        "ALL_PROXY", "ANTHROPIC_BASE_URL", "HTTPS_PROXY", "HTTP_PROXY",
+        "NODE_EXTRA_CA_CERTS", "NODE_TLS_REJECT_UNAUTHORIZED",
+    ),
     "glibc reads it: `drive-timer run` starts claude without it": (
         "GCONV_PATH", "GETCONF_DIR", "GLIBC_TUNABLES", "LD_AUDIT",
         "LD_BIND_NOT", "LD_BIND_NOW", "LD_DEBUG", "LD_DEBUG_OUTPUT",

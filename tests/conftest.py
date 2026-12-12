@@ -35,7 +35,7 @@ import os
 
 import pytest
 
-from tigerharness.guard_check import START_ENV
+from tigerharness.guard_check import ROUTE_ENV, START_ENV
 
 #: Every Slack-family env var read from ``os.environ`` in ``src/``.
 #: Notify-read: SLACK_ENV, BOT_TOKEN, CEO_USER_ID, both allowlist
@@ -165,7 +165,10 @@ SESSION_ENV_VARS = (
 #: and says so; ambient, every drive test would print that line. So it does
 #: for ``guard_check.START_ENV`` (``CLAUDE_CODE_SHELL_PREFIX``, the shell's
 #: and glibc's loader names), and a user manager here sets
-#: ``LD_LIBRARY_PATH`` and ``TZDIR``.
+#: ``LD_LIBRARY_PATH`` and ``TZDIR``. ``guard_check.ROUTE_ENV`` (the base
+#: URL, the proxies, the two TLS names) decides what a drive's settings
+#: empty; ambient (a proxy in a dev shell), the settings a test builds
+#: would differ from the ones it expects.
 DRIVE_ENV_VARS = (
     "TIGERHARNESS_DRIVE_UNIT",
     "ANTHROPIC_API_KEY",
@@ -185,6 +188,7 @@ DRIVE_ENV_VARS = (
     "CLAUDE_CODE_SAFE_MODE",
     "CLAUDE_CODE_SIMPLE",
     *sorted(START_ENV),
+    *sorted(ROUTE_ENV),
 )
 
 #: ``tigerharness ask`` (ADR 0014). With either key set, ``codex exec``
@@ -245,6 +249,12 @@ EXEMPT_ENV_VARS = {
         "leftover .env key name init --refresh reports, never read",
     "TIGER_MEMORY_CLI":
         "leftover .env key name init --refresh reports, never read",
+    # The hard-limits guard looks for these in a Bash command line's text
+    # (set for a push, they change where it goes: hard_limits.py
+    # _ROUTE_VARIABLES, and any GIT_CONFIG*). It never reads their values.
+    **{name: "matched in a Bash command line by the guard, never read"
+       for name in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_SSH",
+                    "GIT_SSH_COMMAND", "XDG_CONFIG_HOME", "GIT_CONFIG")},
 }
 
 #: Literals that match the env-var *shape* but are not environment variables.
@@ -273,6 +283,10 @@ SCRUBBED_NOT_IN_SOURCE = {
     **{name: "glibc or the shell reads it; guard_check.START_ENV names it"
        for name in sorted(START_ENV)
        if "_" not in name or name.endswith("_")},
+    # The lowercase proxy names in ``guard_check.ROUTE_ENV``: the scan's
+    # shape is upper case, and Claude Code's proxy code reads them beneath us.
+    **{name: "a proxy name in lower case; guard_check.ROUTE_ENV names it"
+       for name in sorted(ROUTE_ENV) if name.islower()},
 }
 
 
@@ -493,9 +507,10 @@ def guard_team(team: "Path") -> "Path":
 #: then it drops those two words and runs the rest.
 _CLAUDE_SHIM = """#!/bin/sh
 case "$1 $2" in
-  "--settings {"*hard_limits.py*) shift 2; exec "$@" ;;
+  "--settings {"*hard_limits.py*)
+    if [ "$3" = --strict-mcp-config ]; then shift 3; exec "$@"; fi ;;
 esac
-echo "claude shim: the guard was not given first" >&2
+echo "claude shim: the guard and --strict-mcp-config were not given first" >&2
 exit 97
 """
 

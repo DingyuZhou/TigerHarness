@@ -127,7 +127,14 @@ when the vendor's CLI is not on `PATH`.
   denies force-pushes, pushes to `main` or `master`, tags pushed in bulk
   (`--tags`, `--follow-tags`, two tags at once: push one tag by name),
   remote deletes (`--delete`, `--prune`, `:branch`), blanket `git add`,
-  `git commit -a`, `--amend`, `--no-verify` and `sudo`, and asks before a
+  `git commit -a`, `--amend`, `--no-verify` and `sudo`. A push must run
+  in one of the team's own repositories (the team folder, each path in
+  `configs/repos.yaml`, their worktrees) and go to a remote that
+  repository already has, by name: not to a URL or a path, and not with
+  settings on its own command line that move it (`-c remote.<name>.url=`,
+  `url.<base>.insteadOf`, `--git-dir`, `GIT_DIR`, ...). It asks before
+  `git remote add` or `set-url`, a `git config` write of where pushes go,
+  and an edit in a `.git` folder, and before a
   file edit outside the write zones (the team folder, each path in
   `configs/repos.yaml`, Claude Code's memory under `~/.claude/`, temp
   folders). With nobody there to answer, as in a timer drive, asking means
