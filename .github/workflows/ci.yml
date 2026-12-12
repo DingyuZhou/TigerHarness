@@ -27,7 +27,7 @@
 # default changes: `enable-cache` is `auto` (it was `false` at v3), and
 # `prune-cache` has defaulted to `false` since v9.0.0 -- so this job now
 # caches, and that cache is larger. The cache key embeds the
-# `python-version` input, so the two matrix cells stay partitioned.
+# `python-version` input, so the matrix cells stay partitioned.
 name: CI
 
 on:
@@ -48,8 +48,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Floor (requires-python >=3.11) and current stable.
-        python-version: ["3.11", "3.13"]
+        # The floor (requires-python >=3.11) and the newest three. 3.12
+        # is left out to keep CI cheap: 3.11 and 3.13 run on either side.
+        python-version: ["3.11", "3.13", "3.14", "3.15"]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
