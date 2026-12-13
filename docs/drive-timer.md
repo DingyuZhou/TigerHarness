@@ -796,6 +796,48 @@ but those the command names (none). Without it, `claude -p` starts every
 server a `.mcp.json` in the team folder lists, approved or not, outside
 every hook (measured on 2.1.346).
 
+The `<json>` also keeps a drive away from the rest of your account. It
+denies `SendMessage` and `ListAgents` (your other sessions, on this
+computer and others, yours among them), `RemoteTrigger` (agents in
+Anthropic's cloud that run with your connectors), the claude.ai
+connectors' tools (`mcp__claude_ai_*`), `DesignSync` (a link to your
+claude.ai design projects), `PushNotification` (a notice to your phone),
+`CronCreate` and `CronDelete` (a durable schedule is kept in
+`.claude/scheduled_tasks.json` and can fire in a later session in the
+team folder) and `Workflow` (many agents
+at once); it sets `disableClaudeAiConnectors` and refuses messages from
+other sessions (`crossSessionInbound: refuse`). A second `PreToolUse`
+check, on the agent tool (`Agent|Task`), refuses a call that asks for
+any `isolation` but a worktree: `"remote"` starts the agent in
+Anthropic's cloud, outside every hook here, and no setting turns that
+off. The check is an allow-list, so an `isolation` a later Claude Code
+adds is refused too, as is a call it cannot read. A call does not show
+the `isolation` its agent's definition names (Claude Code applies that
+after the check), and a definition one drive writes is loaded by the
+next. So the definitions a session may load (`.claude/agents/**/*.md` in
+the team folder, its worktree and every folder above them,
+`~/.claude/agents` and `$CLAUDE_CONFIG_DIR/agents`) are read twice: by
+the check before every drive starts, which then starts no drive and
+tells you, as for a guard that is not in force; and by the check on
+every agent call, which refuses the call. Either refuses while a
+definition's front matter names an isolation other than a worktree or
+holds a backslash (a YAML escape can spell the key), or while a file
+there is not a regular file, is too big, or cannot be read; the refusal
+names the folder, never the file's name or text, which a drive may have
+written. It reads words, not YAML, so an innocent line stops drives too:
+a description that says "in isolation", or a `\n` written out in one.
+Reword the line, and mind that every team's drives read
+`~/.claude/agents`. A plugin's agents are not read.
+Measured on 2.1.346 in `claude -p` under bypassPermissions: without the
+deny, the drive and a helper it started each listed the open sessions;
+with it, neither was offered any of these tools, and the connectors' tools
+were gone even without `--strict-mcp-config`; the agent check fired on
+the agent tool and blocked the call. That a message from another
+session is refused is not measured (the test would need a `SendMessage`,
+which could reach a live session). These are seatbelts: a drive's shell
+can still start a `claude` of its own without them, and a tool a later
+Claude Code adds is offered until it is added here.
+
 `run` also starts nothing, exit 77, when the drive's command has
 `--safe-mode` or `--bare` (each turns every hook off) or a `--settings` of
 its own (one of the two would be dropped). It starts `claude` without

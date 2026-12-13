@@ -252,7 +252,9 @@ Kept by the tooling:
   pushes to `main`, blanket `git add` and the like.
 - `.claude/hooks/board-watch.py` — the board watch: every session in the
   team folder (terminal, VS Code or phone) wakes when a task finishes,
-  and does the final check. It also wakes one when the team's Slack
+  and queues the final check as a task of its own (`journal
+  final-check`): it reads none of the task's files, since drives wrote
+  them. It also wakes one when the team's Slack
   notices fail three times in a row, and once more when they get through
   again: tell the Operator in the session, since Slack cannot.
 - `.claude/hooks/stop-check.py` — tells a session at work that the

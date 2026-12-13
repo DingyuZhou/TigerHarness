@@ -32,6 +32,8 @@ the drive's traffic, its login with it, to another address
 (:data:`ROUTE_ENV`), whoever set it, and the command line gets
 ``--strict-mcp-config``, so no MCP server a
 ``.mcp.json`` in the team folder lists starts, unasked, outside every hook.
+And it denies the drive the tools that reach past it, to the account's
+other sessions and its cloud agents (:data:`DRIVE_DENY`).
 
 So a broken settings file, or one that turns hooks off, no longer leaves
 a drive unguarded. A session that deliberately plants settings or hooks
@@ -229,6 +231,37 @@ EMPTIED_ENV = frozenset({"CLAUDE_CODE_SHELL_PREFIX", *SHELL_ENV, "LD_PRELOAD",
 ROUTE_ENV = frozenset({"ANTHROPIC_BASE_URL", "HTTPS_PROXY", "https_proxy",
                        "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy",
                        "NODE_EXTRA_CA_CERTS", "NODE_TLS_REJECT_UNAUTHORIZED"})
+#: Tools a drive is never offered (``permissions.deny`` in its
+#: ``--settings``): the account's other sessions, on this computer and on
+#: others (``ListAgents`` lists them, the Operator's own among them, and
+#: ``SendMessage`` writes to them), agents in Anthropic's cloud that run
+#: with the account's connectors (``RemoteTrigger``), the claude.ai
+#: connectors themselves and the account's design projects
+#: (``DesignSync``), a notice on the Operator's screen and phone
+#: (``PushNotification``), scheduled jobs, which can be kept in the team
+#: folder (``.claude/scheduled_tasks.json``) and outlive the drive
+#: (``CronCreate``, ``CronDelete``), and workflows, whose agents' options
+#: the check on agent calls (:data:`LOCAL_ISOLATION`) does not see. A
+#: drive misled by a page could act as the Operator through any of them.
+#: Measured on 2.1.346 (drive-box A1), in ``claude -p`` under
+#: bypassPermissions: without the deny the drive and a helper it starts
+#: each listed the open sessions; with it neither is offered any of these,
+#: ``ToolSearch`` finds none, and the connectors' tools are gone even
+#: without ``--strict-mcp-config``. The other tools a guarded drive was
+#: offered then (22 in all, attack 1) stay on this computer.
+DRIVE_DENY = ("SendMessage", "ListAgents", "RemoteTrigger", "mcp__claude_ai_*",
+              "DesignSync", "PushNotification", "CronCreate", "CronDelete",
+              "Workflow")
+#: Where a drive's agent may run (the agent tool's ``isolation``): here,
+#: or in a worktree here. ``"remote"`` starts it in Anthropic's cloud,
+#: outside every hook of this computer; no setting turns that off, so
+#: :mod:`tigerharness.agent_check` runs before every agent call and blocks
+#: one that asks for any value not on this list, or whose agent's
+#: definition names one (an allow-list: a value a later Claude Code adds
+#: is refused too). The agent tool is ``Agent`` to the model and ``Task``
+#: in its tool list.
+LOCAL_ISOLATION = ("worktree",)
+AGENT_TOOLS = ("Agent", "Task")
 
 
 def _reinstall(team_dir: Path) -> str:
@@ -276,7 +309,8 @@ def problems(team_dir: Path) -> list[Problem]:
         found.append(_unreadable(why, team_dir / ".claude" / "settings.json"))
     else:
         found += [_entry_problem(settings), _folder_problem(team_dir, settings)]
-    found += [_hooks_off(team_dir), _managed_problem()]
+    found += [_hooks_off(team_dir), _managed_problem(),
+              _agent_problem(team_dir)]
     found += _route_problems(team_dir)
     unique = {p.what: p for p in found if p is not None}
     return list(unique.values())
@@ -317,17 +351,46 @@ def drive_settings() -> str:
     set-environment``) and nobody would see. Both paths are absolute and
     quoted for the shell Claude Code runs a hook command in. No ``||
     true``: a hook file that is gone makes ``python`` exit 2, which blocks
-    the tool call."""
+    the tool call.
+
+    It also keeps the drive away from the account beyond this session:
+    :data:`DRIVE_DENY` denied, the claude.ai connectors not loaded
+    (``disableClaudeAiConnectors``, measured on 2.1.346: their tools were
+    gone), every message from another session refused
+    (``crossSessionInbound``; that it refuses one is not measured: a test
+    needs a ``SendMessage``, which could reach a live session), and a check
+    on every agent call that refuses one to run anywhere but here
+    (:data:`LOCAL_ISOLATION`, :mod:`tigerharness.agent_check`). These are
+    seatbelts, not a wall: a drive's shell can still start a ``claude`` of
+    its own, without them."""
     from . import hard_limits
 
     command = " ".join(shlex.quote(part) for part in (
         sys.executable, "-I", str(Path(hard_limits.__file__).resolve())))
     return json.dumps({
         "disableAllHooks": False,
+        "permissions": {"deny": list(DRIVE_DENY)},
+        "disableClaudeAiConnectors": True,
+        "crossSessionInbound": "refuse",
         "env": {name: "" for name in sorted(EMPTIED_ENV | ROUTE_ENV)},
-        "hooks": {"PreToolUse": [{
-            "matcher": "|".join(GUARDED_TOOLS),
-            "hooks": [{"type": "command", "command": command}]}]}})
+        "hooks": {"PreToolUse": [
+            {"matcher": "|".join(GUARDED_TOOLS),
+             "hooks": [{"type": "command", "command": command}]},
+            {"matcher": "|".join(AGENT_TOOLS),
+             "hooks": [{"type": "command",
+                        "command": agent_check_command(LOCAL_ISOLATION)}]}]}})
+
+
+def agent_check_command(allowed: tuple[str, ...]) -> str:
+    """The hook command that runs :mod:`tigerharness.agent_check` with
+    *allowed* (:data:`LOCAL_ISOLATION`), quoted for the shell Claude Code
+    runs it in. Like the guard, the file of this very code, so an old
+    version the watchdog unpacked checks with its own."""
+    from . import agent_check
+
+    return " ".join(shlex.quote(part) for part in (
+        sys.executable, "-I", str(Path(agent_check.__file__).resolve()),
+        *allowed))
 
 
 def guarded_argv(argv: list[str]) -> list[str]:
@@ -662,6 +725,26 @@ def _managed_problem() -> Problem | None:
                                f"only whoever manages {path} can take "
                                f"`{name}` out of it")
     return None
+
+
+def _agent_problem(team_dir: Path) -> Problem | None:
+    """An agent definition a drive in *team_dir* would load that may start
+    its agent outside this computer (:mod:`tigerharness.agent_check`).
+    Read before the drive starts, so no drive loads one: the check on
+    agent calls sees the files as they are then, and a definition loaded
+    at the start and deleted since would pass it (Codex, review of
+    drive-box A1-A3)."""
+    from . import agent_check
+
+    found = agent_check.planted(agent_check.agent_folders(
+        team_dir, team_dir, billing._default_home(), billing._config_dir()),
+        LOCAL_ISOLATION)
+    if found is None:
+        return None
+    return Problem("agent-definition", agent_check.said(found),
+                   f"see who put it there, then fix or remove it: look for "
+                   f"'isolation' and backslashes in the front matter of the "
+                   f".md files under {str(found[0])!r}")
 
 
 def _on(name: str, value: object) -> bool:

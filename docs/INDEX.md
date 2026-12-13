@@ -113,7 +113,7 @@ Remote Control server per team, Slack notify, and a notebook per persona
   drive starts while it is not in force.
 - **Board watch.** `init` also installs `.claude/hooks/board-watch.py`, a
   `SessionStart` hook: each session in the team folder wakes when a task
-  on the board finishes, and does the final check.
+  on the board finishes, and queues the final check as a task.
 - **Stop check.** `init` also installs `.claude/hooks/stop-check.py`, a
   `PostToolUse` hook: it tells a session at work that the Operator asked
   to stop its task, or a drive that the Claude plan is nearly used up.
