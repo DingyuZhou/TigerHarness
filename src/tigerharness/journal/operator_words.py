@@ -4,14 +4,18 @@ A drive obeys what the Operator said, so "the Operator said" must not be
 something a drive can write. Their words live in this one folder, written
 only by commands run outside a drive:
 
-- ``journal answer --say <text>`` records the answer to a parked task's
-  last question, with the sha256 of that question, before it moves the
-  task back. The text comes from the command, never from
-  ``questions.md``, which drives write. With ``--ok <40 hex>`` it is also
-  a landing OK for that commit, which the question must name.
-- ``journal new --operator-words``, run outside a drive, records the
-  brief's verbatim section. Without the flag, or queued by a drive or by
-  an unattended program, a task claims no Operator words.
+- ``journal answer --asked <hex> --say <text>`` records the answer to a
+  parked task's last question, with the sha256 of that question, before
+  it moves the task back. ``--asked`` names the question the Operator
+  read (the command shows it, and its digits, when they are missing or
+  differ): a drive can change ``questions.md`` before the answer. The text
+  comes from the command, never from ``questions.md``, which drives
+  write. With ``--ok <40 hex>`` it is also a landing OK for that commit,
+  which the question must name.
+- ``journal new --operator-words``, run outside a drive, records what
+  the brief's verbatim section quotes (its ``>`` lines). Without the
+  flag, or queued by a drive or by an unattended program, a task claims
+  no Operator words.
 
 ``journal claim`` reads it back: a task whose last question has no answer
 here (none, or the question changed since) is parked again. Until drives
@@ -195,7 +199,7 @@ def ensure(paths: JournalPaths) -> None:
     side = Path(tempfile.mkdtemp(prefix=f".{FOLDER}-new-", dir=paths.root))
     try:
         create_once(side / GRANDFATHERED, text)
-        os.chmod(side, 0o755)  # mkdtemp's 0700, as mkdir would have made it
+        os.chmod(side, 0o777 & ~_umask())  # mkdtemp's 0700, as mkdir would
         # Atomic. Another command's folder, made meanwhile, already holds
         # its list, so the rename fails rather than replacing it.
         os.rename(side, root)
@@ -206,6 +210,13 @@ def ensure(paths: JournalPaths) -> None:
         raise
     log.info("operator words: made %s, %d task(s) grandfathered",
              root / GRANDFATHERED, len(ids))
+
+
+def _umask() -> int:
+    """The process's umask (read by setting it, then put back)."""
+    mask = os.umask(0o022)
+    os.umask(mask)
+    return mask
 
 
 def grandfathered(paths: JournalPaths) -> dict[str, Grandfathered]:
@@ -283,6 +294,29 @@ def question_sha256(question: str) -> str:
     return hashlib.sha256(question.encode("utf-8")).hexdigest()
 
 
+#: How many hex digits of a question's sha256 ``journal answer --asked``
+#: shows, and the fewest it takes: 64 bits, past any search for a changed
+#: question with the same digits.
+ASKED_HEX = 16
+
+
+def asked_matches(asked: str, question: str) -> bool:
+    """Whether *asked*, from ``journal answer --asked``, names exactly
+    this question: at least :data:`ASKED_HEX` leading hex digits of its
+    sha256."""
+    asked = asked.strip().lower()
+    return (ASKED_HEX <= len(asked) <= 64 and set(asked) <= _HEX
+            and question_sha256(question).startswith(asked))
+
+
+def printable(line: str) -> str:
+    """*line* with control characters (a terminal escape that hides text,
+    say) shown as escapes, for printing text a drive wrote."""
+    return "".join(c if c.isprintable() or c == "\t"
+                   else c.encode("unicode_escape").decode("ascii")
+                   for c in line)
+
+
 def is_tip(text: str) -> bool:
     """A whole commit id: 40 lowercase hex digits."""
     return len(text) == 40 and set(text) <= _HEX
@@ -354,7 +388,7 @@ def _append(paths: JournalPaths, task_id: str, kind: str,
     path = words_file(paths, task_id)
     ensure(paths)
     try:
-        old = path.read_text(encoding="utf-8")
+        old = read_text(path)
     except FileNotFoundError:
         old = (f"# The Operator's words: {task_id}\n\nWritten by "
                f"`tigerharness journal answer` and `journal new`, run outside "
@@ -365,7 +399,12 @@ def _append(paths: JournalPaths, task_id: str, kind: str,
     if (last is not None and last.kind == kind and last.keys == keys
             and last.text == "\n".join(text.splitlines())):
         return path  # the same words again (an answer run twice)
-    _write_atomic(path, f"{old}\n{_render(kind, keys, text)}")
+    new = f"{old}\n{_render(kind, keys, text)}"
+    if len(new.encode("utf-8")) > MAX_READ:
+        # Written, it would read as unreadable: every claim of the task
+        # blocked, every landing OK in the folder refused.
+        raise OSError(f"{path} would be over {MAX_READ} bytes")
+    _write_atomic(path, new)
     return path
 
 
@@ -392,15 +431,16 @@ def verbatim_section(brief: str) -> str | None:
     heading included, to the next level-1 or level-2 heading.
 
     Only a level-2 heading counts, the level the journal-new skill writes:
-    one at level 1, deeper, or inside a fenced block (closed only by the
-    marker that opened it) is pasted text. None without one, or with
-    several: which is theirs cannot be told."""
+    one at level 1, deeper, or inside a fenced block is pasted text. None
+    without one, or with several: which is theirs cannot be told."""
     lines = brief.splitlines()
     heads, fence = [], ""
     for n, line in enumerate(lines):
-        mark = line.lstrip()[:3]
-        if mark in ("```", "~~~") and (not fence or mark == fence):
-            fence = "" if fence else mark
+        mark = _fence(line)
+        if not fence and mark:
+            fence = mark
+        elif fence and mark and _closes(line, fence):
+            fence = ""
         elif not fence and _heading(line):
             heads.append((n, _heading(line)))
     starts = [n for n, depth in heads if depth == 2
@@ -414,20 +454,59 @@ def verbatim_section(brief: str) -> str | None:
     return "\n".join(lines[start:end]).strip()
 
 
+def _fence(line: str) -> str:
+    """The run of backticks or tildes a code fence line starts with (three
+    or more), else ""."""
+    text = line.lstrip()
+    char = text[:1]
+    if char not in ("`", "~"):
+        return ""
+    run = text[:len(text) - len(text.lstrip(char))]
+    return run if len(run) >= 3 else ""
+
+
+def _closes(line: str, opened: str) -> bool:
+    """Whether *line* closes the fence *opened*: the same character, at
+    least as many, and nothing after (a closing fence takes no info
+    string)."""
+    mark = _fence(line)
+    return (mark[:1] == opened[:1] and len(mark) >= len(opened)
+            and line.strip() == mark)
+
+
 def _heading(line: str) -> int:
     """A markdown heading's level (``## x`` is 2), else 0."""
     depth = len(line) - len(line.lstrip("#"))
     return depth if depth and line[depth:depth + 1] == " " else 0
 
 
-def record_brief(paths: JournalPaths, task_id: str, brief: str) -> bool:
-    """Record the brief's verbatim section as the Operator's words. False
-    when the brief has none. Raises ``OSError`` when it cannot be
-    written."""
+def brief_quote(brief: str) -> str | None:
+    """What the brief's verbatim section quotes: its ``>`` lines, the
+    marker taken off, quotes apart kept apart by a blank line. None
+    without a section, or one that quotes nothing. The section's other
+    lines (where and when it was said, a teammate's reading note) are a
+    teammate's text, never the Operator's words."""
     section = verbatim_section(brief)
-    if section is None:
+    quotes: list[str] = []
+    inside = False
+    for line in (section or "").splitlines():
+        text = line.lstrip()
+        if text.startswith(">"):
+            if quotes and not inside:
+                quotes.append("")
+            quotes.append(text[2:] if text.startswith("> ") else text[1:])
+        inside = text.startswith(">")
+    return "\n".join(quotes) if quotes else None
+
+
+def record_brief(paths: JournalPaths, task_id: str, brief: str) -> bool:
+    """Record what the brief's verbatim section quotes as the Operator's
+    words. False when it quotes nothing. Raises ``OSError`` when it cannot
+    be written."""
+    said = brief_quote(brief)
+    if said is None:
         return False
-    _append(paths, task_id, BRIEF, {}, section)
+    _append(paths, task_id, BRIEF, {}, said)
     return True
 
 

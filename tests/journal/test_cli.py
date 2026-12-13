@@ -34,6 +34,24 @@ def _seed(paths: JournalPaths, task_id: str, **over) -> None:
     paths.status_json(task_id).write_text(s.to_json())
 
 
+def _asked(journal_dir, task_id: str) -> list[str]:
+    """``--asked`` and the digits of the task's last question, as the
+    Operator's session reads them before it answers (`journal answer`
+    refuses without them); [] when it asked none."""
+    from tigerharness.journal import operator_words
+
+    paths = JournalPaths(root=Path(journal_dir))
+    for folder in (paths.needs_input_dir(task_id), paths.task_dir(task_id)):
+        q = folder / "questions.md"
+        if q.is_file():
+            asked = operator_words.last_question(
+                operator_words.read_text(q))
+            if asked is not None:
+                return ["--asked", operator_words.question_sha256(asked)[
+                    :operator_words.ASKED_HEX]]
+    return []
+
+
 def _seed_workflow(paths: JournalPaths, task_id: str, *,
                    tray: str = "active", **over) -> Path:
     """Write a status.json in the shape tigerharness <= 0.6.2 left for a
@@ -1823,7 +1841,7 @@ class TestNeedsInputParkAndAnswer:
         _seed(paths, "t1", state=State.IN_PROGRESS, session_ref="tok")
         main(["--journal-dir", str(journal_dir), "release", "t1",
               "--state", "needs_input", "--question", self._question(tmp_path)])
-        rc = main(["--journal-dir", str(journal_dir), "answer", "t1", "--say", "go on"])
+        rc = main(["--journal-dir", str(journal_dir), "answer", "t1", *_asked(journal_dir, "t1"), "--say", "go on"])
         assert rc == 0
         assert paths.task_dir("t1").is_dir()           # back in active/
         assert not paths.needs_input_dir("t1").exists()  # gone from tray
@@ -1838,7 +1856,7 @@ class TestNeedsInputParkAndAnswer:
         _seed(paths, "t1", state=State.IN_PROGRESS, session_ref="tok")
         main(["--journal-dir", str(journal_dir), "release", "t1",
               "--state", "needs_input", "--question", self._question(tmp_path)])
-        main(["--journal-dir", str(journal_dir), "answer", "t1", "--say", "go on",
+        main(["--journal-dir", str(journal_dir), "answer", "t1", *_asked(journal_dir, "t1"), "--say", "go on",
               "--note", "use redis LRU"])
         s = Status.from_json(paths.status_json("t1").read_text())
         assert s.next_action == "use redis LRU"
@@ -1852,7 +1870,7 @@ class TestNeedsInputParkAndAnswer:
               sessions=5, max_sessions=5)
         main(["--journal-dir", str(journal_dir), "release", "t1",
               "--state", "needs_input", "--question", self._question(tmp_path)])
-        assert main(["--journal-dir", str(journal_dir), "answer", "t1", "--say", "go on"]) == 0
+        assert main(["--journal-dir", str(journal_dir), "answer", "t1", *_asked(journal_dir, "t1"), "--say", "go on"]) == 0
         s = Status.from_json(paths.status_json("t1").read_text())
         assert (s.sessions, s.max_sessions) == (5, 6)
         assert main(["--journal-dir", str(journal_dir), "claim", "t1"]) == 0
@@ -1877,7 +1895,7 @@ class TestNeedsInputParkAndAnswer:
             updated_at="2026-06-02T08:00:00Z",
         )
         status_json = paths.needs_input_dir("t1") / "status.json"
-        answer = ["--journal-dir", str(journal_dir), "answer", "t1", "--say", "go on"]
+        answer = ["--journal-dir", str(journal_dir), "answer", "t1", *_asked(journal_dir, "t1"), "--say", "go on"]
         for wrong in (dict(), dict(state=State.IN_PROGRESS, session_ref="x")):
             status_json.write_text(replace(s, **wrong).to_json())
             assert main(answer) == 1
@@ -1900,8 +1918,8 @@ class TestNeedsInputParkAndAnswer:
         run = ["--journal-dir", str(journal_dir)]
         with monkeypatch.context() as m, pytest.raises(KeyboardInterrupt):
             m.setattr(JournalPaths, "reactivate", _killed)
-            main([*run, "answer", "t1", "--say", "go on", "--note", "use plan B"])
-        assert main([*run, "answer", "t1", "--say", "go on"]) == 0
+            main([*run, "answer", "t1", *_asked(journal_dir, "t1"), "--say", "go on", "--note", "use plan B"])
+        assert main([*run, "answer", "t1", *_asked(journal_dir, "t1"), "--say", "go on"]) == 0
         assert "moved needs_input/ -> active/" in capsys.readouterr().out
         s = Status.from_json(paths.status_json("t1").read_text())
         assert s.next_action == "use plan B"  # the one that was killed said so
@@ -1913,7 +1931,7 @@ class TestNeedsInputParkAndAnswer:
         _seed(paths, "t1", state=State.IN_PROGRESS, sessions=1,
               next_action="use plan B")
         shutil.move(paths.active / "t1", paths.needs_input / "t1")
-        assert main(["--journal-dir", str(journal_dir), "answer", "t1", "--say", "go on",
+        assert main(["--journal-dir", str(journal_dir), "answer", "t1", *_asked(journal_dir, "t1"), "--say", "go on",
                      "--note", "use plan C"]) == 0
         s = Status.from_json(paths.status_json("t1").read_text())
         assert s.next_action == "use plan C"
@@ -1941,7 +1959,7 @@ class TestNeedsInputParkAndAnswer:
                     "`tigerharness journal answer t1 --say ...`, once they "
                     "have answered") in capsys.readouterr().err
         os.utime(paths.active, (1, 1))
-        assert main([*run, "answer", "t1", "--say", "go on"]) == 0
+        assert main([*run, "answer", "t1", *_asked(journal_dir, "t1"), "--say", "go on"]) == 0
         # The drive timer's watcher looks at the journal when it changes.
         assert paths.active.stat().st_mtime > 1
         assert "Answered t1: (state=in_progress, idle)" in capsys.readouterr().out
@@ -1980,7 +1998,7 @@ class TestNeedsInputParkAndAnswer:
         paths = JournalPaths(root=journal_dir)
         _seed(paths, "t1", state=State.PENDING)
         before = paths.status_json("t1").read_bytes()
-        assert main(["--journal-dir", str(journal_dir), "answer", "t1", "--say", "go on"]) == 1
+        assert main(["--journal-dir", str(journal_dir), "answer", "t1", *_asked(journal_dir, "t1"), "--say", "go on"]) == 1
         err = capsys.readouterr().err
         assert "has no question waiting for an answer: it is pending" in err
         assert "refusing" not in err
@@ -1993,7 +2011,7 @@ class TestNeedsInputParkAndAnswer:
               "--state", "needs_input", "--question", self._question(tmp_path)])
         # A same-id dir reappears in active/ -> reactivate must refuse.
         (paths.active / "t1").mkdir()
-        rc = main(["--journal-dir", str(journal_dir), "answer", "t1", "--say", "go on"])
+        rc = main(["--journal-dir", str(journal_dir), "answer", "t1", *_asked(journal_dir, "t1"), "--say", "go on"])
         assert rc == 1
         assert "already exists" in capsys.readouterr().err
         # Parked status untouched (still needs_input in the tray).
@@ -2008,7 +2026,7 @@ class TestNeedsInputParkAndAnswer:
         main(["--journal-dir", str(journal_dir), "release", "t1",
               "--state", "needs_input",
               "--question", self._question(tmp_path, "first ask\n")])
-        main(["--journal-dir", str(journal_dir), "answer", "t1", "--say", "go on"])
+        main(["--journal-dir", str(journal_dir), "answer", "t1", *_asked(journal_dir, "t1"), "--say", "go on"])
         # Park a second time -> Q2 appends, header not duplicated.
         main(["--journal-dir", str(journal_dir), "release", "t1",
               "--state", "needs_input",

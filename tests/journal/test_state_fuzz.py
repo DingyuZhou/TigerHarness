@@ -72,6 +72,7 @@ from unittest import mock
 import pytest
 
 from tests.conftest import FakeUsage, usage_answer
+from tests.journal.test_cli import _asked
 from tests.journal.fakeproc import PIDNS, FakeProc
 from tigerharness import drive_timer, remote_control, stop_check, usage_guard
 from tigerharness.journal import cli, deps, due, operator_words, owner
@@ -349,6 +350,9 @@ class World:
             env[drive_timer.INSIDE_ENV] = s.unit
         argv = ["--journal-dir", str((paths or self.paths).root),
                 *(self.ids.get(w, w) for w in words)]
+        if words[:1] == ("answer",):
+            # The Operator's session names the question it read.
+            argv[3:3] = _asked((paths or self.paths).root, argv[3])
         said = io.StringIO()
         try:
             with (mock.patch.dict(os.environ, env),

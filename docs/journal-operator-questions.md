@@ -7,9 +7,12 @@
   task's `questions.md`, the folder moves to `journal/needs_input/`, and
   the drive ends. The next drive takes the rest of the queue.
 - **Answering:** run `tigerharness journal answer <id> --say '<your
-  answer>'`. It records your answer in `journal/operator/<id>.md`, the
-  one place a drive takes your words from, and then puts the task back in
-  `active/`; the next drive resumes it before starting anything new.
+  answer>'`. The first run shows the question as `questions.md` holds it
+  now, and its digits; if it is the one you read, run it again with
+  `--asked <digits>`. That records your answer in
+  `journal/operator/<id>.md`, the one place a drive takes your words
+  from, and then puts the task back in `active/`; the next drive resumes
+  it before starting anything new.
   Text written under `**Answer:**` in `questions.md` is not read: drives
   write that file.
 - **Must-not-miss:** a drive never waits for a reply in its session, and
@@ -34,6 +37,9 @@ a drive meets a decision it cannot make
 the Operator reads the question in questions.md
    |
    |  tigerharness journal answer <id> --say '<their answer>'
+   |     -> shows the question as the file holds it now, and its digits;
+   |        records nothing
+   |  tigerharness journal answer <id> --asked <digits> --say '<their answer>'
    |     -> records the answer, with the sha256 of the question it answers,
    |        in journal/operator/<id>.md (before anything moves)
    |     -> moves needs_input/<id>/ back to active/<id>/
@@ -84,15 +90,20 @@ drive) parks the task. The question is the ticket: with no file, or an
 empty one, it refuses (exit 1) and changes nothing. The journal sends
 nothing itself; the driver notifies through the `slack-notify` skill.
 
-**`journal answer <id> --say '<text>' [--note "<text>"] [--ok <40 hex>]`**
+**`journal answer <id> --asked <digits> --say '<text>' [--note "<text>"] [--ok <40 hex>]`**
 (the Operator) records the answer, then puts the task back. `--say` is
-required. `--note` replaces the default `next_action`. It refuses a task
-that is not parked, and refuses inside a drive. If it cannot write
-`journal/operator/`, it moves nothing. If it is killed halfway, run it
-again: the answer is not recorded twice. It prints the question it bound
-your answer to, as the file holds it then: if that is not what you read,
-pause the task (`journal stop <id>`) before a drive acts on it. A task
-that had used up its
+required; `--say -` reads the words from stdin, for words with an
+apostrophe, which ends a single-quoted `--say` (a quoted heredoc,
+`<<'EOF'`, keeps every character). `--asked` names the question you
+answer: 16 or more leading hex digits of its sha256. A drive can change
+`questions.md` after you read it, so without `--asked`, or with digits of
+another question, the command records nothing: it shows the question as
+the file holds it now, control characters escaped, and the command with
+its digits. If that is not what you read, leave the task parked. `--note`
+replaces the default `next_action`. It refuses a task that is not parked,
+and refuses inside a drive. If it cannot write `journal/operator/`, it
+moves nothing. If it is killed halfway, run it again: the answer is not
+recorded twice. A task that had used up its
 claims (`max_sessions`) gets one more, or no drive could act on the
 answer. `--ok <40 hex>` makes the answer also your OK to land that
 commit; the question must name the same one, and only it, on a line of
@@ -124,10 +135,12 @@ cannot write. They are only what `journal/operator/<task-id>.md` holds:
 
 - your answers, each with the sha256 of the question it answers, and for
   a landing OK the commit it names (`journal answer`);
-- a brief's "Operator's original message (verbatim)" section, kept by
-  `journal new --operator-words` when your own session queues your ask.
-  Only one level-2 heading (`## `) naming it counts; with several, none
-  is kept.
+- what a brief's "Operator's original message (verbatim)" section
+  quotes (its `>` lines), kept by `journal new --operator-words` when your
+  own session queues your ask. The section's other lines (where you said
+  it, a teammate's reading note) are not kept. Only one level-2 heading
+  (`## `) naming it counts, outside code blocks; with several, none is
+  kept.
   Never by default: a program that queues tasks unattended (an approval
   hand-off, say) may have put a teammate's text under that heading. A
   task a drive queues claims no words of yours.
