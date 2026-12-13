@@ -205,6 +205,13 @@ def _cmd_new_task(args: argparse.Namespace, paths: JournalPaths) -> int:
     except deps.DepError as exc:
         print(f"error: --after: {exc}. Nothing was created.", file=sys.stderr)
         return 2
+    # Before the task: a refusal after it would leave the task queued, and
+    # running the command again with the brief fixed would queue it twice.
+    unclear = _unclear_operator_words(prd_text, args.operator_words)
+    if unclear:
+        print(f"error: --operator-words: {unclear}. Nothing was created.",
+              file=sys.stderr)
+        return 2
     # Before the task, so it is not grandfathered: made later, the folder
     # would list it as queued before it.
     cannot = _ensure_operator_folder(paths)
@@ -262,36 +269,51 @@ def _ensure_operator_folder(paths: JournalPaths) -> str:
     return ""
 
 
-def _record_brief(paths: JournalPaths, task_id: str, prd_text: str,
-                  wanted: bool) -> None:
-    """With ``--operator-words``, outside a drive, keep what the brief's
-    verbatim section quotes as the Operator's words. Never by default: a
-    program that queues tasks unattended (an approval hand-off, say) may
-    have put a teammate's text under that heading."""
+def _unclear_operator_words(prd_text: str, wanted: bool) -> str:
+    """Why ``--operator-words``, run outside a drive, would keep nothing
+    from this brief, else "". A drive's flag is no refusal: it keeps
+    nothing by rule (:func:`_record_brief` says so)."""
+    if not wanted or os.environ.get(DRIVE_UNIT_ENV):
+        return ""
     try:
         said = operator_words.brief_quote(prd_text)
     except operator_words.UnclearQuote as exc:
-        if wanted:
-            print(f"  operator:     none: {exc}, so what Markdown shows as "
-                  f"quoted is unclear. Put a blank line, or `>`, before it")
-        return
+        return (f"{exc}, so what Markdown shows as the Operator's quote is "
+                f"unclear. In the \"Operator's original message (verbatim)\" "
+                f"section keep to `>` lines, blank lines, headings and plain "
+                f"text at the margin (no list, code, HTML or indent), with a "
+                f"blank line after each quote")
     if said is None:
-        if wanted:
-            print("  operator:     none: the brief has no \"Operator's "
-                  "original message (verbatim)\" section quoting them "
-                  "(`>` lines), or several")
-        return
+        return ("the brief has no \"Operator's original message (verbatim)\" "
+                "section quoting them (`>` lines), or several. Without the "
+                "flag the brief is queued as context, not their words")
+    return ""
+
+
+def _record_brief(paths: JournalPaths, task_id: str, prd_text: str,
+                  wanted: bool) -> None:
+    """With ``--operator-words``, outside a drive, keep what the brief's
+    verbatim section quotes as the Operator's words (checked clear by
+    :func:`_unclear_operator_words` before the task was made). Never by
+    default: a program that queues tasks unattended (an approval hand-off,
+    say) may have put a teammate's text under that heading."""
     where = operator_words.shown(paths, task_id)
-    if not wanted:
-        print(f"  operator:     none: the brief's quote is not recorded as "
-              f"the Operator's words (only `journal new --operator-words`, "
-              f"from the Operator's own session, writes {where})")
-        return
-    if os.environ.get(DRIVE_UNIT_ENV):
+    if wanted and os.environ.get(DRIVE_UNIT_ENV):
         print(f"  operator:     none: queued by a drive, so the brief's quote "
               f"is not recorded as the Operator's words (only `journal new "
               f"--operator-words` from the Operator's own session writes "
               f"{where})")
+        return
+    try:
+        said = operator_words.brief_quote(prd_text)
+    except operator_words.UnclearQuote:
+        said = None
+    if said is None:
+        return
+    if not wanted:
+        print(f"  operator:     none: the brief's quote is not recorded as "
+              f"the Operator's words (only `journal new --operator-words`, "
+              f"from the Operator's own session, writes {where})")
         return
     try:
         operator_words.record_brief(paths, task_id, prd_text)

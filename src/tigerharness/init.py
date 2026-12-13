@@ -185,6 +185,8 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "e882a7820610975b9bbd24d0594dc0f5fd89d3db5557ec0a1208869476f37e10",
     },
     "journal-new": {
+        # 2026-12-12 (f87a242, unreleased A5 draft)
+        "a8f7bd3a26a8224f2f61738e3060dc90686fa0842c8a1c7912275f3904004189",
         # 2026-12-12 (40180ca): before `journal new --operator-words` (A5)
         "27fe1226178a31fdc391fa10d83b6bfe984da102df80ab81dfff3ff477f4bd27",
         # 2026-12-10 (9cec6bd): said a task out of claims moves to blocked
@@ -477,7 +479,7 @@ _RETIRED_SKILLS: dict[str, set[str]] = {
 # entry here to the new hash.
 _CURRENT_SKILL_HASHES: dict[str, str] = {
     "drive-journal": "caec02c4c38b333ab1e39e1109b141e0b49e12e4fd38abfa1423f20c47171357",
-    "journal-new": "a8f7bd3a26a8224f2f61738e3060dc90686fa0842c8a1c7912275f3904004189",
+    "journal-new": "eedc081b6651ce0439b726b0615823019e1b00ab5f84a5055973a00431ff1f27",
     "slack-notify": "daa09766581846796fa58264c5d2f005c2adf4e4f700d2b35e0c2b70338e828e",
     "tigerharness-basics": "35eb3f5108b16f85a3ea838750662d27b0942a9ebe77480fabfd0c60b6b86120",
 }

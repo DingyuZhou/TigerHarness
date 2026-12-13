@@ -442,7 +442,7 @@ def verbatim_section(brief: str) -> str | None:
     Only a level-2 heading counts, the level the journal-new skill writes:
     one at level 1, deeper, or inside a fenced block is pasted text. None
     without one, or with several: which is theirs cannot be told."""
-    lines = brief.splitlines()
+    lines = _lines(brief)
     heads, fence = [], ""
     for n, line in enumerate(lines):
         mark = _fence(line)
@@ -488,34 +488,60 @@ def _closes(line: str, opened: str) -> bool:
 
 
 def _heading(line: str) -> int:
-    """A markdown heading's level (``## x`` is 2), else 0."""
+    """The level of a heading at the margin (``## x`` is 2; ``##`` alone
+    and ``##<tab>x`` count, as in CommonMark), else 0. An indented one is
+    left to :func:`brief_quote`, which refuses it in the section."""
     depth = len(line) - len(line.lstrip("#"))
-    return depth if depth and line[depth:depth + 1] == " " else 0
+    return depth if 0 < depth <= 6 and line[depth:depth + 1] in (
+        "", " ", "\t") else 0
+
+
+def _lines(text: str) -> list[str]:
+    """*text* split where Markdown ends a line: ``\\n``, ``\\r\\n`` or
+    ``\\r``. Not :meth:`str.splitlines`, which also splits at ``\\f``,
+    U+0085, U+2028 and kin, inside what Markdown reads as one line."""
+    return text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
 
 
 class UnclearQuote(ValueError):
     """A brief whose quote Markdown may show otherwise than it is read."""
 
 
+# Breaks str.splitlines makes and Markdown does not: in the section, one
+# would make the words recorded differ from the quote Markdown shows.
+_ODD_BREAKS = frozenset("\v\f\x1c\x1d\x1e\x85\u2028\u2029")
+
+
 def brief_quote(brief: str) -> str | None:
     """What the brief's verbatim section quotes: its ``>`` lines, the
     marker taken off, quotes apart kept apart by a blank line. None
     without a section, or one that quotes nothing. The section's other
-    lines (where and when it was said, a teammate's reading note, a code
-    block, even one holding ``>`` lines) are a teammate's text, never the
-    Operator's words.
+    lines (where and when it was said, a teammate's reading note) are a
+    teammate's text, never the Operator's words.
 
-    Raises :class:`UnclearQuote` when a line follows a ``>`` line with
-    neither a blank line nor a ``>`` before it: Markdown shows some such
-    lines inside the quote (a paragraph runs on) and some outside (a list
-    item, a heading, HTML), by rules not re-implemented here, so nothing
-    is kept rather than a guess."""
+    Fails closed: raises :class:`UnclearQuote` when the section holds
+    anything but ``>`` lines, blank lines, headings and plain text at the
+    margin, or when the brief has another line that reads as the section's
+    heading (in a code block, say). Markdown shows a ``>`` line in a list
+    item, a code block or HTML otherwise than at the top level, and a line
+    right after a quote sometimes in it and sometimes not, by rules not
+    re-implemented here (each one copied opened the next leak), so a
+    brief using them keeps nothing rather than a guess."""
+    heads = [line for line in _lines(brief) if _heading(line) == 2
+             and "verbatim" in line.lower() and "operator" in line.lower()]
+    if len(heads) > 1:
+        raise UnclearQuote(
+            f"the brief has {len(heads)} lines that read as the verbatim "
+            f"section's heading, counting any in a code block")
+    section = verbatim_section(brief) or ""
+    odd = sorted(_ODD_BREAKS & set(section))
+    if odd:
+        raise UnclearQuote(
+            f"the section holds the character {printable(odd[0])}, a line "
+            f"break to Python but not to Markdown")
     quotes: list[str] = []
-    inside, fence = False, ""
-    for line in (verbatim_section(brief) or "").splitlines():
-        if fence:
-            fence = "" if _closes(line, fence) else fence
-            continue
+    inside = False
+    for line in _lines(section)[1:]:
         lead = line[:len(line) - len(line.lstrip(" \t"))]
         text = line.strip(" \t")
         if text.startswith(">") and len(lead) <= 3 and "\t" not in lead:
@@ -524,13 +550,37 @@ def brief_quote(brief: str) -> str | None:
             quotes.append(text[2:] if text.startswith("> ") else text[1:])
             inside = True
             continue
-        if inside and text:
-            raise UnclearQuote(
-                f"the line {printable(text[:60])!r} follows the quote with "
-                f"no blank line or `>` before it")
+        why = _not_plain(line, text, inside)
+        if why:
+            raise UnclearQuote(f"the line {printable(text[:60])!r} {why}")
         inside = False
-        fence = _fence(line)
     return "\n".join(quotes) if quotes else None
+
+
+def _not_plain(line: str, text: str, after_quote: bool) -> str:
+    """Why a section line that is not a ``>`` line may change what
+    Markdown shows as quoted, else "" (a blank line, a heading, plain text
+    at the margin)."""
+    if not text:
+        return ""
+    if after_quote:
+        return "follows the quote with no blank line or `>` before it"
+    if line != line.lstrip(" \t"):
+        return "is indented (code, or inside a list item)"
+    first, rest = line[0], line[1:2]
+    digits = len(line) - len(line.lstrip("0123456789"))
+    if (first in "-+*" and rest in ("", " ", "\t")) or (
+            0 < digits <= 9 and line[digits:digits + 1] in (".", ")")
+            and line[digits + 1:digits + 2] in ("", " ", "\t")):
+        return "starts a list item"
+    if line.startswith(("```", "~~~")):
+        return "opens a code block"
+    if first == "<":
+        return "may start HTML, which can hide lines"
+    marks = set(line) - {" ", "\t"}
+    if len(marks) == 1 and marks <= set("-=*_"):
+        return "is a rule, or underlines a heading"
+    return ""
 
 
 def record_brief(paths: JournalPaths, task_id: str, brief: str) -> bool:

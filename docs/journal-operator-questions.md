@@ -140,12 +140,15 @@ cannot write. They are only what `journal/operator/<task-id>.md` holds:
 - what a brief's "Operator's original message (verbatim)" section
   quotes (its `>` lines), kept by `journal new --operator-words` when
   your own session queues your ask, which prints what it kept. The
-  section's other lines (where you said it, a teammate's reading note, a
-  code block) are not kept. A line right after a quote, with no blank
-  line or `>` before it, keeps nothing: Markdown may show it in the
-  quote or outside it. Only one level-2 heading
-  (`## `) naming it counts, outside code blocks; with several, none is
-  kept.
+  section's other lines (where you said it, a teammate's reading note)
+  are not kept. The section must be plain: `>` lines, blank lines,
+  headings and text at the margin. Anything else (a line right after a
+  quote with no blank line or `>` before it, a list, a code block, HTML,
+  an indented line, a heading underline, a line break Markdown does not
+  make) is refused, and no task is created: Markdown may show a quote
+  there otherwise than it reads. Only one level-2 heading (`## `) naming
+  the section counts, outside code blocks, and the brief must have no
+  other line like it, even in a code block.
   Never by default: a program that queues tasks unattended (an approval
   hand-off, say) may have put a teammate's text under that heading. A
   task a drive queues claims no words of yours.
