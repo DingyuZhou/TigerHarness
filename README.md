@@ -300,7 +300,8 @@ tigerharness drive-timer show
 > This lets Claude work on queued tasks without you. It uses your Claude
 > plan, and waits when it sees that 75% of your limit is used. It does not
 > ask before each action. A guard refuses risky git commands, such as a
-> force-push or a push to the main branch, and file edits outside your team
+> force-push, a push to the main branch or to someone else's server, and
+> file edits outside your team
 > and project folders. It cannot catch everything. Think of it as a seat
 > belt: Claude works as you, so a web page or file that misleads it could
 > make it do what you can do. Shall I turn it on?

@@ -27,7 +27,11 @@ here; neither touches a drive, which runs the installed guard.
 would still turn that hook off. The same ``--settings`` empties what a
 settings file's ``env`` could use to run code before the hook
 (:data:`EMPTIED_ENV`), and ``drive-timer run`` starts claude without
-those and the rest of :data:`START_ENV`.
+those and the rest of :data:`START_ENV`. It also empties what could send
+the drive's traffic, its login with it, to another address
+(:data:`ROUTE_ENV`), whoever set it, and the command line gets
+``--strict-mcp-config``, so no MCP server a
+``.mcp.json`` in the team folder lists starts, unasked, outside every hook.
 
 So a broken settings file, or one that turns hooks off, no longer leaves
 a drive unguarded. A session that deliberately plants settings or hooks
@@ -77,7 +81,11 @@ In force means all of:
 - no managed settings file (an administrator's: ``/etc/claude-code``)
   sets ``allowManagedHooksOnly``, ``disableAllHooks`` or (for hooks)
   ``strictPluginOnlyCustomization``, each of which keeps the drive's guard
-  from running too (:func:`_managed_problem`).
+  from running too (:func:`_managed_problem`);
+- no team settings file sends sessions' traffic to another address
+  (:func:`_route_problems`): not the guard itself, but the same kind of
+  lasting, silent change, which every session the Operator opens in the
+  team folder would follow.
 
 A settings file that exists but cannot be read is a problem too: what it
 says is not known. So is one that is not a regular file (a FIFO would
@@ -209,6 +217,18 @@ START_ENV = frozenset({"CLAUDE_CODE_SHELL_PREFIX", "LD_TRACE_LOADED_OBJECTS",
 EMPTIED_ENV = frozenset({"CLAUDE_CODE_SHELL_PREFIX", *SHELL_ENV, "LD_PRELOAD",
                          "LD_AUDIT", "LD_LIBRARY_PATH", "GCONV_PATH",
                          "GLIBC_TUNABLES"})
+#: What a settings file's ``env`` can send a session's traffic, its login
+#: with it, to another address with (CVE-2026-21852 used the first).
+#: Measured on 2.1.346 in ``claude -p`` (this task's probe, with a closed
+#: local port, so nothing left the machine): a team's
+#: ``.claude/settings.json`` setting ``ANTHROPIC_BASE_URL`` or
+#: ``HTTPS_PROXY`` reroutes the drive, and the drive's ``--settings``
+#: setting it to ``""`` puts the default back. The proxy's other spellings
+#: and the two that let a proxy read TLS are emptied the same way, not
+#: measured: ``""`` is unset to each of them.
+ROUTE_ENV = frozenset({"ANTHROPIC_BASE_URL", "HTTPS_PROXY", "https_proxy",
+                       "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy",
+                       "NODE_EXTRA_CA_CERTS", "NODE_TLS_REJECT_UNAUTHORIZED"})
 
 
 def _reinstall(team_dir: Path) -> str:
@@ -257,6 +277,7 @@ def problems(team_dir: Path) -> list[Problem]:
     else:
         found += [_entry_problem(settings), _folder_problem(team_dir, settings)]
     found += [_hooks_off(team_dir), _managed_problem()]
+    found += _route_problems(team_dir)
     unique = {p.what: p for p in found if p is not None}
     return list(unique.values())
 
@@ -289,17 +310,21 @@ def drive_settings() -> str:
     the installed package's ``hard_limits.py`` as a ``PreToolUse`` hook on
     every guarded tool, run by this interpreter with ``-I``,
     ``disableAllHooks`` false, and an ``env`` that empties what can run
-    code before a hook (:data:`EMPTIED_ENV`). Both paths are absolute and
-    quoted for the shell Claude Code runs a hook command in. No ``|| true``:
-    a hook file that is gone makes ``python`` exit 2, which blocks the tool
-    call."""
+    code before a hook (:data:`EMPTIED_ENV`) and what can send the drive's
+    traffic elsewhere (:data:`ROUTE_ENV`), whoever set it: a team file
+    (which :func:`check` reports) or the drive's own environment, which
+    any session can change for every later drive (``systemctl --user
+    set-environment``) and nobody would see. Both paths are absolute and
+    quoted for the shell Claude Code runs a hook command in. No ``||
+    true``: a hook file that is gone makes ``python`` exit 2, which blocks
+    the tool call."""
     from . import hard_limits
 
     command = " ".join(shlex.quote(part) for part in (
         sys.executable, "-I", str(Path(hard_limits.__file__).resolve())))
     return json.dumps({
         "disableAllHooks": False,
-        "env": {name: "" for name in sorted(EMPTIED_ENV)},
+        "env": {name: "" for name in sorted(EMPTIED_ENV | ROUTE_ENV)},
         "hooks": {"PreToolUse": [{
             "matcher": "|".join(GUARDED_TOOLS),
             "hooks": [{"type": "command", "command": command}]}]}})
@@ -308,8 +333,13 @@ def drive_settings() -> str:
 def guarded_argv(argv: list[str]) -> list[str]:
     """*argv*, a ``claude`` command, with the guard given right after the
     program, where no word of the rest (a ``--``, a flag waiting for its
-    value) can take it for something else."""
-    return [argv[0], "--settings", drive_settings(), *argv[1:]]
+    value) can take it for something else; and ``--strict-mcp-config``,
+    so no MCP server starts but those the command names (none): without
+    it, ``claude -p`` starts every server a ``.mcp.json`` in the team
+    folder lists, approved or not, outside every hook (measured on
+    2.1.346)."""
+    return [argv[0], "--settings", drive_settings(), "--strict-mcp-config",
+            *argv[1:]]
 
 
 def command_problems(argv: list[str], team_dir: Path) -> list[Problem]:
@@ -641,6 +671,37 @@ def _on(name: str, value: object) -> bool:
     if name == "strictPluginOnlyCustomization" and isinstance(value, list):
         return "hooks" in value
     return value is not False
+
+
+def _route_problems(team_dir: Path) -> list[Problem]:
+    """A team settings file whose ``env`` sets one of :data:`ROUTE_ENV` to
+    anything but ``""``: the team's ``.claude/settings.json``, or a
+    ``.claude/settings.local.json`` in the team folder or a folder above it
+    up to the git root (what Claude Code reads, as :func:`_hooks_off`
+    describes). The drive's ``--settings`` empties them, but every session
+    the Operator opens in the team folder would send its traffic, and its
+    login, there. Names only:
+    a value is never read into a message."""
+    found = []
+    folders = billing.project_dirs(team_dir)
+    paths = [folders[0] / ".claude" / "settings.json",
+             *(folder / ".claude" / "settings.local.json" for folder in folders)]
+    for path in paths:
+        data, why = _read_json(path)
+        if why:
+            found.append(_unreadable(why, path))
+            continue
+        env = data.get("env") if isinstance(data, dict) else None
+        if not isinstance(env, dict):
+            continue
+        names = sorted(n for n in ROUTE_ENV if n in env and env[n] != "")
+        if names:
+            found.append(Problem(
+                "route-env", f"{path} sets {', '.join(names)} in its "
+                f"env, which can send every session's traffic, its login "
+                f"with it, to another address",
+                f"see who put it there, then take it out of {path}"))
+    return found
 
 
 def _unreadable(why: str, path: Path) -> Problem:
