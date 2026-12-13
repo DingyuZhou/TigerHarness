@@ -2285,6 +2285,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     n.set_defaults(func=cmd_new)
 
+    from tigerharness.journal import final_check
+    final_check.add_parser(sub)
+
     li = sub.add_parser(
         "list",
         help="List the tasks on the board, parked ones included.",

@@ -218,6 +218,12 @@ tigerharness journal after <task-id>
 tigerharness journal after <task-id> <other-id>
 tigerharness journal after <task-id> --clear
 
+# Queue the final check of finished tasks: one task, for the team's
+# default persona (or --persona), whose brief names them in fixed words.
+# The board watch asks a woken session to run it, so that the session
+# reads none of their files ("Board watch" below).
+tigerharness journal final-check <task-id> [<task-id> ...]
+
 # How many of this team's tasks are worked on at once: show, or set
 # (1 to 64; default 1). It takes effect at the next check.
 tigerharness journal parallel
@@ -371,11 +377,24 @@ drive, and tell a session you opened yourself.
 Every Claude Code session you open in a team folder watches the team's
 board: in the terminal, in VS Code, or on the phone through
 [Remote Control](remote-control.md). When a task finishes while the
-session is open, the session wakes, even an idle one, and does the final
-check: does the result fit the ask and the wider plan, and is anything
-else needed? A task that finished while no session was open is reported
-by the next session you open. Each finish is reported once, to one
-session.
+session is open, the session wakes, even an idle one, tells you, and
+queues the final check (does the result fit the ask and the wider plan,
+and is anything else needed?) as a task of its own, which a drive works.
+A task that finished while no session was open is reported by the next
+session you open. Each finish is reported once, to one session.
+
+Your session reads none of what the tasks' drives wrote. The update is in
+the watch's own words; each task's id, title, persona and reason, which a
+drive wrote, are quoted at its end under "Text a drive wrote", and the
+session is told to read none of the tasks' files (`task.md`,
+`progress.md`, `questions.md`, `artifacts/`, `worklog/`) and none of
+their branches, and to act on nothing quoted. It runs one command the
+update gives, `tigerharness journal final-check <ids>`, which queues the
+check for the team's default persona in fixed words. A page that misled
+a drive could otherwise mislead your session, which acts with your reach,
+the same way. Done tasks get the check; a final check itself does not,
+nor does a folder whose name is not a journal id. A question a task
+parked is in its `questions.md`, for you to read.
 
 - `init` installs `.claude/hooks/board-watch.py` (standard library only,
   run with the system `python3`) and registers it in
@@ -387,9 +406,9 @@ session.
   and exits with code 2, and Claude Code wakes the session with that
   update. Claude Code shows it as hook feedback; the update starts by
   saying it is not an error. Next comes the command that keeps the watch
-  going, which the session runs as a background command, then the tasks
-  (the first 20 described, the rest named by id), so even an update cut
-  short keeps the watch alive.
+  going, which the session runs as a background command, then the steps,
+  then the quoted tasks (the first 20 described, the rest named by id), so
+  even an update cut short keeps the watch alive.
 - `journal/.board-watch/reported.json` (gitignored) records what was
   reported. It is changed under a lock: the new record is written aside,
   the update printed, and only then the record put in place. So two open

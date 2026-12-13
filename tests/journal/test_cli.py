@@ -87,6 +87,7 @@ class TestParser:
         "resume": ["t1"], "answer": ["t1"], "abort": ["t1"],
         "step-done": ["--task", "t1", "--step", "s", "--output", "n.md"],
         "after": ["t1", "t0"], "parallel": ["2"],
+        "final-check": ["20261213-002121-t-0a1b2c3d"],
     }
 
     def test_every_verb_is_listed(self, capsys):

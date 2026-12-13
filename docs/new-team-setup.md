@@ -157,8 +157,9 @@ when the vendor's CLI is not on `PATH`.
 - **The board watch** starts with every session you open in the team
   folder, in the terminal, VS Code or on the phone. When a task on the
   board finishes (done, blocked or needing your answer), the session
-  wakes and does the final check; a task that finished while no session
-  was open is reported by the next one. It also says when the team's
+  wakes, tells you, and queues the final check as a task a drive works,
+  reading none of the task's files itself; a task that finished while no
+  session was open is reported by the next one. It also says when the team's
   Slack notices keep failing, and when they work again. It costs no
   tokens while it waits and skips timer drives. See
   [journal.md](journal.md#board-watch-a-session-follows-up-when-a-task-finishes).
