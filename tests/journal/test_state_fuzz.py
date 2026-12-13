@@ -40,6 +40,9 @@ alive is the fake ``/proc``'s to say, so nothing real is ever ended.
 - *counts*: ``sessions`` counts the claims, and ``max_sessions`` rises only
   as that page's field table says.
 - *note*: ``next_action`` is only replaced by a command that says so.
+- *words*: a claim parks again a task whose last question has no answer in
+  ``journal/operator/`` (a park that was cut off, or a task put back by
+  hand), and nothing else is offered and refused.
 
 **Running it longer.** The suite walks a few fixed seeds. By hand, name the
 seeds::
@@ -71,7 +74,7 @@ import pytest
 from tests.conftest import FakeUsage, usage_answer
 from tests.journal.fakeproc import PIDNS, FakeProc
 from tigerharness import drive_timer, remote_control, stop_check, usage_guard
-from tigerharness.journal import cli, deps, due, owner
+from tigerharness.journal import cli, deps, due, operator_words, owner
 from tigerharness.journal.models import (
     ABORTED_PREFIX, JournalModelError, State, Status, read_status,
 )
@@ -97,7 +100,8 @@ STATES_IN = {
 P, I, Z, B, N, D = (State.PENDING, State.IN_PROGRESS, State.PAUSED,
                     State.BLOCKED, State.NEEDS_INPUT, State.DONE)
 MOVES: dict[str, dict[State, set[State]]] = {
-    "claim": {P: {I}, I: {B}},
+    # To needs_input: the task asked the Operator, and has no answer.
+    "claim": {P: {I, N}, I: {B, N}},
     # From needs_input, where a park that was killed left it in active/:
     # parking it again moves the folder.
     "release": {I: {Z, B, N, D}, B: {I, N, D}, P: {D}, N: set()},
@@ -371,6 +375,8 @@ class World:
 
         with (mock.patch.object(cli, "_write_atomic",
                                 or_die(cli._write_atomic)),
+              mock.patch.object(operator_words, "_write_atomic",
+                                or_die(operator_words._write_atomic)),
               mock.patch.object(JournalPaths, "_move_task",
                                 or_die(JournalPaths._move_task))):
             yield
@@ -501,10 +507,12 @@ class World:
                                       f"{old.value}")
         if code in (0, None):
             return
-        # Two refusals change the task: a claim at the cap blocks it, and
-        # `--now` asks a session it cannot end to stop.
+        # Three refusals change the task: a claim at the cap blocks it, one
+        # of a task with an unanswered question parks it again, and `--now`
+        # asks a session it cannot end to stop.
         blocked = verb == "claim" and any(
-            after[n].status.state is State.BLOCKED for n in named)
+            after[n].status.state in (State.BLOCKED, State.NEEDS_INPUT)
+            for n in named)
         tree = self.tree()
         if tree != self.tree_before and not blocked and "--now" not in words:
             changed = sorted(os.path.relpath(f, self.paths.root)
@@ -579,8 +587,11 @@ class World:
         elif verb == "answer" and code == 0:
             # One run again after a kill keeps what the first one noted.
             ok = now == words[-1] if "--note" in words else now == (
-                "Operator answered -- read questions.md and continue"
+                f"Operator answered -- read their answer in "
+                f"journal/operator/{old.id}.md and continue"
                 if old.state is State.NEEDS_INPUT else was)
+        elif verb == "claim" and new.state is State.NEEDS_INPUT is not old.state:
+            ok = now.startswith("parked again by a claim: its last question")
         elif verb == "abort" and code == 0:
             ok = now.startswith(ABORTED_PREFIX)
         elif verb == "claim" and new.state is State.BLOCKED is not old.state:
@@ -720,8 +731,17 @@ class World:
             to_hand_out = t.status.id in (*resumable, *pending)
             like = self._like(now, t)
             if like not in self.claimable:
-                self.claimable[like] = self.run(
-                    "probe", ("claim", name), self._copy(now)) == 0
+                copy = self._copy(now)
+                taken = self.run("probe", ("claim", name), copy) == 0
+                parked = (copy.needs_input / t.status.id).is_dir()
+                if parked and not self._unanswered(t):
+                    raise Broken("words", f"a claim parked {name} "
+                                          f"({_shown(t)}) again, and its "
+                                          f"question has its answer")
+                if taken and self._unanswered(t):
+                    raise Broken("words", f"{name} ({_shown(t)}) was claimed, "
+                                          f"and its question has no answer")
+                self.claimable[like] = taken or parked
             if self.claimable[like] != to_hand_out:
                 raise Broken("offer", f"{name} ({_shown(t)}) "
                              + ("is offered, and cannot be claimed"
@@ -747,18 +767,25 @@ class World:
 
     def _can_come_back(self, now: dict[str, Task], name: str) -> bool:
         """Whether up to three commands let a new session claim *name*."""
+        # A claim that parks it again for its answer is a step too.
         commands = (("resume", name), ("release", name), ("answer", name),
                     ("after", name, "--clear"), ("stop", name),
-                    ("release", name, "--force"))
-        todo, seen = [now], set()
+                    ("release", name, "--force"), ("claim", name))
+        # Each state reached keeps the journal it was reached in: what an
+        # `answer` recorded there is what the next claim reads.
+        todo, seen = [(now, self.paths.root)], set()
+        kept = itertools.count()
         for _ in range(4):
             reached = []
-            for at in todo:
-                if self.run("probe", ("claim", name), self._copy(at)) == 0:
+            for at, source in todo:
+                if self.run("probe", ("claim", name),
+                            self._copy(at, source)) == 0:
                     return True
                 for words in commands:
-                    copy = self._copy(at)
-                    if self.run(OPERATOR, words, copy) != 0:
+                    copy = self._copy(at, source)
+                    if self.run(OPERATOR, words, copy) != 0 and not (
+                            words[0] == "claim"
+                            and (copy.needs_input / self.ids[name]).is_dir()):
                         continue
                     then = dict(at)
                     for folder in FOLDERS:
@@ -768,7 +795,10 @@ class World:
                     key = replace(then[name].status, updated_at="").to_json()
                     if key not in seen:
                         seen.add(key)
-                        reached.append(then)
+                        keep = self.home / f"reached-{next(kept)}"
+                        shutil.rmtree(keep, ignore_errors=True)
+                        shutil.copytree(copy.root, keep)
+                        reached.append((then, keep))
             todo = reached
         return False
 
@@ -777,23 +807,43 @@ class World:
         nothing else: itself, what it waits for, and the states of the
         other tasks."""
         s = t.status
-        return (t.folder, s.state, bool(s.sessions),
+        return (t.folder, s.state, bool(s.sessions), self._unanswered(t),
                 s.sessions >= s.max_sessions, bool(s.stop_asked),
                 s.owner and (self.lives(s.owner), self.busy(s)),
                 frozenset(deps.dep_state(self.paths, dep) for dep in s.after),
                 frozenset(other.status.state for other in now.values()
                           if other is not t))
 
-    def _copy(self, now: dict[str, Task]) -> JournalPaths:
-        """A throwaway journal with the same tasks."""
+    def _copy(self, now: dict[str, Task],
+              source: Path | None = None) -> JournalPaths:
+        """A throwaway journal with the same tasks, and the questions and
+        the Operator's answers of the journal *source* (this walk's)."""
+        source = source or self.paths.root
         copy = JournalPaths(root=self.home / "copy")
         shutil.rmtree(copy.root, ignore_errors=True)
         copy.ensure()
+        words = source / operator_words.FOLDER
+        if words.is_dir():
+            shutil.copytree(words, operator_words.folder(copy))
         for t in now.values():
             folder = copy.root / t.folder / t.status.id
             folder.mkdir()
             (folder / "status.json").write_text(t.status.to_json())
+            for there in FOLDERS:
+                asked = source / there / t.status.id / "questions.md"
+                if asked.is_file():
+                    shutil.copy(asked, folder / "questions.md")
+                    break
         return copy
+
+    def _unanswered(self, t: Task) -> bool:
+        """Whether *t* asked the Operator a question that has no answer in
+        journal/operator/ (what a claim parks again)."""
+        asked = self.paths.root / t.folder / t.status.id / "questions.md"
+        question = (operator_words.last_question(asked.read_text())
+                    if asked.is_file() else None)
+        return question is not None and not operator_words.answered(
+            self.paths, t.status.id, question[0])
 
 
 def _shown(t: Task) -> str:

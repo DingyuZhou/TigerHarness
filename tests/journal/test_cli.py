@@ -87,6 +87,7 @@ class TestParser:
         "resume": ["t1"], "answer": ["t1"], "abort": ["t1"],
         "step-done": ["--task", "t1", "--step", "s", "--output", "n.md"],
         "after": ["t1", "t0"], "parallel": ["2"],
+        "operator-ok": ["a" * 40],
     }
 
     def test_every_verb_is_listed(self, capsys):
@@ -1828,7 +1829,8 @@ class TestNeedsInputParkAndAnswer:
         s = Status.from_json(paths.status_json("t1").read_text())
         assert s.state is State.IN_PROGRESS
         assert s.session_ref is None  # idle, instantly resumable
-        assert "read questions.md" in s.next_action
+        assert s.next_action == ("Operator answered -- read their answer in "
+                                 "journal/operator/t1.md and continue")
 
     def test_answer_with_note_overrides_next_action(self, tmp_path, journal_dir):
         paths = JournalPaths(root=journal_dir)
