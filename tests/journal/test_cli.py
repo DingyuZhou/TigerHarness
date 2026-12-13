@@ -82,12 +82,12 @@ class TestParser:
 
     #: Each verb with the arguments it cannot do without.
     VERBS = {
-        "new": [], "list": [], "status": ["t1"], "sweep": [], "due": [],
+        "new": [], "final-check": ["20261213-002121-t-0a1b2c3d"],
+        "list": [], "status": ["t1"], "sweep": [], "due": [],
         "claim": ["t1"], "release": ["t1"], "stop": ["t1"],
         "resume": ["t1"], "answer": ["t1"], "abort": ["t1"],
         "step-done": ["--task", "t1", "--step", "s", "--output", "n.md"],
         "after": ["t1", "t0"], "parallel": ["2"],
-        "final-check": ["20261213-002121-t-0a1b2c3d"],
     }
 
     def test_every_verb_is_listed(self, capsys):
