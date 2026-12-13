@@ -703,6 +703,13 @@ def test_off_path_the_command_names_the_teams_own_tigerharness(
     command = bw.final_check_command(team, [DONE_ID])
     assert shlex.split(command)[0] == str(exe)
     assert "\n   " + command + "\n" in text
+    if where == "beside":  # the team's own comes first, as for the timer
+        own = team / ".venv" / "bin"
+        own.mkdir(parents=True)
+        (own / "tigerharness").write_text("#!/bin/sh\n")
+        (own / "tigerharness").chmod(0o755)
+        assert shlex.split(bw.final_check_command(team, [DONE_ID]))[0] == (
+            str(own / "tigerharness"))
     # On PATH, the session's own is named, by name.
     monkeypatch.setattr(bw, "found", lambda name: "/bin/" + name)
     assert shlex.split(bw.final_check_command(team, [DONE_ID]))[0] == (

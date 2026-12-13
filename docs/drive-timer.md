@@ -807,11 +807,18 @@ claude.ai design projects), `PushNotification` (a notice to your phone),
 team folder) and `Workflow` (many agents
 at once); it sets `disableClaudeAiConnectors` and refuses messages from
 other sessions (`crossSessionInbound: refuse`). A second `PreToolUse`
-check, on the agent tool (`Agent|Task`), lets an agent start here or in a
-worktree and refuses any other `isolation`: `"remote"` starts it in
+check, on the agent tool (`Agent|Task`), refuses a call that asks for
+any `isolation` but a worktree: `"remote"` starts the agent in
 Anthropic's cloud, outside every hook here, and no setting turns that
 off. The check is an allow-list, so an `isolation` a later Claude Code
-adds is refused too, as is a call it cannot read.
+adds is refused too, as is a call it cannot read. A call does not show
+the `isolation` its agent's definition names (Claude Code applies that
+after the check), and a definition one drive writes is loaded by the
+next. So the check also refuses every agent call while any definition
+the session may load (`.claude/agents/**/*.md` in the team folder, its
+worktree and every folder above them, and `~/.claude/agents`) names one
+other than a worktree, or cannot be read; the refusal names the file. A
+plugin's agents are not read.
 Measured on 2.1.346 in `claude -p` under bypassPermissions: without the
 deny, the drive and a helper it started each listed the open sessions;
 with it, neither was offered any of these tools, and the connectors' tools

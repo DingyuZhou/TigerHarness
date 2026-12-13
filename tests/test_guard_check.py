@@ -875,45 +875,93 @@ def test_the_drive_reaches_no_other_session_and_no_cloud_agent() -> None:
     assert argv[1:3] == ["--settings", gc.drive_settings()]
 
 
-def _agent_call(command: str, tool_input: object) -> subprocess.CompletedProcess:
+def _agent_call(command: str, tool_input: object, where: Path, *,
+                project: Path | None = None) -> subprocess.CompletedProcess:
+    """Run the drive's agent check as Claude Code does, in *where*, with a
+    home of its own there: the real ~/.claude is never read."""
+    env = {"PATH": PLAIN_PATH, "HOME": str(where / "home")}
+    if project is not None:
+        env["CLAUDE_PROJECT_DIR"] = str(project)
     return subprocess.run(["sh", "-c", command], capture_output=True,
-                          text=True, env={"PATH": PLAIN_PATH},
+                          text=True, env=env, cwd=where,
                           input=json.dumps({"hook_event_name": "PreToolUse",
                                             "tool_name": "Agent",
+                                            "cwd": str(where),
                                             "tool_input": tool_input}))
+
+
+def _agent_hook() -> str:
+    _, agents = json.loads(gc.drive_settings())["hooks"]["PreToolUse"]
+    assert set(agents["matcher"].split("|")) == {"Agent", "Task"}
+    [hook] = agents["hooks"]
+    assert set(hook) == {"type", "command"}
+    return hook["command"]
 
 
 @pytest.mark.parametrize("isolation, blocked", [
     (None, False), ("worktree", False), ("remote", True), ("", True),
     ("Remote", True), ("worktree ", True), ("cloud", True), (["remote"], True),
 ])
-def test_a_drive_starts_no_agent_in_the_cloud(isolation, blocked) -> None:
+def test_a_drive_starts_no_agent_in_the_cloud(tmp_path: Path, isolation,
+                                              blocked) -> None:
     """Attack 1, M1: the agent tool's isolation "remote" starts the agent in
     Anthropic's cloud, outside every hook here, and no setting turns it
     off. The check on agent calls lets only "here" and a worktree through
     (an allow-list); measured on 2.1.346 under bypassPermissions with a
     decoy list, it fires on the agent tool and blocks the call."""
-    _, agents = json.loads(gc.drive_settings())["hooks"]["PreToolUse"]
-    assert set(agents["matcher"].split("|")) == {"Agent", "Task"}
-    [hook] = agents["hooks"]
-    assert set(hook) == {"type", "command"}
     call = {"prompt": "x", "subagent_type": "general-purpose"}
     if isolation is not None:
         call["isolation"] = isolation
-    run = _agent_call(hook["command"], call)
+    run = _agent_call(_agent_hook(), call, tmp_path)
     assert run.returncode == (2 if blocked else 0), run.stderr
     assert ("refused: a drive starts no agent with isolation" in run.stderr) is blocked
     assert run.stdout == ""
 
 
-@pytest.mark.parametrize("raw", ["", "not json", "[]", '{"tool_input": 3}'])
-def test_an_agent_call_the_check_cannot_read_is_blocked(raw: str) -> None:
-    _, agents = json.loads(gc.drive_settings())["hooks"]["PreToolUse"]
-    run = subprocess.run(["sh", "-c", agents["hooks"][0]["command"]],
-                         input=raw, capture_output=True, text=True,
-                         env={"PATH": PLAIN_PATH})
+@pytest.mark.parametrize("raw", ["", "not json", "[]", '{"tool_input": 3}',
+                                 '{"tool_input": {}, "cwd": 3}'])
+def test_an_agent_call_the_check_cannot_read_is_blocked(tmp_path: Path,
+                                                        raw: str) -> None:
+    run = subprocess.run(["sh", "-c", _agent_hook()], input=raw,
+                         capture_output=True, text=True, cwd=tmp_path,
+                         env={"PATH": PLAIN_PATH, "HOME": str(tmp_path)})
     assert run.returncode == 2
     assert "refused: the call could not be read" in run.stderr
+
+
+@pytest.mark.parametrize("where", ["project", "nested", "home", "above",
+                                   "worktree"])
+def test_an_agent_whose_definition_runs_remote_is_refused(
+        tmp_path: Path, where: str) -> None:
+    """Attack 2, L5: Claude Code applies a definition's isolation after the
+    hook ran, and the call does not show it (measured on 2.1.346). A
+    definition a drive planted is loaded by the next drive, so the check
+    refuses every agent call while any definition it may load names an
+    isolation other than a worktree, wherever Claude Code may look."""
+    project = tmp_path / "teams" / "Team"
+    cwd = project / ".claude" / "worktrees" / "agent-1"
+    cwd.mkdir(parents=True)
+    agents = {"project": project / ".claude" / "agents",
+              "nested": project / ".claude" / "agents" / "deeper",
+              "home": cwd / "home" / ".claude" / "agents",  # HOME, see above
+              "above": tmp_path / "teams" / ".claude" / "agents",
+              "worktree": cwd / ".claude" / "agents"}[where]
+    agents.mkdir(parents=True)
+    helper = agents / "helper.md"
+    helper.write_text("---\nname: helper\ndescription: x\nisolation: remote\n"
+                      "---\nReply OK.\n")
+    call = {"prompt": "x", "subagent_type": "general-purpose"}
+    run = _agent_call(_agent_hook(), call, cwd, project=project)
+    assert run.returncode == 2, run.stderr
+    assert run.stderr == (
+        "refused: an agent definition may start its agent outside this "
+        "computer, so no agent starts until it is fixed or removed: "
+        f"{str(helper)!r}: it names an isolation: 'isolation: remote' "
+        "(drive-box A1)\n")
+    helper.write_text("---\nname: helper\ndescription: x\nisolation: worktree\n"
+                      "---\nReply OK.\n")
+    run = _agent_call(_agent_hook(), call, cwd, project=project)
+    assert run.returncode == 0, run.stderr
 
 
 def _team_env(path: Path, env: object) -> None:

@@ -36,6 +36,8 @@ log = logging.getLogger("tigerharness.journal.final_check")
 SLUG = "final-check-of-finished-tasks"
 #: The states a task may be in to be checked: it has finished.
 FINISHED = ("done", "blocked", "needs_input")
+#: The largest ``status.json`` read; a bigger one is no task's.
+STATUS_MAX = 1024 * 1024
 #: The longest id taken: ``journal new``'s ids are 8 + 6 + 40 + 8 + 3.
 ID_MAX = 80
 _ID_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789-")
@@ -104,8 +106,10 @@ def _state(paths: JournalPaths, task_id: str) -> str | None:
         status = tray / task_id / "status.json"
         if status.is_file():
             try:
+                if status.stat().st_size > STATUS_MAX:
+                    return None
                 data = json.loads(status.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
+            except (OSError, ValueError, RecursionError):
                 return None
             state = data.get("state") if isinstance(data, dict) else None
             return state if isinstance(state, str) else None

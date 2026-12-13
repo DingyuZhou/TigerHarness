@@ -110,7 +110,8 @@ def test_a_parked_task_can_be_named(team: Path) -> None:
     ('{"state": "in_progress"}', "not finished yet: "),
     ('{"state": "paused"}', "not finished yet: "),
     ("{}", "no task "), ('{"state": 3}', "no task "), ("[]", "no task "),
-    ("not json", "no task "),
+    ("not json", "no task "), ("[" * 100_000 + "]" * 100_000, "no task "),
+    ('{"state": "done", "pad": "' + "x" * fc.STATUS_MAX + '"}', "no task "),
 ])
 def test_an_unfinished_or_unreadable_task_is_not_checked(
         team: Path, capsys, status: str, says: str) -> None:

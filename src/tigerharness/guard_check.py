@@ -254,27 +254,14 @@ DRIVE_DENY = ("SendMessage", "ListAgents", "RemoteTrigger", "mcp__claude_ai_*",
               "Workflow")
 #: Where a drive's agent may run (the agent tool's ``isolation``): here,
 #: or in a worktree here. ``"remote"`` starts it in Anthropic's cloud,
-#: outside every hook of this computer; no setting turns that off, so a
-#: check on every agent call refuses any value not on this list (an
-#: allow-list: a value a later Claude Code adds is refused too). The agent
-#: tool is ``Agent`` to the model and ``Task`` in its tool list.
+#: outside every hook of this computer; no setting turns that off, so
+#: :mod:`tigerharness.agent_check` runs before every agent call and blocks
+#: one that asks for any value not on this list, or whose agent's
+#: definition names one (an allow-list: a value a later Claude Code adds
+#: is refused too). The agent tool is ``Agent`` to the model and ``Task``
+#: in its tool list.
 LOCAL_ISOLATION = ("worktree",)
 AGENT_TOOLS = ("Agent", "Task")
-#: The check, run with this interpreter and ``-I``: the allowed values are
-#: its arguments. Input it cannot read blocks the call (exit 2), as the
-#: guard's own hook does.
-_ISOLATION_CHECK = (
-    "import json, sys\n"
-    "try:\n"
-    "    where = json.load(sys.stdin)['tool_input'].get('isolation')\n"
-    "except Exception:\n"
-    "    print('refused: the call could not be read (drive-box A1)',\n"
-    "          file=sys.stderr)\n"
-    "    sys.exit(2)\n"
-    "if where is not None and where not in sys.argv[1:]:\n"
-    "    print(f'refused: a drive starts no agent with isolation {where!r}; '\n"
-    "          'it runs here or in a worktree (drive-box A1)', file=sys.stderr)\n"
-    "    sys.exit(2)\n")
 
 
 def _reinstall(team_dir: Path) -> str:
@@ -372,8 +359,9 @@ def drive_settings() -> str:
     (``crossSessionInbound``; that it refuses one is not measured: a test
     needs a ``SendMessage``, which could reach a live session), and a check
     on every agent call that refuses one to run anywhere but here
-    (:data:`LOCAL_ISOLATION`). These are seatbelts, not a wall: a drive's
-    shell can still start a ``claude`` of its own, without them."""
+    (:data:`LOCAL_ISOLATION`, :mod:`tigerharness.agent_check`). These are
+    seatbelts, not a wall: a drive's shell can still start a ``claude`` of
+    its own, without them."""
     from . import hard_limits
 
     command = " ".join(shlex.quote(part) for part in (
@@ -389,15 +377,19 @@ def drive_settings() -> str:
              "hooks": [{"type": "command", "command": command}]},
             {"matcher": "|".join(AGENT_TOOLS),
              "hooks": [{"type": "command",
-                        "command": isolation_check(LOCAL_ISOLATION)}]}]}})
+                        "command": agent_check_command(LOCAL_ISOLATION)}]}]}})
 
 
-def isolation_check(allowed: tuple[str, ...]) -> str:
-    """The hook command that refuses an agent call whose ``isolation`` is
-    not in *allowed* (:data:`LOCAL_ISOLATION`), quoted for the shell
-    Claude Code runs it in."""
+def agent_check_command(allowed: tuple[str, ...]) -> str:
+    """The hook command that runs :mod:`tigerharness.agent_check` with
+    *allowed* (:data:`LOCAL_ISOLATION`), quoted for the shell Claude Code
+    runs it in. Like the guard, the file of this very code, so an old
+    version the watchdog unpacked checks with its own."""
+    from . import agent_check
+
     return " ".join(shlex.quote(part) for part in (
-        sys.executable, "-I", "-c", _ISOLATION_CHECK, *allowed))
+        sys.executable, "-I", str(Path(agent_check.__file__).resolve()),
+        *allowed))
 
 
 def guarded_argv(argv: list[str]) -> list[str]:
