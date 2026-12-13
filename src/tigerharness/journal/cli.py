@@ -268,7 +268,14 @@ def _record_brief(paths: JournalPaths, task_id: str, prd_text: str,
     verbatim section quotes as the Operator's words. Never by default: a
     program that queues tasks unattended (an approval hand-off, say) may
     have put a teammate's text under that heading."""
-    if operator_words.brief_quote(prd_text) is None:
+    try:
+        said = operator_words.brief_quote(prd_text)
+    except operator_words.UnclearQuote as exc:
+        if wanted:
+            print(f"  operator:     none: {exc}, so what Markdown shows as "
+                  f"quoted is unclear. Put a blank line, or `>`, before it")
+        return
+    if said is None:
         if wanted:
             print("  operator:     none: the brief has no \"Operator's "
                   "original message (verbatim)\" section quoting them "
@@ -295,7 +302,9 @@ def _record_brief(paths: JournalPaths, task_id: str, prd_text: str,
               f"so the brief's quote is not the Operator's words")
         return
     print(f"  operator:     {where} (the brief's quote, as the Operator's "
-          f"words)")
+          f"words):")
+    for line in said.splitlines():
+        print(f"                > {operator_words.printable(line)}")
 
 
 def cmd_operator_ok(args: argparse.Namespace) -> int:

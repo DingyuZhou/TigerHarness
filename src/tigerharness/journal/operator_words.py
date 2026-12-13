@@ -478,19 +478,13 @@ def _fence(line: str) -> str:
     return run
 
 
-def _is_break(text: str) -> bool:
-    """A thematic break (``---``, ``* * *``), which ends a quote."""
-    marks = text.replace(" ", "")
-    return len(marks) >= 3 and len(set(marks)) == 1 and marks[0] in "-*_"
-
-
 def _closes(line: str, opened: str) -> bool:
     """Whether *line* closes the fence *opened*: the same character, at
     least as many, and nothing after (a closing fence takes no info
     string)."""
     mark = _fence(line)
     return (mark[:1] == opened[:1] and len(mark) >= len(opened)
-            and line.strip() == mark)
+            and line.strip(" \t") == mark)
 
 
 def _heading(line: str) -> int:
@@ -499,33 +493,43 @@ def _heading(line: str) -> int:
     return depth if depth and line[depth:depth + 1] == " " else 0
 
 
+class UnclearQuote(ValueError):
+    """A brief whose quote Markdown may show otherwise than it is read."""
+
+
 def brief_quote(brief: str) -> str | None:
-    """What the brief's verbatim section quotes, as Markdown shows it: its
-    ``>`` lines, the marker taken off, with a line that runs on from one
-    unmarked (a lazy continuation); quotes apart kept apart by a blank
-    line. None without a section, or one that quotes nothing. The
-    section's other lines (where and when it was said, a teammate's
-    reading note, a code block, even one holding ``>`` lines) are a
-    teammate's text, never the Operator's words."""
+    """What the brief's verbatim section quotes: its ``>`` lines, the
+    marker taken off, quotes apart kept apart by a blank line. None
+    without a section, or one that quotes nothing. The section's other
+    lines (where and when it was said, a teammate's reading note, a code
+    block, even one holding ``>`` lines) are a teammate's text, never the
+    Operator's words.
+
+    Raises :class:`UnclearQuote` when a line follows a ``>`` line with
+    neither a blank line nor a ``>`` before it: Markdown shows some such
+    lines inside the quote (a paragraph runs on) and some outside (a list
+    item, a heading, HTML), by rules not re-implemented here, so nothing
+    is kept rather than a guess."""
     quotes: list[str] = []
     inside, fence = False, ""
     for line in (verbatim_section(brief) or "").splitlines():
-        mark = _fence(line)
-        if fence or mark:
-            fence = "" if fence and _closes(line, fence) else (fence or mark)
-            inside = False
+        if fence:
+            fence = "" if _closes(line, fence) else fence
             continue
-        indent = len(line) - len(line.lstrip(" "))
-        text = line.strip()
-        if indent <= 3 and text.startswith(">"):
+        lead = line[:len(line) - len(line.lstrip(" \t"))]
+        text = line.strip(" \t")
+        if text.startswith(">") and len(lead) <= 3 and "\t" not in lead:
             if quotes and not inside:
                 quotes.append("")
             quotes.append(text[2:] if text.startswith("> ") else text[1:])
             inside = True
-        elif inside and text and not _heading(line) and not _is_break(text):
-            quotes.append(text)
-        else:
-            inside = False
+            continue
+        if inside and text:
+            raise UnclearQuote(
+                f"the line {printable(text[:60])!r} follows the quote with "
+                f"no blank line or `>` before it")
+        inside = False
+        fence = _fence(line)
     return "\n".join(quotes) if quotes else None
 
 

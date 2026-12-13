@@ -138,10 +138,12 @@ cannot write. They are only what `journal/operator/<task-id>.md` holds:
 - your answers, each with the sha256 of the question it answers, and for
   a landing OK the commit it names (`journal answer`);
 - what a brief's "Operator's original message (verbatim)" section
-  quotes (its `>` lines, as Markdown shows the quote), kept by `journal
-  new --operator-words` when your own session queues your ask. The
+  quotes (its `>` lines), kept by `journal new --operator-words` when
+  your own session queues your ask, which prints what it kept. The
   section's other lines (where you said it, a teammate's reading note, a
-  code block) are not kept. Only one level-2 heading
+  code block) are not kept. A line right after a quote, with no blank
+  line or `>` before it, keeps nothing: Markdown may show it in the
+  quote or outside it. Only one level-2 heading
   (`## `) naming it counts, outside code blocks; with several, none is
   kept.
   Never by default: a program that queues tasks unattended (an approval
