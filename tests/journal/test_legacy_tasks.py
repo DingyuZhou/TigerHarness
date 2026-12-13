@@ -277,7 +277,7 @@ class TestWaysOut:
         """answer would rewrite the parked status; refused, nothing
         moves, and abort is still the way out."""
         before = _snapshot(journal.root)
-        assert _run(journal, "answer", PARKED) == 1
+        assert _run(journal, "answer", PARKED, "--say", "go on") == 1
         assert "refusing to answer" in capsys.readouterr().err
         assert _snapshot(journal.root) == before
         assert _run(journal, "abort", PARKED) == 0

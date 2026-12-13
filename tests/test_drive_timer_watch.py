@@ -33,6 +33,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.journal.test_cli import _asked
 from tigerharness.journal.cli import main as journal_main
 from tigerharness.journal.due import DUE_NO
 from tigerharness.journal.paths import JournalPaths
@@ -157,7 +158,9 @@ def test_an_answered_question_fires_and_is_due(
     assert _fires(watch, team, "release", task_id, "--state", "needs_input",
                   "--question", note) == [("moved_from", task_id)]
     assert _j(team, "due") == DUE_NO
-    assert _fires(watch, team, "answer", task_id) == [("moved_to", task_id)]
+    assert _fires(watch, team, "answer", task_id,
+                  *_asked(team / "journal", task_id), "--say", "yes") == [
+        ("moved_to", task_id)]
     assert _j(team, "due") == 0
 
 
