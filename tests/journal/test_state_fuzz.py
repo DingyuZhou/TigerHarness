@@ -766,8 +766,13 @@ class World:
             self.comes_back.add(like)
 
     def _can_come_back(self, now: dict[str, Task], name: str) -> bool:
-        """Whether up to three commands let a new session claim *name*."""
-        # A claim that parks it again for its answer is a step too.
+        """Whether up to four commands let a new session claim *name*."""
+        # A claim that parks it again for its answer is a step too. Four,
+        # not three: an unanswered question adds two (that claim, then the
+        # answer) to a way back that already took two, as for a task held
+        # by a dead session, asked to stop and out of tries: release
+        # --force (paused), resume, claim (parked), answer. Seed 40 of the
+        # wide walks.
         commands = (("resume", name), ("release", name), ("answer", name),
                     ("after", name, "--clear"), ("stop", name),
                     ("release", name, "--force"), ("claim", name))
@@ -775,7 +780,7 @@ class World:
         # `answer` recorded there is what the next claim reads.
         todo, seen = [(now, self.paths.root)], set()
         kept = itertools.count()
-        for _ in range(4):
+        for _ in range(5):
             reached = []
             for at, source in todo:
                 if self.run("probe", ("claim", name),

@@ -69,7 +69,6 @@ class Entry:
     at: str
     keys: dict[str, str] = field(default_factory=dict)
     lines: list[str] = field(default_factory=list)
-    raw: list[str] = field(default_factory=list)
 
     @property
     def text(self) -> str:
@@ -78,8 +77,12 @@ class Entry:
     @property
     def id(self) -> str:
         """Names this entry for a record kept elsewhere (a landing OK
-        that was used)."""
-        whole = "\n".join([self.task_id, *self.raw])
+        that was used). From what the entry says, never its raw lines: an
+        entry appended after it adds a blank line to those, and a used OK
+        would come back as a fresh one."""
+        whole = "\n".join([self.task_id, self.kind, self.at,
+                           *(f"{k}: {v}" for k, v in sorted(self.keys.items())),
+                           "", *self.lines])
         return hashlib.sha256(whole.encode("utf-8")).hexdigest()
 
 
@@ -218,13 +221,12 @@ def parse(task_id: str, text: str) -> list[Entry]:
             head = line[3:].split(" ")
             entry = None
             if len(head) == 2 and head[0] in _KINDS:
-                entry = Entry(task_id, head[0], head[1], raw=[line])
+                entry = Entry(task_id, head[0], head[1])
                 entries.append(entry)
                 in_keys = True
             continue
         if entry is None:
             continue
-        entry.raw.append(line)
         if line.startswith(">"):
             in_keys = False
             entry.lines.append(line[2:] if line.startswith("> ") else line[1:])

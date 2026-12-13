@@ -86,6 +86,11 @@ safety and the upgrade are in
     <task-id>/                # tasks PARKED on an Operator question (questions.md);
                               # out of the actionable queue until `journal answer <id>`
                               # moves them back to active/. See journal-operator-questions.md
+  operator/
+    <task-id>.md              # the Operator's words: their answers (with the question's
+                              # sha256) and a brief's verbatim quote; written only by
+                              # `journal answer` and `journal new` run outside a drive
+    grandfathered.txt         # tasks queued before the folder was made
 ```
 
 Task-id format: `<YYYYMMDD>-<HHmmSS>-<slug>-<uuid8>`.

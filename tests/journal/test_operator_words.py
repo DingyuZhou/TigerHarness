@@ -196,6 +196,11 @@ class TestAnswer:
             "which?\n")
         assert answer == "A, then B\n\nmore"
 
+    def test_an_answer_with_no_closing_rule(self):
+        assert words.last_question(
+            "## Q1 - x - asked by A\nwhich?\n**Answer:** redis\n") == (
+            "## Q1 - x - asked by A\nwhich?", "redis")
+
     def test_only_the_last_question_counts(self):
         text = ("## Q1 - x - asked by A\nfirst\n**Answer:**\none\n---\n"
                 "## Questions to think about\n"
@@ -341,6 +346,25 @@ class TestClaim:
         s = status(paths)
         assert (s.state, s.after) == (State.NEEDS_INPUT, [])
 
+    def test_questions_md_without_a_question(self, paths, capsys):
+        _seed(paths, "t1")
+        (paths.task_dir("t1") / "questions.md").write_text(
+            "# Operator questions -- t1\n")
+        assert run(paths, "claim", "t1") == 0
+
+    def test_a_folder_it_cannot_make_stops_nothing(self, tmp_path,
+                                                   monkeypatch, caplog):
+        """In a drive's box the folder is read-only: a claim still works."""
+        paths = JournalPaths(root=tmp_path / "journal")
+        _seed(paths, "t1")
+
+        def read_only(*a, **k):
+            raise OSError(30, "Read-only file system")
+        monkeypatch.setattr(words, "ensure", read_only)
+        with caplog.at_level("INFO", logger="tigerharness.journal"):
+            assert run(paths, "claim", "t1") == 0
+        assert "Read-only file system" in caplog.text
+
     def test_the_words_line_when_the_folder_cannot_be_read(
             self, paths, capsys, monkeypatch):
         _seed(paths, "t1")
@@ -405,6 +429,10 @@ class TestNew:
         assert "operator:     none: queued by a drive" in \
             capsys.readouterr().out
         assert not words.words_file(paths, task).exists()
+
+    def test_record_brief_without_a_quote(self, paths):
+        assert words.record_brief(paths, "t1", "# no quote here\n") is False
+        assert not words.words_file(paths, "t1").exists()
 
     def test_a_brief_without_a_quote(self, paths, tmp_path, capsys):
         code, task = self.new(paths, tmp_path, "# x\n\nno quote here\n")
@@ -498,6 +526,10 @@ class TestModule:
         (words.folder(paths) / ".hidden.md").write_text(
             f"## answer x\nok: {TIP}\n")
         assert [e.task_id for e in words.oks_for(paths, TIP)] == ["t1", "t3"]
+        # An OK keeps its id when the file grows: a used one stays used.
+        first = words.oks_for(paths, TIP)[0].id
+        words.record_answer(paths, "t1", "q again", "and this")
+        assert words.oks_for(paths, TIP)[0].id == first
         shutil.rmtree(words.folder(paths))
         assert words.oks_for(paths, TIP) == []
 

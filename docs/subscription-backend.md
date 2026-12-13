@@ -210,8 +210,9 @@ once and a crashed one be rescued as soon as its process is gone.
 | `in_progress` / `blocked` | `done` | driver | acceptance criteria met | `next_action` kept unless `--next-action` is given; the next sweep archives it |
 | `in_progress` | `blocked` | driver | a real blocker (a person, another team, outside input) | `next_action` names the blocker |
 | `pending` / `in_progress` | `blocked` | `journal claim` | a claim at `max_sessions` | `session_ref` and `owner` cleared, `next_action` names the cap; the claim exits 1 |
+| `pending` / `in_progress` | `needs_input` | `journal claim` | its last question has no answer in `journal/operator/` (moved back by hand, a park cut off after its question, or the question changed); checked after the cap | parked again: `session_ref`, `owner` and `after` cleared, the folder moved to `needs_input/`, no try counted; the claim exits 1 |
 | `in_progress` / `blocked` | `needs_input` | driver | an Operator decision the driver cannot make; park it instead of waiting | `journal release --state needs_input --question <file>` appends to `questions.md`, detaches, and moves the folder to `needs_input/` ([journal-operator-questions.md](journal-operator-questions.md)) |
-| `needs_input` | `in_progress` | Operator | answered in `questions.md` | `journal answer <id>` moves it back to `active/`, detached (idle), with a `next_action` |
+| `needs_input` | `in_progress` | Operator | answered in `questions.md` | `journal answer <id>` records the answer in `journal/operator/<id>.md`, then moves the task back to `active/`, detached (idle), with a `next_action` |
 | `blocked`, or `in_progress` (idle, crashed) at its claim cap | `in_progress` | a person | the blocker is cleared, or the task is worth one more try | `journal release <id> --next-action "<the resolution>"`. One at its claim cap gets one more claim |
 | any but `done` | `done` | a person | `journal abort <id> [--reason TEXT]` | `session_ref` and `owner` cleared, a postmortem `next_action`, the folder moved to `done/`. Refuses a done task, an id already in `done/`, and a task another live session holds (`--now` ends its drive first) |
 
@@ -313,7 +314,7 @@ covers:
 |---|---|---|---|
 | Scaffold | `tigerharness journal new --prd <file> [--title ...] [--persona ...]` | `journal-new` | Create `active/<task-id>/` with `task.md`, a `pending` `status.json`, a `progress.md` with only a heading, and `artifacts/`. |
 | Drive | none: a drive is an agent session | `drive-journal` | Sweep, then work one task through the six steps above. The [drive timer](drive-timer.md) runs it with `claude -p`. |
-| Inspect | `tigerharness journal list` / `status` / `due` | none | Print the queue (`active/`, and the parked tasks in `needs_input/`), the `status.json` of a task in `active/`, or whether a drive would claim now. Read-only; the sweep that archives and flags runs inside a drive. |
+| Inspect | `tigerharness journal list` / `status` / `due` / `operator-ok` | none | Print the queue (`active/`, and the parked tasks in `needs_input/`), the `status.json` of a task in `active/`, whether a drive would claim now, or the Operator's landing OKs for a commit. Read-only; the sweep that archives and flags runs inside a drive. |
 
 ### Unattended drives and the billing guard
 

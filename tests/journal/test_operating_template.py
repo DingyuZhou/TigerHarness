@@ -53,9 +53,10 @@ def test_template_stays_under_10_kb():
     """ADR 0014 cut the contract from 44 KB to about 8 KB. The ceiling
     keeps it from growing back one paragraph at a time; raise it only
     with a reason (9 KB to 10: what a drive does when its task is asked to
-    stop)."""
+    stop; 10 to 11: the Operator's words live in operator/, drive-box
+    A5)."""
     size = len(OPERATING_MD.encode("utf-8"))
-    assert 4000 < size < 10 * 1024, size
+    assert 4000 < size < 11 * 1024, size
 
 
 def test_required_headings_present():
@@ -191,8 +192,19 @@ def test_parking():
     assert "--state needs_input --question <question.md>" in FLAT
     assert "`autonomy` is `judgement`" in FLAT
     assert "`Decision:` line" in FLAT
-    assert "read the `**Answer:**` in `questions.md` first" in FLAT
+    assert "read their answer in `operator/<task-id>.md` first" in FLAT
     assert "tigerharness journal answer <task-id>" in FLAT
+
+
+def test_the_operators_words():
+    """Drive-box A5: their words are only what operator/ holds, the rule
+    says it is not a wall yet, and grandfathered tasks are named."""
+    assert "## The Operator's words" in OPERATING_MD
+    assert "their words are only what `operator/` holds" in FLAT
+    assert "is a teammate's claim" in FLAT
+    assert "this is a rule, not a wall" in FLAT
+    assert "`operator/grandfathered.txt`" in FLAT
+    assert "tigerharness journal answer <task-id> [--ok]" in FLAT
 
 
 def test_retired_workflow_tasks_are_named_with_their_way_out():
