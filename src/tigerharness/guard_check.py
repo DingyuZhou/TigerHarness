@@ -33,7 +33,9 @@ the drive's traffic, its login with it, to another address
 ``--strict-mcp-config``, so no MCP server a
 ``.mcp.json`` in the team folder lists starts, unasked, outside every hook.
 And it denies the drive the tools that reach past it, to the account's
-other sessions and its cloud agents (:data:`DRIVE_DENY`).
+other sessions and its cloud agents (:data:`DRIVE_DENY`), and lets it
+read the web only through a helper that can do nothing else
+(:mod:`tigerharness.web_check`).
 
 So a broken settings file, or one that turns hooks off, no longer leaves
 a drive unguarded. A session that deliberately plants settings or hooks
@@ -167,6 +169,10 @@ _IMPORT_ENDINGS = (".py", ".pyc", ".pyw", ".so", ".pyd")
 #: ``--settings`` (attack-A round 2, case s0); for ``--bare`` it is the
 #: help's word.
 _HOOKS_OFF_FLAGS = ("--safe-mode", "--bare")
+#: The flags :func:`guarded_argv` gives the drive: a second of any of them
+#: in the drive's own command could drop the guard's.
+_GUARD_FLAGS = ("--settings", "--agents", "--append-system-prompt",
+                "--append-system-prompt-file")
 #: What those flags set: ``drive-timer run`` starts ``claude`` without
 #: them.
 HOOKS_OFF_ENV = frozenset({"CLAUDE_CODE_SAFE_MODE", "CLAUDE_CODE_SIMPLE"})
@@ -262,6 +268,11 @@ DRIVE_DENY = ("SendMessage", "ListAgents", "RemoteTrigger", "mcp__claude_ai_*",
 #: in its tool list.
 LOCAL_ISOLATION = ("worktree",)
 AGENT_TOOLS = ("Agent", "Task")
+#: Claude Code's own web helper (``web-fetch``, WebFetch alone), denied
+#: beside the drive's (:data:`tigerharness.web_check.WEB_AGENT`), whose
+#: prompt says a page's orders are data: the web check would refuse its
+#: WebFetch anyway. Denied, it is not offered (measured on 2.1.346, A6).
+WEB_DENY = ("Agent(web-fetch)",)
 
 
 def _reinstall(team_dir: Path) -> str:
@@ -360,16 +371,21 @@ def drive_settings() -> str:
     (``crossSessionInbound``; that it refuses one is not measured: a test
     needs a ``SendMessage``, which could reach a live session), and a check
     on every agent call that refuses one to run anywhere but here
-    (:data:`LOCAL_ISOLATION`, :mod:`tigerharness.agent_check`). These are
-    seatbelts, not a wall: a drive's shell can still start a ``claude`` of
-    its own, without them."""
+    (:data:`LOCAL_ISOLATION`, :mod:`tigerharness.agent_check`).
+
+    And a check before every tool call (:mod:`tigerharness.web_check`,
+    matcher ``*``) keeps the web tools to the drive's web reader and the
+    web reader to the web tools; Claude Code's own web helper is denied
+    (:data:`WEB_DENY`). These are seatbelts, not a wall: a drive's shell
+    can still start a ``claude`` of its own, without them, or fetch a page
+    itself."""
     from . import hard_limits
 
     command = " ".join(shlex.quote(part) for part in (
         sys.executable, "-I", str(Path(hard_limits.__file__).resolve())))
     return json.dumps({
         "disableAllHooks": False,
-        "permissions": {"deny": list(DRIVE_DENY)},
+        "permissions": {"deny": [*DRIVE_DENY, *WEB_DENY]},
         "disableClaudeAiConnectors": True,
         "crossSessionInbound": "refuse",
         "env": {name: "" for name in sorted(EMPTIED_ENV | ROUTE_ENV)},
@@ -378,7 +394,10 @@ def drive_settings() -> str:
              "hooks": [{"type": "command", "command": command}]},
             {"matcher": "|".join(AGENT_TOOLS),
              "hooks": [{"type": "command",
-                        "command": agent_check_command(LOCAL_ISOLATION)}]}]}})
+                        "command": agent_check_command(LOCAL_ISOLATION)}]},
+            {"matcher": "*",
+             "hooks": [{"type": "command",
+                        "command": web_check_command()}]}]}})
 
 
 def agent_check_command(allowed: tuple[str, ...]) -> str:
@@ -393,6 +412,16 @@ def agent_check_command(allowed: tuple[str, ...]) -> str:
         *allowed))
 
 
+def web_check_command() -> str:
+    """The hook command that runs :mod:`tigerharness.web_check`, quoted
+    for the shell Claude Code runs it in: like the guard, the file of this
+    very code."""
+    from . import web_check
+
+    return " ".join(shlex.quote(part) for part in (
+        sys.executable, "-I", str(Path(web_check.__file__).resolve())))
+
+
 def guarded_argv(argv: list[str]) -> list[str]:
     """*argv*, a ``claude`` command, with the guard given right after the
     program, where no word of the rest (a ``--``, a flag waiting for its
@@ -400,25 +429,31 @@ def guarded_argv(argv: list[str]) -> list[str]:
     so no MCP server starts but those the command names (none): without
     it, ``claude -p`` starts every server a ``.mcp.json`` in the team
     folder lists, approved or not, outside every hook (measured on
-    2.1.346)."""
+    2.1.346). Then the drive's web reader (``--agents``) and the rule
+    that goes with it (``--append-system-prompt``), from
+    :mod:`tigerharness.web_check`."""
+    from . import web_check
+
     return [argv[0], "--settings", drive_settings(), "--strict-mcp-config",
-            *argv[1:]]
+            "--agents", web_check.agents_json(),
+            "--append-system-prompt", web_check.DRIVE_RULE, *argv[1:]]
 
 
 def command_problems(argv: list[str], team_dir: Path) -> list[Problem]:
     """What in the ``claude`` command *argv* of *team_dir*'s drive would
     keep the guard :func:`guarded_argv` adds from running: a flag that
     turns every hook off, a ``--settings`` of its own (which of two wins is
-    not known, so either could be dropped), or an interpreter that is not
-    an absolute path (the hook's command could not start, and a hook that
-    cannot start lets the tool call through)."""
+    not known, so either could be dropped; the same for the web reader's
+    ``--agents`` and its rule's ``--append-system-prompt``), or an
+    interpreter that is not an absolute path (the hook's command could not
+    start, and a hook that cannot start lets the tool call through)."""
     found = []
     words = argv[1:]
-    for flag in (*_HOOKS_OFF_FLAGS, "--settings"):
+    for flag in (*_HOOKS_OFF_FLAGS, *_GUARD_FLAGS):
         if any(w == flag or w.startswith(flag + "=") for w in words):
-            what = ("which turns every hook off" if flag != "--settings" else
-                    "and the guard comes with a --settings of its own, so "
-                    "one of the two would be dropped")
+            what = ("which turns every hook off" if flag in _HOOKS_OFF_FLAGS
+                    else f"and the guard comes with a {flag} of its own, so "
+                    f"one of the two would be dropped")
             found.append(Problem(f"flag{flag[1:]}", f"the drive's command "
                                  f"has {flag}, {what}", _reinstall(team_dir)))
     if not os.path.isabs(sys.executable):

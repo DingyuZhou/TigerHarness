@@ -99,8 +99,8 @@ def test_run_holds_a_slot_while_claude_runs(tmp_path: Path) -> None:
                         env={dt.INSIDE_ENV: SERVICE})
     assert code == 0
     [(argv, kw)] = calls
-    assert argv == ["/bin/claude", "--settings", gc.drive_settings(),
-                    "--strict-mcp-config", "-p", "x"]
+    assert argv == gc.guarded_argv(["/bin/claude", "-p", "x"])
+    assert argv[-2:] == ["-p", "x"]
     assert kw["close_fds"] is True and kw["stdout"] is None
     assert set(kw) == {"close_fds", "preexec_fn", "stdout", "env"}
     [holder] = seen[0].held
