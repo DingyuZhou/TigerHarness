@@ -814,11 +814,17 @@ off. The check is an allow-list, so an `isolation` a later Claude Code
 adds is refused too, as is a call it cannot read. A call does not show
 the `isolation` its agent's definition names (Claude Code applies that
 after the check), and a definition one drive writes is loaded by the
-next. So the check also refuses every agent call while any definition
-the session may load (`.claude/agents/**/*.md` in the team folder, its
-worktree and every folder above them, and `~/.claude/agents`) names one
-other than a worktree, or cannot be read; the refusal names the file. A
-plugin's agents are not read.
+next. So the definitions a session may load (`.claude/agents/**/*.md` in
+the team folder, its worktree and every folder above them,
+`~/.claude/agents` and `$CLAUDE_CONFIG_DIR/agents`) are read twice: by
+the check before every drive starts, which then starts no drive and
+tells you, as for a guard that is not in force; and by the check on
+every agent call, which refuses the call. Either refuses while a
+definition's front matter names an isolation other than a worktree or
+holds a backslash (a YAML escape can spell the key), or while a file
+there is not a regular file, is too big, or cannot be read; the refusal
+names the folder, never the file's name or text, which a drive may have
+written. A plugin's agents are not read.
 Measured on 2.1.346 in `claude -p` under bypassPermissions: without the
 deny, the drive and a helper it started each listed the open sessions;
 with it, neither was offered any of these tools, and the connectors' tools

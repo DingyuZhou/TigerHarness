@@ -309,7 +309,8 @@ def problems(team_dir: Path) -> list[Problem]:
         found.append(_unreadable(why, team_dir / ".claude" / "settings.json"))
     else:
         found += [_entry_problem(settings), _folder_problem(team_dir, settings)]
-    found += [_hooks_off(team_dir), _managed_problem()]
+    found += [_hooks_off(team_dir), _managed_problem(),
+              _agent_problem(team_dir)]
     found += _route_problems(team_dir)
     unique = {p.what: p for p in found if p is not None}
     return list(unique.values())
@@ -724,6 +725,26 @@ def _managed_problem() -> Problem | None:
                                f"only whoever manages {path} can take "
                                f"`{name}` out of it")
     return None
+
+
+def _agent_problem(team_dir: Path) -> Problem | None:
+    """An agent definition a drive in *team_dir* would load that may start
+    its agent outside this computer (:mod:`tigerharness.agent_check`).
+    Read before the drive starts, so no drive loads one: the check on
+    agent calls sees the files as they are then, and a definition loaded
+    at the start and deleted since would pass it (Codex, review of
+    drive-box A1-A3)."""
+    from . import agent_check
+
+    found = agent_check.planted(agent_check.agent_folders(
+        team_dir, team_dir, billing._default_home(), billing._config_dir()),
+        LOCAL_ISOLATION)
+    if found is None:
+        return None
+    return Problem("agent-definition", agent_check.said(found),
+                   f"see who put it there, then fix or remove it: look for "
+                   f"'isolation' and backslashes in the front matter of the "
+                   f".md files under {str(found[0])!r}")
 
 
 def _on(name: str, value: object) -> bool:

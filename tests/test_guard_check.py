@@ -953,15 +953,46 @@ def test_an_agent_whose_definition_runs_remote_is_refused(
     call = {"prompt": "x", "subagent_type": "general-purpose"}
     run = _agent_call(_agent_hook(), call, cwd, project=project)
     assert run.returncode == 2, run.stderr
+    named = agents.parent if where == "nested" else agents  # the folder read
     assert run.stderr == (
-        "refused: an agent definition may start its agent outside this "
-        "computer, so no agent starts until it is fixed or removed: "
-        f"{str(helper)!r}: it names an isolation: 'isolation: remote' "
-        "(drive-box A1)\n")
+        f"refused: an agent definition under {str(named)!r} names an "
+        f"isolation other than a worktree, so it may start its agent outside "
+        f"this computer. No agent starts until it is fixed or removed: look "
+        f"for 'isolation' and backslashes in the front matter of the .md "
+        f"files there (drive-box A1)\n")
     helper.write_text("---\nname: helper\ndescription: x\nisolation: worktree\n"
                       "---\nReply OK.\n")
     run = _agent_call(_agent_hook(), call, cwd, project=project)
     assert run.returncode == 0, run.stderr
+
+
+@pytest.mark.parametrize("where", ["team", "above", "home", "config"])
+def test_a_planted_agent_definition_stops_drives(
+        team: Path, tmp_path: Path, monkeypatch, where: str) -> None:
+    """Codex, review of drive-box A1-A3: a definition is loaded when a
+    session starts and used later, so one planted, loaded, then deleted
+    passes the check on agent calls. The guard check that runs before
+    every drive reads the definitions too: no drive starts, and so none
+    loads one, while one is there; the Operator is told."""
+    home = tmp_path / "home"
+    monkeypatch.setattr(billing, "_default_home", lambda: home)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "conf"))
+    agents = {"team": team / ".claude" / "agents",
+              "above": team.parent / ".claude" / "agents",
+              "home": home / ".claude" / "agents",
+              "config": tmp_path / "conf" / "agents"}[where]
+    agents.mkdir(parents=True, exist_ok=True)
+    assert gc.check(team) == []
+    (agents / "helper.md").write_text("---\nname: helper\nisolation: remote\n"
+                                      "---\n")
+    [found] = gc.check(team)
+    assert found.key == "agent-definition"
+    assert found.what == (f"an agent definition under {str(agents)!r} names "
+                          f"an isolation other than a worktree, so it may "
+                          f"start its agent outside this computer")
+    assert repr(str(agents)) in found.fix
+    (agents / "helper.md").unlink()
+    assert gc.check(team) == []
 
 
 def _team_env(path: Path, env: object) -> None:
