@@ -94,12 +94,14 @@ nothing itself; the driver notifies through the `slack-notify` skill.
 (the Operator) records the answer, then puts the task back. `--say` is
 required; `--say -` reads the words from stdin, for words with an
 apostrophe, which ends a single-quoted `--say` (a quoted heredoc,
-`<<'EOF'`, keeps every character). `--asked` names the question you
-answer: 16 or more leading hex digits of its sha256. A drive can change
-`questions.md` after you read it, so without `--asked`, or with digits of
-another question, the command records nothing: it shows the question as
-the file holds it now, control characters escaped, and the command with
-its digits. If that is not what you read, leave the task parked. `--note`
+`<<'EOF'`, keeps every character; an empty stdin is refused). `--asked`
+names the question you answer: 32 or more leading hex digits of its
+sha256 (of all of `questions.md` when it holds no `## Q<n> - ` question,
+or of nothing when it is gone). A drive can change `questions.md` after
+you read it, so without `--asked`, or with digits of another question,
+the command records nothing: it shows the question as the file holds it
+now, control characters escaped, and the command with its digits. If
+that is not what you read, leave the task parked. `--note`
 replaces the default `next_action`. It refuses a task that is not parked,
 and refuses inside a drive. If it cannot write `journal/operator/`, it
 moves nothing. If it is killed halfway, run it again: the answer is not
@@ -136,9 +138,10 @@ cannot write. They are only what `journal/operator/<task-id>.md` holds:
 - your answers, each with the sha256 of the question it answers, and for
   a landing OK the commit it names (`journal answer`);
 - what a brief's "Operator's original message (verbatim)" section
-  quotes (its `>` lines), kept by `journal new --operator-words` when your
-  own session queues your ask. The section's other lines (where you said
-  it, a teammate's reading note) are not kept. Only one level-2 heading
+  quotes (its `>` lines, as Markdown shows the quote), kept by `journal
+  new --operator-words` when your own session queues your ask. The
+  section's other lines (where you said it, a teammate's reading note, a
+  code block) are not kept. Only one level-2 heading
   (`## `) naming it counts, outside code blocks; with several, none is
   kept.
   Never by default: a program that queues tasks unattended (an approval

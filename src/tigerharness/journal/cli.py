@@ -1038,6 +1038,11 @@ def cmd_answer(args: argparse.Namespace) -> int:
         return 2
     if args.say == "-":
         args.say = sys.stdin.read().rstrip("\n")
+        if not args.say.strip():
+            # A forgotten heredoc: a session's shell gives /dev/null.
+            print("error: --say - read no words from stdin. Nothing was "
+                  "changed.", file=sys.stderr)
+            return 2
     paths = _paths_from_args(args)
     return _run_locked(paths, args.task_id,
                        lambda: _answer_locked(args, paths))
@@ -1151,7 +1156,8 @@ def _record_answer(args: argparse.Namespace, paths: JournalPaths,
               f"was changed.", file=sys.stderr)
         return None
     question = operator_words.last_question(text)
-    if _not_confirmed(args, task_id, question):
+    shown = operator_words.asked_text(text)
+    if _not_confirmed(args, task_id, shown, question is not None):
         return None
     tip = None
     if args.ok is not None:
@@ -1166,7 +1172,7 @@ def _record_answer(args: argparse.Namespace, paths: JournalPaths,
             return None
     answer = args.say
     try:
-        operator_words.record_answer(paths, task_id, question or "", answer,
+        operator_words.record_answer(paths, task_id, shown, answer,
                                      ok_tip=tip)
     except OSError as exc:
         log.warning("answer refused: cannot record %s's answer: %s",
@@ -1180,9 +1186,10 @@ def _record_answer(args: argparse.Namespace, paths: JournalPaths,
     log.info("answer: recorded %s's answer in %s%s", task_id, where,
              f" (OK for {tip})" if tip else "")
     print(f"Recorded the Operator's answer to {task_id}'s question "
-          f"{_asked_digits(question)} in {where}" if question else
+          f"{_asked_digits(shown)} in {where}" if question is not None else
           f"{task_id} has no question in questions.md: recorded the "
-          f"Operator's answer alone in {where}", end="")
+          f"Operator's answer to what it held ({_asked_digits(shown)}) in "
+          f"{where}", end="")
     print((f", as their OK to land {tip}" if tip else "") + ":")
     for line in (answer or "(no answer text)").splitlines():
         print(f"  > {operator_words.printable(line)}")
@@ -1193,29 +1200,26 @@ def _asked_digits(question: str) -> str:
     return operator_words.question_sha256(question)[:operator_words.ASKED_HEX]
 
 
-def _not_confirmed(args: argparse.Namespace, task_id: str,
-                   question: str | None) -> bool:
-    """Whether the answer must wait: ``--asked`` must name the question
-    the Operator read, since a drive can change questions.md before the
-    answer is given. When it is missing or names another, show the
-    question as the file holds it now, and the command that answers it."""
-    if question is None:
-        if args.asked is None:
-            return False
-        print(f"error: --asked names a question, and {task_id}'s "
-              f"questions.md holds none now. Nothing was changed.",
-              file=sys.stderr)
-        return True
+def _not_confirmed(args: argparse.Namespace, task_id: str, shown: str,
+                   is_question: bool) -> bool:
+    """Whether the answer must wait: ``--asked`` must name what the
+    Operator read (:func:`operator_words.asked_text`), since a drive can
+    change questions.md before the answer is given, respell its header or
+    delete it. When it is missing or names another, show the text as the
+    file holds it now, and the command that answers it."""
     if args.asked is not None and operator_words.asked_matches(
-            args.asked, question):
+            args.asked, shown):
         return False
-    digits = _asked_digits(question)
+    digits = _asked_digits(shown)
+    what = (f"{task_id}'s question, as questions.md holds it now" if
+            is_question else f"{task_id}'s questions.md holds no question "
+            f"(no `## Q<n> - ` header): all of it, as it is now" if shown
+            else f"{task_id} has no questions.md, or an empty one")
     print(("Not recorded: --asked " + operator_words.printable(args.asked)
            + " is not this question."
            if args.asked is not None else "Not recorded yet.")
-          + f" {task_id}'s question, as questions.md holds it now (a drive "
-          f"can write that file):")
-    for line in question.splitlines():
+          + f" {what} (a drive can write that file):")
+    for line in shown.splitlines():
         print(f"  | {operator_words.printable(line)}")
     ok = f" --ok {args.ok}" if args.ok is not None else ""
     print(f"If this is the question the Operator answered, run:\n"
@@ -2877,11 +2881,12 @@ def build_parser() -> argparse.ArgumentParser:
     an.add_argument(
         "--asked", default=None, metavar="HEX",
         help=(
-            "The question the Operator answered: the first 16 (or more) hex "
-            "digits of its sha256. Required when the task asked one: "
-            "without it, or with another, the command shows the question "
-            "as questions.md holds it now, and its digits, and records "
-            "nothing (a drive can change that file before the answer)."
+            "The question the Operator answered: the first 32 (or more) hex "
+            "digits of its sha256 (of all of questions.md when it holds no "
+            "question). Required: without it, or with another, the command "
+            "shows the question as questions.md holds it now, and its "
+            "digits, and records nothing (a drive can change that file "
+            "before the answer)."
         ),
     )
     an.add_argument(

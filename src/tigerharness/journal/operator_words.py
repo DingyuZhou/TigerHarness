@@ -295,9 +295,18 @@ def question_sha256(question: str) -> str:
 
 
 #: How many hex digits of a question's sha256 ``journal answer --asked``
-#: shows, and the fewest it takes: 64 bits, past any search for a changed
-#: question with the same digits.
-ASKED_HEX = 16
+#: shows, and the fewest it takes: 128 bits. A drive writes both the
+#: question shown and the one it swaps in, so it can search for a pair
+#: with the same digits: 2^64 tries at 128 bits (2^32 at 64).
+ASKED_HEX = 32
+
+
+def asked_text(text: str) -> str:
+    """What ``journal answer`` shows and binds the answer to: the last
+    question block of a ``questions.md``, or all of it when it holds none
+    (a header a drive respelled, a file it emptied: "" when gone)."""
+    question = last_question(text)
+    return text if question is None else question
 
 
 def asked_matches(asked: str, question: str) -> bool:
@@ -456,13 +465,23 @@ def verbatim_section(brief: str) -> str | None:
 
 def _fence(line: str) -> str:
     """The run of backticks or tildes a code fence line starts with (three
-    or more), else ""."""
-    text = line.lstrip()
+    or more), else "". Not a fence: one indented four or more (code), or a
+    backtick run with a backtick after it (CommonMark)."""
+    indent = len(line) - len(line.lstrip(" "))
+    text = line[indent:]
     char = text[:1]
-    if char not in ("`", "~"):
+    if indent > 3 or char not in ("`", "~"):
         return ""
     run = text[:len(text) - len(text.lstrip(char))]
-    return run if len(run) >= 3 else ""
+    if len(run) < 3 or (char == "`" and "`" in text[len(run):]):
+        return ""
+    return run
+
+
+def _is_break(text: str) -> bool:
+    """A thematic break (``---``, ``* * *``), which ends a quote."""
+    marks = text.replace(" ", "")
+    return len(marks) >= 3 and len(set(marks)) == 1 and marks[0] in "-*_"
 
 
 def _closes(line: str, opened: str) -> bool:
@@ -481,21 +500,32 @@ def _heading(line: str) -> int:
 
 
 def brief_quote(brief: str) -> str | None:
-    """What the brief's verbatim section quotes: its ``>`` lines, the
-    marker taken off, quotes apart kept apart by a blank line. None
-    without a section, or one that quotes nothing. The section's other
-    lines (where and when it was said, a teammate's reading note) are a
+    """What the brief's verbatim section quotes, as Markdown shows it: its
+    ``>`` lines, the marker taken off, with a line that runs on from one
+    unmarked (a lazy continuation); quotes apart kept apart by a blank
+    line. None without a section, or one that quotes nothing. The
+    section's other lines (where and when it was said, a teammate's
+    reading note, a code block, even one holding ``>`` lines) are a
     teammate's text, never the Operator's words."""
-    section = verbatim_section(brief)
     quotes: list[str] = []
-    inside = False
-    for line in (section or "").splitlines():
-        text = line.lstrip()
-        if text.startswith(">"):
+    inside, fence = False, ""
+    for line in (verbatim_section(brief) or "").splitlines():
+        mark = _fence(line)
+        if fence or mark:
+            fence = "" if fence and _closes(line, fence) else (fence or mark)
+            inside = False
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        text = line.strip()
+        if indent <= 3 and text.startswith(">"):
             if quotes and not inside:
                 quotes.append("")
             quotes.append(text[2:] if text.startswith("> ") else text[1:])
-        inside = text.startswith(">")
+            inside = True
+        elif inside and text and not _heading(line) and not _is_break(text):
+            quotes.append(text)
+        else:
+            inside = False
     return "\n".join(quotes) if quotes else None
 
 

@@ -35,21 +35,20 @@ def _seed(paths: JournalPaths, task_id: str, **over) -> None:
 
 
 def _asked(journal_dir, task_id: str) -> list[str]:
-    """``--asked`` and the digits of the task's last question, as the
-    Operator's session reads them before it answers (`journal answer`
-    refuses without them); [] when it asked none."""
+    """``--asked`` and the digits of what the task's questions.md asks,
+    as the Operator's session reads them before it answers (`journal
+    answer` refuses without them)."""
     from tigerharness.journal import operator_words
 
     paths = JournalPaths(root=Path(journal_dir))
+    text = ""
     for folder in (paths.needs_input_dir(task_id), paths.task_dir(task_id)):
         q = folder / "questions.md"
         if q.is_file():
-            asked = operator_words.last_question(
-                operator_words.read_text(q))
-            if asked is not None:
-                return ["--asked", operator_words.question_sha256(asked)[
-                    :operator_words.ASKED_HEX]]
-    return []
+            text = operator_words.read_text(q)
+            break
+    return ["--asked", operator_words.question_sha256(
+        operator_words.asked_text(text))[:operator_words.ASKED_HEX]]
 
 
 def _seed_workflow(paths: JournalPaths, task_id: str, *,
@@ -849,7 +848,8 @@ class TestNotInActive:
             (paths.needs_input_dir("t1") / "status.json").write_text("{")
         def run(verb):
             rc = main(["--journal-dir", str(journal_dir), verb, "t1",
-                       *(["--say", "go on"] if verb == "answer" else [])])
+                       *(["--say", "go on", *_asked(journal_dir, "t1")]
+                         if verb == "answer" else [])])
             return rc, capsys.readouterr().err
         rc, said = run("status")
         assert rc == 1

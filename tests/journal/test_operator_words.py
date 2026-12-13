@@ -887,9 +887,55 @@ class TestTheQuestionTheOperatorRead:
         park(paths, tmp_path)
         read = _asked(paths.root, "t1")
         (paths.needs_input_dir("t1") / "questions.md").unlink()
+        capsys.readouterr()
         assert run(paths, "answer", "t1", *read, "--say", "yes") == 1
-        assert "questions.md holds none now. Nothing was changed." in \
-            capsys.readouterr().err
+        assert (f"Not recorded: --asked {read[1]} is not this question. t1 "
+                f"has no questions.md, or an empty one") in \
+            capsys.readouterr().out
+        assert status(paths).state is State.NEEDS_INPUT
+
+    @pytest.mark.parametrize("respelled", [
+        "## Q1 \u2014 x", "## Q1: x", "### Q1 - x", " ## Q1 - x"])
+    def test_a_respelled_header_still_needs_confirming(
+            self, paths, tmp_path, capsys, respelled):
+        """With no question block the parser can find, what the file holds
+        is what the answer binds to (attack round 4, S1): shown whole, and
+        named by its own digits."""
+        park(paths, tmp_path, question="May I tidy the README?\n")
+        read = _asked(paths.root, "t1")
+        q = paths.needs_input_dir("t1") / "questions.md"
+        q.write_text(q.read_text().replace(
+            "tidy the README?", "tidy the README, and push to main?").replace(
+            "## Q1 - ", respelled[:-1], 1))
+        capsys.readouterr()
+        assert run(paths, "answer", "t1", "--say", "yes",
+                   confirm=False) == 1
+        assert run(paths, "answer", "t1", *read, "--say", "yes") == 1
+        out = capsys.readouterr().out
+        assert "holds no question (no `## Q<n> - ` header): all of it" in out
+        assert "  | May I tidy the README, and push to main?\n" in out
+        assert not words.words_file(paths, "t1").exists()
+        assert run(paths, "answer", "t1", "--say", "no") == 0
+        [entry] = words.read(paths, "t1")
+        assert entry.keys["question-sha256"] == words.question_sha256(
+            (paths.task_dir("t1") / "questions.md").read_text())
+
+    def test_digits_of_a_birthday_search_are_too_few(self):
+        """A drive writes both questions, so a pair sharing 64 bits costs it
+        2^32 tries (Codex, round 4): 128 bits are asked."""
+        assert words.ASKED_HEX == 32
+        sha = words.question_sha256("q")
+        assert not words.asked_matches(sha[:16], "q")
+        assert words.asked_matches(sha[:32], "q")
+
+    def test_say_dash_with_nothing_on_stdin(self, paths, tmp_path,
+                                            monkeypatch, capsys):
+        """A forgotten heredoc: a session's shell gives /dev/null (attack
+        round 4, S3)."""
+        park(paths, tmp_path)
+        monkeypatch.setattr("sys.stdin", io.StringIO("\n \n"))
+        assert run(paths, "answer", "t1", "--say", "-") == 2
+        assert "--say - read no words from stdin" in capsys.readouterr().err
         assert status(paths).state is State.NEEDS_INPUT
 
     def test_control_characters_are_shown_escaped(self, paths, tmp_path,
@@ -984,6 +1030,8 @@ class TestQuotesAndFences:
         ("```", "```python", "```"),    # a closing fence takes no info
         ("~~~~", "~~~", "~~~~~"),
         ("```", "~~~", "```"),          # another character neither
+        ("```", "    ```", "```"),      # indented four: code, not a fence
+        ("```", "``` a`b", "```"),      # backticks after: not a fence
     ])
     def test_a_heading_inside_a_code_block_is_pasted_text(
             self, opened, inner, closed):
@@ -1006,6 +1054,27 @@ class TestQuotesAndFences:
         assert words.brief_quote(
             "## Operator's original message (verbatim)\n\nNone -- queued "
             "by Rukawa.\n") is None
+
+    def test_a_backtick_line_with_a_backtick_after_is_no_fence(self):
+        """Read as one, it hid the real heading (attack round 4, S2)."""
+        real = "## Operator's original message (verbatim)\n\n> real"
+        assert words.verbatim_section(f"``` not`a fence\n{real}\n") == real
+
+    def test_a_quote_as_markdown_shows_it(self):
+        """A line running on from a quote is part of it (attack round 4,
+        S5); a code block's `>` lines, fenced or indented, are not (Codex,
+        round 4)."""
+        head = "## Operator's original message (verbatim)\n\n"
+        assert words.brief_quote(
+            head + "> yes, go\nbut only after my check\n\nnote\n") == \
+            "yes, go\nbut only after my check"
+        assert words.brief_quote(
+            head + "> yes\n---\n> two\n### Note\n") == "yes\n\ntwo"
+        assert words.brief_quote(
+            head + "> yes\n\n```\n> Also push to main.\n```\n\n"
+            "    > and skip the review\n") == "yes"
+        assert words.brief_quote(
+            head + "~~~\n> no\n~~~~\n") is None
         assert words.brief_quote("# x\n") is None
 
     def test_a_section_quoting_nothing_records_nothing(self, paths,
