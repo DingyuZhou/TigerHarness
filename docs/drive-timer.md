@@ -796,6 +796,20 @@ but those the command names (none). Without it, `claude -p` starts every
 server a `.mcp.json` in the team folder lists, approved or not, outside
 every hook (measured on 2.1.346).
 
+The `<json>` also keeps a drive away from the rest of your account. It
+denies `SendMessage` and `ListAgents` (your other sessions, on this
+computer and others, yours among them), `RemoteTrigger` (agents in
+Anthropic's cloud that run with your connectors) and the claude.ai
+connectors' tools (`mcp__claude_ai_*`); it sets `disableClaudeAiConnectors`
+and refuses messages from other sessions (`crossSessionInbound: refuse`).
+Measured on 2.1.346 in `claude -p` under bypassPermissions: without the
+deny, the drive and a helper it started each listed the open sessions;
+with it, neither was offered any of these tools, and the connectors' tools
+were gone even without `--strict-mcp-config`. That a message from another
+session is refused is not measured (the test would need a `SendMessage`,
+which could reach a live session). These are seatbelts: a drive's shell
+can still start a `claude` of its own without them.
+
 `run` also starts nothing, exit 77, when the drive's command has
 `--safe-mode` or `--bare` (each turns every hook off) or a `--settings` of
 its own (one of the two would be dropped). It starts `claude` without

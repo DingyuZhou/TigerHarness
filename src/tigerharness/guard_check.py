@@ -32,6 +32,8 @@ the drive's traffic, its login with it, to another address
 (:data:`ROUTE_ENV`), whoever set it, and the command line gets
 ``--strict-mcp-config``, so no MCP server a
 ``.mcp.json`` in the team folder lists starts, unasked, outside every hook.
+And it denies the drive the tools that reach past it, to the account's
+other sessions and its cloud agents (:data:`DRIVE_DENY`).
 
 So a broken settings file, or one that turns hooks off, no longer leaves
 a drive unguarded. A session that deliberately plants settings or hooks
@@ -229,6 +231,18 @@ EMPTIED_ENV = frozenset({"CLAUDE_CODE_SHELL_PREFIX", *SHELL_ENV, "LD_PRELOAD",
 ROUTE_ENV = frozenset({"ANTHROPIC_BASE_URL", "HTTPS_PROXY", "https_proxy",
                        "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy",
                        "NODE_EXTRA_CA_CERTS", "NODE_TLS_REJECT_UNAUTHORIZED"})
+#: Tools a drive is never offered (``permissions.deny`` in its
+#: ``--settings``): the account's other sessions, on this computer and on
+#: others (``ListAgents`` lists them, the Operator's own among them, and
+#: ``SendMessage`` writes to them), agents in Anthropic's cloud that run
+#: with the account's connectors (``RemoteTrigger``), and the claude.ai
+#: connectors themselves. A drive misled by a page could act as the
+#: Operator through any of them. Measured on 2.1.346 (drive-box A1), in
+#: ``claude -p`` under bypassPermissions: without the deny the drive and
+#: a helper it starts each listed the open sessions; with it neither is
+#: offered any of these, ``ToolSearch`` finds none, and the connectors'
+#: tools are gone even without ``--strict-mcp-config``.
+DRIVE_DENY = ("SendMessage", "ListAgents", "RemoteTrigger", "mcp__claude_ai_*")
 
 
 def _reinstall(team_dir: Path) -> str:
@@ -317,13 +331,25 @@ def drive_settings() -> str:
     set-environment``) and nobody would see. Both paths are absolute and
     quoted for the shell Claude Code runs a hook command in. No ``||
     true``: a hook file that is gone makes ``python`` exit 2, which blocks
-    the tool call."""
+    the tool call.
+
+    It also keeps the drive away from the account beyond this session:
+    :data:`DRIVE_DENY` denied, the claude.ai connectors not loaded
+    (``disableClaudeAiConnectors``, measured on 2.1.346: their tools were
+    gone), and every message from another session refused
+    (``crossSessionInbound``; that it refuses one is not measured: a test
+    needs a ``SendMessage``, which could reach a live session). These are
+    seatbelts, not a wall: a drive's shell can still start a ``claude`` of
+    its own, without them."""
     from . import hard_limits
 
     command = " ".join(shlex.quote(part) for part in (
         sys.executable, "-I", str(Path(hard_limits.__file__).resolve())))
     return json.dumps({
         "disableAllHooks": False,
+        "permissions": {"deny": list(DRIVE_DENY)},
+        "disableClaudeAiConnectors": True,
+        "crossSessionInbound": "refuse",
         "env": {name: "" for name in sorted(EMPTIED_ENV | ROUTE_ENV)},
         "hooks": {"PreToolUse": [{
             "matcher": "|".join(GUARDED_TOOLS),

@@ -849,6 +849,29 @@ def test_the_drive_connects_no_mcp_server() -> None:
     assert argv.count("--strict-mcp-config") == 1
 
 
+def test_the_drive_reaches_no_other_session_and_no_cloud_agent() -> None:
+    """Drive-box A1: the drive's own --settings denies the tools that reach
+    the account's other sessions (the Operator's among them) and its cloud
+    agents, keeps the claude.ai connectors unloaded, and refuses messages
+    from other sessions. Measured on 2.1.346 under bypassPermissions: with
+    this deny neither the drive nor a helper it starts is offered
+    ListAgents, SendMessage or RemoteTrigger (without it both listed the
+    open sessions)."""
+    data = json.loads(gc.drive_settings())
+    assert data["permissions"] == {"deny": [
+        "SendMessage", "ListAgents", "RemoteTrigger", "mcp__claude_ai_*"]}
+    assert list(gc.DRIVE_DENY) == data["permissions"]["deny"]
+    assert data["disableClaudeAiConnectors"] is True
+    assert data["crossSessionInbound"] == "refuse"
+    # Nothing in it allows: an allow rule beside the deny would be read
+    # as the drive's own.
+    assert set(data) == {"disableAllHooks", "permissions",
+                         "disableClaudeAiConnectors", "crossSessionInbound",
+                         "env", "hooks"}
+    argv = gc.guarded_argv(["/bin/claude", "-p", "x"])
+    assert argv[1:3] == ["--settings", gc.drive_settings()]
+
+
 def _team_env(path: Path, env: object) -> None:
     data = json.loads(path.read_text()) if path.exists() else {}
     path.parent.mkdir(parents=True, exist_ok=True)
