@@ -271,7 +271,8 @@ AGENT_TOOLS = ("Agent", "Task")
 #: Claude Code's own web helper (``web-fetch``, WebFetch alone), denied
 #: beside the drive's (:data:`tigerharness.web_check.WEB_AGENT`), whose
 #: prompt says a page's orders are data: the web check would refuse its
-#: WebFetch anyway. Denied, it is not offered (measured on 2.1.346, A6).
+#: WebFetch anyway. A call to it is refused (measured on 2.1.346, A6),
+#: though a stream's init message still lists it.
 WEB_DENY = ("Agent(web-fetch)",)
 
 
@@ -375,11 +376,12 @@ def drive_settings() -> str:
 
     And a check before every tool call (:mod:`tigerharness.web_check`,
     matcher ``*``) keeps the web tools to the drive's web reader and the
-    web reader to the web tools; Claude Code's own web helper is denied
-    (:data:`WEB_DENY`). These are seatbelts, not a wall: a drive's shell
-    can still start a ``claude`` of its own, without them, or fetch a page
-    itself."""
-    from . import hard_limits
+    web reader to the web tools, and the same file after each web tool
+    call deletes the copies Claude Code kept of what it fetched; Claude
+    Code's own web helper is denied (:data:`WEB_DENY`). These are
+    seatbelts, not a wall: a drive's shell can still start a ``claude`` of
+    its own, without them, or fetch a page itself."""
+    from . import hard_limits, web_check
 
     command = " ".join(shlex.quote(part) for part in (
         sys.executable, "-I", str(Path(hard_limits.__file__).resolve())))
@@ -397,7 +399,11 @@ def drive_settings() -> str:
                         "command": agent_check_command(LOCAL_ISOLATION)}]},
             {"matcher": "*",
              "hooks": [{"type": "command",
-                        "command": web_check_command()}]}]}})
+                        "command": web_check_command()}]}],
+            "PostToolUse": [
+            {"matcher": "|".join(web_check.WEB_TOOLS),
+             "hooks": [{"type": "command",
+                        "command": web_check_command(after=True)}]}]}})
 
 
 def agent_check_command(allowed: tuple[str, ...]) -> str:
@@ -412,14 +418,16 @@ def agent_check_command(allowed: tuple[str, ...]) -> str:
         *allowed))
 
 
-def web_check_command() -> str:
+def web_check_command(*, after: bool = False) -> str:
     """The hook command that runs :mod:`tigerharness.web_check`, quoted
     for the shell Claude Code runs it in: like the guard, the file of this
-    very code."""
+    very code. *after*: its ``--after`` form, the ``PostToolUse`` hook that
+    deletes the copies Claude Code kept of a web tool's answer."""
     from . import web_check
 
     return " ".join(shlex.quote(part) for part in (
-        sys.executable, "-I", str(Path(web_check.__file__).resolve())))
+        sys.executable, "-I", str(Path(web_check.__file__).resolve()),
+        *(["--after"] if after else [])))
 
 
 def guarded_argv(argv: list[str]) -> list[str]:
