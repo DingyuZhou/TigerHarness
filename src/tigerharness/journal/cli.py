@@ -279,14 +279,11 @@ def _unclear_operator_words(prd_text: str, wanted: bool) -> str:
         said = operator_words.brief_quote(prd_text)
     except operator_words.UnclearQuote as exc:
         return (f"{exc}, so what Markdown shows as the Operator's quote is "
-                f"unclear. In the \"Operator's original message (verbatim)\" "
-                f"section keep to `>` lines, blank lines, headings and plain "
-                f"text at the margin (no list, code, HTML or indent), with a "
-                f"blank line after each quote")
+                f"unclear. {exc.fix}")
     if said is None:
         return ("the brief has no \"Operator's original message (verbatim)\" "
-                "section quoting them (`>` lines), or several. Without the "
-                "flag the brief is queued as context, not their words")
+                "section quoting them (`>` lines). Without the flag the "
+                "brief is queued as context, not their words")
     return ""
 
 

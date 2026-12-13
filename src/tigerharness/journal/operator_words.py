@@ -44,6 +44,7 @@ like a header or a key, so text cannot forge an entry::
 from __future__ import annotations
 
 import hashlib
+import html
 import logging
 import os
 import shutil
@@ -443,6 +444,14 @@ def verbatim_section(brief: str) -> str | None:
     one at level 1, deeper, or inside a fenced block is pasted text. None
     without one, or with several: which is theirs cannot be told."""
     lines = _lines(brief)
+    span = _section_span(lines)
+    return None if span is None else "\n".join(
+        lines[span[0]:span[1]]).strip()
+
+
+def _section_span(lines: list[str]) -> tuple[int, int] | None:
+    """Where :func:`verbatim_section` is in *lines*: its heading's index
+    and the index after its last line."""
     heads, fence = [], ""
     for n, line in enumerate(lines):
         mark = _fence(line)
@@ -460,7 +469,7 @@ def verbatim_section(brief: str) -> str | None:
     start = starts[0]
     end = next((n for n, depth in heads if n > start and depth <= 2),
                len(lines))
-    return "\n".join(lines[start:end]).strip()
+    return start, end
 
 
 def _fence(line: str) -> str:
@@ -503,8 +512,19 @@ def _lines(text: str) -> list[str]:
     return text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
 
 
+_PLAIN = ("In the \"Operator's original message (verbatim)\" section keep "
+          "to `>` lines, blank lines, headings and plain text at the margin "
+          "(no list, code, HTML or indent), with a blank line after each "
+          "quote")
+
+
 class UnclearQuote(ValueError):
-    """A brief whose quote Markdown may show otherwise than it is read."""
+    """A brief whose quote Markdown may show otherwise than it is read;
+    *fix* says what to change in the brief."""
+
+    def __init__(self, why: str, fix: str = _PLAIN):
+        super().__init__(why)
+        self.fix = fix
 
 
 # Breaks str.splitlines makes and Markdown does not: in the section, one
@@ -521,24 +541,37 @@ def brief_quote(brief: str) -> str | None:
 
     Fails closed: raises :class:`UnclearQuote` when the section holds
     anything but ``>`` lines, blank lines, headings and plain text at the
-    margin, or when the brief has another line that reads as the section's
-    heading (in a code block, say). Markdown shows a ``>`` line in a list
-    item, a code block or HTML otherwise than at the top level, and a line
-    right after a quote sometimes in it and sometimes not, by rules not
+    margin; when the brief has another line that may read as a level-2
+    heading naming the section (in a code block, indented, underlined,
+    spelled with an entity); or when a line above the section may hide it
+    (:func:`_hidden_by`). Markdown shows a ``>`` line in a list item, a
+    code block or HTML otherwise than at the top level, and a line right
+    after a quote sometimes in it and sometimes not, by rules not
     re-implemented here (each one copied opened the next leak), so a
     brief using them keeps nothing rather than a guess."""
-    heads = [line for line in _lines(brief) if _heading(line) == 2
-             and "verbatim" in line.lower() and "operator" in line.lower()]
-    if len(heads) > 1:
+    lines = _lines(brief)
+    heads = sum(1 for n, line in enumerate(lines) if _may_name_section(
+        line, lines[n + 1] if n + 1 < len(lines) else ""))
+    if heads > 1:
         raise UnclearQuote(
-            f"the brief has {len(heads)} lines that read as the verbatim "
-            f"section's heading, counting any in a code block")
-    section = verbatim_section(brief) or ""
+            f"the brief has {heads} lines that may read as the "
+            f"\"Operator's original message (verbatim)\" heading, counting "
+            f"any in a code block", "Leave one: rename the others")
+    span = _section_span(lines)
+    if span is None:
+        return None
+    hidden = _hidden_by(lines[:span[0]])
+    if hidden:
+        raise UnclearQuote(
+            hidden, "Above the section, start no line with `<`, and close "
+            "each code block as indented as it opened; or put the section "
+            "first")
+    section = "\n".join(lines[span[0]:span[1]])
     odd = sorted(_ODD_BREAKS & set(section))
     if odd:
         raise UnclearQuote(
             f"the section holds the character {printable(odd[0])}, a line "
-            f"break to Python but not to Markdown")
+            f"break to Python but not to Markdown", "Take it out")
     quotes: list[str] = []
     inside = False
     for line in _lines(section)[1:]:
@@ -580,6 +613,49 @@ def _not_plain(line: str, text: str, after_quote: bool) -> str:
     marks = set(line) - {" ", "\t"}
     if len(marks) == 1 and marks <= set("-=*_"):
         return "is a rule, or underlines a heading"
+    return ""
+
+
+def _may_name_section(line: str, below: str) -> bool:
+    """Whether *line* may show as a level-2 heading naming the verbatim
+    section: ``##`` indented up to three spaces, or a line underlined by
+    *below* with ``-``; its words read as Markdown shows entities."""
+    indent = len(line) - len(line.lstrip(" "))
+    under = below.strip(" \t")
+    if not ((indent <= 3 and _heading(line[indent:]) == 2) or (
+            line.strip() and len(below) - len(below.lstrip(" ")) <= 3
+            and under and set(under) == {"-"})):
+        return False
+    words = html.unescape(line).lower()
+    return "verbatim" in words and "operator" in words
+
+
+def _hidden_by(above: list[str]) -> str:
+    """Why a line above the section may make Markdown show the section as
+    something else (HTML, or code), else "".
+
+    HTML: any line opening with ``<`` and a letter, ``/``, ``!`` or ``?``
+    (inside a code block too: which lines are code is what such a line can
+    change). Code: :func:`_section_span` counts fences without seeing list
+    items, so a fence a list item opened and the margin closed (where
+    Markdown opens a new one) looks closed to it; a fence closing less
+    indented than it opened is refused."""
+    fence, opened = "", 0
+    for n, line in enumerate(above, 1):
+        indent = len(line) - len(line.lstrip(" "))
+        tag = line[indent + 1:indent + 2]
+        if indent <= 3 and line[indent:indent + 1] == "<" and tag and (
+                tag.isalpha() or tag in "/!?"):
+            return (f"line {n}, {printable(line[:60])!r}, may start HTML, "
+                    f"which can hide the section")
+        mark = _fence(line)
+        if not fence and mark:
+            fence, opened = mark, indent
+        elif fence and mark and _closes(line, fence):
+            if indent < opened:
+                return (f"line {n} closes a code block less indented than "
+                        f"it opened, where Markdown may open one instead")
+            fence = ""
     return ""
 
 

@@ -148,7 +148,9 @@ cannot write. They are only what `journal/operator/<task-id>.md` holds:
   make) is refused, and no task is created: Markdown may show a quote
   there otherwise than it reads. Only one level-2 heading (`## `) naming
   the section counts, outside code blocks, and the brief must have no
-  other line like it, even in a code block.
+  other line that may read like it (in a code block, indented, underlined
+  with `---`). Above the section, no line may start with `<` (HTML can
+  hide what follows) or close a code block less indented than it opened.
   Never by default: a program that queues tasks unattended (an approval
   hand-off, say) may have put a teammate's text under that heading. A
   task a drive queues claims no words of yours.
