@@ -563,9 +563,9 @@ def brief_quote(brief: str) -> str | None:
     hidden = _hidden_by(lines[:span[0]])
     if hidden:
         raise UnclearQuote(
-            hidden, "Above the section, start no line with `<`, and close "
-            "each code block as indented as it opened; or put the section "
-            "first")
+            hidden, "Above the section, start no line with `<`, and indent "
+            "every line of a code block at least as far as its opening "
+            "fence; or put the section first")
     section = "\n".join(lines[span[0]:span[1]])
     odd = sorted(_ODD_BREAKS & set(section))
     if odd:
@@ -637,9 +637,11 @@ def _hidden_by(above: list[str]) -> str:
     HTML: any line opening with ``<`` and a letter, ``/``, ``!`` or ``?``
     (inside a code block too: which lines are code is what such a line can
     change). Code: :func:`_section_span` counts fences without seeing list
-    items, so a fence a list item opened and the margin closed (where
-    Markdown opens a new one) looks closed to it; a fence closing less
-    indented than it opened is refused."""
+    items. A fence indented like a list item's content may be one, and
+    Markdown ends it at the first line less indented (the item ends
+    there), so the next fence opens a block where the count closes one
+    (Codex, round 8). Any non-blank line in a code block less indented
+    than its opening fence is refused, its closing fence too."""
     fence, opened = "", 0
     for n, line in enumerate(above, 1):
         indent = len(line) - len(line.lstrip(" "))
@@ -651,10 +653,11 @@ def _hidden_by(above: list[str]) -> str:
         mark = _fence(line)
         if not fence and mark:
             fence, opened = mark, indent
+        elif fence and indent < opened and line.strip(" \t"):
+            return (f"line {n} is less indented than the fence that opened "
+                    f"its code block: Markdown may end the block there and "
+                    f"open one at the next fence")
         elif fence and mark and _closes(line, fence):
-            if indent < opened:
-                return (f"line {n} closes a code block less indented than "
-                        f"it opened, where Markdown may open one instead")
             fence = ""
     return ""
 

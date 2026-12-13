@@ -1286,8 +1286,12 @@ class TestAboveTheSection:
         ("<?x\n", "may start HTML"),
         # A list item's fence the margin closes: Markdown opens one there.
         ("1. run:\n   ```bash\n   uv run pytest\n```\n\n",
-         "closes a code block less indented"),
-        ("- ```\n  x\n  ```\n```\n\n", "closes a code block less indented"),
+         "line 6 is less indented than the fence"),
+        ("- ```\n  x\n  ```\n```\n\n", "line 6 is less indented"),
+        # Codex round 8: an unindented line ends the item and its block,
+        # so the second fence opens one, both fences indented alike.
+        ("- item\n  ```\nx\n  ```\n", "line 5 is less indented"),
+        ("- item\n  ```\n\tx\n  ```\n", "line 5 is less indented"),
     ])
     def test_a_line_above_that_may_hide_it_keeps_nothing(self, above, why):
         with pytest.raises(words.UnclearQuote, match=why) as caught:
@@ -1326,7 +1330,7 @@ class TestAboveTheSection:
         "# Verbatim Operator message section in journal briefs\n\n",
         "<3 and < 2 and a <\n\n",
         "```\ncode\n  ```\n\n",                         # closes deeper: fine
-        "- step\n\n  ```\n  x\n  ```\n\n",
+        "- step\n\n  ```\n  x\n\n    y\n  ```\n\n",   # blank lines in it
         "\t<div>\n\n",                                 # a tab: code
         "    <!--\n\n",
     ])

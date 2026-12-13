@@ -150,7 +150,8 @@ cannot write. They are only what `journal/operator/<task-id>.md` holds:
   the section counts, outside code blocks, and the brief must have no
   other line that may read like it (in a code block, indented, underlined
   with `---`). Above the section, no line may start with `<` (HTML can
-  hide what follows) or close a code block less indented than it opened.
+  hide what follows), and no line of a code block may be less indented
+  than its opening fence (Markdown may end the block there).
   Never by default: a program that queues tasks unattended (an approval
   hand-off, say) may have put a teammate's text under that heading. A
   task a drive queues claims no words of yours.
