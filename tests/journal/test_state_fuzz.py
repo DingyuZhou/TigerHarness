@@ -773,7 +773,8 @@ class World:
         # by a dead session, asked to stop and out of tries: release
         # --force (paused), resume, claim (parked), answer. Seed 40 of the
         # wide walks.
-        commands = (("resume", name), ("release", name), ("answer", name),
+        commands = (("resume", name), ("release", name),
+                    ("answer", name, "--say", "go on"),
                     ("after", name, "--clear"), ("stop", name),
                     ("release", name, "--force"), ("claim", name))
         # Each state reached keeps the journal it was reached in: what an
@@ -848,7 +849,7 @@ class World:
         question = (operator_words.last_question(asked.read_text())
                     if asked.is_file() else None)
         return question is not None and not operator_words.answered(
-            self.paths, t.status.id, question[0])
+            self.paths, t.status.id, question)
 
 
 def _shown(t: Task) -> str:
@@ -978,7 +979,7 @@ class Walker:
 
     def _answer(self):
         note = ("--note", "do it") if self._chance(0.3) else ()
-        return OPERATOR, ("answer", self.task, *note)
+        return OPERATOR, ("answer", self.task, "--say", "go on", *note)
 
     def _abort(self):
         now = ("--now",) if self._chance(0.4) else ()

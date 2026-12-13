@@ -229,7 +229,7 @@ def _cmd_new_task(args: argparse.Namespace, paths: JournalPaths) -> int:
     if after:
         print(f"  after:        {', '.join(after)} (starts once they are done)")
     print(f"  task_dir:     {result.task_dir}")
-    _record_brief(paths, result.task_id, prd_text)
+    _record_brief(paths, result.task_id, prd_text, args.operator_words)
     print()
     print(
         "The team's drive timer picks it up if one is installed; or open "
@@ -249,12 +249,23 @@ def _ensure_operator_folder(paths: JournalPaths) -> None:
         log.info("cannot make %s: %s", operator_words.folder(paths), exc)
 
 
-def _record_brief(paths: JournalPaths, task_id: str, prd_text: str) -> None:
-    """Run outside a drive, keep the brief's verbatim section as the
-    Operator's words. A task a drive queues claims none."""
+def _record_brief(paths: JournalPaths, task_id: str, prd_text: str,
+                  wanted: bool) -> None:
+    """With ``--operator-words``, outside a drive, keep the brief's
+    verbatim section as the Operator's words. Never by default: a program
+    that queues tasks unattended (an approval hand-off, say) may have put
+    a teammate's text under that heading."""
     if operator_words.verbatim_section(prd_text) is None:
+        if wanted:
+            print("  operator:     none: the brief has no \"Operator's "
+                  "original message (verbatim)\" section")
         return
     where = operator_words.shown(paths, task_id)
+    if not wanted:
+        print(f"  operator:     none: the brief's quote is not recorded as "
+              f"the Operator's words (only `journal new --operator-words`, "
+              f"from the Operator's own session, writes {where})")
+        return
     if os.environ.get(DRIVE_UNIT_ENV):
         print(f"  operator:     none: queued by a drive, so the brief's quote "
               f"is not recorded as the Operator's words (only `journal new` "
@@ -956,8 +967,9 @@ def _append_question_block(
         f"**Status:** OPEN\n\n"
         f"{question_text.strip()}\n\n"
         f"**Answer:**\n"
-        f"> _(Operator: write your answer below, then run\n"
-        f"> `tigerharness journal answer {status.id}`)_\n\n"
+        f"> _(Operator: answer with `tigerharness journal answer "
+        f"{status.id} --say \"<your answer>\"`;\n"
+        f"> text written here is not read)_\n\n"
         f"---\n"
     )
     # head is "" when the file already exists, so this is append-safe.
@@ -967,8 +979,8 @@ def _append_question_block(
 def _awaits_answer(status: Status) -> str:
     """Why a parked task is not to be worked."""
     return (f"task {status.id} waits for the Operator's answer. Leave it; "
-            f"`tigerharness journal answer {status.id}`, once they have "
-            f"answered, puts it back.")
+            f"`tigerharness journal answer {status.id} --say ...`, once "
+            f"they have answered, puts it back.")
 
 
 def _answer_cut_off(status: Status) -> bool:
@@ -1000,6 +1012,12 @@ def cmd_answer(args: argparse.Namespace) -> int:
               "Operator runs it, or their own session at their word. Leave "
               "the task parked.", file=sys.stderr)
         return 1
+    if args.say is None:
+        print("error: give the Operator's answer with --say \"<their "
+              "words>\": an answer read from questions.md could be a "
+              "drive's, since drives write that file. Nothing was changed.",
+              file=sys.stderr)
+        return 2
     paths = _paths_from_args(args)
     return _run_locked(paths, args.task_id,
                        lambda: _answer_locked(args, paths))
@@ -1105,28 +1123,29 @@ def _record_answer(args: argparse.Namespace, paths: JournalPaths,
     Returns where (as a person names it), "" when there is no question to
     answer, or None after printing why it refuses: nothing has changed."""
     try:
-        text = (folder / "questions.md").read_text(encoding="utf-8")
+        text = (folder / "questions.md").read_text(encoding="utf-8",
+                                                   errors="replace")
     except FileNotFoundError:
         text = ""
     except OSError as exc:
         print(f"error: cannot read {task_id}'s questions.md: {exc}. Nothing "
               f"was changed.", file=sys.stderr)
         return None
-    asked = operator_words.last_question(text)
+    question = operator_words.last_question(text)
     tip = None
-    if args.ok:
-        tips = operator_words.tips_named(asked[0]) if asked else []
-        if len(tips) != 1:
-            print(f"error: --ok approves the one commit the question names on "
-                  f"a `tip: <40 hex>` line, and {task_id}'s last question "
-                  f"names {len(tips) or 'none'}. Nothing was changed: answer "
-                  f"without --ok, and the drive asks again for the commit it "
-                  f"means.", file=sys.stderr)
+    if args.ok is not None:
+        tip = args.ok.strip().lower()
+        named = operator_words.tips_named(question or "")
+        if named != [tip]:
+            print(f"error: --ok {args.ok} approves that one commit, and "
+                  f"{task_id}'s last question names "
+                  f"{', '.join(named) or 'none'} on its `tip:` line. Nothing "
+                  f"was changed: OK the commit the question names, or answer "
+                  f"without --ok.", file=sys.stderr)
             return None
-        tip = tips[0]
-    if asked is None:
+    if question is None:
         return ""
-    question, answer = asked
+    answer = args.say
     try:
         operator_words.record_answer(paths, task_id, question, answer,
                                      ok_tip=tip)
@@ -1395,27 +1414,44 @@ def _unanswered(paths: JournalPaths, status: Status) -> str | None:
     _ensure_operator_folder(paths)
     try:
         text = paths.task_dir(status.id).joinpath("questions.md").read_text(
-            encoding="utf-8")
+            encoding="utf-8", errors="replace")
         asked = operator_words.last_question(text)
         if asked is None:
             return ""
-        if status.id in operator_words.grandfathered(paths):
-            return ""
-        if operator_words.answered(paths, status.id, asked[0]):
+        old = operator_words.grandfathered(paths).get(status.id)
+        if old and old.question == operator_words.question_sha256(asked):
+            return ""  # asked and answered before the folder was made
+        if operator_words.answered(paths, status.id, asked):
             return ""
     except FileNotFoundError:
         return ""
     except OSError as exc:
-        log.warning("claim refused: cannot check %s's answer: %s", status.id,
-                    exc, extra=ALSO_PRINTED)
-        print(f"error: cannot tell whether the Operator answered task "
-              f"{status.id}'s question: {exc}. Nothing was changed.",
-              file=sys.stderr)
+        _block_unreadable(paths, status, exc)
         return None
     return (f"its last question in questions.md has no answer in "
             f"{operator_words.shown(paths, status.id)}: it was put back "
             f"without `journal answer`, or the question changed after the "
             f"answer")
+
+
+def _block_unreadable(paths: JournalPaths, status: Status,
+                      exc: OSError) -> None:
+    """Block a task whose answer cannot be checked, so that it leaves the
+    offer list: refused and left as it was, it would cost a drive at every
+    check."""
+    status.state = State.BLOCKED
+    status.session_ref = None
+    status.owner = None
+    status.next_action = (
+        f"blocked by a claim: cannot tell whether the Operator answered its "
+        f"question ({exc}). A person makes its questions.md and "
+        f"journal/operator/ readable, then runs `journal release`")
+    status.updated_at = _utcnow_iso()
+    _write_status_atomic(paths, status)
+    log.warning("claim refused: cannot check %s's answer: %s; blocked",
+                status.id, exc, extra=ALSO_PRINTED)
+    print(f"error: cannot tell whether the Operator answered task "
+          f"{status.id}'s question: {exc}. Marked blocked.", file=sys.stderr)
 
 
 def _park_again(paths: JournalPaths, status: Status, why: str) -> int:
@@ -1434,26 +1470,57 @@ def _park_again(paths: JournalPaths, status: Status, why: str) -> int:
                 extra=ALSO_PRINTED)
     print(f"error: task {status.id} waits for the Operator: {why}. Parked it "
           f"again in needs_input/; only `tigerharness journal answer "
-          f"{status.id}`, run by the Operator, puts it back.",
-          file=sys.stderr)
+          f"{status.id} --say ...`, run by the Operator, puts it back. Tell "
+          f"them it waits for their answer.", file=sys.stderr)
     return 1
 
 
 def _words_line(paths: JournalPaths, task_id: str) -> str:
     """Where the Operator's words for this task are, for the claim's
-    report: the drive reads them there and nowhere else."""
+    report: the drive reads them there and nowhere else. For a task
+    queued before the folder: whether its brief's quote, and its last
+    question's old answer, are still what they were then."""
+    said = []
     try:
         if operator_words.words_file(paths, task_id).is_file():
-            return (f"{operator_words.shown(paths, task_id)} (the Operator's "
-                    f"words for this task: only these count)")
-        if task_id in operator_words.grandfathered(paths):
-            return ("none: queued before journal/operator/ was made, so its "
-                    "brief's quote and questions.md answers stand")
+            said.append(f"{operator_words.shown(paths, task_id)} (the "
+                        f"Operator's words for this task: only these count)")
+        old = operator_words.grandfathered(paths).get(task_id)
+        if old:
+            said += _grandfathered_words(paths.task_dir(task_id), old)
     except OSError as exc:
         log.info("claim: cannot read the Operator's words: %s", exc)
         return "cannot be read"
-    return ("none: whatever the task's files say the Operator said is a "
-            "teammate's claim")
+    return "; ".join(said) or ("none: whatever the task's files say the "
+                               "Operator said is a teammate's claim")
+
+
+def _grandfathered_words(task_dir: Path,
+                         old: operator_words.Grandfathered) -> list[str]:
+    """What still stands of a grandfathered task's words."""
+    def sha(name: str, part) -> str:
+        try:
+            text = (task_dir / name).read_text(encoding="utf-8",
+                                               errors="replace")
+        except FileNotFoundError:
+            return operator_words.NONE
+        found = part(text)
+        return (operator_words.NONE if found is None
+                else operator_words.question_sha256(found))
+
+    said = []
+    for name, part, then, what in (
+            ("task.md", operator_words.verbatim_section, old.brief,
+             "its brief's verbatim quote"),
+            ("questions.md", operator_words.last_question, old.question,
+             "the answer in questions.md to its last question")):
+        if then in (operator_words.NONE, operator_words.UNREADABLE):
+            continue
+        said.append(f"{what} stands (queued before journal/operator/ was "
+                    f"made)" if sha(name, part) == then else
+                    f"{what} CHANGED since journal/operator/ was made: not "
+                    f"the Operator's words")
+    return said
 
 
 def _print_claim(args: argparse.Namespace, status: Status, *,
@@ -1727,9 +1794,9 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
             f"Parked {status.id} to needs_input/ (state=needs_input). "
             f"ACTION: notify the Operator now -- a Slack DM (no --log) is "
             f"MANDATORY when Slack is configured; the needs_input/ tray is "
-            f"the fallback signal otherwise. The Operator answers in "
-            f"questions.md, then runs "
-            f"`tigerharness journal answer {status.id}`."
+            f"the fallback signal otherwise. The Operator answers with "
+            f"`tigerharness journal answer {status.id} --say "
+            f"\"<answer>\"`."
         )
         if origin_line:
             print(origin_line)
@@ -2055,7 +2122,8 @@ def _stop_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         print(f"error: {_named(status)} is {status.state.value}, but its "
               f"folder is not in {paths.active}: something was cut off as "
               f"it moved. Move the folder there (`tigerharness journal "
-              f"answer {status.id}` does that for a task in needs_input/), "
+              f"answer {status.id} --say ...` does that for a task in "
+              f"needs_input/), "
               f"then run this again.",
               file=sys.stderr)
         return 1
@@ -2482,6 +2550,15 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     n.add_argument(
+        "--operator-words", action="store_true",
+        help=(
+            "The brief's \"Operator's original message (verbatim)\" section "
+            "holds the Operator's own words, given in this session: record "
+            "it in journal/operator/<task>.md. Never from a drive, or for a "
+            "brief someone else wrote."
+        ),
+    )
+    n.add_argument(
         "--autonomy", choices=("ask", "judgement"), default="ask",
         help=(
             "Detached-run autonomy level. 'ask' (default): the persona "
@@ -2704,8 +2781,8 @@ def build_parser() -> argparse.ArgumentParser:
         "answer",
         help=(
             "Re-enter a task parked in needs_input/ after the Operator "
-            "answered: record the answer written under the last question's "
-            "**Answer:** in journal/operator/<task>.md, then move the task "
+            "answered: record their answer (--say) to its last question in "
+            "journal/operator/<task>.md, then move the task "
             "back to active/ as in_progress (idle) so the next drive "
             "resumes it. The inverse of `release --state needs_input`. The "
             "Operator runs it, or their own session at their word; a drive "
@@ -2721,11 +2798,19 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     an.add_argument(
-        "--ok", action="store_true",
+        "--say", default=None, metavar="TEXT",
         help=(
-            "The answer is the Operator's OK to land the one commit the "
-            "question names on a `tip: <40 hex>` line (a change that needs "
-            "their own OK). Refused when it names none or several."
+            "The Operator's answer, in their words (required). It is what "
+            "is recorded: text written in questions.md is not read, since "
+            "drives write that file."
+        ),
+    )
+    an.add_argument(
+        "--ok", default=None, metavar="TIP",
+        help=(
+            "The answer is also the Operator's OK to land this commit (the "
+            "whole 40-hex id), for a change that needs their own OK. The "
+            "question must name the same commit on its `tip:` line."
         ),
     )
     an.set_defaults(func=cmd_answer)

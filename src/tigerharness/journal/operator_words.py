@@ -4,13 +4,14 @@ A drive obeys what the Operator said, so "the Operator said" must not be
 something a drive can write. Their words live in this one folder, written
 only by commands run outside a drive:
 
-- ``journal answer`` records the answer to a parked task's last question,
-  with the sha256 of that question, before it moves the task back. With
-  ``--ok`` the answer is also a landing OK for the one ``tip: <40 hex>``
-  line the question names.
-- ``journal new``, run outside a drive, records the brief's verbatim
-  section. A task a drive queues records nothing: it claims no Operator
-  words.
+- ``journal answer --say <text>`` records the answer to a parked task's
+  last question, with the sha256 of that question, before it moves the
+  task back. The text comes from the command, never from
+  ``questions.md``, which drives write. With ``--ok <40 hex>`` it is also
+  a landing OK for that commit, which the question must name.
+- ``journal new --operator-words``, run outside a drive, records the
+  brief's verbatim section. Without the flag, or queued by a drive or by
+  an unattended program, a task claims no Operator words.
 
 ``journal claim`` reads it back: a task whose last question has no answer
 here (none, or the question changed since) is parked again. Until drives
@@ -18,8 +19,10 @@ run in a box that cannot write this folder, all of this is a rule, not a
 wall: nothing here can tell a drive from the Operator.
 
 Tasks that were in the journal before this folder was made are listed in
-``grandfathered.txt``, written once, when the folder is made: their brief's
-quote and the answers in their ``questions.md`` stand.
+``grandfathered.txt``, written once, when the folder is made, with the
+sha256 of their last question and of their brief's verbatim section then:
+that question's old answer, and that quote, stand while they are
+unchanged. A later question needs its answer here, like any task's.
 
 Format, read by string tests only (never a regex engine on text a session
 wrote). Each entry is a header line, key lines, a blank line and the text,
@@ -54,10 +57,8 @@ ANSWER, BRIEF = "answer", "brief"
 _KINDS = (ANSWER, BRIEF)
 _HEX = frozenset("0123456789abcdef")
 _ANSWER_MARK = "**Answer:**"
-# The two lines `release --state needs_input` puts under **Answer:** to say
-# how to answer: instructions, not the answer.
-_SCAFFOLD = ("> _(Operator: write your answer below, then run",
-             "> `tigerharness journal answer ")
+#: In grandfathered.txt: nothing there then, or it could not be read.
+NONE, UNREADABLE = "-", "?"
 
 
 @dataclass
@@ -106,40 +107,84 @@ def shown(paths: JournalPaths, task_id: str) -> str:
 
 # ---------------------------------------------------------- grandfathering
 
+@dataclass(frozen=True)
+class Grandfathered:
+    """What a task queued before the folder held then: the sha256 of its
+    last question and of its brief's verbatim section (:data:`NONE`,
+    :data:`UNREADABLE`)."""
+
+    question: str
+    brief: str
+
+
+def _sha_of(path: Path, part) -> str:
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return NONE
+    except OSError:
+        return UNREADABLE
+    found = part(text)
+    return NONE if found is None else question_sha256(found)
+
+
 def ensure(paths: JournalPaths) -> None:
-    """Make the folder, and once, the list of the tasks already in the
-    journal (``active/`` and ``needs_input/``): they were queued before
-    their words could be kept here. The list is written the first time a
-    command that knows this folder runs on the journal, and never again;
-    it holds still once the folder is read-only to drives. Raises
-    ``OSError`` when either cannot be written."""
-    listed = folder(paths) / GRANDFATHERED
-    if listed.exists():
+    """Make the folder and, with it, the list of the tasks already in the
+    journal (``active/`` and ``needs_input/``), queued before their words
+    could be kept here. Only the command that makes the folder writes the
+    list: a list deleted later is never made again (nothing is
+    grandfathered then), so it holds still once the folder is read-only
+    to drives. Raises ``OSError`` when the folder cannot be made."""
+    root = folder(paths)
+    if root.is_dir():
         return
+    # The ids before the folder: a `journal new` that finds the folder made
+    # queues its task after this list was read, so it is never listed.
     ids = sorted(set(paths.list_active_ids())
                  | set(paths.list_needs_input_ids()))
-    folder(paths).mkdir(parents=True, exist_ok=True)
-    text = (f"# Tasks queued before {_utcnow_iso()}, when this folder was "
-            f"made. Their brief's quote and\n# the answers in their "
-            f"questions.md stand; no words file is written for them.\n"
-            + "".join(f"{task_id}\n" for task_id in ids))
     try:
-        create_once(listed, text)
+        root.mkdir(parents=True)
     except FileExistsError:  # another command made it meanwhile
         return
+    rows = []
+    for task_id in ids:
+        where = paths.task_dir(task_id)
+        if not where.is_dir():
+            where = paths.needs_input_dir(task_id)
+        rows.append(f"{task_id} {_sha_of(where / 'questions.md', last_question)}"
+                    f" {_sha_of(where / 'task.md', verbatim_section)}\n")
+    text = (f"# Tasks queued before {_utcnow_iso()}, when this folder was "
+            f"made, with the sha256 of\n# their last question and of their "
+            f"brief's verbatim section then (- none, ? unreadable).\n# "
+            f"That question's answer in questions.md, and that quote, stand "
+            f"while unchanged.\n" + "".join(rows))
+    create_once(root / GRANDFATHERED, text)
     log.info("operator words: made %s, %d task(s) grandfathered",
-             listed, len(ids))
+             root / GRANDFATHERED, len(ids))
 
 
-def grandfathered(paths: JournalPaths) -> set[str]:
+def grandfathered(paths: JournalPaths) -> dict[str, Grandfathered]:
     """The tasks queued before the folder was made. None when there is no
-    list; any other read error raises."""
+    list; any other read error raises. A row it cannot read whole matches
+    nothing."""
     try:
         text = (folder(paths) / GRANDFATHERED).read_text(encoding="utf-8")
     except FileNotFoundError:
-        return set()
-    return {line.strip() for line in text.splitlines()
-            if line.strip() and not line.startswith("#")}
+        return {}
+    rows = {}
+    for line in text.splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        task_id, *shas = line.split()
+        shas += [UNREADABLE] * (2 - len(shas))
+        rows[task_id] = Grandfathered(shas[0], shas[1])
+    return rows
+
+
+def brief_sha256(text: str) -> str:
+    """The sha256 of a brief's verbatim section, :data:`NONE` without one."""
+    found = verbatim_section(text)
+    return NONE if found is None else question_sha256(found)
 
 
 # ----------------------------------------------------------- questions.md
@@ -153,15 +198,14 @@ def _is_question_header(line: str) -> bool:
     return digits > 0 and rest[digits:].startswith(" - ")
 
 
-def last_question(text: str) -> tuple[str, str] | None:
-    """The last question block of a ``questions.md``, as ``(question,
-    answer)``, or None when it holds none.
+def last_question(text: str) -> str | None:
+    """The last question block of a ``questions.md``, from its header to
+    the block's last ``**Answer:**`` line, or None when it holds none.
 
-    The question runs from its header to the block's last ``**Answer:**``
-    line; the answer is what follows it, without the scaffold lines and
-    the closing ``---``. The last mark, not the first: the question is a
-    drive's text, and an ``**Answer:**`` line inside it must not start the
-    answer."""
+    The last mark, not the first: the question is a drive's text, and an
+    ``**Answer:**`` line inside it must not end it early. What follows the
+    mark is never read as the answer: drives write this file, so the
+    Operator's answer comes from ``journal answer --say``."""
     lines = text.splitlines()
     start = None
     for n, line in enumerate(lines):
@@ -170,19 +214,11 @@ def last_question(text: str) -> tuple[str, str] | None:
     if start is None:
         return None
     block = lines[start:]
-    mark = None
+    mark = len(block)
     for n, line in enumerate(block):
         if line.startswith(_ANSWER_MARK):
             mark = n
-    if mark is None:
-        return "\n".join(block), ""
-    said = [block[mark][len(_ANSWER_MARK):], *block[mark + 1:]]
-    said = [line for line in said if not line.startswith(_SCAFFOLD)]
-    while said and not said[-1].strip():
-        said.pop()
-    if said and said[-1].strip() == "---":
-        said.pop()
-    return "\n".join(block[:mark]), "\n".join(said).strip()
+    return "\n".join(block[:mark])
 
 
 def question_sha256(question: str) -> str:
@@ -201,7 +237,7 @@ def tips_named(question: str) -> list[str]:
     for line in question.splitlines():
         line = line.strip()
         if line[:4].lower() == "tip:":
-            value = line[4:].strip().strip("`")
+            value = line[4:].strip().strip("`").lower()
             if is_tip(value):
                 tips.append(value)
     return tips
@@ -295,18 +331,25 @@ def answered(paths: JournalPaths, task_id: str, question: str) -> bool:
 
 def verbatim_section(brief: str) -> str | None:
     """The brief's "Operator's original message (verbatim)" section, its
-    heading included, to the next heading of the same or a higher level;
-    the last such section when there are several. None without one."""
+    heading included, to the next heading of the same or a higher level.
+    Headings inside a fenced block do not count; with several, the one at
+    the highest level wins, the last of those. None without one."""
     lines = brief.splitlines()
-    start, level = None, 0
+    heads, fenced = [], False
     for n, line in enumerate(lines):
-        low = line.lower()
-        if _heading(line) and "verbatim" in low and "operator" in low:
-            start, level = n, _heading(line)
-    if start is None:
+        if line.lstrip().startswith(("```", "~~~")):
+            fenced = not fenced
+        elif not fenced and _heading(line):
+            heads.append((n, _heading(line)))
+    found = [(n, depth) for n, depth in heads
+             if "verbatim" in lines[n].lower()
+             and "operator" in lines[n].lower()]
+    if not found:
         return None
-    end = next((n for n in range(start + 1, len(lines))
-                if 0 < _heading(lines[n]) <= level), len(lines))
+    top = min(depth for _, depth in found)
+    start = [n for n, depth in found if depth == top][-1]
+    end = next((n for n, depth in heads if n > start and depth <= top),
+               len(lines))
     return "\n".join(lines[start:end]).strip()
 
 

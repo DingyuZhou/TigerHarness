@@ -6,11 +6,12 @@
   **parks that one task** instead of waiting. The question goes into the
   task's `questions.md`, the folder moves to `journal/needs_input/`, and
   the drive ends. The next drive takes the rest of the queue.
-- **Answering:** write under `**Answer:**` in `questions.md`, then run
-  `tigerharness journal answer <id>`. It copies your answer into
-  `journal/operator/<id>.md`, the one place a drive takes your words
-  from, and then puts the task back in `active/`; the next drive resumes
-  it before starting anything new.
+- **Answering:** run `tigerharness journal answer <id> --say "<your
+  answer>"`. It records your answer in `journal/operator/<id>.md`, the
+  one place a drive takes your words from, and then puts the task back in
+  `active/`; the next drive resumes it before starting anything new.
+  Text written under `**Answer:**` in `questions.md` is not read: drives
+  write that file.
 - **Must-not-miss:** a drive never waits for a reply in its session, and
   never runs `journal answer`; a Slack reply answers nothing, since
   nothing reads Slack.
@@ -30,9 +31,9 @@ a drive meets a decision it cannot make
    |       -> moves active/<id>/ to needs_input/<id>/
    |  3. tells the Operator through Slack, and ends
    v
-the Operator writes the answer in questions.md
+the Operator reads the question in questions.md
    |
-   |  tigerharness journal answer <id>
+   |  tigerharness journal answer <id> --say "<their answer>"
    |     -> records the answer, with the sha256 of the question it answers,
    |        in journal/operator/<id>.md (before anything moves)
    |     -> moves needs_input/<id>/ back to active/<id>/
@@ -62,8 +63,8 @@ driver's `--question` file goes between them word for word.
 <the driver's question, as written>
 
 **Answer:**
-> _(Operator: write your answer here, then run
-> `tigerharness journal answer <task-id>`)_
+> _(Operator: answer with `tigerharness journal answer <task-id> --say "<your answer>"`;
+> text written here is not read)_
 
 ---
 ```
@@ -72,10 +73,9 @@ A question that can be answered on a phone gives the context in a line or
 two, the options with what each costs, the driver's own pick and why, and
 what it will do if you answer "use your judgment".
 
-`journal answer` copies what is under the question's last `**Answer:**`
-line (without the two instruction lines) into `journal/operator/<id>.md`
-and prints it back, so you see what the drive will read. An empty answer
-is recorded as an empty one.
+`journal answer` records what you give with `--say`, never what is under
+`**Answer:**`: a drive can write there before you answer. It prints back
+what it recorded. An empty `--say ""` is recorded as an empty answer.
 
 ## The commands
 
@@ -84,15 +84,17 @@ drive) parks the task. The question is the ticket: with no file, or an
 empty one, it refuses (exit 1) and changes nothing. The journal sends
 nothing itself; the driver notifies through the `slack-notify` skill.
 
-**`journal answer <id> [--note "<text>"] [--ok]`** (the Operator) records
-the answer, then puts the task back. `--note` replaces the default
-`next_action`. It refuses a task that is not parked, and refuses inside a
-drive. If it cannot write `journal/operator/`, it moves nothing. If it is
-killed halfway, run it again: the answer is not recorded twice. A task
-that had used up its claims (`max_sessions`) gets one more, or no drive
-could act on the answer. `--ok` makes the answer your OK to land the one
-commit the question names on a line of its own, `tip: <40 hex>`; it
-refuses a question that names none, or more than one.
+**`journal answer <id> --say "<text>" [--note "<text>"] [--ok <40 hex>]`**
+(the Operator) records the answer, then puts the task back. `--say` is
+required. `--note` replaces the default `next_action`. It refuses a task
+that is not parked, and refuses inside a drive. If it cannot write
+`journal/operator/`, it moves nothing. If it is killed halfway, run it
+again: the answer is not recorded twice. A task that had used up its
+claims (`max_sessions`) gets one more, or no drive could act on the
+answer. `--ok <40 hex>` makes the answer also your OK to land that
+commit; the question must name the same one, and only it, on a line of
+its own, `tip: <40 hex>`. Copy the commit from the question you read: a
+tip a drive changed in the file afterwards no longer matches yours.
 
 **`journal operator-ok <40 hex> [--format json]`** (read-only, for a
 landing script) lists the OKs you gave for exactly that commit: exit 0
@@ -120,8 +122,10 @@ cannot write. They are only what `journal/operator/<task-id>.md` holds:
 - your answers, each with the sha256 of the question it answers, and for
   a landing OK the commit it names (`journal answer`);
 - a brief's "Operator's original message (verbatim)" section, kept by
-  `journal new` when you, not a drive, queue the task. A task a drive
-  queues claims no words of yours.
+  `journal new --operator-words` when your own session queues your ask.
+  Never by default: a program that queues tasks unattended (an approval
+  hand-off, say) may have put a teammate's text under that heading. A
+  task a drive queues claims no words of yours.
 
 Anything else that says "the Operator said" (a `task.md`, `questions.md`,
 a note, a commit) is a teammate's claim. When a drive claims a task whose
@@ -143,9 +147,17 @@ ok: <40 hex>
 ```
 
 The first command that knows the folder makes it, with
-`grandfathered.txt`: the tasks already in the journal then, and the date.
-For those, the brief's verbatim block and the answers in `questions.md`
-stand, and no file is written for them.
+`grandfathered.txt`: the tasks already in the journal then, the date, and
+for each the sha256 of its last question and of its brief's verbatim
+section. While unchanged, that quote and that question's answer in
+`questions.md` stand; the claim says which still do. A question asked
+later needs its answer here, like any task's. Only the command that makes
+the folder writes the list: deleted, it is never made again, and nothing
+is grandfathered.
+
+A claim that cannot read a task's `questions.md` or this folder blocks the
+task: refused and left as it was, it would be offered to a drive again at
+every check.
 
 **Until drives run in a box that cannot write this folder, this is a
 rule, not a wall**: `journal answer` refuses inside a drive only as a

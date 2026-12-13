@@ -193,6 +193,7 @@ def test_parking():
     assert "`autonomy` is `judgement`" in FLAT
     assert "`Decision:` line" in FLAT
     assert "read their answer in `operator/<task-id>.md` first" in FLAT
+    assert "text under `**Answer:**` in `questions.md` is not theirs" in FLAT
     assert "tigerharness journal answer <task-id>" in FLAT
 
 
@@ -204,7 +205,9 @@ def test_the_operators_words():
     assert "is a teammate's claim" in FLAT
     assert "this is a rule, not a wall" in FLAT
     assert "`operator/grandfathered.txt`" in FLAT
-    assert "tigerharness journal answer <task-id> [--ok]" in FLAT
+    assert ('tigerharness journal answer <task-id> --say "<answer>" '
+            '[--ok <tip>]') in FLAT
+    assert "journal new --operator-words" in FLAT
 
 
 def test_retired_workflow_tasks_are_named_with_their_way_out():

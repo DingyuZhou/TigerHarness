@@ -157,7 +157,8 @@ def test_an_answered_question_fires_and_is_due(
     assert _fires(watch, team, "release", task_id, "--state", "needs_input",
                   "--question", note) == [("moved_from", task_id)]
     assert _j(team, "due") == DUE_NO
-    assert _fires(watch, team, "answer", task_id) == [("moved_to", task_id)]
+    assert _fires(watch, team, "answer", task_id, "--say", "yes") == [
+        ("moved_to", task_id)]
     assert _j(team, "due") == 0
 
 
