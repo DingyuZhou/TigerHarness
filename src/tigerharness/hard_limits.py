@@ -967,7 +967,9 @@ def _push_setting_violation(settings: list[_Setting]) -> str | None:
             if yes_no and value is not None and value.lower() in _GIT_FALSE:
                 continue
             if pattern.fullmatch(key.lower()):
-                return f"the setting '{written}' {does}"
+                # (an address may hold a password: name its key only)
+                shown = written if yes_no else written.partition("=")[0]
+                return f"the setting '{shown}' {does}"
     return None
 
 
@@ -1224,9 +1226,19 @@ def _where_violation(dest: str | None, repo: Path, state: dict) -> str | None:
                 f"with `git -C <path> push`{maybe}")
     if dest is not None and dest not in remotes(repo):
         return (f"push only to a remote this repository already has, by "
-                f"name (`git remote -v` lists them): '{dest}' is not one of "
-                f"them, and adding one needs the Operator{maybe}")
+                f"name (`git remote -v` lists them): '{_shown(dest)}' is not "
+                f"one of them, and adding one needs the Operator{maybe}")
     return None
+
+
+def _shown(address: str) -> str:
+    """*address* fit for a message and the log: a URL's user and password
+    (``https://user:token@host/...``) left out."""
+    scheme, sep, rest = address.partition("://")
+    host, slash, path = rest.partition("/")
+    if not sep or "@" not in host:
+        return address
+    return f"{scheme}://...@{host.rpartition('@')[2]}{slash}{path}"
 
 
 def _team_repository(repo: Path, state: dict) -> bool:
@@ -1608,15 +1620,19 @@ def _command(words: list[str], subs: list[str], here: _Folders,
         if reason:
             return reason, here, here
     lead, command = _command_words(words)
-    setter = "coproc" in lead or bool(command) and (
-        os.path.basename(command[0]) in _SETTERS)
+    # The words that may name a variable this command sets, and an
+    # assignment's value naming one for a later setter (`x=HOME; read $x`).
+    named = [w for w in lead if _ASSIGNMENT.match(w)]
+    setter = os.path.basename(command[0]) if command else ""
+    if setter == "printf":  # only `-v NAME` (or `-vNAME`) names one
+        named += [w[2:] or after for w, after in zip(command, command[1:])
+                  if w.startswith("-v")]
+    elif "coproc" in lead or setter in _SETTERS:
+        named += words
     for word in words:
         state["exported"] |= _route_names_set(word)
-        # (an assignment's value naming one may name it to a later
-        # setter: `x=HOME; read $x`)
-        if setter or word in lead and _ASSIGNMENT.match(word):
-            state["exported"] |= {n for n in (word, word.partition("=")[2])
-                                  if _route_name(n)}
+    state["exported"] |= {n for w in named for n in (w, w.partition("=")[2])
+                          if _route_name(n)}
     found = _reading(words, [], here, before, state)
     plain, keyed = _unkeyed(words)
     if found[0] or not keyed:

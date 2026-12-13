@@ -1596,7 +1596,7 @@ def test_route_setting_message(on_branch) -> None:
     on_branch("work/x")
     assert hl.git_violation("git -c remote.origin.url=u push origin x",
                             Path("/r")) == (
-        "the setting 'remote.origin.url=u' changes where the push goes: push "
+        "the setting 'remote.origin.url' changes where the push goes: push "
         "to a remote this repository already has, as its settings say")
     assert "--git-dir" in hl.git_violation("git --git-dir=g push origin x",
                                            Path("/r"))
@@ -2549,6 +2549,10 @@ def test_unbacktick_and_heredoc_delimiters() -> None:
     ("for ((HOME=0; HOME<1; HOME++)); do git push origin work/x; done", True),
     ('echo "x$((PATH+1))"; git push origin work/x', True),
     ("x=HOME; read $x <<< /tmp/e; git push origin work/x", True),
+    # ... printf names one only through -v (review, Codex)
+    ("printf '%s\\n' HOME; git push origin work/x", False),
+    ("printf -v x %s HOME; git push origin work/x", False),
+    ("printf -vHOME %s /tmp/e; git push origin work/x", True),
     # L5-3: what follows a NUL in $'...' is not part of the word
     ("$'gi\\0x't push origin main", True),
 ])
@@ -2563,3 +2567,38 @@ def test_heredoc_body_substitutions_go_to_the_delimiter_word() -> None:
     assert hl._Lexer("cat <<'EOF'\na `b`\nEOF").run()[2] == ("w", "EOF", [])
     assert hl._body_substitutions('x "$(a "b")" `c \\`d\\``') == [
         'a "b"', "c `d`"]
+
+
+SECRET = "SYNTHETIC" + "_SECRET"
+
+
+@pytest.mark.parametrize("command, shown", [
+    (f"git -c http.proxy=https://u:{SECRET}@proxy.invalid:8443 push origin work/x",
+     "'http.proxy'"),
+    (f"git push https://u:{SECRET}@x.invalid/r.git work/x",
+     "'https://...@x.invalid/r.git'"),
+    (f"git push --repo=https://{SECRET}@x.invalid/r.git",
+     "'https://...@x.invalid/r.git'"),
+])
+def test_refusals_leave_out_passwords(command: str, shown: str, on_branch,
+                                      caplog: pytest.LogCaptureFixture) -> None:
+    """Review (Codex), low: a URL's password or a setting's address went
+    into the refusal and the log."""
+    on_branch("work/x")
+    with caplog.at_level(logging.INFO, logger="tigerharness.hard_limits"):
+        out = hl.decide({"tool_name": "Bash", "cwd": "/r",
+                         "tool_input": {"command": command}},
+                        team_root=Path("/r"), home=Path("/h"))
+    reason = out["hookSpecificOutput"]["permissionDecisionReason"]
+    assert shown in reason
+    assert SECRET not in reason and SECRET not in caplog.text
+    assert reason in caplog.text  # (the log line is the one checked)
+
+
+@pytest.mark.parametrize("address, shown", [
+    ("https://u:p@h/x", "https://...@h/x"), ("ssh://git@h:22/x", "ssh://...@h:22/x"),
+    ("https://a@b@h", "https://...@h"), ("https://h/x", "https://h/x"),
+    ("https://h/p@x", "https://h/p@x"), ("git@h:x", "git@h:x"), ("/tmp/x@y", "/tmp/x@y"),
+])
+def test_shown(address: str, shown: str) -> None:
+    assert hl._shown(address) == shown
