@@ -429,7 +429,7 @@ phone, and just say what you want:
 | Start it now | "Work the journal." | (the drive timer does this by itself) |
 | See the list | "What's on the board?" | `tigerharness journal list` |
 | See what is waiting for you | "Is anything waiting for me?" | `tigerharness journal sweep` |
-| Answer a question | "Answer the question on that task: use the blue one." | `tigerharness journal answer <task-id> --say "use the blue one"` |
+| Answer a question | "Answer the question on that task: use the blue one." | `tigerharness journal answer <task-id> --say 'use the blue one'` |
 | Send a stuck task back to work | "Try that task again." | `tigerharness journal release <task-id>` |
 | Pause a task | "Stop that task." | `tigerharness journal stop <task-id>` |
 | Let it go on | "Let it go on." | `tigerharness journal resume <task-id>` |

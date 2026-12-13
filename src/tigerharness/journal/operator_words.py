@@ -20,9 +20,10 @@ wall: nothing here can tell a drive from the Operator.
 
 Tasks that were in the journal before this folder was made are listed in
 ``grandfathered.txt``, written once, when the folder is made, with the
-sha256 of their last question and of their brief's verbatim section then:
-that question's old answer, and that quote, stand while they are
-unchanged. A later question needs its answer here, like any task's.
+sha256 of their last question block (the question and the answer written
+under it) and of their brief's verbatim section then: that answer, and
+that quote, stand while unchanged. A task parked then waits for its answer
+here, and a later question needs its answer here, like any task's.
 
 Format, read by string tests only (never a regex engine on text a session
 wrote). Each entry is a header line, key lines, a blank line and the text,
@@ -40,6 +41,10 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
+import shutil
+import stat
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -110,16 +115,40 @@ def shown(paths: JournalPaths, task_id: str) -> str:
 @dataclass(frozen=True)
 class Grandfathered:
     """What a task queued before the folder held then: the sha256 of its
-    last question and of its brief's verbatim section (:data:`NONE`,
-    :data:`UNREADABLE`)."""
+    last question block, answer included (:func:`last_block`), and of its
+    brief's verbatim section (:data:`NONE`, :data:`UNREADABLE`)."""
 
     question: str
     brief: str
 
 
+#: Bigger than any file a session writes by hand: read as unreadable.
+MAX_READ = 4 * 1024 * 1024
+
+
+def read_text(path: Path) -> str:
+    """A file a session wrote, as text: bad bytes read as replacement
+    characters. Anything but a regular file (a FIFO, a link to
+    ``/dev/zero``, a folder), or one over :data:`MAX_READ` bytes, raises
+    ``OSError``, so that a reader never hangs on it or fills memory.
+
+    The type is checked on the open file, not on the name, so a swap
+    between a check and the open cannot slip a FIFO in; ``O_NONBLOCK``
+    lets the open of a FIFO return at once instead of waiting for a
+    writer."""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(fd, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"{path} is not a regular file")
+        data = handle.read(MAX_READ + 1)
+    if len(data) > MAX_READ:
+        raise OSError(f"{path} is over {MAX_READ} bytes")
+    return data.decode("utf-8", errors="replace")
+
+
 def _sha_of(path: Path, part) -> str:
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        text = read_text(path)
     except FileNotFoundError:
         return NONE
     except OSError:
@@ -134,7 +163,12 @@ def ensure(paths: JournalPaths) -> None:
     could be kept here. Only the command that makes the folder writes the
     list: a list deleted later is never made again (nothing is
     grandfathered then), so it holds still once the folder is read-only
-    to drives. Raises ``OSError`` when the folder cannot be made."""
+    to drives. Raises ``OSError`` when the folder cannot be made.
+
+    The folder is made whole in a side folder and renamed into place, so
+    it never exists without its list: a command killed between the two, or
+    a claim that looked in between, would find no list and grandfather
+    nothing (every task answered the old way parked again)."""
     root = folder(paths)
     if root.is_dir():
         return
@@ -142,23 +176,34 @@ def ensure(paths: JournalPaths) -> None:
     # queues its task after this list was read, so it is never listed.
     ids = sorted(set(paths.list_active_ids())
                  | set(paths.list_needs_input_ids()))
-    try:
-        root.mkdir(parents=True)
-    except FileExistsError:  # another command made it meanwhile
-        return
     rows = []
     for task_id in ids:
         where = paths.task_dir(task_id)
-        if not where.is_dir():
+        asked = NONE  # parked: its answer comes through journal answer
+        if where.is_dir():
+            asked = _sha_of(where / "questions.md", last_block)
+        else:
             where = paths.needs_input_dir(task_id)
-        rows.append(f"{task_id} {_sha_of(where / 'questions.md', last_question)}"
-                    f" {_sha_of(where / 'task.md', verbatim_section)}\n")
+        rows.append(f"{task_id} {asked} "
+                    f"{_sha_of(where / 'task.md', verbatim_section)}\n")
     text = (f"# Tasks queued before {_utcnow_iso()}, when this folder was "
-            f"made, with the sha256 of\n# their last question and of their "
-            f"brief's verbatim section then (- none, ? unreadable).\n# "
-            f"That question's answer in questions.md, and that quote, stand "
+            f"made, with the sha256 of\n# their last question block, "
+            f"answer included, and of their brief's verbatim section then\n"
+            f"# (- none, ? unreadable). That answer, and that quote, stand "
             f"while unchanged.\n" + "".join(rows))
-    create_once(root / GRANDFATHERED, text)
+    paths.root.mkdir(parents=True, exist_ok=True)
+    side = Path(tempfile.mkdtemp(prefix=f".{FOLDER}-new-", dir=paths.root))
+    try:
+        create_once(side / GRANDFATHERED, text)
+        os.chmod(side, 0o755)  # mkdtemp's 0700, as mkdir would have made it
+        # Atomic. Another command's folder, made meanwhile, already holds
+        # its list, so the rename fails rather than replacing it.
+        os.rename(side, root)
+    except OSError:
+        shutil.rmtree(side, ignore_errors=True)
+        if root.is_dir():
+            return  # another command made it meanwhile, with its list
+        raise
     log.info("operator words: made %s, %d task(s) grandfathered",
              root / GRANDFATHERED, len(ids))
 
@@ -168,7 +213,7 @@ def grandfathered(paths: JournalPaths) -> dict[str, Grandfathered]:
     list; any other read error raises. A row it cannot read whole matches
     nothing."""
     try:
-        text = (folder(paths) / GRANDFATHERED).read_text(encoding="utf-8")
+        text = read_text(folder(paths) / GRANDFATHERED)
     except FileNotFoundError:
         return {}
     rows = {}
@@ -219,6 +264,19 @@ def last_question(text: str) -> str | None:
         if line.startswith(_ANSWER_MARK):
             mark = n
     return "\n".join(block[:mark])
+
+
+def last_block(text: str) -> str | None:
+    """The last question block whole, from its header to the end of the
+    file: the question and what was written under it. For grandfathered
+    tasks, whose answer lives there."""
+    question = last_question(text)
+    if question is None:
+        return None
+    lines = text.splitlines()
+    start = max(n for n, line in enumerate(lines)
+                if _is_question_header(line))
+    return "\n".join(lines[start:])
 
 
 def question_sha256(question: str) -> str:
@@ -278,7 +336,7 @@ def read(paths: JournalPaths, task_id: str) -> list[Entry]:
     """A task's entries; none when it has no words file. Any other read
     error raises ``OSError``."""
     try:
-        text = words_file(paths, task_id).read_text(encoding="utf-8")
+        text = read_text(words_file(paths, task_id))
     except FileNotFoundError:
         return []
     return parse(task_id, text)
@@ -331,24 +389,27 @@ def answered(paths: JournalPaths, task_id: str, question: str) -> bool:
 
 def verbatim_section(brief: str) -> str | None:
     """The brief's "Operator's original message (verbatim)" section, its
-    heading included, to the next heading of the same or a higher level.
-    Headings inside a fenced block do not count; with several, the one at
-    the highest level wins, the last of those. None without one."""
+    heading included, to the next level-1 or level-2 heading.
+
+    Only a level-2 heading counts, the level the journal-new skill writes:
+    one at level 1, deeper, or inside a fenced block (closed only by the
+    marker that opened it) is pasted text. None without one, or with
+    several: which is theirs cannot be told."""
     lines = brief.splitlines()
-    heads, fenced = [], False
+    heads, fence = [], ""
     for n, line in enumerate(lines):
-        if line.lstrip().startswith(("```", "~~~")):
-            fenced = not fenced
-        elif not fenced and _heading(line):
+        mark = line.lstrip()[:3]
+        if mark in ("```", "~~~") and (not fence or mark == fence):
+            fence = "" if fence else mark
+        elif not fence and _heading(line):
             heads.append((n, _heading(line)))
-    found = [(n, depth) for n, depth in heads
-             if "verbatim" in lines[n].lower()
-             and "operator" in lines[n].lower()]
-    if not found:
+    starts = [n for n, depth in heads if depth == 2
+              and "verbatim" in lines[n].lower()
+              and "operator" in lines[n].lower()]
+    if len(starts) != 1:
         return None
-    top = min(depth for _, depth in found)
-    start = [n for n, depth in found if depth == top][-1]
-    end = next((n for n, depth in heads if n > start and depth <= top),
+    start = starts[0]
+    end = next((n for n, depth in heads if n > start and depth <= 2),
                len(lines))
     return "\n".join(lines[start:end]).strip()
 

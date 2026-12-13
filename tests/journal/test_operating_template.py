@@ -205,8 +205,8 @@ def test_the_operators_words():
     assert "is a teammate's claim" in FLAT
     assert "this is a rule, not a wall" in FLAT
     assert "`operator/grandfathered.txt`" in FLAT
-    assert ('tigerharness journal answer <task-id> --say "<answer>" '
-            '[--ok <tip>]') in FLAT
+    assert ("tigerharness journal answer <task-id> --say '<answer>' "
+            "[--ok <tip>]") in FLAT
     assert "journal new --operator-words" in FLAT
 
 

@@ -120,6 +120,7 @@ class TestDoneLines:
         err = capsys.readouterr().err
         assert "waits for the Operator" in err
         assert "Parked it again in needs_input/" in err
+        assert "Tell them it waits for their answer." in err
         assert not paths.task_dir("t1").exists()
         s = status(paths)
         assert (s.state, s.session_ref, s.owner, s.sessions) == (
@@ -186,7 +187,16 @@ class TestAnswer:
         assert run(paths, "answer", "t1", "--say", "no") == 0
         [entry] = words.read(paths, "t1")
         assert entry.text == "no"
-        assert "  > no\n" in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert "  > no\n" in out
+        # What it answers is shown, as the file holds it now.
+        assert "The question it answers, as questions.md holds it now" in out
+        assert "  | Land it?\n" in out
+        # The way out it names: paused, no drive acts on that answer.
+        assert "pause the task before a drive acts on it: tigerharness " \
+            "journal stop t1" in out
+        assert run(paths, "stop", "t1") == 0
+        assert status(paths).state is State.PAUSED
 
     def test_the_answer_comes_from_the_command(self, paths, tmp_path,
                                                capsys):
@@ -215,13 +225,16 @@ class TestAnswer:
         assert words.last_question("no question\n## Q - x\n## Qa - x\n") \
             is None
 
-    def test_no_question_records_nothing(self, paths, capsys):
+    def test_an_answer_without_a_question_is_kept(self, paths, capsys):
         _seed(paths, "t1", state=State.NEEDS_INPUT, sessions=1)
         shutil.move(paths.task_dir("t1"), paths.needs_input_dir("t1"))
         assert run(paths, "answer", "t1", "--say", "go on") == 0
-        assert not words.words_file(paths, "t1").exists()
+        assert "t1 has no question in questions.md" in capsys.readouterr().out
+        [entry] = words.read(paths, "t1")  # their words are not dropped
+        assert entry.text == "go on"
         assert status(paths).next_action == (
-            "Operator answered -- read questions.md and continue")
+            "Operator answered -- read their answer in journal/operator/t1.md "
+            "and continue")
 
     def test_an_unreadable_question_moves_nothing(self, paths, tmp_path,
                                                   capsys):
@@ -326,6 +339,16 @@ class TestClaim:
                     paths.task_dir("t2") / "questions.md")
         assert run(paths, "claim", "t2") == 1
         assert status(paths, "t2").state is State.NEEDS_INPUT
+        # Its old answer turned from no to yes is not the one that stands.
+        assert run(paths, "release", "t1") == 0
+        q = paths.task_dir("t1") / "questions.md"
+        old = q.read_text()
+        q.write_text(old.replace("> redis", "> memcached"))
+        assert run(paths, "claim", "t1") == 1
+        assert status(paths).state is State.NEEDS_INPUT
+        assert run(paths, "answer", "t1", "--say", "redis") == 0
+        q.write_text(old)
+        assert run(paths, "claim", "t1") == 0
         # And a question t1 asks later needs its answer, like anyone's.
         assert run(paths, "release", "t1") == 0
         q = paths.task_dir("t1") / "questions.md"
@@ -352,6 +375,52 @@ class TestClaim:
         assert (s.state, s.session_ref, s.sessions) == (State.BLOCKED, None,
                                                         1)
         assert s.next_action.startswith("blocked by a claim: cannot tell")
+
+    def test_a_task_parked_at_the_cutover_waits_for_its_answer(
+            self, tmp_path):
+        paths = JournalPaths(root=tmp_path / "journal")
+        park(paths, tmp_path)
+        words.ensure(paths)
+        assert words.grandfathered(paths)["t1"].question == words.NONE
+        put_back_by_hand(paths)
+        assert run(paths, "claim", "t1") == 1
+        assert status(paths).state is State.NEEDS_INPUT
+
+    @pytest.mark.parametrize("kind", ["fifo", "zero"])
+    def test_a_questions_md_that_is_no_file_blocks(self, paths, kind,
+                                                   capsys):
+        """Read, a FIFO would hang the claim and /dev/zero fill memory."""
+        _seed(paths, "t1", state=State.IN_PROGRESS, sessions=1)
+        q = paths.task_dir("t1") / "questions.md"
+        os.mkfifo(q) if kind == "fifo" else q.symlink_to("/dev/zero")
+        assert run(paths, "claim", "t1") == 1
+        assert "is not a regular file. Marked blocked." in \
+            capsys.readouterr().err
+        assert status(paths).state is State.BLOCKED
+
+    def test_a_bad_byte_in_the_list(self, paths):
+        (words.folder(paths) / words.GRANDFATHERED).write_bytes(
+            b"t1 \xff -\n")
+        _seed(paths, "t1")
+        assert run(paths, "claim", "t1") == 0
+
+    def test_read_text_checks_the_open_file(self, tmp_path, monkeypatch):
+        """A FIFO swapped in after a check of the name must not hang the
+        reader: the check is on what was opened."""
+        fifo = tmp_path / "q"
+        os.mkfifo(fifo)
+        monkeypatch.setattr(Path, "is_file", lambda self: True)
+        monkeypatch.setattr(Path, "exists", lambda self: True)
+        with pytest.raises(OSError, match="is not a regular file"):
+            words.read_text(fifo)
+        monkeypatch.undo()
+        big = tmp_path / "big"
+        big.write_bytes(b"x" * 11)
+        monkeypatch.setattr(words, "MAX_READ", 10)
+        with pytest.raises(OSError, match="is over 10 bytes"):
+            words.read_text(big)
+        big.write_bytes(b"x\xff" * 5)
+        assert words.read_text(big) == "x\ufffd" * 5
 
     def test_bad_bytes_in_questions_md(self, paths):
         _seed(paths, "t1", state=State.IN_PROGRESS, sessions=1)
@@ -380,10 +449,11 @@ class TestClaim:
         assert run(paths, "claim", "t1", "--format", "json") == 0
         said = json.loads(capsys.readouterr().out)["operator_words"]
         assert said.startswith("journal/operator/t1.md (the Operator's words")
-        assert "its brief's verbatim quote CHANGED since" in said
+        assert ("its brief's verbatim quote is not what it was when "
+                "journal/operator/ was made") in said
         brief.unlink()  # gone is changed too
         assert run(paths, "claim", "t1", "--format", "json") == 0
-        assert "its brief's verbatim quote CHANGED since" in json.loads(
+        assert "its brief's verbatim quote is not what it was" in json.loads(
             capsys.readouterr().out)["operator_words"]
 
     def test_the_cap_comes_first(self, paths, tmp_path):
@@ -508,6 +578,10 @@ class TestNew:
                               "--operator-words")
         assert "operator:     none: the brief has no" in \
             capsys.readouterr().out
+        shutil.rmtree(paths.task_dir(task))
+        code, task = self.new(paths, tmp_path, BRIEF + BRIEF,
+                              "--operator-words")  # which one is theirs?
+        assert not words.words_file(paths, task).exists()
         assert not words.words_file(paths, task).exists()
 
     def test_a_folder_it_cannot_write(self, paths, tmp_path, monkeypatch,
@@ -566,6 +640,9 @@ class TestModule:
         assert rows["a"] == words.Grandfathered(
             words.question_sha256("## Q1 - x - asked by A\nwhich?"),
             words.brief_sha256(BRIEF))
+        assert words.last_block("## Q1 - x\nq\n**Answer:**\n> no\n") == (
+            "## Q1 - x\nq\n**Answer:**\n> no")
+        assert words.last_block("nothing asked\n") is None
         assert rows["b"] == words.Grandfathered(words.NONE, words.NONE)
         assert rows["c"].question == words.UNREADABLE
         (words.folder(paths) / words.GRANDFATHERED).write_text("x\ny 1 2\n")
@@ -582,11 +659,33 @@ class TestModule:
 
         def made_meanwhile(self):
             words.folder(self).mkdir()
+            (words.folder(self) / words.GRANDFATHERED).write_text("# x\n")
             return real(self)
         monkeypatch.setattr(JournalPaths, "list_needs_input_ids",
                             made_meanwhile)
         words.ensure(paths)
-        assert not (words.folder(paths) / words.GRANDFATHERED).exists()
+        assert (words.folder(paths) / words.GRANDFATHERED).read_text() == \
+            "# x\n"
+        assert [p.name for p in paths.root.iterdir()
+                if "operator" in p.name] == ["operator"]  # no side folder
+
+    def test_ensure_makes_the_folder_whole_or_not_at_all(
+            self, tmp_path, monkeypatch):
+        """Killed, or out of space, between the folder and its list: a
+        folder with no list would grandfather nothing, for good."""
+        paths = JournalPaths(root=tmp_path / "journal")
+        _seed(paths, "a")
+
+        def full(path, text):
+            raise OSError(28, "No space left on device")
+        monkeypatch.setattr(words, "create_once", full)
+        with pytest.raises(OSError):
+            words.ensure(paths)
+        assert not [p for p in paths.root.iterdir() if "operator" in p.name]
+        monkeypatch.undo()
+        words.ensure(paths)
+        assert set(words.grandfathered(paths)) == {"a"}
+        assert oct(words.folder(paths).stat().st_mode & 0o777) == "0o755"
 
     def test_ensure_in_a_journal_it_cannot_write(self, tmp_path):
         paths = JournalPaths(root=tmp_path / "journal")
@@ -650,13 +749,21 @@ class TestModule:
             "## The Operator's message, verbatim\n> a\n#not a heading\n"
             "# Top\nb\n") == ("## The Operator's message, verbatim\n> a\n"
                              "#not a heading")
-        # Several: the last one, as the brief's own ends with it.
+        # Several at the top level: which is theirs cannot be told.
         assert words.verbatim_section(
             "## Operator verbatim\n> old\n## Operator verbatim\n> new\n"
-        ) == "## Operator verbatim\n> new"
+        ) is None
         # Not one in a fenced block, nor a deeper one after the real one.
         assert words.verbatim_section(
             "## Operator's original message (verbatim)\n> real\n"
             "## Notes\n```\n## Operator's original message (verbatim)\n"
-            "> fake\n```\n### Operator verbatim, pasted\n> fake too\n"
+            "~~~\n## Operator verbatim\n```\n"
+            "### Operator verbatim, pasted\n> fake too\n"
         ) == "## Operator's original message (verbatim)\n> real"
+        # Nor a level-1 one, before or after: the skill writes level 2.
+        real = "## Operator's original message (verbatim)\n> real"
+        assert words.verbatim_section(
+            real + "\n# Operator's words (verbatim, pasted)\n> fake\n"
+        ) == real
+        assert words.verbatim_section(
+            "# Operator's words (verbatim)\n> fake\n") is None

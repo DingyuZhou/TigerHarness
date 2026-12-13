@@ -77,6 +77,8 @@ log = logging.getLogger("tigerharness.init")
 # are ``<date> (<commit>): <subject>`` of the ship that produced the hash.
 _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
     "drive-journal": {
+        # 2026-12-12 (4187a53, unreleased A5 draft)
+        "06c5144520a784c1b20b5ffd589582c7dc97a4b7b7f31d64be368cae8a1c5bb1",
         # 2026-12-12 (40180ca): before the Operator's words lived in journal/operator/ (A5)
         "2e06c23b99130637e760273d523db3d16f233a0261a4ebcf6b091e2f6dd6b736",
         # 2026-12-10 (fe98366): before the log channel (`notify --log`); every outcome was a DM

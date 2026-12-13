@@ -160,7 +160,7 @@ asking for the `drive-journal` skill.
   one finished step under persona `<P>` (default: the task's persona)
   and adds one line to `progress.md`. It changes no state. Use it to
   record work another persona did, such as a review.
-- `tigerharness journal answer <task-id> --say "<answer>" [--ok <tip>]`
+- `tigerharness journal answer <task-id> --say '<answer>' [--ok <tip>]`
   (the Operator's, never a drive's) records their answer in
   `operator/<task-id>.md` and moves the task back to `active/`, idle.
   `--ok`: also their OK to land that commit, which the question names on
