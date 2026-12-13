@@ -21,6 +21,7 @@ words of theirs are recorded for it.
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import sys
 import tempfile
@@ -30,8 +31,11 @@ from tigerharness.journal.paths import JournalPaths
 log = logging.getLogger("tigerharness.journal.final_check")
 
 #: The slug of every final-check task: the board watch knows one by its
-#: id and asks for no final check of a final check.
-SLUG = "final-check"
+#: id and asks for no final check of a final check. Long and odd, so that
+#: a task a person titled "Final check" is still checked.
+SLUG = "final-check-of-finished-tasks"
+#: The states a task may be in to be checked: it has finished.
+FINISHED = ("done", "blocked", "needs_input")
 #: The longest id taken: ``journal new``'s ids are 8 + 6 + 40 + 8 + 3.
 ID_MAX = 80
 _ID_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789-")
@@ -51,7 +55,7 @@ For each task:
 
 1. Read its `task.md` (the ask, with the Operator's own words),
    `progress.md`, any report in `artifacts/`, and its branch. Its folder is
-   in `journal/active/` or `journal/done/`.
+   in `journal/active/`, `journal/done/` or `journal/needs_input/`.
 2. Does the result fit the ask and the wider plan? Is anything else needed:
    a follow-up, a docs or notes change, a merge order, a step after merging?
 3. Queue follow-ups with the `journal-new` skill rather than doing big work
@@ -83,9 +87,8 @@ def is_final_check(task_id: str) -> bool:
     """Is *task_id* one this command queued (its slug is :data:`SLUG`)?"""
     if not is_task_id(task_id):
         return False
-    parts = task_id.split("-")
-    middle = parts[1:-1]
-    if len(middle) == 3 and len(middle[0]) == 6 and middle[0].isdigit():
+    middle = task_id.split("-")[1:-1]
+    if len(middle[0]) == 6 and middle[0].isdigit():  # the time, HHMMSS
         middle = middle[1:]
     return middle == SLUG.split("-")
 
@@ -94,9 +97,19 @@ def brief(task_ids: list[str]) -> str:
     return BRIEF.format(ids="\n".join(f"- `{t}`" for t in task_ids))
 
 
-def _known(paths: JournalPaths, task_id: str) -> bool:
-    return any((tray / task_id / "status.json").is_file()
-               for tray in (paths.active, paths.done, paths.needs_input))
+def _state(paths: JournalPaths, task_id: str) -> str | None:
+    """The state *task_id*'s ``status.json`` records, or None when this
+    journal has no such task or its status cannot be read."""
+    for tray in (paths.active, paths.done, paths.needs_input):
+        status = tray / task_id / "status.json"
+        if status.is_file():
+            try:
+                data = json.loads(status.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return None
+            state = data.get("state") if isinstance(data, dict) else None
+            return state if isinstance(state, str) else None
+    return None
 
 
 def cmd_final_check(args: argparse.Namespace) -> int:
@@ -105,7 +118,8 @@ def cmd_final_check(args: argparse.Namespace) -> int:
     with nothing queued, for an id of another shape or one that is no task
     of this journal."""
     from tigerharness.journal import cli
-    from tigerharness.journal.scaffold import resolve_default_persona
+    from tigerharness.journal.scaffold import (resolve_default_persona,
+                                               validate_personas)
 
     ids = list(dict.fromkeys(args.task_ids))
     paths = cli._paths_from_args(args)
@@ -115,17 +129,35 @@ def cmd_final_check(args: argparse.Namespace) -> int:
         print(f"error: not a task id: {', '.join(map(repr, odd))}. Nothing "
               f"was queued.", file=sys.stderr)
         return 2
-    gone = [t for t in ids if not _known(paths, t)]
+    states = {t: _state(paths, t) for t in ids}
+    gone = [t for t in ids if states[t] is None]
     if gone:
         log.info("final-check: refused, no such tasks in %s: %s",
                  paths.root, gone)
         print(f"error: no task {', '.join(gone)} in {paths.root}. Nothing "
               f"was queued.", file=sys.stderr)
         return 2
+    running = [t for t in ids if states[t] not in FINISHED]
+    if running:
+        log.info("final-check: refused, not finished: %s", running)
+        print(f"error: not finished yet: {', '.join(running)} (a final "
+              f"check is for a task that is done, blocked or waits for the "
+              f"Operator). Nothing was queued.", file=sys.stderr)
+        return 2
     persona = args.persona
     team = paths.root.parent
-    if not persona and (team / "configs" / "personas.yaml").is_file():
+    if not persona:
         persona = resolve_default_persona(team) or ""
+        if not persona:
+            print(f"error: no --persona, and no default_persona in "
+                  f"{team / 'configs' / 'personas.yaml'}. Nothing was "
+                  f"queued.", file=sys.stderr)
+            return 2
+        if validate_personas(team, {persona}):
+            print(f"error: default_persona {persona!r} has no agent file "
+                  f"in {team / '.claude' / 'agents'}, so no drive could "
+                  f"work the check. Nothing was queued.", file=sys.stderr)
+            return 2
     with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".md",
                                      prefix="final-check-") as fh:
         fh.write(brief(ids))

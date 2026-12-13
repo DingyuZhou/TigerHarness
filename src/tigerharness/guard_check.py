@@ -235,14 +235,46 @@ ROUTE_ENV = frozenset({"ANTHROPIC_BASE_URL", "HTTPS_PROXY", "https_proxy",
 #: ``--settings``): the account's other sessions, on this computer and on
 #: others (``ListAgents`` lists them, the Operator's own among them, and
 #: ``SendMessage`` writes to them), agents in Anthropic's cloud that run
-#: with the account's connectors (``RemoteTrigger``), and the claude.ai
-#: connectors themselves. A drive misled by a page could act as the
-#: Operator through any of them. Measured on 2.1.346 (drive-box A1), in
-#: ``claude -p`` under bypassPermissions: without the deny the drive and
-#: a helper it starts each listed the open sessions; with it neither is
-#: offered any of these, ``ToolSearch`` finds none, and the connectors'
-#: tools are gone even without ``--strict-mcp-config``.
-DRIVE_DENY = ("SendMessage", "ListAgents", "RemoteTrigger", "mcp__claude_ai_*")
+#: with the account's connectors (``RemoteTrigger``), the claude.ai
+#: connectors themselves and the account's design projects
+#: (``DesignSync``), a notice on the Operator's screen and phone
+#: (``PushNotification``), scheduled jobs, which can be kept in the team
+#: folder (``.claude/scheduled_tasks.json``) and outlive the drive
+#: (``CronCreate``, ``CronDelete``), and workflows, whose agents' options
+#: the check on agent calls (:data:`LOCAL_ISOLATION`) does not see. A
+#: drive misled by a page could act as the Operator through any of them.
+#: Measured on 2.1.346 (drive-box A1), in ``claude -p`` under
+#: bypassPermissions: without the deny the drive and a helper it starts
+#: each listed the open sessions; with it neither is offered any of these,
+#: ``ToolSearch`` finds none, and the connectors' tools are gone even
+#: without ``--strict-mcp-config``. The other tools a guarded drive was
+#: offered then (22 in all, attack 1) stay on this computer.
+DRIVE_DENY = ("SendMessage", "ListAgents", "RemoteTrigger", "mcp__claude_ai_*",
+              "DesignSync", "PushNotification", "CronCreate", "CronDelete",
+              "Workflow")
+#: Where a drive's agent may run (the agent tool's ``isolation``): here,
+#: or in a worktree here. ``"remote"`` starts it in Anthropic's cloud,
+#: outside every hook of this computer; no setting turns that off, so a
+#: check on every agent call refuses any value not on this list (an
+#: allow-list: a value a later Claude Code adds is refused too). The agent
+#: tool is ``Agent`` to the model and ``Task`` in its tool list.
+LOCAL_ISOLATION = ("worktree",)
+AGENT_TOOLS = ("Agent", "Task")
+#: The check, run with this interpreter and ``-I``: the allowed values are
+#: its arguments. Input it cannot read blocks the call (exit 2), as the
+#: guard's own hook does.
+_ISOLATION_CHECK = (
+    "import json, sys\n"
+    "try:\n"
+    "    where = json.load(sys.stdin)['tool_input'].get('isolation')\n"
+    "except Exception:\n"
+    "    print('refused: the call could not be read (drive-box A1)',\n"
+    "          file=sys.stderr)\n"
+    "    sys.exit(2)\n"
+    "if where is not None and where not in sys.argv[1:]:\n"
+    "    print(f'refused: a drive starts no agent with isolation {where!r}; '\n"
+    "          'it runs here or in a worktree (drive-box A1)', file=sys.stderr)\n"
+    "    sys.exit(2)\n")
 
 
 def _reinstall(team_dir: Path) -> str:
@@ -336,11 +368,12 @@ def drive_settings() -> str:
     It also keeps the drive away from the account beyond this session:
     :data:`DRIVE_DENY` denied, the claude.ai connectors not loaded
     (``disableClaudeAiConnectors``, measured on 2.1.346: their tools were
-    gone), and every message from another session refused
+    gone), every message from another session refused
     (``crossSessionInbound``; that it refuses one is not measured: a test
-    needs a ``SendMessage``, which could reach a live session). These are
-    seatbelts, not a wall: a drive's shell can still start a ``claude`` of
-    its own, without them."""
+    needs a ``SendMessage``, which could reach a live session), and a check
+    on every agent call that refuses one to run anywhere but here
+    (:data:`LOCAL_ISOLATION`). These are seatbelts, not a wall: a drive's
+    shell can still start a ``claude`` of its own, without them."""
     from . import hard_limits
 
     command = " ".join(shlex.quote(part) for part in (
@@ -351,9 +384,20 @@ def drive_settings() -> str:
         "disableClaudeAiConnectors": True,
         "crossSessionInbound": "refuse",
         "env": {name: "" for name in sorted(EMPTIED_ENV | ROUTE_ENV)},
-        "hooks": {"PreToolUse": [{
-            "matcher": "|".join(GUARDED_TOOLS),
-            "hooks": [{"type": "command", "command": command}]}]}})
+        "hooks": {"PreToolUse": [
+            {"matcher": "|".join(GUARDED_TOOLS),
+             "hooks": [{"type": "command", "command": command}]},
+            {"matcher": "|".join(AGENT_TOOLS),
+             "hooks": [{"type": "command",
+                        "command": isolation_check(LOCAL_ISOLATION)}]}]}})
+
+
+def isolation_check(allowed: tuple[str, ...]) -> str:
+    """The hook command that refuses an agent call whose ``isolation`` is
+    not in *allowed* (:data:`LOCAL_ISOLATION`), quoted for the shell
+    Claude Code runs it in."""
+    return " ".join(shlex.quote(part) for part in (
+        sys.executable, "-I", "-c", _ISOLATION_CHECK, *allowed))
 
 
 def guarded_argv(argv: list[str]) -> list[str]:

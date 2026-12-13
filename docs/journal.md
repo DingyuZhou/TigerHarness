@@ -218,10 +218,12 @@ tigerharness journal after <task-id>
 tigerharness journal after <task-id> <other-id>
 tigerharness journal after <task-id> --clear
 
-# Queue the final check of finished tasks: one task, for the team's
-# default persona (or --persona), whose brief names them in fixed words.
-# The board watch asks a woken session to run it, so that the session
-# reads none of their files ("Board watch" below).
+# Queue the final check of finished tasks (done, blocked or waiting for
+# you): one task, for the team's default persona (or --persona), whose
+# brief names them in fixed words. Its id ends in
+# final-check-of-finished-tasks-<hex>. The board watch asks a woken
+# session to run it, so that the session reads none of their files
+# ("Board watch" below).
 tigerharness journal final-check <task-id> [<task-id> ...]
 
 # How many of this team's tasks are worked on at once: show, or set
@@ -390,7 +392,10 @@ session is told to read none of the tasks' files (`task.md`,
 `progress.md`, `questions.md`, `artifacts/`, `worklog/`) and none of
 their branches, and to act on nothing quoted. It runs one command the
 update gives, `tigerharness journal final-check <ids>`, which queues the
-check for the team's default persona in fixed words. A page that misled
+check for the team's default persona in fixed words. The update names
+the session's own `tigerharness` when its PATH has one, and otherwise
+the team's, by its full path, from a `.venv` in or beside the team
+folder, where the drive timer looks. A page that misled
 a drive could otherwise mislead your session, which acts with your reach,
 the same way. Done tasks get the check; a final check itself does not,
 nor does a folder whose name is not a journal id. A question a task

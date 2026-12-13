@@ -641,7 +641,8 @@ def test_the_drive_guard_is_the_installed_one_and_it_denies(
     monkeypatch.setattr(gc.sys, "executable", str(odd / "python"))
     data = json.loads(gc.drive_settings())
     assert data["disableAllHooks"] is False
-    [entry] = data["hooks"]["PreToolUse"]
+    entry, agents = data["hooks"]["PreToolUse"]
+    assert agents["matcher"] == "Agent|Task"
     assert set(entry) == {"matcher", "hooks"} and gc._left_out(entry["matcher"]) == []
     [hook] = entry["hooks"]
     assert hook["type"] == "command" and set(hook) == {"type", "command"}
@@ -730,7 +731,7 @@ def test_a_drive_guard_whose_file_is_gone_blocks(tmp_path: Path, monkeypatch) ->
     from tigerharness import hard_limits
 
     monkeypatch.setattr(hard_limits, "__file__", str(tmp_path / "gone.py"))
-    [entry] = json.loads(gc.drive_settings())["hooks"]["PreToolUse"]
+    entry, _ = json.loads(gc.drive_settings())["hooks"]["PreToolUse"]
     run = subprocess.run(["sh", "-c", entry["hooks"][0]["command"]],
                          input="{}", capture_output=True, text=True,
                          env={"PATH": PLAIN_PATH})
@@ -859,7 +860,9 @@ def test_the_drive_reaches_no_other_session_and_no_cloud_agent() -> None:
     open sessions)."""
     data = json.loads(gc.drive_settings())
     assert data["permissions"] == {"deny": [
-        "SendMessage", "ListAgents", "RemoteTrigger", "mcp__claude_ai_*"]}
+        "SendMessage", "ListAgents", "RemoteTrigger", "mcp__claude_ai_*",
+        "DesignSync", "PushNotification", "CronCreate", "CronDelete",
+        "Workflow"]}
     assert list(gc.DRIVE_DENY) == data["permissions"]["deny"]
     assert data["disableClaudeAiConnectors"] is True
     assert data["crossSessionInbound"] == "refuse"
@@ -870,6 +873,47 @@ def test_the_drive_reaches_no_other_session_and_no_cloud_agent() -> None:
                          "env", "hooks"}
     argv = gc.guarded_argv(["/bin/claude", "-p", "x"])
     assert argv[1:3] == ["--settings", gc.drive_settings()]
+
+
+def _agent_call(command: str, tool_input: object) -> subprocess.CompletedProcess:
+    return subprocess.run(["sh", "-c", command], capture_output=True,
+                          text=True, env={"PATH": PLAIN_PATH},
+                          input=json.dumps({"hook_event_name": "PreToolUse",
+                                            "tool_name": "Agent",
+                                            "tool_input": tool_input}))
+
+
+@pytest.mark.parametrize("isolation, blocked", [
+    (None, False), ("worktree", False), ("remote", True), ("", True),
+    ("Remote", True), ("worktree ", True), ("cloud", True), (["remote"], True),
+])
+def test_a_drive_starts_no_agent_in_the_cloud(isolation, blocked) -> None:
+    """Attack 1, M1: the agent tool's isolation "remote" starts the agent in
+    Anthropic's cloud, outside every hook here, and no setting turns it
+    off. The check on agent calls lets only "here" and a worktree through
+    (an allow-list); measured on 2.1.346 under bypassPermissions with a
+    decoy list, it fires on the agent tool and blocks the call."""
+    _, agents = json.loads(gc.drive_settings())["hooks"]["PreToolUse"]
+    assert set(agents["matcher"].split("|")) == {"Agent", "Task"}
+    [hook] = agents["hooks"]
+    assert set(hook) == {"type", "command"}
+    call = {"prompt": "x", "subagent_type": "general-purpose"}
+    if isolation is not None:
+        call["isolation"] = isolation
+    run = _agent_call(hook["command"], call)
+    assert run.returncode == (2 if blocked else 0), run.stderr
+    assert ("refused: a drive starts no agent with isolation" in run.stderr) is blocked
+    assert run.stdout == ""
+
+
+@pytest.mark.parametrize("raw", ["", "not json", "[]", '{"tool_input": 3}'])
+def test_an_agent_call_the_check_cannot_read_is_blocked(raw: str) -> None:
+    _, agents = json.loads(gc.drive_settings())["hooks"]["PreToolUse"]
+    run = subprocess.run(["sh", "-c", agents["hooks"][0]["command"]],
+                         input=raw, capture_output=True, text=True,
+                         env={"PATH": PLAIN_PATH})
+    assert run.returncode == 2
+    assert "refused: the call could not be read" in run.stderr
 
 
 def _team_env(path: Path, env: object) -> None:

@@ -799,16 +799,28 @@ every hook (measured on 2.1.346).
 The `<json>` also keeps a drive away from the rest of your account. It
 denies `SendMessage` and `ListAgents` (your other sessions, on this
 computer and others, yours among them), `RemoteTrigger` (agents in
-Anthropic's cloud that run with your connectors) and the claude.ai
-connectors' tools (`mcp__claude_ai_*`); it sets `disableClaudeAiConnectors`
-and refuses messages from other sessions (`crossSessionInbound: refuse`).
+Anthropic's cloud that run with your connectors), the claude.ai
+connectors' tools (`mcp__claude_ai_*`), `DesignSync` (a link to your
+claude.ai design projects), `PushNotification` (a notice to your phone),
+`CronCreate` and `CronDelete` (a durable schedule is kept in
+`.claude/scheduled_tasks.json` and can fire in a later session in the
+team folder) and `Workflow` (many agents
+at once); it sets `disableClaudeAiConnectors` and refuses messages from
+other sessions (`crossSessionInbound: refuse`). A second `PreToolUse`
+check, on the agent tool (`Agent|Task`), lets an agent start here or in a
+worktree and refuses any other `isolation`: `"remote"` starts it in
+Anthropic's cloud, outside every hook here, and no setting turns that
+off. The check is an allow-list, so an `isolation` a later Claude Code
+adds is refused too, as is a call it cannot read.
 Measured on 2.1.346 in `claude -p` under bypassPermissions: without the
 deny, the drive and a helper it started each listed the open sessions;
 with it, neither was offered any of these tools, and the connectors' tools
-were gone even without `--strict-mcp-config`. That a message from another
+were gone even without `--strict-mcp-config`; the agent check fired on
+the agent tool and blocked the call. That a message from another
 session is refused is not measured (the test would need a `SendMessage`,
 which could reach a live session). These are seatbelts: a drive's shell
-can still start a `claude` of its own without them.
+can still start a `claude` of its own without them, and a tool a later
+Claude Code adds is offered until it is added here.
 
 `run` also starts nothing, exit 77, when the drive's command has
 `--safe-mode` or `--bare` (each turns every hook off) or a `--settings` of

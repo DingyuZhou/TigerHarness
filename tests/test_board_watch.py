@@ -627,18 +627,22 @@ def test_a_title_holding_an_instruction_stays_quoted(team: Path, title: str) -> 
 def test_no_final_check_of_a_final_check(team: Path) -> None:
     """A final check finishing is reported, but asks for no check of
     itself: that would never end."""
-    check = "20261213-010000-final-check-0a1b2c3d"
-    legacy = "20261213-final-check-0a1b2c3d"
+    check = "20261213-010000-final-check-of-finished-tasks-0a1b2c3d"
+    legacy = "20261213-final-check-of-finished-tasks-0a1b2c3d"
     items = [bw.Finished(t, "done", 1, "Final check of 1 finished task(s)",
                          "Anzai", "active", "") for t in (check, legacy)]
     text = bw.board_update(items, team, team / BOARD_WATCH_HOOK)
     assert "final-check " not in text.replace(f'"{check}"', "")
     assert ("2. No final check to queue: the done task(s) were final checks "
             "themselves, or have no journal id.") in text
-    items.append(bw.Finished(DONE_ID, "done", 1, "T", "", "active", ""))
+    # Attack 1, L2: a task a person titled "Final check" is still checked.
+    human = "20261213-002122-final-check-0a1b2c3e"
+    items += [bw.Finished(DONE_ID, "done", 1, "T", "", "active", ""),
+              bw.Finished(human, "done", 1, "Final check", "", "active", "")]
     text = bw.board_update(items, team, team / BOARD_WATCH_HOOK)
     assert text.count("final-check ") == 1
-    assert text.split("final-check ")[1].split("\n")[0] == DONE_ID
+    assert (text.split("final-check ")[1].split("\n")[0]
+            == f"{DONE_ID} {human}")
 
 
 def test_blocked_and_parked_tasks_ask_for_no_final_check(team: Path) -> None:
@@ -653,7 +657,8 @@ def test_blocked_and_parked_tasks_ask_for_no_final_check(team: Path) -> None:
 @pytest.mark.parametrize("odd", ["plain", "with space", "work$HOME",
                                  "x$(id -u)y", "a`id -u`b", "it's"])
 def test_the_final_check_command_is_one_shell_word_per_part(
-        tmp_path: Path, odd: str) -> None:
+        tmp_path: Path, odd: str, monkeypatch) -> None:
+    monkeypatch.setattr(bw, "found", lambda name: "/bin/" + name)
     team = tmp_path / odd / "Shohoku"
     ids = [DONE_ID, "20261213-final-0a1b2c3d"]
     command = bw.final_check_command(team, ids)
@@ -665,20 +670,53 @@ def test_the_final_check_command_is_one_shell_word_per_part(
 def test_the_update_says_when_tigerharness_is_not_on_path(team: Path,
                                                           monkeypatch) -> None:
     """The Operator's VS Code sessions have no tigerharness on their PATH
-    (measured 2026-12-12): the update says to use the team's own."""
+    (measured 2026-12-12), and this team has no venv the watch can find:
+    the update says to use the team's own."""
     monkeypatch.setattr(bw, "found", lambda name: None)
     items = [bw.Finished(DONE_ID, "done", 1, "T", "", "active", "")]
     text = bw.board_update(items, team, team / BOARD_WATCH_HOOK)
-    assert ("\n   (tigerharness is not on this session's PATH: run the one "
-            "this team's drives run, by its full path.)\n") in text
+    assert ("\n   (tigerharness is neither on this session's PATH nor in a "
+            ".venv in or beside the team folder: run the one this team's "
+            "drives run, by its full path.)\n") in text
+    assert "\n   tigerharness journal --journal-dir " in text
+
+
+@pytest.mark.parametrize("where", ["team", "beside"])
+def test_off_path_the_command_names_the_teams_own_tigerharness(
+        tmp_path: Path, monkeypatch, where: str) -> None:
+    """Attack 1, L3: off PATH, the command names the team's tigerharness
+    by its full path, found where the drive timer looks for it."""
+    monkeypatch.setattr(bw, "found", lambda name: None)
+    team = tmp_path / "my teams" / "Shohoku"
+    (team / "journal").mkdir(parents=True)
+    venv = (team if where == "team" else team.parent) / ".venv" / "bin"
+    venv.mkdir(parents=True)
+    exe = venv / "tigerharness"
+    exe.write_text("#!/bin/sh\n")
+    items = [bw.Finished(DONE_ID, "done", 1, "T", "", "active", "")]
+    exe.chmod(0o644)  # not a program: passed over
+    assert "neither on this session's PATH" in bw.board_update(
+        items, team, team / BOARD_WATCH_HOOK)
+    exe.chmod(0o755)
+    text = bw.board_update(items, team, team / BOARD_WATCH_HOOK)
+    assert "neither on this session's PATH" not in text
+    command = bw.final_check_command(team, [DONE_ID])
+    assert shlex.split(command)[0] == str(exe)
+    assert "\n   " + command + "\n" in text
+    # On PATH, the session's own is named, by name.
+    monkeypatch.setattr(bw, "found", lambda name: "/bin/" + name)
+    assert shlex.split(bw.final_check_command(team, [DONE_ID]))[0] == (
+        "tigerharness")
 
 
 @pytest.mark.parametrize("name, is_id, is_check", [
     (DONE_ID, True, False), ("20261213-ship-b6478c3f", True, False),
-    ("20261213-002121-final-check-b6478c3f", True, True),
-    ("20261213-final-check-b6478c3f", True, True),
+    ("20261213-002121-final-check-of-finished-tasks-b6478c3f", True, True),
+    ("20261213-final-check-of-finished-tasks-b6478c3f", True, True),
+    ("20261213-002121-final-check-b6478c3f", True, False),
+    ("20261213-final-check-b6478c3f", True, False),
     ("20261213-002121-run-the-final-check-b6478c3f", True, False),
-    ("20261213-002121-final-check-again-b6478c3f", True, False),
+    ("20261213-002121-final-check-of-finished-tasks-2-b6478c3f", True, False),
     ("20261213-002121-b6478c3f", True, False),
     ("t-quiet", False, False), ("", False, False),
     ("2026121-002121-x-b6478c3f", False, False),

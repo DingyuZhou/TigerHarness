@@ -624,7 +624,7 @@ STATE_WORDS = {"done": "done", "blocked": "blocked",
 #: The slug of a task ``journal final-check`` queued
 #: (``tigerharness.journal.final_check.SLUG``): the watch asks for no
 #: final check of a final check.
-FINAL_CHECK_SLUG = ("final", "check")
+FINAL_CHECK_SLUG = ("final", "check", "of", "finished", "tasks")
 _ID_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789-")
 _HEX = frozenset("0123456789abcdef")
 ID_MAX = 80
@@ -646,10 +646,10 @@ def is_task_id(text: str) -> bool:
 def is_final_check(task_id: str) -> bool:
     if not is_task_id(task_id):
         return False
-    middle = task_id.split("-")[1:-1]
-    if len(middle) == 3 and len(middle[0]) == 6 and middle[0].isdigit():
+    middle = tuple(task_id.split("-")[1:-1])
+    if len(middle[0]) == 6 and middle[0].isdigit():  # the time, HHMMSS
         middle = middle[1:]
-    return tuple(middle) == FINAL_CHECK_SLUG
+    return middle == FINAL_CHECK_SLUG
 
 
 def quoted(text: str, limit: int) -> str:
@@ -691,11 +691,28 @@ TIGERHARNESS = "tigerharness"
 found: Callable[[str], str | None] = shutil.which
 
 
+def tigerharness_program(team: Path) -> str | None:
+    """The ``tigerharness`` the update names: by name when this session's
+    PATH has one; else the team's own, by its full path, found where the
+    drive timer looks (``remote_control.team_bin_dir``: the team's
+    ``.venv``, then one shared by the teams beside it); else None. The
+    Operator's VS Code sessions have no team venv on their PATH (measured
+    2026-12-12)."""
+    if found(TIGERHARNESS):
+        return TIGERHARNESS
+    for venv in (team / ".venv", team.parent / ".venv"):
+        exe = venv / "bin" / TIGERHARNESS
+        if exe.is_file() and os.access(exe, os.X_OK):
+            return str(exe)
+    return None
+
+
 def final_check_command(team: Path, task_ids: list[str]) -> str:
     """The command that queues the final check of *task_ids*, quoted for a
     POSIX shell. Every id has passed :func:`is_task_id`."""
+    program = shlex.quote(tigerharness_program(team) or TIGERHARNESS)
     journal = shlex.quote(str(team / "journal"))
-    return (f"{TIGERHARNESS} journal --journal-dir {journal} final-check "
+    return (f"{program} journal --journal-dir {journal} final-check "
             + " ".join(task_ids))
 
 
@@ -730,9 +747,10 @@ def board_update(items: list[Finished], team: Path, script: Path, *,
             "Queue the final check of the done task(s), a task of its own "
             "that a drive works (run it in the foreground; it reads "
             "nothing):\n   " + final_check_command(team, to_check)
-            + ("" if found(TIGERHARNESS) else
-               f"\n   ({TIGERHARNESS} is not on this session's PATH: run the "
-               f"one this team's drives run, by its full path.)"))
+            + ("" if tigerharness_program(team) else
+               f"\n   ({TIGERHARNESS} is neither on this session's PATH nor "
+               f"in a .venv in or beside the team folder: run the one this "
+               f"team's drives run, by its full path.)"))
     elif any(f.state == "done" for f in items):
         steps.append("No final check to queue: the done task(s) were final "
                      "checks themselves, or have no journal id.")
