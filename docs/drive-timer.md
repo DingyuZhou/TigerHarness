@@ -824,7 +824,10 @@ definition's front matter names an isolation other than a worktree or
 holds a backslash (a YAML escape can spell the key), or while a file
 there is not a regular file, is too big, or cannot be read; the refusal
 names the folder, never the file's name or text, which a drive may have
-written. A plugin's agents are not read.
+written. It reads words, not YAML, so an innocent line stops drives too:
+a description that says "in isolation", or a `\n` written out in one.
+Reword the line, and mind that every team's drives read
+`~/.claude/agents`. A plugin's agents are not read.
 Measured on 2.1.346 in `claude -p` under bypassPermissions: without the
 deny, the drive and a helper it started each listed the open sessions;
 with it, neither was offered any of these tools, and the connectors' tools

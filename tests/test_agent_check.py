@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import threading
 from pathlib import Path
 
 import pytest
@@ -110,11 +111,24 @@ def test_a_file_that_is_not_regular_is_refused_without_waiting(
         tmp_path: Path) -> None:
     """Codex: a FIFO hung the check until the hook timed out (which lets
     the call through), and /dev/zero ran it out of memory (exit 1, which
-    lets it through too)."""
+    lets it through too). Read in a thread, so that a check that waits
+    fails this test instead of hanging the suite (Sakuragi, attack 3)."""
     folder = _agents(tmp_path)
-    os.mkfifo(folder / "fifo.md")
-    assert ac.planted([folder], ALLOWED) == (folder, ac.NOT_A_FILE)
-    (folder / "fifo.md").unlink()
+    fifo = folder / "fifo.md"
+    os.mkfifo(fifo)
+    found: list = []
+    reader = threading.Thread(
+        target=lambda: found.append(ac.planted([folder], ALLOWED)),
+        daemon=True)
+    reader.start()
+    reader.join(10)
+    waited = reader.is_alive()
+    if waited:  # let it go before failing
+        os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+        reader.join(10)
+    assert not waited, "the check waited for a writer on a FIFO"
+    assert found == [(folder, ac.NOT_A_FILE)]
+    fifo.unlink()
     (folder / "zero.md").symlink_to("/dev/zero")
     assert ac.planted([folder], ALLOWED) == (folder, ac.NOT_A_FILE)
 
