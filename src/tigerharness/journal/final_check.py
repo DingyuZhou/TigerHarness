@@ -162,13 +162,16 @@ def cmd_final_check(args: argparse.Namespace) -> int:
                                      prefix="final-check-") as fh:
         fh.write(brief(ids))
         fh.flush()
-        new = argparse.Namespace(
-            journal_dir=str(paths.root), kind="task", prd=fh.name,
-            persona=persona, title=TITLE.format(n=len(ids)), slug=SLUG,
-            max_sessions=5, autonomy="judgement", after=None)
+        # Through the parser, so a flag `journal new` gains gets its
+        # default here too: this command sets no option of its own there.
+        # Each value joined to its flag: one starting with "-" stays a value.
+        new = cli.build_parser().parse_args([
+            f"--journal-dir={paths.root}", "new", f"--prd={fh.name}",
+            f"--persona={persona}", f"--title={TITLE.format(n=len(ids))}",
+            f"--slug={SLUG}", "--max-sessions=5", "--autonomy=judgement"])
         log.info("final-check: queueing the check of %s for %s",
-                 ", ".join(ids), persona or "the default persona")
-        return cli.cmd_new(new)
+                 ", ".join(ids), persona)
+        return new.func(new)
 
 
 def add_parser(sub: argparse._SubParsersAction) -> None:

@@ -69,6 +69,17 @@ def test_another_persona_can_be_named(team: Path) -> None:
     assert status.persona == "Akagi"
 
 
+def test_a_persona_like_a_flag_is_refused_as_a_name(team: Path,
+                                                    capsys) -> None:
+    """The check goes through `journal new`'s own parser (so a flag it
+    gains gets its default here too); a value starting with "-" stays a
+    value there, and the roster refuses it."""
+    assert main(["--journal-dir", str(team / "journal"), "final-check",
+                 "--persona=--operator-words", DONE]) == 2
+    assert "--operator-words" in capsys.readouterr().err
+    assert _queued(team) == []
+
+
 @pytest.mark.parametrize("bad, says", [
     ("t-quiet", "not a task id: 't-quiet'"),
     ("20261213-002121-x;id-b6478c3f", "not a task id"),
