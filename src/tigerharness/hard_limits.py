@@ -72,7 +72,8 @@ Decisions:
   2.1.346 for a Bash call in ``claude -p`` with bypassPermissions).
 
 A Bash command line is read the way the shell reads it: quotes,
-comments, line continuations, heredoc bodies (data, never commands),
+comments, line continuations, heredoc bodies (data, except the
+substitutions bash runs in one whose delimiter has no quoting),
 redirects, ``&&``/``||``/``;``/pipes and ``( )`` subshells, wrappers such
 as ``env`` (with GNU env's options, and ``-S`` strings split by env's
 own rules), ``timeout`` and ``xargs``, and ``bash -c '...'`` strings. Shell commands that write files are not
@@ -200,14 +201,16 @@ class _Lexer:
     a word (quotes removed, ``$'...'`` and ``$"..."`` too) or ``"op"`` for
     an operator -- or None when a quote is left open. *subs* are the
     command substitutions (``$(...)`` and backticks) inside a
-    double-quoted part of the word: the shell
+    double-quoted part of the word, in a backtick glued to an
+    assignment (``V=`date```), or, on a heredoc's delimiter word, in
+    the body of one whose delimiter has no quoting: the shell
     runs them, so they are checked as commands of their own. An unquoted
     ``$(`` needs no such care: its ``(`` is an operator, so its contents
     are read as commands in line.
 
     Dropped on the way, because the shell never runs them: line
     continuations (backslash-newline outside single quotes), comments
-    (``#`` at the start of a word, outside quotes), heredoc bodies, and
+    (``#`` at the start of a word, outside quotes), heredoc bodies' text, and
     an fd number glued to a redirect (the ``2`` of ``2>&1``).
     """
 
@@ -244,7 +247,7 @@ class _Lexer:
                 self._ansi_quoted(c, nxt)
             elif c == "\\" and nxt == "\n":
                 self.i += 2  # a line continuation: both characters go
-            elif kind == "dq":
+            elif kind in ("dq", "hd"):
                 self._double_quoted(c, nxt)
             elif kind == "bt":
                 self._backticked(c, nxt)
@@ -276,9 +279,10 @@ class _Lexer:
 
     def _close_substitution(self, start: int, kind: str = "cmd") -> None:
         """A ``cmd``/``bt`` frame (*kind*) just closed. When it sat
-        directly in a top-level double quote, its text is a command to
-        check (a backtick's unescaped: :func:`_unbacktick`)."""
-        if len(self.stack) == 1:
+        directly in a top-level double quote or heredoc body, or in a
+        word at the top level, its text is a command to check (a
+        backtick's unescaped: :func:`_unbacktick`)."""
+        if len(self.stack) <= 1:
             text = "".join(self.word[start:])
             self.subs.append(_unbacktick(text) if kind == "bt" else text)
 
@@ -313,11 +317,13 @@ class _Lexer:
         self._add(text)
 
     def _double_quoted(self, c: str, nxt: str) -> None:
+        """Inside ``"..."``, or a heredoc body (``hd``, which bash reads
+        the same way, except that a ``"`` there is plain text)."""
         top = len(self.stack) == 1
         if c == "\\" and nxt:
             self._add(nxt if top and nxt in '$`"\\' else c + nxt)
             self.last, self.i = "\\", self.i + 2
-        elif c == '"':
+        elif c == '"' and self.stack[-1][0] == "dq":
             self.stack.pop()
             self._step(c, c if self.stack else "")
         elif c == "$" and nxt == "(":
@@ -385,6 +391,11 @@ class _Lexer:
             self._heredoc(top)  # (`<<<` in a cmd frame steps one `<` at a time)
         elif c == "(" and nxt == "(" and (self.last in _META or self.last == "$"):
             self._open_paren("")
+        elif (c == "`" and top and self.tick is None and self.in_word
+              and _ASSIGNMENT.match("".join(self.word))):
+            # In `V=`date`` the output is the value, not a word of its own.
+            self._step(c)
+            self.stack.append(["bt", 0, len(self.word)])
         elif not top:
             frame = self.stack[-1]
             frame[1] += (c == "(") - (c == ")")
@@ -429,7 +440,7 @@ class _Lexer:
         j += strip
         while j < len(t) and t[j] in " \t":
             j += 1
-        start, delim = j, []
+        start, delim, quoted = j, [], False
         while j < len(t) and t[j] not in _META:
             ch = t[j]
             if ch == "$" and t[j + 1:j + 2] == '"':
@@ -438,38 +449,68 @@ class _Lexer:
                 quote = "$'" if ch == "$" else ch
                 text, j = _quoted_delimiter(t, j + len(quote), quote)
                 delim.append(text)
+                quoted = True
             elif ch == "\\":
                 delim.append(t[j + 1:j + 2])
                 j += 2
+                quoted = True
             else:
                 delim.append(ch)
                 j += 1
         j = min(j, len(t))
+        subs: list[str] = []
         if top:
             self._end_word()
             self.tokens.append(("op", "<<", []))
             if j > start:
-                self.tokens.append(("w", "".join(delim), []))
+                self.tokens.append(("w", "".join(delim), subs))
         else:
             self._add(t[self.i:j])
         if j > start:
-            self.pending.append(("".join(delim), strip))
+            self.pending.append(("".join(delim), strip,
+                                 None if quoted else subs, top))
         self.last, self.i = t[j - 1], j
 
     def _bodies(self) -> None:
-        """Just past an unquoted newline: drop the queued heredoc bodies,
-        each through its delimiter line."""
+        """Just past an unquoted newline: read the queued heredoc bodies,
+        each through its delimiter line. Inside a substitution a body
+        stays in its text, which is read again as a command line. At the
+        top level it is dropped, but when its delimiter has no quoting
+        bash runs the substitutions in it (the body reads like
+        ``"..."``): they go to the delimiter word, so its command checks
+        them. A heredoc queued inside a substitution that closed before
+        this newline has no body here: bash runs those lines."""
         t = self.text
-        for delim, strip in self.pending:
+        top = not self.stack
+        for delim, strip, subs, queued_top in self.pending:
+            if top and not queued_top:
+                continue
+            begin = body_end = self.i
             while self.i < len(t):
                 end = t.find("\n", self.i)
                 end = len(t) if end < 0 else end
                 line = t[self.i:end]
-                self.i = end + 1
+                body_end, self.i = self.i, end + 1
                 if (line.lstrip("\t") if strip else line) == delim:
                     break
+            else:
+                body_end = len(t)  # no delimiter line: the body runs on
+            if not top:
+                self.word.append(t[begin:self.i])
+            elif subs is not None:
+                subs.extend(_body_substitutions(t[begin:body_end]))
         self.pending.clear()
         self.last = "\n"
+
+
+def _body_substitutions(body: str) -> list[str]:
+    """The command substitutions bash runs in the body of a heredoc whose
+    delimiter has no quoting: ``$(...)`` and backticks, read as in
+    ``"..."`` (a ``"`` there is plain text)."""
+    lexer = _Lexer(body)
+    lexer.stack.append(["hd", 0, 0])
+    lexer.run()
+    return lexer.subs
 
 
 #: One piece of a command line (:func:`_segments`): ``(kind, words,
@@ -561,6 +602,11 @@ _WRAPPERS: dict[str, set[str]] = {
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
 #: Builtins that set variables (and may export them).
 _DECLARE = {"export", "declare", "typeset", "local", "readonly"}
+#: Commands that set a variable named alone among their words (``read
+#: HOME``, ``for HOME in``, ``printf -v HOME``) or as a nameref's target
+#: (``declare -n R=HOME``).
+_SETTERS = {"read", "mapfile", "readarray", "printf", "getopts", "wait",
+            "for", "select", *_DECLARE}
 _PRIVILEGE = {"sudo", "doas", "run0", "pkexec"}
 _SHELLS = {"bash", "sh", "zsh", "dash"}
 
@@ -1561,8 +1607,16 @@ def _command(words: list[str], subs: list[str], here: _Folders,
         reason = _violation(sub, here, state)
         if reason:
             return reason, here, here
+    lead, command = _command_words(words)
+    setter = "coproc" in lead or bool(command) and (
+        os.path.basename(command[0]) in _SETTERS)
     for word in words:
         state["exported"] |= _route_names_set(word)
+        # (an assignment's value naming one may name it to a later
+        # setter: `x=HOME; read $x`)
+        if setter or word in lead and _ASSIGNMENT.match(word):
+            state["exported"] |= {n for n in (word, word.partition("=")[2])
+                                  if _route_name(n)}
     found = _reading(words, [], here, before, state)
     plain, keyed = _unkeyed(words)
     if found[0] or not keyed:
@@ -1590,11 +1644,11 @@ def _identifier(text: str, k: int) -> str:
 
 def _route_names_set(word: str) -> set[str]:
     """The variables of :data:`_ROUTE_VARIABLES` that *word* may set
-    other than as ``NAME=value``: named alone (``read HOME``, ``for HOME
-    in``, ``printf -v HOME``), as a nameref's target (``declare -n
-    R=HOME``), in ``${NAME=...}``/``${NAME:=...}``, or anywhere in
-    arithmetic (``((HOME=1))``)."""
-    found = {n for n in (word, word.partition("=")[2]) if _route_name(n)}
+    whatever command it is given to: in ``${NAME=...}``/``${NAME:=...}``,
+    or anywhere in arithmetic (``((HOME=1))``, ``$((...))``). A name
+    alone counts only after a command of :data:`_SETTERS`
+    (:func:`_command`)."""
+    found = set()
     k = word.find("{")
     while k >= 0:
         name = _identifier(word, k + 1)
@@ -1602,7 +1656,7 @@ def _route_names_set(word: str) -> set[str]:
         if _route_name(name) and (after[:1] == "=" or after == ":="):
             found.add(name)
         k = word.find("{", k + 1)
-    if "((" in word:
+    if word.startswith("((") or "$((" in word:
         k = 0
         while k < len(word):
             name = _identifier(word, k)

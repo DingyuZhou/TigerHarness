@@ -2468,10 +2468,14 @@ def test_a_push_refused_as_keyword_mode_reads_it_says_so(on_branch) -> None:
 
 
 @pytest.mark.parametrize("word, names", [
-    ("HOME", {"HOME"}), ("R=HOME", {"HOME"}), ("${GIT_DIR:=/x}", {"GIT_DIR"}),
+    ("${GIT_DIR:=/x}", {"GIT_DIR"}),
     ("${GIT_DIR=/x}", {"GIT_DIR"}), ("a{b{HOME:=1}", {"HOME"}),
     ("((HOME=1))", {"HOME"}), ("$((PATH+1))", {"PATH"}),
-    ("GIT_CONFIG_GLOBAL", {"GIT_CONFIG_GLOBAL"}),
+    ("x$((PATH+1))", {"PATH"}),
+    # a name alone sets nothing by itself (attack 5, L5-2): only after a
+    # command of _SETTERS, which _command judges
+    ("HOME", set()), ("R=HOME", set()), ("GIT_CONFIG_GLOBAL", set()),
+    ("count ((PATH)) parts", set()),
     ("${HOME}", set()), ("${HOME:-x}", set()), ("$HOME/x", set()),
     ("fix the PATH bug", set()), ("${", set()), ("(( x ))", set()),
     ("HOMEX", set()), ("${HOMEé=1}", set()),
@@ -2485,3 +2489,77 @@ def test_unbacktick_and_heredoc_delimiters() -> None:
     assert hl._quoted_delimiter("E\\\"OF\"x", 0, '"') == ('E"OF', 6)
     assert hl._quoted_delimiter("\\x45OF'", 0, "$'") == ("EOF", 7)
     assert hl._quoted_delimiter("a\\b'", 0, "'") == ("a\\b", 4)
+
+
+# ------------------------------------------------------------- attack 5
+# (2026-12-12) Sakuragi's round 5 on fff3328: bash runs the substitutions
+# in an unquoted heredoc body (H-1, older than this branch), and two
+# over-refusals. These fail on fff3328's code.
+
+
+@pytest.mark.parametrize("command, denied", [
+    # H-1: the body of a heredoc whose delimiter has no quoting reads like
+    # "...": its `...` and $(...) run (a commit message, notes from a skill)
+    ("git commit -F - <<EOF\ndocs: never run `git push origin main`\nEOF", True),
+    ('git commit -m "$(cat <<EOF\nnever run `git push origin main`\nEOF\n)"', True),
+    ("cat > notes.md <<EOF\nsee $(git push origin main)\nEOF", True),
+    ("cat <<-EOF\n\tsee `git push --force origin work/x`\n\tEOF", True),
+    ("cat <<EOF\n${x:-$(git push origin main)}\nEOF", True),
+    ('cat <<EOF\n"$(git push origin main)"\nEOF', True),  # a " is plain there
+    ("cat <<A <<B\na\nA\n`sudo ls`\nB", True),             # the second body
+    ("cat <<EOF\nno end `git push origin main`", True),    # body to the end
+    ("echo `cat <<EOF\n$(git push origin main)\nEOF\n`", True),
+    ("x=`cat <<EOF\n$(git push origin main)\nEOF\n`", True),
+    # ... a heredoc left open inside $( ): bash runs the lines after it
+    ('echo "$(cat <<EOF)"\ngit push origin main\nEOF', True),
+    # the controls: a delimiter with any quoting, escapes, plain data
+    ("cat <<'EOF'\n`git push origin main`\nEOF", False),
+    ('cat <<"EOF"\n$(git push origin main)\nEOF', False),
+    ("cat <<\\EOF\n`git push origin main`\nEOF", False),
+    ('cat <<E"O"F\n`git push origin main`\nEOF', False),
+    ("cat <<$'EOF'\n`git push origin main`\nEOF", False),
+    ("cat <<EOF\nnever \\`git push origin main\\` \\$(sudo ls)\nEOF", False),
+    ("cat <<EOF\nhome is $HOME, `date`, $(git status)\nEOF\n"
+     "git push origin work/x", False),
+    (COMMIT_MSG, False),
+    # L5-1: a backtick glued to an assignment is its value, not a name
+    ("V=`date +%s` git push origin work/x", False),
+    ("V=a`date`b git push origin work/x", False),
+    ("V=`date`; git push origin work/x", False),
+    ("V=`git push origin main` true", True),
+    ("V=`date` git push origin main", True),
+    ("V=`date`x git push origin main", True),
+    ("HOME=`echo /tmp/e` git push origin work/x", True),
+    ("V=`date", False),                                    # left open
+    ("V=`date\ngit push origin main", True),
+    ("echo `V=`; git push origin work/x", False),          # it ends a `...`
+    ("git`true` push origin main", True),                   # not an assignment
+    # L5-2: a route variable only mentioned is not set
+    ("echo HOME; git push origin work/x", False),
+    ("printenv PATH; git push origin work/x", False),
+    ("grep -rn GIT_CONFIG_GLOBAL src && git push origin work/x", False),
+    ('git commit -m "count ((PATH)) parts" && git push origin work/x', False),
+    ("echo x=HOME; git push origin work/x", False),
+    # ... one a command sets still counts
+    ("IFS= read -r HOME <<< /tmp/e; git push origin work/x", True),
+    ("while read HOME; do git push origin work/x; done < f", True),
+    ("mapfile -t PATH < f; git push origin work/x", True),
+    ("local -n R=GIT_DIR; git push origin work/x", True),
+    ("coproc HOME { cat; }; git push origin work/x", True),
+    ("for ((HOME=0; HOME<1; HOME++)); do git push origin work/x; done", True),
+    ('echo "x$((PATH+1))"; git push origin work/x', True),
+    ("x=HOME; read $x <<< /tmp/e; git push origin work/x", True),
+    # L5-3: what follows a NUL in $'...' is not part of the word
+    ("$'gi\\0x't push origin main", True),
+])
+def test_attack5_lines(command: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+def test_heredoc_body_substitutions_go_to_the_delimiter_word() -> None:
+    assert hl._Lexer("cat <<EOF\na `b` $(c)\nEOF").run() == [
+        ("w", "cat", []), ("op", "<<", []), ("w", "EOF", ["b", "c"]),
+        ("op", "\n", [])]
+    assert hl._Lexer("cat <<'EOF'\na `b`\nEOF").run()[2] == ("w", "EOF", [])
+    assert hl._body_substitutions('x "$(a "b")" `c \\`d\\``') == [
+        'a "b"', "c `d`"]
