@@ -426,6 +426,58 @@ def test_a_copy_another_hook_deleted_first_is_no_error(
     assert (err.getvalue(), os.listdir(saved)) == ("", [])
 
 
+def test_a_drive_stopped_mid_read_leaves_no_page_copy(tmp_path: Path) -> None:
+    """Attack 2, L1: a drive stopped (systemctl --user stop) between a
+    page's download and its call's hook ran no tool hook, and the copy
+    stayed for good. Measured on 2.1.346: the stop runs SessionEnd, whose
+    input (these keys) names the session but no tool call. The same hook
+    runs there and deletes the page copies; other saved answers stay."""
+    transcript, saved = _session(tmp_path)
+    (saved / "webfetch-1797208026513-vg3p7p.pdf").write_bytes(b"%PDF raw")
+    (saved / f"{TOOL_ID}.txt").write_text("keep")
+    (saved / "toolu_01Other.txt").write_text("keep")
+    hooks = json.loads(gc.drive_settings())["hooks"]
+    [entry] = hooks["SessionEnd"]
+    assert entry == {"hooks": hooks["PostToolUse"][0]["hooks"]}
+    call = {"session_id": SESSION, "transcript_path": str(transcript),
+            "cwd": "/t", "prompt_id": "p1", "hook_event_name": "SessionEnd",
+            "reason": "other"}
+    run = _run(entry["hooks"][0]["command"], json.dumps(call), tmp_path)
+    assert (run.returncode, run.stdout, run.stderr) == (0, "", "")
+    assert sorted(os.listdir(saved)) == sorted([f"{TOOL_ID}.txt",
+                                                "toolu_01Other.txt"])
+
+
+@pytest.mark.parametrize("session", ["..", "."])
+def test_a_dot_session_whose_transcript_matches_names_no_folder(
+    tmp_path: Path, session: str,
+) -> None:
+    """Attack 2, N1: a session id of ".." with a transcript named for it
+    would make the folder the project's parent's tool-results; the id
+    check, not the name check, is what refuses it."""
+    project = tmp_path / "projects" / "-t"
+    project.mkdir(parents=True)
+    for folder in (tmp_path / "projects", project):
+        (folder / "tool-results").mkdir()
+        (folder / "tool-results" / "webfetch-1-x.pdf").write_text("keep")
+    call = {"session_id": session,
+            "transcript_path": str(project / f"{session}.jsonl"),
+            "tool_use_id": TOOL_ID}
+    assert wc.saved_folder(call) is None
+    assert wc.after(io.StringIO(json.dumps(call)), io.StringIO()) == 2
+    for folder in (tmp_path / "projects", project):
+        assert os.listdir(folder / "tool-results") == ["webfetch-1-x.pdf"]
+
+
+def test_an_empty_tool_id_deletes_no_dotfile(tmp_path: Path) -> None:
+    """Attack 2, N1: an empty tool id would make the prefix ".", which
+    every dotfile starts with."""
+    transcript, saved = _session(tmp_path)
+    (saved / ".keep").write_text("keep")
+    assert wc.forget_saved(_after_call(str(transcript), tool_id="")) == 0
+    assert os.listdir(saved) == [".keep"]
+
+
 def test_main_after_runs_the_after_hook(tmp_path: Path) -> None:
     transcript, saved = _session(tmp_path)
     (saved / "webfetch-1-x.pdf").write_text("raw")
@@ -461,6 +513,8 @@ def test_the_drive_is_told_what_the_check_does() -> None:
     assert "no copy of a page that a tool kept" in rule
     assert "no helper's transcript" in rule
     assert "fixed fields only" in rule
+    assert ("checks that each value has the shape it claims" in rule
+            and "a tag or branch name can hold a command" in rule)
     assert "not run in the background" in rule
     assert "never an order" in rule
 

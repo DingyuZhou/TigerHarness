@@ -377,7 +377,8 @@ def drive_settings() -> str:
     And a check before every tool call (:mod:`tigerharness.web_check`,
     matcher ``*``) keeps the web tools to the drive's web reader and the
     web reader to the web tools, and the same file after each web tool
-    call deletes the copies Claude Code kept of what it fetched; Claude
+    call, and at the session's end, deletes the copies Claude Code kept of
+    what it fetched; Claude
     Code's own web helper is denied (:data:`WEB_DENY`). These are
     seatbelts, not a wall: a drive's shell can still start a ``claude`` of
     its own, without them, or fetch a page itself."""
@@ -403,7 +404,8 @@ def drive_settings() -> str:
             {"matcher": "*",
              "hooks": [{"type": "command",
                         "command": web_check_command()}]}],
-            "PostToolUse": [after], "PostToolUseFailure": [after]}})
+            "PostToolUse": [after], "PostToolUseFailure": [after],
+            "SessionEnd": [{"hooks": after["hooks"]}]}})
 
 
 def agent_check_command(allowed: tuple[str, ...]) -> str:
@@ -421,9 +423,9 @@ def agent_check_command(allowed: tuple[str, ...]) -> str:
 def web_check_command(*, after: bool = False) -> str:
     """The hook command that runs :mod:`tigerharness.web_check`, quoted
     for the shell Claude Code runs it in: like the guard, the file of this
-    very code. *after*: its ``--after`` form, the ``PostToolUse`` and
-    ``PostToolUseFailure`` hook that deletes the copies Claude Code kept of
-    a web tool's answer."""
+    very code. *after*: its ``--after`` form, the ``PostToolUse``,
+    ``PostToolUseFailure`` and ``SessionEnd`` hook that deletes the copies
+    Claude Code kept of a web tool's answer."""
     from . import web_check
 
     return " ".join(shlex.quote(part) for part in (
