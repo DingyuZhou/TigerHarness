@@ -35,6 +35,8 @@ import os
 
 import pytest
 
+from tigerharness.guard_check import ROUTE_ENV, START_ENV
+
 #: Every Slack-family env var read from ``os.environ`` in ``src/``.
 #: Notify-read: SLACK_ENV, BOT_TOKEN, CEO_USER_ID, both allowlist
 #: spellings (canonical + legacy fallback), and the log channel the drive
@@ -156,6 +158,17 @@ SESSION_ENV_VARS = (
 #: would report a failure that never happened. ``INVOCATION_ID``, which
 #: systemd sets in every unit, is what ties a drive's feed record to its
 #: report; ambient in a drive's own test run, it would differ from a test's.
+#: ``JOURNAL_STREAM``, which systemd sets in every unit that logs, is how a
+#: check or a drive knows that its stderr is the system log, where it names
+#: the code it runs on. ``CLAUDE_CODE_SAFE_MODE`` and ``CLAUDE_CODE_SIMPLE``
+#: turn every hook off, so ``drive-timer run`` starts claude without them
+#: and says so; ambient, every drive test would print that line. So it does
+#: for ``guard_check.START_ENV`` (``CLAUDE_CODE_SHELL_PREFIX``, the shell's
+#: and glibc's loader names), and a user manager here sets
+#: ``LD_LIBRARY_PATH`` and ``TZDIR``. ``guard_check.ROUTE_ENV`` (the base
+#: URL, the proxies, the two TLS names) decides what a drive's settings
+#: empty; ambient (a proxy in a dev shell), the settings a test builds
+#: would differ from the ones it expects.
 DRIVE_ENV_VARS = (
     "TIGERHARNESS_DRIVE_UNIT",
     "ANTHROPIC_API_KEY",
@@ -171,6 +184,11 @@ DRIVE_ENV_VARS = (
     "EXIT_CODE",
     "EXIT_STATUS",
     "INVOCATION_ID",
+    "JOURNAL_STREAM",
+    "CLAUDE_CODE_SAFE_MODE",
+    "CLAUDE_CODE_SIMPLE",
+    *sorted(START_ENV),
+    *sorted(ROUTE_ENV),
 )
 
 #: ``tigerharness ask`` (ADR 0014). With either key set, ``codex exec``
@@ -231,6 +249,15 @@ EXEMPT_ENV_VARS = {
         "leftover .env key name init --refresh reports, never read",
     "TIGER_MEMORY_CLI":
         "leftover .env key name init --refresh reports, never read",
+    # The hard-limits guard looks for these in a Bash command line's text
+    # (set for a push, they change where it goes: hard_limits.py
+    # _ROUTE_VARIABLES, and any GIT_CONFIG*). It never reads their values.
+    **{name: "matched in a Bash command line by the guard, never read"
+       for name in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_SSH",
+                    "GIT_SSH_COMMAND", "XDG_CONFIG_HOME", "GIT_CONFIG",
+                    "GIT_PROXY_COMMAND", "GIT_SSL_NO_VERIFY",
+                    "GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "GIT_EXEC_PATH",
+                    "CURL_CA_BUNDLE", "NIX_SSL_CERT_FILE")},
 }
 
 #: Literals that match the env-var *shape* but are not environment variables.
@@ -241,6 +268,7 @@ NOT_ENV_VAR_LITERALS = {
     "PROMPT_FILE": "argparse metavar of the prompt argument (ask.py)",
     "TASK_ID": "argparse metavar of journal new --after (journal/cli.py)",
     "AFTER_ID": "argparse metavar of journal after's ids (journal/cli.py)",
+    "USER_UNIT": "field of a systemd journal entry (units.py)",
 }
 
 #: Scrubbed names that do **not** appear in the package source, kept on
@@ -252,6 +280,16 @@ SCRUBBED_NOT_IN_SOURCE = {
     # rung tests start from a known capath rather than the dev shell's. See
     # ``TLS_ENV_VARS`` for why neither TLS var makes a context trust nothing.
     "SSL_CERT_DIR": "read by OpenSSL beneath us, never named in src/",
+    # Names in ``guard_check.START_ENV`` that the scan's shape does not
+    # match (no ``_``, or a trailing one): read beneath us, by glibc or by
+    # the shell a hook runs in.
+    **{name: "glibc or the shell reads it; guard_check.START_ENV names it"
+       for name in sorted(START_ENV)
+       if "_" not in name or name.endswith("_")},
+    # The lowercase proxy names in ``guard_check.ROUTE_ENV``: the scan's
+    # shape is upper case, and Claude Code's proxy code reads them beneath us.
+    **{name: "a proxy name in lower case; guard_check.ROUTE_ENV names it"
+       for name in sorted(ROUTE_ENV) if name.islower()},
 }
 
 
@@ -272,6 +310,31 @@ def scrub_ambient_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Autouse: scrub every ``*_ENV_VARS`` family before every test (a
     no-op in a clean env)."""
     scrub_env(monkeypatch)
+
+
+#: Scrubbed, then set again by :func:`sandbox_state_home` to a temp folder.
+#: (Named so ``test_env_hygiene`` does not take it for a scrub family.)
+SANDBOXED_ENV_NAMES = ("XDG_STATE_HOME",)
+
+
+@pytest.fixture(autouse=True)
+def sandbox_state_home(
+    scrub_ambient_env: None, monkeypatch: pytest.MonkeyPatch,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> "Path":
+    """Autouse: the journal's last-resort root is a per-test temp folder.
+
+    Scrubbing ``XDG_STATE_HOME`` alone left ``default_journal_root`` on
+    its last rung, ``~/.local/state/tigerharness-journal``: the real
+    one, whenever a test runs from a folder that is no team root (the
+    checkout, where the suite starts). The notify tests post from there,
+    so every run left its fake Slack failures in the real
+    ``.notify_health.json``, where they read as a live one (2026-12-12).
+    Returns the folder; the journal root under it does not exist until a
+    test makes it."""
+    state = tmp_path_factory.mktemp("state-home")
+    monkeypatch.setenv("XDG_STATE_HOME", str(state))
+    return state
 
 
 
@@ -311,10 +374,13 @@ def sandbox_systemd_user(
     check finds nothing missing here; its tests call the real one. The
     same goes for ``systemctl`` on the unit's PATH (the dispatcher runs
     it): found here, and its tests call the real check.
+
+    ``tigerharness.units`` also reads the user's systemd journal, which is
+    empty here, and this process's control groups, which name no unit.
     """
     import subprocess
 
-    from tigerharness import drive_timer, remote_control
+    from tigerharness import drive_timer, remote_control, units
 
     calls: list[list[str]] = []
     sandbox = tmp_path_factory.mktemp("systemd-user")
@@ -345,6 +411,10 @@ def sandbox_systemd_user(
     monkeypatch.setattr(drive_timer, "_guard_programs_missing",
                         lambda team_dir, path_env: [])
     monkeypatch.setattr(drive_timer, "_systemctl_on", lambda path_env: True)
+    monkeypatch.setattr(
+        units, "_journalctl",
+        lambda args: subprocess.CompletedProcess(args, 0, "", ""))
+    monkeypatch.setattr(units, "_own_cgroup", lambda: "")
     return calls
 
 
@@ -414,6 +484,57 @@ def sandbox_auth_status(
     managed = tmp_path_factory.mktemp("managed")
     monkeypatch.setattr(billing, "_managed_dir", lambda: managed)
     return calls
+
+
+def guard_team(team: "Path") -> "Path":
+    """Give *team* the hard-limits guard as ``init`` installs it: the hook
+    file and its ``.claude/settings.json`` entry. ``drive-timer run``
+    starts no drive without it (:mod:`tigerharness.guard_check`), so every
+    test that runs one builds its team with this."""
+    import json
+
+    from tigerharness import init
+
+    (team / ".claude").mkdir(parents=True, exist_ok=True)
+    (team / ".claude" / "settings.json").write_text(json.dumps(
+        {"hooks": {"PreToolUse": [init.HARD_LIMITS_HOOK_ENTRY]}}, indent=2) + "\n")
+    assert init.install_hard_limits_hook(team) == "created"
+    return team
+
+
+#: Stands in for ``claude`` where ``drive-timer run`` starts a real child:
+#: run puts the hard-limits guard first in claude's command
+#: (``--settings <json>``, :func:`tigerharness.guard_check.guarded_argv`),
+#: which ``sh`` or ``python`` would refuse. It exits 97 unless it got the
+#: guard there, with the web reader and its rule after it
+#: (:mod:`tigerharness.web_check`), so a test through it fails when the
+#: guard goes missing; then it drops those words and runs the rest. A
+#: ``-c`` in a drive's command is claude's ``--continue``, which run
+#: refuses: a test writes ``+c`` for the ``-c`` of the ``python`` or ``sh``
+#: it runs in claude's place, and the shim gives it ``-c``.
+_CLAUDE_SHIM = """#!/bin/sh
+case "$1 $2" in
+  "--settings {"*hard_limits.py*web_check.py*)
+    case "$3 $4 $5 $6" in
+      "--strict-mcp-config --agents {"*web-reader*" --append-system-prompt")
+        shift 7
+        if [ "${2-}" = +c ]; then
+          program=$1; shift 2; exec "$program" -c "$@"
+        fi
+        exec "$@" ;;
+    esac ;;
+esac
+echo "claude shim: the guard, --strict-mcp-config and the web reader were not given first" >&2
+exit 97
+"""
+
+
+def claude_shim(folder: "Path") -> str:
+    """The path of :data:`_CLAUDE_SHIM`, written into *folder*."""
+    path = folder / "claude-shim"
+    path.write_text(_CLAUDE_SHIM)
+    path.chmod(0o755)
+    return str(path)
 
 
 def usage_answer(five_hour: object = 10, weekly: object = 20, *,

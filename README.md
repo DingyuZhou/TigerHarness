@@ -76,7 +76,7 @@ questions: plain Claude Code does that well.
 
 TigerHarness is free (MIT license). The work runs on your Claude
 subscription. Before an unattended session starts, TigerHarness checks that
-it will not bill you per use, and it pauses when 85% of your plan's limit is
+it will not bill you per use, and it pauses when 75% of your plan's limit is
 used.
 
 ---
@@ -163,6 +163,7 @@ file, if it is not there yet, so that their own terminals find
 `tigerharness`. The third does the same for this shell.)
 
 **Good:** a list of commands that includes `drive-timer`.
+(`tigerharness --version` names the version, from 0.7.0 on.)
 
 **If not:**
 
@@ -233,8 +234,9 @@ brief=$(mktemp)
 cat > "$brief" << 'EOF'
 # Say hello
 
-Read charter/README.md. Then write knowledge/hello.md: in five short
-lines, what this team is for and what it may change.
+Read charter/README.md and list the team's folder. Then write
+knowledge/hello.md: five short lines that tell a new teammate which file
+to open for what, starting with the charter.
 EOF
 tigerharness journal new --prd "$brief"
 tigerharness journal list
@@ -247,7 +249,8 @@ tigerharness journal due; echo "exit $?"
 **If not:** the line above it gives the reason. Tell the person what it says.
 
 - *`exit 255`*: usually, Claude Code is set to bill an API key instead of the
-  subscription. They need to fix that before going on.
+  subscription, or it is not signed in (the line says `not logged in`: back
+  to step 1). They need to fix that before going on.
 - *`exit 10`*: most of their Claude plan is used up for now, or other teams'
   sessions are running. The task is safely in the queue. They can go on, or
   come back later.
@@ -295,11 +298,13 @@ tigerharness drive-timer show
 **👤 Ask the person**, and go on only after a clear yes:
 
 > This lets Claude work on queued tasks without you. It uses your Claude
-> plan, and waits when it sees that 85% of your limit is used. It does not
+> plan, and waits when it sees that 75% of your limit is used. It does not
 > ask before each action. A guard refuses risky git commands, such as a
-> force-push or a push to the main branch, and file edits outside your team
+> force-push, a push to the main branch or to someone else's server, and
+> file edits outside your team
 > and project folders. It cannot catch everything. Think of it as a seat
-> belt. Shall I turn it on?
+> belt: Claude works as you, so a web page or file that misleads it could
+> make it do what you can do. Shall I turn it on?
 
 ```bash
 cd ~/teams/tigers
@@ -371,16 +376,18 @@ cd ~/teams/tigers
 tigerharness notify text "Hello from the team"; echo "exit $?"
 ```
 
-**Good:** the message arrives, and it prints `exit 0`.
+**Good:** the message arrives, and it prints `Sent to Slack.` and `exit 0`.
 
 **If not:** `exit 1` means Slack refused it, and the line above says why (a
-typo in the token, most often). `exit 2` means it found no token or ID: are
-you in the team's folder?
+typo in the token, most often). `exit 2` means it found no token or ID, or
+only the file's example ones: are you in the team's folder, and is the file
+saved?
 
 **To watch unattended work in a channel** as well: the person makes a
 channel, types `/invite @tigers` in it, and puts the channel's ID in the
 same file as `SLACK_NOTIFY_CHANNEL=`. (The ID starts with `C`; it is at the
-bottom of the channel's "About" tab.)
+bottom of the channel's "About" tab.) The team's routine news goes there too,
+so the person's own messages are only those worth an interruption.
 
 ## Step 9. Extra: second opinions from Codex
 
@@ -393,7 +400,8 @@ echo "Say hello in five words." | tigerharness ask codex -
 ```
 
 **Good:** an answer. **If not:** `exit 3` means Codex would bill an API key
-instead of the subscription.
+instead of the subscription. `exit 1` with `not found on PATH`: Codex is not
+installed yet, or not on this shell's PATH.
 
 ## When you are done
 
@@ -421,8 +429,8 @@ phone, and just say what you want:
 | Start it now | "Work the journal." | (the drive timer does this by itself) |
 | See the list | "What's on the board?" | `tigerharness journal list` |
 | See what is waiting for you | "Is anything waiting for me?" | `tigerharness journal sweep` |
-| Answer a question | "Answer the question on that task: use the blue one." | write under `**Answer:**` in the task's `questions.md`, then `tigerharness journal answer <task-id>` |
-| Send a blocked task back to work | "Try that task again." | `tigerharness journal release <task-id>` |
+| Answer a question | "Answer the question on that task: use the blue one." | `tigerharness journal answer <task-id> --say 'use the blue one'` |
+| Send a stuck task back to work | "Try that task again." | `tigerharness journal release <task-id>` |
 | Pause a task | "Stop that task." | `tigerharness journal stop <task-id>` |
 | Let it go on | "Let it go on." | `tigerharness journal resume <task-id>` |
 | Drop a task for good | "Drop that task." | `tigerharness journal abort <task-id>` |
@@ -457,7 +465,7 @@ what is running, and how much of your plan is used.
 | Turn unattended work off for a while | `systemctl --user stop claude-drive-tigers.timer` (`start` turns it on) |
 | Add a teammate | `cd ~/teams && tigerharness init --team tigers --persona scout --yes` |
 | Change what a teammate is like | Edit `.claude/agents/<name>.md` in the team's folder, or ask Claude to and approve the change |
-| Update | `uv tool upgrade tigerharness`, then `tigerharness init --refresh` in the team's folder |
+| Update | `uv tool upgrade tigerharness`, then `tigerharness init --refresh` in the team's folder. (From 0.6, [there is more to do first](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/migrating-to-0.7.md).) |
 
 **Keep the team in git.** Its notebooks and charter are worth a history: run
 `git init` in the team's folder. Secrets are already ignored.
@@ -476,6 +484,7 @@ what is running, and how much of your plan is used.
 | Your phone | [Remote Control](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/remote-control.md) |
 | Teammates and their notebooks | [personas](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/native-personas.md) |
 | Moving from 0.6 | [migrating to 0.7](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/migrating-to-0.7.md) |
+| What it guards, what it leaves to you, reporting a vulnerability | [security](https://github.com/DingyuZhou/TigerHarness/blob/main/docs/security.md) |
 | A team's files, as `init` writes them | [example team](https://github.com/DingyuZhou/TigerHarness/tree/main/examples/tigers) |
 | Helping build it | [contributing](https://github.com/DingyuZhou/TigerHarness/blob/main/CONTRIBUTING.md) |
 

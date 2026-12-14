@@ -21,6 +21,8 @@ Run `tigerharness --help` for the list:
   under `journal/`.
 - `tigerharness drive-timer` (alias: `dt`) — a systemd user timer and
   watcher that work the journal unattended through `claude -p`.
+- `tigerharness units` — every timer and service that works in the team's
+  folder: when each runs next, how its last run ended. Read-only.
 - `tigerharness remote-control` (alias: `rc`) — the team's always-on
   Remote Control server, so the Claude apps can open sessions here.
 - `tigerharness ask` — send one prompt to another vendor's CLI (an
@@ -78,11 +80,14 @@ byte-identical to a version tigerharness shipped:
 - **the hard-limits guard** (`.claude/hooks/hard-limits.py`), **the
   board watch** (`.claude/hooks/board-watch.py`) and **the stop check**
   (`.claude/hooks/stop-check.py`) are installed or refreshed, and the
-  `.agents/skills` symlink is recreated. The stop check's entry is added
-  to `.claude/settings.json`, and the board watch's unless the team turned
-  it off (`"TIGERHARNESS_BOARD_WATCH": "0"` in that file's `env`); the
-  rest is kept. If the file does not register the guard, a note
-  prints the entry to add.
+  `.agents/skills` symlink is recreated. The guard's and the stop check's
+  entries are added to `.claude/settings.json`, and the board watch's
+  unless the team turned it off (`"TIGERHARNESS_BOARD_WATCH": "0"` in that
+  file's `env`); the rest is kept. A hook command exactly as an older
+  `init` wrote it becomes its `python3 -I` form; one edited by hand is left,
+  with a note. No timer drive starts while the guard is not in force.
+- **`configs/.env`** is made private (mode 600) when group or others can
+  read it.
 - **the drive timer's units**, if the team has them, are re-rendered
   while unedited (their first line is a render stamp). An edited unit is
   named and left alone; `drive-timer install --force` takes the new
@@ -97,7 +102,8 @@ byte-identical to a version tigerharness shipped:
 
 Walks you through picking a team or persona, shows the removal plan, and
 asks before deleting anything. A persona goes with its agent file and
-notebook. `--dry-run` prints the plan and deletes nothing; try it first.
+notebook; a team with every systemd user unit that works in its folder, its
+own timers included. `--dry-run` prints the plan and deletes nothing; try it first.
 `--dir` is the teams root.
 
 ## `tigerharness journal` (alias: `j`)
@@ -154,7 +160,7 @@ drive sends the Operator a Slack DM. `limit [N]` shows or sets how many
 drives may run at once on this computer, across every team (default 3);
 while every slot is in use, the check skips quietly and the drive starts
 at a later one. `usage [N]` shows how far the Claude plan is used, or sets
-the percentage (default 85) of its 5-hour or weekly limit at which drives
+the percentage (default 75) of its 5-hour or weekly limit at which drives
 pause: no new one starts, running ones stop after their step, and work
 goes on by itself after the reset.
 
@@ -207,12 +213,15 @@ persona's notebook. A team moving from tiger-memory runs
 
 ## `tigerharness notify`
 
-Sends Slack messages from a session; the `slack-notify` skill wraps it:
+Sends Slack messages from a session; the `slack-notify` skill says when to
+DM the Operator and when to use the team's log channel:
 
-    tigerharness notify text "Build green, branch ready for review."
+    tigerharness notify text "The nightly report is fixed."     # a DM
+    tigerharness notify text "Docs task done." --log   # the log channel
     tigerharness notify file --file report.pdf --comment "Q2 numbers"
 
-`--thread <ts>` replies in a thread. Tokens come from `configs/.env`.
+`--thread <ts>` replies in a thread. Tokens, and the log channel
+(`SLACK_NOTIFY_CHANNEL`), come from `configs/.env`.
 
 ## The team file structure
 
@@ -233,7 +242,8 @@ Yours to edit (source of truth):
 Kept by the tooling:
 
 - `.claude/settings.json` — created once; after that `init --refresh`
-  only adds the stop check's and the board watch's entries.
+  only adds the guard's, the stop check's and the board watch's entries,
+  and switches their old commands to `python3 -I`.
 - `.claude/settings.local.json` — this machine's settings (gitignored);
   `init` adds `autoMemoryDirectory` there.
 - `.claude/skills/<name>/SKILL.md` — the bundled skills. `.agents/skills`
@@ -242,7 +252,11 @@ Kept by the tooling:
   pushes to `main`, blanket `git add` and the like.
 - `.claude/hooks/board-watch.py` — the board watch: every session in the
   team folder (terminal, VS Code or phone) wakes when a task finishes,
-  and does the final check.
+  and queues the final check as a task of its own (`journal
+  final-check`): it reads none of the task's files, since drives wrote
+  them. It also wakes one when the team's Slack
+  notices fail three times in a row, and once more when they get through
+  again: tell the Operator in the session, since Slack cannot.
 - `.claude/hooks/stop-check.py` — tells a session at work that the
   Operator asked to stop its task, or a drive that the Claude plan is nearly used up.
 - `journal/` — created on first `journal new`, with `OPERATING.md`.

@@ -108,3 +108,13 @@ def test_notify_usage_names_the_cli(capsys):
 def _help_text(capsys) -> str:
     main(["--help"])
     return capsys.readouterr().out
+
+
+@pytest.mark.parametrize("flag", ["--version", "-V"])
+def test_version_prints_the_installed_version(flag, capsys):
+    """A new user (and a bug report) asks "which version is this?" first;
+    the README's "older release" check should not be the only way to tell."""
+    from tigerharness import __version__
+
+    assert main([flag]) == 0
+    assert capsys.readouterr().out == f"tigerharness {__version__}\n"

@@ -14,11 +14,12 @@
 | `tigerharness init` | Scaffolds a team folder and its personas: agent files, the charter, the bundled skills, and three hooks: the hard-limits guard, the board watch (a session wakes when a task on the board finishes) and the stop check (a session hears when its task should stop). `init --refresh` brings an existing team current without overwriting edits. See [new-team-setup.md](new-team-setup.md). |
 | `tigerharness journal` (`tigerharness.journal`) | The file-based task queue. A task is a folder with a brief, a `status.json` and a progress log; any agent session can claim one, work it and release it. A claim records the session's process, so a crashed session's task is picked up as soon as the process is gone, and a per-task lock keeps two sessions from both winning. Fourteen verbs; see [journal.md](journal.md). |
 | `tigerharness drive-timer` | Works the queue unattended: a systemd user timer and a watcher per team. Every few minutes, and as soon as a task lands, they run `journal due`, a read-only check that costs a file walk; for each task due, up to the team's `journal parallel` setting (default 1), it starts one `claude -p` session running the `drive-journal` skill. Off by default, and it refuses to drive when a session would bill the API. See [drive-timer.md](drive-timer.md). |
+| `tigerharness units` | Lists every timer, watcher and service that works in a team's folder, the team's own included: when each runs next, how its last run ended, how often it failed this week. Read-only. See [drive-timer.md](drive-timer.md#every-timer-of-a-team). |
 | `tigerharness remote-control` | An always-on Claude Code Remote Control server per team (a systemd user unit), so you can open sessions in the team folder from the Claude app. See [remote-control.md](remote-control.md). |
 | `tigerharness notify` (`tigerharness.slack_bridge`) | Sends a Slack DM, channel message or file with the team's bot token, using only the standard library. Send-only. See [notify.md](notify.md). |
 | `tigerharness ask` | Sends one prompt to `codex exec` (or `claude -p`) and prints the answer: an independent review from another vendor in one command. Read-only by default; refuses when the CLI would bill the API. See [ask.md](ask.md). |
 | `tigerharness memory export` | Copies a 0.6.x team's tiger-memory stores into the personas' notebooks, once. See [native-personas.md](native-personas.md). |
-| `tigerharness dismiss` | Tears down a team or a persona, including the team's Remote Control and drive-timer units. See [new-team-setup.md](new-team-setup.md#8-add-or-dismiss-a-persona). |
+| `tigerharness dismiss` | Tears down a team or a persona. A team goes with every systemd user unit that works in its folder. See [new-team-setup.md](new-team-setup.md#8-add-or-dismiss-a-persona). |
 | `tigerharness.agent_sdk` | A typed Python API over the `claude -p` and `codex exec` CLIs. See [agent_sdk.md](agent_sdk.md). |
 
 ## Bundled skills
@@ -30,7 +31,7 @@ worded for every vendor; Codex reads the same files through the
 - `drive-journal`: claim one task, work it until it is done, blocked or
   needs the Operator, release it;
 - `journal-new`: turn a request into a queued task;
-- `slack-notify`: message the Operator;
+- `slack-notify`: message the Operator, or the team's log channel;
 - `tigerharness-basics`: how to operate the team itself (the CLI, the
   file layout, adding a persona).
 
@@ -92,13 +93,14 @@ command or session.
 | Variable | Where | Default | Description |
 |---|---|---|---|
 | `SLACK_BOT_TOKEN` | `configs/.env` | (none) | Bot token `notify` posts with |
-| `SLACK_ALLOWED_USER_IDS` | `configs/.env` | (none) | Comma-separated Slack user ids; the first is `notify`'s DM target |
+| `SLACK_ALLOWED_USER_IDS` | `configs/.env` | (none) | Comma-separated Slack user ids; the first is `notify`'s DM target. `ALLOWED_SLACK_USER_IDS`, its old name, still works |
 | `SLACK_CEO_USER_ID` | `configs/.env` | (none) | Overrides that DM target |
-| `SLACK_NOTIFY_CHANNEL` | `configs/.env` | (none) | The channel id for the drive timer's [status feed](drive-timer.md#the-status-feed); without it there is no feed |
-| `TIGERHARNESS_SLACK_ENV` | environment | `./.env`, then `./configs/.env` | The `.env` file `notify` reads |
+| `SLACK_NOTIFY_CHANNEL` | `configs/.env` | (none) | The id of the team's log channel: the drive timer's [status feed](drive-timer.md#the-status-feed) and `notify --log`; without it there is no feed, and `--log` sends a DM |
+| `SSL_CERT_FILE` | `configs/.env` | `certifi`'s bundle if it is installed, else Python's own | The file of CA certificates that Slack's certificate is checked against, for a computer where sending fails without one; see [notify.md](notify.md#configure) |
+| `TIGERHARNESS_SLACK_ENV` | environment | `./configs/.env`, then `./.env` | The `.env` file `notify` reads; a failed send is counted in the journal of the team that holds it ([notify.md](notify.md#when-nothing-arrives)) |
 | `TIGERHARNESS_JOURNAL_DIR` | environment | the team folder's `journal/` when run from a team folder, else `$XDG_STATE_HOME/tigerharness-journal` (which `journal new` refuses, exit 2) | Overrides the journal root |
-| `TIGERHARNESS_LOG_LEVEL` | environment | `WARNING` (`notify`: `INFO`) | Log level for every tigerharness CLI |
-| `TIGERHARNESS_BOARD_WATCH` | environment | on | `0` turns the [board watch](journal.md#board-watch-a-session-follows-up-when-a-task-finishes) off |
+| `TIGERHARNESS_LOG_LEVEL` | environment | `WARNING` (`notify`: `INFO`) | Log level for every tigerharness CLI. Set to a level, it also shows the log as a unit's journal has it: each line with its level and logger, and a warning the command also prints in its own words |
+| `TIGERHARNESS_BOARD_WATCH` | environment | on | `0` turns the [board watch](journal.md#board-watch-a-session-follows-up-when-a-task-finishes) off, and with it the alert for Slack notices that keep failing |
 | `TIGERHARNESS_PERSONAS_CONFIG` | `.claude/settings.json` of a 0.6.x team | (none) | Read by nothing: 0.6.x `init` wrote it, and `init --refresh` names it for you to delete |
 
 A team's own settings: the roster is `configs/personas.yaml`, the project

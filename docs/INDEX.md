@@ -34,6 +34,7 @@ Remote Control server per team, Slack notify, and a notebook per persona
 | Know which model a persona runs on (the session's, or its agent file's `model:`, `inherit` by default; the roster names none), or pin one | [native-personas.md](native-personas.md#which-model-a-persona-uses) |
 | Bring an existing team current (`tigerharness init --refresh`): what it changes, and the leftovers it only names | [new-team-setup.md](new-team-setup.md#9-keep-the-team-current-init---refresh) |
 | Get a second opinion from another vendor (`tigerharness ask codex review.md`) | [ask.md](ask.md) |
+| Know what a session can do as you, what TigerHarness guards and what it leaves to you; report a vulnerability | [security.md](security.md) |
 | Use the backend-agnostic agent SDK, or pick a backend per persona | [agent_sdk.md](agent_sdk.md) |
 | Contribute: setup, tests, the commit and review rules, cutting a release (the version lives only in `pyproject.toml`) | [CONTRIBUTING](../CONTRIBUTING.md), [code-review-standard.md](code-review-standard.md) |
 | Know why the harness is shaped this way | [adr/0014](adr/0014-slim-harness-for-a-strong-model.md) (the 0.7 slim-down) and the earlier [adr/](adr/) |
@@ -45,7 +46,8 @@ Remote Control server per team, Slack notify, and a notebook per persona
   exits 255, and `journal claim` inside the timer's unit exits 2, when
   `claude auth status` does not show the claude.ai login, when an API key,
   profile or cloud-provider switch would override it, or when that cannot
-  be checked. Every failure DMs the Operator, at most once a day per kind;
+  be checked. Every failure DMs the Operator, at most once a day per kind
+  (a failed drive: per kind and task);
   exit 10 (nothing due, no drive slot free, the plan nearly used up) is a
   quiet skip. See
   [drive-timer.md](drive-timer.md#billing-guard).
@@ -75,8 +77,10 @@ Remote Control server per team, Slack notify, and a notebook per persona
   persona; a drive's `done` is refused without one. A hand-written note breaks
   that record. See [journal.md](journal.md#the-worklog).
 - **`dismiss` removes only what it can tie to the team by content:** the
-  Remote Control and drive-timer units whose `WorkingDirectory` is the team
-  folder. A 0.6.x Slack bridge unit is named, never removed.
+  systemd user units that work in the team folder, going by their
+  `WorkingDirectory` and `ExecStart` (`tigerharness units` lists them). A
+  unit that may be another folder's, or a 0.6.x Slack bridge's, is named,
+  never removed.
 
 ## At a glance
 
@@ -99,14 +103,17 @@ Remote Control server per team, Slack notify, and a notebook per persona
   session through `autoMemoryDirectory`.
 - **Slack is send-only.** `tigerharness notify text|file`, also callable as
   `python -m tigerharness.slack_bridge.notify` for outside services. A team
-  that sets a log channel also gets the drive timer's status feed there.
+  that sets a log channel gets its routine news (`--log`) and the drive
+  timer's status feed there.
 - **Hard limits.** `init` installs `.claude/hooks/hard-limits.py` and
   registers it in `.claude/settings.json`; it denies force-pushes, pushes
-  to `main`, blanket adds, `--amend`, `--no-verify` and `sudo` in every
-  session in the team folder.
+  to `main`, pushes to a remote the repository did not have, tags pushed
+  in bulk, remote deletes, blanket adds, `--amend`,
+  `--no-verify` and `sudo` in every session in the team folder. No timer
+  drive starts while it is not in force.
 - **Board watch.** `init` also installs `.claude/hooks/board-watch.py`, a
   `SessionStart` hook: each session in the team folder wakes when a task
-  on the board finishes, and does the final check.
+  on the board finishes, and queues the final check as a task.
 - **Stop check.** `init` also installs `.claude/hooks/stop-check.py`, a
   `PostToolUse` hook: it tells a session at work that the Operator asked
   to stop its task, or a drive that the Claude plan is nearly used up.
@@ -115,7 +122,11 @@ Remote Control server per team, Slack notify, and a notebook per persona
   and `codex exec` CLIs.
 - **Logs.** Every CLI reads `TIGERHARNESS_LOG_LEVEL` (default `WARNING`;
   `notify` runs at `INFO`); modules that make decisions have a named
-  logger, which `tests/test_logging_audit.py` enforces.
+  logger, which `tests/test_logging_audit.py` enforces. The console says
+  a problem once, as `warning: ...`; a unit's log, and anyone who sets
+  the variable, gets every line with its level and logger (`WARNING
+  tigerharness.journal.cli: ...`). `src/tigerharness/_logging.py` has
+  the rule.
 
 ## Current reference vs history
 

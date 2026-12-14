@@ -768,7 +768,11 @@ def _find_personas(memories: Path) -> tuple[list[str], list[str]]:
             names.append(path.name)
         else:
             notes.append(f"{path.name}: skipped, a persona name uses only "
-                         f"letters, digits, '-' and '_'")
+                         f"letters, digits, '-' and '_'. Rename this folder "
+                         f"and the persona, then run again")
+    if (memories / "team" / "events.md").is_file():
+        notes.append("team/events.md, the team's event log, is not "
+                     "exported; copy it elsewhere to keep it")
     return names, notes
 
 

@@ -124,19 +124,44 @@ when the vendor's CLI is not on `PATH`.
   new clone.
 - **The hard-limits guard** runs before every Bash and file-edit call in
   the team folder: your sessions, phone sessions and timer drives. It
-  denies force-pushes, pushes to `main` or `master`, blanket `git add`,
-  `git commit -a`, `--amend`, `--no-verify` and `sudo`, and asks before a
+  denies force-pushes, pushes to `main` or `master`, tags pushed in bulk
+  (`--tags`, `--follow-tags`, two tags at once: push one tag by name),
+  remote deletes (`--delete`, `--prune`, `:branch`), blanket `git add`,
+  `git commit -a`, `--amend`, `--no-verify` and `sudo`. A push must run
+  in one of the team's own repositories (the team folder, each path in
+  `configs/repos.yaml`, their worktrees) and go to a remote that
+  repository already has, by name: not to a URL or a path, and not with
+  settings on its own command line that move it or change how it
+  connects (`-c remote.<name>.url=`, `url.<base>.insteadOf`,
+  `http.proxy`, `--git-dir`, `GIT_DIR`, `HTTPS_PROXY`, ...). A push is
+  judged in every folder a `cd` before it on the line may have left the
+  shell in; where the guard cannot tell (`cd -`, a `$` in the path, a
+  `cd` in a loop, `eval`), name the repository with `git -C <absolute
+  path> push`. It asks before
+  `git remote add` or `set-url`, a `git config` write of where pushes go,
+  and an edit in a `.git` folder, and before a
   file edit outside the write zones (the team folder, each path in
   `configs/repos.yaml`, Claude Code's memory under `~/.claude/`, temp
   folders). With nobody there to answer, as in a timer drive, asking means
   no. It runs on the system `python3` and lets a call through when it
-  cannot run, so a broken guard never locks a session.
+  cannot run, so a broken guard never locks a session. It is a seat belt
+  against mistakes, not a wall: a git alias, a script or another
+  language gets past it. Each hook runs as `python3 -I`, so a `.py` file
+  put next to it cannot run in place of a module it imports. A timer drive
+  does not start while the guard is not in force (its file changed or
+  missing, its `settings.json` entry removed or changed, `disableAllHooks`
+  on): the Operator gets a note saying what is wrong and how to put it
+  back. A timer drive also gets the guard on its own command line, from
+  the installed package, so a broken settings file cannot switch it off
+  for a drive ([drive-timer.md](drive-timer.md#the-guard-check)).
 - **The board watch** starts with every session you open in the team
   folder, in the terminal, VS Code or on the phone. When a task on the
   board finishes (done, blocked or needing your answer), the session
-  wakes and does the final check; a task that finished while no session
-  was open is reported by the next one. It costs no tokens while it
-  waits and skips timer drives. See
+  wakes, tells you, and queues the final check as a task a drive works,
+  reading none of the task's files itself; a task that finished while no
+  session was open is reported by the next one. It also says when the team's
+  Slack notices keep failing, and when they work again. It costs no
+  tokens while it waits and skips timer drives. See
   [journal.md](journal.md#board-watch-a-session-follows-up-when-a-task-finishes).
 - **The stop check** runs after every tool call in the team folder. It
   says nothing until you ask for its session's task to stop
@@ -187,12 +212,14 @@ replies. Skip this step if the team will not message anyone.
    its id and invite the bot to it. Without it, the drives post nothing
    there.
 
-Notify reads the first of `$TIGERHARNESS_SLACK_ENV`, `./.env` and
-`./configs/.env`, so run it from the team folder.
+Notify reads the first of `$TIGERHARNESS_SLACK_ENV`, `./configs/.env` and
+`./.env`, so run it from the team folder. `init` creates `configs/.env`
+readable by you only (mode 600).
 
 **Check:** `uv run tigerharness notify text "setup check"; echo "exit=$?"`.
 The DM arrives and `exit=0`. `exit=2`: no token or user id found (usually
-another `.env`, or none). `exit=1`: Slack refused, and the log line says
+another `.env`, or none, or one that still has the template's example
+values). `exit=1`: Slack refused, and the log line says
 why. A channel needs the bot invited first. A bad `SSL_CERT_FILE` only
 logs a warning and falls back, so read the log too
 ([notify.md](notify.md)).
@@ -253,14 +280,15 @@ switch would override it, or that cannot be checked, `journal due` exits
 255: the unit fails and DMs the Operator. `journal claim` checks again
 inside the unit ([drive-timer.md](drive-timer.md#billing-guard)).
 
-**The usage line.** When the Claude plan's 5-hour or weekly limit is 85%
+**The usage line.** When the Claude plan's 5-hour or weekly limit is 75%
 used, drives pause, and go on by themselves after the reset.
 `uv run tigerharness drive-timer usage N` changes the percentage
 ([drive-timer.md](drive-timer.md#the-usage-line)).
 
 **The status feed.** With `SLACK_NOTIFY_CHANNEL` set (step 4), each drive
 gets a thread in that channel: its start, an update every ten minutes, how
-it ended ([drive-timer.md](drive-timer.md#the-status-feed)).
+it ended ([drive-timer.md](drive-timer.md#the-status-feed)). The team's
+routine news goes there too, instead of to the Operator's DM.
 
 Pause with `systemctl --user stop claude-drive-<team>.timer` (`start`
 resumes); remove with `tigerharness drive-timer remove`.
@@ -331,9 +359,11 @@ uv run tigerharness dismiss             # pick, preview, confirm twice, remove
 It always asks twice: a backup acknowledgement, then the name typed out
 (`<Team>`, or `<Team>/<Name>` for a persona). A persona goes with its agent file, notebooks and roster entry. Dismiss
 refuses a team's last persona (dismiss the team) and its
-`default_persona` (pick a new default first). A team goes with its Remote
-Control and drive-timer units, matched by the folder they run in, never by
-name. Delete the Slack app yourself.
+`default_persona` (pick a new default first). A team goes with every systemd
+user unit that works in its folder: Remote Control, the drive timer, and any
+timer the team made itself. They are matched by the folder they run in, never
+by name (`tigerharness units` [lists them](drive-timer.md#every-timer-of-a-team)
+first, if you like). Delete the Slack app yourself.
 
 ## 9. Keep the team current: `init --refresh`
 
@@ -356,10 +386,13 @@ It brings shipped files current and keeps your edits:
 - `journal/OPERATING.md`, changed `AGENTS.md` passages, the hard-limits
   guard, the board watch, the stop check: replaced only while they read
   exactly as shipped, else named; the `.agents/skills` link recreated. The
-  stop check's entry is added to `settings.json`, and the board watch's
-  unless the team turned it off, the rest kept. If `settings.json` does not
-  register the guard, a note prints the entry to add (a refresh never
-  adds the guard's);
+  guard's and the stop check's entries are added to `settings.json`, and
+  the board watch's unless the team turned it off, the rest kept. A hook
+  command exactly as an older `init` wrote it becomes its `python3 -I`
+  form; one edited by hand is left, with a note (for the guard, the note
+  prints the shipped entry: no drive starts until it is back);
+- `configs/.env`: made private (mode 600) when group or others can read
+  it; a symlink is left, with a note;
 - an agent file for each roster persona with only an old
   `personas/<Name>/prompt.md` (none when another file in
   `.claude/agents/` already looks like that persona's; see

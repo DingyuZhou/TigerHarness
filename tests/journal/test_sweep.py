@@ -483,6 +483,20 @@ class TestSweepNeedsInput:
         assert result.actionable() == []
         assert result.has_actionable() is False
 
+    def test_a_done_task_in_the_tray_is_put_away(self, paths):
+        """(random walk) `journal abort` of a parked task, killed between
+        its write and its move: the task was listed as waiting for an
+        answer ever after."""
+        _write_needs_input(paths, "t1")
+        path = paths.needs_input_dir("t1") / "status.json"
+        path.write_text(path.read_text().replace('"needs_input"', '"done"'))
+        result = sweep(paths, read_only=True)
+        assert (result.archived, result.needs_input) == ([], [])
+        assert path.is_file()
+        result = sweep(paths)
+        assert (result.archived, result.needs_input) == (["t1"], [])
+        assert (paths.done / "t1").is_dir() and not path.exists()
+
     def test_tray_malformed_surfaced(self, paths):
         # A malformed status.json in the tray is reported like any other
         # malformed entry -- it does not abort the sweep.

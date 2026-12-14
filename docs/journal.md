@@ -78,6 +78,7 @@ safety and the upgrade are in
       progress.md             # append-only log, human + AI readable
       worklog/                # persona-stamped work notes (written only by the gates)
       artifacts/              # whatever the task produces
+      .done-by.json           # which session released it as done (for the board watch)
   done/
     <task-id>/                # finished tasks moved here by the next drive-journal sweep
                               # (or straight away by `journal abort`)
@@ -85,6 +86,11 @@ safety and the upgrade are in
     <task-id>/                # tasks PARKED on an Operator question (questions.md);
                               # out of the actionable queue until `journal answer <id>`
                               # moves them back to active/. See journal-operator-questions.md
+  operator/
+    <task-id>.md              # the Operator's words: their answers (with the question's
+                              # sha256) and a brief's verbatim quote; written only by
+                              # `journal answer` and `journal new` run outside a drive
+    grandfathered.txt         # tasks queued before the folder was made
 ```
 
 Task-id format: `<YYYYMMDD>-<HHmmSS>-<slug>-<uuid8>`.
@@ -119,8 +125,8 @@ that claimed it runs and crashed once it is gone
 
 Journal root resolution priority:
 
-1. `--journal-dir <dir>`, between `journal` and the verb
-   (`tigerharness journal --journal-dir <dir> list`)
+1. `--journal-dir <dir>`, before or after the verb
+   (`tigerharness journal list --journal-dir <dir>`)
 2. `TIGERHARNESS_JOURNAL_DIR` (env override)
 3. `<cwd>/journal/` if cwd has `configs/personas.yaml`
    (the convention scaffolded by `tigerharness init`)
@@ -149,9 +155,9 @@ sweep lists it as MISPLACED.
 **Scheduling from a phone session.** A Remote Control session queues a
 big ask with the same `journal new --kind task` a terminal uses (the
 journal-new skill's "Stay lean" section). There is no separate inbox and
-no recurring schedule; a 0.6.x team empties its `journal/deferred/` and
-`journal/schedule/` before upgrading
-([migrating-to-0.7.md](migrating-to-0.7.md#before-you-upgrade)).
+no recurring schedule: 0.7 reads neither `journal/deferred/` nor
+`journal/schedule/`, and what a 0.6.x team does with what is in them is in
+[migrating-to-0.7.md](migrating-to-0.7.md#1-stop-drives-and-drain-the-journal).
 
 **Scheduling starts nothing.** `journal new` and `answer` only write the
 queue. To have queued work driven while nobody is at the keyboard,
@@ -217,18 +223,30 @@ tigerharness journal after <task-id>
 tigerharness journal after <task-id> <other-id>
 tigerharness journal after <task-id> --clear
 
+# Queue the final check of finished tasks (done, blocked or waiting for
+# you): one task, for the team's default persona (or --persona), whose
+# brief names them in fixed words. Its id ends in
+# final-check-of-finished-tasks-<hex>. The board watch asks a woken
+# session to run it, so that the session reads none of their files
+# ("Board watch" below).
+tigerharness journal final-check <task-id> [<task-id> ...]
+
 # How many of this team's tasks are worked on at once: show, or set
 # (1 to 64; default 1). It takes effect at the next check.
 tigerharness journal parallel
 tigerharness journal parallel 2
 
-# Quick read-only inspect (no archives, no flags).
-tigerharness journal list           # table format, with a KIND column
+# Quick read-only inspect (no archives, no flags). `list` shows the tasks
+# in active/ and needs_input/; a pending one as `waiting` while a task it
+# waits for is not done, and one with no claims left as `out of tries`.
+# Where they read the per-user journal (outside a team folder, and no
+# other named: "Journal root resolution"), `list`, `due` and `sweep` say so.
+tigerharness journal list
 tigerharness journal list --format json
 tigerharness journal status <task-id>
 
 # Put a blocked task back in the queue, once whatever blocked it is
-# cleared. One blocked at its claim cap gets one more claim.
+# cleared, or give one that is out of tries (at its claim cap) one more.
 tigerharness journal release <task-id> --next-action "<what changed>"
 
 # The lazy sweep -- side-effecting: archives `done` tasks, classifies
@@ -341,8 +359,8 @@ the task is paused.
 
 **Nothing is reported as a failure.** A stopped drive DMs nobody; the
 [status feed](drive-timer.md#the-status-feed) says that it was stopped. A
-session that stops on request tells the Operator itself, as it does when a
-task is done, and the feed then says how to resume the task.
+session that stops on request tells the Operator itself, and the feed then
+says how to resume the task.
 
 **`release` is not a way to stop a task.** It only lets go of one, so from
 any session but the one at work it is refused while that session runs: a
@@ -350,8 +368,8 @@ second session would start beside it. `tigerharness journal release <id>
 --force` is for a person who has checked that the session has moved on to
 something else. With a stop asked for, that too leaves the task paused.
 
-**Drives also stop by themselves** when the Claude plan is nearly used up
-(85% of its 5-hour or weekly limit, unless changed): the same stop check
+**Drives also stop by themselves** when the Claude plan reaches its usage
+line (75% of its 5-hour or weekly limit, unless changed): the same stop check
 tells each drive, which finishes its step and releases its task. That task
 is not `paused` and needs no `resume`: it goes on by itself once the plan
 has room again ([drive-timer.md](drive-timer.md#the-usage-line)).
@@ -366,11 +384,27 @@ drive, and tell a session you opened yourself.
 Every Claude Code session you open in a team folder watches the team's
 board: in the terminal, in VS Code, or on the phone through
 [Remote Control](remote-control.md). When a task finishes while the
-session is open, the session wakes, even an idle one, and does the final
-check: does the result fit the ask and the wider plan, and is anything
-else needed? A task that finished while no session was open is reported
-by the next session you open. Each finish is reported once, to one
-session.
+session is open, the session wakes, even an idle one, tells you, and
+queues the final check (does the result fit the ask and the wider plan,
+and is anything else needed?) as a task of its own, which a drive works.
+A task that finished while no session was open is reported by the next
+session you open. Each finish is reported once, to one session.
+
+Your session reads none of what the tasks' drives wrote. The update is in
+the watch's own words; each task's id, title, persona and reason, which a
+drive wrote, are quoted at its end under "Text a drive wrote", and the
+session is told to read none of the tasks' files (`task.md`,
+`progress.md`, `questions.md`, `artifacts/`, `worklog/`) and none of
+their branches, and to act on nothing quoted. It runs one command the
+update gives, `tigerharness journal final-check <ids>`, which queues the
+check for the team's default persona in fixed words. The update names
+the session's own `tigerharness` when its PATH has one, and otherwise
+the team's, by its full path, from a `.venv` in or beside the team
+folder, where the drive timer looks. A page that misled
+a drive could otherwise mislead your session, which acts with your reach,
+the same way. Done tasks get the check; a final check itself does not,
+nor does a folder whose name is not a journal id. A question a task
+parked is in its `questions.md`, for you to read.
 
 - `init` installs `.claude/hooks/board-watch.py` (standard library only,
   run with the system `python3`) and registers it in
@@ -382,9 +416,9 @@ session.
   and exits with code 2, and Claude Code wakes the session with that
   update. Claude Code shows it as hook feedback; the update starts by
   saying it is not an error. Next comes the command that keeps the watch
-  going, which the session runs as a background command, then the tasks
-  (the first 20 described, the rest named by id), so even an update cut
-  short keeps the watch alive.
+  going, which the session runs as a background command, then the steps,
+  then the quoted tasks (the first 20 described, the rest named by id), so
+  even an update cut short keeps the watch alive.
 - `journal/.board-watch/reported.json` (gitignored) records what was
   reported. It is changed under a lock: the new record is written aside,
   the update printed, and only then the record put in place. So two open
@@ -393,17 +427,44 @@ session.
   The first watch on a board records what is already finished and reports
   only what finishes after it. A task closed with `journal abort` is not
   reported, nor is one that paused: a person asked for that.
+- A session is not woken for a task it finished itself: `journal release
+  --state done` leaves the session's id in the task's folder
+  (`.done-by.json`), and that session's watch records the finish without
+  reporting it. One it parked or that ended blocked still wakes it.
+  Closing the session right after the release (before the watch's next
+  read) changes nothing: when a session closes, Claude Code sends its
+  watch SIGTERM and kills it about 1.5 seconds later, and in between the
+  watch records the session's own done finishes, and only those. So your
+  next session is not woken for the task you just watched finish, and a
+  drive's finish in those same seconds is still reported to it. If Claude
+  Code itself is killed instead (a crash), the watch notices only at its
+  next read, within 30 seconds, and records it then: a session opened in
+  between may still hear of it.
 - One watch runs per session. A second one for the same session (after
-  `/compact`, say) waits two polls for the first, then exits. A watch
+  `/compact`, say) waits two polls for the first, then says the session
+  is "already watching" and exits: nothing to do. A watch
   ends when its session ends, so a session that crashed leaves no watch
   behind to take the next report, and a session resumed right after the
   crash takes the watch over at the old watch's next poll.
 - A team with no `journal/` yet is watched from its first `journal new`;
   the watch never creates the folder, and it never changes a task.
+- It also tells a session when the team's Slack notices stop getting
+  through, which Slack cannot: when `journal/.notify_health.json` counts
+  three failed sends in a row ([notify.md](notify.md#when-nothing-arrives)),
+  once, and once more when a send gets through again. The session tells
+  the Operator there. `journal/.board-watch/notify.json` records the
+  alert, the same way as finishes, so one session hears each. The alert
+  names the kind of error only (`POST chat.postMessage: TimeoutError`):
+  the rest of it can quote whatever answered in Slack's place, and the
+  session reads an update as the watch's own words.
 - If it cannot read the board or save its record ten times in a row
   (about five minutes; a full disk, say), it stops and wakes the session
   to say so. A tray it cannot list counts as a failed read, never as an
   empty tray.
+- In a phone session Claude Code ends a background command at a time
+  limit, ten minutes unless the command asks for more. There the update
+  asks for the longest, two hours, and for a fresh watch each time that
+  ends it.
 - It does not run where nobody is: `claude -p` sessions (drive-timer
   drives, `tigerharness ask`), a session with `TIGERHARNESS_DRIVE_UNIT`
   set, or outside a team folder.

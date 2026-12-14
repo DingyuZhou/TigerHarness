@@ -442,7 +442,7 @@ def test_rung2_certifi_when_env_unset(broken_host, cafile_spy, certifi_bundle):
     assert ctx.cert_store_stats()["x509"] == 2
 
 
-def test_rung3_neither_selects_default_and_warns(
+def test_rung3_neither_selects_default_quietly(
     broken_host, cafile_spy, install_certifi, caplog
 ):
     """Deliberately does NOT assert on ``x509``: zero trusted certs at rung 3
@@ -454,7 +454,15 @@ def test_rung3_neither_selects_default_and_warns(
     with caplog.at_level(logging.DEBUG, logger=_NOTIFY_LOGGER):
         _ssl_context()
     assert cafile_spy == [None]
-    assert any("default TLS trust store" in m for m in _warnings(caplog))
+    # Nothing was configured, so the default is the normal path, as on
+    # every 0.7 install (no certifi): said at DEBUG, never a WARNING on
+    # each post. A failed handshake names the remedy instead (below).
+    assert _warnings(caplog) == []
+    assert any(
+        r.levelno == logging.DEBUG and "default TLS trust store" in r.getMessage()
+        for r in caplog.records
+        if r.name == _NOTIFY_LOGGER
+    )
     # The certifi-absent diagnostic is emitted, and at DEBUG.
     assert any(
         r.levelno == logging.DEBUG and "certifi not installed" in r.getMessage()
@@ -609,21 +617,6 @@ def test_resolve_dm_channel_is_covered_transitively(broken_host):
 # The transport seam
 # ---------------------------------------------------------------------------
 
-def test_json_decode_error_is_not_swallowed_by_the_seam(broken_host):
-    """The success record sits in an ``else:`` clause, not at the ``return``
-    inside the ``with``. A body that is not JSON still propagates, and
-    ``ok=True`` is recorded because the transport genuinely completed."""
-    resp = MagicMock()
-    resp.read.return_value = b"<html>not json</html>"
-    resp.__enter__ = MagicMock(return_value=resp)
-    resp.__exit__ = MagicMock(return_value=False)
-    with patch("tigerharness.slack_bridge.notify.urllib.request.urlopen", return_value=resp):
-        with patch.object(notify, "_record_transport_result") as record:
-            with pytest.raises(json.JSONDecodeError):
-                _slack_post_json("chat.postMessage", "xoxb-t", {"text": "hi"})
-    assert record.call_args_list[-1].args[0] is True
-
-
 @pytest.mark.parametrize(
     "call",
     [
@@ -646,6 +639,22 @@ def test_url_error_from_a_real_call_site_reaches_the_seam(broken_host, call):
     assert record.call_args.args[0] is False
     assert isinstance(record.call_args.args[1], urllib.error.URLError)
     assert record.call_args.kwargs["site"]
+
+
+@pytest.mark.parametrize("exc, hint", [
+    (urllib.error.URLError(ssl.SSLCertVerificationError(
+        1, "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed")), True),
+    (ssl.SSLCertVerificationError(1, "certificate verify failed"), True),
+    (urllib.error.URLError("handshake failed"), False),
+    (urllib.error.URLError(ssl.SSLError(1, "wrong version number")), False),
+], ids=["wrapped", "bare", "other-urlerror", "other-ssl"])
+def test_a_failed_certificate_check_names_the_remedy(caplog, exc, hint):
+    """The trust store's remedy is said where it fails, now that the quiet
+    default path no longer warns on every post."""
+    with caplog.at_level(logging.WARNING, logger=_NOTIFY_LOGGER):
+        notify._record_transport_result(False, exc, site="POST chat.postMessage")
+    named = [m for m in _warnings(caplog) if "SSL_CERT_FILE in configs/.env" in m]
+    assert bool(named) is hint
 
 
 def test_seam_logs_the_site_and_never_raises(caplog):

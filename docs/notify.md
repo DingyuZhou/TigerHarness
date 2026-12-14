@@ -18,6 +18,9 @@
 # Text DM to the team's user
 tigerharness notify text "Build finished"
 
+# Routine news: to the team's log channel, or a DM when it has none
+tigerharness notify text "Docs task done" --log
+
 # Reply in a thread, or post to a channel instead of the DM
 tigerharness notify text "Done" --thread 1234.5678
 tigerharness notify text "Deploy at 5" --channel C0123456789
@@ -36,11 +39,21 @@ package is still named `slack_bridge`.
 `--task <id>` threads the message into the task's recorded origin, read
 from the `deferred_origin.json` sidecar only the retired `journal
 materialize` wrote, so it serves tasks made before the upgrade. Without
-one it logs a warning and sends the plain DM. `--thread` and `--channel`
-always win.
+one it logs a warning and sends the plain DM. `--thread`, `--channel` and
+`--log` always win.
 
-Exit codes: **0** sent, **1** Slack refused the send, the network failed,
-or the file is missing or empty (the log line says why), **2** no token or no user id was found.
+**A DM, or the log channel.** The team's sessions DM the user only what they
+would want to be interrupted for: what needs them, something they asked for
+or will notice once it is live, a risk, security, big news. The rest goes to
+the log channel with `--log`. The
+[`slack-notify` skill](../src/tigerharness/_bundled_skills/slack-notify/SKILL.md)
+has the rule, which every unattended drive follows when it ends; edit your
+team's copy to change it.
+
+Exit codes: **0** sent (it prints `Sent to Slack.`), **1** Slack refused
+the send, the network failed (a dropped connection, a reply that is not
+from Slack), or the file is missing or empty (the log line says why),
+**2** no token or no user id was found.
 
 From Python, `SlackNotifier.try_load()` returns a notifier (or `None` when
 creds are incomplete) with `dm_text`, `post_text` (returns the message
@@ -63,13 +76,16 @@ it to the workspace and copy the Bot User OAuth Token (`xoxb-`).
 | `SLACK_ALLOWED_USER_IDS` | comma-separated Slack user ids; the first is the DM target |
 | `SLACK_CEO_USER_ID` | optional; overrides the DM target, the lane file below included |
 | `ALLOWED_SLACK_USER_IDS` | legacy spelling, read after `SLACK_ALLOWED_USER_IDS` |
-| `SLACK_NOTIFY_CHANNEL` | optional; the id of the channel where the drive timer posts its [status feed](drive-timer.md#the-status-feed). Invite the bot to it. `notify text` and `file` ignore it |
+| `SLACK_NOTIFY_CHANNEL` | optional; the id of the team's log channel: `--log` posts there, and the drive timer its [status feed](drive-timer.md#the-status-feed). Invite the bot to it |
 | `SSL_CERT_FILE` | optional CA bundle for hosts that need one |
 
 **Where the file comes from.** Notify parses the first file that exists
-of `$TIGERHARNESS_SLACK_ENV`, `./.env`, `./configs/.env` and a `.env`
+of `$TIGERHARNESS_SLACK_ENV`, `./configs/.env`, `./.env` and a `.env`
 inside the installed `tigerharness` package, and stops there: later files are never merged
-in. Run it from the team root, or set `TIGERHARNESS_SLACK_ENV` to the
+in. The team's own `configs/.env` comes before `./.env`, so a `.env`
+dropped in the team folder cannot take over the token, the Operator's id
+or the log channel. `init` creates `configs/.env` with mode 600, and
+`init --refresh` takes group's and others' access away from an older one. Run it from the team root, or set `TIGERHARNESS_SLACK_ENV` to the
 team's `configs/.env` (that one variable cannot come from the file). A
 value in the process environment beats the file. Notify reads the file
 into a dict and never writes to `os.environ`, so a send does not leak the
@@ -88,6 +104,17 @@ the file.
 then the interpreter default. A bundle that is missing or unreadable logs
 a WARNING and falls through to the next rung, so a send can succeed on a
 trust store you did not intend. Read the log, not only the exit code.
+With neither set (the usual 0.7 install has no `certifi`), the interpreter
+default is the normal path and says nothing. On a computer whose own
+store does not know Slack's certificate, the send fails, and the log line
+says to set `SSL_CERT_FILE`.
+
+**Example values** are not set. `init`'s template and
+`examples/env.example` hold example values (`xoxb-your-bot-token`,
+`U0123ABCDEF` and the like). Until you replace them, notify treats them as
+missing (exit 2), so a team that never set Slack up sends nothing. A
+`--channel` send needs the member ID too: with the example ID (or none)
+left, it exits 2 as well. A `--log` send to a set log channel does not.
 
 Notify uses only the standard library (`urllib`). It needs no extra;
 pyyaml is used only to read the deprecated lane file above.
@@ -96,12 +123,25 @@ pyyaml is used only to read the deprecated lane file above.
 
 - Run `tigerharness notify text "check"` from the team root and read the
   exit code and the log line.
-- A send that cannot reach Slack (network, TLS, an HTTP error) is counted
-  in `.notify_health.json` in the journal root (the team's `journal/` when
-  notify runs there). `tigerharness drive-timer status` prints
-  `notify_failures:` and `notify_last_error:` until one gets through. A
+- A send that does not get through to Slack (network, TLS, an HTTP error, a
+  reply that is cut short or not from Slack) is counted in
+  `journal/.notify_health.json` of the team whose `.env` it read: the
+  folder holding `configs/.env` (or `.env`), when that folder has
+  `configs/personas.yaml` (for a link, the folder holding the file it
+  links to). So a unit that names its team only through
+  `TIGERHARNESS_SLACK_ENV` counts in that team, wherever it runs. A token
+  from the environment instead counts in `$TIGERHARNESS_JOURNAL_DIR`, or
+  in the team folder notify runs in. With no team at all nothing is
+  counted (no one would read it): read the exit code and the log line. A
   send Slack refuses (a bad token, a bot not in the channel) got through,
-  so it is not counted: read the exit code and the log line.
+  so it is not counted either.
+- Two things read the count. `tigerharness drive-timer status` prints
+  `notify_failures:` and `notify_last_error:` until a send gets through.
+  The [board watch](journal.md#board-watch-a-session-follows-up-when-a-task-finishes)
+  wakes an open session in the team folder once when three sends in a row
+  have failed, and once more when one gets through again, so someone
+  hears of it without Slack; with no session open, the next one you open
+  does.
 - A 2 with a token in `configs/.env` usually means notify ran from another
   directory and found a different file (or none). Set
   `TIGERHARNESS_SLACK_ENV`.

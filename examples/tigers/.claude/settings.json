@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/hard-limits.py\" || true"
+            "command": "python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/hard-limits.py\" || true"
           }
         ]
       }
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/stop-check.py\" || true",
+            "command": "python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/stop-check.py\" || true",
             "timeout": 10
           }
         ]
@@ -27,7 +27,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/board-watch.py\" --hook",
+            "command": "python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/board-watch.py\" --hook",
             "asyncRewake": true,
             "timeout": 86400
           }

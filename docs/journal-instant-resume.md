@@ -88,7 +88,7 @@ exists.
 | `in_progress` | set | cannot be checked: another pid namespace, an unreadable entry, another user's missing entry, no boot id | **busy** (owner unknown) | skip; never taken over automatically. The sweep says so, and the Operator runs `journal release <id>` if the session is gone |
 | `in_progress` | set | gone (our own process), pid reused, earlier boot, or a zombie | **crashed** | rescue now |
 | `in_progress` | set | none recorded (a claim from before ADR 0014) | **crashed** | rescue now |
-| `pending`, or idle/crashed `in_progress`, with `sessions >= max_sessions` | -- | -- | **at the claim cap** | not picked: the next claim would only block it. Listed for a person |
+| `pending`, or idle/crashed `in_progress`, with `sessions >= max_sessions` | -- | -- | **at the claim cap** | not picked: the next claim would only block it. The sweep lists it, and the drive timer tells the Operator |
 | `paused`, or idle/crashed `in_progress` or `pending` with `stop_asked` set | -- | -- | **paused** | skip, surface; never busy, and `claim` refuses it until `journal resume` ([journal.md](journal.md#stopping-a-task)) |
 | `pending`, with `after` tasks not all done | -- | -- | **waiting** | skip; `claim` refuses it |
 | `pending` | -- | -- | new | start if nothing is idle or crashed, and the busy tasks do not fill the team's setting |
@@ -186,10 +186,14 @@ loads and is dropped on the next write.
   task and then moved on holds it, busy, until it releases or exits.
   `journal release <id> --force` detaches it by hand; after six hours with
   pending work waiting, `journal due` says so (above).
-- **A task at its claim cap.** Not offered to a drive and not counted by
-  `due`; the sweep lists it. Claiming it by hand moves it to `blocked`.
-  `journal stop <id>`, then `journal resume <id>`, gives it one more claim;
-  so does `journal release <id>` once it is blocked.
+- **A task at its claim cap** (out of tries). Not offered to a drive and
+  not counted by `due`; the sweep lists it, and the drive timer tells the
+  Operator ([drive-timer.md](drive-timer.md#how-a-check-goes), step 5).
+  Claiming it by hand moves it to `blocked`. A person's `journal release
+  <id>` gives it one more claim, whether it is blocked, idle or crashed.
+  One from inside the drive timer never does, nor does the release that
+  lets go of the last claim: a drive would refill itself and the cap
+  would stop nothing. Then `release` says that the task is out of tries.
 - **Mixing versions, and rolling back.** tigerharness 0.6.2 rejects the
   `owner` key, so a task claimed by a newer version and never released
   does not load there. Before rolling back, run `tigerharness journal

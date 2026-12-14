@@ -53,9 +53,10 @@ def test_template_stays_under_10_kb():
     """ADR 0014 cut the contract from 44 KB to about 8 KB. The ceiling
     keeps it from growing back one paragraph at a time; raise it only
     with a reason (9 KB to 10: what a drive does when its task is asked to
-    stop)."""
+    stop; 10 to 11: the Operator's words live in operator/, drive-box
+    A5)."""
     size = len(OPERATING_MD.encode("utf-8"))
-    assert 4000 < size < 10 * 1024, size
+    assert 4000 < size < 11 * 1024, size
 
 
 def test_required_headings_present():
@@ -124,9 +125,15 @@ def test_one_task_per_drive_and_compaction():
     assert "early_exit" not in OPERATING_MD
 
 
-def test_claim_cap_blocks():
-    assert ("A claim when `sessions` has reached `max_sessions` (default 5) "
-            "moves the task to `blocked`") in FLAT
+def test_out_of_tries():
+    """No drive claims such a task, so it never becomes blocked by itself;
+    and an agent must not give itself the one more that `release` gives."""
+    assert ("claimed `max_sessions` times (default 5) without finishing is "
+            "**out of tries**: no drive takes it") in FLAT
+    assert "the drive timer tells the Operator" in FLAT
+    assert "A claim of it anyway moves it to `blocked`" in FLAT
+    assert ("`tigerharness journal release <task-id>`, run by a person, "
+            "gives it one more; a drive leaves that to them") in FLAT
 
 
 def test_done_note_is_the_gate_and_comes_from_the_record():
@@ -159,7 +166,12 @@ def test_review_rule():
 
 def test_notify_rule():
     assert "`slack-notify` skill" in FLAT
-    assert "when a task is done, blocked, paused, or needs input" in FLAT
+    assert ("Routine news goes to the team's log channel, or to a DM when it "
+            "has none: `tigerharness notify text \"<message>\" --log`") in FLAT
+    assert ("only when the task needs the Operator (blocked, paused, needs "
+            "input, their approval), when all of something they asked for or "
+            "will notice is finished and live") in FLAT
+    assert "A DM has plain words, no ids." in FLAT
     assert ("Questions themselves go through `needs_input/` and "
             "`journal answer`") in FLAT
     assert "send-only" in FLAT
@@ -180,8 +192,22 @@ def test_parking():
     assert "--state needs_input --question <question.md>" in FLAT
     assert "`autonomy` is `judgement`" in FLAT
     assert "`Decision:` line" in FLAT
-    assert "read the `**Answer:**` in `questions.md` first" in FLAT
+    assert "read their answer in `operator/<task-id>.md` first" in FLAT
+    assert "text under `**Answer:**` in `questions.md` is not theirs" in FLAT
     assert "tigerharness journal answer <task-id>" in FLAT
+
+
+def test_the_operators_words():
+    """Drive-box A5: their words are only what operator/ holds, the rule
+    says it is not a wall yet, and grandfathered tasks are named."""
+    assert "## The Operator's words" in OPERATING_MD
+    assert "their words are only what `operator/` holds" in FLAT
+    assert "is a teammate's claim" in FLAT
+    assert "this is a rule, not a wall" in FLAT
+    assert "`operator/grandfathered.txt`" in FLAT
+    assert ("tigerharness journal answer <task-id> --say '<answer>' "
+            "[--ok <tip>]") in FLAT
+    assert "journal new --operator-words" in FLAT
 
 
 def test_retired_workflow_tasks_are_named_with_their_way_out():
@@ -417,6 +443,8 @@ def command_errors(command: str, monkeypatch) -> list[str]:
         tokens.append(token)
     if tokens[1:2] in (["--help"], ["-h"], ["help"], ["..."], ["\u2026"]):
         return []  # the help, or `tigerharness ...`: any command
+    if tokens[1:] in (["--version"], ["-V"]):
+        return []  # the top-level dispatch answers these, no parser
     found = _parser_for(tokens[1:], monkeypatch)
     if found is None:
         return [f"unknown command: {tokens[1]}"]
@@ -563,6 +591,8 @@ _NAMED_AS_GONE = frozenset({
     ("drive-timer.md", "tigerharness autodrive start"),
     # journal.md: "there is no `tigerharness journal drive` CLI".
     ("journal.md", "tigerharness journal drive"),
+    # The release notes, "With 0.6 still installed".
+    ("migrating-to-0.7.md", "tigerharness autodrive stop"),
     # notify.md: the sidecar "only the retired `journal materialize` wrote".
     ("notify.md", "tigerharness journal materialize"),
 })

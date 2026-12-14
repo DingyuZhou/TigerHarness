@@ -106,11 +106,12 @@ def _unset(names=_TEAM_ENV_NAMES) -> list[str]:
 def isolated_journal_root(tmp_path, monkeypatch):
     """Autouse: the transport seam records health into the journal root.
 
-    Same guard as ``test_notify_tls.py``'s. Without it, the end-to-end send
-    below writes ``.notify_health.json`` into whatever
-    ``journal/paths.default_journal_root`` resolves to -- with the
-    conftest scrub in force that is ``~/.local/state/...``, i.e. the
-    operator's real state dir, which would then skew ``drive-timer status``.
+    Same guard as ``test_notify_tls.py``'s. The end-to-end send below
+    writes ``.notify_health.json`` into whatever
+    ``journal/paths.default_journal_root`` resolves to. Conftest's
+    ``sandbox_state_home`` keeps that out of the real
+    ``~/.local/state`` for every test; this guard also points it at a
+    folder that does not exist, so the writer records nothing at all.
     """
     monkeypatch.setenv("TIGERHARNESS_JOURNAL_DIR", str(tmp_path / "no-journal"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg"))

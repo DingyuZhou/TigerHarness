@@ -22,6 +22,16 @@ A read-only Claude call also gets ``--disallowedTools
 Edit,Write,NotebookEdit``: plan mode is a mode the model can be talked out
 of, a disallowed tool is not offered at all.
 
+Every Claude call, read-only or not, gets ``--setting-sources user
+--strict-mcp-config``: the folder asked about is often a repository
+somebody else wrote, and its ``.claude/settings.json`` and
+``.claude/settings.local.json`` (hooks, which run as you, permissions,
+plugins) and its MCP servers (``.mcp.json``) are not loaded; your own user
+settings are. Its ``CLAUDE.md`` does not load either (measured on Claude
+Code 2.1.341); the session can still read any file there with its tools.
+Codex needs no such flag: it loads a folder's own config, hooks and rules
+only once you have marked that folder trusted.
+
 The call is only worth making on the vendor's subscription, so it
 refuses, before starting anything, when the vendor's CLI would bill the
 API instead. For Codex: ``OPENAI_API_KEY`` or ``CODEX_API_KEY`` set, or
@@ -81,6 +91,9 @@ CODEX_HOME_ENV = "CODEX_HOME"
 CODEX_AUTH_KEY_FIELD = "OPENAI_API_KEY"
 #: Tools a read-only Claude call never gets.
 READ_ONLY_DISALLOWED_TOOLS = ("Edit", "Write", "NotebookEdit")
+#: Every Claude call loads only the user's own settings, and no MCP server
+#: but those it is given (none): never the asked folder's.
+CLAUDE_ISOLATION_ARGS = {"setting-sources": "user", "strict-mcp-config": None}
 
 #: Builds the backend for a backend name and a working directory. The
 #: default is the agent_sdk registry; tests pass a fake so no real CLI runs.
@@ -257,8 +270,10 @@ def main(
 
     mode = WRITE_MODE if args.write else READ_ONLY_MODE
     extra: dict[str, Any] = {"permission_mode": mode}
-    if vendor == "claude" and not args.write:
-        extra["disallowed_tools"] = list(READ_ONLY_DISALLOWED_TOOLS)
+    if vendor == "claude":
+        extra["cli_args"] = dict(CLAUDE_ISOLATION_ARGS)
+        if not args.write:
+            extra["disallowed_tools"] = list(READ_ONLY_DISALLOWED_TOOLS)
     cfg = AgentConfig(name="ask", model=args.model, extra=extra)
     factory = backend_factory or _default_factory
     label = "may edit files" if args.write else "read-only"

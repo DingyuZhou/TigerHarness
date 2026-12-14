@@ -16,7 +16,7 @@ Public API entry points:
     print(result.final_output)
 
 The interface is designed so caller code stays identical when you switch
-backends. See ``agent_sdk_comparison.md`` for the design rationale.
+backends. ``docs/agent_sdk.md`` in the repository is the reference.
 """
 
 from __future__ import annotations

@@ -60,6 +60,8 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Mapping
 
+from tigerharness._logging import ALSO_PRINTED
+
 log = logging.getLogger("tigerharness.journal.owner")
 
 #: The ``/proc`` every function reads unless given another root. Tests
@@ -398,20 +400,24 @@ def identify(
     start_pid: int | None = None,
     env: Mapping[str, str] | None = None,
     sid: int | None = None,
+    caller_says_why: bool = False,
 ) -> tuple[Owner | None, str]:
     """The owner a claim made by this process records, as ``(owner,
     "")``, or ``(None, why)`` when no owner can be established.
 
     Walks up from *start_pid* (default: this process's parent); see the
     module docstring for the order. *env* defaults to ``os.environ`` and
-    *sid* to this process's session id; tests pass both.
+    *sid* to this process's session id; tests pass both. A caller that
+    prints *why* itself passes *caller_says_why*, so that the console
+    shows it once (:data:`tigerharness._logging.ALSO_PRINTED`).
     """
+    said = ALSO_PRINTED if caller_says_why else None
     root = _root(proc_root)
     boot = boot_id(root)
     ns = pid_namespace(root)
     if boot is None or ns is None:
         why = f"cannot read the boot id or pid namespace under {root}"
-        log.warning("owner: %s; no owner", why)
+        log.warning("owner: %s; no owner", why, extra=said)
         return None, why
     env = os.environ if env is None else env
     session = env.get(SESSION_ID_ENV, "").strip() or None
@@ -419,7 +425,7 @@ def identify(
     chain = _ancestors(start, root)
     if not chain:
         why = f"cannot read process {start} under {root}"
-        log.warning("owner: %s; no owner", why)
+        log.warning("owner: %s; no owner", why, extra=said)
         return None, why
     holder = _session_holder(chain, env, root)
     if holder is not None:
@@ -427,7 +433,7 @@ def identify(
             why = (f"pid {holder.pid} is a Remote Control server, which "
                    f"hosts many sessions, and {SESSION_ID_ENV} is not set "
                    f"to tell this one apart")
-            log.warning("owner: %s; no owner", why)
+            log.warning("owner: %s; no owner", why, extra=said)
             return None, why
         log.info("owner: session pid %d (%s)", holder.pid, holder.comm)
     else:
@@ -438,7 +444,7 @@ def identify(
         uid = (root / str(holder.pid)).stat().st_uid
     except OSError as exc:
         why = f"cannot stat process {holder.pid} under {root}: {exc}"
-        log.warning("owner: %s; no owner", why)
+        log.warning("owner: %s; no owner", why, extra=said)
         return None, why
     return Owner(pid=holder.pid, starttime=holder.starttime, boot_id=boot,
                  pidns=ns, uid=uid, session_id=session), ""

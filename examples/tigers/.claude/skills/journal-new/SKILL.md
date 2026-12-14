@@ -63,6 +63,15 @@ so here.)
 Reading notes (a nickname, a typo, a term mapping) may follow the quote,
 marked as interpretation. The quote itself stays as it was.
 
+**`--operator-words`** records that section in `journal/operator/`, where
+drives take the Operator's words from: pass it only when the quote is the
+Operator's own, given to you in this session. Never in a drive, for a
+brief someone else handed you, or for a task you derived: without the
+flag the quote is context, not their words. It keeps only the section's
+`>` lines, so keep the section plain (`>` lines, a blank line after each
+quote, unindented text; no list, code block, HTML or indent): otherwise
+it refuses and creates nothing.
+
 When no Operator message started the task (a follow-up you found, or a
 task derived from another task's artifacts), the section still appears
 and says so, so that its absence is information rather than an
@@ -82,7 +91,7 @@ Origin: <e.g. "follow-up from task <id>'s review" / "scaffolded by
 tigerharness journal new --prd <brief.md> \
     [--persona <Name>] [--title "<label>"] \
     [--max-sessions 5] [--autonomy ask|judgement] [--slug <slug>] \
-    [--after <task-id> ...]
+    [--after <task-id> ...] [--operator-words]
 ```
 
 - `--prd` (required): the brief. If it came inline in chat, write it to a

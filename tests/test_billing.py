@@ -379,7 +379,8 @@ def test_logged_out_is_unchecked_not_a_billing_source(
 ) -> None:
     found = billing.billing_check(tmp_path, tmp_path / "home",
                                   runner=_answer(json.dumps(answer), 1))
-    assert found.unchecked == ("claude auth status (not logged in; exit 1)",)
+    assert found.unchecked == ("claude auth status (not logged in; exit 1): "
+                              "sign in with `claude auth login`",)
     assert found.sources == () and found.login == ()
     assert found.describe().startswith("The billing check could not be done")
     assert "would bill the API" not in found.describe()

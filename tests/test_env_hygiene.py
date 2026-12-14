@@ -26,6 +26,7 @@ names, that rots in exactly the same silence as the first.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -34,6 +35,7 @@ from tests import conftest
 from tests.conftest import (
     EXEMPT_ENV_VARS,
     NOT_ENV_VAR_LITERALS,
+    SANDBOXED_ENV_NAMES,
     SCRUBBED_ENV_VARS,
     SCRUBBED_NOT_IN_SOURCE,
 )
@@ -298,6 +300,85 @@ class TestRegistersAreWellFormed:
         )
 
 
+#: Names the package reads that are nobody's tigerharness setting, with who
+#: sets each, so ``docs/reference.md`` need not list them. Every other name
+#: the scan finds is one, and the page says it lists them all.
+NOT_A_SETTING = {
+    "Claude Code sets it in its sessions": (
+        "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_SESSION_ID",
+        "CLAUDE_PID", "CLAUDE_PROJECT_DIR",
+    ),
+    "systemd sets it in a unit": (
+        "EXIT_CODE", "EXIT_STATUS", "INVOCATION_ID", "JOURNAL_STREAM",
+        "SERVICE_RESULT",
+    ),
+    "a unit tigerharness wrote sets it": (
+        "TIGERHARNESS_DRIVE_UNIT", "TIGERHARNESS_RC_UNIT",
+    ),
+    "uv or a virtual environment sets it": (
+        "UV_RUN_RECURSION_DEPTH", "VIRTUAL_ENV",
+    ),
+    "Claude Code's or Codex's own: read to see who would be billed": (
+        "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE",
+        "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_CCR_V2",
+        "CLAUDE_CODE_USE_COWORK_PLUGINS",
+        "CLAUDE_CODE_USE_NATIVE_FILE_SEARCH",
+        "CLAUDE_CODE_USE_POWERSHELL_TOOL", "CLAUDE_CONFIG_DIR",
+        "CODEX_API_KEY", "CODEX_HOME", "OPENAI_API_KEY",
+    ),
+    "Claude Code's own: `drive-timer run` starts claude without them": (
+        "CLAUDE_CODE_SAFE_MODE", "CLAUDE_CODE_SHELL_PREFIX",
+        "CLAUDE_CODE_SIMPLE",
+    ),
+    "the shell a hook runs in reads it: `drive-timer run` starts claude "
+    "without it": ("BASH_ENV", "BASH_XTRACEFD"),
+    "Claude Code or its proxy and TLS code reads it: a drive's settings "
+    "empty it": (
+        "ALL_PROXY", "ANTHROPIC_BASE_URL", "HTTPS_PROXY", "HTTP_PROXY",
+        "NODE_EXTRA_CA_CERTS", "NODE_TLS_REJECT_UNAUTHORIZED",
+    ),
+    "glibc reads it: `drive-timer run` starts claude without it": (
+        "GCONV_PATH", "GETCONF_DIR", "GLIBC_TUNABLES", "LD_AUDIT",
+        "LD_BIND_NOT", "LD_BIND_NOW", "LD_DEBUG", "LD_DEBUG_OUTPUT",
+        "LD_DYNAMIC_WEAK", "LD_LIBRARY_PATH", "LD_ORIGIN_PATH", "LD_PRELOAD",
+        "LD_PROFILE", "LD_PROFILE_OUTPUT", "LD_SHOW_AUXV",
+        "LD_TRACE_LOADED_OBJECTS", "LD_VERBOSE", "LD_WARN",
+        "MALLOC_ARENA_MAX", "MALLOC_ARENA_TEST", "MALLOC_TRACE", "NIS_PATH",
+        "RESOLV_HOST_CONF", "RES_OPTIONS",
+    ),
+}
+
+
+class TestTheReferencePageListsEverySetting:
+    """``docs/reference.md`` says it lists every setting. Until 2026-12-10 it
+    left out ``SSL_CERT_FILE``, which only ``docs/notify.md`` named."""
+
+    def _set_by_others(self) -> list[str]:
+        return [name for names in NOT_A_SETTING.values() for name in names]
+
+    def _in_the_table(self, names) -> set[str]:
+        """Those of *names* that the page's settings table names."""
+        page = (PACKAGE_ROOT.parents[1] / "docs" / "reference.md").read_text(
+            encoding="utf-8")
+        table = page.partition("\n## Settings\n")[2].partition("\n## ")[0]
+        assert "| Variable |" in table, "the settings table has moved"
+        return {name for name in names if re.search(rf"\b{name}\b", table)}
+
+    def test_every_setting_is_in_its_settings_table(self):
+        settings = (set(env_name_literals()) - set(EXEMPT_ENV_VARS)
+                    - set(NOT_ENV_VAR_LITERALS) - set(self._set_by_others()))
+        missing = settings - self._in_the_table(settings)
+        assert missing == set(), (
+            "src/ reads these and docs/reference.md's settings table does not "
+            "name them: add a row, or say in NOT_A_SETTING who sets them")
+
+    def test_not_a_setting_holds_no_dead_or_double_name_and_no_setting(self):
+        names = self._set_by_others()
+        assert len(names) == len(set(names))
+        assert set(names) - set(env_name_literals()) == set()
+        assert self._in_the_table(names) == set()
+
+
 class TestScrubActuallyHappens:
     """The registers above are bookkeeping; this is the runtime invariant.
     Run from inside a drive or a session the retired bridge spawned --
@@ -306,11 +387,54 @@ class TestScrubActuallyHappens:
     removed the variables."""
 
     @pytest.mark.parametrize("var", sorted(SCRUBBED_ENV_VARS))
-    def test_scrubbed_var_absent_during_tests(self, var: str):
+    def test_scrubbed_var_absent_during_tests(
+        self, var: str, tmp_path_factory: pytest.TempPathFactory,
+    ):
+        if var in SANDBOXED_ENV_NAMES:
+            # Not the ambient value: the sandbox's temp folder.
+            assert Path(os.environ[var]).is_relative_to(
+                tmp_path_factory.getbasetemp())
+            return
         assert var not in os.environ, (
             f"{var} leaked into the test env; the autouse scrub in "
             f"tests/conftest.py did not run or no longer lists it"
         )
+
+
+class TestTheJournalFallbackIsSandboxed:
+    """A test run from a folder that is no team root (the checkout) gets
+    the journal's last-resort root. Before ``sandbox_state_home`` that was
+    the real ``~/.local/state/tigerharness-journal``, and every suite run
+    wrote its fake Slack timeouts into the real ``.notify_health.json``
+    (2026-12-12). The fixture is not requested here, so the test also
+    fails when it stops being autouse.
+
+    Since notify counts a failed send only in a team's journal (no reader
+    looks at the fallback), a send from outside a team writes nothing
+    there at all; journal commands run outside a team still use it."""
+
+    def test_the_fallback_is_sandboxed_and_a_send_outside_a_team_skips_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        tmp_path_factory: pytest.TempPathFactory,
+    ):
+        from unittest.mock import patch
+
+        from tigerharness.journal.paths import default_journal_root
+        from tigerharness.slack_bridge import notify
+
+        monkeypatch.chdir(tmp_path)  # no configs/personas.yaml: no team
+        root = default_journal_root()
+        # Checked before anything writes, so a broken sandbox fails here
+        # instead of touching the real folder.
+        assert root.parent.is_relative_to(tmp_path_factory.getbasetemp())
+        assert root.parent.name.startswith("state-home")
+        root.mkdir()
+        with patch("tigerharness.slack_bridge.notify.urllib.request.urlopen",
+                   side_effect=TimeoutError("timed out")):
+            result = notify._slack_post_json(
+                "chat.postMessage", "xoxb-t", {}, timeout=0.1)
+        assert result["ok"] is False
+        assert list(root.iterdir()) == []
 
 
 class TestNothingWritesTheProcessEnvironment:

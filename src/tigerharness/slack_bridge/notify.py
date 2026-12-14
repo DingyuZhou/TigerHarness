@@ -20,19 +20,20 @@ child it spawns.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import logging
 import os
 import re
 import ssl
 import sys
-import urllib.error
 import urllib.request
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from tigerharness._logging import ALSO_PRINTED
 
 log = logging.getLogger("tigerharness.slack_bridge.notify")
 
@@ -44,15 +45,33 @@ _API_BASE = "https://slack.com/api"
 # Credential resolution
 # ---------------------------------------------------------------------------
 
-def _read_slack_bridge_dotenv(base: Path | None = None) -> dict[str, str]:
+class _DotEnv(dict):
+    """A parsed ``.env``: a plain dict of its names and values, plus
+    :attr:`path`, the file they came from (None: no file was found).
+    Every transport already carries this dict (for ``SSL_CERT_FILE``), so
+    it carries the path too, and a send's health is counted in the journal
+    of the team whose file it is (:func:`_record_transport_result`)."""
+
+    def __init__(self, values: Mapping[str, str] | None = None,
+                 path: Path | None = None) -> None:
+        super().__init__(values or {})
+        self.path = path
+
+
+def _read_slack_bridge_dotenv(base: Path | None = None) -> _DotEnv:
     """Parse the first slack-bridge ``.env`` that exists into a dict,
     **without touching** ``os.environ``. Returns ``{}`` when no candidate
-    file exists.
+    file exists. The dict's ``path`` is the file, made absolute, so a
+    relative ``TIGERHARNESS_SLACK_ENV`` still names its team.
 
     Candidates, first existing one winning outright:
-    ``$TIGERHARNESS_SLACK_ENV`` -> ``<base>/.env`` ->
-    ``<base>/configs/.env`` -> ``<package parent>/.env``. *base* is the
-    current directory unless the caller knows the team's folder.
+    ``$TIGERHARNESS_SLACK_ENV`` -> ``<base>/configs/.env`` ->
+    ``<base>/.env`` -> ``<package parent>/.env``. *base* is the
+    current directory unless the caller knows the team's folder. The
+    team's own ``configs/.env`` (where ``tigerharness init`` writes it,
+    gitignored, 0600) comes before ``<base>/.env``, so a ``.env`` dropped
+    in the team root cannot take over the token, the Operator's id or the
+    log channel, nor mute the notes with an empty token.
 
     This used to write every parsed key into ``os.environ`` and leave it
     there for the life of the process -- so one Slack post exported a
@@ -71,12 +90,12 @@ def _read_slack_bridge_dotenv(base: Path | None = None) -> dict[str, str]:
     if env_override:
         candidates.append(Path(env_override).expanduser())
     base = base or Path.cwd()
-    candidates.append(base / ".env")
     # `tigerharness init` puts the team's .env at <team>/configs/.env.
     # When an agent is invoked from the team root (the default for
     # detached personas), this candidate lets `notify` find the
     # right team's bot tokens without an explicit TIGERHARNESS_SLACK_ENV.
     candidates.append(base / "configs" / ".env")
+    candidates.append(base / ".env")
     # Also check our own package's parent dir
     pkg_env = Path(__file__).resolve().parents[1] / ".env"
     candidates.append(pkg_env)
@@ -87,7 +106,7 @@ def _read_slack_bridge_dotenv(base: Path | None = None) -> dict[str, str]:
         # Declared inside the loop, and returned from inside it, so "the
         # first existing file wins outright" is the shape of the code
         # rather than a comment on it: later candidates are never merged in.
-        parsed: dict[str, str] = {}
+        parsed = _DotEnv(path=Path(os.path.abspath(env_path)))
         for line in env_path.read_text().splitlines():
             line = line.strip()
             if not line or line.startswith("#") or "=" not in line:
@@ -98,13 +117,24 @@ def _read_slack_bridge_dotenv(base: Path | None = None) -> dict[str, str]:
             if key:
                 parsed[key] = value
         return parsed
-    return {}
+    return _DotEnv()
+
+
+#: The example values a fresh ``configs/.env`` holds: ``init``'s template
+#: and ``examples/env.example``, now and before. A team that never set
+#: Slack up still has them, and they mean "not set": sent as a token, Slack
+#: answers ``invalid_auth`` (exit 1), which reads as a typo in a real one.
+_EXAMPLE_VALUES = frozenset({
+    "xoxb-your-bot-token", "xoxb-REPLACE-ME",
+    "U0123ABCDEF", "U0123ABC", "C0123ABCDEF", "C0123ABC",
+})
 
 
 def _resolve_env(name: str, env_file: Mapping[str, str] | None = None) -> str:
     """One name, resolved ``os.environ`` first and the parsed ``.env``
     second. The single statement of precedence for every name in this
-    module.
+    module. A value still at its example (:data:`_EXAMPLE_VALUES`) is
+    the empty string: not set.
 
     "First" means **present**, not non-empty, which is a faithful port of
     the old loader's ``if key not in os.environ`` guard: a variable
@@ -113,8 +143,10 @@ def _resolve_env(name: str, env_file: Mapping[str, str] | None = None) -> str:
     rather than silently falling through to the file.
     """
     if name in os.environ:
-        return os.environ[name]
-    return (env_file or {}).get(name, "")
+        value = os.environ[name]
+    else:
+        value = (env_file or {}).get(name, "")
+    return "" if value.strip() in _EXAMPLE_VALUES else value
 
 
 def _resolve_target_user_id(env_file: Mapping[str, str] | None = None) -> str | None:
@@ -154,7 +186,7 @@ def _resolve_target_user_id(env_file: Mapping[str, str] | None = None) -> str | 
         return from_yaml
     for env_name in ("SLACK_ALLOWED_USER_IDS", "ALLOWED_SLACK_USER_IDS"):
         for entry in re.split(r"[,\s]+", _resolve_env(env_name, env_file)):
-            if entry:
+            if entry and entry not in _EXAMPLE_VALUES:
                 return entry
     return None
 
@@ -224,18 +256,22 @@ class _Creds:
     )
 
 
-def _load_creds() -> _Creds | None:
-    """Returns None if either piece is missing."""
+def _load_creds(*, caller_says_why: bool = False) -> _Creds | None:
+    """Returns None if either piece is missing. A caller that prints why
+    itself passes *caller_says_why*, so that the console says it once
+    (:data:`tigerharness._logging.ALSO_PRINTED`)."""
+    said = ALSO_PRINTED if caller_says_why else None
     env_file = _read_slack_bridge_dotenv()
     token = _resolve_env("SLACK_BOT_TOKEN", env_file).strip()
     target = _resolve_target_user_id(env_file)
     if not token:
-        log.warning("notify: SLACK_BOT_TOKEN not set; skipping")
+        log.warning("notify: SLACK_BOT_TOKEN not set; skipping", extra=said)
         return None
     if not target:
         log.warning(
             "notify: no target user id (set SLACK_CEO_USER_ID or "
-            "SLACK_ALLOWED_USER_IDS); skipping"
+            "SLACK_ALLOWED_USER_IDS); skipping",
+            extra=said,
         )
         return None
     return _Creds(
@@ -266,11 +302,14 @@ def _ssl_context(env_file: Mapping[str, str] | None = None) -> ssl.SSLContext:
     A configured rung that does not work falls through to the next one
     rather than raising -- one typo in an ``.env`` must not take down every
     notification on the subsystem whose failure cannot notify anyone. That
-    is only safe because the fall-through is logged at WARNING and because
-    reaching the last rung is itself logged; a degrade here is attributed,
-    not silent. ``certifi`` merely being absent logs at DEBUG, since it is
-    not an actionable misconfiguration and rung 1 may still be serving the
-    host correctly.
+    is only safe because the fall-through is logged at WARNING, and so is
+    reaching the last rung after one; a degrade here is attributed, not
+    silent. With nothing configured (no ``SSL_CERT_FILE``, no ``certifi``,
+    which the 0.7 install has not got) the interpreter default is the
+    normal path and logs at DEBUG: a WARNING on every post from a
+    working host is how people learn to ignore the log. On a host whose
+    default trusts nothing, the post fails, and
+    :func:`_record_transport_result` names the remedy there.
     """
     candidates: list[tuple[str, str]] = []
     cert_file = _resolve_env("SSL_CERT_FILE", env_file).strip()
@@ -294,7 +333,8 @@ def _ssl_context(env_file: Mapping[str, str] | None = None) -> ssl.SSLContext:
                 "notify: TLS trust store %s=%s is unusable (%r); "
                 "falling through to the next rung", rung, path, exc,
             )
-    log.warning(
+    log.log(
+        logging.WARNING if candidates else logging.DEBUG,
         "notify: falling back to the interpreter's default TLS trust store; "
         "set SSL_CERT_FILE or install certifi if verification fails"
     )
@@ -302,28 +342,88 @@ def _ssl_context(env_file: Mapping[str, str] | None = None) -> ssl.SSLContext:
 
 
 def _record_transport_result(
-    ok: bool, exc: BaseException | None = None, *, site: str = ""
+    ok: bool, exc: BaseException | None = None, *, site: str = "",
+    env_file: Mapping[str, str] | None = None,
 ) -> None:
     """Observe the outcome of one HTTP attempt.
 
-    ``ok`` means **the transport completed** -- not that the post
-    succeeded. A Slack ``{"ok": false}`` body and an HTTP 500 both count as
-    ``ok=True`` here, because the failure this instruments is a TLS
-    handshake dying, which is what ``URLError`` marks. Never raises into
-    the notify path.
+    ``ok`` means **Slack answered** -- not that the post succeeded. A
+    Slack ``{"ok": false}`` body counts as ``ok=True`` here. What counts
+    as a failure is a send that did not get through (:data:`_SEND_ERRORS`)
+    or that something other than Slack answered. *env_file* is the
+    send's parsed ``.env``: its ``path`` picks the team journal the
+    outcome is counted in (:func:`.notify_health.journal_for`). Never
+    raises into the notify path.
     """
     from .notify_health import record_transport
 
+    env_path = getattr(env_file, "path", None)
     if ok:
-        record_transport(True)
+        record_transport(True, env_path=env_path)
         return
     log.warning("notify: slack transport failed (%s): %r", site, exc)
-    record_transport(False, error=f"{site}: {exc!r}")
+    # urlopen wraps a failed handshake in URLError(reason=...).
+    if isinstance(exc, ssl.SSLCertVerificationError) or isinstance(
+            getattr(exc, "reason", None), ssl.SSLCertVerificationError):
+        log.warning(
+            "notify: this computer's TLS trust store does not know Slack's "
+            "certificate: set SSL_CERT_FILE in configs/.env to a CA bundle "
+            "(such as /etc/ssl/certs/ca-certificates.crt), or install certifi"
+        )
+    record_transport(False, error=f"{site}: {exc!r}", env_path=env_path)
 
 
 # ---------------------------------------------------------------------------
 # Low-level HTTP
 # ---------------------------------------------------------------------------
+
+#: What a send that does not get through raises: the connection refused,
+#: dropped or timed out, TLS, an HTTP error (``URLError`` is an
+#: ``OSError``); a reply cut short; a request that cannot be made.
+_SEND_ERRORS = (OSError, http.client.HTTPException, ValueError)
+
+
+def _not_sent(site: str, exc: Exception,
+              env_file: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """Count a send that failed with *exc* (in *env_file*'s team), and
+    return what its caller answers for it."""
+    if isinstance(exc, ValueError) and not isinstance(exc, OSError):
+        # Its own text can quote the bot token (one with a quote mark or a
+        # line break pasted in), and this goes to the log and to disk.
+        exc = ValueError(
+            f"{type(exc).__name__}: the request cannot be made. Does "
+            f"SLACK_BOT_TOKEN hold a character it should not?")
+    _record_transport_result(False, exc, site=site, env_file=env_file)
+    return {"ok": False, "error": f"transport: {exc!r}"}
+
+
+def _slack_post(
+    req: urllib.request.Request,
+    endpoint: str,
+    *,
+    env_file: Mapping[str, str] | None,
+    timeout: float,
+) -> dict[str, Any]:
+    """Send *req* and return Slack's answer; ``ok`` is False in it when
+    the send did not get through or the answer is not Slack's. Never
+    raises for either."""
+    site = f"POST {endpoint}"
+    ctx = _ssl_context(env_file)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+            raw = resp.read()
+    except _SEND_ERRORS as exc:
+        return _not_sent(site, exc, env_file)
+    try:
+        answer = json.loads(raw)
+    except ValueError:
+        answer = None
+    if not isinstance(answer, dict):  # a Wi-Fi sign-in page, say
+        return _not_sent(site, http.client.HTTPException(
+            f"the reply is not from Slack: {raw[:80]!r}"), env_file)
+    _record_transport_result(True, env_file=env_file)
+    return answer
+
 
 def _slack_post_json(
     endpoint: str,
@@ -343,16 +443,7 @@ def _slack_post_json(
             "Content-Type": "application/json; charset=utf-8",
         },
     )
-    ctx = _ssl_context(env_file)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
-            raw = resp.read()
-    except urllib.error.URLError as exc:
-        _record_transport_result(False, exc, site=f"POST {endpoint}")
-        return {"ok": False, "error": f"transport: {exc}"}
-    else:
-        _record_transport_result(True)
-    return json.loads(raw.decode("utf-8"))
+    return _slack_post(req, endpoint, env_file=env_file, timeout=timeout)
 
 
 def _slack_post_form(
@@ -373,16 +464,7 @@ def _slack_post_form(
             "Content-Type": "application/x-www-form-urlencoded; charset=utf-8",
         },
     )
-    ctx = _ssl_context(env_file)
-    try:
-        with urllib.request.urlopen(req, timeout=30, context=ctx) as resp:
-            raw = resp.read()
-    except urllib.error.URLError as exc:
-        _record_transport_result(False, exc, site=f"POST {endpoint}")
-        return {"ok": False, "error": f"transport: {exc}"}
-    else:
-        _record_transport_result(True)
-    return json.loads(raw.decode("utf-8"))
+    return _slack_post(req, endpoint, env_file=env_file, timeout=30)
 
 
 def _resolve_dm_channel(
@@ -408,16 +490,15 @@ def _resolve_dm_channel(
 def _put_bytes(
     url: str, data: bytes, *, env_file: Mapping[str, str] | None = None
 ) -> bool:
-    req = urllib.request.Request(url, data=data, method="POST")
     ctx = _ssl_context(env_file)
     try:
+        req = urllib.request.Request(url, data=data, method="POST")
         with urllib.request.urlopen(req, timeout=120, context=ctx) as resp:
             status = resp.status
-    except urllib.error.URLError as exc:
-        _record_transport_result(False, exc, site="upload-URL POST")
+    except _SEND_ERRORS as exc:
+        _not_sent("upload-URL POST", exc, env_file)
         return False
-    else:
-        _record_transport_result(True)
+    _record_transport_result(True, env_file=env_file)
     return 200 <= status < 300
 
 
@@ -431,15 +512,23 @@ class SlackNotifier:
     def __init__(self, creds: _Creds) -> None:
         self._creds = creds
 
+    @property
+    def target(self) -> str:
+        """Where a send goes that names no channel: a user or channel id."""
+        return self._creds.target_user_id
+
     @classmethod
-    def try_load(cls) -> "SlackNotifier | None":
-        """Build from env + ``.env``. Returns None if creds incomplete.
+    def try_load(
+        cls, *, caller_says_why: bool = False,
+    ) -> "SlackNotifier | None":
+        """Build from env + ``.env``. Returns None if creds incomplete;
+        *caller_says_why* as for :func:`_load_creds`.
 
         The parsed ``.env`` is carried on the returned notifier's
         ``_Creds`` rather than exported into ``os.environ``, so the
         process this runs in is unchanged by having sent a message.
         """
-        creds = _load_creds()
+        creds = _load_creds(caller_says_why=caller_says_why)
         if creds is None:
             return None
         return cls(creds)
@@ -450,7 +539,8 @@ class SlackNotifier:
         ``SLACK_NOTIFY_CHANNEL`` of the environment or the ``.env`` that
         :func:`_read_slack_bridge_dotenv` finds from *base*. None, with
         nothing logged, when that or the bot token is not set: a team need
-        not have one. Only :mod:`tigerharness.drive_feed` posts there."""
+        not have one. :mod:`tigerharness.drive_feed` and ``--log`` post
+        there."""
         env_file = _read_slack_bridge_dotenv(base)
         channel = _resolve_env("SLACK_NOTIFY_CHANNEL", env_file).strip()
         token = _resolve_env("SLACK_BOT_TOKEN", env_file).strip()
@@ -667,29 +757,60 @@ def _routing_from_args(args: argparse.Namespace) -> tuple[str, str]:
     return channel, thread
 
 
-def _cmd_text(args: argparse.Namespace) -> int:
-    n = SlackNotifier.try_load()
+def _open_send(
+    args: argparse.Namespace,
+) -> tuple[SlackNotifier | None, str | None, str | None]:
+    """The notifier, channel and thread of a CLI send. ``--log`` goes to
+    the team's log channel, whatever ``--task`` says; a team that has none
+    gets it where it would go without ``--log``, so nothing is lost. The
+    notifier is None when there is no token or nobody to send to."""
+    if args.log:
+        n = SlackNotifier.for_log_channel()
+        if n is not None:
+            return n, n.target, args.thread or None
+    n = SlackNotifier.try_load(caller_says_why=True)
     if n is None:
-        print("error: slack creds not configured", file=sys.stderr)
-        return 2
+        print("error: slack creds not configured: notify found no bot "
+              "token or member ID, or only the example ones. Put yours in "
+              "configs/.env as SLACK_BOT_TOKEN and SLACK_ALLOWED_USER_IDS, "
+              "and run notify from the team's folder (the same name set in "
+              "your shell wins over the file).", file=sys.stderr)
+        return None, None, None
+    if args.log:
+        log.info("notify --log: no log channel (SLACK_NOTIFY_CHANNEL) is "
+                 "set; sending a DM instead")
     channel, thread = _routing_from_args(args)
-    ok = n.dm_text(
-        args.text, channel=channel or None, thread_ts=thread or None
-    )
-    return 0 if ok else 1
+    return n, channel or None, thread or None
+
+
+def _sent() -> int:
+    """Say on stdout that Slack took the message, and return exit code 0.
+    A stdout that cannot take the line (a reader that left, a full disk)
+    changes neither: an error here would get the message sent twice."""
+    try:
+        print("Sent to Slack.", flush=True)
+    except OSError:
+        sys.stdout = None  # or Python flushes it again on exit: code 120
+    return 0
+
+
+def _cmd_text(args: argparse.Namespace) -> int:
+    n, channel, thread = _open_send(args)
+    if n is None:
+        return 2
+    ok = n.dm_text(args.text, channel=channel, thread_ts=thread)
+    return _sent() if ok else 1
 
 
 def _cmd_file(args: argparse.Namespace) -> int:
-    n = SlackNotifier.try_load()
+    n, channel, thread = _open_send(args)
     if n is None:
-        print("error: slack creds not configured", file=sys.stderr)
         return 2
-    channel, thread = _routing_from_args(args)
     ok = n.dm_file(
         args.file, caption=args.comment or "",
-        channel=channel or None, thread_ts=thread or None,
+        channel=channel, thread_ts=thread,
     )
-    return 0 if ok else 1
+    return _sent() if ok else 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -697,7 +818,8 @@ def main(argv: list[str] | None = None) -> int:
     configure_cli_logging(default="INFO")
     p = argparse.ArgumentParser(
         prog="tigerharness notify",
-        description="DM a user or upload a file to a Slack thread.",
+        description="Send the Operator a Slack message or a file: by DM, or "
+                    "with --log to the team's log channel.",
     )
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -705,13 +827,21 @@ def main(argv: list[str] | None = None) -> int:
         "Journal task id: thread the message into the Slack thread the "
         "task came from. Only a task made from a Slack message before 0.7 "
         "recorded one (0.7 records none); any other task goes to the "
-        "default DM, with a warning. --thread/--channel override it."
+        "default DM, with a warning. --thread/--channel/--log override it."
     )
 
-    t = sub.add_parser("text", help="Send a text DM.")
+    log_help = (
+        "Post to the team's log channel (SLACK_NOTIFY_CHANNEL in "
+        "configs/.env) instead of the operator DM: routine news. A team "
+        "without one gets the DM."
+    )
+
+    t = sub.add_parser("text", help="Send a text message.")
     t.add_argument("text")
-    t.add_argument("--channel", default="",
-                   help="Post to this channel id instead of the operator DM.")
+    to = t.add_mutually_exclusive_group()
+    to.add_argument("--log", action="store_true", help=log_help)
+    to.add_argument("--channel", default="",
+                    help="Post to this channel id instead of the operator DM.")
     t.add_argument("--thread", default="",
                    help="Reply in this thread_ts.")
     t.add_argument("--task", default="", help=task_help)
@@ -720,8 +850,11 @@ def main(argv: list[str] | None = None) -> int:
     f = sub.add_parser("file", help="Upload a file.")
     f.add_argument("--file", required=True, help="Path to the file to upload.")
     f.add_argument("--comment", default="", help="Caption.")
-    f.add_argument("--channel", default="",
-                   help="Upload to this channel id instead of the operator DM.")
+    to = f.add_mutually_exclusive_group()
+    to.add_argument("--log", action="store_true", help=log_help)
+    to.add_argument("--channel", default="",
+                    help="Upload to this channel id instead of the operator "
+                         "DM.")
     f.add_argument("--thread", default="",
                    help="Share into this thread_ts.")
     f.add_argument("--task", default="", help=task_help)

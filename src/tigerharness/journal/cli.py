@@ -1,5 +1,5 @@
 """``tigerharness journal`` CLI: queue (``new``, ``after``), inspect
-(``list`` / ``status`` / ``due``), drive (``sweep`` / ``claim`` /
+(``list`` / ``status`` / ``due`` / ``operator-ok``), drive (``sweep`` / ``claim`` /
 ``step-done`` / ``release``), stop and restart (``stop`` / ``resume``),
 close or reopen (``abort`` / ``answer``) journal tasks, and set how many
 run at once (``parallel``).
@@ -42,6 +42,7 @@ from tigerharness.journal.models import (
 from tigerharness.journal.paths import (
     JournalPathError,
     JournalPaths,
+    _is_team_dir,
     default_journal_root,
 )
 from tigerharness.journal.scaffold import (
@@ -60,8 +61,11 @@ from tigerharness.journal.sweep import (
     is_paused,
     sweep,
 )
-from tigerharness.journal import board, deps, owner as _owner, worklog
+from tigerharness.journal import (
+    board, deps, operator_words, owner as _owner, worklog,
+)
 from tigerharness import drive_timer, usage_guard
+from tigerharness._logging import ALSO_PRINTED
 from tigerharness.billing import billing_check
 from tigerharness.drive_timer import INSIDE_ENV as DRIVE_UNIT_ENV
 
@@ -74,6 +78,27 @@ def _paths_from_args(args: argparse.Namespace) -> JournalPaths:
     else:
         root = default_journal_root()
     return JournalPaths(root=root)
+
+
+def _per_user_fallback(args: argparse.Namespace) -> bool:
+    """Whether a command reads the per-user journal only because nothing
+    named another: no --journal-dir, no $TIGERHARNESS_JOURNAL_DIR, and the
+    cwd is not a team root."""
+    if args.journal_dir:
+        return False
+    if os.environ.get("TIGERHARNESS_JOURNAL_DIR", "").strip():
+        return False
+    return not _is_team_dir(Path.cwd())
+
+
+def _note_per_user(args: argparse.Namespace, paths: JournalPaths) -> None:
+    """Say, on stderr, that the journal read is the per-user one
+    (:func:`_per_user_fallback`): run in the wrong folder, a command that
+    shows the queue would otherwise call a full one empty."""
+    if _per_user_fallback(args):
+        print(f"note: read the per-user journal, {paths.root}, because "
+              f"{Path.cwd()} is not a team folder. To see a team's tasks, "
+              f"run this from the team's folder.", file=sys.stderr)
 
 
 def _retired_refusal(status: Status, verb: str) -> str:
@@ -111,16 +136,11 @@ def _refuse_xdg_fallback_for_scheduling(
     --journal-dir / $TIGERHARNESS_JOURNAL_DIR is given and the cwd is
     not a team root, refuse with exit 2 naming the cwd and the fix.
     Explicit overrides are honored -- the operator said where."""
-    if args.journal_dir:
+    if not _per_user_fallback(args):
         return None
-    if os.environ.get("TIGERHARNESS_JOURNAL_DIR", "").strip():
-        return None
-    cwd = Path.cwd()
-    if (cwd / "configs" / "personas.yaml").is_file():
-        return None  # team root: lands in the team's own journal/.
     print(
         f"error: refusing to schedule into the per-user journal at "
-        f"{default_journal_root()}: cwd {cwd} is not a team root "
+        f"{default_journal_root()}: cwd {Path.cwd()} is not a team root "
         f"(no configs/personas.yaml). Run from the team's root, or "
         f"pass --journal-dir explicitly to opt in.",
         file=sys.stderr,
@@ -185,6 +205,19 @@ def _cmd_new_task(args: argparse.Namespace, paths: JournalPaths) -> int:
     except deps.DepError as exc:
         print(f"error: --after: {exc}. Nothing was created.", file=sys.stderr)
         return 2
+    # Before the task: a refusal after it would leave the task queued, and
+    # running the command again with the brief fixed would queue it twice.
+    unclear = _unclear_operator_words(prd_text, args.operator_words)
+    if unclear:
+        print(f"error: --operator-words: {unclear}. Nothing was created.",
+              file=sys.stderr)
+        return 2
+    # Before the task, so it is not grandfathered: made later, the folder
+    # would list it as queued before it.
+    cannot = _ensure_operator_folder(paths)
+    if cannot:
+        print(f"error: {cannot}. Nothing was created.", file=sys.stderr)
+        return 1
     try:
         result = new_task(
             prd_text=prd_text,
@@ -208,6 +241,7 @@ def _cmd_new_task(args: argparse.Namespace, paths: JournalPaths) -> int:
     if after:
         print(f"  after:        {', '.join(after)} (starts once they are done)")
     print(f"  task_dir:     {result.task_dir}")
+    _record_brief(paths, result.task_id, prd_text, args.operator_words)
     print()
     print(
         "The team's drive timer picks it up if one is installed; or open "
@@ -217,22 +251,153 @@ def _cmd_new_task(args: argparse.Namespace, paths: JournalPaths) -> int:
     return 0
 
 
+def _ensure_operator_folder(paths: JournalPaths) -> str:
+    """Make ``journal/operator/`` and its list of grandfathered tasks if
+    they are not there yet (:func:`operator_words.ensure`): "", or why it
+    cannot. Once made, it returns at once, so a drive's box (where the
+    folder is read-only) never fails here. A command that went on without
+    it would lose what the list keeps: a task claimed then is parked
+    again for an answer given the old way, and one queued then is listed
+    later as queued before."""
+    try:
+        operator_words.ensure(paths)
+    except OSError as exc:
+        log.warning("cannot make %s: %s", operator_words.folder(paths), exc,
+                    extra=ALSO_PRINTED)
+        return (f"cannot make {paths.root.name}/{operator_words.FOLDER}/, "
+                f"where the Operator's words are kept: {exc}")
+    return ""
+
+
+def _unclear_operator_words(prd_text: str, wanted: bool) -> str:
+    """Why ``--operator-words``, run outside a drive, would keep nothing
+    from this brief, else "". A drive's flag is no refusal: it keeps
+    nothing by rule (:func:`_record_brief` says so)."""
+    if not wanted or os.environ.get(DRIVE_UNIT_ENV):
+        return ""
+    try:
+        said = operator_words.brief_quote(prd_text)
+    except operator_words.UnclearQuote as exc:
+        return (f"{exc}, so what Markdown shows as the Operator's quote is "
+                f"unclear. {exc.fix}")
+    if said is None:
+        return ("the brief has no \"Operator's original message (verbatim)\" "
+                "section quoting them (`>` lines). Without the flag the "
+                "brief is queued as context, not their words")
+    return ""
+
+
+def _record_brief(paths: JournalPaths, task_id: str, prd_text: str,
+                  wanted: bool) -> None:
+    """With ``--operator-words``, outside a drive, keep what the brief's
+    verbatim section quotes as the Operator's words (checked clear by
+    :func:`_unclear_operator_words` before the task was made). Never by
+    default: a program that queues tasks unattended (an approval hand-off,
+    say) may have put a teammate's text under that heading."""
+    where = operator_words.shown(paths, task_id)
+    if wanted and os.environ.get(DRIVE_UNIT_ENV):
+        print(f"  operator:     none: queued by a drive, so the brief's quote "
+              f"is not recorded as the Operator's words (only `journal new "
+              f"--operator-words` from the Operator's own session writes "
+              f"{where})")
+        return
+    try:
+        said = operator_words.brief_quote(prd_text)
+    except operator_words.UnclearQuote:
+        said = None
+    if said is None:
+        return
+    if not wanted:
+        print(f"  operator:     none: the brief's quote is not recorded as "
+              f"the Operator's words (only `journal new --operator-words`, "
+              f"from the Operator's own session, writes {where})")
+        return
+    try:
+        operator_words.record_brief(paths, task_id, prd_text)
+    except OSError as exc:
+        log.warning("new: %s: the brief's quote was not recorded: %s",
+                    task_id, exc, extra=ALSO_PRINTED)
+        print(f"  operator:     none: {where} cannot be written here ({exc}), "
+              f"so the brief's quote is not the Operator's words")
+        return
+    print(f"  operator:     {where} (the brief's quote, as the Operator's "
+          f"words):")
+    for line in said.splitlines():
+        print(f"                > {operator_words.printable(line)}")
+
+
+def cmd_operator_ok(args: argparse.Namespace) -> int:
+    """Read-only: the landing OKs the Operator gave for exactly this commit
+    (``journal answer --ok``). Exit 0 when there is one, 1 when there is
+    none, 2 when the commit is not a whole 40-hex id."""
+    tip = args.tip.strip().lower()
+    if not operator_words.is_tip(tip):
+        print(f"error: {args.tip!r} is not a whole commit id (40 hex "
+              f"digits); an OK names exactly one commit.", file=sys.stderr)
+        return 2
+    paths = _paths_from_args(args)
+    try:
+        oks = operator_words.oks_for(paths, tip)
+    except OSError as exc:
+        print(f"error: cannot read {operator_words.folder(paths)}: {exc}",
+              file=sys.stderr)
+        return 2
+    if args.format == "json":
+        print(json.dumps({"tip": tip, "oks": [
+            {"task": e.task_id, "at": e.at, "id": e.id, "answer": e.text}
+            for e in oks]}, indent=2))
+    elif oks:
+        for e in oks:
+            print(f"OK for {tip}: task {e.task_id}, answered {e.at}, in "
+                  f"{operator_words.shown(paths, e.task_id)}")
+    else:
+        print(f"No OK from the Operator for {tip} in "
+              f"{operator_words.folder(paths)}.")
+    return 0 if oks else 1
+
+
 # ---------------------------------------------------------------------------
 # list
 # ---------------------------------------------------------------------------
 
-def _read_status_or_none(paths: JournalPaths, task_id: str) -> Status | None:
-    """The task's status, or None when it is missing, unreadable or
-    invalid (an ``id`` that is not its folder's name included)."""
-    try:
-        return read_status(paths.status_json(task_id), task_id)
-    except (JournalModelError, OSError, JournalPathError):
-        return None
+def _read_tray(tray: Path, ids: list[str]) -> tuple[list[Status], list[str]]:
+    """The tasks of *tray* named by *ids*, as ``(statuses, malformed
+    ids)``: malformed is a status.json that is unreadable or invalid (an
+    ``id`` that is not its folder's name included). One that left the tray
+    since it was listed is in neither."""
+    rows: list[Status] = []
+    malformed: list[str] = []
+    for task_id in ids:
+        try:
+            rows.append(read_status(tray / task_id / "status.json", task_id))
+        except FileNotFoundError:
+            log.info("list: %s left %s/ while being read", task_id, tray.name)
+        except (JournalModelError, OSError):
+            malformed.append(task_id)
+    return rows, malformed
+
+
+def _not_in_active(paths: JournalPaths, task_id: str) -> str:
+    """Why ``active/`` holds no task *task_id* (a safe id): the folder it
+    is in instead, or that this journal has no such task."""
+    parked = paths.needs_input_dir(task_id)
+    if (parked / "status.json").is_file():
+        with contextlib.suppress(JournalModelError, OSError):
+            status = read_status(parked / "status.json", task_id)
+            if not status.retired and (status.state is State.NEEDS_INPUT
+                                       or _answer_cut_off(status)):
+                return f"{_awaits_answer(status)} It is in {parked.parent}"
+        return f"task {task_id} is in {parked.parent}, not in active/"
+    closed = paths.task_dir(task_id, archived=True)
+    if (closed / "status.json").is_file():
+        return (f"task {task_id} is closed (finished, or aborted): it is in "
+                f"{closed.parent}")
+    return f"no task with id {task_id!r} in {paths.root}"
 
 
 def _load_task(paths: JournalPaths, task_id: str) -> Status | None:
     """The task in ``active/``, or None after printing why not: no such
-    task, or a status.json that cannot be read or is invalid. Every
+    task there, or a status.json that cannot be read or is invalid. Every
     command that changes a task refuses an invalid one rather than act on
     what it says."""
     try:
@@ -241,13 +406,13 @@ def _load_task(paths: JournalPaths, task_id: str) -> Status | None:
         print(f"error: {exc}", file=sys.stderr)
         return None
     if not path.is_file():
-        print(f"error: no task with id {task_id!r} in {paths.active}",
-              file=sys.stderr)
+        print(f"error: {_not_in_active(paths, task_id)}", file=sys.stderr)
         return None
     try:
         return read_status(path, task_id)
     except (JournalModelError, OSError) as exc:
-        log.warning("task %s is unreadable or invalid: %s", task_id, exc)
+        log.warning("task %s is unreadable or invalid: %s", task_id, exc,
+                    extra=ALSO_PRINTED)
         print(f"error: task {task_id!r} cannot be read or is invalid "
               f"({path}): {exc}", file=sys.stderr)
         return None
@@ -298,7 +463,7 @@ def _resolve_persona(paths: JournalPaths, given: str,
     aliases = read_team_alias_map(team_root)
     if not aliases:
         log.warning("cannot read the roster in %s; %s %r taken as given",
-                    roster, flag, name)
+                    roster, flag, name, extra=ALSO_PRINTED)
         print(
             f"warning: cannot read the roster in {roster} (PyYAML missing, "
             f"or the file is malformed or lists nobody); taking {flag} "
@@ -329,56 +494,75 @@ def _resolve_driver(args: argparse.Namespace, paths: JournalPaths) -> int:
     return 0
 
 
+def _state_cell(paths: JournalPaths, status: Status) -> str:
+    """The STATE column of a task in ``active/``: its state, or the word
+    for why no drive takes it, as the sweep tells them apart."""
+    if is_paused(status):
+        return "paused"
+    if status.stop_asked:
+        return "stopping"
+    if status.retired:
+        return status.state.value
+    if (at_claim_cap(status) and not _attended(status)
+            and status.state in (State.PENDING, State.IN_PROGRESS)):
+        return "out of tries"
+    if status.state is State.PENDING and deps.unmet(paths, status):
+        return "waiting"
+    return status.state.value
+
+
 def cmd_list(args: argparse.Namespace) -> int:
+    """The tasks in ``active/``, then those parked in ``needs_input/``."""
     paths = _paths_from_args(args)
-    if not paths.active.is_dir():
-        if args.format == "json":
-            print(json.dumps({"active": [], "malformed": []}, indent=2))
-        else:
-            print("No active tasks.")
-        return 0
-    rows: list[Status] = []
-    malformed: list[str] = []
-    for task_id in paths.list_active_ids():
-        status = _read_status_or_none(paths, task_id)
-        if status is None:
-            malformed.append(task_id)
-            continue
-        rows.append(status)
+    rows, malformed = _read_tray(paths.active, paths.list_active_ids())
+    seen = {s.id for s in rows}  # one parked since: shown as it was read
+    parked, bad = _read_tray(
+        paths.needs_input,
+        [i for i in paths.list_needs_input_ids() if i not in seen])
+    malformed += bad
+    _note_per_user(args, paths)
 
     if args.format == "json":
         # Status.to_dict() (not dataclasses.asdict) so each row has the
         # exact on-disk shape and round-trips through Status.from_json.
         print(json.dumps(
             {
+                "journal": str(paths.root),
                 "active": [s.to_dict() for s in rows],
+                "needs_input": [s.to_dict() for s in parked],
                 "malformed": malformed,
             },
             indent=2,
         ))
         return 0
 
-    if not rows and not malformed:
-        print("No active tasks.")
+    if not rows and not parked and not malformed:
+        print(f"No active tasks in {paths.root}.")
         return 0
 
+    # A task in the tray waits for an answer whatever its status.json says
+    # (an answer killed before its move left in_progress there), unless it
+    # is done: an abort killed before its move.
+    cells = [(s, _state_cell(paths, s)) for s in rows]
+    cells += [(s, s.state.value if s.state is State.DONE
+               else State.NEEDS_INPUT.value) for s in parked]
+    wide = max([len("ID"), *(len(s.id) for s, _ in cells)])
     print(
-        f"{'ID':40}  {'STATE':12}  {'KIND':8}  "
+        f"{'ID':{wide}}  {'STATE':12}  {'KIND':8}  "
         f"{'PERSONA':12}  TITLE"
     )
     print(
-        f"{'-'*40}  {'-'*12}  {'-'*8}  "
+        f"{'-'*wide}  {'-'*12}  {'-'*8}  "
         f"{'-'*12}  -----"
     )
-    for s in rows:
+    for s, state_cell in cells:
         persona_cell = s.persona if s.persona else "(none)"
-        state_cell = ("paused" if is_paused(s) else
-                      "stopping" if s.stop_asked else s.state.value)
         print(
-            f"{s.id:40}  {state_cell:12}  {s.kind:8}  "
+            f"{s.id:{wide}}  {state_cell:12}  {s.kind:8}  "
             f"{persona_cell:12}  {s.title}"
         )
-    retired = [s.id for s in rows if s.retired and s.state is not State.DONE]
+    retired = [s.id for s in rows + parked
+               if s.retired and s.state is not State.DONE]
     if retired:
         print()
         print(
@@ -422,7 +606,8 @@ def cmd_sweep(args: argparse.Namespace) -> int:
         return rc
     driver = getattr(args, "driver", None)
     paths.ensure()
-    result = sweep(paths)
+    _note_per_user(args, paths)
+    result = sweep(paths, caller_says_why=True)  # it prints the misplaced
     now = time.time()
     try:
         parallel, board_error = board.read_parallel(paths)[0], None
@@ -528,9 +713,9 @@ def cmd_sweep(args: argparse.Namespace) -> int:
                       f"the wait; `journal abort {s.id}` closes it.")
     if result.at_cap:
         print()
-        print("At the claim cap (not picked: the next claim would only "
-              "block them; a person decides: `journal stop`, then `journal "
-              "resume`, allows one more drive):")
+        print("At the claim cap (out of tries, so not picked; a person "
+              "decides: `tigerharness journal release <id>` allows one more "
+              "drive, `journal abort <id>` closes it):")
         for s in result.at_cap:
             print(f"  - {s.id}  [{s.state.value}]  {s.title}  "
                   f"({s.sessions}/{s.max_sessions} claims)")
@@ -586,12 +771,16 @@ def cmd_due(args: argparse.Namespace) -> int:
     setting cannot be used (:mod:`tigerharness.journal.due` has the rules).
     Read-only.
     """
+    from tigerharness import _version
     from tigerharness.journal import due
 
     paths = _paths_from_args(args)
-    c = due.check(paths, Path.cwd())
+    _version.note_in_log()  # a check of the drive timer starts here
+    c = due.check(paths, Path.cwd(), caller_says_why=True)
+    _note_per_user(args, paths)
     if args.format == "json":
         print(json.dumps({
+            "journal": str(paths.root),
             "due": c.code == due.DUE_YES,
             "exit": c.code,
             "summary": c.summary,
@@ -632,7 +821,7 @@ def cmd_due(args: argparse.Namespace) -> int:
               f"slot: {c.slots.describe()}. A later check starts the drive.")
     elif not problems:
         print(f"due: {', '.join(c.actionable)}" if c.actionable
-              else f"nothing due. {c.summary}")
+              else c.nothing_due())
     return c.code
 
 
@@ -646,6 +835,25 @@ def _write_status_atomic(paths: JournalPaths, status: Status) -> None:
     path (unique same-dir temp + fsync + os.replace -- no fixed temp name
     that racing writers could clobber)."""
     _write_atomic(paths.status_json(status.id), status.to_json())
+
+
+def _note_done_by(paths: JournalPaths, status: Status) -> None:
+    """Leave the name of this Claude Code session beside a task it is about
+    to mark done, so that its own board watch does not wake it to check it
+    (:mod:`tigerharness.board_watch`). Beside, not in status.json: a key
+    there would make every done task unreadable to an older tigerharness.
+    Outside a session there is no name to leave, and one left by a release
+    that failed goes. Best effort: without it, the session is woken."""
+    path = paths.done_by(status.id)
+    session = os.environ.get(_owner.SESSION_ID_ENV, "").strip()
+    try:
+        if session:
+            _write_atomic(path, json.dumps({
+                "session": session, "sessions": status.sessions}) + "\n")
+        else:
+            path.unlink(missing_ok=True)
+    except OSError as exc:
+        log.warning("release: could not write %s: %s", path, exc)
 
 
 def _write_driver_claim_entry(
@@ -708,7 +916,8 @@ def _write_task_work_entry(
         )
         return 1
     if not output_text.strip():
-        log.warning("release done-gate refused: empty note at %s (the note is the ticket)", output_path)
+        log.warning("release done-gate refused: empty note at %s (the note is the ticket)", output_path,
+                    extra=ALSO_PRINTED)
         print(
             f"error: --output {output_path!r} is empty; the work note "
             f"cannot be blank. Refusing to mark done.",
@@ -767,6 +976,7 @@ def _read_question_or_refuse(question_path: str | None) -> tuple[str | None, int
         log.warning(
             "release park gate refused: empty question at %s "
             "(the question is the ticket)", question_path,
+            extra=ALSO_PRINTED,
         )
         print(
             f"error: --question {question_path!r} is empty; the question "
@@ -787,9 +997,10 @@ def _append_question_block(
     Answer scaffold) so the format stays consistent; the driver's
     ``--question`` note is the body."""
     qpath = paths.task_dir(status.id) / "questions.md"
-    existing = ""
-    if qpath.is_file():
-        existing = qpath.read_text(encoding="utf-8")
+    try:  # OSError (a FIFO there, say) refuses the park: see the caller
+        existing = operator_words.read_text(qpath)
+    except FileNotFoundError:
+        existing = ""
     n = sum(
         1 for line in existing.splitlines() if line.startswith("## Q")
     ) + 1
@@ -800,17 +1011,66 @@ def _append_question_block(
         f"**Status:** OPEN\n\n"
         f"{question_text.strip()}\n\n"
         f"**Answer:**\n"
-        f"> _(Operator: write your answer below, then run\n"
-        f"> `tigerharness journal answer {status.id}`)_\n\n"
+        f"> _(Operator: answer with `tigerharness journal answer "
+        f"{status.id} --say '<your answer>'`;\n"
+        f"> text written here is not read)_\n\n"
         f"---\n"
     )
     # head is "" when the file already exists, so this is append-safe.
     _write_atomic(qpath, existing + head + block)
 
 
+def _awaits_answer(status: Status) -> str:
+    """Why a parked task is not to be worked."""
+    return (f"task {status.id} waits for the Operator's answer. Leave it; "
+            f"`tigerharness journal answer {status.id} --say ...`, once "
+            f"they have answered, puts it back.")
+
+
+def _answer_cut_off(status: Status) -> bool:
+    """Whether a task in ``needs_input/`` is one whose ``answer`` was killed
+    before its move."""
+    return status.state is State.IN_PROGRESS and status.session_ref is None
+
+
+def _wake_watcher(paths: JournalPaths) -> None:
+    """Have the drive timer look at the journal now: its watcher does when
+    ``active/`` itself changes, and a task changed in place does not change
+    it."""
+    try:
+        os.utime(paths.active)
+    except OSError as exc:
+        log.info("cannot wake the drive timer's watcher: %s", exc)
+
+
 def cmd_answer(args: argparse.Namespace) -> int:
     """``journal answer`` under the task's lock: see
-    :func:`_answer_locked`."""
+    :func:`_answer_locked`. A drive does not run it: what it records is
+    the Operator's words (a seatbelt against an honest mistake: a drive
+    can unset the variable, and only a folder it cannot write stops it)."""
+    if os.environ.get(DRIVE_UNIT_ENV):
+        log.warning("answer refused: run inside a drive (%s)",
+                    os.environ[DRIVE_UNIT_ENV], extra=ALSO_PRINTED)
+        print("error: a drive does not answer for the Operator: `journal "
+              "answer` records their words in journal/operator/, so the "
+              "Operator runs it, or their own session at their word. Leave "
+              "the task parked.", file=sys.stderr)
+        return 1
+    if args.say is None:
+        print("error: give the Operator's answer with --say '<their "
+              "words>' (single quotes), or --say - with the words on stdin "
+              "(a heredoc, <<'EOF', for words with an apostrophe): an "
+              "answer read from questions.md could be a drive's, since "
+              "drives write that file. Nothing was changed.",
+              file=sys.stderr)
+        return 2
+    if args.say == "-":
+        args.say = sys.stdin.read().rstrip("\n")
+        if not args.say.strip():
+            # A forgotten heredoc: a session's shell gives /dev/null.
+            print("error: --say - read no words from stdin. Nothing was "
+                  "changed.", file=sys.stderr)
+            return 2
     paths = _paths_from_args(args)
     return _run_locked(paths, args.task_id,
                        lambda: _answer_locked(args, paths))
@@ -825,11 +1085,17 @@ def _answer_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     instantly resumable), stamps ``next_action`` (a ``--note`` override or
     the default ``read questions.md`` pointer), and moves the task back to
     ``active/``. Refuses if the task is not parked, is in the wrong state,
-    or an ``active/<id>`` already exists."""
+    or an ``active/<id>`` already exists.
+
+    A park or an answer writes the status and then moves the folder, so
+    one killed in between left the task's folder where it was. Answering
+    such a task (again) puts that right."""
     task_id = args.task_id
+    in_tray = paths.needs_input_dir(task_id) / "status.json"
+    here = paths.status_json(task_id)
+    parked = in_tray.is_file() or not here.is_file()
     try:
-        status = read_status(paths.needs_input_dir(task_id) / "status.json",
-                             task_id)
+        status = read_status(in_tray if parked else here, task_id)
     except (JournalModelError, OSError) as exc:
         print(
             f"error: no parked task {task_id!r} in needs_input/: {exc}",
@@ -839,46 +1105,157 @@ def _answer_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     if status.retired:
         # As release: a rewrite would strand it for tigerharness 0.6.2.
         log.warning("answer refused: %s is a retired kind=%s task",
-                    task_id, status.kind)
+                    task_id, status.kind, extra=ALSO_PRINTED)
         print(f"error: {_retired_refusal(status, 'answer')}",
               file=sys.stderr)
         return 1
-    if status.state is not State.NEEDS_INPUT:
-        print(
-            f"error: task {task_id!r} is in needs_input/ but "
-            f"state={status.state.value}; refusing to answer.",
-            file=sys.stderr,
-        )
+    cut_off = parked and _answer_cut_off(status)
+    if status.state is not State.NEEDS_INPUT and not cut_off:
+        if parked:
+            print(
+                f"error: task {task_id!r} is in needs_input/ but "
+                f"state={status.state.value}; refusing to answer.",
+                file=sys.stderr,
+            )
+        else:
+            # The usual case: a person answering a task that asked nothing.
+            print(
+                f"error: task {task_id!r} has no question waiting for an "
+                f"answer: it is {status.state.value}. Only a task parked "
+                f"for the Operator (`journal list` shows needs_input) takes "
+                f"one.",
+                file=sys.stderr,
+            )
         return 1
-    if paths.task_dir(task_id).exists():
+    if parked and paths.task_dir(task_id).exists():
         print(
             f"error: active/{task_id} already exists; refusing to "
             f"reactivate (would overwrite).",
             file=sys.stderr,
         )
         return 1
+    folder = paths.needs_input_dir(task_id) if parked else paths.task_dir(
+        task_id)
+    recorded = _record_answer(args, paths, folder, task_id)
+    if recorded is None:
+        return 1
     status.state = State.IN_PROGRESS
     status.session_ref = None  # detach -> idle, resumable immediately
     status.owner = None
-    status.next_action = (
-        args.note if args.note
-        else "Operator answered -- read questions.md and continue"
-    )
+    if args.note or not cut_off:  # the answer that was killed left its own
+        status.next_action = (
+            args.note if args.note
+            else f"Operator answered -- read their answer in {recorded} and "
+                 f"continue" if recorded
+            else "Operator answered -- read questions.md and continue"
+        )
     if at_claim_cap(status):
         # As resume: no drive would ever be offered the answer otherwise.
         status.max_sessions = status.sessions + 1
     status.updated_at = _utcnow_iso()
     # Write the updated status into the tray, THEN move the dir to active/.
-    _write_atomic(
-        paths.needs_input_dir(task_id) / "status.json", status.to_json(),
-    )
-    paths.reactivate(task_id)
-    log.info("answered %s: needs_input/ -> active/ (in_progress idle)", task_id)
+    if parked:
+        _write_atomic(in_tray, status.to_json())
+        paths.reactivate(task_id)
+    else:
+        _write_status_atomic(paths, status)
+        _wake_watcher(paths)
+    log.info("answered %s: now in active/ (in_progress idle)", task_id)
+    moved = "moved needs_input/ -> active/ " if parked else ""
     print(
-        f"Answered {task_id}: moved needs_input/ -> active/ "
+        f"Answered {task_id}: {moved}"
         f"(state=in_progress, idle). The next drive resumes it."
     )
     return 0
+
+
+def _record_answer(args: argparse.Namespace, paths: JournalPaths,
+                   folder: Path, task_id: str) -> str | None:
+    """Record the answer to the task's last question in
+    ``journal/operator/`` (:mod:`.operator_words`), before anything moves.
+    Returns where (as a person names it), "" when there is no question to
+    answer, or None after printing why it refuses: nothing has changed."""
+    try:
+        text = operator_words.read_text(folder / "questions.md")
+    except FileNotFoundError:
+        text = ""
+    except OSError as exc:
+        print(f"error: cannot read {task_id}'s questions.md: {exc}. Nothing "
+              f"was changed.", file=sys.stderr)
+        return None
+    question = operator_words.last_question(text)
+    shown = operator_words.asked_text(text)
+    if _not_confirmed(args, task_id, shown, question is not None):
+        return None
+    tip = None
+    if args.ok is not None:
+        tip = args.ok.strip().lower()
+        named = operator_words.tips_named(question or "")
+        if named != [tip]:
+            print(f"error: --ok {args.ok} approves that one commit, and "
+                  f"{task_id}'s last question names "
+                  f"{', '.join(named) or 'none'} on its `tip:` line. Nothing "
+                  f"was changed: OK the commit the question names, or answer "
+                  f"without --ok.", file=sys.stderr)
+            return None
+    answer = args.say
+    try:
+        operator_words.record_answer(paths, task_id, shown, answer,
+                                     ok_tip=tip)
+    except OSError as exc:
+        log.warning("answer refused: cannot record %s's answer: %s",
+                    task_id, exc, extra=ALSO_PRINTED)
+        print(f"error: cannot write the Operator's answer to "
+              f"{operator_words.shown(paths, task_id)}: {exc}. Nothing was "
+              f"moved. (Inside a drive's box that folder is read-only: the "
+              f"Operator answers from their own session.)", file=sys.stderr)
+        return None
+    where = operator_words.shown(paths, task_id)
+    log.info("answer: recorded %s's answer in %s%s", task_id, where,
+             f" (OK for {tip})" if tip else "")
+    print(f"Recorded the Operator's answer to {task_id}'s question "
+          f"{_asked_digits(shown)} in {where}" if question is not None else
+          f"{task_id} has no question in questions.md: recorded the "
+          f"Operator's answer to what it held ({_asked_digits(shown)}) in "
+          f"{where}", end="")
+    print((f", as their OK to land {tip}" if tip else "") + ":")
+    for line in (answer or "(no answer text)").splitlines():
+        print(f"  > {operator_words.printable(line)}")
+    return where
+
+
+def _asked_digits(question: str) -> str:
+    return operator_words.question_sha256(question)[:operator_words.ASKED_HEX]
+
+
+def _not_confirmed(args: argparse.Namespace, task_id: str, shown: str,
+                   is_question: bool) -> bool:
+    """Whether the answer must wait: ``--asked`` must name what the
+    Operator read (:func:`operator_words.asked_text`), since a drive can
+    change questions.md before the answer is given, respell its header or
+    delete it. When it is missing or names another, show the text as the
+    file holds it now, and the command that answers it."""
+    if args.asked is not None and operator_words.asked_matches(
+            args.asked, shown):
+        return False
+    digits = _asked_digits(shown)
+    what = (f"{task_id}'s question, as questions.md holds it now" if
+            is_question else f"{task_id}'s questions.md holds no question "
+            f"(no `## Q<n> - ` header): all of it, as it is now" if shown
+            else f"{task_id} has no questions.md, or an empty one")
+    print(("Not recorded: --asked " + operator_words.printable(args.asked)
+           + " is not this question."
+           if args.asked is not None else "Not recorded yet.")
+          + f" {what} (a drive can write that file):")
+    for line in shown.splitlines():
+        print(f"  | {operator_words.printable(line)}")
+    ok = f" --ok {args.ok}" if args.ok is not None else ""
+    print(f"If this is the question the Operator answered, run:\n"
+          f"  tigerharness journal answer {task_id} --asked {digits} --say "
+          f"'<their words>'{ok}\n"
+          f"(or --say - with the words on stdin). If it is not, leave the "
+          f"task parked and tell them. Nothing was changed.")
+    return True
 
 
 def cmd_claim(args: argparse.Namespace) -> int:
@@ -927,7 +1304,8 @@ def cmd_claim(args: argparse.Namespace) -> int:
             from tigerharness.journal import due
 
             log.warning("claim refused: %s inside %s: %s",
-                        args.task_id, unit, billing.describe())
+                        args.task_id, unit, billing.describe(),
+                        extra=ALSO_PRINTED)
             # The session ends "successfully" after this refusal, so the
             # timer would never say anything: the marker makes the next
             # gates refuse, which fails the unit and DMs the Operator.
@@ -941,10 +1319,10 @@ def cmd_claim(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 2
-    me, why = _owner.identify()
+    me, why = _owner.identify(caller_says_why=True)
     if me is None:
         log.warning("claim refused: %s: no owner identity (%s)",
-                    args.task_id, why)
+                    args.task_id, why, extra=ALSO_PRINTED)
         print(
             f"error: claim refused: cannot identify the session claiming "
             f"{args.task_id} ({why}). Another drive could not tell whether "
@@ -994,18 +1372,25 @@ def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
         return 1
     if status.retired:
         log.warning("claim refused: %s is a retired kind=%s task",
-                    args.task_id, status.kind)
+                    args.task_id, status.kind, extra=ALSO_PRINTED)
         print(f"error: {_retired_refusal(status, 'claim')}", file=sys.stderr)
         return 1
 
     if is_paused(status):
-        log.warning("claim refused: %s is paused", status.id)
+        log.warning("claim refused: %s is paused", status.id,
+                    extra=ALSO_PRINTED)
         print(f"error: task {status.id} is paused: the Operator stopped it. "
               f"Leave it; `tigerharness journal resume {status.id}`, when "
               f"the Operator asks, puts it back.", file=sys.stderr)
         return 1
+    if status.state is State.NEEDS_INPUT:
+        log.warning("claim refused: %s waits for an answer", status.id,
+                    extra=ALSO_PRINTED)
+        print(f"error: {_awaits_answer(status)}", file=sys.stderr)
+        return 1
     if status.state in (State.DONE, State.BLOCKED):
-        log.warning("claim refused: %s is %s", args.task_id, status.state.value)
+        log.warning("claim refused: %s is %s", args.task_id, status.state.value,
+                    extra=ALSO_PRINTED)
         print(f"error: task is {status.state.value}; not claimable",
               file=sys.stderr)
         return 1
@@ -1021,7 +1406,8 @@ def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
                 _print_claim(args, status, already_held=True)
                 return 0
             log.warning("claim refused: %s %s (held by %s)", args.task_id,
-                        klass, _owner.describe(status.owner))
+                        klass, _owner.describe(status.owner),
+                        extra=ALSO_PRINTED)
             print(f"error: {_busy_refusal(status, me, klass)}",
                   file=sys.stderr)
             return 1
@@ -1033,7 +1419,8 @@ def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
     waits = deps.unmet(paths, status) if status.state is State.PENDING else []
     if waits:
         named = ", ".join(f"{dep} ({state})" for dep, state in waits)
-        log.warning("claim refused: %s waits for %s", status.id, named)
+        log.warning("claim refused: %s waits for %s", status.id, named,
+                    extra=ALSO_PRINTED)
         when = ("never starts by itself: a task it waits for was aborted, "
                 "or is missing or unreadable"
                 if deps.never(waits)
@@ -1069,7 +1456,8 @@ def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
         status.updated_at = _utcnow_iso()
         _write_status_atomic(paths, status)
         log.warning("claim refused: %s hit the claim cap (%d/%d); blocked",
-                    status.id, status.sessions, status.max_sessions)
+                    status.id, status.sessions, status.max_sessions,
+                    extra=ALSO_PRINTED)
         print(
             f"error: task {status.id} has been claimed {status.sessions} "
             f"times without finishing (max_sessions={status.max_sessions}); "
@@ -1077,6 +1465,16 @@ def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
             file=sys.stderr,
         )
         return 1
+
+    # A task that asked the Operator goes on only with their answer, from
+    # journal/operator/: one put back by hand, or whose park was cut off
+    # after its question was written, waits for it again. After the cap,
+    # which a person lifts first.
+    unanswered = _unanswered(paths, status)
+    if unanswered is None:
+        return 1
+    if unanswered:
+        return _park_again(paths, status, unanswered)
 
     token = secrets.token_hex(8)
     status.state = State.IN_PROGRESS
@@ -1098,6 +1496,128 @@ def _claim_locked(args: argparse.Namespace, paths: JournalPaths,
     return 0
 
 
+def _unanswered(paths: JournalPaths, status: Status) -> str | None:
+    """Why the task's last question has no answer from the Operator in
+    ``journal/operator/`` ("" when it has one, asked nothing, or was queued
+    before that folder was made), or None after printing why it cannot be
+    told. A task moved back from ``needs_input/`` by hand, or whose
+    question changed after the answer, has none."""
+    cannot = _ensure_operator_folder(paths)
+    if cannot:  # neither claimed nor parked: the next check tries again
+        print(f"error: {cannot}. Nothing was claimed.", file=sys.stderr)
+        return None
+    try:
+        text = operator_words.read_text(
+            paths.task_dir(status.id) / "questions.md")
+        asked = operator_words.last_question(text)
+        if asked is None:
+            return ""
+        old = operator_words.grandfathered(paths).get(status.id)
+        if old and old.question == operator_words.question_sha256(
+                operator_words.last_block(text)):
+            return ""  # asked and answered before the folder was made
+        if operator_words.answered(paths, status.id, asked):
+            return ""
+    except FileNotFoundError:
+        return ""
+    except OSError as exc:
+        _block_unreadable(paths, status, exc)
+        return None
+    return (f"its last question in questions.md has no answer in "
+            f"{operator_words.shown(paths, status.id)}: it was put back "
+            f"without `journal answer`, or the question changed after the "
+            f"answer")
+
+
+def _block_unreadable(paths: JournalPaths, status: Status,
+                      exc: OSError) -> None:
+    """Block a task whose answer cannot be checked, so that it leaves the
+    offer list: refused and left as it was, it would cost a drive at every
+    check."""
+    status.state = State.BLOCKED
+    status.session_ref = None
+    status.owner = None
+    status.next_action = (
+        f"blocked by a claim: cannot tell whether the Operator answered its "
+        f"question ({exc}). A person makes its questions.md and "
+        f"journal/operator/ readable, then runs `journal release`")
+    status.updated_at = _utcnow_iso()
+    _write_status_atomic(paths, status)
+    log.warning("claim refused: cannot check %s's answer: %s; blocked",
+                status.id, exc, extra=ALSO_PRINTED)
+    print(f"error: cannot tell whether the Operator answered task "
+          f"{status.id}'s question: {exc}. Marked blocked.", file=sys.stderr)
+
+
+def _park_again(paths: JournalPaths, status: Status, why: str) -> int:
+    """Park a task that waits for the Operator's answer, as
+    ``release --state needs_input`` does, and refuse the claim."""
+    status.state = State.NEEDS_INPUT
+    status.session_ref = None
+    status.owner = None
+    status.after = []  # a parked task waits for the Operator, not for tasks
+    status.next_action = (f"parked again by a claim: {why}. Only the "
+                          f"Operator's `journal answer` puts it back")
+    status.updated_at = _utcnow_iso()
+    _write_status_atomic(paths, status)
+    paths.park(status.id)
+    log.warning("claim refused: %s %s; parked it again", status.id, why,
+                extra=ALSO_PRINTED)
+    print(f"error: task {status.id} waits for the Operator: {why}. Parked it "
+          f"again in needs_input/; only `tigerharness journal answer "
+          f"{status.id} --say ...`, run by the Operator, puts it back. Tell "
+          f"them it waits for their answer.", file=sys.stderr)
+    return 1
+
+
+def _words_line(paths: JournalPaths, task_id: str) -> str:
+    """Where the Operator's words for this task are, for the claim's
+    report: the drive reads them there and nowhere else. For a task
+    queued before the folder: whether its brief's quote, and its last
+    question's old answer, are still what they were then."""
+    said = []
+    try:
+        if operator_words.words_file(paths, task_id).is_file():
+            said.append(f"{operator_words.shown(paths, task_id)} (the "
+                        f"Operator's words for this task: only these count)")
+        old = operator_words.grandfathered(paths).get(task_id)
+        if old:
+            said += _grandfathered_words(paths.task_dir(task_id), old)
+    except OSError as exc:
+        log.info("claim: cannot read the Operator's words: %s", exc)
+        return "cannot be read"
+    return "; ".join(said) or ("none: whatever the task's files say the "
+                               "Operator said is a teammate's claim")
+
+
+def _grandfathered_words(task_dir: Path,
+                         old: operator_words.Grandfathered) -> list[str]:
+    """What still stands of a grandfathered task's words."""
+    def sha(name: str, part) -> str:
+        try:
+            text = operator_words.read_text(task_dir / name)
+        except FileNotFoundError:
+            return operator_words.NONE
+        found = part(text)
+        return (operator_words.NONE if found is None
+                else operator_words.question_sha256(found))
+
+    said = []
+    for name, part, then, what in (
+            ("task.md", operator_words.verbatim_section, old.brief,
+             "its brief's verbatim quote"),
+            ("questions.md", operator_words.last_block, old.question,
+             "the answer in questions.md to its last question")):
+        if then in (operator_words.NONE, operator_words.UNREADABLE):
+            continue
+        said.append(f"{what} stands (queued before journal/operator/ was "
+                    f"made)" if sha(name, part) == then else
+                    f"{what} is not what it was when journal/operator/ was "
+                    f"made (changed, or a later question): not the "
+                    f"Operator's words")
+    return said
+
+
 def _print_claim(args: argparse.Namespace, status: Status, *,
                  already_held: bool) -> None:
     """Report a successful claim, fresh or one this session already held.
@@ -1112,6 +1632,7 @@ def _print_claim(args: argparse.Namespace, status: Status, *,
             "kind": status.kind,
             "owner": status.owner.to_dict(),
             "already_held": already_held,
+            "operator_words": _words_line(_paths_from_args(args), status.id),
         }, indent=2))
         return
     if already_held:
@@ -1122,6 +1643,7 @@ def _print_claim(args: argparse.Namespace, status: Status, *,
     print(f"  sessions:    {status.sessions}/{status.max_sessions}")
     print(f"  kind:        {status.kind}")
     print(f"  owner:       {_owner.describe(status.owner)}")
+    print(f"  operator:    {_words_line(_paths_from_args(args), status.id)}")
     _print_stop_notice(_paths_from_args(args), status)
 
 
@@ -1204,7 +1726,9 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     (default ``in_progress`` = clean stop; ``done`` / ``blocked`` for
     terminal stops) and optional ``--next-action``, then refreshes
     ``updated_at``. With work left and a stop asked for (``journal
-    stop``), the task becomes ``paused`` instead of resumable.
+    stop``), the task becomes ``paused`` instead of resumable. A task at
+    its claim cap that a person puts back (blocked, idle or crashed, and
+    not from inside a drive) gets one more claim.
 
     Refused while another session, whose process runs, holds the task:
     detaching it would let a second session start beside it. ``--force``
@@ -1218,7 +1742,7 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         # Rewriting it would drop the compile keys tigerharness 0.6.2
         # needs to load it, closing the one way to finish it.
         log.warning("release refused: %s is a retired kind=%s task",
-                    args.task_id, status.kind)
+                    args.task_id, status.kind, extra=ALSO_PRINTED)
         print(f"error: {_retired_refusal(status, 'release')}",
               file=sys.stderr)
         return 1
@@ -1226,7 +1750,8 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         # Don't resurrect a terminal task. `release` is the driver's
         # in_progress -> exit transition; a done task is awaiting archive,
         # and flipping it back would re-surface it as actionable.
-        log.warning("release refused: %s already done", args.task_id)
+        log.warning("release refused: %s already done", args.task_id,
+                    extra=ALSO_PRINTED)
         print("error: task is done; refusing to release (would resurrect "
               "an archived/terminal task).", file=sys.stderr)
         return 1
@@ -1238,16 +1763,37 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         )
         return 1
     if status.state is State.PAUSED:
-        log.warning("release refused: %s is paused", status.id)
+        log.warning("release refused: %s is paused", status.id,
+                    extra=ALSO_PRINTED)
         print(f"error: task {status.id} is paused, so no session holds it. "
               f"`tigerharness journal resume {status.id}` lets a drive take "
               f"it again.", file=sys.stderr)
+        return 1
+    if status.state is State.PENDING and args.state != State.DONE.value:
+        # Any other state would call it started, without the tasks it waits
+        # for being done.
+        log.warning("release refused: %s is pending", status.id,
+                    extra=ALSO_PRINTED)
+        waits = ("" if not status.after else
+                 f" It waits for {', '.join(status.after)}; `tigerharness "
+                 f"journal after {status.id} --clear` lifts that.")
+        print(f"error: task {status.id} is pending: no session has claimed "
+              f"it, so there is nothing to release.{waits} `tigerharness "
+              f"journal stop {status.id}` holds it back.", file=sys.stderr)
+        return 1
+    if (status.state is State.NEEDS_INPUT
+            and args.state != State.NEEDS_INPUT.value):
+        # Parking it again finishes the park; any other state would take
+        # its question away unanswered.
+        log.warning("release refused: %s waits for an answer", status.id,
+                    extra=ALSO_PRINTED)
+        print(f"error: {_awaits_answer(status)}", file=sys.stderr)
         return 1
     if (status.state is State.IN_PROGRESS and not args.force
             and in_progress_class(status) == "busy"
             and status.owner != _owner.current_owner()):
         log.warning("release refused: %s is held by %s", status.id,
-                    _owner.describe(status.owner))
+                    _owner.describe(status.owner), extra=ALSO_PRINTED)
         print(
             f"error: task {status.id} is being worked by another session "
             f"that still runs ({_owner.describe(status.owner)}), so this one "
@@ -1292,20 +1838,41 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     # relocates the task dir out of active/).
     origin_line = _origin_thread_line(paths.task_dir(status.id))
 
-    one_more = (status.state is State.BLOCKED
-                and new_state is State.IN_PROGRESS and at_claim_cap(status))
+    # A person put it back: with no claim left no drive could take it. A
+    # drive never does that for itself, nor the session that held the last
+    # claim as it lets go: either would undo the cap.
+    one_more = (new_state is State.IN_PROGRESS and at_claim_cap(status)
+                and not status.stop_asked  # `journal resume` adds it then
+                and not os.environ.get(DRIVE_UNIT_ENV)
+                and (status.state is State.BLOCKED
+                     or status.state is State.IN_PROGRESS
+                     and in_progress_class(status) in ("idle", "crashed")))
     if one_more:
-        # A person put it back: with no claim left no drive could take it.
         status.max_sessions = status.sessions + 1
     if status.stop_asked and new_state is State.IN_PROGRESS:
         new_state = State.PAUSED
     elif (new_state is State.IN_PROGRESS and status.owner is not None
+            and status.owner == _owner.current_owner()
             and os.environ.get(DRIVE_UNIT_ENV)
             and usage_guard.paused_lately(paths)):
         # Cut short, so the claim let go of here does not count against the
         # cap: a few pauses must not block a task that nothing is wrong
-        # with. A task nobody holds has no claim to give back.
+        # with. Only this session's own claim was: a task nobody holds has
+        # none to give back, and another session's ended some other way.
         status.max_sessions += 1
+    if new_state is State.NEEDS_INPUT:
+        # Before the task is parked: killed in between, it would wait for
+        # the answer to a question nobody can read.
+        asker = getattr(args, "driver", None) or status.persona or "driver"
+        try:
+            _append_question_block(paths, status, asker, question_text or "")
+        except OSError as exc:
+            print(f"error: cannot add the question to {status.id}'s "
+                  f"questions.md: {exc}. Refusing to park.", file=sys.stderr)
+            return 1
+    if new_state is State.DONE:
+        # Before the status says so: the watch may read it right after.
+        _note_done_by(paths, status)
     status.state = new_state
     status.session_ref = None  # detach -> instantly resumable if still in_progress
     status.owner = None
@@ -1316,23 +1883,21 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     _write_status_atomic(paths, status)
 
     if new_state is State.NEEDS_INPUT:
-        # Append the Q block to questions.md (still in active/), THEN move
-        # active/<id>/ -> needs_input/<id>/ eagerly: the park's whole point
-        # is to be seen now (ls journal/needs_input/), unlike done's lazy
-        # sweep-archival.
-        asker = getattr(args, "driver", None) or status.persona or "driver"
-        _append_question_block(paths, status, asker, question_text or "")
+        # Move active/<id>/ -> needs_input/<id>/ eagerly: the park's whole
+        # point is to be seen now (ls journal/needs_input/), unlike done's
+        # lazy sweep-archival.
         paths.park(status.id)
         log.info(
             "parked %s -> needs_input/ (awaiting Operator answer)", status.id
         )
         print(
             f"Parked {status.id} to needs_input/ (state=needs_input). "
-            f"ACTION: notify the Operator now -- a Slack notification is "
+            f"ACTION: notify the Operator now -- a Slack DM (no --log) is "
             f"MANDATORY when Slack is configured; the needs_input/ tray is "
-            f"the fallback signal otherwise. The Operator answers in "
-            f"questions.md, then runs "
-            f"`tigerharness journal answer {status.id}`."
+            f"the fallback signal otherwise. The Operator answers with "
+            f"`tigerharness journal answer {status.id} --say "
+            f"'<answer>'` (single quotes; `--say -` reads words with an "
+            f"apostrophe from stdin), then confirms the question it shows."
         )
         if origin_line:
             print(origin_line)
@@ -1347,6 +1912,11 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         print(f"Released {status.id} (state={new_state.value}, detached)")
     if one_more:
         print("It had used up its claims, so it gets one more.")
+    elif new_state is State.IN_PROGRESS and at_claim_cap(status):
+        print(f"It is out of tries: it has used up its claims "
+              f"({status.sessions} of {status.max_sessions}), so no drive "
+              f"takes it. A person can give it one more: `tigerharness "
+              f"journal release {status.id}`.")
     if origin_line:
         print(origin_line)
     return 0
@@ -1396,7 +1966,7 @@ def _step_done_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         return 1
     if status.retired:
         log.warning("step-done refused: %s is a retired kind=%s task",
-                    status.id, status.kind)
+                    status.id, status.kind, extra=ALSO_PRINTED)
         print(f"error: {_retired_refusal(status, 'record a step')}",
               file=sys.stderr)
         return 1
@@ -1435,7 +2005,8 @@ def _step_done_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         )
         return 1
     if not output_text.strip():
-        log.warning("step-done refused: %s empty note (the note is the ticket)", step)
+        log.warning("step-done refused: %s empty note (the note is the ticket)", step,
+                    extra=ALSO_PRINTED)
         print(
             f"error: --output {args.output!r} is empty; the step note "
             "cannot be blank. Nothing recorded.",
@@ -1476,7 +2047,7 @@ def _step_done_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
             fh.write(line)
     except OSError as exc:
         log.warning("step-done: note written but progress.md append failed "
-                    "for %s: %s", status.id, exc)
+                    "for %s: %s", status.id, exc, extra=ALSO_PRINTED)
         print(
             f"warning: the note is recorded ({stamped.path}), but the "
             f"progress.md line could not be appended: {exc}",
@@ -1493,7 +2064,7 @@ def _step_done_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         _write_status_atomic(paths, status)
     except OSError as exc:
         log.warning("step-done: note written but updated_at not refreshed "
-                    "for %s: %s", status.id, exc)
+                    "for %s: %s", status.id, exc, extra=ALSO_PRINTED)
         print(
             f"warning: the note is recorded ({stamped.path}), but the "
             f"task's updated_at could not be refreshed: {exc}",
@@ -1604,7 +2175,8 @@ def _end_session(paths: JournalPaths, status: Status) -> str:
     why = drive_timer.stop_drive(unit)
     if _owner.is_alive(owner) is not _owner.Liveness.DEAD:
         why = why or f"it still runs ({_owner.describe(owner)})"
-        log.warning("stop --now: %s: %s", status.id, why)
+        log.warning("stop --now: %s: %s", status.id, why,
+                    extra=ALSO_PRINTED)
         return (f"its session could not be ended: {why}. The stop stays "
                 f"asked for: the task is paused as soon as that session "
                 f"ends, and nothing else takes it. Run this again to retry")
@@ -1650,7 +2222,10 @@ def _stop_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     if not paths.status_json(status.id).is_file():
         print(f"error: {_named(status)} is {status.state.value}, but its "
               f"folder is not in {paths.active}: something was cut off as "
-              f"it moved. Move the folder there, then run this again.",
+              f"it moved. Move the folder there (`tigerharness journal "
+              f"answer {status.id} --say ...` does that for a task in "
+              f"needs_input/), "
+              f"then run this again.",
               file=sys.stderr)
         return 1
     cut = False
@@ -1769,12 +2344,7 @@ def _resume_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
                   "the Operator resumed this task (`journal resume`)"
                   + ("; its last session had ended without releasing it"
                      if cut_off else ""))
-    try:
-        # The drive timer's watcher checks the journal when active/ itself
-        # changes, and nothing above does that.
-        os.utime(paths.active)
-    except OSError as exc:
-        log.info("resume: cannot wake the watcher: %s", exc)
+    _wake_watcher(paths)
     log.info("resume: %s is %s again", status.id, status.state.value)
     waits = deps.unmet(paths, status)
     never = deps.never(waits)
@@ -1845,7 +2415,7 @@ def _abort_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     held = _attended(status) and status.owner != _owner.current_owner()
     if held and not args.now:
         log.warning("abort refused: %s held by %s", status.id,
-                    _owner.describe(status.owner))
+                    _owner.describe(status.owner), extra=ALSO_PRINTED)
         print(
             f"error: task {status.id} is held by a session that is running, "
             f"or cannot be checked ({_owner.describe(status.owner)}); "
@@ -2081,6 +2651,15 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     n.add_argument(
+        "--operator-words", action="store_true",
+        help=(
+            "The brief's \"Operator's original message (verbatim)\" section "
+            "holds the Operator's own words, given in this session: record "
+            "it in journal/operator/<task>.md. Never from a drive, or for a "
+            "brief someone else wrote."
+        ),
+    )
+    n.add_argument(
         "--autonomy", choices=("ask", "judgement"), default="ask",
         help=(
             "Detached-run autonomy level. 'ask' (default): the persona "
@@ -2100,7 +2679,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     n.set_defaults(func=cmd_new)
 
-    li = sub.add_parser("list", help="List active tasks.")
+    from tigerharness.journal import final_check
+    final_check.add_parser(sub)
+
+    li = sub.add_parser(
+        "list",
+        help="List the tasks on the board, parked ones included.",
+    )
     li.add_argument(
         "--format", choices=["table", "json"], default="table",
     )
@@ -2207,7 +2792,8 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Release this session's hold on a task (the hand-off / stop): "
             "clear session_ref so the next session resumes instantly. Use "
-            "--state done/blocked for terminal stops."
+            "--state done/blocked for terminal stops. Run by a person on a "
+            "task that is out of tries, it gives it one more."
         ),
     )
     rl.add_argument("task_id")
@@ -2299,9 +2885,12 @@ def build_parser() -> argparse.ArgumentParser:
         "answer",
         help=(
             "Re-enter a task parked in needs_input/ after the Operator "
-            "answered: move it back to active/ as in_progress (idle) so the "
-            "next drive resumes it. The inverse of "
-            "`release --state needs_input`."
+            "answered: record their answer (--say) to its last question in "
+            "journal/operator/<task>.md, then move the task "
+            "back to active/ as in_progress (idle) so the next drive "
+            "resumes it. The inverse of `release --state needs_input`. The "
+            "Operator runs it, or their own session at their word; a drive "
+            "never does."
         ),
     )
     an.add_argument("task_id")
@@ -2309,10 +2898,49 @@ def build_parser() -> argparse.ArgumentParser:
         "--note", default=None,
         help=(
             "Optional next_action note for the resuming driver. Defaults to "
-            "a 'read questions.md and continue' pointer."
+            "a pointer to the recorded answer."
+        ),
+    )
+    an.add_argument(
+        "--say", default=None, metavar="TEXT",
+        help=(
+            "The Operator's answer, in their words (required); - reads it "
+            "from stdin. It is what is recorded: text written in "
+            "questions.md is not read, since drives write that file."
+        ),
+    )
+    an.add_argument(
+        "--asked", default=None, metavar="HEX",
+        help=(
+            "The question the Operator answered: the first 32 (or more) hex "
+            "digits of its sha256 (of all of questions.md when it holds no "
+            "question). Required: without it, or with another, the command "
+            "shows the question as questions.md holds it now, and its "
+            "digits, and records nothing (a drive can change that file "
+            "before the answer)."
+        ),
+    )
+    an.add_argument(
+        "--ok", default=None, metavar="TIP",
+        help=(
+            "The answer is also the Operator's OK to land this commit (the "
+            "whole 40-hex id), for a change that needs their own OK. The "
+            "question must name the same commit on its `tip:` line."
         ),
     )
     an.set_defaults(func=cmd_answer)
+
+    ok = sub.add_parser(
+        "operator-ok",
+        help=(
+            "Read-only: the Operator's landing OKs for one commit "
+            "(`journal answer --ok`), from journal/operator/. Exit 0 when "
+            "there is one, 1 when none, 2 on a bad commit id."
+        ),
+    )
+    ok.add_argument("tip", help="the whole 40-hex commit id")
+    ok.add_argument("--format", choices=["text", "json"], default="text")
+    ok.set_defaults(func=cmd_operator_ok)
 
     sd = sub.add_parser(
         "step-done",
@@ -2421,6 +3049,14 @@ def build_parser() -> argparse.ArgumentParser:
     pa.add_argument("value", nargs="?", type=int, default=None,
                     metavar="N", help="the new setting")
     pa.set_defaults(func=cmd_parallel)
+
+    for verb in sub.choices.values():
+        # SUPPRESS: a verb's own default would overwrite the value given
+        # before the verb.
+        verb.add_argument(
+            "--journal-dir", default=argparse.SUPPRESS,
+            help="Override the journal root. Works before the verb too.",
+        )
 
     return p
 

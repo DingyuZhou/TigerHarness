@@ -170,7 +170,7 @@ it from the package, below), so this only keeps its edit history.
 | `persona` | string, required for `kind=task` | scaffolder | The persona the task is assigned to; `journal new` refuses one that is not on the team roster. |
 | `autonomy` | `ask` (default) / `judgement` | `journal new --autonomy` | What a drive does with a judgment call: park it for the Operator, or decide and log a `Decision:` line. |
 | `state` | `pending` / `in_progress` / `paused` / `blocked` / `needs_input` / `done` | the journal CLI | See the transitions below. `needs_input` lives in the `needs_input/` tray. |
-| `sessions` / `max_sessions` | int / int (default `5`) | `journal claim` / scaffolder. Two things raise the cap by one: `resume`, `answer` and `release` of a blocked task, at the cap; and a drive's release with work left in a [usage pause](drive-timer.md#the-usage-line), so that its claim does not count | How many drives have claimed the task, and the cap. A re-claim by the session already holding it does not count. A claim at the cap moves the task to `blocked` instead: that many drives did not finish it, so a person should look. |
+| `sessions` / `max_sessions` | int / int (default `5`) | `journal claim` / scaffolder. Two things raise the cap by one: at the cap, `resume`, `answer` and a person's `release` of a blocked, idle or crashed task (never one from inside a drive); and a drive's release with work left in a [usage pause](drive-timer.md#the-usage-line), so that its claim does not count | How many drives have claimed the task, and the cap. A re-claim by the session already holding it does not count. No drive takes a task at the cap, and the drive timer tells the Operator of it: that many drives did not finish it, so a person should look. A claim of it anyway moves it to `blocked`. |
 | `created_at` | ISO 8601 UTC | scaffolder | Set once. |
 | `updated_at` | ISO 8601 UTC | the journal CLI | When the status last changed (claim, release, step-done, stop, resume, after, answer, abort). The sweep orders resumable tasks by it, oldest first; `journal due` flags pending work waiting behind a busy task this field says has not moved for six hours. |
 | `next_action` | string | driver | The hand-off note, so a resuming session does not have to re-derive everything from `progress.md`. |
@@ -207,13 +207,24 @@ once and a crashed one be rescued as soon as its process is gone.
 | `in_progress` (busy) | `paused` | driver | `journal stop <id>`, then the session's own release with work left | `stop_asked` set, then cleared; `next_action` rewritten |
 | `in_progress` (busy) | `paused` | Operator | `journal stop <id> --now` | the drive's unit is stopped; `session_ref` and `owner` cleared, `next_action` warns that a step was cut off |
 | `paused` | `in_progress`, or `pending` if never claimed | Operator | `journal resume <id>` | detached (idle); `max_sessions` raised by one when the task is at its cap |
-| `in_progress` | `done` | driver | acceptance criteria met | `next_action` kept unless `--next-action` is given; the next sweep archives it |
+| `in_progress` / `blocked` | `done` | driver | acceptance criteria met | `next_action` kept unless `--next-action` is given; the next sweep archives it |
 | `in_progress` | `blocked` | driver | a real blocker (a person, another team, outside input) | `next_action` names the blocker |
 | `pending` / `in_progress` | `blocked` | `journal claim` | a claim at `max_sessions` | `session_ref` and `owner` cleared, `next_action` names the cap; the claim exits 1 |
-| `in_progress` | `needs_input` | driver | an Operator decision the driver cannot make; park it instead of waiting | `journal release --state needs_input --question <file>` appends to `questions.md`, detaches, and moves the folder to `needs_input/` ([journal-operator-questions.md](journal-operator-questions.md)) |
-| `needs_input` | `in_progress` | Operator | answered in `questions.md` | `journal answer <id>` moves it back to `active/`, detached (idle), with a `next_action` |
-| `blocked` | `in_progress` | a person | the blocker is cleared | `journal release <id> --next-action "<the resolution>"`. One blocked at its claim cap gets one more claim |
+| `pending` / `in_progress` | `blocked` | `journal claim` | its `questions.md` or `journal/operator/` cannot be read, so whether the Operator answered cannot be told | `session_ref` and `owner` cleared, `next_action` says what to make readable; the claim exits 1 |
+| `pending` / `in_progress` | `needs_input` | `journal claim` | its last question has no answer in `journal/operator/` (moved back by hand, a park cut off after its question, or the question changed); checked after the cap | parked again: `session_ref`, `owner` and `after` cleared, the folder moved to `needs_input/`, no try counted; the claim exits 1 |
+| `in_progress` / `blocked` | `needs_input` | driver | an Operator decision the driver cannot make; park it instead of waiting | `journal release --state needs_input --question <file>` appends to `questions.md`, detaches, and moves the folder to `needs_input/` ([journal-operator-questions.md](journal-operator-questions.md)) |
+| `needs_input` | `in_progress` | Operator | answered in `questions.md` | `journal answer <id> --say '<answer>'` records the answer in `journal/operator/<id>.md`, then moves the task back to `active/`, detached (idle), with a `next_action` |
+| `blocked`, or `in_progress` (idle, crashed) at its claim cap | `in_progress` | a person | the blocker is cleared, or the task is worth one more try | `journal release <id> --next-action "<the resolution>"`. One at its claim cap gets one more claim |
 | any but `done` | `done` | a person | `journal abort <id> [--reason TEXT]` | `session_ref` and `owner` cleared, a postmortem `next_action`, the folder moved to `done/`. Refuses a done task, an id already in `done/`, and a task another live session holds (`--now` ends its drive first) |
+
+`journal release` refuses a task nobody could be letting go of: a
+`paused` one, and a `pending` one, which no session has claimed and which
+may still be waiting for others (`--state done`, for work done by hand, it
+takes). It refuses a `needs_input` one too, but to park it again.
+
+A command that is killed between its write and its move leaves the task's
+folder where it was. The next sweep puts a `done` one away; `journal answer`
+brings back one that was being parked or answered.
 
 There is no `failed` state: giving up is `journal abort`, which marks the
 task `done` with the reason in `next_action`.
@@ -290,8 +301,9 @@ covers:
 - **Questions for the Operator**: decide by default (`autonomy:
   judgement`), park the rest with `release --state needs_input`, never
   wait in the session.
-- **Notify**: an unattended drive tells the Operator through the
-  `slack-notify` skill when a task is done, blocked, paused or needs input.
+- **Notify**: an unattended drive says how it ended through the
+  `slack-notify` skill: in a DM when the task needs the Operator or they
+  would want to hear of it, else in the team's log channel.
   Slack is send-only, so answers come back through `needs_input/` and
   `journal answer`.
 - **Billing**: inside the drive timer, `claim` refuses (exit 2) when the
@@ -303,7 +315,7 @@ covers:
 |---|---|---|---|
 | Scaffold | `tigerharness journal new --prd <file> [--title ...] [--persona ...]` | `journal-new` | Create `active/<task-id>/` with `task.md`, a `pending` `status.json`, a `progress.md` with only a heading, and `artifacts/`. |
 | Drive | none: a drive is an agent session | `drive-journal` | Sweep, then work one task through the six steps above. The [drive timer](drive-timer.md) runs it with `claude -p`. |
-| Inspect | `tigerharness journal list` / `status` / `due` | none | Print the queue in `active/`, one task's `status.json` there, or whether a drive would claim now. Read-only; the sweep that archives and flags runs inside a drive. |
+| Inspect | `tigerharness journal list` / `status` / `due` / `operator-ok` | none | Print the queue (`active/`, and the parked tasks in `needs_input/`), the `status.json` of a task in `active/`, whether a drive would claim now, or the Operator's landing OKs for a commit. Read-only; the sweep that archives and flags runs inside a drive. |
 
 ### Unattended drives and the billing guard
 

@@ -6,11 +6,18 @@
   **parks that one task** instead of waiting. The question goes into the
   task's `questions.md`, the folder moves to `journal/needs_input/`, and
   the drive ends. The next drive takes the rest of the queue.
-- **Answering:** write under `**Answer:**` in `questions.md`, then run
-  `tigerharness journal answer <id>`. The task goes back to `active/` and
-  the next drive resumes it before starting anything new.
-- **Must-not-miss:** a drive never waits for a reply in its session; and
-  a Slack reply answers nothing, since nothing reads Slack.
+- **Answering:** run `tigerharness journal answer <id> --say '<your
+  answer>'`. The first run shows the question as `questions.md` holds it
+  now, and its digits; if it is the one you read, run it again with
+  `--asked <digits>`. That records your answer in
+  `journal/operator/<id>.md`, the one place a drive takes your words
+  from, and then puts the task back in `active/`; the next drive resumes
+  it before starting anything new.
+  Text written under `**Answer:**` in `questions.md` is not read: drives
+  write that file.
+- **Must-not-miss:** a drive never waits for a reply in its session, and
+  never runs `journal answer`; a Slack reply answers nothing, since
+  nothing reads Slack.
 
 `ls journal/needs_input/` shows what is waiting for you, with or without
 Slack; `journal sweep` lists it too.
@@ -27,15 +34,21 @@ a drive meets a decision it cannot make
    |       -> moves active/<id>/ to needs_input/<id>/
    |  3. tells the Operator through Slack, and ends
    v
-the Operator writes the answer in questions.md
+the Operator reads the question in questions.md
    |
-   |  tigerharness journal answer <id>
+   |  tigerharness journal answer <id> --say '<their answer>'
+   |     -> shows the question as the file holds it now, and its digits;
+   |        records nothing
+   |  tigerharness journal answer <id> --asked <digits> --say '<their answer>'
+   |     -> records the answer, with the sha256 of the question it answers,
+   |        in journal/operator/<id>.md (before anything moves)
    |     -> moves needs_input/<id>/ back to active/<id>/
    |     -> state=in_progress, idle
-   |     -> next_action: "Operator answered -- read questions.md and continue"
+   |     -> next_action: "Operator answered -- read their answer in
+   |        journal/operator/<id>.md and continue"
    v
 the next drive resumes it (an idle task comes before a new one), reads the
-answer and continues
+answer there and continues
 ```
 
 With the drive timer installed, `journal answer` wakes its watcher, so
@@ -56,8 +69,8 @@ driver's `--question` file goes between them word for word.
 <the driver's question, as written>
 
 **Answer:**
-> _(Operator: write your answer here, then run
-> `tigerharness journal answer <task-id>`)_
+> _(Operator: answer with `tigerharness journal answer <task-id> --say '<your answer>'`;
+> text written here is not read)_
 
 ---
 ```
@@ -66,8 +79,9 @@ A question that can be answered on a phone gives the context in a line or
 two, the options with what each costs, the driver's own pick and why, and
 what it will do if you answer "use your judgment".
 
-`journal answer` does not read the answer: it trusts you to have written
-one. The drive that resumes the task reads it.
+`journal answer` records what you give with `--say`, never what is under
+`**Answer:**`: a drive can write there before you answer. It prints back
+what it recorded. An empty `--say ""` is recorded as an empty answer.
 
 ## The commands
 
@@ -76,10 +90,31 @@ drive) parks the task. The question is the ticket: with no file, or an
 empty one, it refuses (exit 1) and changes nothing. The journal sends
 nothing itself; the driver notifies through the `slack-notify` skill.
 
-**`journal answer <id> [--note "<text>"]`** (the Operator) puts it back.
-`--note` replaces the default `next_action`. It refuses a task that is not
-in `needs_input/`. A task that had used up its claims (`max_sessions`) gets
-one more, or no drive could act on the answer.
+**`journal answer <id> --asked <digits> --say '<text>' [--note "<text>"] [--ok <40 hex>]`**
+(the Operator) records the answer, then puts the task back. `--say` is
+required; `--say -` reads the words from stdin, for words with an
+apostrophe, which ends a single-quoted `--say` (a quoted heredoc,
+`<<'EOF'`, keeps every character; an empty stdin is refused). `--asked`
+names the question you answer: 32 or more leading hex digits of its
+sha256 (of all of `questions.md` when it holds no `## Q<n> - ` question,
+or of nothing when it is gone). A drive can change `questions.md` after
+you read it, so without `--asked`, or with digits of another question,
+the command records nothing: it shows the question as the file holds it
+now, control characters escaped, and the command with its digits. If
+that is not what you read, leave the task parked. `--note`
+replaces the default `next_action`. It refuses a task that is not parked,
+and refuses inside a drive. If it cannot write `journal/operator/`, it
+moves nothing. If it is killed halfway, run it again: the answer is not
+recorded twice. A task that had used up its
+claims (`max_sessions`) gets one more, or no drive could act on the
+answer. `--ok <40 hex>` makes the answer also your OK to land that
+commit; the question must name the same one, and only it, on a line of
+its own, `tip: <40 hex>`. Copy the commit from the question you read: a
+tip a drive changed in the file afterwards no longer matches yours.
+
+**`journal operator-ok <40 hex> [--format json]`** (read-only, for a
+landing script) lists the OKs you gave for exactly that commit: exit 0
+with one, 1 with none, 2 for an id that is not 40 hex digits.
 
 **`journal abort <id> [--reason "<text>"]`** closes it unanswered, when the
 answer is "don't do this": the whole folder moves to `done/`.
@@ -94,6 +129,72 @@ Deciding is the default; parking is the exception. The task's `autonomy`
   (scope, priority, anything irreversible).
 - `ask` (the default): it parks real judgment calls too, and still settles
   the trivial ones itself.
+
+## Where your words live: `journal/operator/`
+
+A drive obeys you, so what counts as your words must be something a drive
+cannot write. They are only what `journal/operator/<task-id>.md` holds:
+
+- your answers, each with the sha256 of the question it answers, and for
+  a landing OK the commit it names (`journal answer`);
+- what a brief's "Operator's original message (verbatim)" section
+  quotes (its `>` lines), kept by `journal new --operator-words` when
+  your own session queues your ask, which prints what it kept. The
+  section's other lines (where you said it, a teammate's reading note)
+  are not kept. The section must be plain: `>` lines, blank lines,
+  headings and text at the margin. Anything else (a line right after a
+  quote with no blank line or `>` before it, a list, a code block, HTML,
+  an indented line, a heading underline, a line break Markdown does not
+  make) is refused, and no task is created: Markdown may show a quote
+  there otherwise than it reads. Only one level-2 heading (`## `) naming
+  the section counts, outside code blocks, and the brief must have no
+  other line that may read like it (in a code block, indented, underlined
+  with `---`). Above the section, no line may start with `<` (HTML can
+  hide what follows), and no line of a code block may be less indented
+  than its opening fence (Markdown may end the block there).
+  Never by default: a program that queues tasks unattended (an approval
+  hand-off, say) may have put a teammate's text under that heading. A
+  task a drive queues claims no words of yours.
+
+Anything else that says "the Operator said" (a `task.md`, `questions.md`,
+a note, a commit) is a teammate's claim. When a drive claims a task whose
+last question has no answer there (moved back by hand, or the question
+changed after your answer), the claim parks it again in `needs_input/`
+without counting a try. (A task out of tries is blocked first, as
+always: `journal release` gives it one more, and the claim after that
+parks it.)
+
+Each entry's text is quoted line by line with `>`, so nothing in an answer
+or a brief can pass for another entry or an OK:
+
+```markdown
+## answer 2026-12-13T01:02:03Z
+question-sha256: <64 hex>
+ok: <40 hex>
+
+> yes, land it
+```
+
+The first command that knows the folder makes it, with
+`grandfathered.txt`: the tasks already in the journal then, the date, and
+for each the sha256 of its last question block (the question and the
+answer written under it) and of its brief's verbatim section. While
+unchanged, that quote and that answer in `questions.md` stand; the claim
+says which still do. A task parked then, and a question asked later,
+needs its answer here, like any task's. The folder appears with its list
+or not at all. Only the command that makes
+the folder writes the list: deleted, it is never made again, and nothing
+is grandfathered.
+
+A claim that cannot read a task's `questions.md` or this folder (anything
+but a regular file, or over 4 MiB, counts as unreadable) blocks the task: refused and left as it was, it would be offered to a drive again at
+every check.
+
+**Until drives run in a box that cannot write this folder, this is a
+rule, not a wall**: `journal answer` refuses inside a drive only as a
+seatbelt against an honest mistake.
+
+## Parked or blocked
 
 `needs_input` is not `blocked`. A blocked task is stuck on something and
 stays in `active/` for a person to look at; a parked one is waiting for an

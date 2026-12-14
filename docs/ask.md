@@ -28,6 +28,18 @@ tigerharness ask <vendor> [--model M] [--write] [--timeout 900] [--cwd DIR] [PRO
   Codex `workspace-write`); it never bypasses the sandbox.
 - **`--cwd DIR`:** where the session runs and what it can read. Default:
   the current directory.
+- **The folder's own Claude settings never load.** `DIR` is often a
+  repository somebody else wrote, so every `claude` call (read-only or
+  `--write`) gets `--setting-sources user --strict-mcp-config`: its
+  `.claude/settings.json` and `.claude/settings.local.json` (hooks, which
+  would run as you, permissions, plugins) and its MCP servers
+  (`.mcp.json`) are skipped; your own user settings load. Its `CLAUDE.md`
+  does not load either (measured on Claude Code 2.1.341); the session can
+  still read any file there with its tools. `codex exec` needs no flag for
+  this: it loads a
+  folder's `.codex/config.toml`, hooks and `.rules` only once you have
+  marked that folder trusted (checked on Codex 0.154; its `AGENTS.md` and
+  skills are read as text either way).
 - **`--timeout`:** seconds before the CLI is stopped (default 900).
 
 ## Exit codes

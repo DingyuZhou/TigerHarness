@@ -263,7 +263,8 @@ class TestReadOnlyByDefault:
         cfg, _ = backend.calls[0]
         assert cfg.extra == {"permission_mode": "plan",
                              "disallowed_tools": ["Edit", "Write",
-                                                  "NotebookEdit"]}
+                                                  "NotebookEdit"],
+                             "cli_args": ask.CLAUDE_ISOLATION_ARGS}
         argv = ClaudePBackend(cli=sys.executable)._build_argv(cfg, None)
         i = argv.index("--disallowedTools")
         assert argv[i + 1] == "Edit,Write,NotebookEdit"
@@ -271,7 +272,31 @@ class TestReadOnlyByDefault:
     def test_claude_write_keeps_its_tools(self, work, factory, backend):
         assert _ask(["claude", "--write", "prompt.md"], factory) == 0
         cfg, _ = backend.calls[0]
-        assert cfg.extra == {"permission_mode": ask.WRITE_MODE}
+        assert cfg.extra == {"permission_mode": ask.WRITE_MODE,
+                             "cli_args": ask.CLAUDE_ISOLATION_ARGS}
+
+    @pytest.mark.parametrize("write", [[], ["--write"]])
+    def test_claude_never_loads_the_folders_own_settings(
+        self, work, factory, backend, write,
+    ):
+        """a3: a cloned repo's .claude/settings*.json hooks ran in a
+        read-only ask. Only the user's settings load, and no MCP server,
+        read-only or not; the flags reach claude's own command line."""
+        assert _ask(["claude", *write, "prompt.md"], factory) == 0
+        cfg, _ = backend.calls[0]
+        argv = ClaudePBackend(cli=sys.executable)._build_argv(cfg, None)
+        i = argv.index("--setting-sources")
+        assert argv[i + 1] == "user"
+        assert "--strict-mcp-config" in argv
+        assert ask.CLAUDE_ISOLATION_ARGS == {"setting-sources": "user",
+                                             "strict-mcp-config": None}
+
+    def test_codex_gets_no_claude_flags(self, work, factory, backend):
+        """Codex loads a folder's own config, hooks and rules only once the
+        folder is trusted, so its call is unchanged."""
+        assert _ask(["codex", "prompt.md"], factory) == 0
+        cfg, _ = backend.calls[0]
+        assert "cli_args" not in cfg.extra
 
     def test_write_is_workspace_write_not_bypass(self):
         cfg = AgentConfig(name="ask", extra={"permission_mode": ask.WRITE_MODE})

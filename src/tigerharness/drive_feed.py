@@ -10,8 +10,13 @@ when a session hangs. One thread per drive:
   session's closing summary.
 
 And one line in the channel when the board goes empty, when work pauses
-because the Claude plan is nearly used up, and when it goes on
+because the Claude plan is nearly used up, and when it goes on, or when how
+far the plan is used cannot be read, and then can
 (:mod:`tigerharness.usage_guard`). An idle, empty board posts nothing.
+
+One thing here is not the feed's: a task that has run out of tries is told
+to the Operator in a DM, whether or not the team has a log channel
+(:func:`_tell_out_of_tries`).
 
 **Who posts.** ``drive-timer run``, a drive's ``ExecStart``, posts the
 start and the updates (:class:`Feed`), from a thread of its own beside the
@@ -24,8 +29,9 @@ which holds the Slack thread and, once ``claude`` has ended, its summary.
 **On or off.** The feed is on for a team whose ``configs/.env`` sets
 ``SLACK_NOTIFY_CHANNEL`` (and the bot token). With no log channel nothing
 is posted anywhere: updates every ten minutes do not belong in the
-Operator's DM, which gets each task's outcome and each failure anyway. Only
-the lines about a pause go there instead.
+Operator's DM, which gets what needs them, each failure, and what else a
+drive chooses to say (the ``slack-notify`` skill). Only the usage guard's
+lines go there instead.
 
 **It never fails or slows a drive.** No function the drive timer calls
 here raises into it, and only threads of the feed's own talk to Slack, so
@@ -33,8 +39,8 @@ the drive timer waits for Slack no longer than it chooses to: not at all
 while ``claude`` runs, :data:`JOIN_S` once it has ended (its slot is
 already free), and :data:`ENDED_S` in the report. A post that Slack
 refuses or does not answer is logged and gone; only a drive's first
-message is tried again, with the next update, and a line about the board
-or a pause, at the next check.
+message is tried again, with the next update, and a line about the board,
+from the usage guard or about a task out of tries, at the next check.
 """
 from __future__ import annotations
 
@@ -62,6 +68,9 @@ STATE_DIR = ".drive-feed"
 #: In it, whether the board had work when the feed last looked. It starts
 #: with a dot, which no task id may, so it is never a drive's record.
 BOARD_FILE = ".board.json"
+#: And which tasks the Operator was told are out of tries: by id, how many
+#: each had had.
+TRIES_FILE = ".out-of-tries.json"
 #: Seconds between a running drive's updates.
 EVERY_S = 600.0
 #: A post's socket timeout. It does not bound the post: that timeout is for
@@ -136,6 +145,12 @@ def newest_entry(text: str) -> str:
 # ---------------------------------------------------------------- state
 
 
+def _said(exc: Exception) -> str:
+    """*exc* for the log. Not its repr: that of a ``.env`` which is not
+    UTF-8 holds the whole file, secrets included."""
+    return f"{type(exc).__name__}: {exc}"
+
+
 def _notifier(team_dir: Path) -> "SlackNotifier | None":
     from .slack_bridge.notify import SlackNotifier
 
@@ -145,8 +160,7 @@ def _notifier(team_dir: Path) -> "SlackNotifier | None":
 def _post(slack: "SlackNotifier", text: str,
           thread_ts: str | None = None) -> str | None:
     """Post *text* to the log channel and return its ``ts``, or None when
-    it did not go out. Never raises: Slack can fail in ways ``notify``
-    does not expect (a reply cut short, one that is not JSON)."""
+    it did not go out. Never raises, however ``notify`` fails."""
     try:
         return slack.post_text(text, thread_ts=thread_ts, timeout=POST_TIMEOUT_S)
     except Exception as exc:
@@ -155,8 +169,9 @@ def _post(slack: "SlackNotifier", text: str,
 
 
 def _post_pause(slack: "SlackNotifier | None", text: str) -> bool:
-    """Post a line about a pause, and say whether it went out. A team with
-    no log channel gets it as a DM: its work may stand still for days."""
+    """Post a line from the usage guard, and say whether it went out. A
+    team with no log channel gets it as a DM: its work may stand still for
+    days, or go on with nothing to pause it."""
     slack = slack or _dm_notifier()
     return (slack is not None
             and _post(slack, _safe(text, PAUSE_MAX)) is not None)
@@ -281,8 +296,7 @@ class Feed:
         with self._lock:
             self._record.update(found)
             try:
-                _write(_state_dir(self._paths) / f"{self._task}.json",
-                       self._record)
+                _write(_record_path(self._paths, self._task), self._record)
             except OSError as exc:
                 log.warning("drive feed: cannot save the record: %s", exc)
 
@@ -353,7 +367,7 @@ def open_feed(team_dir: Path, task: str | None,
         return slack and Feed(team_dir, task, slack,
                               invocation=env.get(INVOCATION_ENV, ""))
     except Exception as exc:
-        log.warning("drive feed: off for %s: %r", task, exc)
+        log.warning("drive feed: off for %s: %s", task, _said(exc))
         return None
 
 
@@ -364,8 +378,10 @@ def unit_ended(team_dir: Path, task: str | None, env: Mapping[str, str],
                now: float) -> None:
     """``ExecStopPost``, after a check (*task* None) or the drive of
     *task*: reply with how the drive ended, say so when a pause has just
-    begun or ended, and when the board has just gone empty. *env* holds what systemd sets there. Never raises, and
-    returns within :data:`ENDED_S`."""
+    begun or ended (or the plan's usage cannot be read, and then can), and
+    when the board has just gone empty; after a check, tell the Operator
+    of a task that has run out of tries. *env* holds what systemd sets
+    there. Never raises, and returns within :data:`ENDED_S`."""
     thread = _thread(_unit_ended, team_dir, task, env, now)
     try:
         thread.start()
@@ -381,9 +397,15 @@ def _unit_ended(team_dir: Path, task: str | None, env: Mapping[str, str],
                 now: float) -> None:
     from .journal.paths import JournalPaths
 
+    paths = JournalPaths(root=team_dir / "journal")
+    if task is None:
+        try:
+            _tell_out_of_tries(paths, team_dir.name)
+        except Exception as exc:
+            log.warning("drive feed: looking for tasks out of tries: %s",
+                        _said(exc))
     try:
         slack = _notifier(team_dir)
-        paths = JournalPaths(root=team_dir / "journal")
         if task is None:
             usage_guard.tell(paths, team_dir.name,
                              lambda text: _post_pause(slack, text))
@@ -393,18 +415,56 @@ def _unit_ended(team_dir: Path, task: str | None, env: Mapping[str, str],
             _drive_ended(team_dir, paths, slack, task, env, now)
         _check_board(team_dir, paths, slack)
     except Exception as exc:
-        log.warning("drive feed: after %s: %r", task or "the check", exc)
+        log.warning("drive feed: after %s: %s", task or "the check", _said(exc))
+
+
+def _record_path(paths: "JournalPaths", task: str) -> Path:
+    return _state_dir(paths) / f"{task}.json"
+
+
+def _record(paths: "JournalPaths", task: str,
+            env: Mapping[str, str]) -> dict[str, Any]:
+    """What :class:`Feed` left of the drive that just ended; empty when no
+    ``claude`` ran (no slot was free, say) or the team has no feed. A
+    record of another run is an earlier drive's, left when the computer
+    went down."""
+    record = _read(_record_path(paths, task))
+    if record and record["invocation"] != env.get(INVOCATION_ENV, ""):
+        return {}
+    return record
+
+
+def drive_end(team_dir: Path, task: str | None, env: Mapping[str, str],
+              now: float, later: bool = True) -> tuple[str, str]:
+    """``(title, ending)`` of the drive that just ended, for its unit's log
+    and the Operator's note: the title of its *task* ("" when that is None
+    or cannot be read), and how it ended (:func:`_ending`). It says for how
+    long the drive ran only before :func:`unit_ended`, and only for a team
+    with a feed. Never raises."""
+    from .journal.paths import JournalPaths
+
+    if task is None:  # a unit from before parallel drives
+        return "", _ending(None, env, None)
+    paths = JournalPaths(root=team_dir / "journal")
+    try:
+        status = _status(paths, task)
+        try:
+            ran = now - _record(paths, task, env)["started"]
+        except (KeyError, TypeError):  # no feed, or a damaged record
+            ran = None
+        return (_safe(status.title, TITLE_MAX) if status else "",
+                _ending(status, env, ran, later))
+    except Exception as exc:  # a file edited by hand, say
+        log.warning("drive feed: at the end of %s: %s", task, _said(exc))
+        return "", _ending(None, env, None)
 
 
 def _drive_ended(team_dir: Path, paths: "JournalPaths", slack: "SlackNotifier",
                  task: str, env: Mapping[str, str], now: float) -> None:
-    path = _state_dir(paths) / f"{task}.json"
-    record = _read(path)
-    if not record or record["invocation"] != env.get(INVOCATION_ENV, ""):
-        # No claude ran (no slot was free, say); a record here is an
-        # earlier drive's, left when the computer went down.
+    record = _record(paths, task, env)
+    if not record:
         return
-    path.unlink(missing_ok=True)
+    _record_path(paths, task).unlink(missing_ok=True)
     text = _ending(_status(paths, task), env, now - record["started"])
     if record["summary"]:
         text += "\n" + _safe(record["summary"], SUMMARY_MAX)
@@ -421,17 +481,25 @@ _TASK_IS = {"pending": "not started", "in_progress": "not finished",
 
 
 def _ending(status: "Status | None", env: Mapping[str, str],
-            ran: float) -> str:
+            ran: float | None, later: bool = True) -> str:
     """How a drive ended, in one line: what became of its task, and first
-    why, when the drive was stopped or failed."""
+    why, when the drive was stopped or failed. *ran* is None when nobody
+    knows for how long; *later* is False when no later drive may start, as
+    far as the caller knows."""
     from .journal.models import ABORTED_PREFIX, State
-    from .journal.sweep import at_claim_cap
+    from .journal.sweep import at_claim_cap, in_progress_class
 
+    why = _trouble(env)
     task, after = "", ""
     if status:
         task = _TASK_IS[status.state.value]
         if task == "done" and status.next_action.startswith(ABORTED_PREFIX):
             task = "aborted"
+        elif status.state is State.PENDING and why and not (
+                status.stop_asked or status.after or at_claim_cap(status)):
+            # Not after a clean end: a drive that starts nothing was told
+            # not to (its claim refused over billing, say).
+            after = " A later check tries it again." if later else ""
         elif status.state is State.PAUSED:
             after = f" To resume it: `tigerharness journal resume {status.id}`."
         elif status.stop_asked:
@@ -439,12 +507,17 @@ def _ending(status: "Status | None", env: Mapping[str, str],
             # only once its drive, whose end this is, is gone.
             after = (" The Operator asked to stop it, so no drive goes on "
                      "with it.")
-        elif status.state is State.IN_PROGRESS and not at_claim_cap(status):
-            after = " A later drive resumes it."
-    why = _trouble(env)
+        elif status.state is State.IN_PROGRESS:
+            if not at_claim_cap(status):
+                after = " A later drive resumes it." if later else ""
+            elif in_progress_class(status) in ("idle", "crashed"):
+                task = "out of tries"
+                after = (f" To give it one more: `tigerharness journal "
+                         f"release {status.id}`.")
+    for_long = "" if ran is None else f" after {_took(ran)}"
     if not why:
-        return f"{(task or 'ended').capitalize()} after {_took(ran)}.{after}"
-    return (f"{why} after {_took(ran)}."
+        return f"{(task or 'ended').capitalize()}{for_long}.{after}"
+    return (f"{why}{for_long}."
             + (f" The task is {task}.{after}" if task else ""))
 
 
@@ -497,6 +570,45 @@ def _check_board(team_dir: Path, paths: "JournalPaths",
                     f", except {', '.join(left)}." if left else ".")) is None:
                 return
         _write(path, {"work": work})
+
+
+def _tell_out_of_tries(paths: "JournalPaths", team: str) -> None:
+    """Tell the Operator of each task that has run out of tries: the sweep
+    files it at the claim cap, so no drive takes it again. Once each time
+    it runs out: the record holds how many tries it had had, which a task
+    given another try and out of tries again has more of. A message that
+    did not go out is tried again at the next check.
+
+    Only a check calls this, and no two checks of a team overlap."""
+    from .journal import deps
+    from .journal.sweep import sweep
+
+    out = sweep(paths, read_only=True).at_cap
+    path = _state_dir(paths) / TRIES_FILE
+    told = _read(path)
+    new = [task for task in out if told.get(task.id) != task.sessions]
+    slack = _dm_notifier() if new else None
+    if slack is None:
+        return
+    for task in new:
+        tries = "1 try" if task.sessions == 1 else f"{task.sessions} tries"
+        waits = ", ".join(s.title for s in deps.dependents(paths, task.id))
+        text = (f"{team}: a task ran out of tries: "
+                f"{_safe(task.title, TITLE_MAX)}\n"
+                f"It is not done after {tries}, so no drive works on it any "
+                f"more.")
+        if waits:
+            text += f" Waiting for it: {_safe(waits, ENTRY_MAX)}"
+        text += (f"\nTo give it one more try: `tigerharness journal release "
+                 f"{task.id}`")
+        if _post(slack, text) is None:
+            continue
+        told[task.id] = task.sessions
+        try:  # at once: the report may be cut off before the next post ends
+            _write(path, told)
+        except OSError as exc:  # it is told again, but so are the others
+            log.warning("drive feed: cannot save that %s is out of tries: %s",
+                        task.id, exc)
 
 
 def _drive_runs(team_dir: Path) -> bool:

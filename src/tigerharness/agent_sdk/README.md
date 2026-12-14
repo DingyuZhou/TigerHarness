@@ -17,9 +17,7 @@ switching providers expensive. This package extracts the common surface
 (`AgentConfig`, `AgentBackend`, normalized `Event`s) so backends are
 hot-swappable.
 
-See [`docs/agent_sdk_comparison.md`](docs/agent_sdk_comparison.md) for the
-design rationale and [`docs/HANDOFF.md`](docs/HANDOFF.md) for the full
-workspace map and open work.
+[`docs/agent_sdk.md`](../../../docs/agent_sdk.md) is the full reference.
 
 ## Install
 

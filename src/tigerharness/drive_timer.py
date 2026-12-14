@@ -40,10 +40,13 @@ other failure, whether ``due`` refusing with 255 (an unreadable journal, or a
 session that would bill the API), a crash, a usage error from an old
 tigerharness or a missing binary, becomes exit 255. The unit then fails,
 and ``ExecStopPost`` runs ``drive-timer report``, which DMs the Operator at
-most once a day per kind of failure. Without the wrapper systemd would treat
-any exit from 1 to 254 as a skip, and a broken tigerharness would skip every
-run in silence. Success is silent: the skill itself notifies on done,
-blocked or needs input. Each drive runs the same report when it stops.
+most once a day per kind of failure (a drive's, per task too). Without the
+wrapper systemd would treat any exit from 1 to 254 as a skip, and a broken
+tigerharness would skip every run in silence. Success is silent: the skill
+itself notifies on done, blocked or needs input. Each drive runs the same
+report when it stops.
+After each check, skipped or not, the report also tells the Operator of a
+task that has run out of tries, which no check starts a drive for.
 For a team with a Slack log channel, ``run`` and ``report`` also post
 the status feed (:mod:`tigerharness.drive_feed`) there. After each check
 ``report`` also pauses the team's running drives when the Claude plan is
@@ -98,6 +101,7 @@ import functools
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import shlex
@@ -110,8 +114,11 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Mapping
 
+from . import _version
+from ._logging import ALSO_PRINTED
 from . import remote_control as rc
 from .journal.models import Status
+from .journal.sweep import SweepResult
 
 log = logging.getLogger("tigerharness.drive_timer")
 
@@ -186,6 +193,10 @@ SLOT_ERROR_EXIT = 254
 #: says it: 127 not found, 126 found but not runnable.
 NOT_FOUND_EXIT = 127
 NOT_RUNNABLE_EXIT = 126
+#: ``drive-timer run``'s exit when the team's hard-limits guard is not in
+#: force (:mod:`tigerharness.guard_check`; EX_NOPERM): no ``claude``
+#: starts, the unit fails, and the report tells the Operator what is wrong.
+GUARD_EXIT = 77
 #: Both scripts run under ``/bin/sh`` with the paths as arguments, never
 #: inside the script, so no path is parsed by the shell. It also keeps
 #: tigerharness out of the executable slot, where systemd refuses a path
@@ -724,11 +735,9 @@ def owned_units(team_dir: Path, unit_dir: Path | None = None) -> list[Path]:
 
 def stop_target(unit: Path) -> str:
     """What ``systemctl stop`` takes to stop *unit*: its name, or for a
-    drive template the glob of its running drives (a template itself is
-    never running)."""
-    if unit.name.endswith("@.service"):
-        return unit.name.replace("@.service", "@*.service")
-    return unit.name
+    template the glob of its instances, the running drives, say (a template
+    itself is never running)."""
+    return unit.name.replace("@.", "@*.")
 
 
 def unit_inside(services: list[Path]) -> str | None:
@@ -768,7 +777,8 @@ class Result(rc.Result):
     def fail(self, message: str) -> "Result":
         self.ok = False
         self.messages.append(message)
-        log.warning("drive-timer: %s", message)
+        # Every Result is printed by the command that asked for it.
+        log.warning("drive-timer: %s", message, extra=ALSO_PRINTED)
         return self
 
 
@@ -1353,6 +1363,8 @@ def status(
         lines.append(f"last note:    {key} at "
                      f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(at))}")
     lines += [line.strip() for line in status_lines(team_dir / "journal")]
+    lines.append("all timers:   `tigerharness units` lists every timer and "
+                 "service of this team")
     return result
 
 
@@ -1475,13 +1487,13 @@ def _state_path(team_dir: Path) -> Path:
 
 def _read_state(team_dir: Path) -> dict[str, float]:
     """When each kind of failure was last reported (epoch seconds). A
-    missing or damaged file reads as empty: the worst case is one more
-    note."""
+    missing or damaged file reads as empty, and a time that is not a
+    finite number is left out: the worst case is one more note."""
     try:
         data = json.loads(_state_path(team_dir).read_text(encoding="utf-8"))
         sent = data["sent"]
         return {str(k): float(v) for k, v in sent.items()
-                if isinstance(v, (int, float))}
+                if isinstance(v, (int, float)) and math.isfinite(v)}
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return {}
 
@@ -1570,6 +1582,37 @@ def _unexplained_gate(team_dir: Path, unit: str,
         f"the cause is not known.{said} {logs_say}")
 
 
+def _guard_failure(team_dir: Path) -> tuple[str, str]:
+    """Why ``drive-timer run`` refused a drive: the guard is looked at
+    again here, as the gate is. Keyed by what is wrong, not by task, so the
+    drives of every task due tell the Operator once a day, and a new
+    problem is told at once. The drive's command is read from its
+    installed unit file (a drop-in is not read)."""
+    from . import guard_check
+
+    service = rc.default_unit_dir() / service_name(team_dir)
+    try:
+        command = guard_check.command_problems(_claude_words(service),
+                                               team_dir)
+    except ValueError as exc:
+        command = [guard_check.Problem(
+            "command-unreadable", f"the drive's command cannot be read "
+            f"({exc})", f"`tigerharness drive-timer install --force "
+            f"--team-dir {team_dir}` writes it again")]
+    found = guard_check.check(team_dir) + command
+    if not found:
+        return "guard:gone", (
+            f"{team_dir.name}: a drive did not start, because the "
+            f"hard-limits guard was not in force when it started. A look "
+            f"now finds nothing wrong in the team's guard files or in the "
+            f"drive's command in its unit file. The log shows what was "
+            f"wrong.")
+    return guard_check.key(found), (
+        f"{team_dir.name}: no drive starts, because "
+        f"{guard_check.describe(found)} If nobody changed it on purpose, "
+        f"find out what did before you put it back.")
+
+
 def _slot_failure() -> str:
     """Why ``drive-timer run`` could not use the drive slots, found by
     looking at them again (:func:`drive_slots.peek`). A look writes
@@ -1609,8 +1652,9 @@ def report(
     Operator when it did not end cleanly (:func:`_report_failure`); after
     a check, pause the running drives if the Claude plan is nearly used up
     (:func:`tigerharness.usage_guard.after_check`); and tell the team's log
-    channel (:func:`tigerharness.drive_feed.unit_ended`). Only the first
-    changes the result."""
+    channel, and the Operator of a task out of tries
+    (:func:`tigerharness.drive_feed.unit_ended`). Only the first changes
+    the result."""
     from . import drive_feed, usage_guard
 
     env = os.environ if env is None else env
@@ -1639,11 +1683,16 @@ def _report_failure(
     drive somebody stopped (:func:`_was_stopped`) says nothing.
     ``exit-code`` with no ``EXIT_CODE`` is the gate failing (the main
     process never ran), classified by :func:`_gate_failure`; anything else
-    is the drive itself failing, keyed by result and exit status. Each key
-    sends one Slack DM through the ``notify`` helpers at most once a
-    day, recorded in ``journal/.drive-timer.json``. A note that could not
-    be sent is not recorded, so the next failure tries again.
+    is the drive itself failing, keyed by result, exit status and task, and
+    told in the status feed's words
+    (:func:`tigerharness.drive_feed.drive_end`); a drive refused because the
+    hard-limits guard is not in force (:data:`GUARD_EXIT`) is keyed by what
+    is wrong instead (:func:`_guard_failure`). Each key sends one Slack
+    DM through the ``notify`` helpers at most once a day, recorded in
+    ``journal/.drive-timer.json``. A note that could not be sent is not
+    recorded, so the next failure tries again.
     """
+    from . import drive_feed
     from .billing import billing_check
 
     result = Result(ok=True)
@@ -1656,45 +1705,59 @@ def _report_failure(
     unit = env.get(INSIDE_ENV) or service_name(team_dir)
     is_check = (unit == service_name(team_dir)
                 and dispatches(rc.default_unit_dir() / unit))
+    task = drive_task(team_dir, unit)
     if kind in QUIET_RESULTS:
-        result.messages.append(
-            "no drive: nothing was due, every drive slot was in use, or the "
-            "Claude plan is nearly used up" if kind == "exec-condition"
-            else "no drive: another drive took the last drive slot"
-            if exit_status == str(NO_SLOT_EXIT)
-            else f"{'check' if is_check else 'drive'} ended: success")
+        if kind == "exec-condition":
+            said = "no drive: `journal due` says why, above"
+        elif exit_status == str(NO_SLOT_EXIT):
+            said = "no drive: another drive took the last drive slot"
+        else:
+            title, ending = drive_feed.drive_end(team_dir, task, env, now)
+            said = (f"drive ended: {ending[0].lower()}{ending[1:]}" if title
+                    else f"{'check' if is_check else 'drive'} ended: success")
+        result.messages.append(said)
         return result
     if _was_stopped(team_dir, env):
         result.messages.append("drive ended: stopped")
         return result
-    logs = f"Logs: `journalctl --user -u {unit.removesuffix('.service')} -n 50`."
+    slots = (" " + _slot_failure()
+             if code == "exited" and exit_status == str(SLOT_ERROR_EXIT) else "")
+    logs = f"Logs: `journalctl --user -u {unit.removesuffix('.service')} -n 50`"
     if kind == "exit-code" and not code:
         key, why = _gate_failure(team_dir, unit, probe)
-        text = (f"Drive timer for team {team_dir.name}: the gate of {unit} "
-                f"failed, so no drive ran. {why} {logs}")
+        text = (f"{team_dir.name}: no work was started, because the check "
+                f"for work failed. {why}\n{logs}")
     elif is_check:
         # The check itself failed, after its gate passed: its own key, so
         # it never hides a drive's failure for a day, or the other way.
         key = f"dispatch:{kind}:{exit_status}"
-        text = (f"Drive timer for team {team_dir.name}: the check "
-                f"({unit}) did not end cleanly (result {kind}"
-                f"{', exit ' + exit_status if exit_status else ''}), so some "
-                f"drives it picked may not have started. {logs}")
-        if code == "exited" and exit_status == str(SLOT_ERROR_EXIT):
-            text += " " + _slot_failure()
+        text = (f"{team_dir.name}: some work may not have started, because "
+                f"the check for work did not end cleanly (result {kind}"
+                f"{', exit ' + exit_status if exit_status else ''})."
+                f"{slots}\n{logs}")
+    elif kind == "exit-code" and exit_status == str(GUARD_EXIT):
+        key, text = _guard_failure(team_dir)
+        text += f"\n{logs}"
     else:
-        key = f"{kind}:{exit_status}"
-        detail = " ".join(part for part in (code, exit_status) if part)
-        text = (f"Drive timer for team {team_dir.name}: {unit} did not end "
-                f"cleanly (result {kind}{', ' + detail if detail else ''}). "
-                f"{logs}")
-        if code == "exited" and exit_status == str(SLOT_ERROR_EXIT):
-            text += " " + _slot_failure()
-        # Only a hint here, so no `claude auth status` run after every
-        # failed drive.
+        # Why no later drive may start either, as far as can be told. Only
+        # a hint, so no `claude auth status` run after every failed drive.
+        stuck = slots
+        if exit_status in (str(NOT_FOUND_EXIT), str(NOT_RUNNABLE_EXIT)):
+            stuck += (" `claude` could not be started, and drives fail "
+                      "until it can be.")
         billing = billing_check(team_dir, auth=False)
         if billing:
-            text += " " + billing.describe()
+            stuck += f" {billing.describe()} No drive starts until that is fixed."
+        title, ending = drive_feed.drive_end(team_dir, task, env, now,
+                                             later=not stuck)
+        # By task, so that one task's failure never hides another's.
+        key = f"{kind}:{exit_status}" + (f":{task}" if task else "")
+        text = (f"{team_dir.name}: a drive failed"
+                + (f": {title or task}" if task else "") + f"\n{ending}")
+        if kind == "exit-code" and exit_status == str(STOPPED_EXIT):
+            text += " Something sent it a stop signal."
+        text += stuck
+        text += f"\n{logs}"
     from .journal.lock import report_lock
     from .journal.paths import JournalPathError, JournalPaths
 
@@ -1752,21 +1815,30 @@ def _note_once(team_dir: Path, key: str, text: str, now: float,
                notifier: Callable[[], object] | None, result: Result) -> Result:
     """Send *text* unless *key* was reported in the last day, and record
     it. :func:`report` holds the record's lock around this, so drives that
-    fail together each see the others' records."""
+    fail together each see the others' records. A record dated after
+    *now* counts as never sent, and is dropped: kept, it would hold the
+    note back for good."""
     sent = _read_state(team_dir)
     failed = ("check" if key.startswith(("gate:", "dispatch:")) else "drive"
               ) + f" failed ({key})"
-    if key in sent and now - sent[key] < NOTE_EVERY_S:
+    if key in sent and 0 <= now - sent[key] < NOTE_EVERY_S:
         result.messages.append(f"{failed}; already reported today")
         return result
     if notifier is None:
         from .slack_bridge.notify import SlackNotifier
         notifier = SlackNotifier.try_load
-    backend = notifier()
-    if backend is None:
-        return result.fail(f"{failed}; no Slack credentials, note not sent")
-    if not backend.dm_text(text):  # type: ignore[attr-defined]
-        return result.fail(f"{failed}; the Slack note failed")
+    try:
+        backend = notifier()
+        if backend is None:
+            return result.fail(f"{failed}; no Slack credentials, note not sent")
+        if not backend.dm_text(text):  # type: ignore[attr-defined]
+            return result.fail(f"{failed}; the Slack note failed")
+    except Exception as exc:  # what report does next must still happen
+        # Not its repr, which can hold the team's .env.
+        return result.fail(f"{failed}; the Slack note failed: "
+                           f"{type(exc).__name__}: {exc}")
+    # Older ones no longer hold a note back, and there is one per task.
+    sent = {k: at for k, at in sent.items() if 0 <= now - at < NOTE_EVERY_S}
     sent[key] = now
     try:
         _state_path(team_dir).parent.mkdir(parents=True, exist_ok=True)
@@ -1828,6 +1900,7 @@ def dispatch(team_dir: Path, *, runner: Runner | None = None) -> int:
                          in_progress_idle=keep(result.in_progress_idle),
                          in_progress_crashed=keep(result.in_progress_crashed))
     picks = result.picks(parallel, running)
+    idle = "none started" if picks else _why_idle(result, parallel, running)
     if picks:
         try:
             pool = drive_slots.peek()
@@ -1853,8 +1926,7 @@ def dispatch(team_dir: Path, *, runner: Runner | None = None) -> int:
                   file=sys.stderr)
     print(f"drive-timer dispatch: {parallel} at once for this team; "
           f"{len(running)} running before this check"
-          + (f"; started {', '.join(started)}" if started else
-             "; none started" if failed else "; nothing to start"))
+          + "; " + (f"started {', '.join(started)}" if started else idle))
     for tid in unnamed:
         print(f"drive-timer dispatch: task {tid} is due, but its id cannot "
               f"name a unit (letters, digits, '_', '.' and '-' only), so "
@@ -1863,6 +1935,17 @@ def dispatch(team_dir: Path, *, runner: Runner | None = None) -> int:
     log.info("dispatch: %s started %s, failed %s, unnamed %s", team_dir.name,
              started, failed, unnamed)
     return DISPATCH_FAILED_EXIT if failed or unnamed else 0
+
+
+def _why_idle(result: SweepResult, parallel: int, running: set[str]) -> str:
+    """Why :func:`dispatch` picked no task, for the check's log."""
+    due = {s.id for s in result.actionable(parallel)}
+    if not due:
+        return "nothing to start"
+    if due <= running:
+        return "nothing to start: each task due has its drive"
+    at_work = running | {s.id for s in result.in_progress_busy}
+    return f"nothing to start: {len(at_work)} at work now, so the rest wait"
 
 
 # ---------------------------------------------------------------- run
@@ -1877,10 +1960,10 @@ _WAIT_THROUGH = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 #: What the wrapper waits for: a stop signal, or its child ending.
 _WAKE = {*_WAIT_THROUGH, signal.SIGCHLD}
 #: Exit codes the wrapper gives meanings of its own. ``claude`` exiting
-#: with one is reported as 1, so its failure is never read as a skip (75)
-#: or a slot problem (254).
+#: with one is reported as 1, so its failure is never read as a skip (75),
+#: a slot problem (254) or a guard refusal (77).
 RESERVED_EXITS = frozenset({NO_SLOT_EXIT, SLOT_ERROR_EXIT, NOT_FOUND_EXIT,
-                            NOT_RUNNABLE_EXIT})
+                            NOT_RUNNABLE_EXIT, GUARD_EXIT})
 _PR_SET_PDEATHSIG = 1
 
 
@@ -1942,8 +2025,19 @@ def run_drive(
     """``ExecStart``: run the drive's ``claude`` command *argv* while
     holding a drive slot, and exit as it did.
 
-    No slot free: :data:`NO_SLOT_EXIT`, a quiet skip. The limit or the
-    slots unusable: :data:`SLOT_ERROR_EXIT`. ``claude`` not startable:
+    The team's hard-limits guard not in force
+    (:func:`tigerharness.guard_check.check`, before any slot is taken), or
+    a flag in *argv* that would keep the guard off
+    (:func:`~tigerharness.guard_check.command_problems`):
+    :data:`GUARD_EXIT`, and no ``claude``. Otherwise ``claude`` gets the
+    guard on its own command line
+    (:func:`~tigerharness.guard_check.guarded_argv`), and starts without
+    the variables that turn every hook off
+    (:data:`~tigerharness.guard_check.HOOKS_OFF_ENV`) or can run something
+    before the guard (:data:`~tigerharness.guard_check.START_ENV`). No
+    slot free:
+    :data:`NO_SLOT_EXIT`, a quiet skip. The limit or the slots unusable:
+    :data:`SLOT_ERROR_EXIT`. ``claude`` not startable:
     :data:`NOT_FOUND_EXIT` or :data:`NOT_RUNNABLE_EXIT`. Otherwise
     ``claude``'s own exit code; when a signal ended it, the wrapper ends
     itself with the same signal (through *kill*), so systemd and
@@ -1961,7 +2055,7 @@ def run_drive(
     (:mod:`tigerharness.drive_feed`) posts from a thread of its own while
     ``claude`` runs, and ``claude``'s output reaches the log when it ends.
     """
-    from . import drive_feed, drive_slots
+    from . import drive_feed, drive_slots, guard_check
 
     env = os.environ if env is None else env
     team_dir = team_dir.resolve()
@@ -1970,6 +2064,22 @@ def run_drive(
         print("drive-timer run: no command to run (give it after --)",
               file=sys.stderr)
         return 2
+    found = (guard_check.check(team_dir)
+             + guard_check.command_problems(argv, team_dir))
+    if found:
+        print(f"drive-timer run: no drive started in {team_dir}: "
+              f"{guard_check.describe(found)}", file=sys.stderr)
+        return GUARD_EXIT
+    argv = guard_check.guarded_argv(argv)
+    dropped = guard_check.HOOKS_OFF_ENV | guard_check.START_ENV
+    child_env = {k: v for k, v in os.environ.items() if k not in dropped}
+    for name in sorted(dropped & set(os.environ)):
+        why = ("it can turn every hook off"
+               if name in guard_check.HOOKS_OFF_ENV else
+               "it can run something before the guard, or glibc keeps it "
+               "from setuid programs")
+        print(f"drive-timer run: {name} is set here; {argv[0]} starts "
+              f"without it, since {why}", file=sys.stderr)
     try:
         lease = drive_slots.take(team_dir, unit)
     except drive_slots.SlotError as exc:
@@ -1980,6 +2090,7 @@ def run_drive(
               f"computer is in use, so a later check starts it. "
               f"`tigerharness drive-timer limit` shows them.", file=sys.stderr)
         return NO_SLOT_EXIT
+    _version.note_in_log()  # a drive starts here
     prctl = _load_prctl()
     feed = drive_feed.open_feed(team_dir, drive_task(team_dir, unit), env)
     with lease:
@@ -1993,6 +2104,7 @@ def run_drive(
             try:
                 child = popen(
                     argv, close_fds=True, stdout=feed.out if feed else None,
+                    env=child_env,
                     preexec_fn=_child_setup(os.getpid(), mask, prctl))
             except FileNotFoundError as exc:
                 print(f"drive-timer run: cannot start {argv[0]}: {exc}",
@@ -2127,7 +2239,8 @@ def _usage_cmd(value: str | None) -> int:
     except usage_guard.LineError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    for line in usage_guard.status_lines(usage_guard.read()):
+    reading = usage_guard.read(caller_says_why=True)  # its error is a line
+    for line in usage_guard.status_lines(reading):
         print(line)
     return 0
 

@@ -88,7 +88,7 @@ def message(task: str, helper: bool, usage: str = "") -> str:
             "room again; the Operator hears of the pause without you."
             if usage else
             ", which parks the task as paused, tell the Operator it is "
-            "paused (as you would for done), and end.")
+            "paused (with a Slack DM, if nobody is watching), and end.")
     return asked + (
         "Finish the step you are on and start no other. Leave the work easy "
         "to pick up: commit what is whole, and append to the task's "

@@ -119,9 +119,9 @@ class TestReadCommands:
     def test_list_text(self, journal, capsys):
         assert _run(journal, "list") == 0
         out = capsys.readouterr().out
-        for tid in (MID_WALK, NOT_COMPILED, COMPILE_FAILED):
+        for tid in (MID_WALK, NOT_COMPILED, COMPILE_FAILED, PARKED):
             assert tid in out
-        assert "Retired (kind=workflow; this version cannot run them): 3" \
+        assert "Retired (kind=workflow; this version cannot run them): 4" \
             in out
         assert "Malformed" not in out
 
@@ -277,7 +277,7 @@ class TestWaysOut:
         """answer would rewrite the parked status; refused, nothing
         moves, and abort is still the way out."""
         before = _snapshot(journal.root)
-        assert _run(journal, "answer", PARKED) == 1
+        assert _run(journal, "answer", PARKED, "--say", "go on") == 1
         assert "refusing to answer" in capsys.readouterr().err
         assert _snapshot(journal.root) == before
         assert _run(journal, "abort", PARKED) == 0
