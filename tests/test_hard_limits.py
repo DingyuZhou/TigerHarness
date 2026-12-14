@@ -3066,10 +3066,10 @@ def test_worked_out_names_say_what_they_name(on_branch) -> None:
     on_branch("work/x")
     reason = hl.git_violation(f"`echo {SUDO}` id", Path("/r"))
     assert f"names '{SUDO}'" in reason
-    # a variable with more values than this guard expands: its text decides
+    # a variable with more values than this guard keeps may hold anything
     many = " ".join(f"v{n}" for n in range(hl._MAX_VALUES)) + " git"
     reason = hl.git_violation(f"for g in {many}; do $g status; done", Path("/r"))
-    assert "names 'git'" in reason
+    assert "more values than this guard keeps" in reason
     few = " ".join(f"v{n}" for n in range(hl._MAX_VALUES))
     assert hl.git_violation(f"for g in {few}; do $g status; done",
                             Path("/r")) is None
@@ -3456,15 +3456,28 @@ def test_values_from_the_whole_line(command: str, denied: bool,
 
 
 def test_joined_values_stay_bounded(on_branch) -> None:
-    """A `+=` joins each old value: capped, or a line of them would make
-    exponentially many."""
+    """(M-A.) A `+=` joins each old value: a name keeps each value once,
+    and no more than one past the cap, or a line of them would fill the
+    memory. Past the cap the name may hold anything: read where what it
+    holds decides what runs, it is refused (keeping only some values
+    would miss `sudo` given last)."""
     on_branch("work/x")
-    line = "g=a; g=b; " + "g+=x; " * 40 + "$g status"
-    assert hl.git_violation(line, Path("/r")) is None
-    state = {"values": {"g": ["a", "b"]}, "cased": set()}
-    for _ in range(40):
-        hl._give(state, "g+", ["x"])
-    assert len(state["values"]["g"]) <= 2 + 40 * (hl._MAX_VALUES + 1)
+    assert hl.git_violation("g=a; " + "g+=x; " * 5 + "$g status",
+                            Path("/r")) is None
+    reason = hl.git_violation("g=a; g=b; " + "g+=x; " * 40 + "$g status",
+                              Path("/r"))
+    assert "more values than this guard keeps" in reason
+    late = "".join(f"x=a{n}; " for n in range(hl._MAX_VALUES + 1))
+    assert hl.git_violation(f"{late}x={SUDO}; $x id", Path("/r"))
+    state = {"values": {"g": ["a" * 40_000]}, "cased": {"g"}}
+    for _ in range(3000):
+        hl._give(state, "g+", ["x", "x"])
+    kept = state["values"]["g"]
+    assert len(kept) == hl._MAX_VALUES + 1 == len(set(kept))
+    state = {"values": {}, "cased": set()}
+    hl._give(state, "x", ["a", "a", "b"])
+    hl._give(state, "x+", ["", "c"])
+    assert state["values"]["x"] == ["a", "b", "ac", "bc"]
 
 
 @pytest.mark.parametrize("command, denied", [
@@ -3560,8 +3573,14 @@ def test_unseen_scripts() -> None:
     assert hl._unseen_script("/dev/fd/3") and hl._unseen_script("//dev/./fd/9")
     assert hl._unseen_script("/proc/123/fd/4") and hl._unseen_script("<(x)")
     assert hl._unseen_script("/dev/stdout") and hl._unseen_script(">(x)")
-    assert not hl._unseen_script("/proc/cpuinfo")
+    # (attack 2, L6) a descriptor under any name, anything in /proc
+    assert hl._unseen_script("../../../dev/fd/3")
+    assert hl._unseen_script("~/../../dev/stderr")
+    assert hl._unseen_script("/proc/self/root/x") and hl._unseen_script("//proc/1")
+    assert hl._unseen_script("/./proc/cpuinfo")
     assert not hl._unseen_script("run.sh") and not hl._unseen_script("/dev/null")
+    assert not hl._unseen_script("proc/x.sh") and not hl._unseen_script("")
+    assert not hl._unseen_script("/x/proc/y.sh")
     lexer = hl._Lexer("bash <<<a`b` <<< \"$(c)\" <<< d")
     lexer.run()
     assert list(lexer.feeds.values()) == [None, None, "d"]
@@ -3605,6 +3624,10 @@ def test_lookaheads_keep_answers_for_one_line_only(on_branch) -> None:
     assert hl._substitution_end.cache_info().currsize >= 30
     hl.git_violation("ls", Path("/r"))
     assert hl._substitution_end.cache_info().currsize == 0
+    hl.git_violation("G='git status'; $G; $G", Path("/r"))
+    assert hl._split.cache_info().currsize == 1
+    hl.git_violation("ls", Path("/r"))
+    assert hl._split.cache_info().currsize == 0
 
 
 def test_many_worked_out_git_words_are_cut_short(on_branch) -> None:
@@ -3615,3 +3638,242 @@ def test_many_worked_out_git_words_are_cut_short(on_branch) -> None:
     line = f"for a in {values}; do git {'$a ' * 12}status; done"
     assert "more commands than" in hl._within(5, hl.git_violation, line,
                                                Path("/r"))
+    # values of blanks alone add no words: the count of readings stops them
+    blanks = " ".join(f"'{' ' * n}'" for n in range(hl._MAX_VALUES))
+    line = f"for a in {blanks}; do git $a $a status; done"
+    assert "more commands than" in hl.git_violation(line, Path("/r"))
+
+
+# ... attack round 2 on it (Sakuragi, task 5d65622b): its rows, and their
+# neighbours. Every True row ran the forbidden command in real bash.
+
+HEREDOC_PUSH = "3<<'EOF'\n" + PUSH_MAIN.replace("origin main", "origin HEAD:" + MAIN) + "\nEOF"
+
+
+def test_crafted_lines_stay_in_little_memory() -> None:
+    """(M-A.) What the guard keeps for a line is bounded by the line's
+    size: these lines of about 60 KB (a `+=` copying a long value, a
+    worked-out name or git word repeated, a long value read over and over,
+    later git words) made cf45bd4 fill 1.4 GB, and a memory cap's
+    MemoryError let the call through. Judged in a child capped at 400 MB
+    of address space, each is refused within a second."""
+    push = "git " + PUSH_HM
+    lines = [
+        "x=" + "a" * 40000 + "; " + "x+=b; " * 3000 + push,
+        "declare -l x=" + "a" * 40000 + "; " + "x+=b; " * 3000 + push,
+        "x=a; " + "".join(f"x+={i}; " for i in range(1000)) + "$x " * 100
+        + "; " + push,
+        "$y " * 20000 + "; " + push,
+        "x=; " + "$x " * 20000 + "; " + push,
+        "echo " + "git " * 15000 + "; " + push,
+        'x="' + "a " * 10000 + '"; git ' + "$x " * 13000 + "status; " + push,
+        "".join(f"x='{' ' * n}'; " for n in range(16)) + "$x " * 15000 + push,
+        "$(:) " * 6000 + "echo " + "x " * 15000 + "; " + push,
+        'x="' + "ab " * 9000 + '"; y=1; y=2; git ' + "$y " * 7 + "$x " * 50
+        + "status; " + push,
+        "x=" + "a" * 30000 + "; for x+ in " + " ".join(
+            f"{n:x}" for n in range(12000)) + "; do :; done; " + push,
+        "for a in " + " ".join(f"'{' ' * n}'" for n in range(16))
+        + "; do git $a $a $a status " + "x " * 20000 + "; done; " + push,
+    ]
+    child = ("import json, resource, sys, time\nfrom pathlib import Path\n"
+             "resource.setrlimit(resource.RLIMIT_AS, (400_000_000, 400_000_000))\n"
+             "from tigerharness import hard_limits as hl\n"
+             "hl.remotes = lambda r: {'origin'}\n"
+             "hl.common_dir = lambda r: Path('/team/.git')\n"
+             "hl.current_branch = lambda r: 'work/x'\n"
+             "for line in json.load(sys.stdin):\n"
+             "    t = time.monotonic()\n"
+             "    try:\n"
+             "        got = hl.git_decision(line, Path('/r'))\n"
+             "        print(got[0] if got else 'allow', time.monotonic() - t)\n"
+             "    except MemoryError:\n"
+             "        print('MemoryError', time.monotonic() - t)\n")
+    src = str(Path(hl.__file__).resolve().parents[1])
+    run = subprocess.run([sys.executable, "-B", "-c", child],
+                         input=json.dumps(lines), capture_output=True,
+                         env={"PYTHONPATH": src, "PATH": "/usr/bin:/bin"},
+                         text=True, timeout=60)
+    rows = [row.split() for row in run.stdout.splitlines()]
+    assert len(rows) == len(lines), (run.stdout, run.stderr[-300:])
+    assert all(what == "deny" and float(took) < 1 for what, took in rows), rows
+
+
+@pytest.mark.parametrize("command", [
+    "$(:) " * (hl._MAX_READINGS + 2) + "echo x",      # substituted names
+    "$y " * (hl._MAX_READINGS + 2) + "; git status",  # worked-out names
+    "git " + "$u " * (hl._MAX_READINGS + 2) + "status",  # worked-out git words
+])
+def test_reading_lists_stop_at_the_cap(command: str, on_branch) -> None:
+    """(M-A.) The lists of readings stop growing past the cap, in this
+    process too (the long lines above run in a child)."""
+    on_branch("work/x")
+    assert "more commands than" in hl.git_violation(command, Path("/r"))
+
+
+def test_main_denies_a_call_it_runs_out_of_memory_on(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """(M-A, the backstop.) Under a memory cap a MemoryError would fail
+    open: it is denied, like a call past the time budget."""
+    def _hungry(*args, **kwargs):
+        raise MemoryError
+    monkeypatch.setattr(hl, "decide", _hungry)
+    out = io.StringIO()
+    event = {"tool_name": "Bash", "tool_input": {"command": "ls"}}
+    assert hl.main(io.StringIO(json.dumps(event)), out, {}, budget=5) == 0
+    told = json.loads(out.getvalue())["hookSpecificOutput"]
+    assert told["permissionDecision"] == "deny"
+    assert "ran out of memory" in told["permissionDecisionReason"]
+
+
+def test_the_budget_puts_back_a_timer_set_before() -> None:
+    """(Nit.) An interval timer and handler set before the guard's budget
+    are put back as they were, not cancelled."""
+    def _outer(signum, frame):  # pragma: no cover (it never fires here)
+        raise AssertionError("the outer timer fired")
+    before = signal.signal(signal.SIGALRM, _outer)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 50)
+        assert hl._within(5, lambda: "done") == "done"
+        left = signal.getitimer(signal.ITIMER_REAL)[0]
+        assert 45 < left <= 50 and signal.getsignal(signal.SIGALRM) is _outer
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
+
+
+@pytest.mark.parametrize("command, denied", [
+    # (L1) coproc's NAME is skipped only when it is a plain name
+    (f'S="{SUDO} sh -c id"; coproc $S \'[[\'; wait', True),
+    (f"coproc su${{x}}do '[[' id; wait", True),
+    ("coproc x [[ -n y ]]; git status", False),
+    ("coproc c_1 { sleep 1; }; git status", False),
+    # (L2) a name the line empties or makes something else has no values
+    (f"g=ls; unset g; $g {SUDO} id", True),
+    (f"g=ls; f() {{ local g; $g {SUDO} id; }}; f", True),
+    (f"declare -n a=b; b=git; $a {PUSH_HM}", True),
+    (f"a=ls; a=(git); $a {PUSH_HM}", True),
+    (f"a=ls; a[0]=gi; a[0]+=t; $a {PUSH_HM}", True),
+    (f"a=ls; declare -a a; a+=(git); $a {PUSH_HM}", True),
+    ('G="git -C /r"; export G; $G log --oneline -3', False),
+    ('G="git -C /r"; export -n G; $G log --oneline -3', False),
+    ("unset x; arr=(a b); echo ${arr[@]}; git status", False),
+    # (L3) values split as bash splits them; IFS on the line: no values
+    (f"IFS=,; G='git,-c,x.y=a b,push,origin,HEAD:{MAIN}'; $G", True),
+    (f"IFS=, read r <<< x; G='git -c x.y=a,b {PUSH_HM}'; $G", True),
+    (f"G='git -c x.y=a\u3000b {PUSH_HM}'; $G", True),
+    (f"G='git -c x.y=a\x0bb {PUSH_HM}'; $G", True),
+    (f"O='-c x.y=a\xa0b'; git $O {PUSH_HM}", True),
+    (f"read I${{x}}FS <<< ,; G='git,{PUSH_HM}'; $G", True),
+    (f"x=$'\\x49FS'; read $x <<< ,; G='git,push,origin,HEAD:{MAIN}'; $G", True),
+    ("G='git\tpush\t--force\norigin x'; $G", True),   # tab, newline split
+    ("while IFS= read -r f; do echo $f; done < list; git status", False),
+    # (L4) a value of git's -c or -C the shell works out
+    (f"V='x.y=1 push'; git -c $V origin HEAD:{MAIN}", True),
+    (f"for v in 'x.y=1 push'; do git -c $v origin HEAD:{MAIN}; done", True),
+    (f"D='. push'; git -C $D origin HEAD:{MAIN}", True),
+    (f"V=$(echo x.y=1 push); git -c $V origin HEAD:{MAIN}", True),
+    ("d=/r; git -C $d status; kv=user.name=x; git -c $kv log -1", False),
+    # (L5) a brace group to its own end, a bracket with a class in it
+    ("{/run/wrappers/bin/sud,ech}o id", True),
+    ("/run/wrappers/bin/su[[:alpha:]]o id", True),
+    ("/run/wrappers/bin/su[!x]o id", True),
+    ('"${VENV}"/bin/python -m pytest; {a,b}/run.sh', False),
+    # (L6) a script or startup file read from a descriptor
+    (f"bash /proc/self/root/dev/fd/3 {HEREDOC_PUSH}", True),
+    (f"bash ../../../../../../../../../../dev/fd/3 {HEREDOC_PUSH}", True),
+    (f"bash ~/../../dev/fd/3 {HEREDOC_PUSH}", True),
+    (f"BASH_ENV=/dev/fd/3 bash -c true {HEREDOC_PUSH}", True),
+    (f"BASH_ENV=/dev/fd/3 bash <<< 'echo hi' {HEREDOC_PUSH}", True),
+    (f"BASH_ENV=/dev/fd/3 bash run.sh {HEREDOC_PUSH}", True),
+    (f"ENV=/dev/fd/3 sh -ic true {HEREDOC_PUSH}", True),
+    (f"bash --rcfile /dev/fd/3 -ic true {HEREDOC_PUSH}", True),
+    (f"bash --init-file ../../dev/fd/3 -i {HEREDOC_PUSH}", True),
+    ("".join(f"BASH_ENV=/x{n} " for n in range(17)) + "bash -c true; git status",
+     True),
+    ("BASH_ENV=~/.bashenv bash -c 'git status'", False),
+    ("bash --rcfile ~/.bashrc -ic 'echo hi'; git status", False),
+    (f"BASH_ENV=/dev/fd/3 bash -n -c true {HEREDOC_PUSH}", False),
+    # (nit) `declare -c` capitalizes: it never makes git
+    (f"declare -c g=GIT; $g {PUSH_HM}", False),
+    # (fuzz) a NUL byte made a path raise, and a raise lets the line through
+    (f"cd ~\0x; git {PUSH_HM}", True),
+    (f"git -C $D ~\0x {PUSH_HM}", True),
+])
+def test_attack_two_rows(command: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+def test_an_ask_from_the_first_reading_stands() -> None:
+    """(L7.) A question the first reading raises stands, whatever the
+    second finds."""
+    found = hl.git_decision("$g config push.default matching; g=ls", Path("/r"))
+    assert found is not None and found[0] == "ask"
+
+
+def test_a_route_prefix_spelled_in_pieces(on_branch) -> None:
+    """(L7.) A name spelled in pieces that may start a route prefix
+    (``SSL_CERT_...``) counts as set."""
+    _check("read SSL_CERT$()_FILE <<< /tmp/x; git -C /r push origin HEAD:x",
+           True, on_branch)
+
+
+@pytest.mark.parametrize("word, pattern", [
+    ("{/a/sud,ech}o", ["*", "o"]),            # a brace may hold a /
+    ("{su,}do{,}", ["*", "d", "o", "*"]),
+    ("{a$(b}c}", None),                       # a `$(` left open: to the last }
+    ("{a,{b,c}}x", ["*", "x"]),               # to its own end, by depth
+    ("{a,${x}}y{", ["*", "y", "{"]),          # a ${...} in it is skipped
+    ("x{a$(echo })b}y", ["x", "*", "y"]),
+    ("s{u,}d{o", ["s", "*", "d", "{", "o"]),  # no end of its own: literal
+    ("a}{b,c", None),
+    ("su[[:alpha:]]o", ["s", "u", "?", "o"]),
+    ("su[![=d=][.d.]]o", ["s", "u", "?", "o"]),
+    ("su[]a]o", ["s", "u", "?", "o"]),
+    ("su[!]]o", ["s", "u", "?", "o"]),
+    ("su[[:a]o", ["s", "u", "?", "o"]),      # `[:` with no `:]` is a `[`
+    ("su[[:a:]o]", ["s", "u", "?"]),
+    ("su[[:a:]x", ["s", "u", "*", "x"]),      # no end of its own: to the last ]
+])
+def test_brace_and_bracket_patterns(word: str, pattern) -> None:
+    assert hl._pattern(word) == pattern
+
+
+def test_a_class_close_looked_for_in_vain_is_kept() -> None:
+    """(L5.) Each later ``[:`` would look to the end again: once is enough."""
+    dead: set[str] = set()
+    assert hl._bracket_end("[[:a[=b", 0, dead) is None and dead == {":", "="}
+
+
+def test_brace_and_bracket_patterns_are_quick() -> None:
+    """(L5.) The ends are found in one pass: crafted words of 50 KB take
+    well under a second (a look for each `[:`'s close is kept)."""
+    for word in ("{" * 25_000 + "su,}do" + "}" * 25_000,
+                 "su" + "[[:a:]" * 9_000 + "o", "su[" + "[:" * 25_000 + "]o",
+                 "su[" + "[=[.[:" * 8_000 + "]o", "{a," * 16_000 + "}x",
+                 "{" + "$(a)" * 12_000 + "}x", "[!]" * 16_000 + "]"):
+        started = time.monotonic()
+        hl._spelled(word, hl._RUNNERS)
+        hl._computed_name(word)
+        assert time.monotonic() - started < 1, word[:10]
+
+
+def test_computed_names_with_a_brace_before_the_last_part() -> None:
+    assert hl._computed_name("{/usr/bin/sud,ech}o")
+    assert not hl._computed_name("${VENV}/bin/python")
+    assert hl._is_name("c_1") and hl._is_name("_")
+    assert not hl._is_name("1a") and not hl._is_name("$S") and not hl._is_name("")
+
+
+def test_a_line_holding_a_nul_byte_is_refused() -> None:
+    # What runs may drop the NUL, take it for a space or end there; a path
+    # holding one made the guard raise, and a raise lets the line through.
+    for line in ("echo a\0b", f"cd ~\0x; git {PUSH_HM}"):
+        assert hl.git_decision(line) == ("deny", hl._HOLDS_NUL)
+    assert hl.git_decision("echo a b") is None
+
+
+def test_values_split_as_bash_splits_them() -> None:
+    assert hl._split(" a\tb\nc  d ") == ["a", "b", "c", "d"]
+    assert hl._split("a\u3000b\xa0c\x0bd") == ["a\u3000b\xa0c\x0bd"]
+    assert hl._split("") == []
