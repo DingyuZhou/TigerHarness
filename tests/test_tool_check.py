@@ -530,8 +530,10 @@ def test_run_through_the_claude_shim(tmp_path: Path) -> None:
     """The shim other files' drives run through answers the look as
     2.1.346 does, so they run it too."""
     team = _team(tmp_path)
-    assert dt.run_drive(team, [claude_shim(tmp_path), sys.executable, "-c",
-                               "raise SystemExit(6)"], env={}) == 6
+    script = tmp_path / "six.py"
+    script.write_text("raise SystemExit(6)\n")
+    assert dt.run_drive(team, [claude_shim(tmp_path), sys.executable,
+                               str(script)], env={}) == 6
 
 
 # ---------------------------------------------------------------- report
