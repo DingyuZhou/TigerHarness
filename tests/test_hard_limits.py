@@ -2765,6 +2765,10 @@ def test_case_inside_a_substitution(command: str, denied: bool, on_branch) -> No
      False),
     ('git push origin "$(git branch --show-current 2>/dev/null)"', "main",
      True),
+    ('git push origin "$(git branch --show-current 2> /dev/null)"', "work/x",
+     False),
+    ('git push origin "$(git branch --show-current 2> /dev/null)"', "main", True),
+    ('git push origin "$(git branch --show-current 2> x)"', "work/x", True),
     ('git push origin "$(git branch --show-current 2>&1)"', "work/x", True),
     ('git push origin "$(git -C /m branch --show-current)"', "work/x", True),
     # braces: written out unless bash may expand them, or git's @{...}

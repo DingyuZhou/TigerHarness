@@ -1653,6 +1653,8 @@ def _queries_branch(command: str) -> bool:
     words = command.split()
     if words[-1:] == ["2>/dev/null"]:
         words.pop()
+    elif words[-2:] == ["2>", "/dev/null"]:
+        del words[-2:]
     return words in _BRANCH_QUERIES
 
 
