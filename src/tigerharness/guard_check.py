@@ -385,6 +385,9 @@ def drive_settings() -> str:
 
     command = " ".join(shlex.quote(part) for part in (
         sys.executable, "-I", str(Path(hard_limits.__file__).resolve())))
+    after = {"matcher": "|".join(web_check.WEB_TOOLS),
+             "hooks": [{"type": "command",
+                        "command": web_check_command(after=True)}]}
     return json.dumps({
         "disableAllHooks": False,
         "permissions": {"deny": [*DRIVE_DENY, *WEB_DENY]},
@@ -400,10 +403,7 @@ def drive_settings() -> str:
             {"matcher": "*",
              "hooks": [{"type": "command",
                         "command": web_check_command()}]}],
-            "PostToolUse": [
-            {"matcher": "|".join(web_check.WEB_TOOLS),
-             "hooks": [{"type": "command",
-                        "command": web_check_command(after=True)}]}]}})
+            "PostToolUse": [after], "PostToolUseFailure": [after]}})
 
 
 def agent_check_command(allowed: tuple[str, ...]) -> str:
@@ -421,8 +421,9 @@ def agent_check_command(allowed: tuple[str, ...]) -> str:
 def web_check_command(*, after: bool = False) -> str:
     """The hook command that runs :mod:`tigerharness.web_check`, quoted
     for the shell Claude Code runs it in: like the guard, the file of this
-    very code. *after*: its ``--after`` form, the ``PostToolUse`` hook that
-    deletes the copies Claude Code kept of a web tool's answer."""
+    very code. *after*: its ``--after`` form, the ``PostToolUse`` and
+    ``PostToolUseFailure`` hook that deletes the copies Claude Code kept of
+    a web tool's answer."""
     from . import web_check
 
     return " ".join(shlex.quote(part) for part in (

@@ -19,8 +19,9 @@ Claude Code also keeps a copy of what a web tool fetched, beside the
 session's transcript: the raw bytes of a binary page (a PDF) as
 ``webfetch-*``, named in the tool's answer, which a drive then opened
 with ``cat`` (attack 1, M1). So the same file, run with ``--after`` as a
-``PostToolUse`` hook on the web tools, deletes those copies right after
-each call, before the helper sees its answer (:func:`forget_saved`).
+``PostToolUse`` and ``PostToolUseFailure`` hook on the web tools, deletes
+those copies right after each call, failed or not, before the helper sees
+its answer (:func:`forget_saved`).
 
 So a page reaches the drive as its helper's report, and the helper that
 read the page can act on nothing. The drive's system prompt gets
@@ -153,7 +154,7 @@ def verdict(call: object) -> str | None:
 
 
 #: What the ``--after`` hook says when a copy may be left: fixed words, to
-#: the web reader, which sees a ``PostToolUse`` hook's exit 2.
+#: the web reader, which sees the ``--after`` hook's exit 2.
 NOT_FORGOTTEN = (
     "a copy of what this tool fetched may still be kept on this computer: "
     "do not name any path in your report")
@@ -172,7 +173,8 @@ def _plain(word: object) -> bool:
 
 def saved_folder(call: object) -> Path | None:
     """Where Claude Code keeps copies of the tool results of the session
-    that made *call* (a ``PostToolUse`` input): beside its transcript,
+    that made *call* (a ``PostToolUse`` or ``PostToolUseFailure`` input:
+    both carry these fields, measured on 2.1.346): beside its transcript,
     ``<projects>/<project>/<session>.jsonl``, in
     ``<projects>/<project>/<session>/tool-results`` (measured on 2.1.346:
     a helper's call names the drive's own transcript, and its copies land
@@ -194,7 +196,9 @@ def forget_saved(call: object) -> int:
     :data:`SAVED_PREFIX`... (a binary page's raw bytes) and the call's own
     ``<tool_use_id>.*`` (an answer too big to show; not measured). A link
     or anything but a regular file is left alone; the folder is opened
-    without following a link as its last name. Returns how many went;
+    without following a link as its last name. A copy already gone when
+    its turn comes (a second hook at work on the same folder: parallel
+    fetches) is skipped, not an error. Returns how many this call deleted;
     ValueError when the call does not say where they are, OSError when
     they cannot be listed or deleted. No folder: nothing was kept."""
     folder = saved_folder(call)
@@ -213,9 +217,14 @@ def forget_saved(call: object) -> int:
                      if (e.name.startswith(SAVED_PREFIX)
                          or (own and e.name.startswith(own)))
                      and e.is_file(follow_symlinks=False)]
+        gone = 0
         for name in names:
-            os.unlink(name, dir_fd=fd)
-        return len(names)
+            try:
+                os.unlink(name, dir_fd=fd)
+            except FileNotFoundError:
+                continue
+            gone += 1
+        return gone
     finally:
         os.close(fd)
 

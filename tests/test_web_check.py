@@ -368,6 +368,64 @@ def test_a_copy_that_cannot_be_deleted_is_said(tmp_path: Path) -> None:
         saved.chmod(0o700)
 
 
+def _failed_call(transcript: object) -> dict:
+    """A PostToolUseFailure input of the web reader's WebFetch, as measured
+    on 2.1.346 (a download cut short): an error, no tool_response."""
+    call = _after_call(transcript)
+    del call["tool_response"]
+    return {**call, "hook_event_name": "PostToolUseFailure",
+            "error": "aborted", "is_interrupt": False}
+
+
+def test_a_failed_web_call_leaves_no_copy_either(tmp_path: Path) -> None:
+    """Attack 2, lead 1: PostToolUse does not run when a tool fails.
+    Four failed fetches kept no copy on 2.1.346 (a 500, a download cut
+    short, a 404, a closed port), but a page saved before a later step
+    fails would stay: the same hook runs after a failed web call."""
+    transcript, saved = _session(tmp_path)
+    (saved / "webfetch-1-x.pdf").write_bytes(b"%PDF-1.4 raw")
+    (saved / f"{TOOL_ID}.txt").write_text("raw")
+    (saved / "toolu_01Other.txt").write_text("keep")
+    hooks = json.loads(gc.drive_settings())["hooks"]
+    assert hooks["PostToolUseFailure"] == hooks["PostToolUse"]
+    [entry] = hooks["PostToolUseFailure"]
+    run = _run(entry["hooks"][0]["command"],
+               json.dumps(_failed_call(str(transcript))), tmp_path)
+    assert (run.returncode, run.stdout, run.stderr) == (0, "", "")
+    assert os.listdir(saved) == ["toolu_01Other.txt"]
+
+
+def test_a_copy_another_hook_deleted_first_is_no_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Attack 2, lead 2: two web calls at once run two --after hooks on one
+    folder, and both can list the same copy. The one that comes second to
+    it found it gone, said a copy may be left and stopped before the rest
+    of its list. A copy already gone is skipped, and the rest still go."""
+    transcript, saved = _session(tmp_path)
+    names = ["webfetch-1-a.pdf", "webfetch-2-b.pdf", "webfetch-3-c.pdf"]
+    unlink, taken = os.unlink, []
+
+    def other_hook_first(name: str, *, dir_fd: int) -> None:
+        if not taken:  # the other hook deletes the first copy just before
+            taken.append(name)
+            unlink(name, dir_fd=dir_fd)
+        unlink(name, dir_fd=dir_fd)
+
+    monkeypatch.setattr(wc.os, "unlink", other_hook_first)
+    for name in names:
+        (saved / name).write_text("raw")
+    assert wc.forget_saved(_after_call(str(transcript))) == 2
+    assert os.listdir(saved) == []
+    taken.clear()
+    for name in names:
+        (saved / name).write_text("raw")
+    err = io.StringIO()
+    assert wc.after(io.StringIO(json.dumps(_after_call(str(transcript)))),
+                    err) == 0
+    assert (err.getvalue(), os.listdir(saved)) == ("", [])
+
+
 def test_main_after_runs_the_after_hook(tmp_path: Path) -> None:
     transcript, saved = _session(tmp_path)
     (saved / "webfetch-1-x.pdf").write_text("raw")

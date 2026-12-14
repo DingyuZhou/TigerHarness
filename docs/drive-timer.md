@@ -852,8 +852,9 @@ every tool but those two; a call it cannot read is refused too. Claude
 Code keeps a copy of a binary page a web tool fetched (a PDF's raw
 bytes, `webfetch-*` in the session's `tool-results` folder under
 `~/.claude/projects`) and names its path in the answer; the same check,
-as a `PostToolUse` hook on the web tools, deletes those copies right
-after each call, before the reader sees its answer. Claude Code's own
+as a `PostToolUse` and `PostToolUseFailure` hook on the web tools,
+deletes those copies right after each call, failed or not, before the
+reader sees its answer. Claude Code's own
 web helper (`Agent(web-fetch)`) is refused. One paragraph is
 added to the drive's system prompt (`--append-system-prompt`): read the
 web through `web-reader`, waited for, expect the check's refusal, and
