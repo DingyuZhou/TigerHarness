@@ -24,8 +24,10 @@ those copies right after each call, failed or not, before the helper sees
 its answer (:func:`forget_saved`); and as a ``SessionEnd`` hook, when the
 session ends, for a drive stopped between a page's download and its
 call's hook (attack 2, L1: measured, ``systemctl --user stop`` runs
-``SessionEnd`` and no tool hook). A drive killed outright (``SIGKILL``)
-runs no hook, and its copy stays.
+``SessionEnd`` and no tool hook). A copy saved after the last hook
+stays: a stop while a page is still downloading (``SessionEnd`` runs at
+once and the page is saved after it: attack 3, L1) and a drive killed
+outright (``SIGKILL``), which runs no hook.
 
 So a page reaches the drive as its helper's report, and the helper that
 read the page can act on nothing. The drive's system prompt gets

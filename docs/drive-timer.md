@@ -874,9 +874,12 @@ its reader to run a command and write a file reached the drive only as
 the helper's report, and nothing ran. What this leaves open: a report
 can still carry an injection in the helper's own words; the reader's
 transcript (beside the copies) holds its web tools' answers, and the
-drive's shell can read it; a drive killed outright (`SIGKILL`: systemd's
-stop timeout, the OOM killer) runs no hook, so a copy saved in that
-moment stays in its session's folder; the drive's shell can still fetch a page
+drive's shell can read it; a copy saved after the drive's last hook
+stays in its session's folder: a stop that lands while a page is still
+downloading (Claude Code
+runs `SessionEnd` at once and saves the page after it, measured) and a
+drive killed outright (`SIGKILL`: systemd's stop timeout, the OOM
+killer), which runs no hook; the drive's shell can still fetch a page
 (`curl`), which the rule asks it not to do; and the drive chooses the
 addresses the reader opens, so a misled drive can send data out in one,
 as it could with WebFetch or `curl` before. It lowers the odds; a drive
