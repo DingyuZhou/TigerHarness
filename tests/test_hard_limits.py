@@ -4,7 +4,11 @@ from __future__ import annotations
 import io
 import json
 import logging
+import signal
 import subprocess
+import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -2581,8 +2585,8 @@ def test_heredoc_body_substitutions_go_to_the_delimiter_word() -> None:
         ("w", "cat", []), ("op", "<<", []), ("w", "EOF", ["b", "c"]),
         ("op", "\n", [])]
     assert hl._Lexer("cat <<'EOF'\na `b`\nEOF").run()[2] == ("w", "EOF", [])
-    assert hl._body_substitutions('x "$(a "b")" `c \\`d\\``') == [
-        'a "b"', "c `d`"]
+    assert hl._body_substitutions('x "$(a "b")" `c \\`d\\``') == (
+        'a "b"', "c `d`")
 
 
 SECRET = "SYNTHETIC" + "_SECRET"
@@ -2895,15 +2899,14 @@ def test_a_shell_fed_its_script(command: str, denied: bool, on_branch) -> None:
 
 @pytest.mark.parametrize("command", [
     'bash -c "cd /wt && git push -u origin $(git branch --show-current)"',
-    'bash <<EOF\ncd /wt && git push -u origin "$(git branch --show-current)"'
-    '\nEOF',
-    "env -C /wt bash <<EOF\ngit push origin $(git branch --show-current)\nEOF",
 ])
 def test_a_branch_query_an_outer_shell_expands(
         command: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """(Attack 1, L1.) In a "..." -c string or an unquoted heredoc, the
-    outer shell expands the query first, in its own folder: on main, the
-    push sends main, whatever branch the inner shell's folder is on."""
+    """(Attack 1, L1.) In a "..." -c string, the outer shell expands the
+    query first, in its own folder: on main, the push sends main,
+    whatever branch the inner shell's folder is on. (In an unquoted
+    heredoc fed to a shell, a substitution's output is read as commands:
+    refused, see test_a_shell_reads_what_it_cannot_see.)"""
     branches = {Path("/wt"): "work/x"}
     monkeypatch.setattr(hl, "current_branch",
                         lambda repo: branches.get(repo, "main"))
@@ -3253,8 +3256,14 @@ def test_widening_setting_writes_ask(command: str, asked: bool) -> None:
     ("git push -nh", False),
     ("git push origin --help", False),
     ("git push -o -h", True),          # -h is -o's value: a push
-    (f"coproc {SUDO} [[ -n x ]]", False),  # NAME, then a compound command
-    (f"coproc {SUDO} (( 1 ))", False),
+    # coproc NAME, then a compound command: a NAME that would run something
+    # is read as the command (quotes are gone: `'[['` looks the same)
+    (f"coproc {SUDO} [[ -n x ]]", True),
+    (f"coproc {SUDO} (( 1 ))", True),
+    (f"coproc {SUDO} '[[' id", True),
+    (f'coproc {SUDO} "((" id', True),
+    ("coproc cd (( 1 )); git push origin work/x", False),
+    ("coproc x [[ -n y ]]; git status", False),
     (f"coproc x {{ {SUDO} id; }}", True),
 ])
 def test_over_refusals_on_main(command: str, denied: bool, on_branch) -> None:
@@ -3271,3 +3280,338 @@ def test_over_refusals_on_main(command: str, denied: bool, on_branch) -> None:
 def test_unquoted_backtick_refspecs(command: str, branch: str, denied: bool,
                                     on_branch) -> None:
     _check(command, denied, on_branch, branch)
+
+
+# ... attack round 1 on it (Sakuragi, task 5d65622b): its rows, and their
+# neighbours. Every True row ran the forbidden command in real bash.
+
+PUSH_HM = "push origin HEAD:" + MAIN  # git's words of a push to main
+
+
+def test_nested_lookahead_is_fast() -> None:
+    """(M1.) A ``$(`` nested in ``$((`` or ``${x:-`` was read twice per
+    level (2c535b6: 63 s at 20 levels, and a hook past its timeout lets
+    the call run). Run apart, under a timeout: on the old code this test
+    fails instead of hanging the suite."""
+    shapes = [shape(n) for n in (20, 40) for shape in (
+        lambda n: "echo " + "$(( $(" * n + "1" + ") ))" * n,
+        lambda n: "echo " + "${x:-$(" * n + "a" + ")}" * n,
+        lambda n: 'echo "' + "${x:-$(" * n + "a" + ")}" * n + '"')]
+    child = ("import sys, time\nfrom pathlib import Path\n"
+             "from tigerharness import hard_limits as hl\n"
+             "for shape in sys.argv[1:]:\n"
+             "    t = time.monotonic()\n"
+             "    found = hl.git_decision(shape + '; ' + 'su' + 'do id', Path('/'))\n"
+             "    print(time.monotonic() - t, found[0])\n")
+    src = str(Path(hl.__file__).resolve().parents[1])
+    run = subprocess.run([sys.executable, "-B", "-c", child, *shapes],
+                         env={"PYTHONPATH": src, "PATH": "/usr/bin:/bin"},
+                         capture_output=True, text=True, timeout=30)
+    rows = [line.split() for line in run.stdout.splitlines()]
+    assert len(rows) == len(shapes), run.stderr
+    assert all(float(took) < 1 and what == "deny" for took, what in rows), rows
+
+
+def test_main_denies_a_call_past_its_budget(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """(M1, the backstop.) Claude Code runs a call whose hook times out:
+    a call the guard cannot judge in time is denied, and the timer and
+    its handler are gone afterwards."""
+    before = signal.getsignal(signal.SIGALRM)
+
+    def _slow(*args, **kwargs):
+        time.sleep(5)
+    monkeypatch.setattr(hl, "decide", _slow)
+    out = io.StringIO()
+    event = {"tool_name": "Bash", "tool_input": {"command": "ls"}}
+    started = time.monotonic()
+    assert hl.main(io.StringIO(json.dumps(event)), out, {}, budget=0.05) == 0
+    assert time.monotonic() - started < 2
+    told = json.loads(out.getvalue())["hookSpecificOutput"]
+    assert told["permissionDecision"] == "deny"
+    assert "more than 0.05 s to judge" in told["permissionDecisionReason"]
+    assert signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0)
+    assert signal.getsignal(signal.SIGALRM) is before
+    # ... any other failure still lets the call through (fails open)
+    monkeypatch.setattr(hl, "decide", lambda *a, **k: 1 / 0)
+    out = io.StringIO()
+    assert hl.main(io.StringIO(json.dumps(event)), out, {}, budget=5) == 0
+    assert out.getvalue() == ""
+    assert signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0)
+
+
+def test_the_budget_needs_the_main_thread_and_a_timer(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Signals reach the main thread only, and some platforms have no
+    interval timer: there the work runs unbounded, as before."""
+    got: list[object] = []
+    worker = threading.Thread(target=lambda: got.append(
+        hl._within(0.01, lambda: time.sleep(0.05) or "done")))
+    worker.start()
+    worker.join()
+    assert got == ["done"]
+    # a SIGALRM handler not set from Python: none is put back
+    real = signal.signal
+    calls: list[object] = []
+    monkeypatch.setattr(hl.signal, "signal",
+                        lambda signum, handler: calls.append(handler))
+    assert hl._within(10, lambda: "done") == "done"
+    assert len(calls) == 1 and signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0)
+    monkeypatch.setattr(hl.signal, "signal", real)
+    monkeypatch.delattr(hl.signal, "setitimer")
+    assert hl._within(0.01, lambda: time.sleep(0.05) or "done") == "done"
+
+
+@pytest.mark.parametrize("command, denied", [
+    # (M2) git's own words worked out by a variable or a substitution
+    (f'for c in "fetch origin" "{PUSH_HM}"; do git $c; done', True),
+    ('for c in "add -A" "commit -m wip"; do git $c; done', True),
+    (f"for sub in fetch push; do git $sub origin HEAD:{MAIN}; done", True),
+    (f'O="-C /r"; git $O {PUSH_HM}', True),
+    (f"git $X {PUSH_HM}", True),
+    (f"git -C /r $X {PUSH_HM}", True),             # an option's value is no git word
+    ('git -C "$repo" -c "$kv" log -1', False),
+    (f"git $(true) {PUSH_HM}", True),
+    (f"p=push; git $p origin HEAD:{MAIN}", True),
+    (f"git pu${{x}}sh origin HEAD:{MAIN}", True),       # pieces spell push
+    (f"git `printf $'\\x70ush'` origin HEAD:{MAIN}", True),
+    (f"git {{push,}} origin HEAD:{MAIN}", True),
+    # (L1) an empty substitution among git's words is nothing
+    (f"git `true` {PUSH_HM}", True),
+    (f"git -C /r `true` {PUSH_HM}", True),
+    ("git `true` push --force origin x", True),
+    ("git add `true` -A", True),
+    ("git add -A `true`", True),
+    ("git `true` add -A", True),
+    ("git `true` commit --amend --no-edit", True),
+    ("git add $(true) .", True),
+    # ... honest ones: a value that names no judged command, a path
+    ('for c in "rev-parse -q --verify HEAD" "ls-files -s"; do git $c; done',
+     False),
+    ('G="-C /r"; git $G status; git $OPTS log -1', False),
+    ('f=src/a.py; git add "$f"', False),            # `$f` is a path, not nothing
+    ('git commit -m "$(cat msg.txt)"', False),
+    (f'git add "$(git ls-files -m | head -1)"; {PUSH_X}', False),
+])
+def test_git_words_the_shell_works_out(command: str, denied: bool,
+                                       on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+def test_git_words_say_what_they_name(on_branch) -> None:
+    on_branch("work/x")
+    reason = hl.git_violation("for s in log push; do git $s; done", Path("/r"))
+    assert "git's own words" in reason and "'push'" in reason
+    reason = hl.git_violation("git `printf $'\\x70ush'`", Path("/r"))
+    assert "$'...' escape" in reason
+    # every combination is a reading: past the cap, refused
+    many = "".join(f"a{n}=x; " for n in range(7)) + "git " + " ".join(
+        f'"$a{n}"' for n in range(7)) + " status"
+    assert hl.git_violation(many.replace('"', ""), Path("/r")) is None
+    wide = "for a in " + " ".join(f"v{n}" for n in range(9)) + "; do git $a $a status; done"
+    assert "more commands than" in hl.git_violation(wide, Path("/r"))
+
+
+def test_judged_git_names_every_subcommand_git_violation_judges() -> None:
+    """A git word the shell works out is refused when it may name one of
+    these: the list must follow the function that judges them."""
+    import ast
+    import inspect
+    tree = ast.parse(inspect.getsource(hl._git_violation))
+    named = {node.value for node in ast.walk(tree)
+             if isinstance(node, ast.Constant) and isinstance(node.value, str)
+             and any(isinstance(parent, ast.Compare) and node in ast.walk(parent)
+                     and isinstance(parent.left, ast.Name)
+                     and parent.left.id == "sub"
+                     for parent in ast.walk(tree))}
+    assert named == hl._JUDGED_GIT
+
+
+@pytest.mark.parametrize("command, denied", [
+    # (L3) a value given later on the line counts too
+    (f"g=ls; for i in 1 2; do $g push --force origin x; g=git; done", True),
+    ("g=ls; f() { $g push --force origin x; }; g=git; f", True),
+    # ... `+=` joins; a case attribute lowers or uppers
+    (f"g=g; g+=it; $g {PUSH_HM}", True),
+    ("s=su; s+=do; $s id", True),
+    (f"x+={SUDO}; $x id", True),
+    (f"declare -l g=GIT; $g {PUSH_HM}", True),
+    (f"typeset -l g; g=GIT; $g {PUSH_HM}", True),
+    (f"g=GIT; for x in 1; do $g {PUSH_HM}; done; local -l g", True),
+    # ... a name a command sets has no value known
+    ("g=ls; read g <<< git; $g push --force origin x", True),
+    ("g=ls; printf -v g git; $g push --force origin x", True),
+    ("g=ls; mapfile g < f; $g push --force origin x", True),
+    ("g=; : ${g:=git}; $g push --force origin x", True),
+    # ... IFS splits a value
+    (f"IFS=,; g=git,push; $g origin HEAD:{MAIN}", True),
+    # ... honest ones
+    ('E="env -u VIRTUAL_ENV"; $E uv run pytest -q; E="env -i"; $E ls', False),
+    ('PY=python3; PY+=" -B"; $PY -m pytest', False),
+    ('for f in a b; do read -r line < "$f"; echo $line; done', False),
+])
+def test_values_from_the_whole_line(command: str, denied: bool,
+                                    on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+def test_joined_values_stay_bounded(on_branch) -> None:
+    """A `+=` joins each old value: capped, or a line of them would make
+    exponentially many."""
+    on_branch("work/x")
+    line = "g=a; g=b; " + "g+=x; " * 40 + "$g status"
+    assert hl.git_violation(line, Path("/r")) is None
+    state = {"values": {"g": ["a", "b"]}, "cased": set()}
+    for _ in range(40):
+        hl._give(state, "g+", ["x"])
+    assert len(state["values"]["g"]) <= 2 + 40 * (hl._MAX_VALUES + 1)
+
+
+@pytest.mark.parametrize("command, denied", [
+    # (L4) a shell name with plain values keeps its input
+    (f"B=bash; $B <<< '{PUSH_MAIN}'", True),
+    (f"B=bash; echo '{PUSH_MAIN}' | $B", True),
+    (f"for s in sh; do echo '{PUSH_MAIN}' | $s; done", True),
+    ("B=bash; $B <<< 'git status'", False),
+    ("echo bash; grep -c sh f; git status", False),  # a later word: no input
+])
+def test_a_worked_out_shell_keeps_its_input(command: str, denied: bool,
+                                            on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+@pytest.mark.parametrize("command, denied", [
+    # (L5) a runner's name spelled in pieces
+    (f"su${{x}}do id", True),
+    ("su$()do id", True),
+    ("su`true`do id", True),
+    ("/usr/bin/su?o id", True),
+    ("/usr/bin/su[d]o id", True),
+    ("{su,}do id", True),
+    (f"b${{x}}ash -c '{PUSH_MAIN}'", True),
+    (f"/bin/ba?h -c '{PUSH_MAIN}'", True),
+    (f"$1{SUDO} id", True),
+    # ... HOME the same way, given to a setter
+    (f"read HO$()ME <<< /tmp; {PUSH_CX}", True),
+    (f"printf -v HO${{x}}ME /tmp; {PUSH_CX}", True),
+    (f"declare GIT_CONFIG$x=/tmp/c; {PUSH_CX}", True),
+    (f"read GIT_${{x}}SSH <<< ssh; {PUSH_CX}", True),
+    # ... honest ones: pieces that spell no runner
+    ("python${V} -m pytest", False),
+    ("./${name}.sh; ./run_$x", False),
+    (f"read -r v$n <<< /tmp; {PUSH_CX}", False),
+])
+def test_names_spelled_in_pieces(command: str, denied: bool,
+                                 on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+@pytest.mark.parametrize("word, pattern, spelled", [
+    ("su${x}do", ["s", "u", "*", "d", "o"], [SUDO]),
+    ("a/b$(c/d)e", ["b", "*", "e"], []),
+    ("x[ab]y*", ["x", "?", "y", "*"], []),
+    ("su[]]do", ["s", "u", "?", "d", "o"], []),   # `[]]` is one `]`
+    ("**$x", None, []),           # nothing literal: anything
+    ("$SHELL", None, []),
+    ("sudo", None, []),            # nothing worked out
+    ("x[", None, []),
+    ("a$", None, []),              # a `$` alone is a `$`
+    ("su`", ["s", "u", "*"], [SUDO]),
+    ("${a}t", ["*", "t"], ["export", "git", "let", "select", "typeset",
+                           "wait"]),
+])
+def test_name_patterns(word: str, pattern, spelled: list[str]) -> None:
+    assert hl._pattern(word) == pattern
+    assert hl._spelled(word, hl._RUNNERS) == spelled
+
+
+def test_name_patterns_are_quick_on_long_words() -> None:
+    for word in ("[" * 50_000, "{" * 50_000 + "}", "*a" * 25_000 + "$x",
+                 "`" * 50_001, "a" * 50_000 + "$x"):
+        started = time.monotonic()
+        hl._spelled(word, hl._RUNNERS)
+        hl._spelled_routes(word)
+        assert time.monotonic() - started < 1, word[:10]
+
+
+@pytest.mark.parametrize("command, denied", [
+    # (L6) a script from another fd, a process substitution, or text a
+    # substitution prints into
+    (f"bash /dev/fd/3 3<<'EOF'\n{PUSH_MAIN}\nEOF", True),
+    (f"sh /proc/self/fd/3 3<<'EOF'\n{PUSH_MAIN}\nEOF", True),
+    (f"bash /dev/stderr 2<<'EOF'\n{PUSH_MAIN}\nEOF", True),
+    (f"bash <(echo '{PUSH_MAIN}')", True),
+    (f"bash <<<git`printf ' {PUSH_HM}'`", True),
+    (f"bash <<< \"$(printf '%s' '{PUSH_MAIN}')\"", True),
+    (f"bash <<EOF\necho $(printf '%s\\n' x '{PUSH_MAIN}')\nEOF", True),
+    ('bash <<EOF\ncd /wt && git push -u origin "$(git branch --show-current)"'
+     "\nEOF", True),
+    # ... no git or sudo on the line, or a script to read
+    ("bash <(curl -s https://example.invalid/install.sh)", False),
+    (f"bash <<'EOF'\necho \"$(date)\"\n{PUSH_X}\nEOF", False),
+    (f"bash /dev/fd/0 <<'EOF'\n{PUSH_X}\nEOF", False),
+])
+def test_a_shell_reads_what_it_cannot_see(command: str, denied: bool,
+                                          on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+def test_unseen_scripts() -> None:
+    assert hl._unseen_script("/dev/fd/3") and hl._unseen_script("//dev/./fd/9")
+    assert hl._unseen_script("/proc/123/fd/4") and hl._unseen_script("<(x)")
+    assert hl._unseen_script("/dev/stdout") and hl._unseen_script(">(x)")
+    assert not hl._unseen_script("/proc/cpuinfo")
+    assert not hl._unseen_script("run.sh") and not hl._unseen_script("/dev/null")
+    lexer = hl._Lexer("bash <<<a`b` <<< \"$(c)\" <<< d")
+    lexer.run()
+    assert list(lexer.feeds.values()) == [None, None, "d"]
+
+
+@pytest.mark.parametrize("command, denied", [
+    # (L8) a shell in noexec mode runs nothing
+    ("git show HEAD:install.sh | bash -n", False),
+    ("git ls-files '*.sh' | xargs bash -n", False),
+    (f"bash -xn <<< '{PUSH_MAIN}'; sh -o noexec <<< '{PUSH_MAIN}'", False),
+    (f"bash -n -c '{PUSH_MAIN}'", False),
+    # ... unless interactive, or turned back off
+    (f"bash -ni <<< '{PUSH_MAIN}'", True),
+    (f"bash -n +n <<< '{PUSH_MAIN}'", True),
+    (f"bash -n +o noexec -c '{PUSH_MAIN}'", True),
+    # (kept) eval of a program's output: the guard cannot see what it runs
+    ('eval "$(starship init bash)"', True),
+])
+def test_shells_that_run_nothing(command: str, denied: bool,
+                                 on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+@pytest.mark.parametrize("command, asked", [
+    ("git config push.default simple", False),
+    ("git config --global push.default Current", False),
+    ("git config set push.default nothing", False),
+    ("git config push.default upstream", True),
+    ("git config push.default", False),
+    ("git config push.default $v", True),
+])
+def test_safe_push_default_writes_do_not_ask(command: str, asked: bool) -> None:
+    found = hl.git_decision(command, Path("/r"))
+    assert (found is not None and found[0] == "ask") is asked, found
+
+
+def test_lookaheads_keep_answers_for_one_line_only(on_branch) -> None:
+    on_branch("work/x")
+    hl.git_violation("echo " + " ".join(f"$(echo {n})" for n in range(30)),
+                     Path("/r"))
+    assert hl._substitution_end.cache_info().currsize >= 30
+    hl.git_violation("ls", Path("/r"))
+    assert hl._substitution_end.cache_info().currsize == 0
+
+
+def test_many_worked_out_git_words_are_cut_short(on_branch) -> None:
+    """Every combination of git words is a reading: a line with many is
+    refused at the cap, without making them all first."""
+    on_branch("work/x")
+    values = " ".join(f"v{n}" for n in range(hl._MAX_VALUES))
+    line = f"for a in {values}; do git {'$a ' * 12}status; done"
+    assert "more commands than" in hl._within(5, hl.git_violation, line,
+                                               Path("/r"))

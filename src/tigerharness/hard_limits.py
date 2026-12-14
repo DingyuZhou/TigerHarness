@@ -92,39 +92,66 @@ that is two subshells rather than arithmetic, wrappers such as ``env``
 (with GNU env's options, and ``-S`` strings split by env's own rules),
 ``timeout``, ``xargs``, ``setsid``, ``flock``, ``taskset`` and ``chrt``,
 ``bash -c '...'`` strings, and the script a shell with no ``-c`` reads
-from a heredoc or here-string fed to it (``bash <<'EOF'``, ``bash -s``).
+from a heredoc or here-string fed to it (``bash <<'EOF'``, ``bash -s``);
+a shell in noexec mode (``bash -n``, not interactive) runs nothing.
 Shell commands that write files are not path-checked: a command line
 cannot be judged reliably. That limit stays a written rule.
 
-Where the shell works out a command's name, the guard reads each name it
-may be: a ``$``, a backtick or a glob in the name (``$g push``, ``gi?
-push``, a backtick's output), a function defined on the line, an
-``eval`` or ``trap`` string. A name whose variable the line sets to
-plain words is read as those words; any other is read as ``git`` and as
-nothing (the next word is the command), and is refused when its own text
-names git, ``sudo``, a shell or a command that sets a name. So is an
-``alias`` naming one. A ``git`` or shell word later among a command's
-words is read as the command it may start (``strace git ...``, ``find
--exec``). A shell reading commands from a stdin the guard cannot see
-(``... | bash``, ``bash -c bash <<EOF``, ``3<<EOF 0<&3``) is refused on
-a line that names git or ``sudo``, and so is a line with more readings
-than the guard follows.
+Where the shell works out a command's name (a ``$``, a backtick or a
+glob in it: ``$g push``, ``gi? push``, a backtick's output), the guard
+reads it so. A variable alone that the line gives only plain values is
+read as each value's words, with the command's input; the line is read
+twice, so a value given anywhere on it counts (a loop's next pass, a
+function called later), ``+=`` joined to the value before, lowered and
+uppered after ``declare -l``/``-u``/``-c``, split at an ``IFS`` the line
+sets. Any other name is read as ``git`` and as nothing (the next word is
+the command): a substitution, a name a command sets (``read g``,
+``printf -v g``, ``mapfile``, ``${g:=...}``, a function given it), one
+set off the line. It is refused when its text, or a value the line gives
+its variable, names git, ``sudo``, a shell or a command that runs or
+sets others, or when its literal pieces may spell one (``su${x}do``,
+``su?o``, ``{su,}do``: each expansion read as a wildcard). A function
+defined on the line is read as ``git`` with its arguments, ``eval`` and
+``trap`` strings as command lines, and an ``alias`` naming such a
+command is refused. git's own words before its subcommand are read the
+same way (``O="-C /x"; git $O push``, ``git $(true) push``), and refused
+when they may name a subcommand the guard judges (``for s in fetch push;
+do git $s ...``); a substitution after it is read with and without its
+output (``git add `true` -A``). A ``git`` or shell word later among a
+command's words is read as the command it may start (``strace git ...``,
+``find -exec``). A shell reading commands the guard cannot see (from a
+pipe, a moved stdin, another file descriptor, ``<(...)``, or a heredoc
+or here-string a substitution prints into: ``... | bash``, ``bash -c
+bash <<EOF``, ``3<<EOF 0<&3``, ``bash /dev/fd/3``) is refused on a line
+that names git or ``sudo``, and so is a line with more readings than the
+guard follows, or one it takes more than 10 seconds to judge (past its
+timeout, Claude Code would run the call). ``eval "$(starship init
+bash)"`` and its kin are refused on purpose: what a program's output
+runs cannot be read.
 
 The guard is a seat belt against mistakes, not a wall against a session
 set on getting past it. Out of its reach: a git alias; a script file, or
 one piped into a shell, on a line that names neither git nor ``sudo``
 (``bash < file``, ``cat x.sh | bash``); ``source``; a program that runs
 a string through a shell of its own (``watch``, ``script -c``, ``ssh``,
-``su -c``); aliases, functions, a CDPATH or a ``cd`` function from the
-shell's startup files or Claude Code's shell snapshot; a command name
-from a variable an earlier Bash call set (read only as ``git`` or as
-nothing); a quoted ``~`` (read as the home folder, where bash reads a
-folder named ``~``); another language's ``subprocess``, ``git
-send-pack`` or ``git subtree push``; ``curl`` and a ``git bundle`` sent
-with it. Of git's settings it reads the ``-c``/``--config-env`` ones on
-the push's own command line, the ``git config`` writes above, and the
-repository's remote addresses; it trusts the rest of the repository's
-settings as they are. So a setting made where it cannot see (a shell
+``su -c``); ``sudo`` behind a wrapper the guard does not know
+(``strace sudo``, ``prlimit ... sudo``, ``find -exec sudo``); aliases,
+functions, a CDPATH or a ``cd`` function from the shell's startup files
+or Claude Code's shell snapshot; a command name or a git word from a
+variable an earlier Bash call set, and one made of expansions alone
+(``$SHELL -c``, ``${SUDO:-sudo}``, ``$a$b``, ``${!n}``, ``git
+${x:-push}``, ``read ${x:-HOME}``): read only as ``git`` or as nothing;
+what a substitution prints into a ``bash -c "..."`` or ``eval`` string,
+which that shell then runs as commands; a quoted ``~`` (read as the home
+folder, where bash reads a folder named ``~``); another language's
+``subprocess``, ``git send-pack`` or ``git subtree push``; ``curl`` and a
+``git bundle`` sent with it. Of git's settings it reads the
+``-c``/``--config-env`` ones on the push's own command line, the ``git
+config`` writes above, and the repository's remote addresses; it trusts
+the rest of the repository's settings as they are, and does not read a
+setting that runs a program or a shell string on a git command other
+than a push (``-c alias.x=!...``, ``-c alias.p=push``, ``core.pager``,
+``core.editor``, ``man.<tool>.cmd``, ``include.path``). So a setting made where it cannot see (a shell
 write to ``.git/config``, a variable exported by an earlier Bash call, a
 new entry in ``configs/repos.yaml``) is out of its reach. The stops that
 hold against that are on the other side of the wire (branch rules on
@@ -132,13 +159,17 @@ GitHub, an approval before a release publishes).
 """
 from __future__ import annotations
 
+import functools
+import itertools
 import json
 import logging
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 log = logging.getLogger("tigerharness.hard_limits")
@@ -254,6 +285,16 @@ def _heredoc_text(body: str, strip: bool, expands: bool) -> str:
     return "".join(out)
 
 
+#: The look-aheads below are pure: each answer depends on its arguments
+#: only. They call one another on the same text (a ``$(`` inside a
+#: ``$((`` is read once to find whether the ``$((`` is arithmetic, and
+#: again by the lexer), so a nested line would double the work at each
+#: level: they keep their answers for one command line
+#: (:func:`git_decision` clears them).
+_lookahead = functools.lru_cache(maxsize=None)
+
+
+@_lookahead
 def _substitution_end(text: str, start: int) -> int | None:
     """Where the ``)`` that ends a ``$(`` whose text starts at
     *text[start]* sits, or None when nothing ends it. bash finds it by
@@ -300,6 +341,7 @@ def _skip_quoted(text: str, j: int) -> int | None:
     return j
 
 
+@_lookahead
 def _group_end(text: str, j: int, close: str) -> int | None:
     """Where the ``}`` of a ``${`` (*close* ``"}"``) or the ``]`` of a
     ``$[`` (``"]"``) whose text starts at *text[j]* sits, or None when
@@ -322,6 +364,7 @@ def _group_end(text: str, j: int, close: str) -> int | None:
     return None
 
 
+@_lookahead
 def _closes_as_arithmetic(text: str, j: int) -> bool:
     """Whether the ``((`` or ``$((`` whose text starts at *text[j]* is
     arithmetic: bash reads it so only when the ``)`` that matches its
@@ -384,7 +427,11 @@ class _Lexer:
 
     :attr:`feeds` maps the index of a word token that feeds a command's
     standard input to the text it feeds: a heredoc's delimiter word to
-    its body (:func:`_heredoc_text`), a here-string to itself.
+    its body (:func:`_heredoc_text`), a here-string to itself; to None
+    when that text holds a substitution (a here-string's word, glued to a
+    backtick too, or the body of a heredoc whose delimiter has no
+    quoting): what it prints is part of the text, and a shell fed it
+    runs that as commands.
 
     Dropped on the way, because the shell never runs them: line
     continuations (backslash-newline outside single quotes), comments
@@ -426,7 +473,7 @@ class _Lexer:
         self.tick_text: dict[int, str] = {}
         self.tick_glue: dict[int, tuple[bool, bool]] = {}
         self.tick_glued = False
-        self.feeds: dict[int, str] = {}
+        self.feeds: dict[int, str | None] = {}
         #: The next word is a here-string fed to stdin.
         self.herestring = False
         #: Closing mode (:func:`_substitution_end`): the text from
@@ -495,7 +542,7 @@ class _Lexer:
         words: a backtick's text is read whole, and it joins the word it
         is glued to)."""
         if kind == "w" and self.herestring:
-            self.feeds[len(self.tokens)] = text
+            self.feeds[len(self.tokens)] = None if subs else text
         self.herestring = False
         self.tokens.append((kind, text, subs))
         if not self.closing or self.tick is not None:
@@ -729,6 +776,8 @@ class _Lexer:
         self.herestring = op == "<<<" and fd in ("", "0")
         if op == "`" and self.tick is None:
             self.tick, self.tick_glued = self.i, glued
+            if glued and len(self.tokens) - 2 in self.feeds:
+                self.feeds[len(self.tokens) - 2] = None  # `<<<git`x``
         elif op == "`":  # inside, `\`` opens a nested substitution
             text, self.tick = t[self.tick:start], None
             self.tick_text[len(self.tokens) - 1] = text
@@ -825,7 +874,8 @@ class _Lexer:
             if subs is not None:
                 subs.extend(found)
             if feed is not None:
-                self.feeds[feed] = _heredoc_text(body, strip, subs is not None)
+                self.feeds[feed] = None if found else _heredoc_text(
+                    body, strip, subs is not None)
         self.pending.clear()
         self.last = "\n"
 
@@ -893,15 +943,22 @@ class _Lexer:
         return False
 
 
-def _body_substitutions(body: str) -> list[str] | None:
+@_lookahead
+def _body_substitutions(body: str) -> tuple[str, ...] | None:
     """The command substitutions bash runs in the body of a heredoc whose
     delimiter has no quoting: ``$(...)`` and backticks, read as in
     ``"..."`` (a ``"`` there is plain text); None when one is left open,
-    or its end cannot be found (:func:`_substitution_end`)."""
+    or its end cannot be found (:func:`_substitution_end`). A tuple: the
+    answer is kept (:data:`_lookahead`), and no caller may change it."""
     lexer = _Lexer(body)
     lexer.stack.append(["hd", 0, 0])
     lexer.run()
-    return None if len(lexer.stack) > 1 else lexer.subs
+    return None if len(lexer.stack) > 1 else tuple(lexer.subs)
+
+
+#: The look-aheads that keep their answers for one command line.
+_LOOKAHEADS = (_substitution_end, _group_end, _closes_as_arithmetic,
+               _body_substitutions)
 
 
 #: One piece of a command line (:func:`_segments`): ``(kind, words,
@@ -1217,9 +1274,14 @@ def _command_words(words: list[str],
         elif words[i] == "function":  # `function NAME { body`: the body
             i += 2
         elif words[i] == "coproc":  # `coproc [NAME compound-command]`
-            then = words[i + 2:i + 3]  # (`[[ ... ]]` and `(( ... ))` are some)
-            i += 2 if then and (then[0] in _COMPOUND or then[0] == "[["
-                                or then[0].startswith("((")) else 1
+            # (`[[ ... ]]` and `(( ... ))` are some; quotes are gone, so a
+            # quoted `'[['` looks like one: a NAME that would run something
+            # is read as the command, `coproc sudo [[ -n x ]]` refused)
+            then = words[i + 2:i + 3]
+            named = then and (then[0] in _COMPOUND or then[0] == "[["
+                              or then[0].startswith("(("))
+            i += 2 if named and os.path.basename(
+                words[i + 1]) not in _RUNNERS else 1
         elif name == "env":
             i, found = _env_options(words, i + 1)
             if env_values is not None:
@@ -1248,7 +1310,24 @@ _SHELL_LONG_OPTIONS = {
 }
 
 
-def _shell_scripts(args: list[str], fed: list[str]) -> tuple[list[str], bool]:
+def _unseen_script(path: str) -> bool:
+    """Whether a shell given the script *path* reads it where this guard
+    cannot see: a file descriptor (``/dev/fd/3``, ``/proc/self/fd/3``,
+    ``/dev/stdout``) or a process substitution (``bash <(...)``). A path
+    to its own stdin (``/dev/stdin``, ``/dev/fd/0``) is read as fed
+    before this is asked (:func:`_shell_scripts`)."""
+    if path.startswith(("<(", ">(")):
+        return True
+    parts = os.path.normpath(path).split("/")
+    parts = parts[1:] if parts[:2] == ["", ""] else parts  # (`//dev` is /dev)
+    return (parts[:3] == ["", "dev", "fd"]
+            or parts[:2] == ["", "proc"] and parts[3:4] == ["fd"]
+            or parts[:2] == ["", "dev"] and parts[2:3] in (["stdout"],
+                                                           ["stderr"]))
+
+
+def _shell_scripts(args: list[str],
+                   fed: list[str | None]) -> tuple[list[str], bool]:
     """``(the command lines a shell given *args* (the words after its
     name) runs that this guard can read, whether it reads more from a
     standard input this guard cannot see)``: the string of ``bash -c
@@ -1256,12 +1335,16 @@ def _shell_scripts(args: list[str], fed: list[str]) -> tuple[list[str], bool]:
     that reads its commands from its standard input (``-s``, no script
     file, or one named ``stdin`` or ``0``: ``/dev/stdin``,
     ``/dev/./stdin``, ``/proc/self/fd/0``), the heredocs and
-    here-strings fed to it (*fed*); with none, its input comes from a
-    pipe, a file, a moved fd (``3<<EOF 0<&3``) or a heredoc given to a
-    group around it. Options go as bash's own scan takes them: its long
+    here-strings fed to it (*fed*); with none, or one that holds a
+    substitution (None), its input comes from a pipe, a file, a moved fd
+    (``3<<EOF 0<&3``), a heredoc given to a group around it or a
+    program's output. So does a script read from another file
+    descriptor (:func:`_unseen_script`). Options go as bash's own scan takes them: its long
     ones first (:data:`_SHELL_LONG_OPTIONS`), then a cluster's letters in
     order, ``-``/``+`` alike (``+c`` is ``-c``), each ``o``/``O`` taking
-    the next word (``-euo pipefail``)."""
+    the next word (``-euo pipefail``). One left in noexec mode (``-n``,
+    ``-o noexec``; the last ``-``/``+`` wins) runs nothing, unless it is
+    interactive (``-i``), which ignores it (measured, bash 5.3)."""
     i = 0
     while i < len(args) and args[i][:1] == "-":
         name = args[i][1:]
@@ -1271,7 +1354,7 @@ def _shell_scripts(args: list[str], fed: list[str]) -> tuple[list[str], bool]:
         if name in ("help", "version"):
             return [], False  # it prints and runs nothing
         i += 1 + _SHELL_LONG_OPTIONS[name]
-    has_c = has_s = False
+    has_c = has_s = noexec = interactive = False
     while i < len(args) and args[i][:1] in ("-", "+"):
         flag = args[i]
         i += 1
@@ -1280,13 +1363,21 @@ def _shell_scripts(args: list[str], fed: list[str]) -> tuple[list[str], bool]:
         # (A long one here, after a short one, makes bash refuse the line.)
         has_c |= "c" in flag
         has_s |= "s" in flag
-        i += flag.count("o") + flag.count("O")
+        interactive |= flag[0] == "-" and "i" in flag
+        for letter in flag[1:]:
+            value: list[str] = []
+            if letter in "oO":
+                value, i = args[i:i + 1], i + 1
+            if letter == "n" or (letter, value) == ("o", ["noexec"]):
+                noexec = flag[0] == "-"
+    if noexec and not interactive:
+        return [], False  # it reads the commands and runs none
     if has_c:
         return args[i:i + 1], False
     if (has_s or i >= len(args)  # (`-o` may be the last word)
             or os.path.basename(args[i]) in ("stdin", "0")):
-        return fed, not fed
-    return [], False
+        return [f for f in fed if f is not None], not fed or None in fed
+    return [], _unseen_script(args[i])
 
 
 # ------------------------------------------------------------ git
@@ -1377,18 +1468,13 @@ _Setting = tuple[str, str | None, str]
 
 def _git_args(
     tokens: list[str],
-) -> tuple[list[str], list[str], list[_Setting]] | None:
+) -> tuple[list[str], list[str], list[_Setting]]:
     """``(arguments after git's global options, its ``-C`` folders in
-    order, its settings)``, or None if *tokens* is not a git invocation.
-    git splits ``-c key=value`` at the first ``=`` (a value may hold one)
-    and ``--config-env key=VAR`` at the last (a key may hold one:
-    ``url.<base>.insteadOf``). The other global options and their values
-    are skipped."""
-    if not tokens or not _is_git(tokens[0]):
-        return None
-    name = os.path.basename(tokens[0])
-    if name != "git":  # `git-push ...` is `git push ...`
-        tokens = ["git", name[4:], *tokens[1:]]
+    order, its settings)`` of the git invocation *tokens* (``git`` and
+    its words: :func:`_git_readings`). git splits ``-c key=value`` at the
+    first ``=`` (a value may hold one) and ``--config-env key=VAR`` at the
+    last (a key may hold one: ``url.<base>.insteadOf``). The other global
+    options and their values are skipped."""
     settings: list[_Setting] = []
     folders: list[str] = []
     i = 1
@@ -1942,8 +2028,12 @@ def _config_route_write(args: list[str]) -> str | None:
     form with a value after the name; a doubt reads as a write, since a
     question too many costs less than an address let through."""
     flags, names = _options(args, "f", _CONFIG_VALUE_OPTIONS, abbrev=True)
-    keys = [n for n in names if _ROUTE_SETTINGS.fullmatch(n.lower())
-            or _WIDENING.fullmatch(n.lower())]
+    keys = [n for k, n in enumerate(names)
+            if (_ROUTE_SETTINGS.fullmatch(n.lower())
+                or _WIDENING.fullmatch(n.lower()))
+            and not (n.lower() == "push.default"  # a value a push may take
+                     and "".join(names[k + 1:k + 2]).lower()
+                     in _SAFE_PUSH_DEFAULTS)]
     if not keys:
         return None
     if names[0] == "set":
@@ -1969,22 +2059,49 @@ def git_decision(command: str, cwd: Path | None = None,
     why)`` when it needs the Operator's OK, else None. *cwd* is where it
     starts; a push is judged in every folder the line may have moved it
     to by then (:func:`_violation`). *team_root* (default *cwd*) is the
-    team whose repositories a push may run in."""
+    team whose repositories a push may run in.
+
+    The line is read twice: the second time, what the first learned of
+    its variables and functions is known from the start (:data:`_LEARNED`),
+    so a value given later on the line counts too (a loop's next pass, a
+    function called after it: ``g=ls; f() { $g ...; }; g=git; f``). A
+    refusal or a question from either reading stands. A line that gives
+    no variable a value and defines no function is read once."""
+    for lookahead in _LOOKAHEADS:
+        lookahead.cache_clear()
     cwd = cwd or Path.cwd()
-    state = {"switched": False, "new_tags": set(), "exported": set(),
-             "ask": None, "team_root": team_root or cwd, "line": command,
-             "values": {}, "functions": set(), "readings": 0,
-             "compound": False, "opaque": False, "several": False,
-             "outer": [], "outer_here": [], "here": [],
-             "cdpath": "CDPATH" in command or bool(os.environ.get("CDPATH"))}
-    try:
-        reason = _violation(command, [cwd], state)
-    except RecursionError:  # a raise would let the line through
-        reason = ("this command line nests too deep for the guard to read: "
-                  "write it out flat")
-    if reason:
-        return "deny", reason
-    return ("ask", state["ask"]) if state["ask"] else None
+    learned: dict = {"values": {}, "functions": set(), "cased": set(),
+                     "set_names": set()}
+    asked = None
+    for _ in range(2):
+        state = {"switched": False, "new_tags": set(), "exported": set(),
+                 "ask": None, "team_root": team_root or cwd, "line": command,
+                 "readings": 0, "compound": False, "opaque": False,
+                 "several": False, "outer": [], "outer_here": [], "here": [],
+                 "cdpath": "CDPATH" in command or bool(
+                     os.environ.get("CDPATH")),
+                 "values": {k: list(v) for k, v in learned["values"].items()},
+                 **{key: set(learned[key]) for key in _LEARNED}}
+        try:
+            reason = _violation(command, [cwd], state)
+        except RecursionError:  # a raise would let the line through
+            reason = ("this command line nests too deep for the guard to "
+                      "read: write it out flat")
+        if reason:
+            return "deny", reason
+        asked = asked or state["ask"]
+        learned = state
+        if not any(learned[key] for key in ("values", *_LEARNED)):
+            break  # a second reading would be the same one (and ask git again)
+    return ("ask", asked) if asked else None
+
+
+#: What the first reading of a line learns that the second starts with
+#: (:func:`git_decision`), besides the values given to variables: the
+#: functions defined on it, the names given a case attribute (``declare
+#: -l``) and the names a command sets (``read g``). Not the names set for
+#: a push: one set later on the line is set after the push.
+_LEARNED = ("functions", "cased", "set_names")
 
 
 # ------------------------------------------------------------ folders
@@ -2144,14 +2261,16 @@ _ENV_SPLIT_UNKNOWN = (
     "env -S with a ${...} or a sequence env refuses: this guard cannot "
     "read what it runs: write the command out")
 _STDIN_SHELL = (
-    "a shell on this line reads its commands from a pipe, a file or a "
-    "moved stdin, which this guard cannot read, and the line names git or "
-    "sudo: give the shell its commands as `bash -c '...'` or a heredoc "
-    "fed to it")
+    "a shell on this line reads its commands from where this guard cannot "
+    "read them (a pipe, a file, a moved stdin, another file descriptor, "
+    "or text a substitution prints into), and the line names git or sudo: "
+    "give the shell its commands as `bash -c '...'` or a heredoc whose "
+    "EOF is quoted")
 _WORKED_OUT_NAME = (
     "the shell works out a command's name here from text that names "
-    "'{what}' (git, sudo, a shell or a command that runs or sets others), "
-    "so this guard cannot tell what runs: write the command out")
+    "'{what}', or pieces that may spell it (git, sudo, a shell or a "
+    "command that runs or sets others), so this guard cannot tell what "
+    "runs: write the command out")
 _ALIAS = (
     "an alias for '{what}' (git, sudo, a shell or a command that runs or "
     "sets others) hides what runs from this guard: write the command out")
@@ -2201,6 +2320,68 @@ def _mentions(text: str, names: frozenset[str], state: dict,
                 if found:
                     return found
     return None
+
+
+def _pattern(word: str) -> list[str] | None:
+    """The last path part of *word*, a command's name or a name a setter
+    is given, as a wildcard pattern: each expansion (a variable, a
+    substitution, a ``${...}``, a backtick, a brace group) and each ``*``
+    is ``"*"`` (one for a run of them), a ``?`` or a ``[...]`` is ``"?"``
+    (any one character), any other character itself. None when no part of
+    it is worked out, or none is literal (``$SHELL``: it may be anything,
+    :func:`_other_readings` reads it as git or as nothing). Quotes are gone
+    from *word*: a quoted ``*`` reads as a wildcard too."""
+    items: list[str] = []
+    last_brace, last_bracket = word.rfind("}"), word.rfind("]")
+    k = 0
+    while k < len(word):
+        c, nxt = word[k], word[k + 1:k + 2]
+        item, end = c, k + 1  # a character as written
+        if c in "$`":
+            after = _skip_quoted(word, k)  # `$(...)`, `${...}`, `$[...]`, `...`
+            if after is None or after > k:
+                item, end = "*", after
+            elif nxt.isascii() and (nxt.isalpha() or nxt == "_"):
+                item, end = "*", k + 1 + len(_identifier(word, k + 1))
+            elif nxt and nxt in "@*#?-$!0123456789":
+                item, end = "*", k + 2  # `$1`, `$@`, ... (a `$` alone is a `$`)
+        elif c == "*" or c == "{" and last_brace > k:
+            item, end = "*", (word.find("}", k) + 1 if c == "{" else end)
+        elif c == "?" or c == "[" and last_bracket > k + 1:
+            item, end = "?", (word.find("]", k + 2) + 1 if c == "[" else end)
+        if c == "/":
+            items = []  # only the last part names the program
+        elif item != "*" or items[-1:] != ["*"]:
+            items.append(item)
+        k = len(word) if end is None else end
+    literal = [item for item in items if item not in ("*", "?")]
+    return items if literal and len(literal) < len(items) else None
+
+
+def _reach(pattern: list[str], text: str) -> set[int]:
+    """The places in *pattern* (:func:`_pattern`) it may stand at once it
+    has matched all of *text*: a hand-written matcher, no regex engine on
+    text a session wrote. Each step adds at most two places, so this is
+    quick for any pattern."""
+    def _on(places: set[int]) -> set[int]:  # a `*` may match nothing
+        return places | {p + 1 for p in places
+                         if p < len(pattern) and pattern[p] == "*"}
+    here = _on({0})
+    for ch in text:
+        here = _on({p + (pattern[p] != "*") for p in here
+                    if p < len(pattern) and pattern[p] in ("*", "?", ch)})
+    return here
+
+
+def _spelled(word: str, names: frozenset[str]) -> list[str]:
+    """The *names* the shell may put together from *word*'s pieces
+    (:func:`_pattern`: ``su${x}do``, ``su?o``, ``{su,}do`` may be sudo), in
+    order."""
+    pattern = _pattern(word)
+    if pattern is None:
+        return []
+    return [name for name in sorted(names)
+            if len(pattern) in _reach(pattern, name)]
 
 
 def _computed_name(word: str) -> bool:
@@ -2266,7 +2447,7 @@ def _violation(command: str, folders: _Folders, state: dict) -> str | None:
     return None
 
 
-def _command(words: list[str], subs: list[str], fed: list[str],
+def _command(words: list[str], subs: list[str], fed: list[str | None],
              here: _Folders, before: str,
              state: dict) -> tuple[str | None, _Folders, _Folders]:
     """``(why it is refused or None, where it leaves the shell when it
@@ -2281,7 +2462,11 @@ def _command(words: list[str], subs: list[str], fed: list[str],
     "$1"; }; f HOME``), a name in arithmetic (``let``, ``[[ ... -eq ...
     ]]``, an assignment's value, which is arithmetic for an integer
     variable). The values given to variables are kept, for a command name
-    worked out from one (:func:`_reading`)."""
+    worked out from one (:func:`_reading`): ``NAME+=value`` joined to each
+    value it had, lowered and uppered too for a name given a case
+    attribute (``declare -l``, ``-u``, ``-c``). A name a command sets
+    another way (``read g``, ``printf -v g``, ``mapfile``, ``coproc``, a
+    function on the line given it, ``${g:=...}``) has no values known."""
     for sub in subs:
         reason = _violation(sub, here, state)
         if reason:
@@ -2292,26 +2477,37 @@ def _command(words: list[str], subs: list[str], fed: list[str],
     named = [w for w in lead if _ASSIGNMENT.match(w)]
     setter = os.path.basename(command[0]) if command else ""
     if setter == "printf":  # only `-v NAME` (or `-vNAME`) names one
-        named += [w[2:] or after for w, after in zip(command, command[1:])
-                  if w.startswith("-v")]
+        targets = [w[2:] or after for w, after in zip(command, command[1:])
+                   if w.startswith("-v")]
+        named += targets
+        state["set_names"].update(targets)
     elif "coproc" in lead or setter in _SETTERS or setter in state["functions"]:
         named += words
+        if setter not in _VALUED_SETTERS:
+            state["set_names"].update(words)
+    if setter in _DECLARE and any(w[:1] == "-" and not set("luc").isdisjoint(
+            w) for w in command[1:]):
+        state["cased"].update(w.partition("=")[0].rstrip("+")
+                              for w in command[1:] if w[:1] not in "-+")
     arithmetic = setter == "let" or (
         setter == "[[" and not _ARITHMETIC_TESTS.isdisjoint(command))
     sets = lead + command[1:] * (setter in _DECLARE)  # real assignments
     for word in words:
         state["exported"] |= _route_names_set(word)
+        state["set_names"].update(_defaults_set(word))
         name, eq, value = word.partition("=")
         if eq and _ASSIGNMENT.match(word):
-            state["values"].setdefault(name.rstrip("+"), []).append(value)
+            _give(state, name, [value])
         if arithmetic:
             state["exported"] |= _bare_route_names(word)
         elif eq and word in sets and _ASSIGNMENT.match(word):
             state["exported"] |= _bare_route_names(value)
     if setter in ("for", "select") and command[2:3] == ["in"]:
-        state["values"].setdefault(command[1], []).extend(command[3:])
+        _give(state, command[1], command[3:])
     state["exported"] |= {n for w in named for n in (w, w.partition("=")[2])
                           if _route_name(n)}
+    state["exported"].update(*(_spelled_routes(part) for w in named
+                               for part in w.partition("=")[::2]))
     found = _reading(words, [], subs, fed, here, before, state)
     plain, keyed = _unkeyed(words)
     if found[0] or not keyed:
@@ -2324,8 +2520,53 @@ def _command(words: list[str], subs: list[str], fed: list[str],
     return reason, _union(found[1], again[1]), _union(found[2], again[2])
 
 
+#: The setters whose names get the values written on the line (an
+#: assignment word, a ``for`` list), kept as plain values.
+_VALUED_SETTERS = {"for", "select", *_DECLARE}
+
+
+def _give(state: dict, name: str, values: list[str]) -> None:
+    """Note *values* given to the variable *name* (``NAME+`` joins each to
+    every value it had, as ``+=`` does; with none, it is the value), and
+    their lowered and uppered forms when the name has a case attribute.
+    A ``+=`` joins at most :data:`_MAX_VALUES` + 1 old values: one more
+    makes the name not known anyway (:func:`_plain_values`)."""
+    name, joins = name.rstrip("+"), name.endswith("+")
+    had = state["values"].setdefault(name, [])
+    if joins and had:
+        values = [old + value for old in had[:_MAX_VALUES + 1]
+                  for value in values]
+    if name in state["cased"]:
+        values = [*values, *(v.lower() for v in values),
+                  *(v.upper() for v in values)]
+    had += values
+
+
+def _defaults_set(word: str) -> set[str]:
+    """The names *word* sets with ``${NAME=...}`` or ``${NAME:=...}``."""
+    found = set()
+    k = word.find("${")
+    while k >= 0:
+        name = _identifier(word, k + 2)
+        if name and word.startswith(("=", ":="), k + 2 + len(name)):
+            found.add(name)
+        k = word.find("${", k + 2)
+    return found
+
+
 def _route_name(name: str) -> bool:
     return name in _ROUTE_VARIABLES or name.startswith(_ROUTE_PREFIXES)
+
+
+def _spelled_routes(word: str) -> set[str]:
+    """The route variables (:data:`_ROUTE_VARIABLES`, and a name of each
+    :data:`_ROUTE_PREFIXES` start) a name put together from *word*'s
+    pieces may be (``read HO$()ME`` sets HOME)."""
+    pattern = _pattern(word)
+    if pattern is None:
+        return set()
+    return set(_spelled(word, _ROUTE_VARIABLES)) | {
+        start for start in _ROUTE_PREFIXES if _reach(pattern, start)}
 
 
 def _identifier(text: str, k: int) -> str:
@@ -2378,7 +2619,7 @@ def _route_names_set(word: str) -> set[str]:
 
 
 def _reading(words: list[str], keyed: list[str], subs: list[str],
-             fed: list[str], here: _Folders, before: str,
+             fed: list[str | None], here: _Folders, before: str,
              state: dict) -> tuple[str | None, _Folders, _Folders]:
     """:func:`_command` for one reading of *words*, with *keyed* the
     assignments keyword mode took out of them and *subs* the command
@@ -2391,14 +2632,19 @@ def _reading(words: list[str], keyed: list[str], subs: list[str],
     if found[0]:
         return found
     lead, command = _command_words(words)
-    refused, others = _other_readings(lead, command, state)
+    refused, names, later = _other_readings(lead, command, state)
     if refused:
         return refused, here, here
-    for other in others:
+    # What the name may be runs as this command, with its input; a later
+    # word's command does not (`grep -c sh f` feeds no shell).
+    readings = [(o, fed, False) for o in names] + [(o, [], True)
+                                                   for o in later]
+    for other, its_input, is_later in readings:
         state["readings"] += 1
         if state["readings"] > _MAX_READINGS:
             return _TOO_MANY_READINGS, here, here
-        reason = _one_reading(other, [], [], [], here, before, state, True)[0]
+        reason = _one_reading(other, [], [], its_input, here, before, state,
+                              is_later)[0]
         if reason:
             return reason, here, here
     return found
@@ -2421,16 +2667,23 @@ _PLAIN_VARIABLE = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}"
 
 def _plain_values(word: str, state: dict) -> list[str] | None:
     """The values *word*, a variable alone, was given on this line, when
-    each is plain text (no variable, substitution, wildcard or brace), or
+    each is plain text (no variable, substitution, wildcard or brace) and
+    no command sets it another way (``read``, ...: :func:`_command`), or
     None: then what it holds is not known."""
     match = _PLAIN_VARIABLE.fullmatch(word)
-    values = list(dict.fromkeys(
-        state["values"].get(match.group(1) or match.group(2), [])
-        if match else []))
-    if (not values or len(values) > _MAX_VALUES
+    name = match and (match.group(1) or match.group(2))
+    values = list(dict.fromkeys(state["values"].get(name, [])))
+    if (not values or name in state["set_names"] or len(values) > _MAX_VALUES
             or any(not _EXPANDS.isdisjoint(v) for v in values)):
         return None
     return values
+
+
+def _split(value: str, state: dict) -> list[str]:
+    """The words bash makes of *value* as an unquoted expansion: split at
+    blanks, and at each character ``IFS`` is given on this line."""
+    breaks = set("".join(state["values"].get("IFS", ())))
+    return "".join(" " if c in breaks else c for c in value).split()
 
 
 def _opaque_violation(command: list[str], here: _Folders,
@@ -2471,10 +2724,12 @@ def _worked_out_names(lead: list[str],
     return [w for w in lead if _maybe_nothing(w)], k
 
 
-def _other_readings(lead: list[str], command: list[str],
-                    state: dict) -> tuple[str | None, list[list[str]]]:
+def _other_readings(
+    lead: list[str], command: list[str], state: dict,
+) -> tuple[str | None, list[list[str]], list[list[str]]]:
     """``(why the command is refused, or None; the other commands it may
-    run, each judged as well)``.
+    run, each judged as well: those its name may be, which get its input,
+    and those a later word may start)``.
 
     Where the shell works out the name: a variable given plain values on
     the line (``G="git -C /x"; $G log``) runs each value's words with the
@@ -2493,27 +2748,29 @@ def _other_readings(lead: list[str], command: list[str],
     for name in substituted:
         what = _mentions(name, _RUNNERS, state)
         if what:
-            return _WORKED_OUT_NAME.format(what=what), []
+            return _WORKED_OUT_NAME.format(what=what), [], []
         others.append(["git", *command])
     for j in range(k):
         rest = command[j + 1:]
         values = _plain_values(command[j], state)
         if values is not None:
-            others += [value.split() + rest for value in values]
-            if all(value.split() for value in values):
+            others += [_split(value, state) + rest for value in values]
+            if all(_split(value, state) for value in values):
                 break  # it names a command: the words after it are arguments
             continue
-        what = _mentions(command[j], _RUNNERS, state)
+        what = (_mentions(command[j], _RUNNERS, state)
+                or next(iter(_spelled(command[j], _RUNNERS)), None))
         if what:
-            return _WORKED_OUT_NAME.format(what=what), []
+            return _WORKED_OUT_NAME.format(what=what), [], []
         others += [["git", *rest], rest]
     if command and command[0] in state["functions"]:
         others.append(["git", *command[1:]])
+    later: list[list[str]] = []
     if command and not _is_git(command[0]):
-        others += [command[j:] for j in range(1, len(command))
-                   if _is_git(command[j])
-                   or os.path.basename(command[j]) in _SHELLS]
-    return None, others
+        later = [command[j:] for j in range(1, len(command))
+                 if _is_git(command[j])
+                 or os.path.basename(command[j]) in _SHELLS]
+    return None, others, later
 
 
 def _is_git(word: str) -> bool:
@@ -2524,11 +2781,13 @@ def _is_git(word: str) -> bool:
 
 
 def _one_reading(words: list[str], keyed: list[str], subs: list[str],
-                 fed: list[str], here: _Folders, before: str, state: dict,
-                 other: bool = False) -> tuple[str | None, _Folders, _Folders]:
-    """One reading of *words* (:func:`_reading`). *other*: it is one of
-    :func:`_other_readings`, which a shell reading its commands from an
-    unseen standard input does not refuse (``grep bash`` would)."""
+                 fed: list[str | None], here: _Folders, before: str,
+                 state: dict,
+                 later: bool = False) -> tuple[str | None, _Folders, _Folders]:
+    """One reading of *words* (:func:`_reading`). *later*: it is a
+    command a later word may start (:func:`_other_readings`), which a
+    shell reading its commands from an unseen standard input does not
+    refuse (``grep -c sh f`` would)."""
     env_values: list[tuple[str, str]] = []
     lead, command = _command_words(words, env_values)
     lead += keyed
@@ -2561,7 +2820,7 @@ def _one_reading(words: list[str], keyed: list[str], subs: list[str],
         state["outer_here"].append(
             here if any(map(_queries_branch, subs)) else [])
         scripts, unseen = _shell_scripts(command[1:], fed)
-        if unseen and not other and _mentions(state["line"], _PUSH_OR_SUDO,
+        if unseen and not later and _mentions(state["line"], _PUSH_OR_SUDO,
                                               state):
             return _STDIN_SHELL, here, here
         try:
@@ -2585,22 +2844,110 @@ def _one_reading(words: list[str], keyed: list[str], subs: list[str],
             return None, _union(targets), here
         both = _union(here, targets)
         return None, both, both
-    parsed = _git_args(command)
-    if not parsed or not parsed[0]:
+    if not _is_git(command[0]):
         return None, here, here
-    (sub, *rest), git_moved, settings = parsed
+    refused, readings = _git_readings(command, state)
+    if refused:
+        return refused, here, here
+    for n, tokens in enumerate(readings):
+        if n:  # (the first is the command as written)
+            state["readings"] += 1
+            if state["readings"] > _MAX_READINGS:
+                return _TOO_MANY_READINGS, here, here
+        reason = _git_reading(tokens, lead, env_values, moved, here, state)
+        if reason:
+            return reason, here, here
+    return None, here, here
+
+
+def _git_reading(tokens: list[str], lead: list[str],
+                 env_values: list[tuple[str, str]], moved: list[str],
+                 here: _Folders, state: dict) -> str | None:
+    """Why the git invocation *tokens* (one of :func:`_git_readings`),
+    run after *lead* with env's *env_values* and folder moves *moved*, is
+    refused, or None."""
+    args, git_moved, settings = _git_args(tokens)
+    if not args:
+        return None
+    sub, *rest = args
     repos = _union([_chain(f, moved + git_moved) for f in here])
     if state["opaque"] and sub == "push":
         repos = _union(repos, [_chain(None, moved + git_moved)])
     state["several"], state["here"] = len(repos) > 1, here
     for repo in repos:
         if repo is None and sub == "push":
-            return _UNKNOWN_FOLDER, here, here
+            return _UNKNOWN_FOLDER
         reason = _git_violation(sub, rest, repo, settings, state, lead,
                                 env_values)
         if reason:
-            return reason, here, here
-    return None, here, here
+            return reason
+    return None
+
+
+#: The subcommands :func:`_git_violation` judges: it refuses, asks, or
+#: notes something a later push depends on (a branch switched, a tag
+#: made). The suite checks this list against that function's own words.
+_JUDGED_GIT = frozenset({"push", "commit", "add", "stage", "merge", "rebase",
+                         "am", "remote", "config", "tag", "switch",
+                         "checkout"})
+_WORKED_OUT_GIT_WORD = (
+    "the shell works out one of git's own words here (its subcommand, or "
+    "an option before it) from text that may name {what}, a git command "
+    "this guard judges: write the git command out")
+
+
+def _git_readings(command: list[str],
+                  state: dict) -> tuple[str | None, list[list[str]]]:
+    """``(why refused, or None; the readings of the git invocation
+    *command*)``: first as written; then with each of git's own words the
+    shell works out (among its global options or in the subcommand's
+    place, not an option's value: a ``$``, a backtick, a glob or a brace)
+    read as each of its plain values split into words (:func:`_plain_values`,
+    ``O="-C /r"; git $O push``), or, with none, as nothing (``git $(true)
+    push``): every combination, cut at the readings cap; and each of those
+    with every substitution after the subcommand that may print nothing
+    (:func:`_maybe_nothing`) left out: ``git add `true` -A`` is ``git add
+    -A``. A ``$var`` there stays: ``"$f"`` is an honest path. A worked-out
+    git word whose text, or a value this line gives its variables, names a
+    subcommand this guard judges (:data:`_JUDGED_GIT`) is refused: no
+    reading shows which one runs (``for sub in fetch push; do git $sub
+    ...``)."""
+    name = os.path.basename(command[0])  # `git-push ...` is `git push ...`
+    tokens = command if name == "git" else ["git", name[4:], *command[1:]]
+    choices: list[list[list[str]]] = [[tokens[:1]]]
+    worked = False
+    i = 1
+    while i < len(tokens):
+        word = tokens[i]
+        if not _EXPANDS.isdisjoint(word):
+            what = (_mentions(word, _JUDGED_GIT, state)
+                    or next(iter(_spelled(word, _JUDGED_GIT)), None))
+            if what:
+                return _WORKED_OUT_GIT_WORD.format(what=(
+                    "one through a $'...' escape" if what == "git"
+                    else f"'{what}'")), []
+            values = _plain_values(word, state)
+            choices.append([[]] if values is None
+                           else [_split(v, state) for v in values])
+            worked = True
+        elif word.startswith("-"):
+            takes = word in _GIT_VALUE_OPTIONS
+            choices.append([tokens[i:i + 1 + takes]])
+            i += takes
+        else:
+            break  # the subcommand
+        i += 1
+    rest = tokens[i:]
+    leads = ([[w for part in pick for w in part] for pick in itertools.islice(
+        itertools.product(*choices), _MAX_READINGS + 1)] if worked
+        else [tokens[:i]])
+    readings = [tokens]
+    for words in leads:
+        if worked:
+            readings.append(words + rest)
+        if any(map(_maybe_nothing, rest)):
+            readings.append(words + [w for w in rest if not _maybe_nothing(w)])
+    return None, readings
 
 
 # ------------------------------------------------------------ write zones
@@ -2715,18 +3062,64 @@ def _decision(kind: str, reason: str) -> dict:
     }}
 
 
-def main(stdin=None, stdout=None, env=None) -> int:
+#: How long :func:`main` may take, in seconds. Claude Code runs the tool
+#: call when a hook runs past its timeout (measured on 2.1.346), so a
+#: line that takes the guard longer than this is refused instead.
+_BUDGET = 10.0
+
+
+class _TooSlow(BaseException):
+    """The guard ran past its budget (:func:`_within`). A BaseException,
+    so that no ``except Exception`` on the way takes it for a failure."""
+
+
+def _within(budget: float, work, *args):
+    """``work(*args)``, stopped by :class:`_TooSlow` after *budget*
+    seconds: a ``SIGALRM`` timer, armed only in the main thread (the one
+    signals reach) where the platform has one. The timer is cancelled and
+    the old handler put back however *work* ends."""
+    if (not hasattr(signal, "setitimer")
+            or threading.current_thread() is not threading.main_thread()):
+        return work(*args)
+
+    def _alarm(signum, frame):
+        raise _TooSlow
+
+    old = signal.signal(signal.SIGALRM, _alarm)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, budget)
+        return work(*args)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        if old is not None:  # (None: a handler not set from Python)
+            signal.signal(signal.SIGALRM, old)
+
+
+def _judge(stdin, env) -> dict | None:
+    event = json.load(stdin)
+    root = env.get("CLAUDE_PROJECT_DIR") or str(
+        Path(__file__).resolve().parents[2]
+    )
+    return decide(event, team_root=Path(root), home=Path.home())
+
+
+def main(stdin=None, stdout=None, env=None, budget: float = _BUDGET) -> int:
     """Read one hook event, write the decision (if any). Always returns
-    0: exit 2 would block the tool call, and a guard bug must not."""
+    0: exit 2 would block the tool call, and a guard bug must not. A
+    call the guard takes longer than *budget* seconds to judge is
+    denied (:func:`_within`): past the hook's timeout it would run."""
     try:
         stdin = stdin or sys.stdin
         stdout = stdout or sys.stdout
         env = os.environ if env is None else env
-        event = json.load(stdin)
-        root = env.get("CLAUDE_PROJECT_DIR") or str(
-            Path(__file__).resolve().parents[2]
-        )
-        out = decide(event, team_root=Path(root), home=Path.home())
+        try:
+            out = _within(budget, _judge, stdin, env)
+        except _TooSlow:
+            out = _decision("deny", f"Hard limit: the guard took more than "
+                                    f"{budget:g} s to judge this call (a line "
+                                    f"too tangled to read, or git slow to "
+                                    f"answer it): write it plainer, or try "
+                                    f"again.")
         if out is not None:
             stdout.write(json.dumps(out) + "\n")
     except BaseException:  # fail open: never brick a session on a guard bug

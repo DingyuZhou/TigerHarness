@@ -1575,9 +1575,11 @@ _PRIOR_HARD_LIMITS_HASHES: set[str] = {
     "3685d694830cc91f938cbd5219beadef23fda3401e8115b2e67772ae5ca03d0c",
     # 2026-12-13 (10afd67): mitsui: guard: a branch query may end in `2> /dev/null` (Codex review)
     "c6ca5ae7c9f201502eb67804ee676dc50e6d56db47c9f0bc37fcfa4420ec9e17",
+    # 2026-12-13 (2c535b6): mitsui: guard reads crafted lines as bash does: worked-out names, names set, quotes in arithmetic
+    "e720133e4633d5941e5d6a897b6e6b2a500bd52a43b878ee5ae9e49c09c912ae",
 }
 #: sha256 of the current ``hard_limits.py``.
-_CURRENT_HARD_LIMITS_HASH = "e720133e4633d5941e5d6a897b6e6b2a500bd52a43b878ee5ae9e49c09c912ae"
+_CURRENT_HARD_LIMITS_HASH = "935afd739d43434866c748419332b8fd4067c788eb64bf1f475e29049af5aa7b"
 
 
 def install_hard_limits_hook(team_dir: Path) -> str:
