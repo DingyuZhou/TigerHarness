@@ -211,7 +211,7 @@ def test_switch_then_push_message(on_branch) -> None:
     (f"echo a#b; {BLANKET}", True),
     (f"echo hi # {BLANKET}", False),
     (f"git status  # then {PUSH_MAIN}", False),
-    (f"echo 'a # b' \"#\" x\\# {BLANKET}", False),
+    (f"echo 'a # b' \"#\" x\\#; {BLANKET}", True),
     ("echo ${#x} $# a#b", False),
 ])
 def test_comments(command: str, denied: bool, on_branch) -> None:
@@ -2130,21 +2130,32 @@ def test_segments_keep_operators_and_parentheses() -> None:
         ("cmd", ["echo", "$(cd x)"], ["cd x"], "", [])]
     assert hl._segments("cd x && git push 'a") is None  # a quote left open
     # a backtick substitution: its commands first, then the one it is in
+    # and a word of its text, backticks included, where it stands
     assert hl._segments("echo `cd x` y; z") == [
-        ("cmd", ["cd", "x"], [], "`", []), ("cmd", ["echo", "y"], [], "", []),
+        ("cmd", ["cd", "x"], [], "`", []),
+        ("cmd", ["echo", "`cd x`", "y"], [], "", []),
         ("cmd", ["z"], [], ";", [])]
     # one where the command's name goes: the name is worked out
     assert hl._segments("X=1 `echo git` push") == [
         ("cmd", ["echo", "git"], [], "`", []),
-        ("cmd", ["X=1", "`", "push"], [], "", [])]
+        ("cmd", ["X=1", "`echo git`", "push"], [], "", [])]
     assert hl._segments("a; `b`") == [
         ("cmd", ["a"], [], "", []), ("cmd", ["b"], [], "`", []),
-        ("cmd", ["`"], [], ";", [])]
+        ("cmd", ["`b`"], [], ";", [])]
+    # glued to a word, it is part of it, as in bash (a target's: dropped)
+    assert hl._segments("git`a`b c") == [
+        ("cmd", ["a"], [], "`", []), ("cmd", ["git`a`b", "c"], [], "", [])]
+    assert hl._segments(">x`a`b git") == [
+        ("cmd", ["a"], [], "`", []), ("cmd", ["git"], [], "", [])]
+    assert hl._segments("`a`\\\n;b") == [
+        ("cmd", ["a"], [], "`", []), ("cmd", ["`a`"], [], "", []),
+        ("cmd", ["b"], [], ";", [])]
     # one left open: everything is still read
     assert hl._segments("a `b") == [
         ("cmd", ["b"], [], "`", []), ("cmd", ["a"], [], "", [])]
     assert hl._segments("`b") == [("cmd", ["b"], [], "`", [])]
-    assert hl._segments("echo `` x") == [("cmd", ["echo", "x"], [], "", [])]
+    assert hl._segments("echo `` x") == [
+        ("cmd", ["echo", "``", "x"], [], "", [])]
 
 
 def test_a_nul_in_a_path_refuses_the_push(tmp_path: Path, git_env,
@@ -2660,7 +2671,7 @@ def test_shown(address: str, shown: str) -> None:
     # a substitution's end ends no word: a `#` after it is no comment
     (f"echo $(echo a)#b; {BLANKET}", True),
     (f"$(true) {PUSH_MAIN}", True),                            # may be nothing
-    (f"'$(true' {PUSH_MAIN}", False),                          # a quoted name
+    ("echo '$(true'; git status", False),                      # a quoted $(
     (f'echo "$(echo a)"#b; {BLANKET}', True),
     (f"echo `true`#; {PUSH_MAIN}", True),                      # ... a backtick's
     (f"echo $((1))#; {PUSH_MAIN}", True),                      # ... $((...))'s
@@ -2831,7 +2842,7 @@ def test_a_refspec_the_shell_works_out_message(on_branch) -> None:
     (f"bash <<EOF\ngit push origin \\\nmain\nEOF", True),
     (f'bash <<\'EOF\'\necho "\\$({PUSH_MAIN})"\nEOF', False),
     # ... what the shell does not read as its commands
-    (f"bash 3<<< '{PUSH_MAIN}'", False),
+    (f"bash 3<<< '{PUSH_MAIN}'", True),  # an unseen stdin, git on the line
     (f"bash run.sh <<'EOF'\n{PUSH_MAIN}\nEOF", False),
     (f"bash -c 'cat' <<'EOF'\n{PUSH_MAIN}\nEOF", False),
     (f"cat <<'EOF'\n{PUSH_MAIN}\nEOF", False),
@@ -2963,7 +2974,7 @@ def test_lexer_finds_a_substitutions_end() -> None:
 
 
 @pytest.mark.parametrize("word, nothing", [
-    ("`", True), ("$(true)", True), ("$(a)$(b c)", True), ("$(a)b", False),
+    ("`x`", True), ("`", False), ("$(true)", True), ("$(a)$(b c)", True), ("$(a)b", False),
     ("$(a", False), ("a$(b)", False), ("$x", False), ("", False),
 ])
 def test_a_name_slot_substitution_may_be_nothing(word: str, nothing: bool) -> None:
@@ -2979,3 +2990,284 @@ def test_lexer_keeps_what_feeds_a_commands_input() -> None:
         "bash", "<<", "A", "<<", "B", "<<<", "c d", "<<<", "e"]
     assert lexer.feeds == {2: "a$\n", 6: "c d"}
     assert hl._segments("bash <<'A'\na\\$\nA")[0][4] == ["a\\$\n"]
+
+
+# ------------------------------------------------- crafted holes (5d65622b)
+#
+# Lines crafted against the guard's reader (task 5d65622b). Most True rows
+# were allowed by the guard before this change (10afd67); the rest are
+# close kin it already refused, kept so the new reading does not lose
+# them. The False rows are honest neighbours that must still pass (the
+# team's real lines among them). Bash facts: bash 5.3.
+
+MAIN = "ma" + "in"
+PUSH_X = "git push origin work/x"
+PUSH_CX = "git -C /r push origin work/x"
+SUDO = "su" + "do"
+REST = PUSH_MAIN[len("git "):]  # push origin main
+
+
+@pytest.mark.parametrize("command, denied", [
+    # a name the shell works out: read as git, as nothing, or as the value
+    # the line gives its variable
+    (f"g=git; $g {REST}", True),
+    (f"for g in git; do $g {REST}; done", True),
+    (f"`echo git` {REST}", True),
+    (f'"`echo git`" {REST}', True),
+    (f"`echo git push` origin {MAIN}", True),
+    (f'p="git push"; $p origin {MAIN}', True),
+    (f"$GIT {REST}", True),
+    (f"$(which git) {REST}", True),
+    (f"/usr/bin/gi? {REST}", True),
+    (f"git`true` {REST}", True),
+    (f"`echo gi`t {REST}", True),
+    (f"`echo {SUDO}` id", True),
+    (f"$(echo {SUDO}) id", True),
+    (f"s={SUDO}; $s id", True),
+    (f"$x {SUDO} id", True),
+    (f"g=$(echo git); $g {REST}", True),
+    (f"`printf $'\\x67it'` {REST}", True),
+    (f"`echo $'\\x73u'do` id", True),          # $'...' may spell anything
+    (f"`echo git-push` origin {MAIN}", True),
+    (f'x=""; $x {PUSH_MAIN}', True),             # x is nothing: git runs
+    (f"x=; $x {PUSH_CX}", False),
+    (f"B=echo; $B $x {REST}", False),           # echo's arguments, all of it
+    ("`echo $v $v` status", False),
+    # ... honest ones: a known value, a path whose program is written out
+    ('G="git -C /r"; $G log --oneline -3', False),
+    ('E="env -u VIRTUAL_ENV"; $E uv run pytest -q', False),
+    ('"$VENV/bin/python" -m pytest', False),
+    ("$(git rev-parse --show-toplevel)/scripts/x.sh", False),
+    ('C=$(command -v claude); "$C" --version', False),
+    ('B=.venv/bin/th; for c in init "memory export"; do $B $c --help; done',
+     False),
+    # functions and aliases
+    (f'f() {{ git "$@"; }}; f {REST}', True),
+    (f'function f {{ git "$@"; }}; f {REST}', True),
+    (f"shopt -s expand_aliases; alias g=git\ng {REST}", True),
+    (f"alias s='{SUDO} -n'", True),
+    ("alias ll='ls -la'; ll", False),
+    ('f() { echo "$@"; }; f hello', False),
+    # eval and trap strings are command lines
+    (f"eval {PUSH_MAIN}", True),
+    (f"eval 'git push' origin {MAIN}", True),
+    (f"trap '{PUSH_MAIN}' EXIT", True),
+    ('eval "$(ssh-agent -s)"', False),
+    ("trap 'rm -f /tmp/x' EXIT", False),
+])
+def test_worked_out_command_names(command: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+def test_worked_out_names_say_what_they_name(on_branch) -> None:
+    on_branch("work/x")
+    reason = hl.git_violation(f"`echo {SUDO}` id", Path("/r"))
+    assert f"names '{SUDO}'" in reason
+    # a variable with more values than this guard expands: its text decides
+    many = " ".join(f"v{n}" for n in range(hl._MAX_VALUES)) + " git"
+    reason = hl.git_violation(f"for g in {many}; do $g status; done", Path("/r"))
+    assert "names 'git'" in reason
+    few = " ".join(f"v{n}" for n in range(hl._MAX_VALUES))
+    assert hl.git_violation(f"for g in {few}; do $g status; done",
+                            Path("/r")) is None
+    # a line that may run more commands than the guard reads
+    assert "more commands than" in hl.git_violation(
+        "echo " + "git status " * (hl._MAX_READINGS + 1), Path("/r"))
+    assert hl.git_violation("echo " + "git status " * 10, Path("/r")) is None
+
+
+@pytest.mark.parametrize("command, denied", [
+    (f"let HOME=5; {PUSH_CX}", True),
+    (f"let 'x = HOME = 5'; {PUSH_CX}", True),
+    (f": $[HOME=5]; {PUSH_CX}", True),
+    (f"x=abc; : ${{x:HOME=5}}; {PUSH_CX}", True),
+    (f"x=abc; : ${{x:1:HOME=5}}; {PUSH_CX}", True),
+    (f"a=(1 2); : ${{a[HOME=5]}}; {PUSH_CX}", True),
+    (f"[[ 5 -eq HOME=5 ]]; {PUSH_CX}", True),
+    (f'f() {{ read "$1"; }}; f HOME; {PUSH_CX}', True),
+    (f"exec {{HOME}}>/dev/null; {PUSH_CX}", True),
+    (f"declare -i n; n=HOME=5; {PUSH_CX}", True),
+    (f"declare -i v=HOME=5; {PUSH_CX}", True),
+    (f"eval read HOME; {PUSH_CX}", True),
+    (f"shopt -s expand_aliases; alias r=read\nr HOME; {PUSH_CX}", True),
+    # ... a read, a test or a mention sets nothing
+    (f"let n=1; [[ $x == HOME ]]; {PUSH_CX}", False),
+    (f"x=$HOME/y; : ${{x:-HOME}} ${{HOME}} ${{#HOME}}; {PUSH_CX}", False),
+    (f"echo X=HOME {{HOME}}x; {PUSH_CX}", False),
+])
+def test_names_set_other_ways(command: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+@pytest.mark.parametrize("command, denied", [
+    # a NUL ends what a $'...' delimiter's quote gives; `\c\\` is 0x1C
+    (f"cat <<$'E\\0x' >/dev/null\nhello\nE\n{PUSH_MAIN}\n", True),
+    (f"cat <<$'E\\0x'Y >/dev/null\nE\nEY\n{PUSH_MAIN}\n", True),
+    (f"cat <<$'\\c\\\\' >/dev/null\nhello\n\x1c\n{PUSH_MAIN}\n", True),
+    (f"cat <<$'\\c\\\\' >/dev/null\n\\c\\\n{PUSH_MAIN}\n\x1c\n", False),
+    # a delimiter that holds or touches `(` or a backtick: no known end
+    (f"cat <<$(x) >/dev/null\nfoo\n$(x)\n{PUSH_MAIN}\n", True),
+    (f'x="$(cat <<EOF`true`\nEOF\n)\nEOF`true`\n{PUSH_MAIN} >&2\n)"', True),
+    (f'x="$(cat <<`echo E`\n)\n`echo E`\n{PUSH_MAIN} >&2\n)"', True),
+    ("cat <<EOF`true`\nbody\nEOF`true`\necho hi", False),  # no git: let be
+])
+def test_heredoc_delimiters_bash_cuts(command: str, denied: bool,
+                                      on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+def test_ansi_c_takes_the_backslash_pair_after_it() -> None:
+    assert hl._ansi_escape("c\\\\'", 0) == ("\x1c", 3)
+    assert hl._ansi_escape("c\\x41", 0) == ("\x1cx", 3)
+    assert hl._ansi_escape("c\\'", 0) == ("\x1c'", 3)
+    assert hl._ansi_escape("c\\", 0) == ("\x1c", 2)
+    assert hl._segments("echo $'\\c\\\\'x")[0][1] == ["echo", "\x1cx"]
+
+
+@pytest.mark.parametrize("command, denied", [
+    # substitutions bash runs inside arithmetic
+    (f"echo $(( $({PUSH_MAIN}; echo 1) ))", True),
+    (f"echo $(( `{PUSH_MAIN}; echo 1` ))", True),
+    (f"echo $(( ${{x:-$({PUSH_MAIN})}} ))", True),
+    (f"(( $({PUSH_MAIN}) ))", True),
+    # a `((` that does not close as `))` is subshells or a substitution
+    (f'x="$((cd /tmp) && {PUSH_MAIN})"', True),
+    (f"(({PUSH_MAIN}) )", True),
+    (f"((cd /tmp) && {PUSH_MAIN})", True),
+    ("x=$((git push --force origin x); true)", True),
+    # ${...} is one word: its `)`, `(` and `;` are text
+    (f'x="$(echo ${{y#)}}; {PUSH_MAIN})"', True),
+    (f'x="$(echo ${{y/(/}})"; {PUSH_MAIN}; echo ")"', True),
+    (f"echo ${{x:-$({PUSH_MAIN})}}", True),
+    (f'echo "${{x:-`{PUSH_MAIN}`}}"', True),
+    (f"echo ${{x:-a; {PUSH_MAIN}}}", False),   # one word: nothing runs
+    (f"echo \"${{x:-'}}'}}\"; {PUSH_X}", False),
+    (f"echo ${{x; {PUSH_X}", True),   # left open: the guard cannot read on
+    # a process substitution is a word: a `#` after it is text
+    (f"cat <(true)#; {PUSH_MAIN}", True),
+    (f"echo >(true)#; {PUSH_MAIN}", True),
+    (f"echo 2>(true)#; {PUSH_MAIN}", True),
+    (f"cat <({PUSH_MAIN})", True),
+    (f"echo a<({PUSH_MAIN})b", True),
+    # ... honest ones
+    (f"echo $(( (1) + (2) )) $((x+1)) $[1+2]; {PUSH_X}", False),
+    (f"(( n = (1) )); {PUSH_X}", False),
+    # quotes in arithmetic are quotes: a `)` in one ends nothing
+    (f'false && echo $(( ")" + ")" )); {PUSH_MAIN} #"', True),
+    (f"false && echo $(( $'\\x29' + ')' )); {PUSH_MAIN} #'", True),
+    (f"false && echo $(( $'\\')' + ')' )); {PUSH_MAIN} #'", True),
+    (f'false && (( x[")"] + \\) )); {PUSH_MAIN} #"', True),
+    (f"false && (( x = '))' )); {PUSH_X}", False),
+    (f'echo $(( "))" )); {PUSH_X}', False),
+    ("diff <(git show HEAD:a) <(git show HEAD~1:a)", False),
+    (f"exec > >(tee /tmp/log); {PUSH_X}", False),
+])
+def test_words_bash_reads_whole(command: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+def test_group_and_arithmetic_ends() -> None:
+    text = "${a:-'}'\"}\"`}`$(echo })${b}$[1]}"
+    assert hl._group_end(text, 2, "}") == len(text) - 1
+    assert hl._group_end("$[a[1]]x]", 2, "]") == 6
+    assert hl._group_end("${a", 2, "}") is None
+    assert hl._group_end("${a'}", 2, "}") is None  # a quote left open
+    assert hl._skip_quoted("$'a\\'b'c", 0) == 7
+    assert hl._skip_quoted('"a$(b)c"d', 0) == 8
+    assert hl._skip_quoted('"a$b"', 0) == 5
+    assert hl._skip_quoted('"a${x:-"}"}"z', 0) == 12  # bash nests quotes there
+    assert hl._skip_quoted('"a$[x["]"]]"z', 0) == 12
+    assert hl._skip_quoted('"a$(b"', 0) is None
+    assert hl._skip_quoted('"a', 0) is None
+    assert hl._skip_quoted("$(a", 0) is None
+    assert hl._skip_quoted("x", 0) == 0
+    assert hl._skip_quoted("\\}x", 0) == 2
+    assert hl._closes_as_arithmetic("1+(2)))", 0)
+    assert not hl._closes_as_arithmetic("cd x) && y)", 0)
+    assert hl._closes_as_arithmetic("')' ))", 0)
+    assert hl._closes_as_arithmetic("1 + (", 0)  # no end: arithmetic, open
+    assert hl._closes_as_arithmetic("'", 0)
+
+
+@pytest.mark.parametrize("command, denied", [
+    # a shell reading commands from a stdin this guard cannot see
+    (f"echo '{PUSH_MAIN}' | bash", True),
+    (f"printf '%s\\n' '{SUDO} id' | sh", True),
+    (f"bash -c bash <<'EOF'\n{PUSH_MAIN}\nEOF", True),
+    (f"bash -c 'exec bash' <<'EOF'\n{PUSH_MAIN}\nEOF", True),
+    (f"bash 3<<'EOF' 0<&3\n{PUSH_MAIN}\nEOF", True),
+    (f"( bash ) <<'EOF'\n{PUSH_MAIN}\nEOF", True),
+    ("cat x.sh | bash", False),          # nothing on the line: let be
+    ("bash --version | head -1; git --version", False),
+    ("echo bash; grep -c sh f; git status", False),
+    # wrappers, known or not
+    (f"setsid {PUSH_MAIN}", True),
+    (f"setsid -f {SUDO} id", True),
+    (f"flock /tmp/l {PUSH_MAIN}", True),
+    (f"flock -w 1 /tmp/l -c '{PUSH_MAIN}'", True),
+    (f"taskset -c 0 {PUSH_MAIN}", True),
+    (f"chrt -o 0 {PUSH_MAIN}", True),
+    (f"strace -f -o /dev/null {PUSH_MAIN}", True),
+    (f"find . -exec {PUSH_MAIN} \\;", True),
+    (f"$x {PUSH_MAIN}", True),
+    (f"git-push origin {MAIN}", True),
+    (f'"$(git --exec-path)"/git-push origin {MAIN}', True),
+    (f"echo {BLANKET}", True),           # an unquoted git command is read
+    (f"echo '{BLANKET}'; which git; git -C /r status", False),
+    (f"flock /tmp/l {PUSH_X}; taskset 1 git status", False),
+])
+def test_shells_and_wrappers(command: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+@pytest.mark.parametrize("command, denied", [
+    ("git -c push.default=matching push origin", True),
+    ("git -c push.default=upstream push", True),
+    ("git -c push.default push", True),
+    ("git --config-env push.default=V push", True),
+    ("git -c Push.Default=Simple push origin work/x", False),
+    ("git -c push.default=current push", False),
+    ("git -c remote.origin.push=refs/heads/x:refs/heads/x push origin", True),
+    ("git -c branch.work/x.merge=refs/heads/x push", True),
+    ("git add --no-ignore-r", True),
+    ("git add --no-ignore-removal", True),
+    ("git add --no-ignore-removal src/x.py", False),
+])
+def test_widening_settings(command: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+@pytest.mark.parametrize("command, asked", [
+    ("git config push.default matching", True),
+    ("git config set remote.origin.push refs/heads/x", True),
+    ("git config branch.x.merge refs/heads/x", True),
+    ("git config --get push.default", False),
+])
+def test_widening_setting_writes_ask(command: str, asked: bool) -> None:
+    found = hl.git_decision(command, Path("/r"))
+    assert (found is not None and found[0] == "ask") is asked, found
+
+
+@pytest.mark.parametrize("command, denied", [
+    ("git push -h", False),            # git prints its usage, pushes nothing
+    ("git push -nh", False),
+    ("git push origin --help", False),
+    ("git push -o -h", True),          # -h is -o's value: a push
+    (f"coproc {SUDO} [[ -n x ]]", False),  # NAME, then a compound command
+    (f"coproc {SUDO} (( 1 ))", False),
+    (f"coproc x {{ {SUDO} id; }}", True),
+])
+def test_over_refusals_on_main(command: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch, "main")
+
+
+@pytest.mark.parametrize("command, branch, denied", [
+    (f"git push origin `printf {MAIN}`", "work/x", True),
+    (f"git push origin HEAD:`printf {MAIN}`", "work/x", True),
+    ("git push -u origin `git branch --show-current`", "work/x", False),
+    ("git push -u origin `git branch --show-current`", "main", True),
+    (f"git commit -m `date`; {PUSH_X}", "work/x", False),
+])
+def test_unquoted_backtick_refspecs(command: str, branch: str, denied: bool,
+                                    on_branch) -> None:
+    _check(command, denied, on_branch, branch)
