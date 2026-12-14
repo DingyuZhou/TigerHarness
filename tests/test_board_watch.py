@@ -586,6 +586,98 @@ def test_a_lock_that_is_a_link_is_refused(team: Path, tmp_path: Path) -> None:
     assert refused.value.errno == errno.ELOOP and not elsewhere.exists()
 
 
+def test_a_journal_the_watch_may_search_but_not_list_still_works(
+    team: Path,
+) -> None:
+    """The Codex review, round 2: ``journal/`` with search and write but
+    no read permission worked before the watch opened it as a folder; it
+    only needs to look things up in it, so it opens it for that alone
+    (``O_PATH``), and the trays below are read as before."""
+    journal = team / "journal"
+    journal.chmod(0o300)
+    try:
+        assert bw.claim_new(journal, 0.0) == []
+        task(team, "done", "t-1", "done")
+        assert [f.task_id for f in bw.claim_new(journal, 1.0)] == ["t-1"]
+        assert bw.claim_notify(journal, 1.0) is None
+        bw.record_own(journal, 1.0, "s-1")
+    finally:
+        journal.chmod(0o755)
+    assert json.loads((journal / bw.STATE_DIR / bw.LEDGER).read_text())[
+        "reported"] == ["t-1:done:1"]
+
+
+def _open_fds() -> int:
+    return len(os.listdir("/proc/self/fd"))
+
+
+def test_a_long_watch_keeps_its_descriptors(team: Path) -> None:
+    """Sakuragi, attack 4, L1. The watch polls every 30 s for up to a day
+    in every open session, and each poll opens the journal and its folder
+    (twice). A raw descriptor left open raises no ResourceWarning: at two
+    a poll the default limit of 1,024 is reached in about four hours, and
+    then every claim fails with EMFILE until the watch says it stopped,
+    on a healthy board."""
+    journal = team / "journal"
+    bw.claim_new(journal, 0.0)
+    before = _open_fds()
+    for i in range(60):
+        task(team, "done", f"t-{i:03d}", "done")
+        bw.claim_new(journal, 1.0 + i)
+        bw.claim_notify(journal, 1.0 + i)
+        bw.record_own(journal, 1.0 + i, "s-1")
+    polls = [0]
+
+    def sleep(_seconds: float) -> None:
+        polls[0] += 1
+        if polls[0] >= 60:
+            raise bw.SessionClosing(15)
+    with pytest.raises(bw.SessionClosing):
+        bw.watch(team, session="s-2", out=io.StringIO(), sleep=sleep)
+    assert _open_fds() == before
+
+
+def test_a_claim_waits_through_another_watchs_poll(
+    team: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sakuragi, attack 4, N1. Two sessions watch one board (a supported
+    setup). One holds the record's lock for its poll, a fraction of a
+    second; the other's claim waits for it rather than fail, since
+    failures count toward "stopped". The other watch lets go only once
+    the claim has found the lock held and waits (its nap between tries),
+    so a claim that gives up at once cannot pass on a slow start (the
+    Codex review, round 3)."""
+    journal = team / "journal"
+    bw.claim_new(journal, 0.0)
+    task(team, "done", "t-1", "done")
+    naps: list[float] = []
+    real_sleep = time.sleep
+    with open(journal / bw.STATE_DIR / bw.LEDGER_LOCK, "a") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)  # the other watch, mid-poll
+
+        def nap(seconds: float) -> None:
+            naps.append(seconds)
+            assert len(naps) < 100
+            if len(naps) == 3:
+                fcntl.flock(other, fcntl.LOCK_UN)  # its poll is over
+            real_sleep(seconds)
+        monkeypatch.setattr(bw.time, "sleep", nap)
+        found = bw.claim_new(journal, 1.0)
+    assert [f.task_id for f in found] == ["t-1"]
+    assert naps == [bw.LAST_LOCK_RETRY_S] * 3
+
+
+def test_the_claim_lock_wait_matches_the_docs() -> None:
+    """Sakuragi, attack 4, N1: docs/journal.md promises a read waits at
+    most 10 seconds for the record's lock. A held lock must fail in time
+    (the Codex review's hang) and a legal poll, well under a second, be
+    waited for; every test that holds the lock patches the constant, so
+    nothing else pins it. The last record runs between Claude Code's
+    SIGTERM and its kill (about 1.5 s) and keeps its own, shorter wait."""
+    assert 1.0 <= bw.CLAIM_LOCK_WAIT_S <= 10.0
+    assert bw.LAST_LOCK_WAIT_S < 1.5
+
+
 def test_scan_of_a_board_without_trays(tmp_path: Path) -> None:
     assert bw.scan(tmp_path / "journal") == ([], set(), False)
 

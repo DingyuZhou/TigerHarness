@@ -244,6 +244,12 @@ def _read_text(path: Path | str, limit: int = READ_MAX,
 #: link of their own (``O_NOFOLLOW`` guards the last name), and only as
 #: a folder.
 _FOLDER_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+#: The journal is only looked in, never listed through its descriptor: on
+#: Linux it is opened for that alone (``O_PATH``), so a ``journal/`` the
+#: Operator may search but not read still works, as it did before the
+#: watch opened it (the Codex review, round 2). A link still fails.
+_JOURNAL_FLAGS = (getattr(os, "O_PATH", os.O_RDONLY)
+                  | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
 
 
 @contextlib.contextmanager
@@ -258,7 +264,7 @@ def _state(journal: Path, *, make: bool = True) -> Iterator[int]:
     through links. Nothing is resolved by name: ``os.path.realpath``
     recursed through a long chain of links on Python 3.11 and 3.12, and
     its RecursionError ended the watch without a word (attack 3, M1)."""
-    journal_fd = os.open(journal, _FOLDER_FLAGS)
+    journal_fd = os.open(journal, _JOURNAL_FLAGS)
     try:
         if make:
             with contextlib.suppress(FileExistsError):

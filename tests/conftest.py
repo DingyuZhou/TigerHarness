@@ -269,6 +269,7 @@ NOT_ENV_VAR_LITERALS = {
     "TASK_ID": "argparse metavar of journal new --after (journal/cli.py)",
     "AFTER_ID": "argparse metavar of journal after's ids (journal/cli.py)",
     "USER_UNIT": "field of a systemd journal entry (units.py)",
+    "O_PATH": "an os flag's name, looked up with getattr (board_watch.py)",
 }
 
 #: Scrubbed names that do **not** appear in the package source, kept on
