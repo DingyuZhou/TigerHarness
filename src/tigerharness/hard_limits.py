@@ -20,9 +20,10 @@ Decisions:
   force-pushes; pushes to ``main``/``master`` (named, as ``heads/main``
   or ``refs/heads/main``, through ``HEAD``/``@``, or a bare ``git push``
   while that branch is checked out), and a push whose branch the shell
-  works out (a ``$``, a backtick or a wildcard where a refspec names it:
-  ``"$branch"`` may be main; ``$(git branch --show-current)`` and its kin
-  read as the branch checked out in the shell's folder); ``git push
+  works out (a ``$``, a backtick in quotes, a wildcard or a brace where a
+  refspec names it: ``"$branch"`` may be main; ``$(git branch
+  --show-current)`` and its kin read as the branch checked out in the
+  folder of each shell that may expand it); ``git push
   --all``/``--branches``/``--mirror`` (or ``git -c
   remote.<name>.mirror=true push``); blanket
   tag pushes (``--tags``, ``--follow-tags`` or
@@ -90,7 +91,9 @@ judged reliably. That limit stays a written rule.
 The guard is a seat belt against mistakes, not a wall against a session
 set on getting past it: a git alias, a script file or one piped into a
 shell (``... | bash``, ``bash < file``, a heredoc given to a ``( )``
-group around the shell), ``eval``, another
+group around the shell or moved to its stdin, ``3<<EOF 0<&3``), a
+refspec in a backtick outside quotes (``git push origin `cmd```, read
+here as a command of its own), ``eval``, another
 language's ``subprocess``, ``git send-pack`` or ``git subtree push`` all
 go around it, and so do ``curl`` and a ``git bundle`` sent with it. Of
 git's settings it reads the ``-c``/``--config-env`` ones on the push's
@@ -137,6 +140,13 @@ _OPERATORS = sorted(
 _STARTS = {";", "&", "&&", "||", "|", "|&", "(", "\n", ";;", ";&", ";;&"}
 _LEADS = {"then", "do", "else", "elif", "if", "while", "until", "!", "{",
           "time", "coproc"}
+#: ``time``'s options, ``(what came before, option)``, after which a
+#: command still starts (``time -p -- case``: bash's TIMEOPT, TIMEIGN),
+#: each with what it leaves before the next word. (One ``--`` more,
+#: ``time -- -- case``, bash 5.3 reads as a case in some places and not
+#: in others, measured: :meth:`_Lexer._follow` finds no end there.)
+_TIME_OPTIONS = {("time", "-p"): "-p", ("time", "--"): "--",
+                 ("-p", "--"): "--"}
 #: bash's one-letter escapes in ``$'...'``.
 _ANSI_LETTERS = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f",
                  "n": "\n", "r": "\r", "t": "\t", "v": "\v", "\\": "\\",
@@ -225,7 +235,7 @@ def _substitution_end(text: str, start: int) -> int | None:
     whose patterns end in a ``)`` that does not end the substitution."""
     lexer = _Lexer(text, start, closing=True)
     lexer.run()
-    return lexer.end
+    return None if lexer.unsure else lexer.end
 
 
 def _quoted_delimiter(text: str, j: int, quote: str) -> tuple[str, int]:
@@ -283,12 +293,16 @@ class _Lexer:
         self.word: list[str] = []
         self.subs: list[str] = []
         self.in_word = False
+        #: The word at hand holds a quote or a backslash: no keyword.
+        self.quoted = False
         #: Open frames, innermost last: ``[kind, paren depth, start]``.
         #: Kinds: ``sq``/``dq``/``ansi`` quotes, ``bt`` a backtick inside
         #: double quotes or glued to an assignment, ``arith`` a ``$((``
-        #: arithmetic expansion, ``hd`` a heredoc body
+        #: arithmetic expansion or a ``((`` command, ``hd`` a heredoc body
         #: (:func:`_body_substitutions`), ``open`` a ``$(`` nothing ends.
-        #: *start* indexes :attr:`word` where a ``bt`` frame's text begins.
+        #: *start* indexes :attr:`word` where a ``bt`` frame's text begins;
+        #: for ``arith``, it is true for ``$((`` (a ``#`` after it is no
+        #: comment; after a ``((`` command's ``))`` it is).
         self.stack: list[list] = []
         #: Heredocs ``(delimiter, strip_tabs, subs or None, feed)`` whose
         #: bodies start at the next unquoted newline: *subs* gets the
@@ -314,8 +328,16 @@ class _Lexer:
         #: (its word comes next), ``in``, ``pattern`` and ``body``.
         self.cases: list[list] = []
         #: Whether a command may start at the next word; the token before;
-        #: whether the word before was a leading ``function``.
+        #: whether the word before was a leading ``function``; where the
+        #: word before left a leading ``time`` (:data:`_TIME_OPTIONS`).
         self.starts, self.prev, self.naming = True, ("op", "("), False
+        self.timing = ""
+        #: Closing mode met a word bash reads in more than one way.
+        self.unsure = False
+        #: The shell word at hand, not yet followed: a word token, or
+        #: ``"\x00"`` (no keyword) for one that holds quoting or is glued
+        #: to a backtick (``case `uname` in``, ``x`y`z`` are one word each).
+        self.piece: str | None = None
 
     def run(self) -> list[tuple[str, str, list[str]]] | None:
         t = self.text
@@ -351,15 +373,31 @@ class _Lexer:
         if self.in_word:
             self._token("w", "".join(self.word), self.subs)
         self.word, self.subs, self.in_word = [], [], False
+        self.quoted = False
 
     def _token(self, kind: str, text: str, subs: list[str]) -> bool:
         """Add a token; in closing mode, whether it is the ``)`` that
-        ends the substitution (:meth:`_follow`)."""
+        ends the substitution (:meth:`_follow`, which gets whole shell
+        words: a backtick's text is read whole, and it joins the word it
+        is glued to)."""
         if kind == "w" and self.herestring:
             self.feeds[len(self.tokens)] = text
         self.herestring = False
         self.tokens.append((kind, text, subs))
-        return self.closing and self._follow(kind, text)
+        if not self.closing or self.tick is not None:
+            return False
+        if kind == "w" or text == "`":
+            plain = kind == "w" and self.piece is None and not self.quoted
+            self.piece = text if plain else "\x00"
+            return False
+        self._flush()
+        return self._follow(kind, text)
+
+    def _flush(self) -> None:
+        """Closing mode, where a shell word ends: follow it."""
+        if self.piece is not None and self.tick is None:
+            piece, self.piece = self.piece, None
+            self._follow("w", piece)
 
     def _step(self, c: str, keep: str | None = None) -> None:
         """Consume the one character *c*, adding *keep* (default *c*)."""
@@ -422,9 +460,11 @@ class _Lexer:
     def _arithmetic(self, c: str) -> None:
         frame = self.stack[-1]
         frame[1] += (c == "(") - (c == ")")
+        self._step(c)
         if not frame[1]:
             self.stack.pop()
-        self._step(c)
+            if frame[2]:  # `$((...))` goes on as a word: `#` after it is no comment
+                self.last = "$"
 
     def _open_paren(self, dollar: str) -> None:
         """At ``$(`` (*dollar* ``"$"``) or ``((`` (*dollar* ``""``):
@@ -435,7 +475,7 @@ class _Lexer:
         t, j = self.text, self.i + len(dollar)
         if t.startswith("((", j):
             self._add(t[self.i:j + 2])
-            self.stack.append(["arith", 2, 0])
+            self.stack.append(["arith", 2, bool(dollar)])
             self.last, self.i = "(", j + 2
             return
         end = _substitution_end(t, j + 1)
@@ -456,7 +496,7 @@ class _Lexer:
             self.i = len(t) if end < 0 else end
         elif c == "\\":
             self._add(nxt)
-            self.last, self.i = "\\", self.i + 2
+            self.last, self.i, self.quoted = "\\", self.i + 2, True
         elif c == "$" and nxt == "$":  # the shell's pid: `$$'x'` is no $'
             self._step(c)
             self._step(nxt)
@@ -464,6 +504,7 @@ class _Lexer:
             self._step(c, "")
             self.stack.append(["ansi", 0, 0])
             self._step(nxt, "")
+            self.quoted = True
         elif c == "$" and nxt == '"':  # a translated "...": a "..."
             self.last, self.i = c, self.i + 1
         elif c == "$" and nxt == "(":
@@ -471,6 +512,7 @@ class _Lexer:
         elif c in "'\"":
             self.stack.append(["sq" if c == "'" else "dq", 0, 0])
             self._step(c, "")
+            self.quoted = True
         elif (t.startswith("<<", self.i) and not t.startswith("<<<", self.i)
               and self.last != "<"):
             self._heredoc()
@@ -501,6 +543,7 @@ class _Lexer:
         self._end_word()
         self.last = c
         if c in " \t\r":
+            self._flush()
             self.i += 1
             return
         op = next(o for o in _OPERATORS if t.startswith(o, self.i))
@@ -515,6 +558,7 @@ class _Lexer:
             text, self.tick = t[self.tick:start], None
             if "\\`" in text:
                 self.tokens[-1][2].append(_unbacktick(text))
+            self.last = "$"  # the word goes on: `#` right after it is no comment
         if op == "\n":
             self._bodies()
 
@@ -598,13 +642,11 @@ class _Lexer:
         its parentheses and its ``case`` commands, the way bash's parser
         does; True at the ``)`` that ends it. A pattern's ``)`` ends the
         pattern (``case x in a) ...;; esac``), and so may one more ``(``
-        than it opened (``(a)``, ``@(a|b))``); a backtick's text is read
-        whole."""
-        if self.tick is not None or (kind, text) == ("op", "`"):
-            return False
+        than it opened (``(a)``, ``@(a|b))``)."""
         starts, self.starts = self.starts, kind == "op" and text in _STARTS
         prev, self.prev = self.prev, (kind, text)
         naming, self.naming = self.naming, False
+        timing, self.timing = self.timing, ""
         case = (self.cases[-1] if self.cases and self.cases[-1][1] == self.depth
                 else None)
         if case and case[0] in ("word", "in"):
@@ -637,9 +679,13 @@ class _Lexer:
                 self.cases.append(["word", self.depth, 0, False])
             elif starts and text == "esac" and case:
                 self.cases.pop()
-            else:  # `time case`, `function f case`: still a command start
+            else:  # `time -p -- case`, `coproc NAME case`, `function f case`
+                after = _TIME_OPTIONS.get((timing, text))
+                self.unsure |= timing == "--" == text
                 self.starts = naming or starts and (
-                    text in _LEADS or (prev, text) == (("w", "time"), "-p"))
+                    text in _LEADS or after is not None
+                    or prev == ("w", "coproc") and not _ASSIGNMENT.match(text))
+                self.timing = "time" if starts and text == "time" else after or ""
         elif text in (";;", ";&", ";;&") and case:
             case[:] = ["pattern", self.depth, 0, False]
         elif text == "(":
@@ -964,33 +1010,35 @@ def _command_words(words: list[str],
     return words[:i], words[i:]
 
 
-#: Script files that are a shell's own standard input.
-_STDIN_FILES = {"/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"}
-
-
 def _shell_scripts(args: list[str], fed: list[str]) -> list[str]:
     """The command lines a shell given *args* (the words after its name)
     runs that this guard can read: the string of ``bash -c '...'``
     (``-c`` alone or in a cluster such as ``-lc``), or, for one that
     reads its commands from its standard input (``-s``, no script file,
-    or ``/dev/stdin``), the heredocs and here-strings fed to it (*fed*).
-    One fed by a pipe or a file is out of reach."""
+    or one named ``stdin`` or ``0``: ``/dev/stdin``, ``/dev/./stdin``,
+    ``/proc/self/fd/0``), the heredocs and here-strings fed to it
+    (*fed*). Options go as bash's own
+    scan takes them: a cluster's letters in order, ``-``/``+`` alike
+    (``+c`` is ``-c``), each ``o``/``O`` taking the next word
+    (``-euo pipefail``). One fed by a pipe, a file or a moved fd
+    (``3<<EOF 0<&3``) is out of reach."""
     has_c = has_s = False
     i = 0
-    while i < len(args) and args[i][:1] in "-+" and len(args[i]) > 1:
+    while i < len(args) and args[i][:1] in ("-", "+"):
         flag = args[i]
         i += 1
-        if flag == "--":
+        if flag in ("-", "--"):  # the end of the options
             break
-        if flag in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file"):
+        if flag in ("--rcfile", "--init-file"):
             i += 1
-        elif flag[0] == "-" and flag[1] != "-":
+        elif flag[1:2] != "-":  # (bash refuses a long one after a short one)
             has_c |= "c" in flag
             has_s |= "s" in flag
-    i += args[i:i + 1] == ["-"]  # a lone `-` ends the options, as `--` does
+            i += flag.count("o") + flag.count("O")
     if has_c:
         return args[i:i + 1]
-    if has_s or i == len(args) or args[i] in _STDIN_FILES:
+    if (has_s or i >= len(args)  # (`-o` may be the last word)
+            or os.path.basename(args[i]) in ("stdin", "0")):
         return fed
     return []
 
@@ -1472,18 +1520,20 @@ def _what_violation(flags: list[str], specs: list[str], repo: Path,
         if not colon and src in ("HEAD", "@"):
             from_head = True
             continue
-        if n and not _WORKED_OUT.isdisjoint(spec):
-            if _branch_query(dst if colon else src):
+        if n and _worked_out(spec):
+            # Only a query of the checked-out branch is known, alone or
+            # as the destination of a source written out. A destination
+            # written out does not decide: `"$SRC:refs/heads/x"` deletes
+            # x when $SRC is empty, and in `"$(echo HEAD:main)"` the
+            # colon sits inside what the shell works out.
+            if (_branch_query(dst) and not _worked_out(src)
+                    if colon else _branch_query(src)):
                 queried = True
                 continue
-            # A destination written out decides (`"$B:refs/heads/x"`),
-            # unless its colon may sit inside what the shell works out
-            # (`"$(echo HEAD:main)"`): then a `)`, `}` or backtick follows.
-            if not colon or not dst or not _WORKED_OUT_TO.isdisjoint(dst):
-                return (f"the shell works out the branch in '{spec}' (a `$`, "
-                        f"a backtick, a wildcard or braces), so this guard "
-                        f"cannot tell whether it is main: write the branch "
-                        f"name, or HEAD")
+            return (f"the shell works out the branch in '{spec}' (a `$`, "
+                    f"a backtick, a wildcard or braces), so this guard "
+                    f"cannot tell whether it is main: write the branch "
+                    f"name, or HEAD")
         src_tag, src_name = _ref_name(src)
         dst_tag, dst_name = _ref_name(dst) if colon else (src_tag, src_name)
         if not dst_tag and dst_name in _PROTECTED_BRANCHES:
@@ -1509,8 +1559,10 @@ def _what_violation(flags: list[str], specs: list[str], repo: Path,
         return ("push in its own command after switching branches, or name "
                 "the branch explicitly")
     # `$(git branch --show-current)` runs in the shell's folder, which a
-    # `git -C` push does not change: that is the branch it names.
-    for folder in [repo] * from_head + state["here"] * queried:
+    # `git -C` push does not change: that is the branch it names. Or in an
+    # outer shell's, which may expand it first (`bash -c "... $(...)"`).
+    queried_in = [*state["here"], *(f for h in state["outer_here"] for f in h)]
+    for folder in [repo] * from_head + queried_in * queried:
         if folder is None:
             return ("this guard cannot follow the folder the shell is in, so "
                     "it cannot tell which branch the branch query names: "
@@ -1522,12 +1574,27 @@ def _what_violation(flags: list[str], specs: list[str], repo: Path,
 
 
 #: What makes the shell work out a word: a variable or substitution, a
-#: wildcard, a brace (``{main,x}`` is two words). git takes none of them
-#: in a branch name but ``{``, and ``*`` is a pattern refspec.
-_WORKED_OUT = frozenset("$`?[{")
-#: ... and what may end what the shell works out, after a colon in it.
-_WORKED_OUT_TO = _WORKED_OUT | frozenset(")}")
-#: Commands that print the checked-out branch.
+#: wildcard (git takes none of them in a branch name, and ``*`` is a
+#: pattern refspec).
+_WORKED_OUT = frozenset("$`?[")
+
+
+def _worked_out(spec: str) -> bool:
+    """Whether the shell or git works out what the refspec *spec*
+    names: a variable, a substitution or a wildcard (:data:`_WORKED_OUT`),
+    braces bash may expand (``ma{i,}n`` is main and man; ``{a..c}``), or
+    git's ``@{...}`` with no destination written out to decide (``@{-1}``
+    is the branch checked out before). ``v1^{}:x``, ``HEAD@{0}:x`` and
+    ``feat{x}`` are written out."""
+    if not _WORKED_OUT.isdisjoint(spec):
+        return True
+    src, colon, dst = spec.partition(":")
+    return "{" in spec and ("," in spec or ".." in spec
+                            or "@{" in (dst if colon else src))
+
+
+#: Commands that print the checked-out branch (with or without
+#: ``2>/dev/null`` after them).
 _BRANCH_QUERIES = (
     ["git", "branch", "--show-current"],
     ["git", "rev-parse", "--abbrev-ref", "HEAD"],
@@ -1547,7 +1614,10 @@ def _branch_query(word: str) -> bool:
         inner = word[1:-1]
     else:
         return False
-    return inner.split() in _BRANCH_QUERIES
+    words = inner.split()
+    if words[-1:] == ["2>/dev/null"]:
+        words.pop()
+    return words in _BRANCH_QUERIES
 
 
 def _git_violation(sub: str, rest: list[str], repo: Path | None,
@@ -1623,7 +1693,7 @@ def git_decision(command: str, cwd: Path | None = None,
     state = {"switched": False, "new_tags": set(), "exported": set(),
              "ask": None, "team_root": team_root or cwd,
              "compound": False, "opaque": False, "several": False,
-             "outer": [], "here": [],
+             "outer": [], "outer_here": [], "here": [],
              "cdpath": "CDPATH" in command or bool(os.environ.get("CDPATH"))}
     try:
         reason = _violation(command, [cwd], state)
@@ -1784,9 +1854,10 @@ def _unkeyed(words: list[str]) -> tuple[list[str], list[str]]:
 
 #: A line with a quote left open: bash runs the lines before it, which
 #: this guard cannot cut out reliably.
-_OPEN_QUOTE = ("this command line leaves a quote open, so the guard cannot "
-               "read it (bash still runs the lines before it): close the "
-               "quote")
+_OPEN_QUOTE = ("this command line leaves a quote or a `$(` open, or one "
+               "whose end this guard cannot find, so it cannot read the "
+               "line (bash still runs the lines before it): close it, or "
+               "write it plainer")
 _ENV_SPLIT_UNKNOWN = (
     "env -S with a ${...} or a sequence env refuses: this guard cannot "
     "read what it runs: write the command out")
@@ -1943,7 +2014,10 @@ def _reading(words: list[str], keyed: list[str], fed: list[str],
     if name in _PRIVILEGE:
         return f"{name} is not available to agents", here, here
     if name in _SHELLS:
+        # (`here` too: in a "..." -c string or an unquoted heredoc, this
+        # shell expands a branch query before the inner one runs.)
         state["outer"].append((lead, env_values))
+        state["outer_here"].append(here)
         try:
             for script in _shell_scripts(command[1:], fed):
                 reason = _violation(script, runs_in, state)
@@ -1951,6 +2025,7 @@ def _reading(words: list[str], keyed: list[str], fed: list[str],
                     return reason, here, here
         finally:
             state["outer"].pop()
+            state["outer_here"].pop()
         return None, here, here
     if command[0] in _OPAQUE:
         state["opaque"] = True
