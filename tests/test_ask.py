@@ -341,8 +341,8 @@ class TestCodexAppsAndWebOff:
         assert _ask(["codex", *write, "prompt.md"], factory) == 0
         assert json.loads(out.read_text()) == [
             "exec", "--json", "--skip-git-repo-check", *mode,
-            "--disable", "apps", "--disable", "image_generation",
-            "-c", 'web_search="disabled"', "-"]
+            "--disable", "apps", "--disable", "connectors",
+            "--disable", "image_generation", "-c", 'web_search="disabled"', "-"]
 
 
 class TestBillingRefusal:

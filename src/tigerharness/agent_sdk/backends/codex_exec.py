@@ -33,9 +33,10 @@ Capabilities
 - Every call, in every mode, new or resumed, turns off what Codex would
   otherwise offer its model beyond the local machine: the ChatGPT
   account's connected apps, image generation and the web tool
-  (``--disable apps --disable image_generation -c
+  (``--disable apps --disable connectors --disable image_generation -c
   web_search="disabled"``, last on the command line so no passthrough
-  flag undoes them). No knob turns them back on; see ``_TOOLS_OFF_ARGV``.
+  flag undoes them). No knob turns them back on; see ``_TOOLS_OFF_ARGV``
+  (MCP servers named in Codex's own config are not covered).
 - Cancellation by SIGINT to the subprocess.
 
 Ignored knobs (logged at DEBUG, never raised, so a config written for
@@ -117,19 +118,31 @@ _PERMISSION_ARGV: dict[str, list[str]] = {
 #: update and delete, pull requests, site deploys), and the web tool
 #: (``web__run``) fetches any URL at OpenAI's side, around every local wall,
 #: with room for data in the URL. A reviewer reads text a drive wrote, so
-#: none of that may be in reach. With the three off, the model's tools are
-#: local ones only (measured, codex 0.154). No caller needs them and no knob
+#: none of that may be in reach. With them off, the model's tools are local
+#: ones only (measured, codex 0.154, with a config that names no MCP
+#: server; see below). No caller needs them and no knob
 #: turns them back on: a call that wants a web page read fetches it itself
 #: and puts the text in the prompt.
 #:
-#: They come last because codex lets the later of two ``-c`` win;
-#: ``--disable`` wins over ``--enable`` and ``-c features.<name>=true``
-#: wherever they stand (measured, ``codex features list``, 0.154). So
-#: nothing in ``cli_args`` turns them back on. A codex that no longer knows
-#: one of the feature names refuses to start ("Unknown feature flag"), so a
-#: renamed switch fails loudly rather than leaving the tool on.
+#: Codex 0.154 still takes ``connectors``, the apps' old name, and a
+#: ``connectors`` setting (``--enable connectors``, ``-c
+#: features.connectors=true``, a ``[features]`` line in a config file)
+#: beats ``--disable apps``: both names are turned off (Sakuragi, attack 1).
+#: With both, ``--disable`` wins over ``--enable`` and ``-c
+#: features.<name>=true`` wherever they stand; of two ``-c`` codex takes the
+#: later, so the list comes last (measured, ``codex features list``, 0.154).
+#: So nothing in ``cli_args`` or a config file turns them back on. A codex
+#: that no longer knows a feature name refuses to start ("Unknown feature
+#: flag"), but it accepts an unknown ``-c`` key without a word: a codex that
+#: renamed ``web_search`` would leave the web on. Measure each new codex
+#: version before trusting this list.
+#:
+#: MCP servers named in the user's codex config, or in a trusted folder's
+#: ``.codex/config.toml``, still load: none of these switches stops them
+#: (``-c mcp_servers={}`` does not either). Name none there.
 _TOOLS_OFF_ARGV: tuple[str, ...] = (
     "--disable", "apps",
+    "--disable", "connectors",
     "--disable", "image_generation",
     "-c", 'web_search="disabled"',
 )
