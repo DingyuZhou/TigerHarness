@@ -173,6 +173,18 @@ _HOOKS_OFF_FLAGS = ("--safe-mode", "--bare")
 #: in the drive's own command could drop the guard's.
 _GUARD_FLAGS = ("--settings", "--agents", "--append-system-prompt",
                 "--append-system-prompt-file")
+#: A flag that adds words to every helper's prompt, the web reader's too
+#: (not in ``claude --help``; in the 2.1.346 binary, and in Claude Code's
+#: CLI reference online).
+_SUBAGENT_PROMPT_FLAGS = ("--append-subagent-system-prompt",
+                          "--append-subagent-system-prompt-file")
+#: Flags that go on with an old conversation (``claude --help``,
+#: 2.1.346): its system prompt was recorded at its first request and is
+#: sent as recorded (``--system-prompt-snapshot``), without the web rule
+#: :func:`guarded_argv` adds (Codex review 1).
+_RESUME_FLAGS = ("--resume", "--continue", "--from-pr", "--teleport")
+#: Their one-letter forms, alone or in a cluster of letters (``-pc``).
+_RESUME_LETTERS = {"r": "--resume", "c": "--continue"}
 #: What those flags set: ``drive-timer run`` starts ``claude`` without
 #: them.
 HOOKS_OFF_ENV = frozenset({"CLAUDE_CODE_SAFE_MODE", "CLAUDE_CODE_SIMPLE"})
@@ -455,18 +467,31 @@ def command_problems(argv: list[str], team_dir: Path) -> list[Problem]:
     keep the guard :func:`guarded_argv` adds from running: a flag that
     turns every hook off, a ``--settings`` of its own (which of two wins is
     not known, so either could be dropped; the same for the web reader's
-    ``--agents`` and its rule's ``--append-system-prompt``), or an
-    interpreter that is not an absolute path (the hook's command could not
-    start, and a hook that cannot start lets the tool call through)."""
+    ``--agents`` and its rule's ``--append-system-prompt``), words added
+    to every helper's prompt, a resumed conversation (its recorded prompt
+    lacks the rule), or an interpreter that is not an absolute path (the
+    hook's command could not start, and a hook that cannot start lets the
+    tool call through)."""
     found = []
     words = argv[1:]
-    for flag in (*_HOOKS_OFF_FLAGS, *_GUARD_FLAGS):
-        if any(w == flag or w.startswith(flag + "=") for w in words):
-            what = ("which turns every hook off" if flag in _HOOKS_OFF_FLAGS
-                    else f"and the guard comes with a {flag} of its own, so "
-                    f"one of the two would be dropped")
-            found.append(Problem(f"flag{flag[1:]}", f"the drive's command "
-                                 f"has {flag}, {what}", _reinstall(team_dir)))
+    letters = {_RESUME_LETTERS[c] for w in words
+               if w[:1] == "-" and w[1:2].isalpha() for c in w[1:]
+               if c in _RESUME_LETTERS}
+    reasons = {
+        **dict.fromkeys(_HOOKS_OFF_FLAGS, "which turns every hook off"),
+        **{flag: f"and the guard comes with a {flag} of its own, so one of "
+           f"the two would be dropped" for flag in _GUARD_FLAGS},
+        **dict.fromkeys(_SUBAGENT_PROMPT_FLAGS, "which adds words to every "
+                        "helper's prompt, the web reader's too"),
+        **dict.fromkeys(_RESUME_FLAGS, "which goes on with an old "
+                        "conversation, sent with the prompt it was "
+                        "recorded with, without the drive's web rule")}
+    for flag, what in reasons.items():
+        if flag in letters or any(w == flag or w.startswith(flag + "=")
+                                  for w in words):
+            found.append(Problem(f"flag-{flag.lstrip('-')}", f"the drive's "
+                                 f"command has {flag}, {what}",
+                                 _reinstall(team_dir)))
     if not os.path.isabs(sys.executable):
         found.append(Problem("interpreter", f"tigerharness runs under "
                              f"{sys.executable!r}, not an absolute path, so "

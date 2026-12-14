@@ -157,6 +157,8 @@ def verdict(call: object) -> str | None:
     tool, agent = call.get("tool_name"), call.get("agent_type")
     if not isinstance(tool, str) or not isinstance(agent, (str, type(None))):
         return UNREADABLE
+    if "agent_id" in call and not agent:
+        return UNREADABLE  # a helper's call names its helper (measured)
     if agent == WEB_AGENT:
         return None if tool in WEB_TOOLS else READER_ONLY_WEB
     return WEB_ELSEWHERE if tool in WEB_TOOLS else None
@@ -170,6 +172,20 @@ NOT_FORGOTTEN = (
 #: How Claude Code names its copy of a binary page a web tool fetched
 #: (``webfetch-<time>-<random>.<type>``, measured on 2.1.346).
 SAVED_PREFIX = "webfetch-"
+_LOWER_DIGITS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789")
+
+
+def _page_copy(name: str) -> bool:
+    """Whether *name* is a name Claude Code gives a page's copy:
+    ``webfetch-``, 1 to 16 digits, ``-``, up to 6 of ``a-z0-9``, ``.``, 1
+    to 11 of ``a-z0-9`` (the check on its own path in the 2.1.346 binary).
+    String tests, no regex: a session can name files."""
+    stamp, dash, rest = name.removeprefix(SAVED_PREFIX).partition("-")
+    tag, dot, kind = rest.partition(".")
+    return (name.startswith(SAVED_PREFIX) and dash == "-" and dot == "."
+            and 0 < len(stamp) <= 16 and stamp.isascii() and stamp.isdigit()
+            and len(tag) <= 6 and set(tag) <= _LOWER_DIGITS
+            and 0 < len(kind) <= 11 and set(kind) <= _LOWER_DIGITS)
 
 
 def _plain(word: object) -> bool:
@@ -202,12 +218,17 @@ def saved_folder(call: object) -> Path | None:
 
 def forget_saved(call: object) -> int:
     """Delete the copies Claude Code kept of what the web tool call *call*
-    fetched: in :func:`saved_folder`, every regular file named
-    :data:`SAVED_PREFIX`... (a binary page's raw bytes) and the call's own
+    fetched: in :func:`saved_folder`, every regular file named as a page's
+    copy (:func:`_page_copy`: a binary page's raw bytes) and the call's own
     ``<tool_use_id>.*`` (an answer too big to show; not measured; a
     ``SessionEnd`` input names no tool call, so only the former). A link
-    or anything but a regular file is left alone; the folder is opened
-    without following a link as its last name. A copy already gone when
+    or anything but a regular file is left alone. The session's folder and
+    its ``tool-results`` are opened one at a time, without following a
+    link, from the project folder: a drive can write both, and a link there
+    would point the deletion at another session's copies (Codex review 1);
+    above the project folder a link is the Operator's own setup (a linked
+    ``~/.claude``), and below it a folder named for this session's id is
+    one only this session made. A copy already gone when
     its turn comes (a second hook at work on the same folder: parallel
     fetches) is skipped, not an error. Returns how many this call deleted;
     ValueError when the call does not say where they are, OSError when
@@ -217,15 +238,20 @@ def forget_saved(call: object) -> int:
         raise ValueError(UNREADABLE)
     tool_id = call.get("tool_use_id")  # a dict: saved_folder checked
     own = f"{tool_id}." if _plain(tool_id) else None
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
+    fds: list[int] = []
     try:
-        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-                     | os.O_CLOEXEC)
-    except FileNotFoundError:
-        return 0
-    try:
+        try:
+            fds.append(os.open(folder.parent.parent, flags))
+            for name in (folder.parent.name, folder.name):
+                fds.append(os.open(name, flags | os.O_NOFOLLOW,
+                                   dir_fd=fds[-1]))
+        except FileNotFoundError:
+            return 0
+        fd = fds[-1]
         with os.scandir(fd) as entries:
             names = [e.name for e in entries
-                     if (e.name.startswith(SAVED_PREFIX)
+                     if (_page_copy(e.name)
                          or (own and e.name.startswith(own)))
                      and e.is_file(follow_symlinks=False)]
         gone = 0
@@ -237,7 +263,8 @@ def forget_saved(call: object) -> int:
             gone += 1
         return gone
     finally:
-        os.close(fd)
+        for fd in fds:
+            os.close(fd)
 
 
 def after(stdin: TextIO, stderr: TextIO) -> int:

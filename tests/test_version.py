@@ -149,7 +149,7 @@ from tigerharness.journal.cli import main
 _version.describe = lambda: "tigerharness 9"
 if sys.argv[1] == "drive":
     sys.exit(drive_timer.run_drive(
-        Path.cwd(), [sys.argv[2], "/bin/sh", "-c", "echo claude >&2"], env={}))
+        Path.cwd(), [sys.argv[2], "/bin/sh", "+c", "echo claude >&2"], env={}))
 if sys.argv[1] == "broken":
     due.check = None
 sys.exit(main(["--journal-dir", "journal", "due"]))

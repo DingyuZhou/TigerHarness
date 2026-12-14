@@ -848,12 +848,15 @@ is a finding to report, never a step to take. A third `PreToolUse` check
 (`tigerharness.web_check`, matcher `*`, so every tool call) refuses the
 web tools to the drive itself and to every other helper (a
 general-purpose one has a shell beside them), and refuses the web reader
-every tool but those two; a call it cannot read is refused too. Claude
+every tool but those two; a call it cannot read is refused too, and so
+is a helper's call that does not name its helper. Claude
 Code keeps a copy of a binary page a web tool fetched (a PDF's raw
 bytes, `webfetch-*` in the session's `tool-results` folder under
 `~/.claude/projects`) and names its path in the answer; the same check,
 as a `PostToolUse` and `PostToolUseFailure` hook on the web tools,
-deletes those copies right after each call, failed or not, before the
+deletes those copies (regular files with Claude Code's own copy names,
+opened from the project folder with no link followed at the session's
+folder or `tool-results`) right after each call, failed or not, before the
 reader sees its answer, and as a `SessionEnd` hook when the drive ends,
 for a drive stopped (`systemctl --user stop`, the runtime cap) between a
 page's download and its call's hook. Claude Code's own
@@ -891,7 +894,12 @@ run any tool until it ends, and the next drive resumes its task.
 `run` also starts nothing, exit 77, when the drive's command has
 `--safe-mode` or `--bare` (each turns every hook off) or a `--settings`,
 `--agents`, `--append-system-prompt` or `--append-system-prompt-file` of
-its own (one of the two would be dropped). It starts `claude` without
+its own (one of the two would be dropped), an
+`--append-subagent-system-prompt[-file]` (words added to every helper's
+prompt, the web reader's too), or `--resume`, `-r`, `--continue`, `-c`
+(alone or in a cluster such as `-pc`), `--from-pr` or `--teleport` (an
+old conversation is sent with the system prompt it was recorded with,
+without the web rule). It starts `claude` without
 `CLAUDE_CODE_SAFE_MODE` and `CLAUDE_CODE_SIMPLE` (`CLAUDE_CODE_SAFE_MODE=1`
 turns the command line's guard off as well, measured), and without
 `CLAUDE_CODE_SHELL_PREFIX`, the shell's names above, glibc's whole list and

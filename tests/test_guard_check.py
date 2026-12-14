@@ -759,6 +759,12 @@ def test_the_guard_goes_first(monkeypatch) -> None:
     ("--agents={}", "flag-agents"),
     ("--append-system-prompt", "flag-append-system-prompt"),
     ("--append-system-prompt-file", "flag-append-system-prompt-file"),
+    ("--append-subagent-system-prompt", "flag-append-subagent-system-prompt"),
+    ("--append-subagent-system-prompt-file=x",
+     "flag-append-subagent-system-prompt-file"),
+    ("--resume", "flag-resume"), ("--resume=abc", "flag-resume"),
+    ("--continue", "flag-continue"), ("--from-pr", "flag-from-pr"),
+    ("--teleport", "flag-teleport"),
 ])
 def test_a_drive_command_that_keeps_the_guard_off(word: str, key: str) -> None:
     [problem] = gc.command_problems(["/bin/claude", "-p", "x", word],
@@ -768,6 +774,22 @@ def test_a_drive_command_that_keeps_the_guard_off(word: str, key: str) -> None:
     assert problem.fix == (
         "take it out of the drive's ExecStart; `tigerharness drive-timer "
         "install --force --team-dir /t/team` writes the command again")
+
+
+@pytest.mark.parametrize("words, keys", [
+    (["-c"], ["flag-continue"]), (["-r"], ["flag-resume"]),
+    (["-pc"], ["flag-continue"]), (["-r", "abc"], ["flag-resume"]),
+    (["-rc"], ["flag-resume", "flag-continue"]),
+    (["-p", "x", "-1"], []), (["-", "--"], []),
+])
+def test_a_drive_command_that_resumes_in_one_letter(words, keys) -> None:
+    """Codex review 1: a resumed conversation is sent with the prompt it
+    was recorded with, without the web rule; ``-c`` and ``-r`` alone or
+    in a cluster of letters."""
+    found = gc.command_problems(["/bin/claude", *words], Path("/t"))
+    assert [p.key for p in found] == keys
+    for problem in found:
+        assert "without the drive's web rule" in problem.what
 
 
 def test_a_shipped_drive_command_is_fine() -> None:
