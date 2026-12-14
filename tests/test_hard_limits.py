@@ -577,7 +577,7 @@ def test_lexer_tokens() -> None:
         ("op", ">", []), ("w", "x", []),
     ]
     assert hl._Lexer("echo 'open").run() is None
-    kind, words, subs, _ = hl._segments('git commit -m "$(date) `id`"')[0]
+    kind, words, subs, _, _ = hl._segments('git commit -m "$(date) `id`"')[0]
     assert (kind, words) == ("cmd", ["git", "commit", "-m", "$(date) `id`"])
     assert subs == ["date", "id"]
     # A nested substitution is found by checking the outer one.
@@ -2121,25 +2121,30 @@ def test_too_many_folders_are_not_known(team: Path, repos_at,
 
 def test_segments_keep_operators_and_parentheses() -> None:
     assert hl._segments("a && (b | c) >x; d") == [
-        ("cmd", ["a"], [], ""), ("(", [], [], "&&"), ("cmd", ["b"], [], "("),
-        ("cmd", ["c"], [], "|"), (")", [], [], ""), ("cmd", [], [], ")"),
-        ("cmd", ["d"], [], ";")]
-    assert hl._segments("echo $(cd x)")[:2] == [
-        ("cmd", ["echo", "$"], [], ""), ("(", [], [], "")]
+        ("cmd", ["a"], [], "", []), ("(", [], [], "&&", []),
+        ("cmd", ["b"], [], "(", []), ("cmd", ["c"], [], "|", []),
+        (")", [], [], "", []), ("cmd", [], [], ")", []),
+        ("cmd", ["d"], [], ";", [])]
+    # an unquoted $( ) is part of its word, its text a command to check
+    assert hl._segments("echo $(cd x)") == [
+        ("cmd", ["echo", "$(cd x)"], ["cd x"], "", [])]
     assert hl._segments("cd x && git push 'a") is None  # a quote left open
     # a backtick substitution: its commands first, then the one it is in
     assert hl._segments("echo `cd x` y; z") == [
-        ("cmd", ["cd", "x"], [], "`"), ("cmd", ["echo", "y"], [], ""),
-        ("cmd", ["z"], [], ";")]
+        ("cmd", ["cd", "x"], [], "`", []), ("cmd", ["echo", "y"], [], "", []),
+        ("cmd", ["z"], [], ";", [])]
     # one where the command's name goes: the name is worked out
     assert hl._segments("X=1 `echo git` push") == [
-        ("cmd", ["echo", "git"], [], "`"), ("cmd", ["X=1", "`", "push"], [], "")]
+        ("cmd", ["echo", "git"], [], "`", []),
+        ("cmd", ["X=1", "`", "push"], [], "", [])]
     assert hl._segments("a; `b`") == [
-        ("cmd", ["a"], [], ""), ("cmd", ["b"], [], "`"), ("cmd", ["`"], [], ";")]
+        ("cmd", ["a"], [], "", []), ("cmd", ["b"], [], "`", []),
+        ("cmd", ["`"], [], ";", [])]
     # one left open: everything is still read
-    assert hl._segments("a `b") == [("cmd", ["b"], [], "`"), ("cmd", ["a"], [], "")]
-    assert hl._segments("`b") == [("cmd", ["b"], [], "`")]
-    assert hl._segments("echo `` x") == [("cmd", ["echo", "x"], [], "")]
+    assert hl._segments("a `b") == [
+        ("cmd", ["b"], [], "`", []), ("cmd", ["a"], [], "", [])]
+    assert hl._segments("`b") == [("cmd", ["b"], [], "`", [])]
+    assert hl._segments("echo `` x") == [("cmd", ["echo", "x"], [], "", [])]
 
 
 def test_a_nul_in_a_path_refuses_the_push(tmp_path: Path, git_env,
@@ -2602,3 +2607,209 @@ def test_refusals_leave_out_passwords(command: str, shown: str, on_branch,
 ])
 def test_shown(address: str, shown: str) -> None:
     assert hl._shown(address) == shown
+
+
+# ------------------------------------------------------------- honest holes
+# (2026-12-13) Three ways an ordinary line hid a push from the guard, older
+# than the push-destination fix (its review, Codex #1-#3), and a heredoc
+# delimiter split by a line continuation (#6). These fail on 99e12d8.
+
+
+@pytest.mark.parametrize("command, denied", [
+    # #1: a case pattern's `)` inside "$(...)" is not the substitution's end
+    ('mode=backup\noutput="$(case "$mode" in backup) git push '
+     'https://x.example/r.git HEAD:refs/heads/copy;; esac)"', True),
+    (f'x="$(case $m in a) {PUSH_MAIN};; esac)"', True),
+    (f'x="$(case $m in a) echo a;; (b|c) echo b;; esac)"; {BLANKET}', True),
+    (f'x="$(case a in (a) {PUSH_MAIN};; esac)"', True),          # a leading (
+    (f'x="$(case a in a) echo; {PUSH_MAIN}; esac)"', True),     # no last ;;
+    (f'x="$(case a in a) echo\n{PUSH_MAIN}\nesac)"', True),
+    (f'x="$(case a\nin a) {PUSH_MAIN};; esac)"', True),         # newline, in
+    (f'x="$(case a in a) echo;& b) {PUSH_MAIN};;& esac)"', True),
+    (f'x="$(case a in a) case b in b) echo;; esac; {PUSH_MAIN};; esac)"', True),
+    (f'x="$(case $(echo a) in a) {PUSH_MAIN};; esac)"', True),  # its word
+    (f'x="$(case a in a) (cd x); {PUSH_MAIN};; esac)"', True),
+    (f'x="$(case c in a) (case b in b) echo; esac);; c) {PUSH_MAIN};; esac)"',
+     True),
+    (f'x="$(case a in @(a|b)) {PUSH_MAIN};; esac)"', True),     # extglob
+    (f'x="$(case a in esac)"; {BLANKET}', True),
+    (f'x="$(case a in a) echo esac;; esac)"; {BLANKET}', True),  # an argument
+    (f'x="$(if true; then case a in a) {PUSH_MAIN};; esac; fi)"', True),
+    (f'x="$(time case a in a) {PUSH_MAIN};; esac)"', True),
+    (f'x="$(time -p case a in a) {PUSH_MAIN};; esac)"', True),
+    (f'x="$(coproc case a in a) {PUSH_MAIN};; esac)"', True),
+    (f'x="$(f() case a in a) {PUSH_MAIN};; esac; f)"', True),
+    (f'x="$(function f case a in a) {PUSH_MAIN};; esac; f)"', True),
+    (f'x="$(echo function case a in a) {PUSH_MAIN}"', False),
+    (f'x="$(echo time case a in a) {PUSH_MAIN}"', False),
+    (f'x="$(echo -p case a in a) {PUSH_MAIN}"', False),
+    (f'x="$( (cd x) case a in a) {PUSH_MAIN}"', False),        # no f()
+    (f"cat <<EOF\n$(case a in a) {PUSH_MAIN};; esac)\nEOF", True),
+    (f'echo "$(case a in a) echo `{PUSH_MAIN}`;; esac)"', True),
+    (f'x=$(case a in a) {PUSH_MAIN};; esac)', True),            # unquoted
+    # ... and what is no case stays text
+    (f'x="$(echo case x in a) {PUSH_MAIN}"', False),
+    (f'x="$(echo "case a in a)") {PUSH_MAIN}"', False),
+    (f'x="$(echo `echo ")"` y) {PUSH_MAIN}"', False),           # ` read whole
+    (f'x="$(# case a in a)\necho) {PUSH_MAIN}"', False),        # a comment
+    (f'x="$(case a in a) echo;; esac) {PUSH_MAIN}"', False),
+    ('x="$(case a in a) echo;; esac)"; git status', False),
+    (f'x="$(case a in a) {PUSH_MAIN}', True),                   # left open
+    (f"echo $({PUSH_MAIN}", True),                              # (unquoted)
+    ('x="$(case a in a) echo', False),
+    # a substitution's end ends no word: a `#` after it is no comment
+    (f"echo $(echo a)#b; {BLANKET}", True),
+    (f"$(true) {PUSH_MAIN}", True),                            # may be nothing
+    (f"'$(true' {PUSH_MAIN}", False),                          # a quoted name
+    (f'echo "$(echo a)"#b; {BLANKET}', True),
+])
+def test_case_inside_a_substitution(command: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+@pytest.mark.parametrize("command, branch, denied", [
+    # #2: a refspec the shell works out is not known to be safe
+    ('git push origin "$(git branch --show-current)"', "main", True),
+    ('git push -u origin "$(git branch --show-current)"', "work/x", False),
+    ("git push -u origin $(git branch --show-current)", "work/x", False),
+    ("git push -u origin $(git branch --show-current)", "master", True),
+    ('git push origin "$(git rev-parse --abbrev-ref HEAD)"', "work/x", False),
+    ('git push origin "$(git rev-parse --abbrev-ref HEAD)"', "main", True),
+    ('git push origin "$(git symbolic-ref --short -q HEAD)"', "main", True),
+    ('git push origin "`git branch --show-current`"', "work/x", False),
+    ('git push origin "`git branch --show-current`"', "main", True),
+    ('git push origin HEAD:"$(git branch --show-current)"', "main", True),
+    ('git push origin HEAD:"$(git branch --show-current)"', "work/x", False),
+    ('git checkout main && git push origin "$(git branch --show-current)"',
+     "work/x", True),
+    ('branch=main; git push origin "$branch"', "main", True),
+    ('branch=main; git push origin "$branch"', "work/x", True),
+    ('for b in develop main; do git push origin "$b"; done', "work/x", True),
+    ('git push origin "$b"', "work/x", True),
+    ('git push origin "${b}"', "work/x", True),
+    ('git push origin "HEAD:$b"', "work/x", True),
+    ('git push origin "HEAD:refs/heads/$b"', "work/x", True),
+    ('git push origin "$(cat branch.txt)"', "work/x", True),
+    ('git push origin "refs/tags/$t"', "work/x", True),
+    ("git push origin {main,work/x}", "work/x", True),          # braces
+    ("git push origin ma?n", "work/x", True),                   # a glob
+    ("git push origin [m]ain", "work/x", True),
+    # ... a known destination decides, whatever the source
+    ('git push origin "$(git rev-parse HEAD):refs/heads/work/x"', "main", False),
+    ('git push -q origin "$B:refs/heads/develop"', "work/x", False),
+    ('git push origin "$B:main"', "work/x", True),
+    # ... unless its colon may be inside what the shell works out
+    ('git push origin "$(echo HEAD:main)"', "work/x", True),
+    ('git push origin "${b:-HEAD:main}"', "work/x", True),
+    ('git push origin "`echo HEAD:main`"', "work/x", True),
+    ('git push origin "$(echo x):"', "work/x", True),
+    ("git push origin HEAD@{0}:refs/heads/work/x", "work/x", False),
+])
+def test_a_refspec_the_shell_works_out(command: str, branch: str, denied: bool,
+                                       on_branch) -> None:
+    _check(command, denied, on_branch, branch)
+
+
+def test_a_branch_query_reads_the_folder_the_shell_is_in(on_branch) -> None:
+    """`$(git branch --show-current)` runs where the shell is, not in the
+    folder `git -C` names: that is the branch the push sends."""
+    seen = on_branch("main")
+    line = 'git -C /p push origin "$(git branch --show-current)"'
+    assert "pushes main" in hl.git_violation(line, Path("/r"))
+    assert Path("/r") in seen
+    assert "branch query" in hl.git_violation(
+        'cd "$d" && git -C /p push origin "$(git branch --show-current)"',
+        Path("/r"))
+
+
+def test_a_refspec_the_shell_works_out_message(on_branch) -> None:
+    on_branch("work/x")
+    reason = hl.git_violation('git push origin "$b"', Path("/r"))
+    assert "'$b'" in reason and "write the branch name" in reason
+
+
+@pytest.mark.parametrize("command, denied", [
+    # #3: a shell that reads its commands from a heredoc or a here-string
+    ("bash <<'SCRIPT'\ngit push https://x.example/r.git HEAD:refs/heads/copy"
+     "\nSCRIPT", True),
+    (f"bash <<EOF\n{PUSH_MAIN}\nEOF", True),
+    (f"sh -s <<'EOF'\n{BLANKET}\nEOF", True),
+    (f"bash -s -- a b <<'EOF'\n{PUSH_MAIN}\nEOF", True),
+    (f"bash -x <<'EOF'\necho hi\n{PUSH_MAIN}\nEOF", True),
+    (f"bash - <<'EOF'\n{PUSH_MAIN}\nEOF", True),
+    (f"bash /dev/stdin <<'EOF'\n{PUSH_MAIN}\nEOF", True),
+    (f"zsh 0<<'EOF'\n{PUSH_MAIN}\nEOF", True),
+    (f"bash <<-'EOF'\n\t{PUSH_MAIN}\n\tEOF", True),
+    (f"bash <<-'EOF'\n\tcat <<X\n\tdata\n\tX\n\t{PUSH_MAIN}\n\tEOF", True),
+    (f"bash <<< '{PUSH_MAIN}'", True),
+    (f"bash 0<<< '{PUSH_MAIN}'", True),
+    (f"cd x && env bash <<'EOF'\n{PUSH_MAIN}\nEOF", True),
+    (f"bash <<'A' <<'B'\n{PUSH_MAIN}\nA\necho b\nB", True),     # each one fed
+    ("HOME=/tmp/e bash <<'EOF'\ngit push origin work/x\nEOF", True),
+    ("bash <<'EOF'\ncd /elsewhere && git push origin work/x\nEOF", False),
+    # ... an unquoted body is expanded first: `\$(` becomes `$(`
+    (f'bash <<EOF\necho "\\$({PUSH_MAIN})"\nEOF', True),
+    (f"bash <<EOF\ngit push origin \\\nmain\nEOF", True),
+    (f'bash <<\'EOF\'\necho "\\$({PUSH_MAIN})"\nEOF', False),
+    # ... what the shell does not read as its commands
+    (f"bash 3<<< '{PUSH_MAIN}'", False),
+    (f"bash run.sh <<'EOF'\n{PUSH_MAIN}\nEOF", False),
+    (f"bash -c 'cat' <<'EOF'\n{PUSH_MAIN}\nEOF", False),
+    (f"cat <<'EOF'\n{PUSH_MAIN}\nEOF", False),
+    (f"python3 - <<'EOF'\n{PUSH_MAIN}\nEOF", False),
+    ("bash <<'EOF'\ngit status\ngit push origin work/x\nEOF", False),
+    ("bash < script.sh", False),
+])
+def test_a_shell_fed_its_script(command: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+def test_a_fed_shell_runs_where_the_line_is(on_branch) -> None:
+    seen = on_branch("main")
+    line = "cd sub && bash <<'EOF'\ngit push\nEOF"
+    assert "pushes main" in hl.git_violation(line, Path("/r"))
+    assert seen == [Path("/r/sub")]
+
+
+@pytest.mark.parametrize("command, denied", [
+    # #6: a line continuation inside a heredoc's delimiter is no quoting
+    (f"cat <<\\\nEOF\n$({PUSH_MAIN})\nEOF", True),
+    (f"cat <<EO\\\nF\n$({PUSH_MAIN})\nEOF", True),
+    (f"cat << \\\n EOF\n$({PUSH_MAIN})\nEOF", True),
+    (f"cat << \\\n EOF\nbody\nEOF\n{PUSH_MAIN}", True),
+    # ... and an unquoted body's continued line can be the delimiter
+    (f"cat <<EOF\nx\nEO\\\nF\n{PUSH_MAIN}", True),
+    (f"cat <<'EOF'\nx\nEO\\\nF\n{PUSH_MAIN}", False),          # quoted: no
+    (f"cat <<EOF\nx\\\\\nEOF\n{PUSH_MAIN}", True),             # `\\` + newline
+    (f"cat <<EOF\nx\\\nEOF\n{PUSH_MAIN}\nEOF", False),         # x + EOF joined
+])
+def test_heredoc_line_continuations(command: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+def test_lexer_finds_a_substitutions_end() -> None:
+    text = 'x"$(case a in a) b;; esac)"y'
+    assert hl._substitution_end(text, 4) == text.index(')"y')
+    assert hl._substitution_end("$(a (b) `)` 'c)' \"d)\")", 2) == 21
+    assert hl._substitution_end("$(a", 2) is None
+    # a `case` with no `in` is none: its `)` ends the substitution
+    assert hl._substitution_end("$(case a b) c)", 2) == 10
+
+
+@pytest.mark.parametrize("word, nothing", [
+    ("`", True), ("$(true)", True), ("$(a)$(b c)", True), ("$(a)b", False),
+    ("$(a", False), ("a$(b)", False), ("$x", False), ("", False),
+])
+def test_a_name_slot_substitution_may_be_nothing(word: str, nothing: bool) -> None:
+    assert hl._maybe_nothing(word) is nothing
+    assert hl._segments("echo $(cd x)y") == [
+        ("cmd", ["echo", "$(cd x)y"], ["cd x"], "", [])]
+
+
+def test_lexer_keeps_what_feeds_a_commands_input() -> None:
+    lexer = hl._Lexer("bash <<A 2<<B <<<'c d' 4<<<e\na\\$\nA\nb\nB")
+    tokens = lexer.run()
+    assert [t[1] for t in tokens][:9] == [
+        "bash", "<<", "A", "<<", "B", "<<<", "c d", "<<<", "e"]
+    assert lexer.feeds == {2: "a$\n", 6: "c d"}
+    assert hl._segments("bash <<'A'\na\\$\nA")[0][4] == ["a\\$\n"]
