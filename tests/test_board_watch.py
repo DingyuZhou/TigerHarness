@@ -301,6 +301,167 @@ def test_a_state_folder_that_is_a_link_is_refused(
         bw.STAGED_PREFIX + "keep", bw.LEDGER]
 
 
+def test_a_journal_that_is_a_link_gets_no_record(team: Path, tmp_path: Path) -> None:
+    """Sakuragi, attack 2, L2: with journal/ linked to another board, the
+    watch keeps no record there (it would read that board and tell this
+    session of its finishes, never that board's own)."""
+    other = tmp_path / "other-team" / "journal"
+    for tray in bw.TRAYS:
+        (other / tray).mkdir(parents=True)
+        (team / "journal" / tray).rmdir()
+    (team / "journal").rmdir()
+    (team / "journal").symlink_to(other)
+    with pytest.raises(OSError) as refused:
+        bw.claim_new(team / "journal", 0.0)
+    assert refused.value.errno == errno.ENOTDIR
+    assert not (other / bw.STATE_DIR).exists()
+
+
+def test_a_state_folder_swapped_mid_claim_gets_no_write(
+    team: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sakuragi, attack 2, L2: the folder is checked again right before
+    each write; a drive swaps it for a link while the watch reads."""
+    journal = team / "journal"
+    assert bw.claim_new(journal, 0.0) == []
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    real_scan = bw.scan
+
+    def scan(*args: object, **kw: object):
+        (journal / bw.STATE_DIR).rename(journal / "moved-away")
+        (journal / bw.STATE_DIR).symlink_to(elsewhere)
+        return real_scan(*args, **kw)
+    monkeypatch.setattr(bw, "scan", scan)
+    made_in: list[str] = []
+    real_mkstemp = bw.tempfile.mkstemp
+
+    def mkstemp(*args: object, **kw: object):
+        made_in.append(os.path.realpath(str(kw["dir"])))
+        return real_mkstemp(*args, **kw)  # type: ignore[arg-type]
+    monkeypatch.setattr(bw.tempfile, "mkstemp", mkstemp)
+    task(team, "done", "t-1", "done")
+    with pytest.raises(OSError):
+        bw.claim_new(journal, 1.0)
+    assert sorted(p.name for p in elsewhere.iterdir()) == []
+    assert str(elsewhere) not in made_in  # not even for a moment
+
+
+def test_a_journal_swapped_mid_claim_gets_no_write(
+    team: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The journal itself swapped for a link to a board whose state
+    folder is a real folder: only the real path tells."""
+    journal = team / "journal"
+    assert bw.claim_new(journal, 0.0) == []
+    other = tmp_path / "other" / "journal"
+    (other / bw.STATE_DIR).mkdir(parents=True)
+    real_scan = bw.scan
+
+    def scan(*args: object, **kw: object):
+        journal.rename(team / "journal-away")
+        journal.symlink_to(other)
+        return real_scan(team / "journal-away", *args[1:], **kw)
+    monkeypatch.setattr(bw, "scan", scan)
+    task(team, "done", "t-1", "done")
+    with pytest.raises(OSError):
+        bw.claim_new(journal, 1.0)
+    assert list((other / bw.STATE_DIR).iterdir()) == []
+
+
+def test_a_folder_swapped_while_the_lock_waits_loses_nothing(
+    team: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The lock can wait long (another watch holds it): the sweep of
+    leftovers checks the folder again."""
+    journal = team / "journal"
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    keep = elsewhere / (bw.STAGED_PREFIX + "keep")
+    keep.write_text("x")
+    real_flock = bw.fcntl.flock
+
+    def flock(fh: object, how: int) -> None:
+        (journal / bw.STATE_DIR).rename(journal / "moved-away")
+        (journal / bw.STATE_DIR).symlink_to(elsewhere)
+        real_flock(fh, how)
+    monkeypatch.setattr(bw.fcntl, "flock", flock)
+    for call in (lambda: bw.claim_new(journal, 0.0),
+                 lambda: bw.claim_notify(journal, 0.0)):
+        with pytest.raises(OSError):
+            call()
+        assert keep.exists()
+        (journal / bw.STATE_DIR).unlink()
+        (journal / "moved-away").rename(journal / bw.STATE_DIR)
+
+
+def test_a_folder_swapped_after_staging_gets_no_record(
+    team: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The last check sits right before the record is put in place: a
+    swap after it was written aside, with a file under the staged name
+    planted in the other folder, puts no record there."""
+    journal = team / "journal"
+    assert bw.claim_new(journal, 0.0) == []
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    real_stage = bw._stage
+
+    def stage(*args: object, **kw: object) -> Path:
+        staged = real_stage(*args, **kw)  # type: ignore[arg-type]
+        (journal / bw.STATE_DIR).rename(journal / "moved-away")
+        (journal / bw.STATE_DIR).symlink_to(elsewhere)
+        (elsewhere / staged.name).write_text("planted")
+        return staged
+    monkeypatch.setattr(bw, "_stage", stage)
+    task(team, "done", "t-1", "done")
+    # Reported all the same (claim_new's docstring), but not recorded.
+    assert [f.task_id for f in bw.claim_new(journal, 1.0)] == ["t-1"]
+    assert not (elsewhere / bw.LEDGER).exists()
+    assert (journal / "moved-away" / bw.LEDGER).is_file()  # the old one
+
+
+def test_the_watch_never_prunes_or_locks_in_a_linked_state_folder(
+    team: Path, tmp_path: Path,
+) -> None:
+    """Sakuragi, attack 2, N1 (X1): the watch loop's own check, before its
+    session lock and the pruning of old ones."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    old = elsewhere / "session-old.lock"
+    old.write_text("")
+    os.utime(old, (0, 0))
+    (team / "journal" / bw.STATE_DIR).symlink_to(elsewhere)
+    ticks = iter(range(100_000))
+    bw.watch(team, session="s1", out=io.StringIO(), sleep=lambda s: None,
+             clock=lambda: 2_000_000_000.0, ticks=lambda: float(next(ticks)),
+             script=Path("/x/board-watch.py"))
+    assert sorted(p.name for p in elsewhere.iterdir()) == ["session-old.lock"]
+
+
+def test_a_prune_stops_when_the_folder_is_swapped(
+    team: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state = team / "journal" / bw.STATE_DIR
+    state.mkdir()
+    old = state / "session-old.lock"
+    old.write_text("")
+    os.utime(old, (0, 0))
+    monkeypatch.setattr(bw, "_check_state", lambda state: (_ for _ in ()).throw(
+        OSError(errno.ENOTDIR, "swapped")))
+    bw._prune_session_locks(state, 2_000_000_000.0)
+    assert old.exists()
+
+
+def test_a_claim_count_no_task_reaches_is_capped(team: Path) -> None:
+    """Sakuragi, attack 2, L3: ``int()`` takes 4,300 digits; a key stays
+    short, so the record's bound can stay small."""
+    task(team, "done", "t-huge", "done", sessions="9" * 4300)
+    task(team, "done", "t-neg", "done", sessions="-" + "9" * 4300)
+    found = {f.task_id: f.sessions for f in bw.scan(team / "journal")[0]}
+    assert found == {"t-huge": bw.SESSIONS_MAX, "t-neg": 0}
+
+
 def test_a_lock_that_is_a_link_is_refused(team: Path, tmp_path: Path) -> None:
     state = team / "journal" / bw.STATE_DIR
     state.mkdir()

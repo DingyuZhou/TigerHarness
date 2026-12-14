@@ -311,6 +311,50 @@ def test_a_probe_that_ignores_sigterm_is_killed_after_the_grace(
     assert _gone(_runs(log)[0]["pid"]) and _gone(int(kid.read_text()))
 
 
+def test_the_gentle_stop_ends_when_claude_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sakuragi, attack 2, N1 (X8): the look does not sit out the whole
+    grace once claude has ended."""
+    monkeypatch.setattr(tc, "STOP_GRACE_S", 5.0)
+    term = tmp_path / "term"
+    started = time.monotonic()
+    assert tc.check(_argv(_fake(tmp_path)), _env(init=INIT, term=str(term))) == []
+    assert term.read_text() == "TERM"
+    assert time.monotonic() - started < 2.5
+
+
+def test_ended_leaves_the_child_to_be_reaped() -> None:
+    """Sakuragi, attack 2, N1 (X6): the probe is never reaped before the
+    last signal (WNOWAIT), so its id still names its group."""
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    end = time.monotonic() + 10
+    while not tc._ended(proc.pid):
+        assert time.monotonic() < end
+        time.sleep(0.01)
+    state = Path(f"/proc/{proc.pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+    assert state == "Z"
+    proc.wait()
+
+
+def test_a_wait_cut_short_still_kills(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Attack 2, N2: whatever ends the grace early, SIGKILL follows."""
+    log, kid = tmp_path / "runs", tmp_path / "kid"
+
+    class Cut(BaseException):  # as KeyboardInterrupt is: no Exception
+        pass
+
+    def interrupted(pid: int) -> bool:
+        raise Cut
+    monkeypatch.setattr(tc, "_ended", interrupted)
+    with pytest.raises(Cut):
+        tc.check(_argv(_fake(tmp_path)),
+                 _env(init=INIT, ignore_term=True, log=str(log), child=str(kid)))
+    assert _gone(_runs(log)[0]["pid"]) and _gone(int(kid.read_text()))
+
+
 _DRIVER = r"""
 import os, signal, sys
 from tigerharness import drive_timer as dt, guard_check as gc, tool_check as tc

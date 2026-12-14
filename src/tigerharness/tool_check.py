@@ -60,6 +60,11 @@ How the probe differs from the drive, and why each is safe:
   Code started are in groups of their own: a ``SIGTERM`` ends them, and a
   team's ``SessionStart`` hook outlives a ``SIGKILL``, as it outlives a
   drive that crashed. The board watch exits at once in a drive.
+- The ``SessionStart`` hooks of the team's, the user's and the drive's
+  settings run in each look, and with ``SIGTERM`` the ``SessionEnd``
+  ones too, as in a drive: a look runs before every drive, and the report
+  looks again after each refused one, so a hook that says something
+  (a "session ended" note) says it that much more often.
 
 A command whose program is named ``true`` and that has no other word is
 not looked at: it offers no tools, and the team's health check runs
@@ -107,8 +112,10 @@ DEADLINE_S = 90.0
 #: The most output read before the start line (the line lists every
 #: skill, agent and command, ~20 KiB on this team).
 READ_MAX = 8 * 1024 * 1024
-#: How long claude is given to end after ``SIGTERM`` (it took ~0.5 s).
-STOP_GRACE_S = 2.0
+#: How long claude is given to end after ``SIGTERM``: ~0.5 s, and ~2 s
+#: with a ``SessionEnd`` hook slower than the ~1.5 s Claude Code gives its
+#: hooks (attack 2, L1).
+STOP_GRACE_S = 4.0
 #: How long a killed probe is waited for.
 STOP_WAIT_S = 5.0
 #: The program of the health check's command (module docstring).
@@ -294,12 +301,14 @@ def _stop(proc: "subprocess.Popen[bytes]", *, gently: bool) -> None:
     ``SIGKILL`` at once (module docstring). *proc* is never reaped before
     the last signal, so its id still names its group, not somebody
     else's."""
-    if gently:
-        _signal_group(proc.pid, signal.SIGTERM)
-        end = time.monotonic() + STOP_GRACE_S
-        while not _ended(proc.pid) and time.monotonic() < end:
-            time.sleep(0.02)
-    _signal_group(proc.pid, signal.SIGKILL)
+    try:
+        if gently:
+            _signal_group(proc.pid, signal.SIGTERM)
+            end = time.monotonic() + STOP_GRACE_S
+            while not _ended(proc.pid) and time.monotonic() < end:
+                time.sleep(0.02)
+    finally:  # whatever cut the wait short
+        _signal_group(proc.pid, signal.SIGKILL)
     try:
         proc.wait(timeout=STOP_WAIT_S)
     except subprocess.TimeoutExpired:

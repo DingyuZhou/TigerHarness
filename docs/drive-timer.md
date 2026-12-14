@@ -919,14 +919,16 @@ writes a marker file, which proves the settings took effect, and a
 no model call: measured on 2.1.346 with a local listener as the API
 address, the request comes about 0.1 s after the start line, and none
 came with the hook, 3 s later or after a `SIGTERM` at that line. So the
-look ends claude with `SIGTERM` (then `SIGKILL` after 2 s) only when the
+look ends claude with `SIGTERM` (then `SIGKILL` after 4 s) only when the
 marker shows the hook is in place, and with `SIGTERM` Claude Code removes
 its session record; otherwise it kills it at once (without the hook, one
 `SIGTERM` in three let a request out). It takes about 0.6 s, most of it
 claude ending, and leaves no transcript. It runs in the drive's folder
 with the drive's environment, in a process group of its own; the kernel
-kills it if `run` dies first. The team's own `SessionStart` hooks run in
-it, as in the drive.
+kills it if `run` dies first. The `SessionStart` hooks of your team's
+and your user settings run in it, as in the drive, and with `SIGTERM` the
+`SessionEnd` ones too: a hook that posts something posts it once more per
+drive, and once more for each refused one.
 
 `run` starts no drive, exit 77, when:
 

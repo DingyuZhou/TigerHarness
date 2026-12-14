@@ -58,8 +58,9 @@ Drives can write every file it reads in the journal, so each is opened
 without following a link or waiting on a FIFO, only if it is a regular
 file, and at most :data:`READ_MAX` bytes of it are read (1 MiB, as
 ``journal final-check`` reads; its own record, :data:`RECORD_MAX`):
-anything else counts as unreadable. Its own folder must be a folder, not
-a link to one.
+anything else counts as unreadable. Its own folder, and the journal it
+sits in, must be folders of their own, not links, checked again before
+each write.
 
 ``tigerharness init`` copies this file into
 ``<team>/.claude/hooks/board-watch.py`` and registers the hook in
@@ -194,8 +195,13 @@ READ_MAX = 1024 * 1024
 #: it could not be read back, and a record that cannot be read counts as
 #: none, so the watch would report nothing, for good and without a word (a
 #: drive can plant finished tasks with long keys: Sakuragi, attack 1 on
-#: drive-box A1's tool check, M1).
-RECORD_MAX = 16 * 1024 * 1024
+#: drive-box A1's tool check, M1). A key is a folder name (at most 255
+#: bytes) and two short words; a real one is ~70 bytes, so this holds
+#: some 60,000 tasks.
+RECORD_MAX = 4 * 1024 * 1024
+#: The largest claim count a key holds: ``int()`` takes 4,300 digits, and
+#: a drive can write any (attack 2, L3). No task is claimed that often.
+SESSIONS_MAX = 999_999
 
 
 def _open_journal_file(path: Path, flags: int) -> int:
@@ -226,17 +232,39 @@ def _read_text(path: Path, limit: int = READ_MAX) -> str:
 
 
 def _state(journal: Path, *, make: bool = True) -> Path:
-    """The watch's own folder in *journal*, made if missing (*make*).
-    ``O_NOFOLLOW`` guards only the last name of a path: were the folder a
-    symlink, the watch would write its records, and delete its leftovers,
-    wherever a drive pointed it. So it raises OSError unless it is a
-    folder itself."""
+    """The watch's own folder in *journal*, made if missing (*make*), as
+    :func:`_check_state` finds it."""
     state = journal / STATE_DIR
     if make:
+        if os.path.realpath(journal) != os.path.join(
+                os.path.realpath(journal.parent), journal.name):
+            raise OSError(errno.ENOTDIR, "not a folder of its own", str(journal))
         state.mkdir(exist_ok=True)
-    if not stat.S_ISDIR(os.lstat(state).st_mode):
-        raise OSError(errno.ENOTDIR, "not a folder of its own", str(state))
+    _check_state(state)
     return state
+
+
+def _check_state(state: Path) -> None:
+    """Raise OSError unless *state*, the watch's folder, is a folder of
+    its own in a journal folder of its own. ``O_NOFOLLOW`` guards only the
+    last name of a path: were either a symlink, the watch would write its
+    records, and delete its leftovers, wherever a drive pointed it, and
+    keep its record of another board there (attack 2, L2). It is checked
+    again right before each write, since a drive can swap the folder while
+    the watch reads the board; what is left is the moment between that
+    check and the write."""
+    expected = os.path.join(os.path.realpath(state.parent.parent),
+                            state.parent.name, state.name)
+    if (not stat.S_ISDIR(os.lstat(state).st_mode)
+            or os.path.realpath(state) != expected):
+        raise OSError(errno.ENOTDIR, "not a folder of its own", str(state))
+
+
+def _put(staged: Path, path: Path) -> None:
+    """Put the record *staged* in place as *path*, its folder checked
+    first (:func:`_check_state`)."""
+    _check_state(path.parent)
+    os.replace(staged, path)
 
 
 def _open_lock(path: Path) -> TextIO:
@@ -286,7 +314,7 @@ def _read_finished(task_dir: Path, tray: str) -> Finished | None:
     if not isinstance(data, dict) or data.get("state") not in FINISHED:
         return None
     try:
-        sessions = int(data.get("sessions") or 0)
+        sessions = min(max(int(data.get("sessions") or 0), 0), SESSIONS_MAX)
     except (TypeError, ValueError, OverflowError):
         sessions = 0
     return Finished(
@@ -396,6 +424,7 @@ def _stage(path: Path, record: dict, limit: int = READ_MAX) -> Path:
     if len(body) > limit:  # ASCII: json.dumps escapes the rest
         raise OSError(errno.EFBIG, f"the record would be over {limit} bytes",
                       str(path))
+    _check_state(path.parent)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=STAGED_PREFIX)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -411,6 +440,7 @@ def _sweep_staged(state: Path) -> None:
     the ledger lock, which every writer holds while it stages: any such
     file then is left over from a watch that was stopped (a SIGKILL, or a
     SIGTERM between two steps)."""
+    _check_state(state)
     for left in state.glob(STAGED_PREFIX + "*"):
         with contextlib.suppress(OSError):
             left.unlink()
@@ -449,7 +479,7 @@ def claim_new(journal: Path, now: float,
         if known is None:
             staged = _stage_ledger(path, (f.key for f in found), now)
             try:
-                os.replace(staged, path)
+                _put(staged, path)
             except BaseException:
                 staged.unlink(missing_ok=True)
                 raise
@@ -468,7 +498,7 @@ def claim_new(journal: Path, now: float,
             if report and deliver is not None:
                 deliver(report)
             try:
-                os.replace(staged, path)
+                _put(staged, path)
             except OSError as exc:
                 if not report:
                     raise
@@ -516,7 +546,7 @@ def record_own(journal: Path, now: float, session: str) -> list[Finished]:
             return []
         staged = _stage_ledger(path, known + [f.key for f in mine], now)
         try:
-            os.replace(staged, path)
+            _put(staged, path)
         finally:
             staged.unlink(missing_ok=True)
         return mine
@@ -638,7 +668,7 @@ def claim_notify(journal: Path, now: float,
             if deliver is not None:
                 deliver(news)
             try:
-                os.replace(staged, path)
+                _put(staged, path)
             except OSError as exc:
                 log.info("board watch: the Slack alert was given, but the "
                          "record of %s could not be written: %s", journal, exc)
@@ -1065,6 +1095,7 @@ def _prune_session_locks(state: Path, now: float) -> None:
                     fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except OSError:
                     continue  # a running watch holds it
+                _check_state(state)
                 path.unlink()
         except OSError:
             continue
