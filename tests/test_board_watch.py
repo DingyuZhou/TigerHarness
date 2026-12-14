@@ -224,19 +224,81 @@ def test_a_fifo_in_the_journal_never_holds_the_watch(team: Path) -> None:
     assert _no_hang(journal, "claim") == f"refused {errno.ENXIO}"
 
 
-@pytest.mark.parametrize("name", [bw.LEDGER, bw.NOTIFY_RECORD])
-def test_records_too_big_are_unreadable(team: Path, name: str) -> None:
+def test_records_too_big_are_unreadable(
+    team: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     state = team / "journal" / bw.STATE_DIR
     state.mkdir()
-    (state / name).write_text('{"reported": [], "alerted": 3}'
-                              + " " * bw.READ_MAX)
-    assert bw._load_ledger(state / name) is None
-    assert bw._load_alerted(state / name) == 0
+    (state / bw.NOTIFY_RECORD).write_text('{"alerted": 3}' + " " * bw.READ_MAX)
+    assert bw._load_alerted(state / bw.NOTIFY_RECORD) == 0
+    (state / bw.LEDGER).write_text('{"reported": ["a:done:1"]}' + " " * bw.READ_MAX)
+    assert bw._load_ledger(state / bw.LEDGER) == ["a:done:1"]  # its own bound
+    monkeypatch.setattr(bw, "RECORD_MAX", bw.READ_MAX)
+    assert bw._load_ledger(state / bw.LEDGER) is None
     (team / "journal" / bw.NOTIFY_HEALTH).write_text(
         '{"consecutive_failures": 9}' + " " * bw.READ_MAX)
     assert bw.read_notify_health(team / "journal") is None
     (team / "journal" / bw.NOTIFY_HEALTH).write_bytes(b"\xff")
     assert bw.read_notify_health(team / "journal") is None
+
+
+def test_a_ledger_the_watch_wrote_is_one_it_can_read(tmp_path: Path) -> None:
+    """Sakuragi, attack 1 on the tool check, M1: a drive plants aborted
+    done tasks with long keys (recorded, never reported); a later finish
+    must still be reported."""
+    journal = tmp_path / "journal"
+    for tray in bw.TRAYS:
+        (journal / tray).mkdir(parents=True)
+
+    def task(tray: str, tid: str, **status: object) -> None:
+        (journal / tray / tid).mkdir()
+        (journal / tray / tid / "status.json").write_text(json.dumps(status))
+    assert bw.claim_new(journal, 1000.0) == []
+    for i in range(260):
+        task("done", f"20261213-000000-planted-{i:04d}-aaaaaaaa", state="done",
+             sessions="9" * 4300, next_action=bw.ABORT_MARK + " (planted)")
+    assert bw.claim_new(journal, 1001.0) == []
+    task("done", "20261213-000001-real-finish-bbbbbbbb", state="done", sessions=1)
+    assert [f.task_id for f in bw.claim_new(journal, 1002.0)] == [
+        "20261213-000001-real-finish-bbbbbbbb"]
+
+
+def test_a_record_too_big_to_read_back_is_never_written(
+    team: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The watch fails, which it says after a few tries, rather than write
+    a record it would take for none and so report nothing for good."""
+    baseline(team)
+    before = (team / "journal" / bw.STATE_DIR / bw.LEDGER).read_bytes()
+    monkeypatch.setattr(bw, "RECORD_MAX", len(before) + 50)
+    for i in range(5):
+        task(team, "done", f"t-{i}", "done", title="x")
+    with pytest.raises(OSError) as refused:
+        bw.claim_new(team / "journal", 1.0)
+    assert refused.value.errno == errno.EFBIG
+    assert (team / "journal" / bw.STATE_DIR / bw.LEDGER).read_bytes() == before
+    assert not list((team / "journal" / bw.STATE_DIR).glob(bw.STAGED_PREFIX + "*"))
+
+
+def test_a_state_folder_that_is_a_link_is_refused(
+    team: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``O_NOFOLLOW`` guards only a path's last name: the watch would
+    write, and delete, in the folder a drive pointed it at."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / (bw.STAGED_PREFIX + "keep")).write_text("x")
+    (team / "journal" / bw.STATE_DIR).symlink_to(elsewhere)
+    for call in (lambda: bw.claim_new(team / "journal", 0.0),
+                 lambda: bw.claim_notify(team / "journal", 0.0)):
+        with pytest.raises(OSError) as refused:
+            call()
+        assert refused.value.errno == errno.ENOTDIR
+    (elsewhere / bw.LEDGER).write_text('{"reported": []}')
+    with pytest.raises(OSError):
+        bw.record_own(team / "journal", 0.0, "s1")
+    assert sorted(p.name for p in elsewhere.iterdir()) == [
+        bw.STAGED_PREFIX + "keep", bw.LEDGER]
 
 
 def test_a_lock_that_is_a_link_is_refused(team: Path, tmp_path: Path) -> None:

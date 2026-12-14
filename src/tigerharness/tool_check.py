@@ -14,22 +14,30 @@ without a word:
 So before ``drive-timer run`` starts a drive, :func:`check` starts the
 drive's own command once more, reads the tools it is offered from the
 first ``system``/``init`` line of ``--output-format stream-json``, and
-kills it. The drive starts only when that worked, a start hook proved
+ends it. The drive starts only when that worked, a start hook proved
 the ``--settings`` took effect, no tool of the deny list is offered, and
 every tool offered is on the reviewed list
 (:data:`~tigerharness.guard_check.DRIVE_TOOLS`); otherwise ``drive-timer
 run`` exits 77 as for any guard problem, and the Operator is told what
 is wrong, once a day.
 
-The look makes no model call, twice over. Measured on 2.1.346 (a local
-listener as the API address, recording method, path and time only):
-the init line comes before any request, which leaves ~0.12 s after it
-and none when the probe is killed at init (3 of 3); and the probe's
+The look makes no model call. Measured on 2.1.346 (a local listener as
+the API address, recording method, path and time only): the init line
+comes before any request, which leaves ~0.1 s after it; the probe's
 ``--settings`` adds a ``UserPromptSubmit`` hook that exits 2, which
-blocks the prompt, so no request came even 3 s after init and claude
-ended by itself. ``--max-turns 0`` does not stop the request. The look
-takes about 0.15 s. ``--no-session-persistence`` keeps it out of the
-session list: no transcript is written.
+blocks the prompt, so no request came even 3 s after init, and claude
+ended by itself (3 of 3); with that hook, ``SIGTERM`` at init sent none
+either (3 of 3). Without the hook, ``SIGTERM`` at init let one out (1 of
+3), and ``SIGKILL`` at init none (3 of 3). So the look ends claude with
+``SIGTERM`` only when its start hook ran, which proves the settings, the
+prompt's hook among them, took effect: then Claude Code ends its own
+hooks and removes its session record (``SIGKILL`` left one in
+``~/.claude/sessions`` per look: Sakuragi, attack 1, L1), and ``SIGKILL``
+follows after :data:`STOP_GRACE_S` if it is still there. In every other
+case it gets ``SIGKILL`` at once. ``--max-turns 0`` does not stop the
+request. The look takes about 0.6 s, most of it claude ending.
+``--no-session-persistence`` keeps it out of the session list: no
+transcript is written.
 
 How the probe differs from the drive, and why each is safe:
 
@@ -46,16 +54,21 @@ How the probe differs from the drive, and why each is safe:
   missing, and 25 tools offered, the denied ones among them).
 - Standard input is ``/dev/null``, as under systemd (an open pipe makes
   ``claude -p`` wait ~3 s for input).
-- It runs in its own process group, killed with ``SIGKILL`` at init or
-  when anything goes wrong; the kernel kills it if ``drive-timer run``
-  dies first (the same ``preexec_fn`` as the drive's). Hooks Claude
-  Code started are in groups of their own: a team's ``SessionStart``
-  hook outlives the probe, as it outlives a drive that crashed. The board
-  watch exits at once in a drive.
+- It runs in its own process group, ended as said above, and killed
+  whole when anything goes wrong; the kernel kills it if ``drive-timer
+  run`` dies first (the same ``preexec_fn`` as the drive's). Hooks Claude
+  Code started are in groups of their own: a ``SIGTERM`` ends them, and a
+  team's ``SessionStart`` hook outlives a ``SIGKILL``, as it outlives a
+  drive that crashed. The board watch exits at once in a drive.
 
 A command whose program is named ``true`` and that has no other word is
 not looked at: it offers no tools, and the team's health check runs
-``drive-timer run -- true`` to see the wrapper work.
+``drive-timer run -- true`` to see the wrapper work. The command is the
+drive unit's, and whoever can write that file chooses the program anyway.
+
+A tool not yet reviewed stops every drive, the approvals of the develop
+flow among them, so the review happens in a session the Operator opens:
+the note says so.
 
 What it does not see: a tool Claude Code offers later in a session than
 its start, and what a drive's shell can start itself (a ``claude`` of its
@@ -94,6 +107,8 @@ DEADLINE_S = 90.0
 #: The most output read before the start line (the line lists every
 #: skill, agent and command, ~20 KiB on this team).
 READ_MAX = 8 * 1024 * 1024
+#: How long claude is given to end after ``SIGTERM`` (it took ~0.5 s).
+STOP_GRACE_S = 2.0
 #: How long a killed probe is waited for.
 STOP_WAIT_S = 5.0
 #: The program of the health check's command (module docstring).
@@ -104,10 +119,12 @@ NAME_MAX = 40
 KEYS = frozenset({"tools-command", "tools-probe", "tools-settings",
                   "tools-denied", "tools-unreviewed"})
 #: How a reviewed list changes (:data:`~tigerharness.guard_check.DRIVE_TOOLS`).
-REVIEW = ("a teammate who knows what the tool does reviews it, then a "
-          "tigerharness change lists it (guard_check.py: DRIVE_TOOLS if it "
-          "stays on this computer, DRIVE_DENY if it reaches past the drive) "
-          "and goes live through the develop flow")
+REVIEW = ("in a session of your own (drives stay off, reviews and "
+          "approvals too), have a teammate who knows what the tool does "
+          "review it and list it in tigerharness (guard_check.py: "
+          "DRIVE_TOOLS if it stays on this computer, DRIVE_DENY if it "
+          "reaches past the drive), then land that change through the "
+          "develop flow")
 #: When this Claude Code does not do what the drive's settings ask.
 REPAIR = ("a Claude Code update may have changed what it takes; drives "
           "stay off until tigerharness is changed to match, or that update "
@@ -210,17 +227,19 @@ def _look(argv: list[str], env: Mapping[str, str], marker: Path,
                     start_new_session=True, preexec_fn=setup)
             except (OSError, subprocess.SubprocessError) as exc:
                 raise CannotStart(exc) from exc
+            init: dict | None = None
             try:
                 init, why = _read_init(proc, deadline)
             finally:
-                _stop(proc)
+                started = init is not None and _is_file(marker)
+                _stop(proc, gently=started)
             if why:
                 log.warning("tool check: %s; claude exited %s; it said: %s",
                             why, proc.returncode, json.dumps(_tail(err)))
                 return [failed(why)]
     finally:
         signal.signal(signal.SIGCHLD, chld)
-    return judge(init, _is_file(marker))
+    return judge(init, started)
 
 
 def _read_init(proc: "subprocess.Popen[bytes]",
@@ -269,13 +288,18 @@ def _event(line: bytes) -> dict | None:
     return None
 
 
-def _stop(proc: "subprocess.Popen[bytes]") -> None:
-    """Kill *proc*'s process group and reap it. It is never reaped before
-    this, so its id still names its group, not somebody else's."""
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:  # every process of the group has ended
-        pass
+def _stop(proc: "subprocess.Popen[bytes]", *, gently: bool) -> None:
+    """End *proc*'s process group and reap it: *gently*, ``SIGTERM`` and
+    up to :data:`STOP_GRACE_S` to end, then ``SIGKILL``; otherwise
+    ``SIGKILL`` at once (module docstring). *proc* is never reaped before
+    the last signal, so its id still names its group, not somebody
+    else's."""
+    if gently:
+        _signal_group(proc.pid, signal.SIGTERM)
+        end = time.monotonic() + STOP_GRACE_S
+        while not _ended(proc.pid) and time.monotonic() < end:
+            time.sleep(0.02)
+    _signal_group(proc.pid, signal.SIGKILL)
     try:
         proc.wait(timeout=STOP_WAIT_S)
     except subprocess.TimeoutExpired:
@@ -283,6 +307,19 @@ def _stop(proc: "subprocess.Popen[bytes]") -> None:
                     proc.pid)
     assert proc.stdout is not None
     proc.stdout.close()
+
+
+def _signal_group(group: int, signo: int) -> None:
+    try:
+        os.killpg(group, signo)
+    except ProcessLookupError:  # every process of the group has ended
+        pass
+
+
+def _ended(pid: int) -> bool:
+    """Whether the child *pid* has ended, leaving it to be reaped."""
+    return os.waitid(os.P_PID, pid,
+                     os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
 
 
 def _tail(err: IO[bytes]) -> str:

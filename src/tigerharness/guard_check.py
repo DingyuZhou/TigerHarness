@@ -252,8 +252,9 @@ ROUTE_ENV = frozenset({"ANTHROPIC_BASE_URL", "HTTPS_PROXY", "https_proxy",
 DRIVE_DENY = ("SendMessage", "ListAgents", "RemoteTrigger", "mcp__claude_ai_*",
               "DesignSync", "PushNotification", "CronCreate", "CronDelete",
               "Workflow")
-#: The tools a drive may be offered, each reviewed as staying on this
-#: computer, with why. :mod:`tigerharness.tool_check` reads what a drive
+#: The tools a drive may be offered, each reviewed, with why: it stays on
+#: this computer, or (the two web tools) it reads from outside, sending
+#: out only the address or the search words it is given. :mod:`tigerharness.tool_check` reads what a drive
 #: is offered before it starts (``drive-timer run``) and starts none that
 #: would be offered a tool of :data:`DRIVE_DENY` or one not listed here:
 #: a Claude Code update adds tools, and the deny names only those known

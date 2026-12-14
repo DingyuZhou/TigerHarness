@@ -57,7 +57,9 @@ does the same when it finds its session gone).
 Drives can write every file it reads in the journal, so each is opened
 without following a link or waiting on a FIFO, only if it is a regular
 file, and at most :data:`READ_MAX` bytes of it are read (1 MiB, as
-``journal final-check`` reads): anything else counts as unreadable.
+``journal final-check`` reads; its own record, :data:`RECORD_MAX`):
+anything else counts as unreadable. Its own folder must be a folder, not
+a link to one.
 
 ``tigerharness init`` copies this file into
 ``<team>/.claude/hooks/board-watch.py`` and registers the hook in
@@ -185,6 +187,15 @@ BAD_JSON = (ValueError, RecursionError)
 #: bound for a ``status.json`` (``final_check.STATUS_MAX``): a bigger one
 #: is no task's, and this runs in the Operator's own sessions.
 READ_MAX = 1024 * 1024
+#: The most bytes of the watch's own record of what it reported
+#: (:data:`LEDGER`), which holds a key for every finished task and grows
+#: with the board. A record that would be bigger is never written: the
+#: watch fails, and after :data:`MAX_FAILURES` says it stopped. Written,
+#: it could not be read back, and a record that cannot be read counts as
+#: none, so the watch would report nothing, for good and without a word (a
+#: drive can plant finished tasks with long keys: Sakuragi, attack 1 on
+#: drive-box A1's tool check, M1).
+RECORD_MAX = 16 * 1024 * 1024
 
 
 def _open_journal_file(path: Path, flags: int) -> int:
@@ -203,15 +214,29 @@ def _open_journal_file(path: Path, flags: int) -> int:
     return fd
 
 
-def _read_text(path: Path) -> str:
+def _read_text(path: Path, limit: int = READ_MAX) -> str:
     """The text of the journal file *path* (:func:`_open_journal_file`),
-    at most :data:`READ_MAX` bytes of it: a longer one raises OSError, as
-    does what cannot be opened. Not UTF-8: UnicodeDecodeError."""
+    at most *limit* bytes of it: a longer one raises OSError, as does
+    what cannot be opened. Not UTF-8: UnicodeDecodeError."""
     with open(_open_journal_file(path, os.O_RDONLY), "rb") as fh:
-        data = fh.read(READ_MAX + 1)
-    if len(data) > READ_MAX:
-        raise OSError(errno.EFBIG, f"over {READ_MAX} bytes", str(path))
+        data = fh.read(limit + 1)
+    if len(data) > limit:
+        raise OSError(errno.EFBIG, f"over {limit} bytes", str(path))
     return data.decode("utf-8")
+
+
+def _state(journal: Path, *, make: bool = True) -> Path:
+    """The watch's own folder in *journal*, made if missing (*make*).
+    ``O_NOFOLLOW`` guards only the last name of a path: were the folder a
+    symlink, the watch would write its records, and delete its leftovers,
+    wherever a drive pointed it. So it raises OSError unless it is a
+    folder itself."""
+    state = journal / STATE_DIR
+    if make:
+        state.mkdir(exist_ok=True)
+    if not stat.S_ISDIR(os.lstat(state).st_mode):
+        raise OSError(errno.ENOTDIR, "not a folder of its own", str(state))
+    return state
 
 
 def _open_lock(path: Path) -> TextIO:
@@ -338,7 +363,7 @@ def _load_ledger(path: Path) -> list[str] | None:
     """The recorded keys, or None when no watch has run on this board (or
     the record is unreadable, which is treated the same way)."""
     try:
-        data = json.loads(_read_text(path))
+        data = json.loads(_read_text(path, RECORD_MAX))
     except (OSError, *BAD_JSON):
         return None
     keys = data.get("reported") if isinstance(data, dict) else None
@@ -359,14 +384,18 @@ def _stage_ledger(path: Path, keys: Iterable[str], now: float) -> Path:
         "version": 1,
         "updated_at": _stamp(now),
         "reported": sorted(set(keys)),
-    })
+    }, RECORD_MAX)
 
 
-def _stage(path: Path, record: dict) -> Path:
+def _stage(path: Path, record: dict, limit: int = READ_MAX) -> Path:
     """Write *record* aside, as :func:`_stage_ledger` says. Every record
     in the watch's folder is staged under one prefix, so one sweep
-    (:func:`_sweep_staged`) clears what a stopped watch left."""
+    (:func:`_sweep_staged`) clears what a stopped watch left. One over
+    *limit* bytes, which the watch would not read back, raises OSError."""
     body = json.dumps(record, indent=1) + "\n"
+    if len(body) > limit:  # ASCII: json.dumps escapes the rest
+        raise OSError(errno.EFBIG, f"the record would be over {limit} bytes",
+                      str(path))
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=STAGED_PREFIX)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -410,8 +439,7 @@ def claim_new(journal: Path, now: float,
     watch, and maybe again by the next. Keys of tasks gone from the
     board are dropped, but only when every tray could be read.
     """
-    state = journal / STATE_DIR
-    state.mkdir(exist_ok=True)
+    state = _state(journal)
     path = state / LEDGER
     with _open_lock(state / LEDGER_LOCK) as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -465,7 +493,7 @@ def record_own(journal: Path, now: float, session: str) -> list[Finished]:
     path = journal / STATE_DIR / LEDGER
     if not session or not path.is_file():
         return []
-    with _open_lock(journal / STATE_DIR / LEDGER_LOCK) as lock:
+    with _open_lock(_state(journal, make=False) / LEDGER_LOCK) as lock:
         deadline = time.monotonic() + LAST_LOCK_WAIT_S
         while True:
             try:
@@ -587,8 +615,7 @@ def claim_notify(journal: Path, now: float,
     news, and only then the record is put in place. So one session hears
     it, a failed print is heard later, and a full disk prints nothing. A
     notifier's record that cannot be read changes nothing."""
-    state = journal / STATE_DIR
-    state.mkdir(exist_ok=True)
+    state = _state(journal)
     path = state / NOTIFY_RECORD
     with _open_lock(state / LEDGER_LOCK) as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -1081,8 +1108,7 @@ def watch(
                     if journal.is_dir():
                         try:
                             if need_lock:
-                                state = journal / STATE_DIR
-                                state.mkdir(exist_ok=True)
+                                state = _state(journal)
                                 _prune_session_locks(state, clock())
                                 held = _hold_session(state, session)
                                 if held is False:

@@ -912,24 +912,28 @@ longer takes drops the whole `--settings`, hooks and deny with it
 So once `run` holds a drive slot, it starts the drive's own command once
 more, with `--output-format stream-json --verbose
 --no-session-persistence` added at the end, reads the tools it is offered
-from claude's first line (`system`/`init`), and kills it. The look adds
+from claude's first line (`system`/`init`), and ends it. The look adds
 two hooks to its copy of the `--settings`: a `SessionStart` hook that
 writes a marker file, which proves the settings took effect, and a
 `UserPromptSubmit` hook that exits 2, which blocks the prompt. It makes
 no model call: measured on 2.1.346 with a local listener as the API
-address, the request comes about 0.12 s after the start line, and none
-came when the look was killed at that line, nor 3 s later with only the
-hook. It takes about 0.15 s and leaves no transcript. It runs in the
-drive's folder with the drive's environment, in a process group of its
-own that is killed whole; the kernel kills it if `run` dies first. The
-team's own `SessionStart` hooks run in it, as in the drive.
+address, the request comes about 0.1 s after the start line, and none
+came with the hook, 3 s later or after a `SIGTERM` at that line. So the
+look ends claude with `SIGTERM` (then `SIGKILL` after 2 s) only when the
+marker shows the hook is in place, and with `SIGTERM` Claude Code removes
+its session record; otherwise it kills it at once (without the hook, one
+`SIGTERM` in three let a request out). It takes about 0.6 s, most of it
+claude ending, and leaves no transcript. It runs in the drive's folder
+with the drive's environment, in a process group of its own; the kernel
+kills it if `run` dies first. The team's own `SessionStart` hooks run in
+it, as in the drive.
 
 `run` starts no drive, exit 77, when:
 
 | What the look finds | Key | What to do |
 |---|---|---|
 | a tool the deny list names is offered (the deny did not hold) | `tools-denied` | a Claude Code update may have changed what it takes: drives stay off until tigerharness is changed to match, or that update is undone |
-| a tool not on the reviewed list (`DRIVE_TOOLS` in `src/tigerharness/guard_check.py`, each with why it stays on this computer) is offered | `tools-unreviewed` | a teammate who knows the tool reviews it, and a tigerharness change lists it: in `DRIVE_TOOLS` if it stays on this computer, in `DRIVE_DENY` if it reaches past the drive (your account, other sessions, other computers, your screen). It goes live through the develop flow, approved by someone who did not write it |
+| a tool not on the reviewed list (`DRIVE_TOOLS` in `src/tigerharness/guard_check.py`, each with why it is safe for a drive) is offered | `tools-unreviewed` | in a session of your own (drives stay off, the develop flow's approvals too): a teammate who knows the tool reviews it, and a tigerharness change lists it, in `DRIVE_TOOLS` if it stays on this computer, in `DRIVE_DENY` if it reaches past the drive (your account, other sessions, other computers, your screen). It goes live through the develop flow, approved by someone who did not write it |
 | the marker hook did not run: the drive's `--settings` did not take effect | `tools-settings` | as for a denied tool |
 | no start line within 90 s, claude ending before it, more than 8 MiB of output before it, a start line with no list of tool names, a command with a `--` word or without the guard's `--settings` first, or the look failing in any other way | `tools-probe`, `tools-command` | the log says what claude printed; a drive starts once the look works |
 

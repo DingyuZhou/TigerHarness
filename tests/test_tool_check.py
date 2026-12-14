@@ -30,6 +30,16 @@ from tigerharness import tool_check as tc
 FAKE = r"""
 import json, os, subprocess, sys, time
 plan = json.loads(os.environ["FAKE_PLAN"])
+if plan.get("term"):
+    import signal
+    def term(signo, frame):
+        with open(plan["term"], "w") as fh:
+            fh.write("TERM")
+        sys.exit(143)
+    signal.signal(signal.SIGTERM, term)
+if plan.get("ignore_term"):
+    import signal
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
 if plan.get("log"):
     with open(plan["log"], "a") as fh:
         fh.write(json.dumps({
@@ -265,6 +275,75 @@ def test_the_probe_and_what_it_started_are_killed(tmp_path: Path) -> None:
         assert _gone(run["pid"]) and _gone(int(kid.read_text())), plan
 
 
+def test_a_probe_whose_settings_took_effect_is_ended_gently(
+    tmp_path: Path,
+) -> None:
+    """SIGTERM, so Claude Code removes its session record (SIGKILL left
+    one per look: Sakuragi, attack 1, L1); its prompt hook keeps the model
+    out meanwhile."""
+    term = tmp_path / "term"
+    assert tc.check(_argv(_fake(tmp_path)), _env(init=INIT, term=str(term))) == []
+    assert term.read_text() == "TERM"
+
+
+@pytest.mark.parametrize("plan", [
+    {"init": INIT, "hooks": False},  # no marker: no prompt hook either
+    {"then": 60},  # no start line
+    {"init": {**INIT, "tools": "Bash"}, "hooks": False},
+])
+def test_any_other_probe_is_killed_at_once(tmp_path: Path, plan: dict) -> None:
+    term, log = tmp_path / "term", tmp_path / "runs"
+    tc.check(_argv(_fake(tmp_path)), _env(term=str(term), log=str(log), **plan),
+             deadline=1)
+    assert not term.exists() and _gone(_runs(log)[0]["pid"])
+
+
+def test_a_probe_that_ignores_sigterm_is_killed_after_the_grace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(tc, "STOP_GRACE_S", 0.5)
+    log, kid = tmp_path / "runs", tmp_path / "kid"
+    started = time.monotonic()
+    assert tc.check(_argv(_fake(tmp_path)),
+                    _env(init=INIT, ignore_term=True, log=str(log),
+                         child=str(kid))) == []
+    assert 0.5 <= time.monotonic() - started < 10
+    assert _gone(_runs(log)[0]["pid"]) and _gone(int(kid.read_text()))
+
+
+_DRIVER = r"""
+import os, signal, sys
+from tigerharness import drive_timer as dt, guard_check as gc, tool_check as tc
+setup = dt._child_setup(os.getpid(), signal.pthread_sigmask(signal.SIG_BLOCK, ()),
+                        dt._load_prctl())
+tc.check(gc.guarded_argv([sys.argv[1], "-p", "x"]), dict(os.environ), setup=setup,
+         deadline=60)
+"""
+
+
+def test_the_probe_dies_with_drive_timer_run(tmp_path: Path) -> None:
+    """Sakuragi, attack 1, L3: a ``drive-timer run`` killed mid-look (the
+    OOM killer, a SIGKILL) leaves no claude behind."""
+    log = tmp_path / "runs"
+    driver = subprocess.Popen([sys.executable, "-c", _DRIVER, _fake(tmp_path)],
+                              env={**os.environ, **_env(log=str(log), then=60),
+                                   "TMPDIR": str(tmp_path)})  # it leaves its folder
+    try:
+        end = time.monotonic() + 20
+        while not _runs(log):
+            assert time.monotonic() < end, "the probe never started"
+            time.sleep(0.05)
+        driver.kill()
+        driver.wait()
+        probe = _runs(log)[0]["pid"]
+        if not _gone(probe, 5):
+            os.kill(probe, signal.SIGKILL)
+            raise AssertionError("the probe outlived drive-timer run")
+    finally:
+        if driver.poll() is None:
+            driver.kill()
+
+
 def test_an_ignored_sigchld_is_put_back(tmp_path: Path) -> None:
     """With SIGCHLD ignored the kernel would reap the probe unseen; the
     look sets the default for its run, then puts back what it found."""
@@ -368,7 +447,7 @@ def test_a_probe_that_will_not_die_is_logged(
 
         def wait(self, timeout: float) -> int:
             raise subprocess.TimeoutExpired("claude", timeout)
-    tc._stop(Stuck())  # type: ignore[arg-type]
+    tc._stop(Stuck(), gently=False)  # type: ignore[arg-type]
     assert "did not end after SIGKILL" in caplog.text
 
 
