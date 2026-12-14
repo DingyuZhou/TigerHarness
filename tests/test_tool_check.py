@@ -33,6 +33,7 @@ plan = json.loads(os.environ["FAKE_PLAN"])
 if plan.get("term"):
     import signal
     def term(signo, frame):
+        time.sleep(plan.get("term_after", 0))  # a slow SessionEnd hook
         with open(plan["term"], "w") as fh:
             fh.write("TERM")
         sys.exit(143)
@@ -322,6 +323,16 @@ def test_the_gentle_stop_ends_when_claude_does(
     assert tc.check(_argv(_fake(tmp_path)), _env(init=INIT, term=str(term))) == []
     assert term.read_text() == "TERM"
     assert time.monotonic() - started < 2.5
+
+
+def test_the_grace_outlasts_a_slow_session_end_hook(tmp_path: Path) -> None:
+    """Sakuragi, attack 2, L1: Claude Code gives its SessionEnd hooks
+    ~1.5 s, and claude took ~2 s to end with a slow one: the grace is
+    long enough for that (the 2 s one was not)."""
+    term = tmp_path / "term"
+    assert tc.check(_argv(_fake(tmp_path)),
+                    _env(init=INIT, term=str(term), term_after=2.5)) == []
+    assert term.read_text() == "TERM"
 
 
 def test_ended_leaves_the_child_to_be_reaped() -> None:

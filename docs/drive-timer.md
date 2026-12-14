@@ -930,6 +930,17 @@ and your user settings run in it, as in the drive, and with `SIGTERM` the
 `SessionEnd` ones too: a hook that posts something posts it once more per
 drive, and once more for each refused one.
 
+What the look cannot promise (from its reviews): the marker shows that
+Claude Code took the drive's `--settings`, against a Claude Code change;
+another process of yours could write it too, but a drive cannot make
+Claude Code drop those settings, which come from tigerharness, not from
+team files. When they were dropped, the look kills claude as soon as it
+reads the start line, about 0.1 s before claude would send the prompt: on
+a computer so busy that `run` waits longer than that, one request could
+go out, to your account, as the drive's would. A hook's own processes
+outlive the kill, as they outlive a drive that crashed; in a drive unit,
+systemd ends them with the unit.
+
 `run` starts no drive, exit 77, when:
 
 | What the look finds | Key | What to do |

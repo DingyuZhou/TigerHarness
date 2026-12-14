@@ -97,6 +97,16 @@ def ledger(team: Path) -> list[str]:
     return json.loads(path.read_text())["reported"]
 
 
+def _in(folder: Path, call, *args):
+    """*call* with a descriptor of *folder* first, as the watch calls its
+    helpers with its own folder's."""
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        return call(fd, *args)
+    finally:
+        os.close(fd)
+
+
 class Clock:
     def __init__(self) -> None:
         self.now = 1.7e9
@@ -230,11 +240,11 @@ def test_records_too_big_are_unreadable(
     state = team / "journal" / bw.STATE_DIR
     state.mkdir()
     (state / bw.NOTIFY_RECORD).write_text('{"alerted": 3}' + " " * bw.READ_MAX)
-    assert bw._load_alerted(state / bw.NOTIFY_RECORD) == 0
+    assert _in(state, bw._load_alerted) == 0
     (state / bw.LEDGER).write_text('{"reported": ["a:done:1"]}' + " " * bw.READ_MAX)
-    assert bw._load_ledger(state / bw.LEDGER) == ["a:done:1"]  # its own bound
+    assert _in(state, bw._load_ledger) == ["a:done:1"]  # its own bound
     monkeypatch.setattr(bw, "RECORD_MAX", bw.READ_MAX)
-    assert bw._load_ledger(state / bw.LEDGER) is None
+    assert _in(state, bw._load_ledger) is None
     (team / "journal" / bw.NOTIFY_HEALTH).write_text(
         '{"consecutive_failures": 9}' + " " * bw.READ_MAX)
     assert bw.read_notify_health(team / "journal") is None
@@ -317,11 +327,19 @@ def test_a_journal_that_is_a_link_gets_no_record(team: Path, tmp_path: Path) -> 
     assert not (other / bw.STATE_DIR).exists()
 
 
+def _swap(journal: Path, elsewhere: Path) -> None:
+    """What a drive does: the watch's folder moved aside, a link to
+    *elsewhere* in its place."""
+    (journal / bw.STATE_DIR).rename(journal / "moved-away")
+    (journal / bw.STATE_DIR).symlink_to(elsewhere)
+
+
 def test_a_state_folder_swapped_mid_claim_gets_no_write(
     team: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Sakuragi, attack 2, L2: the folder is checked again right before
-    each write; a drive swaps it for a link while the watch reads."""
+    """Sakuragi, attack 2, L2: a drive swaps the folder for a link while
+    the watch reads the board. The watch opened it first and works through
+    that descriptor: the record lands in the folder it opened."""
     journal = team / "journal"
     assert bw.claim_new(journal, 0.0) == []
     elsewhere = tmp_path / "elsewhere"
@@ -329,29 +347,21 @@ def test_a_state_folder_swapped_mid_claim_gets_no_write(
     real_scan = bw.scan
 
     def scan(*args: object, **kw: object):
-        (journal / bw.STATE_DIR).rename(journal / "moved-away")
-        (journal / bw.STATE_DIR).symlink_to(elsewhere)
+        _swap(journal, elsewhere)
         return real_scan(*args, **kw)
     monkeypatch.setattr(bw, "scan", scan)
-    made_in: list[str] = []
-    real_mkstemp = bw.tempfile.mkstemp
-
-    def mkstemp(*args: object, **kw: object):
-        made_in.append(os.path.realpath(str(kw["dir"])))
-        return real_mkstemp(*args, **kw)  # type: ignore[arg-type]
-    monkeypatch.setattr(bw.tempfile, "mkstemp", mkstemp)
     task(team, "done", "t-1", "done")
-    with pytest.raises(OSError):
-        bw.claim_new(journal, 1.0)
-    assert sorted(p.name for p in elsewhere.iterdir()) == []
-    assert str(elsewhere) not in made_in  # not even for a moment
+    assert [f.task_id for f in bw.claim_new(journal, 1.0)] == ["t-1"]
+    assert list(elsewhere.iterdir()) == []
+    assert json.loads((journal / "moved-away" / bw.LEDGER).read_text())[
+        "reported"] == ["t-1:done:1"]
 
 
 def test_a_journal_swapped_mid_claim_gets_no_write(
     team: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The journal itself swapped for a link to a board whose state
-    folder is a real folder: only the real path tells."""
+    """The journal itself swapped for a link to a board whose folder is
+    a real one: the record still lands in the journal that was opened."""
     journal = team / "journal"
     assert bw.claim_new(journal, 0.0) == []
     other = tmp_path / "other" / "journal"
@@ -364,16 +374,17 @@ def test_a_journal_swapped_mid_claim_gets_no_write(
         return real_scan(team / "journal-away", *args[1:], **kw)
     monkeypatch.setattr(bw, "scan", scan)
     task(team, "done", "t-1", "done")
-    with pytest.raises(OSError):
-        bw.claim_new(journal, 1.0)
+    assert [f.task_id for f in bw.claim_new(journal, 1.0)] == ["t-1"]
     assert list((other / bw.STATE_DIR).iterdir()) == []
+    assert json.loads((team / "journal-away" / bw.STATE_DIR / bw.LEDGER)
+                      .read_text())["reported"] == ["t-1:done:1"]
 
 
 def test_a_folder_swapped_while_the_lock_waits_loses_nothing(
     team: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The lock can wait long (another watch holds it): the sweep of
-    leftovers checks the folder again."""
+    """The lock can wait (another watch holds it): the sweep of
+    leftovers then clears the folder that was opened, not the link."""
     journal = team / "journal"
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
@@ -382,15 +393,17 @@ def test_a_folder_swapped_while_the_lock_waits_loses_nothing(
     real_flock = bw.fcntl.flock
 
     def flock(fh: object, how: int) -> None:
-        (journal / bw.STATE_DIR).rename(journal / "moved-away")
-        (journal / bw.STATE_DIR).symlink_to(elsewhere)
+        _swap(journal, elsewhere)
         real_flock(fh, how)
     monkeypatch.setattr(bw.fcntl, "flock", flock)
     for call in (lambda: bw.claim_new(journal, 0.0),
                  lambda: bw.claim_notify(journal, 0.0)):
-        with pytest.raises(OSError):
-            call()
+        (journal / bw.STATE_DIR).mkdir(exist_ok=True)
+        left = journal / bw.STATE_DIR / (bw.STAGED_PREFIX + "left")
+        left.write_text("x")
+        call()
         assert keep.exists()
+        assert not (journal / "moved-away" / left.name).exists()
         (journal / bw.STATE_DIR).unlink()
         (journal / "moved-away").rename(journal / bw.STATE_DIR)
 
@@ -398,27 +411,29 @@ def test_a_folder_swapped_while_the_lock_waits_loses_nothing(
 def test_a_folder_swapped_after_staging_gets_no_record(
     team: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The last check sits right before the record is put in place: a
-    swap after it was written aside, with a file under the staged name
-    planted in the other folder, puts no record there."""
+    """A swap after the record was written aside, with a file under the
+    staged name planted in the other folder: the record is put in place,
+    and the staged file cleared, in the folder that was opened; the other
+    folder is left as it was (the Codex review)."""
     journal = team / "journal"
     assert bw.claim_new(journal, 0.0) == []
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     real_stage = bw._stage
 
-    def stage(*args: object, **kw: object) -> Path:
+    def stage(*args: object, **kw: object) -> str:
         staged = real_stage(*args, **kw)  # type: ignore[arg-type]
-        (journal / bw.STATE_DIR).rename(journal / "moved-away")
-        (journal / bw.STATE_DIR).symlink_to(elsewhere)
-        (elsewhere / staged.name).write_text("planted")
+        _swap(journal, elsewhere)
+        (elsewhere / staged).write_text("planted")
         return staged
     monkeypatch.setattr(bw, "_stage", stage)
     task(team, "done", "t-1", "done")
-    # Reported all the same (claim_new's docstring), but not recorded.
     assert [f.task_id for f in bw.claim_new(journal, 1.0)] == ["t-1"]
-    assert not (elsewhere / bw.LEDGER).exists()
-    assert (journal / "moved-away" / bw.LEDGER).is_file()  # the old one
+    assert [p.read_text() for p in elsewhere.iterdir()] == ["planted"]
+    assert sorted(p.name for p in (journal / "moved-away").iterdir()) == [
+        bw.LEDGER, bw.LEDGER_LOCK]
+    assert json.loads((journal / "moved-away" / bw.LEDGER).read_text())[
+        "reported"] == ["t-1:done:1"]
 
 
 def test_the_watch_never_prunes_or_locks_in_a_linked_state_folder(
@@ -439,18 +454,117 @@ def test_the_watch_never_prunes_or_locks_in_a_linked_state_folder(
     assert sorted(p.name for p in elsewhere.iterdir()) == ["session-old.lock"]
 
 
-def test_a_prune_stops_when_the_folder_is_swapped(
+def test_a_prune_deletes_only_in_the_folder_it_opened(
+    team: Path, tmp_path: Path,
+) -> None:
+    journal = team / "journal"
+    state = journal / bw.STATE_DIR
+    elsewhere = tmp_path / "elsewhere"
+    for folder in (state, elsewhere):
+        folder.mkdir()
+        (folder / "session-old.lock").write_text("")
+        os.utime(folder / "session-old.lock", (0, 0))
+    fd = os.open(state, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        _swap(journal, elsewhere)
+        bw._prune_session_locks(fd, 2_000_000_000.0)
+    finally:
+        os.close(fd)
+    assert (elsewhere / "session-old.lock").exists()
+    assert list((journal / "moved-away").iterdir()) == []
+
+
+def test_the_session_lock_is_made_only_in_the_folder_opened(
     team: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    state = team / "journal" / bw.STATE_DIR
-    state.mkdir()
-    old = state / "session-old.lock"
-    old.write_text("")
-    os.utime(old, (0, 0))
-    monkeypatch.setattr(bw, "_check_state", lambda state: (_ for _ in ()).throw(
-        OSError(errno.ENOTDIR, "swapped")))
-    bw._prune_session_locks(state, 2_000_000_000.0)
-    assert old.exists()
+    """Sakuragi, attack 3, N1: a drive can lengthen the prune by planting
+    lock files, and swap the folder before the session's lock is made."""
+    journal = team / "journal"
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    real_prune = bw._prune_session_locks
+
+    def prune(state: int, now: float) -> None:
+        real_prune(state, now)
+        _swap(journal, elsewhere)
+    monkeypatch.setattr(bw, "_prune_session_locks", prune)
+    bw.watch(team, session="s-1", out=io.StringIO(), run_for=0.0,
+             sleep=lambda s: None)
+    assert list(elsewhere.iterdir()) == []
+    assert (journal / "moved-away" / "session-s-1.lock").is_file()
+
+
+def test_a_journal_swapped_for_a_long_link_chain_never_kills_the_watch(
+    team: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sakuragi, attack 3, M1. On Python 3.11 and 3.12 ``os.path.realpath``
+    follows each link by recursion: on a chain of 2,000 links (the kernel
+    says ELOOP after 40) it raised RecursionError, which is no OSError,
+    so the watch died without a word. Here realpath does what theirs does
+    on that chain; the watch must count the failures and say it stopped
+    (it calls no realpath now)."""
+    journal = team / "journal"
+    chain = team / "chain"
+    chain.mkdir()
+    for i in range(2000):
+        os.symlink(f"l{i + 1}" if i < 1999 else "../journal", chain / f"l{i}")
+    real_realpath = os.path.realpath
+
+    def realpath_3_12(path, *args, **kwargs):
+        try:
+            os.stat(path)
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise RecursionError("maximum recursion depth exceeded")
+        return real_realpath(path, *args, **kwargs)
+    monkeypatch.setattr(os.path, "realpath", realpath_3_12)
+    aside = team / "journal-real"
+
+    def clock() -> float:  # read after journal.is_dir(), before the claim
+        if not journal.is_symlink():
+            journal.rename(aside)
+            journal.symlink_to(chain / "l0")
+        return 0.0
+
+    def sleep(_seconds: float) -> None:  # and back, before the next poll
+        if journal.is_symlink():
+            journal.unlink()
+            aside.rename(journal)
+    out = io.StringIO()
+    assert bw.watch(team, out=out, clock=clock, sleep=sleep) == bw.WAKE
+    assert "stopped" in out.getvalue()
+
+
+def test_a_lock_a_drive_holds_fails_the_claim_in_time(
+    team: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The Codex review: a drive that holds the record's lock kept every
+    watch waiting for good, without a word. A claim now fails after
+    :data:`CLAIM_LOCK_WAIT_S`, and the watch says it stopped after
+    :data:`MAX_FAILURES`."""
+    journal = team / "journal"
+    baseline(team)
+    monkeypatch.setattr(bw, "CLAIM_LOCK_WAIT_S", 0.2)
+    with open(journal / bw.STATE_DIR / bw.LEDGER_LOCK, "a") as drive:
+        fcntl.flock(drive, fcntl.LOCK_EX)
+        for call in (lambda: bw.claim_new(journal, 1.0),
+                     lambda: bw.claim_notify(journal, 1.0)):
+            started = time.monotonic()
+            with pytest.raises(BlockingIOError):
+                call()
+            assert 0.2 <= time.monotonic() - started < 2.0
+        out = io.StringIO()
+        assert bw.watch(team, out=out, sleep=lambda s: None) == bw.WAKE
+        assert "stopped" in out.getvalue()
+
+
+def test_the_record_bound_stays_small() -> None:
+    """Sakuragi, attack 2, L3 and attack 3, N2: a record at the bound is
+    read and parsed in the Operator's own sessions; at 4 MiB that peaked
+    at 74-101 MB, at 16 MiB at 276-470 MB. Keys stay short (the claim
+    count is capped), so 4 MiB holds some 60,000 tasks."""
+    assert bw.RECORD_MAX <= 4 * 1024 * 1024
+    assert len(f"{'x' * 255}:needs_input:{bw.SESSIONS_MAX}") < 300
 
 
 def test_a_claim_count_no_task_reaches_is_capped(team: Path) -> None:
@@ -689,9 +803,10 @@ def test_an_unreadable_record_starts_over(team: Path, body: str) -> None:
 
 
 def test_a_record_with_junk_keys_keeps_the_strings(team: Path) -> None:
-    path = team / "journal" / "r.json"
-    path.write_text(json.dumps({"reported": ["a:done:1", 3, None]}))
-    assert bw._load_ledger(path) == ["a:done:1"]
+    state = team / "journal" / bw.STATE_DIR
+    state.mkdir()
+    (state / bw.LEDGER).write_text(json.dumps({"reported": ["a:done:1", 3, None]}))
+    assert _in(state, bw._load_ledger) == ["a:done:1"]
 
 
 class _FullDisk:
@@ -719,12 +834,12 @@ def test_a_failed_record_write_leaves_no_temp_file(
     monkeypatch.setattr(bw.os, "fdopen",
                         lambda fd, *a, **k: _FullDisk(real(fd, *a, **k)))
     with pytest.raises(OSError, match="No space left"):
-        bw._stage_ledger(state / bw.LEDGER, ["k"], 0.0)
+        _in(state, bw._stage_ledger, ["k"], 0.0)
     assert list(state.iterdir()) == []
 
 
 def _fail_replace(monkeypatch: pytest.MonkeyPatch) -> None:
-    def fail(src, dst):
+    def fail(src, dst, **kw):
         raise OSError(errno.EROFS, "Read-only file system")
     monkeypatch.setattr(bw.os, "replace", fail)
 
@@ -767,7 +882,7 @@ def test_a_stop_between_the_delivery_and_the_record_leaves_no_temp_file(
     baseline(team)
     task(team, "active", "t1", "done")
 
-    def stop(src, dst):
+    def stop(src, dst, **kw):
         raise bw.SessionClosing(15)
     monkeypatch.setattr(bw.os, "replace", stop)
     delivered: list = []
@@ -1249,7 +1364,7 @@ def test_watch_wakes_the_session_when_a_task_finishes(team: Path) -> None:
     assert 'title "Drive cap", persona "Mitsui"' in out.getvalue()
     assert clock.naps == 2
     # The session's lock is released for the next watch.
-    held = bw._hold_session(team / "journal" / bw.STATE_DIR, "s-1")
+    held = _in(team / "journal" / bw.STATE_DIR, bw._hold_session, "s-1")
     assert held not in (None, False)
     held.close()
 
@@ -1349,7 +1464,7 @@ def test_one_watch_per_session(
     for the lock, then says so and stops without waking anyone."""
     state = team / "journal" / bw.STATE_DIR
     state.mkdir()
-    held = bw._hold_session(state, "s-1")
+    held = _in(state, bw._hold_session, "s-1")
     try:
         clock = Clock()
 
@@ -1389,7 +1504,7 @@ def test_a_resumed_session_takes_over_from_its_crashed_watch(team: Path) -> None
     state = team / "journal" / bw.STATE_DIR
     state.mkdir()
     baseline(team)
-    orphan = bw._hold_session(state, "s-1")
+    orphan = _in(state, bw._hold_session, "s-1")
     clock = Clock()
 
     def nap(seconds: float) -> None:
@@ -1409,7 +1524,7 @@ def test_a_resumed_session_takes_over_from_its_crashed_watch(team: Path) -> None
 def test_a_session_id_with_nothing_usable_is_not_locked(team: Path) -> None:
     state = team / "journal" / bw.STATE_DIR
     state.mkdir()
-    assert bw._hold_session(state, "../..") is None
+    assert _in(state, bw._hold_session, "../..") is None
     clock = Clock()
 
     def nap(seconds: float) -> None:
@@ -1506,7 +1621,7 @@ def test_sigterm_ends_the_watch_and_records_its_own_finish(
     assert ledger(team) == ["t-mine:done:1", "t-old:done:1"]
     assert signal.getsignal(signal.SIGTERM) is sigterm_trap
     # The session's lock is free for a resumed session's watch.
-    held = bw._hold_session(paths.root / bw.STATE_DIR, "s-1")
+    held = _in(paths.root / bw.STATE_DIR, bw._hold_session, "s-1")
     assert held not in (None, False)
     held.close()
     told = bw.claim_new(paths.root, 1.0, session="s-2")
@@ -1867,7 +1982,7 @@ def test_prune_keeps_held_and_fresh_lock_files(team: Path) -> None:
     for p in (stale, held_path, odd):
         os.utime(p, (0, 0))
     try:
-        bw._prune_session_locks(state, 1.7e9)
+        _in(state, bw._prune_session_locks, 1.7e9)
     finally:
         held.close()
     assert not stale.exists()
