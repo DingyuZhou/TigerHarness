@@ -39,6 +39,7 @@ from tigerharness.agent_sdk import (
     list_backends,
 )
 from tigerharness.agent_sdk.backends.codex_exec import (
+    _PERMISSION_ARGV,
     CodexExecBackend,
     _CodexSession,
     _error_text,
@@ -174,6 +175,23 @@ print(json.dumps({"type": "thread.started", "thread_id": "thr-schema-bad"}), flu
 print(json.dumps({"type": "item.completed", "item": {"id": "a", "type": "agent_message", "text": "not json at all"}}), flush=True)
 print(json.dumps({"type": "turn.completed", "usage": {}}), flush=True)
 """
+
+
+#: What every codex call ends with, just before the prompt's ``-``. Spelled
+#: out here rather than imported, so a change to the backend's list fails.
+TOOLS_OFF = ["--disable", "apps", "--disable", "image_generation",
+             "-c", 'web_search="disabled"']
+
+#: Each permission mode's own part of the argv (``None``: no mode set).
+MODE_ARGV: dict[str | None, list[str]] = {
+    None: [],
+    "default": [],
+    "plan": ["-c", 'sandbox_mode="read-only"', "-c", 'approval_policy="never"'],
+    "acceptEdits": ["-c", 'sandbox_mode="workspace-write"',
+                    "-c", 'approval_policy="never"'],
+    "bypassPermissions": ["--dangerously-bypass-approvals-and-sandbox"],
+    "dontAsk": ["--dangerously-bypass-approvals-and-sandbox"],
+}
 
 
 @pytest.fixture
@@ -386,11 +404,66 @@ class TestArgv:
         argv = _argv_of(await backend.run(
             AgentConfig(name="x", extra={"permission_mode": "default"}), "p"
         ))["argv"]
-        assert "-c" not in argv and "--dangerously-bypass-approvals-and-sandbox" not in argv
+        assert not [a for a in argv if a.startswith(("sandbox_mode", "approval_policy"))]
+        assert "--dangerously-bypass-approvals-and-sandbox" not in argv
         argv = _argv_of(await backend.run(
             AgentConfig(name="x", extra={"permission_mode": "dontAsk"}), "p"
         ))["argv"]
         assert "--dangerously-bypass-approvals-and-sandbox" in argv
+
+    @pytest.mark.parametrize("resume", [False, True], ids=["new", "resume"])
+    @pytest.mark.parametrize("mode", list(MODE_ARGV), ids=str)
+    def test_every_mode_turns_off_apps_and_the_web(
+        self, codex_argv: Path, mode: str | None, resume: bool
+    ) -> None:
+        """B2-M5: codex 0.154 offers its model the ChatGPT account's apps
+        (GitHub writes, deploys), image generation and a web tool that
+        fetches at OpenAI. Every mode, new thread or resumed, turns all
+        three off; the whole argv is pinned, so nothing else slips in."""
+        backend = CodexExecBackend(cli=str(codex_argv))
+        extra = {} if mode is None else {"permission_mode": mode}
+        session = _CodexSession(_id="thr-1") if resume else None
+        argv = backend._build_argv(AgentConfig(name="x", extra=extra), session)
+        head = [str(codex_argv), "exec"] + (["resume", "thr-1"] if resume else [])
+        assert argv == (head + ["--json", "--skip-git-repo-check"]
+                        + MODE_ARGV[mode] + TOOLS_OFF + ["-"])
+
+    def test_every_permission_mode_is_pinned(self) -> None:
+        """A mode added to the backend without a pinned argv fails here."""
+        assert set(MODE_ARGV) - {None} == set(_PERMISSION_ARGV)
+
+    def test_nothing_passed_through_comes_after_the_switches(
+        self, codex_argv: Path, tmp_path: Path
+    ) -> None:
+        """``--disable`` beats ``--enable`` and ``-c features.<f>=true``
+        wherever they stand, but of two ``-c`` the later wins (measured,
+        codex 0.154): so the switches come after every passthrough flag,
+        right before the prompt's ``-``."""
+        backend = CodexExecBackend(cli=str(codex_argv))
+        cfg = AgentConfig(
+            name="x", instructions="i", model="m",
+            extra={
+                "permission_mode": "bypassPermissions",
+                "add_dirs": ["/a"],
+                "cli_args": {"enable": "apps", "config": 'web_search="live"',
+                             "search": None},
+            },
+        )
+        argv = backend._build_argv(cfg, None, schema_path=tmp_path / "s.json")
+        assert argv[-len(TOOLS_OFF) - 1:] == TOOLS_OFF + ["-"]
+        assert argv.index('web_search="live"') < argv.index('web_search="disabled"')
+
+    @asyncio_test
+    async def test_the_switches_reach_the_cli(self, codex_argv: Path) -> None:
+        """What the CLI itself receives, through ``run``."""
+        backend = CodexExecBackend(cli=str(codex_argv))
+        session = await backend.open_session(resume_id="thr-2")
+        for s in (None, session):
+            argv = _argv_of(await backend.run(
+                AgentConfig(name="x", extra={"permission_mode": "plan"}), "p",
+                session=s,
+            ))["argv"]
+            assert argv[-len(TOOLS_OFF) - 1:] == TOOLS_OFF + ["-"]
 
     def test_unknown_permission_mode_raises(self, codex_argv: Path) -> None:
         backend = CodexExecBackend(cli=str(codex_argv))

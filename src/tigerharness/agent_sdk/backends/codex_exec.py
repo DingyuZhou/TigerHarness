@@ -30,6 +30,12 @@ Capabilities
 - ``cfg.extra["env"]`` per-call subprocess env additions, merged over
   ``os.environ`` and the backend's own ``env`` exactly as ``claude_p``.
 - ``cfg.extra["cli_args"]`` free-form ``{flag: value}`` passthrough.
+- Every call, in every mode, new or resumed, turns off what Codex would
+  otherwise offer its model beyond the local machine: the ChatGPT
+  account's connected apps, image generation and the web tool
+  (``--disable apps --disable image_generation -c
+  web_search="disabled"``, last on the command line so no passthrough
+  flag undoes them). No knob turns them back on; see ``_TOOLS_OFF_ARGV``.
 - Cancellation by SIGINT to the subprocess.
 
 Ignored knobs (logged at DEBUG, never raised, so a config written for
@@ -103,6 +109,30 @@ _PERMISSION_ARGV: dict[str, list[str]] = {
     ],
     "default": [],
 }
+
+#: What every call ends with, just before the prompt's ``-``: no ChatGPT
+#: account apps, no image generation, no web tool. Codex 0.154 offers its
+#: model all three by default (drive-box B2-M5): the apps act through
+#: OpenAI's servers with the account's own connections (GitHub file create,
+#: update and delete, pull requests, site deploys), and the web tool
+#: (``web__run``) fetches any URL at OpenAI's side, around every local wall,
+#: with room for data in the URL. A reviewer reads text a drive wrote, so
+#: none of that may be in reach. With the three off, the model's tools are
+#: local ones only (measured, codex 0.154). No caller needs them and no knob
+#: turns them back on: a call that wants a web page read fetches it itself
+#: and puts the text in the prompt.
+#:
+#: They come last because codex lets the later of two ``-c`` win;
+#: ``--disable`` wins over ``--enable`` and ``-c features.<name>=true``
+#: wherever they stand (measured, ``codex features list``, 0.154). So
+#: nothing in ``cli_args`` turns them back on. A codex that no longer knows
+#: one of the feature names refuses to start ("Unknown feature flag"), so a
+#: renamed switch fails loudly rather than leaving the tool on.
+_TOOLS_OFF_ARGV: tuple[str, ...] = (
+    "--disable", "apps",
+    "--disable", "image_generation",
+    "-c", 'web_search="disabled"',
+)
 
 #: Knobs ``claude_p`` honours that Codex has no flag for. Each is logged
 #: (at DEBUG -- the persona router sets two of them on every new thread,
@@ -323,6 +353,9 @@ class CodexExecBackend:
             argv.append(f"--{flag}")
             if value is not None:
                 argv.append(str(value))
+
+        # After everything else, so nothing above turns them back on.
+        argv += _TOOLS_OFF_ARGV
 
         # Read the prompt from stdin: keeps a long prompt out of argv and
         # off `ps`, exactly like the claude_p stream-json stdin payload.

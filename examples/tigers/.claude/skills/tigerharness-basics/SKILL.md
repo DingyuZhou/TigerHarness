@@ -184,9 +184,11 @@ claude.ai login.
 
 Sends one prompt to `codex exec` or `claude -p` in `--cwd` (default: here)
 and prints the answer on stdout and the cost on stderr. Read-only unless
-`--write`. Exit 3 means it refused because that CLI would bill the API
-(`OPENAI_API_KEY` or `CODEX_API_KEY` for codex). The journal's
-`OPERATING.md` says when a task needs an independent reviewer.
+`--write`; codex runs without the ChatGPT account's apps or a web tool, so
+put any page it should check into the prompt. Exit 3 means it refused
+because that CLI would bill the API (`OPENAI_API_KEY` or `CODEX_API_KEY`
+for codex). The journal's `OPERATING.md` says when a task needs an
+independent reviewer.
 
 ## A persona and its memory
 

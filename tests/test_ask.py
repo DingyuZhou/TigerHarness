@@ -305,6 +305,46 @@ class TestReadOnlyByDefault:
         assert "--dangerously-bypass-approvals-and-sandbox" not in argv
 
 
+FAKE_CODEX = """#!{python}
+import json, sys
+sys.stdin.read()
+with open({out!r}, "w") as fh:
+    json.dump(sys.argv[1:], fh)
+print(json.dumps({{"type": "thread.started", "thread_id": "thr"}}), flush=True)
+print(json.dumps({{"type": "item.completed", "item": {{"id": "a", "type": "agent_message", "text": "ok"}}}}), flush=True)
+print(json.dumps({{"type": "turn.completed", "usage": {{}}}}), flush=True)
+"""
+
+
+class TestCodexAppsAndWebOff:
+    """B2-M5: codex 0.154 offers its model the ChatGPT account's apps
+    (GitHub writes, deploys), image generation and a web tool that fetches
+    at OpenAI. ``ask codex`` turns all three off, read-only or not: run end
+    to end through the real backend, with a fake ``codex`` that records the
+    argv it was given."""
+
+    @pytest.mark.parametrize("write,mode", [
+        ([], ["-c", 'sandbox_mode="read-only"', "-c", 'approval_policy="never"']),
+        (["--write"], ["-c", 'sandbox_mode="workspace-write"',
+                       "-c", 'approval_policy="never"']),
+    ], ids=["read-only", "write"])
+    def test_the_cli_gets_the_switches(self, work, tmp_path, write, mode):
+        out = tmp_path / "argv.json"
+        fake = tmp_path / "codex"
+        fake.write_text(FAKE_CODEX.format(python=sys.executable, out=str(out)))
+        fake.chmod(0o755)
+
+        def factory(name, cwd):
+            assert name == "codex_exec"
+            return CodexExecBackend(cli=str(fake), cwd=cwd)
+
+        assert _ask(["codex", *write, "prompt.md"], factory) == 0
+        assert json.loads(out.read_text()) == [
+            "exec", "--json", "--skip-git-repo-check", *mode,
+            "--disable", "apps", "--disable", "image_generation",
+            "-c", 'web_search="disabled"', "-"]
+
+
 class TestBillingRefusal:
     @pytest.mark.parametrize("var", ["OPENAI_API_KEY", "CODEX_API_KEY"])
     def test_codex_key_refuses_with_exit_3(self, work, factory, backend,

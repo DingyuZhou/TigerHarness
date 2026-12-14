@@ -32,6 +32,12 @@ Code 2.1.341); the session can still read any file there with its tools.
 Codex needs no such flag: it loads a folder's own config, hooks and rules
 only once you have marked that folder trusted.
 
+Every Codex call, read-only or not, runs without the ChatGPT account's
+connected apps (GitHub writes, deploys), image generation and the web tool,
+which Codex 0.154 offers by default: the ``codex_exec`` backend turns them
+off on every call (``_TOOLS_OFF_ARGV``), and nothing here turns them back
+on. A review that should check a web page gets its text in the prompt.
+
 The call is only worth making on the vendor's subscription, so it
 refuses, before starting anything, when the vendor's CLI would bill the
 API instead. For Codex: ``OPENAI_API_KEY`` or ``CODEX_API_KEY`` set, or
@@ -190,7 +196,8 @@ def build_parser() -> argparse.ArgumentParser:
         description=(
             "Send one prompt to a vendor's CLI (codex exec or claude -p) and "
             "print its answer: the answer on stdout, cost and tokens on "
-            "stderr. Read-only unless --write. Exit 0 answered, 1 the CLI "
+            "stderr. Read-only unless --write; codex runs without the "
+            "ChatGPT account's apps or a web tool. Exit 0 answered, 1 the CLI "
             "failed or timed out, 2 usage error, 3 refused because the CLI "
             "would bill the API instead of the subscription."
         ),

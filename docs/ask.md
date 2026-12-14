@@ -26,6 +26,19 @@ tigerharness ask <vendor> [--model M] [--write] [--timeout 900] [--cwd DIR] [PRO
   Codex's read-only sandbox, so a reviewer cannot change the tree it is
   reviewing. `--write` allows edits in `--cwd` (Claude `acceptEdits`,
   Codex `workspace-write`); it never bypasses the sandbox.
+- **Codex gets no account apps and no web.** Codex 0.154 offers its
+  model, by default, the ChatGPT account's connected apps (GitHub file
+  writes, pull requests, site deploys, acting through OpenAI's servers
+  with the account's own connections), image generation, and a web tool
+  that fetches any URL at OpenAI's side, past any local network wall. A
+  reviewer reads text somebody else wrote, so every `codex` call,
+  read-only or `--write`, gets `--disable apps --disable image_generation
+  -c 'web_search="disabled"'`, after every other flag so none turns them
+  back on. Its tools are then local ones only: its shell, patch and
+  image-viewer tools inside its sandbox, its goal tools and a clock, and
+  sub-agents that have the same (measured on Codex 0.154). No flag turns
+  them back on: when a review should check a web page, fetch it yourself
+  and put the text in the prompt.
 - **`--cwd DIR`:** where the session runs and what it can read. Default:
   the current directory.
 - **The folder's own Claude settings never load.** `DIR` is often a
@@ -73,7 +86,9 @@ The message names the variable or file, never the value.
 
 The reviewer sees only what you give it. Give it the code (the diff, or
 the paths to read in `--cwd`) and the question, not your conclusion: a
-reviewer handed the answer tends to agree with it. When the review
+reviewer handed the answer tends to agree with it. A Codex reviewer
+cannot open web pages, so put any documentation it should check into the
+prompt. When the review
 belongs to a journal task, save the answer and record it with
 `tigerharness journal step-done --task <id> --step review --output
 <answer.md>`; the journal's `OPERATING.md` says when one reviewer is
