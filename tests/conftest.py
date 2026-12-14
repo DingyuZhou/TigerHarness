@@ -506,14 +506,25 @@ def guard_team(team: "Path") -> "Path":
 #: run puts the hard-limits guard first in claude's command
 #: (``--settings <json>``, :func:`tigerharness.guard_check.guarded_argv`),
 #: which ``sh`` or ``python`` would refuse. It exits 97 unless it got the
-#: guard there, so a test through it fails when the guard goes missing;
-#: then it drops those two words and runs the rest.
+#: guard there, with the web reader and its rule after it
+#: (:mod:`tigerharness.web_check`), so a test through it fails when the
+#: guard goes missing; then it drops those words and runs the rest. A
+#: ``-c`` in a drive's command is claude's ``--continue``, which run
+#: refuses: a test writes ``+c`` for the ``-c`` of the ``python`` or ``sh``
+#: it runs in claude's place, and the shim gives it ``-c``.
 _CLAUDE_SHIM = """#!/bin/sh
 case "$1 $2" in
-  "--settings {"*hard_limits.py*)
-    if [ "$3" = --strict-mcp-config ]; then shift 3; exec "$@"; fi ;;
+  "--settings {"*hard_limits.py*web_check.py*)
+    case "$3 $4 $5 $6" in
+      "--strict-mcp-config --agents {"*web-reader*" --append-system-prompt")
+        shift 7
+        if [ "${2-}" = +c ]; then
+          program=$1; shift 2; exec "$program" -c "$@"
+        fi
+        exec "$@" ;;
+    esac ;;
 esac
-echo "claude shim: the guard and --strict-mcp-config were not given first" >&2
+echo "claude shim: the guard, --strict-mcp-config and the web reader were not given first" >&2
 exit 97
 """
 

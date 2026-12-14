@@ -78,7 +78,11 @@ TigerHarness has no sandbox of its own. So:
    sessions in your team folder from any device signed in to your account
    ([remote-control.md](remote-control.md)).
 4. **Mind what the drives read.** A task that reads the web or other
-   people's code carries more risk than one that reads your own. Look at
+   people's code carries more risk than one that reads your own. A
+   timer drive reads the web only through a helper that can do nothing
+   else, and takes its report as data
+   ([drive-timer.md](drive-timer.md)); that lowers the odds, it is not a
+   wall. Look at
    what changed in the team's always-loaded files now and then
    (`git log -p -- AGENTS.md .claude/`).
 5. **Want a wall?** Run the drives under a separate user account, in a

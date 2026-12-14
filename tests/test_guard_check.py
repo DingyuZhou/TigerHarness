@@ -23,6 +23,7 @@ from tests.conftest import guard_team
 from tigerharness import billing
 from tigerharness import guard_check as gc
 from tigerharness import init as init_mod
+from tigerharness import web_check
 from tigerharness.init import HARD_LIMITS_HOOK, HARD_LIMITS_HOOK_ENTRY
 
 OLD_COMMAND = 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/hard-limits.py" || true'
@@ -641,8 +642,9 @@ def test_the_drive_guard_is_the_installed_one_and_it_denies(
     monkeypatch.setattr(gc.sys, "executable", str(odd / "python"))
     data = json.loads(gc.drive_settings())
     assert data["disableAllHooks"] is False
-    entry, agents = data["hooks"]["PreToolUse"]
+    entry, agents, web = data["hooks"]["PreToolUse"]
     assert agents["matcher"] == "Agent|Task"
+    assert web["matcher"] == "*"
     assert set(entry) == {"matcher", "hooks"} and gc._left_out(entry["matcher"]) == []
     [hook] = entry["hooks"]
     assert hook["type"] == "command" and set(hook) == {"type", "command"}
@@ -731,7 +733,7 @@ def test_a_drive_guard_whose_file_is_gone_blocks(tmp_path: Path, monkeypatch) ->
     from tigerharness import hard_limits
 
     monkeypatch.setattr(hard_limits, "__file__", str(tmp_path / "gone.py"))
-    entry, _ = json.loads(gc.drive_settings())["hooks"]["PreToolUse"]
+    entry, *_ = json.loads(gc.drive_settings())["hooks"]["PreToolUse"]
     run = subprocess.run(["sh", "-c", entry["hooks"][0]["command"]],
                          input="{}", capture_output=True, text=True,
                          env={"PATH": PLAIN_PATH})
@@ -744,6 +746,8 @@ def test_the_guard_goes_first(monkeypatch) -> None:
     argv = ["/bin/claude", "-p", "x", "--name", "--"]
     assert gc.guarded_argv(argv) == [
         "/bin/claude", "--settings", gc.drive_settings(), "--strict-mcp-config",
+        "--agents", web_check.agents_json(),
+        "--append-system-prompt", web_check.DRIVE_RULE,
         "-p", "x", "--name", "--"]
     assert argv == ["/bin/claude", "-p", "x", "--name", "--"]  # not changed
 
@@ -751,7 +755,16 @@ def test_the_guard_goes_first(monkeypatch) -> None:
 @pytest.mark.parametrize("word, key", [
     ("--safe-mode", "flag-safe-mode"), ("--bare", "flag-bare"),
     ("--settings", "flag-settings"), ("--settings={}", "flag-settings"),
-    ("--safe-mode=1", "flag-safe-mode"),
+    ("--safe-mode=1", "flag-safe-mode"), ("--agents", "flag-agents"),
+    ("--agents={}", "flag-agents"),
+    ("--append-system-prompt", "flag-append-system-prompt"),
+    ("--append-system-prompt-file", "flag-append-system-prompt-file"),
+    ("--append-subagent-system-prompt", "flag-append-subagent-system-prompt"),
+    ("--append-subagent-system-prompt-file=x",
+     "flag-append-subagent-system-prompt-file"),
+    ("--resume", "flag-resume"), ("--resume=abc", "flag-resume"),
+    ("--continue", "flag-continue"), ("--from-pr", "flag-from-pr"),
+    ("--teleport", "flag-teleport"),
 ])
 def test_a_drive_command_that_keeps_the_guard_off(word: str, key: str) -> None:
     [problem] = gc.command_problems(["/bin/claude", "-p", "x", word],
@@ -761,6 +774,33 @@ def test_a_drive_command_that_keeps_the_guard_off(word: str, key: str) -> None:
     assert problem.fix == (
         "take it out of the drive's ExecStart; `tigerharness drive-timer "
         "install --force --team-dir /t/team` writes the command again")
+
+
+@pytest.mark.parametrize("words, keys", [
+    (["-c"], ["flag-continue"]), (["-r"], ["flag-resume"]),
+    (["-pc"], ["flag-continue"]), (["-r", "abc"], ["flag-resume"]),
+    (["-vhc"], ["flag-continue"]), (["-pr", "-c"], ["flag-resume",
+                                                   "flag-continue"]),
+    (["-rc"], ["flag-resume"]), (["-nc"], []), (["-dcr"], []),
+    (["-p", "x", "-1"], []), (["-", "--"], []), (["-scout"], []),
+    (["--name", "-scout"], []), (["-x", "-c"], ["flag-continue"]),
+    (["--name", "--", "-c"], ["flag-continue"]),
+    (["-pn", "--", "-r"], ["flag-resume"]), (["--", "-c"], ["flag-continue"]),
+    (["-p", "--", "-check the source"], ["flag-continue"]),
+    (["--name", "-rc"], ["flag-resume"]),
+])
+def test_a_drive_command_that_resumes_in_one_letter(words, keys) -> None:
+    """Codex reviews 1 to 3: a resumed conversation is sent with the
+    prompt it was recorded with, without the web rule; ``-c`` and ``-r``
+    alone or in a cluster of claude's one-letter flags. A cluster ends at
+    a letter that is no flag, or after one that takes a value (``-rc``
+    resumes ``c``; ``-scout`` is no flag at all). Every word is read: a
+    ``--`` can be a flag's value (``--name -- -c`` resumes), and a value
+    or prompt that looks like ``-c`` is refused too."""
+    found = gc.command_problems(["/bin/claude", *words], Path("/t"))
+    assert [p.key for p in found] == keys
+    for problem in found:
+        assert "without the drive's web rule" in problem.what
 
 
 def test_a_shipped_drive_command_is_fine() -> None:
@@ -862,8 +902,8 @@ def test_the_drive_reaches_no_other_session_and_no_cloud_agent() -> None:
     assert data["permissions"] == {"deny": [
         "SendMessage", "ListAgents", "RemoteTrigger", "mcp__claude_ai_*",
         "DesignSync", "PushNotification", "CronCreate", "CronDelete",
-        "Workflow"]}
-    assert list(gc.DRIVE_DENY) == data["permissions"]["deny"]
+        "Workflow", "Agent(web-fetch)"]}
+    assert [*gc.DRIVE_DENY, *gc.WEB_DENY] == data["permissions"]["deny"]
     assert data["disableClaudeAiConnectors"] is True
     assert data["crossSessionInbound"] == "refuse"
     # Nothing in it allows: an allow rule beside the deny would be read
@@ -891,7 +931,7 @@ def _agent_call(command: str, tool_input: object, where: Path, *,
 
 
 def _agent_hook() -> str:
-    _, agents = json.loads(gc.drive_settings())["hooks"]["PreToolUse"]
+    _, agents, _ = json.loads(gc.drive_settings())["hooks"]["PreToolUse"]
     assert set(agents["matcher"].split("|")) == {"Agent", "Task"}
     [hook] = agents["hooks"]
     assert set(hook) == {"type", "command"}

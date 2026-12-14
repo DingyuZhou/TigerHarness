@@ -462,7 +462,7 @@ drive_feed._notifier = lambda team_dir: Hung()
 drive_feed.JOIN_S = drive_feed.ENDED_S = 0.2
 drive_slots._home = lambda: Path(sys.argv[1])
 team, env = Path(sys.argv[2]), %r
-code = drive_timer.run_drive(team, [sys.argv[3], sys.executable, "-c",
+code = drive_timer.run_drive(team, [sys.argv[3], sys.executable, "+c",
                                     "print('hi')"], env=env)
 result = drive_timer.report(team, env=env)
 sys.exit(7 if (code, result.ok) == (0, True) else 1)
@@ -507,7 +507,7 @@ def test_output_that_cannot_be_parsed(team: Path, paths: JournalPaths, slack: Sl
     """It still reaches the log, and the drive's exit code stands."""
     deep = "[" * 100_000
     _task(paths, TASK)
-    argv = [claude_shim(team.parent), sys.executable, "-c",
+    argv = [claude_shim(team.parent), sys.executable, "+c",
             "print('[' * 100_000)"]
     assert dt.run_drive(team, argv, env=CLEAN) == 0
     assert capfd.readouterr().out == deep + "\n"
@@ -1134,7 +1134,7 @@ def server(monkeypatch: pytest.MonkeyPatch, team: Path):
 def _claude(team: Path, out: str, code: int = 0, *wait_for: object) -> list[str]:
     """A stand-in for ``claude``: prints *out* and exits *code*, once the
     file *wait_for* (if any) is there and holds a thread."""
-    return [claude_shim(team.parent), sys.executable, "-c", f"""
+    return [claude_shim(team.parent), sys.executable, "+c", f"""
 import sys, time
 for path in {[str(w) for w in wait_for]!r}:
     for _ in range(1500):
@@ -1250,7 +1250,7 @@ def test_only_a_drives_own_unit_has_a_feed(team: Path, paths: JournalPaths,
                                            capfd: pytest.CaptureFixture[str]) -> None:
     """Not a run by hand, a unit from before parallel drives, or another
     team's drive: ``claude`` gets the caller's standard output itself."""
-    assert dt.run_drive(team, [claude_shim(team.parent), "/bin/sh", "-c",
+    assert dt.run_drive(team, [claude_shim(team.parent), "/bin/sh", "+c",
                                "echo hi"], env=env) == 0
     assert capfd.readouterr().out == "hi\n"
     assert server.posts == [] and not (paths.root / ".drive-feed").exists()
@@ -1269,7 +1269,7 @@ def test_claudes_errors_go_straight_to_the_log(
         real(feed)
 
     monkeypatch.setattr(df.Feed, "finish", finish)
-    assert dt.run_drive(team, [claude_shim(team.parent), "/bin/sh", "-c",
+    assert dt.run_drive(team, [claude_shim(team.parent), "/bin/sh", "+c",
                                "echo out; echo err >&2"],
                         env=CLEAN) == 0
     assert [(s.out, s.err) for s in seen] == [("", "err\n")]
@@ -1280,7 +1280,7 @@ def test_a_team_with_no_log_channel_keeps_no_record(
     team: Path, paths: JournalPaths,
 ) -> None:
     _task(paths, TASK)
-    assert dt.run_drive(team, [claude_shim(team.parent), "/bin/sh", "-c",
+    assert dt.run_drive(team, [claude_shim(team.parent), "/bin/sh", "+c",
                                "exit 0"], env=CLEAN) == 0
     assert dt.report(team, env=CLEAN).ok
     assert not (paths.root / ".drive-feed").exists()
@@ -1318,7 +1318,7 @@ def test_the_feeds_thread_takes_no_signal(team: Path, paths: JournalPaths,
     from someone else is passed on to ``claude``."""
     wrapper = subprocess.Popen([sys.executable, "-c", _WRAPPER,
                                 str(sandbox_drive_slots), str(team),
-                                claude_shim(team.parent), sys.executable, "-c",
+                                claude_shim(team.parent), sys.executable, "+c",
                                 "import time; time.sleep(60)"])
     try:
         record = paths.root / ".drive-feed" / f"{TASK}.json"
