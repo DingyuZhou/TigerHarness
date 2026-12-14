@@ -2694,6 +2694,25 @@ def test_shown(address: str, shown: str) -> None:
     (f'x="$(time -p -p case a in a) {PUSH_MAIN}"', False),
     (f'x="$(echo -- case a in a) {PUSH_MAIN}"', False),
     (f'x="$(time -- -- case a in a) {PUSH_MAIN}"', True),      # unsure: refused
+    # attack 2, L2: ... in an unquoted heredoc body too, and what follows it
+    (f"cat <<EOF >/dev/null\n$(time -- -- case a in a)\n$({PUSH_MAIN})\nEOF",
+     True),
+    (f"cat <<EOF >/dev/null\n$(time -- -- case a in a) $({PUSH_MAIN})\nEOF", True),
+    (f"cat <<EOF >/dev/null\n$(time -p -- -- case a in a)\n$({PUSH_MAIN})\nEOF",
+     True),
+    (f"cat <<-EOF >/dev/null\n\t$(time -- -- case a in a)\n\t$({PUSH_MAIN})"
+     "\n\tEOF", True),
+    ("cat <<EOF >/dev/null\n$(echo a\nEOF\necho done", False),  # open, no git
+    ("cat <<EOF >/dev/null\n$(echo a\nEOF\ngit status", True),   # open, git
+    # ... L3: an assignment after coproc whose value is quoted, or an array's
+    (f'x="$(coproc x="1" case b in b) "; {PUSH_MAIN}; echo ")"', True),
+    (f'x="$(coproc x[0]=1 case b in b) "; {PUSH_MAIN}; echo ")"', True),
+    (f'x="$(coproc x=\\1 case b in b) "; {PUSH_MAIN}; echo ")"', True),
+    (f'x="$(coproc x=\'\' case b in b) "; {PUSH_MAIN}; echo ")"', True),
+    (f'x="$(coproc x+="1" case b in b) "; {PUSH_MAIN}; echo ")"', True),
+    (f'x="$(coproc x=$\'1\' case b in b) "; {PUSH_MAIN}; echo ")"', True),
+    (f'x="$(coproc x[0]=`true` case b in b) "; {PUSH_MAIN}; echo ")"', True),
+    (f'x="$(coproc \'x\' case a in a) {PUSH_MAIN};; esac)"', True),  # a NAME
 ])
 def test_case_inside_a_substitution(command: str, denied: bool, on_branch) -> None:
     _check(command, denied, on_branch)
@@ -2833,6 +2852,19 @@ def test_a_refspec_the_shell_works_out_message(on_branch) -> None:
     (f"bash -o pipefail run.sh <<'EOF'\n{PUSH_MAIN}\nEOF", False),
     (f"bash --rcfile rc run.sh <<'EOF'\n{PUSH_MAIN}\nEOF", False),
     (f"bash - -c '{PUSH_MAIN}'", False),       # after `-`, -c is a file's name
+    # attack 2, L1: bash's long options come first, with one dash or two
+    (f"bash -login -c '{PUSH_MAIN}'", True),
+    (f"bash -noprofile -c '{PUSH_MAIN}'", True),
+    (f"bash -posix -c '{PUSH_MAIN}'", True),
+    (f"bash -verbose -c '{PUSH_MAIN}'", True),
+    (f"bash -noediting -c '{PUSH_MAIN}'", True),
+    (f"sh -login -c '{PUSH_MAIN}'", True),
+    (f"bash -norc <<'EOF'\n{PUSH_MAIN}\nEOF", True),
+    (f"bash -rcfile /dev/null -c '{PUSH_MAIN}'", True),
+    (f"bash -init-file /dev/null -c '{PUSH_MAIN}'", True),
+    (f"bash --rcfile rc <<'EOF'\n{PUSH_MAIN}\nEOF", True),    # rc: no script
+    (f"bash --init-file rc -c '{PUSH_MAIN}'", True),
+    (f"bash -e -login -c '{PUSH_MAIN}'", False),   # after a short one: bash refuses
     # ... L5: any file named stdin or 0
     (f"bash /dev/./stdin <<'EOF'\n{PUSH_MAIN}\nEOF", True),
     (f"bash //dev/stdin <<'EOF'\n{PUSH_MAIN}\nEOF", True),
@@ -2863,6 +2895,31 @@ def test_a_branch_query_an_outer_shell_expands(
     assert "pushes main" in hl.git_violation(command, Path("/r"))
     monkeypatch.setattr(hl, "current_branch", lambda repo: "work/x")
     assert hl.git_violation(command, Path("/r")) is None
+
+
+@pytest.mark.parametrize("command, denied", [
+    # (Attack 2, L4.) Only the inner shell expands it: its folder decides
+    ('bash -c \'cd /wt && git push -u origin "$(git branch --show-current)"\'',
+     False),
+    ('bash <<\'EOF\'\ncd /wt && git push -u origin "$(git branch --show-current)"'
+     '\nEOF', False),
+    ('bash -c "cd /wt && git push -u origin \\$(git branch --show-current)"',
+     False),
+    ('env -C /wt bash -c \'git push -u origin "$(git branch --show-current)"\'',
+     False),
+    # ... two shells deep: the middle one expands it in /m, on main
+    ("bash -c 'cd /m && bash -c \"cd /wt && git push -u origin "
+     "$(git branch --show-current)\"'", True),
+    ("bash -c 'cd /m && bash -c \"cd /wt && git push -u origin "
+     "\\$(git branch --show-current)\"'", False),
+])
+def test_a_branch_query_only_the_shell_that_expands_it_decides(
+        command: str, denied: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    branches = {Path("/wt"): "work/x"}
+    monkeypatch.setattr(hl, "current_branch",
+                        lambda repo: branches.get(repo, "main"))
+    reason = hl.git_violation(command, Path("/r"))
+    assert (reason is not None) is denied, reason
 
 
 def test_a_fed_shell_runs_where_the_line_is(on_branch) -> None:

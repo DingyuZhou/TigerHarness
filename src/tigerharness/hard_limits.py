@@ -91,7 +91,8 @@ judged reliably. That limit stays a written rule.
 The guard is a seat belt against mistakes, not a wall against a session
 set on getting past it: a git alias, a script file or one piped into a
 shell (``... | bash``, ``bash < file``, a heredoc given to a ``( )``
-group around the shell or moved to its stdin, ``3<<EOF 0<&3``), a
+group around the shell, to a ``-c`` command that starts one (``bash -c
+bash <<EOF``) or moved to its stdin, ``3<<EOF 0<&3``), a
 refspec in a backtick outside quotes (``git push origin `cmd```, read
 here as a command of its own), ``eval``, another
 language's ``subprocess``, ``git send-pack`` or ``git subtree push`` all
@@ -336,8 +337,10 @@ class _Lexer:
         self.unsure = False
         #: The shell word at hand, not yet followed: a word token, or
         #: ``"\x00"`` (no keyword) for one that holds quoting or is glued
-        #: to a backtick (``case `uname` in``, ``x`y`z`` are one word each).
+        #: to a backtick (``case `uname` in``, ``x`y`z`` are one word each);
+        #: whether it holds a ``=`` (it may be an assignment).
         self.piece: str | None = None
+        self.eq = False
 
     def run(self) -> list[tuple[str, str, list[str]]] | None:
         t = self.text
@@ -388,6 +391,8 @@ class _Lexer:
             return False
         if kind == "w" or text == "`":
             plain = kind == "w" and self.piece is None and not self.quoted
+            self.eq = (self.piece is not None and self.eq
+                       or kind == "w" and "=" in text)
             self.piece = text if plain else "\x00"
             return False
         self._flush()
@@ -397,7 +402,7 @@ class _Lexer:
         """Closing mode, where a shell word ends: follow it."""
         if self.piece is not None and self.tick is None:
             piece, self.piece = self.piece, None
-            self._follow("w", piece)
+            self._follow("w", piece, self.eq)
 
     def _step(self, c: str, keep: str | None = None) -> None:
         """Consume the one character *c*, adding *keep* (default *c*)."""
@@ -609,7 +614,8 @@ class _Lexer:
         to the next). A body is dropped, but when its delimiter has no
         quoting bash runs the substitutions in it (the body reads like
         ``"..."``): they go to the delimiter word, so its command checks
-        them. A body fed to stdin goes to :attr:`feeds`."""
+        them; one whose substitutions cannot be read leaves the line open.
+        A body fed to stdin goes to :attr:`feeds`."""
         t = self.text
         for delim, strip, subs, feed in self.pending:
             begin = body_end = self.i
@@ -630,19 +636,25 @@ class _Lexer:
             else:
                 body_end = len(t)  # no delimiter line: the body runs on
             body = t[begin:body_end]
+            found = [] if subs is None else _body_substitutions(body)
+            if found is None:  # the rest cannot be read: the line is open
+                self.stack.append(["open", 0, 0])
+                self.i = len(t)
+                break
             if subs is not None:
-                subs.extend(_body_substitutions(body))
+                subs.extend(found)
             if feed is not None:
                 self.feeds[feed] = _heredoc_text(body, strip, subs is not None)
         self.pending.clear()
         self.last = "\n"
 
-    def _follow(self, kind: str, text: str) -> bool:
+    def _follow(self, kind: str, text: str, eq: bool = False) -> bool:
         """Closing mode: follow the substitution's text token by token,
         its parentheses and its ``case`` commands, the way bash's parser
         does; True at the ``)`` that ends it. A pattern's ``)`` ends the
         pattern (``case x in a) ...;; esac``), and so may one more ``(``
-        than it opened (``(a)``, ``@(a|b))``)."""
+        than it opened (``(a)``, ``@(a|b))``). *eq*: the word holds a
+        ``=``."""
         starts, self.starts = self.starts, kind == "op" and text in _STARTS
         prev, self.prev = self.prev, (kind, text)
         naming, self.naming = self.naming, False
@@ -681,10 +693,12 @@ class _Lexer:
                 self.cases.pop()
             else:  # `time -p -- case`, `coproc NAME case`, `function f case`
                 after = _TIME_OPTIONS.get((timing, text))
-                self.unsure |= timing == "--" == text
+                # `coproc NAME case`: an assignment is no NAME (`x=1`); one
+                # this guard cannot tell (`x="1"`, `x[0]=1`) is unsure.
+                named = prev == ("w", "coproc") and not _ASSIGNMENT.match(text)
+                self.unsure |= timing == "--" == text or starts and named and eq
                 self.starts = naming or starts and (
-                    text in _LEADS or after is not None
-                    or prev == ("w", "coproc") and not _ASSIGNMENT.match(text))
+                    text in _LEADS or after is not None or named)
                 self.timing = "time" if starts and text == "time" else after or ""
         elif text in (";;", ";&", ";;&") and case:
             case[:] = ["pattern", self.depth, 0, False]
@@ -698,14 +712,15 @@ class _Lexer:
         return False
 
 
-def _body_substitutions(body: str) -> list[str]:
+def _body_substitutions(body: str) -> list[str] | None:
     """The command substitutions bash runs in the body of a heredoc whose
     delimiter has no quoting: ``$(...)`` and backticks, read as in
-    ``"..."`` (a ``"`` there is plain text)."""
+    ``"..."`` (a ``"`` there is plain text); None when one is left open,
+    or its end cannot be found (:func:`_substitution_end`)."""
     lexer = _Lexer(body)
     lexer.stack.append(["hd", 0, 0])
     lexer.run()
-    return lexer.subs
+    return None if len(lexer.stack) > 1 else lexer.subs
 
 
 #: One piece of a command line (:func:`_segments`): ``(kind, words,
@@ -1010,6 +1025,18 @@ def _command_words(words: list[str],
     return words[:i], words[i:]
 
 
+#: bash's long options (shell.c's ``long_args``), which it reads before
+#: the short ones, with one dash or two (``-login`` is ``--login``): True
+#: for one that takes the next word.
+_SHELL_LONG_OPTIONS = {
+    "debug": False, "debugger": False, "dump-po-strings": False,
+    "dump-strings": False, "help": False, "init-file": True, "login": False,
+    "noediting": False, "noprofile": False, "norc": False, "posix": False,
+    "pretty-print": False, "protected": False, "rcfile": True,
+    "restricted": False, "verbose": False, "version": False, "wordexp": False,
+}
+
+
 def _shell_scripts(args: list[str], fed: list[str]) -> list[str]:
     """The command lines a shell given *args* (the words after its name)
     runs that this guard can read: the string of ``bash -c '...'``
@@ -1017,24 +1044,28 @@ def _shell_scripts(args: list[str], fed: list[str]) -> list[str]:
     reads its commands from its standard input (``-s``, no script file,
     or one named ``stdin`` or ``0``: ``/dev/stdin``, ``/dev/./stdin``,
     ``/proc/self/fd/0``), the heredocs and here-strings fed to it
-    (*fed*). Options go as bash's own
-    scan takes them: a cluster's letters in order, ``-``/``+`` alike
-    (``+c`` is ``-c``), each ``o``/``O`` taking the next word
-    (``-euo pipefail``). One fed by a pipe, a file or a moved fd
-    (``3<<EOF 0<&3``) is out of reach."""
-    has_c = has_s = False
+    (*fed*). Options go as bash's own scan takes them: its long ones
+    first (:data:`_SHELL_LONG_OPTIONS`), then a cluster's letters in
+    order, ``-``/``+`` alike (``+c`` is ``-c``), each ``o``/``O`` taking
+    the next word (``-euo pipefail``). One fed by a pipe, a file or a
+    moved fd (``3<<EOF 0<&3``) is out of reach."""
     i = 0
+    while i < len(args) and args[i][:1] == "-":
+        name = args[i][1:]
+        name = name[1:] if name[:1] == "-" and name[1:] else name
+        if name not in _SHELL_LONG_OPTIONS:
+            break
+        i += 1 + _SHELL_LONG_OPTIONS[name]
+    has_c = has_s = False
     while i < len(args) and args[i][:1] in ("-", "+"):
         flag = args[i]
         i += 1
         if flag in ("-", "--"):  # the end of the options
             break
-        if flag in ("--rcfile", "--init-file"):
-            i += 1
-        elif flag[1:2] != "-":  # (bash refuses a long one after a short one)
-            has_c |= "c" in flag
-            has_s |= "s" in flag
-            i += flag.count("o") + flag.count("O")
+        # (A long one here, after a short one, makes bash refuse the line.)
+        has_c |= "c" in flag
+        has_s |= "s" in flag
+        i += flag.count("o") + flag.count("O")
     if has_c:
         return args[i:i + 1]
     if (has_s or i >= len(args)  # (`-o` may be the last word)
@@ -1614,7 +1645,12 @@ def _branch_query(word: str) -> bool:
         inner = word[1:-1]
     else:
         return False
-    words = inner.split()
+    return _queries_branch(inner)
+
+
+def _queries_branch(command: str) -> bool:
+    """Whether *command* prints the checked-out branch, and only that."""
+    words = command.split()
     if words[-1:] == ["2>/dev/null"]:
         words.pop()
     return words in _BRANCH_QUERIES
@@ -1935,11 +1971,11 @@ def _command(words: list[str], subs: list[str], fed: list[str],
         state["exported"] |= _route_names_set(word)
     state["exported"] |= {n for w in named for n in (w, w.partition("=")[2])
                           if _route_name(n)}
-    found = _reading(words, [], fed, here, before, state)
+    found = _reading(words, [], subs, fed, here, before, state)
     plain, keyed = _unkeyed(words)
     if found[0] or not keyed:
         return found
-    again = _reading(plain, keyed, fed, here, before, state)
+    again = _reading(plain, keyed, subs, fed, here, before, state)
     reason = again[0] and (
         f"{again[0]} (read as bash runs it after `set -k`: its NAME=value "
         f"words go to the environment; write an option's value as "
@@ -1984,11 +2020,12 @@ def _route_names_set(word: str) -> set[str]:
     return found
 
 
-def _reading(words: list[str], keyed: list[str], fed: list[str],
-             here: _Folders, before: str,
+def _reading(words: list[str], keyed: list[str], subs: list[str],
+             fed: list[str], here: _Folders, before: str,
              state: dict) -> tuple[str | None, _Folders, _Folders]:
     """:func:`_command` for one reading of *words*, with *keyed* the
-    assignments keyword mode took out of them."""
+    assignments keyword mode took out of them and *subs* the command
+    substitutions the shell runs for them."""
     env_values: list[tuple[str, str]] = []
     lead, command = _command_words(words, env_values)
     lead += keyed
@@ -2014,10 +2051,12 @@ def _reading(words: list[str], keyed: list[str], fed: list[str],
     if name in _PRIVILEGE:
         return f"{name} is not available to agents", here, here
     if name in _SHELLS:
-        # (`here` too: in a "..." -c string or an unquoted heredoc, this
-        # shell expands a branch query before the inner one runs.)
+        # A branch query in a "..." -c string or an unquoted heredoc (one
+        # of its substitutions) this shell expands, here, before the inner
+        # one runs: a push's query is checked in this folder too.
         state["outer"].append((lead, env_values))
-        state["outer_here"].append(here)
+        state["outer_here"].append(
+            here if any(map(_queries_branch, subs)) else [])
         try:
             for script in _shell_scripts(command[1:], fed):
                 reason = _violation(script, runs_in, state)
