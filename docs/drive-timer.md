@@ -849,14 +849,17 @@ is a finding to report, never a step to take. A third `PreToolUse` check
 web tools to the drive itself and to every other helper (a
 general-purpose one has a shell beside them), and refuses the web reader
 every tool but those two; a call it cannot read is refused too, and so
-is a helper's call that does not name its helper. Claude
+is one that carries a helper's id without its name, or its name without
+its id. Claude
 Code keeps a copy of a binary page a web tool fetched (a PDF's raw
 bytes, `webfetch-*` in the session's `tool-results` folder under
 `~/.claude/projects`) and names its path in the answer; the same check,
 as a `PostToolUse` and `PostToolUseFailure` hook on the web tools,
 deletes those copies (regular files with Claude Code's own copy names,
-opened from the project folder with no link followed at the session's
-folder or `tool-results`) right after each call, failed or not, before the
+in a folder opened one name at a time from `/`, with no link followed
+anywhere on the way: a `~/.claude` kept elsewhere through a link gets no
+cleanup, and the reader is told a copy may be left) right after each
+call, failed or not, before the
 reader sees its answer, and as a `SessionEnd` hook when the drive ends,
 for a drive stopped (`systemctl --user stop`, the runtime cap) between a
 page's download and its call's hook. Claude Code's own
@@ -897,7 +900,8 @@ run any tool until it ends, and the next drive resumes its task.
 its own (one of the two would be dropped), an
 `--append-subagent-system-prompt[-file]` (words added to every helper's
 prompt, the web reader's too), or `--resume`, `-r`, `--continue`, `-c`
-(alone or in a cluster such as `-pc`), `--from-pr` or `--teleport` (an
+(alone or in a cluster of claude's one-letter flags such as `-pc`, before
+a `--`), `--from-pr` or `--teleport` (an
 old conversation is sent with the system prompt it was recorded with,
 without the web rule). It starts `claude` without
 `CLAUDE_CODE_SAFE_MODE` and `CLAUDE_CODE_SIMPLE` (`CLAUDE_CODE_SAFE_MODE=1`

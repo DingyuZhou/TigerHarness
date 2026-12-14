@@ -185,6 +185,31 @@ _SUBAGENT_PROMPT_FLAGS = ("--append-subagent-system-prompt",
 _RESUME_FLAGS = ("--resume", "--continue", "--from-pr", "--teleport")
 #: Their one-letter forms, alone or in a cluster of letters (``-pc``).
 _RESUME_LETTERS = {"r": "--resume", "c": "--continue"}
+#: ``claude``'s one-letter flags (``claude --help``, 2.1.346), and those
+#: that take the rest of a cluster as their value (``-rc``: resume ``c``).
+_SHORT_FLAGS = frozenset("cdhnprvw")
+_SHORT_WITH_VALUE = frozenset("dnrw")
+
+
+def _resume_letters(words: list[str]) -> set[str]:
+    """The resume flags *words* give in one letter (:data:`_RESUME_LETTERS`),
+    alone or in a cluster, up to a ``--`` (after it, words are the
+    prompt's). A cluster ends at a letter that is not a flag, or after one
+    that takes a value (Codex review 2: ``-scout`` is no ``-c``)."""
+    found = set()
+    for word in words:
+        if word == "--":
+            break
+        if word[:1] != "-" or not word[1:2].isalpha():
+            continue
+        for letter in word[1:]:
+            if letter not in _SHORT_FLAGS:
+                break
+            if letter in _RESUME_LETTERS:
+                found.add(_RESUME_LETTERS[letter])
+            if letter in _SHORT_WITH_VALUE:
+                break
+    return found
 #: What those flags set: ``drive-timer run`` starts ``claude`` without
 #: them.
 HOOKS_OFF_ENV = frozenset({"CLAUDE_CODE_SAFE_MODE", "CLAUDE_CODE_SIMPLE"})
@@ -474,9 +499,7 @@ def command_problems(argv: list[str], team_dir: Path) -> list[Problem]:
     tool call through)."""
     found = []
     words = argv[1:]
-    letters = {_RESUME_LETTERS[c] for w in words
-               if w[:1] == "-" and w[1:2].isalpha() for c in w[1:]
-               if c in _RESUME_LETTERS}
+    letters = _resume_letters(words)
     reasons = {
         **dict.fromkeys(_HOOKS_OFF_FLAGS, "which turns every hook off"),
         **{flag: f"and the guard comes with a {flag} of its own, so one of "

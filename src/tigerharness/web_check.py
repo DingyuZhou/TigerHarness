@@ -157,8 +157,12 @@ def verdict(call: object) -> str | None:
     tool, agent = call.get("tool_name"), call.get("agent_type")
     if not isinstance(tool, str) or not isinstance(agent, (str, type(None))):
         return UNREADABLE
-    if "agent_id" in call and not agent:
-        return UNREADABLE  # a helper's call names its helper (measured)
+    helper = call.get("agent_id")
+    if ("agent_id" in call or agent is not None) and not (
+            isinstance(helper, str) and helper and agent):
+        # A helper's call carries its id and its name, the drive's own
+        # neither (measured): anything between could be the web reader's.
+        return UNREADABLE
     if agent == WEB_AGENT:
         return None if tool in WEB_TOOLS else READER_ONLY_WEB
     return WEB_ELSEWHERE if tool in WEB_TOOLS else None
@@ -211,7 +215,8 @@ def saved_folder(call: object) -> Path | None:
     if not _plain(session) or not isinstance(transcript, str):
         return None
     path = Path(transcript)
-    if not path.is_absolute() or path.name != f"{session}.jsonl":
+    if (not path.is_absolute() or path.name != f"{session}.jsonl"
+            or ".." in path.parts):
         return None
     return path.parent / session / "tool-results"
 
@@ -222,13 +227,12 @@ def forget_saved(call: object) -> int:
     copy (:func:`_page_copy`: a binary page's raw bytes) and the call's own
     ``<tool_use_id>.*`` (an answer too big to show; not measured; a
     ``SessionEnd`` input names no tool call, so only the former). A link
-    or anything but a regular file is left alone. The session's folder and
-    its ``tool-results`` are opened one at a time, without following a
-    link, from the project folder: a drive can write both, and a link there
-    would point the deletion at another session's copies (Codex review 1);
-    above the project folder a link is the Operator's own setup (a linked
-    ``~/.claude``), and below it a folder named for this session's id is
-    one only this session made. A copy already gone when
+    or anything but a regular file is left alone. The folder is opened one
+    name at a time from ``/``, and a link anywhere on the way is refused: a
+    drive can swap any folder it can write for a link, and the deletion
+    would follow it to another folder's copies (Codex reviews 1 and 2). A
+    ``~/.claude`` kept elsewhere through a link gets no cleanup: the reader
+    is told a copy may be left. A copy already gone when
     its turn comes (a second hook at work on the same folder: parallel
     fetches) is skipped, not an error. Returns how many this call deleted;
     ValueError when the call does not say where they are, OSError when
@@ -238,17 +242,16 @@ def forget_saved(call: object) -> int:
         raise ValueError(UNREADABLE)
     tool_id = call.get("tool_use_id")  # a dict: saved_folder checked
     own = f"{tool_id}." if _plain(tool_id) else None
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
-    fds: list[int] = []
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    fd = os.open("/", flags)
     try:
-        try:
-            fds.append(os.open(folder.parent.parent, flags))
-            for name in (folder.parent.name, folder.name):
-                fds.append(os.open(name, flags | os.O_NOFOLLOW,
-                                   dir_fd=fds[-1]))
-        except FileNotFoundError:
-            return 0
-        fd = fds[-1]
+        for name in folder.parts[1:]:
+            try:
+                below = os.open(name, flags, dir_fd=fd)
+            except FileNotFoundError:
+                return 0
+            os.close(fd)
+            fd = below
         with os.scandir(fd) as entries:
             names = [e.name for e in entries
                      if (_page_copy(e.name)
@@ -263,8 +266,7 @@ def forget_saved(call: object) -> int:
             gone += 1
         return gone
     finally:
-        for fd in fds:
-            os.close(fd)
+        os.close(fd)
 
 
 def after(stdin: TextIO, stderr: TextIO) -> int:

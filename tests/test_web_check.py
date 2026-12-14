@@ -117,11 +117,17 @@ def test_an_agent_type_of_null_is_the_drive_itself() -> None:
 @pytest.mark.parametrize("call", [
     _call("Bash", keep_agent=True), _call("Bash", ""),
     {**_call("Bash"), "agent_id": "a1"}, _call("WebFetch", keep_agent=True),
+    {**_call("WebFetch"), "agent_type": wc.WEB_AGENT},
+    {**_call("Bash"), "agent_type": "general-purpose"},
+    {**_call("WebFetch", wc.WEB_AGENT), "agent_id": []},
+    {**_call("WebFetch", wc.WEB_AGENT), "agent_id": ""},
+    {**_call("WebFetch", wc.WEB_AGENT), "agent_id": None},
 ])
 def test_a_helper_call_that_does_not_name_its_helper_is_refused(call) -> None:
-    """Codex review 1: a helper's call names its helper (measured); one
-    with an ``agent_id`` but no ``agent_type`` could be the web reader's,
-    so it is refused, not taken for the drive's own."""
+    """Codex reviews 1 and 2: a helper's call carries its id and its name
+    (measured), the drive's own neither; a call with one and not the other
+    could be the web reader's, so it is refused, not taken for the drive's
+    own or for the helper it names."""
     assert wc.verdict(call) == wc.UNREADABLE
 
 
@@ -341,6 +347,7 @@ def test_a_call_without_a_plain_tool_id_deletes_only_the_page_copies(
     {"session_id": "é"}, {"session_id": "a" * 129}, {"session_id": 7},
     {"transcript_path": None}, {"transcript_path": "rel/" + SESSION + ".jsonl"},
     {"transcript_path": "/p/other.jsonl"}, {"transcript_path": ["/p"]},
+    {"transcript_path": f"/p/../p/{SESSION}.jsonl"},
 ])
 def test_a_call_that_does_not_name_its_folder_plainly_deletes_nothing(
     tmp_path: Path, change: dict,
@@ -407,18 +414,30 @@ def test_a_linked_session_folder_is_not_followed(tmp_path: Path) -> None:
     assert target.read_bytes() == b"must survive"
 
 
-def test_a_linked_project_folder_is_followed(tmp_path: Path) -> None:
-    """Above the session's folder a link is the Operator's own setup (a
-    ``~/.claude`` kept elsewhere): the copies there still go."""
-    real = tmp_path / "dotfiles" / "-tmp-team"
-    saved = real / SESSION / "tool-results"
-    saved.mkdir(parents=True)
-    (saved / "webfetch-1-x.pdf").write_text("raw")
-    (tmp_path / "projects").mkdir()
-    (tmp_path / "projects" / "-tmp-team").symlink_to(real)
-    transcript = tmp_path / "projects" / "-tmp-team" / f"{SESSION}.jsonl"
-    assert wc.forget_saved(_after_call(str(transcript))) == 1
-    assert os.listdir(saved) == []
+@pytest.mark.parametrize("up", [2, 3])
+def test_a_link_higher_up_is_not_followed_either(
+    tmp_path: Path, up: int,
+) -> None:
+    """Codex review 2 (high): a drive that swaps the project folder (or
+    the folder of all projects) for a link to a copy holding this
+    session's folder must not get that copy's page copies deleted. A
+    ``~/.claude`` kept elsewhere through a link gets no cleanup either:
+    the reader is told a copy may be left."""
+    transcript, saved = _session(tmp_path)
+    moved = saved.parents[up - 1]  # 2: the project folder; 3: projects
+    elsewhere = tmp_path / "archive"
+    target = (elsewhere / saved.relative_to(moved) / "webfetch-1-x.pdf")
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"must survive")
+    moved.rename(tmp_path / "original")
+    moved.symlink_to(elsewhere, target_is_directory=True)
+    with pytest.raises(OSError):
+        wc.forget_saved(_after_call(str(transcript)))
+    err = io.StringIO()
+    assert wc.after(io.StringIO(json.dumps(_after_call(str(transcript)))),
+                    err) == 2
+    assert wc.NOT_FORGOTTEN in err.getvalue()
+    assert target.read_bytes() == b"must survive"
 
 
 def test_a_copy_that_cannot_be_deleted_is_said(tmp_path: Path) -> None:
