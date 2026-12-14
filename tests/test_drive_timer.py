@@ -1667,7 +1667,8 @@ def test_report_of_a_guard_put_back_before_it_looked(tmp_path: Path) -> None:
     assert slack.sent == [
         "Shohoku: a drive did not start, because the hard-limits guard was "
         "not in force when it started. A look now finds nothing wrong in the "
-        "team's guard files or in the drive's command in its unit file. The "
+        "team's guard files, in the drive's command in its unit file, or in "
+        "the tools that command is offered. The "
         "log shows what was wrong.\n"
         "Logs: `journalctl --user -u claude-drive-shohoku -n 50`"]
 

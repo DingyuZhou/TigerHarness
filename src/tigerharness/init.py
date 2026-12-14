@@ -1630,6 +1630,9 @@ BOARD_WATCH_HOOK_ENTRY: dict = {
 # _CURRENT_BOARD_WATCH_HASH** -- tests/test_board_watch.py fails until you
 # do. Comments are ``<date> (<commit>): <subject>``.
 _PRIOR_BOARD_WATCH_HASHES: set[str] = {
+    # 2026-12-12 (32e5c49): before the watch bounded what it reads in the
+    # journal and refused a FIFO or a link there (drive-box A1, L6).
+    "57eb6503992f08e6e07812c2f337b83020f68abb89f7486ddc185bc9a6ead80b",
     # 2026-12-12 (40180ca): before the update quoted what drives wrote and
     # queued the final check as a task (drive-box A3).
     "efb17968277c9f13879f4d030bbb461a51f926a048a883353c86aec965819627",
@@ -1649,7 +1652,7 @@ _PRIOR_BOARD_WATCH_HASHES: set[str] = {
     "ee6d69392b47dd3d2a1e00bdd4b90f3bfc0e4db5aa84da712b200687905cb415",
 }
 #: sha256 of the current ``board_watch.py``.
-_CURRENT_BOARD_WATCH_HASH = "57eb6503992f08e6e07812c2f337b83020f68abb89f7486ddc185bc9a6ead80b"
+_CURRENT_BOARD_WATCH_HASH = "a55e9df04ed85ad19db1395f2557c5cfef3862844564d2b75819f253d03f4be3"
 
 
 def install_board_watch_hook(team_dir: Path) -> str:

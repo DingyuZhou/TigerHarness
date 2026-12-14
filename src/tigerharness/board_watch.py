@@ -54,6 +54,11 @@ after: Claude Code ends the watch with SIGTERM as its session closes,
 and the watch records those finishes, and no others, on its way out (it
 does the same when it finds its session gone).
 
+Drives can write every file it reads in the journal, so each is opened
+without following a link or waiting on a FIFO, only if it is a regular
+file, and at most :data:`READ_MAX` bytes of it are read (1 MiB, as
+``journal final-check`` reads): anything else counts as unreadable.
+
 ``tigerharness init`` copies this file into
 ``<team>/.claude/hooks/board-watch.py`` and registers the hook in
 ``.claude/settings.json``. It runs with the system ``python3``, so it is
@@ -69,6 +74,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import errno
 import fcntl
 import json
 import logging
@@ -76,6 +82,7 @@ import os
 import shlex
 import shutil
 import signal
+import stat
 import sys
 import tempfile
 import time
@@ -174,6 +181,44 @@ KNOWN_SITES = frozenset({
 #: What reading a file that is not the JSON it should be raises: bad
 #: text, or nesting deeper than the parser's recursion limit.
 BAD_JSON = (ValueError, RecursionError)
+#: The most bytes read of one journal file, ``journal final-check``'s
+#: bound for a ``status.json`` (``final_check.STATUS_MAX``): a bigger one
+#: is no task's, and this runs in the Operator's own sessions.
+READ_MAX = 1024 * 1024
+
+
+def _open_journal_file(path: Path, flags: int) -> int:
+    """A descriptor of *path*, a file in the journal, which drives can
+    write: opened without following a symlink and without waiting (a FIFO
+    would hold the watch for good), and only if it is a regular file.
+    Raises OSError otherwise."""
+    fd = os.open(path, flags | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC,
+                 0o644)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, "not a regular file", str(path))
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _read_text(path: Path) -> str:
+    """The text of the journal file *path* (:func:`_open_journal_file`),
+    at most :data:`READ_MAX` bytes of it: a longer one raises OSError, as
+    does what cannot be opened. Not UTF-8: UnicodeDecodeError."""
+    with open(_open_journal_file(path, os.O_RDONLY), "rb") as fh:
+        data = fh.read(READ_MAX + 1)
+    if len(data) > READ_MAX:
+        raise OSError(errno.EFBIG, f"over {READ_MAX} bytes", str(path))
+    return data.decode("utf-8")
+
+
+def _open_lock(path: Path) -> TextIO:
+    """The lock file *path* in the journal, made if missing, opened as
+    :func:`_open_journal_file` says."""
+    return open(_open_journal_file(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT),
+                "a", encoding="utf-8")
 
 
 @dataclass(frozen=True)
@@ -210,7 +255,7 @@ def _read_finished(task_dir: Path, tray: str) -> Finished | None:
     its ``status.json`` cannot be read right now (a writer may be midway;
     the next read sees it)."""
     try:
-        data = json.loads((task_dir / "status.json").read_text(encoding="utf-8"))
+        data = json.loads(_read_text(task_dir / "status.json"))
     except (OSError, *BAD_JSON):
         return None
     if not isinstance(data, dict) or data.get("state") not in FINISHED:
@@ -280,8 +325,8 @@ def _own(journal: Path, item: Finished, session: str) -> bool:
         return False
     for tray in TRAYS:
         try:
-            data = json.loads((journal / tray / item.task_id / DONE_BY)
-                              .read_text(encoding="utf-8"))
+            data = json.loads(_read_text(journal / tray / item.task_id
+                                         / DONE_BY))
         except (OSError, *BAD_JSON):
             continue
         return (isinstance(data, dict) and data.get("session") == session
@@ -293,7 +338,7 @@ def _load_ledger(path: Path) -> list[str] | None:
     """The recorded keys, or None when no watch has run on this board (or
     the record is unreadable, which is treated the same way)."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(_read_text(path))
     except (OSError, *BAD_JSON):
         return None
     keys = data.get("reported") if isinstance(data, dict) else None
@@ -368,7 +413,7 @@ def claim_new(journal: Path, now: float,
     state = journal / STATE_DIR
     state.mkdir(exist_ok=True)
     path = state / LEDGER
-    with open(state / LEDGER_LOCK, "a", encoding="utf-8") as lock:
+    with _open_lock(state / LEDGER_LOCK) as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         _sweep_staged(state)
         known = _load_ledger(path)
@@ -420,7 +465,7 @@ def record_own(journal: Path, now: float, session: str) -> list[Finished]:
     path = journal / STATE_DIR / LEDGER
     if not session or not path.is_file():
         return []
-    with open(journal / STATE_DIR / LEDGER_LOCK, "a", encoding="utf-8") as lock:
+    with _open_lock(journal / STATE_DIR / LEDGER_LOCK) as lock:
         deadline = time.monotonic() + LAST_LOCK_WAIT_S
         while True:
             try:
@@ -500,10 +545,10 @@ def read_notify_health(journal: Path) -> NotifyHealth | None:
     none, and None when it cannot be read as the notifier writes it (the
     next read may)."""
     try:
-        text = (journal / NOTIFY_HEALTH).read_text(encoding="utf-8")
+        text = _read_text(journal / NOTIFY_HEALTH)
     except FileNotFoundError:
         return NotifyHealth(0, "", "")
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
     try:
         data = json.loads(text)
@@ -522,7 +567,7 @@ def _load_alerted(path: Path) -> int:
     open (or the record is unreadable: then a run still failing is
     reported again, once)."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(_read_text(path))
         alerted = int(data["alerted"])
     except (OSError, *BAD_JSON, TypeError, KeyError, OverflowError):
         return 0
@@ -545,7 +590,7 @@ def claim_notify(journal: Path, now: float,
     state = journal / STATE_DIR
     state.mkdir(exist_ok=True)
     path = state / NOTIFY_RECORD
-    with open(state / LEDGER_LOCK, "a", encoding="utf-8") as lock:
+    with _open_lock(state / LEDGER_LOCK) as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         _sweep_staged(state)
         health = read_notify_health(journal)
@@ -973,7 +1018,7 @@ def _hold_session(state: Path, session: str):
     safe = "".join(c for c in session if c.isalnum() or c in "-_")[:80]
     if not safe:
         return None
-    fh = open(state / f"session-{safe}.lock", "a", encoding="utf-8")
+    fh = _open_lock(state / f"session-{safe}.lock")
     try:
         fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
@@ -988,7 +1033,7 @@ def _prune_session_locks(state: Path, now: float) -> None:
         try:
             if now - path.stat().st_mtime <= STALE_LOCK_S:
                 continue
-            with open(path, "a", encoding="utf-8") as fh:
+            with _open_lock(path) as fh:
                 try:
                     fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except OSError:

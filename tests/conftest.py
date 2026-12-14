@@ -507,21 +507,53 @@ def guard_team(team: "Path") -> "Path":
 #: (``--settings <json>``, :func:`tigerharness.guard_check.guarded_argv`),
 #: which ``sh`` or ``python`` would refuse. It exits 97 unless it got the
 #: guard there, so a test through it fails when the guard goes missing;
-#: then it drops those two words and runs the rest.
+#: then it drops those two words and runs the rest. Run as the tool
+#: check's probe (:data:`tigerharness.tool_check.PROBE_FLAGS` last), it
+#: answers as claude 2.1.346 does (:data:`SHIM_PROBE`), and runs nothing.
 _CLAUDE_SHIM = """#!/bin/sh
 case "$1 $2" in
   "--settings {"*hard_limits.py*)
-    if [ "$3" = --strict-mcp-config ]; then shift 3; exec "$@"; fi ;;
+    if [ "$3" = --strict-mcp-config ]; then
+      for word; do a=${b-}; b=${c-}; c=${d-}; d=$word; done
+      if [ "$a $b $c $d" = "--output-format stream-json --verbose --no-session-persistence" ]; then
+        exec PYTHON -I -c 'PROBE' "$@"
+      fi
+      shift 3; exec "$@"
+    fi ;;
 esac
 echo "claude shim: the guard and --strict-mcp-config were not given first" >&2
 exit 97
+"""
+#: The tools claude 2.1.346 offers a guarded drive (the tool check's
+#: probe, drive-box A1).
+SHIM_TOOLS = ["Bash", "CronList", "Edit", "EnterWorktree", "ExitWorktree",
+              "McpTaskCheck", "Monitor", "NotebookEdit", "Read",
+              "ReportFindings", "ScheduleWakeup", "Skill", "Task", "TaskStop",
+              "ToolSearch", "WebSearch", "Write"]
+#: What the shim runs as the probe: the ``SessionStart`` hooks of its
+#: ``--settings``, then the start line, then a wait to be killed.
+SHIM_PROBE = f"""
+import json, subprocess, sys, time
+settings = json.loads(sys.argv[2])
+for entry in settings["hooks"].get("SessionStart", []):
+    for hook in entry["hooks"]:
+        subprocess.run(["/bin/sh", "-c", hook["command"]], check=True)
+print(json.dumps({{"type": "system", "subtype": "init",
+                  "tools": [{", ".join(f'"{t}"' for t in SHIM_TOOLS)}]}}),
+      flush=True)
+time.sleep(60)
 """
 
 
 def claude_shim(folder: "Path") -> str:
     """The path of :data:`_CLAUDE_SHIM`, written into *folder*."""
+    import shlex
+    import sys
+
+    assert "'" not in SHIM_PROBE
     path = folder / "claude-shim"
-    path.write_text(_CLAUDE_SHIM)
+    path.write_text(_CLAUDE_SHIM.replace("PYTHON", shlex.quote(sys.executable))
+                    .replace("PROBE", SHIM_PROBE))
     path.chmod(0o755)
     return str(path)
 

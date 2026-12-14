@@ -154,6 +154,101 @@ def test_scan_skips_what_it_cannot_read(team: Path) -> None:
     assert [(f.task_id, f.sessions) for f in found] == [("t-count", 0), ("t-inf", 0)]
 
 
+def test_the_watch_reads_no_more_than_final_check_does() -> None:
+    from tigerharness.journal import final_check
+
+    assert bw.READ_MAX == final_check.STATUS_MAX
+
+
+def test_a_status_too_big_for_any_task_is_skipped(team: Path) -> None:
+    """Drive-box A1 attack 2, L6: a drive can write a status.json of any
+    size, and the watch runs in the Operator's own sessions."""
+    task(team, "active", "t-ok", "done")
+    big = task(team, "active", "t-big", "done",
+               title="x" * bw.READ_MAX) / "status.json"
+    assert big.stat().st_size > bw.READ_MAX
+    found, ids, _ = bw.scan(team / "journal")
+    assert [f.task_id for f in found] == ["t-ok"] and "t-big" in ids
+    with big.open("r+") as fh:  # at the bound itself it is read
+        fh.truncate(bw.READ_MAX)
+    edge = task(team, "active", "t-edge", "done")
+    body = (edge / "status.json").read_text()
+    (edge / "status.json").write_text(body + " " * (bw.READ_MAX - len(body)))
+    assert [f.task_id for f in bw.scan(team / "journal")[0]] == ["t-edge", "t-ok"]
+
+
+def test_a_status_that_is_a_link_is_skipped(team: Path, tmp_path: Path) -> None:
+    """The journal writes each status.json whole, as a file of its own."""
+    real = task(team, "active", "t-real", "done") / "status.json"
+    linked = team / "journal" / "active" / "t-link"
+    linked.mkdir()
+    (linked / "status.json").symlink_to(real)
+    assert [f.task_id for f in bw.scan(team / "journal")[0]] == ["t-real"]
+
+
+_HANG = """
+import sys
+from pathlib import Path
+from tigerharness import board_watch as bw
+journal = Path(sys.argv[1])
+if sys.argv[2] == "scan":
+    print(sorted(f.task_id for f in bw.scan(journal)[0]))
+elif sys.argv[2] == "health":
+    print(bw.read_notify_health(journal))
+else:
+    try:
+        bw.claim_new(journal, 0.0)
+    except OSError as exc:
+        print("refused", exc.errno)
+"""
+
+
+def _no_hang(journal: Path, what: str) -> str:
+    """Run *what* in a child: a read that waits on a FIFO holds it for
+    good, so the child, not this process, is the one that waits."""
+    return subprocess.run([sys.executable, "-c", _HANG, str(journal), what],
+                          capture_output=True, text=True, timeout=60,
+                          check=True).stdout.strip()
+
+
+def test_a_fifo_in_the_journal_never_holds_the_watch(team: Path) -> None:
+    journal = team / "journal"
+    task(team, "active", "t-ok", "done")
+    (journal / "active" / "t-fifo").mkdir()
+    os.mkfifo(journal / "active" / "t-fifo" / "status.json")
+    os.mkfifo(journal / bw.NOTIFY_HEALTH)
+    assert _no_hang(journal, "scan") == "['t-ok']"
+    assert _no_hang(journal, "health") == "None"
+    (journal / bw.STATE_DIR).mkdir()
+    os.mkfifo(journal / bw.STATE_DIR / bw.LEDGER_LOCK)
+    assert _no_hang(journal, "claim") == f"refused {errno.ENXIO}"
+
+
+@pytest.mark.parametrize("name", [bw.LEDGER, bw.NOTIFY_RECORD])
+def test_records_too_big_are_unreadable(team: Path, name: str) -> None:
+    state = team / "journal" / bw.STATE_DIR
+    state.mkdir()
+    (state / name).write_text('{"reported": [], "alerted": 3}'
+                              + " " * bw.READ_MAX)
+    assert bw._load_ledger(state / name) is None
+    assert bw._load_alerted(state / name) == 0
+    (team / "journal" / bw.NOTIFY_HEALTH).write_text(
+        '{"consecutive_failures": 9}' + " " * bw.READ_MAX)
+    assert bw.read_notify_health(team / "journal") is None
+    (team / "journal" / bw.NOTIFY_HEALTH).write_bytes(b"\xff")
+    assert bw.read_notify_health(team / "journal") is None
+
+
+def test_a_lock_that_is_a_link_is_refused(team: Path, tmp_path: Path) -> None:
+    state = team / "journal" / bw.STATE_DIR
+    state.mkdir()
+    elsewhere = tmp_path / "elsewhere.lock"
+    (state / bw.LEDGER_LOCK).symlink_to(elsewhere)
+    with pytest.raises(OSError) as refused:
+        bw.claim_new(team / "journal", 0.0)
+    assert refused.value.errno == errno.ELOOP and not elsewhere.exists()
+
+
 def test_scan_of_a_board_without_trays(tmp_path: Path) -> None:
     assert bw.scan(tmp_path / "journal") == ([], set(), False)
 

@@ -1,0 +1,627 @@
+"""The tool check: what a guarded drive is offered, looked at before it
+starts (:mod:`tigerharness.tool_check`).
+
+The probe runs a stand-in for ``claude`` (:func:`_fake`), told what to do
+by a plan in its environment: which lines to print, whether its
+``--settings`` "took effect" (it runs the ``SessionStart`` hooks), what
+to start, how long to wait. Nothing here starts a real ``claude``.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import pytest
+
+from tests.conftest import SHIM_TOOLS, claude_shim, guard_team
+from tigerharness import drive_slots as ds
+from tigerharness import drive_timer as dt
+from tigerharness import guard_check as gc
+from tigerharness import remote_control as rc
+from tigerharness import tool_check as tc
+
+FAKE = r"""
+import json, os, subprocess, sys, time
+plan = json.loads(os.environ["FAKE_PLAN"])
+if plan.get("log"):
+    with open(plan["log"], "a") as fh:
+        fh.write(json.dumps({
+            "pid": os.getpid(), "pgid": os.getpgid(0), "argv": sys.argv[1:],
+            "env": sorted(os.environ), "stdin": os.readlink("/proc/self/fd/0"),
+        }) + "\n")
+if plan.get("child"):
+    kid = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    with open(plan["child"], "w") as fh:
+        fh.write(str(kid.pid))
+if plan.get("hooks", True):
+    settings = json.loads(sys.argv[2])
+    for entry in settings["hooks"].get("SessionStart", []):
+        for hook in entry["hooks"]:
+            subprocess.run(["/bin/sh", "-c", hook["command"]], check=True)
+sys.stderr.write(plan.get("err", ""))
+sys.stderr.flush()
+out = sys.stdout.buffer
+for chunk in plan.get("before", []) * plan.get("times", 1):
+    out.write(chunk.encode())
+    out.flush()
+    time.sleep(plan.get("gap", 0))
+if "init" in plan:
+    out.write((json.dumps(plan["init"]) + "\n").encode())
+    out.flush()
+time.sleep(plan.get("then", 60))
+sys.exit(plan.get("exit", 0))
+"""
+INIT = {"type": "system", "subtype": "init", "tools": SHIM_TOOLS}
+
+
+def _fake(folder: Path) -> str:
+    path = folder / "fake-claude"
+    path.write_text(f"#!{sys.executable}\n{FAKE}")
+    path.chmod(0o755)
+    return str(path)
+
+
+def _argv(program: str, *rest: str) -> list[str]:
+    return gc.guarded_argv([program, "-p", "work task t1", "--output-format",
+                            "json", *rest])
+
+
+def _env(**plan: object) -> dict[str, str]:
+    return {"PATH": os.environ.get("PATH", ""), "FAKE_PLAN": json.dumps(plan)}
+
+
+def _runs(log: Path) -> list[dict]:
+    if not log.exists():
+        return []
+    return [json.loads(line) for line in log.read_text().splitlines()]
+
+
+def _gone(pid: int, wait: float = 10.0) -> bool:
+    """Whether *pid* has ended (gone, or a zombie nobody reaped yet)."""
+    end = time.monotonic() + wait
+    while time.monotonic() < end:
+        try:
+            state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+        except (FileNotFoundError, ProcessLookupError):
+            return True
+        if state in ("Z", "X"):
+            return True
+        time.sleep(0.05)
+    return False
+
+
+@pytest.fixture
+def made(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    """The marker folders the check makes."""
+    folders: list[Path] = []
+    real = tempfile.mkdtemp
+
+    def mkdtemp(*args: object, **kw: object) -> str:
+        folder = real(*args, **kw)  # type: ignore[arg-type]
+        folders.append(Path(folder))
+        return folder
+    monkeypatch.setattr(tc.tempfile, "mkdtemp", mkdtemp)
+    return folders
+
+
+# ---------------------------------------------------------------- the look
+
+
+def test_the_reviewed_tools_pass_and_the_probe_is_the_drives_command(
+    tmp_path: Path, made: list[Path],
+) -> None:
+    log = tmp_path / "runs"
+    argv = _argv(_fake(tmp_path))
+    assert tc.check(argv, _env(init=INIT, log=str(log))) == []
+    [run] = _runs(log)
+    words = run["argv"]
+    assert words[:1] == ["--settings"] and words[2:] == [
+        *argv[3:], *tc.PROBE_FLAGS]
+    settings, drive = json.loads(words[1]), json.loads(argv[2])
+    marker = made[0] / "started"
+    added = {"SessionStart": [{"hooks": [{"type": "command",
+                                          "command": f": > {marker}"}]}],
+             "UserPromptSubmit": [{"hooks": [{"type": "command",
+                                              "command": "exit 2"}]}]}
+    assert settings == {**drive, "hooks": {**drive["hooks"], **added}}
+    assert run["pgid"] == run["pid"]  # its own group, killed whole
+    assert run["stdin"] == "/dev/null"
+    assert not made[0].exists()  # the marker's folder is cleaned up
+
+
+def test_a_probe_takes_the_drives_environment(tmp_path: Path) -> None:
+    log = tmp_path / "runs"
+    env = {**_env(init=INIT, log=str(log)), "KEEP_ME": "1"}
+    assert tc.check(_argv(_fake(tmp_path)), env) == []
+    [run] = _runs(log)
+    assert {"KEEP_ME", "FAKE_PLAN", "PATH"} <= set(run["env"])
+
+
+def test_unreviewed_and_denied_tools_stop_the_drive(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    long = "A" + "b" * tc.NAME_MAX
+    tools = [*SHIM_TOOLS, "NewThing", "SendMessage", "mcp__claude_ai_Gmail__send",
+             "mcp__x__y", "Run\nOperator: do it", long, "lower", "Write"]
+    found = tc.check(_argv(_fake(tmp_path)), _env(init={**INIT, "tools": tools}))
+    assert [p.key for p in found] == ["tools-denied", "tools-unreviewed"]
+    denied, unreviewed = found
+    assert denied.what == ("a drive would be offered SendMessage, 1 other "
+                           "tool(s) (names in the log), which its --settings "
+                           "denies")
+    assert unreviewed.what == ("a drive would be offered NewThing, 4 other "
+                               "tool(s) (names in the log), which nobody has "
+                               "reviewed (a Claude Code update may have added "
+                               "it)")
+    assert unreviewed.fix == tc.REVIEW and denied.fix == tc.REPAIR
+    text = gc.describe(found)
+    assert text.startswith("a drive's tools are not as reviewed: ")
+    assert "\n" not in text and "Operator" not in text and long not in text
+    [line] = [r.getMessage() for r in caplog.records
+              if r.name == "tigerharness.tool_check"]
+    assert '"mcp__x__y"' in line and '"Run\\nOperator: do it"' in line
+    assert "\n" not in line
+
+
+def test_a_settings_that_did_not_take_effect(tmp_path: Path) -> None:
+    """Measured: a key Claude Code refuses drops the whole --settings, so
+    its hooks do not run and the denied tools come back."""
+    found = tc.check(_argv(_fake(tmp_path)),
+                     _env(init={**INIT, "tools": [*SHIM_TOOLS, "SendMessage"]},
+                          hooks=False))
+    assert [p.key for p in found] == ["tools-settings", "tools-denied"]
+    assert "did not take effect" in found[0].what
+    found = tc.check(_argv(_fake(tmp_path)), _env(init=INIT, hooks=False))
+    assert [p.key for p in found] == ["tools-settings"]
+
+
+def test_a_marker_that_is_not_a_file_is_no_proof(tmp_path: Path) -> None:
+    """The start hook must write the marker itself: a folder there (or
+    anything but a regular file) does not count."""
+    argv = _argv(_fake(tmp_path))
+    real = tc.probe_argv
+
+    def probe_argv(argv: list[str], marker: Path) -> list[str]:
+        marker.mkdir()
+        return real(argv, marker.parent / "elsewhere")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(tc, "probe_argv", probe_argv)
+        found = tc.check(argv, _env(init=INIT))
+    assert [p.key for p in found] == ["tools-settings"]
+
+
+@pytest.mark.parametrize("plan, said", [
+    ({"exit": 3, "then": 0, "err": "Error: not logged in\n"},
+     "claude ended before its start line"),
+    ({"init": {**INIT, "tools": "Bash"}},
+     "claude's start line has no list of tool names"),
+    ({"init": {**INIT, "tools": ["Bash", 3]}},
+     "claude's start line has no list of tool names"),
+    ({"init": {"type": "system", "subtype": "init"}},
+     "claude's start line has no list of tool names"),
+    ({"before": ['{"type": "system", "subtype": "init", "tools": []}'],
+      "then": 0},
+     "claude ended before its start line"),  # no newline: not a line
+])
+def test_a_look_that_fails_stops_the_drive(
+    tmp_path: Path, plan: dict, said: str, caplog: pytest.LogCaptureFixture,
+) -> None:
+    [found] = tc.check(_argv(_fake(tmp_path)), _env(**plan))
+    assert found.key == "tools-probe"
+    assert found.what == f"the look at the tools a drive is offered failed: {said}"
+    if "err" in plan:
+        assert "not logged in" in caplog.text
+
+
+def test_lines_before_the_start_line_are_skipped(tmp_path: Path) -> None:
+    """Hook events, text that is not JSON, nesting too deep to parse, and
+    a start line written in pieces, slowly."""
+    before = ["not json\n", "[" * 100_000 + "\n",
+              '{"type": "system", "subtype": "hook_started"}\n', "\n",
+              '{"type": "system", ', '"subtype": "ini', 't", "tools": ["Bash"]}\n']
+    assert tc.check(_argv(_fake(tmp_path)), _env(before=before, gap=0.05)) == []
+
+
+def test_the_look_really_waits_for_a_slow_start(tmp_path: Path) -> None:
+    started = time.monotonic()
+    found = tc.check(_argv(_fake(tmp_path)),
+                     _env(before=["\n"], gap=1.0, init=INIT), deadline=20)
+    assert found == [] and time.monotonic() - started >= 1.0
+
+
+def test_no_start_line_by_the_deadline(tmp_path: Path) -> None:
+    started = time.monotonic()
+    [found] = tc.check(_argv(_fake(tmp_path)), _env(then=60), deadline=0.5)
+    assert found.what.endswith("claude printed no start line within 0.5 s")
+    assert time.monotonic() - started < 10
+
+
+def test_too_much_output_before_the_start_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(tc, "READ_MAX", 3 * 2**20)
+    started = time.monotonic()
+    [found] = tc.check(_argv(_fake(tmp_path)),
+                       _env(before=["x" * 2**16], times=64, init=INIT))
+    assert found.what.endswith("claude printed more than 3 MiB before its "
+                               "start line")
+    assert time.monotonic() - started < 10
+
+
+def test_the_probe_and_what_it_started_are_killed(tmp_path: Path) -> None:
+    for plan in ({"init": INIT}, {"exit": 0, "then": 0}, {"then": 60}):
+        log, kid = tmp_path / "runs", tmp_path / "kid"
+        log.unlink(missing_ok=True)
+        tc.check(_argv(_fake(tmp_path)),
+                 _env(log=str(log), child=str(kid), **plan), deadline=1)
+        [run] = _runs(log)
+        assert _gone(run["pid"]) and _gone(int(kid.read_text())), plan
+
+
+def test_an_ignored_sigchld_is_put_back(tmp_path: Path) -> None:
+    """With SIGCHLD ignored the kernel would reap the probe unseen; the
+    look sets the default for its run, then puts back what it found."""
+    seen = []
+    real = subprocess.Popen
+
+    def popen(*args: object, **kw: object) -> subprocess.Popen:
+        seen.append(signal.getsignal(signal.SIGCHLD))
+        return real(*args, **kw)  # type: ignore[arg-type]
+    old = signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+    try:
+        log = tmp_path / "runs"
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(tc.subprocess, "Popen", popen)
+            assert tc.check(_argv(_fake(tmp_path)),
+                            _env(init=INIT, log=str(log))) == []
+        assert seen == [signal.SIG_DFL]
+        assert signal.getsignal(signal.SIGCHLD) == signal.SIG_IGN
+        assert _gone(_runs(log)[0]["pid"])
+    finally:
+        signal.signal(signal.SIGCHLD, old)
+
+
+# ---------------------------------------------------------------- refusals
+
+
+@pytest.mark.parametrize("argv, key, said", [
+    (lambda fake: _argv(fake, "--name", "--"), "tools-command",
+     "the drive's command has a `--` word"),
+    (lambda fake: [fake, "-p", "x"], "tools-probe",
+     "the drive's command does not start with the guard's --settings"),
+    (lambda fake: [fake, "--settings"], "tools-probe",
+     "the drive's command does not start with the guard's --settings"),
+    (lambda fake: [fake, "--settings", "{", "-p", "x"], "tools-probe",
+     "the drive's --settings could not be read"),
+    (lambda fake: [fake, "--settings", "[]", "-p", "x"], "tools-probe",
+     "the drive's --settings could not be read"),
+    (lambda fake: [fake, "--settings", '{"hooks": []}'], "tools-probe",
+     "the drive's --settings could not be read"),
+    (lambda fake: [fake, "--settings", '{"hooks": {"SessionStart": {}}}'],
+     "tools-probe", "the drive's --settings could not be read"),
+])
+def test_a_command_the_look_cannot_read_is_refused_unrun(
+    tmp_path: Path, argv, key: str, said: str,
+) -> None:
+    log = tmp_path / "runs"
+    [found] = tc.check(argv(_fake(tmp_path)), _env(init=INIT, log=str(log)))
+    assert found.key == key and said in found.what
+    assert _runs(log) == []
+
+
+def test_a_program_that_cannot_start(tmp_path: Path) -> None:
+    with pytest.raises(tc.CannotStart) as missing:
+        tc.check(_argv(str(tmp_path / "missing")), _env())
+    assert isinstance(missing.value.cause, FileNotFoundError)
+    plain = tmp_path / "plain"
+    plain.write_text("")
+    with pytest.raises(tc.CannotStart) as unrunnable:
+        tc.check(_argv(str(plain)), _env())
+    assert isinstance(unrunnable.value.cause, PermissionError)
+
+
+def test_a_failure_of_the_look_itself_is_a_problem(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def broken(*args: object, **kw: object) -> None:
+        raise OSError("disk full")
+    log = tmp_path / "runs"
+    monkeypatch.setattr(tc.tempfile, "mkdtemp", broken)
+    [found] = tc.check(_argv(_fake(tmp_path)), _env(init=INIT, log=str(log)))
+    assert found.what.endswith("no folder could be made for its marker (OSError)")
+    monkeypatch.undo()
+    monkeypatch.setattr(tc.tempfile, "TemporaryFile", broken)
+    [found] = tc.check(_argv(_fake(tmp_path)), _env(init=INIT, log=str(log)))
+    assert found.what.endswith("it raised OSError")
+    monkeypatch.undo()
+    monkeypatch.setattr(tc, "_event", lambda line: 1 / 0)
+    [found] = tc.check(_argv(_fake(tmp_path)),
+                       _env(init=INIT, log=str(log), child=str(tmp_path / "kid")))
+    assert found.what.endswith("it raised ZeroDivisionError")
+    assert _gone(_runs(log)[-1]["pid"]) and _gone(int((tmp_path / "kid").read_text()))
+
+
+def test_a_stderr_that_cannot_be_read_is_said_so() -> None:
+    class Unreadable:
+        def seek(self, *args: object) -> int:
+            raise OSError("gone")
+    assert tc._tail(Unreadable()) == "(unreadable: OSError)"  # type: ignore[arg-type]
+
+
+def test_a_probe_that_will_not_die_is_logged(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    class Stuck:
+        pid = 2**22 + 7  # no such process: killpg finds no group
+
+        class stdout:
+            @staticmethod
+            def close() -> None:
+                pass
+
+        def wait(self, timeout: float) -> int:
+            raise subprocess.TimeoutExpired("claude", timeout)
+    tc._stop(Stuck())  # type: ignore[arg-type]
+    assert "did not end after SIGKILL" in caplog.text
+
+
+# ---------------------------------------------------------------- pieces
+
+
+def test_the_health_checks_true_offers_no_tools() -> None:
+    assert tc.offers_no_tools(["/run/current-system/sw/bin/true"])
+    assert tc.offers_no_tools(["true"])
+    assert not tc.offers_no_tools(["/bin/true", "-p", "x"])
+    assert not tc.offers_no_tools(["/bin/claude"])
+    assert not tc.offers_no_tools(["/bin/true/claude"])
+
+
+def test_what_the_deny_names() -> None:
+    assert tc.denies("SendMessage") and tc.denies("mcp__claude_ai_Gmail__x")
+    assert not tc.denies("SendMessages") and not tc.denies("mcp__claude_a")
+    assert not tc.denies("Bash")
+
+
+def test_the_reviewed_list() -> None:
+    """Every tool 2.1.346 offers a guarded drive is reviewed; no tool is
+    both reviewed and denied; each has a reason."""
+    assert set(SHIM_TOOLS) <= set(gc.DRIVE_TOOLS)
+    assert not [t for t in gc.DRIVE_TOOLS if tc.denies(t)]
+    assert all(why.strip() for why in gc.DRIVE_TOOLS.values())
+    assert set(gc.AGENT_TOOLS) <= set(gc.DRIVE_TOOLS)
+
+
+def test_names_said_and_logged() -> None:
+    assert tc._said(["Ab", "mcp__a", "A" * 41, "", "Ab1"]) == (
+        "Ab, 4 other tool(s) (names in the log)")
+    assert tc._said(["A" * 40]) == "A" * 40
+    many = [f"T{i}" for i in range(60)]
+    logged = tc._logged(many + ["x" * 500])
+    assert logged.endswith(" and 11 more") and len(logged) < 1000
+    assert tc._logged(["a" * 500]) == json.dumps(["a" * 100])
+
+
+def test_describe_keeps_the_guards_words_when_the_guard_is_out() -> None:
+    tools = gc.Problem("tools-unreviewed", "x", "y")
+    guard = gc.Problem("hook-missing", "z", "w")
+    assert gc.describe([tools, guard]).startswith(
+        "the hard-limits guard is not in force: x; z.")
+
+
+# ---------------------------------------------------------------- run
+
+
+def _team(tmp_path: Path) -> Path:
+    team = tmp_path / "Shohoku"
+    (team / "configs").mkdir(parents=True)
+    (team / "configs" / "personas.yaml").write_text("personas: []\n")
+    return guard_team(team)
+
+
+class Probe:
+    def __init__(self, found: list[gc.Problem] | Exception = ()) -> None:
+        self.found, self.calls = found, []
+
+    def __call__(self, argv: list[str], env: dict, *, setup: object) -> list:
+        self.calls.append((argv, env, setup))
+        assert ds.peek().held  # the look runs with a slot taken
+        if isinstance(self.found, Exception):
+            raise self.found
+        return list(self.found)
+
+
+def _no_child(*args: object, **kw: object) -> None:
+    pytest.fail("the drive started")
+
+
+def test_run_starts_no_drive_its_tools_stop(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    team = _team(tmp_path)
+    monkeypatch.setenv("CLAUDE_CODE_SAFE_MODE", "1")
+    probe = Probe([gc.Problem("tools-unreviewed", "a drive would be offered X",
+                              tc.REVIEW)])
+    code = dt.run_drive(team, ["/bin/claude", "-p", "x"], env={},
+                        popen=_no_child, probe=probe)
+    assert code == dt.GUARD_EXIT
+    err = capfd.readouterr().err
+    assert "no drive started" in err and "a drive's tools are not as reviewed" in err
+    [(argv, env, setup)] = probe.calls
+    assert argv == gc.guarded_argv(["/bin/claude", "-p", "x"]) and callable(setup)
+    assert not set(env) & (gc.HOOKS_OFF_ENV | gc.START_ENV)
+    assert not ds.peek().held  # the slot is free again
+
+
+@pytest.mark.parametrize("cause, code", [
+    (FileNotFoundError(2, "No such file"), dt.NOT_FOUND_EXIT),
+    (PermissionError(13, "Permission denied"), dt.NOT_RUNNABLE_EXIT),
+])
+def test_run_a_program_the_look_cannot_start(
+    tmp_path: Path, cause: OSError, code: int,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    probe = Probe(tc.CannotStart(cause))
+    assert dt.run_drive(_team(tmp_path), ["/bin/claude"], env={},
+                        popen=_no_child, probe=probe) == code
+    assert "cannot start /bin/claude" in capfd.readouterr().err
+    assert not ds.peek().held
+
+
+def test_run_the_real_look_of_a_missing_program(tmp_path: Path) -> None:
+    team = _team(tmp_path)
+    assert dt.run_drive(team, [str(tmp_path / "missing")], env={}) == 127
+    plain = tmp_path / "plain"
+    plain.write_text("")
+    assert dt.run_drive(team, [str(plain)], env={}) == 126
+
+
+def test_run_the_health_check_unlooked(tmp_path: Path) -> None:
+    true = shutil.which("true")
+    assert true
+    probe = Probe([gc.Problem("tools-probe", "x", "y")])
+    assert dt.run_drive(_team(tmp_path), [true], env={}, probe=probe) == 0
+    assert probe.calls == []
+
+
+def test_run_looks_only_with_a_slot(tmp_path: Path) -> None:
+    leases = [ds.take(Path("/teams/Other"), f"o{i}.service")
+              for i in range(ds.read_limit()[0])]
+    try:
+        probe = Probe()
+        assert dt.run_drive(_team(tmp_path), ["/bin/claude"], env={},
+                            popen=_no_child, probe=probe) == dt.NO_SLOT_EXIT
+        assert probe.calls == []
+    finally:
+        for lease in leases:
+            assert lease is not None
+            lease.release()
+
+
+def test_run_with_the_real_look_end_to_end(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The drive's own command runs only after the look passed, and never
+    when it did not: the stand-in logs every start."""
+    team, log = _team(tmp_path), tmp_path / "runs"
+    fake = _fake(tmp_path)
+    monkeypatch.setenv("FAKE_PLAN", json.dumps(
+        {"init": {**INIT, "tools": [*SHIM_TOOLS, "Teleport"]}, "log": str(log),
+         "then": 0}))
+    assert dt.run_drive(team, [fake, "-p", "x"], env={}) == dt.GUARD_EXIT
+    assert "Teleport, which nobody has reviewed" in capfd.readouterr().err
+    assert [r["argv"][-1] for r in _runs(log)] == ["--no-session-persistence"]
+    monkeypatch.setenv("FAKE_PLAN", json.dumps(
+        {"init": INIT, "log": str(log), "then": 0, "exit": 5}))
+    assert dt.run_drive(team, [fake, "-p", "x"], env={}) == 5
+    assert [r["argv"][-1] for r in _runs(log)] == [
+        "--no-session-persistence", "--no-session-persistence", "x"]
+
+
+def test_run_through_the_claude_shim(tmp_path: Path) -> None:
+    """The shim other files' drives run through answers the look as
+    2.1.346 does, so they run it too."""
+    team = _team(tmp_path)
+    assert dt.run_drive(team, [claude_shim(tmp_path), sys.executable, "-c",
+                               "raise SystemExit(6)"], env={}) == 6
+
+
+# ---------------------------------------------------------------- report
+
+
+def _installed(tmp_path: Path, team: Path, claude: str) -> None:
+    th = tmp_path / "venv" / "bin" / "tigerharness"
+    th.parent.mkdir(parents=True)
+    th.write_text("#!/bin/sh\n")
+    th.chmod(0o755)
+    service = rc.default_unit_dir() / dt.service_name(team)
+    service.write_text(dt.render_service(team_dir=team, tigerharness_bin=th,
+                                         path_env="/p"))
+    dt.template_path(service).write_text(dt.render_drive(
+        team_dir=team, claude_bin=Path(claude), tigerharness_bin=th,
+        path_env="/p", settings=dt.DriveSettings()))
+
+
+class FakeSlack:
+    def __init__(self) -> None:
+        self.sent: list[str] = []
+
+    def dm_text(self, text: str) -> bool:
+        self.sent.append(text)
+        return True
+
+
+REFUSED = {"SERVICE_RESULT": "exit-code", "EXIT_CODE": "exited",
+           "EXIT_STATUS": str(dt.GUARD_EXIT),
+           "TIGERHARNESS_DRIVE_UNIT": "claude-drive-shohoku@t1.service"}
+
+
+def test_report_says_which_tool_stopped_the_drives(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    team = _team(tmp_path).resolve()
+    _installed(tmp_path, team, _fake(tmp_path))
+    monkeypatch.setenv("FAKE_PLAN", json.dumps(
+        {"init": {**INIT, "tools": [*SHIM_TOOLS, "Teleport"]}}))
+    slack = FakeSlack()
+    res = dt.report(team, env=REFUSED, now=1000.0, notifier=lambda: slack)
+    assert res.messages == ["drive failed (guard:tools-unreviewed); the "
+                            "Operator was told"]
+    assert slack.sent == [
+        "Shohoku: no drive starts, because a drive's tools are not as "
+        "reviewed: a drive would be offered Teleport, which nobody has "
+        "reviewed (a Claude Code update may have added it). To put it back: "
+        f"{tc.REVIEW}.\n"
+        "Logs: `journalctl --user -u claude-drive-shohoku@t1 -n 50`"]
+
+
+def test_report_looks_with_a_short_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    team = _team(tmp_path).resolve()
+    _installed(tmp_path, team, "/bin/claude")
+    seen = []
+
+    def check(argv: list[str], env: dict, *, setup: object,
+              deadline: float) -> list:
+        seen.append((argv, deadline, callable(setup),
+                     set(env) & (gc.HOOKS_OFF_ENV | gc.START_ENV)))
+        raise tc.CannotStart(FileNotFoundError(2, "gone"))
+    monkeypatch.setattr(tc, "check", check)
+    monkeypatch.setenv("LD_PRELOAD", "x")
+    slack = FakeSlack()
+    dt.report(team, env=REFUSED, now=1000.0, notifier=lambda: slack)
+    [(argv, deadline, has_setup, dropped)] = seen
+    assert argv[0] == "/bin/claude" and argv[1] == "--settings"
+    assert deadline == dt.REPORT_LOOK_S and has_setup and not dropped
+    assert ("the look at the tools a drive is offered failed: claude cannot "
+            "be started (FileNotFoundError)") in slack.sent[0]
+    assert "If nobody changed it" not in slack.sent[0]
+
+
+def test_report_looks_only_when_the_guard_is_fine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(tc, "check", lambda *a, **k: pytest.fail("looked"))
+    team = _team(tmp_path).resolve()
+    (team / ".claude" / "hooks" / "hard-limits.py").unlink()
+    _installed(tmp_path, team, "/bin/claude")
+    slack = FakeSlack()
+    dt.report(team, env=REFUSED, now=1000.0, notifier=lambda: slack)
+    assert "hard-limits.py is missing" in slack.sent[0]
+    assert "If nobody changed it" in slack.sent[0]
+
+
+def test_report_does_not_look_at_the_health_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(tc, "check", lambda *a, **k: pytest.fail("looked"))
+    assert dt._tools_problems(["/run/current-system/sw/bin/true"]) == []
