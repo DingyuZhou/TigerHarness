@@ -76,7 +76,10 @@ Decisions:
 - ``ask`` for a file edit (Edit/Write/MultiEdit/NotebookEdit) outside
   the write zones: the team root, every path in ``configs/repos.yaml``,
   Claude Code's memory and plans under ``~/.claude/``, and temp
-  directories. The
+  directories. A path that holds a NUL or a character with no UTF-8 form
+  (a lone surrogate) is in no zone and counts as in a ``.git`` folder; a
+  ``repos.yaml`` that cannot be read or is not UTF-8 adds no zone (nor
+  does such a value in it). The
   Operator may approve such a write for one session; with nobody there
   to ask (a headless drive), ``ask`` means no (measured on Claude Code
   2.1.346 for a Bash call in ``claude -p`` with bypassPermissions).
@@ -110,14 +113,23 @@ command): a substitution, a name a command sets or empties (``read g``,
 ``printf -v g``, ``mapfile``, ``${g:=...}``, ``unset g``, ``local g``, a
 nameref, an array, a function given it), one set off the line, and every
 variable on a line that may set ``IFS`` (one that names it, holds a
-``$'...'`` or gives a setter a name spelled as it). It is refused when
+``$'...'``, or spells it with an expansion: in a name a setter is given,
+in a value (a nameref's target, ``declare -n r=I${x}FS``), or before the
+``=`` of a command word, which ``eval`` and ``trap`` run as an
+assignment once they expand it: ``eval I$()FS=,``). It is refused when
 its text, or a
 value the line gives its variable, names git, ``sudo``, a shell or a
 command that runs or sets others, or when its literal pieces may spell
 one (``su${x}do``, ``su?o``, ``{su,}do``, ``{/usr/bin/sud,ech}o``,
 ``su[[:alpha:]]o``: each expansion read as a wildcard, a brace group to
-its own end); and a variable given more than 16 values may hold anything:
-read where what it holds may decide what runs, it is refused. A function
+its own end, which is where bash ends it: a ``}`` before the group's
+first ``,`` or ``..`` is text; and since bash opens brace groups before
+it reads globs, a bracket that holds a ``{``, and a group that leaves a
+bracket open, as one wildcard to where the two end); and a variable
+given more than 16 values may hold anything: read as a command's name or
+in an alias, as a git word before the subcommand (``for d in <17
+folders>; do git -C "$d" status; done`` too), or anywhere on a line that
+feeds a shell commands the guard cannot see, it is refused. A function
 defined on the line is read as ``git`` with its arguments, ``eval`` and
 ``trap`` strings as command lines, and an ``alias`` naming such a
 command is refused. git's own words before its subcommand, its options'
@@ -128,17 +140,20 @@ fetch push; do git $s ...``); a substitution after it is read with and
 without its output (``git add `true` -A``). A ``git`` or shell word
 later among a command's words is read as the command it may start
 (``strace git ...``, ``find -exec``). A shell reading commands the guard
-cannot see (from a pipe, a moved stdin, a file descriptor under any name
-(a path with a part ``fd``, ``stdin``, ``stdout`` or ``stderr``, or in
-``/proc``), a ``BASH_ENV``, ``ENV``, ``--rcfile`` or ``--init-file``
-read from one, ``<(...)``, or a heredoc or here-string a substitution
-prints into: ``... | bash``, ``bash -c bash <<EOF``, ``3<<EOF 0<&3``,
-``bash ../dev/fd/3``) is refused on a line that names git or ``sudo``,
-and so is a line with more readings than the guard follows, or one it
+cannot see (from a pipe, a moved stdin, a file descriptor's path as
+written on the line (one with a part ``fd``, ``stdin``, ``stdout`` or
+``stderr``, or in ``/proc``), a ``BASH_ENV``, ``ENV``, ``--rcfile`` or
+``--init-file`` written as one, ``<(...)``, or a heredoc or here-string
+a substitution prints into: ``... | bash``, ``bash -c bash <<EOF``,
+``3<<EOF 0<&3``, ``bash ../dev/fd/3``) is refused on a line that names
+git or ``sudo``, and so is a line with more readings than the guard
+follows, or one it
 takes more than 10 seconds (a backstop well inside Claude Code's hook
 timeout, past which Claude Code would run the call) or more memory than
 it has to judge. A line holding a NUL byte is refused whatever it runs:
-what reads it may drop it, take it for a space or end the line there.
+what reads it may drop it, take it for a space or end the line there; so
+is one holding a character with no UTF-8 form (a lone surrogate), which
+reaches the shell as whatever the runtime makes of it.
 ``eval "$(starship init bash)"`` and its kin are refused on purpose:
 what a program's output runs cannot be read.
 
@@ -155,7 +170,12 @@ or Claude Code's shell snapshot; a command name or a git word from a
 variable an earlier Bash call set, and one made of expansions alone
 (``$SHELL -c``, ``${SUDO:-sudo}``, ``$a$b``, ``${!n}``, ``{{su,}do,x}``,
 ``git ${x:-push}``, ``read ${x:-HOME}``): read only as ``git`` or as
-nothing; a ``]`` quoted inside a bracket in a name (read as its end);
+nothing, and so is one whose literal pieces that one wildcard takes in,
+where brackets and brace groups interleave further than the guard follows
+(``[{s][u{{]d[o}]``); a ``]`` quoted inside a bracket in a name (read as
+its end); a file descriptor's path the shell builds as it runs
+(``p=/dev/fd/3; bash $p``, ``bash /dev/{fd,}/3``, ``cd /dev/fd && bash
+3``, a ``BASH_ENV`` from a variable or ``read``);
 what a substitution prints into a ``bash -c "..."`` or ``eval`` string,
 which that shell then runs as commands; a quoted ``~`` (read as the home
 folder, where bash reads a folder named ``~``); another language's
@@ -1108,10 +1128,12 @@ _SHELLS = {"bash", "sh", "zsh", "dash"}
 def _expand(word: str) -> Path:
     """*word* as a path, ``~`` expanded. A ``~user`` with no such user
     stays as written, as the shell leaves it: ``Path.expanduser`` raises
-    there, and a raise would let the whole command line through."""
+    there, and a raise would let the whole command line through. So does
+    one that holds a NUL or a character with no UTF-8 form (a lone
+    surrogate), which ``pwd`` cannot look up (a ``ValueError``)."""
     try:
         return Path(word).expanduser()
-    except RuntimeError:
+    except (RuntimeError, ValueError):
         return Path(word)
 
 
@@ -1328,13 +1350,15 @@ _SHELL_LONG_OPTIONS = {
 
 def _unseen_script(path: str) -> bool:
     """Whether a shell given the script or startup file *path* reads it
-    where this guard cannot see: a file descriptor, under any name that
-    has a part ``fd``, ``stdin``, ``stdout`` or ``stderr``
-    (``/dev/fd/3``, ``../../dev/fd/3``, ``/dev/stdout``) or starts in
+    where this guard cannot see: a file descriptor, by a path as written
+    with a part ``fd``, ``stdin``, ``stdout`` or ``stderr``
+    (``/dev/fd/3``, ``../../dev/fd/3``, ``/dev/stdout``) or starting in
     ``/proc`` (``/proc/self/root/dev/fd/3``), or a process substitution
     (``bash <(...)``). A script path to its own stdin (``/dev/stdin``,
     ``/dev/fd/0``) is read as fed before this is asked
-    (:func:`_shell_scripts`). A plain file is out of this guard's reach."""
+    (:func:`_shell_scripts`). A plain file is out of this guard's reach,
+    and so is a path the shell builds as it runs (``$p``, a brace, a
+    ``cd /dev/fd`` before ``bash 3``)."""
     if path.startswith(("<(", ">(")):
         return True
     parts = os.path.normpath(path).split("/")
@@ -1405,9 +1429,11 @@ def _shell_scripts(args: list[str], fed: list[str | None],
 
 # ------------------------------------------------------------ git
 
-#: git's global options that take a separate value.
+#: git's global options that take a separate value (git 2.56.1: each
+#: made ``git <option> <value> version`` print the version; git takes no
+#: shortening of these).
 _GIT_VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace",
-                      "--config-env"}
+                      "--config-env", "--attr-source", "--shallow-file"}
 _COMMIT_VALUE_OPTIONS = {
     "--message", "--file", "--author", "--date", "--template", "--trailer",
     "--fixup", "--squash", "--reuse-message", "--reedit-message", "--cleanup",
@@ -2092,6 +2118,10 @@ def git_decision(command: str, cwd: Path | None = None,
     no variable a value and defines no function is read once."""
     if "\0" in command:  # (a path holding one raised: the line went through)
         return "deny", _HOLDS_NUL
+    try:
+        command.encode("utf-8")
+    except UnicodeEncodeError:  # (`~` and such a character raised too)
+        return "deny", _NOT_UTF8
     for lookahead in (*_LOOKAHEADS, _split):
         lookahead.cache_clear()
     cwd = cwd or Path.cwd()
@@ -2117,7 +2147,7 @@ def git_decision(command: str, cwd: Path | None = None,
             reason = ("this command line nests too deep for the guard to "
                       "read: write it out flat")
         except _MayBeAnything:
-            reason = _MAY_BE_ANYTHING
+            reason = _MAY_BE_ANYTHING.format(n=_MAX_VALUES)
         if reason:
             return "deny", reason
         asked = asked or state["ask"]
@@ -2137,12 +2167,20 @@ class _MayBeAnything(Exception):
 #: arguments end at one: what runs cannot be told from the line.
 _HOLDS_NUL = ("this command line holds a NUL byte, which the shell may "
               "read as nothing, a space or the line's end: take it out")
+#: A character with no UTF-8 form (a lone surrogate) reaches the shell as
+#: whatever the runtime makes of it (``EF BF BD``, ``ED A0 80``: bash ran
+#: either), and made a path raise in this guard.
+_NOT_UTF8 = ("this command line holds a character with no UTF-8 form (a "
+             "lone surrogate), so what the shell is given cannot be told "
+             "from it: take it out")
 
 
 _MAY_BE_ANYTHING = (
-    "this command line gives a variable more values than this guard keeps, "
-    "and reads it where what it holds may decide what runs: write it "
-    "plainer")
+    "this command line gives a variable more values than this guard keeps "
+    "({n}), and reads it where the guard must know what it holds (as a "
+    "command's name or an alias, as a git word before the subcommand, or "
+    "on a line that feeds a shell commands the guard cannot see): give it "
+    "{n} values at most, or split the line")
 
 
 #: What the first reading of a line learns that the second starts with
@@ -2384,14 +2422,22 @@ def _pattern(word: str) -> list[str] | None:
     run of them), a ``?`` or a bracket expression (:func:`_bracket_end`)
     is ``"?"`` (any one character), any other character itself; a brace
     or a bracket with no end of its own runs to the last ``}`` or ``]``,
-    as one ``"*"``. None when no part of it is worked out, or none is
-    literal (``$SHELL``: it may be anything, :func:`_other_readings` reads
-    it as git or as nothing). Quotes are gone from *word*: a quoted ``*``
-    reads as a wildcard too, and a ``]`` quoted inside a bracket as its
-    end."""
+    as one ``"*"``. Bash opens brace groups before it reads globs: a
+    bracket that holds a ``{`` is a ``"*"``, which runs on past a group
+    opening there (and a group's past a bracket its first alternative
+    leaves open: :func:`_past_group`). A brace in a bracket that opens no
+    group is read to the word's end once: after that one (or with a second
+    ``{`` in that bracket) the ``"*"`` runs to the last ``}`` or ``]``,
+    so no word is read over and over. None when no part of it is worked
+    out, or none is literal (``$SHELL``: it may be anything,
+    :func:`_other_readings` reads it as git or as nothing). Quotes are
+    gone from *word*: a quoted ``*`` reads as a wildcard too, and a ``]``
+    quoted inside a bracket as its end."""
     items: list[str] = []
     last_brace, last_bracket = word.rfind("}"), word.rfind("]")
+    last = max(last_brace, last_bracket) + 1
     dead: set[str] = set()
+    scanned = False  # (a brace in a bracket was read to the word's end)
     k = 0
     while k < len(word):
         c, nxt = word[k], word[k + 1:k + 2]
@@ -2407,12 +2453,27 @@ def _pattern(word: str) -> list[str] | None:
         elif c == "*":
             item = "*"
         elif c == "{" and last_brace > k:
-            item, end = "*", _brace_end(word, k)
+            group = _brace_end(word, k)
+            item, end = "*", last_brace + 1  # (none of its own: to the last)
+            if group:
+                end = _past_group(word, word[k + 1:group[1]], group[0],
+                                  last_bracket, last, dead)
         elif c == "?":
             item = "?"
         elif c == "[" and last_bracket > k + 1:
             close = _bracket_end(word, k, dead)
             item, end = ("?", close) if close else ("*", last_bracket + 1)
+            brace = word.find("{", k, end)
+            if brace >= 0:  # (bash opens a brace group before it globs)
+                item = "*"
+                group = brace < last_brace and _brace_end(word, brace)
+                if group:
+                    text = word[k:brace] + word[brace + 1:group[1]]
+                    end = _past_group(word, text, group[0], last_bracket,
+                                      last, dead)
+                elif brace < last_brace:  # (read to the end: once a word)
+                    again = scanned or word.find("{", brace + 1, end) >= 0
+                    end, scanned = (last if again else end), True
         if c == "/":
             items = []  # only the last part names the program
         elif item != "*" or items[-1:] != ["*"]:
@@ -2422,11 +2483,14 @@ def _pattern(word: str) -> list[str] | None:
     return items if literal and len(literal) < len(items) else None
 
 
-def _brace_end(word: str, k: int) -> int:
-    """Where the brace group opening at *word[k]* ends: after its own
-    ``}`` (by depth, a ``$...`` or backtick in it skipped), or, with none,
-    after the last ``}``."""
-    depth, j = 0, k
+def _brace_end(word: str, k: int) -> tuple[int, int] | None:
+    """``(where the brace group opening at *word[k]* ends, after its own
+    ``}`` (by depth, a ``$...`` or backtick in it skipped), where its first
+    alternative ends)``, or None: it has no end, and bash reads the ``{``
+    as text. As in bash 5.3, a ``}`` at the group's own level closes it
+    only after a ``,`` or a ``..`` (not one right before a ``}``) at that
+    level: before, it is text (``{a}b,x}`` is ``a}b x``)."""
+    depth, j, first = 0, k, None
     while j < len(word):
         after = _skip_quoted(word, j) if word[j] in "$`" else j
         if after is None:
@@ -2434,11 +2498,53 @@ def _brace_end(word: str, k: int) -> int:
         if after > j:
             j = after
             continue
+        if depth == 1:
+            if first is None and (word[j] == "," or word.startswith("..", j)
+                                  and word[j + 2:j + 3] != "}"):
+                first = j
+            if word[j] == "}" and first is None:
+                j += 1
+                continue
         depth += (word[j] == "{") - (word[j] == "}")
         j += 1
         if not depth:
-            return j
-    return word.rfind("}") + 1
+            return j, first
+    return None
+
+
+def _past_group(word: str, text: str, end: int, last_bracket: int,
+                last: int, dead: set[str]) -> int:
+    """Where the ``"*"`` of a brace group ending at *end*
+    (:func:`_brace_end`) ends in :func:`_pattern`: there, unless *text*
+    (the bracket around it up to it, if any, and its first alternative)
+    leaves a bracket expression open and a ``]`` follows. Then bash's first
+    word, the one that runs, goes on in that bracket past the ``}``
+    (``s{u[,x}d]o`` is ``su[d]o``, ``sud[{[o],x}`` is ``sud[[o]``), and
+    so does the ``"*"``: to that bracket's end, or to *last* (the last
+    ``]`` or ``}``) when a class may be open in it, it has none, or a
+    later brace group may hold its end."""
+    head = _open_bracket(text)
+    if head is None or end > last_bracket:
+        return end
+    if "[" in head:
+        return last
+    if head not in ("", "!", "^") and word[end] == "]":
+        return end + 1  # (only a `]` first in a bracket is in it)
+    close = _bracket_end(word, end - 1, dead)
+    return last if close is None or word.find("{", end, close) >= 0 else close
+
+
+def _open_bracket(text: str) -> str | None:
+    """What follows the ``[`` of a bracket expression that *text* leaves
+    open (:func:`_bracket_end`), or None."""
+    dead: set[str] = set()
+    k = text.find("[")
+    while k >= 0:
+        close = _bracket_end(text, k, dead)
+        if close is None:
+            return text[k + 1:]
+        k = text.find("[", close)
+    return None
 
 
 def _bracket_end(word: str, k: int, dead: set[str]) -> int | None:
@@ -2632,7 +2738,14 @@ def _command(words: list[str], subs: list[str], fed: list[str | None],
                           if _route_name(n)}
     state["exported"].update(*(_spelled_routes(part) for w in named
                                for part in w.partition("=")[::2]))
-    if any(_spelled(w.partition("=")[0], _IFS) for w in named):
+    # IFS spelled with an expansion (`read I${x}FS`), in a name or a value
+    # (a nameref's target: `declare -n r=I${x}FS`, `declare -n r;
+    # r=I${x}FS`), or before the `=` of a command word, which `eval` and
+    # `trap` run as an assignment once they expand it (`eval I$()FS=,`).
+    spelled = [part for w in named for part in w.partition("=")[::2]]
+    if command and "=" in command[0]:
+        spelled.append(command[0].partition("=")[0])
+    if any(_spelled(part, _IFS) for part in spelled):
         state["set_names"].add("IFS")  # (bash splits values at it)
     found = _reading(words, [], subs, fed, here, before, state)
     plain, keyed = _unkeyed(words)
@@ -3117,18 +3230,25 @@ def _repos_paths(team_root: Path) -> list[Path]:
     """Every path value in ``configs/repos.yaml`` (relative to the team root).
 
     A line parser, not YAML: the file is flat ``key: path`` lines, and
-    the guard must not need PyYAML.
+    the guard must not need PyYAML. A file that cannot be read, or is not
+    UTF-8, has no paths; a value that holds a NUL or a character with no
+    UTF-8 form is no path. (Each raised a ``ValueError``, and a raise lets
+    every later call through: one planted byte switched off the zone and
+    push checks.)
     """
     try:
         text = (team_root / "configs" / "repos.yaml").read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, ValueError):
         return []
     out: list[Path] = []
     for line in text.splitlines():
         m = re.match(r"^\s*[A-Za-z0-9_-]+\s*:\s*([^#]+?)\s*(?:#.*)?$", line)
         if m:
             value = m.group(1).strip().strip("\"'")
-            out.append((team_root / _expand(value)).resolve())
+            try:
+                out.append((team_root / _expand(value)).resolve())
+            except ValueError:
+                continue
     return out
 
 
@@ -3154,11 +3274,17 @@ def _inside(path: Path, zone: Path) -> bool:
 def path_outside_zones(
     file_path: str, *, cwd: Path, team_root: Path, home: Path,
 ) -> Path | None:
-    """The resolved path when it is outside every write zone, else None."""
+    """The resolved path when it is outside every write zone, else None.
+    One that cannot be resolved (it holds a NUL or a character with no
+    UTF-8 form) is in no zone the guard can tell: it is given back
+    unresolved, as outside."""
     p = _expand(file_path)
     if not p.is_absolute():
         p = cwd / p
-    p = p.resolve()
+    try:
+        p = p.resolve()
+    except ValueError:
+        return p
     if any(_inside(p, z) for z in write_zones(team_root, home)):
         return None
     return p
@@ -3207,10 +3333,14 @@ def decide(event: dict, *, team_root: Path, home: Path) -> dict | None:
 
 def _in_git_folder(file_path: str, cwd: Path) -> bool:
     """Whether *file_path* is a ``.git`` folder or file, or inside one,
-    as written or once links are followed."""
+    as written or once links are followed. One that cannot be resolved
+    (a NUL, a character with no UTF-8 form) may be anywhere: it counts."""
     p = _expand(file_path)
     p = p if p.is_absolute() else cwd / p
-    return ".git" in p.parts or ".git" in p.resolve().parts
+    try:
+        return ".git" in p.parts or ".git" in p.resolve().parts
+    except ValueError:
+        return True
 
 
 def _decision(kind: str, reason: str) -> dict:

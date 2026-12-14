@@ -3877,3 +3877,169 @@ def test_values_split_as_bash_splits_them() -> None:
     assert hl._split(" a\tb\nc  d ") == ["a", "b", "c", "d"]
     assert hl._split("a\u3000b\xa0c\x0bd") == ["a\u3000b\xa0c\x0bd"]
     assert hl._split("") == []
+
+
+# ... attack round 3 on it (Sakuragi, task 5d65622b): its rows, and their
+# neighbours. Every True row ran the forbidden command in real bash 5.3, or
+# made its name bash's first word in a folder holding a file of that name.
+
+#: A NUL and a lone surrogate, made with chr(): typed as escapes, an editor
+#: may write the characters themselves into this file.
+NUL, LONE = chr(0), chr(0xD800)
+IFS_G = f"G=git,push,origin,HEAD:{MAIN}; $G"
+
+
+@pytest.mark.parametrize("command, denied", [
+    # (L-1) IFS spelled with an expansion: a nameref's target, a value given
+    # to a nameref, a command word that eval and trap run as an assignment
+    (f"declare -n r=I${{x}}FS; r=,; {IFS_G}", True),
+    (f"declare -n r; r=I${{x}}FS; r=,; {IFS_G}", True),
+    (f"f() {{ local -n r=I${{x}}FS; r=,; {IFS_G}; }}; f", True),
+    (f'x=I; declare -n r="${{x}}FS"; r=:; g=git:push; $g origin HEAD:{MAIN}',
+     True),
+    (f'x=I; eval "${{x}}FS=,"; {IFS_G}', True),
+    (f"eval I$()FS=,; {IFS_G}", True),
+    (f'x=I; trap "${{x}}FS=," DEBUG; {IFS_G}', True),
+    ("IFS= read -r line < f; git status", False),
+    ('while IFS= read -r l; do echo "$l"; done < f; git status', False),
+    ('G="git -C /x"; $G log --oneline -3', False),
+    # (L-3) git's global options that take a value (git 2.56.1)
+    (f"git --attr-source x {PUSH_HM}", True),
+    (f"git --shallow-file x {PUSH_HM}", True),
+    ("git --attr-source HEAD --shallow-file /x status", False),
+    # (L-4) a character with no UTF-8 form made a path raise: refused
+    (f"cd ~{LONE}x; git {PUSH_HM}", True),
+    (f"cd ~{LONE}; {SUDO} id", True),
+    # (L-7) a brace group ends where bash ends it, and bash opens brace
+    # groups before it reads globs
+    ("{[s}],x}udo id", True),
+    ("{[s}]u,x}do id", True),
+    ("/run/wrappers/bin/{[s}],x}udo id", True),
+    ("sud[{[o],x} id", True),
+    ("s{u[,x}d]o id", True),
+    ("s{u[,x}{d],y}o id", True),
+    ("s{[[:al,x}pha:]]do id", True),
+    ("[}{s,}]ud[]o] id", True),
+    ("g[{[=i{],x}[!x] status", True),
+    ("echo {a}b,x} {x,y}; git status", False),
+    # (L-9) rules round 2 added that no test pinned
+    (f'declare -n r=I"F"S; r=,; {IFS_G}', True),
+    (f"declare -n r=I\\\nFS; r=,; {IFS_G}", True),
+    (f"a+=(git); $a {PUSH_HM}", True),
+    ("{x/../../fakebin/{s,y}udo id", True),
+    ("su[^]x]o id", True),
+])
+def test_attack_three_rows(command: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+@pytest.mark.parametrize("word, pattern", [
+    ("{a}b,x}c", ["*", "c"]),                 # a `}` before the `,` is text
+    ("{a..}b,x}y", ["*", "y"]),               # a `..` right before a `}` too
+    ("{a..b}x", ["*", "x"]),
+    ("x{a,$(echo })b}y", ["x", "*", "y"]),    # a `}` in a `$(...)` in it
+    ("su[{]o", ["s", "u", "*", "o"]),         # a bracket that holds a brace
+    ("sud[{[o],x}", ["s", "u", "d", "*"]),    # ... and a group opening in it
+    ("su[x{]o}", ["s", "u", "*", "o", "}"]),  # ... a brace that opens none
+    ("[{a]x[{b]y}", ["*", "x", "*"]),         # ... read to the end once
+    ("[{{a,b}]x}y", ["*", "y"]),              # ... a second brace in it
+    ("s{u[,x}d]o", ["s", "*", "o"]),          # a group that leaves one open
+    ("[}{s,}]ud[]o]", ["*", "u", "d", "?"]),  # ... closed right after the }
+    ("s{u[,x}{d],y}o", ["s", "*", "o"]),      # ... a later group holds its end
+    ("s{[[:al,x}pha:]]do", ["s", "*", "d", "o"]),  # ... a class open in it
+    ("{s[u,}x}y", ["*", "x", "}", "y"]),      # ... no ] after: text
+    ("x{s[,}]y", ["x", "*", "y"]),            # ... none that ends it: as far
+])
+def test_brace_groups_and_brackets_as_bash_expands_them(word: str,
+                                                        pattern) -> None:
+    assert hl._pattern(word) == pattern
+
+
+def test_interleaved_braces_and_brackets_are_quick() -> None:
+    """(L-7.) Each brace and bracket is read once: a brace in a bracket
+    that opens no group is read to the word's end at most once a word."""
+    for word in ("[{]" * 20_000 + "}", "[{a]" * 15_000 + "}",
+                 "{[,}]" * 12_000, "[{,}]" * 12_000, "[{" * 30_000 + ",}]",
+                 "{x,[}" * 12_000 + "]", "{[,}" * 12_000 + "}",
+                 "s{u[,}" * 10_000 + "]", "{[,}[:" * 10_000 + ":]]"):
+        started = time.monotonic()
+        hl._spelled(word, hl._RUNNERS)
+        assert time.monotonic() - started < 1, word[:10]
+
+
+PLANTED = [b"project: /tmp/x" + bytes([0xFF]) + b"y\n",
+           b"project: /tmp/x" + bytes([0]) + b"y\n",
+           b"project: ~" + bytes([0xED, 0xA0, 0x80]) + b"/x\n"]
+
+
+@pytest.mark.parametrize("planted", PLANTED)
+def test_a_planted_repos_yaml_never_silences_the_guard(team: Path,
+                                                       planted: bytes) -> None:
+    """(M-1.) One byte planted in configs/repos.yaml (a shell line the
+    guard allows writes it) made the zone and push checks raise, and main()
+    let every Write or Edit outside the zones, every .git edit and every
+    push to an outside address through. Read through main(), as the hook
+    runs."""
+    (team / "configs" / "repos.yaml").write_bytes(planted)
+
+    def told(tool: str, tool_input: dict) -> str:
+        out = io.StringIO()
+        event = {"tool_name": tool, "cwd": str(team), "tool_input": tool_input}
+        hl.main(io.StringIO(json.dumps(event)), out,
+                {"CLAUDE_PROJECT_DIR": str(team)})
+        found = json.loads(out.getvalue() or "{}").get("hookSpecificOutput")
+        return found["permissionDecision"] if found else "allow"
+    assert told("Write", {"file_path": "/etc/x.conf", "content": "x"}) == "ask"
+    assert told("Edit", {"file_path": ".git/hooks/pre-push",
+                         "old_string": "a", "new_string": "b"}) == "ask"
+    assert told("Bash", {"command": "git push https://example.invalid/"
+                                    "other.git HEAD:work/x"}) == "deny"
+
+
+def test_a_bad_repos_yaml_value_is_dropped_alone(team: Path) -> None:
+    """(M-1.) A value no path can have drops that value, not the file."""
+    (team / "configs" / "repos.yaml").write_bytes(
+        b"good: /tmp/a\nbad: /tmp/x" + bytes([0]) + b"y\nmine: ~"
+        + bytes([0]) + b"/x\n")
+    assert hl._repos_paths(team) == [Path("/tmp/a").resolve()]
+
+
+def test_the_installed_hook_asks_with_a_planted_repos_yaml(team: Path) -> None:
+    """(M-1, through the real hook file as settings.json runs it.)"""
+    install_hard_limits_hook(team)
+    (team / "configs" / "repos.yaml").write_bytes(PLANTED[0])
+    event = {"tool_name": "Write", "cwd": str(team),
+             "tool_input": {"file_path": "/etc/x.conf", "content": "x"}}
+    proc = subprocess.run(
+        ["python3", "-I", str(team / HARD_LIMITS_HOOK)],
+        input=json.dumps(event), capture_output=True, text=True, check=True,
+        timeout=30, env={"PATH": "/usr/bin:/bin:/run/current-system/sw/bin",
+                         "CLAUDE_PROJECT_DIR": str(team)},
+    )
+    assert json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecision"] == "ask"
+
+
+@pytest.mark.parametrize("tool", ["Write", "Edit"])
+@pytest.mark.parametrize("path", [
+    f"/etc/x{NUL}.conf", f"~{NUL}/x", f"/r/.git/hooks/pre-push{NUL}x",
+    f"/etc/x{LONE}.conf", f".git/hooks/pre-push{LONE}",
+])
+def test_a_path_no_file_can_have_asks(tool: str, path: str) -> None:
+    """(L-5.) A file path that holds a NUL or a character with no UTF-8
+    form made the zone check raise, which let the edit through."""
+    event = {"tool_name": tool, "cwd": "/r", "tool_input": {"file_path": path}}
+    got = hl.decide(event, team_root=Path("/r"), home=Path("/r/home"))
+    assert got and got["hookSpecificOutput"]["permissionDecision"] == "ask"
+
+
+def test_odd_characters_never_make_a_path_raise() -> None:
+    """(M-1, L-4, L-5.) Each raised a ValueError, and a raise lets the call
+    through: a word stays as written, a path counts as in a .git folder, a
+    line that does not encode is refused (U+FFFD, the character a runtime
+    puts in its place, is plain text)."""
+    for word in (f"~{NUL}/x", f"~{LONE}/x"):
+        assert hl._expand(word) == Path(word)
+    for path in (f"/tmp/x{NUL}", f"/tmp/x{LONE}"):
+        assert hl._in_git_folder(path, Path("/r"))
+    assert hl.git_decision(f"echo a{LONE}") == ("deny", hl._NOT_UTF8)
+    assert hl.git_decision("echo a" + chr(0xFFFD)) is None
