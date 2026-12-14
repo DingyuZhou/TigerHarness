@@ -900,8 +900,9 @@ run any tool until it ends, and the next drive resumes its task.
 its own (one of the two would be dropped), an
 `--append-subagent-system-prompt[-file]` (words added to every helper's
 prompt, the web reader's too), or `--resume`, `-r`, `--continue`, `-c`
-(alone or in a cluster of claude's one-letter flags such as `-pc`, before
-a `--`), `--from-pr` or `--teleport` (an
+(alone or in a cluster of claude's one-letter flags such as `-pc`; every
+word is read, a flag's value and the prompt too), `--from-pr` or
+`--teleport` (an
 old conversation is sent with the system prompt it was recorded with,
 without the web rule). It starts `claude` without
 `CLAUDE_CODE_SAFE_MODE` and `CLAUDE_CODE_SIMPLE` (`CLAUDE_CODE_SAFE_MODE=1`

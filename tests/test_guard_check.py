@@ -783,15 +783,20 @@ def test_a_drive_command_that_keeps_the_guard_off(word: str, key: str) -> None:
                                                    "flag-continue"]),
     (["-rc"], ["flag-resume"]), (["-nc"], []), (["-dcr"], []),
     (["-p", "x", "-1"], []), (["-", "--"], []), (["-scout"], []),
-    (["--name", "-scout"], []), (["-p", "--", "-check the source"], []),
-    (["--", "-c"], []), (["-x", "-c"], ["flag-continue"]),
+    (["--name", "-scout"], []), (["-x", "-c"], ["flag-continue"]),
+    (["--name", "--", "-c"], ["flag-continue"]),
+    (["-pn", "--", "-r"], ["flag-resume"]), (["--", "-c"], ["flag-continue"]),
+    (["-p", "--", "-check the source"], ["flag-continue"]),
+    (["--name", "-rc"], ["flag-resume"]),
 ])
 def test_a_drive_command_that_resumes_in_one_letter(words, keys) -> None:
-    """Codex reviews 1 and 2: a resumed conversation is sent with the
+    """Codex reviews 1 to 3: a resumed conversation is sent with the
     prompt it was recorded with, without the web rule; ``-c`` and ``-r``
-    alone or in a cluster of claude's one-letter flags, up to a ``--``. A
-    cluster ends at a letter that is no flag, or after one that takes a
-    value (``-rc`` resumes ``c``; ``-scout`` is no flag at all)."""
+    alone or in a cluster of claude's one-letter flags. A cluster ends at
+    a letter that is no flag, or after one that takes a value (``-rc``
+    resumes ``c``; ``-scout`` is no flag at all). Every word is read: a
+    ``--`` can be a flag's value (``--name -- -c`` resumes), and a value
+    or prompt that looks like ``-c`` is refused too."""
     found = gc.command_problems(["/bin/claude", *words], Path("/t"))
     assert [p.key for p in found] == keys
     for problem in found:

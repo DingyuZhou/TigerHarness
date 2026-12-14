@@ -193,13 +193,15 @@ _SHORT_WITH_VALUE = frozenset("dnrw")
 
 def _resume_letters(words: list[str]) -> set[str]:
     """The resume flags *words* give in one letter (:data:`_RESUME_LETTERS`),
-    alone or in a cluster, up to a ``--`` (after it, words are the
-    prompt's). A cluster ends at a letter that is not a flag, or after one
-    that takes a value (Codex review 2: ``-scout`` is no ``-c``)."""
+    alone or in a cluster. A cluster ends at a letter that is not a flag
+    (claude refuses it), or after one that takes a value (Codex review 2:
+    ``-scout`` is no ``-c``). Every word is read, a ``--`` and what follows
+    it too: a flag that takes a value takes a ``--`` as well (``--name --
+    -c`` resumes, Codex review 3), and the command the drive timer writes
+    has no such word, so reading a value or the prompt as flags costs a
+    drive nothing."""
     found = set()
     for word in words:
-        if word == "--":
-            break
         if word[:1] != "-" or not word[1:2].isalpha():
             continue
         for letter in word[1:]:

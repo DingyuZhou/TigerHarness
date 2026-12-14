@@ -122,6 +122,10 @@ def test_an_agent_type_of_null_is_the_drive_itself() -> None:
     {**_call("WebFetch", wc.WEB_AGENT), "agent_id": []},
     {**_call("WebFetch", wc.WEB_AGENT), "agent_id": ""},
     {**_call("WebFetch", wc.WEB_AGENT), "agent_id": None},
+    {**_call("WebFetch", wc.WEB_AGENT), "agent_id": ["a1"]},
+    {**_call("WebFetch", wc.WEB_AGENT), "agent_id": {"id": "a1"}},
+    {**_call("WebFetch", wc.WEB_AGENT), "agent_id": 7},
+    {**_call("WebFetch", wc.WEB_AGENT), "agent_id": True},
 ])
 def test_a_helper_call_that_does_not_name_its_helper_is_refused(call) -> None:
     """Codex reviews 1 and 2: a helper's call carries its id and its name
