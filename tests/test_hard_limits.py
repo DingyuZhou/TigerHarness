@@ -4124,3 +4124,128 @@ def test_a_bad_repos_yaml_value_first_drops_only_itself(team: Path) -> None:
     (team / "configs" / "repos.yaml").write_bytes(
         b"bad: /tmp/x" + bytes([0]) + b"y\ngood: /tmp/a\n")
     assert hl._repos_paths(team) == [Path("/tmp/a").resolve()]
+
+
+# ... review 1 on it (Rukawa, task 5d65622b), and four rows the builder
+# found in fix round 4. Every True row ran the forbidden command in real
+# bash 5.3 (stand-ins for git and sudo), or is a push after a `cd` that
+# CDPATH moves.
+
+DECLARE_IFS = 'declare I$""FS=x; '
+SU_GLUED = SUDO[:2] + "${x}" + SUDO[2:]  # su${x}do
+
+
+@pytest.mark.parametrize("command, denied", [
+    # (M-1) bash's translated quote, $"...", hides no name from a check of
+    # the line's text
+    (DECLARE_IFS + IFS_X, True),
+    (f'eval I$""FS=x; {IFS_X}', True),
+    (f'export I$""FS=x; {IFS_X}', True),
+    (f'typeset I$""FS=x; {IFS_X}', True),
+    (f'readonly I$""FS=x; {IFS_X}', True),
+    (f'declare -n r=I$""FS; r=x; {IFS_X}', True),
+    (f'declare I$"F"S=x; {IFS_X}', True),
+    (f"{DECLARE_IFS}S={SUDO}xid; $S", True),
+    (f"{DECLARE_IFS}G=pushxoriginxHEAD:{MAIN}; git $G", True),
+    (f"{DECLARE_IFS}G=gitxpushxoriginxHEAD:{MAIN}; eval $G", True),
+    (f"{DECLARE_IFS}G=gitxpushxoriginxHEAD:{MAIN}; echo $G | bash", True),
+    (f"{DECLARE_IFS}G=gitxpushx-fxoriginxwork/x; $G", True),
+    (f'echo {SUDO[:2]}$"{SUDO[2]}"{SUDO[3:]} id | bash', True),
+    (f'echo {SUDO[:2]}$""{SUDO[2:]} id | bash', True),
+    (f"echo {SUDO[:1]}\\\n{SUDO[1:]} id | bash", True),
+    # ... and arithmetic, which sets a name no setter is given
+    (f'(( I$""FS = 1 )); G=git1push1origin1HEAD:{MAIN}; $G', True),
+    (f'let I$""FS=1; G=git1push1origin1HEAD:{MAIN}; $G', True),
+    (f'let CD$""PATH=1; cd repo && {PUSH_X}', True),
+    # ... while a `"` may end a "..." and leave its `$`, and a `\` + newline
+    # in a value is text (the first two e5420ab refused: kept)
+    (f'echo "git$"x {PUSH_HM} | bash', True),
+    (f"G='A=1\\\n{SUDO} $x'; env $G id", True),
+    (f'echo "g$"{{e}}it {PUSH_HM} | bash', True),
+    ('echo $"hello"; git status', False),
+    # (L-4) CDPATH named through quotes, a backslash or an escape, or
+    # spelled with an expansion
+    (f"export CD''PATH=/tmp; cd repo && {PUSH_X}", True),
+    (f'export CD$""PATH=/tmp; cd repo && {PUSH_X}', True),
+    (f"read CD\\PATH <<< /tmp; cd repo && {PUSH_X}", True),
+    (f"export $'\\x43DPATH'=/tmp; cd repo && {PUSH_X}", True),
+    (f"x=; export CD${{x}}PATH=/tmp; cd repo && {PUSH_X}", True),
+    (f"declare -n r=CD''PATH; r=/tmp; cd repo && {PUSH_X}", True),
+    (f"cd repo && {PUSH_X}", False),
+    # (L-1) after `--`, trap's action may start with a `-`
+    (f"trap -- '-x; {PUSH_MAIN}' EXIT", True),
+    (f"trap -- '-; {PUSH_MAIN}' EXIT", True),
+    (f"trap -- '-x; {SUDO} id' EXIT", True),
+    (f"builtin trap -- '-x; {PUSH_MAIN}' EXIT", True),
+    ("trap - EXIT; trap -l; trap -p; trap 'rm -f /tmp/x' EXIT INT", False),
+    # (A) a blank-separated piece of a value or a substitution's text, glued
+    # by an empty expansion
+    (f"e=; G=g${{e}}it' {PUSH_HM}'; $G", True),
+    (f"x=; G={SU_GLUED}; $G id", True),
+    (f"$(echo g${{e}}it {PUSH_HM})", True),
+    (f"`echo g${{e}}it {PUSH_HM}`", True),
+    (f'G="$(echo g${{e}}it {PUSH_HM})"; $G', True),
+    (f"e=; G=g${{e}}it; echo $G {PUSH_HM} | bash", True),
+    (f"echo {SU_GLUED} id | bash", True),
+    # ... and on a line that may set IFS, a substitution in a name's place
+    # is split as a value is: git or sudo anywhere inside it counts
+    (f"IFS=x; $(echo gitxpushxoriginxHEAD:{MAIN})", True),
+    (f"IFS=x; `echo gitxpushxoriginxHEAD:{MAIN}`", True),
+    (f"IFS=x; e=; ${{e}}$(echo gitxpushxoriginxHEAD:{MAIN})", True),
+    (f"IFS=x; git $(echo pushxoriginxHEAD:{MAIN})", True),
+    # ... while the text around an expansion is never split: `user.name`
+    # holds git's `am`
+    ('while IFS= read -r x; do git -c user.name="$x" commit; done', False),
+    (f"IFS=x; e=; gitxpushxoriginxHEAD:{MAIN}$e", False),
+    # (B) a name with no word after it, from a variable the line sets in a
+    # way the guard does not read, on a line that names git or sudo
+    (f"read G <<< 'git {PUSH_HM}'; $G", True),
+    (f"printf -v G 'git {PUSH_HM}'; $G", True),
+    (f"mapfile -t G <<< 'git {PUSH_HM}'; $G", True),
+    (f"read -a G <<< 'git {PUSH_HM}'; ${{G[@]}}", True),
+    (f"read G <<< '{SUDO} id'; $G", True),
+    (f"read x <<< 'git {PUSH_HM}'; G=$x; $G", True),
+    (f"read x <<< 'git {PUSH_HM}'; for G in \"$x\"; do $G; done", True),
+    ("read -r cmd < /tmp/f; $cmd", False),                # names neither
+    ("read -r tool < /tmp/f; $tool --version; git status", False),  # words
+    ("$EDITOR; git status", False),                       # set elsewhere
+    ("a=$b; b=$a; $a; git status", False),                # (no loop)
+    ('T=/x; H="python3 $T/a.py"; $H; git status', False),  # its text is read
+    ("C=$(command -v claude); $C --version; git status", False),
+    ("PY=/usr/bin/python3; $PY -m pytest -q; git status", False),
+])
+def test_review_one_rows(command: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+def test_quoting_is_taken_out_as_bash_does() -> None:
+    """(M-1.) One reading of a line's quoting for every check of its text."""
+    assert hl._plain("I$\"\"FS I''FS I\\FS I\\\nFS $\"IFS\" \"I\"FS") == (
+        "IFS IFS IFS IFS IFS IFS")
+
+
+def test_refusals_of_honest_lines_say_why(on_branch) -> None:
+    """(L-2, L-3.) Two refusals that real lines met say why, in fixed
+    words: no text from the line, not even a variable's name."""
+    on_branch("work/x")
+    team = "/home/x/tiger-teams/Shohoku"  # `teams` holds git's `am`
+    line = f'T={team}; git -C "$T" log -3 | while IFS= read -r l; do :; done'
+    assert hl.git_violation(line, Path("/r")) == hl._IFS_INSIDE
+    assert hl.git_violation("S=/x/y.sh; IFS=$'\\n'; $S",
+                            Path("/r")) == hl._IFS_INSIDE
+    assert hl.git_violation(f"IFS=x; T=/x/{SUDO}x; alias t=$T",
+                            Path("/r")) == hl._IFS_INSIDE
+    # a name found as a word keeps its own message
+    assert "names 'git'" in hl.git_violation("IFS=x; G=git; $G", Path("/r"))
+    # a worked-out name read as git: the words after it are git's
+    line = "timeout -k 5 120 $P -I $B/probe.py $H $B p$v"
+    assert hl.git_violation(line, Path("/r")) == hl._MAYBE_GIT_WORD
+    assert hl.git_violation("f() { :; }; f p$v", Path("/r")) == (
+        hl._MAYBE_GIT_WORD)
+    assert hl.git_violation("$(true) -x p$v", Path("/r")) == (
+        hl._MAYBE_GIT_WORD)
+    assert "git's own words" in hl.git_violation("git p$v", Path("/r"))
+    assert hl.git_violation(f"read G <<< 'git {PUSH_HM}'; $G",
+                            Path("/r")) == hl._UNREAD_NAME
+    for reason in (hl._IFS_INSIDE, hl._MAYBE_GIT_WORD, hl._UNREAD_NAME):
+        assert "{" not in reason and "$T" not in reason

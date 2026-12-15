@@ -112,29 +112,37 @@ other name is read as ``git`` and as nothing (the next word is the
 command): a substitution, a name a command sets or empties (``read g``,
 ``printf -v g``, ``mapfile``, ``${g:=...}``, ``unset g``, ``local g``, a
 nameref, an array, a function given it), one set off the line, and every
-variable on a line that may set ``IFS`` (one that names it, holds a
-``$'...'``, or spells it with an expansion: in a name a setter is given,
-in a value (a nameref's target, ``declare -n r=I${x}FS``), or before the
-``=`` of a command word, which ``eval`` and ``trap`` run as an
-assignment once they expand it: ``eval I$()FS=,``). It is refused when
-its text, or a
-value the line gives its variable, names git, ``sudo``, a shell or a
-command that runs or sets others (on a line that may set ``IFS``,
-anywhere inside the value: ``IFS=x; g=gitxpush; $g``), or when its
-literal pieces may spell one (``su${x}do``, ``su?o``, ``{su,}do``,
-``{/usr/bin/sud,ech}o``, ``su[[:alpha:]]o``: each expansion read as a
+variable on a line that may set ``IFS`` (one that names it, its quotes
+and backslashes taken out (``I''FS``, ``I$""FS``), holds a ``$'...'``,
+or spells it with an expansion: in a name a setter is given, in a value
+(a nameref's target, ``declare -n r=I${x}FS``), or before the ``=`` of a
+command word, which ``eval`` and ``trap`` run as an assignment once they
+expand it: ``eval I$()FS=,``). It is refused when its text, or a value
+the line gives its variable, names git, ``sudo``, a shell or a command
+that runs or sets others (on a line that may set ``IFS``, anywhere
+inside the value, or inside a word holding a substitution: ``IFS=x;
+g=gitxpush; $g``, ``$(echo gitxpush)``), or when its literal pieces, or a
+blank-separated piece of that text or value, may spell one
+(``su${x}do``, ``x=; G=su${x}do; $G``, ``$(echo g${e}it push)``,
+``su?o``, ``{su,}do``, ``{/usr/bin/sud,ech}o``, ``su[[:alpha:]]o``: each
+expansion read as a
 wildcard, a brace group to its own ``}``: one before the group's first
 ``,`` or ``..`` is text, and so is a quoted or escaped ``{``, ``}`` or
 ``,`` (``{s,-p'}'}udo`` is ``sudo -p}udo``); and since bash opens brace
 groups before it reads globs, a bracket that holds a ``{``, and a group
 that leaves a bracket open or nests a group beside a ``[``, as one
-wildcard to where the two end); and a variable
+wildcard to where the two end); one with no word after it from a
+variable the line sets in a way the guard does not read (``read``,
+``printf -v``, ``mapfile`` and the like, or a value that reads such a
+variable) is refused on a line that names or spells git or ``sudo``
+(``read G <<< 'git push ...'; $G``); and a variable
 given more than 16 values may hold anything: read as a command's name or
 in an alias, as a git word before the subcommand (``for d in <17
 folders>; do git -C "$d" status; done`` too), or anywhere on a line that
 feeds a shell commands the guard cannot see, it is refused. A function
 defined on the line is read as ``git`` with its arguments, ``eval`` and
-``trap`` strings as command lines, and an ``alias`` naming such a
+``trap`` strings as command lines (every word ``trap`` is given, its
+options too), and an ``alias`` naming such a
 command is refused. git's own words before its subcommand, its options'
 values among them (``-c``, ``-C``), are read the same way (``O="-C /x"; git $O
 push``, ``git $(true) push``, ``V='x.y=1 push'; git -c $V``), and
@@ -149,7 +157,7 @@ written on the line (one with a part ``fd``, ``stdin``, ``stdout`` or
 ``--init-file`` written as one, ``<(...)``, or a heredoc or here-string
 a substitution prints into: ``... | bash``, ``bash -c bash <<EOF``,
 ``3<<EOF 0<&3``, ``bash ../dev/fd/3``) is refused on a line that names
-git or ``sudo``, and so is a line with more readings than the guard
+or spells git or ``sudo``, and so is a line with more readings than the guard
 follows, or one it
 takes more than 10 seconds (a backstop well inside Claude Code's hook
 timeout, past which Claude Code would run the call) or more memory than
@@ -175,7 +183,13 @@ variable an earlier Bash call set, and one made of expansions alone
 ``git ${x:-push}``, ``read ${x:-HOME}``): read only as ``git`` or as
 nothing, and so is one whose literal pieces that one wildcard takes in,
 where brackets and brace groups interleave further than the guard follows
-(``[{s][u{{]d[o}]``); a ``]`` quoted inside a bracket in a name (read as
+(``[{s][u{{]d[o}]``); a value a program builds or reads (``printf -v G
+'g%sit' ''``, ``read G < file``, what a substitution prints or a glob
+matches), which may name anything: the guard reads only what the line
+spells, and a name from such a variable with words after it is read as
+``git`` with them (``read G <<< 'git push origin'; $G HEAD:main``); a
+variable among the words of ``git add`` or ``git commit`` (``o=-A; git
+add $o``); a ``]`` quoted inside a bracket in a name (read as
 its end); an ``IFS`` that arithmetic gives a number through a name
 spelled with an expansion (``x=I; (( ${x}FS = 1 ))``, ``let``, a
 subscript, an offset, an integer's value): a value on such a line is read
@@ -2153,12 +2167,10 @@ def git_decision(command: str, cwd: Path | None = None,
         command.encode("utf-8")
     except UnicodeEncodeError:  # (`~` and such a character raised too)
         return "deny", _NOT_UTF8
-    for lookahead in (*_LOOKAHEADS, _split):
+    for lookahead in (*_LOOKAHEADS, _split, _names_in, _spelled):
         lookahead.cache_clear()
     cwd = cwd or Path.cwd()
-    plain = command.replace("\\\n", "")
-    for mark in "\\'\"":
-        plain = plain.replace(mark, "")
+    plain = _plain(command)
     learned: dict = {"values": {}, "functions": set(), "cased": set(),
                      "set_names": ({"IFS"} if "IFS" in plain or "$'" in command
                                    else set())}
@@ -2169,7 +2181,7 @@ def git_decision(command: str, cwd: Path | None = None,
                  "readings": 0, "compound": False, "opaque": False,
                  "forms": {},
                  "several": False, "outer": [], "outer_here": [], "here": [],
-                 "cdpath": "CDPATH" in command or bool(
+                 "cdpath": "CDPATH" in plain or bool(
                      os.environ.get("CDPATH")),
                  "values": {k: list(v) for k, v in learned["values"].items()},
                  **{key: set(learned[key]) for key in _LEARNED}}
@@ -2382,7 +2394,8 @@ _ENV_SPLIT_UNKNOWN = (
 _STDIN_SHELL = (
     "a shell on this line reads its commands from where this guard cannot "
     "read them (a pipe, a file, a moved stdin, another file descriptor, "
-    "or text a substitution prints into), and the line names git or sudo: "
+    "or text a substitution prints into), and the line names git or sudo, "
+    "or may spell one: "
     "give the shell its commands as `bash -c '...'` or a heredoc whose "
     "EOF is quoted")
 _WORKED_OUT_NAME = (
@@ -2393,6 +2406,26 @@ _WORKED_OUT_NAME = (
 _ALIAS = (
     "an alias for '{what}' (git, sudo, a shell or a command that runs or "
     "sets others) hides what runs from this guard: write the command out")
+#: A name found only inside a value (:class:`_Inside`). Fixed words: no
+#: text from the line reaches a hook message, not even a variable's name.
+_IFS_INSIDE = (
+    "this command line may set IFS (it names or spells IFS, or holds a "
+    "$'...'), so the shell may split a value at any character: a "
+    "variable's value or a word with a substitution here, read as a "
+    "command's name or one of git's own words, counts wherever git, sudo "
+    "or another name this guard judges is inside it: set IFS in a "
+    "separate Bash call, or write the command and its words out")
+_MAYBE_GIT_WORD = (
+    "this command may run git (the shell works out its name, or it is a "
+    "function defined on this line), so the words after its name are read "
+    "as git's, and one of them, worked out too, may name a git command "
+    "this guard judges: write the program's name out (or the git command)")
+_UNREAD_NAME = (
+    "the shell works out a command's name here from a variable this line "
+    "sets in a way this guard does not read (read, printf -v, mapfile and "
+    "the like, or a value that reads such a variable), so it may be any "
+    "command, and the line names git or sudo, or may spell one: write the "
+    "command out")
 #: What a command name the shell works out (from a substitution, or a
 #: variable given a value on the line) or an alias must not turn into:
 #: git, the privilege commands, shells, the setters, and the commands that
@@ -2413,34 +2446,81 @@ _VARIABLE = re.compile(r"\$\{?[#!]?([A-Za-z_][A-Za-z0-9_]*)")
 _READS = re.compile(r"\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*")
 
 
+_UNQUOTE = str.maketrans("", "", "\\'\"")
+
+
+def _plain(text: str) -> str:
+    """*text* with its quoting taken out, for every check that looks for a
+    name in text as written (the marks for ``IFS`` and ``CDPATH``,
+    :func:`_mentions`, :func:`_may_hide_a_limit`): a ``\\`` + newline
+    first, then the ``$`` of bash's translated quote (``I$""FS`` is
+    ``IFS``), then every ``\\``, ``'`` and ``"``. A check for a whole word
+    also reads *text* without those two steps (:func:`_names_in`): a
+    ``"`` may end a ``"..."`` (``"git$"x`` is ``git$x``), and in a
+    variable's value a ``\\`` + newline is text."""
+    return text.replace("\\\n", "").replace('$"', '"').translate(_UNQUOTE)
+
+
+class _Inside(str):
+    """A name :func:`_mentions` found only inside a value or a word with a
+    substitution, on a line that may set ``IFS``: refused with
+    :data:`_IFS_INSIDE` (:func:`_named`)."""
+
+
+@_lookahead
+def _names_in(text: str,
+              names: frozenset[str]) -> tuple[str | None, str | None]:
+    """``(the first of *names* that *text* names as a word, a path's last
+    part (``git-<sub>`` counts as git), or that one of its blank-separated
+    pieces may spell (:func:`_spelled`: ``g${e}it``; a blank in quotes
+    splits too, as an unquoted ``$G`` splits there); the first of *names*
+    anywhere inside it)``, each or None, with its quoting taken out, both
+    ways (:func:`_plain`). Kept for the line (:data:`_lookahead`): the
+    line's own text is read once, however many commands ask."""
+    plain = _plain(text)
+    inside = min((name for name in names if name in plain), default=None)
+    for reading in dict.fromkeys((plain, text.translate(_UNQUOTE))):
+        for word in _NAME_RUN.findall(reading):
+            base = os.path.basename(word)
+            if base in names:
+                return base, inside
+            if base.startswith("git-") and "git" in names:
+                return "git", inside
+        for piece in reading.split():
+            spelled = _spelled(piece, names)
+            if spelled:
+                return spelled[0], inside
+    return None, inside
+
+
+def _named(what: str, message: str) -> str:
+    """*message* about *what* (:func:`_mentions`), or :data:`_IFS_INSIDE`
+    when it was found only inside a value on a line that may set IFS."""
+    return _IFS_INSIDE if isinstance(what, _Inside) else message.format(
+        what=what)
+
+
 def _mentions(text: str, names: frozenset[str], state: dict,
-              seen: set[str] | None = None) -> str | None:
-    """The first of *names* that *text* names as a word (a path's last
-    part; ``git-<sub>`` counts as git; quotes and backslashes taken out),
+              seen: set[str] | None = None, slot: bool = False) -> str | None:
+    """The first of *names* that *text* names or spells (:func:`_names_in`),
     there or in a value given on this line to a variable it uses (``g=git;
-    $g``), or None; on a line that may set ``IFS`` (:func:`git_decision`),
-    anywhere inside such a value, which bash may split at any character
-    (``IFS=x; g=gitxpush; $g``). A ``$'...'`` may spell anything: it
-    counts as git. A variable given more values than this guard keeps
-    (:func:`_give`) may hold anything: :class:`_MayBeAnything` is raised,
-    and the line refused."""
+    $g``, ``x=; G=su${x}do; $G``), or None; on a line that may set ``IFS``
+    (:func:`git_decision`), anywhere inside what bash may split there at any
+    character: such a value (``IFS=x; g=gitxpush; $g``), or *text* itself,
+    a word in a name's place (*slot*) that holds a substitution
+    (``$(echo gitxpush)``; bash never splits the text around one): then an
+    :class:`_Inside`. A ``$'...'`` may spell anything: it counts as git. A
+    variable given more values than this guard keeps (:func:`_give`) may
+    hold anything: :class:`_MayBeAnything` is raised, and the line refused."""
     if "$'" in text:
         return "git"
-    inside = seen is not None and "IFS" in state["set_names"]  # (a value)
+    named, inside = _names_in(text, names)
+    if named:
+        return named
+    split = seen is not None or slot and ("$(" in text or "`" in text)
+    if inside and split and "IFS" in state["set_names"]:
+        return _Inside(inside)
     seen = set() if seen is None else seen
-    plain = text
-    for mark in "\\'\"":
-        plain = plain.replace(mark, "")
-    if inside:
-        found = min((name for name in names if name in plain), default=None)
-        if found:
-            return found
-    for word in _NAME_RUN.findall(plain):
-        base = os.path.basename(word)
-        if base in names:
-            return base
-        if base.startswith("git-") and "git" in names:
-            return "git"
     for name in _VARIABLE.findall(text):
         if name not in seen:
             seen.add(name)
@@ -2474,6 +2554,8 @@ def _pattern(word: str) -> list[str] | None:
     gone from *word* (its callers read each of its forms, :func:`_forms`,
     where a quoted brace or comma is text): a quoted ``*`` reads as a
     wildcard too, and a ``]`` quoted inside a bracket as its end."""
+    if _EXPANDS.isdisjoint(word):
+        return None  # (nothing in it is worked out: quick for a long value)
     items: list[str] = []
     last_brace, last_bracket = word.rfind("}"), word.rfind("]")
     last = max(last_brace, last_bracket) + 1
@@ -2638,15 +2720,19 @@ def _forms(word: str, state: dict) -> list[str]:
     return [word, *sorted(state["forms"].get(word, ()))]
 
 
+@_lookahead
 def _spelled(word: str, names: frozenset[str]) -> list[str]:
     """The *names* the shell may put together from *word*'s pieces
     (:func:`_pattern`: ``su${x}do``, ``su?o``, ``{su,}do`` may be sudo), in
-    order."""
+    order. Kept for the line (:data:`_lookahead`: a word read as a piece of
+    its text and as a name is read once), so no caller may change the
+    list."""
     pattern = _pattern(word)
     if pattern is None:
         return []
+    letters = set(pattern).difference("*?")  # (each must be in the name)
     return [name for name in sorted(names)
-            if len(pattern) in _reach(pattern, name)]
+            if letters <= set(name) and len(pattern) in _reach(pattern, name)]
 
 
 def _computed_name(word: str) -> bool:
@@ -2667,9 +2753,7 @@ def _may_hide_a_limit(command: str) -> bool:
     """Whether *command*, which the lexer cannot read, may hold something
     this guard refuses: git or a privilege command, spelled through
     quotes or backslashes, or a ``$'...'`` escape that may spell it."""
-    plain = command.replace("\\\n", "")
-    for mark in "\\'\"$`":
-        plain = plain.replace(mark, "")
+    plain = _plain(command).replace("$", "").replace("`", "")
     return "$'" in command or any(name in plain
                                   for name in ("git", *_PRIVILEGE))
 
@@ -2793,17 +2877,18 @@ def _command(words: list[str], subs: list[str], fed: list[str | None],
                           if _route_name(n)}
     state["exported"].update(*(_spelled_routes(part) for w in named
                                for part in w.partition("=")[::2]))
-    # IFS spelled with an expansion (`read I${x}FS`, `declare {I,'}'}FS=x`),
-    # in a name or a value (a nameref's target: `declare -n r=I${x}FS`,
-    # `declare -n r; r=I${x}FS`), or before the `=` of a command word, which
-    # `eval` and `trap` run as an assignment once they expand it (`eval
-    # I$()FS=,`).
+    # IFS or CDPATH, as the lexer reads it (`declare I$""FS=x`, `export
+    # $'\x43DPATH'=/x`) or spelled with an expansion (`read I${x}FS`,
+    # `declare {I,'}'}FS=x`), in a name or a value (a nameref's target:
+    # `declare -n r=I${x}FS`, `declare -n r; r=I${x}FS`), or before the `=`
+    # of a command word, which `eval` and `trap` run as an assignment once
+    # they expand it (`eval I$()FS=,`).
     spelled = [part for w in named for form in _forms(w, state)
                for part in form.partition("=")[::2]]
     if command and "=" in command[0]:
         spelled.append(command[0].partition("=")[0])
-    if any(_spelled(part, _IFS) for part in spelled):
-        state["set_names"].add("IFS")  # (bash splits values at it)
+    for part in spelled:  # (IFS splits values; CDPATH moves a later `cd`)
+        state["set_names"].update({part} & _MARKED, _spelled(part, _MARKED))
     found = _reading(words, [], subs, fed, here, before, state)
     plain, keyed = _unkeyed(words)
     if found[0] or not keyed:
@@ -2962,7 +3047,10 @@ def _reading(words: list[str], keyed: list[str], subs: list[str],
 #: line is read as one whose value is not known.
 _MAX_READINGS = 64
 _MAX_VALUES = 16
-_IFS = frozenset({"IFS"})
+#: The names whose setting changes how the guard reads the rest of the
+#: line (:func:`_command`): ``IFS`` splits values, ``CDPATH`` moves a
+#: ``cd``. Once marked, they stay for the line's second reading.
+_MARKED = frozenset({"IFS", "CDPATH"})
 _TOO_MANY_READINGS = (
     "this command line may run more commands than this guard reads "
     "(names the shell works out, git words among arguments): write it "
@@ -2988,6 +3076,24 @@ def _plain_values(word: str, state: dict) -> list[str] | None:
     return list(values)
 
 
+def _set_unread(word: str, state: dict, seen: set[str] | None = None) -> bool:
+    """Whether *word* reads a variable this line sets in a way this guard
+    does not read (``read``, ``printf -v``, ``mapfile``, ...:
+    :func:`_command`), itself or through a value given on the line
+    (``read x; G=$x``, ``for G in $x``). A variable set elsewhere
+    (``$EDITOR``) is not one; a value's own text is read by
+    :func:`_mentions`, and what a substitution prints is out of reach."""
+    seen = set() if seen is None else seen
+    for name in _VARIABLE.findall(word):
+        if name not in seen:
+            seen.add(name)
+            if name in state["set_names"] or any(
+                    _set_unread(value, state, seen)
+                    for value in state["values"].get(name, ())):
+                return True
+    return False
+
+
 @_lookahead
 def _split(value: str) -> list[str]:
     """The words bash makes of *value* as an unquoted expansion with the
@@ -3002,7 +3108,9 @@ def _opaque_violation(command: list[str], here: _Folders,
                       state: dict) -> str | None:
     """Why an ``eval``, ``trap`` or ``alias`` *command* is refused, or
     None. ``eval`` runs its words joined by blanks as a command line, and
-    ``trap`` each string it is given (on a signal, later): read as such.
+    ``trap`` a string it is given (on a signal, later): each of its words
+    is read as such (after ``--`` its action may start with a ``-``, and
+    an option or a signal read as a command runs nothing refused).
     An alias for git, sudo, a shell or a command that runs or sets others
     (:data:`_RUNNERS`) is refused: with ``expand_aliases`` (Claude Code's
     shell turns it on) its name runs that command, out of this guard's
@@ -3011,18 +3119,28 @@ def _opaque_violation(command: list[str], here: _Folders,
     if command[0] == "eval":  # (bash skips one `--` first: `eval -- x=1`)
         scripts = [" ".join(command[1 + (command[1:2] == ["--"]):])]
     elif command[0] == "trap":
-        scripts = [w for w in command[1:] if w[:1] != "-"]
+        scripts = command[1:]
     elif command[0] == "alias":
         for word in command[1:]:
             _, eq, value = word.partition("=")
             what = eq and _mentions(value, _RUNNERS, state)
             if what:
-                return _ALIAS.format(what=what)
+                return _named(what, _ALIAS)
     for script in scripts:
         reason = _violation(script, here, state)
         if reason:
             return reason
     return None
+
+
+class _StandIn(str):
+    """``git`` where the line has none: what a command name the shell
+    works out, or a function defined on the line, may run
+    (:func:`_other_readings`). A git word after it that may name a git
+    command this guard judges is refused with :data:`_MAYBE_GIT_WORD`."""
+
+
+_MAYBE_GIT = _StandIn("git")
 
 
 def _worked_out_names(lead: list[str],
@@ -3060,10 +3178,10 @@ def _other_readings(
     for name in substituted:
         if len(others) > _MAX_READINGS:
             break  # (more than are read: refused, :func:`_reading`)
-        what = _mentions(name, _RUNNERS, state)
+        what = _mentions(name, _RUNNERS, state, slot=True)
         if what:
-            return _WORKED_OUT_NAME.format(what=what), [], []
-        others.append(["git", *command])
+            return _named(what, _WORKED_OUT_NAME), [], []
+        others.append([_MAYBE_GIT, *command])
     for j in range(k):
         if len(others) > _MAX_READINGS:
             break
@@ -3074,14 +3192,17 @@ def _other_readings(
             if all(_split(value) for value in values):
                 break  # it names a command: the words after it are arguments
             continue
-        what = (_mentions(command[j], _RUNNERS, state)
+        what = (_mentions(command[j], _RUNNERS, state, slot=True)
                 or next((name for form in _forms(command[j], state)
                          for name in _spelled(form, _RUNNERS)), None))
         if what:
-            return _WORKED_OUT_NAME.format(what=what), [], []
-        others += [["git", *rest], rest]
+            return _named(what, _WORKED_OUT_NAME), [], []
+        if not rest and _set_unread(command[j], state) and _mentions(
+                state["line"], _PUSH_OR_SUDO, state):
+            return _UNREAD_NAME, [], []
+        others += [[_MAYBE_GIT, *rest], rest]
     if command and command[0] in state["functions"]:
-        others.append(["git", *command[1:]])
+        others.append([_MAYBE_GIT, *command[1:]])
     later: list[list[str]] = []
     if command and not _is_git(command[0]):
         later = list(itertools.islice(
@@ -3157,7 +3278,8 @@ def _one_reading(words: list[str], keyed: list[str], subs: list[str],
         state["opaque"] = True
         return _opaque_violation(command, here, state), here, here
     if command[0] in _FOLDER_COMMANDS:
-        targets = [_cd_target(command, f, state["cdpath"]) for f in here]
+        cdpath = state["cdpath"] or "CDPATH" in state["set_names"]
+        targets = [_cd_target(command, f, cdpath) for f in here]
         sure = (not state["compound"] and before in _SURE_BEFORE
                 and all(w in ("command", "builtin") or _ASSIGNMENT.match(w)
                         for w in lead))
@@ -3248,13 +3370,15 @@ def _git_readings(command: list[str],
             state["readings"] += 1  # (each is read every way it may be)
             if state["readings"] > _MAX_READINGS:
                 return _TOO_MANY_READINGS, []
-            what = (_mentions(word, _JUDGED_GIT, state)
+            what = (_mentions(word, _JUDGED_GIT, state, slot=True)
                     or next((name for form in _forms(word, state)
                              for name in _spelled(form, _JUDGED_GIT)), None))
             if what:
-                return _WORKED_OUT_GIT_WORD.format(what=(
-                    "one through a $'...' escape" if what == "git"
-                    else f"'{what}'")), []
+                return (_IFS_INSIDE if isinstance(what, _Inside)
+                        else _MAYBE_GIT_WORD if tokens[0] is _MAYBE_GIT
+                        else _WORKED_OUT_GIT_WORD.format(what=(
+                            "one through a $'...' escape" if what == "git"
+                            else f"'{what}'"))), []
             values = _plain_values(word, state)
             choices.append([[]] if values is None
                            else [_split(v) for v in values])
