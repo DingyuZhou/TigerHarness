@@ -471,17 +471,24 @@ def record_ok(paths: JournalPaths, task_id: str, question: str,
 
 
 def standing_ok(paths: JournalPaths, task_id: str) -> Entry | None:
-    """The task's landing OK, while it stands: it is the last entry, so
-    the Operator has said nothing since, and has the one text an OK has
-    (one with words, as 0.7's first ``--ok`` wrote, may be a "no").
-    Whether it was used is for the landing script to know. Raises
+    """The task's landing OK, while it stands: nothing follows it in the
+    file, so the Operator has said nothing since (a line added by hand, or
+    an entry only a later version knows, ends it too), and it has the one
+    text an OK has (one with words, as 0.7's first ``--ok`` wrote, may be a
+    "no"). Whether it was used is for the landing script to know. Raises
     ``OSError`` as :func:`read`."""
-    entries = read(paths, task_id)
+    try:
+        text = read_text(words_file(paths, task_id))
+    except FileNotFoundError:
+        return None
+    entries = parse(task_id, text)
     last = entries[-1] if entries else None
-    if (last is not None and is_tip(last.keys.get("ok", ""))
-            and last.text == ok_text(last.keys["ok"])):
-        return last
-    return None
+    if last is None or not is_tip(last.keys.get("ok", "")):
+        return None
+    said = ok_text(last.keys["ok"])
+    if last.text != said or text.rstrip().splitlines()[-1] != f"> {said}":
+        return None
+    return last
 
 
 #: The key of an entry that ended an OK: the commit it was for. It names no
@@ -494,10 +501,7 @@ def end_ok(paths: JournalPaths, task_id: str,
     """End the task's landing OK, while one stands, with the Operator's
     *words* after it (None: they aborted the task, and said nothing that is
     kept here). Returns the commit it was for, or None when there was none
-    to end (nothing is written). Raises as :func:`record_answer`.
-
-    Safe without the task's lock: an OK that another command records at the
-    same moment ends when this is called again under it."""
+    to end (nothing is written). Raises as :func:`record_answer`."""
     ok = standing_ok(paths, task_id)
     if ok is None:
         return None

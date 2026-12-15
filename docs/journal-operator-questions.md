@@ -111,13 +111,13 @@ without `--asked`, or with digits of another question, the command
 records no answer: it shows the question as the file holds it now,
 control characters escaped, and the command with its digits. If that is
 not what you read, leave the task parked. One thing it does at once: any
-`--say` ends a landing OK of yours that still stands on the task (below).
-`--note` replaces the default `next_action`. It refuses a task that is
-not parked (except to end an OK), and refuses inside a drive. If it
-cannot write `journal/operator/`, it moves nothing. If it is killed
-halfway, run it again: the answer is not recorded twice. A task that had
-used up its claims (`max_sessions`) gets one more, or no drive could act
-on the answer.
+`--say` without `--ok` ends a landing OK of yours that still stands on
+the task (below). `--note` replaces the default `next_action`. It refuses
+a task that is not parked (except to end an OK), and refuses inside a
+drive. If it cannot write `journal/operator/`, it moves nothing. If it is
+killed halfway, run it again: the answer is not recorded twice. A task
+that had used up its claims (`max_sessions`) gets one more, or no drive
+could act on the answer.
 
 **`journal answer <id> --asked <digits> --ok <40 hex>`** (the Operator)
 records your yes to landing that commit; see the next section.
@@ -158,7 +158,8 @@ tigerharness journal answer <id> --asked <digits> --ok <40 hex>
   operator-ok` no longer lists it. If the task is parked on a question, the command
   then shows it: your words answer it only once you run the second
   command, as always. `journal abort <id>`, run by you, ends an OK too,
-  also when it cannot close the task (a drive holds it, say).
+  also when it cannot close the task (a drive holds it, say). `journal
+  stop` does not: a drive that is landing finishes that step first.
   Neither undoes a landing that already went out.
 
 ## When a drive should park

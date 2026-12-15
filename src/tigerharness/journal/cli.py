@@ -1098,23 +1098,28 @@ def cmd_answer(args: argparse.Namespace) -> int:
               file=sys.stderr)
         return 2
     if args.say == "-":
-        args.say = sys.stdin.read().rstrip("\n")
+        # As bytes: a Latin-1 terminal's must not stop a "no".
+        args.say = sys.stdin.buffer.read().decode(
+            "utf-8", "replace").rstrip("\r\n")
         if not args.say.strip():
             # A forgotten heredoc: a session's shell gives /dev/null.
             print("error: --say - read no words from stdin. Nothing was "
                   "changed.", file=sys.stderr)
             return 2
     paths = _paths_from_args(args)
-    ended = None
-    if args.say is not None:
-        # A byte that is no UTF-8 (a Latin-1 terminal) must not stop a "no".
-        args.say = args.say.encode("utf-8", "replace").decode("utf-8")
-        # Before the lock: a drive can hold it, or put a folder in its
-        # place. A failure is told under the lock, where it is tried again.
-        with contextlib.suppress(OSError, JournalPathError):
-            ended = _end_ok(paths, args.task_id, args.say)
-    return _run_locked(paths, args.task_id,
-                       lambda: _answer_locked(args, paths, ended))
+    if args.ok is not None:
+        return _run_locked(paths, args.task_id,
+                           lambda: _answer_locked(args, paths, None))
+    # As above, for the argument: such a byte came in as a lone surrogate.
+    args.say = args.say.encode("utf-8", "replace").decode("utf-8")
+
+    def body(ended: str | None, failed: OSError | None) -> int:
+        if failed is None:
+            return _answer_locked(args, paths, ended)
+        print(f"error: {_ok_may_stand(paths, args.task_id, failed)} Nothing "
+              f"was changed.", file=sys.stderr)
+        return 1
+    return _run_ending_ok(paths, args.task_id, args.say, body)
 
 
 def _ok_refused(args: argparse.Namespace) -> str:
@@ -1129,7 +1134,8 @@ def _ok_refused(args: argparse.Namespace) -> str:
     answer = f"  {_this_command()} journal answer " \
              f"{operator_words.printable(args.task_id)}"
     return (f"--ok is a yes, and takes no words (--say or --note). Nothing "
-            f"was changed. If the answer is a plain yes:\n"
+            f"was changed: an OK given before still stands, until words "
+            f"without --ok end it. If the answer is a plain yes:\n"
             f"{answer} --ok {args.ok}\n"
             f"If it is a no, a question, or a yes with a condition, it goes "
             f"without --ok, and lands nothing:\n"
@@ -1162,26 +1168,14 @@ def _answer_locked(args: argparse.Namespace, paths: JournalPaths,
     ``active/``. Refuses if the task is not parked, is in the wrong state,
     or an ``active/<id>`` already exists.
 
-    Words end a landing OK of theirs that still stands before anything else
-    is looked at: nothing a drive can write (the task's folders, its status,
-    its question, its lock) may keep a "no, wait" from the OK. *ended* is
-    the commit of one that ended before the lock was had. For a task that is
+    *ended* is the commit of a landing OK that these words ended before
+    anything else was looked at (:func:`_run_ending_ok`). For a task that is
     not parked that is all they do.
 
     A park or an answer writes the status and then moves the folder, so
     one killed in between left the task's folder where it was. Answering
     such a task (again) puts that right."""
     task_id = args.task_id
-    if args.ok is None:
-        try:
-            ended = _end_ok(paths, task_id, args.say) or ended
-        except OSError as exc:
-            where = operator_words.shown(paths, task_id)
-            log.warning("answer refused: cannot look for an OK to end in "
-                        "%s: %s", where, exc, extra=ALSO_PRINTED)
-            print(f"error: an OK in {where} could not be taken back: {exc}. "
-                  f"Nothing was changed.", file=sys.stderr)
-            return 1
     in_tray = paths.needs_input_dir(task_id) / "status.json"
     here = paths.status_json(task_id)
     parked = in_tray.is_file() or not here.is_file()
@@ -1267,6 +1261,59 @@ def _end_ok(paths: JournalPaths, task_id: str,
     return tip
 
 
+def _ok_may_stand(paths: JournalPaths, task_id: str, exc: OSError) -> str:
+    """Says, and logs, that an OK could not be ended."""
+    where = operator_words.shown(paths, task_id)
+    log.warning("cannot end an OK in %s: %s", where, exc, extra=ALSO_PRINTED)
+    return (f"{where} could not be changed ({exc}): an OK to land a commit "
+            f"in it, if any, still stands.")
+
+
+#: How long :func:`_run_ending_ok` waits for the task's lock before it looks
+#: for an OK without it. Commands hold it for milliseconds.
+_FIRST_WAIT_S = 1.0
+
+
+def _run_ending_ok(paths: JournalPaths, task_id: str, words: str | None,
+                   body: Callable[[str | None, OSError | None], int]) -> int:
+    """End the task's landing OK with the Operator's *words* (None: they
+    abort it), then run *body* under the task's lock with the commit the OK
+    was for (None: none stood), or the error that kept it from ending.
+
+    Nothing a drive can write may keep a "no" from the OK, its folders,
+    status, question and lock included. So the OK ends under the lock, where
+    no other command writes, but without it when it is not to be had: after
+    a moment, and again after the whole wait, for an OK recorded since."""
+    tip: str | None = None
+    error: OSError | None = None
+
+    def look() -> None:
+        nonlocal tip, error
+        try:
+            tip = _end_ok(paths, task_id, words) or tip
+            error = None
+        except OSError as exc:
+            error = exc
+        except JournalPathError:
+            pass  # an unsafe id: the lock refuses it, and says so
+
+    for wait_s in (_FIRST_WAIT_S, None):
+        with contextlib.ExitStack() as stack:
+            try:
+                stack.enter_context(task_lock(paths, task_id, wait_s=wait_s))
+            except JournalPathError as exc:
+                refused = exc
+            else:
+                look()
+                return body(tip, error)
+        look()
+    print(f"error: {refused}", file=sys.stderr)
+    if error is not None:
+        print(f"warning: {_ok_may_stand(paths, task_id, error)}",
+              file=sys.stderr)
+    return 1
+
+
 def _not_parked(args: argparse.Namespace, paths: JournalPaths, why: str,
                 ended: str | None) -> int:
     """An answer for a task that waits for none (*why*, as a person reads
@@ -1283,6 +1330,7 @@ def _not_parked(args: argparse.Namespace, paths: JournalPaths, why: str,
             again = (f" The Operator's OK to land {tip} is taken back "
                      f"already; for a new one the drive has to ask again.")
     print(f"error: {why}{again}", file=sys.stderr)
+    _note_per_user(args, paths)  # an OK may stand in the team's own
     return 1
 
 
@@ -2525,34 +2573,20 @@ def cmd_abort(args: argparse.Namespace) -> int:
     """``journal abort`` under the task's lock: see
     :func:`_abort_locked`."""
     paths = _paths_from_args(args)
-    told = _abort_ends_ok(paths, args.task_id)
-
-    def body() -> int:
-        if not told:  # one recorded while this waited for the lock
-            _abort_ends_ok(paths, args.task_id)
-        return _abort_locked(args, paths)
-    return _run_locked(paths, args.task_id, body)
-
-
-def _abort_ends_ok(paths: JournalPaths, task_id: str) -> bool:
-    """An abort is the Operator's "don't": it ends their landing OK, first
-    and whether or not the task can be closed (a drive may hold it, or its
-    lock). Not a drive's abort: that is not their word, and a drive writes
-    nothing in ``operator/``. The reason stays in the task: a session may
-    have written it. Returns whether it said anything."""
     if os.environ.get(DRIVE_UNIT_ENV):
-        return False
-    try:
-        return _end_ok(paths, task_id, None) is not None
-    except JournalPathError:
-        return False  # an unsafe id: the lock says so
-    except OSError as exc:
-        where = operator_words.shown(paths, task_id)
-        log.warning("abort: cannot end an OK in %s: %s", where, exc,
-                    extra=ALSO_PRINTED)
-        print(f"warning: {where} could not be changed ({exc}): an OK to land "
-              f"a commit in it, if any, still stands.", file=sys.stderr)
-        return True
+        # Not the Operator's word, and a drive writes nothing in operator/.
+        return _run_locked(paths, args.task_id,
+                           lambda: _abort_locked(args, paths))
+
+    def body(_: str | None, failed: OSError | None) -> int:
+        if failed is not None:
+            print(f"warning: {_ok_may_stand(paths, args.task_id, failed)}",
+                  file=sys.stderr)
+        return _abort_locked(args, paths)
+    # The Operator's "don't" ends their OK whether or not the task can be
+    # closed (a drive may hold it). The reason stays in the task: a session
+    # may have written it.
+    return _run_ending_ok(paths, args.task_id, None, body)
 
 
 def _abort_locked(args: argparse.Namespace, paths: JournalPaths) -> int:

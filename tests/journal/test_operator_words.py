@@ -106,6 +106,11 @@ def put_back_by_hand(paths: JournalPaths, task_id: str = "t1") -> None:
     paths.status_json(task_id).write_text(s.to_json())
 
 
+def typed(text: bytes) -> io.TextIOWrapper:
+    """A terminal's or a heredoc's stdin, as a UTF-8 locale opens it."""
+    return io.TextIOWrapper(io.BytesIO(text), encoding="utf-8")
+
+
 def park_again(paths: JournalPaths, tmp_path: Path, question: str,
                task_id: str = "t1") -> None:
     """A drive resumes the task and parks it on another question."""
@@ -414,7 +419,7 @@ class TestLandingOk:
                                extra, confirm):
         park(paths, tmp_path, question=LAND)
         before = (paths.needs_input_dir("t1") / "status.json").read_bytes()
-        monkeypatch.setattr("sys.stdin", io.StringIO("no, wait\n"))
+        monkeypatch.setattr("sys.stdin", typed(b"no, wait\n"))
         capsys.readouterr()
         assert run(paths, "answer", "t1", "--ok", TIP, *extra,
                    confirm=confirm) == 2
@@ -745,20 +750,47 @@ class TestTakeBack:
 
     @pytest.mark.parametrize("verb", [("answer", "--say", "no, wait"),
                                       ("abort",)])
+    @pytest.mark.parametrize("had", [True, False])
     def test_an_ok_recorded_while_the_no_waits_ends_too(
-            self, paths, tmp_path, capsys, monkeypatch, verb):
-        """Both commands at once: the OK comes after the first look, and
-        before the lock."""
+            self, paths, tmp_path, capsys, monkeypatch, verb, had):
+        """A yes to one commit stands, and one to another gets the lock
+        just before the "no", which has it next, or never (Sakuragi,
+        attack 3)."""
         park(paths, tmp_path, question=LAND)
-        real = cli.task_lock
+        words.record_ok(paths, "t1", "old question", OTHER)
+        real, tries = cli.task_lock, []
 
         def late(*a, **k):
-            words.record_ok(paths, "t1", "q", TIP)
+            tries.append(k)
+            if len(tries) == 2:
+                words.record_ok(paths, "t1", "q", TIP)
+            if len(tries) == 1 or not had:
+                raise lock.TaskLockTimeout("locked; try again")
             return real(*a, **k)
         monkeypatch.setattr(cli, "task_lock", late)
         run(paths, verb[0], "t1", *verb[1:], confirm=False)
-        assert "Took back the Operator's OK" in capsys.readouterr().out
-        assert ok_id(paths, capsys) == []
+        out, err = capsys.readouterr()
+        assert out.count("Took back the Operator's OK") == 2
+        assert ("locked; try again" in err) is not had
+        assert ok_id(paths, capsys) == ok_id(paths, capsys, OTHER) == []
+        assert [k["wait_s"] for k in tries] == [1.0, None]
+
+    def test_neither_the_lock_nor_the_words_file(self, paths, tmp_path,
+                                                 capsys, monkeypatch):
+        """Nothing worked: both are said, the OK above all."""
+        self.given(paths, tmp_path, capsys)
+
+        def fails(*a, **k):
+            raise OSError(28, "No space left on device")
+        shutil.rmtree(paths.root / ".locks")
+        (paths.root / ".locks").write_text("")
+        with monkeypatch.context() as m:
+            m.setattr(words, "_write_atomic", fails)
+            assert run(paths, "answer", "t1", "--say", "no",
+                       confirm=False) == 1
+        err = capsys.readouterr().err
+        assert "cannot lock" in err and "No space left on device" in err
+        assert err.endswith("if any, still stands.\n")
 
     def test_a_no_in_another_encoding(self, paths, tmp_path, capsys):
         """A Latin-1 terminal's byte arrives as a lone surrogate."""
@@ -767,6 +799,37 @@ class TestTakeBack:
                    confirm=False) == 0
         assert ok_id(paths, capsys) == []
         assert words.read(paths, "t1")[-1].text == "non, arr?tez"
+
+    def test_a_no_in_another_encoding_on_stdin(self, paths, tmp_path, capsys,
+                                               monkeypatch):
+        self.given(paths, tmp_path, capsys)
+        monkeypatch.setattr("sys.stdin", typed(b"non, arr\xeatez\r\n"))
+        assert run(paths, "answer", "t1", "--say", "-", confirm=False) == 0
+        assert ok_id(paths, capsys) == []
+        assert words.read(paths, "t1")[-1].text == "non, arr\ufffdtez"
+
+    def test_from_another_folder_it_names_the_journal_it_read(
+            self, paths, tmp_path, capsys, monkeypatch):
+        """The OK stands in the team's journal, which this did not read."""
+        home = tmp_path / "home"
+        JournalPaths(home / "tigerharness-journal").active.mkdir(parents=True)
+        monkeypatch.chdir(home)
+        monkeypatch.setenv("XDG_STATE_HOME", str(home))
+        monkeypatch.delenv("TIGERHARNESS_JOURNAL_DIR", raising=False)
+        assert main(["answer", "t1", "--say", "no, wait"]) == 1
+        assert "note: read the per-user journal" in capsys.readouterr().err
+
+    @pytest.mark.parametrize("after", [
+        "no, wait", "> no", "## answer\n\n> no", "## note 2027-01-01\n\n> x"])
+    def test_anything_after_it_ends_it(self, paths, tmp_path, capsys, after):
+        """Written by hand in the Operator's file, or by a later version."""
+        self.given(paths, tmp_path, capsys)
+        with words.words_file(paths, "t1").open("a") as f:
+            f.write("\n \n")
+        assert len(ok_id(paths, capsys)) == 1
+        with words.words_file(paths, "t1").open("a") as f:
+            f.write(after + "\n")
+        assert ok_id(paths, capsys) == []
 
     @pytest.mark.parametrize("verb", [("answer", "--say", "no"), ("abort",)])
     def test_an_unsafe_id(self, paths, capsys, verb):
@@ -816,7 +879,7 @@ class TestTakeBack:
         assert run(paths, "answer", "t1", "--say", "no") == 1
         assert len(ok_id(paths, capsys)) == 1
 
-    @pytest.mark.parametrize("broken", ["read", "_write_atomic"])
+    @pytest.mark.parametrize("broken", ["read_text", "_write_atomic"])
     def test_it_says_so_when_it_cannot(self, paths, tmp_path, capsys,
                                        monkeypatch, broken):
         self.given(paths, tmp_path, capsys)
@@ -1279,7 +1342,7 @@ class TestModule:
         # An OK keeps its id when the file grows: a used one stays used.
         first = words.oks_for(paths, TIP)[0].id
         file = words.words_file(paths, "t1")
-        file.write_text(file.read_text() + "\nstray\n")
+        file.write_text(file.read_text() + "\n \n")
         assert words.oks_for(paths, TIP)[0].id == first
         # Any later answer ends it, an OK for another commit too.
         words.record_answer(paths, "t1", "q again", "and this")
@@ -1449,7 +1512,7 @@ class TestTheQuestionTheOperatorRead:
         """A forgotten heredoc: a session's shell gives /dev/null (attack
         round 4, S3)."""
         park(paths, tmp_path)
-        monkeypatch.setattr("sys.stdin", io.StringIO("\n \n"))
+        monkeypatch.setattr("sys.stdin", typed(b"\n \n"))
         assert run(paths, "answer", "t1", "--say", "-") == 2
         assert "--say - read no words from stdin" in capsys.readouterr().err
         assert status(paths).state is State.NEEDS_INPUT
@@ -1473,7 +1536,7 @@ class TestTheQuestionTheOperatorRead:
         """Single quotes split at an apostrophe (attack round 3, F4)."""
         park(paths, tmp_path)
         said = "I don't want it over $50 a day, run `x` after, it's late"
-        monkeypatch.setattr("sys.stdin", io.StringIO(said + "\n\n"))
+        monkeypatch.setattr("sys.stdin", typed(said.encode() + b"\n\n"))
         assert run(paths, "answer", "t1", "--say", "-") == 0
         [entry] = words.read(paths, "t1")
         assert entry.text == said
@@ -1492,8 +1555,8 @@ class TestReadersThatCannotHang:
         os.mkfifo(f) if kind == "fifo" else f.symlink_to("/dev/zero")
         with deadline():
             assert run(paths, "answer", "t1", "--say", "yes") == 1
-        assert "is not a regular file. Nothing was changed." in \
-            capsys.readouterr().err
+        err = capsys.readouterr().err
+        assert "is not a regular file)" in err and "Nothing was changed" in err
         assert status(paths).state is State.NEEDS_INPUT
 
     def test_a_bad_byte_in_the_words_file(self, paths, tmp_path):
