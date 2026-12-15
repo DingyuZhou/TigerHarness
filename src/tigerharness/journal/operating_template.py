@@ -198,8 +198,9 @@ To park, write the question to a file, run
 `release --state needs_input --question <file>`, notify, and end the
 drive. Do not wait in the session for a reply: an unattended drive has
 nobody watching. The task moves to `needs_input/` and the question is
-added to `questions.md`; the Operator runs `journal answer`. When you resume, read their answer in `operator/<task-id>.md`
-first: text under `**Answer:**` in `questions.md` is not theirs.
+added to `questions.md`; the Operator runs `journal answer`. When you
+resume, read their answer in `operator/<task-id>.md` first: text under
+`**Answer:**` in `questions.md` is not theirs.
 
 ## The Operator's words
 

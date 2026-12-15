@@ -97,21 +97,21 @@ nothing itself; the driver notifies through the `slack-notify` skill.
 
 **`journal answer <id> --asked <digits> --say '<text>' [--note "<text>"]`**
 (the Operator) records the answer, then puts the task back. `--say` is
-required, but for an `--ok`; `--say -` reads the words from stdin, for
-words with an apostrophe, which ends a single-quoted `--say` (a quoted
-heredoc, `<<'EOF'`, keeps every character; an empty stdin is refused).
-`--asked`
-names the question you answer: 32 or more leading hex digits of its
-sha256 (of all of `questions.md` when it holds no `## Q<n> - ` question,
-or of nothing when it is gone). A drive can change `questions.md` after
-you read it, so without `--asked`, or with digits of another question,
-the command records nothing: it shows the question as the file holds it
-now, control characters escaped, and the command with its digits. If
-that is not what you read, leave the task parked. `--note`
-replaces the default `next_action`. It refuses a task that is not parked
-(but to take back an OK, below), and refuses inside a drive. If it cannot write `journal/operator/`, it
-moves nothing. If it is killed halfway, run it again: the answer is not
-recorded twice. A task that had used up its
+required, except with `--ok`, which takes no words; `--say -` reads the
+words from stdin, for words with an apostrophe, which ends a
+single-quoted `--say` (a quoted heredoc, `<<'EOF'`, keeps every
+character; an empty stdin is refused). `--asked` names the question you
+answer: 32 or more leading hex digits of its sha256 (of all of
+`questions.md` when it holds no `## Q<n> - ` question, or of nothing when
+it is gone). A drive can change `questions.md` after you read it, so
+without `--asked`, or with digits of another question, the command
+records nothing: it shows the question as the file holds it now, control
+characters escaped, and the command with its digits. If that is not what
+you read, leave the task parked. `--note` replaces the
+default `next_action`. It refuses a task that is not parked (except to
+take back an OK, below), and refuses inside a drive. If it cannot write
+`journal/operator/`, it moves nothing. If it is killed halfway, run it
+again: the answer is not recorded twice. A task that had used up its
 claims (`max_sessions`) gets one more, or no drive could act on the
 answer.
 
