@@ -180,7 +180,8 @@ print(json.dumps({"type": "turn.completed", "usage": {}}), flush=True)
 #: What every codex call ends with, just before the prompt's ``-``. Spelled
 #: out here rather than imported, so a change to the backend's list fails.
 TOOLS_OFF = ["--disable", "apps", "--disable", "connectors",
-             "--disable", "image_generation", "-c", 'web_search="disabled"']
+             "--disable", "image_generation", "-c", 'web_search="disabled"',
+             "--strict-config"]
 
 #: Each permission mode's own part of the argv (``None``: no mode set).
 MODE_ARGV: dict[str | None, list[str]] = {

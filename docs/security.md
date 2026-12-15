@@ -38,7 +38,9 @@ see [the last section](#reporting-a-vulnerability).
   with your rights.
 - **A folder you ask about.** `tigerharness ask` loads none of the
   folder's own Claude settings, hooks, MCP servers or `CLAUDE.md`, and
-  Codex runs in its sandbox, read-only unless you pass `--write`
+  Codex runs in its sandbox, read-only unless you pass `--write`, without
+  the ChatGPT account's apps (GitHub writes, deploys) or a web tool;
+  MCP servers in your own Codex config, or in a plugin, still load
   ([ask.md](ask.md)).
 - **A `.env` file where you run `notify`.** The team's `configs/.env`
   comes first, so a dropped `.env` cannot take over the Slack token or

@@ -342,7 +342,8 @@ class TestCodexAppsAndWebOff:
         assert json.loads(out.read_text()) == [
             "exec", "--json", "--skip-git-repo-check", *mode,
             "--disable", "apps", "--disable", "connectors",
-            "--disable", "image_generation", "-c", 'web_search="disabled"', "-"]
+            "--disable", "image_generation", "-c", 'web_search="disabled"',
+            "--strict-config", "-"]
 
 
 class TestBillingRefusal:

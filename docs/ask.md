@@ -33,9 +33,12 @@ tigerharness ask <vendor> [--model M] [--write] [--timeout 900] [--cwd DIR] [PRO
   that fetches any URL at OpenAI's side, past any local network wall. A
   reviewer reads text somebody else wrote, so every `codex` call,
   read-only or `--write`, gets `--disable apps --disable connectors
-  --disable image_generation -c 'web_search="disabled"'` (`connectors` is
-  the apps' old name, which Codex still honours), after every other flag
-  so none turns them back on. Codex then warns on every call that
+  --disable image_generation -c 'web_search="disabled"' --strict-config`
+  (`connectors` is the apps' old name, which Codex still honours), after
+  every other flag so none turns them back on. `--strict-config` makes a
+  Codex that no longer knows one of these settings (or any field in your
+  `config.toml`) refuse to start, rather than ignore it and leave the web
+  on; fix the setting it names. Codex then warns on every call that
   `connectors` is deprecated: expected, and harmless; the switch stays,
   since without it a `connectors` setting brings the apps back. Its tools
   are then local ones only: its shell, patch and image-viewer tools inside
@@ -44,7 +47,8 @@ tigerharness ask <vendor> [--model M] [--write] [--timeout 900] [--cwd DIR] [PRO
   review should check a web page, fetch it yourself and put the text in
   the prompt. Not covered: an MCP server named in your Codex config
   (`~/.codex/config.toml`) or in a trusted folder's `.codex/config.toml`
-  still starts and offers its tools, so name none there for a reviewer.
+  still starts and offers its tools, so name none there for a reviewer;
+  and a Codex plugin your account syncs can carry an MCP server too.
 - **`--cwd DIR`:** where the session runs and what it can read. Default:
   the current directory.
 - **The folder's own Claude settings never load.** `DIR` is often a

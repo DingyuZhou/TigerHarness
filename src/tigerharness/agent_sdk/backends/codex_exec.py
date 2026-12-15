@@ -34,9 +34,10 @@ Capabilities
   otherwise offer its model beyond the local machine: the ChatGPT
   account's connected apps, image generation and the web tool
   (``--disable apps --disable connectors --disable image_generation -c
-  web_search="disabled"``, last on the command line so no passthrough
-  flag undoes them). No knob turns them back on; see ``_TOOLS_OFF_ARGV``
-  (MCP servers named in Codex's own config are not covered).
+  web_search="disabled" --strict-config``, last on the command line so no
+  passthrough flag undoes them). No knob turns them back on; see
+  ``_TOOLS_OFF_ARGV`` (MCP servers named in Codex's own config, or carried
+  by a plugin, are not covered).
 - Cancellation by SIGINT to the subprocess.
 
 Ignored knobs (logged at DEBUG, never raised, so a config written for
@@ -137,18 +138,24 @@ _PERMISSION_ARGV: dict[str, list[str]] = {
 #: ``codex features list``, 0.154).
 #: So nothing in ``cli_args`` or a config file turns them back on. A codex
 #: that no longer knows a feature name refuses to start ("Unknown feature
-#: flag"), but it accepts an unknown ``-c`` key without a word: a codex that
-#: renamed ``web_search`` would leave the web on. Measure each new codex
-#: version before trusting this list.
+#: flag"). It takes an unknown ``-c`` key, or an unknown field in
+#: ``config.toml``, without a word, so a codex that renamed ``web_search``
+#: would leave the web on: ``--strict-config`` makes it refuse to start
+#: instead (measured, 0.154, both; Akagi's review). Measure each new codex
+#: version all the same: a setting can keep its name and change its
+#: meaning.
 #:
 #: MCP servers named in the user's codex config, or in a trusted folder's
 #: ``.codex/config.toml``, still load: none of these switches stops them
-#: (``-c mcp_servers={}`` does not either). Name none there.
+#: (``-c mcp_servers={}`` does not either). Name none there. Nor is a
+#: plugin covered: plugins synced from the account can carry an MCP
+#: server too (those synced on 2026-12-14 carry only apps, which are off).
 _TOOLS_OFF_ARGV: tuple[str, ...] = (
     "--disable", "apps",
     "--disable", "connectors",
     "--disable", "image_generation",
     "-c", 'web_search="disabled"',
+    "--strict-config",
 )
 
 #: Knobs ``claude_p`` honours that Codex has no flag for. Each is logged
