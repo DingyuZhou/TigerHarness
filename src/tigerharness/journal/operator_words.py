@@ -489,14 +489,22 @@ def standing_ok(paths: JournalPaths, task_id: str) -> Entry | None:
 ENDS_OK = "ends-ok"
 
 
-def end_ok(paths: JournalPaths, task_id: str, words: str) -> str | None:
+def end_ok(paths: JournalPaths, task_id: str,
+           words: str | None) -> str | None:
     """End the task's landing OK, while one stands, with the Operator's
-    *words* after it. Returns the commit it was for, or None when there was
-    none to end (nothing is written). Raises as :func:`record_answer`."""
+    *words* after it (None: they aborted the task, and said nothing that is
+    kept here). Returns the commit it was for, or None when there was none
+    to end (nothing is written). Raises as :func:`record_answer`.
+
+    Safe without the task's lock: an OK that another command records at the
+    same moment ends when this is called again under it."""
     ok = standing_ok(paths, task_id)
     if ok is None:
         return None
-    _append(paths, task_id, ANSWER, {ENDS_OK: ok.keys["ok"]}, words)
+    keys = {ENDS_OK: ok.keys["ok"]}
+    if words is None:
+        keys["by"] = "journal abort"
+    _append(paths, task_id, ANSWER, keys, words or "")
     return ok.keys["ok"]
 
 

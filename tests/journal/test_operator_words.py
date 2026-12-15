@@ -7,6 +7,7 @@ the landing OK for one exact commit."""
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import io
 import json
 import os
@@ -18,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from tigerharness.journal import cli, lock
 from tigerharness.journal import operator_words as words
 from tigerharness.journal.cli import main
 from tigerharness.journal.models import State, Status
@@ -552,6 +554,18 @@ class TestAskedToLand:
         run(paths, "answer", "t2", "--say", "blue", confirm=False)
         assert "--ok" not in capsys.readouterr().out
 
+    def test_two_commits_have_no_yes(self, paths, tmp_path, capsys):
+        """No --ok can answer it: the drive is told when it parks, and the
+        Operator is not sent round in a circle."""
+        park(paths, tmp_path,
+             question=f"You OK'd this:\n> tip: {OTHER}\n\ntip: {TIP}\n")
+        assert "names 2 commits, so no --ok can answer it" in \
+            capsys.readouterr().out
+        run(paths, "answer", "t1", "--say", "yes", confirm=False)
+        out = capsys.readouterr().out
+        assert "It names 2, so no --ok can answer it" in out
+        assert "--ok <40 hex>" not in out
+
     @pytest.mark.parametrize("found", ["this one", "another", "none"])
     def test_printed_commands_start_this_tigerharness(
             self, paths, tmp_path, capsys, monkeypatch, found):
@@ -680,8 +694,84 @@ class TestTakeBack:
         out = capsys.readouterr().out
         assert f"Took back the Operator's OK to land {TIP}" in out
         assert ok_id(paths, capsys) == []
-        assert words.read(paths, "t1")[-1].text == \
-            "Closed with `journal abort`."
+        last = words.read(paths, "t1")[-1]
+        assert last.keys == {"ends-ok": TIP, "by": "journal abort"}
+        assert last.text == ""  # nobody said anything
+
+    @pytest.mark.parametrize("how, says", [
+        ("done", "already done"), ("folder", "already exists"),
+        ("status", "cannot read"), ("held", "is held by a session")])
+    def test_a_refused_abort_still_ends_it(self, paths, tmp_path, capsys,
+                                           monkeypatch, how, says):
+        self.given(paths, tmp_path, capsys)
+        s = status(paths)
+        if how == "done":
+            s.state = State.DONE
+            paths.status_json("t1").write_text(s.to_json())
+        elif how == "folder":
+            (paths.done / "t1").mkdir(parents=True)
+        elif how == "status":
+            paths.status_json("t1").write_text("{")
+        else:
+            assert run(paths, "claim", "t1") == 0
+            monkeypatch.setattr("tigerharness.journal.cli._owner."
+                                "current_owner", lambda: None)
+        capsys.readouterr()
+        assert run(paths, "abort", "t1") == 1
+        out, err = capsys.readouterr()
+        assert "Took back the Operator's OK" in out and says in err
+        assert ok_id(paths, capsys) == []
+
+    @pytest.mark.parametrize("verb", [("answer", "--say", "no, wait"),
+                                      ("abort",)])
+    @pytest.mark.parametrize("how", ["held", "a folder"])
+    def test_the_lock_does_not_keep_the_no_from_it(
+            self, paths, tmp_path, capsys, monkeypatch, verb, how):
+        """A drive writes `.locks/`: it can hold the lock, or put a folder
+        in its place (Haruko, attack 2)."""
+        self.given(paths, tmp_path, capsys)
+        monkeypatch.setattr(lock, "WAIT_S", 0.2)
+        file = paths.root / ".locks" / "t1.lock"
+        with contextlib.ExitStack() as stack:
+            if how == "held":
+                fcntl.flock(stack.enter_context(open(file, "w")),
+                            fcntl.LOCK_EX)
+            else:
+                file.unlink()
+                file.mkdir()
+            assert run(paths, verb[0], "t1", *verb[1:], confirm=False) == 1
+        assert "Took back the Operator's OK" in capsys.readouterr().out
+        assert ok_id(paths, capsys) == []
+
+    @pytest.mark.parametrize("verb", [("answer", "--say", "no, wait"),
+                                      ("abort",)])
+    def test_an_ok_recorded_while_the_no_waits_ends_too(
+            self, paths, tmp_path, capsys, monkeypatch, verb):
+        """Both commands at once: the OK comes after the first look, and
+        before the lock."""
+        park(paths, tmp_path, question=LAND)
+        real = cli.task_lock
+
+        def late(*a, **k):
+            words.record_ok(paths, "t1", "q", TIP)
+            return real(*a, **k)
+        monkeypatch.setattr(cli, "task_lock", late)
+        run(paths, verb[0], "t1", *verb[1:], confirm=False)
+        assert "Took back the Operator's OK" in capsys.readouterr().out
+        assert ok_id(paths, capsys) == []
+
+    def test_a_no_in_another_encoding(self, paths, tmp_path, capsys):
+        """A Latin-1 terminal's byte arrives as a lone surrogate."""
+        self.given(paths, tmp_path, capsys)
+        assert run(paths, "answer", "t1", "--say", "non, arr\udceatez",
+                   confirm=False) == 0
+        assert ok_id(paths, capsys) == []
+        assert words.read(paths, "t1")[-1].text == "non, arr?tez"
+
+    @pytest.mark.parametrize("verb", [("answer", "--say", "no"), ("abort",)])
+    def test_an_unsafe_id(self, paths, capsys, verb):
+        assert run(paths, verb[0], "../x", *verb[1:], confirm=False) == 1
+        assert "unsafe task id" in capsys.readouterr().err
 
     def test_a_drives_abort_writes_no_words(self, paths, tmp_path, capsys,
                                             monkeypatch):
@@ -699,9 +789,10 @@ class TestTakeBack:
         with monkeypatch.context() as m:
             m.setattr(words, "end_ok", fails)
             assert run(paths, "abort", "t1") == 0
+        err = capsys.readouterr().err
+        assert err.count("warning: ") == 1  # though it looks twice
         assert "could not be changed ([Errno 5] Input/output error): an OK " \
-            "to land a commit in it, if any, still stands" in \
-            capsys.readouterr().err
+            "to land a commit in it, if any, still stands" in err
         assert (paths.done / "t1").is_dir()
 
     def test_a_note_is_said_to_be_left_out(self, paths, tmp_path, capsys):
@@ -1205,6 +1296,9 @@ class TestModule:
         words.record_ok(paths, "t1", "q", TIP)
         assert run(paths, "operator-ok", TIP.upper()) == 0
         assert f"OK for {TIP}: task t1, answered " in capsys.readouterr().out
+        # A landing script takes no OK from a list that does not say this.
+        assert run(paths, "operator-ok", TIP, "--format", "json") == 0
+        assert json.loads(capsys.readouterr().out)["standing"] is True
 
         def unreadable(*a, **k):
             raise PermissionError(13, "Permission denied")

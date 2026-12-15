@@ -1105,8 +1105,16 @@ def cmd_answer(args: argparse.Namespace) -> int:
                   "changed.", file=sys.stderr)
             return 2
     paths = _paths_from_args(args)
+    ended = None
+    if args.say is not None:
+        # A byte that is no UTF-8 (a Latin-1 terminal) must not stop a "no".
+        args.say = args.say.encode("utf-8", "replace").decode("utf-8")
+        # Before the lock: a drive can hold it, or put a folder in its
+        # place. A failure is told under the lock, where it is tried again.
+        with contextlib.suppress(OSError, JournalPathError):
+            ended = _end_ok(paths, args.task_id, args.say)
     return _run_locked(paths, args.task_id,
-                       lambda: _answer_locked(args, paths))
+                       lambda: _answer_locked(args, paths, ended))
 
 
 def _ok_refused(args: argparse.Namespace) -> str:
@@ -1142,7 +1150,8 @@ def _this_command() -> str:
     return shlex.quote(os.path.abspath(called))
 
 
-def _answer_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
+def _answer_locked(args: argparse.Namespace, paths: JournalPaths,
+                   ended: str | None) -> int:
     """Re-enter a task parked in ``needs_input/`` after the Operator has
     answered (the inverse of ``release --state needs_input``).
 
@@ -1155,17 +1164,17 @@ def _answer_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
 
     Words end a landing OK of theirs that still stands before anything else
     is looked at: nothing a drive can write (the task's folders, its status,
-    its question) may keep a "no, wait" from the OK. For a task that is not
-    parked that is all they do.
+    its question, its lock) may keep a "no, wait" from the OK. *ended* is
+    the commit of one that ended before the lock was had. For a task that is
+    not parked that is all they do.
 
     A park or an answer writes the status and then moves the folder, so
     one killed in between left the task's folder where it was. Answering
     such a task (again) puts that right."""
     task_id = args.task_id
-    ended = None
     if args.ok is None:
         try:
-            ended = _end_ok(paths, task_id, args.say)
+            ended = _end_ok(paths, task_id, args.say) or ended
         except OSError as exc:
             where = operator_words.shown(paths, task_id)
             log.warning("answer refused: cannot look for an OK to end in "
@@ -1240,17 +1249,21 @@ def _answer_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     return 0
 
 
-def _end_ok(paths: JournalPaths, task_id: str, words: str) -> str | None:
-    """End the task's standing landing OK with *words* and say so; the
-    commit it was for, or None when none stood. Raises ``OSError``."""
+def _end_ok(paths: JournalPaths, task_id: str,
+            words: str | None) -> str | None:
+    """End the task's standing landing OK with *words* (None for an abort)
+    and say so; the commit it was for, or None when none stood. Raises as
+    :func:`operator_words.end_ok`."""
     tip = operator_words.end_ok(paths, task_id, words)
     if tip is not None:
         where = operator_words.shown(paths, task_id)
         log.info("ended the OK for %s in %s", tip, where)
         print(f"Took back the Operator's OK to land {tip}: nothing lands on "
-              f"it now (a landing that already went out stays). Recorded in "
-              f"{where}:")
-        _print_words(words)
+              f"it now (a landing that already went out stays); for a new "
+              f"one the drive has to ask again. Recorded in {where}"
+              + ("." if words is None else ":"))
+        if words is not None:
+            _print_words(words)
     return tip
 
 
@@ -1302,9 +1315,9 @@ def _record_answer(args: argparse.Namespace, paths: JournalPaths,
         named = operator_words.tips_named(question or "")
         if named != [tip]:
             print(f"error: {task_id}'s question does not name that commit, "
-                  f"and no other, on a line of its own (`tip: <40 hex>`; it "
-                  f"names {', '.join(named) or 'none'}), so it cannot be "
-                  f"OK'd here. Nothing was changed. To read the question, "
+                  f"and only that one, on a line of its own (`tip: <40 "
+                  f"hex>`): it names {', '.join(named) or 'none'}. So it "
+                  f"cannot be OK'd here. Nothing was changed. To read it, "
                   f"and tell the drive to ask again:\n"
                   f"  {_this_command()} journal answer {task_id} --say "
                   f"'<their words>'", file=sys.stderr)
@@ -1381,11 +1394,15 @@ def _not_confirmed(args: argparse.Namespace, task_id: str, shown: str,
              else f":\n{words}")
           + " If it is another question, leave the task parked and tell "
             "them. The task did not change.")
-    if args.ok is None and operator_words.tips_named(question or ""):
+    named = operator_words.tips_named(question or "")
+    if args.ok is None and named:
         # Not the commit itself: theirs is the one they read and type.
-        print(f"This question asks to land a commit, and words land nothing, "
-              f"not even \"yes\". For a yes, run this instead, with the "
-              f"commit they read:\n  {first} --ok <40 hex>")
+        print("This question asks to land a commit, and words land nothing, "
+              "not even \"yes\". "
+              + (f"For a yes, run this instead, with the commit they read:\n"
+                 f"  {first} --ok <40 hex>" if len(named) == 1 else
+                 f"It names {len(named)}, so no --ok can answer it: tell the "
+                 f"drive to ask again, with one."))
     return True
 
 
@@ -2032,7 +2049,10 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
             f"apostrophe from stdin), then confirms the question it shows."
             + (f" For a yes to landing that commit it is `tigerharness "
                f"journal answer {status.id} --ok {tips[0]}`, with no words: "
-               f"give them both." if len(tips) == 1 else "")
+               f"give them both." if len(tips) == 1 else
+               f" This question names {len(tips)} commits, so no --ok can "
+               f"answer it: if you need a yes to landing one, ask again with "
+               f"one `tip:` line." if tips else "")
         )
         if origin_line:
             print(origin_line)
@@ -2505,8 +2525,34 @@ def cmd_abort(args: argparse.Namespace) -> int:
     """``journal abort`` under the task's lock: see
     :func:`_abort_locked`."""
     paths = _paths_from_args(args)
-    return _run_locked(paths, args.task_id,
-                       lambda: _abort_locked(args, paths))
+    told = _abort_ends_ok(paths, args.task_id)
+
+    def body() -> int:
+        if not told:  # one recorded while this waited for the lock
+            _abort_ends_ok(paths, args.task_id)
+        return _abort_locked(args, paths)
+    return _run_locked(paths, args.task_id, body)
+
+
+def _abort_ends_ok(paths: JournalPaths, task_id: str) -> bool:
+    """An abort is the Operator's "don't": it ends their landing OK, first
+    and whether or not the task can be closed (a drive may hold it, or its
+    lock). Not a drive's abort: that is not their word, and a drive writes
+    nothing in ``operator/``. The reason stays in the task: a session may
+    have written it. Returns whether it said anything."""
+    if os.environ.get(DRIVE_UNIT_ENV):
+        return False
+    try:
+        return _end_ok(paths, task_id, None) is not None
+    except JournalPathError:
+        return False  # an unsafe id: the lock says so
+    except OSError as exc:
+        where = operator_words.shown(paths, task_id)
+        log.warning("abort: cannot end an OK in %s: %s", where, exc,
+                    extra=ALSO_PRINTED)
+        print(f"warning: {where} could not be changed ({exc}): an OK to land "
+              f"a commit in it, if any, still stands.", file=sys.stderr)
+        return True
 
 
 def _abort_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
@@ -2582,20 +2628,6 @@ def _abort_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
                   file=sys.stderr)
             return 1
 
-    ok_stands = ""
-    if not os.environ.get(DRIVE_UNIT_ENV):
-        # The Operator's "don't": it ends their OK. A drive's abort is not
-        # their word, and a drive writes nothing in operator/. The reason
-        # stays in the task: it may be somebody else's text.
-        try:
-            _end_ok(paths, status.id, "Closed with `journal abort`.")
-        except OSError as exc:
-            ok_stands = (f"warning: {operator_words.shown(paths, status.id)} "
-                         f"could not be changed ({exc}): an OK to land a "
-                         f"commit in it, if any, still stands.")
-            log.warning("abort: cannot end an OK of %s: %s", status.id, exc,
-                        extra=ALSO_PRINTED)
-
     reason = f" Reason: {args.reason.strip()}" if (args.reason or "").strip() else ""
     status.next_action = (
         f"{ABORTED_PREFIX} (was state="
@@ -2615,8 +2647,6 @@ def _abort_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     log.info("aborted %s -> %s", status.id, new_path)
     print(f"Stopped for good (aborted): {status.id}. No drive works on it "
           f"again. Its brief and log are in {new_path}")
-    if ok_stands:
-        print(ok_stands, file=sys.stderr)
     for waiting in deps.dependents(paths, status.id):
         print(f"warning: {waiting.id} waits for {status.id}, so it will never "
               f"start now. `tigerharness journal after {waiting.id} --clear` "
@@ -3136,10 +3166,10 @@ def build_parser() -> argparse.ArgumentParser:
             "--ok for a yes to landing a commit) in "
             "journal/operator/<task>.md, then move the task "
             "back to active/ as in_progress (idle) so the next drive "
-            "resumes it. The inverse of `release --state needs_input`. On a "
-            "task that is not parked, --say takes back a landing OK given "
-            "before. The Operator runs it, or their own session at their "
-            "word; a drive never does."
+            "resumes it. The inverse of `release --state needs_input`. Any "
+            "--say first ends a landing OK (--ok) of theirs that still "
+            "stands on the task, parked or not. The Operator runs it, or "
+            "their own session at their word; a drive never does."
         ),
     )
     an.add_argument("task_id")
@@ -3167,8 +3197,8 @@ def build_parser() -> argparse.ArgumentParser:
             "digits of its sha256 (of all of questions.md when it holds no "
             "question). Required: without it, or with another, the command "
             "shows the question as questions.md holds it now, and its "
-            "digits, and records nothing (a drive can change that file "
-            "before the answer)."
+            "digits, and records no answer (a drive can change that file "
+            "before it)."
         ),
     )
     an.add_argument(
@@ -3178,8 +3208,8 @@ def build_parser() -> argparse.ArgumentParser:
             "a change that needs the Operator's own OK. It takes no words: "
             "with --say or --note it is refused, and a no, a question or a "
             "condition goes in --say, without --ok. The question must name "
-            "the same commit on a `tip:` line. A later answer on the same "
-            "task ends the OK."
+            "the same commit on a `tip:` line. Their next words on the same "
+            "task (--say), or their `journal abort`, end the OK."
         ),
     )
     an.set_defaults(func=cmd_answer)
@@ -3252,7 +3282,8 @@ def build_parser() -> argparse.ArgumentParser:
             "Close a task without finishing it: mark it done with a "
             "postmortem note and move it to done/. Any kind, from active/ "
             "or needs_input/. Refuses one a live session holds, unless "
-            "--now ends that session first."
+            "--now ends that session first. Run by the Operator, it ends a "
+            "landing OK of theirs on the task, also when it refuses."
         ),
     )
     ab.add_argument("task_id")

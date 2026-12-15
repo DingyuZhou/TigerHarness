@@ -43,7 +43,7 @@ the Operator reads the question in questions.md
    |
    |  tigerharness journal answer <id> --say '<their answer>'
    |     -> shows the question as the file holds it now, and its digits;
-   |        records nothing
+   |        records no answer yet (but ends a landing OK of yours)
    |  tigerharness journal answer <id> --asked <digits> --say '<their answer>'
    |     -> records the answer, with the sha256 of the question it answers,
    |        in journal/operator/<id>.md (before anything moves)
@@ -80,6 +80,9 @@ driver's `--question` file goes between them word for word.
 ---
 ```
 
+For a question that names a commit to land, that note gives the `--ok`
+command for a yes as well.
+
 A question that can be answered on a phone gives the context in a line or
 two, the options with what each costs, the driver's own pick and why, and
 what it will do if you answer "use your judgment".
@@ -105,15 +108,16 @@ answer: 32 or more leading hex digits of its sha256 (of all of
 `questions.md` when it holds no `## Q<n> - ` question, or of nothing when
 it is gone). A drive can change `questions.md` after you read it, so
 without `--asked`, or with digits of another question, the command
-records nothing: it shows the question as the file holds it now, control
-characters escaped, and the command with its digits. If that is not what
-you read, leave the task parked. `--note` replaces the
-default `next_action`. It refuses a task that is not parked (except to
-end an OK, below), and refuses inside a drive. If it cannot write
-`journal/operator/`, it moves nothing. If it is killed halfway, run it
-again: the answer is not recorded twice. A task that had used up its
-claims (`max_sessions`) gets one more, or no drive could act on the
-answer.
+records no answer: it shows the question as the file holds it now,
+control characters escaped, and the command with its digits. If that is
+not what you read, leave the task parked. One thing it does at once: any
+`--say` ends a landing OK of yours that still stands on the task (below).
+`--note` replaces the default `next_action`. It refuses a task that is
+not parked (except to end an OK), and refuses inside a drive. If it
+cannot write `journal/operator/`, it moves nothing. If it is killed
+halfway, run it again: the answer is not recorded twice. A task that had
+used up its claims (`max_sessions`) gets one more, or no drive could act
+on the answer.
 
 **`journal answer <id> --asked <digits> --ok <40 hex>`** (the Operator)
 records your yes to landing that commit; see the next section.
@@ -150,10 +154,11 @@ tigerharness journal answer <id> --asked <digits> --ok <40 hex>
 - **An OK stands until your next words on the same task.** To take one
   back before it lands: `tigerharness journal answer <id> --say 'no,
   wait'`. That one command ends the OK, whatever state the task is in
-  (finished, broken, parked on something else), and `journal operator-ok`
-  no longer lists it. If the task is parked on a question, the command
+  (finished, broken, locked, parked on something else), and `journal
+  operator-ok` no longer lists it. If the task is parked on a question, the command
   then shows it: your words answer it only once you run the second
-  command, as always. `journal abort <id>`, run by you, ends an OK too.
+  command, as always. `journal abort <id>`, run by you, ends an OK too,
+  also when it cannot close the task (a drive holds it, say).
   Neither undoes a landing that already went out.
 
 ## When a drive should park
