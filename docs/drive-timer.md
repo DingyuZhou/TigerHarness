@@ -955,10 +955,10 @@ page's download and its call's hook.
 Claude Code also keeps an answer of more than 50,000 characters, as
 `<tool_use_id>.txt` in the same folder, and shows the reader 2 KB of it.
 It saves that file after the call's hooks have run, so no hook on the
-call can delete it (measured). So the hook answers in its place: the
-first 45,000 characters, and a note that the page was cut short and the
-`offset` to read on from. Nothing is then too long to show, and nothing is
-saved. Only a page that comes back as it is gets that long (markdown from
+call can delete it (measured). So the hook answers in the place of any
+over 45,000 characters (the margin is for its note): the first 45,000,
+and a note that the page was cut short, with the `offset` to read on
+from. Nothing is then too long to show, and nothing is saved. Only a page that comes back as it is gets that long (markdown from
 a site Claude Code trusts); any other is summarised 100,000 characters at
 a time, with the tool's own note of what was not read. The reader's prompt
 tells it to read on as far as its job needs, and to say plainly when it
@@ -1020,9 +1020,9 @@ word is read, a flag's value and the prompt too), `--from-pr` or
 old conversation is sent with the system prompt it was recorded with,
 without the web rule), or `--bg`, `--background`, `--tmux`, `--cloud`,
 `--environment`, `--desktop`, `--remote-control` or one of the names the
-help leaves out (`--remote`, `--pool`, `--rc`, `--sdk-url`): the session
-would run somewhere else, outlive the drive, or take orders from another
-device. It starts `claude` without
+help leaves out (`--remote`, `--pool`, `--rc`, `--sdk-url`,
+`--routine`): the session would run somewhere else, outlive the drive, or
+take orders from another device. It starts `claude` without
 `CLAUDE_CODE_SAFE_MODE` and `CLAUDE_CODE_SIMPLE` (`CLAUDE_CODE_SAFE_MODE=1`
 turns the command line's guard off as well, measured), and without
 `CLAUDE_CODE_SHELL_PREFIX`, the shell's names above, glibc's whole list and

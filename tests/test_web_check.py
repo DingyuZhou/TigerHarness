@@ -667,6 +667,58 @@ def test_where_to_read_on_counts_as_claude_code_does() -> None:
     assert f"it shows {offset} of 60001 characters" in note
 
 
+@pytest.mark.parametrize("page", [
+    "\U0001f9e9" * 50_000,
+    "a" * 12_000 + "\U0001f9e9" * 46_000 + "b" * 9_000,
+    "a\U0001f9e9" * 40_000, "\U0001f9e9" + "a" * 60_000,
+    "\U0001f9e9\ud83e" * 30_000,
+], ids=["emoji", "emoji-inside", "mixed", "emoji-first", "lone-surrogate"])
+def test_each_part_is_full_and_the_parts_make_the_page(page: str) -> None:
+    """A page of emoji was cut to nothing, with the offset it was asked
+    for: a reader that did as the note said asked for the same part for
+    ever (the review, 2026-12-15). Each part is now as long as it may be
+    (one unit less when a two-unit character would not fit), and reading
+    on reaches the end."""
+    raw, offset, parts = page.encode("utf-16-le", "surrogatepass"), 0, []
+    for _ in range(10):
+        text = raw[2 * offset:].decode("utf-16-le", "surrogatepass")
+        call = _long_call("/t", text, tool_input={"offset": offset})
+        if wc.cut_short(call) is None:
+            break
+        shown, note = _cut(call)["result"].split("\n\n[This answer")
+        step = int(note.partition("offset: ")[2].partition(".")[0]) - offset
+        assert wc.SHOWN - 1 <= step <= wc.SHOWN
+        parts.append(shown)
+        offset += step
+    assert "".join([*parts, text]) == page
+
+
+class _Full(io.StringIO):
+    """A standard output that takes nothing."""
+
+    def write(self, text: str) -> int:
+        raise OSError(28, "No space left on device")
+
+
+@pytest.mark.parametrize("offset, stdout", [
+    (int("9" * 4300), io.StringIO()),  # too long a number to print
+    (0, _Full()),
+], ids=["offset", "stdout"])
+def test_a_page_it_could_not_cut_is_said_to_be_kept(
+    tmp_path: Path, offset: int, stdout: io.StringIO,
+) -> None:
+    """Then the whole answer goes to Claude Code, which keeps it in a file
+    and names the path."""
+    transcript, _ = _session(tmp_path)
+    call = _long_call(str(transcript), "x" * 60_000,
+                      tool_input={"offset": offset})
+    err = io.StringIO()
+    assert wc.main(["--after"], io.StringIO(json.dumps(call)), err,
+                   stdout) == 2
+    assert err.getvalue() == f"{wc.NOT_FORGOTTEN} (drive-box A6)\n"
+    assert stdout.getvalue() == ""
+
+
 @pytest.mark.parametrize("offset", [None, -1, "45000", True, 1.5, [3]])
 def test_an_offset_it_cannot_read_counts_as_none(offset) -> None:
     call = _long_call("/t", "x" * 60_000, tool_input={"offset": offset})
