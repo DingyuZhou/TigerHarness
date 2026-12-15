@@ -142,8 +142,10 @@ variable the line sets in a way the guard does not read (``read``,
 ``printf -v``, ``mapfile`` and the like, an array with a word that names
 or may spell git or ``sudo``, or with more than 16 words, or a value that
 reads such a variable; not one the line only empties: ``local ok;
-ok=true; $ok``) is refused on a line that names or spells git or
-``sudo`` (``read G <<< 'git push ...'; $G``), and so is an alias of such
+ok=true; $ok``; nor one after a name the line does not set so, which it
+is an argument of: ``"$PY" "$f"``) is refused on a line that names or
+spells git or ``sudo`` (``read G <<< 'git push ...'; $G``), and so is an
+alias of such
 a variable; and a variable
 given more than 16 values may hold anything: read as a command's name or
 in an alias, as a git word before the subcommand (``for d in <17
@@ -212,7 +214,8 @@ where brackets and brace groups interleave further than the guard follows
 'g%sit' ''``, ``read G < file``, what a substitution prints or a glob
 matches), which may name anything: the guard reads only what the line
 spells, and a name from such a variable with words after it is read as
-``git`` with them (``read G <<< 'git push origin'; $G HEAD:main``); a
+``git`` with them (``read G <<< 'git push origin'; $G HEAD:main``), or
+after one that held nothing as its argument (``$unset $G``); a
 name set through a nameref (``declare -n r=G; r='git push ...'; $G``); a
 name spelled with an expansion that is not a piece of its own between
 blanks: after a ``;``, ``(``, ``&&`` or ``=`` in a value or a string
@@ -2954,7 +2957,7 @@ def _command(words: list[str], subs: list[str], fed: list[str | None],
     attribute (``declare -l``, ``-u``). A name a command sets or empties
     another way (``read g``, ``printf -v g``, ``mapfile``, ``coproc``, a
     function on the line given it, ``${g:=...}``, ``unset g``, ``local
-    g``, ``declare -n``/``-a``/``-A``, ``a[0]=x``, ``a=(...)``) has no
+    g``, ``declare -n g``, ``a[0]=x``, ``a=(...)``) has no
     values known, and a line that may set ``IFS`` none for any name. One
     only emptied, or made an array, is kept apart (``emptied``): it holds
     nothing the line does not show (:func:`_set_unread`)."""
@@ -2982,13 +2985,13 @@ def _command(words: list[str], subs: list[str], fed: list[str | None],
         state["cased"].update(w.partition("=")[0].rstrip("+")
                               for w in command[1:] if w[:1] not in "-+")
     # A name the line makes a nameref (`declare -n`; `export -n` only
-    # un-exports), or only empties: `unset g`, `local g` (no value), an
-    # array (`declare -a`/`-A`), whose words are read apart.
+    # un-exports), or only empties: `unset g`, `local g` (no value; an
+    # array's words are read apart).
     nameref = "n" in flags and setter != "export"
     state["set_names" if nameref else "emptied"].update(
         w.partition("=")[0].rstrip("+") for w in command[1:]
         if w[:1] not in "-+" and (
-            nameref or setter == "unset" or not set("aA").isdisjoint(flags)
+            nameref or setter == "unset"
             or setter in ("local", "declare", "typeset") and "=" not in w))
     arithmetic = setter == "let" or (
         setter == "[[" and not _ARITHMETIC_TESTS.isdisjoint(command))
@@ -3301,7 +3304,7 @@ def _opaque_violation(command: list[str], here: _Folders,
             if what:
                 return _named(what, _ALIAS)
             _mark_given(value, state)  # (`alias x="$1"`: a name from now on)
-            if eq and _set_unread(value, state) and _mentions(
+            if _set_unread(value, state) and _mentions(
                     state["line"], _PUSH_OR_SUDO, state):
                 return _UNREAD_NAME
     for script in scripts:
@@ -3362,6 +3365,7 @@ def _other_readings(
         if what:
             return _named(what, _WORKED_OUT_NAME), [], []
         others.append([_MAYBE_GIT, *command])
+    alone = True  # (no name before it, or one that may hold anything)
     for j in range(k):
         if len(others) > _MAX_READINGS:
             break
@@ -3378,7 +3382,8 @@ def _other_readings(
                          for name in _spelled(form, _RUNNERS)), None))
         if what:
             return _named(what, _WORKED_OUT_NAME), [], []
-        if not rest and _set_unread(command[j], state) and _mentions(
+        alone = alone and _set_unread(command[j], state)
+        if alone and not rest and _mentions(
                 state["line"], _PUSH_OR_SUDO, state):
             return _UNREAD_NAME, [], []
         others += [[_MAYBE_GIT, *rest], rest]

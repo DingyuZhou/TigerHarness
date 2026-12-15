@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+import tracemalloc
 from pathlib import Path
 
 import pytest
@@ -4278,6 +4279,7 @@ HIDDEN_X = f"G=gitxpushxoriginxHEAD:{MAIN}; $G"
     (f'run() {{ if ! $1; then echo bad; fi; }}; run "{PUSH_MAIN}"', True),
     (f'run() {{ out=$($1 2>&1); echo "$out"; }}; run "{PUSH_MAIN}"', True),
     (f'run() {{ out=`"$@"`; echo "$out"; }}; run {SUDO_ID}', True),
+    (f'run() {{ $(echo "$1"); }}; run "{SUDO_ID}"', True),
     (f'run() {{ bash -c "$*"; }}; run {SUDO_ID}', True),
     (f'run() {{ bash <<< "$1"; }}; run "{PUSH_MAIN}"', True),
     (f'run() {{ trap "$1" EXIT; }}; run "{SUDO_ID}"', True),
@@ -4308,6 +4310,9 @@ HIDDEN_X = f"G=gitxpushxoriginxHEAD:{MAIN}; $G"
     (f'run() {{ eval "${{@:2}}"; }}; run label "{PUSH_MAIN}"', True),
     (f'run() {{ shift; "$@"; }}; S={SUDO}; run 3 $S id', True),
     (f"run() {{ shift; \"$@\"; }}; G='git -C /r'; run 3 $G {REST}", True),
+    (f'run() {{ shift; "$@"; }}; run 3 /usr/bin/{SUDO_ID}', True),
+    # ... a word read by itself, though `#` hides it among the others
+    (f"run() {{ eval \"$2\"; }}; run '#' 'ls;{SUDO}'", True),
     # ... given by `set`, or after a script `bash -c` or `bash -s` runs
     (f'set -- "{PUSH_MAIN}"; $1', True),
     (f'set -e -- {SUDO_ID}; "$@"', True),
@@ -4317,6 +4322,7 @@ HIDDEN_X = f"G=gitxpushxoriginxHEAD:{MAIN}; $G"
     (f"bash -c 'eval \"$1\"' _ \"{PUSH_MAIN}\"", True),
     (f"bash -c '$0 id' {SUDO}", True),
     (f"bash -s {SUDO_ID} <<< '\"$@\"'", True),
+    ("bash -c '\"$@\"; git commit' _ ls -a", False),  # (not the script)
     (f'git() {{ "$@"; }}; git {SUDO_ID}', True),
     # a function named git hides no git from the guard
     (f'git() {{ command git "$@"; }}; {PUSH_MAIN}', True),
@@ -4364,6 +4370,12 @@ def test_what_a_helper_is_given_stays_bounded() -> None:
         reason = hl.git_violation(define + "run " + words, Path("/r"))
         assert reason == hl._TOO_MANY_READINGS + hl._GIVEN
     assert time.monotonic() - start < 8  # (was minutes for the first)
+    tracemalloc.start()
+    try:
+        hl.git_violation(define + "run " + "git x " * 8000, Path("/r"))
+        assert tracemalloc.get_traced_memory()[1] < 60_000_000
+    finally:
+        tracemalloc.stop()
 
 
 @pytest.mark.parametrize("command, denied", [
@@ -4475,7 +4487,7 @@ def test_a_continuation_at_any_place_hides_nothing(
 @pytest.mark.parametrize("command, denied", [
     # (L-1) CDPATH marks a line for its `cd`; its value stays known
     (f"CDPATH='-c remote.origin.url=/x'; git $CDPATH {PUSH_X[4:]}", True),
-    ("CDPATH=log; git $CDPATH -1", False),
+    ("CDPATH=log; git $CDPATH -1; git add x", False),
     (f"x=; export CD${{x}}PATH=/tmp; cd repo && {PUSH_X}", True),
     # (L-2) `am` inside a word or a value is no git command
     ('find . -name .git | while IFS= read -r d; do git -C "$(dirname "$d")" '
@@ -4495,6 +4507,7 @@ def test_a_continuation_at_any_place_hides_nothing(
     (f'cmds=("{PUSH_MAIN}" "git status"); for c in "${{cmds[@]}}"; do '
      'eval "$c"; done', True),
     (f'cmds=("{PUSH_MAIN}"); ${{cmds[0]}}', True),
+    (f'cmds=(ls\n"{PUSH_MAIN}"); ${{cmds[1]}}', True),
     (f'cmd=(git push origin); cmd+=({MAIN}); "${{cmd[@]}}"', True),
     (f"x=; cmd=({SU_GLUED}); \"${{cmd[@]}}\"", True),
     (f"read x <<< '{PUSH_MAIN}'; cmd=($x); \"${{cmd[@]}}\"", True),
@@ -4521,6 +4534,7 @@ def test_a_continuation_at_any_place_hides_nothing(
     (f"${{S-{SUDO}}} id", True),
     (f"S=1; ${{S:+{SUDO}}} id", True),
     (f"${{a[0]:-{SUDO}}} id", True),
+    (f"${{@:-{SUDO}}} id", True),
     (f"git ${{x:-push}} origin {MAIN}", True),
     ("${EDITOR:-vi} x; git status", False),
     # (R-1) git's subcommand from a variable set in an unread way
@@ -4529,6 +4543,11 @@ def test_a_continuation_at_any_place_hides_nothing(
     ("args=(log -3); git \"${args[@]}\"; git add x", False),
     ("while read -r s; do git $s; done < x", False),  # names none it judges
     ("while read -r d; do git -C $d status; git add x; done < x", False),
+    # ... an argument of a name the line does not set is no name
+    ('ls | while read -r f; do "$PY" "$f"; done; git add x.py', False),
+    (f"read a b <<< '{SUDO_ID}'; $a $b", True),
+    (f"x=; read G <<< '{PUSH_MAIN}'; $x $G", True),
+    (f"read G <<< '{PUSH_MAIN}'; $(true) $G", True),
     # (R-3) an alias of a variable set in an unread way
     (f"shopt -s expand_aliases\nread G <<< '{PUSH_MAIN}'\nalias x=\"$G\"\nx",
      True),
@@ -4569,6 +4588,12 @@ def test_review_two_lows(command: str, denied: bool, on_branch) -> None:
 def test_a_command_after_a_bare_keyword_is_read(command: str, denied: bool,
                                                 on_branch) -> None:
     _check(command, denied, on_branch)
+
+
+def test_a_bare_keyword_is_read_as_after_a_semicolon() -> None:
+    for line in ("a && if [[ 1 ]]%s then b", "a || for ((;;))%s do b; done",
+                 "a || for x%s do b; done"):
+        assert hl._segments(line % "") == hl._segments(line % ";")
 
 
 def test_a_command_after_a_bare_keyword_keeps_every_folder(
