@@ -667,7 +667,7 @@ journal commands change there:
 | Command | Changes `active/`? | The gate then |
 |---|---|---|
 | `journal new` | yes: the finished task is renamed in | starts a drive, if the setting has room |
-| `journal answer` | yes: the task moves back from `needs_input/` | starts a drive, if the setting has room |
+| `journal answer` | yes: the task moves back from `needs_input/` (words that only end a landing OK change nothing here) | starts a drive, if the setting has room |
 | `journal resume` of a paused task | yes: it sets the folder's times, for this | starts a drive, if the setting has room |
 | `release --state needs_input` (a park), `sweep` archiving a done task, `abort` | yes: the task moves out | skips, unless other work is due |
 | `claim`, `step-done`, `stop`, `after`, `release` with work left, `--state done` or `--state blocked` | no: they write inside the task's folder | (nothing starts) |

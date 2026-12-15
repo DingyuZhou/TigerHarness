@@ -109,7 +109,7 @@ records nothing: it shows the question as the file holds it now, control
 characters escaped, and the command with its digits. If that is not what
 you read, leave the task parked. `--note` replaces the
 default `next_action`. It refuses a task that is not parked (except to
-take back an OK, below), and refuses inside a drive. If it cannot write
+end an OK, below), and refuses inside a drive. If it cannot write
 `journal/operator/`, it moves nothing. If it is killed halfway, run it
 again: the answer is not recorded twice. A task that had used up its
 claims (`max_sessions`) gets one more, or no drive could act on the
@@ -123,13 +123,14 @@ landing script) lists your OKs for exactly that commit that still stand:
 exit 0 with one, 1 with none, 2 for an id that is not 40 hex digits.
 
 **`journal abort <id> [--reason "<text>"]`** closes it unanswered, when the
-answer is "don't do this": the whole folder moves to `done/`.
+answer is "don't do this": the whole folder moves to `done/`, and an OK
+you gave on the task ends.
 
 ## A yes to landing a commit
 
 Some changes land only with your own OK, for one exact commit. The
-question names it, on a line of its own: `tip: <40 hex>` (a list item,
-backticks or bold are fine).
+question names it, on a line of its own: `tip: <40 hex>` (a list item, a
+number, backticks or bold are fine).
 
 ```
 tigerharness journal answer <id> --ok <40 hex>
@@ -146,13 +147,14 @@ tigerharness journal answer <id> --asked <digits> --ok <40 hex>
 - **Copy the commit from the question you read.** A tip a drive changed in
   the file afterwards no longer matches yours. The question must name that
   commit and no other; if not, `--ok` says so at the first command.
-- **An OK stands until your next answer on the same task.** To take one
-  back before it lands, answer again: `tigerharness journal answer <id>
-  --say 'no, wait'`. If the task is parked on a new question, that answers
-  the question, as always. If it is not parked, the words are recorded at
-  once, after the OK, and nothing else about the task changes. Either way
-  `journal operator-ok` no longer lists the OK. It does not undo a landing
-  that already went out.
+- **An OK stands until your next words on the same task.** To take one
+  back before it lands: `tigerharness journal answer <id> --say 'no,
+  wait'`. That one command ends the OK, whatever state the task is in
+  (finished, broken, parked on something else), and `journal operator-ok`
+  no longer lists it. If the task is parked on a question, the command
+  then shows it: your words answer it only once you run the second
+  command, as always. `journal abort <id>`, run by you, ends an OK too.
+  Neither undoes a landing that already went out.
 
 ## When a drive should park
 
@@ -213,6 +215,11 @@ question-sha256: <64 hex>
 ok: <40 hex>
 
 > OK to land <40 hex>
+
+## answer 2026-12-13T05:06:07Z
+ends-ok: <40 hex>
+
+> no, wait
 ```
 
 The first command that knows the folder makes it, with

@@ -26,6 +26,8 @@ import contextlib
 import json
 import os
 import secrets
+import shlex
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -358,7 +360,9 @@ def cmd_operator_ok(args: argparse.Namespace) -> int:
               file=sys.stderr)
         return 2
     if args.format == "json":
-        print(json.dumps({"tip": tip, "oks": [
+        # "standing": an OK that a later answer ended is left out. 0.7's
+        # first version listed those too, and said nothing about it.
+        print(json.dumps({"tip": tip, "standing": True, "oks": [
             {"task": e.task_id, "at": e.at, "id": e.id, "answer": e.text}
             for e in oks]}, indent=2))
     elif oks:
@@ -1022,13 +1026,19 @@ def _append_question_block(
     ) + 1
     head = "" if existing else f"# Operator questions -- {status.id}\n\n"
     ts = _utcnow_iso()
+    say = (f"`tigerharness journal answer {status.id} --say "
+           f"'<your answer>'`")
+    tips = operator_words.tips_named(question_text)
+    how = (f"> _(Operator: for a yes to landing that commit, `tigerharness "
+           f"journal answer {status.id} --ok {tips[0]}`;\n"
+           f"> for anything else, {say}, which lands nothing;\n"
+           if len(tips) == 1 else f"> _(Operator: answer with {say};\n")
     block = (
         f"## Q{n} - {ts} - asked by {asker}\n"
         f"**Status:** OPEN\n\n"
         f"{question_text.strip()}\n\n"
         f"**Answer:**\n"
-        f"> _(Operator: answer with `tigerharness journal answer "
-        f"{status.id} --say '<your answer>'`;\n"
+        f"{how}"
         f"> text written here is not read)_\n\n"
         f"---\n"
     )
@@ -1039,8 +1049,8 @@ def _append_question_block(
 def _awaits_answer(status: Status) -> str:
     """Why a parked task is not to be worked."""
     return (f"task {status.id} waits for the Operator's answer. Leave it; "
-            f"`tigerharness journal answer {status.id} --say ...`, once "
-            f"they have answered, puts it back.")
+            f"`tigerharness journal answer {status.id}`, once they have "
+            f"answered, puts it back.")
 
 
 def _answer_cut_off(status: Status) -> bool:
@@ -1081,7 +1091,8 @@ def cmd_answer(args: argparse.Namespace) -> int:
     elif args.say is None:
         print("error: give the Operator's answer with --say '<their "
               "words>' (single quotes), or --say - with the words on stdin "
-              "(a heredoc, <<'EOF', for words with an apostrophe): an "
+              "(a heredoc, <<'EOF', for words with an apostrophe), or a "
+              "yes to landing a commit with --ok <40 hex>: an "
               "answer read from questions.md could be a drive's, since "
               "drives write that file. Nothing was changed.",
               file=sys.stderr)
@@ -1107,13 +1118,28 @@ def _ok_refused(args: argparse.Namespace) -> str:
                 "names. Nothing was changed.")
     if args.say is None and args.note is None:
         return ""
-    task = operator_words.printable(args.task_id)
+    answer = f"  {_this_command()} journal answer " \
+             f"{operator_words.printable(args.task_id)}"
     return (f"--ok is a yes, and takes no words (--say or --note). Nothing "
             f"was changed. If the answer is a plain yes:\n"
-            f"  tigerharness journal answer {task} --ok {args.ok}\n"
+            f"{answer} --ok {args.ok}\n"
             f"If it is a no, a question, or a yes with a condition, it goes "
             f"without --ok, and lands nothing:\n"
-            f"  tigerharness journal answer {task} --say '<their words>'")
+            f"{answer} --say '<their words>'")
+
+
+def _this_command() -> str:
+    """How to start this tigerharness again, in a command to copy: by name
+    when the shell finds this very one by it, else by its path. A person's
+    plain terminal often has none on its PATH, or an older one."""
+    called = Path(sys.argv[0])
+    if called.name != "tigerharness":
+        return "tigerharness"
+    found = shutil.which("tigerharness")
+    with contextlib.suppress(OSError):
+        if found and os.path.samefile(found, called):
+            return "tigerharness"
+    return shlex.quote(os.path.abspath(called))
 
 
 def _answer_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
@@ -1125,21 +1151,37 @@ def _answer_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     instantly resumable), stamps ``next_action`` (a ``--note`` override or
     the default ``read questions.md`` pointer), and moves the task back to
     ``active/``. Refuses if the task is not parked, is in the wrong state,
-    or an ``active/<id>`` already exists; but words for a task that is not
-    parked, after a landing OK, take that OK back (:func:`_take_back`).
+    or an ``active/<id>`` already exists.
+
+    Words end a landing OK of theirs that still stands before anything else
+    is looked at: nothing a drive can write (the task's folders, its status,
+    its question) may keep a "no, wait" from the OK. For a task that is not
+    parked that is all they do.
 
     A park or an answer writes the status and then moves the folder, so
     one killed in between left the task's folder where it was. Answering
     such a task (again) puts that right."""
     task_id = args.task_id
+    ended = None
+    if args.ok is None:
+        try:
+            ended = _end_ok(paths, task_id, args.say)
+        except OSError as exc:
+            where = operator_words.shown(paths, task_id)
+            log.warning("answer refused: cannot look for an OK to end in "
+                        "%s: %s", where, exc, extra=ALSO_PRINTED)
+            print(f"error: an OK in {where} could not be taken back: {exc}. "
+                  f"Nothing was changed.", file=sys.stderr)
+            return 1
     in_tray = paths.needs_input_dir(task_id) / "status.json"
     here = paths.status_json(task_id)
     parked = in_tray.is_file() or not here.is_file()
     try:
         status = read_status(in_tray if parked else here, task_id)
     except (JournalModelError, OSError) as exc:
-        return _take_back(args, paths, f"no parked task {task_id!r} in "
-                                       f"needs_input/: {exc}")
+        return _not_parked(args, paths, f"no parked task {task_id!r} in "
+                           f"needs_input/: {exc}",
+                           ended if not in_tray.exists() else None)
     if status.retired:
         # As release: a rewrite would strand it for tigerharness 0.6.2.
         log.warning("answer refused: %s is a retired kind=%s task",
@@ -1150,12 +1192,12 @@ def _answer_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     cut_off = parked and _answer_cut_off(status)
     if status.state is not State.NEEDS_INPUT and not cut_off:
         # The usual case: a person answering a task that asked nothing.
-        return _take_back(args, paths, (
+        return _not_parked(args, paths, (
             f"task {task_id!r} is in needs_input/ but "
             f"state={status.state.value}; refusing to answer." if parked else
             f"task {task_id!r} has no question waiting for an answer: it is "
             f"{status.state.value}. Only a task parked for the Operator "
-            f"(`journal list` shows needs_input) takes one."))
+            f"(`journal list` shows needs_input) takes one."), ended)
     if parked and paths.task_dir(task_id).exists():
         print(
             f"error: active/{task_id} already exists; refusing to "
@@ -1165,7 +1207,7 @@ def _answer_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         return 1
     folder = paths.needs_input_dir(task_id) if parked else paths.task_dir(
         task_id)
-    recorded = _record_answer(args, paths, folder, task_id)
+    recorded = _record_answer(args, paths, folder, task_id, ended)
     if recorded is None:
         return 1
     status.state = State.IN_PROGRESS
@@ -1198,39 +1240,37 @@ def _answer_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     return 0
 
 
-def _take_back(args: argparse.Namespace, paths: JournalPaths,
-               why: str) -> int:
-    """Words for a task that is not parked (*why*, as a person reads it).
-    After a landing OK they take it back: the OK lands nothing once
-    something follows it. Nothing else changes, wherever the task is, and
-    ``--asked`` is not needed: the words are recorded as an answer to the
-    question that OK answered, not to what questions.md holds now. With no
-    OK standing, or for another ``--ok``, refuse."""
-    task_id = args.task_id
-    where = operator_words.shown(paths, task_id)
-    try:
-        ok = (operator_words.standing_ok(paths, task_id)
-              if args.ok is None else None)
-        if ok is None:
-            print(f"error: {why}", file=sys.stderr)
-            return 1
-        operator_words.take_back(paths, ok, args.say)
-    except OSError as exc:
-        log.warning("answer refused: cannot look for an OK to take back in "
-                    "%s: %s", where, exc, extra=ALSO_PRINTED)
-        print(f"error: {why} An OK in {where} could not be taken back: "
-              f"{exc}. Nothing was changed.", file=sys.stderr)
-        return 1
-    tip = ok.keys["ok"]
-    log.info("answer: took back the OK for %s in %s", tip, where)
-    print(f"Took back the Operator's OK to land {tip}: an OK lands nothing "
-          f"once another answer follows it. Recorded in {where}:")
-    _print_words(args.say)
-    print("The task itself did not change, and this does not undo a landing "
-          "that already went out."
-          + (" --note was not kept: it is for the answer to a question."
-             if args.note is not None else ""))
-    return 0
+def _end_ok(paths: JournalPaths, task_id: str, words: str) -> str | None:
+    """End the task's standing landing OK with *words* and say so; the
+    commit it was for, or None when none stood. Raises ``OSError``."""
+    tip = operator_words.end_ok(paths, task_id, words)
+    if tip is not None:
+        where = operator_words.shown(paths, task_id)
+        log.info("ended the OK for %s in %s", tip, where)
+        print(f"Took back the Operator's OK to land {tip}: nothing lands on "
+              f"it now (a landing that already went out stays). Recorded in "
+              f"{where}:")
+        _print_words(words)
+    return tip
+
+
+def _not_parked(args: argparse.Namespace, paths: JournalPaths, why: str,
+                ended: str | None) -> int:
+    """An answer for a task that waits for none (*why*, as a person reads
+    it): a refusal, unless the words *ended* an OK."""
+    if ended is not None:
+        print("The task itself did not change."
+              + (" --note was not kept: it is for the answer to a question."
+                 if args.note is not None else ""))
+        return 0
+    again = ""
+    with contextlib.suppress(OSError):
+        tip = operator_words.ended_last(paths, args.task_id)
+        if tip is not None:
+            again = (f" The Operator's OK to land {tip} is taken back "
+                     f"already; for a new one the drive has to ask again.")
+    print(f"error: {why}{again}", file=sys.stderr)
+    return 1
 
 
 def _print_words(answer: str) -> None:
@@ -1239,18 +1279,20 @@ def _print_words(answer: str) -> None:
 
 
 def _record_answer(args: argparse.Namespace, paths: JournalPaths,
-                   folder: Path, task_id: str) -> str | None:
+                   folder: Path, task_id: str,
+                   ended: str | None) -> str | None:
     """Record the answer to the task's last question in
     ``journal/operator/`` (:mod:`.operator_words`), before anything moves.
     Returns where (as a person names it), "" when there is no question to
-    answer, or None after printing why it refuses: nothing has changed."""
+    answer, or None after printing why it refuses: the task has not changed.
+    *ended*: the commit of the OK these words just ended."""
     try:
         text = operator_words.read_text(folder / "questions.md")
     except FileNotFoundError:
         text = ""
     except OSError as exc:
-        print(f"error: cannot read {task_id}'s questions.md: {exc}. Nothing "
-              f"was changed.", file=sys.stderr)
+        print(f"error: cannot read {task_id}'s questions.md: {exc}. The "
+              f"task did not change.", file=sys.stderr)
         return None
     question = operator_words.last_question(text)
     shown = operator_words.asked_text(text)
@@ -1259,16 +1301,15 @@ def _record_answer(args: argparse.Namespace, paths: JournalPaths,
         # First: no reason to have them confirm what cannot be an OK.
         named = operator_words.tips_named(question or "")
         if named != [tip]:
-            print(f"error: --ok {tip} approves that one commit, and "
-                  f"{task_id}'s last question names "
-                  f"{', '.join(named) or 'none'} on a `tip: <40 hex>` line. "
-                  f"Nothing was changed. This shows the question as it is "
-                  f"now, and takes an answer that lands nothing (that it "
-                  f"must be asked again with the right tip line, say):\n"
-                  f"  tigerharness journal answer {task_id} --say '<their "
-                  f"words>'", file=sys.stderr)
+            print(f"error: {task_id}'s question does not name that commit, "
+                  f"and no other, on a line of its own (`tip: <40 hex>`; it "
+                  f"names {', '.join(named) or 'none'}), so it cannot be "
+                  f"OK'd here. Nothing was changed. To read the question, "
+                  f"and tell the drive to ask again:\n"
+                  f"  {_this_command()} journal answer {task_id} --say "
+                  f"'<their words>'", file=sys.stderr)
             return None
-    if _not_confirmed(args, task_id, shown, question is not None):
+    if _not_confirmed(args, task_id, shown, question, ended):
         return None
     try:
         if tip is not None:
@@ -1305,7 +1346,7 @@ def _asked_digits(question: str) -> str:
 
 
 def _not_confirmed(args: argparse.Namespace, task_id: str, shown: str,
-                   is_question: bool) -> bool:
+                   question: str | None, ended: str | None) -> bool:
     """Whether the answer must wait: ``--asked`` must name what the
     Operator read (:func:`operator_words.asked_text`), since a drive can
     change questions.md before the answer is given, respell its header or
@@ -1316,16 +1357,20 @@ def _not_confirmed(args: argparse.Namespace, task_id: str, shown: str,
         return False
     digits = _asked_digits(shown)
     what = (f"{task_id}'s question, as questions.md holds it now" if
-            is_question else f"{task_id}'s questions.md holds no question "
+            question is not None else
+            f"{task_id}'s questions.md holds no question "
             f"(no `## Q<n> - ` header): all of it, as it is now" if shown
             else f"{task_id} has no questions.md, or an empty one")
     print(("Not recorded: --asked " + operator_words.printable(args.asked)
            + " is not this question."
-           if args.asked is not None else "Not recorded yet.")
+           if args.asked is not None else "Not recorded yet."
+           if ended is None else "The task waits on a question, which they "
+           "have not answered yet.")
           + f" {what} (a drive can write that file):")
     for line in shown.splitlines():
         print(f"  | {operator_words.printable(line)}")
-    answer = f"  tigerharness journal answer {task_id} --asked {digits}"
+    first = f"{_this_command()} journal answer {task_id}"
+    answer = f"  {first} --asked {digits}"
     words = (f"{answer} --say '<their words>'\n"
              f"(or --say - with the words on stdin).")
     print("If this is the question the Operator answered, run"
@@ -1335,7 +1380,12 @@ def _not_confirmed(args: argparse.Namespace, task_id: str, shown: str,
              f"which lands nothing:\n{words}" if args.ok is not None
              else f":\n{words}")
           + " If it is another question, leave the task parked and tell "
-            "them. Nothing was changed.")
+            "them. The task did not change.")
+    if args.ok is None and operator_words.tips_named(question or ""):
+        # Not the commit itself: theirs is the one they read and type.
+        print(f"This question asks to land a commit, and words land nothing, "
+              f"not even \"yes\". For a yes, run this instead, with the "
+              f"commit they read:\n  {first} --ok <40 hex>")
     return True
 
 
@@ -1646,8 +1696,8 @@ def _park_again(paths: JournalPaths, status: Status, why: str) -> int:
                 extra=ALSO_PRINTED)
     print(f"error: task {status.id} waits for the Operator: {why}. Parked it "
           f"again in needs_input/; only `tigerharness journal answer "
-          f"{status.id} --say ...`, run by the Operator, puts it back. Tell "
-          f"them it waits for their answer.", file=sys.stderr)
+          f"{status.id}`, run by the Operator, puts it back. Tell them it "
+          f"waits for their answer.", file=sys.stderr)
     return 1
 
 
@@ -1971,6 +2021,7 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         log.info(
             "parked %s -> needs_input/ (awaiting Operator answer)", status.id
         )
+        tips = operator_words.tips_named(question_text or "")
         print(
             f"Parked {status.id} to needs_input/ (state=needs_input). "
             f"ACTION: notify the Operator now -- a Slack DM (no --log) is "
@@ -1979,6 +2030,9 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
             f"`tigerharness journal answer {status.id} --say "
             f"'<answer>'` (single quotes; `--say -` reads words with an "
             f"apostrophe from stdin), then confirms the question it shows."
+            + (f" For a yes to landing that commit it is `tigerharness "
+               f"journal answer {status.id} --ok {tips[0]}`, with no words: "
+               f"give them both." if len(tips) == 1 else "")
         )
         if origin_line:
             print(origin_line)
@@ -2528,6 +2582,20 @@ def _abort_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
                   file=sys.stderr)
             return 1
 
+    ok_stands = ""
+    if not os.environ.get(DRIVE_UNIT_ENV):
+        # The Operator's "don't": it ends their OK. A drive's abort is not
+        # their word, and a drive writes nothing in operator/. The reason
+        # stays in the task: it may be somebody else's text.
+        try:
+            _end_ok(paths, status.id, "Closed with `journal abort`.")
+        except OSError as exc:
+            ok_stands = (f"warning: {operator_words.shown(paths, status.id)} "
+                         f"could not be changed ({exc}): an OK to land a "
+                         f"commit in it, if any, still stands.")
+            log.warning("abort: cannot end an OK of %s: %s", status.id, exc,
+                        extra=ALSO_PRINTED)
+
     reason = f" Reason: {args.reason.strip()}" if (args.reason or "").strip() else ""
     status.next_action = (
         f"{ABORTED_PREFIX} (was state="
@@ -2547,6 +2615,8 @@ def _abort_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     log.info("aborted %s -> %s", status.id, new_path)
     print(f"Stopped for good (aborted): {status.id}. No drive works on it "
           f"again. Its brief and log are in {new_path}")
+    if ok_stands:
+        print(ok_stands, file=sys.stderr)
     for waiting in deps.dependents(paths, status.id):
         print(f"warning: {waiting.id} waits for {status.id}, so it will never "
               f"start now. `tigerharness journal after {waiting.id} --clear` "

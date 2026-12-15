@@ -15,8 +15,9 @@ only by commands run outside a drive:
   the OK to land that commit, which the question must name. It takes no
   words, and its text is fixed (:func:`ok_text`): a command that took
   both made an OK of "no, wait". It stands while it is the last entry of
-  its file (:func:`standing_ok`): any later answer ends it, and one
-  given while the task is not parked takes it back.
+  its file (:func:`standing_ok`): their next words end it at once, before
+  anything else is read (:func:`end_ok`), and so does their ``journal
+  abort``.
 - ``journal new --operator-words``, run outside a drive, records what
   the brief's verbatim section quotes (its ``>`` lines). Without the
   flag, or queued by a drive or by an unattended program, a task claims
@@ -49,6 +50,11 @@ like a header or a key, so text cannot forge an entry::
     ok: <40 hex>
 
     > OK to land <40 hex>
+
+    ## answer 2026-12-13T05:06:07Z
+    ends-ok: <40 hex>
+
+    > no, wait
 """
 
 from __future__ import annotations
@@ -342,15 +348,16 @@ def is_tip(text: str) -> bool:
     return len(text) == 40 and set(text) <= _HEX
 
 
-#: What Markdown may put around a tip line's two halves: a list mark,
-#: bold, backticks.
-_TIP_MARKS = "-+*_` \t"
+#: What Markdown may put around a tip line's two halves: bold, backticks;
+#: and before it, a list mark, a number or a quote mark.
+_TIP_MARKS = "*_` \t"
+_TIP_LEADS = _TIP_MARKS + "-+>.)0123456789"
 
 
 def tips_named(question: str) -> list[str]:
     """The commit ids the question names on a ``tip: <40 hex>`` line of
-    its own, in order, each once. The line may be a list item, in
-    backticks or bold (``- **tip:** `<40 hex>` ``), but holds nothing
+    its own, in order, each once. The line may be a list item, quoted, in
+    backticks or bold (``1. **tip:** `<40 hex>` ``), but holds nothing
     else.
 
     A line of another shape names nothing, also where a reader would see
@@ -361,8 +368,8 @@ def tips_named(question: str) -> list[str]:
     for line in question.splitlines():
         head, _, value = line.strip().partition(":")
         value = value.strip(_TIP_MARKS).lower()
-        if (head.strip(_TIP_MARKS).lower() == "tip" and is_tip(value)
-                and value not in tips):
+        head = head.lstrip(_TIP_LEADS).rstrip(_TIP_MARKS).lower()
+        if head == "tip" and is_tip(value) and value not in tips:
             tips.append(value)
     return tips
 
@@ -471,19 +478,32 @@ def standing_ok(paths: JournalPaths, task_id: str) -> Entry | None:
     ``OSError`` as :func:`read`."""
     entries = read(paths, task_id)
     last = entries[-1] if entries else None
-    if (last is not None and last.kind == ANSWER
-            and "question-sha256" in last.keys
-            and is_tip(last.keys.get("ok", ""))
+    if (last is not None and is_tip(last.keys.get("ok", ""))
             and last.text == ok_text(last.keys["ok"])):
         return last
     return None
 
 
-def take_back(paths: JournalPaths, ok: Entry, answer: str) -> Path:
-    """Record the Operator's words after their OK *ok*, which ends it: they
-    answer the question it answered. Raises as :func:`record_answer`."""
-    return _append(paths, ok.task_id, ANSWER,
-                   {"question-sha256": ok.keys["question-sha256"]}, answer)
+#: The key of an entry that ended an OK: the commit it was for. It names no
+#: question: the words answer none until the Operator has confirmed which.
+ENDS_OK = "ends-ok"
+
+
+def end_ok(paths: JournalPaths, task_id: str, words: str) -> str | None:
+    """End the task's landing OK, while one stands, with the Operator's
+    *words* after it. Returns the commit it was for, or None when there was
+    none to end (nothing is written). Raises as :func:`record_answer`."""
+    ok = standing_ok(paths, task_id)
+    if ok is None:
+        return None
+    _append(paths, task_id, ANSWER, {ENDS_OK: ok.keys["ok"]}, words)
+    return ok.keys["ok"]
+
+
+def ended_last(paths: JournalPaths, task_id: str) -> str | None:
+    """The commit of an OK that the task's last entry ended, if it did."""
+    entries = read(paths, task_id)
+    return entries[-1].keys.get(ENDS_OK) if entries else None
 
 
 def answered(paths: JournalPaths, task_id: str, question: str) -> bool:
