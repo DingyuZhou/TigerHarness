@@ -305,9 +305,9 @@ def forget_saved(call: object) -> int:
     would follow it to another folder's copies (Codex reviews 1 and 2).
     Those on the way are opened with ``O_PATH`` where there is one (Linux):
     it needs no right to list a folder, only to go through it (a ``/home``
-    of mode 0711). A ``~/.claude`` kept elsewhere through a link gets no cleanup: the reader
-    is told a copy may be left. A copy already gone when
-    its turn comes (a second hook at work on the same folder: parallel
+    of mode 0711). A ``~/.claude`` kept elsewhere through a link gets no
+    cleanup: the reader is told a copy may be left. A copy already gone
+    when its turn comes (a second hook at work on the same folder: parallel
     fetches) is skipped, not an error. Returns how many this call deleted;
     ValueError when the call does not say where they are, OSError when
     they cannot be listed or deleted. No folder: nothing was kept."""

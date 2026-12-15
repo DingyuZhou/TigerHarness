@@ -187,9 +187,13 @@ _RESUME_FLAGS = ("--resume", "--continue", "--from-pr", "--teleport")
 #: --help``, 2.1.346): in the background or a tmux session, which outlive
 #: the drive and its time cap; in Anthropic's cloud or on another
 #: environment, outside every hook of this computer; in the desktop app; or
-#: open to orders from another device.
+#: open to orders from another device. The last four are not in the help,
+#: but 2.1.346 takes them: ``--remote`` and ``--pool`` are other names of
+#: ``--cloud`` and ``--environment``, ``--rc`` of ``--remote-control``, and
+#: ``--sdk-url`` has the session take its orders from an address.
 _ELSEWHERE_FLAGS = ("--bg", "--background", "--tmux", "--cloud",
-                    "--environment", "--desktop", "--remote-control")
+                    "--environment", "--desktop", "--remote-control",
+                    "--remote", "--pool", "--rc", "--sdk-url")
 #: The resume flags' one-letter forms, alone or in a cluster (``-pc``).
 _RESUME_LETTERS = {"r": "--resume", "c": "--continue"}
 #: ``claude``'s one-letter flags (``claude --help``, 2.1.346), and those
@@ -510,9 +514,9 @@ def command_problems(argv: list[str], team_dir: Path) -> list[Problem]:
     ``--agents`` and its rule's ``--append-system-prompt``), words added
     to every helper's prompt, a resumed conversation (its recorded prompt
     lacks the rule), a session run somewhere else or let go of
-    (:data:`_ELSEWHERE_FLAGS`), or an interpreter that is not an absolute path (the
-    hook's command could not start, and a hook that cannot start lets the
-    tool call through)."""
+    (:data:`_ELSEWHERE_FLAGS`), or an interpreter that is not an absolute
+    path (the hook's command could not start, and a hook that cannot start
+    lets the tool call through)."""
     found = []
     words = argv[1:]
     letters = _resume_letters(words)
