@@ -4043,3 +4043,84 @@ def test_odd_characters_never_make_a_path_raise() -> None:
         assert hl._in_git_folder(path, Path("/r"))
     assert hl.git_decision(f"echo a{LONE}") == ("deny", hl._NOT_UTF8)
     assert hl.git_decision("echo a" + chr(0xFFFD)) is None
+
+
+# ... attack round 4 on it (Sakuragi, task 5d65622b): its rows, and their
+# neighbours. Every True row ran the forbidden command in real bash 5.3, or
+# made its name bash's first word in a folder holding a file of that name.
+
+IFS_X = f"G=gitxpushxoriginxHEAD:{MAIN}; $G"
+
+
+@pytest.mark.parametrize("command, denied", [
+    # (L-1) an IFS made of a character a name holds: on a line that may set
+    # IFS, a value counts when git, sudo or a judged git word is anywhere in it
+    (f"IFS=x; {IFS_X}", True),
+    (f"read IFS <<< x; {IFS_X}", True),
+    (f"IFS=1; G=git1push1origin1HEAD:{MAIN}; $G", True),
+    (f"IFS=_; G=git_push_origin_HEAD:{MAIN}; $G", True),
+    (f"IFS=.; G=git.push.origin.HEAD:{MAIN}; $G", True),
+    (f"IFS=+; G=git+push+origin+HEAD:{MAIN}; $G", True),
+    (f"IFS=x; S={SUDO}xid; $S", True),
+    (f"declare -n r=I${{x}}FS; r=x; {IFS_X}", True),
+    (f"eval I$()FS=x; {IFS_X}", True),
+    (f"printf -v I${{x}}FS x; {IFS_X}", True),
+    (f"IFS=x; G=pushxoriginxHEAD:{MAIN}; git $G", True),
+    (f"IFS=x; G=g''itxpushxoriginxHEAD:{MAIN}; $G", True),
+    (f"IFS=x; e=; G=g${{e}}itxpushxoriginxHEAD:{MAIN}; $G", True),
+    ("W=/x/teams; git -C $W status", False),  # no IFS: whole words only
+    ("IFS=x; echo digit | bash", False),       # the line's own text: words
+    # (L-3) eval skips one `--`
+    (f"eval -- I$()FS=,; {IFS_G}", True),
+    (f"builtin eval -- I$()FS=,; {IFS_G}", True),
+    ("eval -- echo hi; git status", False),
+    # (L-4) a quoted or escaped `{`, `}` or `,` is text to bash
+    (f"{{s,-p'}}'}}udo id", True),  # sudo -p}udo id: sudo runs id
+    ("{s,x'}'y}udo id", True),
+    ("{s,x\\}y}udo id", True),
+    ('{s,x"}"y}udo id', True),
+    ("{su,x'}'}do id", True),
+    ("s{u,x'}'y}do id", True),
+    ("[s{][u'{']d{[o],x} id", True),
+    ("{s,'}'}udo{,x} id", True),
+    ("{s,x}udo{,'}'} id", True),
+    ("{s,$'\\x7d'}udo id", True),
+    ('{s,"\\}"}udo id', True),
+    ("eval {s,-p'}'}udo id", True),
+    (f"git {{pu,'}}'}}sh origin HEAD:{MAIN}", True),
+    (f"declare {{I,'}}'}}FS=x; {IFS_X}", True),
+    ("echo '{a,b}' \"}\" \\{; git status", False),
+    # (L-5) a group nested in the first alternative: bash expands it first
+    ("s{{u,[x},y}d[^]x] id", True),
+    ("s[{u]{{d,[x},y}[]o] id", True),
+    ("s{{u,[x},y}d[]o] id", True),
+    ("{{s,[x},y}u[]d]o id", True),
+    ("s{{u[,x]},y}d]o id", True),
+    ("{{s,x},y}u{do,} id", True),        # ... no bracket: its group's end
+    ("{[{s}],x}u{do,{y,z}} id", True),   # ... `{s}` is no group (no comma)
+    # (L-6) rules round 3 added that no test pinned
+    ("s{u[,x],y}d]o id", True),
+    ("su[!{,x}]x]o id", True),
+    ("su[^{,x}]x]o id", True),
+])
+def test_attack_four_rows(command: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+def test_a_quoted_brace_is_text_in_a_words_form() -> None:
+    """(L-4.) Each way to quote one: single and double quotes, a backslash
+    inside them and outside, ``$'...'``. A word with none has no form."""
+    forms: dict[str, set[str]] = {}
+    hl._segments("{s,-p'}'}udo \\{a '{x' \"y,\" \"\\}\" $'z}' {a,b}", forms)
+    text = chr(0xE000)
+    assert forms == {"{s,-p}}udo": {"{s,-p" + text + "}udo"},
+                     "{a": {text + "a"}, "{x": {text + "x"},
+                     "y,": {"y" + text}, "\\}": {"\\" + text},
+                     "z}": {"z" + text}}
+
+
+def test_a_bad_repos_yaml_value_first_drops_only_itself(team: Path) -> None:
+    """(Attack 4, N-1.) A bad value before a good one: the good one stays."""
+    (team / "configs" / "repos.yaml").write_bytes(
+        b"bad: /tmp/x" + bytes([0]) + b"y\ngood: /tmp/a\n")
+    assert hl._repos_paths(team) == [Path("/tmp/a").resolve()]

@@ -119,13 +119,16 @@ in a value (a nameref's target, ``declare -n r=I${x}FS``), or before the
 assignment once they expand it: ``eval I$()FS=,``). It is refused when
 its text, or a
 value the line gives its variable, names git, ``sudo``, a shell or a
-command that runs or sets others, or when its literal pieces may spell
-one (``su${x}do``, ``su?o``, ``{su,}do``, ``{/usr/bin/sud,ech}o``,
-``su[[:alpha:]]o``: each expansion read as a wildcard, a brace group to
-its own end, which is where bash ends it: a ``}`` before the group's
-first ``,`` or ``..`` is text; and since bash opens brace groups before
-it reads globs, a bracket that holds a ``{``, and a group that leaves a
-bracket open, as one wildcard to where the two end); and a variable
+command that runs or sets others (on a line that may set ``IFS``,
+anywhere inside the value: ``IFS=x; g=gitxpush; $g``), or when its
+literal pieces may spell one (``su${x}do``, ``su?o``, ``{su,}do``,
+``{/usr/bin/sud,ech}o``, ``su[[:alpha:]]o``: each expansion read as a
+wildcard, a brace group to its own ``}``: one before the group's first
+``,`` or ``..`` is text, and so is a quoted or escaped ``{``, ``}`` or
+``,`` (``{s,-p'}'}udo`` is ``sudo -p}udo``); and since bash opens brace
+groups before it reads globs, a bracket that holds a ``{``, and a group
+that leaves a bracket open or nests a group beside a ``[``, as one
+wildcard to where the two end); and a variable
 given more than 16 values may hold anything: read as a command's name or
 in an alias, as a git word before the subcommand (``for d in <17
 folders>; do git -C "$d" status; done`` too), or anywhere on a line that
@@ -173,7 +176,11 @@ variable an earlier Bash call set, and one made of expansions alone
 nothing, and so is one whose literal pieces that one wildcard takes in,
 where brackets and brace groups interleave further than the guard follows
 (``[{s][u{{]d[o}]``); a ``]`` quoted inside a bracket in a name (read as
-its end); a file descriptor's path the shell builds as it runs
+its end); an ``IFS`` that arithmetic gives a number through a name
+spelled with an expansion (``x=I; (( ${x}FS = 1 ))``, ``let``, a
+subscript, an offset, an integer's value): a value on such a line is read
+as whole words (``g=git1push``); a file descriptor's path the shell
+builds as it runs
 (``p=/dev/fd/3; bash $p``, ``bash /dev/{fd,}/3``, ``cd /dev/fd && bash
 3``, a ``BASH_ENV`` from a variable or ``read``);
 what a substitution prints into a ``bash -c "..."`` or ``eval`` string,
@@ -444,6 +451,13 @@ def _quoted_delimiter(text: str, j: int, quote: str) -> tuple[str, int]:
     return "".join(out).partition("\x00")[0], j + 1
 
 
+#: Bash's brace syntax (``{a,b}``): quoted or escaped, each is text. A
+#: word's form for :func:`_pattern` (:attr:`_Lexer.forms`) has such a one
+#: as a character no command's name holds.
+_BRACES = frozenset("{},")
+_AS_TEXT = str.maketrans(dict.fromkeys(_BRACES, chr(0xE000)))
+
+
 class _Lexer:
     """One pass over a command line, the way the shell reads it.
 
@@ -474,13 +488,19 @@ class _Lexer:
     an fd number glued to a redirect (the ``2`` of ``2>&1``).
     """
 
-    def __init__(self, text: str, start: int = 0,
-                 closing: bool = False) -> None:
+    def __init__(self, text: str, start: int = 0, closing: bool = False,
+                 forms: dict[str, set[str]] | None = None) -> None:
         self.text = text
         self.i = start
         self.tokens: list[tuple[str, str, list[str]]] = []
         self.word: list[str] = []
         self.subs: list[str] = []
+        #: Each word that holds a quoted or escaped ``{``, ``}`` or ``,``,
+        #: with its forms that have those as text (:data:`_AS_TEXT`), for
+        #: the pieces of a name (:func:`_forms`); *forms* may be shared
+        #: by every lexer of a line. Which pieces of :attr:`word` hold one.
+        self.forms: dict[str, set[str]] = {} if forms is None else forms
+        self.as_text: list[int] = []
         self.in_word = False
         #: The word at hand holds a quote or a backslash: no keyword.
         self.quoted = False
@@ -561,15 +581,22 @@ class _Lexer:
 
     # -- helpers
 
-    def _add(self, piece: str) -> None:
+    def _add(self, piece: str, quoted: bool = False) -> None:
+        if quoted and not _BRACES.isdisjoint(piece):
+            self.as_text.append(len(self.word))
         self.word.append(piece)
         self.in_word = True
 
     def _end_word(self) -> None:
         if self.in_word:
-            self._token("w", "".join(self.word), self.subs)
+            word = "".join(self.word)
+            if self.as_text:  # (a quoted `{`, `}` or `,`: text to bash)
+                for n in self.as_text:
+                    self.word[n] = self.word[n].translate(_AS_TEXT)
+                self.forms.setdefault(word, set()).add("".join(self.word))
+            self._token("w", word, self.subs)
         self.word, self.subs, self.in_word = [], [], False
-        self.quoted = False
+        self.quoted, self.as_text = False, []
 
     def _token(self, kind: str, text: str, subs: list[str]) -> bool:
         """Add a token; in closing mode, whether it is the ``)`` that
@@ -597,9 +624,11 @@ class _Lexer:
             piece, self.piece = self.piece, None
             self._follow("w", piece, self.eq)
 
-    def _step(self, c: str, keep: str | None = None) -> None:
-        """Consume the one character *c*, adding *keep* (default *c*)."""
-        self._add(c if keep is None else keep)
+    def _step(self, c: str, keep: str | None = None,
+              quoted: bool = False) -> None:
+        """Consume the one character *c*, adding *keep* (default *c*),
+        *quoted* or not."""
+        self._add(c if keep is None else keep, quoted)
         self.last = c
         self.i += 1
 
@@ -607,7 +636,7 @@ class _Lexer:
 
     def _single_quoted(self, c: str) -> None:
         if c != "'":
-            self._step(c)
+            self._step(c, quoted=True)
             return
         self.stack.pop()
         self._step(c, "")
@@ -626,13 +655,13 @@ class _Lexer:
         self.last, self.i = c, self.i + 1 + used
         if frame[1] or "\x00" in text:
             text, frame[1] = ("" if frame[1] else text.partition("\x00")[0]), 1
-        self._add(text)
+        self._add(text, quoted=True)
 
     def _double_quoted(self, c: str, nxt: str) -> None:
         """Inside ``"..."``, or a heredoc body (``hd``, which bash reads
         the same way, except that a ``"`` there is plain text)."""
         if c == "\\" and nxt:
-            self._add(nxt if nxt in '$`"\\' else c + nxt)
+            self._add(nxt if nxt in '$`"\\' else c + nxt, quoted=True)
             self.last, self.i = "\\", self.i + 2
         elif c == '"' and self.stack[-1][0] == "dq":
             self.stack.pop()
@@ -645,7 +674,7 @@ class _Lexer:
             self._step(c)
             self.stack.append(["bt", 0, len(self.word)])
         else:
-            self._step(c)
+            self._step(c, quoted=True)
 
     def _backticked(self, c: str, nxt: str) -> None:
         if c == "\\" and nxt:
@@ -747,7 +776,7 @@ class _Lexer:
             end = t.find("\n", self.i)
             self.i = len(t) if end < 0 else end
         elif c == "\\":
-            self._add(nxt)
+            self._add(nxt, quoted=True)
             self.last, self.i, self.quoted = "\\", self.i + 2, True
         elif c == "$" and nxt == "$":  # the shell's pid: `$$'x'` is no $'
             self._step(c)
@@ -1001,7 +1030,8 @@ _LOOKAHEADS = (_substitution_end, _group_end, _closes_as_arithmetic,
 _Item = tuple[str, list[str], list[str], str, list[str]]
 
 
-def _segments(command: str) -> list[_Item] | None:
+def _segments(command: str,
+              forms: dict[str, set[str]] | None = None) -> list[_Item] | None:
     """*command* as its simple commands and parentheses, in order, split
     the way the shell splits them, or None when a quote is left open. A
     command is ``("cmd", words, substitutions, before, fed)``, *before*
@@ -1014,8 +1044,9 @@ def _segments(command: str) -> list[_Item] | None:
     where the command's name goes (its output may be the name, or
     nothing, and then the next word is: :func:`_command_words` reads on)
     or among the arguments (a refspec there is one the shell works
-    out)."""
-    lexer = _Lexer(command)
+    out). *forms* gets the forms of its words with quoted braces
+    (:attr:`_Lexer.forms`)."""
+    lexer = _Lexer(command, forms=forms)
     tokens = lexer.run()
     if tokens is None:
         return None
@@ -2136,6 +2167,7 @@ def git_decision(command: str, cwd: Path | None = None,
         state = {"switched": False, "new_tags": set(), "exported": set(),
                  "ask": None, "team_root": team_root or cwd, "line": command,
                  "readings": 0, "compound": False, "opaque": False,
+                 "forms": {},
                  "several": False, "outer": [], "outer_here": [], "here": [],
                  "cdpath": "CDPATH" in command or bool(
                      os.environ.get("CDPATH")),
@@ -2386,15 +2418,23 @@ def _mentions(text: str, names: frozenset[str], state: dict,
     """The first of *names* that *text* names as a word (a path's last
     part; ``git-<sub>`` counts as git; quotes and backslashes taken out),
     there or in a value given on this line to a variable it uses (``g=git;
-    $g``), or None. A ``$'...'`` may spell anything: it counts as git. A
-    variable given more values than this guard keeps (:func:`_give`) may
-    hold anything: :class:`_MayBeAnything` is raised, and the line refused."""
+    $g``), or None; on a line that may set ``IFS`` (:func:`git_decision`),
+    anywhere inside such a value, which bash may split at any character
+    (``IFS=x; g=gitxpush; $g``). A ``$'...'`` may spell anything: it
+    counts as git. A variable given more values than this guard keeps
+    (:func:`_give`) may hold anything: :class:`_MayBeAnything` is raised,
+    and the line refused."""
     if "$'" in text:
         return "git"
+    inside = seen is not None and "IFS" in state["set_names"]  # (a value)
     seen = set() if seen is None else seen
     plain = text
     for mark in "\\'\"":
         plain = plain.replace(mark, "")
+    if inside:
+        found = min((name for name in names if name in plain), default=None)
+        if found:
+            return found
     for word in _NAME_RUN.findall(plain):
         base = os.path.basename(word)
         if base in names:
@@ -2431,8 +2471,9 @@ def _pattern(word: str) -> list[str] | None:
     so no word is read over and over. None when no part of it is worked
     out, or none is literal (``$SHELL``: it may be anything,
     :func:`_other_readings` reads it as git or as nothing). Quotes are
-    gone from *word*: a quoted ``*`` reads as a wildcard too, and a ``]``
-    quoted inside a bracket as its end."""
+    gone from *word* (its callers read each of its forms, :func:`_forms`,
+    where a quoted brace or comma is text): a quoted ``*`` reads as a
+    wildcard too, and a ``]`` quoted inside a bracket as its end."""
     items: list[str] = []
     last_brace, last_bracket = word.rfind("}"), word.rfind("]")
     last = max(last_brace, last_bracket) + 1
@@ -2522,7 +2563,14 @@ def _past_group(word: str, text: str, end: int, last_bracket: int,
     (``s{u[,x}d]o`` is ``su[d]o``, ``sud[{[o],x}`` is ``sud[[o]``), and
     so does the ``"*"``: to that bracket's end, or to *last* (the last
     ``]`` or ``}``) when a class may be open in it, it has none, or a
-    later brace group may hold its end."""
+    later brace group may hold its end. A group that may be nested in
+    *text* (a ``{`` with a ``,`` after it), when *text* holds a ``[``, also
+    runs to *last*: bash expands it first, so its first alternative, not
+    its text as written, decides what is left open (``s{{u,[x},y}d[]o`` is
+    ``sud[]o]``; a sequence, ``{a..c}``, holds no bracket)."""
+    nested = text.find("{")
+    if nested >= 0 and "[" in text and text.find(",", nested) >= 0:
+        return last
     head = _open_bracket(text)
     if head is None or end > last_bracket:
         return end
@@ -2583,6 +2631,13 @@ def _reach(pattern: list[str], text: str) -> set[int]:
     return here
 
 
+def _forms(word: str, state: dict) -> list[str]:
+    """*word*, then its forms with a quoted or escaped ``{``, ``}`` or
+    ``,`` as text (:attr:`_Lexer.forms`: ``{s,-p'}'}udo`` is ``sudo
+    -p}udo`` to bash): a name is read from the pieces of each."""
+    return [word, *sorted(state["forms"].get(word, ()))]
+
+
 def _spelled(word: str, names: frozenset[str]) -> list[str]:
     """The *names* the shell may put together from *word*'s pieces
     (:func:`_pattern`: ``su${x}do``, ``su?o``, ``{su,}do`` may be sudo), in
@@ -2626,7 +2681,7 @@ def _violation(command: str, folders: _Folders, state: dict) -> str | None:
     changes what a later push sends, a tag made in it is a tag to a later
     push, a variable set in it may be set for a later push, and a
     compound command or an opaque one makes later moves unsure."""
-    items = _segments(command)
+    items = _segments(command, state["forms"])
     if items is None:
         return _OPEN_QUOTE if _may_hide_a_limit(command) else None
     if _repeats_a_move(items):
@@ -2738,11 +2793,13 @@ def _command(words: list[str], subs: list[str], fed: list[str | None],
                           if _route_name(n)}
     state["exported"].update(*(_spelled_routes(part) for w in named
                                for part in w.partition("=")[::2]))
-    # IFS spelled with an expansion (`read I${x}FS`), in a name or a value
-    # (a nameref's target: `declare -n r=I${x}FS`, `declare -n r;
-    # r=I${x}FS`), or before the `=` of a command word, which `eval` and
-    # `trap` run as an assignment once they expand it (`eval I$()FS=,`).
-    spelled = [part for w in named for part in w.partition("=")[::2]]
+    # IFS spelled with an expansion (`read I${x}FS`, `declare {I,'}'}FS=x`),
+    # in a name or a value (a nameref's target: `declare -n r=I${x}FS`,
+    # `declare -n r; r=I${x}FS`), or before the `=` of a command word, which
+    # `eval` and `trap` run as an assignment once they expand it (`eval
+    # I$()FS=,`).
+    spelled = [part for w in named for form in _forms(w, state)
+               for part in form.partition("=")[::2]]
     if command and "=" in command[0]:
         spelled.append(command[0].partition("=")[0])
     if any(_spelled(part, _IFS) for part in spelled):
@@ -2951,8 +3008,8 @@ def _opaque_violation(command: list[str], here: _Folders,
     shell turns it on) its name runs that command, out of this guard's
     sight. (``source`` runs a file this guard does not read.)"""
     scripts: list[str] = []
-    if command[0] == "eval":
-        scripts = [" ".join(command[1:])]
+    if command[0] == "eval":  # (bash skips one `--` first: `eval -- x=1`)
+        scripts = [" ".join(command[1 + (command[1:2] == ["--"]):])]
     elif command[0] == "trap":
         scripts = [w for w in command[1:] if w[:1] != "-"]
     elif command[0] == "alias":
@@ -3018,7 +3075,8 @@ def _other_readings(
                 break  # it names a command: the words after it are arguments
             continue
         what = (_mentions(command[j], _RUNNERS, state)
-                or next(iter(_spelled(command[j], _RUNNERS)), None))
+                or next((name for form in _forms(command[j], state)
+                         for name in _spelled(form, _RUNNERS)), None))
         if what:
             return _WORKED_OUT_NAME.format(what=what), [], []
         others += [["git", *rest], rest]
@@ -3191,7 +3249,8 @@ def _git_readings(command: list[str],
             if state["readings"] > _MAX_READINGS:
                 return _TOO_MANY_READINGS, []
             what = (_mentions(word, _JUDGED_GIT, state)
-                    or next(iter(_spelled(word, _JUDGED_GIT)), None))
+                    or next((name for form in _forms(word, state)
+                             for name in _spelled(form, _JUDGED_GIT)), None))
             if what:
                 return _WORKED_OUT_GIT_WORD.format(what=(
                     "one through a $'...' escape" if what == "git"
