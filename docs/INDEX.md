@@ -26,7 +26,7 @@ Remote Control server per team, Slack notify, and a notebook per persona
 | Have a session follow up when a task finishes (the board watch), or turn that off | [journal.md](journal.md#board-watch-a-session-follows-up-when-a-task-finishes) |
 | Park a task on an Operator question instead of blocking the drive | [journal-operator-questions.md](journal-operator-questions.md) |
 | Handle an old journal's `kind=workflow` tasks (listed as retired, never driven) | [journal.md](journal.md#retired-workflow-tasks) |
-| Work the journal unattended (`drive-timer`: a timer, and a watcher that starts a drive as soon as a task lands, both gated by `journal due`), cap how many drives run at once on the computer across every team (`drive-timer limit`), set how much of the Claude plan drives may use (`drive-timer usage`), see why a drive did not start, or what the billing guard checks | [drive-timer.md](drive-timer.md) |
+| Work the journal unattended (`drive-timer`: a timer, and a watcher that starts a drive as soon as a task lands, both gated by `journal due`), cap how many drives run at once on the computer across every team (`drive-timer limit`), set how much of the Claude plan drives may use (`drive-timer usage` for the computer, `journal usage --five-hour N --weekly N` for one team), see why a drive did not start, or what the billing guard checks | [drive-timer.md](drive-timer.md) |
 | Follow what the drives are doing from a Slack channel | [drive-timer.md](drive-timer.md#the-status-feed) |
 | Open sessions in a team from your phone (Remote Control) | [remote-control.md](remote-control.md) |
 | Send a Slack DM, channel message or file (`tigerharness notify`) | [notify.md](notify.md) |
@@ -48,7 +48,8 @@ Remote Control server per team, Slack notify, and a notebook per persona
   profile or cloud-provider switch would override it, or when that cannot
   be checked. Every failure DMs the Operator, at most once a day per kind
   (a failed drive: per kind and task);
-  exit 10 (nothing due, no drive slot free, the plan nearly used up) is a
+  exit 10 (nothing due, no drive slot free, the plan used to the team's
+  usage line) is a
   quiet skip. See
   [drive-timer.md](drive-timer.md#billing-guard).
 - **An editable install upgrades when its checkout changes.** If a team's
