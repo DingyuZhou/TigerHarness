@@ -4693,7 +4693,9 @@ def test_review_three_stays_bounded() -> None:
                      "T='timeout 5'; " + "$T " * 8000 + "$G",
                      "a=(timeout 5" + ' "${b[@]}"' * 3 + " x" * 15000 + "); b=("
                      "timeout 5" + ' "${a[@]}"' * 3 + "); " + "".join(
-                         f"a+=({n}); " for n in range(5)) + '"${a[@]}" y'):
+                         f"a+=({n}); " for n in range(5)) + '"${a[@]}" y',
+                     "a=(eval '\"${a[@]}\"" + " $u" * 20 + " x'" + " x" * 14000
+                     + '); false && "${a[@]}" y; ' + SUDO_ID):
             assert hl.git_violation(line, Path("/r"))
         assert tracemalloc.get_traced_memory()[1] < 100_000_000
     finally:

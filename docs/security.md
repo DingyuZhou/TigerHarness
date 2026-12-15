@@ -74,7 +74,7 @@ git's words in positional parameters (`f() { git $1; }; f 'push origin
 main'`, `g() { git -C "$1" "${@:2}"; }; g /x push origin main`) or in an
 array given to a helper, a worked-out name after a helper's first word (`run label ${S:-sudo} id`),
 one word of an array with more after it (`${a[1]} id`) or a whole one that
-starts with a variable (`a=($GIT push); "${a[@]}" origin main`), git's words in a
+starts with a variable (`a=($GIT commit); "${a[@]}" --amend`), git's words in a
 variable the line also empties (`local o; o="-C /x"; git $o push`), a
 variable among `git add` or `git commit` words (`o=-A; git add $o`), on a
 line that sets `IFS` a string fed to a shell, an alias or a `-C` in a variable before `push`, an

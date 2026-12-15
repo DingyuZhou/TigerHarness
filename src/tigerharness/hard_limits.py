@@ -212,7 +212,8 @@ main``), and, given to a helper, an array (``f
 "${args[@]}"``) or, after its first word, a name the shell works out but
 from a plain value (``run label ${S:-sudo} id``); one word of an array
 with words after it (``${a[1]} id``), and a whole one that starts with a
-variable (``a=($GIT push); "${a[@]}" origin main``); git's own words in a variable the line also
+variable (``a=($GIT commit); "${a[@]}" --amend``) or holds its own
+earlier words among others (``a=(nice "${a[@]}" commit)``); git's own words in a variable the line also
 empties (``local o; o="-C /x"; git $o push``); aliases,
 functions, a CDPATH or a ``cd`` function from the shell's startup files
 or Claude Code's shell snapshot; a command name or a git word from a
@@ -2308,7 +2309,8 @@ def git_decision(command: str, cwd: Path | None = None,
     while True:
         state = {"switched": False, "new_tags": set(), "exported": set(),
                  "ask": None, "team_root": team_root or cwd, "line": command,
-                 "readings": 0, "compound": False, "opaque": False,
+                 "readings": 0, "waiting": 0,
+                 "compound": False, "opaque": False,
                  "forms": {},
                  "several": False, "outer": [], "outer_here": [], "here": [],
                  "cdpath": "CDPATH" in plain or bool(
@@ -3202,10 +3204,14 @@ def _reading(words: list[str], keyed: list[str], subs: list[str],
     # word's command does not (`grep -c sh f` feeds no shell).
     readings = [(o, fed, False) for o in names] + [(o, [], True)
                                                    for o in later]
+    around = state["waiting"]  # (by the commands this one is read inside)
     for n, (other, its_input, is_later) in enumerate(readings, 1):
-        state["readings"] += 1  # (the list grows as it is read: those still
-        # to come count now, so that it never holds more than may be read)
-        if state["readings"] + len(readings) - n > _MAX_READINGS:
+        # The list grows as it is read, and an `eval` in it starts another:
+        # the readings still to come, the whole line's, count already, so
+        # that no more are held than may be read (the last leaves *around*).
+        state["readings"] += 1
+        state["waiting"] = around + len(readings) - n
+        if state["readings"] + state["waiting"] > _MAX_READINGS:
             return _TOO_MANY_READINGS, here, here
         reason = _one_reading(other, [], [], its_input, here, before, state,
                               is_later)[0]
