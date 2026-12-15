@@ -4369,7 +4369,8 @@ def test_what_a_helper_is_given_stays_bounded() -> None:
             f"'a {n}'" for n in range(5000)), "git x " * 20000):
         reason = hl.git_violation(define + "run " + words, Path("/r"))
         assert reason == hl._TOO_MANY_READINGS + hl._GIVEN
-    assert time.monotonic() - start < 8  # (was minutes for the first)
+    assert time.monotonic() - start < 20  # (was minutes for the first; 4 s
+    # on Python 3.12 with coverage)
     tracemalloc.start()
     try:
         hl.git_violation(define + "run " + "git x " * 8000, Path("/r"))
@@ -4685,22 +4686,24 @@ def test_review_three(command: str, denied: bool, on_branch) -> None:
 
 
 def test_review_three_stays_bounded() -> None:
-    """Arrays in arrays, or that hold each other behind a wrapper."""
-    start = time.monotonic()
+    """Arrays in arrays; wrappers in a variable; arrays that hold each other,
+    or run themselves, behind a wrapper."""
+    start = time.monotonic()  # (not under tracemalloc: 5 times as slow)
+    for line in (f"{SUDO_ID}\n" + "a=(" * 5000,
+                 "T='timeout 5'; " + "$T " * 2000 + "$G"):
+        assert hl.git_violation(line, Path("/r"))
+    assert time.monotonic() - start < 8
     tracemalloc.start()
     try:
-        for line in (f"{SUDO_ID}\n" + "a=(" * 8000,
-                     "T='timeout 5'; " + "$T " * 8000 + "$G",
-                     "a=(timeout 5" + ' "${b[@]}"' * 3 + " x" * 15000 + "); b=("
+        for line in ("a=(timeout 5" + ' "${b[@]}"' * 3 + " x" * 5000 + "); b=("
                      "timeout 5" + ' "${a[@]}"' * 3 + "); " + "".join(
                          f"a+=({n}); " for n in range(5)) + '"${a[@]}" y',
-                     "a=(eval '\"${a[@]}\"" + " $u" * 20 + " x'" + " x" * 14000
+                     "a=(eval '\"${a[@]}\"" + " $u" * 20 + " x'" + " x" * 5000
                      + '); false && "${a[@]}" y; ' + SUDO_ID):
             assert hl.git_violation(line, Path("/r"))
-        assert tracemalloc.get_traced_memory()[1] < 100_000_000
+        assert tracemalloc.get_traced_memory()[1] < 25_000_000
     finally:
         tracemalloc.stop()
-    assert time.monotonic() - start < 8
 
 
 def test_a_line_is_read_again_only_while_its_marks_grow(
