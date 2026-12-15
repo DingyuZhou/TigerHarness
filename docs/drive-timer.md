@@ -9,8 +9,9 @@ task. The team works on at most its setting of tasks at once, 1 unless the
 Operator raises it ([Several tasks at once](#several-tasks-at-once)), and a
 limit shared by every team caps how many drives run at once on the computer
 ([Drives at once on one computer](#drives-at-once-on-one-computer)). When
-the Claude plan is nearly used up, drives pause until it has room again
-([The usage line](#the-usage-line)). It
+the Claude plan is used to the team's line for its 5-hour or weekly limit,
+drives pause until it has room again ([The usage line](#the-usage-line)).
+It
 replaces the autodrive daemon
 ([ADR 0014](adr/0014-slim-harness-for-a-strong-model.md)).
 
@@ -22,7 +23,8 @@ tigerharness drive-timer show    --team-dir <team-root>   # print the units, cha
 tigerharness drive-timer status  --team-dir <team-root>   # next run, watcher, drives, last result, last note, notify health
 tigerharness drive-timer remove  --team-dir <team-root>
 tigerharness drive-timer limit [N]                        # drives at once on this computer, every team
-tigerharness drive-timer usage [N]                        # the Claude plan's usage, and the percent drives pause at
+tigerharness drive-timer usage [N]                        # the Claude plan's usage, and the percent drives pause at on this computer
+tigerharness journal usage [--five-hour N] [--weekly N]   # this team's own lines, which win (run in the team root)
 tigerharness journal parallel [N]                         # this team's tasks at once (run in the team root)
 journalctl --user -u claude-drive-<team>                  # the checks
 journalctl --user -u 'claude-drive-<team>@*'              # the drives, one unit per task
@@ -151,7 +153,8 @@ which tasks have a drive running and which drives failed, the team's
 setting, how many drive slots are in
 use on the computer (and a `waiting:` line when this team has work due but
 every slot is taken), how far the Claude plan is used (the last reading, or
-why there is none) and the [usage line](#the-usage-line), whether the
+why there is none) and the team's [usage lines](#the-usage-line), each
+with where it comes from, whether the
 [status feed](#the-status-feed) is on,
 and warns when the folder the units run in no longer
 exists, since every drive would then fail to start.
@@ -183,7 +186,8 @@ For the timer to run without you logged in, run
    - exit 10: it would not, or work is due but every drive slot on the
      computer is in use (see [Drives at
      once on one computer](#drives-at-once-on-one-computer)) or the Claude
-     plan is nearly used up ([The usage line](#the-usage-line)), so the
+     plan is used to one of the team's lines ([The usage
+     line](#the-usage-line)), so the
      check is skipped quietly. `due`'s line in the check's log says which:
      `nothing due: 2 busy, and the team works on 2 at once, so 5 pending
      must wait`, say;
@@ -207,8 +211,8 @@ For the timer to run without you logged in, run
        was aborted, or is missing or unreadable, so it never starts by
        itself. While another task is due or pending, drives go on and this
        is not raised;
-     - there is work, but the drive limit file, the drive slots or the
-       usage line cannot be used.
+     - there is work, but the drive limit file, the drive slots or a
+       usage line (the team's own, or the computer's) cannot be used.
 
    `due` runs inside a small `/bin/sh` wrapper that turns exactly 10 into a
    skip and **every other non-zero code into 255**. systemd treats any
@@ -250,7 +254,7 @@ For the timer to run without you logged in, run
    <task-id>` gives it one more try.
 5. `ExecStopPost`, in the check and in each drive, runs `tigerharness
    drive-timer report`. After a check it also tells the team's running
-   drives to stop, or to go on, by the [usage line](#the-usage-line), and
+   drives to stop, or to go on, by its [usage lines](#the-usage-line), and
    DMs the Operator about each task that is out of tries: its title, what
    waits for it and how to give it one more. It says so once each time the
    task runs out, and again at the next check if Slack did not take it.
@@ -273,8 +277,8 @@ For the timer to run without you logged in, run
    is recent), `gate:stale` (pending work stalled behind a busy task
    unwritten for six hours), `gate:stuck` (a task waits for one that will
    never be done), `gate:slots` (the drive limit file or the
-   drive slots cannot be used), `gate:usage` (the usage line cannot be
-   used) or `gate:board` (the team's setting cannot
+   drive slots cannot be used), `gate:usage` (a usage line cannot be
+   used: the team's own or the computer's) or `gate:board` (the team's setting cannot
    be used). When the check passes here, the gate's own tigerharness (read
    from the unit) is run with the install checks: `gate:binary` when it
    fails them (the note quotes the error), else `gate:unknown`, with the
@@ -493,25 +497,52 @@ does not count until it moves to 0.7.
 Every team's drives, and your own sessions, draw on one Claude plan, with a
 5-hour and a weekly limit. When **either is 75% used**, drives pause, so
 there is room left for you; once the limit resets, they go on by
-themselves.
+themselves. Teams' work differs in priority, so each team can set its own
+line for each limit.
 
 ```bash
-tigerharness drive-timer usage      # how far the plan is used, and the line
-tigerharness drive-timer usage 90   # pause at 90% (1 to 100), for every team
+tigerharness drive-timer usage                          # how far the plan is used, and the computer's line
+tigerharness drive-timer usage 90                       # pause at 90% (1 to 100), for every team without its own
+tigerharness journal usage                              # this team's two lines, and where each comes from
+tigerharness journal usage --five-hour 40 --weekly 75   # this team's own lines; either one alone works too
+tigerharness journal usage --five-hour none             # drop this team's 5-hour line: the computer's counts again
 ```
 
-The line is one file, `~/.config/tigerharness/usage-line.json`
-(`{"pause_at_percent": N}`), which `usage N` writes; with no file it is 75.
-A new line takes effect at the next check. At 100, drives pause only when
-the plan is all but used up (Claude Code rounds up). A file that is there but holds anything else is not
-read as 75: the gate exits 255, no drive starts, and the Operator gets a
-`gate:usage` note naming the file.
+Run `journal usage` in the team root (or give `--journal-dir`). Each
+limit's line is, first found:
+
+1. **the team's own**, in `journal/usage-lines.json` (`{"5-hour": 40,
+   "weekly": 75}`, or either key alone), which `journal usage` writes, and
+   takes away once no line of the team's is left;
+2. **the computer's**, one line for both limits of every team that sets
+   none of its own: `~/.config/tigerharness/usage-line.json`
+   (`{"pause_at_percent": N}`), which `drive-timer usage N` writes;
+3. 75.
+
+`journal usage` and `drive-timer status` show each line and where it comes
+from. A new line takes effect at the next check. At 100, drives pause only
+when the plan is all but used up (Claude Code rounds up). A file that is
+there but holds anything else is not read as 75: the gate exits 255, no
+drive starts, and the Operator gets a `gate:usage` note naming the file. A
+team with both lines of its own does not read the computer's file, so a
+typo there stops only the teams that use it.
+
+A drive does not set a line, its team's or the computer's: both commands
+refuse inside a drive unit, since how much of the plan drives spend is the
+Operator's call ([Who may change a line](#who-may-change-a-line)).
+
+**Older tigerharness.** 0.7.0, and any version before this one that an
+undo puts back, never reads `journal/usage-lines.json`: its drives pause at
+the computer's line, or 75, for both limits. The computer's file keeps the
+shape 0.7.0 reads, so the two files side by side break nothing; the team's
+own lines just do not count while older code runs.
 
 **At the line:**
 
 - *No new drive starts.* The gate exits 10, a quiet skip, and `journal due`
-  prints why: `due: <task>, but the Claude plan is at 91% of its 5-hour
-  limit (resets Thu 00:30 PST); drives pause at 75%`.
+  prints why, naming each limit and its line: `due: <task>, but the Claude
+  plan is at 45% of its 5-hour limit (resets Thu 00:30 PST); drives pause
+  at 40% of the 5-hour limit`.
 - *Running drives stop* at their next safe point. After each check (every
   ten minutes) the report writes `journal/.usage-pause.json`; the team's
   stop check (the hook that [`journal stop`](journal.md#stopping-a-task)
@@ -570,6 +601,22 @@ timer is stopped meanwhile, it lapses by itself. A team without the stop
 check (no `init --refresh` since it came) still starts no drive at the
 line, but its running drives go on until they claim a task or record a
 step, which says the same.
+
+### Who may change a line
+
+The Operator, from a session they opened. Both files are within a drive's
+reach today: the team's sits in the journal, which a drive writes with its
+file tools, and a drive's shell commands can write `~/.config`. A drive set
+on spending the plan could write 100 in either, and its drives would never
+pause. What stands in the way now:
+
+- `journal usage` and `drive-timer usage` refuse to set a line inside a
+  drive unit, so a drive misled by something it read cannot run them;
+- `journal usage` and `drive-timer status` say where each line comes from,
+  so a team's own line that nobody set stands out.
+
+Neither stops a drive that writes the file by hand, and no check tells you
+when a line changes.
 
 ## The watcher
 
@@ -1067,7 +1114,7 @@ To go back to tigerharness 0.6.2 and its autodrive:
    `tigerharness autodrive start` with 0.6.2.
 
 The `journal/.locks/`, `journal/.new/` and `journal/.drive-feed/` folders,
-`journal/board.json` and `journal/.usage-pause.json` this version leaves behind are harmless to 0.6.2, which never reads them.
+`journal/board.json`, `journal/usage-lines.json` and `journal/.usage-pause.json` this version leaves behind are harmless to 0.6.2, which never reads them.
 
 To go back to a 0.7 checkout from before the drive limit and parallel
 drives, run `drive-timer remove` with this version first: it stops every
@@ -1080,4 +1127,7 @@ with the older one. Its units run `claude` directly.
 An older `install` over these units refuses them as edited by hand, and
 with `--force` takes `/bin/sh`, the first word of their `ExecStart`, for
 `claude`. The limit file, the usage line and reading, the slot folder,
-`journal/board.json` and `journal/.usage-pause.json` are harmless to it, which never reads them.
+`journal/board.json`, `journal/usage-lines.json` and `journal/.usage-pause.json` are harmless to it, which never reads them
+(a 0.7 that has the usage line reads the usage line and the pause file,
+whose shapes are the same, and not `journal/usage-lines.json`: its drives
+pause at the computer's line).

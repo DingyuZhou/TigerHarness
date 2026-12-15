@@ -221,11 +221,11 @@ def _rate(**limits) -> str:
     ('{"type": "control_response"}', "not understood"),
     ('{"type": "control_response", "response": 5}', "not understood"),
 ])
-def test_no_reading(sandbox_usage, out: str, why: str) -> None:
+def test_no_reading(sandbox_usage, paths, out: str, why: str) -> None:
     sandbox_usage.out = out
     reading = ug.read(NOW)
     assert why in reading.error and reading.limits == ()
-    assert ug.why_paused(NOW) == ""
+    assert ug.why_paused(paths, NOW) == ""
     assert why in ug.status_lines(ug.last(), NOW)[0]
 
 
@@ -293,13 +293,13 @@ def test_a_record_an_earlier_version_left(sandbox_usage) -> None:
     assert sandbox_usage.calls == []
 
 
-def test_a_record_that_cannot_be_saved(monkeypatch, plan) -> None:
+def test_a_record_that_cannot_be_saved(monkeypatch, plan, paths) -> None:
     def refuse(*a):
         raise OSError("full")
 
     monkeypatch.setattr(ug.os, "replace", refuse)
     plan(91)
-    assert "91%" in ug.why_paused(NOW)
+    assert "91%" in ug.why_paused(paths, NOW)
 
 
 # ---------------------------------------------------------------- pausing
@@ -310,49 +310,51 @@ def test_a_record_that_cannot_be_saved(monkeypatch, plan) -> None:
     (0, LINE, ["weekly"]),
     (100, 100, ["5-hour", "weekly"]),
 ])
-def test_either_limit_at_the_line_pauses(plan, five_hour, weekly, names) -> None:
+def test_either_limit_at_the_line_pauses(plan, paths, five_hour, weekly,
+                                         names) -> None:
     plan(five_hour, weekly)
-    assert [w.name for w in ug.read(NOW).over(LINE, NOW)] == names
-    assert bool(ug.why_paused(NOW)) is bool(names)
+    lines = {name: ug.Line(name, LINE, ug.DEFAULT) for name in ug.NAMES}
+    assert [w.name for w in ug.read(NOW).over(lines, NOW)] == names
+    assert bool(ug.why_paused(paths, NOW)) is bool(names)
 
 
-def test_why(plan) -> None:
+def test_why(plan, paths) -> None:
     plan(91, LINE + 0.5)
     when = _when(NOW + 7200)
-    assert ug.why_paused(NOW) == (
+    assert ug.why_paused(paths, NOW) == (
         f"the Claude plan is at 91% of its 5-hour limit (resets {when}) and "
         f"{LINE + 0.5}% of its weekly limit (resets {when}); drives pause at "
-        f"{LINE}%")
+        f"{LINE}% of the 5-hour limit and {LINE}% of the weekly limit")
     ug.write_line(95)
-    assert ug.why_paused(NOW) == ""
+    assert ug.why_paused(paths, NOW) == ""
 
 
-def test_a_reset_ends_it_even_before_the_next_reading(plan) -> None:
+def test_a_reset_ends_it_even_before_the_next_reading(plan, paths) -> None:
     plan(91, resets_at=NOW + 60)
-    assert ug.why_paused(NOW)
-    assert ug.why_paused(NOW + 59)
-    assert ug.why_paused(NOW + 60) == ""
+    assert ug.why_paused(paths, NOW)
+    assert ug.why_paused(paths, NOW + 59)
+    assert ug.why_paused(paths, NOW + 60) == ""
     assert len(plan.fake.calls) == 1
 
 
-def test_a_failed_reading_does_not_start_drives_at_once(plan) -> None:
+def test_a_failed_reading_does_not_start_drives_at_once(plan, paths) -> None:
     """The network drops for a minute: the plan is no less used up."""
     plan(91)
-    assert ug.why_paused(NOW)
+    assert ug.why_paused(paths, NOW)
     plan.fail()
-    assert ug.why_paused(NOW + 3599)
+    assert ug.why_paused(paths, NOW + 3599)
     assert ug.last().error
 
 
-def test_failed_readings_do_not_stop_work(plan) -> None:
+def test_failed_readings_do_not_stop_work(plan, paths) -> None:
     plan(91, resets_at=NOW + 99_999)
-    assert ug.why_paused(NOW)
+    assert ug.why_paused(paths, NOW)
     plan.fail()
-    assert ug.why_paused(NOW + 3600) == ""
+    assert ug.why_paused(paths, NOW + 3600) == ""
     plan(91, resets_at=None)  # it answers again
-    assert ug.why_paused(NOW + 3900)
+    assert ug.why_paused(paths, NOW + 3900)
     plan.fail()
-    assert ug.why_paused(NOW + 3899) == ""  # the clock was set back
+    assert ug.why_paused(paths, NOW + 3899) == ""  # the clock was set back
 
 
 # ---------------------------------------------------------------- the gate
@@ -414,7 +416,8 @@ class TestTheGate:
         out = capsys.readouterr().out
         assert out.startswith("due: t1, but the Claude plan is at 91% of its "
                               "5-hour limit (resets ")
-        assert out.endswith(f"at {LINE}%. A later check starts the drive.\n")
+        assert out.endswith(f"at {LINE}% of the 5-hour limit. A later check "
+                            f"starts the drive.\n")
         assert cli.main([*main, "--format", "json"]) == due.DUE_NO
         data = json.loads(capsys.readouterr().out)
         assert "91%" in data["paused"] and data["usage_error"] is None
@@ -434,7 +437,7 @@ class TestTheGate:
         out, err = capsys.readouterr()
         assert "work is waiting, but no drive starts: the drive limit" in err
         assert out.startswith("due: t1, but the Claude plan is at 91%")
-        assert out.endswith(f"at {LINE}%.\n")
+        assert out.endswith(f"at {LINE}% of the 5-hour limit.\n")
 
 
 # ---------------------------------------------------------------- the pause
@@ -462,10 +465,11 @@ class TestThePause:
         assert not (paths.root / ug.PAUSE_FILE).exists()
         plan(91)
         _report(team, NOW + 600)
-        assert ug.asked_to_stop(paths, NOW + 600) == ug.why_paused(NOW + 600)
+        assert ug.asked_to_stop(paths, NOW + 600) == ug.why_paused(paths, NOW + 600)
         assert slack.texts[-1] == (
             f"Shohoku pauses its work: the Claude plan is at 91% of its 5-hour "
-            f"limit (resets {_when(NOW + 7200)}); drives pause at {LINE}%. No "
+            f"limit (resets {_when(NOW + 7200)}); drives pause at {LINE}% of "
+            f"the 5-hour limit. No "
             f"new drive starts, and a running one stops after the step it is on. "
             f"Work goes on by itself once the plan is below that.")
         for minutes in (20, 30, 40):  # a check every ten: renewed, not retold
@@ -497,7 +501,7 @@ class TestThePause:
                 if r.name == ug.log.name and r.levelno >= logging.WARNING] == [
             f"usage guard: Shohoku pauses: the Claude plan is at 91% of its "
             f"5-hour limit (resets {_when(NOW + 7200)}); drives pause at "
-            f"{LINE}%",
+            f"{LINE}% of the 5-hour limit",
             "usage guard: Shohoku's pause is over: the Claude plan is at 20% "
             "of its 5-hour limit and 20% of its weekly limit"]
 
@@ -845,7 +849,7 @@ class TestAPlanThatCannotBeRead:
         assert slack.texts == []
         self._checks(team, 40)
         assert slack.texts == [CANNOT]
-        assert ug.asked_to_stop(paths, NOW + 2400) == ug.why_paused(NOW + 2400) == ""
+        assert ug.asked_to_stop(paths, NOW + 2400) == ug.why_paused(paths, NOW + 2400) == ""
         self._checks(team, *range(50, 48 * 60, 10))
         assert slack.texts == [CANNOT]
         plan()
@@ -1315,7 +1319,8 @@ def test_status_before_any_reading() -> None:
     assert ug.status_lines(ug.last(), NOW) == [
         "plan usage:   not read yet (a check reads it when work is due)",
         f"usage line:   drives pause at {LINE}% (the default; `tigerharness "
-        "drive-timer usage N` sets it)"]
+        "drive-timer usage N` sets it) for each team without its own "
+        "(`tigerharness journal usage`)"]
 
 
 def test_status_after_one(plan) -> None:
@@ -1326,9 +1331,10 @@ def test_status_after_one(plan) -> None:
         f"plan usage:   5-hour 91% (resets {when}), weekly 52% (resets {when}), "
         f"read 2 min ago",
         "usage line:   drives pause at 90% (set; `tigerharness drive-timer "
-        "usage N` sets it)",
+        "usage N` sets it) for each team without its own (`tigerharness "
+        "journal usage`)",
         f"paused:       the Claude plan is at 91% of its 5-hour limit (resets "
-        f"{when}); drives pause at 90%"]
+        f"{when}); drives pause at 90% of the 5-hour limit"]
 
 
 def test_status_after_a_failure(plan) -> None:

@@ -71,6 +71,7 @@ safety and the upgrade are in
 <journal>/
   OPERATING.md                # vendor-neutral protocol (installed by scaffolder)
   board.json                  # the team's setting, {"parallel_tasks": N}; absent means 1
+  usage-lines.json            # the team's own usage lines, {"5-hour": 40, "weekly": 75}, either alone; absent means the computer's line
   active/
     <task-id>/
       task.md                 # the PRD verbatim
@@ -236,6 +237,14 @@ tigerharness journal final-check <task-id> [<task-id> ...]
 tigerharness journal parallel
 tigerharness journal parallel 2
 
+# This team's own usage lines: the percent of the Claude plan's 5-hour and
+# weekly limits at which its drives pause. Show both, and where each comes
+# from; set either or both (1 to 100); `none` drops one, so the computer's
+# line (`drive-timer usage`) counts again. A drive does not set them.
+tigerharness journal usage
+tigerharness journal usage --five-hour 40 --weekly 75
+tigerharness journal usage --five-hour none
+
 # Quick read-only inspect (no archives, no flags). `list` shows the tasks
 # in active/ and needs_input/; a pending one as `waiting` while a task it
 # waits for is not done, and one with no claims left as `out of tries`.
@@ -258,9 +267,9 @@ tigerharness journal sweep --format json
 
 # Read-only "would a drive claim a task now?" check, the drive timer's
 # gate: exit 0 work is due, 10 nothing is (or every drive slot on the
-# computer is in use, or the Claude plan is nearly used up), 255 something needs a person: the journal or a
+# computer is in use, or the Claude plan is used to the team's usage line), 255 something needs a person: the journal or a
 # task entry is unreadable or invalid, a session here would bill the API,
-# the drive limit file, the usage line or the team's setting is broken,
+# the drive limit file, a usage line or the team's setting is broken,
 # pending work is held back by a busy task unwritten for six hours, or
 # nothing is due or pending and a task waits for one that will never be
 # done (docs/drive-timer.md).
@@ -368,8 +377,9 @@ second session would start beside it. `tigerharness journal release <id>
 --force` is for a person who has checked that the session has moved on to
 something else. With a stop asked for, that too leaves the task paused.
 
-**Drives also stop by themselves** when the Claude plan reaches its usage
-line (75% of its 5-hour or weekly limit, unless changed): the same stop check
+**Drives also stop by themselves** when the Claude plan reaches the team's
+usage line (75% of its 5-hour or weekly limit, unless changed: `journal
+usage --five-hour N --weekly N` sets the team's own): the same stop check
 tells each drive, which finishes its step and releases its task. That task
 is not `paused` and needs no `resume`: it goes on by itself once the plan
 has room again ([drive-timer.md](drive-timer.md#the-usage-line)).

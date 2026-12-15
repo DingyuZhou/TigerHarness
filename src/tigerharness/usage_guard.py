@@ -1,10 +1,24 @@
 """Usage guard: pause the drives when the Claude plan is nearly used up.
 
 Every team's drives, and the Operator's own sessions, draw on one Claude
-plan with a 5-hour and a weekly limit. When either is used to **the line**
-or past it (:data:`DEFAULT_LINE` percent; ``tigerharness drive-timer usage
-N`` sets it), drives pause, and go on by themselves once it is below the
-line again:
+plan with a 5-hour and a weekly limit. When either is used to **its line**
+or past it, the team's drives pause, and go on by themselves once it is
+below the line again. Each limit's line (:func:`read_lines`) is, first
+found:
+
+1. **the team's own**, in its journal (:func:`team_file`,
+   ``journal/usage-lines.json``: ``{"5-hour": 40, "weekly": 75}``, either
+   alone), written by ``tigerharness journal usage --five-hour N --weekly
+   N``. Only this version reads it: an older one (0.7.0, or an undo) uses
+   the next two, so the file never breaks it;
+2. **the computer's**, one line for both limits of every team that sets
+   none (:func:`line_file`, ``{"pause_at_percent": N}``), written by
+   ``tigerharness drive-timer usage N``; its shape is the one 0.7.0 reads;
+3. :data:`DEFAULT_LINE` percent.
+
+The usage reading stays one for the computer: every team draws on the same
+plan. Inside a drive, neither command sets a line (:func:`refuse_in_drive`).
+At or past a line:
 
 - **No new drive:** the gate, ``journal due``, skips quietly
   (:func:`why_paused`).
@@ -36,16 +50,19 @@ unseen.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import math
 import os
+import secrets
+import stat
 import subprocess
 import time
 from dataclasses import asdict, astuple, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, Mapping
 
 from . import billing, drive_slots
 from ._logging import ALSO_PRINTED
@@ -79,6 +96,19 @@ ASK_REQUEST = {"type": "control_request", "request_id": "usage", "request": {
     "subtype": "get_usage", "skip_behaviors": True}}
 #: The limits that count, as Claude Code names them and as people do.
 LIMITS = (("five_hour", "5-hour"), ("seven_day", "weekly"))
+#: The limits as people name them, in :data:`LIMITS`' order: the keys of a
+#: team's file.
+NAMES = tuple(name for _, name in LIMITS)
+#: The ``journal usage`` flag that sets each limit's line, by its name.
+FLAGS = {"5-hour": "--five-hour", "weekly": "--weekly"}
+
+#: A team's own lines, in its journal (:func:`team_file`).
+TEAM_FILE = "usage-lines.json"
+#: The most a team's file is read of. A drive can write the journal, so the
+#: file may be anything: 4 KiB is ten times what it needs.
+TEAM_FILE_MAX = 4096
+#: Where a line comes from (:class:`Line`).
+TEAM, COMPUTER, DEFAULT = "team", "computer", "default"
 
 #: Under the journal root while the team's drives are paused. The stop
 #: check reads ``until`` and ``why``.
@@ -165,6 +195,181 @@ def _write(path: Path, data: dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
+def refuse_in_drive() -> str:
+    """Why this process may not set a usage line, or "" when it may. A
+    drive may not: how much of the plan drives spend is the Operator's
+    call, and a drive misled by what it read must not raise its own line.
+    A seat belt, not a wall: a drive can still write a file by hand."""
+    from .drive_timer import INSIDE_ENV
+
+    if os.environ.get(INSIDE_ENV):
+        return ("a drive does not set a usage line: how much of the Claude "
+                "plan drives spend is for the Operator to decide, in a "
+                "session they opened. Nothing was changed.")
+    return ""
+
+
+# ------------------------------------------------------- a team's own lines
+
+
+@dataclass(frozen=True)
+class Line:
+    """One limit's line: *percent*, and where it comes from (*source*:
+    :data:`TEAM`, :data:`COMPUTER` or :data:`DEFAULT`)."""
+
+    limit: str
+    percent: int
+    source: str
+
+
+def team_file(paths: "JournalPaths") -> Path:
+    """The team's own lines, in its journal."""
+    return paths.root / TEAM_FILE
+
+
+def _team_fix(paths: "JournalPaths") -> str:
+    return (f"Fix it, or run `tigerharness journal --journal-dir {paths.root} "
+            f"usage --five-hour N --weekly N` to write it again.")
+
+
+def _read_small(path: Path) -> bytes:
+    """The bytes of *path*, a regular file of at most :data:`TEAM_FILE_MAX`
+    bytes. Never waits and never follows a link: a FIFO or a device is
+    refused once open (``O_NONBLOCK``), a link at once (``O_NOFOLLOW``).
+    Raises FileNotFoundError when there is none, :class:`LineError` with
+    fixed words for anything else."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        raise
+    except OSError as exc:
+        raise LineError(f"cannot be opened ({exc.strerror})") from None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise LineError("is not a regular file")
+        raw = b""
+        while chunk := os.read(fd, TEAM_FILE_MAX + 1 - len(raw)):
+            raw += chunk
+            if len(raw) > TEAM_FILE_MAX:
+                raise LineError(f"is larger than {TEAM_FILE_MAX} bytes")
+        return raw
+    except OSError as exc:
+        raise LineError(f"cannot be read ({exc.strerror})") from None
+    finally:
+        os.close(fd)
+
+
+def _parse_team(raw: bytes) -> dict[str, int]:
+    """A team's lines from its file's bytes, or ValueError. No regex reads
+    the text: :meth:`json.JSONDecoder.raw_decode` scans it in C, after a
+    plain ``strip``."""
+    text = raw.decode("utf-8").strip(" \t\r\n")
+    try:
+        data, end = json.JSONDecoder().raw_decode(text)
+    except RecursionError:
+        raise ValueError("nested too deep") from None
+    if end != len(text) or not isinstance(data, dict):
+        raise ValueError("not one JSON object")
+    if not set(data) <= set(NAMES):
+        raise ValueError("an unknown key")
+    return {name: check_line(data[name]) for name in NAMES if name in data}
+
+
+def read_team_lines(paths: "JournalPaths") -> dict[str, int]:
+    """The team's own lines, by limit name (see :data:`NAMES`); none when
+    it has no file. Raises :class:`LineError` for a file that cannot be
+    read or holds anything else. The message has fixed words only, never
+    what the file holds: a drive can write it, and the message reaches the
+    Operator's DM and the output an agent reads."""
+    path = team_file(paths)
+    try:
+        lines = _parse_team(_read_small(path))
+    except FileNotFoundError:
+        return {}
+    except LineError as exc:
+        raise LineError(f"this team's usage lines file {path} {exc}. "
+                        f"{_team_fix(paths)}") from None
+    except ValueError:
+        raise LineError(
+            f'this team\'s usage lines file {path} must hold one JSON object '
+            f'with "5-hour", "weekly" or both, each a whole number from 1 to '
+            f'100 (say {{"5-hour": 40, "weekly": 75}}). {_team_fix(paths)}'
+        ) from None
+    return lines
+
+
+def read_lines(paths: "JournalPaths") -> dict[str, Line]:
+    """The line of each limit for the team of *paths*, by limit name in
+    :data:`NAMES`' order: its own, else the computer's, else the default.
+    The computer's file is read only for a limit the team sets no line for.
+    Raises :class:`LineError` as :func:`read_team_lines` and
+    :func:`read_line` do."""
+    own = read_team_lines(paths)
+    lines = {name: Line(name, own[name], TEAM) for name in NAMES if name in own}
+    if len(lines) < len(NAMES):
+        line, from_file = read_line()
+        for name in NAMES:
+            lines.setdefault(name, Line(name, line,
+                                        COMPUTER if from_file else DEFAULT))
+    return {name: lines[name] for name in NAMES}
+
+
+def write_team_lines(paths: "JournalPaths", lines: Mapping[str, int]) -> Path:
+    """Make *lines* the team's own lines and return the file; with none
+    left, delete it, so that the computer's line counts again. Raises
+    ValueError for a name or value it does not take, OSError when there is
+    no journal (none is made) or the file cannot be written.
+
+    A drive can write the journal, so a link it swapped in must move
+    nothing: the journal folder is opened once, without following a link,
+    and the temporary file is made (``O_EXCL``, never ``O_TRUNC``), renamed
+    over the file and deleted through that descriptor."""
+    if not set(lines) <= set(NAMES):
+        raise ValueError(f"a team's usage lines are named {' and '.join(NAMES)}")
+    body = {name: check_line(lines[name]) for name in NAMES if name in lines}
+    path = team_file(paths)
+    try:
+        folder = os.open(paths.root, os.O_RDONLY | os.O_DIRECTORY
+                         | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except FileNotFoundError:
+        raise FileNotFoundError(f"there is no journal at {paths.root}") from None
+    try:
+        if not body:
+            try:
+                os.unlink(TEAM_FILE, dir_fd=folder)
+            except FileNotFoundError:
+                pass
+        else:
+            _replace_in(folder, json.dumps(body) + "\n")
+    finally:
+        os.close(folder)
+    log.warning("usage guard: this team's own usage lines are now %s, in %s",
+                ", ".join(f"{name} {body[name]}%" for name in body) or "none",
+                path, extra=ALSO_PRINTED)
+    return path
+
+
+def _replace_in(folder: int, text: str) -> None:
+    """Write *text* as :data:`TEAM_FILE` in the folder open as *folder*:
+    a new temporary file, then a rename over the old one."""
+    tmp = f".{TEAM_FILE}.{secrets.token_hex(8)}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+                 | os.O_CLOEXEC, 0o644, dir_fd=folder)
+    try:
+        try:
+            data = text.encode("utf-8")
+            while data:
+                data = data[os.write(fd, data):]
+        finally:
+            os.close(fd)
+        os.replace(tmp, TEAM_FILE, src_dir_fd=folder, dst_dir_fd=folder)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp, dir_fd=folder)
+        raise
+
+
 # ---------------------------------------------------------------- the reading
 
 
@@ -220,9 +425,11 @@ class Reading:
             return []
         return [w for w in self.limits if w.resets_at is None or w.resets_at > now]
 
-    def over(self, line: int, now: float) -> list[Limit]:
-        """The limits used to *line* percent or past it."""
-        return [w for w in self.current(now) if w.percent >= line]
+    def over(self, lines: Mapping[str, Line], now: float) -> list[Limit]:
+        """The limits used to their line (*lines*, by limit name) or past
+        it. A limit with no line is never over."""
+        return [w for w in self.current(now)
+                if w.name in lines and w.percent >= lines[w.name].percent]
 
     def unreadable(self) -> bool:
         """Whether the plan has been unreadable long enough to say so."""
@@ -346,19 +553,23 @@ def _epoch(value: object) -> float | None:
 # ---------------------------------------------------------------- pausing
 
 
-def _why(over: list[Limit], line: int) -> str:
+def _why(over: list[Limit], lines: Mapping[str, Line]) -> str:
+    """Each limit *over* its line, and that line: fixed words and numbers
+    only, since the sentence reaches a drive's hook message."""
     return ("the Claude plan is at "
             + " and ".join(w.used() + w.resets() for w in over)
-            + f"; drives pause at {line}%")
+            + "; drives pause at "
+            + " and ".join(f"{lines[w.name].percent}% of the {w.name} limit"
+                           for w in over))
 
 
-def why_paused(now: float | None = None) -> str:
-    """Why no drive may start now, or "" when one may. Raises
-    :class:`LineError` as :func:`read_line` does."""
+def why_paused(paths: "JournalPaths", now: float | None = None) -> str:
+    """Why no drive of the team of *paths* may start now, or "" when one
+    may. Raises :class:`LineError` as :func:`read_lines` does."""
     now = time.time() if now is None else now
-    line = read_line()[0]
-    over = read(now).over(line, now)
-    return _why(over, line) if over else ""
+    lines = read_lines(paths)
+    over = read(now).over(lines, now)
+    return _why(over, lines) if over else ""
 
 
 @dataclass(frozen=True)
@@ -435,23 +646,24 @@ def _has_work(team_dir: Path, paths: "JournalPaths") -> bool:
 
 def after_check(team_dir: Path, now: float) -> None:
     """After each check of *team_dir*'s drive timer: pause its running
-    drives, or let them be, by what the plan usage is now, and note a plan
-    that cannot be read."""
+    drives, or let them be, by how far the plan is used now against the
+    team's lines (:func:`read_lines`), and note a plan that cannot be
+    read."""
     from .journal.paths import JournalPaths
 
     paths = JournalPaths(root=team_dir / "journal")
     before = _load_pause(paths)
     if before.idle() and not _has_work(team_dir, paths):
         return
-    line = read_line()[0]
+    lines = read_lines(paths)
     reading = read(now)
-    over = reading.over(line, now)
+    over = reading.over(lines, now)
     pause = before
     if over:
         resets = [w.resets_at for w in over]
         ends = 0.0 if None in resets else max(resets)  # type: ignore[type-var]
         # Drives may go on when the limit resets, before any check.
-        pause = replace(before, paused=True, why=_why(over, line), ends=ends,
+        pause = replace(before, paused=True, why=_why(over, lines), ends=ends,
                         until=min(now + PAUSE_FOR_S, ends or math.inf))
     elif before.paused or before.told is not None:
         pause = replace(before, paused=False, why=_standing(reading, now),
@@ -529,10 +741,49 @@ def _ago(seconds: float) -> str:
     return f"{minutes // (24 * 60)} days ago"
 
 
-def status_lines(reading: Reading, now: float | None = None) -> list[str]:
-    """For ``drive-timer status`` and ``drive-timer usage``: the last
-    reading, or why there is none, and the line."""
+def status_lines(reading: Reading, now: float | None = None,
+                 paths: "JournalPaths | None" = None) -> list[str]:
+    """The last reading, or why there is none, then the lines: with the
+    team's *paths* (``drive-timer status``, ``journal usage``), each
+    limit's line and where it comes from; without (``drive-timer
+    usage``), the computer's line."""
     now = time.time() if now is None else now
+    lines = _reading_lines(reading, now)
+    try:
+        if paths is None:
+            line, from_file = read_line()
+            limits = {name: Line(name, line, COMPUTER if from_file else DEFAULT)
+                      for name in NAMES}
+            source = "set" if from_file else "the default"
+            lines.append(
+                f"usage line:   drives pause at {line}% ({source}; "
+                f"`tigerharness drive-timer usage N` sets it) for each team "
+                f"without its own (`tigerharness journal usage`)")
+        else:
+            limits = read_lines(paths)
+            lines += [_line_text(w, paths) for w in limits.values()]
+    except LineError as exc:
+        label = "usage line:  " if paths is None else "usage lines: "
+        return lines + [f"{label} cannot be used, so no drive starts: {exc}"]
+    over = reading.over(limits, now)
+    if over:
+        lines.append(f"paused:       {_why(over, limits)}")
+    return lines
+
+
+def _line_text(line: Line, paths: "JournalPaths") -> str:
+    """One limit's line, for a team, and where it comes from."""
+    own = (f"`tigerharness journal usage {FLAGS[line.limit]} N` sets this "
+           f"team's own")
+    source = {TEAM: f"this team's own, in {team_file(paths)}",
+              COMPUTER: f"this computer's, in {line_file()}; {own}",
+              DEFAULT: f"the default; {own}"}[line.source]
+    return (f"{line.limit + ' line:':<14}drives pause at {line.percent}% "
+            f"({source})")
+
+
+def _reading_lines(reading: Reading, now: float) -> list[str]:
+    """The last reading, or why there is none."""
     lines = []
     if reading.error:
         lines.append(f"plan usage:   cannot be read: {reading.error} (tried "
@@ -547,14 +798,4 @@ def status_lines(reading: Reading, now: float | None = None) -> list[str]:
     elif not reading.error:
         lines.append("plan usage:   not read yet (a check reads it when work "
                      "is due)")
-    try:
-        line, from_file = read_line()
-    except LineError as exc:
-        return lines + [f"usage line:   cannot be used, so no drive starts: {exc}"]
-    source = "set" if from_file else "the default"
-    lines.append(f"usage line:   drives pause at {line}% ({source}; "
-                 f"`tigerharness drive-timer usage N` sets it)")
-    over = reading.over(line, now)
-    if over:
-        lines.append(f"paused:       {_why(over, line)}")
     return lines

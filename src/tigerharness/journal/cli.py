@@ -2,7 +2,8 @@
 (``list`` / ``status`` / ``due`` / ``operator-ok``), drive (``sweep`` / ``claim`` /
 ``step-done`` / ``release``), stop and restart (``stop`` / ``resume``),
 close or reopen (``abort`` / ``answer``) journal tasks, and set how many
-run at once (``parallel``).
+run at once (``parallel``) and how much of the Claude plan the team's
+drives may use (``usage``).
 
 Wired into ``tigerharness journal`` (or ``python -m
 tigerharness.journal``). The driver skill calls ``journal sweep`` as
@@ -2587,6 +2588,80 @@ def cmd_parallel(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
+# usage  (the team's own usage lines)
+# ---------------------------------------------------------------------------
+
+def _line_arg(text: str) -> int | None:
+    """A line as typed after ``--five-hour`` or ``--weekly``: ``N``,
+    ``N%``, or ``none`` to drop the team's own."""
+    if text.strip().lower() == "none":
+        return None
+    return usage_guard.parse_line(text)
+
+
+def cmd_usage(args: argparse.Namespace) -> int:
+    """``journal usage [--five-hour N|none] [--weekly N|none]``: show or set
+    the team's own usage lines (:mod:`tigerharness.usage_guard`)."""
+    paths = _paths_from_args(args)
+    given = {name: text for name, text in (("5-hour", args.five_hour),
+                                           ("weekly", args.weekly))
+             if text is not None}
+    if given:
+        code = _set_usage(paths, given)
+        if code:
+            return code
+    try:
+        usage_guard.read_lines(paths)
+    except usage_guard.LineError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    reading = usage_guard.read(caller_says_why=True)  # its error is a line
+    for line in usage_guard.status_lines(reading, paths=paths):
+        print(line)
+    return 0
+
+
+def _set_usage(paths: JournalPaths, given: dict[str, str]) -> int:
+    """Write the lines *given* (by limit name, as typed) over the team's
+    own; 0, or the exit code once the error is printed."""
+    refused = usage_guard.refuse_in_drive()
+    if refused:
+        print(f"error: {refused}", file=sys.stderr)
+        return 1
+    try:
+        new = {name: _line_arg(text) for name, text in given.items()}
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    try:
+        lines = usage_guard.read_team_lines(paths)
+    except usage_guard.LineError as exc:
+        if len(given) < len(usage_guard.NAMES):
+            print(f"error: {exc} Nothing was changed.", file=sys.stderr)
+            return 1
+        lines = {}  # both given: the file is written again whole
+    for name, value in new.items():
+        if value is None:
+            lines.pop(name, None)
+        else:
+            lines[name] = value
+    try:
+        path = usage_guard.write_team_lines(paths, lines)
+    except OSError as exc:
+        print(f"error: cannot write this team's usage lines: {exc}",
+              file=sys.stderr)
+        return 1
+    own = ", ".join(f"{name} {lines[name]}%" for name in usage_guard.NAMES
+                    if name in lines)
+    print(f"usage lines: this team's own are now {own} (written to {path})."
+          if own else
+          f"usage lines: this team sets none of its own now ({path} is "
+          f"gone), so the computer's line counts.")
+    print("They take effect at the next check.")
+    return 0
+
+
+# ---------------------------------------------------------------------------
 # parser
 # ---------------------------------------------------------------------------
 
@@ -2722,13 +2797,13 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Read-only check for the drive timer: would a drive claim a "
             "task now? Exit 0 yes; 10 no, or work is due but every drive "
-            "slot on this computer is in use or the Claude plan is nearly "
-            "used up (the only code the drive unit "
+            "slot on this computer is in use or the Claude plan is used to "
+            "one of the team's usage lines (the only code the drive unit "
             "treats as a quiet skip); 255 something needs a person: the "
             "journal or a task entry cannot be read, work waits but a "
             "session here would bill the API (or that could not be "
-            "checked), the drive limit, usage line or board setting file "
-            "cannot be used, a claim was refused for billing in the last "
+            "checked), the drive limit, a usage line or the board setting "
+            "file cannot be used, a claim was refused for billing in the last "
             "day, pending work waits for a busy task unwritten for 6 "
             "hours, or a task waits for one that will never be done. Any "
             "other code is an error."
@@ -2742,14 +2817,16 @@ def build_parser() -> argparse.ArgumentParser:
             "task at its claim cap never counts. Exit codes: 0 work is due; 10 "
             "nothing is due, or work is due but every drive slot on this "
             "computer is in use (`tigerharness drive-timer limit` shows "
-            "them), or the Claude plan is nearly used up (`tigerharness "
-            "drive-timer usage` shows how far); 255 the journal cannot be read; a task entry "
+            "them), or the Claude plan's 5-hour or weekly limit is used to "
+            "the team's line for it (`tigerharness journal usage` shows how "
+            "far, and the lines); 255 the journal cannot be read; a task entry "
             "cannot be read or is invalid (bad JSON, or an id that is not "
             "its folder's name); there is work but a session here would "
             "bill the API (an API key, apiKeyHelper, a cloud-provider "
             "switch, or a Console key in .claude.json) or a settings file "
             "could not be checked; the drive limit file, the drive slots, "
-            "the usage line or journal/board.json cannot be used; a drive's "
+            "a usage line (journal/usage-lines.json or the computer's) or "
+            "journal/board.json cannot be used; a drive's "
             "claim was refused for billing in the last day; pending work "
             "waits for a busy task that has not been written for 6 hours "
             "(release it if its session is gone); or nothing else is left "
@@ -3049,6 +3126,32 @@ def build_parser() -> argparse.ArgumentParser:
     pa.add_argument("value", nargs="?", type=int, default=None,
                     metavar="N", help="the new setting")
     pa.set_defaults(func=cmd_parallel)
+
+    us = sub.add_parser(
+        "usage",
+        help=("show or set this team's own usage lines: how much of the "
+              "Claude plan's 5-hour and weekly limits its drives may use"),
+        description=(
+            "This team's usage lines. When the Claude plan's 5-hour limit "
+            "is used to the 5-hour line or past it, or its weekly limit to "
+            "the weekly line, no new drive of this team starts, its running "
+            "drives stop at their next safe point, and work goes on by "
+            "itself once the plan is below the line again. A line this team "
+            "does not set is the computer's (`tigerharness drive-timer "
+            "usage N`), else 75. With no option, show the plan's usage and "
+            "both lines, and where each comes from. --five-hour and "
+            "--weekly set either line or both (1 to 100, in percent); "
+            "`none` drops that line of this team's. They are kept in "
+            "journal/usage-lines.json, which tigerharness 0.7.0 does not "
+            "read: it uses the computer's line. A drive does not set them."
+        ),
+    )
+    us.add_argument("--five-hour", "--5-hour", dest="five_hour", metavar="N",
+                    default=None,
+                    help="the line for the 5-hour limit, in percent, or none")
+    us.add_argument("--weekly", metavar="N", default=None,
+                    help="the line for the weekly limit, in percent, or none")
+    us.set_defaults(func=cmd_usage)
 
     for verb in sub.choices.values():
         # SUPPRESS: a verb's own default would overwrite the value given

@@ -50,7 +50,7 @@ task that has run out of tries, which no check starts a drive for.
 For a team with a Slack log channel, ``run`` and ``report`` also post
 the status feed (:mod:`tigerharness.drive_feed`) there. After each check
 ``report`` also pauses the team's running drives when the Claude plan is
-nearly used up (:mod:`tigerharness.usage_guard`).
+used to one of the team's usage lines (:mod:`tigerharness.usage_guard`).
 
 A machine-wide limit caps how many drives run at once across every team
 of this user (:mod:`tigerharness.drive_slots`). ``journal due`` also skips
@@ -1292,6 +1292,7 @@ def status(
     Slack notifier's health.
     Warns when the team folder the units run in is gone."""
     from . import drive_feed, usage_guard
+    from .journal.paths import JournalPaths
     from .slack_bridge.notify_health import status_lines
 
     team_dir = team_dir.resolve()
@@ -1354,7 +1355,8 @@ def status(
         lines += _drive_lines(team_dir, runner)
     lines += _parallel_lines(team_dir)
     lines += _slot_lines(team_dir, service)
-    lines += usage_guard.status_lines(usage_guard.last())
+    lines += usage_guard.status_lines(
+        usage_guard.last(), paths=JournalPaths(root=team_dir / "journal"))
     if not legacy:  # an old unit's drive names no task to post about
         lines.append(f"status feed:  {drive_feed.status_text(team_dir)}")
     sent = _read_state(team_dir)
@@ -1510,7 +1512,8 @@ def _gate_failure(team_dir: Path, unit: str,
     within the day (``gate:billing``), pending work
     stalled behind a busy task unwritten for six hours (``gate:stale``), a
     wait that never ends (``gate:stuck``), a drive limit file or drive slots
-    that cannot be used (``gate:slots``), a usage line that cannot be used
+    that cannot be used (``gate:slots``), a usage line that cannot be used,
+    the team's own (``journal/usage-lines.json``) or the computer's
     (``gate:usage``), a board setting (``journal/board.json``) that cannot
     be used (``gate:board``).
     With none of these, :func:`_unexplained_gate` looks at the gate's own
@@ -2224,6 +2227,10 @@ def _usage_cmd(value: str | None) -> int:
     from . import usage_guard
 
     if value is not None:
+        refused = usage_guard.refuse_in_drive()
+        if refused:
+            print(f"error: {refused}", file=sys.stderr)
+            return 1
         try:
             path = usage_guard.write_line(usage_guard.parse_line(value))
         except ValueError as exc:
@@ -2233,7 +2240,8 @@ def _usage_cmd(value: str | None) -> int:
             print(f"error: cannot write the usage line: {exc}", file=sys.stderr)
             return 1
         print(f"usage line written to {path}, for every team on this "
-              f"computer. It takes effect at the next check.")
+              f"computer that sets no line of its own. It takes effect at "
+              f"the next check.")
     try:
         usage_guard.read_line()
     except usage_guard.LineError as exc:
@@ -2316,14 +2324,17 @@ def main(argv: list[str] | None = None) -> int:
     use = sub.add_parser(
         "usage",
         help="show how much of the Claude plan is used, or set the line at "
-             "which drives pause",
+             "which drives pause on this computer",
         description=(
-            "The usage line: when the Claude plan's 5-hour or weekly limit "
-            "is used to this percentage or past it, no new drive of any "
-            "team on this computer starts, running drives stop at their "
-            "next safe point, and work goes on by itself once the plan is "
-            "below it. With no N, show the usage and the line; with N, set "
-            "the line (1 to 100)."))
+            "The computer's usage line: when the Claude plan's 5-hour or "
+            "weekly limit is used to this percentage or past it, no new "
+            "drive starts, running drives stop at their next safe point, "
+            "and work goes on by itself once the plan is below it. It "
+            "counts for every team on this computer that sets no line of "
+            "its own: `tigerharness journal usage --five-hour N --weekly N` "
+            "sets a team's, and wins. With no N, show the usage and the "
+            "line; with N, set the line (1 to 100; default 75). A drive "
+            "does not set it."))
     use.add_argument("value", nargs="?", default=None, metavar="N",
                      help="the new line, in percent")
     args = parser.parse_args(argv)
