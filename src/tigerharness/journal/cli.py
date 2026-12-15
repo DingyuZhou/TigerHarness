@@ -102,6 +102,19 @@ def _note_per_user(args: argparse.Namespace, paths: JournalPaths) -> None:
               f"run this from the team's folder.", file=sys.stderr)
 
 
+def _refuse_per_user_setting(args: argparse.Namespace, what: str) -> int:
+    """0, or 2 once it said why: a team setting is not written into the
+    per-user journal only because the command ran in the wrong folder
+    (:func:`_per_user_fallback`). It would succeed, and set nobody's."""
+    if not _per_user_fallback(args):
+        return 0
+    print(f"error: refusing to set {what} in the per-user journal at "
+          f"{default_journal_root()}: {Path.cwd()} is not a team folder (no "
+          f"configs/personas.yaml). Run it in the team's folder, or pass "
+          f"--journal-dir. Nothing was changed.", file=sys.stderr)
+    return 2
+
+
 def _retired_refusal(status: Status, verb: str) -> str:
     """The message ``claim``, ``step-done``, ``release`` and ``answer``
     give for a task of a kind this version no longer runs
@@ -2553,6 +2566,9 @@ def cmd_parallel(args: argparse.Namespace) -> int:
     (:mod:`tigerharness.journal.board`)."""
     paths = _paths_from_args(args)
     if args.value is not None:
+        refused = _refuse_per_user_setting(args, "the parallel setting")
+        if refused:
+            return refused
         try:
             path = board.write_parallel(paths, args.value)
         except ValueError as exc:
@@ -2571,6 +2587,7 @@ def cmd_parallel(args: argparse.Namespace) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     if args.value is None:
+        _note_per_user(args, paths)
         source = (f"set in {board.board_file(paths)}" if from_file else
                   "the default; `tigerharness journal parallel N` sets it")
         print(f"parallel tasks: {parallel} at once for this team ({source})")
@@ -2607,12 +2624,20 @@ def cmd_usage(args: argparse.Namespace) -> int:
                                            ("weekly", args.weekly))
              if text is not None}
     if given:
-        code = _set_usage(paths, given)
+        code = _set_usage(args, paths, given)
         if code:
             return code
+    else:
+        _note_per_user(args, paths)
     try:
         usage_guard.read_lines(paths)
     except usage_guard.LineError as exc:
+        if given:
+            # The lines are written; what is wrong is elsewhere (the
+            # computer's line), and the gate says so too.
+            print(f"warning: the lines cannot be used yet, so no drive "
+                  f"starts: {exc}", file=sys.stderr)
+            return 0
         print(f"error: {exc}", file=sys.stderr)
         return 1
     reading = usage_guard.read(caller_says_why=True)  # its error is a line
@@ -2621,13 +2646,17 @@ def cmd_usage(args: argparse.Namespace) -> int:
     return 0
 
 
-def _set_usage(paths: JournalPaths, given: dict[str, str]) -> int:
+def _set_usage(args: argparse.Namespace, paths: JournalPaths,
+               given: dict[str, str]) -> int:
     """Write the lines *given* (by limit name, as typed) over the team's
     own; 0, or the exit code once the error is printed."""
     refused = usage_guard.refuse_in_drive()
     if refused:
         print(f"error: {refused}", file=sys.stderr)
         return 1
+    code = _refuse_per_user_setting(args, "this team's usage lines")
+    if code:
+        return code
     try:
         new = {name: _line_arg(text) for name, text in given.items()}
     except ValueError as exc:
@@ -3120,7 +3149,7 @@ def build_parser() -> argparse.ArgumentParser:
             "on its own task, inside the computer's drive limit "
             "(`tigerharness drive-timer limit`); a pending task waits while "
             "this many tasks are busy. With no N, show it; with N, set it "
-            "(1 to 64; default 1)."
+            "(1 to 64; default 1), in the team root or with --journal-dir."
         ),
     )
     pa.add_argument("value", nargs="?", type=int, default=None,
@@ -3143,7 +3172,8 @@ def build_parser() -> argparse.ArgumentParser:
             "--weekly set either line or both (1 to 100, in percent); "
             "`none` drops that line of this team's. They are kept in "
             "journal/usage-lines.json, which tigerharness 0.7.0 does not "
-            "read: it uses the computer's line. A drive does not set them."
+            "read: it uses the computer's line. Set them in the team root "
+            "or with --journal-dir. A drive does not set them."
         ),
     )
     us.add_argument("--five-hour", "--5-hour", dest="five_hour", metavar="N",

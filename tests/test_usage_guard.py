@@ -126,7 +126,7 @@ def test_a_line_that_cannot_be_used_is_never_the_default(body: str) -> None:
 
 def test_a_line_that_cannot_be_read() -> None:
     ug.line_file().mkdir(parents=True)
-    with pytest.raises(ug.LineError, match="cannot read"):
+    with pytest.raises(ug.LineError, match="usage-line.json is not a regular"):
         ug.read_line()
 
 
@@ -270,7 +270,7 @@ def test_reset_times(text: object, at: float | None) -> None:
 @pytest.mark.parametrize("body", [
     "", "{", "[]", "{}", '{"tried_at": "x"}',
     '{"tried_at": 1, "error": "", "read_at": 1, "limits": [1]}',
-    '{"tried_at": 1, "error": "", "read_at": 1, "limits": [["a", "b", 1]]}',
+    '{"tried_at": 1, "error": "", "read_at": 1, "limits": [["weekly", "b", 1]]}',
     '{"tried_at": null, "error": "", "read_at": 1, "limits": []}',
     '{"tried_at": 1, "error": "", "read_at": 1, "limits": [], "failures": null}',
     '{"tried_at": 1, "error": "", "read_at": 1, "limits": [], "failures": Infinity}',
@@ -294,7 +294,7 @@ def test_a_record_an_earlier_version_left(sandbox_usage) -> None:
 
 
 def test_a_record_that_cannot_be_saved(monkeypatch, plan, paths) -> None:
-    def refuse(*a):
+    def refuse(*a, **k):
         raise OSError("full")
 
     monkeypatch.setattr(ug.os, "replace", refuse)
@@ -1320,7 +1320,8 @@ def test_status_before_any_reading() -> None:
         "plan usage:   not read yet (a check reads it when work is due)",
         f"usage line:   drives pause at {LINE}% (the default; `tigerharness "
         "drive-timer usage N` sets it) for each team without its own "
-        "(`tigerharness journal usage`)"]
+        "(`tigerharness journal usage`, in a team's folder, shows that team's "
+        "lines and whether it pauses)"]
 
 
 def test_status_after_one(plan) -> None:
@@ -1332,9 +1333,8 @@ def test_status_after_one(plan) -> None:
         f"read 2 min ago",
         "usage line:   drives pause at 90% (set; `tigerharness drive-timer "
         "usage N` sets it) for each team without its own (`tigerharness "
-        "journal usage`)",
-        f"paused:       the Claude plan is at 91% of its 5-hour limit (resets "
-        f"{when}); drives pause at 90% of the 5-hour limit"]
+        "journal usage`, in a team's folder, shows that team's lines and "
+        "whether it pauses)"]  # no team is named: none is called paused
 
 
 def test_status_after_a_failure(plan) -> None:

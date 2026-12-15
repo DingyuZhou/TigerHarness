@@ -233,14 +233,17 @@ tigerharness journal after <task-id> --clear
 tigerharness journal final-check <task-id> [<task-id> ...]
 
 # How many of this team's tasks are worked on at once: show, or set
-# (1 to 64; default 1). It takes effect at the next check.
+# (1 to 64; default 1). It takes effect at the next check. Set it in the
+# team root or with --journal-dir: elsewhere it is refused.
 tigerharness journal parallel
 tigerharness journal parallel 2
 
 # This team's own usage lines: the percent of the Claude plan's 5-hour and
 # weekly limits at which its drives pause. Show both, and where each comes
 # from; set either or both (1 to 100); `none` drops one, so the computer's
-# line (`drive-timer usage`) counts again. A drive does not set them.
+# line (`drive-timer usage`) counts again. Set them in the team root or
+# with --journal-dir: elsewhere it is refused. A drive does not set them
+# (the command refuses in a drive; a seat belt, not a lock).
 tigerharness journal usage
 tigerharness journal usage --five-hour 40 --weekly 75
 tigerharness journal usage --five-hour none

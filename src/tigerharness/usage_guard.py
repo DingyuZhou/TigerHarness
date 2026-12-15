@@ -17,7 +17,14 @@ found:
 3. :data:`DEFAULT_LINE` percent.
 
 The usage reading stays one for the computer: every team draws on the same
-plan. Inside a drive, neither command sets a line (:func:`refuse_in_drive`).
+plan. Neither command sets a line when run as typed in a drive
+(:func:`refuse_in_drive`): a seat belt, not a wall.
+
+Every file here is one a drive can write or plant (the journal, and today
+``~/.config`` and ``~/.local/state`` too), so each is read by
+:func:`_read_small` (never waits, never follows a link in the journal,
+size capped, no regex) and written by :func:`_replace_in` (a new file with
+a random name, renamed over the old one through the folder's descriptor).
 At or past a line:
 
 - **No new drive:** the gate, ``journal due``, skips quietly
@@ -104,9 +111,14 @@ FLAGS = {"5-hour": "--five-hour", "weekly": "--weekly"}
 
 #: A team's own lines, in its journal (:func:`team_file`).
 TEAM_FILE = "usage-lines.json"
-#: The most a team's file is read of. A drive can write the journal, so the
-#: file may be anything: 4 KiB is ten times what it needs.
+#: The most a team's file, or the computer's, is read of. A drive can write
+#: the journal, so the file may be anything: 4 KiB is ten times what it
+#: needs.
 TEAM_FILE_MAX = 4096
+#: The most the pause file and the shared reading are read of. What this
+#: module writes in them is a few hundred bytes: two limits, sentences of
+#: fixed words, and why a reading failed.
+STATE_FILE_MAX = 65536
 #: Where a line comes from (:class:`Line`).
 TEAM, COMPUTER, DEFAULT = "team", "computer", "default"
 
@@ -160,22 +172,26 @@ def parse_line(text: str) -> int:
 def read_line() -> tuple[int, bool]:
     """``(line, from_file)``: the file's line, or the default when there is
     no file. Raises :class:`LineError` for a file that cannot be read or
-    holds anything else: a typo must not silently pick a number."""
+    holds anything else: a typo must not silently pick a number. The
+    message has fixed words only, as :func:`read_team_lines`' does: a
+    drive's shell can write ``~/.config`` today. The file may be a link
+    (a person may keep their settings so); what it leads to is read as
+    :func:`_read_small` reads anything."""
     path = line_file()
     fix = "Fix it, or run `tigerharness drive-timer usage N` to write it again."
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = _json_object(_read_small(path, follow=True))
+        if set(data) != {LINE_KEY}:
+            raise ValueError("other keys")
+        return check_line(data[LINE_KEY]), True
     except FileNotFoundError:
         return DEFAULT_LINE, False
-    except (OSError, ValueError) as exc:
-        raise LineError(f"cannot read the usage line {path}: {exc}. {fix}") from None
-    if not isinstance(data, dict) or set(data) != {LINE_KEY}:
+    except LineError as exc:
+        raise LineError(f"the usage line {path} {exc}. {fix}") from None
+    except ValueError:
         raise LineError(f'the usage line {path} must hold exactly '
-                        f'{{"{LINE_KEY}": N}}. {fix}')
-    try:
-        return check_line(data[LINE_KEY]), True
-    except ValueError as exc:
-        raise LineError(f"the usage line {path}: {exc}. {fix}") from None
+                        f'{{"{LINE_KEY}": N}}, N a whole number from 1 to '
+                        f'100. {fix}') from None
 
 
 def write_line(value: int) -> Path:
@@ -188,18 +204,26 @@ def write_line(value: int) -> Path:
 
 
 def _write(path: Path, data: dict[str, Any]) -> None:
-    """Write *data* to *path* atomically."""
+    """Write *data* to *path*, a file of this user's own (``~/.config``,
+    ``~/.local/state``), making its folder if need be. Through
+    :func:`_replace_in`, so a link planted at a temporary name moves
+    nothing; the folder itself may be a link, as a person's settings
+    folder may."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(data) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    folder = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        _replace_in(folder, path.name, json.dumps(data) + "\n")
+    finally:
+        os.close(folder)
 
 
 def refuse_in_drive() -> str:
     """Why this process may not set a usage line, or "" when it may. A
     drive may not: how much of the plan drives spend is the Operator's
-    call, and a drive misled by what it read must not raise its own line.
-    A seat belt, not a wall: a drive can still write a file by hand."""
+    call. A seat belt, not a wall: it refuses the command as typed in a
+    drive, by the drive unit's variable, and stops no drive that means to
+    get around it (``TIGERHARNESS_DRIVE_UNIT=`` before the command, or a
+    file written by hand)."""
     from .drive_timer import INSIDE_ENV
 
     if os.environ.get(INSIDE_ENV):
@@ -232,13 +256,17 @@ def _team_fix(paths: "JournalPaths") -> str:
             f"usage --five-hour N --weekly N` to write it again.")
 
 
-def _read_small(path: Path) -> bytes:
-    """The bytes of *path*, a regular file of at most :data:`TEAM_FILE_MAX`
-    bytes. Never waits and never follows a link: a FIFO or a device is
-    refused once open (``O_NONBLOCK``), a link at once (``O_NOFOLLOW``).
-    Raises FileNotFoundError when there is none, :class:`LineError` with
-    fixed words for anything else."""
-    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+def _read_small(path: Path, limit: int = TEAM_FILE_MAX, *,
+                follow: bool = False) -> bytes:
+    """The bytes of *path*, a regular file of at most *limit* bytes. Never
+    waits: a FIFO or a device is refused once open (``O_NONBLOCK``). A link
+    is refused at once (``O_NOFOLLOW``), unless *follow*, for a file of a
+    person's own settings; then what it leads to must be a regular file
+    too. Raises FileNotFoundError when there is none, :class:`LineError`
+    with fixed words for anything else."""
+    flags = os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC
+    if not follow:
+        flags |= os.O_NOFOLLOW
     try:
         fd = os.open(path, flags)
     except FileNotFoundError:
@@ -249,10 +277,10 @@ def _read_small(path: Path) -> bytes:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise LineError("is not a regular file")
         raw = b""
-        while chunk := os.read(fd, TEAM_FILE_MAX + 1 - len(raw)):
+        while chunk := os.read(fd, limit + 1 - len(raw)):
             raw += chunk
-            if len(raw) > TEAM_FILE_MAX:
-                raise LineError(f"is larger than {TEAM_FILE_MAX} bytes")
+            if len(raw) > limit:
+                raise LineError(f"is larger than {limit} bytes")
         return raw
     except OSError as exc:
         raise LineError(f"cannot be read ({exc.strerror})") from None
@@ -260,10 +288,10 @@ def _read_small(path: Path) -> bytes:
         os.close(fd)
 
 
-def _parse_team(raw: bytes) -> dict[str, int]:
-    """A team's lines from its file's bytes, or ValueError. No regex reads
-    the text: :meth:`json.JSONDecoder.raw_decode` scans it in C, after a
-    plain ``strip``."""
+def _json_object(raw: bytes) -> dict[str, Any]:
+    """One JSON object from *raw*, or ValueError. No regex reads the text:
+    :meth:`json.JSONDecoder.raw_decode` scans it in C, after a plain
+    ``strip``."""
     text = raw.decode("utf-8").strip(" \t\r\n")
     try:
         data, end = json.JSONDecoder().raw_decode(text)
@@ -271,6 +299,12 @@ def _parse_team(raw: bytes) -> dict[str, int]:
         raise ValueError("nested too deep") from None
     if end != len(text) or not isinstance(data, dict):
         raise ValueError("not one JSON object")
+    return data
+
+
+def _parse_team(raw: bytes) -> dict[str, int]:
+    """A team's lines from its file's bytes, or ValueError."""
+    data = _json_object(raw)
     if not set(data) <= set(NAMES):
         raise ValueError("an unknown key")
     return {name: check_line(data[name]) for name in NAMES if name in data}
@@ -329,11 +363,7 @@ def write_team_lines(paths: "JournalPaths", lines: Mapping[str, int]) -> Path:
         raise ValueError(f"a team's usage lines are named {' and '.join(NAMES)}")
     body = {name: check_line(lines[name]) for name in NAMES if name in lines}
     path = team_file(paths)
-    try:
-        folder = os.open(paths.root, os.O_RDONLY | os.O_DIRECTORY
-                         | os.O_NOFOLLOW | os.O_CLOEXEC)
-    except FileNotFoundError:
-        raise FileNotFoundError(f"there is no journal at {paths.root}") from None
+    folder = _journal_folder(paths)
     try:
         if not body:
             try:
@@ -341,7 +371,7 @@ def write_team_lines(paths: "JournalPaths", lines: Mapping[str, int]) -> Path:
             except FileNotFoundError:
                 pass
         else:
-            _replace_in(folder, json.dumps(body) + "\n")
+            _replace_in(folder, TEAM_FILE, json.dumps(body) + "\n")
     finally:
         os.close(folder)
     log.warning("usage guard: this team's own usage lines are now %s, in %s",
@@ -350,10 +380,23 @@ def write_team_lines(paths: "JournalPaths", lines: Mapping[str, int]) -> Path:
     return path
 
 
-def _replace_in(folder: int, text: str) -> None:
-    """Write *text* as :data:`TEAM_FILE` in the folder open as *folder*:
-    a new temporary file, then a rename over the old one."""
-    tmp = f".{TEAM_FILE}.{secrets.token_hex(8)}.tmp"
+def _journal_folder(paths: "JournalPaths") -> int:
+    """The journal folder, open to write in through its descriptor. A
+    drive can write the journal, so one swapped for a link is refused
+    (``O_NOFOLLOW``), and no journal is made: FileNotFoundError."""
+    try:
+        return os.open(paths.root, os.O_RDONLY | os.O_DIRECTORY
+                       | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except FileNotFoundError:
+        raise FileNotFoundError(f"there is no journal at {paths.root}") from None
+
+
+def _replace_in(folder: int, name: str, text: str) -> None:
+    """Write *text* as *name* in the folder open as *folder*: a new file
+    with a random name (``O_EXCL``, so never one somebody planted, and
+    never ``O_TRUNC``), then a rename over the old one. A link at either
+    name moves nothing: the rename replaces the link itself."""
+    tmp = f".{name}.{secrets.token_hex(8)}.tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
                  | os.O_CLOEXEC, 0o644, dir_fd=folder)
     try:
@@ -363,7 +406,7 @@ def _replace_in(folder: int, text: str) -> None:
                 data = data[os.write(fd, data):]
         finally:
             os.close(fd)
-        os.replace(tmp, TEAM_FILE, src_dir_fd=folder, dst_dir_fd=folder)
+        os.replace(tmp, name, src_dir_fd=folder, dst_dir_fd=folder)
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(tmp, dir_fd=folder)
@@ -444,17 +487,22 @@ def usage_file() -> Path:
 
 
 def last() -> Reading:
-    """The reading on file; an empty one when there is none."""
+    """The reading on file; an empty one when there is none or it cannot
+    be read. Every team's drives can write the file, so a limit it names
+    is kept only by one of :data:`NAMES`: no other name reaches a pause's
+    sentence, a drive's hook message or Slack."""
     try:
-        data = json.loads(usage_file().read_text(encoding="utf-8"))
+        data = _json_object(_read_small(usage_file(), STATE_FILE_MAX))
         return Reading(
             float(data["tried_at"]), str(data["error"]), float(data["read_at"]),
-            tuple(Limit(str(name), float(percent),
+            tuple(Limit(name, float(percent),
                         None if resets_at is None else float(resets_at))
-                  for name, percent, resets_at in data["limits"]),
+                  for name, percent, resets_at in data["limits"]
+                  if name in NAMES),
             # Not in a record an earlier version left.
             int(data.get("failures", 0)), float(data.get("failing_since", 0)))
-    except (OSError, ValueError, KeyError, TypeError, OverflowError):
+    except (OSError, LineError, ValueError, KeyError, TypeError,
+            OverflowError, RecursionError):
         return Reading()
 
 
@@ -597,9 +645,14 @@ class Pause:
 
 
 def _load_pause(paths: "JournalPaths") -> Pause:
-    """The team's pause file; no pause when there is none to read."""
+    """The team's pause file; no pause when there is none to read. A drive
+    can write the journal, so the file may be a FIFO, a link, huge or
+    nonsense: each counts as no pause, as no file does, read the way
+    :func:`_read_small` reads (never waiting, never following a link). The
+    next check that has work writes a good one over it."""
     try:
-        data = json.loads((paths.root / PAUSE_FILE).read_text(encoding="utf-8"))
+        data = _json_object(_read_small(paths.root / PAUSE_FILE,
+                                        STATE_FILE_MAX))
         told = data["told"]
         return Pause(bool(data["paused"]), str(data["why"]),
                      float(data["until"]), float(data["ends"]),
@@ -607,12 +660,21 @@ def _load_pause(paths: "JournalPaths") -> Pause:
                      # Not in a file an earlier version left.
                      str(data.get("unread") or ""),
                      bool(data.get("unread_told")))
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, LineError, ValueError, KeyError, TypeError,
+            OverflowError, RecursionError):
         return Pause()
 
 
 def _save_pause(paths: "JournalPaths", pause: Pause) -> None:
-    _write(paths.root / PAUSE_FILE, asdict(pause))
+    """Write the team's pause file through the journal's descriptor
+    (:func:`_replace_in`): a link planted at a temporary name, or at the
+    file's own, moves nothing. Raises OSError, as for a journal swapped
+    for a link; the callers log it."""
+    folder = _journal_folder(paths)
+    try:
+        _replace_in(folder, PAUSE_FILE, json.dumps(asdict(pause)) + "\n")
+    finally:
+        os.close(folder)
 
 
 def asked_to_stop(paths: "JournalPaths", now: float | None = None) -> str:
@@ -745,23 +807,23 @@ def status_lines(reading: Reading, now: float | None = None,
                  paths: "JournalPaths | None" = None) -> list[str]:
     """The last reading, or why there is none, then the lines: with the
     team's *paths* (``drive-timer status``, ``journal usage``), each
-    limit's line and where it comes from; without (``drive-timer
-    usage``), the computer's line."""
+    limit's line and where it comes from, and whether the team pauses;
+    without (``drive-timer usage``), the computer's line alone. Teams may
+    set their own lines, so without a team there is none to call
+    paused."""
     now = time.time() if now is None else now
     lines = _reading_lines(reading, now)
     try:
         if paths is None:
             line, from_file = read_line()
-            limits = {name: Line(name, line, COMPUTER if from_file else DEFAULT)
-                      for name in NAMES}
             source = "set" if from_file else "the default"
-            lines.append(
+            return lines + [
                 f"usage line:   drives pause at {line}% ({source}; "
                 f"`tigerharness drive-timer usage N` sets it) for each team "
-                f"without its own (`tigerharness journal usage`)")
-        else:
-            limits = read_lines(paths)
-            lines += [_line_text(w, paths) for w in limits.values()]
+                f"without its own (`tigerharness journal usage`, in a team's "
+                f"folder, shows that team's lines and whether it pauses)"]
+        limits = read_lines(paths)
+        lines += [_line_text(w, paths) for w in limits.values()]
     except LineError as exc:
         label = "usage line:  " if paths is None else "usage lines: "
         return lines + [f"{label} cannot be used, so no drive starts: {exc}"]

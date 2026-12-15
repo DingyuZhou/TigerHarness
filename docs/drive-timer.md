@@ -508,8 +508,10 @@ tigerharness journal usage --five-hour 40 --weekly 75   # this team's own lines;
 tigerharness journal usage --five-hour none             # drop this team's 5-hour line: the computer's counts again
 ```
 
-Run `journal usage` in the team root (or give `--journal-dir`). Each
-limit's line is, first found:
+Run `journal usage` in the team root (or give `--journal-dir`). Anywhere
+else it shows the per-user journal's lines, with a note saying so, and
+refuses to set one: that journal is no team's. `journal parallel N` refuses
+the same way. Each limit's line is, first found:
 
 1. **the team's own**, in `journal/usage-lines.json` (`{"5-hour": 40,
    "weekly": 75}`, or either key alone), which `journal usage` writes, and
@@ -527,9 +529,10 @@ drive starts, and the Operator gets a `gate:usage` note naming the file. A
 team with both lines of its own does not read the computer's file, so a
 typo there stops only the teams that use it.
 
-A drive does not set a line, its team's or the computer's: both commands
-refuse inside a drive unit, since how much of the plan drives spend is the
-Operator's call ([Who may change a line](#who-may-change-a-line)).
+A drive does not set a line, its team's or the computer's: how much of
+the plan drives spend is the Operator's call. Both commands refuse to set
+one when run as typed in a drive, a seat belt rather than a lock ([Who may
+change a line](#who-may-change-a-line)).
 
 **Older tigerharness.** 0.7.0, and any version before this one that an
 undo puts back, never reads `journal/usage-lines.json`: its drives pause at
@@ -595,6 +598,21 @@ would hold back drives that have room. If yours do run on such a model
 sessions to fail past its limit, which you are told of like any failed
 drive.
 
+**Files a drive can plant.** A drive can write the journal, and today
+the rest of your home folder, so the pause file, the shared reading and
+both line files may hold anything: a FIFO, a link to `/dev/zero`, a huge
+file. None of that can hang or crash a check, `journal due`, `claim` or
+`release`: each is read without waiting, without following a link (only
+the computer's line, a file of your own settings, may be a link to a
+regular file), and only so far. A pause file or reading that cannot be
+read counts as none, and the next check writes a good one over it; a line
+file that cannot be read stops drives, as above. A limit name the reading
+holds that is not `5-hour` or `weekly` is dropped, so no planted text
+reaches a pause message. Each file is written as a new file with a random
+name, renamed over the old one: a link planted beside it moves nothing.
+Not yet covered: the stop check, the hook that reads the pause file after
+each of a drive's tool calls, still reads it plainly.
+
 **A pause cannot get stuck.** The pause file holds for three hours, or
 until the limit resets if that is sooner, and each check renews it: if the
 timer is stopped meanwhile, it lapses by itself. A team without the stop
@@ -608,15 +626,22 @@ The Operator, from a session they opened. Both files are within a drive's
 reach today: the team's sits in the journal, which a drive writes with its
 file tools, and a drive's shell commands can write `~/.config`. A drive set
 on spending the plan could write 100 in either, and its drives would never
-pause. What stands in the way now:
+pause. What stands in the way now is thin:
 
-- `journal usage` and `drive-timer usage` refuse to set a line inside a
-  drive unit, so a drive misled by something it read cannot run them;
+- `journal usage` and `drive-timer usage` refuse to set a line when run as
+  typed in a drive (they look for the drive unit's
+  `TIGERHARNESS_DRIVE_UNIT`). That is a seat belt for a drive that runs
+  the documented command by mistake, not a lock: a drive that means to get
+  around it empties the variable first, or writes the file by hand.
 - `journal usage` and `drive-timer status` say where each line comes from,
-  so a team's own line that nobody set stands out.
+  so a team's own line that nobody set stands out to whoever looks.
+- Setting a line prints what was set, to the person who set it. Nothing
+  keeps that line: it is no record of who changed what.
 
-Neither stops a drive that writes the file by hand, and no check tells you
-when a line changes.
+The real guard is still to come: a check that notices any change of a
+team's lines, whoever made it, against a copy kept outside the journal,
+and says so in the check's log and the team's log channel. Until then,
+nothing tells you that a line changed.
 
 ## The watcher
 

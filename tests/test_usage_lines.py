@@ -24,8 +24,8 @@ from tests.journal.test_cli import _seed
 from tests.test_drive_feed import Slack
 from tigerharness import drive_feed, drive_timer as dt, stop_check
 from tigerharness import usage_guard as ug
-from tigerharness.journal import cli, due
-from tigerharness.journal.paths import JournalPaths
+from tigerharness.journal import board, cli, due
+from tigerharness.journal.paths import JournalPaths, default_journal_root
 
 NOW = 1_800_000_000.0
 #: Systemd's environment for ``drive-timer report`` after a check.
@@ -63,15 +63,22 @@ def plan(sandbox_usage):
     return answer
 
 
+class Waited(BaseException):
+    """A read waited. Not an OSError (``TimeoutError`` is one), nor any
+    Exception: the readers under test catch those, and would take the
+    alarm for a file that cannot be read."""
+
+
 @pytest.fixture
 def no_alarm():
-    """Turn a read that would hang into a failure: SIGALRM after 5 s."""
+    """Turn a read that would hang into a failure: SIGALRM after 5 s, and
+    each second after, so a second read that waits fails too."""
     def ring(signum, frame):
-        raise TimeoutError("the read waited")
+        raise Waited("the read waited")
     old = signal.signal(signal.SIGALRM, ring)
-    signal.alarm(5)
+    signal.setitimer(signal.ITIMER_REAL, 5, 1)
     yield
-    signal.alarm(0)
+    signal.setitimer(signal.ITIMER_REAL, 0)
     signal.signal(signal.SIGALRM, old)
 
 
@@ -357,6 +364,298 @@ class TestWriting:
             ug.write_team_lines(paths, {})
         assert [n for n in os.listdir(paths.root) if n.endswith(".tmp")] == []
 
+    def test_a_link_at_the_temporary_name_is_not_written_through(
+        self, paths, tmp_path, monkeypatch,
+    ) -> None:
+        """The temporary name is random, and made with ``O_EXCL``: even a
+        link planted at the very name it picks moves nothing."""
+        victim = _victim(tmp_path)
+        monkeypatch.setattr(ug.secrets, "token_hex", lambda n: "0" * 2 * n)
+        tmp = paths.root / f".{ug.TEAM_FILE}.{'0' * 16}.tmp"
+        tmp.symlink_to(victim)
+        with pytest.raises(FileExistsError):
+            ug.write_team_lines(paths, {"5-hour": 40})
+        assert victim.read_text() == "PRECIOUS\n"
+        assert tmp.is_symlink() and not ug.team_file(paths).exists()
+
+
+# ------------------------------------------- the other files this reads
+
+
+#: A pause file that holds the team's drives.
+PAUSED = {"paused": True, "why": "the plan is used up", "until": NOW + 3600,
+          "ends": 0.0, "told": None}
+
+
+def _victim(tmp_path: Path) -> Path:
+    victim = tmp_path / "victim-outside-journal.txt"
+    victim.write_text("PRECIOUS\n")
+    return victim
+
+
+def _plant(path: Path, how: str, good: dict, tmp_path: Path) -> None:
+    """Put something other than a good file at *path*: a FIFO, a link to
+    ``/dev/zero`` or to a good file elsewhere (*good*), a folder, one too
+    big, one nested past any stack, or one with a number no float holds."""
+    if how == "fifo":
+        os.mkfifo(path)
+    elif how == "zero":
+        path.symlink_to("/dev/zero")
+    elif how == "link":
+        elsewhere = tmp_path / f"elsewhere-{path.name}"
+        elsewhere.write_text(json.dumps(good))
+        path.symlink_to(elsewhere)
+    elif how == "folder":
+        path.mkdir()
+    elif how == "big":
+        body = json.dumps(good)
+        path.write_text(body + " " * (ug.STATE_FILE_MAX + 1 - len(body)))
+    elif how == "deep":
+        # Under the cap: 3.15 parses it, and then str() of it overflows.
+        key = "why" if "why" in good else "error"
+        deep = "[" * 30000 + "]" * 30000
+        path.write_text(json.dumps({**good, key: "@"}).replace('"@"', deep))
+        assert path.stat().st_size <= ug.STATE_FILE_MAX
+    else:
+        assert how == "huge"
+        path.write_text(_huge(good, 400))
+
+
+def _huge(good: dict, digits: int) -> str:
+    """*good* with a whole number of *digits* digits where a time goes:
+    past 309, no float holds it."""
+    key = "until" if "until" in good else "tried_at"
+    return json.dumps({**good, key: "@"}).replace('"@"', "1" + "0" * digits)
+
+
+PLANTED = ["fifo", "zero", "link", "folder", "big", "deep", "huge"]
+
+
+class TestThePauseFile:
+    """``journal/.usage-pause.json``: a drive can write it, and the end of
+    every check, ``journal claim``, ``release`` and the Slack line read
+    it. Whatever is there must not hang them, eat memory or crash them:
+    what cannot be read is no pause, as no file is."""
+
+    @pytest.mark.parametrize("how", PLANTED)
+    def test_what_cannot_be_read_is_no_pause(self, paths, tmp_path, how,
+                                             no_alarm) -> None:
+        _plant(paths.root / ug.PAUSE_FILE, how, PAUSED, tmp_path)
+        assert ug._load_pause(paths) == ug.Pause()
+        assert ug.asked_to_stop(paths, NOW) == ""
+        assert ug.paused_lately(paths, NOW) is False
+
+    def test_the_good_ones_still_count(self, paths, tmp_path) -> None:
+        """The control: the same file, readable, is a pause, up to the
+        size cap itself."""
+        pause = paths.root / ug.PAUSE_FILE
+        pause.write_text(json.dumps(PAUSED))
+        assert ug.asked_to_stop(paths, NOW) == "the plan is used up"
+        body = json.dumps(PAUSED)
+        pause.write_text(body + " " * (ug.STATE_FILE_MAX - len(body)))
+        assert ug.asked_to_stop(paths, NOW) == "the plan is used up"
+        pause.write_text(_huge(PAUSED, 300))
+        assert ug.asked_to_stop(paths, NOW) == "the plan is used up"
+
+    @pytest.mark.parametrize("how", ["fifo", "zero", "link"])
+    def test_the_check_writes_a_good_one_over_it(
+        self, team, paths, plan, slack, tmp_path, how, no_alarm,
+    ) -> None:
+        _seed(paths, "t1")
+        ug.write_team_lines(paths, {"5-hour": 40})
+        pause = paths.root / ug.PAUSE_FILE
+        _plant(pause, how, {**PAUSED, "why": HOSTILE}, tmp_path)
+        plan(45, 20)
+        assert dt.report(team, env=CHECK, now=NOW).ok
+        assert not pause.is_symlink() and pause.is_file()
+        assert ug.asked_to_stop(paths, NOW + 60).endswith(
+            "drives pause at 40% of the 5-hour limit")
+
+    def test_claim_release_and_the_slack_line_are_not_held(
+        self, paths, monkeypatch, slack, no_alarm,
+    ) -> None:
+        monkeypatch.setenv(dt.INSIDE_ENV, "claude-drive-shohoku@t1.service")
+        _seed(paths, "t1")
+        os.mkfifo(paths.root / ug.PAUSE_FILE)
+        for argv in (("claim", "t1"), ("release", "t1")):
+            assert cli.main(["--journal-dir", str(paths.root), *argv]) == 0
+        sent: list[str] = []
+        ug.tell(paths, "Shohoku", lambda text: sent.append(text) or True)
+        assert sent == []
+
+    def test_a_link_planted_at_a_temporary_name_moves_nothing(
+        self, team, paths, plan, tmp_path, monkeypatch,
+    ) -> None:
+        """The reviewer's repro: the old writer's temporary name was
+        ``..usage-pause.json.<pid>.tmp``, written through any link there.
+        Now that name is never used, and a link at the name it does pick
+        stops the write instead of taking it."""
+        _seed(paths, "t1")
+        ug.write_team_lines(paths, {"5-hour": 40})
+        victim = _victim(tmp_path)
+        (paths.root / f"..usage-pause.json.{os.getpid()}.tmp").symlink_to(victim)
+        (paths.root / ug.PAUSE_FILE).symlink_to(victim)
+        plan(45, 20)
+        ug.after_check(team, NOW)
+        assert victim.read_text() == "PRECIOUS\n"
+        assert not (paths.root / ug.PAUSE_FILE).is_symlink()
+        assert ug.asked_to_stop(paths, NOW + 60) != ""
+        monkeypatch.setattr(ug.secrets, "token_hex", lambda n: "0" * 2 * n)
+        (paths.root / f"..usage-pause.json.{'0' * 16}.tmp").symlink_to(victim)
+        with pytest.raises(FileExistsError):
+            ug._save_pause(paths, ug.Pause())
+        assert victim.read_text() == "PRECIOUS\n"
+
+    def test_a_journal_swapped_for_a_link_gets_no_pause(
+        self, team, tmp_path,
+    ) -> None:
+        real = tmp_path / "real-journal"
+        real.mkdir()
+        (team / "journal").symlink_to(real)
+        paths = JournalPaths(root=team / "journal")
+        with pytest.raises(OSError) as caught:
+            ug._save_pause(paths, ug.Pause(**PAUSED))
+        assert caught.value.errno in (errno.ELOOP, errno.ENOTDIR)
+        assert os.listdir(real) == []
+        with pytest.raises(FileNotFoundError, match="there is no journal"):
+            ug._save_pause(JournalPaths(root=tmp_path / "none"), ug.Pause())
+        assert not (tmp_path / "none").exists()
+
+
+class TestTheSharedReading:
+    """``~/.local/state/tigerharness/plan-usage.json``: every team's drives
+    can write it (no box keeps them out of the home folder today), and
+    every team's gate reads it."""
+
+    @staticmethod
+    def _cache(limits: list) -> None:
+        ug.usage_file().parent.mkdir(parents=True, exist_ok=True)
+        ug.usage_file().write_text(json.dumps({
+            "tried_at": NOW, "error": "", "read_at": NOW, "limits": limits,
+            "failures": 0, "failing_since": 0.0}))
+
+    def test_a_name_it_does_not_know_goes_nowhere(self, team, paths, plan,
+                                                  slack) -> None:
+        """The reviewer's repro: a planted limit name reached the pause's
+        sentence, the Slack line and a drive's hook message."""
+        evil = f"weekly limit; {HOSTILE}. The"
+        self._cache([[evil, 99.0, NOW + 3600], ["five_hour", 99.0, None],
+                     ["5-hour", 10.0, NOW + 3600]])
+        assert ug.last().limits == (ug.Limit("5-hour", 10.0, NOW + 3600),)
+        ug.write_team_lines(paths, {"5-hour": 40, "weekly": 75})
+        assert ug.why_paused(paths, NOW) == ""
+        _seed(paths, "t1")
+        (paths.root / ug.PAUSE_FILE).write_text(json.dumps(
+            {**PAUSED, "until": NOW + 600, "ends": NOW + 600,
+             "told": NOW + 600}))
+        ug.after_check(team, NOW)
+        sent: list[str] = []
+        ug.tell(paths, "Shohoku", lambda text: sent.append(text) or True)
+        said = [ug._load_pause(paths).why, *sent,
+                *ug.status_lines(ug.last(), NOW, paths)]
+        assert sent and not [line for line in said if "IGNORE" in line]
+        assert ug._load_pause(paths).why == ("the Claude plan is at 10% of "
+                                             "its 5-hour limit")
+
+    @pytest.mark.parametrize("how", PLANTED)
+    def test_what_cannot_be_read_is_read_again(self, sandbox_usage, tmp_path,
+                                               how, no_alarm) -> None:
+        good = {"tried_at": NOW, "error": "", "read_at": NOW,
+                "limits": [["5-hour", 99, NOW + 3600]]}
+        ug.usage_file().parent.mkdir(parents=True)
+        _plant(ug.usage_file(), how, good, tmp_path)
+        assert ug.last() == ug.Reading()
+        if how == "folder":
+            return
+        assert ug.read(NOW).limits and len(sandbox_usage.calls) == 1
+        assert not ug.usage_file().is_symlink() and ug.usage_file().is_file()
+
+    def test_the_good_one_still_counts(self, sandbox_usage) -> None:
+        self._cache([["5-hour", 99, NOW + 3600], ["weekly", 9, None]])
+        assert ug.read(NOW + 1).limits == (ug.Limit("5-hour", 99, NOW + 3600),
+                                           ug.Limit("weekly", 9))
+        assert sandbox_usage.calls == []
+
+    def test_its_writer_moves_no_planted_link(self, plan, tmp_path) -> None:
+        victim = _victim(tmp_path)
+        folder = ug.usage_file().parent
+        folder.mkdir(parents=True)
+        (folder / f".plan-usage.json.{os.getpid()}.tmp").symlink_to(victim)
+        ug.usage_file().symlink_to(victim)
+        assert ug.read(NOW).limits
+        assert victim.read_text() == "PRECIOUS\n"
+        assert not ug.usage_file().is_symlink()
+        assert ug.last().limits
+
+
+class TestTheComputersLine:
+    """``~/.config/tigerharness/usage-line.json``: a drive's shell can
+    write it today, and every team without both its own lines reads it at
+    each gate."""
+
+    @pytest.mark.parametrize("how, said", [
+        ("fifo", "is not a regular file"), ("zero", "is not a regular file"),
+        ("folder", "is not a regular file"), ("big", "is larger than 4096"),
+    ])
+    def test_it_never_waits(self, tmp_path, how, said, no_alarm) -> None:
+        ug.line_file().parent.mkdir(parents=True)
+        path = ug.line_file()
+        if how == "big":
+            path.write_text('{"pause_at_percent": 40}' + " " * 4096)
+        else:
+            _plant(path, how, {}, tmp_path)
+        with pytest.raises(ug.LineError, match=f"usage-line.json {said}"):
+            ug.read_line()
+
+    def test_a_link_to_a_good_file_is_followed(self, tmp_path) -> None:
+        """A person may keep their settings as links (home-manager, a
+        dotfiles repo): the file it leads to counts."""
+        kept = tmp_path / "dotfiles" / "usage-line.json"
+        kept.parent.mkdir()
+        kept.write_text('{"pause_at_percent": 60}')
+        ug.line_file().parent.mkdir(parents=True)
+        ug.line_file().symlink_to(kept)
+        assert ug.read_line() == (60, True)
+
+    @pytest.mark.parametrize("body", [
+        f'{{"pause_at_percent": "{HOSTILE}"}}', f'{{"{HOSTILE}": 1}}',
+        f'"{HOSTILE}"', f'{{"pause_at_percent": 40}} {HOSTILE}',
+    ])
+    def test_what_it_holds_is_never_echoed(self, body) -> None:
+        _computer(body)
+        with pytest.raises(ug.LineError) as caught:
+            ug.read_line()
+        assert "IGNORE" not in str(caught.value)
+        assert "must hold exactly" in str(caught.value)
+
+    def test_its_writer_moves_no_planted_link(self, tmp_path,
+                                              monkeypatch) -> None:
+        victim = _victim(tmp_path)
+        folder = ug.line_file().parent
+        folder.mkdir(parents=True)
+        (folder / f".usage-line.json.{os.getpid()}.tmp").symlink_to(victim)
+        ug.line_file().symlink_to(victim)
+        ug.write_line(50)
+        assert victim.read_text() == "PRECIOUS\n"
+        assert ug.read_line() == (50, True)
+        assert not ug.line_file().is_symlink()
+        monkeypatch.setattr(ug.secrets, "token_hex", lambda n: "0" * 2 * n)
+        (folder / f".usage-line.json.{'0' * 16}.tmp").symlink_to(victim)
+        with pytest.raises(FileExistsError):
+            ug.write_line(60)
+        assert victim.read_text() == "PRECIOUS\n"
+        assert ug.read_line() == (50, True)
+
+    def test_a_linked_settings_folder_is_written_through(self,
+                                                         tmp_path) -> None:
+        kept = tmp_path / "dotfiles"
+        kept.mkdir()
+        ug.line_file().parent.parent.mkdir(parents=True)
+        ug.line_file().parent.symlink_to(kept)
+        ug.write_line(55)
+        assert json.loads((kept / "usage-line.json").read_text()) == {
+            "pause_at_percent": 55}
+
 
 # ---------------------------------------------------------------- pausing
 
@@ -528,12 +827,23 @@ class TestJournalUsage:
         assert ug.read_team_lines(paths) == {"5-hour": 40}
 
     def test_a_broken_computer_line(self, paths, plan, capsys) -> None:
+        """A write that worked is a success: what still keeps drives from
+        starting is a warning, not the write's failure."""
         _computer("{")
-        assert _usage(paths, "--five-hour", "40") == 1
+        assert _usage(paths, "--five-hour", "40") == 0
         out, err = capsys.readouterr()
         assert "this team's own are now 5-hour 40%" in out
-        assert "error: cannot read the usage line" in err
+        assert err.startswith(
+            f"warning: the lines cannot be used yet, so no drive starts: the "
+            f"usage line {ug.line_file()} must hold exactly ")
+        assert ug.read_team_lines(paths) == {"5-hour": 40}
         assert _usage(paths, "--weekly", "75") == 0
+        assert "warning" not in capsys.readouterr().err
+        assert _usage(paths, "--weekly", "none") == 0  # the wrongdir probe
+        assert "warning: the lines cannot be used yet" in capsys.readouterr().err
+        assert ug.read_team_lines(paths) == {"5-hour": 40}
+        assert _usage(paths) == 1  # only showing them fails
+        assert capsys.readouterr().err.startswith("error: the usage line ")
 
     def test_cannot_be_written(self, paths, capsys) -> None:
         ug.team_file(paths).mkdir()
@@ -564,6 +874,61 @@ class TestJournalUsage:
         assert "error: a drive does not set a usage line" in (
             capsys.readouterr().err)
         assert not ug.line_file().exists()
+
+    @pytest.fixture
+    def elsewhere(self, tmp_path, monkeypatch) -> Path:
+        """A folder that is no team's, and a per-user journal that exists,
+        as on a computer where something once fell back to it."""
+        cwd = tmp_path / "elsewhere"
+        cwd.mkdir()
+        monkeypatch.chdir(cwd)
+        JournalPaths(root=default_journal_root()).ensure()
+        return cwd
+
+    @pytest.mark.parametrize("argv, what", [
+        (["usage", "--five-hour", "40", "--weekly", "75"],
+         "this team's usage lines"),
+        (["usage", "--weekly", "none"], "this team's usage lines"),
+        (["parallel", "2"], "the parallel setting"),
+    ])
+    def test_the_wrong_folder_sets_nothing(self, elsewhere, capsys, argv,
+                                           what) -> None:
+        root = default_journal_root()
+        before = sorted(os.listdir(root))
+        assert cli.main(argv) == 2
+        assert capsys.readouterr().err == (
+            f"error: refusing to set {what} in the per-user journal at "
+            f"{root}: {elsewhere} is not a team folder (no "
+            f"configs/personas.yaml). Run it in the team's folder, or pass "
+            f"--journal-dir. Nothing was changed.\n")
+        assert sorted(os.listdir(root)) == before
+
+    @pytest.mark.parametrize("argv", [["usage"], ["parallel"]])
+    def test_the_wrong_folder_may_look_and_is_told(self, elsewhere, plan,
+                                                   capsys, argv) -> None:
+        assert cli.main(argv) == 0
+        assert capsys.readouterr().err.startswith(
+            f"note: read the per-user journal, {default_journal_root()}, "
+            f"because {elsewhere} is not a team folder.")
+
+    @pytest.mark.parametrize("named", ["flag", "env", "team"])
+    def test_a_journal_named_is_set_from_anywhere(
+        self, elsewhere, plan, capsys, monkeypatch, tmp_path, named,
+    ) -> None:
+        root = default_journal_root()
+        prefix = ["--journal-dir", str(root)] if named == "flag" else []
+        if named == "env":
+            monkeypatch.setenv("TIGERHARNESS_JOURNAL_DIR", str(root))
+        elif named == "team":
+            (elsewhere / "configs").mkdir()
+            (elsewhere / "configs" / "personas.yaml").write_text("x: 1\n")
+            root = elsewhere / "journal"
+            JournalPaths(root=root).ensure()
+        assert cli.main([*prefix, "usage", "--five-hour", "40"]) == 0
+        assert cli.main([*prefix, "parallel", "2"]) == 0
+        assert "note:" not in capsys.readouterr().err
+        assert ug.read_team_lines(JournalPaths(root=root)) == {"5-hour": 40}
+        assert board.read_parallel(JournalPaths(root=root)) == (2, True)
 
     def test_help_names_both_flags(self, capsys) -> None:
         with pytest.raises(SystemExit):
