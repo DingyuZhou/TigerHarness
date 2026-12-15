@@ -958,9 +958,10 @@ It saves that file after the call's hooks have run, so no hook on the
 call can delete it (measured). So the hook answers in the place of any
 over 45,000 characters (the margin is for its note): the first 45,000,
 and a note that the page was cut short, with the `offset` to read on
-from. Nothing is then too long to show, and nothing is saved. Only a page that comes back as it is gets that long (markdown from
-a site Claude Code trusts); any other is summarised 100,000 characters at
-a time, with the tool's own note of what was not read. The reader's prompt
+from. Nothing is then too long to show, and nothing is saved. Only a page
+that comes back as it is gets that long (markdown from a site Claude Code
+trusts); any other is summarised 100,000 characters at a time, with the
+tool's own note of what was not read. The reader's prompt
 tells it to read on as far as its job needs, and to say plainly when it
 stopped before the end. The `SessionEnd` hook also deletes every
 `toolu_*` file left in the folder, whichever tool's too-long answer it
