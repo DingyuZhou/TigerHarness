@@ -1160,8 +1160,12 @@ class TestJournalUsage:
     def test_help_names_both_flags(self, capsys) -> None:
         with pytest.raises(SystemExit):
             cli.main(["usage", "--help"])
-        out = capsys.readouterr().out
-        assert "--five-hour, --5-hour N" in out and "--weekly N" in out
+        # The options list only: the description names two of the three
+        # whatever the parser takes. Just the names: Python 3.13 changed how
+        # argparse joins an option's two.
+        options = capsys.readouterr().out.partition("options:")[2]
+        for name in ("--five-hour", "--5-hour", "--weekly"):
+            assert name in options
         with pytest.raises(SystemExit):
             dt.main(["usage", "--help"])
         out = " ".join(capsys.readouterr().out.split())
