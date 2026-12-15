@@ -10,8 +10,13 @@ only by commands run outside a drive:
   read (the command shows it, and its digits, when they are missing or
   differ): a drive can change ``questions.md`` before the answer. The text
   comes from the command, never from ``questions.md``, which drives
-  write. With ``--ok <40 hex>`` it is also a landing OK for that commit,
-  which the question must name.
+  write.
+- ``journal answer --asked <hex> --ok <40 hex>`` records a yes instead:
+  the OK to land that commit, which the question must name. It takes no
+  words, and its text is fixed (:func:`ok_text`): a command that took
+  both made an OK of "no, wait". It stands while it is the last entry of
+  its file (:func:`standing_ok`): any later answer ends it, and one
+  given while the task is not parked takes it back.
 - ``journal new --operator-words``, run outside a drive, records what
   the brief's verbatim section quotes (its ``>`` lines). Without the
   flag, or queued by a drive or by an unattended program, a task claims
@@ -36,9 +41,14 @@ like a header or a key, so text cannot forge an entry::
 
     ## answer 2026-12-13T01:02:03Z
     question-sha256: <64 hex>
-    ok: <40 hex>
 
     > the answer, line by line
+
+    ## answer 2026-12-13T04:05:06Z
+    question-sha256: <64 hex>
+    ok: <40 hex>
+
+    > OK to land <40 hex>
 """
 
 from __future__ import annotations
@@ -332,16 +342,28 @@ def is_tip(text: str) -> bool:
     return len(text) == 40 and set(text) <= _HEX
 
 
+#: What Markdown may put around a tip line's two halves: a list mark,
+#: bold, backticks.
+_TIP_MARKS = "-+*_` \t"
+
+
 def tips_named(question: str) -> list[str]:
     """The commit ids the question names on a ``tip: <40 hex>`` line of
-    its own (backticks allowed), in order."""
+    its own, in order, each once. The line may be a list item, in
+    backticks or bold (``- **tip:** `<40 hex>` ``), but holds nothing
+    else.
+
+    A line of another shape names nothing, also where a reader would see
+    a tip. That lands nothing by itself: the commit an OK is for is the
+    one typed in the Operator's command, and this only checks that the
+    question is about it."""
     tips = []
     for line in question.splitlines():
-        line = line.strip()
-        if line[:4].lower() == "tip:":
-            value = line[4:].strip().strip("`").lower()
-            if is_tip(value):
-                tips.append(value)
+        head, _, value = line.strip().partition(":")
+        value = value.strip(_TIP_MARKS).lower()
+        if (head.strip(_TIP_MARKS).lower() == "tip" and is_tip(value)
+                and value not in tips):
+            tips.append(value)
     return tips
 
 
@@ -419,14 +441,49 @@ def _append(paths: JournalPaths, task_id: str, kind: str,
 
 
 def record_answer(paths: JournalPaths, task_id: str, question: str,
-                  answer: str, *, ok_tip: str | None = None) -> Path:
-    """Record the Operator's answer to *question* (and, with *ok_tip*, a
-    landing OK for that commit). Raises ``OSError`` when it cannot be
+                  answer: str) -> Path:
+    """Record the Operator's answer to *question*, in their words: never
+    an OK, whatever they say. Raises ``OSError`` when it cannot be
     written: the caller then moves nothing."""
-    keys = {"question-sha256": question_sha256(question)}
-    if ok_tip is not None:
-        keys["ok"] = ok_tip
-    return _append(paths, task_id, ANSWER, keys, answer)
+    return _append(paths, task_id, ANSWER,
+                   {"question-sha256": question_sha256(question)}, answer)
+
+
+def ok_text(tip: str) -> str:
+    """The one text of a landing OK."""
+    return f"OK to land {tip}"
+
+
+def record_ok(paths: JournalPaths, task_id: str, question: str,
+              tip: str) -> Path:
+    """Record the Operator's OK to land *tip*, their answer to *question*.
+    It takes no words of theirs. Raises as :func:`record_answer`."""
+    return _append(paths, task_id, ANSWER,
+                   {"question-sha256": question_sha256(question), "ok": tip},
+                   ok_text(tip))
+
+
+def standing_ok(paths: JournalPaths, task_id: str) -> Entry | None:
+    """The task's landing OK, while it stands: it is the last entry, so
+    the Operator has said nothing since, and has the one text an OK has
+    (one with words, as 0.7's first ``--ok`` wrote, may be a "no").
+    Whether it was used is for the landing script to know. Raises
+    ``OSError`` as :func:`read`."""
+    entries = read(paths, task_id)
+    last = entries[-1] if entries else None
+    if (last is not None and last.kind == ANSWER
+            and "question-sha256" in last.keys
+            and is_tip(last.keys.get("ok", ""))
+            and last.text == ok_text(last.keys["ok"])):
+        return last
+    return None
+
+
+def take_back(paths: JournalPaths, ok: Entry, answer: str) -> Path:
+    """Record the Operator's words after their OK *ok*, which ends it: they
+    answer the question it answered. Raises as :func:`record_answer`."""
+    return _append(paths, ok.task_id, ANSWER,
+                   {"question-sha256": ok.keys["question-sha256"]}, answer)
 
 
 def answered(paths: JournalPaths, task_id: str, question: str) -> bool:
@@ -674,9 +731,9 @@ def record_brief(paths: JournalPaths, task_id: str, brief: str) -> bool:
 
 
 def oks_for(paths: JournalPaths, tip: str) -> list[Entry]:
-    """Every landing OK the Operator gave for exactly this commit, oldest
-    file first. A missing folder holds none; any other read error
-    raises."""
+    """Every landing OK for exactly this commit that still stands
+    (:func:`standing_ok`), oldest file first. A missing folder holds none;
+    any other read error raises."""
     try:
         names = sorted(p.name for p in folder(paths).iterdir())
     except FileNotFoundError:
@@ -686,6 +743,7 @@ def oks_for(paths: JournalPaths, tip: str) -> list[Entry]:
         task_id = name[:-3] if name.endswith(".md") else ""
         if not is_safe_task_id(task_id):
             continue
-        found += [e for e in read(paths, task_id)
-                  if e.kind == ANSWER and e.keys.get("ok") == tip]
+        ok = standing_ok(paths, task_id)
+        if ok is not None and ok.keys["ok"] == tip:
+            found.append(ok)
     return found

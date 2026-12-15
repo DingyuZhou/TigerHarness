@@ -10,6 +10,7 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import shutil
 import signal
 import stat
@@ -103,6 +104,16 @@ def put_back_by_hand(paths: JournalPaths, task_id: str = "t1") -> None:
     paths.status_json(task_id).write_text(s.to_json())
 
 
+def park_again(paths: JournalPaths, tmp_path: Path, question: str,
+               task_id: str = "t1") -> None:
+    """A drive resumes the task and parks it on another question."""
+    assert run(paths, "claim", task_id) == 0
+    q = tmp_path / "again.md"
+    q.write_text(question)
+    assert run(paths, "release", task_id, "--state", "needs_input",
+               "--question", str(q)) == 0
+
+
 # ------------------------------------------------------------- done lines
 
 class TestDoneLines:
@@ -190,13 +201,13 @@ class TestDoneLines:
 
     def test_an_old_ok_names_no_new_commit(self, paths, tmp_path, capsys):
         park(paths, tmp_path, question=f"Land work/a?\n\ntip: {TIP}\n")
-        assert run(paths, "answer", "t1", "--say", "yes", "--ok", TIP) == 0
-        assert "as their OK to land " + TIP in capsys.readouterr().out
+        assert run(paths, "answer", "t1", "--ok", TIP) == 0
+        assert f"their OK to land {TIP}" in capsys.readouterr().out
         assert run(paths, "operator-ok", OTHER, "--format", "json") == 1
         assert json.loads(capsys.readouterr().out)["oks"] == []
         assert run(paths, "operator-ok", TIP, "--format", "json") == 0
         [ok] = json.loads(capsys.readouterr().out)["oks"]
-        assert (ok["task"], ok["answer"]) == ("t1", "yes")
+        assert (ok["task"], ok["answer"]) == ("t1", f"OK to land {TIP}")
         assert ok["id"] == words.oks_for(paths, TIP)[0].id
 
 
@@ -284,21 +295,27 @@ class TestAnswer:
         assert status(paths).state is State.NEEDS_INPUT
         assert not words.words_file(paths, "t1").exists()
 
-    @pytest.mark.parametrize("named", [
-        "Land it?\n",
-        f"Land it?\ntip: {TIP}\ntip: {OTHER}\n",
-        f"Land it?\ntip: {TIP[:-1]}\n- tip: {TIP}\n",
-        f"Land it?\ntip: {OTHER}\n",
+    @pytest.mark.parametrize("confirm", [False, True])
+    @pytest.mark.parametrize("named, says", [
+        ("Land it?\n", "names none"),
+        (f"Land it?\ntip: {TIP}\ntip: {OTHER}\n", f"names {TIP}, {OTHER}"),
+        (f"Land it?\n**tip:** {OTHER}\n`tip: {TIP}`\n",
+         f"names {OTHER}, {TIP}"),
+        (f"Land it?\ntip: {TIP[:-1]}\n", "names none"),
+        (f"Land it?\ntip: {OTHER}\n", f"names {OTHER}"),
     ])
     def test_ok_names_the_one_commit_the_question_names(
-            self, paths, tmp_path, capsys, named):
+            self, paths, tmp_path, capsys, named, says, confirm):
         """The commit is the Operator's, typed in their command: a tip a
-        drive changed in questions.md afterwards does not match it."""
+        drive changed in questions.md afterwards does not match it. It is
+        checked before they are asked to confirm anything."""
         park(paths, tmp_path, question=named)
         before = (paths.needs_input_dir("t1") / "status.json").read_bytes()
-        assert run(paths, "answer", "t1", "--say", "yes", "--ok", TIP) == 1
-        assert f"--ok {TIP} approves that one commit" in \
-            capsys.readouterr().err
+        capsys.readouterr()
+        assert run(paths, "answer", "t1", "--ok", TIP, confirm=confirm) == 1
+        out, err = capsys.readouterr()
+        assert f"--ok {TIP} approves that one commit" in err and says in err
+        assert "--asked" not in out + err
         assert (paths.needs_input_dir("t1") / "status.json").read_bytes() \
             == before
         assert not words.words_file(paths, "t1").exists()
@@ -306,13 +323,38 @@ class TestAnswer:
     def test_ok_without_a_question(self, paths, capsys):
         _seed(paths, "t1", state=State.NEEDS_INPUT, sessions=1)
         shutil.move(paths.task_dir("t1"), paths.needs_input_dir("t1"))
-        assert run(paths, "answer", "t1", "--say", "yes", "--ok", TIP) == 1
+        assert run(paths, "answer", "t1", "--ok", TIP) == 1
         assert "names none" in capsys.readouterr().err
 
     def test_tip_lines(self):
+        """In order, each commit once."""
         assert words.tips_named(
             f"x\n  Tip: `{TIP}`  \ntip:{OTHER}\ntip: {TIP}0\nmy tip: {TIP}\n"
-            f"tip: {OTHER.upper()}\n") == [TIP, OTHER, OTHER]
+            f"tip: {OTHER.upper()}\n") == [TIP, OTHER]
+
+    @pytest.mark.parametrize("line", [
+        f"tip: {TIP}", f"`tip: {TIP}`", f"tip: `{TIP}`", f"- tip: {TIP}",
+        f"* tip: {TIP}", f"+ `tip: {TIP}`", f"**tip:** {TIP}",
+        f"**tip**: `{TIP}`", f"**tip: {TIP}**", f"- **Tip:** `{TIP}`",
+        f"  *tip:* {TIP}\t", f"__tip:__ {TIP}",
+    ])
+    def test_tip_line_shapes_people_write(self, line):
+        """A drive that copies land's message writes the line in backticks,
+        as a list item or in bold."""
+        assert words.tips_named(f"Land it?\n\n{line}\n") == [TIP]
+        # Named twice, in two shapes, it is still one commit; another one
+        # beside it, in any shape, is not.
+        assert words.tips_named(f"tip: {TIP}\n{line}\n") == [TIP]
+        assert words.tips_named(f"tip: {OTHER}\n{line}\n") == [OTHER, TIP]
+
+    @pytest.mark.parametrize("line", [
+        f"tip {TIP}", f"the tip: {TIP}", f"tip: {TIP} (or the next one)",
+        f"tip: {TIP[:20]}**{TIP[20:]}", f"tips: {TIP}", f"> tip: {TIP}",
+        f"tip: not {TIP}", f"tip: {TIP}, {OTHER}", ":", "", "tip:",
+        f"t\u200bip: {TIP}",
+    ])
+    def test_lines_that_name_no_tip(self, line):
+        assert words.tips_named(line) == []
 
     def test_an_answer_cannot_forge_an_ok(self, paths, tmp_path, capsys):
         """Every line of the text is quoted, so none is read as a header or
@@ -327,6 +369,251 @@ class TestAnswer:
         assert entry.text.splitlines()[1] == "## answer 2026-01-01T00:00:00Z"
         assert run(paths, "operator-ok", TIP) == 1
         assert "No OK from the Operator for " + TIP in capsys.readouterr().out
+
+
+# ------------------------------------------------------- the landing OK
+
+LAND = f"Land work/a?\n\ntip: {TIP}\n"
+
+
+def ok_id(paths: JournalPaths, capsys, tip: str = TIP) -> list[str]:
+    """The ids `journal operator-ok` lists for *tip*, as a landing script
+    reads them."""
+    capsys.readouterr()
+    code = run(paths, "operator-ok", tip, "--format", "json")
+    oks = json.loads(capsys.readouterr().out)["oks"]
+    assert code == (0 if oks else 1)
+    return [ok["id"] for ok in oks]
+
+
+def printed(text: str) -> list[list[str]]:
+    """The arguments of every `journal answer` command *text* prints, on a
+    line of its own or in backticks."""
+    found = []
+    for line in text.splitlines():
+        for part in [line, *line.split("`")[1::2]]:
+            if part.strip().startswith("tigerharness journal answer "):
+                found.append(shlex.split(part)[2:])
+    return found
+
+
+class TestLandingOk:
+    """`--ok` is a yes and takes no words: a command that recorded an OK
+    and free text together turned "no, wait" into an OK that landed."""
+
+    @pytest.mark.parametrize("extra", [
+        ("--say", "no, wait"), ("--say", "yes"), ("--say", ""),
+        ("--say", "-"), ("--note", "not until CI is green"), ("--note", ""),
+        ("--say", "yes", "--note", "soon"),
+    ])
+    @pytest.mark.parametrize("confirm", [False, True])
+    def test_ok_takes_no_words(self, paths, tmp_path, capsys, monkeypatch,
+                               extra, confirm):
+        park(paths, tmp_path, question=LAND)
+        before = (paths.needs_input_dir("t1") / "status.json").read_bytes()
+        monkeypatch.setattr("sys.stdin", io.StringIO("no, wait\n"))
+        capsys.readouterr()
+        assert run(paths, "answer", "t1", "--ok", TIP, *extra,
+                   confirm=confirm) == 2
+        err = capsys.readouterr().err
+        assert "--ok is a yes, and takes no words" in err
+        assert f"  tigerharness journal answer t1 --ok {TIP}\n" in err
+        assert "  tigerharness journal answer t1 --say '<their words>'\n" \
+            in err
+        assert ok_id(paths, capsys) == []
+        assert not words.words_file(paths, "t1").exists()
+        assert (paths.needs_input_dir("t1") / "status.json").read_bytes() \
+            == before
+
+    def test_ok_alone_shows_the_question_and_records_nothing(
+            self, paths, tmp_path, capsys):
+        """The first command land's message gives (it exited 2 and showed
+        nothing)."""
+        park(paths, tmp_path, question=LAND)
+        capsys.readouterr()
+        assert run(paths, "answer", "t1", "--ok", TIP, confirm=False) == 1
+        out = capsys.readouterr().out
+        assert "Not recorded yet. t1's question, as questions.md holds " \
+            "it now" in out
+        assert f"  | tip: {TIP}\n" in out
+        digits = _asked(paths.root, "t1")[1]
+        assert (f"  tigerharness journal answer t1 --asked {digits} --ok "
+                f"{TIP}\n") in out
+        assert (f"  tigerharness journal answer t1 --asked {digits} --say "
+                f"'<their words>'\n") in out
+        assert not words.words_file(paths, "t1").exists()
+        assert status(paths).state is State.NEEDS_INPUT
+
+    def test_the_command_it_prints_records_a_fixed_text(
+            self, paths, tmp_path, capsys):
+        park(paths, tmp_path, question=LAND)
+        capsys.readouterr()
+        assert run(paths, "answer", "t1", "--ok", TIP.upper(),
+                   confirm=False) == 1
+        yes, no = printed(capsys.readouterr().out)
+        assert "--say" not in yes and "--ok" not in no
+        assert main(["--journal-dir", str(paths.root), *yes]) == 0
+        [entry] = words.read(paths, "t1")
+        assert entry.text == f"OK to land {TIP}"
+        assert entry.keys["ok"] == TIP
+        assert ok_id(paths, capsys) == [entry.id]
+        assert run(paths, "claim", "t1") == 0  # its question is answered
+
+    def test_no_wait_in_any_printed_command_is_no_ok(
+            self, paths, tmp_path, capsys):
+        """Every command the tool prints that takes words, run with "no,
+        wait" as the words: none records an OK. The words are recorded."""
+        firsts = [("--ok", TIP), ("--ok", TIP, "--say", "no, wait"),
+                  ("--ok", TIP, "--note", "x"), ("--say", "no, wait"),
+                  ("--ok", TIP, "--asked", "0" * 32), ("--ok", OTHER)]
+        ran = 0
+        for n, first in enumerate(firsts):
+            task = f"t{n}"
+            park(paths, tmp_path, task, question=LAND)
+            capsys.readouterr()
+            run(paths, "answer", task, *first, confirm=False)
+            todo = printed("".join(capsys.readouterr()))
+            assert todo, first
+            while todo:
+                argv = todo.pop(0)
+                if "--say" not in argv:
+                    continue
+                argv[argv.index("--say") + 1] = "no, wait"
+                main(["--journal-dir", str(paths.root), *argv])
+                todo += printed("".join(capsys.readouterr()))
+                ran += 1
+                assert ok_id(paths, capsys) == []
+            assert [e.text for e in words.read(paths, task)] == ["no, wait"]
+        assert ran >= len(firsts)
+
+    @pytest.mark.parametrize("tip", ["", "abc", TIP + "0", "yes",
+                                     "x\x1b[8m; rm -rf ~"])
+    def test_ok_that_is_no_commit(self, paths, tmp_path, capsys, tip):
+        park(paths, tmp_path, question=LAND)
+        capsys.readouterr()
+        assert run(paths, "answer", "t1", "--ok", tip) == 2
+        out, err = capsys.readouterr()
+        assert "--ok takes the whole commit id (40 hex digits)" in err
+        assert "\x1b" not in out + err
+        assert not words.words_file(paths, "t1").exists()
+
+    def test_a_later_no_ends_an_ok(self, paths, tmp_path, capsys):
+        """The OK is given, the landing stops before it spends it, the
+        drive parks the task again, and the Operator answers "no, wait"
+        (Kogure, round 4): the OK must not land any more."""
+        park(paths, tmp_path, question=LAND)
+        assert run(paths, "answer", "t1", "--ok", TIP) == 0
+        assert len(ok_id(paths, capsys)) == 1
+        park_again(paths, tmp_path, LAND)
+        assert run(paths, "answer", "t1", "--say", "no, wait") == 0
+        assert ok_id(paths, capsys) == []
+        assert run(paths, "operator-ok", TIP) == 1
+        # And a new OK, after that, is one again: a fresh one.
+        park_again(paths, tmp_path, LAND)
+        assert run(paths, "answer", "t1", "--ok", TIP) == 0
+        assert len(ok_id(paths, capsys)) == 1
+
+    def test_an_ok_recorded_with_words_is_none(self, paths, capsys):
+        """As 0.7's first `--ok` wrote it, whatever the words were."""
+        words.ensure(paths)
+        words.words_file(paths, "t1").write_text(
+            f"## answer 2026-12-14T00:00:00Z\nquestion-sha256: "
+            f"{'0' * 64}\nok: {TIP}\n\n> no, wait\n")
+        assert ok_id(paths, capsys) == []
+
+
+class TestTakeBack:
+    """An OK not used yet can be taken back while its task is not parked:
+    the landing stopped, and the drive did not ask again (Kogure, round
+    5)."""
+
+    def given(self, paths, tmp_path, capsys) -> None:
+        park(paths, tmp_path, question=LAND)
+        assert run(paths, "answer", "t1", "--ok", TIP) == 0
+        assert len(ok_id(paths, capsys)) == 1
+
+    @pytest.mark.parametrize("state", [
+        State.IN_PROGRESS, State.PAUSED, State.BLOCKED, State.DONE])
+    def test_words_after_an_ok_take_it_back(self, paths, tmp_path, capsys,
+                                            state):
+        self.given(paths, tmp_path, capsys)
+        s = status(paths)
+        s.state, s.next_action = state, "land it again"
+        paths.status_json("t1").write_text(s.to_json())
+        before = paths.status_json("t1").read_bytes()
+        assert run(paths, "answer", "t1", "--say", "no, wait",
+                   confirm=False) == 0
+        out = capsys.readouterr().out
+        assert f"Took back the Operator's OK to land {TIP}" in out
+        assert "  > no, wait\n" in out
+        assert "does not undo a landing" in out
+        assert ok_id(paths, capsys) == []
+        ok, no = words.read(paths, "t1")
+        assert no.text == "no, wait"
+        assert no.keys == {"question-sha256": ok.keys["question-sha256"]}
+        assert paths.status_json("t1").read_bytes() == before
+        # Nothing is left to take back: refused, as any task that waits
+        # for nothing.
+        assert run(paths, "answer", "t1", "--say", "no, wait") == 1
+        assert len(words.read(paths, "t1")) == 2
+
+    def test_wherever_the_task_is(self, paths, tmp_path, capsys):
+        """Archived, or its status unreadable: the OK is in the Operator's
+        folder, not in the task's."""
+        self.given(paths, tmp_path, capsys)
+        shutil.move(paths.task_dir("t1"), paths.done / "t1")
+        assert run(paths, "answer", "t1", "--say", "no",
+                   confirm=False) == 0
+        assert ok_id(paths, capsys) == []
+
+    def test_a_parked_task_answers_its_question(self, paths, tmp_path,
+                                                capsys):
+        """Asked again, the words answer the new question, once it was
+        read: no shortcut."""
+        self.given(paths, tmp_path, capsys)
+        park_again(paths, tmp_path, "Health is bad. Still land it?\n")
+        assert run(paths, "answer", "t1", "--say", "no",
+                   confirm=False) == 1
+        assert "Not recorded yet" in capsys.readouterr().out
+        assert run(paths, "answer", "t1", "--say", "no") == 0
+        assert status(paths).state is State.IN_PROGRESS
+        assert ok_id(paths, capsys) == []
+
+    def test_a_note_is_said_to_be_left_out(self, paths, tmp_path, capsys):
+        self.given(paths, tmp_path, capsys)
+        assert run(paths, "answer", "t1", "--say", "no", "--note",
+                   "not until CI is green", confirm=False) == 0
+        assert "--note was not kept" in capsys.readouterr().out
+        assert ok_id(paths, capsys) == []
+
+    def test_ok_takes_nothing_back(self, paths, tmp_path, capsys):
+        self.given(paths, tmp_path, capsys)
+        [first] = ok_id(paths, capsys)
+        assert run(paths, "answer", "t1", "--ok", TIP) == 1
+        assert "has no question waiting" in capsys.readouterr().err
+        assert ok_id(paths, capsys) == [first]
+
+    def test_a_drive_takes_nothing_back(self, paths, tmp_path, capsys,
+                                        monkeypatch):
+        self.given(paths, tmp_path, capsys)
+        monkeypatch.setenv("TIGERHARNESS_DRIVE_UNIT", DRIVE)
+        assert run(paths, "answer", "t1", "--say", "no") == 1
+        assert len(ok_id(paths, capsys)) == 1
+
+    @pytest.mark.parametrize("broken", ["read", "_write_atomic"])
+    def test_it_says_so_when_it_cannot(self, paths, tmp_path, capsys,
+                                       monkeypatch, broken):
+        self.given(paths, tmp_path, capsys)
+
+        def fails(*a, **k):
+            raise OSError(5, "Input/output error")
+        with monkeypatch.context() as m:
+            m.setattr(words, broken, fails)
+            assert run(paths, "answer", "t1", "--say", "no",
+                       confirm=False) == 1
+        err = capsys.readouterr().err
+        assert "Input/output error" in err and "Nothing was changed" in err
+        assert len(ok_id(paths, capsys)) == 1
 
 
 # ------------------------------------------------------------- the claim
@@ -767,7 +1054,7 @@ class TestModule:
 
     def test_oks_for(self, paths, tmp_path):
         for task, tip in (("t1", TIP), ("t2", OTHER), ("t3", TIP)):
-            words.record_answer(paths, task, f"q {task}", "yes", ok_tip=tip)
+            words.record_ok(paths, task, f"q {task}", tip)
         words.record_answer(paths, "t4", "q", f"tip: {TIP}")
         (words.folder(paths) / "notes.txt").write_text(f"ok: {TIP}\n")
         (words.folder(paths) / ".hidden.md").write_text(
@@ -775,15 +1062,22 @@ class TestModule:
         assert [e.task_id for e in words.oks_for(paths, TIP)] == ["t1", "t3"]
         # An OK keeps its id when the file grows: a used one stays used.
         first = words.oks_for(paths, TIP)[0].id
-        words.record_answer(paths, "t1", "q again", "and this")
+        file = words.words_file(paths, "t1")
+        file.write_text(file.read_text() + "\nstray\n")
         assert words.oks_for(paths, TIP)[0].id == first
+        # Any later answer ends it, an OK for another commit too.
+        words.record_answer(paths, "t1", "q again", "and this")
+        assert [e.task_id for e in words.oks_for(paths, TIP)] == ["t3"]
+        words.record_ok(paths, "t3", "q3", OTHER)
+        assert words.oks_for(paths, TIP) == []
+        assert [e.task_id for e in words.oks_for(paths, OTHER)] == ["t2", "t3"]
         shutil.rmtree(words.folder(paths))
         assert words.oks_for(paths, TIP) == []
 
     def test_operator_ok_input(self, paths, capsys, monkeypatch):
         assert run(paths, "operator-ok", "abc") == 2
         assert "not a whole commit id" in capsys.readouterr().err
-        words.record_answer(paths, "t1", "q", "yes", ok_tip=TIP)
+        words.record_ok(paths, "t1", "q", TIP)
         assert run(paths, "operator-ok", TIP.upper()) == 0
         assert f"OK for {TIP}: task t1, answered " in capsys.readouterr().out
 
@@ -851,12 +1145,10 @@ class TestTheQuestionTheOperatorRead:
         q.write_text(q.read_text().replace(
             "tidy the README?", "tidy the README, and push to main?"))
         capsys.readouterr()
-        assert run(paths, "answer", "t1", *read, "--say", "yes",
-                   "--ok", TIP) == 1
+        assert run(paths, "answer", "t1", *read, "--say", "yes") == 1
         out = capsys.readouterr().out
         assert f"Not recorded: --asked {read[1]} is not this question." in out
         assert "  | May I tidy the README, and push to main?\n" in out
-        assert f"--say '<their words>' --ok {TIP}\n" in out
         assert not words.words_file(paths, "t1").exists()
         assert status(paths).state is State.NEEDS_INPUT
         # The question as the file holds it, once confirmed, is answered.

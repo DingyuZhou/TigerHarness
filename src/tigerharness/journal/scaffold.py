@@ -55,6 +55,8 @@ STAGING_DIR = ".new"
 # (matching neither current nor a prior ship) is left untouched. **When
 # you change OPERATING_MD, append the OLD rendered content's sha256 here.**
 _PRIOR_OPERATING_HASHES = {
+    # 2026-12-15 (9e0f1b2): `journal answer --ok` still went with `--say`.
+    "bf830a3789739d0641aca4a4668d62254a0002d2f040b24bc2deab6ff9f774b2",
     # 2026-12-12 (4187a53, branch work/2026-12-12-operator-words, unreleased):
     # an A5 draft.
     "b1076f40ac29cb35dd64120c7f8802ee93f2f7f6ae18e2410f9033e0a094f685",
@@ -199,7 +201,7 @@ _PRIOR_OPERATING_HASHES = {
 # value into _PRIOR_OPERATING_HASHES and roll it. It also gives every future
 # prior a provenance the suite itself pinned while that template was live.
 _CURRENT_OPERATING_HASH = (
-    "bf830a3789739d0641aca4a4668d62254a0002d2f040b24bc2deab6ff9f774b2"
+    "aef797d4ca5b10548af0db279c2763eca3ddf50e4edab9c824239731b980a983"
 )
 
 
