@@ -85,13 +85,17 @@ Decisions:
   2.1.346 for a Bash call in ``claude -p`` with bypassPermissions).
 
 A Bash command line is read the way the shell reads it: quotes,
-comments, line continuations, heredoc bodies (data, except the
+comments, line continuations (a backslash and a newline; one between a
+``$`` and what it opens too, while one that splits ``<<``, ``((``,
+``<(`` or ``>(`` leaves the line open), heredoc bodies (data, except the
 substitutions bash runs in one whose delimiter has no quoting),
-redirects, ``&&``/``||``/``;``/pipes and ``( )`` subshells, ``$(...)``
-substitutions (ended where bash ends them: a ``case`` pattern's ``)``
-does not) and the ones bash runs inside ``${...}``, ``$[...]`` and
-``$((...))``, process substitutions (``<(...)``, ``>(...)``), a ``((``
-that is two subshells rather than arithmetic, wrappers such as ``env``
+redirects, ``&&``/``||``/``;``/pipes, keywords (also one with no ``;``
+before it: ``for ((...)) do``, ``[[ $x ]] then``) and ``( )`` subshells,
+``$(...)`` substitutions (ended where bash ends them: a ``case``
+pattern's ``)`` does not) and the ones bash runs inside ``${...}``,
+``$[...]`` and ``$((...))``, process substitutions (``<(...)``,
+``>(...)``; in an unquoted ``${...}`` too), a ``((`` that is two
+subshells rather than arithmetic, wrappers such as ``env``
 (with GNU env's options, and ``-S`` strings split by env's own rules),
 ``timeout``, ``xargs``, ``setsid``, ``flock``, ``taskset`` and ``chrt``,
 ``bash -c '...'`` strings, and the script a shell with no ``-c`` reads
@@ -111,7 +115,8 @@ the value before, lowered and uppered after ``declare -l``/``-u``. Any
 other name is read as ``git`` and as nothing (the next word is the
 command): a substitution, a name a command sets or empties (``read g``,
 ``printf -v g``, ``mapfile``, ``${g:=...}``, ``unset g``, ``local g``, a
-nameref, an array, a function given it), one set off the line, and every
+nameref, an array, a function given it; ``REPLY``, ``MAPFILE`` and
+``OPTARG`` by the command that fills them), one set off the line, and every
 variable on a line that may set ``IFS`` (one that names it, its quotes
 and backslashes taken out (``I''FS``, ``I$""FS``), holds a ``$'...'``,
 or spells it with an expansion: in a name a setter is given, in a value
@@ -120,8 +125,9 @@ command word, which ``eval`` and ``trap`` run as an assignment once they
 expand it: ``eval I$()FS=,``). It is refused when its text, or a value
 the line gives its variable, names git, ``sudo``, a shell or a command
 that runs or sets others (on a line that may set ``IFS``, anywhere
-inside the value, or inside a word holding a substitution: ``IFS=x;
-g=gitxpush; $g``, ``$(echo gitxpush)``), or when its literal pieces, or a
+inside the value, or inside a word holding a substitution, ``am`` apart:
+``IFS=x; g=gitxpush; $g``, ``$(echo gitxpush)``; a default's word counts
+as any other: ``${S:-sudo}``), or when its literal pieces, or a
 blank-separated piece of that text or value, may spell one
 (``su${x}do``, ``x=; G=su${x}do; $G``, ``$(echo g${e}it push)``,
 ``su?o``, ``{su,}do``, ``{/usr/bin/sud,ech}o``, ``su[[:alpha:]]o``: each
@@ -133,9 +139,12 @@ groups before it reads globs, a bracket that holds a ``{``, and a group
 that leaves a bracket open or nests a group beside a ``[``, as one
 wildcard to where the two end); one with no word after it from a
 variable the line sets in a way the guard does not read (``read``,
-``printf -v``, ``mapfile`` and the like, or a value that reads such a
-variable) is refused on a line that names or spells git or ``sudo``
-(``read G <<< 'git push ...'; $G``); and a variable
+``printf -v``, ``mapfile`` and the like, an array with a word that names
+or may spell git or ``sudo``, or with more than 16 words, or a value that
+reads such a variable; not one the line only empties: ``local ok;
+ok=true; $ok``) is refused on a line that names or spells git or
+``sudo`` (``read G <<< 'git push ...'; $G``), and so is an alias of such
+a variable; and a variable
 given more than 16 values may hold anything: read as a command's name or
 in an alias, as a git word before the subcommand (``for d in <17
 folders>; do git -C "$d" status; done`` too), or anywhere on a line that
@@ -143,11 +152,24 @@ feeds a shell commands the guard cannot see, it is refused. A function
 defined on the line is read as ``git`` with its arguments, ``eval`` and
 ``trap`` strings as command lines (every word ``trap`` is given, its
 options too), and an ``alias`` naming such a
-command is refused. git's own words before its subcommand, its options'
-values among them (``-c``, ``-C``), are read the same way (``O="-C /x"; git $O
+command is refused. On a line that runs a positional parameter as a
+command (``"$@"``, ``${@:2}``, ``eval "$1"``, ``c=$1; $c``; inside an
+``eval`` or ``bash -c`` string or behind a known wrapper too), all that
+the line gives to positional parameters (a call of a function defined on
+it, ``set``, the words after a ``bash -c`` script) is read as commands,
+wherever on the line it is and whichever helper gets it: the words
+together, each that holds a blank or an operator by itself, and from each
+``git`` or ``sudo`` on, which a helper may ``shift`` to
+(``run() { "$@"; }; run sudo id``). git's own words before its subcommand,
+its options' values among them (``-c``, ``-C``), are read as a command's
+name is (``O="-C /x"; git $O
 push``, ``git $(true) push``, ``V='x.y=1 push'; git -c $V``), and
 refused when they may name a subcommand the guard judges (``for s in
-fetch push; do git $s ...``); a substitution after it is read with and
+fetch push; do git $s ...``; a path that ends in a variable, such as
+``/tmp/x/r$i``, is a folder) or come from a variable set in a way the
+guard does not read, on a line that names such a subcommand (``read O <<<
+'push ...'; git $O``; an option's value apart, ``git -C "$d"`` in a
+``read`` loop); a substitution after it is read with and
 without its output (``git add `true` -A``). A ``git`` or shell word
 later among a command's words is read as the command it may start
 (``strace git ...``, ``find -exec``). A shell reading commands the guard
@@ -174,13 +196,16 @@ any line (``bash x.sh``), and a script fed to a shell's input on a line
 that names neither git nor ``sudo`` (``bash < file``, ``cat x.sh |
 bash``); ``source``; a program that runs
 a string through a shell of its own (``watch``, ``script -c``, ``ssh``,
-``su -c``); ``sudo`` behind a wrapper the guard does not know
-(``strace sudo``, ``prlimit ... sudo``, ``find -exec sudo``); aliases,
+``su -c``; a helper's ``ssh host "$@"`` too); ``sudo`` behind a wrapper
+the guard does not know (``strace sudo``, ``prlimit ... sudo``, ``find
+-exec sudo``); a helper's parameter that is no command's name but holds
+git's own words (``f() { git $1; }; f 'push origin main'``), and an array
+given to a helper (``f "${args[@]}"``); aliases,
 functions, a CDPATH or a ``cd`` function from the shell's startup files
 or Claude Code's shell snapshot; a command name or a git word from a
 variable an earlier Bash call set, and one made of expansions alone
-(``$SHELL -c``, ``${SUDO:-sudo}``, ``$a$b``, ``${!n}``, ``{{su,}do,x}``,
-``git ${x:-push}``, ``read ${x:-HOME}``): read only as ``git`` or as
+(``$SHELL -c``, ``$a$b``, ``${!n}``, ``{{su,}do,x}``,
+``read ${x:-HOME}``): read only as ``git`` or as
 nothing, and so is one whose literal pieces that one wildcard takes in,
 where brackets and brace groups interleave further than the guard follows
 (``[{s][u{{]d[o}]``); a value a program builds or reads (``printf -v G
@@ -188,9 +213,19 @@ where brackets and brace groups interleave further than the guard follows
 matches), which may name anything: the guard reads only what the line
 spells, and a name from such a variable with words after it is read as
 ``git`` with them (``read G <<< 'git push origin'; $G HEAD:main``); a
+name set through a nameref (``declare -n r=G; r='git push ...'; $G``); a
+name spelled with an expansion that is not a piece of its own between
+blanks: after a ``;``, ``(``, ``&&`` or ``=`` in a value or a string
+(``echo "true;su${e}do id" | bash``, ``G[0]="su${e}do id"; $G``), or with
+an expansion that holds or gives a blank (``s=' '; su${e}do${s}id``,
+``G=$(true x)su$(true x)do``); a
 variable among the words of ``git add`` or ``git commit`` (``o=-A; git
-add $o``); a ``]`` quoted inside a bracket in a name (read as
-its end); an ``IFS`` that arithmetic gives a number through a name
+add $o``, ``"${args[@]}"``); a ``]`` quoted inside a bracket in a name
+(read as its end); on a line that sets ``IFS``, what it splits in a
+string fed to a shell or in an alias (``IFS=x; echo $(echo sudoxid) |
+bash``), and a ``-C`` in a variable before ``push`` (``IFS=' '; O='-C
+/elsewhere'; git $O push``: judged in the current folder); an ``IFS``
+that arithmetic gives a number through a name
 spelled with an expansion (``x=I; (( ${x}FS = 1 ))``, ``let``, a
 subscript, an offset, an integer's value): a value on such a line is read
 as whole words (``g=git1push``); a file descriptor's path the shell
@@ -226,6 +261,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from collections.abc import Iterator
 from pathlib import Path
 
 log = logging.getLogger("tigerharness.hard_limits")
@@ -238,6 +274,7 @@ _PROTECTED_BRANCHES = {"main", "master"}
 #: Outside quotes, these end a word. A ``#`` right after one of them (or
 #: at the very start) begins a comment.
 _META = " \t\r\n;&|()<>`"
+_WORD_ENDS = frozenset(_META)
 #: Shell operators, longest first. One with ``<`` or ``>`` is a redirect:
 #: the word after it is its target, and the command goes on. Any other
 #: one ends the command.
@@ -312,6 +349,26 @@ def _unbacktick(text: str) -> str:
     return "".join(out)
 
 
+def _after(text: str, j: int) -> int:
+    """Where the character bash reads after *text[j]* sits: line
+    continuations (a ``\\`` + newline) between the two are gone before
+    bash looks at it (``$\\<newline>(`` is ``$(``)."""
+    j += 1
+    while text.startswith("\\\n", j):
+        j += 2
+    return j
+
+
+#: An operator with a line continuation inside that changes how the rest
+#: is read: ``<<``, ``((``, ``<(``, ``>(``. Nobody writes one: such a line
+#: is left open (refused when it may hold git or ``sudo``).
+_SPLIT_OPERATOR = re.compile(r"[<>(](?:\\\n)+[<(]")
+#: The start of a ``$'...'``, whose escapes may spell anything: also with a
+#: line continuation inside, as a script in a heredoc may hold it (its
+#: backslash escaped, the next line's tabs taken off by ``<<-``).
+_ANSI_QUOTE = re.compile(r"\$[\\\n\t]*'")
+
+
 def _continues(line: str) -> bool:
     """Whether *line* ends in a line continuation: an odd number of
     backslashes (``\\\\`` is one backslash, escaped)."""
@@ -357,7 +414,11 @@ def _substitution_end(text: str, start: int) -> int | None:
     reading that text as commands, so this reads it with the lexer
     (:class:`_Lexer` in closing mode): quotes, comments, heredoc bodies,
     nested substitutions, subshells' parentheses, and ``case`` commands,
-    whose patterns end in a ``)`` that does not end the substitution."""
+    whose patterns end in a ``)`` that does not end the substitution. One
+    whose ``((`` a line continuation splits has no end here
+    (:data:`_SPLIT_OPERATOR`)."""
+    if _SPLIT_OPERATOR.match(text, start - 1):
+        return None
     lexer = _Lexer(text, start, closing=True)
     lexer.run()
     return None if lexer.unsure else lexer.end
@@ -368,11 +429,13 @@ def _skip_quoted(text: str, j: int) -> int | None:
     ends (the index after it), read as bash reads one inside ``${...}``,
     ``$[...]`` or ``((...))``; *j* itself when nothing starts there; None
     when nothing ends it."""
-    c, nxt = text[j], text[j + 1:j + 2]
+    c = text[j]
+    after = _after(text, j) if c == "$" else j + 1
+    nxt = text[after:after + 1]
     if c == "\\":
         return j + 2
     if c == "'" or (c == "$" and nxt == "'"):
-        k = j + 1 + (c == "$")
+        k = after + (c == "$")
         while k < len(text) and text[k] != "'":
             k += 1 + (c == "$" and text[k] == "\\")  # `$'...'` goes by pairs
         return k + 1 if k < len(text) else None
@@ -380,7 +443,7 @@ def _skip_quoted(text: str, j: int) -> int | None:
         k = j + 1
         while k < len(text) and text[k] != c:
             if c == '"' and (text[k] == "`" or text[k] == "$" and text[
-                    k + 1:k + 2] in ("(", "{", "[")):
+                    (a := _after(text, k)):a + 1] in ("(", "{", "[")):
                 after = _skip_quoted(text, k)
                 if after is None:
                     return None
@@ -389,10 +452,10 @@ def _skip_quoted(text: str, j: int) -> int | None:
                 k += 1 + (text[k] == "\\")
         return k + 1 if k < len(text) else None
     if c == "$" and nxt == "(":
-        end = _substitution_end(text, j + 2)
+        end = _substitution_end(text, after + 1)
         return None if end is None else end + 1
     if c == "$" and nxt in ("{", "["):
-        end = _group_end(text, j + 2, "}" if nxt == "{" else "]")
+        end = _group_end(text, after + 1, "}" if nxt == "{" else "]")
         return None if end is None else end + 1
     return j
 
@@ -446,7 +509,8 @@ def _closes_as_arithmetic(text: str, j: int) -> bool:
 def _quoted_delimiter(text: str, j: int, quote: str) -> tuple[str, int]:
     """``(its text, where it ends)`` for the quoted part of a heredoc
     delimiter whose text starts at *text[j]*, as bash reads it: ``'...'``
-    as written, ``"..."`` with a backslash before ``$ ` " \\`` dropped,
+    as written, ``"..."`` with a backslash before ``$ ` " \\`` dropped
+    and no line continuation (``<<"E\\<newline>OF"`` ends at ``EOF``),
     ``$'...'`` decoded (:func:`_ansi_escape`) and cut at a NUL, which
     ends what that quote gives (``<<$'E\\0x'Y`` ends at a line ``EY``)."""
     out = []
@@ -458,6 +522,8 @@ def _quoted_delimiter(text: str, j: int, quote: str) -> tuple[str, int]:
             j += 1 + used
         elif c == "\\" and quote == '"' and nxt in ("$", "`", '"', "\\"):
             out.append(nxt)
+            j += 2
+        elif c == "\\" and quote == '"' and nxt == "\n":
             j += 2
         else:
             out.append(c)
@@ -574,6 +640,11 @@ class _Lexer:
         while self.i < len(t) and self.end is None:
             c, nxt = t[self.i], t[self.i + 1:self.i + 2]
             kind = self.stack[-1][0] if self.stack else ""
+            if c == "$" and nxt == "\\" and kind not in ("sq", "ansi"):
+                # What a `$` opens shows only past the line continuations
+                # after it. (No handler reads the `$` itself at self.i.)
+                self.i = _after(t, self.i) - 1
+                nxt = t[self.i + 1:self.i + 2]
             if kind == "sq":
                 self._single_quoted(c)
             elif kind == "ansi":
@@ -745,13 +816,22 @@ class _Lexer:
         cannot be read leaves the line open."""
         t = self.text
         end = _group_end(t, self.i + 2, "}" if opener == "{" else "]")
-        found = None if end is None else _body_substitutions(t[self.i + 2:end])
+        body = t[self.i + 2:end]
+        found = None if end is None else _body_substitutions(body)
+        if found is not None and '$"' in body:
+            # In "..." bash reads the group again, its `"` gone: `"${x:-"$"(
+            # cmd)}"` runs cmd.
+            again = _body_substitutions(body.replace('"', ""))
+            found = None if again is None else found + again
         if end is None or found is None:
             self.stack.append(["open", 0, 0])
             self.i = len(t)
             return
-        self._add(t[self.i:end + 1])
+        self._add("$" + opener + (body + t[end]).replace("\\\n", ""))
         self.subs.extend(found)
+        ran = re.search(r"[<>](?:\\\n)*\(", body)
+        if ran and not self.stack:  # `${x:-<(cmd)}` runs cmd, unquoted only
+            self.subs.append(body[ran.end():])
         self.last, self.i = "$", end + 1  # the word goes on
 
     def _open_paren(self, lead: str) -> None:
@@ -766,7 +846,7 @@ class _Lexer:
         t, j = self.text, self.i + len(lead)
         arithmetic = lead in ("$", "") and t.startswith("((", j)
         if arithmetic and _closes_as_arithmetic(t, j + 2):
-            self._add(t[self.i:j + 2])
+            self._add(lead + "((")
             self.stack.append(["arith", 2, bool(lead)])
             self.last, self.i = "(", j + 2
             return
@@ -778,7 +858,7 @@ class _Lexer:
             self.stack.append(["open", 0, 0])
             self.i = len(t)
             return
-        self._add(t[self.i:end + 1])
+        self._add(lead + t[j:end + 1])
         self.subs.append(t[j + 1:end])
         # The word goes on: a `#` right after it starts no comment.
         self.last, self.i = "$", end + 1
@@ -838,6 +918,10 @@ class _Lexer:
 
     def _operator(self, c: str) -> None:
         t = self.text
+        if _SPLIT_OPERATOR.match(t, self.i):
+            self.stack.append(["open", 0, 0])
+            self.i = len(t)
+            return
         fd = self._fd() if c in "<>" else ""
         glued = self.in_word
         self._end_word()
@@ -873,13 +957,14 @@ class _Lexer:
         continuation is gone before bash reads the word: no quoting."""
         t = self.text
         fd = self._fd()
-        j = self.i + 2
+        j = _after(t, self.i + 1)
         strip = t.startswith("-", j)
         j += strip
         while j < len(t) and (t[j] in " \t" or t.startswith("\\\n", j)):
             j += 1 + (t[j] == "\\")
         start, delim, quoted = j, [], False
-        while j < len(t) and t[j] not in _META:
+        while (j < len(t) and t[j] not in _META
+               and not t.startswith("$\\\n", j)):
             ch = t[j]
             if ch == "$" and t[j + 1:j + 2] == '"':
                 j += 1  # `<<$"EOF"` is `<<"EOF"`
@@ -898,10 +983,11 @@ class _Lexer:
                 delim.append(ch)
                 j += 1
         j = min(j, len(t))
-        if t[j:j + 1] in ("(", "`"):
-            # bash's delimiter word goes on through a `$(...)` or a
-            # backtick (`<<$(x)`, `<<EOF`true``), where this one stops:
-            # the body's end is not known, so the line is open.
+        if t[j:j + 1] in ("(", "`", "$"):
+            # bash's delimiter word goes on through a `$(...)`, a backtick
+            # (`<<$(x)`, `<<EOF`true``) or a `$` split from its quote by a
+            # line continuation, where this one stops: the body's end is
+            # not known, so the line is open.
             self.stack.append(["open", 0, 0])
             self.i = len(t)
             return
@@ -1129,7 +1215,33 @@ def _segments(command: str,
     for outer, *_ in ticks:  # a backtick left open: bash runs none of it,
         if outer:           # and reading it all only refuses more
             items.append(("cmd", *outer))
-    return items
+    return [(kind, part, subs, ";" if n else before, fed)
+            for kind, words, subs, before, fed in items
+            for n, part in enumerate(_at_reserved_words(words))]
+
+
+def _at_reserved_words(words: list[str]) -> list[list[str]]:
+    """*words*, one command as the operators cut it, cut again before each
+    keyword bash reads as one with no ``;`` ahead of it: after ``for NAME``,
+    ``for ((...))``, a whole ``[[ ... ]]`` or ``((...))``, ``fi``, ``done``
+    and ``esac`` (``if [[ $x ]] then cmd``, ``for ((...)) do cmd``). *head*
+    is the first word that is no keyword.
+    A ``]]`` whose ``[[`` an operator cut off (``[[ a && b ]] then``) counts
+    unless a git word is before it (``git add ]] then -A``)."""
+    parts, start, head, git = [], 0, 0, False
+    for n, word in enumerate(words):
+        if word not in _KEYWORDS and word not in _LEADS:
+            git |= _is_git(word)
+            continue
+        if n == head:
+            head += 1
+        elif (words[n - 1] == "]]" and (words[head] == "[[" or not git)
+              or n == head + 1 and (words[head] in ("fi", "done", "esac")
+                                    or words[head].startswith("(("))
+              or n == head + 2 and words[head] in ("for", "select")):
+            parts.append(words[start:n])
+            start, head = n, n + 1
+    return [*parts, words[start:]]
 
 
 # ------------------------------------------------------------ command words
@@ -2172,8 +2284,9 @@ def git_decision(command: str, cwd: Path | None = None,
     cwd = cwd or Path.cwd()
     plain = _plain(command)
     learned: dict = {"values": {}, "functions": set(), "cased": set(),
-                     "set_names": ({"IFS"} if "IFS" in plain or "$'" in command
-                                   else set())}
+                     "emptied": set(), "marks": set(),
+                     "set_names": ({"IFS"} if "IFS" in plain
+                                   or _ANSI_QUOTE.search(command) else set())}
     asked = None
     for _ in range(2):
         state = {"switched": False, "new_tags": set(), "exported": set(),
@@ -2230,9 +2343,12 @@ _MAY_BE_ANYTHING = (
 #: What the first reading of a line learns that the second starts with
 #: (:func:`git_decision`), besides the values given to variables: the
 #: functions defined on it, the names given a case attribute (``declare
-#: -l``) and the names a command sets (``read g``). Not the names set for
-#: a push: one set later on the line is set after the push.
-_LEARNED = ("functions", "cased", "set_names")
+#: -l``), the names a command sets (``read g``), those it only empties
+#: (``local g``), and the marks of the whole line: ``CDPATH`` (it may move
+#: a ``cd``) and ``@`` (it runs a positional parameter: :func:`_given`).
+#: Not the names set for a push: one set later on the line is set after
+#: the push.
+_LEARNED = ("functions", "cased", "set_names", "emptied", "marks")
 
 
 # ------------------------------------------------------------ folders
@@ -2423,9 +2539,10 @@ _MAYBE_GIT_WORD = (
 _UNREAD_NAME = (
     "the shell works out a command's name here from a variable this line "
     "sets in a way this guard does not read (read, printf -v, mapfile and "
-    "the like, or a value that reads such a variable), so it may be any "
-    "command, and the line names git or sudo, or may spell one: write the "
-    "command out")
+    "the like, an array with git or sudo among its words, or a value that "
+    "reads such a variable), so it may be any command, and the line names "
+    "git or sudo, or may spell one: write the command out (for an array, "
+    "its words in place of it)")
 #: What a command name the shell works out (from a substitution, or a
 #: variable given a value on the line) or an alias must not turn into:
 #: git, the privilege commands, shells, the setters, and the commands that
@@ -2441,6 +2558,9 @@ _ARITHMETIC_TESTS = {"-eq", "-ne", "-lt", "-le", "-gt", "-ge"}
 _PUSH_OR_SUDO = frozenset({"git", *_PRIVILEGE})
 _NAME_RUN = re.compile(r"[A-Za-z0-9_./+-]+")
 _VARIABLE = re.compile(r"\$\{?[#!]?([A-Za-z_][A-Za-z0-9_]*)")
+#: The ``-`` or ``+`` of ``${NAME:-...}``, which is no part of the name after
+#: it (``${S:-sudo}``).
+_DEFAULT = re.compile(r"(\$\{[!#]?(?:\w+|[@*])(?:\[[^]$]*\])?:?)[-+]")
 #: Where a variable's value is read (``$NAME``, ``${...}``): no name there
 #: is set.
 _READS = re.compile(r"\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*")
@@ -2474,13 +2594,14 @@ def _names_in(text: str,
     part (``git-<sub>`` counts as git), or that one of its blank-separated
     pieces may spell (:func:`_spelled`: ``g${e}it``; a blank in quotes
     splits too, as an unquoted ``$G`` splits there); the first of *names*
-    anywhere inside it)``, each or None, with its quoting taken out, both
-    ways (:func:`_plain`). Kept for the line (:data:`_lookahead`): the
-    line's own text is read once, however many commands ask."""
+    anywhere inside it, but ``am``)``, each or None, with its quoting taken
+    out, both ways (:func:`_plain`). Kept for the line (:data:`_lookahead`):
+    the line's own text is read once, however many commands ask."""
     plain = _plain(text)
-    inside = min((name for name in names if name in plain), default=None)
+    inside = min((name for name in names if name != "am" and name in plain),
+                 default=None)  # (`am` is in `dirname`, `name`, `team`)
     for reading in dict.fromkeys((plain, text.translate(_UNQUOTE))):
-        for word in _NAME_RUN.findall(reading):
+        for word in _NAME_RUN.findall(_DEFAULT.sub(r"\1 ", reading)):
             base = os.path.basename(word)
             if base in names:
                 return base, inside
@@ -2512,7 +2633,7 @@ def _mentions(text: str, names: frozenset[str], state: dict,
     :class:`_Inside`. A ``$'...'`` may spell anything: it counts as git. A
     variable given more values than this guard keeps (:func:`_give`) may
     hold anything: :class:`_MayBeAnything` is raised, and the line refused."""
-    if "$'" in text:
+    if _ANSI_QUOTE.search(text):
         return "git"
     named, inside = _names_in(text, names)
     if named:
@@ -2521,7 +2642,8 @@ def _mentions(text: str, names: frozenset[str], state: dict,
     if inside and split and "IFS" in state["set_names"]:
         return _Inside(inside)
     seen = set() if seen is None else seen
-    for name in _VARIABLE.findall(text):
+    # (both ways, as a name is: `echo $\\<newline>G | bash` reads $G)
+    for name in _VARIABLE.findall(text) + _VARIABLE.findall(_plain(text)):
         if name not in seen:
             seen.add(name)
             values = state["values"].get(name, ())
@@ -2720,6 +2842,12 @@ def _forms(word: str, state: dict) -> list[str]:
     return [word, *sorted(state["forms"].get(word, ()))]
 
 
+#: A path as written but for a variable that ends its last part
+#: (``/tmp/x/r$i``): a folder, no git command its first letters may spell.
+_IN_A_FOLDER = re.compile(
+    r"[^$`*?{}\[\]]*/[^/$`*?{}\[\]]+\$(?:\w+|\{\w+\})")
+
+
 @_lookahead
 def _spelled(word: str, names: frozenset[str]) -> list[str]:
     """The *names* the shell may put together from *word*'s pieces
@@ -2728,7 +2856,7 @@ def _spelled(word: str, names: frozenset[str]) -> list[str]:
     its text and as a name is read once), so no caller may change the
     list."""
     pattern = _pattern(word)
-    if pattern is None:
+    if pattern is None or names is _JUDGED_GIT and _IN_A_FOLDER.fullmatch(word):
         return []
     letters = set(pattern).difference("*?")  # (each must be in the name)
     return [name for name in sorted(names)
@@ -2754,8 +2882,8 @@ def _may_hide_a_limit(command: str) -> bool:
     this guard refuses: git or a privilege command, spelled through
     quotes or backslashes, or a ``$'...'`` escape that may spell it."""
     plain = _plain(command).replace("$", "").replace("`", "")
-    return "$'" in command or any(name in plain
-                                  for name in ("git", *_PRIVILEGE))
+    return bool(_ANSI_QUOTE.search(command)) or any(
+        name in plain for name in ("git", *_PRIVILEGE))
 
 
 def _violation(command: str, folders: _Folders, state: dict) -> str | None:
@@ -2779,7 +2907,11 @@ def _violation(command: str, folders: _Folders, state: dict) -> str | None:
         if (kind == "cmd" and words and items[n + 1:n + 2]
                 and items[n + 1][0] == "(" and words[-1][-1:] == "="
                 and _ASSIGNMENT.fullmatch(words[-1])):  # `a=(git)`: an array
-            state["set_names"].add(words[-1].rstrip("=").rstrip("+"))
+            name = words[-1].rstrip("=").rstrip("+")
+            state["emptied"].add(name)
+            for item in itertools.takewhile(lambda item: item[0] != ")",
+                                            items[n + 2:]):
+                _give(state, name + "[]", item[1])
     ok, bad = list(folders), []
     groups: list[tuple[_Folders, _Folders, str, _Folders]] = []
     for kind, words, subs, before, fed in items:
@@ -2823,7 +2955,9 @@ def _command(words: list[str], subs: list[str], fed: list[str | None],
     another way (``read g``, ``printf -v g``, ``mapfile``, ``coproc``, a
     function on the line given it, ``${g:=...}``, ``unset g``, ``local
     g``, ``declare -n``/``-a``/``-A``, ``a[0]=x``, ``a=(...)``) has no
-    values known, and a line that may set ``IFS`` none for any name."""
+    values known, and a line that may set ``IFS`` none for any name. One
+    only emptied, or made an array, is kept apart (``emptied``): it holds
+    nothing the line does not show (:func:`_set_unread`)."""
     for sub in subs:
         reason = _violation(sub, here, state)
         if reason:
@@ -2841,19 +2975,20 @@ def _command(words: list[str], subs: list[str], fed: list[str | None],
     elif "coproc" in lead or setter in _SETTERS or setter in state["functions"]:
         named += words
         if setter not in _VALUED_SETTERS:
-            state["set_names"].update(words)
+            state["set_names"].update(words, _SET_UNNAMED.get(setter, ()))
     flags = "".join(w for w in command[1:] if w[:1] == "-") * (
         setter in _DECLARE)
     if not set("lu").isdisjoint(flags):
         state["cased"].update(w.partition("=")[0].rstrip("+")
                               for w in command[1:] if w[:1] not in "-+")
-    # A name the line empties or makes something else: `unset g`, `local
-    # g` (no value), a nameref or an array (`declare -n`/`-a`/`-A`).
-    state["set_names"].update(
+    # A name the line makes a nameref (`declare -n`; `export -n` only
+    # un-exports), or only empties: `unset g`, `local g` (no value), an
+    # array (`declare -a`/`-A`), whose words are read apart.
+    nameref = "n" in flags and setter != "export"
+    state["set_names" if nameref else "emptied"].update(
         w.partition("=")[0].rstrip("+") for w in command[1:]
         if w[:1] not in "-+" and (
-            setter == "unset" or not set("naA").isdisjoint(flags)
-            and setter != "export"  # (`export -n` only un-exports)
+            nameref or setter == "unset" or not set("aA").isdisjoint(flags)
             or setter in ("local", "declare", "typeset") and "=" not in w))
     arithmetic = setter == "let" or (
         setter == "[[" and not _ARITHMETIC_TESTS.isdisjoint(command))
@@ -2871,8 +3006,9 @@ def _command(words: list[str], subs: list[str], fed: list[str | None],
             state["exported"] |= _bare_route_names(word)
         elif eq and word in sets and _ASSIGNMENT.match(word):
             state["exported"] |= _bare_route_names(value)
-    if setter in ("for", "select") and command[2:3] == ["in"]:
-        _give(state, command[1], command[3:])
+    if setter in ("for", "select") and command[1:]:  # (`for x` is in "$@")
+        _give(state, command[1],
+              command[3:] if command[2:3] == ["in"] else ["$@"])
     state["exported"] |= {n for w in named for n in (w, w.partition("=")[2])
                           if _route_name(n)}
     state["exported"].update(*(_spelled_routes(part) for w in named
@@ -2888,7 +3024,9 @@ def _command(words: list[str], subs: list[str], fed: list[str | None],
     if command and "=" in command[0]:
         spelled.append(command[0].partition("=")[0])
     for part in spelled:  # (IFS splits values; CDPATH moves a later `cd`)
-        state["set_names"].update({part} & _MARKED, _spelled(part, _MARKED))
+        marked = {part} & _MARKED | set(_spelled(part, _MARKED))
+        state["marks"] |= marked
+        state["set_names"] |= marked - {"CDPATH"}  # (its value is known)
     found = _reading(words, [], subs, fed, here, before, state)
     plain, keyed = _unkeyed(words)
     if found[0] or not keyed:
@@ -2904,6 +3042,9 @@ def _command(words: list[str], subs: list[str], fed: list[str | None],
 #: The setters whose names get the values written on the line (an
 #: assignment word, a ``for`` list), kept as plain values.
 _VALUED_SETTERS = {"for", "select", *_DECLARE}
+#: The names a setter sets without their being written.
+_SET_UNNAMED = {"read": ["REPLY"], "mapfile": ["MAPFILE"],
+                "readarray": ["MAPFILE"], "getopts": ["OPTARG"]}
 
 
 def _give(state: dict, name: str, values: list[str]) -> None:
@@ -2919,9 +3060,10 @@ def _give(state: dict, name: str, values: list[str]) -> None:
     pieces = iter(given)
     if joins and had:  # (built one at a time: the loop stops at the cap)
         pieces = (old + piece for old in list(had) for piece in given)
+    cased = name.removesuffix("[]") in state["cased"]  # (`a[]`: a's words)
     for value in pieces:
         for form in ((value, value.lower(), value.upper())
-                     if name in state["cased"] else (value,)):
+                     if cased else (value,)):
             if len(had) > _MAX_VALUES:
                 return
             if form not in had:
@@ -3049,7 +3191,8 @@ _MAX_READINGS = 64
 _MAX_VALUES = 16
 #: The names whose setting changes how the guard reads the rest of the
 #: line (:func:`_command`): ``IFS`` splits values, ``CDPATH`` moves a
-#: ``cd``. Once marked, they stay for the line's second reading.
+#: ``cd`` (its own value stays known: ``git $CDPATH push``). Once marked,
+#: they stay for the line's second reading.
 _MARKED = frozenset({"IFS", "CDPATH"})
 _TOO_MANY_READINGS = (
     "this command line may run more commands than this guard reads "
@@ -3069,29 +3212,58 @@ def _plain_values(word: str, state: dict) -> list[str] | None:
     match = _PLAIN_VARIABLE.fullmatch(word)
     name = match and (match.group(1) or match.group(2))
     values = state["values"].get(name, [])
-    if (not values or not {name, "IFS"}.isdisjoint(state["set_names"])
+    if (not values or name in state["emptied"]
+            or not {name, "IFS"}.isdisjoint(state["set_names"])
             or len(values) > _MAX_VALUES
             or any(not _EXPANDS.isdisjoint(v) for v in values)):
         return None
     return list(values)
 
 
-def _set_unread(word: str, state: dict, seen: set[str] | None = None) -> bool:
+def _reached(word: str, state: dict) -> Iterator[tuple[str, list[str]]]:
+    """``(text, the variables it reads)`` for *word*, then for each value
+    or array word this line gives one of those variables, and so on."""
+    seen: set[str] = set()
+    texts = [word]
+    for text in texts:  # (it grows as it is read)
+        names = [n for n in _VARIABLE.findall(text) if n not in seen]
+        seen.update(names)
+        yield text, names
+        for name in names:
+            texts += state["values"].get(name, ())
+            texts += state["values"].get(name + "[]", ())
+
+
+def _set_unread(word: str, state: dict,
+                judged: frozenset[str] = _PUSH_OR_SUDO) -> bool:
     """Whether *word* reads a variable this line sets in a way this guard
     does not read (``read``, ``printf -v``, ``mapfile``, ...:
-    :func:`_command`), itself or through a value given on the line
-    (``read x; G=$x``, ``for G in $x``). A variable set elsewhere
-    (``$EDITOR``) is not one; a value's own text is read by
-    :func:`_mentions`, and what a substitution prints is out of reach."""
-    seen = set() if seen is None else seen
-    for name in _VARIABLE.findall(word):
-        if name not in seen:
-            seen.add(name)
-            if name in state["set_names"] or any(
-                    _set_unread(value, state, seen)
-                    for value in state["values"].get(name, ())):
+    :func:`_command`; an array whose words name or may spell one of
+    *judged*, or more words than are kept), itself or through a value given
+    on the line (``read x; G=$x``, ``for G in $x``). A variable set
+    elsewhere (``$EDITOR``) or only emptied (``local g``) is not one; a
+    value's own text is read by :func:`_mentions`, and what a substitution
+    prints is out of reach."""
+    for _, names in _reached(word, state):
+        for name in names:
+            words = state["values"].get(name + "[]", ())
+            if (name in state["set_names"] or len(words) > _MAX_VALUES
+                    or any(_mentions(w, judged, state) for w in words)):
                 return True
     return False
+
+
+#: A positional parameter: ``$1``, ``$@``, ``${@:2}``, ``${1:-x}``, ``${!#}``.
+_POSITIONAL = re.compile(r"\$\{?[!#]?[0-9@*]|\$\{!#")
+
+
+def _mark_given(word: str, state: dict) -> None:
+    """Mark the line (``@``) when *word*, a command's name, reads a
+    positional parameter, itself or through a value given on the line
+    (``c=$1; eval "$c"``): it runs what it is given (:func:`_given`)."""
+    if "@" not in state["marks"] and any(
+            _POSITIONAL.search(text) for text, _ in _reached(word, state)):
+        state["marks"].add("@")
 
 
 @_lookahead
@@ -3112,9 +3284,11 @@ def _opaque_violation(command: list[str], here: _Folders,
     is read as such (after ``--`` its action may start with a ``-``, and
     an option or a signal read as a command runs nothing refused).
     An alias for git, sudo, a shell or a command that runs or sets others
-    (:data:`_RUNNERS`) is refused: with ``expand_aliases`` (Claude Code's
-    shell turns it on) its name runs that command, out of this guard's
-    sight. (``source`` runs a file this guard does not read.)"""
+    (:data:`_RUNNERS`), or for a variable the line sets unread
+    (:func:`_set_unread`) when it names git or sudo, is refused: with
+    ``expand_aliases`` (Claude Code's shell turns it on) its name runs that
+    command, out of this guard's sight. (``source`` runs a file this guard
+    does not read.)"""
     scripts: list[str] = []
     if command[0] == "eval":  # (bash skips one `--` first: `eval -- x=1`)
         scripts = [" ".join(command[1 + (command[1:2] == ["--"]):])]
@@ -3126,6 +3300,10 @@ def _opaque_violation(command: list[str], here: _Folders,
             what = eq and _mentions(value, _RUNNERS, state)
             if what:
                 return _named(what, _ALIAS)
+            _mark_given(value, state)  # (`alias x="$1"`: a name from now on)
+            if eq and _set_unread(value, state) and _mentions(
+                    state["line"], _PUSH_OR_SUDO, state):
+                return _UNREAD_NAME
     for script in scripts:
         reason = _violation(script, here, state)
         if reason:
@@ -3172,12 +3350,14 @@ def _other_readings(
     defined on the line may run ``git`` with its arguments (``f() { git
     "$@"; }; f push ...``). And each later word that is git (``git-<sub>``
     too) or a shell may start a command: a wrapper this guard does not
-    know (``strace``, ``find -exec``) runs it."""
+    know (``strace``, ``find -exec``) runs it. A name that reads a
+    positional parameter marks the line for :func:`_given`."""
     substituted, k = _worked_out_names(lead, command)
     others: list[list[str]] = []
     for name in substituted:
         if len(others) > _MAX_READINGS:
             break  # (more than are read: refused, :func:`_reading`)
+        _mark_given(name, state)
         what = _mentions(name, _RUNNERS, state, slot=True)
         if what:
             return _named(what, _WORKED_OUT_NAME), [], []
@@ -3186,6 +3366,7 @@ def _other_readings(
         if len(others) > _MAX_READINGS:
             break
         rest = command[j + 1:]
+        _mark_given(command[j], state)
         values = _plain_values(command[j], state)
         if values is not None:
             others += [_split(value) + rest for value in values]
@@ -3273,12 +3454,15 @@ def _one_reading(words: list[str], keyed: list[str], subs: list[str],
         finally:
             state["outer"].pop()
             state["outer_here"].pop()
-        return None, here, here
+        words = command[_skip_options(command, 1, {"-o", "-O"}):] if (
+            scripts) else []  # (a script file's words are its own)
+        return _given([w for w in words if w not in scripts], here,
+                      state), here, here
     if command[0] in _OPAQUE:
         state["opaque"] = True
         return _opaque_violation(command, here, state), here, here
     if command[0] in _FOLDER_COMMANDS:
-        cdpath = state["cdpath"] or "CDPATH" in state["set_names"]
+        cdpath = state["cdpath"] or "CDPATH" in state["marks"]
         targets = [_cd_target(command, f, cdpath) for f in here]
         sure = (not state["compound"] and before in _SURE_BEFORE
                 and all(w in ("command", "builtin") or _ASSIGNMENT.match(w)
@@ -3287,8 +3471,14 @@ def _one_reading(words: list[str], keyed: list[str], subs: list[str],
             return None, _union(targets), here
         both = _union(here, targets)
         return None, both, both
-    if not _is_git(command[0]):
-        return None, here, here
+    reason = None
+    if command[0] in state["functions"]:
+        reason = _given(command[1:], here, state)
+    elif command[0] == "set":
+        reason = _given(command[_skip_options(command, 1, {"-o"}):], here,
+                        state)
+    if reason or not _is_git(command[0]):
+        return reason, here, here
     refused, readings = _git_readings(command, state)
     if refused:
         return refused, here, here
@@ -3301,6 +3491,48 @@ def _one_reading(words: list[str], keyed: list[str], subs: list[str],
         if reason:
             return reason, here, here
     return None, here, here
+
+
+#: Ends every reason :func:`_given` gives.
+_GIVEN = (
+    " (these words are read as a command because a function, a `set` or a "
+    "`bash -c` script on this line runs the words it is given: write the "
+    "command out instead of passing it to a helper)")
+
+
+def _given(given: list[str], here: _Folders, state: dict) -> str | None:
+    """Why the words *given* to positional parameters (by a call of a
+    function defined on the line, by ``set``, or after a ``bash -c``
+    script) are refused, or None. Only on a line that runs such a
+    parameter (``"$@"``, ``eval "$1"``, ``c=$1; $c``:
+    :func:`_other_readings` marks it), wherever it does: this guard does
+    not follow which words reach it. They are read as ``eval`` would read
+    them all; each that holds a blank or an operator, as a command line
+    of its own; and from each that is git or a privilege command on (a
+    variable with such a plain value too), since a helper may ``shift`` to
+    it."""
+    if not given or "@" not in state["marks"]:
+        return None
+    runs = {word: any(_is_git(first) or os.path.basename(first) in _PRIVILEGE
+                      for value in _plain_values(word, state) or [word]
+                      for first in _split(value)[:1]) for word in set(given)}
+    texts = [" ".join(given)]
+    for n, word in enumerate(given):
+        if len(texts) > _MAX_READINGS:
+            break  # (more than are read: refused below)
+        if not _WORD_ENDS.isdisjoint(word):
+            texts.append(word)
+        if runs[word]:
+            texts.append(" ".join(given[n:]))
+    for text in dict.fromkeys(texts):  # (a long one counts for more: a
+        # helper given its own name, `run run run ...`, reads it again)
+        state["readings"] += 1 + len(text) // 2000
+        reason = (_violation(text, here, state)
+                  if state["readings"] <= _MAX_READINGS
+                  else _TOO_MANY_READINGS)
+        if reason:
+            return reason.removesuffix(_GIVEN) + _GIVEN
+    return None
 
 
 def _git_reading(tokens: list[str], lead: list[str],
@@ -3337,6 +3569,11 @@ _WORKED_OUT_GIT_WORD = (
     "the shell works out one of git's own words here (its subcommand, or "
     "an option before it) from text that may name {what}, a git command "
     "this guard judges: write the git command out")
+_UNREAD_GIT_WORD = (
+    "git's subcommand, or an option before it, comes here from a variable "
+    "this line sets in a way this guard does not read (read, printf -v, "
+    "mapfile and the like), so it may be any git command, and the line "
+    "names one this guard judges: write the git command out")
 
 
 def _git_readings(command: list[str],
@@ -3358,7 +3595,9 @@ def _git_readings(command: list[str],
     git word whose text, or a value this line gives its variables, names a
     subcommand this guard judges (:data:`_JUDGED_GIT`) is refused: no
     reading shows which one runs (``for sub in fetch push; do git $sub
-    ...``)."""
+    ...``). So is one the line sets unread (:func:`_set_unread`: ``read O;
+    git $O``) when the line names such a subcommand, but not an option's
+    value (``git -C "$d"``)."""
     name = os.path.basename(command[0])  # `git-push ...` is `git push ...`
     tokens = command if name == "git" else ["git", name[4:], *command[1:]]
     choices: list[list[list[str]]] = [[tokens[:1]]]
@@ -3379,6 +3618,10 @@ def _git_readings(command: list[str],
                         else _WORKED_OUT_GIT_WORD.format(what=(
                             "one through a $'...' escape" if what == "git"
                             else f"'{what}'"))), []
+            if (not value and tokens[0] is not _MAYBE_GIT
+                    and _set_unread(word, state, _JUDGED_GIT)
+                    and _mentions(state["line"], _JUDGED_GIT, state)):
+                return _UNREAD_GIT_WORD, []
             values = _plain_values(word, state)
             choices.append([[]] if values is None
                            else [_split(v) for v in values])
