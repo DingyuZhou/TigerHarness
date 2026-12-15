@@ -234,7 +234,8 @@ tigerharness journal final-check <task-id> [<task-id> ...]
 
 # How many of this team's tasks are worked on at once: show, or set
 # (1 to 64; default 1). It takes effect at the next check. Set it in the
-# team root or with --journal-dir: elsewhere it is refused.
+# team root or with --journal-dir: elsewhere it is refused. A drive does
+# not set it (the command refuses in a drive; a seat belt, not a lock).
 tigerharness journal parallel
 tigerharness journal parallel 2
 

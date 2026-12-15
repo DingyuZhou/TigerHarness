@@ -117,8 +117,20 @@ TEAM_FILE = "usage-lines.json"
 TEAM_FILE_MAX = 4096
 #: The most the pause file and the shared reading are read of. What this
 #: module writes in them is a few hundred bytes: two limits, sentences of
-#: fixed words, and why a reading failed.
+#: fixed words, and why a reading failed; never more than a few KiB, since
+#: each text in them is bounded (:data:`WHY_MAX`, :data:`REASON_MAX`).
 STATE_FILE_MAX = 65536
+#: The most characters kept of why a reading failed (:func:`_printable`):
+#: the text may come from a file any team's drive can write, and it reaches
+#: Slack, a log line and command output.
+REASON_MAX = 200
+#: The most characters a pause file's sentence keeps (:class:`Pause`). One
+#: this module makes, two limits and their lines, is about 200.
+WHY_MAX = 1000
+#: The reset times :func:`_epoch` can give: a datetime's years 1 to 9999,
+#: and a day either side for its UTC offset. ``time.localtime`` shows each.
+_EARLIEST = datetime.min.replace(tzinfo=timezone.utc).timestamp() - 86400
+_LATEST = datetime.max.replace(tzinfo=timezone.utc).timestamp() + 86400
 #: Where a line comes from (:class:`Line`).
 TEAM, COMPUTER, DEFAULT = "team", "computer", "default"
 
@@ -217,19 +229,20 @@ def _write(path: Path, data: dict[str, Any]) -> None:
         os.close(folder)
 
 
-def refuse_in_drive() -> str:
-    """Why this process may not set a usage line, or "" when it may. A
-    drive may not: how much of the plan drives spend is the Operator's
-    call. A seat belt, not a wall: it refuses the command as typed in a
-    drive, by the drive unit's variable, and stops no drive that means to
-    get around it (``TIGERHARNESS_DRIVE_UNIT=`` before the command, or a
-    file written by hand)."""
+def refuse_in_drive(what: str = "a usage line") -> str:
+    """Why this process may not set *what* (a usage line, ``journal
+    parallel``, ``drive-timer limit``), or "" when it may. A drive may not:
+    how much of the plan drives spend is the Operator's call. A seat belt,
+    not a wall: it refuses the command as typed in a drive, by the drive
+    unit's variable, and stops no drive that means to get around it
+    (``TIGERHARNESS_DRIVE_UNIT=`` before the command, or a file written by
+    hand)."""
     from .drive_timer import INSIDE_ENV
 
     if os.environ.get(INSIDE_ENV):
-        return ("a drive does not set a usage line: how much of the Claude "
-                "plan drives spend is for the Operator to decide, in a "
-                "session they opened. Nothing was changed.")
+        return (f"a drive does not set {what}: how much of the Claude "
+                f"plan drives spend is for the Operator to decide, in a "
+                f"session they opened. Nothing was changed.")
     return ""
 
 
@@ -439,11 +452,17 @@ class Limit:
         return f"{self.name} {self.percent:g}%{self.resets()}"
 
     def resets(self) -> str:
+        """When it resets, for a sentence; "" when not told, or for a time
+        this computer's calendar does not hold (:func:`last` keeps none)."""
         if self.resets_at is None:
             return ""
-        # To the nearest minute: Claude Code says 08:29:59.8 for 08:30.
-        at = time.localtime(self.resets_at + 30)
-        return f" (resets {time.strftime('%a %H:%M %Z', at)})"
+        try:
+            # To the nearest minute: Claude Code says 08:29:59.8 for 08:30.
+            at = time.strftime("%a %H:%M %Z",
+                               time.localtime(self.resets_at + 30))
+        except (OverflowError, OSError, ValueError):
+            return ""
+        return f" (resets {at})"
 
 
 @dataclass(frozen=True)
@@ -488,22 +507,54 @@ def usage_file() -> Path:
 
 def last() -> Reading:
     """The reading on file; an empty one when there is none or it cannot
-    be read. Every team's drives can write the file, so a limit it names
-    is kept only by one of :data:`NAMES`: no other name reaches a pause's
-    sentence, a drive's hook message or Slack."""
+    be read. Every team's drives can write the file, so only what
+    :func:`read` itself could have written is kept (:func:`_kept`): times
+    that are numbers, and why it failed only as :func:`_printable` makes
+    it. A record with a time that is not a number (``1e400`` reads as
+    infinity) counts as none."""
     try:
         data = _json_object(_read_small(usage_file(), STATE_FILE_MAX))
-        return Reading(
-            float(data["tried_at"]), str(data["error"]), float(data["read_at"]),
-            tuple(Limit(name, float(percent),
-                        None if resets_at is None else float(resets_at))
-                  for name, percent, resets_at in data["limits"]
-                  if name in NAMES),
-            # Not in a record an earlier version left.
-            int(data.get("failures", 0)), float(data.get("failing_since", 0)))
+        times = (float(data["tried_at"]), float(data["read_at"]),
+                 # Not in a record an earlier version left.
+                 float(data.get("failing_since", 0)))
+        if not all(map(math.isfinite, times)):
+            raise ValueError("a time that is not a number")
+        return Reading(times[0], _printable(str(data["error"]), REASON_MAX),
+                       times[1], _kept(data["limits"]),
+                       int(data.get("failures", 0)), times[2])
     except (OSError, LineError, ValueError, KeyError, TypeError,
             OverflowError, RecursionError):
         return Reading()
+
+
+def _kept(limits: Any) -> tuple[Limit, ...]:
+    """The limits of a reading on file worth keeping: only those named in
+    :data:`NAMES`, so no other name reaches a pause's sentence, a drive's
+    hook message or Slack; the first of each, as a real reading has one,
+    so no sentence grows with copies; and only with a percent that is a
+    number and a reset time :func:`_epoch` could give, so each can be
+    shown. Raises as :func:`last` catches for an entry that is no limit."""
+    kept: dict[str, Limit] = {}
+    for name, percent, resets_at in limits:
+        if name not in NAMES or name in kept:
+            continue
+        percent = float(percent)
+        resets_at = None if resets_at is None else float(resets_at)
+        if math.isfinite(percent) and (resets_at is None
+                                       or _EARLIEST <= resets_at <= _LATEST):
+            kept[name] = Limit(name, percent, resets_at)
+    return tuple(kept.values())
+
+
+def _printable(text: str, limit: int) -> str:
+    """*text*, cut to *limit* characters, with each that is not printable
+    made a space (a newline, a line separator) or ``?`` (a control
+    character, the escape that starts a terminal's codes, an invisible
+    one). For text from a file a drive can write: it must not move a
+    terminal's cursor, start a new line in a log or a Slack line, or go on
+    for pages."""
+    return "".join(c if c.isprintable() else " " if c.isspace() else "?"
+                   for c in text[:limit])
 
 
 def read(now: float | None = None, *,
@@ -519,8 +570,9 @@ def read(now: float | None = None, *,
     try:
         reading = Reading(tried_at=now, read_at=now, limits=_ask())
     except Exception as exc:  # whatever it answers must not stop work
-        why = (str(exc) if isinstance(exc, _NoReading)
-               else f"claude's answer is not understood ({exc!r})")
+        why = _printable(str(exc) if isinstance(exc, _NoReading)
+                         else f"claude's answer is not understood ({exc!r})",
+                         REASON_MAX)
         log.warning("usage guard: cannot read the plan usage: %s", why,
                     extra=ALSO_PRINTED if caller_says_why else None)
         since = reading.failing_since if reading.failures else now
@@ -628,7 +680,12 @@ class Pause:
     and *told* what that was when the team was last told of a pause, None
     once it has been told that work goes on. *unread* is why the plan
     cannot be read, once that is worth telling, and "" while it can;
-    *unread_told* is whether the team was told so last."""
+    *unread_told* is whether the team was told so last.
+
+    Its texts are bounded when it is made (:func:`_printable`, to
+    :data:`WHY_MAX` and :data:`REASON_MAX`), whatever the reading or an old
+    file held: written out, it is a few KiB at most, far under what its
+    reader takes (:data:`STATE_FILE_MAX`)."""
 
     paused: bool = False
     why: str = ""
@@ -637,6 +694,10 @@ class Pause:
     told: float | None = None
     unread: str = ""
     unread_told: bool = False
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "why", _printable(self.why, WHY_MAX))
+        object.__setattr__(self, "unread", _printable(self.unread, REASON_MAX))
 
     def idle(self) -> bool:
         """Whether nothing here is left for a check to take back or tell."""
@@ -649,7 +710,9 @@ def _load_pause(paths: "JournalPaths") -> Pause:
     can write the journal, so the file may be a FIFO, a link, huge or
     nonsense: each counts as no pause, as no file does, read the way
     :func:`_read_small` reads (never waiting, never following a link). The
-    next check that has work writes a good one over it."""
+    next check with something to keep there (a pause, or a plan that
+    cannot be read) writes a good one over it; until then none is
+    needed."""
     try:
         data = _json_object(_read_small(paths.root / PAUSE_FILE,
                                         STATE_FILE_MAX))
@@ -762,7 +825,13 @@ def tell(paths: "JournalPaths", team: str, post: Callable[[str], bool]) -> None:
     read, and then can. One line at most: one about a pause also says
     whether the plan can be read, and a pause that still stands comes
     first. *post* says whether a message went out; one that did not is
-    tried again at the next check."""
+    tried again at the next check.
+
+    Nothing is posted that cannot be saved: a journal swapped for a link,
+    or one nobody may write in, would post the same line at every check.
+    So the journal is opened, and found writable, first; the line is saved
+    through that descriptor once it went out. A post that never returns
+    (the process ends first) saved nothing, so it is tried again."""
     pause = _load_pause(paths)
     cannot = (f"how far the Claude plan is used cannot be read, so drives do "
               f"not pause when it is nearly used up. The reason: {pause.unread}")
@@ -787,8 +856,22 @@ def tell(paths: "JournalPaths", team: str, post: Callable[[str], bool]) -> None:
         told = replace(pause, unread_told=False)
     else:
         return
-    if post(text):
-        _save_pause(paths, told)
+    try:
+        folder = _journal_folder(paths)
+    except OSError as exc:
+        log.warning("usage guard: %s is not told: its pause file cannot be "
+                    "saved: %s", team, exc)
+        return
+    try:
+        if not os.access(".", os.W_OK, dir_fd=folder):
+            log.warning("usage guard: %s is not told: its pause file cannot "
+                        "be saved: no file can be made in %s", team, paths.root)
+            return
+        if post(text):
+            # Raises OSError when the journal fails only now; the caller logs it.
+            _replace_in(folder, PAUSE_FILE, json.dumps(asdict(told)) + "\n")
+    finally:
+        os.close(folder)
 
 
 # ---------------------------------------------------------------- status

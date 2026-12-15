@@ -2566,6 +2566,10 @@ def cmd_parallel(args: argparse.Namespace) -> int:
     (:mod:`tigerharness.journal.board`)."""
     paths = _paths_from_args(args)
     if args.value is not None:
+        in_drive = usage_guard.refuse_in_drive("the parallel setting")
+        if in_drive:
+            print(f"error: {in_drive}", file=sys.stderr)
+            return 1
         refused = _refuse_per_user_setting(args, "the parallel setting")
         if refused:
             return refused

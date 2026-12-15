@@ -321,7 +321,9 @@ until fewer than the new number are busy. A file that is there but cannot
 be read, or holds anything but `{"parallel_tasks": <1 to 64>}`, is not
 read as 1: the gate exits 255, no drive starts, and the Operator gets a
 `gate:board` note naming the file. `journal sweep` warns and works one task
-at a time. `journal parallel N` writes it again.
+at a time. `journal parallel N` writes it again. Run in a drive,
+`journal parallel N` refuses and changes nothing (a seat belt, not a lock:
+[Who may change a line](#who-may-change-a-line)).
 
 **What it counts.** The timer never runs more than N drives of the team
 at once. Before it starts a *pending* task it also counts every busy task,
@@ -417,7 +419,8 @@ tigerharness drive-timer limit 4    # set it (1 to 64), for every team
 ```
 
 **The limit** is one file, `~/.config/tigerharness/drive-limit.json`
-(`{"max_drives": N}`), which every team's units read; `limit N` writes it.
+(`{"max_drives": N}`), which every team's units read; `limit N` writes it
+(not in a drive: there it refuses, a seat belt like `journal parallel`'s).
 With no file the limit is **3**, chosen on a 4-CPU, 16 GB machine. The 26
 drives measured there on 2026-12-09 and 10 peaked between 120 MB and 2 GB
 (their units' `MemoryPeak`, which counts file cache the kernel can take
@@ -605,11 +608,20 @@ file. None of that can hang or crash a check, `journal due`, `claim` or
 `release`: each is read without waiting, without following a link (only
 the computer's line, a file of your own settings, may be a link to a
 regular file), and only so far. A pause file or reading that cannot be
-read counts as none, and the next check writes a good one over it; a line
-file that cannot be read stops drives, as above. A limit name the reading
-holds that is not `5-hour` or `weekly` is dropped, so no planted text
-reaches a pause message. Each file is written as a new file with a random
-name, renamed over the old one: a link planted beside it moves nothing.
+read counts as none, and the next check with something to keep there
+writes a good one over it; a line file that cannot be read stops drives,
+as above. Of the limits in the reading, only `5-hour` and `weekly` are
+kept, the first of each, with a percent that is a number and a reset time
+a calendar holds, so no planted text reaches a pause message and no
+planted number crashes a command. A reading with a time that is not a
+number counts as none. Why a reading failed, which goes into the Slack
+line, is cut to 200 printable characters (no escape codes, no new lines),
+and the check bounds every text it writes, so a pause file stays a few
+KiB at most, far under what its reader takes. Each file is written as a
+new file with a random name, renamed over the old one: a link planted
+beside it moves nothing. A Slack line about a pause that could not be
+saved (a journal swapped for a link, or one nobody may write in) is not
+posted, so it is not posted again at every check.
 Not yet covered: the stop check, the hook that reads the pause file after
 each of a drive's tool calls, still reads it plainly.
 
@@ -630,9 +642,11 @@ pause. What stands in the way now is thin:
 
 - `journal usage` and `drive-timer usage` refuse to set a line when run as
   typed in a drive (they look for the drive unit's
-  `TIGERHARNESS_DRIVE_UNIT`). That is a seat belt for a drive that runs
-  the documented command by mistake, not a lock: a drive that means to get
-  around it empties the variable first, or writes the file by hand.
+  `TIGERHARNESS_DRIVE_UNIT`), and so do `journal parallel N` and
+  `drive-timer limit N`, which set how many drives run. That is a seat
+  belt for a drive that runs the documented command by mistake, not a
+  lock: a drive that means to get around it empties the variable first,
+  or writes the file by hand.
 - `journal usage` and `drive-timer status` say where each line comes from,
   so a team's own line that nobody set stands out to whoever looks.
 - Setting a line prints what was set, to the person who set it. Nothing

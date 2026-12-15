@@ -2195,9 +2195,13 @@ def _show_cmd(args: argparse.Namespace, team_dir: Path,
 
 def _limit_cmd(value: int | None) -> int:
     """``drive-timer limit [N]``."""
-    from . import drive_slots
+    from . import drive_slots, usage_guard
 
     if value is not None:
+        refused = usage_guard.refuse_in_drive("the drive limit")
+        if refused:
+            print(f"error: {refused}", file=sys.stderr)
+            return 1
         try:
             path = drive_slots.write_limit(value)
         except ValueError as exc:
