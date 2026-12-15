@@ -128,9 +128,13 @@ _PERMISSION_ARGV: dict[str, list[str]] = {
 #: ``connectors`` setting (``--enable connectors``, ``-c
 #: features.connectors=true``, a ``[features]`` line in a config file)
 #: beats ``--disable apps``: both names are turned off (Sakuragi, attack 1).
-#: With both, ``--disable`` wins over ``--enable`` and ``-c
-#: features.<name>=true`` wherever they stand; of two ``-c`` codex takes the
-#: later, so the list comes last (measured, ``codex features list``, 0.154).
+#: Codex then warns on every call that ``connectors`` is deprecated (an
+#: ``error`` item, passed on as a non-fatal ``ErrorEvent``). That warning
+#: is expected: keep ``--disable connectors``, or such a setting turns the
+#: apps back on (Sakuragi, attack 2). With both, ``--disable`` wins over
+#: ``--enable`` and ``-c features.<name>=true`` wherever they stand; of
+#: two ``-c`` codex takes the later, so the list comes last (measured,
+#: ``codex features list``, 0.154).
 #: So nothing in ``cli_args`` or a config file turns them back on. A codex
 #: that no longer knows a feature name refuses to start ("Unknown feature
 #: flag"), but it accepts an unknown ``-c`` key without a word: a codex that

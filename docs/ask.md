@@ -35,14 +35,16 @@ tigerharness ask <vendor> [--model M] [--write] [--timeout 900] [--cwd DIR] [PRO
   read-only or `--write`, gets `--disable apps --disable connectors
   --disable image_generation -c 'web_search="disabled"'` (`connectors` is
   the apps' old name, which Codex still honours), after every other flag
-  so none turns them back on. Its tools are then local ones only: its
-  shell, patch and image-viewer tools inside its sandbox, its goal tools
-  and a clock, and sub-agents that have the same (measured on Codex 0.154).
-  No flag turns them back on: when a review should check a web page, fetch
-  it yourself and put the text in the prompt. Not covered: an MCP server
-  named in your Codex config (`~/.codex/config.toml`) or in a trusted
-  folder's `.codex/config.toml` still starts and offers its tools, so
-  name none there for a reviewer.
+  so none turns them back on. Codex then warns on every call that
+  `connectors` is deprecated: expected, and harmless; the switch stays,
+  since without it a `connectors` setting brings the apps back. Its tools
+  are then local ones only: its shell, patch and image-viewer tools inside
+  its sandbox, its goal tools and a clock, and sub-agents that have the
+  same (measured on Codex 0.154). No flag turns them back on: when a
+  review should check a web page, fetch it yourself and put the text in
+  the prompt. Not covered: an MCP server named in your Codex config
+  (`~/.codex/config.toml`) or in a trusted folder's `.codex/config.toml`
+  still starts and offers its tools, so name none there for a reviewer.
 - **`--cwd DIR`:** where the session runs and what it can read. Default:
   the current directory.
 - **The folder's own Claude settings never load.** `DIR` is often a

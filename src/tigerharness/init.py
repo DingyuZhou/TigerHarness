@@ -262,7 +262,7 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "cca9e089f6f7609654a4bc63cba75763b8ee49c03021c7edfd84f96ddb834795",
     },
     "tigerharness-basics": {
-        # 2026-12-14 (75c2661): before `ask` said codex runs without the account's apps or a web tool
+        # 2026-12-12 (75c2661): before `ask` said codex runs without the account's apps or a web tool
         "b139a510cb4e61f841253a658781971a6a7ed8cb642cc0e1ada7ee377362b5a9",
         # 2026-12-12 (40180ca): before the board watch queued the final check as a task
         "35eb3f5108b16f85a3ea838750662d27b0942a9ebe77480fabfd0c60b6b86120",
