@@ -1571,9 +1571,13 @@ _PRIOR_HARD_LIMITS_HASHES: set[str] = {
     "4ebd5c1808f99059754d9b9647f92d3750de86d0adeca63f661e77c556c67f73",
     # 2026-12-11 (982b33a): mitsui: guard reads a branch named on a tag line as a branch, refuses -c mirror
     "6ab89079d113af958d23453555e9b4127e4ec540d1ba45edb2318293334874d9",
+    # 2026-12-12 (69866be): mitsui: guard keeps passwords out of its messages; printf names a variable only by -v (review)
+    "24da1926dfe7c84eba5f77c45726a5dccff95eccffaff221c34254011804306e",
+    # 2026-12-13 (991c308): mitsui: guard reads a case inside "$(...)", computed branch names and scripts fed to a shell
+    "3685d694830cc91f938cbd5219beadef23fda3401e8115b2e67772ae5ca03d0c",
 }
 #: sha256 of the current ``hard_limits.py``.
-_CURRENT_HARD_LIMITS_HASH = "24da1926dfe7c84eba5f77c45726a5dccff95eccffaff221c34254011804306e"
+_CURRENT_HARD_LIMITS_HASH = "c6ca5ae7c9f201502eb67804ee676dc50e6d56db47c9f0bc37fcfa4420ec9e17"
 
 
 def install_hard_limits_hook(team_dir: Path) -> str:
