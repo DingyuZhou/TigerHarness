@@ -154,10 +154,7 @@ feeds a shell commands the guard cannot see, it is refused. What a value
 that ends in a known wrapper runs is worked out in turn (``T="timeout 5";
 $T $G``, ``$T "$@"``), and a whole array is also read as the words the
 line gives it (``cmd=(git push origin); "${cmd[@]}" main``). A function
-defined on the line is read as ``git`` with its arguments (on a line that
-gives ``git`` a positional parameter for its own words, also with those
-from each subcommand the guard judges on: ``g() { git -C "$1" "${@:2}"; };
-g /x push ...``), ``eval`` and
+defined on the line is read as ``git`` with its arguments, ``eval`` and
 ``trap`` strings as command lines (every word ``trap`` is given, its
 options too), and an ``alias`` naming such a
 command is refused. On a line that runs a positional parameter as a
@@ -210,10 +207,12 @@ the guard does not know (``strace sudo``, ``prlimit ... sudo``, ``find
 push``); what ``xargs -I{}`` puts in a shell's string (``sh -c "{}"``);
 positional parameters that are no command's name but hold
 git's own words (``f() { git $1; }; f 'push origin main'``, ``set -- push
-origin main; git "$@"``), and, given to a helper, an array (``f
+origin main; git "$@"``, ``g() { git -C "$1" "${@:2}"; }; g /x push origin
+main``), and, given to a helper, an array (``f
 "${args[@]}"``) or, after its first word, a name the shell works out but
 from a plain value (``run label ${S:-sudo} id``); one word of an array
-with words after it (``${a[1]} id``); git's own words in a variable the line also
+with words after it (``${a[1]} id``), and a whole one that starts with a
+variable (``a=($GIT push); "${a[@]}" origin main``); git's own words in a variable the line also
 empties (``local o; o="-C /x"; git $o push``); aliases,
 functions, a CDPATH or a ``cd`` function from the shell's startup files
 or Claude Code's shell snapshot; a command name or a git word from a
@@ -2286,7 +2285,7 @@ def git_decision(command: str, cwd: Path | None = None,
     its variables and functions is known from the start (:data:`_LEARNED`),
     so a value given later on the line counts too (a loop's next pass, a
     function called after it: ``g=ls; f() { $g ...; }; g=git; f``); and
-    again while a reading adds to the line's marks (four at most), since a
+    again while a reading adds to the line's marks (three at most), since a
     mark may change how the words before it read. A refusal or a question
     from any reading stands. A line that gives
     no variable a value and defines no function is read once."""
@@ -2364,8 +2363,7 @@ _MAY_BE_ANYTHING = (
 #: functions defined on it, the names given a case attribute (``declare
 #: -l``), the names a command sets (``read g``), those it only empties
 #: (``local g``), and the marks of the whole line: ``CDPATH`` (it may move
-#: a ``cd``), ``@`` (it runs a positional parameter: :func:`_given`) and
-#: ``git`` (it gives git one for its own words: :func:`_other_readings`).
+#: a ``cd``) and ``@`` (it runs a positional parameter: :func:`_given`).
 #: Not the names set for a push: one set later on the line is set after
 #: the push.
 _LEARNED = ("functions", "cased", "set_names", "emptied", "marks")
@@ -2926,6 +2924,10 @@ def _violation(command: str, folders: _Folders, state: dict) -> str | None:
         elif array and kind == ")":
             name = array.rstrip("+")
             _give(state, name + "[]", held)  # (each word by itself)
+            # (all of them, but the array itself, `a=(nice "${a[@]}")`: its
+            # other lists are read by themselves)
+            held = [w for w in held if not (
+                (own := _WHOLE_ARRAY.fullmatch(w)) and own.group(1) == name)]
             _give(state, name + "[@]" + array[len(name):],
                   [" " + " ".join(held)])
             array, held = "", []
@@ -3200,9 +3202,10 @@ def _reading(words: list[str], keyed: list[str], subs: list[str],
     # word's command does not (`grep -c sh f` feeds no shell).
     readings = [(o, fed, False) for o in names] + [(o, [], True)
                                                    for o in later]
-    for other, its_input, is_later in readings:  # (it grows as it is read)
-        state["readings"] += 1
-        if state["readings"] > _MAX_READINGS:
+    for n, (other, its_input, is_later) in enumerate(readings, 1):
+        state["readings"] += 1  # (the list grows as it is read: those still
+        # to come count now, so that it never holds more than may be read)
+        if state["readings"] + len(readings) - n > _MAX_READINGS:
             return _TOO_MANY_READINGS, here, here
         reason = _one_reading(other, [], [], its_input, here, before, state,
                               is_later)[0]
@@ -3424,11 +3427,7 @@ def _other_readings(
         others += [_split(value) + rest for value in lists]
         others += [[_MAYBE_GIT, *rest], rest]
     if command and command[0] in state["functions"]:
-        passes = "git" in state["marks"]  # (`git -C "$1" "${@:2}"`)
-        others += itertools.islice(
-            ([_MAYBE_GIT, *command[j:]] for j in range(1, max(len(command), 2))
-             if j == 1 or passes and command[j] in _JUDGED_GIT),
-            _MAX_READINGS + 1)
+        others.append([_MAYBE_GIT, *command[1:]])
     later: list[list[str]] = []
     if command and not _is_git(command[0]):
         later = list(itertools.islice(
@@ -3672,8 +3671,6 @@ def _git_readings(command: list[str],
             choices.append([[]] if values is None
                            else [_split(v) for v in values])
             worked = True
-            if _POSITIONAL.search(word):
-                state["marks"].add("git")
         elif value or word.startswith("-"):
             choices.append([[word]])
         else:

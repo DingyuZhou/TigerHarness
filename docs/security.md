@@ -71,9 +71,10 @@ spells), a name spelled with an expansion right after a `;`, `(` or `=` in
 a string (`echo "true;su${e}do id" | bash`) or with one that holds a blank,
 a name set through a nameref (`declare -n r=G; r='git push ...'; $G`),
 git's words in positional parameters (`f() { git $1; }; f 'push origin
-main'`, `set -- push origin main; git "$@"`) or in an array given to a helper,
-a worked-out name after a helper's first word (`run label ${S:-sudo} id`),
-one word of an array with more after it (`${a[1]} id`), git's words in a
+main'`, `g() { git -C "$1" "${@:2}"; }; g /x push origin main`) or in an
+array given to a helper, a worked-out name after a helper's first word (`run label ${S:-sudo} id`),
+one word of an array with more after it (`${a[1]} id`) or a whole one that
+starts with a variable (`a=($GIT push); "${a[@]}" origin main`), git's words in a
 variable the line also empties (`local o; o="-C /x"; git $o push`), a
 variable among `git add` or `git commit` words (`o=-A; git add $o`), on a
 line that sets `IFS` a string fed to a shell, an alias or a `-C` in a variable before `push`, an

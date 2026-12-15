@@ -1591,9 +1591,11 @@ _PRIOR_HARD_LIMITS_HASHES: set[str] = {
     "10930a487506b5805d939db200cb53a31eaebaa62945787cba81e4ace1536e39",
     # 2026-12-15 (aef2cf4): mitsui: guard fix round 6b: the last round's untested rules, and an argument that is no name
     "713d6de814f0c3a377d09d94f4c1a145fddbbcf649e42fbf5b238a578578781c",
+    # 2026-12-15 (ad00303): mitsui: guard fix round 7: a wrapper in a variable, arrays with words after them
+    "902697c0b8bfaf94e5e48f4314707414e397cd683d4bf78db1ef34b08a134910",
 }
 #: sha256 of the current ``hard_limits.py``.
-_CURRENT_HARD_LIMITS_HASH = "902697c0b8bfaf94e5e48f4314707414e397cd683d4bf78db1ef34b08a134910"
+_CURRENT_HARD_LIMITS_HASH = "9f1240ddbfbfd9b16746af9050c3cc22b838653cfad1e58b58e982e3a7a65758"
 
 
 def install_hard_limits_hook(team_dir: Path) -> str:

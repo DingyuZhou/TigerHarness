@@ -4594,6 +4594,7 @@ def test_review_two_lows(command: str, denied: bool, on_branch) -> None:
     ("git commit ]] then --amend", True),
     ("G=git; $G commit ]] then --amend", True),
     ('g() { git "$@"; }; g commit ]] then --amend', True),
+    ("G=git; $G commit ]] then [[ --amend ]] then x", True),
     (f'for x in ]] do "{SUDO_ID}"; do $x; done', True),
     # ... a `[[` before it, or one an operator cut off: both are read
     (f"if [[ git == git ]] then {SUDO_ID}; fi", True),
@@ -4665,13 +4666,18 @@ def test_a_command_after_a_bare_keyword_keeps_every_folder(
     (f'main() {{ step "{PUSH_MAIN}"; }}; doit() {{ eval "$CMD"; }}; '
      'step() { CMD=$1; doit; }; main', True),
     (f'm() {{ r {SUDO_ID}; }}; x() {{ $c; }}; r() {{ c="$*"; x; }}; m', True),
-    # (L-6) a git helper that takes something before git's words
-    (f'g() {{ git -C "$1" "${{@:2}}"; }}; g /r {REST}', True),
-    ('g() { local d=$1; shift; git -C "$d" "$@"; }; g /r commit --amend',
-     True),
-    (f"f() {{ shift; git \"$@\"; }}; f label {REST}", True),
-    ('g() { git -C "$1" "${@:2}"; }; g /r push origin work/x', False),
-    ('g() { git -C "$1" log -1; }; g /r; say() { echo "$*"; }; say ok', False),
+    # (review 4, N-1 to N-3) an array in its own words; honest helpers
+    ('cmd=(uv run pytest); cmd=(timeout 60 "${cmd[@]}"); "${cmd[@]}" tests/; '
+     'git status', False),
+    (f'cmd=(git push origin); cmd=(timeout 60 "${{cmd[@]}}"); '
+     f'"${{cmd[@]}}" {MAIN}', True),
+    ('b=(git commit); cmd=(nice "${b[@]}" -q); "${cmd[@]}" --amend', True),
+    # ... as many worked-out names as the readings cap leaves room for
+    ('"$PY" "$S" x.py; ' * 10 + "git status", False),
+    ("T='timeout 5'; " + '$T "$PY" x.py; ' * 21 + "git status", False),
+    ("T='timeout 5'; " + '$T "$PY" x.py; ' * 22 + "git status", True),
+    ('run() { ${DRY:+echo} "$@"; }; run git -C /r push origin work/x', False),
+    ('g() { git "$@"; }; g stash push -m wip; g grep -n push main', False),
     ('say() { echo "$*"; }; say now we push and commit; git status', False),
 ])
 def test_review_three(command: str, denied: bool, on_branch) -> None:
@@ -4679,13 +4685,15 @@ def test_review_three(command: str, denied: bool, on_branch) -> None:
 
 
 def test_review_three_stays_bounded() -> None:
-    """Arrays in arrays read in one pass; a helper's git words, capped."""
+    """Arrays in arrays, or that hold each other behind a wrapper."""
     start = time.monotonic()
     tracemalloc.start()
     try:
         for line in (f"{SUDO_ID}\n" + "a=(" * 8000,
-                     "f() { git -C $1 $2; }; f " + "push " * 20000,
-                     "T='timeout 5'; " + "$T " * 8000 + "$G"):
+                     "T='timeout 5'; " + "$T " * 8000 + "$G",
+                     "a=(timeout 5" + ' "${b[@]}"' * 3 + " x" * 15000 + "); b=("
+                     "timeout 5" + ' "${a[@]}"' * 3 + "); " + "".join(
+                         f"a+=({n}); " for n in range(5)) + '"${a[@]}" y'):
             assert hl.git_violation(line, Path("/r"))
         assert tracemalloc.get_traced_memory()[1] < 100_000_000
     finally:
@@ -4704,7 +4712,7 @@ def test_a_line_is_read_again_only_while_its_marks_grow(
 
     monkeypatch.setattr(hl, "_violation", reading)
     for marks, times in (([{"@"}, set(), {"IFS"}], 2),
-                         ([set(), {"@"}, {"git"}, {"@"}, {"IFS"}], 4)):
+                         ([set(), {"@"}, {"IFS"}, {"@"}, {"CDPATH"}], 4)):
         read.clear()
         assert hl.git_decision("x=1", Path("/r")) is None
         assert len(read) == times
