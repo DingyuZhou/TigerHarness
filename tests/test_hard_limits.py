@@ -4543,8 +4543,16 @@ def test_a_continuation_at_any_place_hides_nothing(
     ("args=(log -3); git \"${args[@]}\"; git add x", False),
     ("while read -r s; do git $s; done < x", False),  # names none it judges
     ("while read -r d; do git -C $d status; git add x; done < x", False),
-    # ... an argument of a name the line does not set is no name
-    ('ls | while read -r f; do "$PY" "$f"; done; git add x.py', False),
+    ('ls | while read -r d; do git --git-dir="$d" log -1; done; git add x',
+     False),
+    ("while read -r o; do git --$o; done <<< 'exec-path push'", True),
+    # ... after a name that may be empty (a dry run's prefix): it is a name
+    (f"while read -r c; do ${{DRY:+echo}} $c; done <<'EOF'\n{PUSH_MAIN}\nEOF",
+     True),
+    (f"while read -r c; do $DRY $c; done <<< '{SUDO_ID}'", True),
+    (f'cmds=("{PUSH_MAIN}"); for c in "${{cmds[@]}}"; do $DRY $c; done', True),
+    ('PY=python3; ls | while read -r f; do "$PY" "$f"; done; git add x.py',
+     False),
     (f"read a b <<< '{SUDO_ID}'; $a $b", True),
     (f"x=; read G <<< '{PUSH_MAIN}'; $x $G", True),
     (f"read G <<< '{PUSH_MAIN}'; $(true) $G", True),
@@ -4584,6 +4592,14 @@ def test_review_two_lows(command: str, denied: bool, on_branch) -> None:
     # ... and only there: these are git's words
     (f"git push origin for x do {MAIN}", True),
     ("git commit ]] then --amend", True),
+    ("G=git; $G commit ]] then --amend", True),
+    ('g() { git "$@"; }; g commit ]] then --amend', True),
+    (f'for x in ]] do "{SUDO_ID}"; do $x; done', True),
+    # ... a `[[` before it, or one an operator cut off: both are read
+    (f"if [[ git == git ]] then {SUDO_ID}; fi", True),
+    (f"if [[ git == x || git == git ]] then {SUDO_ID}; fi", True),
+    (f"if [[ x && git ]] then {PUSH_MAIN}; fi", True),
+    ("if [[ x && git ]] then git status; fi", False),
 ])
 def test_a_command_after_a_bare_keyword_is_read(command: str, denied: bool,
                                                 on_branch) -> None:
@@ -4604,6 +4620,94 @@ def test_a_command_after_a_bare_keyword_keeps_every_folder(
     line = "if cd %s || [[ 1 ]] then git push origin HEAD; fi"
     assert hl.git_violation(line % "/elsewhere", Path("/r"))
     assert not hl.git_violation(line % "/r/a", Path("/r"))
+
+
+@pytest.mark.parametrize("command, denied", [
+    # (review 3, H-1) a wrapper a variable holds: the name after it is
+    # worked out as it is when the wrapper is written out
+    (f'TO="timeout 60"; GIT="git -C /r"; $TO $GIT {REST}', True),
+    (f'T="timeout 5"; run() {{ $T "$@"; }}; run {SUDO_ID}', True),
+    (f'T="timeout 5"; run() {{ $T $1; }}; run "{PUSH_MAIN}"', True),
+    (f"T='timeout 5'; set -- {SUDO_ID}; $T \"$@\"", True),
+    ('e=env; c="git commit --amend -m x"; $e $c', True),
+    (f"e=env; $e $(echo {SUDO_ID})", True),
+    (f"e=env; $e `echo git push` origin {MAIN}", True),
+    (f"N='nice -n 5'; read -r c <<< '{PUSH_MAIN}'; $N $c", True),
+    (f"A=command; G={SUDO}; $A $A $G id", True),  # (one in another)
+    (f"E=env; B=bash; $E $B <<< '{SUDO_ID}'", True),  # (with its input)
+    ("E=env; B=bash; $E $B <<< 'git status'", False),
+    (f"E=env; B='bash -c'; $E $B '{SUDO_ID}'", True),
+    (f"T='timeout 5'; $X $T $G {REST}; G=git", True),  # (or nothing)
+    ('T="timeout 5"; run() { $T "$@"; }; run git status', False),
+    ('T="timeout 5"; PY=$W/python; $T $PY x.py; git status', False),
+    ("T='timeout 5'; G='git -C /r'; $T $G log -1; $T $G status", False),
+    # (M-1) an array, then more words
+    (f'cmd=(git push origin); "${{cmd[@]}}" {MAIN}', True),
+    (f'cmd=(git push origin); "${{cmd[*]}}" {MAIN}', True),
+    ('cmd=(git push origin); "${cmd[@]}" --force work/x', True),
+    ('cmd=(git commit); "${cmd[@]}" --amend', True),
+    ('cmd=(git add); "${cmd[@]}" -A', True),
+    (f'cmd=(git); cmd+=(push origin); "${{cmd[@]}}" {MAIN}', True),
+    (f'cmd=(git\n-C /r\npush); "${{cmd[@]}}" origin {MAIN}', True),
+    (f'c=(git -c a.b=1 -c d.e=2 push origin); "${{c[@]}}" {MAIN}', True),
+    (f'c=(git log); c=(git push origin); "${{c[@]}}" {MAIN}', True),
+    (f'run() {{ local b=(git push origin); "${{b[@]}}" "$@"; }}; run {MAIN}',
+     True),
+    (f'T=(timeout 5); G=git; "${{T[@]}}" $G {REST}', True),
+    ('a=(echo); (git commit -m x); "${a[@]}" --amend', False),
+    (f'cmd=(git); {"cmd+=(-P); " * 17}cmd+=(push); "${{cmd[@]}}" origin {MAIN}',
+     True),  # (more lists than are kept)
+    (f'cmd=(uv); {"cmd+=(-q); " * 17}"${{cmd[@]}}" run; git status', False),
+    ('cmd=(git log --oneline); "${cmd[@]}" -3', False),
+    ('cmd=(git commit); "${cmd[@]}" -m x', False),
+    ('cmd=(uv run pytest); "${cmd[@]}" -q; git status', False),
+    # (L-1) a helper written before the one that keeps what it runs
+    (f'main() {{ step "{PUSH_MAIN}"; }}; doit() {{ eval "$CMD"; }}; '
+     'step() { CMD=$1; doit; }; main', True),
+    (f'm() {{ r {SUDO_ID}; }}; x() {{ $c; }}; r() {{ c="$*"; x; }}; m', True),
+    # (L-6) a git helper that takes something before git's words
+    (f'g() {{ git -C "$1" "${{@:2}}"; }}; g /r {REST}', True),
+    ('g() { local d=$1; shift; git -C "$d" "$@"; }; g /r commit --amend',
+     True),
+    (f"f() {{ shift; git \"$@\"; }}; f label {REST}", True),
+    ('g() { git -C "$1" "${@:2}"; }; g /r push origin work/x', False),
+    ('g() { git -C "$1" log -1; }; g /r; say() { echo "$*"; }; say ok', False),
+    ('say() { echo "$*"; }; say now we push and commit; git status', False),
+])
+def test_review_three(command: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+def test_review_three_stays_bounded() -> None:
+    """Arrays in arrays read in one pass; a helper's git words, capped."""
+    start = time.monotonic()
+    tracemalloc.start()
+    try:
+        for line in (f"{SUDO_ID}\n" + "a=(" * 8000,
+                     "f() { git -C $1 $2; }; f " + "push " * 20000,
+                     "T='timeout 5'; " + "$T " * 8000 + "$G"):
+            assert hl.git_violation(line, Path("/r"))
+        assert tracemalloc.get_traced_memory()[1] < 100_000_000
+    finally:
+        tracemalloc.stop()
+    assert time.monotonic() - start < 8
+
+
+def test_a_line_is_read_again_only_while_its_marks_grow(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    read: list[None] = []
+
+    def reading(command: str, folders: list[Path], state: dict) -> None:
+        state["values"]["x"] = ["1"]
+        state["marks"] |= marks[len(read)]
+        read.append(None)
+
+    monkeypatch.setattr(hl, "_violation", reading)
+    for marks, times in (([{"@"}, set(), {"IFS"}], 2),
+                         ([set(), {"@"}, {"git"}, {"@"}, {"IFS"}], 4)):
+        read.clear()
+        assert hl.git_decision("x=1", Path("/r")) is None
+        assert len(read) == times
 
 
 def test_unread_names_say_what_to_change(on_branch) -> None:
