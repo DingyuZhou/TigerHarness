@@ -183,7 +183,14 @@ _SUBAGENT_PROMPT_FLAGS = ("--append-subagent-system-prompt",
 #: sent as recorded (``--system-prompt-snapshot``), without the web rule
 #: :func:`guarded_argv` adds (Codex review 1).
 _RESUME_FLAGS = ("--resume", "--continue", "--from-pr", "--teleport")
-#: Their one-letter forms, alone or in a cluster of letters (``-pc``).
+#: Flags that run the session somewhere else, or let go of it (``claude
+#: --help``, 2.1.346): in the background or a tmux session, which outlive
+#: the drive and its time cap; in Anthropic's cloud or on another
+#: environment, outside every hook of this computer; in the desktop app; or
+#: open to orders from another device.
+_ELSEWHERE_FLAGS = ("--bg", "--background", "--tmux", "--cloud",
+                    "--environment", "--desktop", "--remote-control")
+#: The resume flags' one-letter forms, alone or in a cluster (``-pc``).
 _RESUME_LETTERS = {"r": "--resume", "c": "--continue"}
 #: ``claude``'s one-letter flags (``claude --help``, 2.1.346), and those
 #: that take the rest of a cluster as their value (``-rc``: resume ``c``).
@@ -417,7 +424,8 @@ def drive_settings() -> str:
     matcher ``*``) keeps the web tools to the drive's web reader and the
     web reader to the web tools, and the same file after each web tool
     call, and at the session's end, deletes the copies Claude Code kept of
-    what it fetched; Claude
+    what it fetched, cuts an answer too long to show, and gives every other
+    helper the web rule as it starts; Claude
     Code's own web helper is denied (:data:`WEB_DENY`). These are
     seatbelts, not a wall: a drive's shell can still start a ``claude`` of
     its own, without them, or fetch a page itself."""
@@ -427,7 +435,7 @@ def drive_settings() -> str:
         sys.executable, "-I", str(Path(hard_limits.__file__).resolve())))
     after = {"matcher": "|".join(web_check.WEB_TOOLS),
              "hooks": [{"type": "command",
-                        "command": web_check_command(after=True)}]}
+                        "command": web_check_command("--after")}]}
     return json.dumps({
         "disableAllHooks": False,
         "permissions": {"deny": [*DRIVE_DENY, *WEB_DENY]},
@@ -444,7 +452,10 @@ def drive_settings() -> str:
              "hooks": [{"type": "command",
                         "command": web_check_command()}]}],
             "PostToolUse": [after], "PostToolUseFailure": [after],
-            "SessionEnd": [{"hooks": after["hooks"]}]}})
+            "SessionEnd": [{"hooks": after["hooks"]}],
+            "SubagentStart": [{"hooks": [
+                {"type": "command",
+                 "command": web_check_command("--start")}]}]}})
 
 
 def agent_check_command(allowed: tuple[str, ...]) -> str:
@@ -459,17 +470,19 @@ def agent_check_command(allowed: tuple[str, ...]) -> str:
         *allowed))
 
 
-def web_check_command(*, after: bool = False) -> str:
+def web_check_command(*mode: str) -> str:
     """The hook command that runs :mod:`tigerharness.web_check`, quoted
     for the shell Claude Code runs it in: like the guard, the file of this
-    very code. *after*: its ``--after`` form, the ``PostToolUse``,
+    very code. *mode*: ``--after``, the ``PostToolUse``,
     ``PostToolUseFailure`` and ``SessionEnd`` hook that deletes the copies
-    Claude Code kept of a web tool's answer."""
+    Claude Code kept of a web tool's answer and cuts one too long to show;
+    or ``--start``, the ``SubagentStart`` hook that gives a helper the web
+    rule."""
     from . import web_check
 
     return " ".join(shlex.quote(part) for part in (
         sys.executable, "-I", str(Path(web_check.__file__).resolve()),
-        *(["--after"] if after else [])))
+        *mode))
 
 
 def guarded_argv(argv: list[str]) -> list[str]:
@@ -496,7 +509,8 @@ def command_problems(argv: list[str], team_dir: Path) -> list[Problem]:
     not known, so either could be dropped; the same for the web reader's
     ``--agents`` and its rule's ``--append-system-prompt``), words added
     to every helper's prompt, a resumed conversation (its recorded prompt
-    lacks the rule), or an interpreter that is not an absolute path (the
+    lacks the rule), a session run somewhere else or let go of
+    (:data:`_ELSEWHERE_FLAGS`), or an interpreter that is not an absolute path (the
     hook's command could not start, and a hook that cannot start lets the
     tool call through)."""
     found = []
@@ -510,7 +524,9 @@ def command_problems(argv: list[str], team_dir: Path) -> list[Problem]:
                         "helper's prompt, the web reader's too"),
         **dict.fromkeys(_RESUME_FLAGS, "which goes on with an old "
                         "conversation, sent with the prompt it was "
-                        "recorded with, without the drive's web rule")}
+                        "recorded with, without the drive's web rule"),
+        **dict.fromkeys(_ELSEWHERE_FLAGS, "which runs the session somewhere "
+                        "else, or lets go of it: out of the drive's hands")}
     for flag, what in reasons.items():
         if flag in letters or any(w == flag or w.startswith(flag + "=")
                                   for w in words):
