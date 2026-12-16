@@ -36,6 +36,7 @@ Remote Control server per team, Slack notify, and a notebook per persona
 | Get a second opinion from another vendor (`tigerharness ask codex review.md`) | [ask.md](ask.md) |
 | Know what a session can do as you, what TigerHarness guards and what it leaves to you; report a vulnerability | [security.md](security.md) |
 | Use the backend-agnostic agent SDK, or pick a backend per persona | [agent_sdk.md](agent_sdk.md) |
+| Work on this repository as an AI session, or from a second computer | [AGENTS.md](../AGENTS.md), then [adr/0015](adr/0015-several-computers-through-github.md) (proposed: the design, not built yet) |
 | Contribute: setup, tests, the commit and review rules, cutting a release (the version lives only in `pyproject.toml`) | [CONTRIBUTING](../CONTRIBUTING.md), [code-review-standard.md](code-review-standard.md) |
 | Know why the harness is shaped this way | [adr/0014](adr/0014-slim-harness-for-a-strong-model.md) (the 0.7 slim-down) and the earlier [adr/](adr/) |
 
