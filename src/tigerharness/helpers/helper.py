@@ -504,7 +504,10 @@ def _diff_texts(base: str, head: str,
                 ) -> Iterator[tuple[str, str]]:
     """``(where, text)`` for what *head* adds since *base*, commit by
     commit, so that a token one commit adds and the next removes is still
-    found: each commit's authors and message, its file names, and every
+    found. With no *base* (a branch new to the remote), the commits that no
+    remote-tracking branch holds: what is public already, in a fork or
+    upstream, is not sent again, and an old commit cannot block every
+    branch that builds on it. For each commit: each commit's authors and message, its file names, and every
     line it adds, binary files read as text. A tag's own text too. Diff
     drivers and text conversions are off: a ``.gitattributes`` line cannot
     hide what is sent."""
@@ -517,7 +520,8 @@ def _diff_texts(base: str, head: str,
                "--no-ext-diff", "--no-textconv", "--no-relative",
                "--encoding=UTF-8", "--unified=0", "--diff-merges=first-parent",
                f"--format={cut}%h%n%an%n%ae%n%cn%n%ce%n%B{cut}",
-               f"{base}..{head}")
+               *([f"{base}..{head}"] if base else
+                 [head, "--not", "--remotes"]))
     parts = log.split(cut)
     for meta, patch in zip(parts[1::2], parts[2::2]):
         commit = meta.split("\n", 1)[0]
@@ -542,10 +546,11 @@ def _diff_texts(base: str, head: str,
 NO_COMMIT = "0" * 40
 
 
-def read_push(lines: str, base: str) -> tuple[list[tuple[str, str]], str]:
+def read_push(lines: str) -> tuple[list[tuple[str, str]], str]:
     """``(base, head)`` for each ref a push sends, and the names of the
-    refs, read from what git gives a pre-push hook on stdin: a new ref
-    counts from *base*. A branch's name is public once pushed."""
+    refs, read from what git gives a pre-push hook on stdin. A ref new to
+    the remote has no base (:func:`_diff_texts` says what is read then). A
+    branch's name is public once pushed."""
     ranges, names = [], []
     for row in lines.split("\n"):
         parts = row.split()
@@ -554,7 +559,7 @@ def read_push(lines: str, base: str) -> tuple[list[tuple[str, str]], str]:
         names += [parts[0], parts[2]]
         if parts[1].strip("0") == "":
             continue  # a ref the push deletes
-        ranges.append((base if parts[3].strip("0") == "" else parts[3],
+        ranges.append(("" if parts[3].strip("0") == "" else parts[3],
                        parts[1]))
     return ranges, "\n".join(names)
 
@@ -599,7 +604,7 @@ HOOK_HEAD = ("#!/bin/sh\n# Written by `tigerharness helper hook` (ADR 0015, "
              "rule 5): what a push sends is scanned first.\n")
 
 
-def hook(config: Path | None, base: str, out: TextIO,
+def hook(config: Path | None, out: TextIO,
          run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
          ) -> int:
     """Write the pre-push hook of the repository here, so that every push
@@ -628,7 +633,7 @@ def hook(config: Path | None, base: str, out: TextIO,
     if config is not None:
         # Git runs the hook from each worktree's top: a full path.
         command += ["--config", shlex.quote(str(config.resolve()))]
-    command += ["scan", "--pre-push", "--base", shlex.quote(base)]
+    command += ["scan", "--pre-push"]
     hooks.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(".pre-push.tigerharness")
     tmp.write_text(HOOK_HEAD + "exec " + " ".join(command) + "\n",
@@ -737,10 +742,6 @@ def schedule(path: Path, every: int | None, spans: list[str],
 
 # ------------------------------------------------------------------ CLI
 
-#: Where a helper's branches start.
-DEFAULT_BASE = "upstream/develop"
-
-
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="tigerharness helper",
@@ -780,10 +781,7 @@ def _parser() -> argparse.ArgumentParser:
                    help="also what this branch adds since BASE")
     p.add_argument("--pre-push", action="store_true",
                    help="also what a push sends, as git gives a pre-push "
-                        "hook on stdin")
-    p.add_argument("--base", default=DEFAULT_BASE,
-                   help="where a new branch counts from (with --pre-push; "
-                        "default: %(default)s)")
+                        "hook on stdin: the commits no remote has yet")
     p = sub.add_parser("schedule", help="show or set how often, and in "
                                         "which hours, wait looks")
     p.add_argument("--every", type=int, metavar="MINUTES",
@@ -796,11 +794,8 @@ def _parser() -> argparse.ArgumentParser:
                         "per window, and they replace the ones before")
     p.add_argument("--any-time", action="store_true",
                    help="look at any hour again")
-    p = sub.add_parser("hook", help="scan every push from this repository "
-                                    "first (a pre-push hook)")
-    p.add_argument("--base", default=DEFAULT_BASE,
-                   help="where a new branch counts from (default: "
-                        "%(default)s)")
+    sub.add_parser("hook", help="scan every push from this repository "
+                                "first (a pre-push hook)")
     return parser
 
 
@@ -818,7 +813,7 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
     path = args.config or config_path()
     try:
         if args.cmd == "hook":
-            return hook(args.config, args.base, out)
+            return hook(args.config, out)
         if args.cmd == "schedule":
             return schedule(path, args.every, args.hours, args.any_time, out)
         if args.cmd == "scan":
@@ -829,7 +824,7 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                 pass  # no sign-in to leak
             ranges, refs = [(args.diff, "HEAD")] if args.diff else [], ""
             if args.pre_push:
-                pushed, refs = read_push(sys.stdin.read(), args.base)
+                pushed, refs = read_push(sys.stdin.read())
                 ranges += pushed
             return scan(load_config(path), args.paths, ranges, out, secret,
                         refs=refs)

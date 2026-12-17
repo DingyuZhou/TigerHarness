@@ -1128,14 +1128,10 @@ class TestScan:
         write_config(cfg_path, Config(cfg.repo, cfg.helper, cfg.trusted_ids,
                                       (PRIVATE, "n\u00e9-x")))
         monkeypatch.chdir(repo)
-        empty = subprocess.run(["git", "hash-object", "-t", "tree",
-                                "/dev/null"], capture_output=True, text=True,
-                               cwd=repo).stdout.strip()
         head = self.head(repo)
         monkeypatch.setattr(sys, "stdin", io.StringIO(
             f"refs/heads/main {head} refs/heads/main {helper.NO_COMMIT}\n"))
-        code, out = run(fake, cfg_path, "scan", "--pre-push", "--base",
-                        empty)
+        code, out = run(fake, cfg_path, "scan", "--pre-push")
         assert code == helper.REFUSED
         assert ", a.txt:1: line 1: private word 1 of helper.json" in out
         assert ", the file names: line 1: private word 2" in out
@@ -1211,8 +1207,8 @@ class TestScan:
             f"refs/heads/old {b} refs/heads/old {a}",
             f"(delete) {zero} refs/heads/gone {b}",
             "", "odd line",
-        ]), "upstream/develop") == (
-            [("upstream/develop", a), (a, b)],
+        ])) == (
+            [("", a), (a, b)],
             "refs/heads/new\nrefs/heads/new\nrefs/heads/old\nrefs/heads/old"
             "\n(delete)\nrefs/heads/gone")
 
@@ -1233,8 +1229,7 @@ class TestScan:
         monkeypatch.setattr(sys, "stdin", io.StringIO(
             f"refs/heads/{PRIVATE} {tag} refs/heads/{PRIVATE} "
             f"{helper.NO_COMMIT}\n"))
-        code, out = run(fake, cfg_path, "scan", "--pre-push", "--base",
-                        "HEAD~1")
+        code, out = run(fake, cfg_path, "scan", "--pre-push")
         assert code == helper.REFUSED
         assert out.splitlines()[:3] == [
             "the ref names: line 1: private word 1 of helper.json",
@@ -1263,11 +1258,11 @@ class TestHook:
                                             monkeypatch):
         repo = self.repo(tmp_path)
         monkeypatch.chdir(repo)
-        code, out = run(fake, cfg_path, "hook", "--base", "main")
+        code, out = run(fake, cfg_path, "hook")
         assert code == 0 and "Written:" in out
         hook = repo / ".git" / "hooks" / "pre-push"
         assert hook.stat().st_mode & 0o111
-        assert run(fake, cfg_path, "hook", "--base", "main")[0] == 0
+        assert run(fake, cfg_path, "hook")[0] == 0
         (repo / "a.txt").write_text(f"one\n{FAKE_GH_TOKEN}\n")
         git(repo, "commit", "-a", "-m", "oops")
         pushed = subprocess.run(["git", "push", "origin", "work"], cwd=repo,
@@ -1284,12 +1279,12 @@ class TestHook:
         repo = self.repo(tmp_path)
         monkeypatch.chdir(repo)
         out = io.StringIO()
-        assert helper.hook(None, "upstream/develop", out) == 0
+        assert helper.hook(None, out) == 0
         hook = (repo / ".git" / "hooks" / "pre-push").read_text()
         assert hook.startswith(helper.HOOK_HEAD)
         assert hook.endswith(f"exec {helper.program()} helper scan "
-                             f"--pre-push --base upstream/develop\n")
-        assert helper.hook(Path("rel.json"), "main", out) == 0
+                             f"--pre-push\n")
+        assert helper.hook(Path("rel.json"), out) == 0
         assert f"--config {repo.resolve() / 'rel.json'} scan" in (
             repo / ".git" / "hooks" / "pre-push").read_text()
         (repo / "a.txt").write_text(f"{PRIVATE}\n")
@@ -1298,10 +1293,32 @@ class TestHook:
                               capture_output=True, text=True).stdout.strip()
         monkeypatch.setattr(sys, "stdin", io.StringIO(
             f"refs/heads/work {head} refs/heads/work {helper.NO_COMMIT}\n"))
-        code, out = run(fake, cfg_path, "scan", "--pre-push", "--base",
-                        "main")
+        code, out = run(fake, cfg_path, "scan", "--pre-push")
         assert code == helper.REFUSED
         assert "a.txt:1: line 1: private word 1" in out
+
+    def test_what_a_remote_has_already_blocks_no_new_branch(
+            self, fake, cfg_path, tmp_path, monkeypatch):
+        """A commit pushed before the hook was there is public already: a
+        branch that builds on it is scanned for its own commits only."""
+        repo = self.repo(tmp_path)
+        (repo / "a.txt").write_text(f"one\n{FAKE_GH_TOKEN}\n")
+        git(repo, "commit", "-a", "-m", "old")
+        git(repo, "push", "-q", "origin", "work")
+        monkeypatch.chdir(repo)
+        assert run(fake, cfg_path, "hook")[0] == 0
+        git(repo, "switch", "-c", "next")
+        (repo / "b.txt").write_text("fine\n")
+        git(repo, "add", "b.txt")
+        git(repo, "commit", "-m", "builds on it")
+        git(repo, "push", "-q", "origin", "next")
+        (repo / "b.txt").write_text(f"fine\n{PRIVATE}\n")
+        git(repo, "commit", "-a", "-m", "new")
+        pushed = subprocess.run(["git", "push", "origin", "next"], cwd=repo,
+                                capture_output=True, text=True)
+        assert pushed.returncode != 0
+        assert "b.txt:2: line 1: private word 1" in pushed.stdout
+        assert "a.txt" not in pushed.stdout
 
     def test_a_shared_hooks_folder_is_left_alone(self, fake, cfg_path,
                                                  tmp_path, monkeypatch):
@@ -1316,7 +1333,7 @@ class TestHook:
         def no_git(cmd, **kw):
             raise FileNotFoundError("git")
         with pytest.raises(SetupError, match="`git config` did not finish"):
-            helper.hook(None, "main", io.StringIO(), run=no_git)
+            helper.hook(None, io.StringIO(), run=no_git)
 
     def test_someone_elses_hook_is_left_alone(self, fake, cfg_path,
                                               tmp_path, monkeypatch):
