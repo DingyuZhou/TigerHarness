@@ -75,6 +75,9 @@ UNKNOWN = 3
 #: The longest reason ``return`` posts.
 WHY_MAX = 300
 PID_ENV = "CLAUDE_PID"
+#: The session itself: one Claude Code process (a Remote Control server,
+#: VS Code) can hold several sessions, so a pid alone does not name one.
+SESSION_ENV = "CLAUDE_CODE_SESSION_ID"
 NOT_AN_ERROR = "This is not an error."
 
 
@@ -479,6 +482,13 @@ def session_pid(env: dict[str, str]) -> int:
     return int(raw) if raw.isdigit() else 0
 
 
+def session_id(env: dict[str, str]) -> str:
+    """The id of the session that started this command; "" when Claude
+    Code does not say it."""
+    raw = env.get(SESSION_ENV, "").strip()
+    return "".join(c for c in raw if c.isalnum() or c in "-_")[:80]
+
+
 def pid_alive(pid: int) -> bool:
     """Is process *pid* running? True when that cannot be told (no pid)."""
     if pid <= 0:
@@ -522,13 +532,13 @@ def write_lease(path: Path, record: dict[str, Any]) -> None:
         raise
 
 
-def lease_state(path: Path, take: int, mine: int = 0) -> str:
+def lease_state(path: Path, take: int, mine: tuple[int, str] = (0, "")) -> str:
     """What the lease of the *take*-th order taken in an issue on this
     computer says: ``none``, ``alive`` (its session runs, or that cannot
-    be told), ``dead`` (its session is gone, or it is the session *mine*
-    asking again) or ``finished``. A lease that cannot be read counts as
-    alive: never two sessions on one order. A lease of another order in
-    the issue counts as none."""
+    be told), ``dead`` (its session is gone, or it is the session *mine*,
+    its process and its id, asking again) or ``finished``. A lease that
+    cannot be read counts as alive: never two sessions on one order. A
+    lease of another order in the issue counts as none."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -548,7 +558,7 @@ def lease_state(path: Path, take: int, mine: int = 0) -> str:
     pid = data.get("pid")
     if type(pid) is not int:
         return "alive"
-    if mine > 0 and pid == mine:
+    if mine[0] > 0 and mine[1] and (pid, data.get("session")) == mine:
         return "dead"  # the same session, taking its order again
     return "alive" if pid_alive(pid) else "dead"
 
@@ -571,7 +581,8 @@ def pull_finished(gh: GitHub, cfg: Config, login: str, number: int,
     return False
 
 
-def to_continue(ctx: Context, number: int, take: int, mine: int = 0) -> str:
+def to_continue(ctx: Context, number: int, take: int,
+                mine: tuple[int, str] = (0, "")) -> str:
     """Whether this helper should continue the *take*-th order it took in
     issue *number*: ``yes``; ``alive`` (a session on this computer works
     on it, or that cannot be told); ``finished`` (its pull request is
@@ -677,25 +688,25 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
 
 
 def take(ctx: Context, number: int, lock_path: Path,
-         secrets: tuple[str, ...], pid: int = 0) -> int:
+         secrets: tuple[str, ...], pid: int = 0, session: str = "") -> int:
     """Mark the open order in issue *number* taken and print it; or, for
     an order this helper took whose session is gone (or that this same
-    session *pid* asks for again), continue it. Either way the lease then
-    notes that session *pid* works on it. A taken mark whose answer was
+    session, *pid* and *session*, asks for again), continue it. Either way
+    the lease then notes that this session works on it. A taken mark whose answer was
     lost has no lease, and the next take continues it. The roll call is
     written after the lock is let go."""
     with open(lock_path, "a", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         st = read_standing(ctx.gh, ctx.cfg, ctx.me, number)
         if st.state == "taken":
-            code = _continue(ctx, number, st, pid)
+            code = _continue(ctx, number, st, pid, session)
         elif st.state != "open":
             print(_state_line(number, st.state) + " Nothing was taken.",
                   file=ctx.out)
             code = REFUSED
         else:
             _post_taken(ctx, number, secrets)
-            _lease(ctx, number, pid, st.takes + 1)
+            _lease(ctx, number, (pid, session), st.takes + 1)
             print("\n".join([
                 f"Taken: issue #{number}. Work it on the branch "
                 f"{branch(number, st.takes + 1)}, from upstream/develop, as "
@@ -738,25 +749,28 @@ def _locked_continue(ctx: Context, number: int, take: int) -> str:
         return to_continue(ctx, number, take)
 
 
-def _lease(ctx: Context, number: int, pid: int, take: int) -> None:
+def _lease(ctx: Context, number: int, mine: tuple[int, str],
+           take: int) -> None:
     if ctx.working is not None:
         write_lease(lease_path(ctx.working, number),
-                    {"issue": number, "take": take, "pid": pid})
+                    {"issue": number, "take": take, "pid": mine[0],
+                     "session": mine[1]})
 
 
-def _continue(ctx: Context, number: int, st: Standing, pid: int) -> int:
+def _continue(ctx: Context, number: int, st: Standing, pid: int,
+              session: str) -> int:
     """Continue the order this helper took in issue *number*, when its
     session is gone and its pull request is not ready or closed."""
     path = lease_path(ctx.working, number) if ctx.working else None
     why = {"alive": f"a session on this computer still works on it, or that "
                     f"cannot be told (its note: {path})",
            "finished": "its pull request is ready or closed"}
-    state = to_continue(ctx, number, st.takes, pid)
+    state = to_continue(ctx, number, st.takes, (pid, session))
     if state != "yes":
         print(f"Issue #{number} holds an order this helper took, and "
               f"{why[state]}. Nothing to continue.", file=ctx.out)
         return REFUSED
-    _lease(ctx, number, pid, st.takes)
+    _lease(ctx, number, (pid, session), st.takes)
     print("\n".join([
         f"Continuing: issue #{number}. Its session is gone; continue on the "
         f"branch {branch(number, st.takes)}, which may hold work already, as "
@@ -1166,7 +1180,7 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                         minutes=args.minutes, skip=frozenset(args.skip))
         if args.cmd == "take":
             return take(ctx, args.issue, path.with_name(TAKE_LOCK),
-                        (gh.token,), session_pid(env))
+                        (gh.token,), session_pid(env), session_id(env))
         if args.cmd == "return":
             return give_back(ctx, args.issue, args.why, (gh.token,))
         return check(ctx, args.issue)

@@ -52,9 +52,14 @@ order's branch starts from `upstream/develop`, which may not have it.
 3. `TH helper take <n>`. For a new order it posts the "taken" mark; for one
    to continue it says "Continuing" and posts nothing. Either way it prints
    the order again, and notes on this computer that this session works on
-   it. If it refuses (exit 1) or says GitHub's answer is unknown (exit 3),
-   tell the Operator in a line, and go back to step 1 with this issue
-   skipped: taking it again and again would only spend tokens.
+   it.
+   - If it refuses (exit 1), tell the Operator in a line, and go back to
+     step 1 with this issue skipped: taking it again and again would only
+     spend tokens.
+   - If GitHub's answer is unknown (exit 3), the taken mark may have landed.
+     Go back to step 1 without skipping it: the wait offers it again, to
+     take or to continue. The second time in a row for the same issue, skip
+     it and tell the Operator.
 4. Give the order to a sub-agent (the Agent tool, `general-purpose`): the
    brief below with `<n>`, `TH`, the branch and the order filled in, the
    branch and the order exactly as `take` printed them, and whether `take`

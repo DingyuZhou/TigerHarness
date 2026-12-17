@@ -1100,9 +1100,10 @@ class TestContinue:
     def test_take_notes_its_session(self, fake, cfg_path):
         fake.issue(4, OPERATOR[0], order())
         assert run(fake, cfg_path, "take", "4",
-                   env={"CLAUDE_PID": str(os.getpid())})[0] == 0
+                   env={"CLAUDE_PID": str(os.getpid()),
+                        "CLAUDE_CODE_SESSION_ID": "s-1"})[0] == 0
         assert json.loads(self.lease(cfg_path, 4).read_text()) == {
-            "issue": 4, "take": 1, "pid": os.getpid()}
+            "issue": 4, "take": 1, "pid": os.getpid(), "session": "s-1"}
 
     def test_a_gone_sessions_order_comes_first_and_is_continued(
             self, fake, cfg_path):
@@ -1283,7 +1284,7 @@ class TestContinue:
         """A taken mark whose answer was lost: the same session, told to
         try again, continues it, and is not kept out by its own note."""
         fake.issue(4, OPERATOR[0], order("Do it."))
-        me = {"CLAUDE_PID": str(os.getpid())}
+        me = {"CLAUDE_PID": str(os.getpid()), "CLAUDE_CODE_SESSION_ID": "s-1"}
         fake.fail = ["", "", "", "late", "500"]
         assert run(fake, cfg_path, "take", "4", env=me)[0] == helper.UNKNOWN
         code, out = run(fake, cfg_path, "take", "4", env=me)
@@ -1292,6 +1293,25 @@ class TestContinue:
         assert code == 0 and "Continuing" in out
         code, out = run(fake, cfg_path, "take", "4")
         assert code == helper.REFUSED and "still works on it" in out
+
+    @pytest.mark.parametrize("session", ["", "s-2"])
+    def test_another_session_of_the_same_process_is_kept_out(
+            self, fake, cfg_path, session):
+        """A Remote Control server or VS Code holds several sessions in one
+        process: a shared pid is not the same session."""
+        fake.issue(4, OPERATOR[0], order())
+        pid = str(os.getpid())
+        run(fake, cfg_path, "take", "4",
+            env={"CLAUDE_PID": pid, "CLAUDE_CODE_SESSION_ID": "s-1"})
+        code, out = run(fake, cfg_path, "take", "4",
+                        env={"CLAUDE_PID": pid,
+                             "CLAUDE_CODE_SESSION_ID": session})
+        assert code == helper.REFUSED and "still works on it" in out
+
+    def test_a_session_id_is_kept_plain(self):
+        assert helper.session_id({"CLAUDE_CODE_SESSION_ID": " a/b\n-c_1 "}) == (
+            "ab-c_1")
+        assert helper.session_id({}) == ""
 
     def test_a_refusal_names_the_note(self, fake, cfg_path):
         fake.issue(4, OPERATOR[0], order())
