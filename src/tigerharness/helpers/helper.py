@@ -89,10 +89,13 @@ class Post:
 @dataclass(frozen=True)
 class Standing:
     """Where this helper's order in one issue stands: ``closed``, ``none``
-    (no order), ``open``, ``taken`` or ``returned``; and the order."""
+    (no order), ``open``, ``taken`` or ``returned``; the order; and how
+    many orders in the issue this helper has taken so far (*takes*: each
+    gets a branch of its own, :func:`branch`)."""
 
     state: str
     order: str = ""
+    takes: int = 0
 
 
 def _post(item: Any) -> Post:
@@ -112,7 +115,7 @@ def standing(posts: list[Post], cfg: Config, me: int) -> Standing:
     Only a trusted account's order counts, and only this helper's own
     account (*me*) answers it. A trusted post that starts an order for
     this helper and holds no whole one withdraws the order before it."""
-    state, order = "none", ""
+    state, order, takes = "none", "", 0
     for post in posts:
         trusted = post.author in cfg.trusted_ids
         found = find_order(post.text, cfg.helper) if trusted else None
@@ -124,8 +127,9 @@ def standing(posts: list[Post], cfg: Config, me: int) -> Standing:
             if has_mark(post.text, RETURNED_HEAD, cfg.helper):
                 state = "returned"
             elif has_mark(post.text, TAKEN_HEAD, cfg.helper):
+                takes += state == "open"
                 state = "taken"
-    return Standing(state, order)
+    return Standing(state, order, takes)
 
 
 def _comments(gh: GitHub, repo: str, number: int) -> list[Post]:
@@ -181,7 +185,7 @@ class Waiting(NamedTuple):
 def open_orders(gh: GitHub, cfg: Config, me: int,
                 seen: dict[int, tuple[Any, Standing]],
                 skip: frozenset[int] = frozenset(),
-                resumable: Callable[[int], bool] | None = None,
+                resumable: Callable[[int, int], bool] | None = None,
                 ) -> list[Waiting]:
     """The orders for this helper to work, but those in *skip*: the open
     ones, and those it took that *resumable* says to continue. Orders to
@@ -230,7 +234,7 @@ def open_orders(gh: GitHub, cfg: Config, me: int,
         if s.state != "taken" or resumable is None:
             continue
         try:
-            if resumable(n):
+            if resumable(n, s.takes):
                 orders.append(Waiting(n, s.order, ranks[n], resume=True))
         except Unknown as exc:
             log.info("helper: issue #%d cannot be read: %s", n, exc)
@@ -330,9 +334,10 @@ def roll_call(ctx: Context, line: str, secrets: tuple[str, ...],
     if once_a_day and before == record:
         return
     try:
-        if write_roll_call(ctx, line, record["day"], secrets):
-            write_lease(memory, record)
-    except (Unknown, SetupError) as exc:
+        write_roll_call(ctx, line, record["day"], secrets)
+        # Also with no roll call: it is looked for again the next day.
+        write_lease(memory, record)
+    except (Unknown, SetupError, OSError) as exc:
         log.info("helper: the roll call was not written: %s", exc)
 
 
@@ -346,8 +351,13 @@ def program() -> str:
     return shlex.quote(str(beside)) if beside.is_file() else "tigerharness"
 
 
-def branch(number: int) -> str:
-    return f"helper/issue-{number}"
+def branch(number: int, take: int = 1) -> str:
+    """The branch of the *take*-th order this helper took in issue
+    *number*: ``helper/issue-<n>`` for the first, then ``-2``, ``-3``. An
+    order the lead gave again after a pull request was closed starts on a
+    branch of its own, and its pull request is told apart from the
+    first's."""
+    return f"helper/issue-{number}" + (f"-{take}" if take > 1 else "")
 
 
 def _quoted_order(number: int, order: str) -> list[str]:
@@ -525,11 +535,14 @@ def lease_state(path: Path) -> str:
     return "alive" if pid_alive(pid) else "dead"
 
 
-def pull_finished(gh: GitHub, cfg: Config, login: str, number: int) -> bool:
-    """Is this helper's pull request for issue *number* ready, or closed?
-    False when there is none, or only a draft."""
+def pull_finished(gh: GitHub, cfg: Config, login: str, number: int,
+                  take: int) -> bool:
+    """Is this helper's pull request for its *take*-th order in issue
+    *number* ready, or closed? False when there is none, or only a
+    draft. GitHub lists open ones only unless asked for all."""
+    head = f"{login}:{branch(number, take)}"
     for pull in gh.pages(f"/repos/{cfg.repo}/pulls",
-                         {"state": "all", "head": f"{login}:{branch(number)}"}):
+                         {"state": "all", "head": head}):
         if (not isinstance(pull, dict) or not isinstance(pull.get("draft"),
                                                          bool)
                 or pull.get("state") not in ("open", "closed")):
@@ -540,18 +553,19 @@ def pull_finished(gh: GitHub, cfg: Config, login: str, number: int) -> bool:
     return False
 
 
-def to_continue(ctx: Context, number: int) -> str:
-    """Whether this helper should continue the order it took in issue
-    *number*: ``yes``; ``alive`` (a session on this computer works on
-    it); ``finished`` (its pull request is ready or closed). Only a lease
-    that is gone, or whose session is gone, asks GitHub."""
+def to_continue(ctx: Context, number: int, take: int) -> str:
+    """Whether this helper should continue the *take*-th order it took in
+    issue *number*: ``yes``; ``alive`` (a session on this computer works
+    on it, or that cannot be told); ``finished`` (its pull request is
+    ready or closed). Only a lease that is gone, or whose session is
+    gone, asks GitHub. The caller holds the take lock."""
     if ctx.working is None:
         return "alive"
     path = lease_path(ctx.working, number)
     state = lease_state(path)
     if state in ("alive", "finished"):
         return state
-    if pull_finished(ctx.gh, ctx.cfg, ctx.login, number):
+    if pull_finished(ctx.gh, ctx.cfg, ctx.login, number, take):
         write_lease(path, {"issue": number, "finished": True})
         return "finished"
     return "yes"
@@ -597,7 +611,7 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
                 try:
                     orders = open_orders(
                         ctx.gh, ctx.cfg, ctx.me, seen, skip,
-                        lambda n: to_continue(ctx, n) == "yes")
+                        lambda n, t: _locked_continue(ctx, n, t) == "yes")
                 except Unknown as exc:
                     log.info("helper wait: GitHub's answer is unknown: %s",
                              exc)
@@ -676,12 +690,24 @@ def take(ctx: Context, number: int, lock_path: Path,
             if not taken:
                 raise
         _lease(ctx, number, pid)
-    roll_call(ctx, f"on #{number}", secrets)
     print("\n".join([
-        f"Taken: issue #{number}. Work it on the branch {branch(number)}, "
-        f"from upstream/develop, as the helper-loop skill says.", "",
+        f"Taken: issue #{number}. Work it on the branch "
+        f"{branch(number, st.takes + 1)}, from upstream/develop, as the "
+        f"helper-loop skill says.", "",
         *_quoted_order(number, st.order)]), file=ctx.out)
+    roll_call(ctx, f"on #{number}", secrets)
     return 0
+
+
+def _locked_continue(ctx: Context, number: int, take: int) -> str:
+    """:func:`to_continue` under the take lock, so that the wait never
+    writes a lease while ``take`` writes one."""
+    if ctx.working is None:
+        return "alive"
+    with open(ctx.working.parent / "helper-take.lock", "a",
+              encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return to_continue(ctx, number, take)
 
 
 def _lease(ctx: Context, number: int, pid: int) -> None:
@@ -694,20 +720,22 @@ def _continue(ctx: Context, number: int, st: Standing, pid: int,
               secrets: tuple[str, ...]) -> int:
     """Continue the order this helper took in issue *number*, when its
     session is gone and its pull request is not ready or closed."""
-    why = {"alive": "a session on this computer still works on it",
+    path = lease_path(ctx.working, number) if ctx.working else None
+    why = {"alive": f"a session on this computer still works on it, or that "
+                    f"cannot be told (its note: {path})",
            "finished": "its pull request is ready or closed"}
-    state = to_continue(ctx, number)
+    state = to_continue(ctx, number, st.takes)
     if state != "yes":
         print(f"Issue #{number} holds an order this helper took, and "
               f"{why[state]}. Nothing to continue.", file=ctx.out)
         return REFUSED
     _lease(ctx, number, pid)
-    roll_call(ctx, f"on #{number}", secrets)
     print("\n".join([
         f"Continuing: issue #{number}. Its session is gone; continue on the "
-        f"branch {branch(number)}, which may hold work already, as the "
-        f"helper-loop skill says.", "",
+        f"branch {branch(number, st.takes)}, which may hold work already, as "
+        f"the helper-loop skill says.", "",
         *_quoted_order(number, st.order)]), file=ctx.out)
+    roll_call(ctx, f"on #{number}", secrets)
     return 0
 
 
@@ -730,8 +758,8 @@ def give_back(ctx: Context, number: int, why: str,
     ]), secrets)
     if ctx.working is not None:
         lease_path(ctx.working, number).unlink(missing_ok=True)
-    roll_call(ctx, "waiting", secrets)
     print(f"Returned: issue #{number}.", file=ctx.out)
+    roll_call(ctx, "waiting", secrets)
     return 0
 
 

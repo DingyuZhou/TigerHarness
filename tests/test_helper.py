@@ -1162,11 +1162,11 @@ class TestContinue:
         fake.issue(4, OPERATOR[0], order())
         c = ctx(fake, cfg)
         c._login = HELPER[1]
-        assert helper.to_continue(c, 4) == "alive"
+        assert helper.to_continue(c, 4, 1) == "alive"
         c.working = Path(fake.url.replace("http://", "/nonexistent/"))
         fake.fail = ['raw:[{"draft": "yes", "state": "open"}]']
         with pytest.raises(Unknown, match="a pull request of an unknown"):
-            helper.to_continue(c, 4)
+            helper.to_continue(c, 4, 1)
 
     def test_without_a_working_folder_no_lease_is_kept(self, fake, cfg,
                                                        tmp_path):
@@ -1184,7 +1184,7 @@ class TestContinue:
         fake.comment(4, HELPER[0], mark(TAKEN_HEAD, "Sai"))
         fake.issue(5, OPERATOR[0], order("Open."))
 
-        def unknown(number):
+        def unknown(number, take):
             raise Unknown("GitHub answered 500")
         gh = GitHub(TOKEN, fake.url)
         assert [w.number for w in helper.open_orders(
@@ -1192,6 +1192,61 @@ class TestContinue:
         fake.issues[5].state = "closed"
         with pytest.raises(Unknown, match="issue #4: GitHub answered 500"):
             helper.open_orders(gh, cfg, HELPER[0], {}, frozenset(), unknown)
+
+    def test_a_newer_order_in_the_issue_gets_a_branch_of_its_own(
+            self, fake, cfg_path):
+        """The lead gives the order again after its pull request was
+        closed: the old pull request does not finish the new order."""
+        fake.issue(4, OPERATOR[0], order("V1."))
+        code, out = run(fake, cfg_path, "take", "4",
+                        env={"CLAUDE_PID": str(dead_pid())})
+        assert "branch helper/issue-4," in out
+        fake.pulls = [(f"{HELPER[1]}:helper/issue-4", False, "closed")]
+        fake.comment(4, OPERATOR[0], order("V2."))
+        code, out = run(fake, cfg_path, "take", "4",
+                        env={"CLAUDE_PID": str(dead_pid())})
+        assert code == 0 and "branch helper/issue-4-2," in out
+        code, out = run(fake, cfg_path, "wait")
+        assert code == helper.WAKE and "V2." in out
+        code, out = run(fake, cfg_path, "take", "4")
+        assert code == 0 and "branch helper/issue-4-2, which may" in out
+        fake.pulls.append((f"{HELPER[1]}:helper/issue-4-2", False, "open"))
+        run(fake, cfg_path, "take", "4", env={"CLAUDE_PID": str(dead_pid())})
+        assert "found no order" in run(fake, cfg_path, "wait", "--minutes",
+                                       "0")[1]
+
+    def test_a_refusal_names_the_note(self, fake, cfg_path):
+        fake.issue(4, OPERATOR[0], order())
+        run(fake, cfg_path, "take", "4")
+        code, out = run(fake, cfg_path, "take", "4")
+        assert code == helper.REFUSED
+        assert str(self.lease(cfg_path, 4)) in out
+
+    def test_the_wait_checks_under_the_take_lock(self, fake, cfg, tmp_path,
+                                                 monkeypatch):
+        fake.issue(4, OPERATOR[0], order())
+        fake.comment(4, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        locked = []
+        real = fcntl.flock
+
+        def flock(fh, how):
+            locked.append(Path(fh.name).name)
+            return real(fh, how)
+        monkeypatch.setattr(helper.fcntl, "flock", flock)
+        c = helper.Context(cfg, GitHub(TOKEN, fake.url), io.StringIO(),
+                           HELPER[0], working=tmp_path / "working")
+        clock = Clock()
+        assert helper.wait(c, tmp_path / "helper.lock", alive=lambda: True,
+                           clock=clock, sleep=clock.sleep,
+                           now=clock.wall) == helper.WAKE
+        assert "helper-take.lock" in locked
+
+    def test_without_notes_a_taken_order_is_never_continued(
+            self, fake, cfg, tmp_path):
+        fake.issue(4, OPERATOR[0], order())
+        fake.comment(4, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        code, out = wait(fake, cfg, tmp_path, Clock(), minutes=0)
+        assert "found no order" in out
 
     def test_return_drops_the_lease(self, fake, cfg_path):
         fake.issue(4, OPERATOR[0], order())
@@ -1248,7 +1303,6 @@ class TestRollCall:
         fake.issue(4, OPERATOR[0], order())
         assert run(fake, cfg_path, "take", "4")[0] == 0
         assert self.mine(fake) == []
-        assert not (cfg_path.parent / "roll-call.json").exists()
 
     def test_the_newest_roll_call_counts(self, fake, cfg_path):
         self.roll_call(fake, 50)
@@ -1306,6 +1360,26 @@ class TestRollCall:
         code, out = run(fake, path, "return", "4", "--why", "cannot")
         assert code == 0
         assert self.mine(fake)[0].endswith("on #4 · " + helper.utc_day())
+
+    def test_with_no_roll_call_it_looks_once_a_day(self, fake, cfg,
+                                                   tmp_path):
+        working = tmp_path / "working"
+        c = helper.Context(cfg, GitHub(TOKEN, fake.url), io.StringIO(),
+                           HELPER[0], working=working)
+        for _ in range(3):
+            helper.roll_call(c, "waiting", (), lambda: "2026-12-17",
+                             once_a_day=True)
+        assert fake.calls.count("GET /repos/owner/project/issues") == 1
+
+    def test_a_memory_it_cannot_write_stops_nothing(self, fake, cfg,
+                                                    tmp_path):
+        self.roll_call(fake)
+        working = tmp_path / "working"
+        (tmp_path / "roll-call.json").mkdir()
+        c = helper.Context(cfg, GitHub(TOKEN, fake.url), io.StringIO(),
+                           HELPER[0], working=working)
+        helper.roll_call(c, "waiting", (), lambda: "2026-12-17")
+        assert len(self.mine(fake)) == 1
 
     def test_a_memory_that_cannot_be_read_writes_again(self, fake, cfg,
                                                        tmp_path):

@@ -107,9 +107,10 @@ class FakeGitHub:
             return 200, {"full_name": self.repo, "permissions": self.rights}
         if method == "GET" and parts == ["pulls"]:
             head = query.get("head", [""])[0]
+            wanted = query.get("state", ["open"])[0]
             return 200, paged([{"draft": d, "state": st, "number": n + 1}
                                for n, (h, d, st) in enumerate(self.pulls)
-                               if h == head])
+                               if h == head and wanted in ("all", st)])
         if method == "GET" and parts == ["issues"]:
             open_ = [self._issue(i) for _n, i in sorted(self.issues.items())
                      if i.state == "open"]
