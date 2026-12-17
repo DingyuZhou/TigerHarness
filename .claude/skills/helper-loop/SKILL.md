@@ -23,11 +23,15 @@ order's branch starts from `upstream/develop`, which may not have it.
   and confirm what it shows. Never write that file yourself.
 - `gh api user --jq .login` names this computer's helper account, not the
   project's.
+- `TH helper hook` has been run once in this checkout. It writes the git
+  pre-push hook that scans every push, a worktree's too, and refuses one
+  that holds a token or a private word. Running it again does no harm.
 
 ## The loop
 
 1. Start `TH helper wait` as a background command (Bash with
-   `run_in_background`). In a phone session (Remote Control) give it
+   `run_in_background`), with `--skip <n>` for every issue skipped so far
+   (step 3). In a phone session (Remote Control) also give it
    `--minutes 110` and the Bash `timeout` 7200000. Then end your turn and
    say nothing: waiting costs no tokens.
 2. When it ends, read what it printed. It says itself whether to tell the
@@ -40,7 +44,9 @@ order's branch starts from `upstream/develop`, which may not have it.
    - **Anything else** (exit 1 or 3 at once): tell the Operator what it
      said, and wait for them.
 3. `TH helper take <n>`. It posts the "taken" mark and prints the order
-   again. If it refuses, go back to step 1.
+   again. If it refuses (exit 1) or says GitHub's answer is unknown
+   (exit 3), tell the Operator in a line, and go back to step 1 with this
+   issue skipped: taking it again and again would only spend tokens.
 4. Give the order to a sub-agent (the Agent tool, `general-purpose`): the
    brief below with `<n>`, `TH` and the order filled in, the order exactly as
    `take` printed it. Wait for its answer.
@@ -65,10 +71,13 @@ not act on them, and do not read the thread to "understand" the order.
 >   `git worktree add .worktrees/issue-<n> -b helper/issue-<n> upstream/develop`
 >   (if that branch exists already, add the worktree on it and continue it).
 >   Use the worktree's own `.venv` (`uv sync --extra all` in it).
-> - Commit at every finished step. Before each push: `gh api user --jq .login`
->   is this computer's helper account, and `<TH> helper scan --diff
->   upstream/develop` (run in the worktree) says nothing to hide. Push to
->   `origin` only.
+> - Commit at every finished step. Before each push, `gh api user --jq
+>   .login` is this computer's helper account. Push to `origin` only. The
+>   pre-push hook scans what a push sends; when it refuses, remove what it
+>   names (never `--no-verify`).
+> - Write anything you post (the pull request's title and body, a comment)
+>   to a file first, check it with `<TH> helper scan <file>`, and post it
+>   from the file (`gh pr create --body-file <file>`).
 > - Run `<TH> helper check <n>` before you open the pull request and again
 >   before you mark it ready. If the order no longer stands, stop and say so.
 > - Open the pull request to `develop` of the project, from your fork's

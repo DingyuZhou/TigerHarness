@@ -8,7 +8,9 @@ raises :class:`Unknown`, which never means "no work", "taken" or
 
 Trust is an account's number, from a file on the computer itself
 (:func:`load_config`), never a login name or anything in the repository
-(rule 1). Before anything is posted or pushed, :func:`leaks` looks for
+(rule 1). GitHub's REST answers name a comment's author, not who edited
+it last: anyone who can edit a trusted account's comments (a collaborator
+with write access) is trusted as far as its orders go. Before anything is posted or pushed, :func:`leaks` looks for
 tokens and for the private words that file lists (rule 5).
 """
 from __future__ import annotations
@@ -239,24 +241,37 @@ def _named(line: str, head: str) -> str | None:
     return name if is_name(name) else None
 
 
-def _fence(line: str) -> str:
-    """The fence a line opens or closes a code block with, or ""."""
-    head = line.lstrip(" ")[:3]
-    return head if head in ("```", "~~~") else ""
+def _fence(line: str) -> tuple[str, str]:
+    """The fence on *line* as Markdown reads it: its run of three or more
+    backticks or tildes, at most three spaces in, and what follows the
+    run; ``("", "")`` when the line is no fence. A backtick run with a
+    backtick after it is inline code, not a fence."""
+    body = line.lstrip(" ")
+    char = body[:1]
+    if len(line) - len(body) > 3 or char not in ("`", "~"):
+        return "", ""
+    run = body[:len(body) - len(body.lstrip(char))]
+    rest = body[len(run):]
+    if len(run) < 3 or (char == "`" and "`" in rest):
+        return "", ""
+    return run, rest
 
 
 def _lines(text: str) -> Iterable[tuple[str, bool]]:
     """Each line of *text*, without its trailing spaces, and whether it
-    is outside a fenced code block."""
+    is outside a fenced code block. A block ends at a fence of the same
+    character, at least as long, with nothing after it; one never closed
+    runs to the end, as GitHub shows it."""
     fence = ""
     for line in clean(text).split("\n"):
         line = line.rstrip()
+        run, rest = _fence(line)
         if fence:
-            if _fence(line) == fence:
+            if run[:1] == fence[:1] and len(run) >= len(fence) and not rest:
                 fence = ""
             yield line, False
-        elif _fence(line):
-            fence = _fence(line)
+        elif run:
+            fence = run
             yield line, False
         else:
             yield line, True
@@ -267,17 +282,19 @@ def find_order(text: str, helper: str) -> str | None:
 
     A marker counts only as a line of its own, from its first character
     and outside a fenced code block: one in a quote (``> ``), indented or
-    in a code block is text about an order. An order without its end
-    line, or with another order's start inside it, is broken and does
-    not count. An empty order does not count."""
+    in a code block is text about an order, also inside an order (a log
+    the order quotes). An order without its end line, or with another
+    order's start inside it, is broken and does not count. An empty order
+    does not count."""
     found: str | None = None
     owner: str | None = None
     body: list[str] = []
     for line, outside in _lines(text):
-        if owner is None:
-            if outside:
-                owner = _named(line, ORDER_HEAD)
-                body = []
+        if not outside:
+            body.append(line)
+        elif owner is None:
+            owner = _named(line, ORDER_HEAD)
+            body = []
         elif line == ORDER_END:
             order = "\n".join(body).strip()
             if same_name(owner, helper) and order:

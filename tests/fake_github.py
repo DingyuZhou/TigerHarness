@@ -5,8 +5,10 @@ helper does. It knows the few calls a helper makes: who is signed in, an
 account by login, a repository, its open issues, one issue, its comments,
 and a new comment. Each issue and comment is written by an account
 number. ``fail`` holds what the next answers do instead of answering:
-``"500"``, ``"hang"`` (no answer for a second), or ``"raw:<text>"`` (that
-text, with status 200: not JSON, or JSON of the wrong shape).
+``"500"``, ``"hang"`` (no answer for a second), ``"late"`` (the call
+does what it should, then answers 500, as when GitHub's answer is lost),
+or ``"raw:<text>"`` (that text, with status 200: not JSON, or JSON of the
+wrong shape).
 """
 from __future__ import annotations
 
@@ -44,6 +46,10 @@ class FakeGitHub:
         HELPER[1]: HELPER[0]})
     issues: dict[int, Issue] = field(default_factory=dict)
     fail: list[str] = field(default_factory=list)
+    #: What the helper's account may do in the repository.
+    rights: dict[str, bool] = field(default_factory=lambda: {
+        "admin": False, "maintain": False, "push": False, "triage": False,
+        "pull": True})
     calls: list[str] = field(default_factory=list)
     url: str = ""
 
@@ -94,7 +100,7 @@ class FakeGitHub:
                 return 404, {"message": "Not Found"}
             return 200, {"id": self.users[login], "login": login}
         if method == "GET" and path == base:
-            return 200, {"full_name": self.repo}
+            return 200, {"full_name": self.repo, "permissions": self.rights}
         if method == "GET" and parts == ["issues"]:
             open_ = [self._issue(i) for _n, i in sorted(self.issues.items())
                      if i.state == "open"]
@@ -135,6 +141,10 @@ class FakeGitHub:
                     status, data = 500, b"{}"
                 elif trouble.startswith("raw:"):
                     status, data = 200, trouble[4:].encode()
+                elif trouble == "late":
+                    fake.answer(self.command, url.path,
+                                urllib.parse.parse_qs(url.query), body)
+                    status, data = 500, b"{}"
                 elif trouble == "hang":
                     time.sleep(1.0)
                     status, data = 200, b"[]"
