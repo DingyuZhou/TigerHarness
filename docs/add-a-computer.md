@@ -35,8 +35,11 @@ gh auth login --git-protocol https --insecure-storage --scopes workflow
 gh api user --jq .login
 ```
 
-- When it opens the browser, approve with `kim-helper`, not your own account:
-  use a private window, or sign the browser in to `kim-helper` first.
+- Choose GitHub.com and **Login with a web browser**. Copy the one-time code it
+  shows and press Enter. Your usual browser may open, signed in as you: close
+  that tab. Open `https://github.com/login/device` in a private window, sign in
+  as `kim-helper` there, and enter the code. On a computer with no browser, open
+  that page on another device.
 - If it asks whether to authenticate Git with your GitHub credentials, answer
   **No**: that would change git's sign-in for every folder on this computer.
   Step 2 sets it for the helper's folder only.
@@ -45,7 +48,12 @@ gh api user --jq .login
 
 **Check:** the last line prints `kim-helper`, and `gh auth status` says it is
 logged in as `kim-helper` with the path of a `hosts.yml` in
-`.config/gh-helper`.
+`.config/gh-helper`, and lists `workflow` among the token scopes.
+
+Signed in as the wrong account? With `GH_CONFIG_DIR` still set, run
+`gh auth logout --hostname github.com --user <that-login>`, then this step
+again. Logging in again without that only adds a second account here, and the
+helper could switch to the wrong one.
 
 ## 2. Fork the project and install it
 
@@ -59,7 +67,7 @@ uv sync --extra all
 ```
 
 The helper's commands are on `develop`, not on `main`. To update later, stop the
-loop (step 7) and run the last three lines again.
+loop (**To stop**, at the end) and run the last three lines again.
 
 **Check:** `git remote -v` shows `origin` as your fork and `upstream` as
 `DingyuZhou/TigerHarness`, and `.venv/bin/tigerharness helper --help` lists
@@ -70,7 +78,7 @@ the address GitHub keeps for the account, so that no name of yours, nor of your
 computer, ends up in the public history:
 
 ```sh
-git config credential.https://github.com.helper ''
+git config --replace-all credential.https://github.com.helper ''
 git config --add credential.https://github.com.helper '!GH_CONFIG_DIR="$HOME/.config/gh-helper" gh auth git-credential'
 git config user.name kim-helper
 git config user.email "$(gh api user --jq '"\(.id)+\(.login)@users.noreply.github.com"')"
@@ -98,7 +106,10 @@ with the helper's login, not yours, and the last command shows `GH_CONFIG_DIR`.
 
 It shows the account this computer acts as, and the accounts whose orders count.
 Type `y` if they are right. Add `--private-word WORD` for each word that must
-never appear in a post or a push, such as a client's name.
+never appear in a post or a push, such as a client's name. Add your own name
+and this computer's login name (`id -un`) too: a full path can carry them into
+a pull request. The scan refuses any text that contains a private word, so
+leave out one that is a common word, or part of the helper's name or account.
 
 **Check:** the command ends with `Written:` and a path in
 `~/.config/tigerharness/`. If it says the account can write to the project, go
@@ -152,8 +163,8 @@ claude --permission-mode auto
 ```
 
 If Claude Code asks whether to trust this folder, say yes. Auto mode lets the
-session work without asking you at each step. If your plan or your organization
-does not offer it, start `claude` without the option: the session then asks you
+session work without asking you at each step. If Claude Code says auto mode is
+not available, start `claude` without the option: the session then asks you
 before steps it may not take alone. Then say: **start the helper
 loop**. The session runs the repository's `helper-loop` skill. While it waits,
 it costs no tokens, and its last line says `Waiting for work orders.`
