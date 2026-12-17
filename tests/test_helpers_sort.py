@@ -731,6 +731,22 @@ class TestNextSort:
                   if c.endswith("/issues/1/comments"))
         assert fake.queries[at]["since"] == ["2026-12-09T12:00:00Z"]
 
+    def test_the_first_sort_is_kept_over_several_returns(
+            self, fake, cfg_path, root):
+        lead.check(ck(fake, cfg_path, root))
+        fake.issue(1, STRANGER[0], "Hello.", created=AFTER)
+        sorted_as(root, 1, "close")
+        data = lead.read_state(root)
+        data["sorts"]["1"]["form"]["at"] = "2026-12-10T12:00:00Z"
+        data["sorts"]["1"].update({"task": "t", "over": True, "gone": "x",
+                                   "closed": "y",
+                                   "first_at": "2026-12-01T12:00:00Z"})
+        lead.write_state(root, data)
+        assert lead.check(ck(fake, cfg_path, root))
+        rec = lead.read_state(root)["sorts"]["1"]
+        assert "form" not in rec  # closed once, reopened: sorted afresh
+        assert rec["first_at"] == "2026-12-01T12:00:00Z"
+
     def test_an_issue_gone_and_back_keeps_its_form_and_its_message(
             self, fake, cfg_path, root):
         """A thanks posted before it went, or a message sent, is never

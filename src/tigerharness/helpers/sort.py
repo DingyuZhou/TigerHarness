@@ -519,15 +519,15 @@ def next_sort(ck: Any, data: dict[str, Any]) -> None:
                                     title=f"Sort issue #{number}",
                                     autonomy="judgement")
         # An issue gone and back keeps what was said: said once. A "close"
-        # not carried out is sorted afresh, as the issue may have changed;
-        # `close` still looks for a thanks from its first sort on.
+        # is sorted afresh, as the issue may have changed; `close` still
+        # looks for a thanks from its first sort on.
         rec = sorts.setdefault(str(number), {})
         for key in ("gone", "over"):
             rec.pop(key, None)
         form = rec.get("form")
-        if (isinstance(form, dict) and form.get("verdict") == "close"
-                and "closed" not in rec):
-            rec.setdefault("first_at", form.get("at"))
+        if isinstance(form, dict) and form.get("verdict") == "close":
+            if isinstance(form.get("at"), str):
+                rec.setdefault("first_at", form["at"])
             del rec["form"]
         rec.update({"task": created.task_id, "made": _stamp(ck.now)})
         _did(ck, data, f"issue #{number}: sorting task {created.task_id}")
