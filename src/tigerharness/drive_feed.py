@@ -37,7 +37,9 @@ lines go there instead.
 here raises into it, and only threads of the feed's own talk to Slack, so
 the drive timer waits for Slack no longer than it chooses to: not at all
 while ``claude`` runs, :data:`JOIN_S` once it has ended (its slot is
-already free), and :data:`ENDED_S` in the report. A post that Slack
+already free), and :data:`ENDED_S` in the report. (After a check of a
+team that works with helpers, the report then runs the lead's check,
+``helpers.lead``, within a time limit of its own.) A post that Slack
 refuses or does not answer is logged and gone; only a drive's first
 message is tried again, with the next update, and a line about the board,
 from the usage guard or about a task out of tries, at the next check.
@@ -82,6 +84,10 @@ POST_TIMEOUT_S = 10.0
 #: counts as running), and after 90 s systemd calls that a failure.
 JOIN_S = 5.0
 ENDED_S = 10.0
+#: When this module was loaded: in the drive timer's report, as the report
+#: began (``drive_timer.report`` loads it first). The lead's check counts
+#: its time from here.
+_LOADED = time.monotonic()
 #: Set by systemd for every command of one run of a unit: what ties a
 #: drive's record to the report that follows it.
 INVOCATION_ENV = "INVOCATION_ID"
@@ -381,7 +387,9 @@ def unit_ended(team_dir: Path, task: str | None, env: Mapping[str, str],
     begun or ended (or the plan's usage cannot be read, and then can), and
     when the board has just gone empty; after a check, tell the Operator
     of a task that has run out of tries. *env* holds what systemd sets
-    there. Never raises, and returns within :data:`ENDED_S`."""
+    there. Never raises, and returns within :data:`ENDED_S`; after a check
+    of a team that works with helpers, the lead's check follows, within
+    its own limit (``helpers.lead.CHECK_S``)."""
     thread = _thread(_unit_ended, team_dir, task, env, now)
     try:
         thread.start()
@@ -391,6 +399,13 @@ def unit_ended(team_dir: Path, task: str | None, env: Mapping[str, str],
     thread.join(ENDED_S)
     if thread.is_alive():
         log.warning("drive feed: no answer from Slack in %g s", ENDED_S)
+    if task is None:
+        # After the lines above, in this process: it talks to GitHub, so
+        # it has a time limit of its own (lead.CHECK_S), within systemd's.
+        try:
+            _follow_helpers(team_dir)
+        except Exception as exc:
+            log.warning("drive feed: following the helpers: %s", _said(exc))
 
 
 def _unit_ended(team_dir: Path, task: str | None, env: Mapping[str, str],
@@ -570,6 +585,17 @@ def _check_board(team_dir: Path, paths: "JournalPaths",
                     f", except {', '.join(left)}." if left else ".")) is None:
                 return
         _write(path, {"work": work})
+
+
+def _follow_helpers(team_dir: Path) -> None:
+    """The lead's check of ADR 0015, when this team works with helpers:
+    their ready pull requests become review tasks, and orders that came
+    back or went silent are told (``tigerharness.helpers.lead``). It ends
+    in time for systemd, counted from :data:`_LOADED`."""
+    from .helpers.lead import check_if_lead
+
+    for line in check_if_lead(team_dir / "journal", started=_LOADED):
+        log.info("helpers check: %s", line)
 
 
 def _tell_out_of_tries(paths: "JournalPaths", team: str) -> None:
