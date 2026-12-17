@@ -153,6 +153,8 @@ class FakeGitHub:
 
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         server.daemon_threads = True
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        # Shutdown waits for the loop's next look; the default is half a second.
+        threading.Thread(target=server.serve_forever, args=(0.02,),
+                         daemon=True).start()
         self.url = f"http://127.0.0.1:{server.server_address[1]}"
         return server

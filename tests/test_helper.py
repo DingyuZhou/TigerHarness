@@ -66,7 +66,8 @@ def ctx(fake, cfg) -> helper.Context:
 
 
 class Clock:
-    """A clock that moves only when the code under test sleeps."""
+    """A clock that moves only when the code under test sleeps. A wait
+    that sleeps through a day of it never ends: the test fails."""
 
     def __init__(self, then=None):
         self.now = 0.0
@@ -79,6 +80,7 @@ class Clock:
     def sleep(self, seconds: float) -> None:
         self.slept.append(seconds)
         self.now += seconds
+        assert self.now < 86400, "the wait never ended"
         if self.then:
             self.then(self)
 
@@ -109,6 +111,7 @@ class TestFindOrder:
 
     @pytest.mark.parametrize("text", [
         "\n".join("> " + line for line in order().split("\n")),
+        "> " + order(),
         "```\n" + order() + "\n```",
         "~~~\n" + order() + "\n~~~",
         "\n".join("    " + line for line in order().split("\n")),
@@ -370,6 +373,12 @@ class TestTrust:
         assert helper.open_orders(GitHub(TOKEN, fake.url), cfg, HELPER[0],
                                   {}) == [(1, "Fix the thing.")]
 
+    def test_the_helpers_other_comments_change_nothing(self, fake, cfg):
+        fake.issue(1, OPERATOR[0], order())
+        fake.comment(1, HELPER[0], "Looking at it.")
+        assert helper.open_orders(GitHub(TOKEN, fake.url), cfg, HELPER[0],
+                                  {}) == [(1, "Fix the thing.")]
+
     def test_pull_requests_closed_issues_and_strangers_are_not_read(
             self, fake, cfg):
         fake.issue(1, OPERATOR[0], order(), pull_request=True)
@@ -406,6 +415,13 @@ class TestTrust:
     ])
     def test_an_issue_of_another_shape_is_unknown(self, fake, cfg, page):
         fake.fail = ["raw:" + page]
+        with pytest.raises(Unknown, match="unknown shape"):
+            helper.open_orders(GitHub(TOKEN, fake.url), cfg, HELPER[0], {})
+
+    def test_a_comment_of_another_shape_is_unknown(self, fake, cfg):
+        fake.issue(1, OPERATOR[0], "An issue")
+        fake.comment(1, OPERATOR[0], order())
+        fake.fail = ["", "raw:[1]"]
         with pytest.raises(Unknown, match="unknown shape"):
             helper.open_orders(GitHub(TOKEN, fake.url), cfg, HELPER[0], {})
 
