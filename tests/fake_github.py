@@ -47,6 +47,8 @@ class FakeGitHub:
         HELPER[1]: HELPER[0]})
     issues: dict[int, Issue] = field(default_factory=dict)
     fail: list[str] = field(default_factory=list)
+    #: Pull requests, as (head "login:branch", draft, state).
+    pulls: list[tuple[str, bool, str]] = field(default_factory=list)
     #: What the helper's account may do in the repository.
     rights: dict[str, bool] = field(default_factory=lambda: {
         "admin": False, "maintain": False, "push": False, "triage": False,
@@ -103,6 +105,11 @@ class FakeGitHub:
             return 200, {"id": self.users[login], "login": login}
         if method == "GET" and path == base:
             return 200, {"full_name": self.repo, "permissions": self.rights}
+        if method == "GET" and parts == ["pulls"]:
+            head = query.get("head", [""])[0]
+            return 200, paged([{"draft": d, "state": st, "number": n + 1}
+                               for n, (h, d, st) in enumerate(self.pulls)
+                               if h == head])
         if method == "GET" and parts == ["issues"]:
             open_ = [self._issue(i) for _n, i in sorted(self.issues.items())
                      if i.state == "open"]

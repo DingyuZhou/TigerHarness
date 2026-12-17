@@ -58,11 +58,19 @@ def cfg_path(tmp_path, cfg) -> Path:
     return path
 
 
-def run(fake, cfg_path, *argv, token=lambda: TOKEN, **kw) -> tuple[int, str]:
+def run(fake, cfg_path, *argv, token=lambda: TOKEN, env=None,
+        **kw) -> tuple[int, str]:
     out = io.StringIO()
-    code = helper.main(["--config", str(cfg_path), *argv], env={}, out=out,
-                       api=fake.url, token=token, **kw)
+    code = helper.main(["--config", str(cfg_path), *argv], env=env or {},
+                       out=out, api=fake.url, token=token, **kw)
     return code, out.getvalue()
+
+
+def dead_pid() -> int:
+    """The process number of a program that has ended: a session gone."""
+    gone = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone.wait()
+    return gone.pid
 
 
 def open_orders(*args) -> list[tuple[int, str]]:
@@ -743,8 +751,8 @@ class TestWait:
         fake.issue(2, OPERATOR[0], order("Two."))
         code, out = wait(fake, cfg, tmp_path, Clock())
         assert "issue #2 holds a work order for helper Sai" in out
-        assert ("(priority P2; 2 orders wait in all, and this is the most "
-                "urgent)") in out
+        assert ("(priority P2; 2 orders wait in all, and this is the "
+                "first)") in out
         assert "Three." not in out
 
     def test_it_gives_the_most_urgent_order(self, fake, cfg, tmp_path):
@@ -915,7 +923,7 @@ class TestTakeReturnCheck:
         assert posted.startswith(mark(TAKEN_HEAD, "Sai") + "\n")
         code, out = run(fake, cfg_path, "take", "4")
         assert code == helper.REFUSED
-        assert "holds an order this helper took. Nothing was taken." in out
+        assert "a session on this computer still works on it" in out
         assert len(fake.posted(4)) == 1
 
     @pytest.mark.parametrize("kw,words", [
@@ -1064,6 +1072,131 @@ class TestTakeReturnCheck:
         code, out = run(fake, tmp_path / "none.json", "check", "1")
         assert code == helper.REFUSED and "helper setup" in out
         assert fake.calls == []
+
+
+# ----------------------------------------------------- continuing (step 2)
+
+class TestContinue:
+    """An order this helper took is continued when the session that took it
+    is gone and its pull request is not ready or closed (ADR 0015, step 2).
+    A session that still works on it keeps it: never two on one order."""
+
+    def lease(self, cfg_path, number):
+        return cfg_path.parent / "working" / f"issue-{number}.json"
+
+    def test_take_notes_its_session(self, fake, cfg_path):
+        fake.issue(4, OPERATOR[0], order())
+        assert run(fake, cfg_path, "take", "4",
+                   env={"CLAUDE_PID": str(os.getpid())})[0] == 0
+        assert json.loads(self.lease(cfg_path, 4).read_text()) == {
+            "issue": 4, "pid": os.getpid()}
+
+    def test_a_gone_sessions_order_comes_first_and_is_continued(
+            self, fake, cfg_path):
+        fake.issue(3, OPERATOR[0], order("New."), labels=["P0"])
+        fake.issue(4, OPERATOR[0], order("Started."))
+        run(fake, cfg_path, "take", "4", env={"CLAUDE_PID": str(dead_pid())})
+        code, out = run(fake, cfg_path, "wait")
+        assert code == helper.WAKE
+        assert ("issue #4 holds a work order helper Sai took and did not "
+                "finish, and the session that took it is gone") in out
+        assert "Started." in out and "New." not in out
+        posted = len(fake.posted(4))
+        code, out = run(fake, cfg_path, "take", "4",
+                        env={"CLAUDE_PID": str(os.getpid())})
+        assert code == 0 and out.startswith("Continuing: issue #4.")
+        assert "Started." in out and "helper/issue-4" in out
+        assert len(fake.posted(4)) == posted
+        assert json.loads(self.lease(cfg_path, 4).read_text())["pid"] == (
+            os.getpid())
+        code, out = run(fake, cfg_path, "wait")
+        assert "issue #3 holds a work order for helper Sai" in out
+
+    def test_a_taken_order_with_no_lease_is_continued(self, fake, cfg_path):
+        """Taken before this computer kept leases, or a taken mark whose
+        answer was lost: nobody here works on it."""
+        fake.issue(5, OPERATOR[0], order("Lost."))
+        fake.comment(5, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        assert "Lost." in run(fake, cfg_path, "wait")[1]
+
+    def test_a_live_sessions_order_is_left_alone(self, fake, cfg_path):
+        fake.issue(4, OPERATOR[0], order())
+        run(fake, cfg_path, "take", "4", env={"CLAUDE_PID": str(os.getpid())})
+        assert "found no order" in run(fake, cfg_path, "wait", "--minutes",
+                                       "0")[1]
+        code, out = run(fake, cfg_path, "take", "4")
+        assert code == helper.REFUSED
+        assert "a session on this computer still works on it" in out
+
+    @pytest.mark.parametrize("text", ["{", "[]", '{"pid": "7"}'])
+    def test_a_lease_that_cannot_be_read_counts_as_alive(self, fake,
+                                                         cfg_path, text):
+        fake.issue(4, OPERATOR[0], order())
+        run(fake, cfg_path, "take", "4", env={"CLAUDE_PID": str(dead_pid())})
+        self.lease(cfg_path, 4).write_text(text)
+        code, out = run(fake, cfg_path, "take", "4")
+        assert code == helper.REFUSED and "still works on it" in out
+
+    @pytest.mark.parametrize("draft,state,finished", [
+        (False, "open", True), (True, "closed", True), (False, "closed", True),
+        (True, "open", False),
+    ])
+    def test_a_ready_or_closed_pull_request_finishes_it(
+            self, fake, cfg_path, draft, state, finished):
+        fake.issue(4, OPERATOR[0], order())
+        run(fake, cfg_path, "take", "4", env={"CLAUDE_PID": str(dead_pid())})
+        fake.pulls = [("someone:helper/issue-4", False, "open"),
+                      (f"{HELPER[1]}:helper/issue-4", draft, state)]
+        code, out = run(fake, cfg_path, "take", "4")
+        if finished:
+            assert code == helper.REFUSED and "is ready or closed" in out
+            asked = fake.calls.count("GET /repos/owner/project/pulls")
+            assert "found no order" in run(fake, cfg_path, "wait",
+                                           "--minutes", "0")[1]
+            assert fake.calls.count("GET /repos/owner/project/pulls") == asked
+        else:
+            assert code == 0 and "Continuing" in out
+
+    def test_a_pull_request_of_another_shape_is_unknown(self, fake, cfg):
+        fake.issue(4, OPERATOR[0], order())
+        c = ctx(fake, cfg)
+        c._login = HELPER[1]
+        assert helper.to_continue(c, 4) == "alive"
+        c.working = Path(fake.url.replace("http://", "/nonexistent/"))
+        fake.fail = ['raw:[{"draft": "yes", "state": "open"}]']
+        with pytest.raises(Unknown, match="a pull request of an unknown"):
+            helper.to_continue(c, 4)
+
+    def test_without_a_working_folder_no_lease_is_kept(self, fake, cfg,
+                                                       tmp_path):
+        fake.issue(4, OPERATOR[0], order())
+        c = ctx(fake, cfg)
+        assert c.login == HELPER[1]
+        lock = tmp_path / "take.lock"
+        assert helper.take(c, 4, lock, (), os.getpid()) == 0
+        assert helper.give_back(c, 4, "cannot", ()) == 0
+        assert not (tmp_path / "working").exists()
+
+    def test_an_unknown_answer_about_one_taken_order_hides_no_other(
+            self, fake, cfg):
+        fake.issue(4, OPERATOR[0], order("Taken."))
+        fake.comment(4, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        fake.issue(5, OPERATOR[0], order("Open."))
+
+        def unknown(number):
+            raise Unknown("GitHub answered 500")
+        gh = GitHub(TOKEN, fake.url)
+        assert [w.number for w in helper.open_orders(
+            gh, cfg, HELPER[0], {}, frozenset(), unknown)] == [5]
+        fake.issues[5].state = "closed"
+        with pytest.raises(Unknown, match="issue #4: GitHub answered 500"):
+            helper.open_orders(gh, cfg, HELPER[0], {}, frozenset(), unknown)
+
+    def test_return_drops_the_lease(self, fake, cfg_path):
+        fake.issue(4, OPERATOR[0], order())
+        run(fake, cfg_path, "take", "4", env={"CLAUDE_PID": str(os.getpid())})
+        run(fake, cfg_path, "return", "4", "--why", "cannot")
+        assert not self.lease(cfg_path, 4).exists()
 
 
 # ---------------------------------------------------------------- scan

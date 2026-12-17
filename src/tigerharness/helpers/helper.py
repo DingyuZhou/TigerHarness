@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import json
 import logging
 import os
 import shlex
@@ -167,18 +168,25 @@ def priority(labels: Any) -> int:
 
 
 class Waiting(NamedTuple):
-    """An open order for this helper, and its issue's priority."""
+    """An order for this helper to work, and its issue's priority:
+    open, or (*resume*) taken by this helper and left unfinished by a
+    session that is gone."""
 
     number: int
     order: str
     priority: int = DEFAULT_PRIORITY
+    resume: bool = False
 
 
 def open_orders(gh: GitHub, cfg: Config, me: int,
                 seen: dict[int, tuple[Any, Standing]],
-                skip: frozenset[int] = frozenset()) -> list[Waiting]:
-    """The open orders for this helper, but those in *skip*: the most
-    urgent first (:func:`priority`), and the older issue first among
+                skip: frozenset[int] = frozenset(),
+                resumable: Callable[[int], bool] | None = None,
+                ) -> list[Waiting]:
+    """The orders for this helper to work, but those in *skip*: the open
+    ones, and those it took that *resumable* says to continue. Orders to
+    continue come first (a helper finishes what it started), then the
+    most urgent (:func:`priority`), and the older issue first among
     equals. *seen* keeps each open issue's standing from the last look, so
     only threads that changed since are read again. A thread that cannot
     be read is unknown: the orders found elsewhere are still given, and
@@ -216,9 +224,18 @@ def open_orders(gh: GitHub, cfg: Config, me: int,
             unread.append(f"issue #{number}: {exc}")
     seen.clear()
     seen.update(fresh)
-    orders = sorted((Waiting(n, s.order, ranks[n])
-                     for n, (_k, s) in fresh.items() if s.state == "open"),
-                    key=lambda w: (w.priority, w.number))
+    orders = [Waiting(n, s.order, ranks[n])
+              for n, (_k, s) in fresh.items() if s.state == "open"]
+    for n, (_k, s) in fresh.items():
+        if s.state != "taken" or resumable is None:
+            continue
+        try:
+            if resumable(n):
+                orders.append(Waiting(n, s.order, ranks[n], resume=True))
+        except Unknown as exc:
+            log.info("helper: issue #%d cannot be read: %s", n, exc)
+            unread.append(f"issue #{n}: {exc}")
+    orders.sort(key=lambda w: (not w.resume, w.priority, w.number))
     if unread and not orders:
         raise Unknown("; ".join(unread[:3]))
     return orders
@@ -260,13 +277,15 @@ def _quoted_order(number: int, order: str) -> list[str]:
 
 
 def order_message(cfg: Config, number: int, order: str, waiting: int,
-                  rank: int = DEFAULT_PRIORITY) -> str:
-    more = (f"; {waiting} orders wait in all, and this is the most urgent"
+                  rank: int = DEFAULT_PRIORITY, resume: bool = False) -> str:
+    more = (f"; {waiting} orders wait in all, and this is the first"
             if waiting > 1 else "")
+    what = (f"holds a work order helper {cfg.helper} took and did not "
+            f"finish, and the session that took it is gone: continue it"
+            if resume else f"holds a work order for helper {cfg.helper}")
     return "\n".join([
         f"{NOT_AN_ERROR} It is `tigerharness helper wait` for {cfg.repo}: "
-        f"issue #{number} holds a work order for helper {cfg.helper} "
-        f"(priority {PRIORITIES[rank]}{more}).",
+        f"issue #{number} {what} (priority {PRIORITIES[rank]}{more}).",
         "",
         f"Follow the helper-loop skill: take it with `{program()} helper "
         f"take {number}`, then have a sub-agent work it. Only the order "
@@ -322,6 +341,19 @@ class Context:
     gh: GitHub
     out: TextIO
     _me: int = 0
+    _login: str = ""
+    #: Where ``take`` notes which session works which order (a lease
+    #: file per issue); None keeps no notes.
+    working: Path | None = None
+
+    def _whoami(self) -> None:
+        number, login = account(self.gh)
+        if number in self.cfg.trusted_ids or (
+                self.cfg.account and number != self.cfg.account):
+            raise SetupError(
+                f"signed in to GitHub as {login} (account {number}), not "
+                f"as this helper's own account: is GH_CONFIG_DIR set?")
+        self._me, self._login = number, login
 
     @property
     def me(self) -> int:
@@ -329,14 +361,15 @@ class Context:
         trusted account, or another than setup saw, is refused (rule 4):
         a shell signed in as the Operator would post as the Operator."""
         if not self._me:
-            number, login = account(self.gh)
-            if number in self.cfg.trusted_ids or (
-                    self.cfg.account and number != self.cfg.account):
-                raise SetupError(
-                    f"signed in to GitHub as {login} (account {number}), not "
-                    f"as this helper's own account: is GH_CONFIG_DIR set?")
-            self._me = number
+            self._whoami()
         return self._me
+
+    @property
+    def login(self) -> str:
+        """This helper's own login, asked as :attr:`me` is."""
+        if not self._login:
+            self._whoami()
+        return self._login
 
 
 def _lock(path: Path) -> Any:
@@ -349,24 +382,99 @@ def _lock(path: Path) -> Any:
     return fh
 
 
+def session_pid(env: dict[str, str]) -> int:
+    """The process of the session that started this command, as Claude
+    Code says it; 0 when it does not."""
+    raw = env.get(PID_ENV, "").strip()
+    return int(raw) if raw.isdigit() else 0
+
+
+def pid_alive(pid: int) -> bool:
+    """Is process *pid* running? True when that cannot be told (no pid)."""
+    if pid <= 0:
+        return True
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True  # it runs, as another user
+    return True
+
+
 def session_alive(env: dict[str, str]) -> Callable[[], bool]:
     """Is the session that started this command still running? Always
     True when Claude Code did not say which process it is."""
-    raw = env.get(PID_ENV, "").strip()
-    pid = int(raw) if raw.isdigit() else 0
-    if pid <= 0:
-        return lambda: True
+    pid = session_pid(env)
+    return lambda: pid_alive(pid)
 
-    def alive() -> bool:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return False
-        except OSError:
-            return True  # it runs, as another user
-        return True
 
-    return alive
+# ------------------------------------------------------------ leases
+
+def lease_path(working: Path, number: int) -> Path:
+    return working / f"issue-{number}.json"
+
+
+def write_lease(path: Path, record: dict[str, Any]) -> None:
+    """Write a lease aside, then put it in place."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}")
+    tmp.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def lease_state(path: Path) -> str:
+    """What the lease of an order taken on this computer says: ``none``,
+    ``alive`` (its session runs, or that cannot be told), ``dead`` (its
+    session is gone) or ``finished``. A lease that cannot be read counts
+    as alive: never two sessions on one order."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return "none"
+    except (OSError, ValueError, RecursionError):
+        log.info("helper: the lease %s cannot be read", path)
+        return "alive"
+    if not isinstance(data, dict):
+        return "alive"
+    if data.get("finished") is True:
+        return "finished"
+    pid = data.get("pid")
+    if type(pid) is not int:
+        return "alive"
+    return "alive" if pid_alive(pid) else "dead"
+
+
+def pull_finished(gh: GitHub, cfg: Config, login: str, number: int) -> bool:
+    """Is this helper's pull request for issue *number* ready, or closed?
+    False when there is none, or only a draft."""
+    for pull in gh.pages(f"/repos/{cfg.repo}/pulls",
+                         {"state": "all", "head": f"{login}:{branch(number)}"}):
+        if (not isinstance(pull, dict) or not isinstance(pull.get("draft"),
+                                                         bool)
+                or pull.get("state") not in ("open", "closed")):
+            raise Unknown(f"issue #{number}: a pull request of an unknown "
+                          f"shape")
+        if pull["state"] == "closed" or not pull["draft"]:
+            return True
+    return False
+
+
+def to_continue(ctx: Context, number: int) -> str:
+    """Whether this helper should continue the order it took in issue
+    *number*: ``yes``; ``alive`` (a session on this computer works on
+    it); ``finished`` (its pull request is ready or closed). Only a lease
+    that is gone, or whose session is gone, asks GitHub."""
+    if ctx.working is None:
+        return "alive"
+    path = lease_path(ctx.working, number)
+    state = lease_state(path)
+    if state in ("alive", "finished"):
+        return state
+    if pull_finished(ctx.gh, ctx.cfg, ctx.login, number):
+        write_lease(path, {"issue": number, "finished": True})
+        return "finished"
+    return "yes"
 
 
 def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
@@ -406,7 +514,9 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
             if hours.is_open(windows, now()):
                 looked = True
                 try:
-                    orders = open_orders(ctx.gh, ctx.cfg, ctx.me, seen, skip)
+                    orders = open_orders(
+                        ctx.gh, ctx.cfg, ctx.me, seen, skip,
+                        lambda n: to_continue(ctx, n) == "yes")
                 except Unknown as exc:
                     log.info("helper wait: GitHub's answer is unknown: %s",
                              exc)
@@ -424,7 +534,8 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
                                  [w.number for w in orders])
                         print(order_message(ctx.cfg, first.number,
                                             first.order, len(orders),
-                                            first.priority), file=ctx.out)
+                                            first.priority, first.resume),
+                              file=ctx.out)
                         return WAKE
                     failed_since, delay = None, every
                 pause = delay
@@ -451,11 +562,15 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
 
 
 def take(ctx: Context, number: int, lock_path: Path,
-         secrets: tuple[str, ...]) -> int:
-    """Mark the open order in issue *number* taken and print it."""
+         secrets: tuple[str, ...], pid: int = 0) -> int:
+    """Mark the open order in issue *number* taken and print it; or, for
+    an order this helper took whose session is gone, continue it. Either
+    way the lease notes that session *pid* now works on it."""
     with open(lock_path, "a", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         st = read_standing(ctx.gh, ctx.cfg, ctx.me, number)
+        if st.state == "taken":
+            return _continue(ctx, number, st, pid)
         if st.state != "open":
             print(_state_line(number, st.state) + " Nothing was taken.",
                   file=ctx.out)
@@ -477,9 +592,35 @@ def take(ctx: Context, number: int, lock_path: Path,
                               f"later") from None
             if not taken:
                 raise
+        _lease(ctx, number, pid)
     print("\n".join([
         f"Taken: issue #{number}. Work it on the branch {branch(number)}, "
         f"from upstream/develop, as the helper-loop skill says.", "",
+        *_quoted_order(number, st.order)]), file=ctx.out)
+    return 0
+
+
+def _lease(ctx: Context, number: int, pid: int) -> None:
+    if ctx.working is not None:
+        write_lease(lease_path(ctx.working, number),
+                    {"issue": number, "pid": pid})
+
+
+def _continue(ctx: Context, number: int, st: Standing, pid: int) -> int:
+    """Continue the order this helper took in issue *number*, when its
+    session is gone and its pull request is not ready or closed."""
+    why = {"alive": "a session on this computer still works on it",
+           "finished": "its pull request is ready or closed"}
+    state = to_continue(ctx, number)
+    if state != "yes":
+        print(f"Issue #{number} holds an order this helper took, and "
+              f"{why[state]}. Nothing to continue.", file=ctx.out)
+        return REFUSED
+    _lease(ctx, number, pid)
+    print("\n".join([
+        f"Continuing: issue #{number}. Its session is gone; continue on the "
+        f"branch {branch(number)}, which may hold work already, as the "
+        f"helper-loop skill says.", "",
         *_quoted_order(number, st.order)]), file=ctx.out)
     return 0
 
@@ -501,6 +642,8 @@ def give_back(ctx: Context, number: int, why: str,
         mark(RETURNED_HEAD, ctx.cfg.helper),
         f"Returned by helper {ctx.cfg.helper}: {why}",
     ]), secrets)
+    if ctx.working is not None:
+        lease_path(ctx.working, number).unlink(missing_ok=True)
     print(f"Returned: issue #{number}.", file=ctx.out)
     return 0
 
@@ -871,14 +1014,15 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
             return setup(gh, path, args.repo, args.name, args.trust,
                          args.private_word, out,
                          None if args.yes else ask)
-        ctx = Context(load_config(path), gh, out)
+        ctx = Context(load_config(path), gh, out,
+                      working=path.with_name("working"))
         lock = path.with_name("helper.lock")
         if args.cmd == "wait":
             return wait(ctx, lock, alive=session_alive(env),
                         minutes=args.minutes, skip=frozenset(args.skip))
         if args.cmd == "take":
             return take(ctx, args.issue, path.with_name("helper-take.lock"),
-                        (gh.token,))
+                        (gh.token,), session_pid(env))
         if args.cmd == "return":
             return give_back(ctx, args.issue, args.why, (gh.token,))
         return check(ctx, args.issue)
