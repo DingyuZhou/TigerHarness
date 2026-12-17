@@ -20,7 +20,8 @@ import pytest
 
 from tigerharness.helpers import github, helper, hours
 from tigerharness.helpers.github import (
-    ORDER_END, ORDER_HEAD, RETURNED_HEAD, TAKEN_HEAD, Config, GitHub,
+    HERE_HEAD, ORDER_END, ORDER_HEAD, RETURNED_HEAD, ROLL_CALL, TAKEN_HEAD,
+    Config, GitHub,
     SetupError, Unknown, account, clean, find_order, gh_token, has_mark,
     is_login, is_name, is_repo, leaks, load_config, mark, write_config,
 )
@@ -1197,6 +1198,134 @@ class TestContinue:
         run(fake, cfg_path, "take", "4", env={"CLAUDE_PID": str(os.getpid())})
         run(fake, cfg_path, "return", "4", "--why", "cannot")
         assert not self.lease(cfg_path, 4).exists()
+
+
+# ------------------------------------------------------ the roll call
+
+class TestRollCall:
+    """ADR 0016: one comment of the helper's own in the roll call, which
+    `take`, `return` and once a day `wait` write. It never stops a
+    command, and a failed read never makes a second comment."""
+
+    def mine(self, fake, number=50):
+        return [b for b in fake.posted(number) if HERE_HEAD in b]
+
+    def roll_call(self, fake, number=50, author=OPERATOR[0], body=None):
+        fake.issue(number, author, body or f"{ROLL_CALL}\nWho is around.")
+
+    def test_take_and_return_keep_one_line(self, fake, cfg_path):
+        self.roll_call(fake)
+        fake.issue(4, OPERATOR[0], order())
+        day = helper.utc_day()
+        assert run(fake, cfg_path, "take", "4")[0] == 0
+        assert self.mine(fake) == [f"{mark(HERE_HEAD, 'Sai')}\non #4 · {day}"]
+        assert run(fake, cfg_path, "return", "4", "--why", "cannot")[0] == 0
+        assert self.mine(fake) == [
+            f"{mark(HERE_HEAD, 'Sai')}\nwaiting · {day}"]
+        assert "PATCH /repos/owner/project/issues/comments/50001" in (
+            fake.calls)
+
+    def test_a_strangers_line_in_its_name_is_not_its_own(self, fake,
+                                                        cfg_path):
+        self.roll_call(fake)
+        fake.comment(50, STRANGER[0], f"{mark(HERE_HEAD, 'Sai')}\naway")
+        fake.comment(50, OPERATOR[0], "Hello helpers.")
+        fake.issue(4, OPERATOR[0], order())
+        run(fake, cfg_path, "take", "4")
+        assert fake.issues[50].comments[0] == (
+            STRANGER[0], f"{mark(HERE_HEAD, 'Sai')}\naway")
+        assert len(self.mine(fake)) == 1
+        assert not any(c.startswith("PATCH") for c in fake.calls)
+
+    @pytest.mark.parametrize("number,author,body", [
+        (50, STRANGER[0], None),
+        (50, OPERATOR[0], f"```\n{ROLL_CALL}\n```"),
+        (50, OPERATOR[0], f"> {ROLL_CALL}"),
+    ])
+    def test_only_a_trusted_roll_call_counts(self, fake, cfg_path, number,
+                                             author, body):
+        self.roll_call(fake, number, author, body)
+        fake.issue(4, OPERATOR[0], order())
+        assert run(fake, cfg_path, "take", "4")[0] == 0
+        assert self.mine(fake) == []
+        assert not (cfg_path.parent / "roll-call.json").exists()
+
+    def test_the_newest_roll_call_counts(self, fake, cfg_path):
+        self.roll_call(fake, 50)
+        self.roll_call(fake, 60)
+        fake.issue(4, OPERATOR[0], order())
+        run(fake, cfg_path, "take", "4")
+        assert (self.mine(fake, 50), len(self.mine(fake, 60))) == ([], 1)
+
+    def test_wait_writes_once_a_day(self, fake, cfg, tmp_path):
+        self.roll_call(fake)
+        days = iter(["2026-12-17", "2026-12-17", "2026-12-18"])
+
+        def wait_once():
+            c = helper.Context(cfg, GitHub(TOKEN, fake.url), io.StringIO(),
+                               HELPER[0], working=tmp_path / "working")
+            clock = Clock()
+            helper.wait(c, tmp_path / "helper.lock", alive=lambda: True,
+                        minutes=0, clock=clock, sleep=clock.sleep,
+                        now=clock.wall, today=lambda: day)
+        writes = []
+        for day in days:
+            wait_once()
+            writes.append(len([c for c in fake.calls
+                               if c.startswith(("POST", "PATCH"))]))
+        assert writes == [1, 1, 2]
+        assert self.mine(fake)[0].endswith("\nwaiting · 2026-12-18")
+
+    @pytest.mark.parametrize("fail", [
+        ["", "", "", "", "500"],
+        ["", "", "", "", "", "500"],
+        ["", "", "", "", "", 'raw:[{"user": {"id": 900}, "body": '
+         f'"{mark(HERE_HEAD, "Sai")}"' + "}]"],
+        ["", "", "", "", "", "", "raw:{}"],
+    ])
+    def test_a_roll_call_that_fails_stops_nothing(self, fake, cfg_path,
+                                                  fail):
+        """A failed read writes nothing; a strange answer to the write is
+        not taken for one that worked, so the next write tries again."""
+        self.roll_call(fake)
+        fake.issue(4, OPERATOR[0], order())
+        fake.fail = fail
+        code, out = run(fake, cfg_path, "take", "4")
+        assert code == 0 and out.startswith("Taken: issue #4.")
+        assert len(self.mine(fake)) <= 1
+        assert not (cfg_path.parent / "roll-call.json").exists()
+
+    def test_a_line_that_would_leak_is_not_written(self, fake, cfg,
+                                                   tmp_path):
+        self.roll_call(fake)
+        fake.issue(4, OPERATOR[0], order())
+        path = tmp_path / "h.json"
+        write_config(path, Config(cfg.repo, cfg.helper, cfg.trusted_ids,
+                                  ("waiting",)))
+        run(fake, path, "take", "4")
+        code, out = run(fake, path, "return", "4", "--why", "cannot")
+        assert code == 0
+        assert self.mine(fake)[0].endswith("on #4 · " + helper.utc_day())
+
+    def test_a_memory_that_cannot_be_read_writes_again(self, fake, cfg,
+                                                       tmp_path):
+        self.roll_call(fake)
+        working = tmp_path / "working"
+        working.mkdir()
+        (tmp_path / "roll-call.json").write_text("{")
+        c = helper.Context(cfg, GitHub(TOKEN, fake.url), io.StringIO(),
+                           HELPER[0], working=working)
+        helper.roll_call(c, "waiting", (), lambda: "2026-12-17",
+                         once_a_day=True)
+        assert json.loads((tmp_path / "roll-call.json").read_text()) == {
+            "line": "waiting", "day": "2026-12-17"}
+
+    def test_an_issue_list_of_another_shape_is_unknown(self, fake, cfg):
+        fake.fail = ['raw:[{"number": "50"}]']
+        with pytest.raises(Unknown, match="unknown shape"):
+            helper.find_roll_call(GitHub(TOKEN, fake.url), cfg)
+        fake.issue(50, OPERATOR[0], ROLL_CALL, pull_request=True)
+        assert helper.find_roll_call(GitHub(TOKEN, fake.url), cfg) is None
 
 
 # ---------------------------------------------------------------- scan

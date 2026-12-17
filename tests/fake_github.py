@@ -114,6 +114,17 @@ class FakeGitHub:
             open_ = [self._issue(i) for _n, i in sorted(self.issues.items())
                      if i.state == "open"]
             return 200, paged(open_)
+        if (method == "PATCH" and parts[:2] == ["issues", "comments"]
+                and len(parts) == 3 and parts[2].isdigit()):
+            number, index = divmod(int(parts[2]), 1000)
+            issue = self.issues.get(number)
+            if issue is None or not 0 < index <= len(issue.comments):
+                return 404, {"message": "Not Found"}
+            author, _old = issue.comments[index - 1]
+            if author != self.me[0]:
+                return 403, {"message": "Forbidden"}
+            issue.comments[index - 1] = (author, body["body"])
+            return 200, {"id": int(parts[2])}
         if len(parts) >= 2 and parts[0] == "issues" and parts[1].isdigit():
             issue = self.issues.get(int(parts[1]))
             if issue is None:
@@ -121,12 +132,12 @@ class FakeGitHub:
             if method == "GET" and len(parts) == 2:
                 return 200, self._issue(issue)
             if method == "GET" and parts[2:] == ["comments"]:
-                return 200, paged([{"id": n + 1, "user": self._user(a),
-                                    "body": b}
+                return 200, paged([{"id": issue.number * 1000 + n + 1,
+                                    "user": self._user(a), "body": b}
                                    for n, (a, b) in enumerate(issue.comments)])
             if method == "POST" and parts[2:] == ["comments"]:
                 self.comment(issue.number, self.me[0], body["body"])
-                return 201, {"id": len(issue.comments)}
+                return 201, {"id": issue.number * 1000 + len(issue.comments)}
         return 404, {"message": "Not Found"}
 
     # --------------------------------------------------------------- server
@@ -168,7 +179,7 @@ class FakeGitHub:
                 self.end_headers()
                 self.wfile.write(data)
 
-            do_GET = do_POST = _serve
+            do_GET = do_POST = do_PATCH = _serve
 
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         server.daemon_threads = True

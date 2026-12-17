@@ -37,15 +37,15 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from secrets import token_hex
 from typing import Any, Callable, Iterator, NamedTuple, TextIO
 
 from . import hours
 from .github import (
-    EVERY_MAX, EVERY_MINUTES, ORDER_HEAD, RETURNED_HEAD, TAKEN_HEAD, Config,
-    GitHub, SetupError,
+    EVERY_MAX, EVERY_MINUTES, HERE_HEAD, ORDER_HEAD, RETURNED_HEAD, ROLL_CALL,
+    TAKEN_HEAD, Config, GitHub, SetupError, has_line,
     Unknown, account, clean, config_path, find_order, gh_token, has_mark,
     is_login, is_name, is_repo, leaks, load_config, mark, names_helper,
     write_config,
@@ -254,6 +254,86 @@ def post_comment(gh: GitHub, cfg: Config, number: int, body: str,
                      body={"body": body})
     if not isinstance(answer, dict) or type(answer.get("id")) is not int:
         raise Unknown(f"issue #{number}: the comment's answer is strange")
+
+
+# ------------------------------------------------------------ roll call
+
+def utc_day() -> str:
+    return datetime.now(timezone.utc).date().isoformat()
+
+
+def find_roll_call(gh: GitHub, cfg: Config) -> int | None:
+    """The roll-call issue (ADR 0016): the newest open issue whose text,
+    by a trusted account, holds :data:`ROLL_CALL`. None when there is
+    none."""
+    found = None
+    for issue in gh.pages(f"/repos/{cfg.repo}/issues", {"state": "open"}):
+        if not isinstance(issue, dict) or type(issue.get("number")) is not int:
+            raise Unknown("the open issues: an answer of an unknown shape")
+        if "pull_request" in issue:
+            continue
+        post = _post(issue)
+        if post.author in cfg.trusted_ids and has_line(post.text, ROLL_CALL):
+            found = max(found or 0, issue["number"])
+    return found
+
+
+def write_roll_call(ctx: Context, line: str, today: str,
+                    secrets: tuple[str, ...]) -> bool:
+    """Put this helper's *line* and the UTC day *today* in its one comment
+    in the roll call; False when there is no roll call. The comment is
+    found first: when that read fails (Unknown), nothing is written, so a
+    second comment is never made."""
+    number = find_roll_call(ctx.gh, ctx.cfg)
+    if number is None:
+        return False
+    body = f"{mark(HERE_HEAD, ctx.cfg.helper)}\n{line} · {today}"
+    hits = leaks(body, ctx.cfg.private_words, secrets)
+    if hits:
+        raise SetupError("not written, it would leak: " + "; ".join(hits))
+    own = None
+    for comment in ctx.gh.pages(f"/repos/{ctx.cfg.repo}/issues/{number}"
+                                f"/comments"):
+        post = _post(comment)
+        if post.author == ctx.me and has_mark(post.text, HERE_HEAD,
+                                              ctx.cfg.helper):
+            if type(comment.get("id")) is not int:
+                raise Unknown(f"issue #{number}: a comment of an unknown "
+                              f"shape")
+            own = comment["id"]
+    if own is None:
+        answer = ctx.gh.call("POST", f"/repos/{ctx.cfg.repo}/issues/{number}"
+                             f"/comments", body={"body": body})
+    else:
+        answer = ctx.gh.call("PATCH", f"/repos/{ctx.cfg.repo}/issues/comments"
+                             f"/{own}", body={"body": body})
+    if not isinstance(answer, dict) or type(answer.get("id")) is not int:
+        raise Unknown(f"issue #{number}: the roll call's answer is strange")
+    return True
+
+
+def roll_call(ctx: Context, line: str, secrets: tuple[str, ...],
+              today: Callable[[], str] = utc_day, *,
+              once_a_day: bool = False) -> None:
+    """Write this helper's roll-call line, and never let that stop the
+    command: a failure is logged, and the next write tries again. With
+    *once_a_day*, only when the line or the day changed since the last
+    write that worked."""
+    if ctx.working is None:
+        return
+    memory = ctx.working.parent / "roll-call.json"
+    record = {"line": line, "day": today()}
+    try:
+        before = json.loads(memory.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        before = None
+    if once_a_day and before == record:
+        return
+    try:
+        if write_roll_call(ctx, line, record["day"], secrets):
+            write_lease(memory, record)
+    except (Unknown, SetupError) as exc:
+        log.info("helper: the roll call was not written: %s", exc)
 
 
 # ------------------------------------------------------------- messages
@@ -481,7 +561,8 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
          minutes: float | None = None, skip: frozenset[int] = frozenset(),
          clock: Callable[[], float] = time.monotonic,
          sleep: Callable[[float], None] = time.sleep,
-         now: Callable[[], datetime] = datetime.now) -> int:
+         now: Callable[[], datetime] = datetime.now,
+         today: Callable[[], str] = utc_day) -> int:
     """Wait for an open order, but those in *skip*, and print it; see the
     module docstring. It looks every ``every_minutes`` of the trust file,
     and only in its ``hours``: outside them it asks GitHub nothing, and
@@ -538,6 +619,8 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
                               file=ctx.out)
                         return WAKE
                     failed_since, delay = None, every
+                    roll_call(ctx, "waiting", (ctx.gh.token,), today,
+                              once_a_day=True)
                 pause = delay
             elif failed_since is not None:
                 log.info("helper wait: its hours ended on a failed look")
@@ -570,7 +653,7 @@ def take(ctx: Context, number: int, lock_path: Path,
         fcntl.flock(lock, fcntl.LOCK_EX)
         st = read_standing(ctx.gh, ctx.cfg, ctx.me, number)
         if st.state == "taken":
-            return _continue(ctx, number, st, pid)
+            return _continue(ctx, number, st, pid, secrets)
         if st.state != "open":
             print(_state_line(number, st.state) + " Nothing was taken.",
                   file=ctx.out)
@@ -593,6 +676,7 @@ def take(ctx: Context, number: int, lock_path: Path,
             if not taken:
                 raise
         _lease(ctx, number, pid)
+    roll_call(ctx, f"on #{number}", secrets)
     print("\n".join([
         f"Taken: issue #{number}. Work it on the branch {branch(number)}, "
         f"from upstream/develop, as the helper-loop skill says.", "",
@@ -606,7 +690,8 @@ def _lease(ctx: Context, number: int, pid: int) -> None:
                     {"issue": number, "pid": pid})
 
 
-def _continue(ctx: Context, number: int, st: Standing, pid: int) -> int:
+def _continue(ctx: Context, number: int, st: Standing, pid: int,
+              secrets: tuple[str, ...]) -> int:
     """Continue the order this helper took in issue *number*, when its
     session is gone and its pull request is not ready or closed."""
     why = {"alive": "a session on this computer still works on it",
@@ -617,6 +702,7 @@ def _continue(ctx: Context, number: int, st: Standing, pid: int) -> int:
               f"{why[state]}. Nothing to continue.", file=ctx.out)
         return REFUSED
     _lease(ctx, number, pid)
+    roll_call(ctx, f"on #{number}", secrets)
     print("\n".join([
         f"Continuing: issue #{number}. Its session is gone; continue on the "
         f"branch {branch(number)}, which may hold work already, as the "
@@ -644,6 +730,7 @@ def give_back(ctx: Context, number: int, why: str,
     ]), secrets)
     if ctx.working is not None:
         lease_path(ctx.working, number).unlink(missing_ok=True)
+    roll_call(ctx, "waiting", secrets)
     print(f"Returned: issue #{number}.", file=ctx.out)
     return 0
 

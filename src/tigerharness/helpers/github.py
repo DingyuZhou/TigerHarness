@@ -339,6 +339,18 @@ def names_helper(text: str, helper: str) -> bool:
                for line, outside in _lines(text))
 
 
+#: The line that makes an issue the roll call (ADR 0016), and the head
+#: of the line that makes a comment a helper's own in it.
+ROLL_CALL = "<!-- tigerharness:roll-call v1 -->"
+HERE_HEAD = "<!-- tigerharness:here v1 helper="
+
+
+def has_line(text: str, wanted: str) -> bool:
+    """Does *text* hold the line *wanted*, from its first character and
+    outside a fenced code block?"""
+    return any(outside and line == wanted for line, outside in _lines(text))
+
+
 def has_mark(text: str, head: str, helper: str) -> bool:
     """Does *text* hold the marker line *head* for *helper*, outside a
     fenced code block?"""
