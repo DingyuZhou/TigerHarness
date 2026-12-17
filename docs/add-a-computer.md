@@ -42,8 +42,8 @@ gh api user --jq .login
 - It shows a one-time code. Copy it and press Enter. Your usual browser may
   open, signed in as you: close that tab. Open `https://github.com/login/device`
   in a private window, sign in as `kim-helper` there, enter the code, and
-  follow the page's buttons to **Authorize**. On a computer with no browser, open that
-  page on another device.
+  follow the page's buttons to **Authorize**. On a computer with no browser,
+  open that page on another device.
 - `workflow` lets the helper push branches whose commits change the project's
   GitHub workflows, as `develop`'s often do. GitHub refuses those otherwise.
 
@@ -125,19 +125,18 @@ while it cannot, every push is refused.
 
 **Check:** the command ends with `Written:` and a path in
 `~/.config/tigerharness/`. If it says the account can write to the project,
-look at the account it names. Your own? Run step 1's `export` line again in
-this terminal, and run setup again. `kim-helper`? The helper needs another
-account, with no rights to the project:
+start over, whichever account it names: the sign-in, the fork and the clone's
+email all came from it. Close every private window, then, in a new terminal,
+from the folder above the clone:
 
-1. Delete the sign-in as at the end of step 1, and do step 1 again with the new
-   account, in a new private window.
-2. Move the old clone aside, and do step 2 again from the folder above it: the
-   fork, the clone and its email belonged to the old account.
+```sh
+rm "$HOME/.config/gh-helper/hosts.yml"
+mv TigerHarness TigerHarness-old
+```
 
-   ```sh
-   cd ..
-   mv TigerHarness TigerHarness-old
-   ```
+Then do steps 1 to 3 again with a helper account that has no rights to the
+project. If the account it named was your own, `kim-helper` may be fine: the
+`export` line of step 1 was lost.
 
 ## 4. Guard every push
 
@@ -219,9 +218,8 @@ before and has not finished comes first; then orders with the label `P0`, then
   (`helper=Kim`), be written by an account the helper trusts (step 3), as an
   issue or a comment, and be outside any code block. The helper must be inside
   one of its `--hours`.
-- **Step 3 says the account can write to the project.** First run
-  `gh api user --jq .login`: in a new terminal, run step 1's `export` again. If
-  it still names an account that can write, use another account.
+- **Step 3 says the account can write to the project.** Start over, as step 3
+  says under its check.
 - **"No usable answer from GitHub".** GitHub or the network is away. The
   helper waits and looks again, and never takes "no answer" for "no work".
 - **The session closed mid-order.** Start the loop again. The new session
