@@ -452,6 +452,34 @@ class TestCheck:
             slack.said[0])
         assert lead.read_state(root)["sent"] == {}
 
+    def test_a_failed_resume_is_not_tried_again(self, fake, cfg_path, root,
+                                                task, tmp_path):
+        """Its message waits for Slack; the board is asked once."""
+        sent(fake, cfg_path, task, tmp_path)
+        fake.comment(1, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        fake.comment(1, HELPER[0], mark(RETURNED_HEAD, "Sai"))
+        board = Board(1)
+        for _ in range(3):
+            assert lead.check(ck(fake, cfg_path, root, slack=Slack(False),
+                                 board=board)) == []
+        assert len(board.calls) == 1
+        assert lead.check(ck(fake, cfg_path, root, board=board))[0].endswith(
+            "could not be resumed (is it still paused?)")
+
+    def test_an_orders_comments_stop_between_their_pages(
+            self, fake, cfg_path, root, task, tmp_path):
+        sent(fake, cfg_path, task, tmp_path)
+        for n in range(40):
+            fake.comment(1, STRANGER[0], f"Comment {n}.")
+        start = len(fake.calls)
+        c = ck(fake, cfg_path, root, lead_id=OPERATOR[0], deadline=50.0,
+               ticks=lambda: 10.0 * (len(fake.calls) - start))
+        assert lead.check(c) == [] and c.late
+        assert [x.split("?")[0] for x in fake.calls[start:]] == [
+            "GET /repos/owner/project/pulls",
+            "GET /repos/owner/project/issues/1",
+            "GET /repos/owner/project/issues/1/comments"]
+
     def test_a_strangers_marks_are_not_the_helpers(self, fake, cfg_path,
                                                    root, task, tmp_path):
         sent(fake, cfg_path, task, tmp_path)

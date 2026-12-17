@@ -596,7 +596,8 @@ def check_if_lead(root: Path, path: Path | None = None, *,
 
 
 def _comments(ck: Check, number: int) -> list[dict[str, Any]]:
-    items = ck.gh.pages(f"/repos/{ck.cfg.repo}/issues/{number}/comments")
+    items = ck.gh.pages(f"/repos/{ck.cfg.repo}/issues/{number}/comments",
+                        between=ck.go)
     if not all(isinstance(c, dict) for c in items):
         raise Unknown(f"issue #{number}: a comment of an unknown shape")
     return items
@@ -670,8 +671,9 @@ def _returned(ck: Check, data: dict[str, Any], number: int,
     that did not go out is tried again, the resume is not."""
     ck.go()
     if not rec.get("resumed"):
-        if ck.journal(["--journal-dir", str(ck.root), "resume",
-                       rec["task"]]) != 0:
+        if rec.get("resume_failed") or ck.journal([
+                "--journal-dir", str(ck.root), "resume", rec["task"]]) != 0:
+            rec["resume_failed"] = True
             return _ended(ck, data, number, rec, "was given back, but task "
                           f"{rec['task']} could not be resumed (is it still "
                           f"paused?)")
