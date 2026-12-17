@@ -416,6 +416,12 @@ def send(gh: GitHub, cfg: LeadConfig, task_id: str, name: str,
                   f"on it, and was asked to stop. Send it again once it is "
                   f"paused. Nothing was sent.", file=out)
             return REFUSED
+        if issue is not None:
+            # The lead chose this issue: never sorted, nor closed. Noted
+            # first, since a post whose answer is lost may still be there.
+            data.setdefault("sorts", {}).setdefault(str(issue), {})[
+                "ordered"] = _stamp(now)
+            write_state(root, data)
         number = _post_order(gh, cfg, issue, title, body)
         if number is None:
             print(f"Whether the order went out is not known. Task {task_id} "
@@ -427,9 +433,6 @@ def send(gh: GitHub, cfg: LeadConfig, task_id: str, name: str,
             "task": task_id, "helper": helper.name,
             "account": helper.account, "lead": lead_id,
             "sent_at": _stamp(now), "told": []}
-        if issue is not None:  # the lead chose it: never sorted, nor closed
-            data.setdefault("sorts", {}).setdefault(str(issue), {})[
-                "ordered"] = _stamp(now)
         write_state(root, data)
     print(f"Sent: issue #{number}, for helper {helper.name}. Task {task_id} "
           f"is paused until its answer comes; `tigerharness helpers check` "
