@@ -31,15 +31,15 @@ in the system's keychain:
 
 ```sh
 export GH_CONFIG_DIR="$HOME/.config/gh-helper"
-gh auth login --git-protocol https --insecure-storage --scopes workflow
+gh auth login --hostname github.com --web --git-protocol https --insecure-storage --scopes workflow
 gh api user --jq .login
 ```
 
-- Choose GitHub.com and **Login with a web browser**. Copy the one-time code it
-  shows and press Enter. Your usual browser may open, signed in as you: close
-  that tab. Open `https://github.com/login/device` in a private window, sign in
-  as `kim-helper` there, and enter the code. On a computer with no browser, open
-  that page on another device.
+- Copy the one-time code it shows and press Enter. Your usual browser may open,
+  signed in as you: close that tab. Open `https://github.com/login/device` in a
+  private window, sign in as `kim-helper` there, enter the code, and click
+  **Authorize**. On a computer with no browser, open that page on another
+  device.
 - If it asks whether to authenticate Git with your GitHub credentials, answer
   **No**: that would change git's sign-in for every folder on this computer.
   Step 2 sets it for the helper's folder only.
@@ -50,10 +50,16 @@ gh api user --jq .login
 logged in as `kim-helper` with the path of a `hosts.yml` in
 `.config/gh-helper`, and lists `workflow` among the token scopes.
 
-Signed in as the wrong account? With `GH_CONFIG_DIR` still set, run
-`gh auth logout --hostname github.com --user <that-login>`, then this step
-again. Logging in again without that only adds a second account here, and the
-helper could switch to the wrong one.
+Signed in as the wrong account? Delete this folder's sign-in, which is only
+this one, and do this step again:
+
+```sh
+rm "$HOME/.config/gh-helper/hosts.yml"
+```
+
+Not `gh auth logout`: it may also remove that account's sign-in from the
+system's keychain, which your own `gh` uses. Logging in again without deleting
+only adds a second account here, and the helper could switch to the wrong one.
 
 ## 2. Fork the project and install it
 
@@ -108,8 +114,10 @@ It shows the account this computer acts as, and the accounts whose orders count.
 Type `y` if they are right. Add `--private-word WORD` for each word that must
 never appear in a post or a push, such as a client's name. Add your own name
 and this computer's login name (`id -un`) too: a full path can carry them into
-a pull request. The scan refuses any text that contains a private word, so
-leave out one that is a common word, or part of the helper's name or account.
+a pull request. A private word matches inside longer words, case ignored, so
+leave out a short or common one (`pi` is in `api`), and any part of the
+helper's name, its account or `DingyuZhou/TigerHarness`. To take a word back,
+delete it from `private_words` in `~/.config/tigerharness/helper.json`.
 
 **Check:** the command ends with `Written:` and a path in
 `~/.config/tigerharness/`. If it says the account can write to the project, go
