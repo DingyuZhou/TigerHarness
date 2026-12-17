@@ -37,29 +37,38 @@ around.
 - **What GitHub sees:** only orders that name one helper. Helpers keep reading only
   orders that name them, so "one name goes with one helper" holds by construction.
 
-The lead's check runs without a model, under a lock (one check at a time). For each
-task for any helper that no one holds, the most urgent first and the older first among
-equals:
+A task is **held** while an order for it names a helper and is not finished, while it
+is with the Operator, or while the lead works it. The lead's check runs without a
+model, under a lock (one check at a time). For each task for any helper that is not
+held, the most urgent first and the older first among equals:
 
 1. **Pick a helper** from the lead's list (below). It must be:
    - inside its hours;
-   - holding no unfinished order of the lead's;
+   - named in no unfinished order, by anyone trusted;
    - not tried for this task before;
    - seen in the roll call today or yesterday.
 
    An order is **unfinished** until it is returned, its pull request is ready or
-   closed, its issue is closed, or it is withdrawn.
+   closed, its issue is closed, or it is withdrawn. The lead counts the posts it noted
+   in this check too, since GitHub's lists may not show them yet: one check never names
+   a helper twice.
 2. **Send it the order:** the usual named order of ADR 0015, in an issue the lead
-   opened for this task. The lead notes the post in the task before it posts.
+   opened for this task. The text and the issue's title come from the task, written
+   for the public, as for `helpers send --order` in ADR 0015. The lead notes the post
+   in the task before it posts, and checks it for tokens and private words first, as
+   rule 5 of ADR 0015 asks of every post.
 3. **Not taken within an hour:** the lead withdraws the order. It posts the one post
    that today's helper already reads as a withdrawal, holding only a start line for that
    helper.
-   - A helper can still take the order in the seconds before the withdrawal lands. So
-     at the next check the lead reads the thread again.
-   - When that helper's taken mark comes before the withdrawal, with no return after
-     it, someone may be working. The order goes to the Operator, and is not given to
-     anyone else.
+   - A helper can still take the order around the time the withdrawal lands: its
+     `take` may have read the thread a moment before. So at the next check the lead
+     reads the thread again.
+   - When that helper has a taken mark after its order, before or after the
+     withdrawal, with no return after it, someone may be working. The order goes to
+     the Operator, and no one gets the task, the lead included.
    - Otherwise the helper counts as tried, and the lead goes back to step 1.
+   - The lead counts a taken or returned mark only from the account its list gives
+     that helper: a stranger's fake mark changes nothing.
 4. **Returned:** the helper counts as tried, and the lead goes back to step 1.
 5. **No helper to pick:** the lead works the task itself, on its own board, where the
    task already is. When an issue was opened for it, a plain comment says so.
@@ -103,10 +112,12 @@ equals:
 
 - **Where it lives:** `~/.config/tigerharness/helpers.json`, on the lead's computer
   only, for example
-  `{"repo": "owner/name", "trusted_ids": [456], "helpers": {"Sai": {"account": 123, "hours": ["fri,sat 22:00-24:00"]}}}`.
+  `{"repo": "owner/name", "trusted_ids": [456], "private_words": [], "helpers": {"Sai": {"account": 123, "zone": "America/Los_Angeles", "hours": ["fri,sat 22:00-24:00"]}}}`.
   - `trusted_ids` are the accounts whose posts count, as for the helpers.
-  - The `hours` of each helper stay on the lead's computer, so they are not published;
-    the Operator keeps them the same as that helper's `helper schedule`.
+  - `private_words` are checked before every post of the lead's, as on a helper.
+  - The `hours` of each helper, and the time zone they are in, stay on the lead's
+    computer, so they are not published. The Operator keeps them the same as that
+    helper's `helper schedule`.
 - **Adding a helper:** `tigerharness helpers add <name> --account <login>` looks up the
   number, shows it, and writes the entry after a yes, as `helper setup` does on a
   helper.
@@ -121,11 +132,14 @@ These come in addition to ADR 0015's rules.
    helper.
 2. An issue holds at most one named order that is not withdrawn. The lead withdraws
    before it names another helper there.
-3. A taken mark, with no return after it, that comes before a withdrawal sends the
-   order to the Operator, never to another helper.
-4. The lead picks only a listed helper that is inside its hours, holds no unfinished
-   order, was not tried for this task, and was seen in the roll call today or
-   yesterday.
+3. A taken mark of the named helper after its order, with no return after it, sends
+   the order to the Operator, whether it comes before or after a withdrawal: no one
+   gets the task then, the lead included. Only marks by the account the list gives
+   that helper count.
+4. The lead picks only a listed helper that is inside its hours (in its own time
+   zone), is named in no unfinished order, was not tried for this task, and was seen
+   in the roll call today or yesterday. Within one check it names a helper at most
+   once, counting the posts it noted.
 5. The lead notes each post before it posts. A post in doubt is posted again only
    after a read that worked does not show it, and nothing else is posted in that issue
    meanwhile.
@@ -156,6 +170,9 @@ These come in addition to ADR 0015's rules.
 - **"GitHub is the only record" gets one exception:** the lead's board holds its tasks
   for any helper and its notes of its own posts. Who holds a named order is still read
   from GitHub.
+- **The board's new fields** (a task for any helper, the notes of posts) take
+  `AGENTS.md`'s two steps: first a reader that accepts them, released; later the
+  writer.
 
 ## Not chosen
 
