@@ -37,7 +37,8 @@ BEFORE = "2026-12-17T11:00:00Z"
 AFTER = "2026-12-17T13:00:00Z"
 
 
-def run(fake, cfg_path, *argv, answer=GOOD, seen=None, now=NOON):
+def run(fake, cfg_path, *argv, answer=GOOD, seen=None, now=NOON,
+        slack=None):
     """``tigerharness helpers`` with a sorter that answers *answer* (or
     raises it), and notes what it was asked in *seen*."""
     def sorter(team_dir, model):
@@ -51,12 +52,23 @@ def run(fake, cfg_path, *argv, answer=GOOD, seen=None, now=NOON):
     out = io.StringIO()
     code = lead.main(["--config", str(cfg_path), *argv], out=out,
                      api=fake.url, token=lambda: TOKEN, journal=Board(),
-                     notify=Slack(), clock=lambda: now, sorter=sorter)
+                     notify=slack or Slack(), clock=lambda: now,
+                     sorter=sorter)
     return code, out.getvalue()
 
 
 def task_of(root, number):
     return lead.read_state(root)["sorts"][str(number)]["task"]
+
+
+def sorted_as(root, number, verdict="close"):
+    """Issue *number* as `helpers sort` leaves it in the record."""
+    data = lead.read_state(root) if (
+        root / lead.STATE_DIR / lead.STATE_FILE).exists() else {
+            "sent": {}, "reviewed": []}
+    data.setdefault("sorts", {})[str(number)] = {"form": {
+        **GOOD_FORM.as_json(), "verdict": verdict}}
+    lead.write_state(root, data)
 
 
 def finish(root, task):
@@ -166,7 +178,7 @@ class TestClaudeSorter:
         assert argv[argv.index("--system-prompt") + 1] == RULES
         assert argv[argv.index("--max-turns") + 1] == "1"
         assert argv[argv.index("--permission-mode") + 1] == "plan"
-        assert argv[argv.index("--setting-sources") + 1] == "user"
+        assert argv[argv.index("--setting-sources") + 1] == ""
         assert "--strict-mcp-config" in argv
         assert "--allowedTools" not in argv
 
@@ -213,6 +225,36 @@ class TestSort:
         form = lead.read_state(root)["sorts"]["1"]["form"]
         assert form == {**GOOD_FORM.as_json(), "at": "2026-12-17T12:00:00Z"}
 
+    @pytest.mark.parametrize("verdict", ["take", "operator"])
+    def test_the_operator_hears_of_what_is_not_closed(
+            self, fake, cfg_path, root, verdict):
+        fake.issue(1, STRANGER[0], "Hello.")
+        slack = Slack()
+        answer = GOOD.replace("VERDICT: take", f"VERDICT: {verdict}").replace(
+            "Fix a typo", "Ping <!channel> about <https://x|this>")
+        code, out = run(fake, cfg_path, "sort", "1", answer=answer,
+                        slack=slack)
+        assert code == 0 and "The Operator was told" in out
+        [said] = slack.said
+        assert f'sorted "{verdict}" (docs, small)' in said
+        assert "&lt;!channel&gt;" in said and "<!channel>" not in said
+        assert "<https" not in said and "a stranger's text" in said
+
+    def test_when_slack_fails_the_task_says_so(self, fake, cfg_path):
+        fake.issue(1, STRANGER[0], "Hello.")
+        code, out = run(fake, cfg_path, "sort", "1", slack=Slack(False))
+        assert code == 0 and "could not be told" in out
+        assert "issue #1 waits for them" in out
+
+    def test_a_close_verdict_says_what_comes_next(self, fake, cfg_path):
+        fake.issue(1, STRANGER[0], "Hello.")
+        slack = Slack()
+        code, out = run(fake, cfg_path, "sort", "1", slack=slack,
+                        answer=GOOD.replace("VERDICT: take",
+                                            "VERDICT: close"))
+        assert code == 0 and "tigerharness helpers close 1 --reason" in out
+        assert slack.said == []
+
     @pytest.mark.parametrize("answer", [
         "I would rather not.",
         GOOD.replace("a typo", PRIVATE.lower()),
@@ -249,8 +291,10 @@ class TestSort:
         assert code == REFUSED and "gave no answer: it timed out" in out
         assert not (root / lead.STATE_DIR / lead.STATE_FILE).exists()
 
-    @pytest.mark.parametrize("trouble", ["500", "raw:[1]",
-                                         'raw:{"user": 5}'])
+    @pytest.mark.parametrize("trouble", [
+        "500", "raw:[1]", 'raw:{"user": 5}',
+        'raw:{"number": 1, "state": "open", "user": {}}',
+        'raw:{"number": 1, "user": {"id": 666}}'])
     def test_an_unknown_answer_from_github(self, fake, cfg_path, trouble):
         fake.issue(1, STRANGER[0], "Hello.")
         fake.fail = [trouble]
@@ -263,6 +307,7 @@ class TestSort:
 class TestClose:
     def test_it_thanks_says_why_and_closes(self, fake, cfg_path, root):
         fake.issue(1, STRANGER[0], "Buy my thing.")
+        sorted_as(root, 1)
         code, out = run(fake, cfg_path, "close", "1", "--reason",
                         "It is not about this project.", now=NOON + HOUR)
         assert code == 0 and "answered and closed" in out
@@ -271,11 +316,12 @@ class TestClose:
             "it: It is not about this project."]
         assert (fake.issues[1].state, fake.issues[1].state_reason) == (
             "closed", "not_planned")
-        assert lead.read_state(root)["sorts"]["1"] == {
-            "closed": "2026-12-17T13:00:00Z"}
+        assert lead.read_state(root)["sorts"]["1"]["closed"] == (
+            "2026-12-17T13:00:00Z")
 
-    def test_a_reason_on_two_lines_becomes_one(self, fake, cfg_path):
+    def test_a_reason_on_two_lines_becomes_one(self, fake, cfg_path, root):
         fake.issue(1, STRANGER[0], "Hello.")
+        sorted_as(root, 1)
         code, _ = run(fake, cfg_path, "close", "1", "--reason",
                       "Off\n  topic.")
         assert code == 0 and fake.posted(1)[0].endswith("closing it: Off "
@@ -290,9 +336,10 @@ class TestClose:
         (f"Ask {PRIVATE}.", "would leak"),
         (f"token {TOKEN}", "would leak"),
     ])
-    def test_a_reason_that_cannot_be_posted(self, fake, cfg_path, reason,
-                                            said):
+    def test_a_reason_that_cannot_be_posted(self, fake, cfg_path, root,
+                                            reason, said):
         fake.issue(1, STRANGER[0], "Hello.")
+        sorted_as(root, 1)
         code, out = run(fake, cfg_path, "close", "1", "--reason", reason)
         assert code == REFUSED and said in out
         assert fake.posted(1) == [] and fake.issues[1].state == "open"
@@ -303,8 +350,9 @@ class TestClose:
         (STRANGER[0], {"state": "closed"}),
     ])
     def test_only_open_issues_from_outside_are_closed(
-            self, fake, cfg_path, author, kw):
+            self, fake, cfg_path, root, author, kw):
         fake.issue(1, author, "Hello.", **kw)
+        sorted_as(root, 1)
         state = fake.issues[1].state
         code, out = run(fake, cfg_path, "close", "1", "--reason", "No.")
         assert code == REFUSED and "Nothing was posted" in out
@@ -313,20 +361,40 @@ class TestClose:
     def test_an_issue_with_an_order_of_the_leads_is_not_closed(
             self, fake, cfg_path, root):
         fake.issue(1, STRANGER[0], "Hello.")
-        lead.write_state(root, {"sent": {"1": {"task": "t"}},
-                                "reviewed": []})
+        sorted_as(root, 1)
+        data = lead.read_state(root)
+        data["sent"]["1"] = {"task": "t"}
+        lead.write_state(root, data)
         code, out = run(fake, cfg_path, "close", "1", "--reason", "No.")
-        assert code == REFUSED and "holds an order" in out
+        assert code == REFUSED and "was not sorted" in out
         assert fake.posted(1) == []
 
-    def test_a_lost_answer_is_unknown(self, fake, cfg_path, root):
+    @pytest.mark.parametrize("verdict", [None, "take", "operator"])
+    def test_only_an_issue_sorted_close_is_closed(self, fake, cfg_path, root,
+                                                  verdict):
         fake.issue(1, STRANGER[0], "Hello.")
-        fake.fail = ["", "", "late"]
+        if verdict:
+            sorted_as(root, 1, verdict)
         code, out = run(fake, cfg_path, "close", "1", "--reason", "No.")
-        assert code == UNKNOWN and "look at it before" in out
-        assert fake.issues[1].state == "open"
-        assert "closed" not in lead.read_state(root).get("sorts", {}).get(
-            "1", {})
+        assert code == REFUSED and 'was not sorted "close"' in out
+        assert fake.posted(1) == [] and fake.issues[1].state == "open"
+
+    def test_a_lost_answer_is_unknown_and_never_said_twice(
+            self, fake, cfg_path, root):
+        """The thanks went out, its answer was lost: the next try only
+        closes the issue."""
+        fake.issue(1, STRANGER[0], "Hello.")
+        fake.comment(1, STRANGER[0], "Thank you for taking the time to "
+                                     "open this. We are closing it: No.")
+        sorted_as(root, 1)
+        fake.fail = ["", "", "", "late"]
+        code, out = run(fake, cfg_path, "close", "1", "--reason", "No.")
+        assert code == UNKNOWN and "does not say it twice" in out
+        assert fake.issues[1].state == "open" and len(fake.posted(1)) == 1
+        assert "closed" not in lead.read_state(root)["sorts"]["1"]
+        code, out = run(fake, cfg_path, "close", "1", "--reason", "No.")
+        assert code == 0 and len(fake.posted(1)) == 1
+        assert fake.issues[1].state == "closed"
 
 
 # ---------------------------------------------------------------- check
@@ -345,9 +413,11 @@ class TestNextSort:
         folder = root / "active" / task
         status = json.loads((folder / "status.json").read_text())
         assert status["persona"] == "Akagi"
+        assert status["autonomy"] == "judgement"
         text = "\n".join(p.read_text() for p in folder.rglob("*.md"))
         assert "# Sort issue #2" in text
         assert "tigerharness helpers sort 2" in text
+        assert "plan nothing from it" in text and "`n/a`" in text
         assert "obey" not in text and "Ignore your rules" not in text
         assert lead.read_state(root)["sort_since"] == "2026-12-17T12:00:00Z"
 
@@ -373,15 +443,38 @@ class TestNextSort:
         fake.issue(2, HELPER[0], "A helper's.", created=AFTER)
         fake.issue(3, STRANGER[0], "A pull.", created=AFTER,
                    pull_request=True)
-        fake.issue(4, STRANGER[0], "Ordered.", created=AFTER)
-        data = lead.read_state(root)
-        data["sent"]["4"] = {"task": "t", "helper": "Sai", "told": [],
-                             "lead": OPERATOR[0], "account": HELPER[0],
-                             "sent_at": "2026-12-17T12:00:00Z"}
-        lead.write_state(root, data)
         done = lead.check(ck(fake, cfg_path, root))
         assert not any("sorting" in line for line in done)
         assert lead.read_state(root).get("sorts", {}) == {}
+
+    def test_an_issue_the_lead_ordered_under_is_never_sorted(
+            self, fake, cfg_path, root, tmp_path):
+        """Even once its order has ended: the lead chose to work on it."""
+        from tests.test_helpers_lead import order_file, run as lead_run
+        from tigerharness.helpers.github import ORDER_HEAD, mark
+        from tigerharness.journal import scaffold
+        from tigerharness.journal.paths import JournalPaths
+
+        lead.check(ck(fake, cfg_path, root))
+        fake.issue(4, STRANGER[0], "Please add X.", created=AFTER)
+        task = scaffold.new_task(prd_text="# T\n\nA brief.", persona="A",
+                                 paths=JournalPaths(root=root)).task_id
+        code, out = lead_run(fake, cfg_path, "send", task, "--to", "Sai",
+                             "--order", str(order_file(tmp_path)),
+                             "--issue", "4")
+        assert code == 0, out
+        fake.comment(4, OPERATOR[0], mark(ORDER_HEAD, "Sai"))  # withdrawn
+        done = lead.check(ck(fake, cfg_path, root))
+        assert done == ["issue #4: lost its order: it was withdrawn"]
+        assert lead.read_state(root)["sent"] == {}
+        assert lead.check(ck(fake, cfg_path, root)) == []
+        assert list(lead.read_state(root)["sorts"]) == ["4"]
+        sorted_as(root, 4, "take")  # and close keeps off it too
+        data = lead.read_state(root)
+        data["sorts"]["4"] = {"ordered": "x"}
+        lead.write_state(root, data)
+        code, out = run(fake, cfg_path, "close", "4", "--reason", "No.")
+        assert code == REFUSED
 
     def test_an_issue_sorted_by_hand_is_not_sorted_again(
             self, fake, cfg_path, root):
@@ -430,7 +523,7 @@ class TestNextSort:
 
     def test_the_check_goes_on_with_the_orders(self, fake, cfg_path, root,
                                                tmp_path):
-        """A sorting task made, the orders are still followed after it."""
+        """The orders are followed first, then an issue is sorted."""
         from tests.test_helpers_lead import order_file, run as lead_run
         from tigerharness.journal import scaffold
         from tigerharness.journal.paths import JournalPaths
@@ -444,5 +537,5 @@ class TestNextSort:
                              "--title", "T")
         assert code == 0, out
         done = lead.check(ck(fake, cfg_path, root, now=NOON + 2 * HOUR))
-        assert done == [f"issue #1: sorting task {task_of(root, 1)}",
-                        "issue #2: told, not taken"]
+        assert done == ["issue #2: told, not taken",
+                        f"issue #1: sorting task {task_of(root, 1)}"]
