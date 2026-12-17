@@ -427,6 +427,9 @@ def send(gh: GitHub, cfg: LeadConfig, task_id: str, name: str,
             "task": task_id, "helper": helper.name,
             "account": helper.account, "lead": lead_id,
             "sent_at": _stamp(now), "told": []}
+        if issue is not None:  # the lead chose it: never sorted, nor closed
+            data.setdefault("sorts", {}).setdefault(str(issue), {})[
+                "ordered"] = _stamp(now)
         write_state(root, data)
     print(f"Sent: issue #{number}, for helper {helper.name}. Task {task_id} "
           f"is paused until its answer comes; `tigerharness helpers check` "
@@ -498,9 +501,9 @@ class Check:
 
 
 def check(ck: Check) -> list[str]:
-    """Follow the helpers' pull requests, sort the next issue from outside
-    the team (:func:`.sort.next_sort`), then follow every order sent;
-    return what was done, a line each. Each pull request and each order is looked
+    """Follow the helpers' pull requests, then every order sent, then sort
+    the next issue from outside the team (:func:`.sort.next_sort`); return
+    what was done, a line each. Each pull request and each order is looked
     at on its own: an unknown answer about one changes nothing, and the
     others are still looked at. The record is written after each order;
     no new action starts without :data:`ACTION_S` left before the
@@ -525,15 +528,15 @@ def check(ck: Check) -> list[str]:
                     _review_open(ck, data, pull)
                 except SKIP as exc:
                     log.info("helpers check: a pull request: %s", exc)
+            for number in sorted(data["sent"], key=lambda n: (
+                    str(data["sent"][n].get("looked", "")), int(n))):
+                ck.go()
+                _look(ck, data, int(number))
             ck.go()
             try:
                 next_sort(ck, data)
             except SKIP as exc:
                 log.info("helpers check: sorting issues: %s", exc)
-            for number in sorted(data["sent"], key=lambda n: (
-                    str(data["sent"][n].get("looked", "")), int(n))):
-                ck.go()
-                _look(ck, data, int(number))
     except Late:
         ck.late = True
         log.info("helpers check: the rest waits for the next check")
@@ -923,7 +926,7 @@ def main(argv: list[str] | None = None, *, out: TextIO | None = None,
             from .sort import sort
             return sort(gh, cfg, args.issue,
                         sorter(Path(cfg.journal).parent, args.model), out,
-                        clock())
+                        clock(), notify or _slack())
         if args.cmd == "close":
             from .sort import close
             return close(gh, cfg, args.issue, args.reason, out, clock())

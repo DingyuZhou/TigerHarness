@@ -406,7 +406,7 @@ class TestCheck:
         fake.comment(1, HELPER[0], mark(TAKEN_HEAD, "Sai"))
         fake.pulls = [(f"{HELPER[1]}:helper/issue-1-2", False, "open"),
                       (f"{STRANGER[1]}:helper/issue-1", False, "open")]
-        fake.fail = ["", "", "", "500"]
+        fake.fail = ["", "", "500"]
         assert lead.check(ck(fake, cfg_path, root)) == []
         assert lead.read_state(root)["reviewed"] == []
 
@@ -472,12 +472,11 @@ class TestCheck:
         for n in range(40):
             fake.comment(1, STRANGER[0], f"Comment {n}.")
         start = len(fake.calls)
-        c = ck(fake, cfg_path, root, lead_id=OPERATOR[0], deadline=60.0,
+        c = ck(fake, cfg_path, root, lead_id=OPERATOR[0], deadline=50.0,
                ticks=lambda: 10.0 * (len(fake.calls) - start))
         assert lead.check(c) == [] and c.late
         assert [x.split("?")[0] for x in fake.calls[start:]] == [
             "GET /repos/owner/project/pulls",
-            "GET /repos/owner/project/issues",
             "GET /repos/owner/project/issues/1",
             "GET /repos/owner/project/issues/1/comments"]
 
@@ -526,12 +525,12 @@ class TestCheck:
             self, fake, cfg_path, root, task, tmp_path):
         sent(fake, cfg_path, task, tmp_path)
         for trouble in ("500", 'raw:{"state": "odd"}'):
-            fake.fail = ["", "", "", trouble]
+            fake.fail = ["", "", trouble]
             assert lead.check(ck(fake, cfg_path, root,
                                  now=NOON + 2 * HOUR)) == []
             assert lead.read_state(root)["sent"]["1"]["told"] == []
         fake.comment(1, HELPER[0], mark(TAKEN_HEAD, "Sai"))
-        for fail in ([""] * 5 + ["raw:[1]"], [""] * 4 + ["raw:[1]"]):
+        for fail in (["", "", "", "", "raw:[1]"], ["", "", "", "raw:[1]"]):
             fake.fail = fail
             assert lead.check(ck(fake, cfg_path, root)) == []
         fake.times[(1, 1)] = "noon"
@@ -572,8 +571,7 @@ class TestCheck:
                                       tmp_path):
         """A check with time for one order looks at the other one next
         time, not at the first again. Here each call to GitHub takes 10 s
-        of a 50 s check: its pull requests, the issues to sort and one
-        order leave ACTION_S for nothing more."""
+        of a 40 s check, which leaves ACTION_S for nothing more."""
         sent(fake, cfg_path, task, tmp_path)
         other = scaffold.new_task(prd_text="# Other\n\nMore.", persona="A",
                                   paths=JournalPaths(root=root)).task_id
@@ -583,7 +581,7 @@ class TestCheck:
         for _ in range(2):
             start = len(fake.calls)
             lead.check(ck(fake, cfg_path, root, lead_id=OPERATOR[0],
-                          deadline=50.0,
+                          deadline=40.0,
                           ticks=lambda: 10.0 * (len(fake.calls) - start)))
             looked.append([c for c in fake.calls[start:]
                            if c.startswith("GET /repos/owner/project/"
@@ -731,10 +729,10 @@ class TestCheck:
         for _ in range(2):
             start = len(fake.calls)
             c = ck(fake, cfg_path, root, lead_id=OPERATOR[0],
-                   now=NOON + 2 * HOUR, deadline=60.0,
+                   now=NOON + 2 * HOUR, deadline=50.0,
                    ticks=lambda: 10.0 * (len(fake.calls) - start))
             assert lead.check(c) == [] and c.late
-            firsts.append(fake.calls[start + 2])  # after the two lists
+            firsts.append(fake.calls[start + 1])
         assert firsts == ["GET /repos/owner/project/issues/1",
                           "GET /repos/owner/project/issues/2"]
 
@@ -746,7 +744,7 @@ class TestCheck:
                                    (25, 0, False), (25.5, 1, True),
                                    (30, 1, True)):
             slack.works = works
-            fake.fail = ["", "", "", "500"]
+            fake.fail = ["", "", "500"]
             lead.check(ck(fake, cfg_path, root, slack=slack,
                           now=NOON + hours * HOUR))
             assert len(slack.said) == said
