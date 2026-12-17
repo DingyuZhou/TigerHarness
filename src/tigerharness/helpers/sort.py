@@ -408,7 +408,8 @@ def close(gh: GitHub, cfg: Any, number: int, reason: str, out: TextIO,
         path = f"/repos/{cfg.repo}/issues/{number}"
         try:
             if found["state"] == "open":
-                if not _thanked(gh, path, lead_id, form.get("at")):
+                if not _thanked(gh, path, lead_id,
+                                rec.get("first_at") or form.get("at")):
                     gh.call("POST", f"{path}/comments",
                             body={"body": f"{THANKS} {line}"})
                 gh.call("PATCH", path, body={"state": "closed",
@@ -517,11 +518,17 @@ def next_sort(ck: Any, data: dict[str, Any]) -> None:
                                     persona=persona, paths=paths,
                                     title=f"Sort issue #{number}",
                                     autonomy="judgement")
-        # An issue gone and back keeps its form, and what it was told and
-        # thanked: sorted once, said once.
+        # An issue gone and back keeps what was said: said once. A "close"
+        # not carried out is sorted afresh, as the issue may have changed;
+        # `close` still looks for a thanks from its first sort on.
         rec = sorts.setdefault(str(number), {})
         for key in ("gone", "over"):
             rec.pop(key, None)
+        form = rec.get("form")
+        if (isinstance(form, dict) and form.get("verdict") == "close"
+                and "closed" not in rec):
+            rec.setdefault("first_at", form.get("at"))
+            del rec["form"]
         rec.update({"task": created.task_id, "made": _stamp(ck.now)})
         _did(ck, data, f"issue #{number}: sorting task {created.task_id}")
         return
