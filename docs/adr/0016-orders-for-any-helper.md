@@ -90,8 +90,8 @@ held, the most urgent first and the older first among equals:
 ### Who is around: the roll call
 
 - **The issue:** the lead opens one, its body holding
-  `<!-- tigerharness:roll-call v1 -->`. A helper finds it as the newest open issue whose
-  body, by a trusted account, holds that line.
+  `<!-- tigerharness:roll-call v1 -->`. The helpers and the lead both find it as the
+  newest open issue whose body, by a trusted account, holds that line.
 - **Each helper's comment:** each helper keeps one comment of its own there, holding
   `<!-- tigerharness:here v1 helper=<name> -->` and `waiting · <UTC day>` or
   `on #<n> · <UTC day>`.
@@ -101,8 +101,13 @@ held, the most urgent first and the older first among equals:
     comment.
 - **How the lead reads it:**
   - It reads only the comments of the accounts in its list.
-  - It keeps the last one it could read for each helper. A flood or a failed read then
-    changes nothing; at worst the lead tries a helper that is away and waits its hour.
+  - It keeps the last one it could read for each helper.
+  - **When it cannot be read** (a flood past the read limit, or answers that stay
+    unknown), the lead picks by hours alone, as if every listed helper had been seen,
+    and tells the Operator in one Slack message. After a flood it closes that roll call
+    and opens a new one, which the helpers then find as the newest. So a flood never
+    steers the choice: at worst the lead tries a helper that is away and waits its
+    hour.
   - A comment whose name differs from the list's for that account is shown to the
     Operator: that helper would never see the orders that name it.
 - **It is public:** like every comment, pull request and push of a helper, the times of
@@ -138,8 +143,8 @@ These come in addition to ADR 0015's rules.
    that helper count.
 4. The lead picks only a listed helper that is inside its hours (in its own time
    zone), is named in no unfinished order, was not tried for this task, and was seen
-   in the roll call today or yesterday. Within one check it names a helper at most
-   once, counting the posts it noted.
+   in the roll call today or yesterday; while the roll call cannot be read, by its hours
+   alone. Within one check it names a helper at most once, counting the posts it noted.
 5. The lead notes each post before it posts. A post in doubt is posted again only
    after a read that worked does not show it, and nothing else is posted in that issue
    meanwhile.
@@ -190,8 +195,8 @@ These come in addition to ADR 0015's rules.
 
 1. How long the lead waits for a named helper to take its order: an hour to start.
    Then measure.
-2. Whether to keep the roll call at all. It shows roughly when a helper is on (the
-   times of its edits), and the lead can do without it: then it tries helpers by their
-   hours alone, and finds an absent one by the hour's wait.
-3. In which order to try free helpers: the order of the list, or the one idle
+2. In which order to try free helpers: the order of the list, or the one idle
    longest.
+
+The Operator chose to keep the roll call (2026-12-17), knowing that the times of its
+edits show roughly when a helper is on.
