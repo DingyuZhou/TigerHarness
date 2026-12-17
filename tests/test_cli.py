@@ -114,6 +114,14 @@ def test_helper_dispatches_to_the_helper_cli(capsys):
     assert "helper  " in _help_text(capsys)
 
 
+def test_helpers_dispatches_to_the_lead_cli(capsys):
+    """ADR 0015: `tigerharness helpers` is the lead's side."""
+    with patch("tigerharness.helpers.lead.main", return_value=0) as lead_main:
+        assert main(["helpers", "list"]) == 0
+    lead_main.assert_called_once_with(["list"])
+    assert "helpers  " in _help_text(capsys)
+
+
 def _help_text(capsys) -> str:
     main(["--help"])
     return capsys.readouterr().out

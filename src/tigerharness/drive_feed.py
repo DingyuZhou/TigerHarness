@@ -404,6 +404,10 @@ def _unit_ended(team_dir: Path, task: str | None, env: Mapping[str, str],
         except Exception as exc:
             log.warning("drive feed: looking for tasks out of tries: %s",
                         _said(exc))
+        try:
+            _follow_helpers(paths)
+        except Exception as exc:
+            log.warning("drive feed: following the helpers: %s", _said(exc))
     try:
         slack = _notifier(team_dir)
         if task is None:
@@ -570,6 +574,16 @@ def _check_board(team_dir: Path, paths: "JournalPaths",
                     f", except {', '.join(left)}." if left else ".")) is None:
                 return
         _write(path, {"work": work})
+
+
+def _follow_helpers(paths: "JournalPaths") -> None:
+    """The lead's check of ADR 0015, on a computer that has helpers: their
+    ready pull requests become review tasks, and orders that came back or
+    went silent are told (``tigerharness.helpers.lead``)."""
+    from .helpers.lead import check_if_lead
+
+    for line in check_if_lead(paths.root):
+        log.info("helpers check: %s", line)
 
 
 def _tell_out_of_tries(paths: "JournalPaths", team: str) -> None:

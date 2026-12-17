@@ -123,6 +123,11 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
   pull requests. A pull request from a known helper becomes a review task. An order
   nobody took, or one taken and silent for too long, becomes one Slack message in
   plain words.
+- Built in step 3 as `tigerharness helpers`, with `add`, `send` and `check`
+  ([reference.md](../reference.md#commands)).
+  - "A task marked private" is one whose folder holds a file named `PRIVATE`.
+  - The check runs in the drive timer's report, after each of its checks.
+  - It keeps what it sent and reviewed in `journal/.helpers/state.json`.
 - A pull request is reviewed as outside work: read before anything of it runs, with
   a closer look at what runs by itself (`.github/`, `conftest.py`, `pyproject.toml`,
   hooks). It lands the way every change lands.

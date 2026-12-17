@@ -47,8 +47,12 @@ class FakeGitHub:
         HELPER[1]: HELPER[0]})
     issues: dict[int, Issue] = field(default_factory=dict)
     fail: list[str] = field(default_factory=list)
-    #: Pull requests, as (head "login:branch", draft, state).
-    pulls: list[tuple[str, bool, str]] = field(default_factory=list)
+    #: Pull requests, as (head "login:branch", draft, state), and maybe a
+    #: fourth item: when it was last updated.
+    pulls: list[tuple] = field(default_factory=list)
+    #: When a comment was made, by (issue, its place from 1); others were
+    #: made at noon.
+    times: dict[tuple[int, int], str] = field(default_factory=dict)
     #: What the helper's account may do in the repository.
     rights: dict[str, bool] = field(default_factory=lambda: {
         "admin": False, "maintain": False, "push": False, "triage": False,
@@ -106,11 +110,24 @@ class FakeGitHub:
         if method == "GET" and path == base:
             return 200, {"full_name": self.repo, "permissions": self.rights}
         if method == "GET" and parts == ["pulls"]:
-            head = query.get("head", [""])[0]
+            head = query.get("head", [None])[0]
             wanted = query.get("state", ["open"])[0]
-            return 200, paged([{"draft": d, "state": st, "number": n + 1}
-                               for n, (h, d, st) in enumerate(self.pulls)
-                               if h == head and wanted in ("all", st)])
+            found = []
+            for n, (h, d, st, *more) in enumerate(self.pulls):
+                if (head is None or h == head) and wanted in ("all", st):
+                    login, _, ref = h.partition(":")
+                    found.append({
+                        "number": n + 1, "draft": d, "state": st,
+                        "user": {"id": self.users.get(login, 0),
+                                 "login": login},
+                        "head": {"ref": ref},
+                        "updated_at": more[0] if more
+                        else "2026-12-17T12:00:00Z"})
+            return 200, paged(found)
+        if method == "POST" and parts == ["issues"]:
+            number = max(self.issues, default=0) + 1
+            self.issue(number, self.me[0], body["body"])
+            return 201, {"number": number}
         if method == "GET" and parts == ["issues"]:
             open_ = [self._issue(i) for _n, i in sorted(self.issues.items())
                      if i.state == "open"]
@@ -133,9 +150,12 @@ class FakeGitHub:
             if method == "GET" and len(parts) == 2:
                 return 200, self._issue(issue)
             if method == "GET" and parts[2:] == ["comments"]:
-                return 200, paged([{"id": issue.number * 1000 + n + 1,
-                                    "user": self._user(a), "body": b}
-                                   for n, (a, b) in enumerate(issue.comments)])
+                return 200, paged([
+                    {"id": issue.number * 1000 + n + 1,
+                     "user": self._user(a), "body": b,
+                     "created_at": self.times.get((issue.number, n + 1),
+                                                  "2026-12-17T12:00:00Z")}
+                    for n, (a, b) in enumerate(issue.comments)])
             if method == "POST" and parts[2:] == ["comments"]:
                 self.comment(issue.number, self.me[0], body["body"])
                 return 201, {"id": issue.number * 1000 + len(issue.comments)}

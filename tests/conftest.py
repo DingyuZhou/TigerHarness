@@ -339,6 +339,19 @@ def sandbox_state_home(
 
 
 @pytest.fixture(autouse=True)
+def sandbox_helpers_list(monkeypatch: pytest.MonkeyPatch,
+                         tmp_path_factory: pytest.TempPathFactory) -> None:
+    """Autouse: the lead's list of helpers (ADR 0015) is a per-test path
+    that does not exist. The drive feed follows the helpers after every
+    check, and on a lead's computer the real list would make the suite
+    talk to GitHub."""
+    from tigerharness.helpers import lead
+
+    missing = tmp_path_factory.mktemp("helpers") / "helpers.json"
+    monkeypatch.setattr(lead, "lead_path", lambda: missing)
+
+
+@pytest.fixture(autouse=True)
 def sandbox_systemd_user(
     monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory,
 ) -> list[list[str]]:
