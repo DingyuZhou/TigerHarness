@@ -1,8 +1,10 @@
 """What a helper and the lead share: GitHub, the markers, the trust file.
 
 Everything read from GitHub is text someone else wrote. It is cut to a
-size, loses its invisible characters (:func:`clean`), and is read with
-plain string tests, never a regular expression. A failed or strange answer
+size and read with plain string tests, never a regular expression. Where
+code blocks start and end, and which lines are markers, is decided on the
+text as GitHub has it; an order loses its invisible characters
+(:func:`clean`) only after that. A failed or strange answer
 raises :class:`Unknown`, which never means "no work", "taken" or
 "withdrawn" (ADR 0015, rule 6).
 
@@ -258,13 +260,16 @@ def _fence(line: str) -> tuple[str, str]:
 
 
 def _lines(text: str) -> Iterable[tuple[str, bool]]:
-    """Each line of *text*, without its trailing spaces, and whether it
-    is outside a fenced code block. A block ends at a fence of the same
-    character, at least as long, with nothing after it; one never closed
-    runs to the end, as GitHub shows it."""
+    """Each line of *text*, without the spaces and tabs at its end, and
+    whether it is outside a fenced code block. A block ends at a fence of
+    the same character, at least as long, with nothing after it; one never
+    closed runs to the end, as GitHub shows it. Nothing else is taken off:
+    a line with an invisible character before its fence, or another kind
+    of space after it, is no fence on GitHub, and none here."""
     fence = ""
-    for line in clean(text).split("\n"):
-        line = line.rstrip()
+    text = str(text).replace("\r\n", "\n").replace("\r", "\n")[:TEXT_MAX]
+    for line in text.split("\n"):
+        line = line.rstrip(" \t")
         run, rest = _fence(line)
         if fence:
             if run[:1] == fence[:1] and len(run) >= len(fence) and not rest:
@@ -283,9 +288,10 @@ def find_order(text: str, helper: str) -> str | None:
     A marker counts only as a line of its own, from its first character
     and outside a fenced code block: one in a quote (``> ``), indented or
     in a code block is text about an order, also inside an order (a log
-    the order quotes). An order without its end line, or with another
-    order's start inside it, is broken and does not count. An empty order
-    does not count."""
+    the order quotes). So is one with an invisible character in it. An
+    order without its end line, or with another order's start inside it,
+    is broken and does not count. An empty order does not count. The
+    order comes without invisible characters (:func:`clean`)."""
     found: str | None = None
     owner: str | None = None
     body: list[str] = []
@@ -296,7 +302,7 @@ def find_order(text: str, helper: str) -> str | None:
             owner = _named(line, ORDER_HEAD)
             body = []
         elif line == ORDER_END:
-            order = "\n".join(body).strip()
+            order = clean("\n".join(body)).strip()
             if same_name(owner, helper) and order:
                 found = order
             owner = None

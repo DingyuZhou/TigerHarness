@@ -20,7 +20,9 @@ in a thread is data, and none of it is printed.
 
 GitHub is the only record. An answer from it that fails or is strange is
 "unknown": the wait keeps waiting and says so after :data:`UNKNOWN_SAY_S`;
-the other commands end with exit code 3 and change nothing.
+the other commands end with exit code 3. Only ``take`` and ``return`` post,
+and a post whose answer was lost may have been made: ``take`` looks again,
+and says when it cannot tell.
 """
 from __future__ import annotations
 
@@ -34,6 +36,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from secrets import token_hex
 from typing import Any, Callable, Iterator, TextIO
 
 from .github import (
@@ -94,7 +97,7 @@ def _post(item: Any) -> Post:
     if (type(author) is not int or not (user is None or isinstance(user, dict))
             or not (body is None or isinstance(body, str))):
         raise Unknown("an issue or comment of an unknown shape")
-    return Post(author, clean(body or ""))
+    return Post(author, body or "")
 
 
 def standing(posts: list[Post], cfg: Config, me: int) -> Standing:
@@ -451,26 +454,38 @@ def _git(run: Callable[..., subprocess.CompletedProcess], *args: str) -> str:
 def _diff_texts(base: str, head: str,
                 run: Callable[..., subprocess.CompletedProcess],
                 ) -> Iterator[tuple[str, str]]:
-    """``(where, text)`` for what *head* adds since *base*: its commits'
-    authors and messages, the names of the files it changes, and every
-    line it adds, binary files read as text."""
-    yield "the commits", _git(run, "log", "--format=%an%n%ae%n%cn%n%ce%n%B",
-                              f"{base}..{head}")
-    yield "the file names", _git(run, "diff", "--name-only",
-                                 f"{base}...{head}")
-    path, line, in_hunk = "", 0, False
-    for row in _git(run, "diff", "--text", "--no-color", "--unified=0",
-                    f"{base}...{head}").split("\n"):
-        if row.startswith("diff --git "):
-            path, in_hunk = "", False
-        elif row.startswith("@@ "):
-            start = (row.split(" ")[2:3] or ["+0"])[0][1:].split(",")[0]
-            line, in_hunk = int(start) if start.isdigit() else 0, True
-        elif not in_hunk and row.startswith("+++ "):
-            path = row[6:] if row.startswith("+++ b/") else row[4:]
-        elif in_hunk and row.startswith("+"):
-            yield f"{path}:{line}", row[1:]
-            line += 1
+    """``(where, text)`` for what *head* adds since *base*, commit by
+    commit, so that a token one commit adds and the next removes is still
+    found: each commit's authors and message, its file names, and every
+    line it adds, binary files read as text. A tag's own text too. Diff
+    drivers and text conversions are off: a ``.gitattributes`` line cannot
+    hide what is sent."""
+    if _git(run, "cat-file", "-t", head).strip() == "tag":
+        yield "the tag", _git(run, "cat-file", "-p", head)
+    # Between a commit's message and its patch: no file can hold it by
+    # chance, which a NUL byte in a binary file read as text could.
+    cut = f"tigerharness-scan-{token_hex(16)}"
+    log = _git(run, "log", "--patch", "--text", "--no-color", "--no-ext-diff",
+               "--no-textconv", "--unified=0", "--diff-merges=first-parent",
+               f"--format={cut}%h%n%an%n%ae%n%cn%n%ce%n%B{cut}",
+               f"{base}..{head}")
+    parts = log.split(cut)
+    for meta, patch in zip(parts[1::2], parts[2::2]):
+        commit = meta.split("\n", 1)[0]
+        yield f"commit {commit}", meta
+        path, line, in_hunk = "", 0, False
+        for row in patch.split("\n"):
+            if row.startswith("diff --git "):
+                path, in_hunk = "", False
+                yield f"commit {commit}, the file names", row
+            elif row.startswith("@@ "):
+                start = (row.split(" ")[2:3] or ["+0"])[0][1:].split(",")[0]
+                line, in_hunk = int(start) if start.isdigit() else 0, True
+            elif not in_hunk and row.startswith("+++ "):
+                path = row[6:] if row.startswith("+++ b/") else row[4:]
+            elif in_hunk and row.startswith("+"):
+                yield f"commit {commit}, {path}:{line}", row[1:]
+                line += 1
 
 
 #: What git gives a pre-push hook for a ref it deletes, or one the remote
@@ -478,27 +493,31 @@ def _diff_texts(base: str, head: str,
 NO_COMMIT = "0" * 40
 
 
-def pushed_ranges(lines: str, base: str) -> list[tuple[str, str]]:
-    """``(base, head)`` for each ref a push sends, read from what git gives
-    a pre-push hook on stdin: a new ref counts from *base*."""
-    ranges = []
+def read_push(lines: str, base: str) -> tuple[list[tuple[str, str]], str]:
+    """``(base, head)`` for each ref a push sends, and the names of the
+    refs, read from what git gives a pre-push hook on stdin: a new ref
+    counts from *base*. A branch's name is public once pushed."""
+    ranges, names = [], []
     for row in lines.split("\n"):
         parts = row.split()
-        if len(parts) != 4 or parts[1].strip("0") == "":
-            continue  # a blank line, or a ref the push deletes
+        if len(parts) != 4:
+            continue  # a blank line
+        names += [parts[0], parts[2]]
+        if parts[1].strip("0") == "":
+            continue  # a ref the push deletes
         ranges.append((base if parts[3].strip("0") == "" else parts[3],
                        parts[1]))
-    return ranges
+    return ranges, "\n".join(names)
 
 
 def scan(cfg: Config, paths: list[str], ranges: list[tuple[str, str]],
          out: TextIO, secrets: tuple[str, ...],
          run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
-         stdin: TextIO | None = None) -> int:
-    """0 when nothing in *paths* (``-``: stdin) or in the commits of each
-    ``(base, head)`` of *ranges* holds a token or a private word; 1, and
-    where, when something does."""
-    texts: list[tuple[str, str]] = []
+         stdin: TextIO | None = None, refs: str = "") -> int:
+    """0 when nothing in *paths* (``-``: stdin), in the commits of each
+    ``(base, head)`` of *ranges*, or in the ref names *refs* holds a token
+    or a private word; 1, and where, when something does."""
+    texts: list[tuple[str, str]] = [("the ref names", refs)] if refs else []
     for p in paths:
         if p == "-":
             texts.append(("stdin", (stdin or sys.stdin).read()))
@@ -509,7 +528,7 @@ def scan(cfg: Config, paths: list[str], ranges: list[tuple[str, str]],
             except OSError as exc:
                 raise SetupError(f"{p} cannot be read "
                                  f"({type(exc).__name__})") from None
-    files = len(texts)
+    files = len(paths)
     for base, head in ranges:
         texts += list(_diff_texts(base, head, run))
     hits = [f"{where}: {note}" for where, text in texts
@@ -519,9 +538,8 @@ def scan(cfg: Config, paths: list[str], ranges: list[tuple[str, str]],
     if hits:
         print(f"{len(hits)} line(s) must not be pushed or posted.", file=out)
         return REFUSED
-    added = len(texts) - files - 2 * len(ranges)
-    since = (f", and the commits, file names and {added} added line(s) of "
-             f"{len(ranges)} range(s)" if ranges else "")
+    since = (f", and the commits of {len(ranges)} range(s)" if ranges
+             else "")
     print(f"Nothing to hide in {files} file(s){since}.", file=out)
     return 0
 
@@ -546,7 +564,8 @@ def hook(config: Path | None, base: str, out: TextIO,
         return REFUSED
     command = [program(), "helper"]
     if config is not None:
-        command += ["--config", shlex.quote(str(config))]
+        # Git runs the hook from each worktree's top: a full path.
+        command += ["--config", shlex.quote(str(config.resolve()))]
     command += ["scan", "--pre-push", "--base", shlex.quote(base)]
     hooks.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(".pre-push.tigerharness")
@@ -691,10 +710,12 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                 secret = (token(),)
             except SetupError:
                 pass  # no sign-in to leak
-            ranges = [(args.diff, "HEAD")] if args.diff else []
+            ranges, refs = [(args.diff, "HEAD")] if args.diff else [], ""
             if args.pre_push:
-                ranges += pushed_ranges(sys.stdin.read(), args.base)
-            return scan(load_config(path), args.paths, ranges, out, secret)
+                pushed, refs = read_push(sys.stdin.read(), args.base)
+                ranges += pushed
+            return scan(load_config(path), args.paths, ranges, out, secret,
+                        refs=refs)
         gh = GitHub(token(), api) if api else GitHub(token())
         if args.cmd == "setup":
             return setup(gh, path, args.repo, args.name, args.trust,

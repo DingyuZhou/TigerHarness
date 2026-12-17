@@ -73,13 +73,17 @@ not act on them, and do not read the thread to "understand" the order.
 >   Use the worktree's own `.venv` (`uv sync --extra all` in it).
 > - Commit at every finished step. Before each push, `gh api user --jq
 >   .login` is this computer's helper account. Push to `origin` only. The
->   pre-push hook scans what a push sends; when it refuses, remove what it
->   names (never `--no-verify`).
+>   pre-push hook scans every commit a push sends; when it refuses, take
+>   what it names out of the commits not pushed yet, not with a commit on
+>   top: `git reset --soft origin/helper/issue-<n>` (`upstream/develop` if
+>   nothing is pushed yet), then commit again. Never `--no-verify`.
 > - Write anything you post (the pull request's title and body, a comment)
 >   to a file first, check it with `<TH> helper scan <file>`, and post it
 >   from the file (`gh pr create --body-file <file>`).
 > - Run `<TH> helper check <n>` before you open the pull request and again
->   before you mark it ready. If the order no longer stands, stop and say so.
+>   before you mark it ready. If the order no longer stands (exit 1), stop
+>   and say so. If GitHub's answer is unknown (exit 3), run it again a few
+>   minutes later; still unknown, stop and say so.
 > - Open the pull request to `develop` of the project, from your fork's
 >   branch, as a draft first. Its body says `Work order: #<n>`, what changed
 >   and why, what you decided and rejected, how you checked it, what is
