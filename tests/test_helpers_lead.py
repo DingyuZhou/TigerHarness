@@ -656,6 +656,58 @@ class TestCheck:
         assert code == 0 and "another check or send held the record" in out
         assert fake.calls == []
 
+    def test_a_message_of_unknown_fate_is_tried_again_hourly(
+            self, fake, cfg_path, root, task, tmp_path):
+        """Slack did not answer in time: the message may have gone out, or
+        not. It is never lost, and never sent at every check."""
+        sent(fake, cfg_path, task, tmp_path)
+
+        class Stalled(Slack):
+            def __call__(self, text):
+                super().__call__(text)
+                return None
+        slack = Stalled()
+        for hours, tries in ((1, 1), (1.5, 1), (1.9, 1), (2, 2), (2.5, 2)):
+            assert lead.check(ck(fake, cfg_path, root, slack=slack,
+                                 now=NOON + hours * HOUR)) == []
+            assert len(slack.said) == tries
+        assert lead.read_state(root)["sent"]["1"]["told"] == []
+        slack = Slack()
+        assert lead.check(ck(fake, cfg_path, root, slack=slack,
+                             now=NOON + 3 * HOUR)) == [
+            "issue #1: told, not taken"]
+        rec = lead.read_state(root)["sent"]["1"]
+        assert rec["told"] == ["not-taken"] and rec["tried"] == {}
+
+    def test_a_long_list_stops_between_its_pages(self, fake, cfg_path, root):
+        fake.pulls = [(f"{STRANGER[1]}:b{n}", True, "open")
+                      for n in range(40)]
+        start = len(fake.calls)
+        c = ck(fake, cfg_path, root, lead_id=OPERATOR[0], deadline=30.0,
+               ticks=lambda: 10.0 * (len(fake.calls) - start))
+        assert lead.check(c) == [] and c.late
+        assert len(fake.calls) - start == 1
+
+    def test_an_order_cut_short_goes_to_the_back(self, fake, cfg_path, root,
+                                                 task, tmp_path):
+        """The check ran out of time while it followed order #1: the next
+        check starts with order #2."""
+        sent(fake, cfg_path, task, tmp_path)
+        other = scaffold.new_task(prd_text="# Other\n\nMore.", persona="A",
+                                  paths=JournalPaths(root=root)).task_id
+        run(fake, cfg_path, "send", other, "--to", "Sai", "--order",
+            str(order_file(tmp_path, "Another thing.")), "--title", "T2")
+        firsts = []
+        for _ in range(2):
+            start = len(fake.calls)
+            c = ck(fake, cfg_path, root, lead_id=OPERATOR[0],
+                   now=NOON + 2 * HOUR, deadline=50.0,
+                   ticks=lambda: 10.0 * (len(fake.calls) - start))
+            assert lead.check(c) == [] and c.late
+            firsts.append(fake.calls[start + 1])
+        assert firsts == ["GET /repos/owner/project/issues/1",
+                          "GET /repos/owner/project/issues/2"]
+
     def test_an_issue_unreadable_for_a_day_is_told_once(
             self, fake, cfg_path, root, task, tmp_path):
         sent(fake, cfg_path, task, tmp_path)
@@ -825,7 +877,7 @@ class TestSlack:
                                 else Fake(result))
             assert lead._slack()("hello") is said
 
-    def test_a_slow_message_counts_as_sent(self, monkeypatch):
+    def test_a_slow_message_is_not_known_to_be_sent(self, monkeypatch):
         import threading
         from tigerharness.slack_bridge import notify
 
@@ -839,7 +891,7 @@ class TestSlack:
                             lambda: Slow())
         monkeypatch.setattr(lead, "SLACK_S", 0.1)
         try:
-            assert lead._slack()("hello") is True
+            assert lead._slack()("hello") is None
         finally:
             stop.set()
 
@@ -900,5 +952,11 @@ class TestDriveFeed:
         assert seen == [(7.0 + lead.CHECK_S, lead.CHECK_CALL_S)]
         lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
                            notify=Slack(), journal=Board(), now=NOON,
-                           started=-60.0, ticks=lambda: 7.0)
-        assert seen[-1][0] == -60.0 + lead.REPORT_S
+                           started=-40.0, ticks=lambda: 7.0)
+        assert seen[-1][0] == -40.0 + lead.REPORT_S
+        asked = []
+        assert lead.check_if_lead(
+            root, cfg_path, token=lambda: asked.append(1) or TOKEN,
+            notify=Slack(), journal=Board(), now=NOON, started=-60.0,
+            ticks=lambda: 7.0) == []
+        assert asked == [] and len(seen) == 2  # no time: not even the token

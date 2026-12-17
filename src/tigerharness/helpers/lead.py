@@ -83,15 +83,19 @@ REPORT_S = 80.0
 #: How often a check that waits for the record's lock looks again.
 LOCK_RETRY_S = 0.2
 #: How long one Slack message may take: Slack's own client waits up to 30
-#: s for each of its two calls, more than the check can give it. A message
-#: not answered in time counts as sent: it most likely went out, and
-#: sending it again at every check would be worse than losing it once.
+#: s for each of its two calls, more than the check can give it.
 SLACK_S = 10.0
+#: A message Slack did not answer in time may have gone out, or not: it
+#: is tried again, but not sooner than this, so a slow Slack neither
+#: loses it nor sends it at every check.
+RETRY_S = 3600
 #: An order whose issue cannot be read this long (deleted, moved) is told.
 UNREADABLE_S = 24 * 3600
 
 Journal = Callable[[list[str]], int]
-Notify = Callable[[str], bool]
+#: Tells the Operator: True when it went out, False when it did not, None
+#: when that is not known (no answer in time).
+Notify = Callable[[str], "bool | None"]
 #: What one order or pull request that cannot be followed now raises. It
 #: is skipped, and looked at again at the next check; the others go on.
 #: (The board's own errors, such as a task that cannot be made, are
@@ -473,6 +477,21 @@ class Check:
                 and self.ticks() >= self.deadline - ACTION_S):
             raise Late
 
+    def tell(self, rec: dict[str, Any], key: str, text: str) -> bool:
+        """Tell the Operator *text* about the order *rec*; True only once
+        it went out. One whose fate is not known is noted under *key*, and
+        not tried again within :data:`RETRY_S`."""
+        tried = rec.get("tried", {})
+        if key in tried and self.now - _seconds(tried[key]) < RETRY_S:
+            return False
+        self.go()
+        said = self.notify(text)
+        if said is None:
+            rec.setdefault("tried", {})[key] = _stamp(self.now)
+            return False
+        tried.pop(key, None)
+        return said
+
 
 def check(ck: Check) -> list[str]:
     """Follow the helpers' pull requests, then every order sent; return
@@ -491,7 +510,7 @@ def check(ck: Check) -> list[str]:
                 ck.lead_id = account(ck.gh)[0]
             try:
                 pulls = ck.gh.pages(f"/repos/{ck.cfg.repo}/pulls",
-                                    {"state": "open"})
+                                    {"state": "open"}, between=ck.go)
             except Unknown as exc:
                 log.info("helpers check: the pull requests: %s", exc)
                 pulls = []
@@ -521,21 +540,23 @@ def _look(ck: Check, data: dict[str, Any], number: int) -> None:
         log.info("helpers check: issue #%s: %s", number, exc)
         since = rec.setdefault("failing_since", _stamp(ck.now))
         if (ck.now - _seconds(since) >= UNREADABLE_S
-                and "unreadable" not in rec["told"]):
-            ck.go()
-            if ck.notify(f"Issue #{number} (task {rec['task']}) has not been "
-                         f"readable for a day: deleted, or moved? "
-                         f"{_where(rec)}"):
-                rec["told"].append("unreadable")
+                and "unreadable" not in rec["told"]
+                and ck.tell(rec, "unreadable", f"Issue #{number} (task "
+                            f"{rec['task']}) has not been readable for a "
+                            f"day: deleted, or moved? {_where(rec)}")):
+            rec["told"].append("unreadable")
     except SKIP as exc:
         log.info("helpers check: issue #%s: %s", number, exc)
     else:
         rec.pop("failing_since", None)
         if "unreadable" in rec["told"]:
             rec["told"].remove("unreadable")
-    if str(number) in data["sent"]:
-        rec["looked"] = _stamp(ck.now)
-    write_state(ck.root, data)
+    finally:
+        # Even when the check ran out of time on it: the next check starts
+        # with the others.
+        if str(number) in data["sent"]:
+            rec["looked"] = _stamp(ck.now)
+        write_state(ck.root, data)
 
 
 def _did(ck: Check, data: dict[str, Any], line: str) -> None:
@@ -565,6 +586,9 @@ def check_if_lead(root: Path, path: Path | None = None, *,
     if Path(cfg.journal).resolve() != root.resolve():
         log.info("helpers check: the list of helpers names %s, not %s",
                  cfg.journal, root)
+        return []
+    if ticks() >= deadline - ACTION_S:
+        log.info("helpers check: no time left in this report")
         return []
     return check(Check(cfg, GitHub(token(), call_s=CHECK_CALL_S), root,
                        notify or _slack(), journal or _board,
@@ -607,11 +631,11 @@ def _follow(ck: Check, data: dict[str, Any], number: int) -> None:
     if st.state == "open":
         told = rec["told"]
         if (ck.now - _seconds(rec.get("sent_at")) >= NOT_TAKEN_S
-                and "not-taken" not in told and not ck.go()
-                and ck.notify(f"The work order in issue #{number} (task "
-                              f"{rec['task']}) for helper {helper.name} is "
-                              f"not taken after an hour. Is that computer "
-                              f"on?")):
+                and "not-taken" not in told
+                and ck.tell(rec, "not-taken", f"The work order in issue "
+                            f"#{number} (task {rec['task']}) for helper "
+                            f"{helper.name} is not taken after an hour. Is "
+                            f"that computer on?")):
             told.append("not-taken")
             _did(ck, data, f"issue #{number}: told, not taken")
         return None
@@ -631,10 +655,8 @@ def _ended(ck: Check, data: dict[str, Any], number: int, rec: dict[str, Any],
            how: str) -> None:
     """An order that ended: forgotten. When no review task came of it, the
     Operator hears where its task is, once."""
-    if "pull" not in rec:
-        ck.go()
-    if "pull" not in rec and not ck.notify(f"Issue #{number} {how}. "
-                                           f"{_where(rec)}"):
+    if "pull" not in rec and not ck.tell(rec, "ended", f"Issue #{number} "
+                                         f"{how}. {_where(rec)}"):
         return
     del data["sent"][str(number)]
     _did(ck, data, f"issue #{number}: {how}")
@@ -662,10 +684,10 @@ def _returned(ck: Check, data: dict[str, Any], number: int,
         if (post.author == helper.account
                 and has_mark(post.text, RETURNED_HEAD, helper.name)):
             why = " ".join(clean(post.text).split("\n", 1)[-1].split())
-    if ck.notify(f"Helper {helper.name} gave back the work order in issue "
-                 f"#{number}. Task {rec['task']} is back on the board. Its "
-                 f"reason, in the helper's words: "
-                 f"{_slack_safe(json.dumps(why[:REASON_MAX]))}"):
+    if ck.tell(rec, "returned", f"Helper {helper.name} gave back the work "
+               f"order in issue #{number}. Task {rec['task']} is back on the "
+               f"board. Its reason, in the helper's words: "
+               f"{_slack_safe(json.dumps(why[:REASON_MAX]))}"):
         del data["sent"][str(number)]
         _did(ck, data, f"issue #{number}: told, returned")
 
@@ -676,7 +698,7 @@ def _taken(ck: Check, data: dict[str, Any], number: int, rec: dict[str, Any],
     a long silence is told, once."""
     head = f"{helper.login}:{branch(number, takes)}"
     pulls = ck.gh.pages(f"/repos/{ck.cfg.repo}/pulls",
-                        {"state": "all", "head": head})
+                        {"state": "all", "head": head}, between=ck.go)
     last = max([_seconds(c.get("created_at")) for c in raw
                 if _post(c).author == helper.account
                 and has_mark(_post(c).text, TAKEN_HEAD, helper.name)]
@@ -692,12 +714,12 @@ def _taken(ck: Check, data: dict[str, Any], number: int, rec: dict[str, Any],
             return None
         last = max(last, _seconds(pull.get("updated_at")))
     told = rec["told"]
-    if (ck.now - last >= SILENT_S and "silent" not in told and not ck.go()
-            and ck.notify(f"Helper {helper.name} took the work order in "
-                          f"issue #{number} (task {rec['task']}) and has "
-                          f"been silent for four hours: no ready pull "
-                          f"request, nothing new. A session may still be on "
-                          f"it; ask the helper, or withdraw the order.")):
+    if (ck.now - last >= SILENT_S and "silent" not in told
+            and ck.tell(rec, "silent", f"Helper {helper.name} took the work "
+                        f"order in issue #{number} (task {rec['task']}) and "
+                        f"has been silent for four hours: no ready pull "
+                        f"request, nothing new. A session may still be on "
+                        f"it; ask the helper, or withdraw the order.")):
         told.append("silent")
         _did(ck, data, f"issue #{number}: told, silent")
 
@@ -822,12 +844,12 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _slack() -> Notify:
-    """Tell the Operator in a Slack DM, within :data:`SLACK_S`; False when
-    it did not go out. One not answered in time counts as sent
-    (:data:`SLACK_S`)."""
+    """Tell the Operator in a Slack DM, within :data:`SLACK_S`: True when
+    it went out, False when it did not, None when Slack did not answer in
+    time (:data:`RETRY_S`)."""
     from ..slack_bridge.notify import SlackNotifier
 
-    def tell(text: str) -> bool:
+    def tell(text: str) -> bool | None:
         slack = SlackNotifier.try_load()
         if slack is None:
             return False
@@ -835,8 +857,8 @@ def _slack() -> Notify:
             return bool(bounded(lambda: slack.dm_text(text), SLACK_S))
         except Unknown:
             log.warning("helpers: Slack did not answer within %g s; the "
-                        "message counts as sent", SLACK_S)
-            return True
+                        "message may have gone out", SLACK_S)
+            return None
         except Exception as exc:
             log.warning("helpers: a Slack message failed: %r", exc)
             return False

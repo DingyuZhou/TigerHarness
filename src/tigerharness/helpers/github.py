@@ -142,10 +142,13 @@ class GitHub:
             raise Unknown(f"{method} {path}: the answer is not JSON") from None
 
     def pages(self, path: str, query: dict[str, Any] | None = None,
-              ) -> list[Any]:
-        """Every item of a list GitHub gives page by page."""
+              between: Callable[[], None] | None = None) -> list[Any]:
+        """Every item of a list GitHub gives page by page; *between* is
+        called before each page after the first, and may raise to stop."""
         items: list[Any] = []
         for page in range(1, MAX_PAGES + 1):
+            if between is not None and page > 1:
+                between()
             answer = self.call("GET", path, {**(query or {}),
                                              "per_page": PER_PAGE,
                                              "page": page})
