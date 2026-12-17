@@ -25,19 +25,27 @@ only.
 
 ## 1. Sign this computer in to its own GitHub account
 
-Keep the helper's GitHub sign-in apart from any other one on this computer:
+Keep the helper's GitHub sign-in apart from any other one on this computer: in
+a folder of its own, with its token in a file there that only you can read, not
+in the system's keychain:
 
 ```sh
 export GH_CONFIG_DIR="$HOME/.config/gh-helper"
-gh auth login --git-protocol https
+gh auth login --git-protocol https --insecure-storage --scopes workflow
 gh api user --jq .login
 ```
 
-If `gh auth login` asks whether to authenticate Git with your GitHub
-credentials, answer **No**: that would change git's sign-in for every folder on
-this computer. Step 2 sets it for the helper's folder only.
+- When it opens the browser, approve with `kim-helper`, not your own account:
+  use a private window, or sign the browser in to `kim-helper` first.
+- If it asks whether to authenticate Git with your GitHub credentials, answer
+  **No**: that would change git's sign-in for every folder on this computer.
+  Step 2 sets it for the helper's folder only.
+- `workflow` lets the helper push branches whose commits change the project's
+  GitHub workflows, as `develop`'s often do. GitHub refuses those otherwise.
 
-**Check:** the last line prints `kim-helper`.
+**Check:** the last line prints `kim-helper`, and `gh auth status` says it is
+logged in as `kim-helper` with the path of a `hosts.yml` in
+`.config/gh-helper`.
 
 ## 2. Fork the project and install it
 
@@ -50,8 +58,8 @@ git switch -C develop upstream/develop
 uv sync --extra all
 ```
 
-The helper's commands are on `develop`, not on `main`. To update later, run the
-last three lines again.
+The helper's commands are on `develop`, not on `main`. To update later, stop the
+loop (step 7) and run the last three lines again.
 
 **Check:** `git remote -v` shows `origin` as your fork and `upstream` as
 `DingyuZhou/TigerHarness`, and `.venv/bin/tigerharness helper --help` lists
@@ -79,8 +87,8 @@ cat .claude/settings.local.json
 If the file existed already, add `"GH_CONFIG_DIR"` with that path to its `"env"`
 yourself, and keep the rest. The file stays on this computer: git ignores it.
 
-**Check:** `git config user.email` ends in `@users.noreply.github.com`, and the
-last command shows `GH_CONFIG_DIR`.
+**Check:** `git config user.email` prints `<number>+kim-helper@users.noreply.github.com`,
+with the helper's login, not yours, and the last command shows `GH_CONFIG_DIR`.
 
 ## 3. Write the trust file
 
@@ -103,21 +111,22 @@ back to step 1 with another account.
 ```
 
 **Check:** it prints `Written: .git/hooks/pre-push`. From now on, git refuses a
-push from this folder that holds a token or a private word. If it refuses
-because `core.hooksPath` is set, that setting sends git's hooks elsewhere: unset
-it for this folder, or ask the Operator.
+push from this folder that holds a token or a private word. If it says
+`core.hooksPath is set`, git runs hooks from another folder: do what the message
+says, and add that line to the pre-push hook there by hand.
 
 ## 5. Choose when to look for work (optional)
 
 By default the helper looks every 10 minutes, at any hour. To change that:
 
 ```sh
-.venv/bin/tigerharness helper schedule --every 15 --hours "22:00-24:00"
+.venv/bin/tigerharness helper schedule --every 15
 ```
 
-The hours are this computer's local time. Give `--hours` once for each window.
-A window may name days, such as `"fri,sat 03:00-05:00"`. `--any-time` removes
-the windows.
+To look only in some hours, add `--hours "22:00-24:00"`, once for each window.
+The hours are this computer's local time, and a window may name days, such as
+`"fri,sat 03:00-05:00"`. `--any-time` removes the windows. Leave the hours off
+until step 7's check has passed, or that check waits for them.
 
 **Check:** `.venv/bin/tigerharness helper schedule` shows what you chose.
 
@@ -143,27 +152,31 @@ claude --permission-mode auto
 ```
 
 If Claude Code asks whether to trust this folder, say yes. Auto mode lets the
-session work without asking you at each step. Then say: **start the helper
+session work without asking you at each step. If your plan or your organization
+does not offer it, start `claude` without the option: the session then asks you
+before steps it may not take alone. Then say: **start the helper
 loop**. The session runs the repository's `helper-loop` skill. While it waits,
 it costs no tokens, and its last line says `Waiting for work orders.`
 
 Leave the terminal open and the computer on and awake while it should look for
 work: a computer that sleeps makes no looks. On a Mac, `caffeinate -i` in
-another terminal keeps it awake while that runs.
+another terminal keeps it awake while that runs, but a closed lid still sleeps.
+On Linux, turn automatic suspend off in the power settings.
 
 **Check:** the Operator opens an issue in the project with this text, and
 nothing else in it:
 
 ```text
 <!-- tigerharness:work-order v1 helper=Kim -->
-Say hello in a comment on this issue, then return the order with the reason "a test".
+Say hello in a comment on this issue, then return this order with a reason.
 <!-- /tigerharness:work-order -->
 ```
 
 Within the time between two looks (and inside the helper's hours), a `taken`
 comment from `kim-helper` appears on the issue, then a hello, then the order
-comes back with the reason. Close the issue afterwards. Orders with the label
-`P0` go first, then `P1`, `P2` (the default) and `P3`.
+comes back with a reason. Close the issue afterwards. An order the helper took
+before and has not finished comes first; then orders with the label `P0`, then
+`P1`, `P2` (the default) and `P3`.
 
 ## When something goes wrong
 
