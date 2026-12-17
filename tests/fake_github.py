@@ -114,7 +114,8 @@ class FakeGitHub:
                 return 404, {"message": "Not Found"}
             return 200, {"id": self.users[login], "login": login}
         if method == "GET" and path == base:
-            return 200, {"full_name": self.repo, "permissions": self.rights}
+            return 200, {"full_name": self.repo, "has_issues": True,
+                         "permissions": self.rights}
         if method == "GET" and parts == ["pulls"]:
             head = query.get("head", [None])[0]
             wanted = query.get("state", ["open"])[0]
