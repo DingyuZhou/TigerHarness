@@ -35,7 +35,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TextIO
 
-from .github import GitHub, SetupError, Unknown, clean, leaks
+from .github import GitHub, Gone, SetupError, Unknown, clean, leaks
 
 log = logging.getLogger("tigerharness.helpers.sort")
 
@@ -209,11 +209,25 @@ def claude_sorter(team_dir: Path, model: str | None = None,
 
 # ------------------------------------------------------------ commands
 
-def _issue(gh: GitHub, repo: str, number: int) -> dict[str, Any]:
-    found = gh.call("GET", f"/repos/{repo}/issues/{number}")
+def _issue(gh: GitHub, repo: str, number: int) -> dict[str, Any] | None:
+    """Issue *number*; None when it is gone (deleted, or hidden by GitHub)
+    from a repository this sign-in can read."""
+    try:
+        found = gh.call("GET", f"/repos/{repo}/issues/{number}")
+    except Gone:
+        if not isinstance(gh.call("GET", f"/repos/{repo}"), dict):
+            raise Unknown(f"{repo}: an answer of an unknown shape") from None
+        return None
     if not _shaped(found):
         raise Unknown(f"issue #{number}: an answer of an unknown shape")
     return found
+
+
+def _done(number: int, why: str, out: TextIO) -> int:
+    """Nothing more to do for issue *number*: the sorting task can end."""
+    print(f"Issue #{number} {why}: nothing more to do. Finish this task.",
+          file=out)
+    return 0
 
 
 def _shaped(found: Any) -> bool:
@@ -254,21 +268,23 @@ def sort(gh: GitHub, cfg: Any, number: int, sorter: Sorter, out: TextIO,
     from .lead import (REFUSED, RETRY_S, _locked, _seconds, _slack_safe,
                        _stamp, read_state, write_state)
 
+    waits = (f"say in this task that issue #{number} waits for them, and "
+             f"leave it open.")
+
     root = Path(cfg.journal)
     found = _issue(gh, cfg.repo, number)
-    team = {account(gh)[0], *(h.account for h in cfg.helpers)}
-    why_not = _outside(found, team)
+    if found is None:
+        return _done(number, "is gone (deleted, or hidden by GitHub)", out)
+    why_not = _outside(found, {account(gh)[0],
+                               *(h.account for h in cfg.helpers)})
     if why_not:
-        print(f"Issue #{number} {why_not}: nothing to sort.", file=out)
-        return REFUSED
+        return _done(number, why_not, out)
     with _locked(root):
         rec = read_state(root).get("sorts", {}).get(str(number), {})
-    if found["state"] != "open" or "ordered" in rec:
-        why = ("is closed" if found["state"] != "open"
-               else "holds an order of the lead's")
-        print(f"Issue #{number} {why}: nothing more to do. Finish this "
-              f"task.", file=out)
-        return 0
+    if found["state"] != "open":
+        return _done(number, "is closed", out)
+    if "ordered" in rec:
+        return _done(number, "holds an order of the lead's", out)
     form = _recorded(rec)
     if form is not None:
         print(f"Issue #{number} was sorted already; its form is kept.",
@@ -300,11 +316,13 @@ def sort(gh: GitHub, cfg: Any, number: int, sorter: Sorter, out: TextIO,
         return 0
     print(f"VERDICT: {form.verdict} ({form.kind}, {form.size})", file=out)
     tried = rec.get("tried")
-    if rec.get("told") or (isinstance(tried, str)
-                           and now - _seconds(tried) < RETRY_S):
-        print("The Operator was told already (or Slack did not answer in "
-              "time, and may have told them); leave the issue open.",
+    if rec.get("told"):
+        print("The Operator was told already; leave the issue open.",
               file=out)
+        return 0
+    if isinstance(tried, str) and now - _seconds(tried) < RETRY_S:
+        print(f"Slack did not answer in time within the hour, so whether "
+              f"the Operator was told is not known: {waits}", file=out)
         return 0
     ask = form.ask.replace("`", "'")
     told = notify(_slack_safe(
@@ -319,11 +337,10 @@ def sort(gh: GitHub, cfg: Any, number: int, sorter: Sorter, out: TextIO,
                                       else "tried"] = _stamp(now)
             write_state(root, data)
         print("The Operator was told; leave the issue open." if told is True
-              else "Slack did not answer in time: the Operator may have been "
-                   "told. Leave the issue open.", file=out)
+              else f"Slack did not answer in time, so whether the Operator "
+                   f"was told is not known: {waits}", file=out)
     else:
-        print(f"The Operator could not be told over Slack: say in this task "
-              f"that issue #{number} waits for them, and leave it open.",
+        print(f"The Operator could not be told over Slack: {waits}",
               file=out)
     return 0
 
@@ -351,22 +368,21 @@ def close(gh: GitHub, cfg: Any, number: int, reason: str, out: TextIO,
         data = read_state(root)
         rec = data.get("sorts", {}).get(str(number), {})
         if str(number) in data["sent"] or "ordered" in rec:
-            print(f"Issue #{number} holds an order of the lead's. Nothing "
-                  f"was posted.", file=out)
-            return REFUSED
+            return _done(number, "holds an order of the lead's", out)
         form = rec.get("form") if isinstance(rec.get("form"), dict) else {}
         if form.get("verdict") != "close":
             print(f"Issue #{number} was not sorted \"close\" (`tigerharness "
                   f"helpers sort {number}`). Nothing was posted.", file=out)
             return REFUSED
         found = _issue(gh, cfg.repo, number)
+        if found is None:
+            return _done(number, "is gone (deleted, or hidden by GitHub)",
+                         out)
         lead_id = account(gh)[0]
         why_not = _outside(found, {lead_id,
                                    *(h.account for h in cfg.helpers)})
         if why_not:
-            print(f"Issue #{number} {why_not}. Nothing was posted.",
-                  file=out)
-            return REFUSED
+            return _done(number, why_not, out)
         path = f"/repos/{cfg.repo}/issues/{number}"
         try:
             if found["state"] == "open":
@@ -383,9 +399,9 @@ def close(gh: GitHub, cfg: Any, number: int, reason: str, out: TextIO,
             return UNKNOWN
         rec["closed"] = _stamp(now)
         write_state(root, data)
-    print(f"Issue #{number} is answered and closed." if found["state"] ==
-          "open" else f"Issue #{number} was closed already: nothing more to "
-                      f"do.", file=out)
+    if found["state"] != "open":
+        return _done(number, "was closed already", out)
+    print(f"Issue #{number} is answered and closed.", file=out)
     return 0
 
 

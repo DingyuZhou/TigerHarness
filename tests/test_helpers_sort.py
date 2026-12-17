@@ -305,20 +305,45 @@ class TestSort:
         assert "says there is nothing more to do, go on" in sort.brief(
             "o/r", 1)
 
-    @pytest.mark.parametrize("part", ["sorts", "sent"])
+    @pytest.mark.parametrize("part, value", [
+        ("sorts", {"1": "x"}), ("sent", {"1": "x"}), ("sorts", None),
+        ("sorts", [1]), ("sorts", 1)])
     @pytest.mark.parametrize("command", [["sort", "1"],
                                          ["close", "1", "--reason", "No."]])
     def test_a_damaged_record_is_refused(self, fake, cfg_path, root, part,
-                                         command):
+                                         value, command):
         fake.issue(1, STRANGER[0], "Hello.")
         path = root / lead.STATE_DIR / lead.STATE_FILE
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"sent": {}, "reviewed": [],
-                                    part: {"1": "x"}}))
+                                    part: value}))
         seen = []
         code, out = run(fake, cfg_path, *command, seen=seen)
         assert code == REFUSED and "not the lead's record" in out
         assert seen == [] and fake.posted(1) == []
+
+    @pytest.mark.parametrize("command", [["sort", "1"],
+                                         ["close", "1", "--reason", "No."]])
+    @pytest.mark.parametrize("status", ["404", "410"])
+    def test_a_gone_issue_ends_the_task(self, fake, cfg_path, root, command,
+                                        status):
+        """Deleted, or hidden by GitHub, from a repository that can be
+        read: nothing to wait for."""
+        fake.issue(1, STRANGER[0], "Hello.")
+        sorted_as(root, 1)
+        seen = []
+        fake.fail = [status]
+        code, out = run(fake, cfg_path, *command, seen=seen)
+        assert code == 0 and "is gone" in out and "Finish this task" in out
+        assert seen == [] and fake.posted(1) == []
+
+    @pytest.mark.parametrize("then", ["500", "404", "raw:[1]"])
+    def test_a_gone_issue_in_a_repository_not_read_is_unknown(
+            self, fake, cfg_path, root, then):
+        fake.issue(1, STRANGER[0], "Hello.")
+        fake.fail = ["404", then]
+        code, out = run(fake, cfg_path, "sort", "1")
+        assert code == UNKNOWN and "is gone" not in out
 
     def test_a_message_of_unknown_fate_waits_an_hour(self, fake, cfg_path,
                                                      root):
@@ -331,11 +356,13 @@ class TestSort:
             said.append(text)
             return None
         code, out = run(fake, cfg_path, "sort", "1", slack=slow)
-        assert code == 0 and "may have been told" in out
+        assert code == 0 and "not known" in out
+        assert "issue #1 waits for them" in out  # the task says it too
         assert lead.read_state(root)["sorts"]["1"]["tried"]
         code, out = run(fake, cfg_path, "sort", "1", slack=slow,
                         now=NOON + lead.RETRY_S - 1)
-        assert code == 0 and "told already" in out and len(said) == 1
+        assert code == 0 and "within the hour" in out and len(said) == 1
+        assert "issue #1 waits for them" in out
         slack = Slack()
         code, out = run(fake, cfg_path, "sort", "1", slack=slack,
                         now=NOON + lead.RETRY_S)
@@ -366,7 +393,8 @@ class TestSort:
         fake.issue(1, author, "Hello.", **kw)
         seen = []
         code, out = run(fake, cfg_path, "sort", "1", seen=seen)
-        assert code == REFUSED and said in out and seen == []
+        assert code == 0 and said in out and "Finish this task" in out
+        assert seen == []
         assert not (root / lead.STATE_DIR / lead.STATE_FILE).exists()
 
     def test_no_answer_from_the_sorter_keeps_nothing(self, fake, cfg_path,
@@ -440,7 +468,7 @@ class TestClose:
         sorted_as(root, 1)
         state = fake.issues[1].state
         code, out = run(fake, cfg_path, "close", "1", "--reason", "No.")
-        assert code == REFUSED and "Nothing was posted" in out
+        assert code == 0 and "Finish this task" in out
         assert fake.posted(1) == [] and fake.issues[1].state == state
 
     def test_an_issue_with_an_order_of_the_leads_is_not_closed(
@@ -451,8 +479,8 @@ class TestClose:
         data["sent"]["1"] = {"task": "t"}
         lead.write_state(root, data)
         code, out = run(fake, cfg_path, "close", "1", "--reason", "No.")
-        assert code == REFUSED and "holds an order" in out
-        assert fake.posted(1) == []
+        assert code == 0 and "holds an order" in out
+        assert fake.posted(1) == [] and fake.issues[1].state == "open"
 
     def test_an_issue_closed_already_is_done(self, fake, cfg_path, root):
         """Its author closed it meanwhile: nothing is posted, and the
@@ -616,7 +644,9 @@ class TestNextSort:
         data["sorts"]["4"] = {"ordered": "x"}
         lead.write_state(root, data)
         code, out = run(fake, cfg_path, "close", "4", "--reason", "No.")
-        assert code == REFUSED
+        assert code == 0 and "holds an order" in out
+        assert not any(sort.THANKS in p for p in fake.posted(4))
+        assert fake.issues[4].state == "open"
 
     def test_an_issue_sorted_by_hand_is_not_sorted_again(
             self, fake, cfg_path, root):

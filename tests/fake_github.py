@@ -189,8 +189,8 @@ class FakeGitHub:
                 trouble = fake.fail.pop(0) if fake.fail else ""
                 if self.headers.get("Authorization") != f"Bearer {TOKEN}":
                     status, data = 401, b'{"message": "Bad credentials"}'
-                elif trouble == "500":
-                    status, data = 500, b"{}"
+                elif trouble.isdigit():  # "500", "410": that status
+                    status, data = int(trouble), b"{}"
                 elif trouble.startswith("raw:"):
                     status, data = 200, trouble[4:].encode()
                 elif trouble == "late":

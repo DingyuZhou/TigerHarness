@@ -291,8 +291,9 @@ def read_state(root: Path) -> dict[str, Any]:
             from None
     if not (isinstance(data, dict) and isinstance(data.get("sent"), dict)
             and isinstance(data.get("reviewed"), list)
+            and isinstance(data.get("sorts", {}), dict)
             and all(isinstance(rec, dict) for part in ("sent", "sorts")
-                    for rec in dict(data.get(part) or {}).values())):
+                    for rec in data.get(part, {}).values())):
         raise SetupError(f"{path} is not the lead's record")
     return data
 
