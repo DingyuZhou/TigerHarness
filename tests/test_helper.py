@@ -1308,6 +1308,19 @@ class TestContinue:
                              "CLAUDE_CODE_SESSION_ID": session})
         assert code == helper.REFUSED and "still works on it" in out
 
+    def test_the_same_session_in_another_process_is_kept_out(
+            self, fake, cfg_path):
+        """`claude --resume` in a second terminal: the same session id, in
+        another process that runs too."""
+        fake.issue(4, OPERATOR[0], order())
+        run(fake, cfg_path, "take", "4",
+            env={"CLAUDE_PID": str(os.getppid()),
+                 "CLAUDE_CODE_SESSION_ID": "s-1"})
+        code, out = run(fake, cfg_path, "take", "4",
+                        env={"CLAUDE_PID": str(os.getpid()),
+                             "CLAUDE_CODE_SESSION_ID": "s-1"})
+        assert code == helper.REFUSED and "still works on it" in out
+
     def test_a_session_id_is_kept_plain(self):
         assert helper.session_id({"CLAUDE_CODE_SESSION_ID": " a/b\n-c_1 "}) == (
             "ab-c_1")
