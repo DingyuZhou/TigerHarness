@@ -61,6 +61,12 @@ class Unknown(Exception):
     never what answered."""
 
 
+class Gone(Unknown):
+    """GitHub answered 404 or 410: the thing is not there, or not to be
+    seen with this sign-in. Still :class:`Unknown` to every caller that
+    does not ask for more."""
+
+
 class SetupError(Exception):
     """This computer is not set up for the command: no trust file, a file
     not as it should be, or no GitHub sign-in."""
@@ -97,7 +103,8 @@ def _fetch(req: urllib.request.Request) -> bytes:
     except urllib.error.HTTPError as exc:
         log.info("helper: %s %s: GitHub answered %s", req.get_method(),
                  urllib.parse.urlsplit(req.full_url).path, exc.code)
-        raise Unknown(f"GitHub answered {exc.code}") from None
+        raise (Gone if exc.code in (404, 410) else Unknown)(
+            f"GitHub answered {exc.code}") from None
     except (OSError, http.client.HTTPException, ValueError) as exc:
         log.info("helper: no answer from GitHub: %r", exc)
         raise Unknown(f"no answer from GitHub ({type(exc).__name__})") from None
