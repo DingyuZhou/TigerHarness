@@ -472,11 +472,12 @@ class TestCheck:
         for n in range(40):
             fake.comment(1, STRANGER[0], f"Comment {n}.")
         start = len(fake.calls)
-        c = ck(fake, cfg_path, root, lead_id=OPERATOR[0], deadline=50.0,
+        c = ck(fake, cfg_path, root, lead_id=OPERATOR[0], deadline=60.0,
                ticks=lambda: 10.0 * (len(fake.calls) - start))
         assert lead.check(c) == [] and c.late
         assert [x.split("?")[0] for x in fake.calls[start:]] == [
             "GET /repos/owner/project/pulls",
+            "GET /repos/owner/project/issues",
             "GET /repos/owner/project/issues/1",
             "GET /repos/owner/project/issues/1/comments"]
 
