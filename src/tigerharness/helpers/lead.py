@@ -290,7 +290,9 @@ def read_state(root: Path) -> dict[str, Any]:
         raise SetupError(f"{path} cannot be read ({type(exc).__name__})") \
             from None
     if not (isinstance(data, dict) and isinstance(data.get("sent"), dict)
-            and isinstance(data.get("reviewed"), list)):
+            and isinstance(data.get("reviewed"), list)
+            and all(isinstance(rec, dict) for part in ("sent", "sorts")
+                    for rec in dict(data.get(part) or {}).values())):
         raise SetupError(f"{path} is not the lead's record")
     return data
 
