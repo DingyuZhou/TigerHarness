@@ -35,14 +35,15 @@ gh auth login --hostname github.com --web --git-protocol https --insecure-storag
 gh api user --jq .login
 ```
 
-- Copy the one-time code it shows and press Enter. Your usual browser may open,
-  signed in as you: close that tab. Open `https://github.com/login/device` in a
-  private window, sign in as `kim-helper` there, enter the code, and click
-  **Authorize**. On a computer with no browser, open that page on another
-  device.
-- If it asks whether to authenticate Git with your GitHub credentials, answer
-  **No**: that would change git's sign-in for every folder on this computer.
-  Step 2 sets it for the helper's folder only.
+- First it asks whether to authenticate Git with your GitHub credentials. Type
+  `n` and Enter: Enter alone means yes, and that would change git's sign-in
+  for every folder on this computer. Step 2 sets it for the helper's folder
+  only.
+- Then it shows a one-time code. Copy it and press Enter. Your usual browser may
+  open, signed in as you: close that tab. Open `https://github.com/login/device`
+  in a private window, sign in as `kim-helper` there, click **Continue**, enter
+  the code, and click **Authorize**. On a computer with no browser, open that
+  page on another device.
 - `workflow` lets the helper push branches whose commits change the project's
   GitHub workflows, as `develop`'s often do. GitHub refuses those otherwise.
 
@@ -50,8 +51,8 @@ gh api user --jq .login
 logged in as `kim-helper` with the path of a `hosts.yml` in
 `.config/gh-helper`, and lists `workflow` among the token scopes.
 
-Signed in as the wrong account? Delete this folder's sign-in, which is only
-this one, and do this step again:
+Signed in as the wrong account? Delete the sign-in kept in the helper's folder
+(no other sign-in is kept there), and do this step again:
 
 ```sh
 rm "$HOME/.config/gh-helper/hosts.yml"
@@ -112,16 +113,21 @@ with the helper's login, not yours, and the last command shows `GH_CONFIG_DIR`.
 
 It shows the account this computer acts as, and the accounts whose orders count.
 Type `y` if they are right. Add `--private-word WORD` for each word that must
-never appear in a post or a push, such as a client's name. Add your own name
-and this computer's login name (`id -un`) too: a full path can carry them into
-a pull request. A private word matches inside longer words, case ignored, so
-leave out a short or common one (`pi` is in `api`), and any part of the
-helper's name, its account or `DingyuZhou/TigerHarness`. To take a word back,
-delete it from `private_words` in `~/.config/tigerharness/helper.json`.
+never appear in a post or a push, such as a client's name. Add
+`--private-word "$HOME"` too: a full path in a pull request would show your
+login on this computer. A private word matches inside longer words, case
+ignored, so give your full name or surname only if it is not short or common
+(`ken` is in `token`). Leave out any part of the helper's name, its account or
+`DingyuZhou/TigerHarness`. To take a word back, delete it from `private_words`
+in `~/.config/tigerharness/helper.json`, then check that
+`.venv/bin/tigerharness helper schedule` still reads the file: while it cannot,
+every push is refused.
 
 **Check:** the command ends with `Written:` and a path in
-`~/.config/tigerharness/`. If it says the account can write to the project, go
-back to step 1 with another account.
+`~/.config/tigerharness/`. If it says the account can write to the project, the
+helper needs another account. Delete the sign-in as at the end of step 1, do
+step 1 with the new account, and step 2 again in a new folder: the fork, the
+clone and its email belonged to the old one.
 
 ## 4. Guard every push
 
