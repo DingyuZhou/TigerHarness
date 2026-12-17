@@ -185,13 +185,25 @@ def account(gh: GitHub, path: str = "/user") -> tuple[int, str]:
 
 # ----------------------------------------------------------------- text
 
+#: Characters that show nothing yet are no control or format character:
+#: blank fillers, and the variation selectors that ride on the character
+#: before them. Text can hide in a run of them.
+INVISIBLE = frozenset("\u115f\u1160\u2800\u3164\uffa0")
+
+
+def _invisible(c: str) -> bool:
+    return (c in INVISIBLE or unicodedata.category(c)[0] == "C"
+            or "\ufe00" <= c <= "\ufe0f" or "\U000e0100" <= c <= "\U000e01ef")
+
+
 def clean(text: str, limit: int = TEXT_MAX) -> str:
     """*text* from GitHub as plain lines: every line end made ``\\n``,
     every other control or format character (bidi overrides, zero-width
-    marks) dropped, cut to *limit* characters."""
+    marks), blank filler and variation selector dropped, cut to *limit*
+    characters."""
     text = str(text).replace("\r\n", "\n").replace("\r", "\n")
-    return "".join(c for c in text if c in "\n\t"
-                   or unicodedata.category(c)[0] != "C")[:limit]
+    return "".join(c for c in text
+                   if c in "\n\t" or not _invisible(c))[:limit]
 
 
 _NAME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz"
@@ -288,29 +300,32 @@ def find_order(text: str, helper: str) -> str | None:
     A marker counts only as a line of its own, from its first character
     and outside a fenced code block: one in a quote (``> ``), indented or
     in a code block is text about an order, also inside an order (a log
-    the order quotes). So is one with an invisible character in it. An
-    order without its end line, or with another order's start inside it,
-    is broken and does not count. An empty order does not count. The
-    order comes without invisible characters (:func:`clean`)."""
-    found: str | None = None
+    the order quotes). So is one with an invisible character in it.
+
+    A post holds one order at most: one start line, then one end line.
+    With any other start or end line outside code, it holds none. Markdown
+    has more ways to make code (a fence in a list item, in a quote) than
+    these string tests follow, and a marker that gets out of one that way
+    makes a second marker: the post then fails closed. An empty order does
+    not count. The order comes without invisible characters
+    (:func:`clean`)."""
     owner: str | None = None
     body: list[str] = []
+    marks: list[str] = []
     for line, outside in _lines(text):
-        if not outside:
+        name = _named(line, ORDER_HEAD) if outside else None
+        if name is not None:
+            marks.append("start")
+            owner = name
+        elif outside and line == ORDER_END:
+            marks.append("end")
+        elif marks == ["start"]:
             body.append(line)
-        elif owner is None:
-            owner = _named(line, ORDER_HEAD)
-            body = []
-        elif line == ORDER_END:
-            order = clean("\n".join(body)).strip()
-            if same_name(owner, helper) and order:
-                found = order
-            owner = None
-        elif _named(line, ORDER_HEAD) is not None:
-            owner, body = _named(line, ORDER_HEAD), []
-        else:
-            body.append(line)
-    return found
+    order = clean("\n".join(body)).strip()
+    if (marks != ["start", "end"] or owner is None
+            or not same_name(owner, helper) or not order):
+        return None
+    return order
 
 
 def has_mark(text: str, head: str, helper: str) -> bool:
@@ -335,11 +350,14 @@ class Config:
     helper: str
     trusted_ids: frozenset[int]
     private_words: tuple[str, ...] = ()
+    #: The helper's own account number, as setup saw it; 0 when unknown.
+    account: int = 0
 
     def as_json(self) -> dict[str, Any]:
         return {"repo": self.repo, "helper": self.helper,
                 "trusted_ids": sorted(self.trusted_ids),
-                "private_words": list(self.private_words)}
+                "private_words": list(self.private_words),
+                "account": self.account}
 
 
 def load_config(path: Path) -> Config:
@@ -357,6 +375,7 @@ def load_config(path: Path) -> Config:
         raise SetupError(f"{path} is not a JSON object")
     repo, helper = data.get("repo"), data.get("helper")
     ids, words = data.get("trusted_ids"), data.get("private_words", [])
+    own = data.get("account", 0)
     if not (isinstance(repo, str) and is_repo(repo)):
         raise SetupError(f"{path}: \"repo\" is not an owner/name")
     if not (isinstance(helper, str) and is_name(helper)):
@@ -369,8 +388,10 @@ def load_config(path: Path) -> Config:
     if not (isinstance(words, list)
             and all(isinstance(w, str) and w.strip() for w in words)):
         raise SetupError(f"{path}: \"private_words\" is not a list of words")
+    if type(own) is not int or own < 0:
+        raise SetupError(f"{path}: \"account\" is not an account number")
     return Config(repo, helper, frozenset(ids),
-                  tuple(w.strip() for w in words))
+                  tuple(w.strip() for w in words), own)
 
 
 def write_config(path: Path, config: Config) -> None:
@@ -410,18 +431,26 @@ def _has_token(line: str) -> bool:
     return KEY_HEAD in line and KEY_TAIL in line
 
 
+def _fold(text: str) -> str:
+    """*text* as a private word is looked for in it: one Unicode form
+    (``e`` and a combining accent is ``\u00e9``), no case, no invisible
+    characters."""
+    text = unicodedata.normalize("NFKC", text)
+    return clean(text, len(text)).casefold()
+
+
 def leaks(text: str, private_words: Iterable[str] = (),
           secrets: Iterable[str] = ()) -> list[str]:
     """What in *text* must not be posted or pushed, one note per line that
     holds it. A note names the kind and the line, never the text: it may
     be shown where the text must not go."""
-    words = [w.lower() for w in private_words if w.strip()]
+    words = [_fold(w) for w in private_words if w.strip()]
     exact = [s for s in secrets if s]
     notes = []
     for n, line in enumerate(str(text).split("\n"), start=1):
         if _has_token(line) or any(s in line for s in exact):
             notes.append(f"line {n}: a token or key")
-        low = line.lower()
+        low = _fold(line)
         for i, word in enumerate(words, start=1):
             if word in low:
                 notes.append(f"line {n}: private word {i} of helper.json")

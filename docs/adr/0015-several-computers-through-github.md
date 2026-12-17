@@ -66,6 +66,10 @@ made, what not to touch.
 - The order must be enough by itself: a helper has this repository and no team
   notes. It must also be fit for everyone to read.
 - The newest order for this helper in an issue counts. A closed issue has none.
+- One issue text or comment holds one order at most: a second start or end line
+  outside a code block leaves it with none. Quoting a stranger's text in a code
+  block inside an order is safe; anything that lets a marker out of the block
+  makes the order fail rather than turn into the stranger's.
 
 ### The life of an order
 
@@ -122,7 +126,8 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
    (`~/.config/tigerharness/helper.json`). Not a login name, which can change hands,
    not a label, and not a file in the repository. The person writes that file once, with
    a command that looks the ids up and shows the names to confirm: `{"repo":
-   "owner/name", "helper": "<name>", "trusted_ids": [123], "private_words": ["..."]}`.
+   "owner/name", "helper": "<name>", "trusted_ids": [123], "private_words": ["..."], "account": 456}`, where `account`
+   is the helper's own account: every command refuses to run signed in as another.
 2. An order by anyone else is ignored: as an issue, as a comment, inside a quote of a
    trusted comment, or with a broken marker.
 3. Text from GitHub has a size limit, loses invisible characters, and is read with

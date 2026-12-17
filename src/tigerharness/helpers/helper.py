@@ -94,7 +94,8 @@ def _post(item: Any) -> Post:
         raise Unknown("an issue or comment of an unknown shape")
     user, body = item.get("user"), item.get("body")
     author = user.get("id") if isinstance(user, dict) else 0
-    if (type(author) is not int or not (user is None or isinstance(user, dict))
+    if ("user" not in item or type(author) is not int
+            or not (user is None or isinstance(user, dict))
             or not (body is None or isinstance(body, str))):
         raise Unknown("an issue or comment of an unknown shape")
     return Post(author, body or "")
@@ -276,9 +277,17 @@ class Context:
 
     @property
     def me(self) -> int:
-        """This helper's own account number, asked of GitHub once."""
+        """This helper's own account number, asked of GitHub once. A
+        trusted account, or another than setup saw, is refused (rule 4):
+        a shell signed in as the Operator would post as the Operator."""
         if not self._me:
-            self._me = account(self.gh)[0]
+            number, login = account(self.gh)
+            if number in self.cfg.trusted_ids or (
+                    self.cfg.account and number != self.cfg.account):
+                raise SetupError(
+                    f"signed in to GitHub as {login} (account {number}), not "
+                    f"as this helper's own account: is GH_CONFIG_DIR set?")
+            self._me = number
         return self._me
 
 
@@ -442,9 +451,18 @@ def check(ctx: Context, number: int) -> int:
     return REFUSED
 
 
+#: Seconds one git command of ``scan`` or ``hook`` may take.
+GIT_S = 300
+
+
 def _git(run: Callable[..., subprocess.CompletedProcess], *args: str) -> str:
-    done = run(["git", *args], capture_output=True, text=True,
-               encoding="utf-8", errors="replace", timeout=60)
+    try:
+        done = run(["git", "-c", "core.quotePath=false", *args],
+                   capture_output=True, text=True, encoding="utf-8",
+                   errors="replace", timeout=GIT_S)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise SetupError(f"`git {args[0]}` did not finish "
+                         f"({type(exc).__name__})") from None
     if done.returncode != 0:
         raise SetupError(f"`git {args[0]}` failed: "
                          f"{(done.stderr or '').strip()[:200]}")
@@ -465,8 +483,9 @@ def _diff_texts(base: str, head: str,
     # Between a commit's message and its patch: no file can hold it by
     # chance, which a NUL byte in a binary file read as text could.
     cut = f"tigerharness-scan-{token_hex(16)}"
-    log = _git(run, "log", "--patch", "--text", "--no-color", "--no-ext-diff",
-               "--no-textconv", "--unified=0", "--diff-merges=first-parent",
+    log = _git(run, "log", "--root", "--patch", "--text", "--no-color",
+               "--no-ext-diff", "--no-textconv", "--unified=0",
+               "--diff-merges=first-parent",
                f"--format={cut}%h%n%an%n%ae%n%cn%n%ce%n%B{cut}",
                f"{base}..{head}")
     parts = log.split(cut)
@@ -555,6 +574,14 @@ def hook(config: Path | None, base: str, out: TextIO,
          ) -> int:
     """Write the pre-push hook of the repository here, so that every push
     from it, a worktree's too, is scanned and refused on a hit."""
+    shared = run(["git", "config", "--get", "core.hooksPath"],
+                 capture_output=True, text=True, timeout=GIT_S)
+    if shared.returncode == 0 and shared.stdout.strip():
+        print(f"core.hooksPath is set ({shared.stdout.strip()}): a hook there "
+              f"runs for every repository on this computer. Add `{program()} "
+              f"helper scan --pre-push` to this repository's push by hand. "
+              f"Nothing was written.", file=out)
+        return REFUSED
     hooks = Path(_git(run, "rev-parse", "--git-path", "hooks").strip())
     target = hooks / "pre-push"
     if target.exists() and not target.read_text(
@@ -627,7 +654,7 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
         if answer.strip().lower() != "y":
             print("Nothing was written.", file=out)
             return REFUSED
-    write_config(path, Config(repo, helper, frozenset(ids), kept))
+    write_config(path, Config(repo, helper, frozenset(ids), kept, me))
     print(f"Written: {path}", file=out)
     return 0
 
