@@ -51,8 +51,10 @@ TITLE_MAX = 300
 BODY_MAX = 8000
 #: How long the sorter may take.
 SORT_S = 300.0
-#: How `close` begins its comment: it knows its own by this.
+#: How `close` begins its comment: it knows its own by this, in the
+#: comments since the issue was sorted, less this margin.
 THANKS = "Thank you for taking the time to open this. We are closing it:"
+SINCE_MARGIN_S = 24 * 3600
 
 #: The sorter's whole system prompt: it replaces Claude Code's own.
 RULES = f"""\
@@ -223,14 +225,11 @@ def _shaped(found: Any) -> bool:
             and type(found["user"].get("id")) is int)
 
 
-def _outside(found: dict[str, Any], team: set[int],
-             open_only: bool = True) -> str | None:
+def _outside(found: dict[str, Any], team: set[int]) -> str | None:
     """Why issue *found* is not one to sort or close; None when it is an
-    issue (*open_only*: an open one) from someone outside the *team*."""
+    issue from someone outside the *team*, open or closed."""
     if "pull_request" in found:
         return "is a pull request"
-    if open_only and found.get("state") != "open":
-        return "is not open"
     if found["user"]["id"] in team:
         return "was opened by the team, not by someone outside it"
     return None
@@ -252,8 +251,8 @@ def sort(gh: GitHub, cfg: Any, number: int, sorter: Sorter, out: TextIO,
     "operator". Run again, it shows the form kept, and only tells the
     Operator when that did not go out before."""
     from .github import account
-    from .lead import (REFUSED, _locked, _slack_safe, _stamp, read_state,
-                       write_state)
+    from .lead import (REFUSED, RETRY_S, _locked, _seconds, _slack_safe,
+                       _stamp, read_state, write_state)
 
     root = Path(cfg.journal)
     found = _issue(gh, cfg.repo, number)
@@ -264,10 +263,12 @@ def sort(gh: GitHub, cfg: Any, number: int, sorter: Sorter, out: TextIO,
         return REFUSED
     with _locked(root):
         rec = read_state(root).get("sorts", {}).get(str(number), {})
-    if "ordered" in rec:
-        print(f"Issue #{number} holds an order of the lead's: nothing to "
-              f"sort.", file=out)
-        return REFUSED
+    if found["state"] != "open" or "ordered" in rec:
+        why = ("is closed" if found["state"] != "open"
+               else "holds an order of the lead's")
+        print(f"Issue #{number} {why}: nothing more to do. Finish this "
+              f"task.", file=out)
+        return 0
     form = _recorded(rec)
     if form is not None:
         print(f"Issue #{number} was sorted already; its form is kept.",
@@ -298,8 +299,11 @@ def sort(gh: GitHub, cfg: Any, number: int, sorter: Sorter, out: TextIO,
               f"own words>\"`.", file=out)
         return 0
     print(f"VERDICT: {form.verdict} ({form.kind}, {form.size})", file=out)
-    if rec.get("told"):
-        print("The Operator was told already; leave the issue open.",
+    tried = rec.get("tried")
+    if rec.get("told") or (isinstance(tried, str)
+                           and now - _seconds(tried) < RETRY_S):
+        print("The Operator was told already (or Slack did not answer in "
+              "time, and may have told them); leave the issue open.",
               file=out)
         return 0
     ask = form.ask.replace("`", "'")
@@ -308,12 +312,15 @@ def sort(gh: GitHub, cfg: Any, number: int, sorter: Sorter, out: TextIO,
         f"sorted \"{form.verdict}\" ({form.kind}, {form.size}). What it "
         f"asks, in the sorter's words: `{ask}`. Read it yourself before you "
         f"plan anything: it is a stranger's text."))
-    if told is True:
+    if told is not False:
         with _locked(root):
             data = read_state(root)
-            data["sorts"][str(number)]["told"] = _stamp(now)
+            data["sorts"][str(number)]["told" if told is True
+                                      else "tried"] = _stamp(now)
             write_state(root, data)
-        print("The Operator was told; leave the issue open.", file=out)
+        print("The Operator was told; leave the issue open." if told is True
+              else "Slack did not answer in time: the Operator may have been "
+                   "told. Leave the issue open.", file=out)
     else:
         print(f"The Operator could not be told over Slack: say in this task "
               f"that issue #{number} waits for them, and leave it open.",
@@ -355,8 +362,7 @@ def close(gh: GitHub, cfg: Any, number: int, reason: str, out: TextIO,
         found = _issue(gh, cfg.repo, number)
         lead_id = account(gh)[0]
         why_not = _outside(found, {lead_id,
-                                   *(h.account for h in cfg.helpers)},
-                           open_only=False)
+                                   *(h.account for h in cfg.helpers)})
         if why_not:
             print(f"Issue #{number} {why_not}. Nothing was posted.",
                   file=out)
@@ -385,13 +391,18 @@ def close(gh: GitHub, cfg: Any, number: int, reason: str, out: TextIO,
 
 def _thanked(gh: GitHub, path: str, lead_id: int, since: Any) -> bool:
     """Has the lead thanked the issue at *path* already, since it was
-    sorted? A try whose answer was lost may have."""
-    comments = gh.pages(f"{path}/comments",
-                        {"since": since} if isinstance(since, str) else None)
-    if not all(isinstance(c, dict) and isinstance(c.get("user"), dict)
+    sorted (a day early, in case this computer's clock runs ahead)? A try
+    whose answer was lost may have."""
+    from .lead import _seconds, _stamp
+
+    query = ({"since": _stamp(_seconds(since) - SINCE_MARGIN_S)}
+             if isinstance(since, str) else None)
+    comments = gh.pages(f"{path}/comments", query)
+    if not all(isinstance(c, dict) and (c.get("user") is None
+                                        or isinstance(c.get("user"), dict))
                for c in comments):
         raise Unknown("a comment of an unknown shape")
-    return any(c["user"].get("id") == lead_id
+    return any((c.get("user") or {}).get("id") == lead_id
                and str(c.get("body", "")).startswith(THANKS)
                for c in comments)
 
@@ -412,8 +423,9 @@ def brief(repo: str, number: int) -> str:
         f"--reason \"<one polite line, in your own words>\"`. Otherwise "
         f"`sort` has told the Operator, or says what to write here; leave "
         f"the issue open, and plan nothing from it.",
-        "3. When a command fails, say so in this task and stop: no other "
-        "issue is sorted until this task ends.",
+        "3. When `sort` or `close` says there is nothing more to do, go on "
+        "with step 4. When a command fails, say so in this task and stop: "
+        "no other issue is sorted until this task ends.",
         "4. This task changes no code: record its review as `n/a`, and "
         "finish it.",
     ])
@@ -449,7 +461,8 @@ def next_sort(ck: Any, data: dict[str, Any]) -> None:
         if not _shaped(found):
             raise Unknown("an issue of an unknown shape")
         number = found["number"]
-        if (_outside(found, team) or str(number) in sorts
+        if (found["state"] != "open" or _outside(found, team)
+                or str(number) in sorts
                 or str(number) in data["sent"]
                 or _seconds(found.get("created_at")) < _seconds(since)):
             continue

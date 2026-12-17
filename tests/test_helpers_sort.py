@@ -283,14 +283,64 @@ class TestSort:
         assert "`Fix 'code' at https://x.example and in the README.`" in (
             slack.said[0])
 
-    def test_an_issue_ordered_under_is_not_sorted(self, fake, cfg_path,
-                                                  root):
+    @pytest.mark.parametrize("state, record, said", [
+        ("open", {"ordered": "x"}, "holds an order"),
+        ("closed", {}, "is closed"),
+        ("closed", None, "is closed"),
+    ])
+    def test_an_issue_closed_or_ordered_meanwhile_ends_the_task(
+            self, fake, cfg_path, root, state, record, said):
+        """A resumed session runs `sort` again: an issue closed since, or
+        put under an order, lets the task end, not stall all sorting."""
+        fake.issue(1, STRANGER[0], "Hello.", state=state)
+        if record is not None:
+            sorted_as(root, 1, "take")
+            data = lead.read_state(root)
+            data["sorts"]["1"].update(record)
+            lead.write_state(root, data)
+        seen, slack = [], Slack()
+        code, out = run(fake, cfg_path, "sort", "1", seen=seen, slack=slack)
+        assert code == 0 and said in out and "Finish this task" in out
+        assert seen == [] and slack.said == []
+        assert "says there is nothing more to do, go on" in sort.brief(
+            "o/r", 1)
+
+    @pytest.mark.parametrize("part", ["sorts", "sent"])
+    @pytest.mark.parametrize("command", [["sort", "1"],
+                                         ["close", "1", "--reason", "No."]])
+    def test_a_damaged_record_is_refused(self, fake, cfg_path, root, part,
+                                         command):
         fake.issue(1, STRANGER[0], "Hello.")
-        lead.write_state(root, {"sent": {}, "reviewed": [],
-                                "sorts": {"1": {"ordered": "x"}}})
+        path = root / lead.STATE_DIR / lead.STATE_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"sent": {}, "reviewed": [],
+                                    part: {"1": "x"}}))
         seen = []
-        code, out = run(fake, cfg_path, "sort", "1", seen=seen)
-        assert code == REFUSED and "holds an order" in out and seen == []
+        code, out = run(fake, cfg_path, *command, seen=seen)
+        assert code == REFUSED and "not the lead's record" in out
+        assert seen == [] and fake.posted(1) == []
+
+    def test_a_message_of_unknown_fate_waits_an_hour(self, fake, cfg_path,
+                                                     root):
+        """Slack did not answer in time: the message may be out. A run
+        within the hour sends nothing; one after it tries again."""
+        fake.issue(1, STRANGER[0], "Hello.")
+        said = []
+
+        def slow(text):
+            said.append(text)
+            return None
+        code, out = run(fake, cfg_path, "sort", "1", slack=slow)
+        assert code == 0 and "may have been told" in out
+        assert lead.read_state(root)["sorts"]["1"]["tried"]
+        code, out = run(fake, cfg_path, "sort", "1", slack=slow,
+                        now=NOON + lead.RETRY_S - 1)
+        assert code == 0 and "told already" in out and len(said) == 1
+        slack = Slack()
+        code, out = run(fake, cfg_path, "sort", "1", slack=slack,
+                        now=NOON + lead.RETRY_S)
+        assert len(slack.said) == 1 and "The Operator was told;" in out
+        assert lead.read_state(root)["sorts"]["1"]["told"]
 
     @pytest.mark.parametrize("answer", [
         "I would rather not.",
@@ -310,7 +360,6 @@ class TestSort:
         (OPERATOR[0], {}, "opened by the team"),
         (HELPER[0], {}, "opened by the team"),
         (STRANGER[0], {"pull_request": True}, "is a pull request"),
-        (STRANGER[0], {"state": "closed"}, "is not open"),
     ])
     def test_only_open_issues_from_outside_are_sorted(
             self, fake, cfg_path, root, author, kw, said):
@@ -414,6 +463,27 @@ class TestClose:
         assert code == 0 and "closed already" in out
         assert fake.posted(1) == []
         assert lead.read_state(root)["sorts"]["1"]["closed"]
+
+    def test_a_comment_of_a_deleted_account_is_no_bar(self, fake, cfg_path,
+                                                       root):
+        """GitHub gives `user: null` for a deleted account's comment."""
+        fake.issue(1, STRANGER[0], "Hello.")
+        sorted_as(root, 1)
+        fake.fail = ["", "", 'raw:[{"user": null, "body": "Hi."}]']
+        code, out = run(fake, cfg_path, "close", "1", "--reason", "No.")
+        assert code == 0 and fake.posted(1) == [f"{sort.THANKS} No."]
+
+    def test_it_looks_for_its_thanks_from_a_day_before_the_sort(
+            self, fake, cfg_path, root):
+        """This computer's clock may run ahead of GitHub's."""
+        fake.issue(1, STRANGER[0], "Hello.")
+        sorted_as(root, 1)
+        data = lead.read_state(root)
+        data["sorts"]["1"]["form"]["at"] = "2026-12-17T12:00:00Z"
+        lead.write_state(root, data)
+        run(fake, cfg_path, "close", "1", "--reason", "No.")
+        at = next(i for i, c in enumerate(fake.calls) if c.endswith("/issues/1/comments"))
+        assert fake.queries[at]["since"] == ["2026-12-16T12:00:00Z"]
 
     def test_a_strange_comment_is_unknown(self, fake, cfg_path, root):
         fake.issue(1, STRANGER[0], "Hello.")
@@ -575,6 +645,18 @@ class TestNextSort:
         fake.fail = ["", "", trouble]
         assert lead.check(ck(fake, cfg_path, root)) == []
         assert "sorting issues" in caplog.text
+        assert lead.read_state(root).get("sorts", {}) == {}
+
+    def test_a_closed_issue_in_the_list_is_not_sorted(self, fake, cfg_path,
+                                                       root):
+        """The list asks for open issues; one closed is passed by."""
+        lead.check(ck(fake, cfg_path, root))
+        closed = json.dumps([{
+            "number": 1, "state": "closed", "title": "T", "body": "B",
+            "user": {"id": STRANGER[0], "login": "x"},
+            "created_at": AFTER}])
+        fake.fail = ["", "", f"raw:{closed}"]
+        assert lead.check(ck(fake, cfg_path, root)) == []
         assert lead.read_state(root).get("sorts", {}) == {}
 
     def test_a_strange_time_changes_nothing(self, fake, cfg_path, root):

@@ -61,6 +61,8 @@ class FakeGitHub:
         "admin": False, "maintain": False, "push": False, "triage": False,
         "pull": True})
     calls: list[str] = field(default_factory=list)
+    #: The query of each call, in the same order as `calls`.
+    queries: list[dict] = field(default_factory=list)
     url: str = ""
 
     def issue(self, number: int, author: int, body: str, **kw) -> Issue:
@@ -181,6 +183,7 @@ class FakeGitHub:
             def _serve(self) -> None:
                 url = urllib.parse.urlsplit(self.path)
                 fake.calls.append(f"{self.command} {url.path}")
+                fake.queries.append(urllib.parse.parse_qs(url.query))
                 size = int(self.headers.get("Content-Length") or 0)
                 body = json.loads(self.rfile.read(size)) if size else None
                 trouble = fake.fail.pop(0) if fake.fail else ""
