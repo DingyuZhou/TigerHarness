@@ -39,7 +39,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from secrets import token_hex
-from typing import Any, Callable, Iterator, TextIO
+from typing import Any, Callable, Iterator, NamedTuple, TextIO
 
 from . import hours
 from .github import (
@@ -144,15 +144,47 @@ def read_standing(gh: GitHub, cfg: Config, me: int, number: int) -> Standing:
                     cfg, me)
 
 
+#: The labels that give an issue's priority, the most urgent first. An
+#: issue with none of them is P2; with several, the most urgent counts. A
+#: label only puts in order the orders a trusted account wrote: it never
+#: makes one (ADR 0015, rule 1).
+PRIORITIES = ("P0", "P1", "P2", "P3")
+DEFAULT_PRIORITY = 2
+
+
+def priority(labels: Any) -> int:
+    """The priority the labels of an issue give: 0 is the most urgent."""
+    if not isinstance(labels, list):
+        raise Unknown("the open issues: labels of an unknown shape")
+    found = []
+    for label in labels:
+        name = label.get("name") if isinstance(label, dict) else None
+        if not isinstance(name, str):
+            raise Unknown("the open issues: labels of an unknown shape")
+        if name.strip().upper() in PRIORITIES:
+            found.append(PRIORITIES.index(name.strip().upper()))
+    return min(found, default=DEFAULT_PRIORITY)
+
+
+class Waiting(NamedTuple):
+    """An open order for this helper, and its issue's priority."""
+
+    number: int
+    order: str
+    priority: int = DEFAULT_PRIORITY
+
+
 def open_orders(gh: GitHub, cfg: Config, me: int,
                 seen: dict[int, tuple[Any, Standing]],
-                skip: frozenset[int] = frozenset()) -> list[tuple[int, str]]:
-    """The open orders for this helper, by issue number, but those in
-    *skip*. *seen* keeps each open issue's standing from the last look, so
+                skip: frozenset[int] = frozenset()) -> list[Waiting]:
+    """The open orders for this helper, but those in *skip*: the most
+    urgent first (:func:`priority`), and the older issue first among
+    equals. *seen* keeps each open issue's standing from the last look, so
     only threads that changed since are read again. A thread that cannot
     be read is unknown: the orders found elsewhere are still given, and
     with none, :class:`Unknown` is raised, never "no work"."""
     fresh: dict[int, tuple[Any, Standing]] = {}
+    ranks: dict[int, int] = {}
     unread: list[str] = []
     for issue in gh.pages(f"/repos/{cfg.repo}/issues", {"state": "open"}):
         if not isinstance(issue, dict):
@@ -165,6 +197,7 @@ def open_orders(gh: GitHub, cfg: Config, me: int,
                 or not isinstance(updated, str)):
             raise Unknown("the open issues: an answer of an unknown shape")
         key = (updated, comments)
+        ranks[number] = priority(issue.get("labels"))
         if number in skip:
             continue
         if number in seen and seen[number][0] == key:
@@ -183,8 +216,9 @@ def open_orders(gh: GitHub, cfg: Config, me: int,
             unread.append(f"issue #{number}: {exc}")
     seen.clear()
     seen.update(fresh)
-    orders = sorted((n, s.order) for n, (_k, s) in fresh.items()
-                    if s.state == "open")
+    orders = sorted((Waiting(n, s.order, ranks[n])
+                     for n, (_k, s) in fresh.items() if s.state == "open"),
+                    key=lambda w: (w.priority, w.number))
     if unread and not orders:
         raise Unknown("; ".join(unread[:3]))
     return orders
@@ -225,11 +259,14 @@ def _quoted_order(number: int, order: str) -> list[str]:
             "--- order ends ---"]
 
 
-def order_message(cfg: Config, number: int, order: str, waiting: int) -> str:
-    more = f" ({waiting} orders wait in all)" if waiting > 1 else ""
+def order_message(cfg: Config, number: int, order: str, waiting: int,
+                  rank: int = DEFAULT_PRIORITY) -> str:
+    more = (f"; {waiting} orders wait in all, and this is the most urgent"
+            if waiting > 1 else "")
     return "\n".join([
         f"{NOT_AN_ERROR} It is `tigerharness helper wait` for {cfg.repo}: "
-        f"issue #{number} holds a work order for helper {cfg.helper}{more}.",
+        f"issue #{number} holds a work order for helper {cfg.helper} "
+        f"(priority {PRIORITIES[rank]}{more}).",
         "",
         f"Follow the helper-loop skill: take it with `{program()} helper "
         f"take {number}`, then have a sub-agent work it. Only the order "
@@ -382,11 +419,12 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
                     delay = min(delay * 2, max(MAX_POLL_S, every))
                 else:
                     if orders:
-                        number, order = orders[0]
+                        first = orders[0]
                         log.info("helper wait: open orders in issues %s",
-                                 [n for n, _o in orders])
-                        print(order_message(ctx.cfg, number, order,
-                                            len(orders)), file=ctx.out)
+                                 [w.number for w in orders])
+                        print(order_message(ctx.cfg, first.number,
+                                            first.order, len(orders),
+                                            first.priority), file=ctx.out)
                         return WAKE
                     failed_since, delay = None, every
                 pause = delay

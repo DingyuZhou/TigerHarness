@@ -35,6 +35,7 @@ class Issue:
     pull_request: bool = False
     comments: list[tuple[int, str]] = field(default_factory=list)
     updated: int = 0
+    labels: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -76,6 +77,7 @@ class FakeGitHub:
         item = {"number": issue.number, "state": issue.state,
                 "user": self._user(issue.author), "body": issue.body,
                 "comments": len(issue.comments),
+                "labels": [{"name": name} for name in issue.labels],
                 "updated_at": f"2026-12-16T00:00:{issue.updated:02d}Z"}
         if issue.pull_request:
             item["pull_request"] = {}
