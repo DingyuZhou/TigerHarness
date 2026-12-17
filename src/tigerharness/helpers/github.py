@@ -305,9 +305,11 @@ def find_order(text: str, helper: str) -> str | None:
     A post holds one order at most: one start line, then one end line.
     With any other start or end line outside code, it holds none. Markdown
     has more ways to make code (a fence in a list item, in a quote) than
-    these string tests follow, and a marker that gets out of one that way
-    makes a second marker: the post then fails closed. An empty order does
-    not count. The order comes without invisible characters
+    these string tests follow; a marker that gets out of one mostly makes
+    a second marker, and the post then fails closed. Quoted text can also
+    close the fence it is quoted in (on GitHub too), so the lead quotes
+    with ``> `` or a longer fence (ADR 0015, "A work order"). An empty
+    order does not count. The order comes without invisible characters
     (:func:`clean`)."""
     owner: str | None = None
     body: list[str] = []
@@ -326,6 +328,13 @@ def find_order(text: str, helper: str) -> str | None:
             or not same_name(owner, helper) or not order):
         return None
     return order
+
+
+def names_helper(text: str, helper: str) -> bool:
+    """Does *text* hold a start line of an order for *helper*, outside a
+    code block, whole order or not?"""
+    return any(outside and same_name(_named(line, ORDER_HEAD) or "", helper)
+               for line, outside in _lines(text))
 
 
 def has_mark(text: str, head: str, helper: str) -> bool:
@@ -432,11 +441,13 @@ def _has_token(line: str) -> bool:
 
 
 def _fold(text: str) -> str:
-    """*text* as a private word is looked for in it: one Unicode form
-    (``e`` and a combining accent is ``\u00e9``), no case, no invisible
-    characters."""
-    text = unicodedata.normalize("NFKC", text)
-    return clean(text, len(text)).casefold()
+    """*text* as a private word is looked for in it: no invisible
+    characters, no accents or other combining marks (``\u00e9`` is ``e``),
+    one form for look-alike letters, no case. Words match more often so,
+    never less."""
+    text = unicodedata.normalize("NFKD", clean(text, len(text)))
+    return "".join(c for c in text
+                   if unicodedata.category(c) != "Mn").casefold()
 
 
 def leaks(text: str, private_words: Iterable[str] = (),
@@ -444,7 +455,7 @@ def leaks(text: str, private_words: Iterable[str] = (),
     """What in *text* must not be posted or pushed, one note per line that
     holds it. A note names the kind and the line, never the text: it may
     be shown where the text must not go."""
-    words = [_fold(w) for w in private_words if w.strip()]
+    words = [w for w in map(_fold, private_words) if w.strip()]
     exact = [s for s in secrets if s]
     notes = []
     for n, line in enumerate(str(text).split("\n"), start=1):

@@ -323,6 +323,18 @@ class TestLeaks:
         assert leaks(line, ["Caf\u00e9"]) == [
             "line 1: private word 1 of helper.json"]
 
+    @pytest.mark.parametrize("word,line", [
+        ("\u00e9t\u00e9", "e\u200b\u0301te\u0301"),
+        ("acme", "acme\u0301 plans"),
+        ("Caf\u00e9", "CAFE"),
+    ])
+    def test_marks_and_hidden_characters_do_not_hide_a_word(self, word,
+                                                            line):
+        assert leaks(line, [word]) == ["line 1: private word 1 of helper.json"]
+
+    def test_a_word_of_hidden_characters_only_matches_nothing(self):
+        assert leaks("anything", ["\u200b\u2800"]) == []
+
     def test_an_exact_secret_is_found(self):
         assert leaks("x the-session-token y", (), ("", "the-session-token")) \
             == ["line 1: a token or key"]
@@ -717,6 +729,17 @@ class TestTakeReturnCheck:
         assert code == helper.REFUSED and "would leak" in out
         assert fake.posted(4) == []
 
+    def test_a_broken_newer_order_withdraws_the_older(self, fake, cfg_path):
+        """The lead's replacement that a quote broke is no order, and the
+        older one no longer stands either."""
+        fake.issue(6, OPERATOR[0], order("First."))
+        run(fake, cfg_path, "take", "6")
+        fake.comment(6, OPERATOR[0], order("For another.", "Other"))
+        assert run(fake, cfg_path, "check", "6")[0] == 0
+        fake.comment(6, OPERATOR[0], mark(ORDER_HEAD, "Sai") + "\nNo end.")
+        code, out = run(fake, cfg_path, "check", "6")
+        assert code == helper.REFUSED and "holds no work order" in out
+
     def test_check_says_whether_the_order_stands(self, fake, cfg_path):
         fake.issue(6, OPERATOR[0], order("First."))
         code, out = run(fake, cfg_path, "check", "6")
@@ -921,6 +944,30 @@ class TestScan:
         assert ", a.txt:1: line 1: private word 1 of helper.json" in out
         assert ", the file names: line 1: private word 2" in out
 
+    def test_git_settings_cannot_hide_text(self, fake, cfg_path, tmp_path,
+                                           monkeypatch):
+        """diff.relative leaves out files outside the folder scan runs in;
+        another log encoding garbles a word out of ASCII."""
+        repo = tmp_path / "repo"
+        (repo / "sub").mkdir(parents=True)
+        git(repo, "init")
+        git(repo, "config", "diff.relative", "true")
+        git(repo, "config", "i18n.logOutputEncoding", "ISO-8859-1")
+        (repo / "sub" / "a.txt").write_text("one\n")
+        git(repo, "add", "sub/a.txt")
+        git(repo, "commit", "-m", "base")
+        (repo / "top.txt").write_text(f"{PRIVATE}\n")
+        git(repo, "add", "top.txt")
+        git(repo, "commit", "-m", "Caf\u00e9 plans")
+        cfg = load_config(cfg_path)
+        write_config(cfg_path, Config(cfg.repo, cfg.helper, cfg.trusted_ids,
+                                      (PRIVATE, "Caf\u00e9")))
+        monkeypatch.chdir(repo / "sub")
+        code, out = run(fake, cfg_path, "scan", "--diff", "HEAD~1")
+        assert code == helper.REFUSED
+        assert ", top.txt:1: line 1: private word 1" in out
+        assert ": line 6: private word 2" in out
+
     def test_a_git_that_does_not_finish_refuses(self, cfg):
         def slow(cmd, **kw):
             raise subprocess.TimeoutExpired(cmd, kw["timeout"])
@@ -1068,6 +1115,12 @@ class TestHook:
         code, out = run(fake, cfg_path, "hook")
         assert code == helper.REFUSED and "core.hooksPath is set" in out
         assert not (tmp_path / "shared").exists()
+
+    def test_no_git_is_a_refusal(self):
+        def no_git(cmd, **kw):
+            raise FileNotFoundError("git")
+        with pytest.raises(SetupError, match="`git config` did not finish"):
+            helper.hook(None, "main", io.StringIO(), run=no_git)
 
     def test_someone_elses_hook_is_left_alone(self, fake, cfg_path,
                                               tmp_path, monkeypatch):

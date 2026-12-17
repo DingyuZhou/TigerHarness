@@ -42,7 +42,8 @@ from typing import Any, Callable, Iterator, TextIO
 from .github import (
     ORDER_HEAD, RETURNED_HEAD, TAKEN_HEAD, Config, GitHub, SetupError,
     Unknown, account, clean, config_path, find_order, gh_token, has_mark,
-    is_login, is_name, is_repo, leaks, load_config, mark, write_config,
+    is_login, is_name, is_repo, leaks, load_config, mark, names_helper,
+    write_config,
 )
 
 log = logging.getLogger("tigerharness.helpers.helper")
@@ -104,13 +105,16 @@ def _post(item: Any) -> Post:
 def standing(posts: list[Post], cfg: Config, me: int) -> Standing:
     """Where the order stands in an open issue's *posts*, oldest first.
     Only a trusted account's order counts, and only this helper's own
-    account (*me*) answers it."""
+    account (*me*) answers it. A trusted post that starts an order for
+    this helper and holds no whole one withdraws the order before it."""
     state, order = "none", ""
     for post in posts:
-        found = (find_order(post.text, cfg.helper)
-                 if post.author in cfg.trusted_ids else None)
+        trusted = post.author in cfg.trusted_ids
+        found = find_order(post.text, cfg.helper) if trusted else None
         if found is not None:
             state, order = "open", found
+        elif trusted and names_helper(post.text, cfg.helper):
+            state, order = "none", ""
         elif post.author == me and state in ("open", "taken"):
             if has_mark(post.text, RETURNED_HEAD, cfg.helper):
                 state = "returned"
@@ -484,8 +488,8 @@ def _diff_texts(base: str, head: str,
     # chance, which a NUL byte in a binary file read as text could.
     cut = f"tigerharness-scan-{token_hex(16)}"
     log = _git(run, "log", "--root", "--patch", "--text", "--no-color",
-               "--no-ext-diff", "--no-textconv", "--unified=0",
-               "--diff-merges=first-parent",
+               "--no-ext-diff", "--no-textconv", "--no-relative",
+               "--encoding=UTF-8", "--unified=0", "--diff-merges=first-parent",
                f"--format={cut}%h%n%an%n%ae%n%cn%n%ce%n%B{cut}",
                f"{base}..{head}")
     parts = log.split(cut)
@@ -574,13 +578,18 @@ def hook(config: Path | None, base: str, out: TextIO,
          ) -> int:
     """Write the pre-push hook of the repository here, so that every push
     from it, a worktree's too, is scanned and refused on a hit."""
-    shared = run(["git", "config", "--get", "core.hooksPath"],
-                 capture_output=True, text=True, timeout=GIT_S)
+    try:
+        shared = run(["git", "config", "--get", "core.hooksPath"],
+                     capture_output=True, text=True, timeout=GIT_S)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise SetupError(f"`git config` did not finish "
+                         f"({type(exc).__name__})") from None
     if shared.returncode == 0 and shared.stdout.strip():
-        print(f"core.hooksPath is set ({shared.stdout.strip()}): a hook there "
-              f"runs for every repository on this computer. Add `{program()} "
-              f"helper scan --pre-push` to this repository's push by hand. "
-              f"Nothing was written.", file=out)
+        print(f"core.hooksPath is set ({shared.stdout.strip()}): git runs the "
+              f"hooks there, maybe for other repositories too, and not this "
+              f"repository's own. Add `{program()} helper scan --pre-push` "
+              f"to that pre-push hook by hand. Nothing was written.",
+              file=out)
         return REFUSED
     hooks = Path(_git(run, "rev-parse", "--git-path", "hooks").strip())
     target = hooks / "pre-push"

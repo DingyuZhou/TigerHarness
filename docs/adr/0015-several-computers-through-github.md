@@ -67,9 +67,13 @@ made, what not to touch.
   notes. It must also be fit for everyone to read.
 - The newest order for this helper in an issue counts. A closed issue has none.
 - One issue text or comment holds one order at most: a second start or end line
-  outside a code block leaves it with none. Quoting a stranger's text in a code
-  block inside an order is safe; anything that lets a marker out of the block
-  makes the order fail rather than turn into the stranger's.
+  outside a code block leaves it with none. A newer post of the lead's with a start
+  line for this helper and no whole order withdraws the older order.
+- Quoted text can end the code block it is quoted in, on GitHub too: a fence in it
+  as long as the lead's closes the lead's. So an order quotes a stranger's text with
+  `> ` before every line, or in a fence longer than any run of backticks or tildes in
+  it. A marker that gets out anyway mostly makes a second marker, and the post fails
+  closed; it cannot be counted on to.
 
 ### The life of an order
 
