@@ -210,17 +210,36 @@ def claude_sorter(team_dir: Path, model: str | None = None,
 # ------------------------------------------------------------ commands
 
 def _issue(gh: GitHub, repo: str, number: int) -> dict[str, Any] | None:
-    """Issue *number*; None when it is gone (deleted, or hidden by GitHub)
-    from a repository this sign-in can read."""
+    """Issue *number*; None when it is gone (deleted, hidden by GitHub, or
+    moved to another repository) from a repository this sign-in can read,
+    with its issues on. With them off, every issue is gone for a while:
+    that is unknown."""
     try:
         found = gh.call("GET", f"/repos/{repo}/issues/{number}")
     except Gone:
-        if not isinstance(gh.call("GET", f"/repos/{repo}"), dict):
-            raise Unknown(f"{repo}: an answer of an unknown shape") from None
+        seen = gh.call("GET", f"/repos/{repo}")
+        if not isinstance(seen, dict) or seen.get("has_issues") is not True:
+            raise Unknown(f"{repo}: not read, or its issues are off") \
+                from None
         return None
     if not _shaped(found):
         raise Unknown(f"issue #{number}: an answer of an unknown shape")
-    return found
+    # GitHub answers for an issue moved away with the one it became.
+    return found if found["number"] == number else None
+
+
+def _gone(root: Path, number: int, now: float, out: TextIO) -> int:
+    """Issue *number* is gone: noted, so that a check sorts it if it comes
+    back, and the sorting task can end."""
+    from .lead import _locked, _stamp, read_state, write_state
+
+    with _locked(root):
+        data = read_state(root)
+        data.setdefault("sorts", {}).setdefault(str(number), {})[
+            "gone"] = _stamp(now)
+        write_state(root, data)
+    return _done(number, "is gone (deleted, moved, or hidden by GitHub)",
+                 out)
 
 
 def _done(number: int, why: str, out: TextIO) -> int:
@@ -274,7 +293,7 @@ def sort(gh: GitHub, cfg: Any, number: int, sorter: Sorter, out: TextIO,
     root = Path(cfg.journal)
     found = _issue(gh, cfg.repo, number)
     if found is None:
-        return _done(number, "is gone (deleted, or hidden by GitHub)", out)
+        return _gone(root, number, now, out)
     why_not = _outside(found, {account(gh)[0],
                                *(h.account for h in cfg.helpers)})
     if why_not:
@@ -321,8 +340,9 @@ def sort(gh: GitHub, cfg: Any, number: int, sorter: Sorter, out: TextIO,
               file=out)
         return 0
     if isinstance(tried, str) and now - _seconds(tried) < RETRY_S:
-        print(f"Slack did not answer in time within the hour, so whether "
-              f"the Operator was told is not known: {waits}", file=out)
+        print(f"Slack did not answer in time less than an hour ago, so "
+              f"whether the Operator was told is not known: {waits}",
+              file=out)
         return 0
     ask = form.ask.replace("`", "'")
     told = notify(_slack_safe(
@@ -376,8 +396,10 @@ def close(gh: GitHub, cfg: Any, number: int, reason: str, out: TextIO,
             return REFUSED
         found = _issue(gh, cfg.repo, number)
         if found is None:
-            return _done(number, "is gone (deleted, or hidden by GitHub)",
-                         out)
+            rec["gone"] = _stamp(now)
+            write_state(root, data)
+            return _done(number, "is gone (deleted, moved, or hidden by "
+                                 "GitHub)", out)
         lead_id = account(gh)[0]
         why_not = _outside(found, {lead_id,
                                    *(h.account for h in cfg.helpers)})
@@ -477,8 +499,11 @@ def next_sort(ck: Any, data: dict[str, Any]) -> None:
         if not _shaped(found):
             raise Unknown("an issue of an unknown shape")
         number = found["number"]
+        kept = sorts.get(str(number))
+        back = (kept is not None and "gone" in kept
+                and "ordered" not in kept)  # gone, and back: sorted afresh
         if (found["state"] != "open" or _outside(found, team)
-                or str(number) in sorts
+                or (kept is not None and not back)
                 or str(number) in data["sent"]
                 or _seconds(found.get("created_at")) < _seconds(since)):
             continue

@@ -336,8 +336,20 @@ class TestSort:
         code, out = run(fake, cfg_path, *command, seen=seen)
         assert code == 0 and "is gone" in out and "Finish this task" in out
         assert seen == [] and fake.posted(1) == []
+        assert lead.read_state(root)["sorts"]["1"]["gone"]
 
-    @pytest.mark.parametrize("then", ["500", "404", "raw:[1]"])
+    def test_an_issue_moved_away_is_gone(self, fake, cfg_path, root):
+        """GitHub answers for a moved issue with the one it became."""
+        fake.issue(1, STRANGER[0], "Hello.")
+        fake.issue(7, STRANGER[0], "Hello.")
+        sorted_as(root, 1)
+        fake.fail = ["raw:" + json.dumps(fake._issue(fake.issues[7]))]
+        code, out = run(fake, cfg_path, "close", "1", "--reason", "No.")
+        assert code == 0 and "is gone" in out
+        assert fake.posted(1) == fake.posted(7) == []
+
+    @pytest.mark.parametrize("then", [
+        "500", "404", "raw:[1]", 'raw:{"has_issues": false}', "raw:{}"])
     def test_a_gone_issue_in_a_repository_not_read_is_unknown(
             self, fake, cfg_path, root, then):
         fake.issue(1, STRANGER[0], "Hello.")
@@ -361,7 +373,8 @@ class TestSort:
         assert lead.read_state(root)["sorts"]["1"]["tried"]
         code, out = run(fake, cfg_path, "sort", "1", slack=slow,
                         now=NOON + lead.RETRY_S - 1)
-        assert code == 0 and "within the hour" in out and len(said) == 1
+        assert code == 0 and "less than an hour ago" in out
+        assert len(said) == 1
         assert "issue #1 waits for them" in out
         slack = Slack()
         code, out = run(fake, cfg_path, "sort", "1", slack=slack,
@@ -676,6 +689,24 @@ class TestNextSort:
         assert lead.check(ck(fake, cfg_path, root)) == []
         assert "sorting issues" in caplog.text
         assert lead.read_state(root).get("sorts", {}) == {}
+
+    @pytest.mark.parametrize("ordered, sorted_again", [(False, True),
+                                                        (True, False)])
+    def test_an_issue_gone_and_back_is_sorted_again(
+            self, fake, cfg_path, root, ordered, sorted_again):
+        """Hidden by GitHub, then restored: sorted again, unless the lead
+        sent an order under it."""
+        lead.check(ck(fake, cfg_path, root))
+        fake.issue(1, STRANGER[0], "Hello.", created=AFTER)
+        data = lead.read_state(root)
+        data.setdefault("sorts", {})["1"] = {
+            "task": "t", "over": True, "gone": "x",
+            **({"ordered": "x"} if ordered else {})}
+        lead.write_state(root, data)
+        assert bool(lead.check(ck(fake, cfg_path, root))) is sorted_again
+        rec = lead.read_state(root)["sorts"]["1"]
+        assert (rec.get("task") not in (None, "t")) is sorted_again
+        assert ("gone" in rec) is not sorted_again
 
     def test_a_closed_issue_in_the_list_is_not_sorted(self, fake, cfg_path,
                                                        root):
