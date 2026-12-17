@@ -23,6 +23,8 @@ order's branch starts from `upstream/develop`, which may not have it.
   and confirm what it shows. Never write that file yourself.
 - `gh api user --jq .login` names this computer's helper account, not the
   project's.
+- `TH helper schedule` shows how often, and in which hours, the wait looks
+  at GitHub. Change it only when the Operator asks.
 - `TH helper hook` has been run once in this checkout. It writes the git
   pre-push hook that scans every push, a worktree's too, and refuses one
   that holds a token or a private word. Running it again does no harm.

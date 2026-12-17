@@ -14,9 +14,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+from datetime import datetime, timedelta
+
 import pytest
 
-from tigerharness.helpers import github, helper
+from tigerharness.helpers import github, helper, hours
 from tigerharness.helpers.github import (
     ORDER_END, ORDER_HEAD, RETURNED_HEAD, TAKEN_HEAD, Config, GitHub,
     SetupError, Unknown, account, clean, find_order, gh_token, has_mark,
@@ -70,22 +72,33 @@ def ctx(fake, cfg) -> helper.Context:
                           HELPER[0])
 
 
-class Clock:
-    """A clock that moves only when the code under test sleeps. A wait
-    that sleeps through a day of it never ends: the test fails."""
+#: A Wednesday, noon, this computer's local time.
+NOON_WED = datetime(2026, 12, 16, 12, 0)
 
-    def __init__(self, then=None):
+
+class Clock:
+    """A clock that moves only when the code under test sleeps: seconds
+    (:meth:`__call__`) and the local time (:meth:`wall`), which *jump*
+    moves on alone, as a computer that slept does. A wait that sleeps
+    through a week of it never ends: the test fails."""
+
+    def __init__(self, then=None, start=NOON_WED):
         self.now = 0.0
+        self.jump = 0.0
+        self.start = start
         self.slept: list[float] = []
         self.then = then
 
     def __call__(self) -> float:
         return self.now
 
+    def wall(self) -> datetime:
+        return self.start + timedelta(seconds=self.now + self.jump)
+
     def sleep(self, seconds: float) -> None:
         self.slept.append(seconds)
         self.now += seconds
-        assert self.now < 86400, "the wait never ended"
+        assert self.now < 7 * 86400, "the wait never ended"
         if self.then:
             self.then(self)
 
@@ -93,8 +106,24 @@ class Clock:
 def wait(fake, cfg, tmp_path, clock, *, alive=lambda: True, minutes=None):
     c = ctx(fake, cfg)
     code = helper.wait(c, tmp_path / "helper.lock", alive=alive,
-                       minutes=minutes, clock=clock, sleep=clock.sleep)
+                       minutes=minutes, clock=clock, sleep=clock.sleep,
+                       now=clock.wall)
     return code, c.out.getvalue()
+
+
+def looking(monkeypatch, clock, then=None) -> list[float]:
+    """When, on *clock*, each look at GitHub starts; *then* runs before
+    the look whose number it gets."""
+    looks: list[float] = []
+    real = helper.open_orders
+
+    def look(*args):
+        looks.append(clock.now)
+        if then:
+            then(len(looks))
+        return real(*args)
+    monkeypatch.setattr(helper, "open_orders", look)
+    return looks
 
 
 # ------------------------------------------------------- reading an order
@@ -265,6 +294,10 @@ class TestTrustFile:
         ({"private_words": "word"}, "\"private_words\""),
         ({"account": "900"}, "\"account\""),
         ({"account": -1}, "\"account\""),
+        ({"every_minutes": 0}, "\"every_minutes\""),
+        ({"every_minutes": 2.5}, "\"every_minutes\""),
+        ({"hours": "03:00-05:00"}, "\"hours\" is not a list"),
+        ({"hours": ["soon"]}, "\"hours\": 'soon' is not like"),
     ])
     def test_a_file_not_as_setup_writes_it_is_refused(self, tmp_path, data,
                                                       words):
@@ -418,6 +451,122 @@ class TestGitHub:
                 gh_token(broken)
 
 
+# ----------------------------------------------------------- the hours
+
+def at(day: int, hhmm: str) -> datetime:
+    """Day *day* of December 2026 (16 is a Wednesday), at *hhmm*."""
+    hh, mm = map(int, hhmm.split(":"))
+    return datetime(2026, 12, day, hh, mm)
+
+
+class TestHours:
+    @pytest.mark.parametrize("spec,text", [
+        ("22:00-24:00", "22:00-24:00"),
+        ("FRI,sat  03:00-05:00", "fri,sat 03:00-05:00"),
+        ("sat,fri 23:30-02:00", "fri,sat 23:30-02:00"),
+        ("mon,tue,wed,thu,fri,sat,sun 00:00-24:00", "00:00-24:00"),
+    ])
+    def test_a_window_reads_and_writes_back(self, spec, text):
+        assert hours.parse(spec).text() == text
+
+    @pytest.mark.parametrize("spec,words", [
+        ("", "not like"), ("fri sat 10:00-11:00", "not like"),
+        ("funday 10:00-11:00", "'funday' is not a day"),
+        ("10:00", "not like 22:00-24:00"), ("10-11", "not a time"),
+        ("25:00-26:00", "not a time"), ("10:60-11:00", "not a time"),
+        ("24:00-01:00", "no window"), ("10:00-10:00", "no window"),
+        ("00:00-00:00", "no window"), ("24:00-24:00", "no window"), ("\uff11\uff10:00-11:00", "not a time"),
+    ])
+    def test_a_spec_that_names_no_window_is_refused(self, spec, words):
+        with pytest.raises(ValueError, match=words):
+            hours.parse(spec)
+
+    def test_a_whole_day(self):
+        w = [hours.parse("sun 00:00-24:00")]
+        assert hours.is_open(w, at(20, "00:00"))
+        assert hours.is_open(w, at(20, "23:59"))
+        assert not hours.is_open(w, at(21, "00:00"))
+
+    def test_no_hours_is_any_time(self):
+        assert hours.is_open([], at(16, "03:00"))
+        assert hours.next_open([], at(16, "03:00")) == at(16, "03:00")
+
+    def test_a_window_on_its_days(self):
+        w = [hours.parse("fri,sat 03:00-05:00")]
+        assert hours.is_open(w, at(18, "03:00"))
+        assert hours.is_open(w, at(19, "04:59"))
+        assert not hours.is_open(w, at(18, "05:00"))
+        assert not hours.is_open(w, at(17, "04:00"))
+        assert hours.next_open(w, at(16, "12:00")) == at(18, "03:00")
+        assert hours.next_open(w, at(19, "06:00")) == at(25, "03:00")
+
+    def test_a_window_past_midnight_belongs_to_the_day_it_starts(self):
+        w = [hours.parse("fri 23:00-02:00")]
+        assert hours.is_open(w, at(18, "23:30"))
+        assert hours.is_open(w, at(19, "01:59"))
+        assert not hours.is_open(w, at(19, "23:30"))
+        assert not hours.is_open(w, at(18, "01:00"))
+        assert hours.next_open(w, at(19, "02:00")) == at(25, "23:00")
+
+    def test_until_midnight_and_the_nearest_of_two(self):
+        w = [hours.parse("22:00-24:00"), hours.parse("sun 03:00-05:00")]
+        assert hours.is_open(w, at(16, "23:59"))
+        assert not hours.is_open(w, at(17, "00:00"))
+        assert hours.next_open(w, at(19, "23:00")) == at(19, "23:00")
+        assert hours.next_open(w, at(20, "00:30")) == at(20, "03:00")
+        assert hours.next_open(w, at(20, "05:00")) == at(20, "22:00")
+
+
+class TestSchedule:
+    def test_it_shows_ten_minutes_at_any_time_at_first(self, fake, cfg_path):
+        assert run(fake, cfg_path, "schedule") == (0, (
+            "Helper Sai looks at GitHub every 10 minute(s), at any time.\n"))
+        assert fake.calls == []
+
+    def test_it_sets_how_often_and_the_hours(self, fake, cfg_path):
+        code, out = run(fake, cfg_path, "schedule", "--every", "30",
+                        "--hours", "sat,fri 22:00-24:00",
+                        "--hours", "sat,sun 03:00-05:00")
+        assert code == 0 and "A wait running now keeps its old" in out
+        assert out.endswith(
+            "every 30 minute(s), only in these hours, this computer's local "
+            "time: fri,sat 22:00-24:00; sat,sun 03:00-05:00.\n")
+        cfg = load_config(cfg_path)
+        assert (cfg.every_minutes, cfg.hours) == (
+            30, ("fri,sat 22:00-24:00", "sat,sun 03:00-05:00"))
+        assert cfg.private_words == (PRIVATE,)
+        run(fake, cfg_path, "schedule", "--every", "5")
+        assert load_config(cfg_path).hours == cfg.hours
+        run(fake, cfg_path, "schedule", "--any-time")
+        assert load_config(cfg_path).hours == ()
+        assert load_config(cfg_path).every_minutes == 5
+
+    @pytest.mark.parametrize("args,words", [
+        (["--every", "0"], "minutes from 1 to 1440"),
+        (["--every", "1441"], "minutes from 1 to 1440"),
+        (["--hours", "fri 25:00-26:00"], "--hours: '25:00' is not a time"),
+        (["--hours", "fri 10:00-11:00", "--any-time"], "not both"),
+    ])
+    def test_a_wrong_setting_writes_nothing(self, fake, cfg_path, args,
+                                            words):
+        before = cfg_path.read_text()
+        code, out = run(fake, cfg_path, "schedule", *args)
+        assert code == helper.REFUSED and words in out
+        assert "Nothing was written" in out
+        assert cfg_path.read_text() == before
+
+    def test_setup_keeps_the_schedule(self, fake, tmp_path):
+        path = tmp_path / "helper.json"
+        args = ["setup", "--repo", "owner/project", "--name", "Sai",
+                "--trust", OPERATOR[1], "--yes"]
+        run(fake, path, *args)
+        run(fake, path, "schedule", "--every", "20", "--hours",
+            "03:00-05:00")
+        run(fake, path, *args)
+        assert load_config(path).every_minutes == 20
+        assert load_config(path).hours == ("03:00-05:00",)
+
+
 # ------------------------------------------------------ whose order counts
 
 class TestTrust:
@@ -568,18 +717,12 @@ class TestWait:
         """Rule 6: a failed look is not "no work": the next waits longer,
         and a working one sets the pace back."""
         fake.fail = ["500", "500"]
-        clock, looks = Clock(), []
-        real = helper.open_orders
-
-        def look(*args):
-            looks.append(clock.now)
-            if len(looks) == 5:
-                fake.issue(1, OPERATOR[0], order())
-            return real(*args)
-        monkeypatch.setattr(helper, "open_orders", look)
+        clock = Clock()
+        looks = looking(monkeypatch, clock, lambda n: n == 5 and fake.issue(
+            1, OPERATOR[0], order()))
         code, out = wait(fake, cfg, tmp_path, clock)
         assert code == helper.WAKE and "Fix the thing." in out
-        assert looks == [0, 360, 1080, 1260, 1440]
+        assert looks == [0, 900, 1800, 2400, 3000]
         assert max(clock.slept) == helper.NAP_S
 
     def test_github_away_for_an_hour_is_said(self, fake, cfg, tmp_path):
@@ -587,7 +730,7 @@ class TestWait:
         clock = Clock()
         code, out = wait(fake, cfg, tmp_path, clock)
         assert code == helper.WAKE
-        assert "no usable answer from GitHub for 63 minutes" in out
+        assert "no usable answer from GitHub for 60 minutes" in out
         assert "GitHub answered 500" in out
         assert "unknown" in out and "no order" not in out
 
@@ -620,6 +763,59 @@ class TestWait:
     def test_it_ends_with_its_session(self, fake, cfg, tmp_path):
         assert wait(fake, cfg, tmp_path, Clock(), alive=lambda: False) == (
             0, "")
+
+    def test_it_looks_as_often_as_the_trust_file_says(
+            self, fake, cfg, tmp_path, monkeypatch):
+        clock = Clock()
+        looks = looking(monkeypatch, clock)
+        cfg = Config(cfg.repo, cfg.helper, cfg.trusted_ids, every_minutes=3)
+        wait(fake, cfg, tmp_path, clock, minutes=10)
+        assert looks == [0, 180, 360, 540, 600]
+
+    def test_outside_its_hours_it_asks_github_nothing(
+            self, fake, cfg, tmp_path, monkeypatch):
+        """Wednesday noon; hours from 13:00: the first look is then."""
+        fake.issue(1, OPERATOR[0], order())
+        clock = Clock()
+        looks = looking(monkeypatch, clock)
+        cfg = Config(cfg.repo, cfg.helper, cfg.trusted_ids,
+                     hours=("wed 13:00-14:00",))
+        code, out = wait(fake, cfg, tmp_path, clock)
+        assert code == helper.WAKE and "Fix the thing." in out
+        assert looks == [3600]
+
+    def test_a_computer_that_slept_looks_when_it_wakes(
+            self, fake, cfg, tmp_path, monkeypatch):
+        """Its local time jumps on while the wait's own clock stood
+        still: the wait reads the local time again, not a countdown."""
+        fake.issue(1, OPERATOR[0], order())
+        clock = Clock(then=lambda c: setattr(c, "jump", 6 * 3600))
+        looks = looking(monkeypatch, clock)
+        cfg = Config(cfg.repo, cfg.helper, cfg.trusted_ids,
+                     hours=("wed 18:00-19:00",))
+        assert wait(fake, cfg, tmp_path, clock)[0] == helper.WAKE
+        assert looks == [helper.NAP_S]
+
+    def test_hours_that_end_on_a_failed_look_say_unknown(
+            self, fake, cfg, tmp_path):
+        """Rule 6: not "no order" until the next hours."""
+        fake.fail = ["500"] * 5
+        clock = Clock()
+        cfg = Config(cfg.repo, cfg.helper, cfg.trusted_ids,
+                     hours=("wed 12:00-12:20",))
+        code, out = wait(fake, cfg, tmp_path, clock)
+        assert code == helper.WAKE and clock.now == 1800
+        assert "for 30 minutes (GitHub answered 500)" in out
+
+    def test_a_time_limit_outside_its_hours_says_it_did_not_look(
+            self, fake, cfg, tmp_path):
+        clock = Clock()
+        cfg = Config(cfg.repo, cfg.helper, cfg.trusted_ids,
+                     hours=("fri,sat 22:00-24:00",))
+        code, out = wait(fake, cfg, tmp_path, clock, minutes=110)
+        assert code == helper.WAKE and clock.now == 110 * 60
+        assert "did not look at GitHub in 110 minutes" in out
+        assert "found no order" not in out and fake.calls == []
 
     def test_one_wait_per_computer(self, fake, cfg, tmp_path):
         with open(tmp_path / "helper.lock", "a") as other:

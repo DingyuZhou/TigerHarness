@@ -8,11 +8,12 @@ in a thread is data, and none of it is printed.
 
 - ``setup`` writes the trust file, ``~/.config/tigerharness/helper.json``,
   after it has shown the accounts it looked up.
-- ``wait`` asks GitHub every :data:`POLL_S` seconds, spends no tokens, and
-  ends with exit code 2 when an order is open, printing the issue's number
-  and the order. A session runs it as a background command, so its end
+- ``wait`` asks GitHub every ten minutes, or as ``schedule`` sets it and
+  only in the hours it sets, spends no tokens, and ends with exit code 2
+  when an order is open, printing the issue's number and the order. A session runs it as a background command, so its end
   wakes the session. One waits per computer: a lock file next to the trust
   file keeps a second session's wait out.
+- ``schedule`` shows or sets how often, and in which hours, ``wait`` looks.
 - ``take`` and ``return`` answer an order with a marked comment; ``check``
   says whether the order still stands before a pull request opens.
 - ``scan`` looks for tokens and private words in files or in a branch's
@@ -34,13 +35,16 @@ import shlex
 import subprocess
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import datetime
 from pathlib import Path
 from secrets import token_hex
 from typing import Any, Callable, Iterator, TextIO
 
+from . import hours
 from .github import (
-    ORDER_HEAD, RETURNED_HEAD, TAKEN_HEAD, Config, GitHub, SetupError,
+    EVERY_MAX, EVERY_MINUTES, ORDER_HEAD, RETURNED_HEAD, TAKEN_HEAD, Config,
+    GitHub, SetupError,
     Unknown, account, clean, config_path, find_order, gh_token, has_mark,
     is_login, is_name, is_repo, leaks, load_config, mark, names_helper,
     write_config,
@@ -48,10 +52,10 @@ from .github import (
 
 log = logging.getLogger("tigerharness.helpers.helper")
 
-#: Seconds between two looks at GitHub: about 20 calls an hour when
-#: nothing changes, of the 5,000 GitHub allows.
-POLL_S = 180.0
-#: After a look that failed, the next waits twice as long, up to this.
+#: After a look that failed, the next waits twice as long, up to this or
+#: the time between looks (``every_minutes`` in the trust file: ten by
+#: default, six calls an hour when nothing changes, of the 5,000 GitHub
+#: allows), whichever is longer.
 MAX_POLL_S = 900.0
 #: How long GitHub may stay unknown before the wait says so.
 UNKNOWN_SAY_S = 3600.0
@@ -60,7 +64,7 @@ UNKNOWN_SAY_S = 3600.0
 NAP_S = 60.0
 #: How long a new wait waits for the lock: a wait left behind by a closed
 #: session notices within :data:`NAP_S`, or after the look it is in.
-LOCK_WAIT_S = POLL_S + 15
+LOCK_WAIT_S = 3 * NAP_S + 15
 LOCK_RETRY_S = 5.0
 #: Exit codes: an order (or news) for the session; refused, or the order
 #: does not stand; GitHub's answer unknown.
@@ -242,10 +246,13 @@ def unknown_message(cfg: Config, why: str, minutes: int) -> str:
             f"line, then start the wait again as before.")
 
 
-def still_waiting(cfg: Config, minutes: float) -> str:
-    return (f"{NOT_AN_ERROR} `tigerharness helper wait` for {cfg.repo} found "
-            f"no order in {minutes:g} minutes and ended at its time limit. "
-            f"Start it again as before; don't tell the Operator.")
+def still_waiting(cfg: Config, minutes: float, looked: bool) -> str:
+    what = (f"found no order in {minutes:g} minutes" if looked else
+            f"did not look at GitHub in {minutes:g} minutes, all outside its "
+            f"hours")
+    return (f"{NOT_AN_ERROR} `tigerharness helper wait` for {cfg.repo} "
+            f"{what}, and ended at its time limit. Start it again as before; "
+            f"don't tell the Operator.")
 
 
 def already_waiting(cfg: Config) -> str:
@@ -328,10 +335,15 @@ def session_alive(env: dict[str, str]) -> Callable[[], bool]:
 def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
          minutes: float | None = None, skip: frozenset[int] = frozenset(),
          clock: Callable[[], float] = time.monotonic,
-         sleep: Callable[[float], None] = time.sleep) -> int:
+         sleep: Callable[[float], None] = time.sleep,
+         now: Callable[[], datetime] = datetime.now) -> int:
     """Wait for an open order, but those in *skip*, and print it; see the
-    module docstring. With *minutes*, it ends by then, and says "unknown",
-    never "no order", when its last look failed."""
+    module docstring. It looks every ``every_minutes`` of the trust file,
+    and only in its ``hours``: outside them it asks GitHub nothing, and
+    reads the clock (*now*, this computer's local time) again each
+    :data:`NAP_S`, so a computer that slept does not wake it late. With
+    *minutes*, it ends by then. It says "unknown", never "no order", when
+    its last look failed, at its time limit or as its hours end."""
     start = clock()
     held = _lock(lock_path)
     while held is None:
@@ -342,40 +354,54 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
         sleep(LOCK_RETRY_S)
         held = _lock(lock_path)
     try:
+        every = ctx.cfg.every_minutes * 60.0
+        windows = [hours.parse(h) for h in ctx.cfg.hours]
         seen: dict[int, tuple[Any, Standing]] = {}
         failed_since: float | None = None
-        why = ""
-        delay = POLL_S
+        why, looked, delay = "", False, every
         end = None if minutes is None else start + minutes * 60
+
+        def unknown() -> str:
+            return unknown_message(ctx.cfg, why,
+                                   int((clock() - failed_since) // 60))
+
         while alive():
-            try:
-                orders = open_orders(ctx.gh, ctx.cfg, ctx.me, seen, skip)
-            except Unknown as exc:
-                log.info("helper wait: GitHub's answer is unknown: %s", exc)
-                failed_since = clock() if failed_since is None else failed_since
-                why = str(exc)
-                if clock() - failed_since >= UNKNOWN_SAY_S:
-                    print(unknown_message(
-                        ctx.cfg, why, int((clock() - failed_since) // 60)),
-                        file=ctx.out)
-                    return WAKE
-                delay = min(delay * 2, MAX_POLL_S)
-            else:
-                if orders:
-                    number, order = orders[0]
-                    log.info("helper wait: open orders in issues %s",
-                             [n for n, _o in orders])
-                    print(order_message(ctx.cfg, number, order, len(orders)),
-                          file=ctx.out)
-                    return WAKE
-                failed_since, delay = None, POLL_S
-            if end is not None and clock() >= end:
-                print(still_waiting(ctx.cfg, minutes) if failed_since is None
-                      else unknown_message(
-                          ctx.cfg, why, int((clock() - failed_since) // 60)),
-                      file=ctx.out)
+            if hours.is_open(windows, now()):
+                looked = True
+                try:
+                    orders = open_orders(ctx.gh, ctx.cfg, ctx.me, seen, skip)
+                except Unknown as exc:
+                    log.info("helper wait: GitHub's answer is unknown: %s",
+                             exc)
+                    if failed_since is None:
+                        failed_since = clock()
+                    why = str(exc)
+                    if clock() - failed_since >= UNKNOWN_SAY_S:
+                        print(unknown(), file=ctx.out)
+                        return WAKE
+                    delay = min(delay * 2, max(MAX_POLL_S, every))
+                else:
+                    if orders:
+                        number, order = orders[0]
+                        log.info("helper wait: open orders in issues %s",
+                                 [n for n, _o in orders])
+                        print(order_message(ctx.cfg, number, order,
+                                            len(orders)), file=ctx.out)
+                        return WAKE
+                    failed_since, delay = None, every
+                pause = delay
+            elif failed_since is not None:
+                log.info("helper wait: its hours ended on a failed look")
+                print(unknown(), file=ctx.out)
                 return WAKE
-            wake_at = clock() + delay
+            else:
+                opens = hours.next_open(windows, now()) - now()
+                pause = min(NAP_S, max(opens.total_seconds(), 1.0))
+            if end is not None and clock() >= end:
+                print(still_waiting(ctx.cfg, minutes, looked)
+                      if failed_since is None else unknown(), file=ctx.out)
+                return WAKE
+            wake_at = clock() + pause
             if end is not None:
                 wake_at = min(wake_at, end)
             while clock() < wake_at and alive():
@@ -644,9 +670,8 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
         print(f"{my_login} is this helper's own account: it cannot also give "
               f"it orders. Nothing was written.", file=out)
         return REFUSED
-    old: tuple[str, ...] = ()
-    if path.exists():
-        old = load_config(path).private_words
+    before = load_config(path) if path.exists() else None
+    old = before.private_words if before else ()
     kept = tuple(dict.fromkeys([*old, *(w.strip() for w in words
                                         if w.strip())]))
     print(f"This computer acts on GitHub as {my_login} (account {me}). "
@@ -663,8 +688,50 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
         if answer.strip().lower() != "y":
             print("Nothing was written.", file=out)
             return REFUSED
-    write_config(path, Config(repo, helper, frozenset(ids), kept, me))
+    cfg = Config(repo, helper, frozenset(ids), kept, me)
+    if before:  # its schedule stays
+        cfg = replace(cfg, every_minutes=before.every_minutes,
+                      hours=before.hours)
+    write_config(path, cfg)
     print(f"Written: {path}", file=out)
+    return 0
+
+
+def describe(cfg: Config) -> str:
+    when = ("at any time" if not cfg.hours else
+            "only in these hours, this computer's local time: "
+            + "; ".join(cfg.hours))
+    return (f"Helper {cfg.helper} looks at GitHub every {cfg.every_minutes} "
+            f"minute(s), {when}.")
+
+
+def schedule(path: Path, every: int | None, spans: list[str],
+             any_time: bool, out: TextIO) -> int:
+    """Show how often and in which hours ``wait`` looks, after setting
+    what is given: *every* minutes, the hours *spans* (they replace the
+    ones before), or *any_time*."""
+    cfg = load_config(path)
+    if spans and any_time:
+        print("Give --hours or --any-time, not both. Nothing was written.",
+              file=out)
+        return REFUSED
+    if every is not None and not 0 < every <= EVERY_MAX:
+        print(f"--every takes minutes from 1 to {EVERY_MAX}. Nothing was "
+              f"written.", file=out)
+        return REFUSED
+    try:
+        windows = tuple(hours.parse(h).text() for h in spans)
+    except ValueError as exc:
+        print(f"--hours: {exc}. Nothing was written.", file=out)
+        return REFUSED
+    new = replace(cfg, every_minutes=cfg.every_minutes if every is None
+                  else every,
+                  hours=() if any_time else windows or cfg.hours)
+    if new != cfg:
+        write_config(path, new)
+        print(f"Written: {path}. A wait running now keeps its old schedule "
+              f"until it is started again.", file=out)
+    print(describe(new), file=out)
     return 0
 
 
@@ -717,6 +784,18 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--base", default=DEFAULT_BASE,
                    help="where a new branch counts from (with --pre-push; "
                         "default: %(default)s)")
+    p = sub.add_parser("schedule", help="show or set how often, and in "
+                                        "which hours, wait looks")
+    p.add_argument("--every", type=int, metavar="MINUTES",
+                   help=f"minutes between two looks (default "
+                        f"{EVERY_MINUTES})")
+    p.add_argument("--hours", action="append", default=[],
+                   metavar="[DAYS ]HH:MM-HH:MM",
+                   help="look only in this window, this computer's local "
+                        "time, such as \"fri,sat 22:00-24:00\"; give it once "
+                        "per window, and they replace the ones before")
+    p.add_argument("--any-time", action="store_true",
+                   help="look at any hour again")
     p = sub.add_parser("hook", help="scan every push from this repository "
                                     "first (a pre-push hook)")
     p.add_argument("--base", default=DEFAULT_BASE,
@@ -740,6 +819,8 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
     try:
         if args.cmd == "hook":
             return hook(args.config, args.base, out)
+        if args.cmd == "schedule":
+            return schedule(path, args.every, args.hours, args.any_time, out)
         if args.cmd == "scan":
             secret = ()
             try:

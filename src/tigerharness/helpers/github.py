@@ -32,6 +32,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, TypeVar
 
+from . import hours as hours_
+
 T = TypeVar("T")
 
 log = logging.getLogger("tigerharness.helpers.github")
@@ -350,10 +352,17 @@ def config_path() -> Path:
     return Path.home() / ".config" / "tigerharness" / "helper.json"
 
 
+#: How many minutes apart ``helper wait`` looks at GitHub, unless the
+#: trust file says otherwise, and how far apart it may be told to.
+EVERY_MINUTES = 10
+EVERY_MAX = 24 * 60
+
+
 @dataclass(frozen=True)
 class Config:
     """``helper.json``: the project's repository, this helper's name, the
-    accounts whose orders count, and words that must never leave."""
+    accounts whose orders count, words that must never leave, and when
+    ``helper wait`` looks at GitHub."""
 
     repo: str
     helper: str
@@ -361,12 +370,18 @@ class Config:
     private_words: tuple[str, ...] = ()
     #: The helper's own account number, as setup saw it; 0 when unknown.
     account: int = 0
+    #: Minutes between two looks, and the hours to look in (none: any
+    #: time), as :mod:`.hours` reads them.
+    every_minutes: int = EVERY_MINUTES
+    hours: tuple[str, ...] = ()
 
     def as_json(self) -> dict[str, Any]:
         return {"repo": self.repo, "helper": self.helper,
                 "trusted_ids": sorted(self.trusted_ids),
                 "private_words": list(self.private_words),
-                "account": self.account}
+                "account": self.account,
+                "every_minutes": self.every_minutes,
+                "hours": list(self.hours)}
 
 
 def load_config(path: Path) -> Config:
@@ -385,6 +400,7 @@ def load_config(path: Path) -> Config:
     repo, helper = data.get("repo"), data.get("helper")
     ids, words = data.get("trusted_ids"), data.get("private_words", [])
     own = data.get("account", 0)
+    every, hours = data.get("every_minutes", EVERY_MINUTES), data.get("hours", [])
     if not (isinstance(repo, str) and is_repo(repo)):
         raise SetupError(f"{path}: \"repo\" is not an owner/name")
     if not (isinstance(helper, str) and is_name(helper)):
@@ -399,8 +415,18 @@ def load_config(path: Path) -> Config:
         raise SetupError(f"{path}: \"private_words\" is not a list of words")
     if type(own) is not int or own < 0:
         raise SetupError(f"{path}: \"account\" is not an account number")
+    if type(every) is not int or not 0 < every <= EVERY_MAX:
+        raise SetupError(f"{path}: \"every_minutes\" is not a number of "
+                         f"minutes from 1 to {EVERY_MAX}")
+    if not (isinstance(hours, list) and all(isinstance(h, str)
+                                            for h in hours)):
+        raise SetupError(f"{path}: \"hours\" is not a list of windows")
+    try:
+        windows = [hours_.parse(h).text() for h in hours]
+    except ValueError as exc:
+        raise SetupError(f"{path}: \"hours\": {exc}") from None
     return Config(repo, helper, frozenset(ids),
-                  tuple(w.strip() for w in words), own)
+                  tuple(w.strip() for w in words), own, every, tuple(windows))
 
 
 def write_config(path: Path, config: Config) -> None:

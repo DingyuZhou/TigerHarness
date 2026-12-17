@@ -93,8 +93,9 @@ one computer are kept apart by a lock file there.
 ### The helper's loop
 
 1. The session starts `tigerharness helper wait` as a background command. It asks
-   GitHub every few minutes, spends no tokens, and ends with exit code 2 when there
-   is an order. Where Claude Code limits how long a background command may run, it
+   GitHub every few minutes (ten by default; the person can set how often, and in
+   which hours of the day and week, per computer), spends no tokens, and ends with
+   exit code 2 when there is an order. Where Claude Code limits how long a background command may run, it
    ends by itself before that, and the session starts it again.
 2. It prints the issue's number and the order, and nothing else from the thread.
 3. The session marks it taken and gives the work to a sub-agent with a fresh
