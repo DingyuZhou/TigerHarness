@@ -960,6 +960,7 @@ class TestTakeReturnCheck:
 
     def test_return_needs_a_reason_and_posts_no_secret(self, fake, cfg_path):
         fake.issue(5, OPERATOR[0], order())
+        run(fake, cfg_path, "take", "5")
         code, out = run(fake, cfg_path, "return", "5", "--why", " \u200b ")
         assert code == helper.REFUSED and "Say why" in out
         code, out = run(fake, cfg_path, "return", "5", "--why",
@@ -971,7 +972,18 @@ class TestTakeReturnCheck:
         assert PRIVATE.lower() not in out
         code, out = run(fake, cfg_path, "return", "5", "--why", TOKEN)
         assert code == helper.REFUSED and "a token or key" in out
-        assert fake.posted(5) == []
+        assert len(fake.posted(5)) == 1
+
+    def test_only_a_taken_order_can_be_returned(self, fake, cfg_path):
+        """A newer order replaced the taken one while the sub-agent worked:
+        returning would give back an order nobody here has seen."""
+        fake.issue(5, OPERATOR[0], order("V1."))
+        run(fake, cfg_path, "take", "5")
+        fake.comment(5, OPERATOR[0], order("V2."))
+        code, out = run(fake, cfg_path, "return", "5", "--why", "failed")
+        assert code == helper.REFUSED
+        assert "Only an order this helper took can be returned" in out
+        assert "V2." in run(fake, cfg_path, "wait", "--minutes", "0")[1]
 
     def test_every_post_is_checked_first(self, fake, cfg, tmp_path):
         """Rule 5, for take: a private word in what it would post."""
@@ -1090,14 +1102,14 @@ class TestContinue:
         assert run(fake, cfg_path, "take", "4",
                    env={"CLAUDE_PID": str(os.getpid())})[0] == 0
         assert json.loads(self.lease(cfg_path, 4).read_text()) == {
-            "issue": 4, "pid": os.getpid()}
+            "issue": 4, "take": 1, "pid": os.getpid()}
 
     def test_a_gone_sessions_order_comes_first_and_is_continued(
             self, fake, cfg_path):
         fake.issue(3, OPERATOR[0], order("New."), labels=["P0"])
         fake.issue(4, OPERATOR[0], order("Started."))
         run(fake, cfg_path, "take", "4", env={"CLAUDE_PID": str(dead_pid())})
-        code, out = run(fake, cfg_path, "wait")
+        code, out = run(fake, cfg_path, "wait", "--minutes", "0")
         assert code == helper.WAKE
         assert ("issue #4 holds a work order helper Sai took and did not "
                 "finish, and the session that took it is gone") in out
@@ -1110,7 +1122,7 @@ class TestContinue:
         assert len(fake.posted(4)) == posted
         assert json.loads(self.lease(cfg_path, 4).read_text())["pid"] == (
             os.getpid())
-        code, out = run(fake, cfg_path, "wait")
+        code, out = run(fake, cfg_path, "wait", "--minutes", "0")
         assert "issue #3 holds a work order for helper Sai" in out
 
     def test_a_taken_order_with_no_lease_is_continued(self, fake, cfg_path):
@@ -1118,7 +1130,7 @@ class TestContinue:
         answer was lost: nobody here works on it."""
         fake.issue(5, OPERATOR[0], order("Lost."))
         fake.comment(5, HELPER[0], mark(TAKEN_HEAD, "Sai"))
-        assert "Lost." in run(fake, cfg_path, "wait")[1]
+        assert "Lost." in run(fake, cfg_path, "wait", "--minutes", "0")[1]
 
     def test_a_live_sessions_order_is_left_alone(self, fake, cfg_path):
         fake.issue(4, OPERATOR[0], order())
@@ -1206,7 +1218,7 @@ class TestContinue:
         code, out = run(fake, cfg_path, "take", "4",
                         env={"CLAUDE_PID": str(dead_pid())})
         assert code == 0 and "branch helper/issue-4-2," in out
-        code, out = run(fake, cfg_path, "wait")
+        code, out = run(fake, cfg_path, "wait", "--minutes", "0")
         assert code == helper.WAKE and "V2." in out
         code, out = run(fake, cfg_path, "take", "4")
         assert code == 0 and "branch helper/issue-4-2, which may" in out
@@ -1214,6 +1226,56 @@ class TestContinue:
         run(fake, cfg_path, "take", "4", env={"CLAUDE_PID": str(dead_pid())})
         assert "found no order" in run(fake, cfg_path, "wait", "--minutes",
                                        "0")[1]
+
+    def test_an_older_orders_note_hides_no_newer_one(self, fake, cfg_path):
+        """V1 is finished, and its note says so. V2's taken mark is posted,
+        but its answer is lost: V2's own note was written before the post,
+        so V2 is continued once its session is gone."""
+        fake.issue(4, OPERATOR[0], order("V1."))
+        run(fake, cfg_path, "take", "4", env={"CLAUDE_PID": str(dead_pid())})
+        fake.pulls = [(f"{HELPER[1]}:helper/issue-4", False, "open")]
+        assert "found no order" in run(fake, cfg_path, "wait", "--minutes",
+                                       "0")[1]
+        fake.comment(4, OPERATOR[0], order("V2."))
+        fake.fail = ["", "", "", "late", "500"]
+        code, out = run(fake, cfg_path, "take", "4",
+                        env={"CLAUDE_PID": str(dead_pid())})
+        assert code == helper.UNKNOWN and "not known" in out
+        code, out = run(fake, cfg_path, "wait", "--minutes", "0")
+        assert code == helper.WAKE and "V2." in out and "continue it" in out
+
+    def test_a_note_of_another_take_says_nothing_of_this_one(
+            self, fake, cfg_path):
+        """A live session's note for V1 does not keep V2, taken with no note
+        of its own, from being continued."""
+        fake.issue(4, OPERATOR[0], order("V1."))
+        run(fake, cfg_path, "take", "4", env={"CLAUDE_PID": str(os.getpid())})
+        fake.comment(4, HELPER[0], mark(RETURNED_HEAD, "Sai"))
+        fake.comment(4, OPERATOR[0], order("V2."))
+        fake.comment(4, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        code, out = run(fake, cfg_path, "wait", "--minutes", "0")
+        assert code == helper.WAKE and "V2." in out and "continue it" in out
+
+    def test_take_flushes_what_it_prints(self, fake, cfg, tmp_path):
+        class Out(io.StringIO):
+            flushed = 0
+
+            def flush(self):
+                self.flushed += 1
+        fake.issue(4, OPERATOR[0], order())
+        c = ctx(fake, cfg)
+        c.out = Out()
+        helper.take(c, 4, tmp_path / "take.lock", ())
+        assert c.out.flushed and "Taken: issue #4." in c.out.getvalue()
+
+    def test_a_note_that_cannot_be_written_leaves_nothing_aside(
+            self, tmp_path, monkeypatch):
+        def broken(*args):
+            raise OSError("disk full")
+        monkeypatch.setattr(helper.os, "replace", broken)
+        with pytest.raises(OSError):
+            helper.write_lease(tmp_path / "issue-4.json", {"issue": 4})
+        assert list(tmp_path.iterdir()) == []
 
     def test_a_refusal_names_the_note(self, fake, cfg_path):
         fake.issue(4, OPERATOR[0], order())
@@ -1829,7 +1891,7 @@ class TestSetup:
 class TestMain:
     def test_wait_runs_from_the_command_line(self, fake, cfg_path):
         fake.issue(9, OPERATOR[0], order())
-        code, out = run(fake, cfg_path, "wait")
+        code, out = run(fake, cfg_path, "wait", "--minutes", "0")
         assert code == helper.WAKE and "issue #9" in out
         assert (cfg_path.parent / "helper.lock").exists()
         fake.issues[9].state = "closed"

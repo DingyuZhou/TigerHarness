@@ -505,19 +505,29 @@ def lease_path(working: Path, number: int) -> Path:
     return working / f"issue-{number}.json"
 
 
+#: The lock ``take`` holds while it reads and writes, beside the trust file.
+TAKE_LOCK = "helper-take.lock"
+
+
 def write_lease(path: Path, record: dict[str, Any]) -> None:
-    """Write a lease aside, then put it in place."""
+    """Write a lease (or another small note) aside, then put it in place.
+    Nothing is left aside when that fails."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}")
-    tmp.write_text(json.dumps(record) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    try:
+        tmp.write_text(json.dumps(record) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
-def lease_state(path: Path) -> str:
-    """What the lease of an order taken on this computer says: ``none``,
-    ``alive`` (its session runs, or that cannot be told), ``dead`` (its
-    session is gone) or ``finished``. A lease that cannot be read counts
-    as alive: never two sessions on one order."""
+def lease_state(path: Path, take: int) -> str:
+    """What the lease of the *take*-th order taken in an issue on this
+    computer says: ``none``, ``alive`` (its session runs, or that cannot
+    be told), ``dead`` (its session is gone) or ``finished``. A lease that
+    cannot be read counts as alive: never two sessions on one order. A
+    lease of another order in the issue counts as none."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -527,6 +537,8 @@ def lease_state(path: Path) -> str:
         return "alive"
     if not isinstance(data, dict):
         return "alive"
+    if data.get("take", 1) != take:
+        return "none"
     if data.get("finished") is True:
         return "finished"
     pid = data.get("pid")
@@ -562,11 +574,11 @@ def to_continue(ctx: Context, number: int, take: int) -> str:
     if ctx.working is None:
         return "alive"
     path = lease_path(ctx.working, number)
-    state = lease_state(path)
+    state = lease_state(path, take)
     if state in ("alive", "finished"):
         return state
     if pull_finished(ctx.gh, ctx.cfg, ctx.login, number, take):
-        write_lease(path, {"issue": number, "finished": True})
+        write_lease(path, {"issue": number, "take": take, "finished": True})
         return "finished"
     return "yes"
 
@@ -662,41 +674,51 @@ def take(ctx: Context, number: int, lock_path: Path,
          secrets: tuple[str, ...], pid: int = 0) -> int:
     """Mark the open order in issue *number* taken and print it; or, for
     an order this helper took whose session is gone, continue it. Either
-    way the lease notes that session *pid* now works on it."""
+    way the lease notes that session *pid* now works on it, before the
+    taken mark is posted: a mark whose answer was lost still has its
+    lease. The roll call is written after the lock is let go."""
     with open(lock_path, "a", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         st = read_standing(ctx.gh, ctx.cfg, ctx.me, number)
         if st.state == "taken":
-            return _continue(ctx, number, st, pid, secrets)
-        if st.state != "open":
+            code = _continue(ctx, number, st, pid)
+        elif st.state != "open":
             print(_state_line(number, st.state) + " Nothing was taken.",
                   file=ctx.out)
-            return REFUSED
+            code = REFUSED
+        else:
+            _lease(ctx, number, pid, st.takes + 1)
+            _post_taken(ctx, number, secrets)
+            print("\n".join([
+                f"Taken: issue #{number}. Work it on the branch "
+                f"{branch(number, st.takes + 1)}, from upstream/develop, as "
+                f"the helper-loop skill says.", "",
+                *_quoted_order(number, st.order)]), file=ctx.out)
+            code = 0
+        ctx.out.flush()
+    if code == 0:
+        roll_call(ctx, f"on #{number}", secrets)
+    return code
+
+
+def _post_taken(ctx: Context, number: int, secrets: tuple[str, ...]) -> None:
+    try:
+        post_comment(ctx.gh, ctx.cfg, number, "\n".join([
+            mark(TAKEN_HEAD, ctx.cfg.helper),
+            f"Taken by helper {ctx.cfg.helper}. The answer will be a pull "
+            f"request to `develop` that names this issue.",
+        ]), secrets)
+    except Unknown as exc:
+        # GitHub may have posted it and answered late: look again.
         try:
-            post_comment(ctx.gh, ctx.cfg, number, "\n".join([
-                mark(TAKEN_HEAD, ctx.cfg.helper),
-                f"Taken by helper {ctx.cfg.helper}. The answer will be a "
-                f"pull request to `develop` that names this issue.",
-            ]), secrets)
-        except Unknown as exc:
-            # GitHub may have posted it and answered late: look again.
-            try:
-                taken = read_standing(ctx.gh, ctx.cfg, ctx.me,
-                                      number).state == "taken"
-            except Unknown:
-                raise Unknown(f"{exc}; whether the taken mark was posted is "
-                              f"not known: `helper check {number}` tells, "
-                              f"later") from None
-            if not taken:
-                raise
-        _lease(ctx, number, pid)
-    print("\n".join([
-        f"Taken: issue #{number}. Work it on the branch "
-        f"{branch(number, st.takes + 1)}, from upstream/develop, as the "
-        f"helper-loop skill says.", "",
-        *_quoted_order(number, st.order)]), file=ctx.out)
-    roll_call(ctx, f"on #{number}", secrets)
-    return 0
+            taken = read_standing(ctx.gh, ctx.cfg, ctx.me,
+                                  number).state == "taken"
+        except Unknown:
+            raise Unknown(f"{exc}; whether the taken mark was posted is not "
+                          f"known: `helper check {number}` tells, later") \
+                from None
+        if not taken:
+            raise
 
 
 def _locked_continue(ctx: Context, number: int, take: int) -> str:
@@ -704,20 +726,18 @@ def _locked_continue(ctx: Context, number: int, take: int) -> str:
     writes a lease while ``take`` writes one."""
     if ctx.working is None:
         return "alive"
-    with open(ctx.working.parent / "helper-take.lock", "a",
-              encoding="utf-8") as lock:
+    with open(ctx.working.parent / TAKE_LOCK, "a", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         return to_continue(ctx, number, take)
 
 
-def _lease(ctx: Context, number: int, pid: int) -> None:
+def _lease(ctx: Context, number: int, pid: int, take: int) -> None:
     if ctx.working is not None:
         write_lease(lease_path(ctx.working, number),
-                    {"issue": number, "pid": pid})
+                    {"issue": number, "take": take, "pid": pid})
 
 
-def _continue(ctx: Context, number: int, st: Standing, pid: int,
-              secrets: tuple[str, ...]) -> int:
+def _continue(ctx: Context, number: int, st: Standing, pid: int) -> int:
     """Continue the order this helper took in issue *number*, when its
     session is gone and its pull request is not ready or closed."""
     path = lease_path(ctx.working, number) if ctx.working else None
@@ -729,13 +749,12 @@ def _continue(ctx: Context, number: int, st: Standing, pid: int,
         print(f"Issue #{number} holds an order this helper took, and "
               f"{why[state]}. Nothing to continue.", file=ctx.out)
         return REFUSED
-    _lease(ctx, number, pid)
+    _lease(ctx, number, pid, st.takes)
     print("\n".join([
         f"Continuing: issue #{number}. Its session is gone; continue on the "
         f"branch {branch(number, st.takes)}, which may hold work already, as "
         f"the helper-loop skill says.", "",
         *_quoted_order(number, st.order)]), file=ctx.out)
-    roll_call(ctx, f"on #{number}", secrets)
     return 0
 
 
@@ -748,9 +767,11 @@ def give_back(ctx: Context, number: int, why: str,
               file=ctx.out)
         return REFUSED
     st = read_standing(ctx.gh, ctx.cfg, ctx.me, number)
-    if st.state not in ("open", "taken"):
-        print(_state_line(number, st.state) + " Nothing was posted.",
-              file=ctx.out)
+    if st.state != "taken":
+        # An open order here is a newer one than this session took, and
+        # one it has not seen: it is not this session's to give back.
+        print(_state_line(number, st.state) + " Only an order this helper "
+              "took can be returned. Nothing was posted.", file=ctx.out)
         return REFUSED
     post_comment(ctx.gh, ctx.cfg, number, "\n".join([
         mark(RETURNED_HEAD, ctx.cfg.helper),
@@ -759,6 +780,7 @@ def give_back(ctx: Context, number: int, why: str,
     if ctx.working is not None:
         lease_path(ctx.working, number).unlink(missing_ok=True)
     print(f"Returned: issue #{number}.", file=ctx.out)
+    ctx.out.flush()
     roll_call(ctx, "waiting", secrets)
     return 0
 
@@ -1136,7 +1158,7 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
             return wait(ctx, lock, alive=session_alive(env),
                         minutes=args.minutes, skip=frozenset(args.skip))
         if args.cmd == "take":
-            return take(ctx, args.issue, path.with_name("helper-take.lock"),
+            return take(ctx, args.issue, path.with_name(TAKE_LOCK),
                         (gh.token,), session_pid(env))
         if args.cmd == "return":
             return give_back(ctx, args.issue, args.why, (gh.token,))
