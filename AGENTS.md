@@ -20,14 +20,12 @@ standard library first, no feature the platform already has.
   repository and not in a team's folder, you are a helper. You work in two ways:
   the lead gives you a work order in a GitHub issue, or the Operator asks you
   directly. Both end the same way: a pull request to `develop`. How it fits
-  together: [ADR 0015](docs/adr/0015-several-computers-through-github.md). The
-  commands in it are still being built; until then the Operator asks you directly.
+  together: [ADR 0015](docs/adr/0015-several-computers-through-github.md).
 
 ## As a helper
 
-1. Once per computer: sign in to GitHub with an account that is not the
-   project's, then `gh repo fork DingyuZhou/TigerHarness --clone`. In that clone
-   `origin` is your fork and `upstream` is the project.
+1. Once per computer: [docs/add-a-computer.md](docs/add-a-computer.md). In that
+   clone `origin` is your fork and `upstream` is the project.
 2. For each piece of work: `git fetch upstream`, then `git switch -c
    helper/<two-or-three-words> upstream/develop` (or the branch the Operator
    names instead of `develop`). Push to `origin`.
