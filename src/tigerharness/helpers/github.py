@@ -1,0 +1,397 @@
+"""What a helper and the lead share: GitHub, the markers, the trust file.
+
+Everything read from GitHub is text someone else wrote. It is cut to a
+size, loses its invisible characters (:func:`clean`), and is read with
+plain string tests, never a regular expression. A failed or strange answer
+raises :class:`Unknown`, which never means "no work", "taken" or
+"withdrawn" (ADR 0015, rule 6).
+
+Trust is an account's number, from a file on the computer itself
+(:func:`load_config`), never a login name or anything in the repository
+(rule 1). Before anything is posted or pushed, :func:`leaks` looks for
+tokens and for the private words that file lists (rule 5).
+"""
+from __future__ import annotations
+
+import http.client
+import json
+import os
+import subprocess
+import tempfile
+import threading
+import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, Iterable, TypeVar
+
+T = TypeVar("T")
+
+API = "https://api.github.com"
+#: Seconds one call to GitHub may take in all. A socket's ``timeout``
+#: (:data:`READ_S`) bounds each read, not the call: a slow trickle or a
+#: name lookup would outlast it.
+CALL_S = 30.0
+READ_S = 10.0
+#: The longest answer read. A page of :data:`PER_PAGE` issues or comments
+#: of GitHub's largest size fits; a longer answer is strange.
+MAX_BYTES = 10_000_000
+PER_PAGE = 30
+#: Pages read of one list; a longer list is strange.
+MAX_PAGES = 30
+#: The longest text taken from one issue or comment. An order cut short
+#: loses its end line, and is then no order.
+TEXT_MAX = 20_000
+
+
+class Unknown(Exception):
+    """GitHub's answer could not be had or read: a failed call, an error
+    status, an answer of the wrong shape or size. The text names the kind,
+    never what answered."""
+
+
+class SetupError(Exception):
+    """This computer is not set up for the command: no trust file, a file
+    not as it should be, or no GitHub sign-in."""
+
+
+# ----------------------------------------------------------------- GitHub
+
+def bounded(fn: Callable[[], T], seconds: float) -> T:
+    """``fn()``, or :class:`Unknown` once *seconds* have passed. The
+    thread left behind ends at its socket's next timeout."""
+    box: dict[str, Any] = {}
+
+    def run() -> None:
+        try:
+            box["value"] = fn()
+        except Exception as exc:
+            box["error"] = exc
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(seconds)
+    if worker.is_alive():
+        raise Unknown(f"GitHub did not answer within {seconds:g} s")
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
+
+
+def _fetch(req: urllib.request.Request) -> bytes:
+    try:
+        with urllib.request.urlopen(req, timeout=READ_S) as resp:
+            raw = resp.read(MAX_BYTES + 1)
+    except urllib.error.HTTPError as exc:
+        raise Unknown(f"GitHub answered {exc.code}") from None
+    except (OSError, http.client.HTTPException, ValueError) as exc:
+        raise Unknown(f"no answer from GitHub ({type(exc).__name__})") from None
+    if len(raw) > MAX_BYTES:
+        raise Unknown("GitHub's answer is too long")
+    return raw
+
+
+@dataclass(frozen=True)
+class GitHub:
+    """GitHub's REST API, signed in with *token*."""
+
+    token: str
+    api: str = API
+
+    def call(self, method: str, path: str, query: dict[str, Any] | None = None,
+             body: dict[str, Any] | None = None) -> Any:
+        """The answer to one call, read as JSON."""
+        url = self.api + path
+        if query:
+            url += "?" + urllib.parse.urlencode(query)
+        headers = {
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {self.token}",
+            "User-Agent": "tigerharness-helper",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(url, data=data, headers=headers,
+                                     method=method)
+        raw = bounded(lambda: _fetch(req), CALL_S)
+        try:
+            return json.loads(raw)
+        except (ValueError, RecursionError):
+            raise Unknown(f"{method} {path}: the answer is not JSON") from None
+
+    def pages(self, path: str, query: dict[str, Any] | None = None,
+              ) -> list[Any]:
+        """Every item of a list GitHub gives page by page."""
+        items: list[Any] = []
+        for page in range(1, MAX_PAGES + 1):
+            answer = self.call("GET", path, {**(query or {}),
+                                             "per_page": PER_PAGE,
+                                             "page": page})
+            if not isinstance(answer, list):
+                raise Unknown(f"GET {path}: the answer is not a list")
+            items += answer
+            if len(answer) < PER_PAGE:
+                return items
+        raise Unknown(f"GET {path}: more than {MAX_PAGES * PER_PAGE} items")
+
+
+def gh_token(run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+             ) -> str:
+    """The token the GitHub CLI signs in with on this computer: the
+    helper's own account, from wherever ``GH_CONFIG_DIR`` points."""
+    try:
+        done = run(["gh", "auth", "token", "--hostname", "github.com"],
+                   capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise SetupError(f"`gh auth token` did not run ({type(exc).__name__}): "
+                         f"is the GitHub CLI installed?") from None
+    token = (done.stdout or "").strip()
+    if (done.returncode != 0 or not token or not token.isascii()
+            or any(c.isspace() for c in token)):
+        raise SetupError("`gh auth token` gave no token: sign in with "
+                         "`gh auth login` first")
+    return token
+
+
+def account(gh: GitHub, path: str = "/user") -> tuple[int, str]:
+    """The number and login of an account: the one signed in, or
+    ``/users/<login>``."""
+    user = gh.call("GET", path)
+    if not isinstance(user, dict):
+        raise Unknown(f"GET {path}: not an account")
+    number, login = user.get("id"), user.get("login")
+    if (type(number) is not int or number <= 0 or not isinstance(login, str)
+            or not is_login(login)):
+        raise Unknown(f"GET {path}: not an account")
+    return number, login
+
+
+# ----------------------------------------------------------------- text
+
+def clean(text: str, limit: int = TEXT_MAX) -> str:
+    """*text* from GitHub as plain lines: every line end made ``\\n``,
+    every other control or format character (bidi overrides, zero-width
+    marks) dropped, cut to *limit* characters."""
+    text = str(text).replace("\r\n", "\n").replace("\r", "\n")
+    return "".join(c for c in text if c in "\n\t"
+                   or unicodedata.category(c)[0] != "C")[:limit]
+
+
+_NAME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz"
+                        "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
+NAME_MAX = 40
+
+
+def is_name(text: str) -> bool:
+    """Is *text* a helper's name: letters, digits, ``-`` and ``_``?"""
+    return 0 < len(text) <= NAME_MAX and set(text) <= _NAME_CHARS
+
+
+def is_login(text: str) -> bool:
+    """Is *text* shaped like a GitHub login?"""
+    return (0 < len(text) <= 39 and set(text) <= _NAME_CHARS - {"_"}
+            and not text.startswith("-"))
+
+
+def is_repo(text: str) -> bool:
+    """Is *text* an ``owner/name`` of a GitHub repository?"""
+    owner, slash, name = text.partition("/")
+    return (bool(slash) and is_login(owner) and 0 < len(name) <= 100
+            and set(name) <= _NAME_CHARS | {"."} and name not in (".", ".."))
+
+
+def same_name(a: str, b: str) -> bool:
+    return a.lower() == b.lower()
+
+
+# --------------------------------------------------------------- markers
+
+ORDER_HEAD = "<!-- tigerharness:work-order v1 helper="
+ORDER_END = "<!-- /tigerharness:work-order -->"
+TAKEN_HEAD = "<!-- tigerharness:taken helper="
+RETURNED_HEAD = "<!-- tigerharness:returned helper="
+_MARK_TAIL = " -->"
+
+
+def mark(head: str, helper: str) -> str:
+    """The marker line *head* names, for *helper*."""
+    return f"{head}{helper}{_MARK_TAIL}"
+
+
+def _named(line: str, head: str) -> str | None:
+    """The helper a marker line names, or None when *line* is not one."""
+    if not (line.startswith(head) and line.endswith(_MARK_TAIL)):
+        return None
+    name = line[len(head):-len(_MARK_TAIL)]
+    return name if is_name(name) else None
+
+
+def _fence(line: str) -> str:
+    """The fence a line opens or closes a code block with, or ""."""
+    head = line.lstrip(" ")[:3]
+    return head if head in ("```", "~~~") else ""
+
+
+def _lines(text: str) -> Iterable[tuple[str, bool]]:
+    """Each line of *text*, without its trailing spaces, and whether it
+    is outside a fenced code block."""
+    fence = ""
+    for line in clean(text).split("\n"):
+        line = line.rstrip()
+        if fence:
+            if _fence(line) == fence:
+                fence = ""
+            yield line, False
+        elif _fence(line):
+            fence = _fence(line)
+            yield line, False
+        else:
+            yield line, True
+
+
+def find_order(text: str, helper: str) -> str | None:
+    """The last complete work order for *helper* in *text*, or None.
+
+    A marker counts only as a line of its own, from its first character
+    and outside a fenced code block: one in a quote (``> ``), indented or
+    in a code block is text about an order. An order without its end
+    line, or with another order's start inside it, is broken and does
+    not count. An empty order does not count."""
+    found: str | None = None
+    owner: str | None = None
+    body: list[str] = []
+    for line, outside in _lines(text):
+        if owner is None:
+            if outside:
+                owner = _named(line, ORDER_HEAD)
+                body = []
+        elif line == ORDER_END:
+            order = "\n".join(body).strip()
+            if same_name(owner, helper) and order:
+                found = order
+            owner = None
+        elif _named(line, ORDER_HEAD) is not None:
+            owner, body = _named(line, ORDER_HEAD), []
+        else:
+            body.append(line)
+    return found
+
+
+def has_mark(text: str, head: str, helper: str) -> bool:
+    """Does *text* hold the marker line *head* for *helper*, outside a
+    fenced code block?"""
+    return any(outside and same_name(_named(line, head) or "", helper)
+               for line, outside in _lines(text))
+
+
+# ------------------------------------------------------------ trust file
+
+def config_path() -> Path:
+    return Path.home() / ".config" / "tigerharness" / "helper.json"
+
+
+@dataclass(frozen=True)
+class Config:
+    """``helper.json``: the project's repository, this helper's name, the
+    accounts whose orders count, and words that must never leave."""
+
+    repo: str
+    helper: str
+    trusted_ids: frozenset[int]
+    private_words: tuple[str, ...] = ()
+
+    def as_json(self) -> dict[str, Any]:
+        return {"repo": self.repo, "helper": self.helper,
+                "trusted_ids": sorted(self.trusted_ids),
+                "private_words": list(self.private_words)}
+
+
+def load_config(path: Path) -> Config:
+    """The trust file at *path*; :class:`SetupError` saying what is wrong
+    when it is missing or not as ``tigerharness helper setup`` writes it."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise SetupError(f"{path} does not exist: run `tigerharness helper "
+                         f"setup` first") from None
+    except (OSError, ValueError, RecursionError) as exc:
+        raise SetupError(f"{path} cannot be read ({type(exc).__name__})") \
+            from None
+    if not isinstance(data, dict):
+        raise SetupError(f"{path} is not a JSON object")
+    repo, helper = data.get("repo"), data.get("helper")
+    ids, words = data.get("trusted_ids"), data.get("private_words", [])
+    if not (isinstance(repo, str) and is_repo(repo)):
+        raise SetupError(f"{path}: \"repo\" is not an owner/name")
+    if not (isinstance(helper, str) and is_name(helper)):
+        raise SetupError(f"{path}: \"helper\" is not a name of letters, "
+                         f"digits, - and _")
+    if not (isinstance(ids, list) and ids
+            and all(type(i) is int and i > 0 for i in ids)):
+        raise SetupError(f"{path}: \"trusted_ids\" is not a list of account "
+                         f"numbers")
+    if not (isinstance(words, list)
+            and all(isinstance(w, str) and w.strip() for w in words)):
+        raise SetupError(f"{path}: \"private_words\" is not a list of words")
+    return Config(repo, helper, frozenset(ids),
+                  tuple(w.strip() for w in words))
+
+
+def write_config(path: Path, config: Config) -> None:
+    """Write *config* to *path*, readable by this user only: aside first,
+    then put in place."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".helper-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(config.as_json(), indent=1) + "\n")
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+# ------------------------------------------------------ what must not leave
+
+#: How tokens start, and the fewest token characters that follow one: a
+#: start alone (as in this list) is not a token.
+TOKEN_HEADS = ("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_",
+               "sk-ant-", "xoxb-", "xoxp-", "xoxa-", "xapp-", "glpat-", "AKIA")
+TOKEN_TAIL = 16
+_TOKEN_CHARS = _NAME_CHARS
+KEY_HEAD = "-----BEGIN "
+KEY_TAIL = "PRIVATE KEY-----"
+
+
+def _has_token(line: str) -> bool:
+    for head in TOKEN_HEADS:
+        at = line.find(head)
+        while at >= 0:
+            tail = line[at + len(head):at + len(head) + TOKEN_TAIL]
+            if len(tail) == TOKEN_TAIL and set(tail) <= _TOKEN_CHARS:
+                return True
+            at = line.find(head, at + 1)
+    return KEY_HEAD in line and KEY_TAIL in line
+
+
+def leaks(text: str, private_words: Iterable[str] = (),
+          secrets: Iterable[str] = ()) -> list[str]:
+    """What in *text* must not be posted or pushed, one note per line that
+    holds it. A note names the kind and the line, never the text: it may
+    be shown where the text must not go."""
+    words = [w.lower() for w in private_words if w.strip()]
+    exact = [s for s in secrets if s]
+    notes = []
+    for n, line in enumerate(str(text).split("\n"), start=1):
+        if _has_token(line) or any(s in line for s in exact):
+            notes.append(f"line {n}: a token or key")
+        low = line.lower()
+        for i, word in enumerate(words, start=1):
+            if word in low:
+                notes.append(f"line {n}: private word {i} of helper.json")
+    return notes
