@@ -38,16 +38,21 @@ people to read; no choice depends on it.
 - **Which order counts:** in an issue, only the newest post holding an order for any
   helper. Call it the **any-post**.
 - **When it is open:** the any-post is open while no later post by a trusted account
-  holds a marker line: an order, a start line, or the lead's mark. A plain comment in
-  the issue changes nothing.
+  holds a marker line: an order, a start line (one for `any` included), or the lead's
+  mark. A plain comment in the issue changes nothing. Helpers and the lead use the same
+  trusted accounts (the lead's list holds them too), and one test reads one thread on
+  both sides.
 - **An offer** is the reaction 👀 (`eyes`) on the any-post, by a helper's own
   account.
   - A reaction notifies nobody.
   - GitHub keeps at most one of each kind per account, so a helper cannot offer twice.
   - A reaction cannot come before the post it is on.
   - Removing it withdraws the offer.
-- **Ages:** both sides take an offer's age from GitHub's `created_at`, never from
-  their own clock. To offer anew, a helper removes its reaction and adds it again.
+- **Ages:** both sides take an offer's age from GitHub's `created_at`, and "now" from
+  the `Date` header of the same answer, never from their own clock. To offer anew, a
+  helper removes its reaction and adds it again.
+- **Priority:** an order for any helper has its issue's priority, from the labels
+  `P0` to `P3` of ADR 0015.
 
 The life of an order for any helper:
 
@@ -64,10 +69,16 @@ The life of an order for any helper:
 All of this is in `helper wait`, without its session.
 
 1. **Free:** it is free when it is inside its hours and no order named to it is
-   unfinished. Unfinished means named and not taken, or taken without a ready pull
-   request.
+   unfinished. An order is finished when:
+   - it is returned;
+   - its pull request is ready, or closed;
+   - its issue is closed;
+   - or it is withdrawn.
 2. **Offering:** a free helper offers on every open any-post it can read, one 👀 each,
    and keeps waiting.
+   - It offers only while its looks are at most 20 minutes apart (`helper schedule`),
+     so that it sees an order that names it well within the lead's hour.
+   - It does not offer in the last T of its hours.
 3. **Withdrawing:** it removes its offers when:
    - its hours end;
    - an order names it: it removes the others before it exits to take that one;
@@ -90,25 +101,36 @@ All of this is in `helper wait`, without its session.
 All of this is in its check (no model, ADR 0015). It runs under a lock, so two checks
 never act at once, and it reads the thread and the reactions again before every post.
 
-1. **Choosing:** it goes through the open any-posts, oldest first. For each, it counts
-   only the 👀 by accounts in its helper list that are less than T old.
-   - It takes the oldest offer by a helper it has not named in this check, and that
-     holds no unfinished order. That helper is named by the name its list gives for
-     the account.
+1. **Choosing:** it goes through the open any-posts, the most urgent first, and the
+   older first among equals. For each, it counts only the 👀 by accounts in its helper
+   list that are less than T old.
+   - It can name a helper that offered when the helper:
+     - holds no unfinished order;
+     - has not been named in this check;
+     - did not let this order lapse or return it before (point 4);
+     - has a roll-call comment that gives the name the list gives. Only the helper's
+       own account writes that comment, so a stranger cannot fake it, and a helper
+       with another name would never see the order.
+   - It takes the oldest such offer, and names that helper by the name its list gives
+     for the account.
    - An any-post gets at most one name or one lead's mark, ever. Once it is assigned
      or the lead's, the lead posts nothing more for it.
-2. **Working it itself:** with no fresh offer an hour after the any-post, it marks the
-   order the lead's, then makes it a task on its own board.
+2. **Working it itself:** with no offer it can name an hour after the any-post, it
+   marks the order the lead's, then makes it a task on its own board.
    - It does so only after a read that worked: when GitHub's answer is unknown, it
      waits, and never takes that for "no offer".
-3. **Lost answers:** after a post whose answer was lost, it reads again before
-   anything else.
-4. **A helper that takes no order:** when a named helper has not taken its order an
-   hour after it was named, the lead withdraws that order. It posts the one post that
-   today's helper already reads as a withdrawal, holding only a start line for that
-   helper. Then it posts the order for any helper again.
-   - It does this once per order. The second time a named helper does not take it, the
-     lead works the order itself, as in point 2.
+3. **Lost answers:** a post whose answer was lost counts as made, as on the helper's
+   side. The lead posts nothing more for that any-post until a later check has read it.
+   GitHub's lists can lag, so one quick read again is not enough.
+4. **A helper that takes no order, or returns it:** a named helper may not take its
+   order within an hour, or may return it (ADR 0015). Then the lead withdraws the
+   helper's order. It posts the one post that today's helper already reads as a
+   withdrawal, holding only a start line for that helper. Then it posts the order for
+   any helper again; that helper's offers on it do not count.
+   - It does this once per order, and counts the times by its any-posts in the issue.
+   - The second time, it withdraws the named helper's order in the same way, then
+     marks the order the lead's and works it. The withdrawal comes first, so the helper
+     cannot take the order while the lead works it.
 5. **A taken order that falls silent** (no push for four hours, ADR 0015) is never
    withdrawn by itself: a session may still be on it. It stays one Slack message to
    the Operator, who decides.
@@ -145,7 +167,10 @@ floods it slows nothing down.
 ### The lead's helper list
 
 - **Where it lives:** `~/.config/tigerharness/helpers.json`, on the lead's computer
-  only, for example `{"repo": "owner/name", "helpers": {"Sai": 123}}`.
+  only, for example
+  `{"repo": "owner/name", "trusted_ids": [456], "helpers": {"Sai": 123}}`.
+  `trusted_ids` are the accounts whose posts count, the same that the helpers trust:
+  the lead's own, and the Operator's.
 - **Adding a helper:** `tigerharness helpers add <name> --account <login>` looks up
   the number, shows it, and writes the entry after a yes, as `helper setup` does on a
   helper.
@@ -177,10 +202,12 @@ floods it slows nothing down.
     The wait reads the reactions of its own offers at every look, whatever the cache
     says.
 - **The lead:**
-  - the helper list;
-  - the check, under a lock;
-  - the choice, the fallback and the withdrawal of an untaken order;
-  - reading the roll call;
+  - the helper list, with the trusted accounts;
+  - the check, under a lock, with "now" from GitHub's `Date` header;
+  - the choice, most urgent first;
+  - the fallback;
+  - the withdrawal of an untaken or returned order;
+  - reading the roll call, and comparing its names with the list;
   - a T that is at least three of its looks, refusing a shorter one.
 - **The skill:** stopping the wait before direct work, and starting it again after.
 
@@ -192,19 +219,26 @@ These come in addition to ADR 0015's rules.
    any-post of its issue, and only for T after its `created_at`.
 2. The lead names the helper its list gives for the account, never a name it read
    anywhere else.
-3. An any-post gets at most one name or one lead's mark, ever. A helper is named at
-   most once per check, and never while it holds an unfinished order.
-4. A helper's wait offers only while free, and removes its offers on each of the ends
-   above, before every exit it can catch.
-5. The lead works an order itself only after a read that worked, an hour after the
-   any-post, or after its second withdrawal.
-6. The lead withdraws only orders named and not taken; a taken order that falls silent
-   goes to the Operator.
+3. An any-post gets at most one name or one lead's mark, ever, and a post whose answer
+   was lost counts as made. A helper is named at most once per check, never while it
+   holds an unfinished order, and never on an order it let lapse or returned.
+4. A helper's wait offers only while free, with looks at most 20 minutes apart, and not
+   in the last T of its hours. It removes its offers on each of the ends above, before
+   every exit it can catch.
+5. The lead works an order itself only after a read that worked: an hour after the
+   any-post with no offer it can name, or the second time a named helper does not take
+   it or returns it. Before its mark, it withdraws every order it named there.
+6. The lead withdraws only orders that are named and not taken, or returned. A taken
+   order that falls silent goes to the Operator.
 7. Whether an any-post is open is decided by marker lines only; a plain comment changes
    nothing.
 8. `any` and `lead` are refused as names wherever a name is read or written, in any
    case.
 9. Offers, the lead's choice and the roll call make no model call.
+10. The lead goes through open any-posts the most urgent first, the older first among
+    equals.
+11. An order is finished when it is returned, its pull request is ready or closed, its
+    issue is closed, or it is withdrawn.
 
 ## Costs
 
@@ -222,9 +256,13 @@ These come in addition to ADR 0015's rules.
   - While the lead's computer is off, no order for any helper is handed out; the lead
     could not work one itself then either.
 - **Read limit:** a thread longer than the read limit (900 comments) reads as unknown,
-  never as "no work". A stranger can make an order's issue that long. The lead then
-  closes that issue, so that a helper named there sees it closed, and posts the order
-  again in a new one.
+  never as "no work". A stranger can make an order's issue that long.
+  - An order not taken: the lead withdraws the any-post first, with a post holding only
+    a start line for `any`. Then it closes the issue, and posts the order for any helper
+    again in a new issue. The withdrawal keeps the old any-post closed even if someone
+    reopens the issue.
+  - An order named or taken is never handed out again, since its helper may be on it.
+    It goes to the Operator.
 
 ## What this changes in ADR 0015
 
