@@ -176,9 +176,14 @@ handing a session text it must not obey.
 1. How a helper signs in to GitHub. First choice: an account of its own with a fork.
    Some company-managed accounts cannot contribute to public repositories; then a
    second account made for the helper. An account can never fork its own repository.
+   Tried on 2026-12-16: an account made for the helper, signed in to the GitHub CLI in
+   a folder of its own (`GH_CONFIG_DIR`, set in the clone's
+   `.claude/settings.local.json`, and the clone's git credential helper pointed at it).
 2. Which permission mode lets a helper work without clicks on that computer. Try this
    before anything else. Settings made by an administrator are respected, never worked
-   around.
+   around. Tried on 2026-12-16 on a Mac with no administrator settings: a session in
+   auto mode installed a tool, edited, tested, committed, pushed to its fork and opened
+   a draft pull request, and the person clicked nothing.
 3. How long is "silent for too long"? Start with one hour for not taken and four hours
    without a push, then measure.
 4. The lead's unattended work is moving from `claude -p` to worker sessions. The waiting
