@@ -67,6 +67,11 @@ made, what not to touch.
 - The order must be enough by itself: a helper has this repository and no team
   notes. It must also be fit for everyone to read.
 - The newest order for this helper in an issue counts. A closed issue has none.
+- An issue's label `P0` (the most urgent), `P1`, `P2` or `P3` gives its priority; an
+  issue with none is `P2`. A helper's wait gives the most urgent open order first, and
+  the older issue first among equals. A helper finishes the order it works on before
+  it takes the next. A label only puts in order the orders a trusted account wrote: it
+  never makes one, and trust stays with the account's number (rule 1).
 - One issue text or comment holds one order at most: a second start or end line
   outside a code block leaves it with none. A newer post of the lead's with a start
   line for this helper and no whole order withdraws the older order.

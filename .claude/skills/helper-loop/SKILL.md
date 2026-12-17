@@ -40,7 +40,8 @@ order's branch starts from `upstream/develop`, which may not have it.
    reply.)
 2. When it ends, read what it printed. It says itself whether to tell the
    Operator:
-   - **A work order** (exit 2): go on with step 3.
+   - **A work order** (exit 2): the most urgent open one, by its issue's
+     label `P0` to `P3`. Go on with step 3.
    - **No order before its time limit**: start it again, silently.
    - **No usable answer from GitHub**: tell the Operator in a line, then
      start it again.
