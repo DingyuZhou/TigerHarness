@@ -161,6 +161,30 @@ Each step is a pull request that is useful alone.
 | 4 | Sorting other people's issues | a good, a bad and a hostile issue each end correctly |
 | 5 | One page: add a computer | someone who has not seen this does it from the page alone |
 
+Step 1, tried on 2026-12-17 on a Mac:
+- **The order:** a one-line fix that the Operator typed into issue #121.
+- **The timeline:**
+  - 18:33 the issue was opened;
+  - 18:40 it was taken, at the wait's next look;
+  - 18:42 a draft pull request (#122);
+  - 18:45 marked ready;
+  - then the session waited again.
+- **Untouched:** nobody typed into the session from "start the helper loop" until the
+  pull request was there.
+- **Cost, from the session's own logs, in tokens:**
+
+| Part | Replies | Cache written | Cache read | Output |
+|---|---|---|---|---|
+| Starting the session, once | 6 | 33k | 286k | 1k |
+| Waiting, nine minutes | 0 | 0 | 0 | 0 |
+| The order: the session | 6 | 5k | 334k | 2k |
+| The order: the sub-agent that worked | 26 | 67k | 1,299k | 16k |
+| The order: the sub-agent that reviewed | 20 | 51k | 1,016k | 13k |
+
+The order came to 123k written, 2.65M read and 31k out. That is about 575k tokens of
+input at the usual weights: cache read 0.1, cache write 1.25, output 5. The review that
+`AGENTS.md` asks for of every real change was about 40% of it.
+
 Steps 1 and 2 need no lead, so a helper can build and try them by itself. Steps 3 and
 4 can be built there against a fake GitHub, and are tried on the lead's computer.
 
