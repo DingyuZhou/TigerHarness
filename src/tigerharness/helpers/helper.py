@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import logging
 import os
 import shlex
 import subprocess
@@ -40,6 +41,8 @@ from .github import (
     Unknown, account, clean, config_path, find_order, gh_token, has_mark,
     is_login, is_name, is_repo, leaks, load_config, mark, write_config,
 )
+
+log = logging.getLogger("tigerharness.helpers.helper")
 
 #: Seconds between two looks at GitHub: about 20 calls an hour when
 #: nothing changes, of the 5,000 GitHub allows.
@@ -160,6 +163,8 @@ def post_comment(gh: GitHub, cfg: Config, number: int, body: str,
     word: then :class:`SetupError`, and nothing is posted."""
     hits = leaks(body, cfg.private_words, secrets)
     if hits:
+        log.info("helper: a comment to issue #%d was not posted: %s",
+                 number, "; ".join(hits))
         raise SetupError("not posted, it would leak: " + "; ".join(hits))
     answer = gh.call("POST", f"/repos/{cfg.repo}/issues/{number}/comments",
                      body={"body": body})
@@ -292,6 +297,7 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
     held = _lock(lock_path)
     while held is None:
         if clock() - start >= LOCK_WAIT_S:
+            log.info("helper wait: %s is held by another wait", lock_path)
             print(already_waiting(ctx.cfg), file=ctx.out)
             return 0
         sleep(LOCK_RETRY_S)
@@ -304,6 +310,7 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
             try:
                 orders = open_orders(ctx.gh, ctx.cfg, ctx.me, seen)
             except Unknown as exc:
+                log.info("helper wait: GitHub's answer is unknown: %s", exc)
                 failed_since = clock() if failed_since is None else failed_since
                 if clock() - failed_since >= UNKNOWN_SAY_S:
                     print(unknown_message(
@@ -314,6 +321,8 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
             else:
                 if orders:
                     number, order = orders[0]
+                    log.info("helper wait: open orders in issues %s",
+                             [n for n, _o in orders])
                     print(order_message(ctx.cfg, number, order, len(orders)),
                           file=ctx.out)
                     return WAKE
@@ -322,6 +331,7 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
                 print(still_waiting(ctx.cfg, minutes), file=ctx.out)
                 return WAKE
             sleep(delay)
+        log.info("helper wait: its session is gone")
         return 0
     finally:
         held.close()
@@ -429,6 +439,7 @@ def scan(cfg: Config, paths: list[str], base: str | None, out: TextIO,
             except OSError as exc:
                 raise SetupError(f"{p} cannot be read "
                                  f"({type(exc).__name__})") from None
+    files = len(texts)
     if base is not None:
         texts += list(_diff_texts(base, run))
     hits = [f"{where}: {note}" for where, text in texts
@@ -438,7 +449,9 @@ def scan(cfg: Config, paths: list[str], base: str | None, out: TextIO,
     if hits:
         print(f"{len(hits)} line(s) must not be pushed or posted.", file=out)
         return REFUSED
-    print(f"Nothing to hide in {len(texts)} text(s).", file=out)
+    since = ("" if base is None else f", and the commit messages and "
+             f"{len(texts) - files - 1} added line(s) since {base}")
+    print(f"Nothing to hide in {files} file(s){since}.", file=out)
     return 0
 
 

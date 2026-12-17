@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import logging
 import os
 import subprocess
 import tempfile
@@ -28,6 +29,8 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, TypeVar
 
 T = TypeVar("T")
+
+log = logging.getLogger("tigerharness.helpers.github")
 
 API = "https://api.github.com"
 #: Seconds one call to GitHub may take in all. A socket's ``timeout``
@@ -74,6 +77,7 @@ def bounded(fn: Callable[[], T], seconds: float) -> T:
     worker.start()
     worker.join(seconds)
     if worker.is_alive():
+        log.info("helper: a call to GitHub outlasted %g s", seconds)
         raise Unknown(f"GitHub did not answer within {seconds:g} s")
     if "error" in box:
         raise box["error"]
@@ -85,10 +89,14 @@ def _fetch(req: urllib.request.Request) -> bytes:
         with urllib.request.urlopen(req, timeout=READ_S) as resp:
             raw = resp.read(MAX_BYTES + 1)
     except urllib.error.HTTPError as exc:
+        log.info("helper: %s %s: GitHub answered %s", req.get_method(),
+                 urllib.parse.urlsplit(req.full_url).path, exc.code)
         raise Unknown(f"GitHub answered {exc.code}") from None
     except (OSError, http.client.HTTPException, ValueError) as exc:
+        log.info("helper: no answer from GitHub: %r", exc)
         raise Unknown(f"no answer from GitHub ({type(exc).__name__})") from None
     if len(raw) > MAX_BYTES:
+        log.info("helper: an answer from GitHub over %d bytes", MAX_BYTES)
         raise Unknown("GitHub's answer is too long")
     return raw
 

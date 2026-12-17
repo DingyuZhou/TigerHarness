@@ -648,7 +648,7 @@ class TestScan:
         good.write_text("Nothing here.\n")
         bad.write_text(f"one\ntwo {FAKE_GH_TOKEN}\n")
         code, out = run(fake, cfg_path, "scan", str(good))
-        assert (code, out) == (0, "Nothing to hide in 1 text(s).\n")
+        assert (code, out) == (0, "Nothing to hide in 1 file(s).\n")
         code, out = run(fake, cfg_path, "scan", str(good), str(bad))
         assert code == helper.REFUSED
         assert f"{bad}: line 2: a token or key" in out
@@ -688,6 +688,13 @@ class TestScan:
         assert out.splitlines()[:2] == [
             "the commit messages: line 1: private word 1 of helper.json",
             "a.txt:2: line 1: a token or key"]
+        git(repo, "commit", "--amend", "-m", "clean", "--allow-empty")
+        (repo / "a.txt").write_text("one\nthree\ntwo\n")
+        git(repo, "commit", "-a", "-m", "fine")
+        code, out = run(fake, cfg_path, "scan", "--diff", "HEAD~1")
+        assert (code, out) == (0, "Nothing to hide in 0 file(s), and the "
+                                  "commit messages and 1 added line(s) since "
+                                  "HEAD~1.\n")
         code, out = run(fake, cfg_path, "scan", "--diff", "no-such-branch")
         assert code == helper.REFUSED and "`git log` failed" in out
 
