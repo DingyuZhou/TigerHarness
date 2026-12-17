@@ -380,6 +380,24 @@ class TestCheck:
             "issue #1: was closed"]
         assert slack.said == []
 
+    def test_a_review_that_could_not_be_made_leaves_the_task_told(
+            self, fake, cfg_path, root, team, task, tmp_path):
+        """No review task came of the pull request: when the issue then
+        closes, the Operator hears that its task is still paused."""
+        sent(fake, cfg_path, task, tmp_path)
+        fake.comment(1, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        fake.pulls = [(f"{HELPER[1]}:helper/issue-1", False, "open")]
+        import shutil
+        shutil.rmtree(root / "active" / task)  # gone from the board
+        (team / "configs" / "personas.yaml").write_text("{}\n")
+        assert lead.check(ck(fake, cfg_path, root)) == []
+        assert "pull" not in lead.read_state(root)["sent"]["1"]
+        fake.issues[1].state = "closed"
+        slack = Slack()
+        assert lead.check(ck(fake, cfg_path, root, slack=slack)) == [
+            "issue #1: was closed"]
+        assert "still paused" in slack.said[0]
+
     def test_a_linked_pull_request_is_never_reviewed_unlinked(
             self, fake, cfg_path, root, task, tmp_path):
         """GitHub fails on the order: its pull request waits for its own
@@ -490,32 +508,90 @@ class TestCheck:
         fake.times[(1, 1)] = "noon"
         assert lead.check(ck(fake, cfg_path, root)) == []
 
-    def test_it_stops_starting_new_work_at_its_deadline(
+    def test_out_of_time_it_leaves_the_rest_for_the_next_check(
             self, fake, cfg_path, root, task, tmp_path):
-        """What it did is written at once; the rest waits for the next
-        check, which goes on from there."""
+        """No action starts without ACTION_S left. What was done is written
+        at once, and the next check starts with the orders looked at least
+        recently, so each gets its turn."""
         sent(fake, cfg_path, task, tmp_path)
         other = scaffold.new_task(prd_text="# Other\n\nMore.", persona="A",
                                   paths=JournalPaths(root=root)).task_id
         run(fake, cfg_path, "send", other, "--to", "Sai", "--order",
             str(order_file(tmp_path, "Another thing.")), "--title", "T2")
         fake.pulls = [(f"{HELPER[1]}:helper/fix", False, "open")]
-        ticks = iter([0.0, 5.0])
-        assert lead.check(ck(fake, cfg_path, root, now=NOON + HOUR,
-                             deadline=1.0, ticks=lambda: next(ticks))) == [
-            "issue #1: told, not taken"]
-        assert lead.read_state(root)["sent"]["1"]["told"] == ["not-taken"]
-        assert lead.read_state(root)["sent"]["2"]["told"] == []
-        ticks = iter([0.0, 0.0, 9.0])
-        assert lead.check(ck(fake, cfg_path, root, now=NOON + HOUR,
-                             deadline=1.0, ticks=lambda: next(ticks))) == [
-            "issue #2: told, not taken"]
+        clock = [0.0]
+
+        class Slow(Slack):
+            def __call__(self, text):
+                clock[0] = 100.0 - lead.ACTION_S  # this message took long
+                return super().__call__(text)
+
+        def one_check():
+            clock[0] = 0.0
+            return lead.check(ck(fake, cfg_path, root, slack=Slow(),
+                                 now=NOON + HOUR, deadline=100.0,
+                                 ticks=lambda: clock[0]))
+        assert one_check() == ["issue #1: told, not taken"]
+        sent_now = lead.read_state(root)["sent"]
+        assert sent_now["1"]["told"] == ["not-taken"]
+        assert "looked" in sent_now["1"] and "looked" not in sent_now["2"]
+        assert one_check() == ["issue #2: told, not taken"]
         assert lead.read_state(root)["reviewed"] == []
-        ticks = iter([0.0, 0.0, 0.0, 9.0])
-        assert lead.check(ck(fake, cfg_path, root, now=NOON + HOUR,
-                             deadline=1.0, ticks=lambda: next(ticks))) == []
-        assert lead.check(ck(fake, cfg_path, root, now=NOON + HOUR))[
-            0].startswith("pull request #1")
+        assert one_check()[0].startswith("pull request #1")
+
+    def test_each_order_gets_its_turn(self, fake, cfg_path, root, task,
+                                      tmp_path):
+        """A check with time for one order looks at the other one next
+        time, not at the first again. Here each call to GitHub takes 10 s
+        of a 40 s check, which leaves ACTION_S for nothing more."""
+        sent(fake, cfg_path, task, tmp_path)
+        other = scaffold.new_task(prd_text="# Other\n\nMore.", persona="A",
+                                  paths=JournalPaths(root=root)).task_id
+        run(fake, cfg_path, "send", other, "--to", "Sai", "--order",
+            str(order_file(tmp_path, "Another thing.")), "--title", "T2")
+        looked = []
+        for _ in range(2):
+            start = len(fake.calls)
+            lead.check(ck(fake, cfg_path, root, lead_id=OPERATOR[0],
+                          deadline=40.0,
+                          ticks=lambda: 10.0 * (len(fake.calls) - start)))
+            looked.append([c for c in fake.calls[start:]
+                           if c.startswith("GET /repos/owner/project/"
+                                           "issues/")
+                           and not c.endswith("comments")])
+        assert looked == [["GET /repos/owner/project/issues/1"],
+                          ["GET /repos/owner/project/issues/2"]]
+
+    def test_a_returned_orders_message_outlives_its_issue(
+            self, fake, cfg_path, root, task, tmp_path):
+        sent(fake, cfg_path, task, tmp_path)
+        fake.comment(1, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        fake.comment(1, HELPER[0], mark(RETURNED_HEAD, "Sai")
+                     + "\nReturned by helper Sai: no time")
+        lead.check(ck(fake, cfg_path, root, slack=Slack(False)))
+        fake.issues[1].state = "closed"
+        slack = Slack()
+        assert lead.check(ck(fake, cfg_path, root, slack=slack)) == [
+            "issue #1: told, returned"]
+        assert "no time" in slack.said[0] and "still paused" not in (
+            slack.said[0])
+
+    def test_an_issue_unreadable_for_a_day_is_told_once(
+            self, fake, cfg_path, root, task, tmp_path):
+        sent(fake, cfg_path, task, tmp_path)
+        slack = Slack()
+        for hours, said, works in ((1, 0, True), (24, 0, True),
+                                   (25, 0, False), (25.5, 1, True),
+                                   (30, 1, True)):
+            slack.works = works
+            fake.fail = ["", "500"]
+            lead.check(ck(fake, cfg_path, root, slack=slack,
+                          now=NOON + hours * HOUR))
+            assert len(slack.said) == said
+        assert "has not been readable for a day" in slack.said[0]
+        fake.fail = []
+        lead.check(ck(fake, cfg_path, root, slack=slack, now=NOON + 31 * HOUR))
+        assert "failing_since" not in lead.read_state(root)["sent"]["1"]
 
     def test_one_check_or_send_at_a_time(self, fake, cfg_path, root,
                                          monkeypatch):
@@ -585,6 +661,27 @@ class TestCheck:
             lead.write_state(tmp_path, {"sent": {}, "reviewed": []})
         assert list((tmp_path / ".helpers").iterdir()) == []
 
+    def test_a_journal_by_another_path_is_the_same_journal(
+            self, fake, cfg_path, root, tmp_path, monkeypatch):
+        link = tmp_path / "link"
+        link.symlink_to(root.parent)
+        path = tmp_path / "c" / "helpers.json"
+        run(fake, path, "add", "Sai", "--account", HELPER[1], "--repo",
+            "owner/project", "--journal-dir", str(link / "journal"))
+        assert lead.load_lead(path).journal == str(root)
+        monkeypatch.setenv("TIGERHARNESS_JOURNAL_DIR", str(link / "journal"))
+        other = tmp_path / "d" / "helpers.json"
+        run(fake, other, "add", "Sai", "--account", HELPER[1], "--repo",
+            "owner/project")
+        assert lead.load_lead(other).journal == str(root)
+        lead.write_lead(path, lead.LeadConfig(
+            "owner/project", str(link / "journal"),
+            (lead.Known("Sai", HELPER[0], HELPER[1]),)))
+        monkeypatch.setattr(lead, "check", lambda c: ["checked"])
+        assert lead.check_if_lead(root, path, token=lambda: TOKEN,
+                                  notify=Slack(), journal=Board()) == [
+            "checked"]
+
     def test_only_the_lead_team_checks(self, fake, cfg_path, root, tmp_path,
                                        monkeypatch):
         """The list names one team's journal; another team on this
@@ -648,6 +745,24 @@ class TestSlack:
                                 else Fake(result))
             assert lead._slack()("hello") is said
 
+    def test_a_slow_message_counts_as_not_sent(self, monkeypatch):
+        import threading
+        from tigerharness.slack_bridge import notify
+
+        stop = threading.Event()
+
+        class Slow:
+            def dm_text(self, text):
+                stop.wait(5)
+                return True
+        monkeypatch.setattr(notify.SlackNotifier, "try_load",
+                            lambda: Slow())
+        monkeypatch.setattr(lead, "SLACK_S", 0.1)
+        try:
+            assert lead._slack()("hello") is False
+        finally:
+            stop.set()
+
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"),
                     reason="the journal's CLI loads the drive timer")
@@ -657,38 +772,44 @@ def test_the_boards_own_commands_run_here(root, task):
 
 
 class TestDriveFeed:
-    """The drive timer's report follows the helpers last, after a check,
-    within its own time limit."""
+    """The drive timer's report follows the helpers after its own lines,
+    after a check, with a time limit of its own."""
 
-    def test_it_follows_them_and_logs_what_it_did(self, root, monkeypatch,
+    def test_it_follows_them_and_logs_what_it_did(self, team, monkeypatch,
                                                   caplog):
-        seen = []
-
-        def check_if_lead(r, deadline):
-            seen.append(deadline)
-            return [f"pull request #1 in {r.name}"]
-        monkeypatch.setattr(lead, "check_if_lead", check_if_lead)
+        monkeypatch.setattr(lead, "check_if_lead",
+                            lambda root: [f"pull request #1 in {root.name}"])
         with caplog.at_level("INFO", logger="tigerharness.drive_feed"):
-            drive_feed._follow_helpers(JournalPaths(root=root), 12.5)
+            drive_feed._follow_helpers(team)
         assert "helpers check: pull request #1 in journal" in caplog.text
-        assert seen == [12.5]
-        assert drive_feed.lead_margin() == lead.REPORT_MARGIN_S
 
     @pytest.mark.parametrize("task", [None, "20261217-a-00000000"])
-    def test_last_and_only_after_a_check(self, team, monkeypatch, task):
+    def test_after_the_reports_lines_and_only_after_a_check(
+            self, team, monkeypatch, task):
         order = []
-        monkeypatch.setattr(drive_feed, "_tell",
-                            lambda *a: order.append("tell"))
+        monkeypatch.setattr(drive_feed, "_unit_ended",
+                            lambda *a: order.append("lines"))
         monkeypatch.setattr(drive_feed, "_follow_helpers",
-                            lambda paths, deadline: order.append(deadline))
-        drive_feed._unit_ended(team, task, {}, NOON, 3.0)
-        assert order == (["tell", 3.0] if task is None else ["tell"])
+                            lambda team_dir: order.append(team_dir.name))
+        drive_feed.unit_ended(team, task, {}, NOON)
+        assert order == (["lines", "team"] if task is None else ["lines"])
 
     def test_a_failure_there_stops_nothing_else(self, team, monkeypatch,
                                                 caplog):
-        def broken(paths, deadline):
+        def broken(team_dir):
             raise SetupError("helpers.json cannot be read")
         monkeypatch.setattr(drive_feed, "_follow_helpers", broken)
-        monkeypatch.setattr(drive_feed, "_tell", lambda *a: None)
-        drive_feed._unit_ended(team, None, {}, NOON)
+        monkeypatch.setattr(drive_feed, "_unit_ended", lambda *a: None)
+        drive_feed.unit_ended(team, None, {}, NOON)
         assert "following the helpers: SetupError" in caplog.text
+
+    def test_it_has_a_time_limit_of_its_own(self, fake, cfg_path, root,
+                                            monkeypatch):
+        """The check that the report runs stops CHECK_S after it starts."""
+        seen = []
+        monkeypatch.setattr(lead, "check", lambda c: seen.append(
+            (c.deadline, c.gh.call_s)) or [])
+        lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
+                           notify=Slack(), journal=Board(), now=NOON,
+                           ticks=lambda: 7.0)
+        assert seen == [(7.0 + lead.CHECK_S, lead.CHECK_CALL_S)]
