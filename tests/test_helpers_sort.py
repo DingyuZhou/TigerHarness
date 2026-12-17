@@ -708,6 +708,29 @@ class TestNextSort:
         assert (rec.get("task") not in (None, "t")) is sorted_again
         assert ("gone" in rec) is not sorted_again
 
+    def test_a_close_not_carried_out_is_sorted_afresh_when_back(
+            self, fake, cfg_path, root):
+        """It may have been edited while gone; a thanks said before it
+        went is still found."""
+        lead.check(ck(fake, cfg_path, root))
+        fake.issue(1, STRANGER[0], "Hello.", created=AFTER)
+        sorted_as(root, 1, "close")
+        data = lead.read_state(root)
+        data["sorts"]["1"]["form"]["at"] = "2026-12-10T12:00:00Z"
+        data["sorts"]["1"].update({"task": "t", "over": True, "gone": "x"})
+        lead.write_state(root, data)
+        assert lead.check(ck(fake, cfg_path, root))
+        rec = lead.read_state(root)["sorts"]["1"]
+        assert "form" not in rec and rec["first_at"] == "2026-12-10T12:00:00Z"
+        seen = []
+        code, out = run(fake, cfg_path, "sort", "1", seen=seen,
+                        answer=GOOD.replace("VERDICT: take", "VERDICT: close"))
+        assert code == 0 and len(seen) == 1  # the model is asked again
+        assert run(fake, cfg_path, "close", "1", "--reason", "No.")[0] == 0
+        at = next(i for i, c in enumerate(fake.calls)
+                  if c.endswith("/issues/1/comments"))
+        assert fake.queries[at]["since"] == ["2026-12-09T12:00:00Z"]
+
     def test_an_issue_gone_and_back_keeps_its_form_and_its_message(
             self, fake, cfg_path, root):
         """A thanks posted before it went, or a message sent, is never
