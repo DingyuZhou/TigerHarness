@@ -166,8 +166,8 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
     form, one message, one thanks. An issue closed, deleted, moved or hidden by
     GitHub meanwhile ends the task. "Gone" (404 or 410) counts only while the
     repository reads back with its issues on; otherwise it is unknown. An issue
-    that comes back is sorted again, keeping what was said; a "close" not yet
-    carried out is sorted afresh, as the issue may have changed meanwhile.
+    that comes back is sorted again, keeping what was said; a "close" is
+    sorted afresh, as the issue may have changed meanwhile.
 
 ## Rules, each with a test that fails without it
 
