@@ -1141,7 +1141,9 @@ class TestContinue:
         assert code == helper.REFUSED
         assert "a session on this computer still works on it" in out
 
-    @pytest.mark.parametrize("text", ["{", "[]", '{"pid": "7"}'])
+    @pytest.mark.parametrize("text", [
+        "{", "[]", '{"pid": "7"}', '{"pid": 7, "take": "1"}',
+        '{"pid": 7, "take": null}'])
     def test_a_lease_that_cannot_be_read_counts_as_alive(self, fake,
                                                          cfg_path, text):
         fake.issue(4, OPERATOR[0], order())
@@ -1229,8 +1231,8 @@ class TestContinue:
 
     def test_an_older_orders_note_hides_no_newer_one(self, fake, cfg_path):
         """V1 is finished, and its note says so. V2's taken mark is posted,
-        but its answer is lost: V2's own note was written before the post,
-        so V2 is continued once its session is gone."""
+        but its answer is lost, so V2 has no note of its own: V1's note,
+        of another take, says nothing of V2, which is continued."""
         fake.issue(4, OPERATOR[0], order("V1."))
         run(fake, cfg_path, "take", "4", env={"CLAUDE_PID": str(dead_pid())})
         fake.pulls = [(f"{HELPER[1]}:helper/issue-4", False, "open")]
@@ -1276,6 +1278,20 @@ class TestContinue:
         with pytest.raises(OSError):
             helper.write_lease(tmp_path / "issue-4.json", {"issue": 4})
         assert list(tmp_path.iterdir()) == []
+
+    def test_the_same_session_takes_its_order_again(self, fake, cfg_path):
+        """A taken mark whose answer was lost: the same session, told to
+        try again, continues it, and is not kept out by its own note."""
+        fake.issue(4, OPERATOR[0], order("Do it."))
+        me = {"CLAUDE_PID": str(os.getpid())}
+        fake.fail = ["", "", "", "late", "500"]
+        assert run(fake, cfg_path, "take", "4", env=me)[0] == helper.UNKNOWN
+        code, out = run(fake, cfg_path, "take", "4", env=me)
+        assert code == 0 and out.startswith("Continuing: issue #4.")
+        code, out = run(fake, cfg_path, "take", "4", env=me)
+        assert code == 0 and "Continuing" in out
+        code, out = run(fake, cfg_path, "take", "4")
+        assert code == helper.REFUSED and "still works on it" in out
 
     def test_a_refusal_names_the_note(self, fake, cfg_path):
         fake.issue(4, OPERATOR[0], order())

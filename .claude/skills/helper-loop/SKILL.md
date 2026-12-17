@@ -66,7 +66,8 @@ order's branch starts from `upstream/develop`, which may not have it.
      is one this session has not seen. Tell the Operator in a line.
    - It could not finish for another reason:
      `TH helper return <n> --why "<its reason, one line>"`, and tell the
-     Operator.
+     Operator. If `return` refuses, a newer order replaced the one taken
+     meanwhile: tell the Operator in a line, and go on with step 6.
 6. Go back to step 1.
 
 When the Operator asks this session for something directly, stop the

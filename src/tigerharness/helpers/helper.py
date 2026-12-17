@@ -522,12 +522,13 @@ def write_lease(path: Path, record: dict[str, Any]) -> None:
         raise
 
 
-def lease_state(path: Path, take: int) -> str:
+def lease_state(path: Path, take: int, mine: int = 0) -> str:
     """What the lease of the *take*-th order taken in an issue on this
     computer says: ``none``, ``alive`` (its session runs, or that cannot
-    be told), ``dead`` (its session is gone) or ``finished``. A lease that
-    cannot be read counts as alive: never two sessions on one order. A
-    lease of another order in the issue counts as none."""
+    be told), ``dead`` (its session is gone, or it is the session *mine*
+    asking again) or ``finished``. A lease that cannot be read counts as
+    alive: never two sessions on one order. A lease of another order in
+    the issue counts as none."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -537,13 +538,18 @@ def lease_state(path: Path, take: int) -> str:
         return "alive"
     if not isinstance(data, dict):
         return "alive"
-    if data.get("take", 1) != take:
+    own = data.get("take", 1)
+    if type(own) is not int:
+        return "alive"
+    if own != take:
         return "none"
     if data.get("finished") is True:
         return "finished"
     pid = data.get("pid")
     if type(pid) is not int:
         return "alive"
+    if mine > 0 and pid == mine:
+        return "dead"  # the same session, taking its order again
     return "alive" if pid_alive(pid) else "dead"
 
 
@@ -565,7 +571,7 @@ def pull_finished(gh: GitHub, cfg: Config, login: str, number: int,
     return False
 
 
-def to_continue(ctx: Context, number: int, take: int) -> str:
+def to_continue(ctx: Context, number: int, take: int, mine: int = 0) -> str:
     """Whether this helper should continue the *take*-th order it took in
     issue *number*: ``yes``; ``alive`` (a session on this computer works
     on it, or that cannot be told); ``finished`` (its pull request is
@@ -574,7 +580,7 @@ def to_continue(ctx: Context, number: int, take: int) -> str:
     if ctx.working is None:
         return "alive"
     path = lease_path(ctx.working, number)
-    state = lease_state(path, take)
+    state = lease_state(path, take, mine)
     if state in ("alive", "finished"):
         return state
     if pull_finished(ctx.gh, ctx.cfg, ctx.login, number, take):
@@ -673,10 +679,11 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
 def take(ctx: Context, number: int, lock_path: Path,
          secrets: tuple[str, ...], pid: int = 0) -> int:
     """Mark the open order in issue *number* taken and print it; or, for
-    an order this helper took whose session is gone, continue it. Either
-    way the lease notes that session *pid* now works on it, before the
-    taken mark is posted: a mark whose answer was lost still has its
-    lease. The roll call is written after the lock is let go."""
+    an order this helper took whose session is gone (or that this same
+    session *pid* asks for again), continue it. Either way the lease then
+    notes that session *pid* works on it. A taken mark whose answer was
+    lost has no lease, and the next take continues it. The roll call is
+    written after the lock is let go."""
     with open(lock_path, "a", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         st = read_standing(ctx.gh, ctx.cfg, ctx.me, number)
@@ -687,8 +694,8 @@ def take(ctx: Context, number: int, lock_path: Path,
                   file=ctx.out)
             code = REFUSED
         else:
-            _lease(ctx, number, pid, st.takes + 1)
             _post_taken(ctx, number, secrets)
+            _lease(ctx, number, pid, st.takes + 1)
             print("\n".join([
                 f"Taken: issue #{number}. Work it on the branch "
                 f"{branch(number, st.takes + 1)}, from upstream/develop, as "
@@ -744,7 +751,7 @@ def _continue(ctx: Context, number: int, st: Standing, pid: int) -> int:
     why = {"alive": f"a session on this computer still works on it, or that "
                     f"cannot be told (its note: {path})",
            "finished": "its pull request is ready or closed"}
-    state = to_continue(ctx, number, st.takes)
+    state = to_continue(ctx, number, st.takes, pid)
     if state != "yes":
         print(f"Issue #{number} holds an order this helper took, and "
               f"{why[state]}. Nothing to continue.", file=ctx.out)
