@@ -406,7 +406,7 @@ class TestCheck:
         fake.comment(1, HELPER[0], mark(TAKEN_HEAD, "Sai"))
         fake.pulls = [(f"{HELPER[1]}:helper/issue-1-2", False, "open"),
                       (f"{STRANGER[1]}:helper/issue-1", False, "open")]
-        fake.fail = ["", "500"]
+        fake.fail = ["", "", "500"]
         assert lead.check(ck(fake, cfg_path, root)) == []
         assert lead.read_state(root)["reviewed"] == []
 
@@ -497,12 +497,12 @@ class TestCheck:
             self, fake, cfg_path, root, task, tmp_path):
         sent(fake, cfg_path, task, tmp_path)
         for trouble in ("500", 'raw:{"state": "odd"}'):
-            fake.fail = ["", trouble]
+            fake.fail = ["", "", trouble]
             assert lead.check(ck(fake, cfg_path, root,
                                  now=NOON + 2 * HOUR)) == []
             assert lead.read_state(root)["sent"]["1"]["told"] == []
         fake.comment(1, HELPER[0], mark(TAKEN_HEAD, "Sai"))
-        for fail in (["", "", "", "raw:[1]"], ["", "", "raw:[1]"]):
+        for fail in (["", "", "", "", "raw:[1]"], ["", "", "", "raw:[1]"]):
             fake.fail = fail
             assert lead.check(ck(fake, cfg_path, root)) == []
         fake.times[(1, 1)] = "noon"
@@ -531,13 +531,13 @@ class TestCheck:
             return lead.check(ck(fake, cfg_path, root, slack=Slow(),
                                  now=NOON + HOUR, deadline=100.0,
                                  ticks=lambda: clock[0]))
-        assert one_check() == ["issue #1: told, not taken"]
+        first = one_check()
+        assert first[0].startswith("pull request #1")
+        assert first[1:] == ["issue #1: told, not taken"]
         sent_now = lead.read_state(root)["sent"]
         assert sent_now["1"]["told"] == ["not-taken"]
         assert "looked" in sent_now["1"] and "looked" not in sent_now["2"]
         assert one_check() == ["issue #2: told, not taken"]
-        assert lead.read_state(root)["reviewed"] == []
-        assert one_check()[0].startswith("pull request #1")
 
     def test_each_order_gets_its_turn(self, fake, cfg_path, root, task,
                                       tmp_path):
@@ -576,6 +576,86 @@ class TestCheck:
         assert "no time" in slack.said[0] and "still paused" not in (
             slack.said[0])
 
+    def test_pull_requests_come_before_the_orders(self, fake, cfg_path,
+                                                  root, task, tmp_path):
+        """A check that runs out of time among the orders has made its
+        review tasks already: a pull request no order asked for is never
+        starved by orders."""
+        sent(fake, cfg_path, task, tmp_path)
+        fake.pulls = [(f"{HELPER[1]}:helper/fix", False, "open")]
+        clock = [0.0]
+
+        class Slow(Slack):
+            def __call__(self, text):
+                clock[0] = 100.0  # this message used up the check
+                return super().__call__(text)
+        done = lead.check(ck(fake, cfg_path, root, slack=Slow(),
+                             now=NOON + HOUR, deadline=100.0,
+                             ticks=lambda: clock[0]))
+        assert done[0].startswith("pull request #1")
+        assert done[1:] == ["issue #1: told, not taken"]
+
+    def test_a_resumed_orders_notices_say_where_its_task_is(
+            self, fake, cfg_path, root, task, tmp_path):
+        sent(fake, cfg_path, task, tmp_path)
+        data = lead.read_state(root)
+        data["sent"]["1"]["resumed"] = True
+        lead.write_state(root, data)
+        lead.write_lead(cfg_path, lead.LeadConfig("owner/project", str(root)))
+        slack = Slack()
+        lead.check(ck(fake, cfg_path, root, slack=slack))
+        assert "back on the board already" in slack.said[0]
+        assert "still paused" not in slack.said[0]
+
+    def test_only_an_unknown_answer_makes_an_issue_unreadable(
+            self, fake, cfg_path, root, task, tmp_path, monkeypatch):
+        sent(fake, cfg_path, task, tmp_path)
+        data = lead.read_state(root)
+        data["sent"]["1"]["failing_since"] = "2026-12-16T00:00:00Z"
+        lead.write_state(root, data)
+
+        def broken(*a, **k):
+            raise ValueError("the board says no")
+        monkeypatch.setattr(lead, "_follow", broken)
+        slack = Slack()
+        lead.check(ck(fake, cfg_path, root, slack=slack, now=NOON + 2 * HOUR))
+        assert slack.said == []
+        data = lead.read_state(root)
+        data["sent"]["1"]["told"] = ["unreadable"]
+        lead.write_state(root, data)
+        monkeypatch.undo()
+        lead.check(ck(fake, cfg_path, root, now=NOON + 0.5 * HOUR))
+        rec = lead.read_state(root)["sent"]["1"]
+        assert rec["told"] == [] and "failing_since" not in rec
+
+    def test_a_check_waits_for_the_record_only_so_long(
+            self, fake, cfg_path, root, monkeypatch):
+        """A send holds the record: the check gives up in time, and says
+        so on the command line."""
+        monkeypatch.setattr(lead, "LOCK_RETRY_S", 0.01)
+        folder = root / lead.STATE_DIR
+        folder.mkdir(parents=True)
+        clock = [0.0]
+
+        def ticks():
+            clock[0] += 10.0
+            return clock[0]
+        import threading
+        with open(folder / lead.LOCK_FILE, "a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            c = ck(fake, cfg_path, root, deadline=50.0, ticks=ticks)
+            result = []
+            waiting = threading.Thread(target=lambda: result.append(
+                lead.check(c)), daemon=True)
+            waiting.start()
+            waiting.join(5)
+            assert not waiting.is_alive(), "the check waited without limit"
+            assert result == [[]] and c.late
+            monkeypatch.setattr(lead.time, "monotonic", lambda: clock[0])
+            code, out = run(fake, cfg_path, "check")
+        assert code == 0 and "another check or send held the record" in out
+        assert fake.calls == []
+
     def test_an_issue_unreadable_for_a_day_is_told_once(
             self, fake, cfg_path, root, task, tmp_path):
         sent(fake, cfg_path, task, tmp_path)
@@ -584,7 +664,7 @@ class TestCheck:
                                    (25, 0, False), (25.5, 1, True),
                                    (30, 1, True)):
             slack.works = works
-            fake.fail = ["", "500"]
+            fake.fail = ["", "", "500"]
             lead.check(ck(fake, cfg_path, root, slack=slack,
                           now=NOON + hours * HOUR))
             assert len(slack.said) == said
@@ -745,7 +825,7 @@ class TestSlack:
                                 else Fake(result))
             assert lead._slack()("hello") is said
 
-    def test_a_slow_message_counts_as_not_sent(self, monkeypatch):
+    def test_a_slow_message_counts_as_sent(self, monkeypatch):
         import threading
         from tigerharness.slack_bridge import notify
 
@@ -759,7 +839,7 @@ class TestSlack:
                             lambda: Slow())
         monkeypatch.setattr(lead, "SLACK_S", 0.1)
         try:
-            assert lead._slack()("hello") is False
+            assert lead._slack()("hello") is True
         finally:
             stop.set()
 
@@ -777,11 +857,16 @@ class TestDriveFeed:
 
     def test_it_follows_them_and_logs_what_it_did(self, team, monkeypatch,
                                                   caplog):
-        monkeypatch.setattr(lead, "check_if_lead",
-                            lambda root: [f"pull request #1 in {root.name}"])
+        seen = []
+
+        def check_if_lead(root, started):
+            seen.append(started)
+            return [f"pull request #1 in {root.name}"]
+        monkeypatch.setattr(lead, "check_if_lead", check_if_lead)
         with caplog.at_level("INFO", logger="tigerharness.drive_feed"):
             drive_feed._follow_helpers(team)
         assert "helpers check: pull request #1 in journal" in caplog.text
+        assert seen == [drive_feed._LOADED]
 
     @pytest.mark.parametrize("task", [None, "20261217-a-00000000"])
     def test_after_the_reports_lines_and_only_after_a_check(
@@ -813,3 +898,7 @@ class TestDriveFeed:
                            notify=Slack(), journal=Board(), now=NOON,
                            ticks=lambda: 7.0)
         assert seen == [(7.0 + lead.CHECK_S, lead.CHECK_CALL_S)]
+        lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
+                           notify=Slack(), journal=Board(), now=NOON,
+                           started=-60.0, ticks=lambda: 7.0)
+        assert seen[-1][0] == -60.0 + lead.REPORT_S

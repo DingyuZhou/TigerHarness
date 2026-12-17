@@ -83,8 +83,8 @@ def bounded(fn: Callable[[], T], seconds: float) -> T:
     worker.start()
     worker.join(seconds)
     if worker.is_alive():
-        log.info("helper: a call to GitHub outlasted %g s", seconds)
-        raise Unknown(f"GitHub did not answer within {seconds:g} s")
+        log.info("helper: a call outlasted %g s", seconds)
+        raise Unknown(f"no answer within {seconds:g} s")
     if "error" in box:
         raise box["error"]
     return box["value"]
@@ -134,7 +134,8 @@ class GitHub:
             headers["Content-Type"] = "application/json"
         req = urllib.request.Request(url, data=data, headers=headers,
                                      method=method)
-        raw = bounded(lambda: _fetch(req), min(CALL_S, self.call_s or CALL_S))
+        limit = min(CALL_S, self.call_s or CALL_S)
+        raw = bounded(lambda: _fetch(req), limit)
         try:
             return json.loads(raw)
         except (ValueError, RecursionError):

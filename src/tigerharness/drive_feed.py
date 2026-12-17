@@ -37,7 +37,9 @@ lines go there instead.
 here raises into it, and only threads of the feed's own talk to Slack, so
 the drive timer waits for Slack no longer than it chooses to: not at all
 while ``claude`` runs, :data:`JOIN_S` once it has ended (its slot is
-already free), and :data:`ENDED_S` in the report. A post that Slack
+already free), and :data:`ENDED_S` in the report. (After a check of a
+team that works with helpers, the report then runs the lead's check,
+``helpers.lead``, within a time limit of its own.) A post that Slack
 refuses or does not answer is logged and gone; only a drive's first
 message is tried again, with the next update, and a line about the board,
 from the usage guard or about a task out of tries, at the next check.
@@ -82,6 +84,10 @@ POST_TIMEOUT_S = 10.0
 #: counts as running), and after 90 s systemd calls that a failure.
 JOIN_S = 5.0
 ENDED_S = 10.0
+#: When this module was loaded: in the drive timer's report, as the report
+#: began (``drive_timer.report`` loads it first). The lead's check counts
+#: its time from here.
+_LOADED = time.monotonic()
 #: Set by systemd for every command of one run of a unit: what ties a
 #: drive's record to the report that follows it.
 INVOCATION_ENV = "INVOCATION_ID"
@@ -584,10 +590,11 @@ def _check_board(team_dir: Path, paths: "JournalPaths",
 def _follow_helpers(team_dir: Path) -> None:
     """The lead's check of ADR 0015, when this team works with helpers:
     their ready pull requests become review tasks, and orders that came
-    back or went silent are told (``tigerharness.helpers.lead``)."""
+    back or went silent are told (``tigerharness.helpers.lead``). It ends
+    in time for systemd, counted from :data:`_LOADED`."""
     from .helpers.lead import check_if_lead
 
-    for line in check_if_lead(team_dir / "journal"):
+    for line in check_if_lead(team_dir / "journal", started=_LOADED):
         log.info("helpers check: %s", line)
 
 

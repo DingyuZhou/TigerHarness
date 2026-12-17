@@ -128,7 +128,7 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
   - "A task marked private" is one whose folder holds a file named `PRIVATE`.
   - The list names the one team on the lead's computer that works with helpers.
   - The check runs in that team's drive-timer report after each of its checks,
-    once the report's own lines are out, within 45 s of its own.
+    once the report's own lines are out, within a time limit of its own.
   - It keeps what it sent and reviewed in `journal/.helpers/state.json`, under a
     lock, written after each order it looks at. The next check starts with the
     orders looked at least recently.

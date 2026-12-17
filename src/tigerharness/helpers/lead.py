@@ -12,19 +12,19 @@ requests.
   public (never the task's own brief, never a task marked private), once
   the board's task is paused, so that the lead's own drives leave it.
 - ``check`` runs without a model, after each check of the drive timer,
-  once the report's own lines are out, within :data:`CHECK_S`: a ready pull request from a known helper becomes a
-  review task, once; an order the helper returned puts its task back on
-  the board; an order nobody took within :data:`NOT_TAKEN_S`, one taken
-  and silent for :data:`SILENT_S`, and one that ended with its task still
-  paused, are each one message to the Operator. An answer from GitHub
-  that fails or is strange changes nothing: it is looked at again next
-  time.
+  once the report's own lines are out, within :data:`CHECK_S`: a ready
+  pull request from a known helper becomes a review task, once; an order
+  the helper returned puts its task back on the board; an order nobody
+  took within :data:`NOT_TAKEN_S`, one taken and silent for
+  :data:`SILENT_S`, and one that ended with its task still paused, are
+  each one message to the Operator. An answer from GitHub that fails or
+  is strange changes nothing: it is looked at again next time.
 
 What was sent and done is kept in the journal, ``.helpers/state.json``,
 under a lock that ``send`` and ``check`` both hold, and written after each
 order it looks at: a check that runs out of time goes on at the next one,
-with the orders it looked at least recently. Standard library only, and no import of the drive timer: it is
-tested on a Mac too.
+with the orders it looked at least recently. Standard library only, and
+no import of the drive timer: it is tested on a Mac too.
 """
 from __future__ import annotations
 
@@ -77,8 +77,15 @@ REASON_MAX = 200
 CHECK_S = 45.0
 CHECK_CALL_S = 3.0
 ACTION_S = 20.0
+#: In the report, the check also ends this long after the report began,
+#: whatever came before it took: systemd ends ExecStopPost at 90 s.
+REPORT_S = 80.0
+#: How often a check that waits for the record's lock looks again.
+LOCK_RETRY_S = 0.2
 #: How long one Slack message may take: Slack's own client waits up to 30
-#: s for each of its two calls, more than the check can give it.
+#: s for each of its two calls, more than the check can give it. A message
+#: not answered in time counts as sent: it most likely went out, and
+#: sending it again at every check would be worse than losing it once.
 SLACK_S = 10.0
 #: An order whose issue cannot be read this long (deleted, moved) is told.
 UNREADABLE_S = 24 * 3600
@@ -240,12 +247,24 @@ def state_path(root: Path) -> Path:
 
 
 @contextlib.contextmanager
-def _locked(root: Path) -> Iterator[None]:
-    """Hold the record's lock: one ``send`` or ``check`` at a time."""
+def _locked(root: Path, until: float | None = None,
+            ticks: Callable[[], float] = time.monotonic) -> Iterator[None]:
+    """Hold the record's lock: one ``send`` or ``check`` at a time. With
+    *until* (on *ticks*), give up then with :class:`Late`."""
     folder = root / STATE_DIR
     folder.mkdir(parents=True, exist_ok=True)
     with open(folder / LOCK_FILE, "a", encoding="utf-8") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        if until is None:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        else:
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if ticks() >= until:
+                        raise Late from None
+                    time.sleep(LOCK_RETRY_S)
         yield
 
 
@@ -444,6 +463,8 @@ class Check:
     ticks: Callable[[], float] = time.monotonic
     lead_id: int = 0
     done: list[str] = field(default_factory=list)
+    #: Set when it stopped for lack of time, or waited for the lock.
+    late: bool = False
 
     def go(self) -> None:
         """Raise :class:`Late` when too little time is left for an action:
@@ -454,24 +475,20 @@ class Check:
 
 
 def check(ck: Check) -> list[str]:
-    """Follow every order sent and every pull request of a known helper;
-    return what was done, a line each. Each order and each pull request
-    is looked at on its own: an unknown answer about one changes nothing,
-    and the others are still looked at. The record is written after each
-    action; past the deadline nothing new is started."""
-    with _locked(ck.root):
-        data = read_state(ck.root)
-        try:
+    """Follow the helpers' pull requests, then every order sent; return
+    what was done, a line each. Each pull request and each order is looked
+    at on its own: an unknown answer about one changes nothing, and the
+    others are still looked at. The record is written after each order;
+    no new action starts without :data:`ACTION_S` left before the
+    deadline, and the orders looked at least recently come first, so a
+    check that runs out of time leaves the others for the next."""
+    until = None if ck.deadline is None else ck.deadline - ACTION_S
+    try:
+        with _locked(ck.root, until, ck.ticks):
+            data = read_state(ck.root)
             ck.go()
             if not ck.lead_id:
                 ck.lead_id = account(ck.gh)[0]
-            # The least recently looked at first: a check that runs out of
-            # time leaves the others for the next, never the same ones.
-            for number in sorted(data["sent"], key=lambda n: (
-                    str(data["sent"][n].get("looked", "")), int(n))):
-                ck.go()
-                _look(ck, data, int(number))
-            ck.go()
             try:
                 pulls = ck.gh.pages(f"/repos/{ck.cfg.repo}/pulls",
                                     {"state": "open"})
@@ -484,8 +501,13 @@ def check(ck: Check) -> list[str]:
                     _review_open(ck, data, pull)
                 except SKIP as exc:
                     log.info("helpers check: a pull request: %s", exc)
-        except Late:
-            log.info("helpers check: the rest waits for the next check")
+            for number in sorted(data["sent"], key=lambda n: (
+                    str(data["sent"][n].get("looked", "")), int(n))):
+                ck.go()
+                _look(ck, data, int(number))
+    except Late:
+        ck.late = True
+        log.info("helpers check: the rest waits for the next check")
     return ck.done
 
 
@@ -495,18 +517,22 @@ def _look(ck: Check, data: dict[str, Any], number: int) -> None:
     rec = data["sent"][str(number)]
     try:
         _follow(ck, data, number)
-    except SKIP as exc:
+    except Unknown as exc:
         log.info("helpers check: issue #%s: %s", number, exc)
         since = rec.setdefault("failing_since", _stamp(ck.now))
         if (ck.now - _seconds(since) >= UNREADABLE_S
                 and "unreadable" not in rec["told"]):
             ck.go()
             if ck.notify(f"Issue #{number} (task {rec['task']}) has not been "
-                         f"readable for a day: deleted, or moved? Its task "
-                         f"is still paused."):
+                         f"readable for a day: deleted, or moved? "
+                         f"{_where(rec)}"):
                 rec["told"].append("unreadable")
+    except SKIP as exc:
+        log.info("helpers check: issue #%s: %s", number, exc)
     else:
         rec.pop("failing_since", None)
+        if "unreadable" in rec["told"]:
+            rec["told"].remove("unreadable")
     if str(number) in data["sent"]:
         rec["looked"] = _stamp(ck.now)
     write_state(ck.root, data)
@@ -521,12 +547,17 @@ def _did(ck: Check, data: dict[str, Any], line: str) -> None:
 def check_if_lead(root: Path, path: Path | None = None, *,
                   token: Callable[[], str] = gh_token,
                   notify: Notify | None = None, journal: Journal | None = None,
-                  now: float | None = None,
+                  now: float | None = None, started: float | None = None,
                   ticks: Callable[[], float] = time.monotonic) -> list[str]:
-    """:func:`check`, within :data:`CHECK_S`, when this computer has a
-    list of helpers and *root* is the journal it names; nothing otherwise:
-    another team on this computer works with no helpers. What the drive
-    timer's report calls."""
+    """:func:`check`, when this computer has a list of helpers and *root*
+    is the journal it names; nothing otherwise: another team on this
+    computer works with no helpers. What the drive timer's report calls.
+    It ends within :data:`CHECK_S` of its start, and within
+    :data:`REPORT_S` of *started* (on *ticks*), when the report began."""
+    begin = ticks()
+    deadline = begin + CHECK_S
+    if started is not None:
+        deadline = min(deadline, started + REPORT_S)
     path = path or lead_path()
     if not path.is_file():
         return []
@@ -537,8 +568,7 @@ def check_if_lead(root: Path, path: Path | None = None, *,
         return []
     return check(Check(cfg, GitHub(token(), call_s=CHECK_CALL_S), root,
                        notify or _slack(), journal or _board,
-                       time.time() if now is None else now,
-                       ticks() + CHECK_S, ticks))
+                       time.time() if now is None else now, deadline, ticks))
 
 
 def _comments(ck: Check, number: int) -> list[dict[str, Any]]:
@@ -588,16 +618,23 @@ def _follow(ck: Check, data: dict[str, Any], number: int) -> None:
     return _taken(ck, data, number, rec, helper, st.takes, raw)
 
 
+def _where(rec: dict[str, Any]) -> str:
+    """Where an order's task is now, in a sentence for the Operator."""
+    if rec.get("resumed"):
+        return f"Task {rec['task']} is back on the board already."
+    return (f"Task {rec['task']} is still paused: `tigerharness journal "
+            f"resume {rec['task']}` puts it back on the board, or finish "
+            f"it.")
+
+
 def _ended(ck: Check, data: dict[str, Any], number: int, rec: dict[str, Any],
            how: str) -> None:
-    """An order that ended: forgotten. When no review task came of it,
-    its task is still paused, and the Operator hears so, once."""
+    """An order that ended: forgotten. When no review task came of it, the
+    Operator hears where its task is, once."""
     if "pull" not in rec:
         ck.go()
-    if "pull" not in rec and not ck.notify(
-            f"Issue #{number} {how}. Task {rec['task']} is still paused: "
-            f"`tigerharness journal resume {rec['task']}` puts it back on "
-            f"the board, or finish it."):
+    if "pull" not in rec and not ck.notify(f"Issue #{number} {how}. "
+                                           f"{_where(rec)}"):
         return
     del data["sent"][str(number)]
     _did(ck, data, f"issue #{number}: {how}")
@@ -786,8 +823,8 @@ def _parser() -> argparse.ArgumentParser:
 
 def _slack() -> Notify:
     """Tell the Operator in a Slack DM, within :data:`SLACK_S`; False when
-    it did not go out, or not in time (it may have, late: then it goes out
-    once more at the next check)."""
+    it did not go out. One not answered in time counts as sent
+    (:data:`SLACK_S`)."""
     from ..slack_bridge.notify import SlackNotifier
 
     def tell(text: str) -> bool:
@@ -796,6 +833,10 @@ def _slack() -> Notify:
             return False
         try:
             return bool(bounded(lambda: slack.dm_text(text), SLACK_S))
+        except Unknown:
+            log.warning("helpers: Slack did not answer within %g s; the "
+                        "message counts as sent", SLACK_S)
+            return True
         except Exception as exc:
             log.warning("helpers: a Slack message failed: %r", exc)
             return False
@@ -831,11 +872,14 @@ def main(argv: list[str] | None = None, *, out: TextIO | None = None,
         if args.cmd == "send":
             return send(gh, cfg, args.task_id, args.to, args.order,
                         args.title, args.issue, out, journal, clock())
-        gh = GitHub(gh.token, gh.api, CHECK_CALL_S)
-        for line in check(Check(cfg, gh, Path(cfg.journal),
-                                notify or _slack(), journal, clock(),
-                                time.monotonic() + CHECK_S)):
+        ck = Check(cfg, GitHub(gh.token, gh.api, CHECK_CALL_S),
+                   Path(cfg.journal), notify or _slack(), journal, clock(),
+                   time.monotonic() + CHECK_S)
+        for line in check(ck):
             print(line, file=out)
+        if ck.late:
+            print("Out of time, or another check or send held the record: "
+                  "the rest waits for the next check.", file=out)
         return 0
     except SetupError as exc:
         print(f"tigerharness helpers: {exc}", file=out)
