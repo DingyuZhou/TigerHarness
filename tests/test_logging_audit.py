@@ -37,6 +37,8 @@ NO_LOGGER_BY_AUDIT = {
     "tigerharness.agent_sdk.examples.multi_turn",
     "tigerharness.agent_sdk.examples.streaming",
     "tigerharness.cli",                   # thin dispatch; subcommands log
+    "tigerharness.helpers",               # package docstring only
+    "tigerharness.helpers.hours",         # pure time arithmetic
     "tigerharness.journal",               # re-exports
     "tigerharness.journal.ids",           # pure id helpers
     "tigerharness.journal.models",        # dataclasses + (de)serialization

@@ -105,6 +105,15 @@ def test_notify_usage_names_the_cli(capsys):
     assert "notify  " in _help_text(capsys)
 
 
+def test_helper_dispatches_to_the_helper_cli(capsys):
+    """ADR 0015: `tigerharness helper` is the helpers module's own main."""
+    with patch("tigerharness.helpers.helper.main",
+               return_value=2) as helper_main:
+        assert main(["helper", "wait"]) == 2
+    helper_main.assert_called_once_with(["wait"])
+    assert "helper  " in _help_text(capsys)
+
+
 def _help_text(capsys) -> str:
     main(["--help"])
     return capsys.readouterr().out
