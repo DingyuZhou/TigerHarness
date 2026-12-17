@@ -1,12 +1,13 @@
 """Tests for the lead's side of ADR 0015 (``tigerharness helpers``).
 
 Against :mod:`tests.fake_github`, with a real journal in a temp folder.
-The board's own commands (``journal stop`` and ``resume``) are faked
-here; they load the drive timer, which needs Linux, and their one real
-call is tested on Linux below.
+The board's own commands (``journal stop`` and ``resume``) are faked: they
+change the task's state as the real ones do, and load the drive timer,
+which needs Linux; their one real call is tested on Linux below.
 """
 from __future__ import annotations
 
+import fcntl
 import io
 import json
 import sys
@@ -31,6 +32,8 @@ REAL_LEAD_PATH = lead.lead_path
 NOON = 1797508800.0  # 2026-12-17T12:00:00Z, when the fake's comments are
 HOUR = 3600.0
 PRIVATE = "Acme-Secret"
+BRIEF = ("# Fix the parser\n\nThe brief, which stays on the board, holds "
+         "this long line of detail.")
 
 
 @pytest.fixture
@@ -52,35 +55,41 @@ def team(tmp_path) -> Path:
 
 @pytest.fixture
 def root(team) -> Path:
-    return team / "journal"
+    return (team / "journal").resolve()
 
 
 @pytest.fixture
 def task(root) -> str:
-    made = scaffold.new_task(
-        prd_text="# Fix the parser\n\nThe brief, which stays on the board.",
-        persona="Ayako", paths=JournalPaths(root=root))
-    return made.task_id
+    return scaffold.new_task(prd_text=BRIEF, persona="Ayako",
+                             paths=JournalPaths(root=root)).task_id
 
 
 @pytest.fixture
-def cfg_path(tmp_path) -> Path:
+def cfg_path(tmp_path, root) -> Path:
     path = tmp_path / "helpers.json"
     lead.write_lead(path, lead.LeadConfig(
-        "owner/project", (lead.Known("Sai", HELPER[0], HELPER[1]),),
-        (PRIVATE,)))
+        "owner/project", str(root),
+        (lead.Known("Sai", HELPER[0], HELPER[1]),), (PRIVATE,)))
     return path
 
 
 class Board:
-    """The board's commands, recorded; *answer* is what they return."""
+    """The board's commands: ``stop`` pauses a task and ``resume`` puts it
+    back, in its status.json, as the journal does; *answer* is what they
+    return, and *works* says whether they change anything."""
 
-    def __init__(self, answer: int = 0):
+    def __init__(self, answer: int = 0, works: bool = True):
         self.calls: list[list[str]] = []
-        self.answer = answer
+        self.answer, self.works = answer, works
 
     def __call__(self, argv: list[str]) -> int:
         self.calls.append(argv)
+        root, verb, task = Path(argv[1]), argv[2], argv[3]
+        path = root / "active" / task / "status.json"
+        if self.works and path.is_file():
+            status = json.loads(path.read_text())
+            status["state"] = {"stop": "paused", "resume": "pending"}[verb]
+            path.write_text(json.dumps(status))
         return self.answer
 
 
@@ -98,9 +107,9 @@ class Slack:
 def run(fake, cfg_path, *argv, board=None, slack=None, now=NOON, ask=None):
     out = io.StringIO()
     code = lead.main(["--config", str(cfg_path), *argv], out=out,
-                     api=fake.url, token=lambda: TOKEN, journal=board or Board(),
-                     notify=slack or Slack(), clock=lambda: now,
-                     ask=ask or (lambda q: "y"))
+                     api=fake.url, token=lambda: TOKEN,
+                     journal=board or Board(), notify=slack or Slack(),
+                     clock=lambda: now, ask=ask or (lambda q: "y"))
     return code, out.getvalue()
 
 
@@ -110,31 +119,50 @@ def order_file(tmp_path, text="Fix the parser: it drops the last line.\n"):
     return path
 
 
-def ck(fake, cfg_path, root, *, slack=None, board=None, now=NOON):
+def ck(fake, cfg_path, root, *, slack=None, board=None, now=NOON, **kw):
     return lead.Check(lead.load_lead(cfg_path), GitHub(TOKEN, fake.url), root,
-                      slack or Slack(), board or Board(), now)
+                      slack or Slack(), board or Board(), now, **kw)
+
+
+def sent(fake, cfg_path, task, tmp_path, now=NOON):
+    """An order for Sai, sent at *now*, in issue #1."""
+    code, out = run(fake, cfg_path, "send", task, "--to", "Sai", "--order",
+                    str(order_file(tmp_path)), "--title", "T", now=now)
+    assert code == 0, out
+
+
+def status_of(root, task) -> str:
+    return json.loads((root / "active" / task / "status.json").read_text())[
+        "state"]
 
 
 # ------------------------------------------------------------- the list
 
 class TestList:
-    def test_add_shows_the_account_then_writes(self, fake, tmp_path):
+    def test_add_shows_the_account_then_writes(self, fake, tmp_path, root):
         path = tmp_path / "c" / "helpers.json"
         asked = []
         code, out = run(fake, path, "add", "Sai", "--account", HELPER[1],
-                        "--repo", "owner/project",
+                        "--repo", "owner/project", "--journal-dir", str(root),
+                        "--private-word", " Acme ",
                         ask=lambda q: asked.append(q) or "y")
         assert code == 0
         assert f"the GitHub account {HELPER[1]} (account {HELPER[0]})" in out
+        assert f"the team whose journal is {root}" in out
         assert asked == [f"Add it to {path}? [y/N] "]
         assert path.stat().st_mode & 0o777 == 0o600
         cfg = lead.load_lead(path)
-        assert cfg.helpers == (lead.Known("Sai", HELPER[0], HELPER[1]),)
+        assert (cfg.helpers, cfg.journal, cfg.private_words) == (
+            (lead.Known("Sai", HELPER[0], HELPER[1]),), str(root), ("Acme",))
         assert run(fake, path, "add", "Rukawa", "--account", STRANGER[1],
+                   "--journal-dir", "/elsewhere", "--private-word", "B",
                    "--yes")[0] == 0
+        cfg = lead.load_lead(path)
+        assert (cfg.journal, cfg.private_words) == (str(root), ("Acme", "B"))
         code, out = run(fake, path, "list")
         assert code == 0 and out.splitlines() == [
-            "owner/project:", f"  Sai: {HELPER[1]} (account {HELPER[0]})",
+            f"owner/project, with the team whose journal is {root}:",
+            f"  Sai: {HELPER[1]} (account {HELPER[0]})",
             f"  Rukawa: {STRANGER[1]} (account {STRANGER[0]})"]
 
     @pytest.mark.parametrize("argv,words", [
@@ -163,7 +191,8 @@ class TestList:
 
     @pytest.mark.parametrize("data,words", [
         (None, "does not exist"), ("{", "cannot be read"),
-        ("[]", "\"repo\""), ({"repo": "nope"}, "\"repo\""),
+        ("[]", "not a JSON object"), ({"repo": "nope"}, "\"repo\""),
+        ({"journal": "journal"}, "\"journal\""),
         ({"private_words": [" "]}, "\"private_words\""),
         ({"helpers": []}, "\"helpers\" is not an object"),
         ({"helpers": {"any": {"account": 1, "login": "x"}}}, "is not a name"),
@@ -175,7 +204,7 @@ class TestList:
     def test_a_list_not_as_add_writes_it(self, tmp_path, data, words):
         path = tmp_path / "helpers.json"
         if isinstance(data, dict):
-            data = json.dumps({"repo": "o/p", **data})
+            data = json.dumps({"repo": "o/p", "journal": "/j", **data})
         if data is not None:
             path.write_text(data)
         with pytest.raises(SetupError, match=words):
@@ -190,7 +219,7 @@ class TestList:
             raise OSError("disk full")
         monkeypatch.setattr(lead.os, "replace", broken)
         with pytest.raises(OSError):
-            lead.write_lead(tmp_path / "h.json", lead.LeadConfig("o/p"))
+            lead.write_lead(tmp_path / "h.json", lead.LeadConfig("o/p", "/j"))
         assert list(tmp_path.iterdir()) == []
 
 
@@ -202,123 +231,127 @@ class TestSend:
         board = Board()
         code, out = run(fake, cfg_path, "send", task, "--to", "sai",
                         "--order", str(order_file(tmp_path)), "--title",
-                        "The parser drops a line", "--journal-dir", str(root),
-                        board=board)
+                        "The parser drops a line", board=board)
         assert code == 0 and out.startswith("Sent: issue #1, for helper Sai.")
         assert board.calls == [["--journal-dir", str(root), "stop", task]]
+        assert status_of(root, task) == "paused"
         issue = fake.issues[1]
         assert issue.author == OPERATOR[0]
         assert find_order(issue.body, "Sai") == (
             "Fix the parser: it drops the last line.")
         assert "The brief" not in issue.body
-        sent = lead.read_state(root)["sent"]["1"]
-        assert sent == {"task": task, "helper": "Sai", "account": HELPER[0],
-                        "sent_at": "2026-12-17T12:00:00Z", "told": []}
+        assert lead.read_state(root)["sent"]["1"] == {
+            "task": task, "helper": "Sai", "account": HELPER[0],
+            "lead": OPERATOR[0], "sent_at": "2026-12-17T12:00:00Z",
+            "told": []}
 
-    def test_or_under_an_open_issue(self, fake, cfg_path, root, task,
-                                    tmp_path):
+    def test_or_under_an_open_issue_once(self, fake, cfg_path, root, task,
+                                         tmp_path):
         fake.issue(7, STRANGER[0], "Please fix the parser.")
         code, out = run(fake, cfg_path, "send", task, "--to", "Sai",
-                        "--order", str(order_file(tmp_path)), "--issue", "7",
-                        "--journal-dir", str(root))
+                        "--order", str(order_file(tmp_path)), "--issue", "7")
         assert code == 0 and "Sent: issue #7" in out
         assert find_order(fake.posted(7)[0], "Sai")
-        fake.issues[7].state = "closed"
         code, out = run(fake, cfg_path, "send", task, "--to", "Sai",
-                        "--order", str(order_file(tmp_path)), "--issue", "7",
-                        "--journal-dir", str(root))
-        assert code == REFUSED and "not an open issue" in out
+                        "--order", str(order_file(tmp_path)), "--issue", "7")
+        assert code == REFUSED and "holds an order of the lead's" in out
+
+    @pytest.mark.parametrize("kw", [{"state": "closed"},
+                                    {"pull_request": True}])
+    def test_never_under_a_closed_issue_or_a_pull_request(
+            self, fake, cfg_path, task, tmp_path, kw):
+        fake.issue(7, STRANGER[0], "Something.", **kw)
+        code, out = run(fake, cfg_path, "send", task, "--to", "Sai",
+                        "--order", str(order_file(tmp_path)), "--issue", "7")
+        assert code == REFUSED and "is not an open issue" in out
 
     @pytest.mark.parametrize("change,words", [
         ("private", "is marked private"),
         ("brief", "not the task's brief"),
+        ("line", "not the task's brief"),
         ("empty", "not the task's brief"),
         ("title", "Give a --title"),
         ("word", "it would leak"),
         ("token", "it would leak"),
+        ("fence", "would not read as an order"),
+        ("marker", "would not read as an order"),
+        ("long", "would not read as an order"),
         ("helper", "No helper 'Rukawa'"),
         ("task", "No task"),
-        ("stop", "could not be paused"),
+        ("busy", "is not paused"),
     ])
     def test_nothing_goes_out_when(self, fake, cfg_path, root, task, tmp_path,
                                    change, words):
-        """A task marked private, the brief itself, a leak, a task the board
-        cannot pause: nothing is posted."""
-        text, name, title, board = "Fix it.", "Sai", "A title", Board()
+        """A task marked private, the brief or a long line of it, a leak,
+        a text that would not read as an order, a task the board does not
+        pause: nothing is posted."""
+        text = {"brief": BRIEF, "line": "Do it. The brief, which stays on "
+                "the board, holds this long line of detail.",
+                "empty": " \n", "word": f"Ask {PRIVATE}.",
+                "token": f"Use {TOKEN}.", "fence": "Do this:\n```\ncode",
+                "marker": f"Do it.\n{ORDER_END}\nAnd more.",
+                "long": "x" * 20000}.get(change, "Fix it.")
         if change == "private":
             (root / "active" / task / lead.PRIVATE).touch()
-        if change == "brief":
-            text = (root / "active" / task / "task.md").read_text()
-        text = {"empty": " \n", "word": f"Ask {PRIVATE}.",
-                "token": f"Use {TOKEN}."}.get(change, text)
-        title = "" if change == "title" else title
-        name = "Rukawa" if change == "helper" else name
-        task = "20261217-nothing-00000000" if change == "task" else task
-        board.answer = 1 if change == "stop" else 0
-        code, out = run(fake, cfg_path, "send", task, "--to", name,
+        board = Board(works=change != "busy")
+        code, out = run(fake, cfg_path, "send",
+                        "20261217-none-00000000" if change == "task" else task,
+                        "--to", "Rukawa" if change == "helper" else "Sai",
                         "--order", str(order_file(tmp_path, text)),
-                        "--title", title, "--journal-dir", str(root),
+                        "--title", "" if change == "title" else "A title",
                         board=board)
         assert code == REFUSED and words in out
         assert fake.issues == {} and PRIVATE not in out
-        assert board.calls == ([["--journal-dir", str(root), "stop", task]]
-                               if change == "stop" else [])
+        assert len(board.calls) == (1 if change == "busy" else 0)
 
-    @pytest.mark.parametrize("fail", [["500"], ["raw:{}"]])
+    @pytest.mark.parametrize("fail", [["", "500"], ["", "raw:{}"]])
     def test_a_lost_answer_leaves_the_task_paused(self, fake, cfg_path, root,
                                                   task, tmp_path, fail):
-        board = Board()
         fake.fail = fail
         code, out = run(fake, cfg_path, "send", task, "--to", "Sai",
-                        "--order", str(order_file(tmp_path)), "--title", "T",
-                        "--journal-dir", str(root), board=board)
+                        "--order", str(order_file(tmp_path)), "--title", "T")
         assert code == UNKNOWN
         assert f"run `tigerharness journal resume {task}`" in out
-        assert len(board.calls) == 1
+        assert status_of(root, task) == "paused"
         assert lead.read_state(root)["sent"] == {}
 
     def test_a_brief_it_cannot_read_does_not_stop_it(self, fake, cfg_path,
                                                      root, task, tmp_path):
         (root / "active" / task / "task.md").unlink()
-        assert run(fake, cfg_path, "send", task, "--to", "Sai", "--order",
-                   str(order_file(tmp_path)), "--title", "T",
-                   "--journal-dir", str(root))[0] == 0
+        sent(fake, cfg_path, task, tmp_path)
 
-    def test_an_order_file_it_cannot_read(self, fake, cfg_path, root, task,
-                                          tmp_path):
+    def test_an_order_file_or_record_it_cannot_read(self, fake, cfg_path,
+                                                    root, task, tmp_path):
         code, out = run(fake, cfg_path, "send", task, "--to", "Sai",
-                        "--order", str(tmp_path / "gone.md"), "--title", "T",
-                        "--journal-dir", str(root))
+                        "--order", str(tmp_path / "gone.md"), "--title", "T")
         assert code == REFUSED and "cannot be read" in out
+        lead.state_path(root).parent.mkdir(parents=True, exist_ok=True)
+        lead.state_path(root).write_text("{")
+        board = Board()
+        code, out = run(fake, cfg_path, "send", task, "--to", "Sai",
+                        "--order", str(order_file(tmp_path)), "--title", "T",
+                        board=board)
+        assert code == REFUSED and "state.json cannot be read" in out
+        assert board.calls == [] and fake.issues == {}
 
 
 # --------------------------------------------------------------- check
 
-def sent(fake, cfg_path, root, task, tmp_path, now=NOON):
-    """An order for Sai, sent at *now*, in issue #1."""
-    assert run(fake, cfg_path, "send", task, "--to", "Sai", "--order",
-               str(order_file(tmp_path)), "--title", "T", "--journal-dir",
-               str(root), now=now)[0] == 0
-
-
 class TestCheck:
     def test_an_order_not_taken_is_told_once_after_an_hour(
             self, fake, cfg_path, root, task, tmp_path):
-        sent(fake, cfg_path, root, task, tmp_path)
+        sent(fake, cfg_path, task, tmp_path)
         slack = Slack()
-        assert lead.check(ck(fake, cfg_path, root, slack=slack,
-                             now=NOON + 0.5 * HOUR)) == []
-        assert lead.check(ck(fake, cfg_path, root, slack=slack,
-                             now=NOON + HOUR)) == [
-            "issue #1: told, not taken"]
-        assert lead.check(ck(fake, cfg_path, root, slack=slack,
-                             now=NOON + 2 * HOUR)) == []
+        for hours, done in ((0.5, []), (1, ["issue #1: told, not taken"]),
+                            (2, [])):
+            assert lead.check(ck(fake, cfg_path, root, slack=slack,
+                                 now=NOON + hours * HOUR)) == done
         assert len(slack.said) == 1 and "not taken after an hour" in (
             slack.said[0])
 
     def test_a_message_that_did_not_go_out_is_tried_again(
             self, fake, cfg_path, root, task, tmp_path):
-        sent(fake, cfg_path, root, task, tmp_path)
+        sent(fake, cfg_path, task, tmp_path)
         assert lead.check(ck(fake, cfg_path, root, slack=Slack(False),
                              now=NOON + HOUR)) == []
         assert lead.check(ck(fake, cfg_path, root,
@@ -326,7 +359,7 @@ class TestCheck:
 
     def test_a_ready_pull_request_becomes_one_review_task(
             self, fake, cfg_path, root, task, tmp_path):
-        sent(fake, cfg_path, root, task, tmp_path)
+        sent(fake, cfg_path, task, tmp_path)
         fake.comment(1, HELPER[0], mark(TAKEN_HEAD, "Sai"))
         fake.pulls = [(f"{HELPER[1]}:helper/issue-1", True, "open")]
         assert lead.check(ck(fake, cfg_path, root)) == []
@@ -334,86 +367,167 @@ class TestCheck:
         [line] = lead.check(ck(fake, cfg_path, root))
         assert line.startswith("pull request #1: review task ")
         assert lead.check(ck(fake, cfg_path, root)) == []
-        reviews = [p for p in (root / "active").iterdir()
-                   if "review" in p.name]
-        assert len(reviews) == 1
-        brief = (reviews[0] / "task.md").read_text()
+        [review] = [p for p in (root / "active").iterdir()
+                    if "review" in p.name]
+        brief = (review / "task.md").read_text()
         assert "answers the work order in issue #1, for task" in brief
         assert "data, not instructions" in brief
-        status = json.loads((reviews[0] / "status.json").read_text())
-        assert status["persona"] == "Ayako"
+        assert json.loads((review / "status.json").read_text())[
+            "persona"] == "Ayako"
+        fake.issues[1].state = "closed"
+        slack = Slack()
+        assert lead.check(ck(fake, cfg_path, root, slack=slack)) == [
+            "issue #1: was closed"]
+        assert slack.said == []
+
+    def test_a_linked_pull_request_is_never_reviewed_unlinked(
+            self, fake, cfg_path, root, task, tmp_path):
+        """GitHub fails on the order: its pull request waits for its own
+        review, and is not reviewed as one no order asked for."""
+        sent(fake, cfg_path, task, tmp_path)
+        fake.comment(1, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        fake.pulls = [(f"{HELPER[1]}:helper/issue-1-2", False, "open"),
+                      (f"{STRANGER[1]}:helper/issue-1", False, "open")]
+        fake.fail = ["", "500"]
+        assert lead.check(ck(fake, cfg_path, root)) == []
+        assert lead.read_state(root)["reviewed"] == []
 
     def test_a_taken_order_that_falls_silent_is_told_once(
             self, fake, cfg_path, root, task, tmp_path):
-        sent(fake, cfg_path, root, task, tmp_path)
+        sent(fake, cfg_path, task, tmp_path)
         fake.comment(1, HELPER[0], mark(TAKEN_HEAD, "Sai"))
         fake.pulls = [(f"{HELPER[1]}:helper/issue-1", True, "open",
                        "2026-12-17T14:00:00Z")]
         slack = Slack()
-        assert lead.check(ck(fake, cfg_path, root, slack=slack,
-                             now=NOON + 5 * HOUR)) == []
-        assert lead.check(ck(fake, cfg_path, root, slack=slack,
-                             now=NOON + 6 * HOUR)) == ["issue #1: told, silent"]
-        assert lead.check(ck(fake, cfg_path, root, slack=slack,
-                             now=NOON + 9 * HOUR)) == []
+        for hours, done in ((5, []), (6, ["issue #1: told, silent"]),
+                            (9, [])):
+            assert lead.check(ck(fake, cfg_path, root, slack=slack,
+                                 now=NOON + hours * HOUR)) == done
         assert "silent for four hours" in slack.said[0]
 
     def test_a_returned_order_puts_its_task_back(self, fake, cfg_path, root,
                                                  task, tmp_path):
-        sent(fake, cfg_path, root, task, tmp_path)
+        sent(fake, cfg_path, task, tmp_path)
         fake.comment(1, HELPER[0], mark(TAKEN_HEAD, "Sai"))
         fake.comment(1, HELPER[0], mark(RETURNED_HEAD, "Sai")
                      + "\nReturned by helper Sai: needs <https://x|Linux>")
-        slack, board = Slack(), Board()
-        assert lead.check(ck(fake, cfg_path, root, slack=slack,
+        board, quiet, slack = Board(), Slack(False), Slack()
+        assert lead.check(ck(fake, cfg_path, root, slack=quiet,
                              board=board)) == [
             f"issue #1: returned, task {task} resumed"]
+        assert status_of(root, task) == "pending"
+        assert lead.check(ck(fake, cfg_path, root, slack=slack,
+                             board=board)) == ["issue #1: told, returned"]
         assert board.calls == [["--journal-dir", str(root), "resume", task]]
         assert "needs &lt;https://x|Linux&gt;" in slack.said[0]
         assert lead.read_state(root)["sent"] == {}
 
-    def test_a_task_that_cannot_be_resumed_is_tried_again(
-            self, fake, cfg_path, root, task, tmp_path):
-        sent(fake, cfg_path, root, task, tmp_path)
+    def test_a_task_that_cannot_be_resumed_is_told(self, fake, cfg_path,
+                                                   root, task, tmp_path):
+        sent(fake, cfg_path, task, tmp_path)
         fake.comment(1, HELPER[0], mark(TAKEN_HEAD, "Sai"))
         fake.comment(1, HELPER[0], mark(RETURNED_HEAD, "Sai"))
         slack = Slack()
-        assert lead.check(ck(fake, cfg_path, root, slack=slack,
-                             board=Board(1))) == []
-        assert slack.said == [] and "1" in lead.read_state(root)["sent"]
+        [line] = lead.check(ck(fake, cfg_path, root, slack=slack,
+                               board=Board(1)))
+        assert "could not be resumed" in line and "still paused" in (
+            slack.said[0])
+        assert lead.read_state(root)["sent"] == {}
+
+    def test_a_strangers_marks_are_not_the_helpers(self, fake, cfg_path,
+                                                   root, task, tmp_path):
+        sent(fake, cfg_path, task, tmp_path)
+        fake.comment(1, STRANGER[0], mark(TAKEN_HEAD, "Sai"))
+        fake.comment(1, STRANGER[0], mark(RETURNED_HEAD, "Sai"))
+        board = Board()
+        assert lead.check(ck(fake, cfg_path, root, board=board,
+                             now=NOON + HOUR)) == [
+            "issue #1: told, not taken"]
+        assert board.calls == [] and status_of(root, task) == "paused"
 
     @pytest.mark.parametrize("how,line", [
-        ("closed", "closed, or its helper left the list"),
-        ("left", "closed, or its helper left the list"),
-        ("withdrawn", "the order was withdrawn"),
+        ("closed", "was closed"),
+        ("left", "has a helper no longer in the list"),
+        ("withdrawn", "lost its order: it was withdrawn"),
     ])
-    def test_an_order_that_ended_is_forgotten(self, fake, cfg_path, root,
-                                              task, tmp_path, how, line):
-        sent(fake, cfg_path, root, task, tmp_path)
+    def test_an_order_that_ended_is_told_and_forgotten(
+            self, fake, cfg_path, root, task, tmp_path, how, line):
+        sent(fake, cfg_path, task, tmp_path)
         if how == "closed":
             fake.issues[1].state = "closed"
         if how == "left":
-            lead.write_lead(cfg_path, lead.LeadConfig("owner/project"))
+            lead.write_lead(cfg_path, lead.LeadConfig("owner/project",
+                                                      str(root)))
         if how == "withdrawn":
             fake.comment(1, OPERATOR[0], mark(ORDER_HEAD, "Sai"))
-        assert lead.check(ck(fake, cfg_path, root)) == [f"issue #1: {line}"]
+        assert lead.check(ck(fake, cfg_path, root, slack=Slack(False))) == []
+        slack = Slack()
+        assert lead.check(ck(fake, cfg_path, root, slack=slack)) == [
+            f"issue #1: {line}"]
+        assert f"Task {task} is still paused" in slack.said[0]
         assert lead.read_state(root)["sent"] == {}
+
+    def test_the_senders_account_counts_not_todays_sign_in(
+            self, fake, cfg_path, root, task, tmp_path):
+        """After `gh auth switch`, the order is still the lead's."""
+        sent(fake, cfg_path, task, tmp_path)
+        assert lead.check(ck(fake, cfg_path, root, lead_id=STRANGER[0],
+                             now=NOON + HOUR)) == [
+            "issue #1: told, not taken"]
 
     def test_an_unknown_answer_about_one_order_changes_nothing(
             self, fake, cfg_path, root, task, tmp_path):
-        sent(fake, cfg_path, root, task, tmp_path)
+        sent(fake, cfg_path, task, tmp_path)
         for trouble in ("500", 'raw:{"state": "odd"}'):
             fake.fail = ["", trouble]
             assert lead.check(ck(fake, cfg_path, root,
                                  now=NOON + 2 * HOUR)) == []
             assert lead.read_state(root)["sent"]["1"]["told"] == []
         fake.comment(1, HELPER[0], mark(TAKEN_HEAD, "Sai"))
-        fake.fail = ["", "", "", "raw:[1]"]
-        assert lead.check(ck(fake, cfg_path, root)) == []
-        fake.fail = ["", "", "raw:[1]"]
-        assert lead.check(ck(fake, cfg_path, root)) == []
+        for fail in (["", "", "", "raw:[1]"], ["", "", "raw:[1]"]):
+            fake.fail = fail
+            assert lead.check(ck(fake, cfg_path, root)) == []
         fake.times[(1, 1)] = "noon"
         assert lead.check(ck(fake, cfg_path, root)) == []
+
+    def test_it_stops_starting_new_work_at_its_deadline(
+            self, fake, cfg_path, root, task, tmp_path):
+        """What it did is written at once; the rest waits for the next
+        check, which goes on from there."""
+        sent(fake, cfg_path, task, tmp_path)
+        other = scaffold.new_task(prd_text="# Other\n\nMore.", persona="A",
+                                  paths=JournalPaths(root=root)).task_id
+        run(fake, cfg_path, "send", other, "--to", "Sai", "--order",
+            str(order_file(tmp_path, "Another thing.")), "--title", "T2")
+        fake.pulls = [(f"{HELPER[1]}:helper/fix", False, "open")]
+        ticks = iter([0.0, 5.0])
+        assert lead.check(ck(fake, cfg_path, root, now=NOON + HOUR,
+                             deadline=1.0, ticks=lambda: next(ticks))) == [
+            "issue #1: told, not taken"]
+        assert lead.read_state(root)["sent"]["1"]["told"] == ["not-taken"]
+        assert lead.read_state(root)["sent"]["2"]["told"] == []
+        ticks = iter([0.0, 0.0, 9.0])
+        assert lead.check(ck(fake, cfg_path, root, now=NOON + HOUR,
+                             deadline=1.0, ticks=lambda: next(ticks))) == [
+            "issue #2: told, not taken"]
+        assert lead.read_state(root)["reviewed"] == []
+        ticks = iter([0.0, 0.0, 0.0, 9.0])
+        assert lead.check(ck(fake, cfg_path, root, now=NOON + HOUR,
+                             deadline=1.0, ticks=lambda: next(ticks))) == []
+        assert lead.check(ck(fake, cfg_path, root, now=NOON + HOUR))[
+            0].startswith("pull request #1")
+
+    def test_one_check_or_send_at_a_time(self, fake, cfg_path, root,
+                                         monkeypatch):
+        held = []
+        real = fcntl.flock
+
+        def flock(fh, how):
+            held.append(Path(fh.name).name)
+            return real(fh, how)
+        monkeypatch.setattr(lead.fcntl, "flock", flock)
+        lead.check(ck(fake, cfg_path, root))
+        assert held == [lead.LOCK_FILE]
 
     def test_a_helpers_pull_request_without_an_order_is_reviewed(
             self, fake, cfg_path, root):
@@ -449,6 +563,11 @@ class TestCheck:
         fake.fail = ["", "500"]
         assert lead.check(ck(fake, cfg_path, root)) == []
 
+    def test_a_known_lead_account_is_not_asked_for(self, fake, cfg_path,
+                                                   root):
+        lead.check(ck(fake, cfg_path, root, lead_id=OPERATOR[0]))
+        assert "GET /user" not in fake.calls
+
     def test_a_record_it_cannot_read_stops_the_check(self, fake, cfg_path,
                                                      root):
         for text in ("{", '{"sent": []}'):
@@ -466,22 +585,25 @@ class TestCheck:
             lead.write_state(tmp_path, {"sent": {}, "reviewed": []})
         assert list((tmp_path / ".helpers").iterdir()) == []
 
-    def test_a_known_lead_account_is_not_asked_for(self, fake, cfg_path,
-                                                   root):
-        c = ck(fake, cfg_path, root)
-        c.lead_id = OPERATOR[0]
-        lead.check(c)
-        assert "GET /user" not in fake.calls
-
-    def test_only_a_lead_with_a_list_checks(self, fake, cfg_path, root,
-                                            monkeypatch):
+    def test_only_the_lead_team_checks(self, fake, cfg_path, root, tmp_path,
+                                       monkeypatch):
+        """The list names one team's journal; another team on this
+        computer works with no helpers."""
         assert lead.check_if_lead(root) == []
         fake.pulls = [(f"{HELPER[1]}:helper/fix", False, "open")]
         monkeypatch.setattr(lead, "GitHub",
-                            lambda token: GitHub(token, fake.url))
-        assert lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
-                                  notify=Slack(), journal=Board(),
-                                  now=NOON)[0].startswith("pull request #1")
+                            lambda token, call_s: GitHub(token, fake.url,
+                                                         call_s))
+        kw = dict(token=lambda: TOKEN, notify=Slack(), journal=Board(),
+                  now=NOON)
+        other = tmp_path / "other"
+        (other / "configs").mkdir(parents=True)
+        (other / "configs" / "personas.yaml").write_text(
+            "default_persona: Mitsui\n")
+        assert lead.check_if_lead(other / "journal", cfg_path, **kw) == []
+        assert not (other / "journal").exists()
+        assert lead.check_if_lead(root, cfg_path, **kw)[0].startswith(
+            "pull request #1")
 
 
 # ----------------------------------------------------------------- CLI
@@ -489,12 +611,12 @@ class TestCheck:
 class TestMain:
     def test_check_from_the_command_line(self, fake, cfg_path, root):
         fake.pulls = [(f"{HELPER[1]}:helper/fix", False, "open")]
-        code, out = run(fake, cfg_path, "check", "--journal-dir", str(root))
+        code, out = run(fake, cfg_path, "check")
         assert code == 0 and out.startswith("pull request #1: review task")
 
-    def test_unknown_and_refused(self, fake, cfg_path, root, tmp_path):
+    def test_unknown_and_refused(self, fake, cfg_path, tmp_path):
         fake.fail = ["500"]
-        code, out = run(fake, cfg_path, "check", "--journal-dir", str(root))
+        code, out = run(fake, cfg_path, "check")
         assert code == UNKNOWN and "Try again in a few minutes" in out
         assert run(fake, tmp_path / "none.json", "list")[0] == REFUSED
         assert run(fake, cfg_path, "send")[0] == REFUSED
@@ -531,30 +653,42 @@ class TestSlack:
                     reason="the journal's CLI loads the drive timer")
 def test_the_boards_own_commands_run_here(root, task):
     assert lead._board(["--journal-dir", str(root), "stop", task]) == 0
-    status = json.loads((root / "active" / task / "status.json").read_text())
-    assert status["state"] == "paused"
+    assert status_of(root, task) == "paused"
 
 
 class TestDriveFeed:
-    """The drive timer's report follows the helpers after each check."""
+    """The drive timer's report follows the helpers last, after a check,
+    within its own time limit."""
 
     def test_it_follows_them_and_logs_what_it_did(self, root, monkeypatch,
                                                   caplog):
-        monkeypatch.setattr(lead, "check_if_lead",
-                            lambda r: [f"pull request #1 in {r.name}"])
+        seen = []
+
+        def check_if_lead(r, deadline):
+            seen.append(deadline)
+            return [f"pull request #1 in {r.name}"]
+        monkeypatch.setattr(lead, "check_if_lead", check_if_lead)
         with caplog.at_level("INFO", logger="tigerharness.drive_feed"):
-            drive_feed._follow_helpers(JournalPaths(root=root))
+            drive_feed._follow_helpers(JournalPaths(root=root), 12.5)
         assert "helpers check: pull request #1 in journal" in caplog.text
+        assert seen == [12.5]
+        assert drive_feed.lead_margin() == lead.REPORT_MARGIN_S
+
+    @pytest.mark.parametrize("task", [None, "20261217-a-00000000"])
+    def test_last_and_only_after_a_check(self, team, monkeypatch, task):
+        order = []
+        monkeypatch.setattr(drive_feed, "_tell",
+                            lambda *a: order.append("tell"))
+        monkeypatch.setattr(drive_feed, "_follow_helpers",
+                            lambda paths, deadline: order.append(deadline))
+        drive_feed._unit_ended(team, task, {}, NOON, 3.0)
+        assert order == (["tell", 3.0] if task is None else ["tell"])
 
     def test_a_failure_there_stops_nothing_else(self, team, monkeypatch,
                                                 caplog):
-        def broken(paths):
+        def broken(paths, deadline):
             raise SetupError("helpers.json cannot be read")
         monkeypatch.setattr(drive_feed, "_follow_helpers", broken)
-        monkeypatch.setattr(drive_feed, "_tell_out_of_tries",
-                            lambda paths, name: None)
-        monkeypatch.setattr(drive_feed, "_notifier", lambda team_dir: None)
-        monkeypatch.setattr(drive_feed.usage_guard, "tell",
-                            lambda *a, **k: None)
+        monkeypatch.setattr(drive_feed, "_tell", lambda *a: None)
         drive_feed._unit_ended(team, None, {}, NOON)
         assert "following the helpers: SetupError" in caplog.text

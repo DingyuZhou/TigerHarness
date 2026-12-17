@@ -1,44 +1,51 @@
 """The lead's side of ADR 0015: ``tigerharness helpers ...``.
 
-The lead is the computer that holds the team's board. It knows its
-helpers by their GitHub account numbers, in a file of its own
-(``~/.config/tigerharness/helpers.json``), and talks to them only through
-the project's issues and pull requests.
+The lead is the computer, and the one team on it, that holds the board.
+It knows its helpers by their GitHub account numbers, in a file of its
+own (``~/.config/tigerharness/helpers.json``) that also names that team's
+journal, and talks to them only through the project's issues and pull
+requests.
 
 - ``add`` puts a helper in that list, after it has shown the account it
   looked up; ``list`` shows the list.
 - ``send`` posts a work order for one helper, from text written for the
-  public (never the task's own brief, never a task marked private), and
-  pauses the board's task first, so that the lead's own drives leave it.
-- ``check`` runs without a model, after every check of the drive timer:
-  a ready pull request from a known helper becomes a review task, once;
-  an order the helper returned puts its task back on the board; an order
-  nobody took within :data:`NOT_TAKEN_S`, or one taken and silent for
-  :data:`SILENT_S`, is one message to the Operator. What it did is kept in
-  the journal (``.helpers/state.json``). An answer from GitHub that fails
-  or is strange changes nothing: it is looked at again next time.
+  public (never the task's own brief, never a task marked private), once
+  the board's task is paused, so that the lead's own drives leave it.
+- ``check`` runs without a model, last in the drive timer's report after
+  each of its checks: a ready pull request from a known helper becomes a
+  review task, once; an order the helper returned puts its task back on
+  the board; an order nobody took within :data:`NOT_TAKEN_S`, one taken
+  and silent for :data:`SILENT_S`, and one that ended with its task still
+  paused, are each one message to the Operator. An answer from GitHub
+  that fails or is strange changes nothing: it is looked at again next
+  time.
 
-Standard library only, like the helper's side, and no import of the
-drive timer: it is tested on a Mac too.
+What was sent and done is kept in the journal, ``.helpers/state.json``,
+under a lock that ``send`` and ``check`` both hold, and written after each
+action: a check cut off by its time limit goes on from there at the next
+one. Standard library only, and no import of the drive timer: it is
+tested on a Mac too.
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import json
 import logging
 import os
 import sys
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, TextIO
+from typing import Any, Callable, Iterator, TextIO
 
 from .github import (
-    ORDER_END, ORDER_HEAD, RETURNED_HEAD, TAKEN_HEAD, Config, GitHub,
-    SetupError, Unknown, account, clean, gh_token, has_mark, is_login,
-    is_name, is_repo, leaks, mark, same_name,
+    ORDER_END, ORDER_HEAD, RETURNED_HEAD, TAKEN_HEAD, TEXT_MAX, Config,
+    GitHub, SetupError, Unknown, account, clean, find_order, gh_token,
+    has_mark, is_login, is_name, is_repo, leaks, mark, same_name,
 )
 from .helper import REFUSED, UNKNOWN, _post, branch, standing
 
@@ -55,10 +62,18 @@ SILENT_S = 4 * 3600
 RESERVED = ("any", "lead")
 #: A task folder holding this file is never sent to a helper.
 PRIVATE = "PRIVATE"
-#: The lead's record, in the journal.
+#: A line of a task's brief this long or longer found in an order means
+#: the order copies the brief.
+BRIEF_LINE = 40
+#: The lead's record, in the journal, and its lock.
 STATE_DIR = ".helpers"
 STATE_FILE = "state.json"
+LOCK_FILE = "lock"
 REASON_MAX = 200
+#: In the drive timer's report: each call to GitHub, and the time the
+#: check stops starting new work before the report's own limit.
+REPORT_CALL_S = 3.0
+REPORT_MARGIN_S = 1.5
 
 Journal = Callable[[list[str]], int]
 Notify = Callable[[str], bool]
@@ -87,7 +102,12 @@ class Known:
 
 @dataclass(frozen=True)
 class LeadConfig:
+    """``helpers.json``: the project, the lead team's journal (the one
+    team on this computer that works with these helpers), the helpers,
+    and words that must never leave."""
+
     repo: str
+    journal: str
     helpers: tuple[Known, ...] = ()
     private_words: tuple[str, ...] = ()
 
@@ -95,11 +115,11 @@ class LeadConfig:
         return next((h for h in self.helpers if same_name(h.name, name)),
                     None)
 
-    def by_account(self, number: int) -> Known | None:
+    def by_account(self, number: Any) -> Known | None:
         return next((h for h in self.helpers if h.account == number), None)
 
     def as_json(self) -> dict[str, Any]:
-        return {"repo": self.repo,
+        return {"repo": self.repo, "journal": self.journal,
                 "private_words": list(self.private_words),
                 "helpers": {h.name: {"account": h.account, "login": h.login}
                             for h in self.helpers}}
@@ -116,9 +136,14 @@ def load_lead(path: Path) -> LeadConfig:
     except (OSError, ValueError, RecursionError) as exc:
         raise SetupError(f"{path} cannot be read ({type(exc).__name__})") \
             from None
-    repo = data.get("repo") if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        raise SetupError(f"{path} is not a JSON object")
+    repo, journal = data.get("repo"), data.get("journal")
     if not (isinstance(repo, str) and is_repo(repo)):
         raise SetupError(f"{path}: \"repo\" is not an owner/name")
+    if not (isinstance(journal, str) and Path(journal).is_absolute()):
+        raise SetupError(f"{path}: \"journal\" is not the full path of a "
+                         f"team's journal")
     words, helpers = data.get("private_words", []), data.get("helpers", {})
     if not (isinstance(words, list)
             and all(isinstance(w, str) and w.strip() for w in words)):
@@ -138,7 +163,8 @@ def load_lead(path: Path) -> LeadConfig:
                for k in known):
             raise SetupError(f"{path}: {name!r} is in the list twice")
         known.append(Known(name, number, login))
-    return LeadConfig(repo, tuple(known), tuple(w.strip() for w in words))
+    return LeadConfig(repo, journal, tuple(known),
+                      tuple(w.strip() for w in words))
 
 
 def write_lead(path: Path, cfg: LeadConfig) -> None:
@@ -155,9 +181,11 @@ def write_lead(path: Path, cfg: LeadConfig) -> None:
 
 
 def add(gh: GitHub, path: Path, name: str, login: str, repo: str | None,
-        out: TextIO, ask: Callable[[str], str] | None) -> int:
+        journal: Path, words: list[str], out: TextIO,
+        ask: Callable[[str], str] | None) -> int:
     """Look up *login*, show it, and put it in the list as helper *name*
-    once the person confirms (*ask* None: confirmed on the command line)."""
+    once the person confirms (*ask* None: confirmed on the command line).
+    The first helper names the project and the lead team's *journal*."""
     cfg = load_lead(path) if path.exists() else None
     repo = repo or (cfg.repo if cfg else "")
     if not (is_repo(repo) and is_name(name) and is_login(login)):
@@ -173,8 +201,12 @@ def add(gh: GitHub, path: Path, name: str, login: str, repo: str | None,
         print(f"{name} or the account {found} ({number}) is in the list "
               f"already. Nothing was written.", file=out)
         return REFUSED
+    journal_s = cfg.journal if cfg else str(journal)
+    kept = tuple(dict.fromkeys([*(cfg.private_words if cfg else ()),
+                                *(w.strip() for w in words if w.strip())]))
     print(f"Helper {name} is the GitHub account {found} (account {number}), "
-          f"for {repo}.", file=out)
+          f"for {repo}, with the team whose journal is {journal_s}. "
+          f"{len(kept)} private word(s) are kept from every order.", file=out)
     if ask is not None:
         try:
             answer = ask(f"Add it to {path}? [y/N] ")
@@ -184,8 +216,7 @@ def add(gh: GitHub, path: Path, name: str, login: str, repo: str | None,
             print("Nothing was written.", file=out)
             return REFUSED
     known = (cfg.helpers if cfg else ()) + (Known(name, number, found),)
-    write_lead(path, LeadConfig(repo, known,
-                                cfg.private_words if cfg else ()))
+    write_lead(path, LeadConfig(repo, journal_s, known, kept))
     print(f"Written: {path}", file=out)
     return 0
 
@@ -194,6 +225,16 @@ def add(gh: GitHub, path: Path, name: str, login: str, repo: str | None,
 
 def state_path(root: Path) -> Path:
     return root / STATE_DIR / STATE_FILE
+
+
+@contextlib.contextmanager
+def _locked(root: Path) -> Iterator[None]:
+    """Hold the record's lock: one ``send`` or ``check`` at a time."""
+    folder = root / STATE_DIR
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(folder / LOCK_FILE, "a", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
 
 
 def read_state(root: Path) -> dict[str, Any]:
@@ -251,62 +292,112 @@ def _seconds(stamp: Any) -> float:
 
 # ---------------------------------------------------------------- send
 
-def send(gh: GitHub, cfg: LeadConfig, root: Path, task_id: str, name: str,
+def _copies_brief(text: str, brief: str) -> bool:
+    """Does the order *text* hold the task's brief, or a long line of it?"""
+    brief = clean(brief).strip()
+    if text == brief:
+        return True
+    return any(len(line.strip()) >= BRIEF_LINE and line.strip() in text
+               for line in brief.split("\n"))
+
+
+def send(gh: GitHub, cfg: LeadConfig, task_id: str, name: str,
          order_file: Path, title: str, issue: int | None, out: TextIO,
          journal: Journal, now: float) -> int:
-    """Post a work order for helper *name* about board task *task_id*: in
-    a new issue titled *title*, or under issue *issue*. The task is paused
-    first, so that no drive of the lead's works it meanwhile."""
+    """Post a work order for helper *name* about task *task_id* of the
+    lead team's board: in a new issue titled *title*, or under issue
+    *issue*. The task is paused first, so that no drive of the lead's
+    works it meanwhile, and the order goes out only once it is."""
     from ..journal import deps
+    from ..journal.models import State
     from ..journal.paths import JournalPaths
 
-    helper = cfg.named(name)
-    if helper is None:
-        print(f"No helper {name!r} in the list: `tigerharness helpers add`.",
-              file=out)
-        return REFUSED
-    paths = JournalPaths(root=root)
-    status = deps.load(paths, task_id)
-    if status is None:
-        print(f"No task {task_id!r} in {root}.", file=out)
-        return REFUSED
-    folder = paths.status_json(task_id).parent
-    if (folder / PRIVATE).exists():
-        print(f"Task {task_id} is marked private ({folder / PRIVATE}): it "
-              f"never goes to GitHub.", file=out)
-        return REFUSED
-    try:
-        text = clean(order_file.read_text(encoding="utf-8")).strip()
-    except OSError as exc:
-        raise SetupError(f"{order_file} cannot be read "
-                         f"({type(exc).__name__})") from None
-    try:
-        brief = paths.task_md(task_id).read_text(encoding="utf-8").strip()
-    except OSError:
-        brief = ""
-    if not text or text == clean(brief).strip():
-        print("Write the order for the public in its own file: it is not the "
-              "task's brief, and not empty. Nothing was sent.", file=out)
-        return REFUSED
-    if issue is None and not title.strip():
-        print("Give a --title for the new issue, or --issue to post under "
-              "one. Nothing was sent.", file=out)
-        return REFUSED
-    hits = leaks(f"{title}\n{text}", cfg.private_words, (gh.token,))
-    if hits:
-        print("Not sent, it would leak: " + "; ".join(hits), file=out)
-        return REFUSED
-    if issue is not None:
-        found = gh.call("GET", f"/repos/{cfg.repo}/issues/{issue}")
-        if not isinstance(found, dict) or found.get("state") != "open":
-            print(f"Issue #{issue} is not an open issue. Nothing was sent.",
-                  file=out)
+    root = Path(cfg.journal)
+    with _locked(root):
+        data = read_state(root)
+        helper = cfg.named(name)
+        if helper is None:
+            print(f"No helper {name!r} in the list: `tigerharness helpers "
+                  f"add`.", file=out)
             return REFUSED
-    if journal(["--journal-dir", str(root), "stop", task_id]) != 0:
-        print(f"Task {task_id} could not be paused. Nothing was sent.",
-              file=out)
-        return REFUSED
-    body = f"{mark(ORDER_HEAD, helper.name)}\n{text}\n{ORDER_END}"
+        paths = JournalPaths(root=root)
+        status = deps.load(paths, task_id)
+        if status is None:
+            print(f"No task {task_id!r} in {root}.", file=out)
+            return REFUSED
+        folder = paths.status_json(task_id).parent
+        if (folder / PRIVATE).exists():
+            print(f"Task {task_id} is marked private ({folder / PRIVATE}): "
+                  f"it never goes to GitHub.", file=out)
+            return REFUSED
+        try:
+            text = clean(order_file.read_text(encoding="utf-8")).strip()
+        except OSError as exc:
+            raise SetupError(f"{order_file} cannot be read "
+                             f"({type(exc).__name__})") from None
+        try:
+            brief = paths.task_md(task_id).read_text(encoding="utf-8")
+        except OSError:
+            brief = ""
+        if not text or _copies_brief(text, brief):
+            print("Write the order for the public in its own file: not the "
+                  "task's brief, nor lines of it, and not empty. Nothing was "
+                  "sent.", file=out)
+            return REFUSED
+        if issue is None and not title.strip():
+            print("Give a --title for the new issue, or --issue to post "
+                  "under one. Nothing was sent.", file=out)
+            return REFUSED
+        hits = leaks(f"{title}\n{text}", cfg.private_words, (gh.token,))
+        if hits:
+            print("Not sent, it would leak: " + "; ".join(hits), file=out)
+            return REFUSED
+        body = f"{mark(ORDER_HEAD, helper.name)}\n{text}\n{ORDER_END}"
+        if len(body) > TEXT_MAX or find_order(body, helper.name) != text:
+            print("This would not read as an order: it is too long, or it "
+                  "holds a code block that is not closed or a marker line. "
+                  "Nothing was sent.", file=out)
+            return REFUSED
+        if issue is not None:
+            found = gh.call("GET", f"/repos/{cfg.repo}/issues/{issue}")
+            if (not isinstance(found, dict) or found.get("state") != "open"
+                    or "pull_request" in found):
+                print(f"#{issue} is not an open issue. Nothing was sent.",
+                      file=out)
+                return REFUSED
+            if str(issue) in data["sent"]:
+                print(f"Issue #{issue} holds an order of the lead's already. "
+                      f"Nothing was sent.", file=out)
+                return REFUSED
+        lead_id = account(gh)[0]
+        journal(["--journal-dir", str(root), "stop", task_id])
+        status = deps.load(paths, task_id)
+        if status is None or status.state is not State.PAUSED:
+            print(f"Task {task_id} is not paused: a session may still work "
+                  f"on it, and was asked to stop. Send it again once it is "
+                  f"paused. Nothing was sent.", file=out)
+            return REFUSED
+        number = _post_order(gh, cfg, issue, title, body)
+        if number is None:
+            print(f"Whether the order went out is not known. Task {task_id} "
+                  f"stays paused: look in {cfg.repo}, and run `tigerharness "
+                  f"journal resume {task_id}` if no order is there.",
+                  file=out)
+            return UNKNOWN
+        data["sent"][str(number)] = {
+            "task": task_id, "helper": helper.name,
+            "account": helper.account, "lead": lead_id,
+            "sent_at": _stamp(now), "told": []}
+        write_state(root, data)
+    print(f"Sent: issue #{number}, for helper {helper.name}. Task {task_id} "
+          f"is paused until its answer comes; `tigerharness helpers check` "
+          f"follows it.", file=out)
+    return 0
+
+
+def _post_order(gh: GitHub, cfg: LeadConfig, issue: int | None, title: str,
+                body: str) -> int | None:
+    """Post *body*; the issue's number, or None when the answer is lost."""
     try:
         if issue is not None:
             answer = gh.call("POST", f"/repos/{cfg.repo}/issues/{issue}"
@@ -315,34 +406,21 @@ def send(gh: GitHub, cfg: LeadConfig, root: Path, task_id: str, name: str,
         else:
             answer = gh.call("POST", f"/repos/{cfg.repo}/issues",
                              body={"title": title.strip(), "body": body})
-            number = answer.get("number") if isinstance(answer, dict) \
-                else None
-        if type(number) is not int:
-            raise Unknown("the answer to the post is strange")
+            number = (answer.get("number") if isinstance(answer, dict)
+                      else None)
     except Unknown as exc:
-        print(f"Whether the order went out is not known ({exc}). Task "
-              f"{task_id} stays paused: look in {cfg.repo}, and run "
-              f"`tigerharness journal resume {task_id}` if no order is "
-              f"there.", file=out)
-        return UNKNOWN
-    data = read_state(root)
-    data["sent"][str(number)] = {"task": task_id, "helper": helper.name,
-                                 "account": helper.account,
-                                 "sent_at": _stamp(now), "told": []}
-    write_state(root, data)
-    print(f"Sent: issue #{number}, for helper {helper.name}. Task {task_id} "
-          f"is paused until its answer comes; `tigerharness helpers check` "
-          f"follows it.", file=out)
-    return 0
+        log.info("helpers send: %s", exc)
+        return None
+    return number if type(number) is int else None
 
 
 # --------------------------------------------------------------- check
 
 @dataclass
 class Check:
-    """What a check needs: the list, GitHub, the journal's root and team,
-    a way to tell the Operator, a way to run the board's commands, and
-    the time."""
+    """What a check needs: the list, GitHub, the journal's root, a way to
+    tell the Operator, a way to run the board's commands, the time, and
+    when to stop starting new work (on *ticks*; None: no limit)."""
 
     cfg: LeadConfig
     gh: GitHub
@@ -350,55 +428,75 @@ class Check:
     notify: Notify
     journal: Journal
     now: float
+    deadline: float | None = None
+    ticks: Callable[[], float] = time.monotonic
     lead_id: int = 0
+    done: list[str] = field(default_factory=list)
+
+    def late(self) -> bool:
+        return self.deadline is not None and self.ticks() >= self.deadline
 
 
 def check(ck: Check) -> list[str]:
-    """Follow every order sent and every pull request of a known helper,
-    once; return what was done, a line each. Each order and each pull
-    request is looked at on its own: an unknown answer about one changes
-    nothing, and the others are still looked at."""
-    data = read_state(ck.root)
-    done: list[str] = []
-    if not ck.lead_id:
-        ck.lead_id = account(ck.gh)[0]
-    for number in sorted(data["sent"], key=int):
+    """Follow every order sent and every pull request of a known helper;
+    return what was done, a line each. Each order and each pull request
+    is looked at on its own: an unknown answer about one changes nothing,
+    and the others are still looked at. The record is written after each
+    action; past the deadline nothing new is started."""
+    with _locked(ck.root):
+        data = read_state(ck.root)
+        if not ck.lead_id:
+            ck.lead_id = account(ck.gh)[0]
+        for number in sorted(data["sent"], key=int):
+            if ck.late():
+                log.info("helpers check: the rest waits for the next check")
+                return ck.done
+            try:
+                _follow(ck, data, int(number))
+            except SKIP as exc:
+                log.info("helpers check: issue #%s: %s", number, exc)
+        if ck.late():
+            return ck.done
         try:
-            line = _follow(ck, data, int(number))
-        except SKIP as exc:
-            log.info("helpers check: issue #%s: %s", number, exc)
-            continue
-        if line:
-            done.append(line)
-    try:
-        pulls = ck.gh.pages(f"/repos/{ck.cfg.repo}/pulls", {"state": "open"})
-    except Unknown as exc:
-        log.info("helpers check: the pull requests: %s", exc)
-        pulls = []
-    for pull in pulls:
-        try:
-            line = _review_open(ck, data, pull)
-        except SKIP as exc:
-            log.info("helpers check: a pull request: %s", exc)
-            continue
-        if line:
-            done.append(line)
+            pulls = ck.gh.pages(f"/repos/{ck.cfg.repo}/pulls",
+                                {"state": "open"})
+        except Unknown as exc:
+            log.info("helpers check: the pull requests: %s", exc)
+            pulls = []
+        for pull in pulls:
+            if ck.late():
+                break
+            try:
+                _review_open(ck, data, pull)
+            except SKIP as exc:
+                log.info("helpers check: a pull request: %s", exc)
+    return ck.done
+
+
+def _did(ck: Check, data: dict[str, Any], line: str) -> None:
+    """Note an action, and write the record at once."""
     write_state(ck.root, data)
-    return done
+    ck.done.append(line)
 
 
 def check_if_lead(root: Path, path: Path | None = None, *,
                   token: Callable[[], str] = gh_token,
                   notify: Notify | None = None, journal: Journal | None = None,
-                  now: float | None = None) -> list[str]:
-    """:func:`check`, when this computer is a lead with a list of helpers;
-    nothing otherwise. What the drive timer calls after each check."""
+                  now: float | None = None, deadline: float | None = None,
+                  ticks: Callable[[], float] = time.monotonic) -> list[str]:
+    """:func:`check`, when this computer has a list of helpers and *root*
+    is the journal it names; nothing otherwise: another team on this
+    computer works with no helpers. What the drive timer's report calls,
+    with each call to GitHub bounded by :data:`REPORT_CALL_S`."""
     path = path or lead_path()
     if not path.is_file():
         return []
-    return check(Check(load_lead(path), GitHub(token()), root,
+    cfg = load_lead(path)
+    if Path(cfg.journal) != root.resolve():
+        return []
+    return check(Check(cfg, GitHub(token(), call_s=REPORT_CALL_S), root,
                        notify or _slack(), journal or _board,
-                       time.time() if now is None else now))
+                       time.time() if now is None else now, deadline, ticks))
 
 
 def _comments(ck: Check, number: int) -> list[dict[str, Any]]:
@@ -408,7 +506,7 @@ def _comments(ck: Check, number: int) -> list[dict[str, Any]]:
     return items
 
 
-def _follow(ck: Check, data: dict[str, Any], number: int) -> str:
+def _follow(ck: Check, data: dict[str, Any], number: int) -> None:
     """Look at one order sent, in issue *number*."""
     rec = data["sent"][str(number)]
     helper = ck.cfg.by_account(rec.get("account"))
@@ -417,20 +515,21 @@ def _follow(ck: Check, data: dict[str, Any], number: int) -> str:
                                                                 "closed"):
         raise Unknown(f"issue #{number}: an answer of an unknown shape")
     if issue["state"] == "closed" or helper is None:
-        del data["sent"][str(number)]
-        return f"issue #{number}: closed, or its helper left the list"
+        return _ended(ck, data, number, rec, "was closed" if helper
+                      else "has a helper no longer in the list")
     raw = _comments(ck, number)
-    view = Config(ck.cfg.repo, helper.name, frozenset({ck.lead_id}),
+    lead_id = rec.get("lead") or ck.lead_id
+    view = Config(ck.cfg.repo, helper.name, frozenset({lead_id}),
                   account=helper.account)
     st = standing([_post(issue)] + [_post(c) for c in raw], view,
                   helper.account)
-    told = rec.setdefault("told", [])
-    if st.state == "returned":
+    if st.state == "returned" or rec.get("resumed"):
         return _returned(ck, data, number, rec, helper, raw)
     if st.state == "none":
-        del data["sent"][str(number)]
-        return f"issue #{number}: the order was withdrawn"
+        return _ended(ck, data, number, rec, "lost its order: it was "
+                                             "withdrawn")
     if st.state == "open":
+        told = rec["told"]
         if (ck.now - _seconds(rec.get("sent_at")) >= NOT_TAKEN_S
                 and "not-taken" not in told
                 and ck.notify(f"The work order in issue #{number} (task "
@@ -438,35 +537,55 @@ def _follow(ck: Check, data: dict[str, Any], number: int) -> str:
                               f"not taken after an hour. Is that computer "
                               f"on?")):
             told.append("not-taken")
-            return f"issue #{number}: told, not taken"
-        return ""
+            _did(ck, data, f"issue #{number}: told, not taken")
+        return None
     return _taken(ck, data, number, rec, helper, st.takes, raw)
+
+
+def _ended(ck: Check, data: dict[str, Any], number: int, rec: dict[str, Any],
+           how: str) -> None:
+    """An order that ended: forgotten. When no review task came of it,
+    its task is still paused, and the Operator hears so, once."""
+    if "pull" not in rec and not ck.notify(
+            f"Issue #{number} {how}. Task {rec['task']} is still paused: "
+            f"`tigerharness journal resume {rec['task']}` puts it back on "
+            f"the board, or finish it."):
+        return
+    del data["sent"][str(number)]
+    _did(ck, data, f"issue #{number}: {how}")
 
 
 def _returned(ck: Check, data: dict[str, Any], number: int,
               rec: dict[str, Any], helper: Known,
-              raw: list[dict[str, Any]]) -> str:
+              raw: list[dict[str, Any]]) -> None:
     """The helper gave the order back: its task goes back on the board,
-    and the Operator hears why, quoted as the helper's words."""
+    and the Operator hears why, quoted as the helper's words. A message
+    that did not go out is tried again, the resume is not."""
+    if not rec.get("resumed"):
+        if ck.journal(["--journal-dir", str(ck.root), "resume",
+                       rec["task"]]) != 0:
+            return _ended(ck, data, number, rec, "was given back, but task "
+                          f"{rec['task']} could not be resumed (is it still "
+                          f"paused?)")
+        rec["resumed"] = True
+        _did(ck, data, f"issue #{number}: returned, task {rec['task']} "
+                       f"resumed")
     why = ""
     for comment in raw:
         post = _post(comment)
         if (post.author == helper.account
                 and has_mark(post.text, RETURNED_HEAD, helper.name)):
             why = " ".join(clean(post.text).split("\n", 1)[-1].split())
-    if ck.journal(["--journal-dir", str(ck.root), "resume", rec["task"]]):
-        log.info("helpers check: task %s could not be resumed", rec["task"])
-        return ""
-    ck.notify(f"Helper {helper.name} gave back the work order in issue "
-              f"#{number}. Task {rec['task']} is back on the board. Its "
-              f"reason, in the helper's words: "
-              f"{_slack_safe(json.dumps(why[:REASON_MAX]))}")
-    del data["sent"][str(number)]
-    return f"issue #{number}: returned, task {rec['task']} resumed"
+    if ck.notify(f"Helper {helper.name} gave back the work order in issue "
+                 f"#{number}. Task {rec['task']} is back on the board. Its "
+                 f"reason, in the helper's words: "
+                 f"{_slack_safe(json.dumps(why[:REASON_MAX]))}"):
+        del data["sent"][str(number)]
+        _did(ck, data, f"issue #{number}: told, returned")
 
 
 def _taken(ck: Check, data: dict[str, Any], number: int, rec: dict[str, Any],
-           helper: Known, takes: int, raw: list[dict[str, Any]]) -> str:
+           helper: Known, takes: int, raw: list[dict[str, Any]]) -> None:
     """A taken order: its ready pull request becomes a review task, once;
     a long silence is told, once."""
     head = f"{helper.login}:{branch(number, takes)}"
@@ -481,6 +600,7 @@ def _taken(ck: Check, data: dict[str, Any], number: int, rec: dict[str, Any],
             raise Unknown(f"issue #{number}: a pull request of an unknown "
                           f"shape")
         if pull.get("state") == "open" and pull.get("draft") is False:
+            rec["pull"] = pull["number"]
             return _review(ck, data, pull["number"], helper, number,
                            rec["task"])
         last = max(last, _seconds(pull.get("updated_at")))
@@ -492,32 +612,43 @@ def _taken(ck: Check, data: dict[str, Any], number: int, rec: dict[str, Any],
                           f"request, nothing new. A session may still be on "
                           f"it; ask the helper, or withdraw the order.")):
         told.append("silent")
-        return f"issue #{number}: told, silent"
-    return ""
+        _did(ck, data, f"issue #{number}: told, silent")
 
 
-def _review_open(ck: Check, data: dict[str, Any], pull: Any) -> str:
-    """An open pull request: a review task when a known helper made it
-    and it is ready."""
+def _linked(data: dict[str, Any], helper: Known, ref: Any) -> bool:
+    """Is branch *ref* of *helper* the answer to an order still followed?
+    Then :func:`_follow` reviews it, linked to its order."""
+    for number, rec in data["sent"].items():
+        own = f"helper/issue-{number}"
+        if (rec.get("account") == helper.account and isinstance(ref, str)
+                and (ref == own or ref.startswith(own + "-"))):
+            return True
+    return False
+
+
+def _review_open(ck: Check, data: dict[str, Any], pull: Any) -> None:
+    """An open pull request: a review task when a known helper made it,
+    it is ready, and it answers no order still followed."""
     if not isinstance(pull, dict) or type(pull.get("number")) is not int:
-        log.info("helpers check: a pull request of an unknown shape")
-        return ""
-    user = pull.get("user")
+        raise Unknown("a pull request of an unknown shape")
+    user, head = pull.get("user"), pull.get("head")
     helper = ck.cfg.by_account(user.get("id") if isinstance(user, dict)
                                else None)
-    if helper is None or pull.get("draft") is not False:
-        return ""
-    return _review(ck, data, pull["number"], helper, None, None)
+    if (helper is None or pull.get("draft") is not False
+            or _linked(data, helper,
+                       head.get("ref") if isinstance(head, dict) else None)):
+        return
+    _review(ck, data, pull["number"], helper, None, None)
 
 
 def _review(ck: Check, data: dict[str, Any], pull: int, helper: Known,
-            issue: int | None, task: str | None) -> str:
+            issue: int | None, task: str | None) -> None:
     """Make pull request *pull* a review task on the lead's board, once."""
     from ..journal import deps, scaffold
     from ..journal.paths import JournalPaths
 
     if pull in data["reviewed"]:
-        return ""
+        return
     paths = JournalPaths(root=ck.root)
     persona = None
     if task:
@@ -527,7 +658,7 @@ def _review(ck: Check, data: dict[str, Any], pull: int, helper: Known,
     if not persona:
         log.info("helpers check: no persona for the review of #%d: set "
                  "default_persona in configs/personas.yaml", pull)
-        return ""
+        return
     about = (f"It answers the work order in issue #{issue}, for task {task}."
              if issue else "No work order of the lead's asked for it: the "
              "Operator may have asked the helper directly.")
@@ -548,7 +679,7 @@ def _review(ck: Check, data: dict[str, Any], pull: int, helper: Known,
                                 title=f"Review helper {helper.name}'s pull "
                                       f"request #{pull}")
     data["reviewed"].append(pull)
-    return f"pull request #{pull}: review task {created.task_id}"
+    _did(ck, data, f"pull request #{pull}: review task {created.task_id}")
 
 
 # ------------------------------------------------------------------ CLI
@@ -582,6 +713,11 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--account", required=True, metavar="LOGIN")
     p.add_argument("--repo", default=None, help="the project, owner/name "
                                                 "(the first time)")
+    p.add_argument("--journal-dir", default=None,
+                   help="the lead team's journal (the first time; default: "
+                        "the team folder this runs in)")
+    p.add_argument("--private-word", action="append", default=[],
+                   metavar="WORD", help="a word no order may hold")
     p.add_argument("--yes", action="store_true", help="add without asking")
     sub.add_parser("list", help="show the list")
     p = sub.add_parser("send", help="send a board task to a helper")
@@ -592,10 +728,8 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--title", default="", help="the new issue's title")
     p.add_argument("--issue", type=int, default=None,
                    help="post under this issue instead of opening one")
-    p.add_argument("--journal-dir", default=None)
-    p = sub.add_parser("check", help="follow the orders sent and the "
-                                     "helpers' pull requests, once")
-    p.add_argument("--journal-dir", default=None)
+    sub.add_parser("check", help="follow the orders sent and the helpers' "
+                                 "pull requests, once")
     return parser
 
 
@@ -627,22 +761,23 @@ def main(argv: list[str] | None = None, *, out: TextIO | None = None,
     try:
         if args.cmd == "list":
             cfg = load_lead(path)
-            print(f"{cfg.repo}:", file=out)
+            print(f"{cfg.repo}, with the team whose journal is "
+                  f"{cfg.journal}:", file=out)
             for h in cfg.helpers:
                 print(f"  {h.name}: {h.login} (account {h.account})",
                       file=out)
             return 0
         gh = GitHub(token(), api) if api else GitHub(token())
         if args.cmd == "add":
-            return add(gh, path, args.name, args.account, args.repo, out,
+            return add(gh, path, args.name, args.account, args.repo,
+                       _root(args.journal_dir), args.private_word, out,
                        None if args.yes else ask)
         cfg = load_lead(path)
-        root = _root(args.journal_dir)
         if args.cmd == "send":
-            return send(gh, cfg, root, args.task_id, args.to, args.order,
+            return send(gh, cfg, args.task_id, args.to, args.order,
                         args.title, args.issue, out, journal, clock())
-        for line in check(Check(cfg, gh, root, notify or _slack(), journal,
-                                clock())):
+        for line in check(Check(cfg, gh, Path(cfg.journal),
+                                notify or _slack(), journal, clock())):
             print(line, file=out)
         return 0
     except SetupError as exc:

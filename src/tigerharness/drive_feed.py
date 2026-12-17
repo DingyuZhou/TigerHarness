@@ -382,7 +382,8 @@ def unit_ended(team_dir: Path, task: str | None, env: Mapping[str, str],
     when the board has just gone empty; after a check, tell the Operator
     of a task that has run out of tries. *env* holds what systemd sets
     there. Never raises, and returns within :data:`ENDED_S`."""
-    thread = _thread(_unit_ended, team_dir, task, env, now)
+    deadline = time.monotonic() + ENDED_S - lead_margin()
+    thread = _thread(_unit_ended, team_dir, task, env, now, deadline)
     try:
         thread.start()
     except RuntimeError as exc:  # no more threads to be had
@@ -393,21 +394,36 @@ def unit_ended(team_dir: Path, task: str | None, env: Mapping[str, str],
         log.warning("drive feed: no answer from Slack in %g s", ENDED_S)
 
 
+def lead_margin() -> float:
+    """How long before the report's limit the helpers' check stops."""
+    from .helpers.lead import REPORT_MARGIN_S
+
+    return REPORT_MARGIN_S
+
+
 def _unit_ended(team_dir: Path, task: str | None, env: Mapping[str, str],
-                now: float) -> None:
+                now: float, deadline: float | None = None) -> None:
     from .journal.paths import JournalPaths
 
     paths = JournalPaths(root=team_dir / "journal")
+    _tell(team_dir, paths, task, env, now)
+    if task is None:
+        # Last: it talks to GitHub, so it gets what is left of the
+        # report's time, and stops starting new work before its end.
+        try:
+            _follow_helpers(paths, deadline)
+        except Exception as exc:
+            log.warning("drive feed: following the helpers: %s", _said(exc))
+
+
+def _tell(team_dir: Path, paths: "JournalPaths", task: str | None,
+          env: Mapping[str, str], now: float) -> None:
     if task is None:
         try:
             _tell_out_of_tries(paths, team_dir.name)
         except Exception as exc:
             log.warning("drive feed: looking for tasks out of tries: %s",
                         _said(exc))
-        try:
-            _follow_helpers(paths)
-        except Exception as exc:
-            log.warning("drive feed: following the helpers: %s", _said(exc))
     try:
         slack = _notifier(team_dir)
         if task is None:
@@ -576,13 +592,13 @@ def _check_board(team_dir: Path, paths: "JournalPaths",
         _write(path, {"work": work})
 
 
-def _follow_helpers(paths: "JournalPaths") -> None:
-    """The lead's check of ADR 0015, on a computer that has helpers: their
-    ready pull requests become review tasks, and orders that came back or
-    went silent are told (``tigerharness.helpers.lead``)."""
+def _follow_helpers(paths: "JournalPaths", deadline: float | None) -> None:
+    """The lead's check of ADR 0015, when this team works with helpers:
+    their ready pull requests become review tasks, and orders that came
+    back or went silent are told (``tigerharness.helpers.lead``)."""
     from .helpers.lead import check_if_lead
 
-    for line in check_if_lead(paths.root):
+    for line in check_if_lead(paths.root, deadline=deadline):
         log.info("helpers check: %s", line)
 
 

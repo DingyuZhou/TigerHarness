@@ -109,10 +109,12 @@ def _fetch(req: urllib.request.Request) -> bytes:
 
 @dataclass(frozen=True)
 class GitHub:
-    """GitHub's REST API, signed in with *token*."""
+    """GitHub's REST API, signed in with *token*. *call_s* bounds each
+    call, when it is shorter than :data:`CALL_S` (0: that)."""
 
     token: str
     api: str = API
+    call_s: float = 0.0
 
     def call(self, method: str, path: str, query: dict[str, Any] | None = None,
              body: dict[str, Any] | None = None) -> Any:
@@ -132,7 +134,7 @@ class GitHub:
             headers["Content-Type"] = "application/json"
         req = urllib.request.Request(url, data=data, headers=headers,
                                      method=method)
-        raw = bounded(lambda: _fetch(req), CALL_S)
+        raw = bounded(lambda: _fetch(req), min(CALL_S, self.call_s or CALL_S))
         try:
             return json.loads(raw)
         except (ValueError, RecursionError):

@@ -126,8 +126,11 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
 - Built in step 3 as `tigerharness helpers`, with `add`, `send` and `check`
   ([reference.md](../reference.md#commands)).
   - "A task marked private" is one whose folder holds a file named `PRIVATE`.
-  - The check runs in the drive timer's report, after each of its checks.
-  - It keeps what it sent and reviewed in `journal/.helpers/state.json`.
+  - The list names the one team on the lead's computer that works with helpers.
+  - The check runs last in that team's drive-timer report, after each of its
+    checks, and stops before the report's time limit.
+  - It keeps what it sent and reviewed in `journal/.helpers/state.json`, under a
+    lock, written after each action.
 - A pull request is reviewed as outside work: read before anything of it runs, with
   a closer look at what runs by itself (`.github/`, `conftest.py`, `pyproject.toml`,
   hooks). It lands the way every change lands.
