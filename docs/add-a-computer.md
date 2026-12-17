@@ -126,17 +126,18 @@ while it cannot, every push is refused.
 **Check:** the command ends with `Written:` and a path in
 `~/.config/tigerharness/`. If it says the account can write to the project,
 start over, whichever account it names: the sign-in, the fork and the clone's
-email all came from it. Close every private window, then, in a new terminal,
-from the folder above the clone:
+email may all have come from it. Close every private window, then, in a new
+terminal, `cd` to the folder you ran step 2 from, and:
 
 ```sh
 rm "$HOME/.config/gh-helper/hosts.yml"
-mv TigerHarness TigerHarness-old
+mv TigerHarness "TigerHarness-old-$(date +%s)"
 ```
 
 Then do steps 1 to 3 again with a helper account that has no rights to the
-project. If the account it named was your own, `kim-helper` may be fine: the
-`export` line of step 1 was lost.
+project. If it named your own account although step 1's check printed
+`kim-helper`, the terminal had likely lost step 1's `export` line, and
+`kim-helper` may be fine.
 
 ## 4. Guard every push
 
