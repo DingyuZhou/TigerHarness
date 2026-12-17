@@ -517,7 +517,11 @@ def next_sort(ck: Any, data: dict[str, Any]) -> None:
                                     persona=persona, paths=paths,
                                     title=f"Sort issue #{number}",
                                     autonomy="judgement")
-        sorts[str(number)] = {"task": created.task_id,
-                              "made": _stamp(ck.now)}
+        # An issue gone and back keeps its form, and what it was told and
+        # thanked: sorted once, said once.
+        rec = sorts.setdefault(str(number), {})
+        for key in ("gone", "over"):
+            rec.pop(key, None)
+        rec.update({"task": created.task_id, "made": _stamp(ck.now)})
         _did(ck, data, f"issue #{number}: sorting task {created.task_id}")
         return

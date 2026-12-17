@@ -708,6 +708,26 @@ class TestNextSort:
         assert (rec.get("task") not in (None, "t")) is sorted_again
         assert ("gone" in rec) is not sorted_again
 
+    def test_an_issue_gone_and_back_keeps_its_form_and_its_message(
+            self, fake, cfg_path, root):
+        """A thanks posted before it went, or a message sent, is never
+        said again; the model is not asked again."""
+        lead.check(ck(fake, cfg_path, root))
+        fake.issue(1, STRANGER[0], "Hello.", created=AFTER)
+        sorted_as(root, 1, "take")
+        data = lead.read_state(root)
+        data["sorts"]["1"].update({"task": "t", "over": True, "gone": "x",
+                                   "told": "y"})
+        lead.write_state(root, data)
+        assert lead.check(ck(fake, cfg_path, root))
+        rec = lead.read_state(root)["sorts"]["1"]
+        assert rec["told"] == "y" and rec["form"]["verdict"] == "take"
+        assert "gone" not in rec and "over" not in rec
+        seen, slack = [], Slack()
+        code, out = run(fake, cfg_path, "sort", "1", seen=seen, slack=slack)
+        assert code == 0 and "told already" in out
+        assert seen == [] and slack.said == []
+
     def test_a_closed_issue_in_the_list_is_not_sorted(self, fake, cfg_path,
                                                        root):
         """The list asks for open issues; one closed is passed by."""
