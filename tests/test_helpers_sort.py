@@ -747,6 +747,18 @@ class TestNextSort:
         assert "form" not in rec  # closed once, reopened: sorted afresh
         assert rec["first_at"] == "2026-12-01T12:00:00Z"
 
+    def test_a_form_with_no_time_leaves_no_first_time(self, fake, cfg_path,
+                                                       root):
+        lead.check(ck(fake, cfg_path, root))
+        fake.issue(1, STRANGER[0], "Hello.", created=AFTER)
+        sorted_as(root, 1, "close")  # a form with no `at`
+        data = lead.read_state(root)
+        data["sorts"]["1"].update({"task": "t", "over": True, "gone": "x"})
+        lead.write_state(root, data)
+        assert lead.check(ck(fake, cfg_path, root))
+        rec = lead.read_state(root)["sorts"]["1"]
+        assert "form" not in rec and "first_at" not in rec
+
     def test_an_issue_gone_and_back_keeps_its_form_and_its_message(
             self, fake, cfg_path, root):
         """A thanks posted before it went, or a message sent, is never
