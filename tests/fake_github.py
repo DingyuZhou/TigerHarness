@@ -3,7 +3,7 @@
 A real HTTP server on 127.0.0.1, so the tests go through ``urllib`` as a
 helper does. It knows the few calls a helper makes: who is signed in, an
 account by login, a repository, its open issues, one issue, its comments,
-and a new comment. Each issue and comment is written by an account
+a new comment, and an issue closed. Each issue and comment is written by an account
 number. ``fail`` holds what the next answers do instead of answering:
 ``"500"``, ``"hang"`` (no answer for a second), ``"late"`` (the call
 does what it should, then answers 500, as when GitHub's answer is lost),
@@ -36,6 +36,9 @@ class Issue:
     comments: list[tuple[int, str]] = field(default_factory=list)
     updated: int = 0
     labels: list[str] = field(default_factory=list)
+    title: str = "An issue"
+    created: str = "2026-12-17T12:00:00Z"
+    state_reason: str | None = None
 
 
 @dataclass
@@ -81,6 +84,7 @@ class FakeGitHub:
 
     def _issue(self, issue: Issue) -> dict:
         item = {"number": issue.number, "state": issue.state,
+                "title": issue.title, "created_at": issue.created,
                 "user": self._user(issue.author), "body": issue.body,
                 "comments": len(issue.comments),
                 "labels": [{"name": name} for name in issue.labels],
@@ -148,6 +152,10 @@ class FakeGitHub:
             if issue is None:
                 return 404, {"message": "Not Found"}
             if method == "GET" and len(parts) == 2:
+                return 200, self._issue(issue)
+            if method == "PATCH" and len(parts) == 2:
+                issue.state = body.get("state", issue.state)
+                issue.state_reason = body.get("state_reason")
                 return 200, self._issue(issue)
             if method == "GET" and parts[2:] == ["comments"]:
                 return 200, paged([

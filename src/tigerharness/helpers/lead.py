@@ -17,11 +17,14 @@ requests.
   the helper returned puts its task back on the board; an order nobody
   took within :data:`NOT_TAKEN_S`, one taken and silent for
   :data:`SILENT_S`, and one that ended with its task still paused, are
-  each one message to the Operator. An answer from GitHub that fails or
-  is strange changes nothing: it is looked at again next time.
+  each one message to the Operator. It also makes the next sorting task
+  for an issue from outside the team (:mod:`.sort`). An answer from
+  GitHub that fails or is strange changes nothing: it is looked at again
+  next time.
+- ``sort`` and ``close`` are what a sorting task runs (:mod:`.sort`).
 
 What was sent and done is kept in the journal, ``.helpers/state.json``,
-under a lock that ``send`` and ``check`` both hold, and written after each
+under a lock that every command which writes it holds, and written after each
 order it looks at: a check that runs out of time goes on at the next one,
 with the orders it looked at least recently. Standard library only, and
 no import of the drive timer: it is tested on a Mac too.
@@ -48,6 +51,7 @@ from .github import (
     gh_token, has_mark, is_login, is_name, is_repo, leaks, mark, same_name,
 )
 from .helper import REFUSED, UNKNOWN, _post, branch, standing
+from .sort import Sorter, claude_sorter, next_sort
 
 log = logging.getLogger("tigerharness.helpers.lead")
 
@@ -494,8 +498,9 @@ class Check:
 
 
 def check(ck: Check) -> list[str]:
-    """Follow the helpers' pull requests, then every order sent; return
-    what was done, a line each. Each pull request and each order is looked
+    """Follow the helpers' pull requests, sort the next issue from outside
+    the team (:func:`.sort.next_sort`), then follow every order sent;
+    return what was done, a line each. Each pull request and each order is looked
     at on its own: an unknown answer about one changes nothing, and the
     others are still looked at. The record is written after each order;
     no new action starts without :data:`ACTION_S` left before the
@@ -520,6 +525,11 @@ def check(ck: Check) -> list[str]:
                     _review_open(ck, data, pull)
                 except SKIP as exc:
                     log.info("helpers check: a pull request: %s", exc)
+            ck.go()
+            try:
+                next_sort(ck, data)
+            except SKIP as exc:
+                log.info("helpers check: sorting issues: %s", exc)
             for number in sorted(data["sent"], key=lambda n: (
                     str(data["sent"][n].get("looked", "")), int(n))):
                 ck.go()
@@ -839,7 +849,18 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--issue", type=int, default=None,
                    help="post under this issue instead of opening one")
     sub.add_parser("check", help="follow the orders sent and the helpers' "
-                                 "pull requests, once")
+                                 "pull requests, and sort the next issue "
+                                 "from outside the team, once")
+    p = sub.add_parser("sort", help="have a model with no tools sort an "
+                                    "issue from outside the team")
+    p.add_argument("issue", type=int)
+    p.add_argument("--model", default=None,
+                   help="the model (default: claude's own)")
+    p = sub.add_parser("close", help="thank the author of an issue from "
+                                     "outside the team, and close it")
+    p.add_argument("issue", type=int)
+    p.add_argument("--reason", required=True,
+                   help="one polite line: why it is closed")
     return parser
 
 
@@ -869,7 +890,9 @@ def main(argv: list[str] | None = None, *, out: TextIO | None = None,
          api: str | None = None, token: Callable[[], str] = gh_token,
          ask: Callable[[str], str] = input, journal: Journal = _board,
          notify: Notify | None = None,
-         clock: Callable[[], float] = time.time) -> int:
+         clock: Callable[[], float] = time.time,
+         sorter: Callable[[Path, str | None], Sorter] = claude_sorter,
+         ) -> int:
     try:
         args = _parser().parse_args(argv)
     except SystemExit as exc:
@@ -894,6 +917,14 @@ def main(argv: list[str] | None = None, *, out: TextIO | None = None,
         if args.cmd == "send":
             return send(gh, cfg, args.task_id, args.to, args.order,
                         args.title, args.issue, out, journal, clock())
+        if args.cmd == "sort":
+            from .sort import sort
+            return sort(gh, cfg, args.issue,
+                        sorter(Path(cfg.journal).parent, args.model), out,
+                        clock())
+        if args.cmd == "close":
+            from .sort import close
+            return close(gh, cfg, args.issue, args.reason, out, clock())
         ck = Check(cfg, GitHub(gh.token, gh.api, CHECK_CALL_S),
                    Path(cfg.journal), notify or _slack(), journal, clock(),
                    time.monotonic() + CHECK_S)

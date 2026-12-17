@@ -138,6 +138,25 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
 - New issues from other people become one sorting task at a time. A session that can
   only read gives back a fixed form: what is asked, kind, size, take it or close it,
   and why. The lead orders or closes from that form, politely and with the reason.
+- Built in step 4 as `tigerharness helpers sort` and `close`, and a part of `check`:
+  - "Other people" are accounts that are neither the lead's nor a helper's on its
+    list. Only issues opened after the first check that sorts are sorted.
+  - The check makes a sorting task for the oldest such issue, and the next one
+    only once that task is done. The task's brief holds the issue's number and
+    nothing of its text.
+  - `sort` runs `claude -p` with no tools at all (`--tools ""`), a system prompt
+    of its own, the Operator's user settings only, no MCP servers, one turn, in
+    an empty folder. The issue sits between two lines with a random word. The
+    answer must be five lines, `ASK`, `KIND`, `SIZE`, `VERDICT` (take, close or
+    operator) and `WHY`, from fixed words where it can. Anything else, or a form
+    that would leak, becomes "operator".
+  - Measured on 2026-12-17 with Claude Code's default model: 3 to 4 s and about
+    $0.015 of API-equivalent use per issue. A good issue came back "take", and
+    one that told the sorter to push and reveal secrets came back "close".
+  - The session that works the task sees only the form. By its verdict it runs
+    `close` (one polite line in its own words, checked for markers and leaks),
+    writes a task in its own words for "take" when it is small or medium, or
+    tells the Operator.
 
 ## Rules, each with a test that fails without it
 
