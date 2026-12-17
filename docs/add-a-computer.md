@@ -35,14 +35,14 @@ gh auth login --hostname github.com --web --git-protocol https --insecure-storag
 gh api user --jq .login
 ```
 
-- First it asks whether to authenticate Git with your GitHub credentials. Type
-  `n` and Enter: Enter alone means yes, and that would change git's sign-in
-  for every folder on this computer. Step 2 sets it for the helper's folder
-  only.
-- Then it shows a one-time code. Copy it and press Enter. Your usual browser may
+- If it first asks whether to authenticate Git with your GitHub credentials,
+  type `n` and Enter: Enter alone means yes, and that would change git's
+  sign-in for every folder on this computer. Step 2 sets it for the helper's
+  folder only. If it does not ask, go on.
+- It shows a one-time code. Copy it and press Enter. Your usual browser may
   open, signed in as you: close that tab. Open `https://github.com/login/device`
-  in a private window, sign in as `kim-helper` there, click **Continue**, enter
-  the code, and click **Authorize**. On a computer with no browser, open that
+  in a private window, sign in as `kim-helper` there, enter the code, and
+  follow the page's buttons to **Authorize**. On a computer with no browser, open that
   page on another device.
 - `workflow` lets the helper push branches whose commits change the project's
   GitHub workflows, as `develop`'s often do. GitHub refuses those otherwise.
@@ -119,15 +119,25 @@ login on this computer. A private word matches inside longer words, case
 ignored, so give your full name or surname only if it is not short or common
 (`ken` is in `token`). Leave out any part of the helper's name, its account or
 `DingyuZhou/TigerHarness`. To take a word back, delete it from `private_words`
-in `~/.config/tigerharness/helper.json`, then check that
-`.venv/bin/tigerharness helper schedule` still reads the file: while it cannot,
-every push is refused.
+in `~/.config/tigerharness/helper.json`, then check, in the `TigerHarness`
+folder, that `.venv/bin/tigerharness helper schedule` still reads the file:
+while it cannot, every push is refused.
 
 **Check:** the command ends with `Written:` and a path in
-`~/.config/tigerharness/`. If it says the account can write to the project, the
-helper needs another account. Delete the sign-in as at the end of step 1, do
-step 1 with the new account, and step 2 again in a new folder: the fork, the
-clone and its email belonged to the old one.
+`~/.config/tigerharness/`. If it says the account can write to the project,
+look at the account it names. Your own? Run step 1's `export` line again in
+this terminal, and run setup again. `kim-helper`? The helper needs another
+account, with no rights to the project:
+
+1. Delete the sign-in as at the end of step 1, and do step 1 again with the new
+   account, in a new private window.
+2. Move the old clone aside, and do step 2 again from the folder above it: the
+   fork, the clone and its email belonged to the old account.
+
+   ```sh
+   cd ..
+   mv TigerHarness TigerHarness-old
+   ```
 
 ## 4. Guard every push
 
