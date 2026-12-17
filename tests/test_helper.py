@@ -27,6 +27,8 @@ from tests.fake_github import HELPER, OPERATOR, STRANGER, TOKEN, FakeGitHub
 #: Built at run time, so that this file holds no token a scan would find.
 FAKE_GH_TOKEN = "ghp_" + "A1b2" * 9
 PRIVATE = "Acme-Secret"
+FAKE_KEY = ("-----BEGIN OPENSSH "
+            "PRIVATE KEY-----")
 
 
 def order(text: str = "Fix the thing.", name: str = "Sai") -> str:
@@ -234,7 +236,7 @@ class TestLeaks:
         f"token = {FAKE_GH_TOKEN}",
         "ghp_ is a start, and this is a token: " + FAKE_GH_TOKEN,
         "xoxb-" + "1234567890-abcdefghij",
-        "-----BEGIN OPENSSH " + "PRIVATE KEY-----",
+        FAKE_KEY,
         "AKIA" + "ABCDEFGHIJKLMNOP",
     ])
     def test_a_token_or_key_is_found(self, line):
