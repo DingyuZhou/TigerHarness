@@ -105,8 +105,9 @@ held, the most urgent first and the older first among equals:
   together get about half the reading time: no order is begun after that half (one
   begun may run a little past it), and those not looked at come first at the next
   check. So placing and sorting get the rest: a flood of slow pages, in one issue or
-  several, past the limit or under it, would otherwise take each check's time. A roll call that reads too slowly is closed, as a flooded one is.
-  Reads that fail for a while are rule 16's.
+  several, past the limit or under it, would otherwise take each check's time. A
+  roll call that reads too slowly is closed, as a flooded one is. Reads that fail
+  for a while are rule 16's.
 
 ### Is the helper still there: the ping
 
@@ -167,7 +168,9 @@ held, the most urgent first and the older first among equals:
     that can read nothing (its first call to GitHub fails) is a failed read of every
     issue whose ping was shown; so is one that runs out of time, or out of the
     orders' half, after a read failed, for the issues it did not read. A deleted
-    issue, or one flooded (past the read limit, or too slow to read), is no outage.
+    issue, or one flooded (past the read limit, or pages that each answer but
+    together pass its third of a check), is no outage. A page that does not answer
+    in time is one, even in a flood.
   - When the issue cannot be read for longer than the waiting time, the Operator hears
     so once, and the lead keeps trying. One that answered "not found" at every read
     all that time, while the project itself could still be read, is gone: its order
