@@ -237,4 +237,4 @@ before and has not finished comes first; then orders with the label `P0`, then
   Start the loop again to continue it, or ask the Operator to withdraw it. Its
   watcher, which answers the lead while the work moves, ends by itself after a
   day with nothing moved; `.venv/bin/tigerharness helper watch <issue> --stop`
-  ends it within a minute.
+  ends it within a minute, once a look in progress is done.
