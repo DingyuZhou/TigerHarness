@@ -1501,15 +1501,22 @@ class TestRollCall:
         assert code == 0
         assert self.mine(fake)[0].endswith("on #4 · " + helper.utc_day())
 
-    def test_with_no_roll_call_it_looks_once_a_day(self, fake, cfg,
-                                                   tmp_path):
+    def test_with_no_roll_call_it_looks_again_at_each_write(
+            self, fake, cfg, tmp_path):
+        """The lead opens the roll call at its first check: a helper that
+        found none finds it at its next look, not the next day."""
         working = tmp_path / "working"
         c = helper.Context(cfg, GitHub(TOKEN, fake.url), io.StringIO(),
                            HELPER[0], working=working)
-        for _ in range(3):
+        for _ in range(2):
             helper.roll_call(c, "waiting", (), lambda: "2026-12-17",
                              once_a_day=True)
-        assert fake.calls.count("GET /repos/owner/project/issues") == 1
+        assert fake.calls.count("GET /repos/owner/project/issues") == 2
+        self.roll_call(fake)
+        helper.roll_call(c, "waiting", (), lambda: "2026-12-17",
+                         once_a_day=True)
+        assert self.mine(fake) == [
+            f"{mark(HERE_HEAD, 'Sai')}\nwaiting · 2026-12-17"]
 
     def test_a_memory_it_cannot_write_stops_nothing(self, fake, cfg,
                                                     tmp_path):

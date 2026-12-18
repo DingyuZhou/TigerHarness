@@ -162,8 +162,12 @@ class TestList:
         code, out = run(fake, path, "list")
         assert code == 0 and out.splitlines() == [
             f"owner/project, with the team whose journal is {root}:",
-            f"  Sai: {HELPER[1]} (account {HELPER[0]})",
-            f"  Rukawa: {STRANGER[1]} (account {STRANGER[0]})"]
+            f"  Sai: {HELPER[1]} (account {HELPER[0]}), looks for work at "
+            f"any time, this computer's time",
+            f"  Rukawa: {STRANGER[1]} (account {STRANGER[0]}), looks for "
+            f"work at any time, this computer's time",
+            "Waiting times, in minutes (half to be quiet before the lead "
+            "asks, half to answer): P0 30, P1 120, P2 480, P3 1440"]
 
     @pytest.mark.parametrize("argv,words", [
         (["add", "any", "--account", HELPER[1]], "kept for ADR 0016"),

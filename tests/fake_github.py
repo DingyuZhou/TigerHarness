@@ -54,9 +54,15 @@ class FakeGitHub:
         HELPER[1]: HELPER[0]})
     issues: dict[int, Issue] = field(default_factory=dict)
     fail: list[str] = field(default_factory=list)
+    #: The same, for the calls of one method and path only, such as
+    #: ``"POST /repos/owner/project/issues"``: they come first.
+    fail_on: dict[str, list[str]] = field(default_factory=dict)
     #: Pull requests, as (head "login:branch", draft, state), and maybe a
     #: fourth item: when it was last updated.
     pulls: list[tuple] = field(default_factory=list)
+    #: More of each pull request, by its number (its place from 1): its
+    #: ``body``, ``merged_at``.
+    pull_extra: dict[int, dict] = field(default_factory=dict)
     #: When a comment was made, by (issue, its place from 1); others were
     #: made at noon.
     times: dict[tuple[int, int], str] = field(default_factory=dict)
@@ -99,6 +105,16 @@ class FakeGitHub:
             item["pull_request"] = {}
         return item
 
+    def _pull(self, n: int) -> dict:
+        h, d, st, *more = self.pulls[n - 1]
+        login, _, ref = h.partition(":")
+        return {"number": n, "draft": d, "state": st,
+                "user": {"id": self.users.get(login, 0), "login": login},
+                "head": {"ref": ref},
+                "updated_at": more[0] if more else "2026-12-17T12:00:00Z",
+                "body": None, "merged_at": None,
+                **self.pull_extra.get(n, {})}
+
     def answer(self, method: str, path: str, query: dict, body: dict | None,
                ) -> tuple[int, object]:
         page = int(query.get("page", ["1"])[0])
@@ -124,20 +140,22 @@ class FakeGitHub:
             head = query.get("head", [None])[0]
             wanted = query.get("state", ["open"])[0]
             found = []
-            for n, (h, d, st, *more) in enumerate(self.pulls):
+            for n, (h, _d, st, *_more) in enumerate(self.pulls):
                 if (head is None or h == head) and wanted in ("all", st):
-                    login, _, ref = h.partition(":")
-                    found.append({
-                        "number": n + 1, "draft": d, "state": st,
-                        "user": {"id": self.users.get(login, 0),
-                                 "login": login},
-                        "head": {"ref": ref},
-                        "updated_at": more[0] if more
-                        else "2026-12-17T12:00:00Z"})
+                    found.append(self._pull(n + 1))
             return 200, paged(found)
+        if (parts[:1] == ["pulls"] and len(parts) == 2 and parts[1].isdigit()
+                and 0 < int(parts[1]) <= len(self.pulls)):
+            n = int(parts[1])
+            if method == "PATCH":
+                h, d, _st, *more = self.pulls[n - 1]
+                self.pulls[n - 1] = (h, d, body["state"], *more)
+            return 200, self._pull(n)
         if method == "POST" and parts == ["issues"]:
             number = max(self.issues, default=0) + 1
-            self.issue(number, self.me[0], body["body"])
+            self.issue(number, self.me[0], body["body"],
+                       title=body.get("title", "An issue"),
+                       labels=list(body.get("labels", [])))
             return 201, {"number": number}
         if method == "GET" and parts == ["issues"]:
             open_ = [self._issue(i) for _n, i in sorted(self.issues.items())
@@ -157,7 +175,8 @@ class FakeGitHub:
                 and len(parts) == 3 and parts[2].isdigit()):
             number, index = divmod(int(parts[2]), 1000)
             issue = self.issues.get(number)
-            if issue is None or not 0 < index <= len(issue.comments):
+            if (issue is None or not 0 < index <= len(issue.comments)
+                    or index in issue.deleted):
                 return 404, {"message": "Not Found"}
             author, _old = issue.comments[index - 1]
             if author != self.me[0]:
@@ -202,7 +221,9 @@ class FakeGitHub:
                 fake.queries.append(urllib.parse.parse_qs(url.query))
                 size = int(self.headers.get("Content-Length") or 0)
                 body = json.loads(self.rfile.read(size)) if size else None
-                trouble = fake.fail.pop(0) if fake.fail else ""
+                aimed = fake.fail_on.get(f"{self.command} {url.path}")
+                trouble = (aimed.pop(0) if aimed else
+                           fake.fail.pop(0) if fake.fail else "")
                 if self.headers.get("Authorization") != f"Bearer {TOKEN}":
                     status, data = 401, b'{"message": "Bad credentials"}'
                 elif trouble.isdigit():  # "500", "410": that status

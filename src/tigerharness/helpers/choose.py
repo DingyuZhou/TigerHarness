@@ -1,0 +1,715 @@
+"""ADR 0016 on the lead's side: tasks for any helper, and the ping.
+
+A task for any helper stays on the lead's board, paused, and in the lead's
+record (``any`` in ``.helpers/state.json``) with its priority and its
+order, written for the public (``helpers send --to any``). At each check,
+the most urgent and the oldest first, the lead (:func:`place`):
+
+- picks a helper (:func:`pick`): in its hours, named in no unfinished
+  order, not asked before for this task, not withdrawn for going quiet in
+  the last day, and seen in the roll call today or yesterday with a
+  ``here v2`` line (one that answers pings);
+- sends it the usual named order of ADR 0015, in an issue it opened for
+  the task;
+- works the task itself when no helper can be picked: no helper gets it
+  later.
+
+Following each order sent (:func:`follow`), it withdraws one not taken in
+its waiting time (at most an hour), and asks a helper that took one and
+stayed quiet for half its waiting time whether it is still there (the
+ping). When a working read half a waiting time after the one that showed
+the ping shows no sign of life, with no failed read between, the order is
+withdrawn and the task goes to the next helper. Once a pull request for
+the order has been ready, it is never pinged again.
+
+Each post is noted before it is made. One whose answer was lost is looked
+for at the next check, posted again only when a read that worked does not
+show it, and nothing else is posted in that issue meanwhile (rule 5). An
+unknown answer changes nothing (rule 6). Standard library only, no model.
+"""
+from __future__ import annotations
+
+import logging
+import secrets
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from .github import (
+    ANSWER_HEAD, HERE_HEAD, HERE_V1_HEAD, ORDER_END, ORDER_HEAD, PING_HEAD,
+    ROLL_CALL, Config, Gone, TooLong, Unknown, has_line, leaks, mark,
+    marked_names, numbered, numbered_mark, same_name,
+)
+from .helper import PRIORITIES, _post, branch, standing
+from .lead import (
+    NOT_TAKEN_S, SKIP, Check, Known, _comments, _did, _review, _seconds,
+    _stamp, for_order, names_order, write_state,
+)
+
+log = logging.getLogger("tigerharness.helpers.choose")
+
+#: A helper that lost an order for going quiet is not picked this long.
+QUIET_S = 24 * 3600
+#: Withdrawn orders are remembered this long (rule 14).
+WITHDRAWN_S = 30 * 24 * 3600
+ROLL_TITLE = "Roll call of the helpers"
+ROLL_BODY = (f"{ROLL_CALL}\nEach helper keeps one line here, edited: whether "
+             f"it waits for work, or which order it is on. Written by "
+             f"`tigerharness` (ADR 0016).")
+
+
+def waiting_s(ck: Check, task: dict[str, Any]) -> float:
+    return ck.cfg.waiting[task["priority"]] * 60.0
+
+
+def _say(ck: Check, text: str) -> None:
+    """Tell the Operator *text*, once, as best it can: the record already
+    holds what happened."""
+    ck.go()
+    if ck.notify(text) is not True:
+        log.info("helpers check: a message did not go out: %s", text[:80])
+
+
+def _task_key(data: dict[str, Any], task_id: str) -> tuple:
+    task = data["any"][task_id]
+    return (PRIORITIES.index(task["priority"]), task["since"], task_id)
+
+
+def _order_of(data: dict[str, Any], task_id: str) -> str | None:
+    """The issue of the order that holds task *task_id* now, if one does."""
+    return next((n for n, rec in data["sent"].items()
+                 if rec.get("any") == task_id), None)
+
+
+def end(ck: Check, data: dict[str, Any], task_id: str, why: str) -> None:
+    """Task *task_id* is no longer for any helper: it ended, or it goes to
+    the Operator. It stays paused on the board; the Operator hears so."""
+    data["any"].pop(task_id, None)
+    number = _order_of(data, task_id)
+    if number is not None:
+        del data["sent"][number]
+    _did(ck, data, f"task {task_id}: {why}")
+    _say(ck, f"Task {task_id} {why}. It stays paused: `tigerharness journal "
+             f"resume {task_id}` puts it back on the board, or finish it.")
+
+
+# ---------------------------------------------------------------- place
+
+def place(ck: Check, data: dict[str, Any]) -> None:
+    """Give each task for any helper that no order holds to a helper, the
+    most urgent and the oldest first. One that cannot be placed now is
+    looked at again at the next check."""
+    data.setdefault("any", {})
+    state = data.setdefault("roll", {})
+    if ck.cfg.helpers and "issue" not in state:
+        # Opened before any task needs it, so the helpers can be seen.
+        try:
+            _roll_issue(ck, state)
+        except Unknown as exc:
+            log.info("helpers check: the roll call: %s", exc)
+        write_state(ck.root, data)
+    cutoff = ck.now - WITHDRAWN_S
+    data["withdrawn"] = [w for w in data.get("withdrawn", [])
+                         if _seconds(w.get("at")) >= cutoff]
+    roll: list[Any] = []  # read once, when a pick needs it
+    for task_id in sorted(data["any"], key=lambda t: _task_key(data, t)):
+        ck.go()
+        if _order_of(data, task_id) is not None:
+            continue  # held by an order
+        try:
+            _place(ck, data, task_id, roll)
+        except SKIP as exc:
+            log.info("helpers check: task %s: %s", task_id, exc)
+        write_state(ck.root, data)
+
+
+def _place(ck: Check, data: dict[str, Any], task_id: str,
+           roll: list[Any]) -> None:
+    task = data["any"][task_id]
+    if task.get("pending", {}).get("kind") == "open":
+        _find_opened(ck, data, task_id)  # found or not, it goes on
+    pending = task.get("pending", {})
+    if "issue" in task:
+        issue = ck.gh.call("GET", f"/repos/{ck.cfg.repo}/issues/"
+                           f"{task['issue']}")
+        if not isinstance(issue, dict) or issue.get("state") not in (
+                "open", "closed"):
+            raise Unknown(f"issue #{task['issue']}: an answer of an "
+                          f"unknown shape")
+        if issue["state"] == "closed":
+            return end(ck, data, task_id, f"ended: its issue "
+                                           f"#{task['issue']} was closed")
+    if pending.get("kind") == "order":
+        return _find_order(ck, data, task_id)
+    if not roll:
+        roll.append(read_roll(ck, data))
+    helper = pick(ck, data, task, roll[0])
+    if helper is None:
+        return _lead_works(ck, data, task_id)
+    if "issue" not in task:
+        _open(ck, data, task_id)
+        if "issue" not in task:
+            return None  # its answer was lost: found at the next check
+    _send(ck, data, task_id, helper)
+
+
+def pick(ck: Check, data: dict[str, Any], task: dict[str, Any],
+         roll: dict[str, dict] | None) -> Known | None:
+    """The first helper of the list that can take *task* now (rule 4). With
+    no roll call to read (*roll* None), by its hours alone, among the
+    helpers the last good read showed with a ``here v2`` line."""
+    quiet = data.get("quiet", {})
+    for h in ck.cfg.helpers:
+        if (any(same_name(h.name, t) for t in task["asked"])
+                or ck.now - _seconds(quiet.get(h.name, "1970-01-01T00:00:"
+                                                       "00Z")) < QUIET_S
+                or not h.inside(ck.now) or _busy(data, h, roll)
+                or not _seen(data, h, roll, ck.now)):
+            continue
+        return h
+    return None
+
+
+def _busy(data: dict[str, Any], h: Known, roll: dict | None) -> bool:
+    """Is *h* named in an unfinished order: one the lead follows, one it
+    is posting, or the one its roll-call line says it is on?"""
+    for rec in data["sent"].values():
+        if (rec.get("account") == h.account and "pull" not in rec
+                and not rec.get("ready") and not rec.get("resumed")):
+            return True
+    for task in data["any"].values():
+        pending = task.get("pending", {})
+        if pending.get("kind") == "order" and pending.get("helper") == h.name:
+            return True
+    line = ((roll or {}).get(h.name) or {}).get("line", "")
+    if line.startswith("on #"):
+        rec = data["sent"].get(line[len("on #"):])
+        return rec is None or not ("pull" in rec or rec.get("ready"))
+    return False
+
+
+def _seen(data: dict[str, Any], h: Known, roll: dict | None,
+          now: float) -> bool:
+    """Was *h* seen in the roll call today or yesterday (UTC), with a line
+    of a helper that answers pings? With no roll call to read: was it,
+    at the last good read?"""
+    if roll is None:
+        entry = data.get("roll", {}).get("seen", {}).get(h.name, {})
+        return entry.get("v2") is True
+    entry = roll.get(h.name, {})
+    today = datetime.fromtimestamp(now, timezone.utc).date()
+    return entry.get("v2") is True and entry.get("day") in (
+        today.isoformat(), (today - timedelta(days=1)).isoformat())
+
+
+def _lead_works(ck: Check, data: dict[str, Any], task_id: str) -> None:
+    """No helper can take it: the lead works the task itself (rule 7)."""
+    task = data["any"].pop(task_id)
+    ck.go()
+    code = ck.journal(["--journal-dir", str(ck.root), "resume", task_id])
+    if "issue" in task:
+        try:
+            ck.gh.call("POST", f"/repos/{ck.cfg.repo}/issues/"
+                       f"{task['issue']}/comments",
+                       body={"body": "No helper is free for this: the lead "
+                                     "works it itself."})
+        except Unknown as exc:
+            log.info("helpers check: issue #%s: %s", task["issue"], exc)
+    _did(ck, data, f"task {task_id}: no helper is free, the lead works it")
+    note = task.get("note", "")
+    _say(ck, f"Task {task_id} ({task['priority']}): {note}no helper is free "
+             f"for it, so the lead works it itself." + (
+                 "" if code == 0 else f" Resuming it failed: run "
+                                      f"`tigerharness journal resume "
+                                      f"{task_id}`."))
+
+
+def _open(ck: Check, data: dict[str, Any], task_id: str) -> None:
+    """Open the task's issue, noted first: one whose answer was lost is
+    found at the next check by the key in its text."""
+    task = data["any"][task_id]
+    key = task.setdefault("key", secrets.token_hex(8))
+    body = (f"A task the lead gives to one of its helpers (ADR 0016). Its "
+            f"work order follows in a comment.\n\n<!-- tigerharness:task "
+            f"key={key} -->")
+    hits = leaks(f"{task['title']}\n{body}", ck.cfg.private_words,
+                 (ck.gh.token,))
+    if hits:
+        return end(ck, data, task_id, "goes to the Operator: its title "
+                                       "would leak (" + "; ".join(hits) + ")")
+    task["pending"] = {"kind": "open", "at": _stamp(ck.now)}
+    write_state(ck.root, data)
+    ck.go()
+    answer = ck.gh.call("POST", f"/repos/{ck.cfg.repo}/issues",
+                        body={"title": task["title"], "body": body,
+                              "labels": [task["priority"]]})
+    number = answer.get("number") if isinstance(answer, dict) else None
+    if type(number) is not int:
+        raise Unknown("the new issue's answer is strange")
+    task["issue"] = number
+    task.pop("pending")
+    _did(ck, data, f"task {task_id}: issue #{number} opened")
+
+
+def _find_opened(ck: Check, data: dict[str, Any], task_id: str) -> None:
+    """An issue whose opening is in doubt: the lead's newest issues are
+    read for its key; not there, the task is placed as if new, which
+    opens it again."""
+    task = data["any"][task_id]
+    line = f"<!-- tigerharness:task key={task['key']} -->"
+    issues = ck.gh.call("GET", f"/repos/{ck.cfg.repo}/issues", {
+        "creator": ck.lead_login, "state": "all", "sort": "created",
+        "direction": "desc", "per_page": 30})
+    if not isinstance(issues, list):
+        raise Unknown("the lead's issues: an answer of an unknown shape")
+    for issue in issues:
+        post = _post(issue)
+        if post.author == ck.lead_id and has_line(post.text, line) \
+                and type(issue.get("number")) is int:
+            task["issue"] = issue["number"]
+            break
+    task.pop("pending")
+    write_state(ck.root, data)
+
+
+def _order_body(task: dict[str, Any], helper: Known) -> str:
+    return f"{mark(ORDER_HEAD, helper.name)}\n{task['order']}\n{ORDER_END}"
+
+
+def _send(ck: Check, data: dict[str, Any], task_id: str,
+          helper: Known) -> None:
+    """Post the named order for *helper* in the task's issue, noted first
+    (rule 5)."""
+    task = data["any"][task_id]
+    number = task["issue"]
+    task["asked"].append(helper.name)
+    task["pending"] = {"kind": "order", "helper": helper.name,
+                       "at": _stamp(ck.now)}
+    write_state(ck.root, data)
+    ck.go()
+    try:
+        answer = ck.gh.call("POST", f"/repos/{ck.cfg.repo}/issues/{number}"
+                            f"/comments",
+                            body={"body": _order_body(task, helper)})
+    except Unknown as exc:
+        log.info("helpers check: issue #%d: %s", number, exc)
+        return None  # in doubt: looked for at the next check
+    if not isinstance(answer, dict):
+        return None
+    _sent(ck, data, task_id, helper)
+
+
+def _sent(ck: Check, data: dict[str, Any], task_id: str,
+          helper: Known) -> None:
+    task = data["any"][task_id]
+    pending = task.pop("pending")
+    data["sent"][str(task["issue"])] = {
+        "task": task_id, "helper": helper.name, "account": helper.account,
+        "lead": ck.lead_id, "sent_at": pending["at"], "told": [],
+        "any": task_id}
+    _did(ck, data, f"task {task_id}: order sent to {helper.name} in issue "
+                   f"#{task['issue']}")
+    if "note" in task:
+        _say(ck, f"Task {task_id} ({task['priority']}): {task.pop('note')}"
+                 f"the order went to helper {helper.name}, in issue "
+                 f"#{task['issue']}.")
+
+
+def _find_order(ck: Check, data: dict[str, Any], task_id: str) -> None:
+    """An order whose post is in doubt: shown, it was made; not shown, it
+    is posted again."""
+    task = data["any"][task_id]
+    helper = ck.cfg.named(task["pending"]["helper"])
+    if helper is None:
+        task.pop("pending")
+        return write_state(ck.root, data)
+    issue = ck.gh.call("GET", f"/repos/{ck.cfg.repo}/issues/{task['issue']}")
+    posts = [_post(issue)] + [_post(c) for c in _comments(ck, task["issue"])]
+    view = Config(ck.cfg.repo, helper.name, frozenset({ck.lead_id}),
+                  account=helper.account)
+    if standing(posts, view, helper.account).state != "none":
+        return _sent(ck, data, task_id, helper)
+    task["asked"].remove(helper.name)
+    _send(ck, data, task_id, helper)
+
+
+# --------------------------------------------------------------- follow
+
+def follow(ck: Check, data: dict[str, Any], number: int,
+           rec: dict[str, Any], helper: Known | None,
+           issue: dict[str, Any]) -> None:
+    """Follow the order for task *rec["any"]* in issue *number*."""
+    task_id = rec["any"]
+    task = data["any"].get(task_id)
+    if task is None:
+        del data["sent"][str(number)]
+        return _did(ck, data, f"issue #{number}: its task is gone")
+    if issue["state"] == "closed":
+        return end(ck, data, task_id, f"ended: its issue #{number} was "
+                                       f"closed")
+    if helper is None:
+        return end(ck, data, task_id, f"goes to the Operator: the helper "
+                                       f"of its order in issue #{number} is "
+                                       f"no longer in the list")
+    raw = _comments(ck, number)
+    _check_seen(ck, rec, raw, helper)
+    pending = task.get("pending", {})
+    if pending.get("kind") == "withdraw":
+        return _find_withdrawal(ck, data, number, rec, helper, issue, raw)
+    if pending.get("kind") == "ping":
+        return _find_ping(ck, data, number, rec, helper, raw)
+    view = Config(ck.cfg.repo, helper.name, frozenset({rec["lead"]}),
+                  account=helper.account)
+    st = standing([_post(issue)] + [_post(c) for c in raw], view,
+                  helper.account)
+    if st.state in ("returned", "none"):
+        how = "gave it back" if st.state == "returned" else "lost it"
+        del data["sent"][str(number)]
+        _did(ck, data, f"issue #{number}: {helper.name} {how}")
+        task["note"] = f"helper {helper.name} {how} in issue #{number}; "
+        return None
+    if st.state == "open":
+        if ck.now - _seconds(rec["sent_at"]) >= min(waiting_s(ck, task),
+                                                     NOT_TAKEN_S):
+            _withdraw(ck, data, number, rec, helper, st.takes + 1,
+                      "it was not taken in time")
+        return None
+    _taken(ck, data, number, rec, helper, task, st.takes, raw)
+
+
+def _check_seen(ck: Check, rec: dict[str, Any], raw: list[dict[str, Any]],
+                helper: Known) -> None:
+    """A comment by the lead or the helper seen before, that the list
+    lacks, fails the read: comments deleted while it was read shift the
+    pages. One that is gone was deleted, and is forgotten. (Any comment
+    of the list counts: one whose account was deleted shows another.)"""
+    ids = [c.get("id") for c in raw]
+    if not all(type(i) is int for i in ids):
+        raise Unknown("a comment of an unknown shape")
+    ours = [c["id"] for c in raw
+            if _post(c).author in (rec["lead"], helper.account)]
+    lost = set(rec.get("seen", [])) - set(ids)
+    if lost:
+        for cid in sorted(lost):
+            try:
+                ck.gh.call("GET", f"/repos/{ck.cfg.repo}/issues/comments/"
+                           f"{cid}")
+            except Gone:
+                rec["seen"].remove(cid)
+        raise Unknown("a comment seen before is not in the list")
+    rec["seen"] = sorted(ours)
+
+
+def _taken(ck: Check, data: dict[str, Any], number: int, rec: dict[str, Any],
+           helper: Known, task: dict[str, Any], takes: int,
+           raw: list[dict[str, Any]]) -> None:
+    """A taken order: a ready pull request ends the pings and becomes a
+    review task; a closed one, once one was ready, gives the task back
+    (not landed) or ends it (landed); otherwise the ping."""
+    if ck.pulls is None:
+        raise Unknown("the open pull requests could not be read")
+    ready = [p for p in ck.pulls if for_order(p, helper, number)
+             and p.get("draft") is False and type(p.get("number")) is int]
+    if ready:
+        rec["ready"], rec["pull"] = True, ready[0]["number"]
+        write_state(ck.root, data)
+        return _review(ck, data, rec["pull"], helper, number, rec["task"])
+    if rec.get("ready"):  # never pinged again
+        pull = ck.gh.call("GET", f"/repos/{ck.cfg.repo}/pulls/{rec['pull']}")
+        if not isinstance(pull, dict) or pull.get("state") not in (
+                "open", "closed"):
+            raise Unknown(f"pull request #{rec['pull']}: an answer of an "
+                          f"unknown shape")
+        if pull["state"] == "open":
+            return None  # held until it is closed
+        if pull.get("merged_at"):
+            del data["any"][rec["any"]], data["sent"][str(number)]
+            return _did(ck, data, f"task {rec['any']}: its pull request "
+                                  f"#{rec['pull']} landed")
+        # Its order still stands: withdrawn before another helper is
+        # named in this issue (rule 2).
+        why = f"its pull request #{rec['pull']} was closed unlanded"
+        return _withdraw(ck, data, number, rec, helper, takes, why,
+                         note=f"helper {helper.name}'s {why[4:]}; ")
+    _ping_or_wait(ck, data, number, rec, helper, task, takes, raw)
+
+
+def _ping_or_wait(ck: Check, data: dict[str, Any], number: int,
+                  rec: dict[str, Any], helper: Known, task: dict[str, Any],
+                  takes: int, raw: list[dict[str, Any]]) -> None:
+    """Ask after half the waiting time with no sign of life; withdraw
+    when a working read half a waiting time after the one that showed the
+    ask shows none since (rule 10)."""
+    half = waiting_s(ck, task) / 2
+    ping = rec.get("ping")
+    life, answered = _seconds(rec["sent_at"]), 0
+    for comment in raw:
+        post = _post(comment)
+        if post.author == helper.account:
+            life = max(life, _seconds(comment.get("created_at")))
+            answered = max(answered, numbered(post.text, ANSWER_HEAD,
+                                              helper.name) or 0)
+    if ping and answered >= ping["n"]:
+        if rec.get("answered", {}).get("n") != ping["n"]:
+            rec["answered"] = {"n": ping["n"], "at": _stamp(ck.now)}
+        life = max(life, _seconds(rec["answered"]["at"]))
+    if ping is None or life > _seconds(ping["at"]):
+        if ck.now - life >= half:
+            _ping(ck, data, number, rec, helper, task)
+        return None
+    if ping.get("failed"):
+        return _ping(ck, data, number, rec, helper, task)
+    if ping.get("shown") is None:
+        if not any(_post(c).author == rec["lead"]
+                   and numbered(_post(c).text, PING_HEAD, helper.name)
+                   == ping["n"] for c in raw):
+            return _ping(ck, data, number, rec, helper, task)  # rule 5
+        ping["shown"] = _stamp(ck.now)
+        return write_state(ck.root, data)
+    if ck.now - _seconds(ping["shown"]) >= half:
+        _withdraw(ck, data, number, rec, helper, takes,
+                  "it did not answer whether it is still there", quiet=True,
+                  note=f"helper {helper.name} did not answer in issue "
+                       f"#{number}; ")
+
+
+def _ping(ck: Check, data: dict[str, Any], number: int, rec: dict[str, Any],
+          helper: Known, task: dict[str, Any]) -> None:
+    """Ask, in the task's one ping comment, edited for each new ask
+    (rule 12), noted first (rule 5)."""
+    n = task.get("ping_n", 0) + 1
+    body = (f"{numbered_mark(PING_HEAD, helper.name, n)}\nHelper "
+            f"{helper.name}: still on this? An automatic question; the "
+            f"helper's watcher answers it while the work moves.")
+    task["pending"] = {"kind": "ping", "n": n, "at": _stamp(ck.now)}
+    write_state(ck.root, data)
+    ck.go()
+    try:
+        if "ping_id" in task:
+            try:
+                answer = ck.gh.call("PATCH", f"/repos/{ck.cfg.repo}/issues/"
+                                    f"comments/{task['ping_id']}",
+                                    body={"body": body})
+            except Gone:
+                del task["ping_id"]  # someone deleted it: a new one
+        if "ping_id" not in task:
+            answer = ck.gh.call("POST", f"/repos/{ck.cfg.repo}/issues/"
+                                f"{number}/comments", body={"body": body})
+    except Unknown as exc:
+        log.info("helpers check: issue #%d: %s", number, exc)
+        return None
+    if not isinstance(answer, dict) or type(answer.get("id")) is not int:
+        return None
+    _pinged(ck, data, rec, task, answer["id"], None)
+
+
+def _pinged(ck: Check, data: dict[str, Any], rec: dict[str, Any],
+            task: dict[str, Any], cid: int, shown: str | None) -> None:
+    pending = task.pop("pending")
+    task["ping_id"], task["ping_n"] = cid, pending["n"]
+    rec["ping"] = {"n": pending["n"], "at": pending["at"], "shown": shown}
+    _did(ck, data, f"task {rec['any']}: asked {rec['helper']} "
+                   f"(n={pending['n']})")
+
+
+def _find_ping(ck: Check, data: dict[str, Any], number: int,
+               rec: dict[str, Any], helper: Known,
+               raw: list[dict[str, Any]]) -> None:
+    """A ping whose post is in doubt: shown (this read shows it), it was
+    made; not shown, it is made again."""
+    task = data["any"][rec["any"]]
+    n = task["pending"]["n"]
+    for comment in raw:
+        post = _post(comment)
+        if (post.author == rec["lead"]
+                and numbered(post.text, PING_HEAD, helper.name) == n):
+            return _pinged(ck, data, rec, task, comment["id"],
+                           _stamp(ck.now))
+    task["ping_n"] = n - 1
+    _ping(ck, data, number, rec, helper, task)
+
+
+def _withdraw(ck: Check, data: dict[str, Any], number: int,
+              rec: dict[str, Any], helper: Known, take: int, why: str, *,
+              quiet: bool = False, note: str = "") -> None:
+    """Withdraw the order (rule 2): the post today's helpers read as a
+    withdrawal, a start line for that helper and no whole order; noted
+    first (rule 5). With *quiet*, the helper is not picked for a day; a
+    *note* goes to the Operator with where the task goes next."""
+    task = data["any"][rec["any"]]
+    task["pending"] = {"kind": "withdraw", "why": why, "quiet": quiet,
+                       "note": note, "branch": branch(number, take),
+                       "at": _stamp(ck.now)}
+    write_state(ck.root, data)
+    _post_withdrawal(ck, data, number, rec, helper)
+
+
+def _post_withdrawal(ck: Check, data: dict[str, Any], number: int,
+                     rec: dict[str, Any], helper: Known) -> None:
+    task = data["any"][rec["any"]]
+    why = task["pending"]["why"]
+    ck.go()
+    try:
+        ck.gh.call("POST", f"/repos/{ck.cfg.repo}/issues/{number}/comments",
+                   body={"body": f"{mark(ORDER_HEAD, helper.name)}\nThe lead "
+                                 f"withdrew this work order from helper "
+                                 f"{helper.name}: {why}. It may go to "
+                                 f"another helper."})
+    except Unknown as exc:
+        log.info("helpers check: issue #%d: %s", number, exc)
+        return None
+    _withdrawn(ck, data, number, rec, helper)
+
+
+def _withdrawn(ck: Check, data: dict[str, Any], number: int,
+               rec: dict[str, Any], helper: Known) -> None:
+    task = data["any"][rec["any"]]
+    pending = task.pop("pending")
+    data.setdefault("withdrawn", []).append({
+        "account": helper.account, "branch": pending["branch"],
+        "issue": number, "at": _stamp(ck.now)})
+    if pending["quiet"]:
+        data.setdefault("quiet", {})[helper.name] = _stamp(ck.now)
+    if pending["note"]:
+        task["note"] = pending["note"]
+    del data["sent"][str(number)]
+    _did(ck, data, f"issue #{number}: withdrawn from {helper.name}: "
+                   f"{pending['why']}")
+
+
+def _find_withdrawal(ck: Check, data: dict[str, Any], number: int,
+                     rec: dict[str, Any], helper: Known,
+                     issue: dict[str, Any], raw: list[dict[str, Any]],
+                     ) -> None:
+    """A withdrawal whose post is in doubt: shown, it was made; not shown,
+    it is posted again."""
+    view = Config(ck.cfg.repo, helper.name, frozenset({rec["lead"]}),
+                  account=helper.account)
+    if standing([_post(issue)] + [_post(c) for c in raw], view,
+                helper.account).state == "none":
+        return _withdrawn(ck, data, number, rec, helper)
+    _post_withdrawal(ck, data, number, rec, helper)
+
+
+def withdrawn_pull(data: dict[str, Any], helper: Known, pull: Any) -> bool:
+    """Is *pull* one for an order the lead withdrew from *helper* (rule
+    14): from its account, with that order's branch or ``Work order:
+    #<issue>``?"""
+    head = pull.get("head") if isinstance(pull, dict) else None
+    ref = head.get("ref") if isinstance(head, dict) else None
+    return any(w.get("account") == helper.account
+               and (ref == w.get("branch")
+                    or names_order(pull.get("body"), w.get("issue")))
+               for w in data.get("withdrawn", []))
+
+
+def close_withdrawn(ck: Check, data: dict[str, Any], pull: dict[str, Any],
+                    ) -> None:
+    """Close a pull request for a withdrawn order, with a plain comment,
+    once: it is never landed (rule 14)."""
+    number = pull["number"]
+    closed = data.setdefault("closed_pulls", [])
+    if number in closed:
+        return
+    ck.go()
+    ck.gh.call("PATCH", f"/repos/{ck.cfg.repo}/pulls/{number}",
+               body={"state": "closed"})
+    closed.append(number)
+    write_state(ck.root, data)
+    try:
+        ck.gh.call("POST", f"/repos/{ck.cfg.repo}/issues/{number}/comments",
+                   body={"body": "This pull request answers a work order the "
+                                 "lead withdrew, so it is not landed. Thank "
+                                 "you all the same."})
+    except Unknown as exc:
+        log.info("helpers check: pull request #%d: %s", number, exc)
+    _did(ck, data, f"pull request #{number}: closed, its order was "
+                   f"withdrawn")
+
+
+# ------------------------------------------------------------ roll call
+
+def read_roll(ck: Check, data: dict[str, Any]) -> dict[str, dict] | None:
+    """The listed helpers' lines in the roll call, by name: ``line``,
+    ``day``, ``v2``. It is opened when there is none. None when it cannot
+    be read now: the Operator hears so once, and a roll call past the
+    read limit (a flood) is closed and a new one opened (rule 4)."""
+    state = data.setdefault("roll", {})
+    told = state.setdefault("told", [])
+    number = None
+    try:
+        number = _roll_issue(ck, state)
+        raw = _comments(ck, number)
+    except Unknown as exc:
+        log.info("helpers check: the roll call: %s", exc)
+        if isinstance(exc, TooLong) and number is not None:
+            try:
+                ck.gh.call("PATCH", f"/repos/{ck.cfg.repo}/issues/{number}",
+                           body={"state": "closed"})
+                state.pop("issue")
+            except Unknown as why:
+                log.info("helpers check: closing the roll call: %s", why)
+            _say(ck, f"The roll call of the helpers, issue #{number}, was "
+                     f"flooded past the read limit: it is closed, and a "
+                     f"new one opens at the next check. Meanwhile helpers "
+                     f"are picked by their hours.")
+        elif "unreadable" not in told:
+            told.append("unreadable")
+            _say(ck, "The roll call of the helpers cannot be read: helpers "
+                     "are picked by their hours meanwhile.")
+        return None
+    if "unreadable" in told:
+        told.remove("unreadable")
+    seen: dict[str, dict] = {}
+    for comment in raw:
+        post = _post(comment)
+        h = ck.cfg.by_account(post.author)
+        if h is None:
+            continue
+        for head, v2 in ((HERE_HEAD, True), (HERE_V1_HEAD, False)):
+            for name, line in marked_names(post.text, head):
+                if not same_name(name, h.name):
+                    key = f"name-{h.account}-{name}"
+                    if key not in told:
+                        told.append(key)
+                        _say(ck, f"In the roll call, the account of helper "
+                                 f"{h.name} writes as {name!r}: that helper "
+                                 f"would never see the orders that name "
+                                 f"{h.name}.")
+                    continue
+                what, _sep, day = line.rpartition(" · ")
+                seen[h.name] = {"line": what, "day": day, "v2": v2}
+    state["seen"] = seen
+    return seen
+
+
+def _roll_issue(ck: Check, state: dict[str, Any]) -> int:
+    """The roll call's issue: the one noted, while it is open and the
+    lead's; else the newest open one of the lead's; else a new one. One
+    whose answer was lost is found by the next check's read."""
+    number = state.get("issue")
+    if number is not None:
+        issue = ck.gh.call("GET", f"/repos/{ck.cfg.repo}/issues/{number}")
+        if (isinstance(issue, dict) and issue.get("state") == "open"
+                and _post(issue).author == ck.lead_id):
+            return number
+        state.pop("issue")
+    found = None
+    for issue in ck.gh.pages(f"/repos/{ck.cfg.repo}/issues",
+                             {"state": "open", "creator": ck.lead_login},
+                             between=ck.go):
+        post = _post(issue)
+        if (post.author == ck.lead_id and has_line(post.text, ROLL_CALL)
+                and type(issue.get("number")) is int
+                and "pull_request" not in issue):
+            found = max(found or 0, issue["number"])
+    if found is not None:
+        state["issue"] = found
+        return found
+    ck.go()
+    answer = ck.gh.call("POST", f"/repos/{ck.cfg.repo}/issues",
+                        body={"title": ROLL_TITLE, "body": ROLL_BODY})
+    number = answer.get("number") if isinstance(answer, dict) else None
+    if type(number) is not int:
+        raise Unknown("the new roll call's answer is strange")
+    state["issue"] = number
+    return number

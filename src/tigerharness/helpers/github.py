@@ -67,6 +67,11 @@ class Gone(Unknown):
     does not ask for more."""
 
 
+class TooLong(Unknown):
+    """A list longer than the read limit: it will not get shorter by
+    itself, as a failed read may get better."""
+
+
 class SetupError(Exception):
     """This computer is not set up for the command: no trust file, a file
     not as it should be, or no GitHub sign-in."""
@@ -164,7 +169,7 @@ class GitHub:
             items += answer
             if len(answer) < PER_PAGE:
                 return items
-        raise Unknown(f"GET {path}: more than {MAX_PAGES * PER_PAGE} items")
+        raise TooLong(f"GET {path}: more than {MAX_PAGES * PER_PAGE} items")
 
 
 def gh_token(run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
@@ -385,6 +390,19 @@ def numbered(text: str, head: str, helper: str) -> int | None:
                 and n.isascii() and n.isdigit()
                 and 0 < int(n) <= NUMBER_MAX):
             found = max(found or 0, int(n))
+    return found
+
+
+def marked_names(text: str, head: str) -> list[tuple[str, str]]:
+    """Each marker line *head* in *text*, outside a fenced code block: the
+    helper it names, whichever it is, and the line after it, cleaned."""
+    lines = list(_lines(text))
+    found = []
+    for i, (line, outside) in enumerate(lines):
+        name = _named(line, head) if outside else None
+        if name is not None:
+            after = lines[i + 1][0] if i + 1 < len(lines) else ""
+            found.append((name, clean(after).strip()))
     return found
 
 

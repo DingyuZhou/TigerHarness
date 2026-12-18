@@ -176,7 +176,15 @@ tigerharness helpers add Kim --account kim-helper
 
 The first time, it also needs `--repo DingyuZhou/TigerHarness`.
 
-**Check:** `tigerharness helpers list` on the lead's computer shows `Kim`.
+If you gave the helper hours in step 5, send them too, with this computer's time
+zone, so that the lead gives it orders for any helper only then:
+
+```sh
+tigerharness helpers hours Kim --zone America/Los_Angeles --hours "22:00-24:00"
+```
+
+**Check:** `tigerharness helpers list` on the lead's computer shows `Kim`, and
+when it looks for work.
 
 ## 7. Start the loop
 

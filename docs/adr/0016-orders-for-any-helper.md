@@ -175,9 +175,11 @@ held, the most urgent first and the older first among equals:
 - **A helper that lost an order for going quiet** is not picked again for a day.
 ### Who is around: the roll call
 
-- **The issue:** the lead opens one, its body holding
-  `<!-- tigerharness:roll-call v1 -->`. The helpers and the lead both find it as the
-  newest open issue whose body, by a trusted account, holds that line.
+- **The issue:** the lead opens one at its first check with a helper in its list, its
+  body holding `<!-- tigerharness:roll-call v1 -->`. The helpers and the lead both find
+  it as the newest open issue whose body, by a trusted account, holds that line. A
+  helper that finds none looks again at its next write, so it finds a new one within
+  one look.
 - **Each helper's comment:** each helper keeps one comment of its own there, holding
   `<!-- tigerharness:here v2 helper=<name> -->` and `waiting · <UTC day>` or
   `on #<n> · <UTC day>`.
@@ -204,12 +206,14 @@ held, the most urgent first and the older first among equals:
 
 - **Where it lives:** `~/.config/tigerharness/helpers.json`, on the lead's computer
   only, for example
-  `{"repo": "owner/name", "trusted_ids": [456], "private_words": [], "helpers": {"Sai": {"account": 123, "zone": "America/Los_Angeles", "hours": ["fri,sat 22:00-24:00"]}}}`.
-  - `trusted_ids` are the accounts whose posts count, as for the helpers.
+  `{"repo": "owner/name", "journal": "/path/to/team/journal", "private_words": [], "waiting": {"P0": 30, "P1": 120, "P2": 480, "P3": 1440}, "helpers": {"Sai": {"account": 123, "login": "sai-bot", "zone": "America/Los_Angeles", "hours": ["fri,sat 22:00-24:00"]}}}`.
+  - The lead's own posts are those of the account it runs as: only they count, with
+    the named helper's.
   - `private_words` are checked before every post of the lead's, as on a helper.
   - The `hours` of each helper, and the time zone they are in, stay on the lead's
     computer, so they are not published. The Operator keeps them the same as that
-    helper's `helper schedule`.
+    helper's `helper schedule`, with `tigerharness helpers hours <name> --zone <zone>
+    --hours <window>`.
 - **Adding a helper:** `tigerharness helpers add <name> --account <login>` looks up the
   number, shows it, and writes the entry after a yes, as `helper setup` does on a
   helper.
@@ -288,17 +292,17 @@ These come in addition to ADR 0015's rules.
 - **The lead's side:** tasks for any helper, the choice, the helper list, the waiting
   times and the pings join step 3.
 - **The roll call and the watcher:** they join step 2.
-- **"GitHub is the only record" gets one exception:** the lead's board holds its tasks
+- **"GitHub is the only record" gets one exception:** the lead's record holds its tasks
   for any helper and its notes of its own posts. Who holds a named order is still read
   from GitHub.
-- **The board's new fields** (a task for any helper with its priority, the notes of
-  posts, the helpers tried, the withdrawn orders' accounts and branches, the ping's `n`
-  and when a read showed it, and whether each order's pull request has been ready),
-  and the lead's own notes (each helper's last withdrawal for going quiet, the roll
-  call's last good reads, the posts by its account and the helpers' it has seen in
-  each issue) take
-  `AGENTS.md`'s two steps: first a reader that accepts them, released; later the
-  writer.
+- **Where the new fields live:** in the lead's record, `.helpers/state.json` in the
+  team's journal: the tasks for any helper with their priority, the notes of posts,
+  the helpers tried, the withdrawn orders' accounts and branches, the pings, whether
+  each order's pull request has been ready, each helper's last withdrawal for going
+  quiet, the roll call's last good read, and the posts seen in each issue. Its reader
+  ignores keys it does not know, and the board's own files get no new field: a task
+  for any helper is a paused task. So `AGENTS.md`'s two steps for a journal field are
+  not needed. The waiting times and each helper's hours are in the lead's list.
 
 ## Not chosen
 

@@ -40,17 +40,21 @@ import os
 import sys
 import tempfile
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator, TextIO
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from . import hours as hours_
 
 from .github import (
-    ORDER_END, ORDER_HEAD, RETURNED_HEAD, TAKEN_HEAD, TEXT_MAX, Config,
-    GitHub, SetupError, Unknown, account, bounded, clean, find_order,
-    gh_token, has_mark, is_login, is_name, is_repo, leaks, mark, same_name,
+    NAME_MAX, ORDER_END, ORDER_HEAD, RETURNED_HEAD, TAKEN_HEAD, TEXT_MAX,
+    Config, GitHub, SetupError, TooLong, Unknown, account, bounded, clean,
+    find_order, gh_token, has_line, has_mark, is_login, is_name, is_repo,
+    leaks, mark, same_name,
 )
-from .helper import REFUSED, UNKNOWN, _post, branch, standing
+from .helper import PRIORITIES, REFUSED, UNKNOWN, _post, branch, standing
 from .sort import Sorter, claude_sorter, next_sort
 
 log = logging.getLogger("tigerharness.helpers.lead")
@@ -95,6 +99,12 @@ SLACK_S = 10.0
 RETRY_S = 3600
 #: An order whose issue cannot be read this long (deleted, moved) is told.
 UNREADABLE_S = 24 * 3600
+#: The waiting time of each priority, in minutes (ADR 0016): half of it
+#: is how long a helper may be quiet before the lead asks, the other half
+#: how long it has to answer. ``helpers waiting`` changes one, between
+#: these bounds.
+WAITING = {"P0": 30, "P1": 120, "P2": 480, "P3": 1440}
+WAITING_MIN, WAITING_MAX = 30, 1440
 
 Journal = Callable[[list[str]], int]
 #: Tells the Operator: True when it went out, False when it did not, None
@@ -120,11 +130,22 @@ def lead_path() -> Path:
 @dataclass(frozen=True)
 class Known:
     """A helper the lead knows: its name, account number and login (the
-    login only finds its pull requests; trust goes by the number)."""
+    login only finds its pull requests; trust goes by the number), and
+    when it looks for work (ADR 0016): the *hours* of its ``helper
+    schedule``, in its time *zone* ("": this computer's). No hours: at any
+    time."""
 
     name: str
     account: int
     login: str
+    zone: str = ""
+    hours: tuple[str, ...] = ()
+
+    def inside(self, now: float) -> bool:
+        """Is the time *now* inside this helper's hours?"""
+        zone = ZoneInfo(self.zone) if self.zone else None
+        when = datetime.fromtimestamp(now, zone)
+        return hours_.is_open([hours_.parse(h) for h in self.hours], when)
 
 
 @dataclass(frozen=True)
@@ -137,6 +158,7 @@ class LeadConfig:
     journal: str
     helpers: tuple[Known, ...] = ()
     private_words: tuple[str, ...] = ()
+    waiting: dict[str, int] = field(default_factory=lambda: dict(WAITING))
 
     def named(self, name: str) -> Known | None:
         return next((h for h in self.helpers if same_name(h.name, name)),
@@ -148,8 +170,21 @@ class LeadConfig:
     def as_json(self) -> dict[str, Any]:
         return {"repo": self.repo, "journal": self.journal,
                 "private_words": list(self.private_words),
-                "helpers": {h.name: {"account": h.account, "login": h.login}
+                "waiting": dict(self.waiting),
+                "helpers": {h.name: {"account": h.account, "login": h.login,
+                                     "zone": h.zone, "hours": list(h.hours)}
                             for h in self.helpers}}
+
+
+def _zone(zone: str) -> bool:
+    """Is *zone* a time zone this computer knows (or "": its own)?"""
+    if not zone:
+        return True
+    try:
+        ZoneInfo(zone)
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        return False
+    return True
 
 
 def load_lead(path: Path) -> LeadConfig:
@@ -177,21 +212,39 @@ def load_lead(path: Path) -> LeadConfig:
         raise SetupError(f"{path}: \"private_words\" is not a list of words")
     if not isinstance(helpers, dict):
         raise SetupError(f"{path}: \"helpers\" is not an object")
+    waiting = {**WAITING, **(data.get("waiting") or {})} \
+        if isinstance(data.get("waiting", {}), dict) else None
+    if not (waiting is not None and set(waiting) == set(WAITING)
+            and all(type(m) is int and WAITING_MIN <= m <= WAITING_MAX
+                    for m in waiting.values())):
+        raise SetupError(f"{path}: \"waiting\" is not minutes from "
+                         f"{WAITING_MIN} to {WAITING_MAX} for P0 to P3")
     known: list[Known] = []
     for name, entry in helpers.items():
-        number = entry.get("account") if isinstance(entry, dict) else None
-        login = entry.get("login") if isinstance(entry, dict) else None
+        entry = entry if isinstance(entry, dict) else {}
+        number, login = entry.get("account"), entry.get("login")
+        zone, spans = entry.get("zone", ""), entry.get("hours", [])
         if not (is_name(name) and name.lower() not in RESERVED
                 and type(number) is int and number > 0
                 and isinstance(login, str) and is_login(login)):
             raise SetupError(f"{path}: the helper {name!r} is not a name "
                              f"with an account number and a login")
+        if not (isinstance(zone, str) and _zone(zone)
+                and isinstance(spans, list)
+                and all(isinstance(h, str) for h in spans)):
+            raise SetupError(f"{path}: the helper {name!r} has a time zone "
+                             f"or hours of another shape")
+        try:
+            windows = tuple(hours_.parse(h).text() for h in spans)
+        except ValueError as exc:
+            raise SetupError(f"{path}: the hours of {name!r}: {exc}") \
+                from None
         if any(same_name(k.name, name) or k.account == number
                for k in known):
             raise SetupError(f"{path}: {name!r} is in the list twice")
-        known.append(Known(name, number, login))
+        known.append(Known(name, number, login, zone, windows))
     return LeadConfig(repo, journal, tuple(known),
-                      tuple(w.strip() for w in words))
+                      tuple(w.strip() for w in words), waiting)
 
 
 def write_lead(path: Path, cfg: LeadConfig) -> None:
@@ -243,8 +296,68 @@ def add(gh: GitHub, path: Path, name: str, login: str, repo: str | None,
             print("Nothing was written.", file=out)
             return REFUSED
     known = (cfg.helpers if cfg else ()) + (Known(name, number, found),)
-    write_lead(path, LeadConfig(repo, journal_s, known, kept))
+    write_lead(path, LeadConfig(repo, journal_s, known, kept,
+                                cfg.waiting if cfg else dict(WAITING)))
     print(f"Written: {path}", file=out)
+    return 0
+
+
+def describe(h: Known) -> str:
+    when = ("at any time" if not h.hours else
+            "in these hours: " + "; ".join(h.hours))
+    return (f"{h.name}: {h.login} (account {h.account}), looks for work "
+            f"{when}, {h.zone or 'this computer'}'s time")
+
+
+def set_hours(path: Path, name: str, zone: str | None, spans: list[str],
+              any_time: bool, out: TextIO) -> int:
+    """Show when helper *name* looks for work, after setting what is
+    given: its time *zone*, its hours *spans* (they replace the ones
+    before), or *any_time*. Keep them as its ``helper schedule`` says."""
+    cfg = load_lead(path)
+    h = cfg.named(name)
+    if h is None:
+        print(f"No helper {name!r} in the list.", file=out)
+        return REFUSED
+    if spans and any_time:
+        print("Give --hours or --any-time, not both. Nothing was written.",
+              file=out)
+        return REFUSED
+    if zone is not None and not _zone(zone):
+        print(f"--zone: {zone!r} is no time zone this computer knows, such "
+              f"as America/Los_Angeles. Nothing was written.", file=out)
+        return REFUSED
+    try:
+        windows = tuple(hours_.parse(x).text() for x in spans)
+    except ValueError as exc:
+        print(f"--hours: {exc}. Nothing was written.", file=out)
+        return REFUSED
+    new = replace(h, zone=h.zone if zone is None else zone,
+                  hours=() if any_time else windows or h.hours)
+    if new != h:
+        write_lead(path, replace(cfg, helpers=tuple(
+            new if k is h else k for k in cfg.helpers)))
+        print(f"Written: {path}", file=out)
+    print(describe(new), file=out)
+    return 0
+
+
+def set_waiting(path: Path, priority: str | None, minutes: int | None,
+                out: TextIO) -> int:
+    """Show the waiting time of each priority, after setting *priority*'s
+    to *minutes* (ADR 0016)."""
+    cfg = load_lead(path)
+    if priority is not None:
+        if minutes is None or not WAITING_MIN <= minutes <= WAITING_MAX:
+            print(f"Give minutes from {WAITING_MIN} to {WAITING_MAX}. "
+                  f"Nothing was written.", file=out)
+            return REFUSED
+        cfg = replace(cfg, waiting={**cfg.waiting, priority: minutes})
+        write_lead(path, cfg)
+        print(f"Written: {path}", file=out)
+    print("Waiting times, in minutes (half to be quiet before the lead "
+          "asks, half to answer): " + ", ".join(
+              f"{p} {cfg.waiting[p]}" for p in PRIORITIES), file=out)
     return 0
 
 
@@ -345,22 +458,30 @@ def _copies_brief(text: str, brief: str) -> bool:
 
 def send(gh: GitHub, cfg: LeadConfig, task_id: str, name: str,
          order_file: Path, title: str, issue: int | None, out: TextIO,
-         journal: Journal, now: float) -> int:
+         journal: Journal, now: float, priority: str = "P2") -> int:
     """Post a work order for helper *name* about task *task_id* of the
     lead team's board: in a new issue titled *title*, or under issue
     *issue*. The task is paused first, so that no drive of the lead's
-    works it meanwhile, and the order goes out only once it is."""
+    works it meanwhile, and the order goes out only once it is. For
+    *name* ``any``, nothing is posted: the task becomes one for any
+    helper, of *priority*, which each check gives to a helper it picks
+    (ADR 0016, :mod:`.choose`)."""
     from ..journal import deps
-    from ..journal.models import State
     from ..journal.paths import JournalPaths
 
     root = Path(cfg.journal)
     with _locked(root):
         data = read_state(root)
-        helper = cfg.named(name)
-        if helper is None:
+        for_any = same_name(name, "any")
+        helper = None if for_any else cfg.named(name)
+        if helper is None and not for_any:
             print(f"No helper {name!r} in the list: `tigerharness helpers "
                   f"add`.", file=out)
+            return REFUSED
+        if for_any and (issue is not None or priority not in PRIORITIES):
+            print("An order for any helper gets an issue of its own: give "
+                  "--title, not --issue, and a --priority from P0 to P3. "
+                  "Nothing was sent.", file=out)
             return REFUSED
         paths = JournalPaths(root=root)
         status = deps.load(paths, task_id)
@@ -394,12 +515,17 @@ def send(gh: GitHub, cfg: LeadConfig, task_id: str, name: str,
         if hits:
             print("Not sent, it would leak: " + "; ".join(hits), file=out)
             return REFUSED
-        body = f"{mark(ORDER_HEAD, helper.name)}\n{text}\n{ORDER_END}"
-        if len(body) > TEXT_MAX or find_order(body, helper.name) != text:
+        # For any helper: as for the longest name it may go to.
+        named = helper.name if helper else "x" * NAME_MAX
+        body = f"{mark(ORDER_HEAD, named)}\n{text}\n{ORDER_END}"
+        if len(body) > TEXT_MAX or find_order(body, named) != text:
             print("This would not read as an order: it is too long, or it "
                   "holds a code block that is not closed or a marker line. "
                   "Nothing was sent.", file=out)
             return REFUSED
+        if for_any:
+            return _for_any(cfg, data, task_id, title, text, priority, out,
+                            journal, now)
         if issue is not None:
             found = gh.call("GET", f"/repos/{cfg.repo}/issues/{issue}")
             if (not isinstance(found, dict) or found.get("state") != "open"
@@ -412,9 +538,7 @@ def send(gh: GitHub, cfg: LeadConfig, task_id: str, name: str,
                       f"Nothing was sent.", file=out)
                 return REFUSED
         lead_id = account(gh)[0]
-        journal(["--journal-dir", str(root), "stop", task_id])
-        status = deps.load(paths, task_id)
-        if status is None or status.state is not State.PAUSED:
+        if not _paused(root, task_id, journal):
             print(f"Task {task_id} is not paused: a session may still work "
                   f"on it, and was asked to stop. Send it again once it is "
                   f"paused. Nothing was sent.", file=out)
@@ -440,6 +564,44 @@ def send(gh: GitHub, cfg: LeadConfig, task_id: str, name: str,
     print(f"Sent: issue #{number}, for helper {helper.name}. Task {task_id} "
           f"is paused until its answer comes; `tigerharness helpers check` "
           f"follows it.", file=out)
+    return 0
+
+
+def _paused(root: Path, task_id: str, journal: Journal) -> bool:
+    """Pause task *task_id* of the board at *root*; True once it is."""
+    from ..journal import deps
+    from ..journal.models import State
+    from ..journal.paths import JournalPaths
+
+    journal(["--journal-dir", str(root), "stop", task_id])
+    status = deps.load(JournalPaths(root=root), task_id)
+    return status is not None and status.state is State.PAUSED
+
+
+def _for_any(cfg: LeadConfig, data: dict[str, Any], task_id: str,
+             title: str, text: str, priority: str, out: TextIO,
+             journal: Journal, now: float) -> int:
+    """Make task *task_id* one for any helper (ADR 0016): paused on the
+    board, and noted with its priority, title and order. Nothing is
+    posted: each check gives it to a helper it picks."""
+    root = Path(cfg.journal)
+    if task_id in data.get("any", {}) or any(
+            rec.get("task") == task_id for rec in data["sent"].values()):
+        print(f"Task {task_id} is with the helpers already. Nothing was "
+              f"sent.", file=out)
+        return REFUSED
+    if not _paused(root, task_id, journal):
+        print(f"Task {task_id} is not paused: a session may still work on "
+              f"it, and was asked to stop. Send it again once it is "
+              f"paused. Nothing was sent.", file=out)
+        return REFUSED
+    data.setdefault("any", {})[task_id] = {
+        "priority": priority, "title": title.strip(), "order": text,
+        "since": _stamp(now), "asked": []}
+    write_state(root, data)
+    print(f"Task {task_id} is for any helper ({priority}): each check gives "
+          f"it to a helper that should be free, or the lead works it when "
+          f"none is. Task {task_id} stays paused meanwhile.", file=out)
     return 0
 
 
@@ -479,6 +641,10 @@ class Check:
     deadline: float | None = None
     ticks: Callable[[], float] = time.monotonic
     lead_id: int = 0
+    lead_login: str = ""
+    #: The open pull requests, as this check read them; None when that
+    #: read failed: then no order for any helper is pinged.
+    pulls: list[Any] | None = None
     done: list[str] = field(default_factory=list)
     #: Set when it stopped for lack of time, or waited for the lock.
     late: bool = False
@@ -521,14 +687,13 @@ def check(ck: Check) -> list[str]:
             data = read_state(ck.root)
             ck.go()
             if not ck.lead_id:
-                ck.lead_id = account(ck.gh)[0]
+                ck.lead_id, ck.lead_login = account(ck.gh)
             try:
-                pulls = ck.gh.pages(f"/repos/{ck.cfg.repo}/pulls",
-                                    {"state": "open"}, between=ck.go)
+                ck.pulls = ck.gh.pages(f"/repos/{ck.cfg.repo}/pulls",
+                                       {"state": "open"}, between=ck.go)
             except Unknown as exc:
                 log.info("helpers check: the pull requests: %s", exc)
-                pulls = []
-            for pull in pulls:
+            for pull in ck.pulls or []:
                 ck.go()
                 try:
                     _review_open(ck, data, pull)
@@ -538,6 +703,9 @@ def check(ck: Check) -> list[str]:
                     str(data["sent"][n].get("looked", "")), int(n))):
                 ck.go()
                 _look(ck, data, int(number))
+            ck.go()
+            from .choose import place
+            place(ck, data)
             ck.go()
             try:
                 next_sort(ck, data)
@@ -551,18 +719,32 @@ def check(ck: Check) -> list[str]:
 
 def _look(ck: Check, data: dict[str, Any], number: int) -> None:
     """Follow one order, note when it was looked at, and tell the Operator
-    once when its issue has not been readable for a day."""
+    once when its issue has not been readable for a day (for an order for
+    any helper: its waiting time, rule 16)."""
+    from .choose import end, waiting_s
+
     rec = data["sent"][str(number)]
+    task = data.get("any", {}).get(rec.get("any"))
     try:
         _follow(ck, data, number)
     except Unknown as exc:
         log.info("helpers check: issue #%s: %s", number, exc)
+        if isinstance(exc, TooLong) and task is not None:
+            # It will not become readable again (ADR 0016).
+            return end(ck, data, rec["any"], f"goes to the Operator: its "
+                                             f"issue #{number} is past the "
+                                             f"read limit")
         since = rec.setdefault("failing_since", _stamp(ck.now))
-        if (ck.now - _seconds(since) >= UNREADABLE_S
+        if task is not None and rec.get("ping", {}).get("shown"):
+            rec["ping"]["failed"] = True  # the answer half starts over
+        limit = UNREADABLE_S if task is None else waiting_s(ck, task)
+        if (ck.now - _seconds(since) >= limit
                 and "unreadable" not in rec["told"]
                 and ck.tell(rec, "unreadable", f"Issue #{number} (task "
-                            f"{rec['task']}) has not been readable for a "
-                            f"day: deleted, or moved? {_where(rec)}")):
+                            f"{rec['task']}) has not been readable for "
+                            + ("a day" if task is None else
+                               f"{int(limit // 60)} minutes")
+                            + f": deleted, or moved? {_where(rec)}")):
             rec["told"].append("unreadable")
     except SKIP as exc:
         log.info("helpers check: issue #%s: %s", number, exc)
@@ -630,6 +812,9 @@ def _follow(ck: Check, data: dict[str, Any], number: int) -> None:
     if not isinstance(issue, dict) or issue.get("state") not in ("open",
                                                                 "closed"):
         raise Unknown(f"issue #{number}: an answer of an unknown shape")
+    if rec.get("any"):
+        from .choose import follow
+        return follow(ck, data, number, rec, helper, issue)
     if rec.get("resumed") and helper is not None:
         # Its task is back on the board already; only the message is left.
         return _returned(ck, data, number, rec, helper,
@@ -745,30 +930,52 @@ def _taken(ck: Check, data: dict[str, Any], number: int, rec: dict[str, Any],
         _did(ck, data, f"issue #{number}: told, silent")
 
 
-def _linked(data: dict[str, Any], helper: Known, ref: Any) -> bool:
-    """Is branch *ref* of *helper* the answer to an order still followed?
-    Then :func:`_follow` reviews it, linked to its order."""
-    for number, rec in data["sent"].items():
-        own = f"helper/issue-{number}"
-        if (rec.get("account") == helper.account and isinstance(ref, str)
-                and (ref == own or ref.startswith(own + "-"))):
-            return True
-    return False
+def names_order(body: Any, number: Any) -> bool:
+    """Does a pull request's *body* say ``Work order: #<number>`` on a
+    line of its own, outside a code block?"""
+    text = clean(body if isinstance(body, str) else "")
+    return has_line("\n".join(x.strip() for x in text.split("\n")),
+                    f"Work order: #{number}")
+
+
+def for_order(pull: dict[str, Any], helper: Known, number: Any) -> bool:
+    """Is *pull* one for the order in issue *number*: from *helper*'s
+    account, on that order's branch or saying ``Work order: #<number>``
+    (a sub-agent may pick another branch name)?"""
+    user, head = pull.get("user"), pull.get("head")
+    ref = head.get("ref") if isinstance(head, dict) else None
+    own = f"helper/issue-{number}"
+    return (isinstance(user, dict) and user.get("id") == helper.account
+            and ((isinstance(ref, str)
+                  and (ref == own or ref.startswith(own + "-")))
+                 or names_order(pull.get("body"), number)))
+
+
+def _linked(data: dict[str, Any], helper: Known, pull: dict[str, Any]) -> bool:
+    """Is *pull* of *helper* the answer to an order still followed? Then
+    :func:`_follow` reviews it, linked to its order."""
+    return any(rec.get("account") == helper.account
+               and for_order(pull, helper, number)
+               for number, rec in data["sent"].items())
 
 
 def _review_open(ck: Check, data: dict[str, Any], pull: Any) -> None:
     """An open pull request: a review task when a known helper made it,
-    it is ready, and it answers no order still followed."""
+    it is ready, and it answers no order still followed. One for an order
+    the lead withdrew is closed instead (ADR 0016, rule 14)."""
+    from .choose import close_withdrawn, withdrawn_pull
+
     if not isinstance(pull, dict) or type(pull.get("number")) is not int:
         raise Unknown("a pull request of an unknown shape")
-    user, head = pull.get("user"), pull.get("head")
+    user = pull.get("user")
     helper = ck.cfg.by_account(user.get("id") if isinstance(user, dict)
                                else None)
-    if (helper is None or pull.get("draft") is not False
-            or _linked(data, helper,
-                       head.get("ref") if isinstance(head, dict) else None)):
+    if helper is None or pull.get("draft") is not False:
         return
-    _review(ck, data, pull["number"], helper, None, None)
+    if withdrawn_pull(data, helper, pull):
+        return close_withdrawn(ck, data, pull)
+    if not _linked(data, helper, pull):
+        _review(ck, data, pull["number"], helper, None, None)
 
 
 def _review(ck: Check, data: dict[str, Any], pull: int, helper: Known,
@@ -851,14 +1058,35 @@ def _parser() -> argparse.ArgumentParser:
                    metavar="WORD", help="a word no order may hold")
     p.add_argument("--yes", action="store_true", help="add without asking")
     sub.add_parser("list", help="show the list")
-    p = sub.add_parser("send", help="send a board task to a helper")
+    p = sub.add_parser("send", help="send a board task to a helper, or to "
+                                    "any helper")
     p.add_argument("task_id")
-    p.add_argument("--to", required=True, metavar="HELPER")
+    p.add_argument("--to", required=True, metavar="HELPER",
+                   help="a helper's name, or any: each check gives it to a "
+                        "helper that should be free (ADR 0016)")
+    p.add_argument("--priority", default="P2", choices=PRIORITIES,
+                   help="for --to any: P0, the most urgent, to P3 (default "
+                        "P2)")
     p.add_argument("--order", required=True, type=Path, metavar="FILE",
                    help="the order, written for the public")
     p.add_argument("--title", default="", help="the new issue's title")
     p.add_argument("--issue", type=int, default=None,
                    help="post under this issue instead of opening one")
+    p = sub.add_parser("hours", help="show or set when a helper looks for "
+                                     "work, as its helper schedule says")
+    p.add_argument("name")
+    p.add_argument("--zone", default=None,
+                   help="its time zone, such as America/Los_Angeles")
+    p.add_argument("--hours", action="append", default=[],
+                   metavar="[DAYS ]HH:MM-HH:MM",
+                   help="a window, in its time zone; once per window, and "
+                        "they replace the ones before")
+    p.add_argument("--any-time", action="store_true",
+                   help="it looks at any hour")
+    p = sub.add_parser("waiting", help="show or set the waiting time of a "
+                                       "priority")
+    p.add_argument("priority", nargs="?", choices=PRIORITIES)
+    p.add_argument("minutes", nargs="?", type=int)
     sub.add_parser("check", help="follow the orders sent and the helpers' "
                                  "pull requests, and sort the next issue "
                                  "from outside the team, once")
@@ -916,9 +1144,13 @@ def main(argv: list[str] | None = None, *, out: TextIO | None = None,
             print(f"{cfg.repo}, with the team whose journal is "
                   f"{cfg.journal}:", file=out)
             for h in cfg.helpers:
-                print(f"  {h.name}: {h.login} (account {h.account})",
-                      file=out)
-            return 0
+                print(f"  {describe(h)}", file=out)
+            return set_waiting(path, None, None, out)
+        if args.cmd == "hours":
+            return set_hours(path, args.name, args.zone, args.hours,
+                             args.any_time, out)
+        if args.cmd == "waiting":
+            return set_waiting(path, args.priority, args.minutes, out)
         gh = GitHub(token(), api) if api else GitHub(token())
         if args.cmd == "add":
             return add(gh, path, args.name, args.account, args.repo,
@@ -927,7 +1159,8 @@ def main(argv: list[str] | None = None, *, out: TextIO | None = None,
         cfg = load_lead(path)
         if args.cmd == "send":
             return send(gh, cfg, args.task_id, args.to, args.order,
-                        args.title, args.issue, out, journal, clock())
+                        args.title, args.issue, out, journal, clock(),
+                        args.priority)
         if args.cmd == "sort":
             from .sort import sort
             return sort(gh, cfg, args.issue,

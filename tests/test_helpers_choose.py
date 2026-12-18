@@ -1,0 +1,1051 @@
+"""Tests for ADR 0016 on the lead's side (:mod:`tigerharness.helpers.choose`):
+tasks for any helper, the pick, the ping and the re-assign. Each of the
+ADR's rules has a test here that fails without it, against
+:mod:`tests.fake_github`, with a real journal in a temp folder.
+"""
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+
+import pytest
+
+from tigerharness.helpers import github, lead
+from tigerharness.helpers.github import (
+    ANSWER_HEAD, HERE_HEAD, HERE_V1_HEAD, ORDER_END, ORDER_HEAD, PING_HEAD,
+    RETURNED_HEAD, ROLL_CALL, TAKEN_HEAD, find_order, mark, numbered,
+    numbered_mark,
+)
+from tigerharness.helpers.helper import REFUSED
+from tigerharness.journal import scaffold
+from tigerharness.journal.paths import JournalPaths
+from tests.fake_github import HELPER, OPERATOR, STRANGER
+from tests.test_helpers_lead import (  # noqa: F401 - the fixtures
+    NOON, Board, Slack, ck, fake, order_file, root, run, status_of, task, team,
+)
+
+SAI, RUKAWA = HELPER, STRANGER  # (account, login)
+ACCOUNTS = {"Sai": SAI[0], "Rukawa": RUKAWA[0]}
+ROLL = 50  # the roll call; the first issue the lead opens is the next
+ISSUE = 51
+ORDER = "Fix the parser: it drops the last line."
+REPO = "/repos/owner/project"
+
+
+@pytest.fixture
+def path(tmp_path, root):
+    """The lead's list: Sai, then Rukawa."""
+    p = tmp_path / "helpers.json"
+    lead.write_lead(p, lead.LeadConfig("owner/project", str(root), (
+        lead.Known("Sai", SAI[0], SAI[1]),
+        lead.Known("Rukawa", RUKAWA[0], RUKAWA[1])), ("Acme-Secret",)))
+    return p
+
+
+@pytest.fixture
+def other(root) -> str:
+    """A second task on the board."""
+    return scaffold.new_task(prd_text="# Tidy the docs\n\nAnother brief.",
+                             persona="Ayako",
+                             paths=JournalPaths(root=root)).task_id
+
+
+def at(minutes: float) -> float:
+    return NOON + minutes * 60
+
+
+def stamp(minutes: float) -> str:
+    return datetime.fromtimestamp(at(minutes), timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%SZ")
+
+
+def roll(fake, *names, day="2026-12-17", head=HERE_HEAD, line="waiting"):
+    """The roll call, with a line of each of *names*."""
+    if ROLL not in fake.issues:
+        fake.issue(ROLL, OPERATOR[0], f"{ROLL_CALL}\nWho is around.")
+    for name in names:
+        fake.comment(ROLL, ACCOUNTS[name], f"{mark(head, name)}\n{line} · {day}")
+
+
+def for_any(fake, path, task, tmp_path, priority="P2", minutes=0):
+    code, out = run(fake, path, "send", task, "--to", "any", "--order",
+                    str(order_file(tmp_path)), "--title", "Fix the parser",
+                    "--priority", priority, now=at(minutes))
+    assert code == 0, out
+
+
+def check(fake, path, root, minutes=0, slack=None, board=None):
+    return lead.check(ck(fake, path, root, now=at(minutes), slack=slack,
+                         board=board, lead_id=OPERATOR[0],
+                         lead_login=OPERATOR[1]))
+
+
+def state(root) -> dict:
+    return json.loads(lead.state_path(root).read_text())
+
+
+def change(root, how) -> None:
+    data = state(root)
+    how(data)
+    lead.write_state(root, data)
+
+
+def lead_says(fake, number=ISSUE) -> list[str]:
+    return [b for a, b in fake.issues[number].comments if a == OPERATOR[0]]
+
+
+def take(fake, name="Sai", number=ISSUE):
+    fake.comment(number, ACCOUNTS[name], mark(TAKEN_HEAD, name))
+
+
+def sent_to(task, name, number=ISSUE) -> str:
+    return f"task {task}: order sent to {name} in issue #{number}"
+
+
+def given(fake, path, root, task, tmp_path, priority="P2", *also):
+    """Task *task*, for any helper, sent to Sai in issue #51 at noon;
+    *also* are seen in the roll call too."""
+    roll(fake, "Sai", *also)
+    for_any(fake, path, task, tmp_path, priority)
+    assert check(fake, path, root) == [f"task {task}: issue #{ISSUE} opened",
+                                       sent_to(task, "Sai")]
+
+
+# ------------------------------------------------------------- the send
+
+class TestSendForAny:
+    def test_it_posts_nothing_and_pauses_the_task(self, fake, path, root,
+                                                  task, tmp_path):
+        """Rule 1: an order for any helper never goes to GitHub as such."""
+        code, out = run(fake, path, "send", task, "--to", "Any", "--order",
+                        str(order_file(tmp_path)), "--title", "Fix the parser",
+                        "--priority", "P1")
+        assert code == 0 and "for any helper (P1)" in out
+        assert [c for c in fake.calls if not c.startswith("GET")] == []
+        assert status_of(root, task) == "paused"
+        assert state(root)["any"] == {task: {
+            "priority": "P1", "title": "Fix the parser", "order": ORDER,
+            "since": stamp(0), "asked": []}}
+
+    def test_it_refuses_an_issue_a_task_sent_and_a_bad_priority(
+            self, fake, path, root, task, tmp_path):
+        code, out = run(fake, path, "send", task, "--to", "any", "--order",
+                        str(order_file(tmp_path)), "--issue", "5")
+        assert code == REFUSED and "--title, not --issue" in out
+        for_any(fake, path, task, tmp_path)
+        code, out = run(fake, path, "send", task, "--to", "any", "--order",
+                        str(order_file(tmp_path)), "--title", "T")
+        assert code == REFUSED and "with the helpers already" in out
+        code = lead.send(github.GitHub("fake-token", fake.url),
+                         lead.load_lead(path), task, "any",
+                         order_file(tmp_path), "T", None, __import__("io")
+                         .StringIO(), Board(), NOON, "P9")
+        assert code == REFUSED
+
+    def test_a_task_that_does_not_pause_is_not_taken(self, fake, path, root,
+                                                     task, tmp_path):
+        code, out = run(fake, path, "send", task, "--to", "any", "--order",
+                        str(order_file(tmp_path)), "--title", "T",
+                        board=Board(works=False))
+        assert code == REFUSED and "is not paused" in out
+        assert "any" not in json.loads(
+            (lead.state_path(root)).read_text() if lead.state_path(
+                root).exists() else '{"x": 1}')
+
+
+# ------------------------------------------------------------- the pick
+
+class TestPick:
+    def test_a_seen_free_helper_gets_a_named_order(self, fake, path, root,
+                                                   task, tmp_path):
+        """Rules 1 and 4: the order names one helper, in an issue of its
+        own with the task's title and priority."""
+        given(fake, path, root, task, tmp_path)
+        issue = fake.issues[ISSUE]
+        assert (issue.title, issue.labels, issue.author) == (
+            "Fix the parser", ["P2"], OPERATOR[0])
+        assert "<!-- tigerharness:task key=" in issue.body
+        [order] = lead_says(fake)
+        assert order.startswith(mark(ORDER_HEAD, "Sai") + "\n")
+        assert order.endswith(ORDER_END) and find_order(order, "Sai") == ORDER
+        rec = state(root)["sent"][str(ISSUE)]
+        assert (rec["helper"], rec["any"], rec["lead"]) == ("Sai", task,
+                                                            OPERATOR[0])
+        assert check(fake, path, root, 1) == []
+
+    @pytest.mark.parametrize("why", [
+        "not seen", "seen with here v1", "seen two days ago", "outside its "
+        "hours", "on another order", "quiet in the last day",
+        "asked before"])
+    def test_rule_4_passes_over_a_helper(self, fake, path, root, task,
+                                         tmp_path, why):
+        if why == "not seen":
+            roll(fake, "Rukawa")
+        elif why == "seen with here v1":
+            roll(fake, "Rukawa")
+            roll(fake, "Sai", head=HERE_V1_HEAD)
+        elif why == "seen two days ago":
+            roll(fake, "Rukawa")
+            roll(fake, "Sai", day="2026-12-15")
+        else:
+            roll(fake, "Sai", line="on #7" if why == "on another order"
+                 else "waiting")
+            roll(fake, "Rukawa")
+        if why == "outside its hours":  # noon UTC on a Thursday
+            assert lead.main(["--config", str(path), "hours", "Sai", "--zone",
+                              "UTC", "--hours", "fri 09:00-10:00"],
+                             out=__import__("io").StringIO()) == 0
+        for_any(fake, path, task, tmp_path)
+        if why == "quiet in the last day":
+            change(root, lambda d: d.setdefault("quiet", {}).update(
+                Sai=stamp(-23 * 60)))
+        if why == "asked before":
+            change(root, lambda d: d["any"][task]["asked"].append("SAI"))
+        assert check(fake, path, root)[-1] == sent_to(task, "Rukawa")
+
+    def test_seen_yesterday_and_quiet_a_day_ago_count(self, fake, path, root,
+                                                      task, tmp_path):
+        roll(fake, "Sai", day="2026-12-16")
+        for_any(fake, path, task, tmp_path)
+        change(root, lambda d: d.setdefault("quiet", {}).update(
+            Sai=stamp(-24 * 60)))
+        assert check(fake, path, root)[-1] == sent_to(task, "Sai")
+
+    def test_with_no_helper_free_the_lead_works_it(self, fake, path, root,
+                                                   task, tmp_path):
+        """Rule 7: then it is the lead's own, and no helper gets it later."""
+        roll(fake)
+        for_any(fake, path, task, tmp_path)
+        slack, board = Slack(), Board()
+        assert check(fake, path, root, slack=slack, board=board) == [
+            f"task {task}: no helper is free, the lead works it"]
+        assert board.calls[-1][-2:] == ["resume", task]
+        assert status_of(root, task) == "pending"
+        assert slack.said == [f"Task {task} (P2): no helper is free for it, "
+                              f"so the lead works it itself."]
+        roll(fake, "Sai")
+        assert check(fake, path, root, 1) == [] and state(root)["any"] == {}
+        assert ISSUE not in fake.issues
+
+    def test_a_resume_that_fails_is_said(self, fake, path, root, task,
+                                         tmp_path):
+        roll(fake)
+        for_any(fake, path, task, tmp_path)
+        slack = Slack()
+        check(fake, path, root, slack=slack, board=Board(answer=1))
+        assert f"Resuming it failed: run `tigerharness journal resume " \
+               f"{task}`." in slack.said[0]
+
+    def test_the_most_urgent_goes_first(self, fake, path, root, task, other,
+                                        tmp_path):
+        """Rules 8 and 4: P0 before P2, though newer; and a helper is named
+        once in a check."""
+        roll(fake, "Sai")
+        for_any(fake, path, task, tmp_path, "P2")
+        for_any(fake, path, other, tmp_path, "P0", minutes=1)
+        assert check(fake, path, root, 2) == [
+            f"task {other}: issue #{ISSUE} opened", sent_to(other, "Sai"),
+            f"task {task}: no helper is free, the lead works it"]
+
+    def test_the_older_goes_first_among_equals(self, fake, path, root, task,
+                                               other, tmp_path):
+        roll(fake, "Sai")
+        for_any(fake, path, other, tmp_path, "P1")
+        for_any(fake, path, task, tmp_path, "P1", minutes=1)
+        assert check(fake, path, root, 2)[:2] == [
+            f"task {other}: issue #{ISSUE} opened", sent_to(other, "Sai")]
+
+    def test_an_order_in_doubt_keeps_its_helper_busy(self, fake, path, root,
+                                                     task, other, tmp_path):
+        """Rule 4 counts the posts it noted in this check."""
+        roll(fake, "Sai")
+        for_any(fake, path, task, tmp_path, "P0")
+        for_any(fake, path, other, tmp_path, "P1")
+        fake.fail_on[f"POST {REPO}/issues/{ISSUE}/comments"] = ["late"]
+        assert check(fake, path, root) == [
+            f"task {task}: issue #{ISSUE} opened",
+            f"task {other}: no helper is free, the lead works it"]
+
+    def test_a_helper_with_a_ready_pull_request_is_free(
+            self, fake, path, root, task, other, tmp_path):
+        given(fake, path, root, task, tmp_path)
+        take(fake)
+        fake.issues[ROLL].comments[0] = (SAI[0], f"{mark(HERE_HEAD, 'Sai')}"
+                                                 f"\non #{ISSUE} · 2026-12-17")
+        fake.pulls = [(f"{SAI[1]}:helper/issue-{ISSUE}", False, "open")]
+        for_any(fake, path, other, tmp_path, minutes=1)
+        assert check(fake, path, root, 2)[-1] == sent_to(other, "Sai",
+                                                          ISSUE + 1)
+
+    def test_a_title_that_would_leak_goes_to_the_operator(
+            self, fake, path, root, task, tmp_path):
+        roll(fake, "Sai")
+        for_any(fake, path, task, tmp_path)
+        cfg = lead.load_lead(path)
+        lead.write_lead(path, lead.LeadConfig(cfg.repo, cfg.journal,
+                                              cfg.helpers, ("parser",)))
+        slack = Slack()
+        [line] = check(fake, path, root, slack=slack)
+        assert line.startswith(f"task {task}: goes to the Operator: its "
+                               f"title would leak")
+        assert ISSUE not in fake.issues and state(root)["any"] == {}
+        assert "It stays paused" in slack.said[0]
+
+
+# ------------------------------------------------- posts in doubt (rule 5)
+
+class TestPostsInDoubt:
+    def test_an_issue_whose_answer_was_lost_is_found(self, fake, path, root,
+                                                     task, tmp_path):
+        roll(fake, "Sai")
+        for_any(fake, path, task, tmp_path)
+        fake.fail_on[f"POST {REPO}/issues"] = ["late"]
+        assert check(fake, path, root) == []
+        assert check(fake, path, root, 1) == [sent_to(task, "Sai")]
+        assert sorted(fake.issues) == [ROLL, ISSUE]
+
+    @pytest.mark.parametrize("trouble", ["500", "raw:[]"])
+    def test_an_issue_not_opened_is_opened_at_the_next_check(
+            self, fake, path, root, task, tmp_path, trouble):
+        roll(fake, "Sai")
+        for_any(fake, path, task, tmp_path)
+        fake.fail_on[f"POST {REPO}/issues"] = [trouble]
+        assert check(fake, path, root) == []
+        assert check(fake, path, root, 1) == [
+            f"task {task}: issue #{ISSUE} opened", sent_to(task, "Sai")]
+        assert sorted(fake.issues) == [ROLL, ISSUE]
+
+    def test_a_strange_list_of_issues_changes_nothing(self, fake, path,
+                                                      root, task, tmp_path):
+        roll(fake, "Sai")
+        for_any(fake, path, task, tmp_path)
+        fake.fail_on[f"POST {REPO}/issues"] = ["late"]
+        check(fake, path, root)
+        fake.fail_on[f"GET {REPO}/issues"] = ["raw:{}"]
+        assert check(fake, path, root, 1) == []
+        assert state(root)["any"][task]["pending"]["kind"] == "open"
+
+    def test_an_order_whose_answer_was_lost_is_not_posted_again(
+            self, fake, path, root, task, tmp_path):
+        roll(fake, "Sai")
+        for_any(fake, path, task, tmp_path)
+        fake.fail_on[f"POST {REPO}/issues/{ISSUE}/comments"] = ["late"]
+        assert check(fake, path, root) == [f"task {task}: issue #{ISSUE} "
+                                           f"opened"]
+        assert check(fake, path, root, 1) == [sent_to(task, "Sai")]
+        assert len(lead_says(fake)) == 1
+
+    @pytest.mark.parametrize("trouble", ["500", "raw:[]"])
+    def test_an_order_not_posted_is_posted_once(self, fake, path, root,
+                                                task, tmp_path, trouble):
+        roll(fake, "Sai")
+        for_any(fake, path, task, tmp_path)
+        fake.fail_on[f"POST {REPO}/issues/{ISSUE}/comments"] = [trouble]
+        check(fake, path, root)
+        assert check(fake, path, root, 1) == [sent_to(task, "Sai")]
+        assert len(lead_says(fake)) == 1  # "raw:" answers without posting
+
+    def test_an_order_in_doubt_for_a_helper_since_removed_is_placed_again(
+            self, fake, path, root, task, tmp_path):
+        roll(fake, "Sai", "Rukawa")
+        for_any(fake, path, task, tmp_path)
+        fake.fail_on[f"POST {REPO}/issues/{ISSUE}/comments"] = ["500"]
+        check(fake, path, root)
+        cfg = lead.load_lead(path)
+        lead.write_lead(path, lead.LeadConfig(cfg.repo, cfg.journal,
+                                              cfg.helpers[1:]))
+        assert check(fake, path, root, 1) == []
+        assert check(fake, path, root, 2) == [sent_to(task, "Rukawa")]
+
+
+# ----------------------------------------------- not taken, and withdrawn
+
+def withdrawal(name: str) -> str:
+    return mark(ORDER_HEAD, name)
+
+
+class TestNotTaken:
+    @pytest.mark.parametrize("priority,minutes", [("P0", 30), ("P2", 60)])
+    def test_an_order_not_taken_goes_to_the_next_helper(
+            self, fake, path, root, task, tmp_path, priority, minutes):
+        """Step 3, rules 2 and 3: withdrawn within its waiting time and an
+        hour, before another helper is named in the issue."""
+        given(fake, path, root, task, tmp_path, priority, "Rukawa")
+        assert check(fake, path, root, minutes - 1) == []
+        assert check(fake, path, root, minutes) == [
+            f"issue #{ISSUE}: withdrawn from Sai: it was not taken in time",
+            sent_to(task, "Rukawa")]
+        says = lead_says(fake)
+        assert says[1].startswith(withdrawal("Sai") + "\nThe lead withdrew")
+        assert ORDER_END not in says[1]
+        assert find_order(says[2], "Rukawa") == ORDER
+        data = state(root)
+        assert data["any"][task]["asked"] == ["Sai", "Rukawa"]
+        assert data["withdrawn"] == [{"account": SAI[0], "branch":
+                                      f"helper/issue-{ISSUE}", "issue": ISSUE,
+                                      "at": stamp(minutes)}]
+        assert "quiet" not in data
+
+    def test_a_withdrawal_whose_answer_was_lost_is_not_posted_again(
+            self, fake, path, root, task, tmp_path):
+        given(fake, path, root, task, tmp_path)
+        fake.fail_on[f"POST {REPO}/issues/{ISSUE}/comments"] = ["late"]
+        assert check(fake, path, root, 60) == []
+        assert check(fake, path, root, 61) == [
+            f"issue #{ISSUE}: withdrawn from Sai: it was not taken in time",
+            f"task {task}: no helper is free, the lead works it"]
+        assert len([s for s in lead_says(fake) if "withdrew" in s]) == 1
+
+    def test_a_withdrawal_not_posted_is_posted_again(self, fake, path, root,
+                                                     task, tmp_path):
+        given(fake, path, root, task, tmp_path)
+        fake.fail_on[f"POST {REPO}/issues/{ISSUE}/comments"] = ["500"]
+        assert check(fake, path, root, 60) == []
+        assert check(fake, path, root, 61)[0] == (
+            f"issue #{ISSUE}: withdrawn from Sai: it was not taken in time")
+        assert len([s for s in lead_says(fake) if "withdrew" in s]) == 1
+
+    def test_the_lead_works_it_and_says_so_in_the_issue(
+            self, fake, path, root, task, tmp_path):
+        given(fake, path, root, task, tmp_path)
+        check(fake, path, root, 60)
+        assert lead_says(fake)[-1] == ("No helper is free for this: the "
+                                       "lead works it itself.")
+
+    def test_a_note_or_comment_that_fails_changes_nothing(
+            self, fake, path, root, task, tmp_path):
+        """The record holds what happened; the messages are best effort."""
+        given(fake, path, root, task, tmp_path)
+        fake.fail_on[f"POST {REPO}/issues/{ISSUE}/comments"] = ["", "500"]
+        assert check(fake, path, root, 60, slack=Slack(False))[-1] == (
+            f"task {task}: no helper is free, the lead works it")
+        assert state(root)["any"] == {} and "withdrew" in lead_says(fake)[-1]
+
+    def test_a_returned_order_goes_to_the_next_helper(self, fake, path, root,
+                                                      task, tmp_path):
+        given(fake, path, root, task, tmp_path, "P2", "Rukawa")
+        take(fake)
+        fake.comment(ISSUE, SAI[0], f"{mark(RETURNED_HEAD, 'Sai')}\nToo big.")
+        slack = Slack()
+        assert check(fake, path, root, 5, slack=slack) == [
+            f"issue #{ISSUE}: Sai gave it back", sent_to(task, "Rukawa")]
+        assert slack.said == [f"Task {task} (P2): helper Sai gave it back in "
+                              f"issue #{ISSUE}; the order went to helper "
+                              f"Rukawa, in issue #{ISSUE}."]
+
+    def test_an_order_withdrawn_by_hand_goes_to_the_next_helper(
+            self, fake, path, root, task, tmp_path):
+        given(fake, path, root, task, tmp_path, "P2", "Rukawa")
+        fake.comment(ISSUE, OPERATOR[0], withdrawal("Sai"))
+        assert check(fake, path, root, 5) == [
+            f"issue #{ISSUE}: Sai lost it", sent_to(task, "Rukawa")]
+
+
+# ----------------------------------------------------------------- ping
+
+class TestPing:
+    def pinged(self, fake, path, root, task, tmp_path, *also):
+        """P0 (30 minutes), taken at noon, pinged at 15, shown at 20."""
+        given(fake, path, root, task, tmp_path, "P0", *also)
+        take(fake)
+        assert check(fake, path, root, 14) == []
+        assert check(fake, path, root, 15) == [f"task {task}: asked Sai (n=1)"]
+        assert numbered(lead_says(fake)[-1], PING_HEAD, "Sai") == 1
+        assert check(fake, path, root, 20) == []
+        assert state(root)["sent"][str(ISSUE)]["ping"]["shown"] == stamp(20)
+
+    def answer(self, fake, n, minutes):
+        """Sai's one answer comment, holding *n*, made at *minutes*."""
+        body = numbered_mark(ANSWER_HEAD, "Sai", n)
+        for i, (a, b) in enumerate(fake.issues[ISSUE].comments):
+            if a == SAI[0] and ANSWER_HEAD in b:
+                fake.issues[ISSUE].comments[i] = (a, body)
+                return
+        fake.comment(ISSUE, SAI[0], body)
+        fake.times[(ISSUE, len(fake.issues[ISSUE].comments))] = stamp(minutes)
+
+    def test_no_answer_sends_the_task_to_the_next_helper(
+            self, fake, path, root, task, tmp_path):
+        """Rules 10 and 11: a working read half the waiting time after the
+        one that showed the ping, with no sign of life."""
+        self.pinged(fake, path, root, task, tmp_path, "Rukawa")
+        slack = Slack()
+        assert check(fake, path, root, 34) == []
+        assert check(fake, path, root, 35, slack=slack) == [
+            f"issue #{ISSUE}: withdrawn from Sai: it did not answer whether "
+            f"it is still there", sent_to(task, "Rukawa")]
+        assert slack.said == [f"Task {task} (P0): helper Sai did not answer "
+                              f"in issue #{ISSUE}; the order went to helper "
+                              f"Rukawa, in issue #{ISSUE}."]
+        data = state(root)
+        assert data["quiet"] == {"Sai": stamp(35)}
+        assert data["withdrawn"][0]["branch"] == f"helper/issue-{ISSUE}"
+
+    def test_an_answer_is_life_and_the_next_ping_edits_the_same_comment(
+            self, fake, path, root, task, tmp_path):
+        self.pinged(fake, path, root, task, tmp_path)
+        self.answer(fake, 1, 22)
+        assert check(fake, path, root, 25) == []
+        assert check(fake, path, root, 39) == []
+        assert check(fake, path, root, 40) == [f"task {task}: asked Sai (n=2)"]
+        pings = [s for s in lead_says(fake) if PING_HEAD in s]
+        assert len(pings) == 1 and numbered(pings[0], PING_HEAD, "Sai") == 2
+
+    def test_an_answer_to_an_older_ping_is_no_life(self, fake, path, root,
+                                                   task, tmp_path):
+        self.pinged(fake, path, root, task, tmp_path)
+        self.answer(fake, 1, 22)
+        check(fake, path, root, 25)
+        check(fake, path, root, 40)  # n=2
+        check(fake, path, root, 41)  # shown
+        assert check(fake, path, root, 56)[0].startswith(
+            f"issue #{ISSUE}: withdrawn from Sai")
+
+    def test_a_comment_after_the_ping_is_life(self, fake, path, root, task,
+                                              tmp_path):
+        self.pinged(fake, path, root, task, tmp_path)
+        fake.comment(ISSUE, SAI[0], "Still on it.")
+        fake.times[(ISSUE, len(fake.issues[ISSUE].comments))] = stamp(22)
+        assert check(fake, path, root, 35) == []
+        assert check(fake, path, root, 37) == [f"task {task}: asked Sai (n=2)"]
+
+    def test_a_stranger_answering_is_no_life(self, fake, path, root, task,
+                                             tmp_path):
+        self.pinged(fake, path, root, task, tmp_path)
+        fake.comment(ISSUE, RUKAWA[0], numbered_mark(ANSWER_HEAD, "Sai", 1))
+        assert check(fake, path, root, 35)[0].startswith(
+            f"issue #{ISSUE}: withdrawn from Sai")
+
+    def test_a_failed_read_is_no_silence(self, fake, path, root, task,
+                                         tmp_path):
+        """After a failed read, the lead asks again, and the answer half
+        starts over: an outage never causes a re-assign."""
+        self.pinged(fake, path, root, task, tmp_path)
+        fake.fail_on[f"GET {REPO}/issues/{ISSUE}"] = ["500"]
+        assert check(fake, path, root, 30) == []
+        assert check(fake, path, root, 35) == [f"task {task}: asked Sai (n=2)"]
+        assert check(fake, path, root, 36) == []
+        assert check(fake, path, root, 50) == []
+        assert check(fake, path, root, 51)[0].startswith(
+            f"issue #{ISSUE}: withdrawn from Sai")
+
+    def test_no_ping_while_the_pull_requests_cannot_be_read(
+            self, fake, path, root, task, tmp_path):
+        """Rule 6: an unknown answer changes nothing."""
+        given(fake, path, root, task, tmp_path, "P0")
+        take(fake)
+        fake.fail_on[f"GET {REPO}/pulls"] = ["500"]
+        assert check(fake, path, root, 15) == []
+        assert lead_says(fake)[-1].startswith(mark(ORDER_HEAD, "Sai"))
+
+    def test_a_ping_whose_answer_was_lost_is_not_made_again(
+            self, fake, path, root, task, tmp_path):
+        given(fake, path, root, task, tmp_path, "P0")
+        take(fake)
+        fake.fail_on[f"POST {REPO}/issues/{ISSUE}/comments"] = ["late"]
+        assert check(fake, path, root, 15) == []
+        assert check(fake, path, root, 16) == [f"task {task}: asked Sai (n=1)"]
+        assert state(root)["sent"][str(ISSUE)]["ping"]["shown"] == stamp(16)
+        assert len([s for s in lead_says(fake) if PING_HEAD in s]) == 1
+
+    @pytest.mark.parametrize("trouble", ["500", "raw:[]"])
+    def test_a_ping_not_made_is_made_once(self, fake, path, root, task,
+                                          tmp_path, trouble):
+        given(fake, path, root, task, tmp_path, "P0")
+        take(fake)
+        fake.fail_on[f"POST {REPO}/issues/{ISSUE}/comments"] = [trouble]
+        assert check(fake, path, root, 15) == []
+        assert check(fake, path, root, 16) == [f"task {task}: asked Sai (n=1)"]
+        assert len([s for s in lead_says(fake) if PING_HEAD in s]) == 1
+
+    def test_a_ping_a_working_read_lacks_is_made_again(
+            self, fake, path, root, task, tmp_path):
+        given(fake, path, root, task, tmp_path, "P0")
+        take(fake)
+        check(fake, path, root, 15)
+        fake.issues[ISSUE].hidden = {len(fake.issues[ISSUE].comments)}
+        assert check(fake, path, root, 20) == [f"task {task}: asked Sai (n=2)"]
+
+    def test_a_deleted_ping_is_made_anew(self, fake, path, root, task,
+                                         tmp_path):
+        self.pinged(fake, path, root, task, tmp_path)
+        place = len(fake.issues[ISSUE].comments)
+        fake.issues[ISSUE].deleted = {place}
+        assert check(fake, path, root, 25) == []  # that read fails
+        assert check(fake, path, root, 26) == [f"task {task}: asked Sai (n=2)"]
+        data = state(root)
+        assert data["any"][task]["ping_id"] == ISSUE * 1000 + place + 1
+        assert ISSUE * 1000 + place not in data["sent"][str(ISSUE)]["seen"]
+
+    def test_an_order_named_by_hand_is_never_pinged(self, fake, path, root,
+                                                    task, tmp_path):
+        """Rule 10: only a task for any helper."""
+        code, out = run(fake, path, "send", task, "--to", "Sai", "--order",
+                        str(order_file(tmp_path)), "--title", "T")
+        assert code == 0, out
+        take(fake, number=1)
+        for minutes in (100, 600, 1500):
+            check(fake, path, root, minutes)
+        assert not any(PING_HEAD in b for _a, b in fake.issues[1].comments)
+
+
+# -------------------------------------------------- its pull request
+
+class TestPullRequest:
+    def ready(self, fake, ref=f"helper/issue-{ISSUE}", body=None):
+        fake.pulls = [(f"{SAI[1]}:{ref}", False, "open")]
+        if body:
+            fake.pull_extra[1] = {"body": body}
+
+    @pytest.mark.parametrize("ref,body", [
+        (f"helper/issue-{ISSUE}", None), (f"helper/issue-{ISSUE}-2", None),
+        ("fix-parser", f"Fixes it.\n\nWork order: #{ISSUE}\n")])
+    def test_a_ready_one_ends_the_pings(self, fake, path, root, task,
+                                        tmp_path, ref, body):
+        given(fake, path, root, task, tmp_path, "P0")
+        take(fake)
+        self.ready(fake, ref, body)
+        [line] = check(fake, path, root, 5)
+        assert line.startswith("pull request #1: review task ")
+        fake.pulls = [(f"{SAI[1]}:{ref}", True, "open")]  # a draft again
+        for minutes in (20, 40, 60):
+            assert check(fake, path, root, minutes) == []
+        assert not any(PING_HEAD in s for s in lead_says(fake))
+
+    @pytest.mark.parametrize("ref,body", [
+        (f"helper/issue-{ISSUE}0", None), ("fix-parser", None),
+        ("fix-parser", f"Work order: #{ISSUE}0"),
+        ("fix-parser", f"```\nWork order: #{ISSUE}\n```")])
+    def test_another_is_not_its_own(self, fake, path, root, task, tmp_path,
+                                    ref, body):
+        given(fake, path, root, task, tmp_path, "P0")
+        take(fake)
+        self.ready(fake, ref, body)
+        check(fake, path, root, 5)
+        assert check(fake, path, root, 15)[-1] == (f"task {task}: asked Sai "
+                                                   f"(n=1)")
+
+    def test_one_landed_ends_the_task(self, fake, path, root, task, tmp_path):
+        given(fake, path, root, task, tmp_path, "P0")
+        take(fake)
+        self.ready(fake)
+        check(fake, path, root, 5)
+        fake.pulls = [(f"{SAI[1]}:helper/issue-{ISSUE}", False, "closed")]
+        fake.pull_extra[1] = {"merged_at": "2026-12-17T12:30:00Z"}
+        assert check(fake, path, root, 30) == [
+            f"task {task}: its pull request #1 landed"]
+        data = state(root)
+        assert (data["any"], data["sent"]) == ({}, {})
+
+    def test_one_closed_unlanded_goes_to_the_next_helper(
+            self, fake, path, root, task, tmp_path):
+        """Rule 2: the order is withdrawn before another helper is named."""
+        given(fake, path, root, task, tmp_path, "P0", "Rukawa")
+        take(fake)
+        self.ready(fake)
+        check(fake, path, root, 5)
+        fake.pulls = [(f"{SAI[1]}:helper/issue-{ISSUE}", False, "closed")]
+        slack = Slack()
+        assert check(fake, path, root, 30, slack=slack) == [
+            f"issue #{ISSUE}: withdrawn from Sai: its pull request #1 was "
+            f"closed unlanded", sent_to(task, "Rukawa")]
+        assert slack.said == [f"Task {task} (P0): helper Sai's pull request "
+                              f"#1 was closed unlanded; the order went to "
+                              f"helper Rukawa, in issue #{ISSUE}."]
+        says = lead_says(fake)
+        assert says[-2].startswith(withdrawal("Sai") + "\nThe lead withdrew")
+        assert find_order(says[-1], "Rukawa") == ORDER
+
+    def test_a_strange_answer_about_it_changes_nothing(
+            self, fake, path, root, task, tmp_path):
+        given(fake, path, root, task, tmp_path, "P0")
+        take(fake)
+        self.ready(fake)
+        check(fake, path, root, 5)
+        fake.pulls = []
+        fake.fail_on[f"GET {REPO}/pulls/1"] = ["raw:[]"]
+        assert check(fake, path, root, 30) == []
+        assert str(ISSUE) in state(root)["sent"]
+
+    @pytest.mark.parametrize("ref,body", [
+        (f"helper/issue-{ISSUE}", None),
+        ("fix-parser", f"Work order: #{ISSUE}")])
+    def test_one_for_a_withdrawn_order_is_closed_once(
+            self, fake, path, root, task, tmp_path, ref, body):
+        """Rule 14: never landed, and no review task."""
+        given(fake, path, root, task, tmp_path)
+        check(fake, path, root, 60)
+        fake.issue(1, SAI[0], "a pull request", pull_request=True)
+        self.ready(fake, ref, body)
+        assert check(fake, path, root, 61) == [
+            "pull request #1: closed, its order was withdrawn"]
+        assert fake.pulls[0][2] == "closed"
+        assert "it is not landed" in fake.issues[1].comments[0][1]
+        fake.pulls[0] = (f"{SAI[1]}:{ref}", False, "open")  # a list behind
+        assert check(fake, path, root, 62) == []
+        assert not [p for p in (root / "active").iterdir()
+                    if "review" in p.name]
+
+    def test_a_comment_that_fails_still_counts_it_closed(
+            self, fake, path, root, task, tmp_path):
+        given(fake, path, root, task, tmp_path)
+        check(fake, path, root, 60)
+        self.ready(fake)
+        assert check(fake, path, root, 61) == [
+            "pull request #1: closed, its order was withdrawn"]
+
+    def test_another_of_the_helpers_is_reviewed(self, fake, path, root, task,
+                                                tmp_path):
+        given(fake, path, root, task, tmp_path)
+        check(fake, path, root, 60)
+        self.ready(fake, "helper/issue-7")
+        [line] = check(fake, path, root, 61)
+        assert line.startswith("pull request #1: review task ")
+
+
+# ----------------------------------------------------- reads that fail
+
+class TestReads:
+    def test_an_issue_unreadable_past_its_waiting_time_is_told_once(
+            self, fake, path, root, task, tmp_path):
+        """Rule 16: the order stays."""
+        given(fake, path, root, task, tmp_path, "P0")
+        take(fake)
+        fake.fail_on[f"GET {REPO}/issues/{ISSUE}"] = ["500"] * 4
+        slack = Slack()
+        for minutes in (5, 34, 35, 40):
+            check(fake, path, root, minutes, slack=slack)
+        [said] = slack.said
+        assert said.startswith(f"Issue #{ISSUE} (task {task}) has not been "
+                               f"readable for 30 minutes: deleted, or moved?")
+        assert str(ISSUE) in state(root)["sent"]
+        check(fake, path, root, 41)
+        assert "failing_since" not in state(root)["sent"][str(ISSUE)]
+
+    def test_an_issue_past_the_read_limit_goes_to_the_operator(
+            self, fake, path, root, task, tmp_path, monkeypatch):
+        given(fake, path, root, task, tmp_path)
+        take(fake)
+        monkeypatch.setattr(github, "MAX_PAGES", 1)
+        monkeypatch.setattr(github, "PER_PAGE", 2)
+        slack = Slack()
+        assert check(fake, path, root, 5, slack=slack)[0] == (
+            f"task {task}: goes to the Operator: its issue #{ISSUE} is past "
+            f"the read limit")
+        assert state(root)["sent"] == {} and state(root)["any"] == {}
+        assert "It stays paused" in slack.said[0]
+
+    def test_a_post_seen_before_that_a_list_lacks_fails_the_read(
+            self, fake, path, root, task, tmp_path):
+        """Read by its id: still there, the pages shifted."""
+        given(fake, path, root, task, tmp_path)
+        take(fake)
+        check(fake, path, root, 1)
+        fake.issues[ISSUE].hidden = {2}
+        check(fake, path, root, 2)
+        rec = state(root)["sent"][str(ISSUE)]
+        assert rec["failing_since"] == stamp(2)
+        assert ISSUE * 1000 + 2 in rec["seen"]
+
+    def test_a_post_deleted_is_forgotten_and_only_that_read_fails(
+            self, fake, path, root, task, tmp_path):
+        given(fake, path, root, task, tmp_path)
+        take(fake)
+        check(fake, path, root, 1)
+        fake.issues[ISSUE].deleted = {2}
+        check(fake, path, root, 2)
+        rec = state(root)["sent"][str(ISSUE)]
+        assert "failing_since" in rec and ISSUE * 1000 + 2 not in rec["seen"]
+        check(fake, path, root, 3)
+        assert "failing_since" not in state(root)["sent"][str(ISSUE)]
+
+    def test_a_comment_whose_account_was_deleted_stays_known(
+            self, fake, path, root, task, tmp_path):
+        """It shows another account, and is still in the list: no read
+        fails for it."""
+        given(fake, path, root, task, tmp_path)
+        take(fake)
+        check(fake, path, root, 1)
+        fake.issues[ISSUE].comments[1] = (12345, mark(TAKEN_HEAD, "Sai"))
+        check(fake, path, root, 2)
+        assert "failing_since" not in state(root)["sent"][str(ISSUE)]
+
+    def test_a_comment_of_a_strange_shape_fails_the_read(
+            self, fake, path, root, task, tmp_path):
+        given(fake, path, root, task, tmp_path)
+        fake.fail_on[f"GET {REPO}/issues/{ISSUE}/comments"] = [
+            'raw:[{"user": {"id": 100}, "body": "x"}]']
+        check(fake, path, root, 1)
+        assert "failing_since" in state(root)["sent"][str(ISSUE)]
+
+    def test_a_closed_issue_ends_the_task(self, fake, path, root, task,
+                                          tmp_path):
+        given(fake, path, root, task, tmp_path)
+        fake.issues[ISSUE].state = "closed"
+        slack = Slack()
+        assert check(fake, path, root, 1, slack=slack) == [
+            f"task {task}: ended: its issue #{ISSUE} was closed"]
+        assert state(root)["any"] == {} and state(root)["sent"] == {}
+
+    def test_an_issue_closed_before_its_next_order_ends_the_task(
+            self, fake, path, root, task, tmp_path):
+        given(fake, path, root, task, tmp_path)
+        check(fake, path, root, 60)  # withdrawn; the lead works it...
+        # ...unless a helper was free: put it back as one for any helper.
+        change(root, lambda d: d.setdefault("any", {}).update({task: {
+            "priority": "P2", "title": "T", "order": ORDER, "since": stamp(0),
+            "asked": ["Sai"], "issue": ISSUE}}))
+        fake.issues[ISSUE].state = "closed"
+        assert check(fake, path, root, 61) == [
+            f"task {task}: ended: its issue #{ISSUE} was closed"]
+
+    def test_a_strange_issue_changes_nothing(self, fake, path, root, task,
+                                             tmp_path):
+        given(fake, path, root, task, tmp_path)
+        check(fake, path, root, 60)
+        change(root, lambda d: d.setdefault("any", {}).update({task: {
+            "priority": "P2", "title": "T", "order": ORDER, "since": stamp(0),
+            "asked": ["Sai"], "issue": ISSUE}}))
+        fake.fail_on[f"GET {REPO}/issues/{ISSUE}"] = ["raw:[]"]
+        assert check(fake, path, root, 61) == []
+        assert task in state(root)["any"]
+
+    def test_a_helper_no_longer_listed_sends_it_to_the_operator(
+            self, fake, path, root, task, tmp_path):
+        given(fake, path, root, task, tmp_path)
+        cfg = lead.load_lead(path)
+        lead.write_lead(path, lead.LeadConfig(cfg.repo, cfg.journal,
+                                              cfg.helpers[1:]))
+        assert check(fake, path, root, 1) == [
+            f"task {task}: goes to the Operator: the helper of its order in "
+            f"issue #{ISSUE} is no longer in the list"]
+
+    def test_an_order_whose_task_is_gone_is_forgotten(self, fake, path, root,
+                                                      task, tmp_path):
+        given(fake, path, root, task, tmp_path)
+        change(root, lambda d: d["any"].clear())
+        assert check(fake, path, root, 1) == [
+            f"issue #{ISSUE}: its task is gone"]
+        assert state(root)["sent"] == {}
+
+    def test_old_withdrawals_are_forgotten_after_30_days(
+            self, fake, path, root, task, tmp_path):
+        roll(fake)
+        lead.write_state(root, {"sent": {}, "reviewed": [], "withdrawn": [
+            {"account": 1, "branch": "b", "issue": 1, "at": stamp(-31 * 1440)},
+            {"account": 2, "branch": "b", "issue": 2, "at": stamp(-29 * 1440)},
+        ]})
+        check(fake, path, root)
+        assert [w["account"] for w in state(root)["withdrawn"]] == [2]
+
+
+# ------------------------------------------------------------ roll call
+
+class TestRollCall:
+    def test_the_first_check_opens_it_and_the_next_finds_it(
+            self, fake, path, root):
+        check(fake, path, root)
+        [number] = fake.issues
+        issue = fake.issues[number]
+        assert ROLL_CALL in issue.body and issue.title == "Roll call of the " \
+                                                          "helpers"
+        check(fake, path, root, 1)
+        assert list(fake.issues) == [number]
+        assert state(root)["roll"]["issue"] == number
+
+    def test_one_whose_answer_was_lost_is_found(self, fake, path, root):
+        fake.fail_on[f"POST {REPO}/issues"] = ["late"]
+        check(fake, path, root)
+        assert "issue" not in state(root)["roll"]
+        check(fake, path, root, 1)
+        assert list(fake.issues) == [1] and state(root)["roll"]["issue"] == 1
+
+    def test_a_strange_answer_opening_it_is_not_noted(self, fake, path, root):
+        fake.fail_on[f"POST {REPO}/issues"] = ["raw:[]"]
+        check(fake, path, root)
+        assert "issue" not in state(root)["roll"]
+
+    def test_none_is_opened_without_helpers(self, fake, tmp_path, root):
+        p = tmp_path / "h.json"
+        lead.write_lead(p, lead.LeadConfig("owner/project", str(root)))
+        check(fake, p, root)
+        assert fake.issues == {}
+
+    def test_one_closed_or_not_the_leads_is_not_used(self, fake, path, root,
+                                                     task, tmp_path):
+        roll(fake, "Sai")
+        fake.issue(60, RUKAWA[0], f"{ROLL_CALL}\nA stranger's.")
+        fake.comment(60, RUKAWA[0], f"{mark(HERE_HEAD, 'Rukawa')}\nwaiting · "
+                                    f"2026-12-17")
+        check(fake, path, root)
+        assert state(root)["roll"]["issue"] == ROLL
+        fake.issues[ROLL].state = "closed"
+        fake.issue(70, OPERATOR[0], f"{ROLL_CALL}\nA new one.")
+        fake.comment(70, SAI[0], f"{mark(HERE_HEAD, 'Sai')}\nwaiting · "
+                                 f"2026-12-17")
+        for_any(fake, path, task, tmp_path)
+        assert check(fake, path, root, 1)[-1] == sent_to(task, "Sai", 71)
+        assert state(root)["roll"]["issue"] == 70
+
+    def test_a_flooded_one_is_closed_and_the_last_good_read_used(
+            self, fake, path, root, task, tmp_path, monkeypatch):
+        roll(fake, "Sai", "Sai", "Sai")
+        lead.write_state(root, {"sent": {}, "reviewed": [], "roll": {
+            "issue": ROLL, "seen": {"Sai": {"line": "waiting",
+                                            "day": "2026-12-01",
+                                            "v2": True}}}})
+        for_any(fake, path, task, tmp_path)
+        monkeypatch.setattr(github, "MAX_PAGES", 1)
+        monkeypatch.setattr(github, "PER_PAGE", 3)
+        slack = Slack()
+        assert check(fake, path, root, slack=slack)[-1] == sent_to(task, "Sai")
+        assert fake.issues[ROLL].state == "closed"
+        assert "flooded past the read limit" in slack.said[0]
+        assert "issue" not in state(root)["roll"]
+
+    def test_a_flooded_one_that_will_not_close_is_said(
+            self, fake, path, root, task, tmp_path, monkeypatch):
+        roll(fake, "Sai", "Sai", "Sai")
+        lead.write_state(root, {"sent": {}, "reviewed": [],
+                                "roll": {"issue": ROLL}})
+        for_any(fake, path, task, tmp_path)
+        monkeypatch.setattr(github, "MAX_PAGES", 1)
+        monkeypatch.setattr(github, "PER_PAGE", 3)
+        fake.fail_on[f"PATCH {REPO}/issues/{ROLL}"] = ["500"]
+        slack = Slack()
+        check(fake, path, root, slack=slack)
+        assert fake.issues[ROLL].state == "open"
+        assert state(root)["roll"]["issue"] == ROLL
+        assert "flooded" in slack.said[0]
+
+    def test_one_that_cannot_be_read_is_told_once(self, fake, path, root,
+                                                  task, other, tmp_path):
+        roll(fake, "Sai")
+        lead.write_state(root, {"sent": {}, "reviewed": [], "roll": {
+            "issue": ROLL, "seen": {"Rukawa": {"line": "waiting",
+                                               "day": "2026-12-01",
+                                               "v2": True}}}})
+        for_any(fake, path, task, tmp_path)
+        fake.fail_on[f"GET {REPO}/issues/{ROLL}/comments"] = ["500", "500"]
+        slack = Slack()
+        assert check(fake, path, root, slack=slack)[-1] == sent_to(task,
+                                                                    "Rukawa")
+        for_any(fake, path, other, tmp_path, minutes=1)
+        check(fake, path, root, 2, slack=slack)  # Rukawa is busy now
+        assert slack.said.count("The roll call of the helpers cannot be "
+                                "read: helpers are picked by their hours "
+                                "meanwhile.") == 1
+        assert state(root)["roll"]["told"] == ["unreadable"]
+        third = scaffold.new_task(prd_text="# Third\n\nA third brief.",
+                                  persona="Ayako",
+                                  paths=JournalPaths(root=root)).task_id
+        for_any(fake, path, third, tmp_path, minutes=3)
+        assert check(fake, path, root, 4)[-1] == sent_to(third, "Sai",
+                                                          ISSUE + 1)
+        assert state(root)["roll"]["told"] == []
+
+    def test_no_roll_call_found_is_said_once_as_unreadable(
+            self, fake, path, root, task, tmp_path):
+        roll(fake, "Sai")
+        for_any(fake, path, task, tmp_path)
+        fake.fail_on[f"GET {REPO}/issues"] = ["500", "500"]
+        slack = Slack()
+        check(fake, path, root, slack=slack)
+        assert slack.said[0].startswith("The roll call of the helpers cannot "
+                                        "be read")
+
+    def test_a_name_that_differs_is_told_once(self, fake, path, root, task,
+                                              other, tmp_path):
+        roll(fake, "Rukawa")
+        fake.comment(ROLL, SAI[0], f"{mark(HERE_HEAD, 'Sakuragi')}\nwaiting · "
+                                   f"2026-12-17")
+        for_any(fake, path, task, tmp_path)
+        slack = Slack()
+        assert check(fake, path, root, slack=slack)[-1] == sent_to(task,
+                                                                    "Rukawa")
+        assert slack.said == ["In the roll call, the account of helper Sai "
+                              "writes as 'Sakuragi': that helper would never "
+                              "see the orders that name Sai."]
+        for_any(fake, path, other, tmp_path, minutes=1)
+        check(fake, path, root, 2, slack=slack)  # the roll call read again
+        assert len([x for x in slack.said if "Sakuragi" in x]) == 1
+
+
+# ------------------------------------------------------ hours and waiting
+
+class TestHoursAndWaiting:
+    def main(self, path, *argv):
+        out = __import__("io").StringIO()
+        code = lead.main(["--config", str(path), *argv], out=out)
+        return code, out.getvalue()
+
+    def test_hours_are_set_shown_and_cleared(self, path):
+        code, out = self.main(path, "hours", "sai", "--zone", "UTC",
+                              "--hours", "fri,sat 22:00-24:00",
+                              "--hours", "sun 03:00-05:00")
+        assert code == 0 and out.splitlines() == [
+            f"Written: {path}",
+            "Sai: helper-bot (account 900), looks for work in these hours: "
+            "fri,sat 22:00-24:00; sun 03:00-05:00, UTC's time"]
+        sai = lead.load_lead(path).helpers[0]
+        assert (sai.zone, sai.hours) == ("UTC", ("fri,sat 22:00-24:00",
+                                                 "sun 03:00-05:00"))
+        assert sai.inside(datetime(2026, 12, 18, 23, tzinfo=timezone.utc)
+                          .timestamp())
+        assert not sai.inside(NOON)
+        code, out = self.main(path, "hours", "Sai")
+        assert code == 0 and not out.startswith("Written")
+        code, out = self.main(path, "hours", "Sai", "--any-time")
+        assert code == 0 and "at any time, UTC's time" in out
+        assert lead.load_lead(path).helpers[0].inside(NOON)
+
+    @pytest.mark.parametrize("argv,words", [
+        (["Nobody"], "No helper 'Nobody'"),
+        (["Sai", "--any-time", "--hours", "mon 09:00-10:00"], "not both"),
+        (["Sai", "--zone", "Mars/Olympus"], "no time zone"),
+        (["Sai", "--hours", "someday"], "--hours:")])
+    def test_hours_refuse(self, path, argv, words):
+        before = path.read_text()
+        code, out = self.main(path, "hours", *argv)
+        assert code == REFUSED and words in out
+        assert path.read_text() == before
+
+    def test_waiting_times_are_set_and_shown(self, path):
+        code, out = self.main(path, "waiting", "P0", "45")
+        assert code == 0 and out.splitlines()[-1] == (
+            "Waiting times, in minutes (half to be quiet before the lead "
+            "asks, half to answer): P0 45, P1 120, P2 480, P3 1440")
+        assert lead.load_lead(path).waiting["P0"] == 45
+        code, out = self.main(path, "list")
+        assert "P0 45" in out and "looks for work at any time" in out
+
+    @pytest.mark.parametrize("argv", [["P0", "29"], ["P3", "1441"], ["P1"]])
+    def test_waiting_refuses_outside_its_bounds(self, path, argv):
+        code, out = self.main(path, "waiting", *argv)
+        assert code == REFUSED and "from 30 to 1440" in out
+
+    @pytest.mark.parametrize("entry,words", [
+        ({"waiting": []}, '"waiting"'), ({"waiting": {"P0": 10}}, '"waiting"'),
+        ({"waiting": {"P4": 60}}, '"waiting"'),
+        ({"waiting": {"P0": 60.0}}, '"waiting"'),
+        ({"zone": "Mars/Olympus"}, "time zone"), ({"hours": "fri"}, "time zone"),
+        ({"hours": [1]}, "time zone"), ({"hours": ["someday"]}, "the hours of")])
+    def test_the_list_refuses_strange_hours_and_waiting(self, path, entry,
+                                                        words):
+        data = json.loads(path.read_text())
+        if "waiting" in entry:
+            data["waiting"] = entry["waiting"]
+        else:
+            data["helpers"]["Sai"].update(entry)
+        path.write_text(json.dumps(data))
+        with pytest.raises(lead.SetupError, match=words):
+            lead.load_lead(path)
+
+    def test_an_older_list_reads_with_the_defaults(self, path):
+        data = json.loads(path.read_text())
+        del data["waiting"]
+        for h in data["helpers"].values():
+            del h["zone"], h["hours"]
+        path.write_text(json.dumps(data))
+        cfg = lead.load_lead(path)
+        assert cfg.waiting == lead.WAITING and cfg.helpers[0].hours == ()

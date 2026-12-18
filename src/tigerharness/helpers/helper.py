@@ -341,9 +341,10 @@ def roll_call(ctx: Context, line: str, secrets: tuple[str, ...],
     if once_a_day and before == record:
         return
     try:
-        write_roll_call(ctx, line, record["day"], secrets)
-        # Also with no roll call: it is looked for again the next day.
-        write_lease(memory, record)
+        # With no roll call yet, it is looked for again at the next write:
+        # the lead opens one at its first check.
+        if write_roll_call(ctx, line, record["day"], secrets):
+            write_lease(memory, record)
     except (Unknown, SetupError, OSError) as exc:
         log.info("helper: the roll call was not written: %s", exc)
 
