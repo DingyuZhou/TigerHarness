@@ -5,6 +5,7 @@ ADR's rules has a test here that fails without it, against
 """
 from __future__ import annotations
 
+import io
 import json
 from datetime import datetime, timezone
 
@@ -138,8 +139,7 @@ class TestSendForAny:
         assert code == REFUSED and "with the helpers already" in out
         code = lead.send(github.GitHub("fake-token", fake.url),
                          lead.load_lead(path), task, "any",
-                         order_file(tmp_path), "T", None, __import__("io")
-                         .StringIO(), Board(), NOON, "P9")
+                         order_file(tmp_path), "T", None, io.StringIO(), Board(), NOON, "P9")
         assert code == REFUSED
 
     def test_a_task_that_does_not_pause_is_not_taken(self, fake, path, root,
@@ -148,9 +148,7 @@ class TestSendForAny:
                         str(order_file(tmp_path)), "--title", "T",
                         board=Board(works=False))
         assert code == REFUSED and "is not paused" in out
-        assert "any" not in json.loads(
-            (lead.state_path(root)).read_text() if lead.state_path(
-                root).exists() else '{"x": 1}')
+        assert not lead.state_path(root).exists()
 
 
 # ------------------------------------------------------------- the pick
@@ -194,7 +192,7 @@ class TestPick:
         if why == "outside its hours":  # noon UTC on a Thursday
             assert lead.main(["--config", str(path), "hours", "Sai", "--zone",
                               "UTC", "--hours", "fri 09:00-10:00"],
-                             out=__import__("io").StringIO()) == 0
+                             out=io.StringIO()) == 0
         for_any(fake, path, task, tmp_path)
         if why == "quiet in the last day":
             change(root, lambda d: d.setdefault("quiet", {}).update(
@@ -975,7 +973,7 @@ class TestRollCall:
 
 class TestHoursAndWaiting:
     def main(self, path, *argv):
-        out = __import__("io").StringIO()
+        out = io.StringIO()
         code = lead.main(["--config", str(path), *argv], out=out)
         return code, out.getvalue()
 
