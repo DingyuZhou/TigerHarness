@@ -118,9 +118,9 @@ The rest sets a direction, and names the questions each later step must answer f
        <session id>` skips the hold check for the copy that session holds. Only the
        Operator runs it, once they know that session is gone; the skill never does;
      - a copy that cannot be read (written by a newer version, say) cannot be put
-       back. `after --holder-gone` moves it aside whole, into
-       `working/notebook-unread/`, and says so, for the Operator to compare by
-       hand;
+       back, and names no holder. `before` says so, and `after --set-aside`, run by
+       the Operator, moves it aside whole, into `working/notebook-unread/`, for
+       them to compare by hand;
      - unchanged, it removes the copy (exit 0). Changed, it first copies each changed
        or new entry, a link or a folder as it is, into
        `working/notebook-<n>.changed/`. That folder is never emptied; a file whose
