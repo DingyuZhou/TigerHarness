@@ -2189,6 +2189,15 @@ class TestAnswer:
         fake.pulls = [("helper-bot:helper/issue-4", draft, state)]
         assert self.look(c, {}, set(), LATER, LATER)
 
+    def test_a_comment_of_a_strange_shape_fails_the_look(self, fake, cfg,
+                                                         tmp_path):
+        """Unknown, which the watcher logs and goes on from; not a crash
+        that ends it unseen (review finding)."""
+        c = self.setup(fake, cfg, tmp_path)
+        fake.fail = ["", "raw:[1]"]
+        with pytest.raises(Unknown, match="unknown shape"):
+            self.look(c, {}, set(), LATER, LATER)
+
     def test_a_comment_whose_account_was_deleted_stays_known(
             self, fake, cfg, tmp_path):
         """It shows another account and is still in the list: no look
@@ -2366,6 +2375,28 @@ class TestWatch:
         assert self.run(c, clock) == 0
         assert clock.now - LATER == 900.0
         assert [b for b in fake.posted(4) if ANSWER_HEAD in b] == []
+
+    def test_a_clock_that_steps_forward_never_sleeps_below_zero(
+            self, fake, cfg, tmp_path):
+        """time.sleep raises on a negative time, which would end the
+        watcher unseen (review finding)."""
+        c, _tree = self.setup(fake, cfg, tmp_path)
+
+        class Stepping(WatchClock):
+            def __call__(self):
+                self.now += 200.0  # set forward at each read
+                return self.now
+
+            def sleep(self, seconds):
+                assert seconds >= 0
+                super().sleep(seconds)
+
+        def then(clock):
+            if len(clock.slept) == 3:
+                fake.issues[4].state = "closed"
+        clock = Stepping(then)
+        assert self.run(c, clock) == 0
+        assert 0.0 in clock.slept
 
     def test_its_log_waits_for_its_lock(self, fake, cfg, tmp_path):
         """A second start writes nothing to the first's log."""
@@ -2557,7 +2588,22 @@ class TestStartWatch:
 
     def argv(self, cfg_path, number):
         return [helper.program_path(), "helper", "--config",
-                str(cfg_path.resolve()), "watch", str(number)]
+                str(cfg_path.absolute()), "watch", str(number)]
+
+    def test_a_linked_trust_file_is_passed_as_linked(self, fake, cfg_path,
+                                                     spawned, tmp_path):
+        """The watcher's working folder is beside the path given, as the
+        take's is: a resolved link would put it beside the target, where
+        no lease is (review finding)."""
+        elsewhere = tmp_path / "dotfiles"
+        elsewhere.mkdir()
+        target = elsewhere / "helper.json"
+        cfg_path.rename(target)
+        cfg_path.symlink_to(target)
+        fake.issue(4, OPERATOR[0], order())
+        assert run(fake, cfg_path, "take", "4")[0] == 0
+        assert spawned == [self.argv(cfg_path, 4)]
+        assert helper.lease_path(cfg_path.parent / "working", 4).exists()
 
     def test_take_starts_it(self, fake, cfg_path, spawned):
         fake.issue(4, OPERATOR[0], order())
