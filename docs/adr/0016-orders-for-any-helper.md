@@ -153,11 +153,12 @@ held, the most urgent first and the older first among equals:
     stops the watcher's answers too, delays a re-assign, never causes one.
   - When the issue cannot be read for longer than the waiting time, the Operator hears
     so once, and the lead keeps trying.
-  - A read that lacks a post seen before, by the lead's account or the named
-    helper's, counts as failed, on both sides. Comments a stranger deletes between
-    two pages of a list shift the pages, and must not hide a taken mark or an
-    answer. A stranger's own post that goes missing counts for nothing: strangers
-    and spam cleaners delete those for good. Once known, the ping and answer comments are
+  - Comments a stranger deletes between two pages of a list shift the pages, and
+    must not hide a taken mark or an answer. So, on both sides, a read whose list
+    lacks a post seen before by the lead's account or the named helper's reads that
+    post by its id. Still there: the pages shifted, and the read failed. Gone: it was
+    deleted, it is forgotten, and only that read failed. A stranger's own post that
+    goes missing counts for nothing. Once known, the ping and answer comments are
     read by their ids.
 - **A withdrawn order's pull request is never landed:** the lead notes on the task
   each withdrawn order's helper account and branch. A pull request from that account
@@ -237,8 +238,9 @@ These come in addition to ADR 0015's rules.
     its ping, and a working read at least half the waiting time later, with no failed
     read between, shows no sign of life from the named helper's account since it: no
     answer with that ping's `n`, and no other comment made after it. A pull request's
-    update is no sign of life. A read that lacks a post seen before, by the lead's
-    account or the named helper's, is a failed read.
+    update is no sign of life. A read whose list lacks a post seen before by the
+    lead's account or the named helper's, and that post still reads by its id, is a
+    failed read.
 11. A helper answers only a ping from a trusted account that names it, in the issue of
     an order it holds, with an `n` its answer comment on GitHub does not show yet; and
     only when the work moved after it first saw that ping.
