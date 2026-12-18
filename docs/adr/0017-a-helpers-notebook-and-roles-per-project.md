@@ -94,8 +94,9 @@ The rest sets a direction, and names the questions each later step must answer f
        ADR 0016 judges a lease, not by the issue's lease (a newer order in the same
        issue writes over that). A copy whose session and process are those running
        the command counts as ended, as `lease_state` matches them. With no
-       session id or no process to note, `before` saves no copy and refuses, as
-       `journal claim` does: a copy that names no holder could never be cleared. It
+       session id or no process to note, `before` saves no copy, and refuses with
+       the one that is missing: a copy that names no holder could not be told from
+       one another session holds. It
        refuses while any copy remains, so two orders never share one. A copy
        already renamed aside is only finished, never held;
      - if it refuses, it prints why, the copy's issue, and its holder's session id
