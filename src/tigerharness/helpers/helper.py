@@ -1015,7 +1015,8 @@ def _answer(ctx: Context, number: int, pings: dict[int, float],
     if issue["state"] == "closed" or "pull_request" in issue:
         return False
     raw = ctx.gh.pages(f"/repos/{repo}/issues/{number}/comments")
-    if not all(type(c.get("id")) is int for c in raw):
+    if not all(isinstance(c, dict) and type(c.get("id")) is int
+               for c in raw):
         raise Unknown(f"issue #{number}: a comment of an unknown shape")
     posts = [_post(c) for c in raw]
     ours = {c["id"]: post for c, post in zip(raw, posts)
@@ -1087,8 +1088,8 @@ def watch(ctx: Context, number: int, claude: Path,
     """Answer the lead's pings in issue *number* while this helper's order
     there stands and its work moves (ADR 0016), reading the issue every
     :data:`WATCH_S`. One runs per issue: a second ends at once. It ends
-    when the order no longer stands, when its pull request is ready or
-    closed, when nothing moved for :data:`WATCH_IDLE_S`, or when
+    when the order no longer stands, when its pull request is ready (open,
+    no draft), when nothing moved for :data:`WATCH_IDLE_S`, or when
     ``--stop`` asks. Which ping it answered, it reads from its own answer
     on GitHub; it makes no model call, and writes nothing when a read
     fails. *clock* is the wall clock: files' change times are on it.
@@ -1128,7 +1129,8 @@ def watch(ctx: Context, number: int, claude: Path,
                 log.info("helper watch: issue #%d: %s", number, exc)
             wake = clock() + WATCH_S
             while clock() < wake and not stop.exists():
-                sleep(min(NAP_S, wake - clock()))
+                # Never below 0: the wall clock may step between reads.
+                sleep(max(0.0, min(NAP_S, wake - clock())))
         return 0
     finally:
         # The stop file stays: the next start removes it. Removed here, a
@@ -1522,7 +1524,9 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
             return setup(gh, path, args.repo, args.name, args.trust,
                          args.private_word, out,
                          None if args.yes else ask)
-        config, spawn = str(path.resolve()), spawn or detach
+        # Not resolved: its working folder is beside the path given, a
+        # link included, as this command's is.
+        config, spawn = str(path.absolute()), spawn or detach
         ctx = Context(load_config(path), gh, out,
                       working=path.with_name("working"),
                       spawn=lambda n: spawn([program_path(), "helper",

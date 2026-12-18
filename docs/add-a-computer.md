@@ -234,4 +234,7 @@ before and has not finished comes first; then orders with the label `P0`, then
 - **The session closed mid-order.** Start the loop again. The new session
   continues the order from its branch.
 - **To stop.** End the Claude Code session. An order it took stays taken.
-  Start the loop again to continue it, or ask the Operator to withdraw it.
+  Start the loop again to continue it, or ask the Operator to withdraw it. Its
+  watcher, which answers the lead while the work moves, ends by itself after a
+  day with nothing moved; `.venv/bin/tigerharness helper watch <issue> --stop`
+  ends it at once.
