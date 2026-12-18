@@ -414,6 +414,10 @@ def _plant(path: Path, how: str, good: dict, tmp_path: Path) -> None:
     elif how == "big":
         body = json.dumps(good)
         path.write_text(body + " " * (ug.STATE_FILE_MAX + 1 - len(body)))
+    elif how == "list":
+        # Shallow: every Python parses it, and a list is no text.
+        key = "why" if "why" in good else "error"
+        path.write_text(json.dumps({**good, key: ["a"]}))
     elif how == "deep":
         # Under the cap. Some Pythons refuse it as too deep; others parse
         # it, and a list is no text.
@@ -433,7 +437,7 @@ def _huge(good: dict, digits: int) -> str:
     return json.dumps({**good, key: "@"}).replace('"@"', "1" + "0" * digits)
 
 
-PLANTED = ["fifo", "zero", "link", "folder", "big", "deep", "huge"]
+PLANTED = ["fifo", "zero", "link", "folder", "big", "list", "deep", "huge"]
 
 
 class TestThePauseFile:
@@ -449,6 +453,14 @@ class TestThePauseFile:
         assert ug._load_pause(paths) == ug.Pause()
         assert ug.asked_to_stop(paths, NOW) == ""
         assert ug.paused_lately(paths, NOW) is False
+
+    @pytest.mark.parametrize("unread", [["x"], 5])
+    def test_an_unread_that_is_no_text_is_no_pause(self, paths,
+                                                   unread) -> None:
+        """Only text is read where this module writes text."""
+        (paths.root / ug.PAUSE_FILE).write_text(
+            json.dumps({**PAUSED, "unread": unread}))
+        assert ug._load_pause(paths) == ug.Pause()
 
     def test_the_good_ones_still_count(self, paths, tmp_path) -> None:
         """The control: the same file, readable, is a pause, up to the
