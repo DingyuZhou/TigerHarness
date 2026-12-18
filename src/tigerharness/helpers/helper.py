@@ -579,11 +579,13 @@ def lease_state(path: Path, take: int, mine: tuple[int, str] = (0, "")) -> str:
     return "alive" if pid_alive(pid) else "dead"
 
 
-def pull_finished(gh: GitHub, cfg: Config, login: str, number: int,
-                  take: int, *, closed: bool = True) -> bool:
+def pull_finished(gh: GitHub, cfg: Config, login: str, me: int,
+                  number: int, take: int, *, closed: bool = True) -> bool:
     """Is this helper's pull request for its *take*-th order in issue
     *number* ready, or (with *closed*) closed? False when there is none,
-    or only a draft. GitHub lists open ones only unless asked for all."""
+    or only a draft. GitHub lists open ones only unless asked for all.
+    Only one opened by this helper's account (*me*) counts: anybody can
+    open one from its pushed branch."""
     head = f"{login}:{branch(number, take)}"
     for pull in gh.pages(f"/repos/{cfg.repo}/pulls",
                          {"state": "all", "head": head}):
@@ -592,6 +594,8 @@ def pull_finished(gh: GitHub, cfg: Config, login: str, number: int,
                 or pull.get("state") not in ("open", "closed")):
             raise Unknown(f"issue #{number}: a pull request of an unknown "
                           f"shape")
+        if _post(pull).author != me:
+            continue
         ready = pull["state"] == "open" and not pull["draft"]
         if ready or (closed and pull["state"] == "closed"):
             return True
@@ -611,7 +615,7 @@ def to_continue(ctx: Context, number: int, take: int,
     state = lease_state(path, take, mine)
     if state in ("alive", "finished"):
         return state
-    if pull_finished(ctx.gh, ctx.cfg, ctx.login, number, take):
+    if pull_finished(ctx.gh, ctx.cfg, ctx.login, ctx.me, number, take):
         write_lease(path, {"issue": number, "take": take, "finished": True})
         return "finished"
     return "yes"
@@ -904,7 +908,7 @@ def start_watch(ctx: Context, number: int,
 
 def stop_watch(working: Path, number: int) -> None:
     """Ask the watcher of issue *number* to end: it does within
-    :data:`NAP_S`."""
+    :data:`NAP_S`, or once a look it is in has ended."""
     working.mkdir(parents=True, exist_ok=True)
     watch_file(working, number, "stop").touch()
 
@@ -1034,7 +1038,8 @@ def _answer(ctx: Context, number: int, pings: dict[int, float],
     known.update(ours)
     st = standing([_post(issue)] + posts, ctx.cfg, ctx.me)
     if st.state != "taken" or pull_finished(ctx.gh, ctx.cfg, ctx.login,
-                                            number, st.takes, closed=False):
+                                            ctx.me, number, st.takes,
+                                            closed=False):
         return False
     ping = max((numbered(p.text, PING_HEAD, name) or 0
                 for p in ours.values() if p.author in ctx.cfg.trusted_ids),

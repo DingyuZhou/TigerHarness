@@ -1170,16 +1170,20 @@ class TestContinue:
         code, out = run(fake, cfg_path, "take", "4")
         assert code == helper.REFUSED and "still works on it" in out
 
-    @pytest.mark.parametrize("draft,state,finished", [
-        (False, "open", True), (True, "closed", True), (False, "closed", True),
-        (True, "open", False),
+    @pytest.mark.parametrize("draft,state,finished,by", [
+        (False, "open", True, HELPER), (True, "closed", True, HELPER),
+        (False, "closed", True, HELPER), (True, "open", False, HELPER),
+        (False, "open", False, STRANGER),
     ])
     def test_a_ready_or_closed_pull_request_finishes_it(
-            self, fake, cfg_path, draft, state, finished):
+            self, fake, cfg_path, draft, state, finished, by):
+        """Only one the helper opened: anybody can open one from its
+        pushed branch (review finding)."""
         fake.issue(4, OPERATOR[0], order())
         run(fake, cfg_path, "take", "4", env={"CLAUDE_PID": str(dead_pid())})
         fake.pulls = [("someone:helper/issue-4", False, "open"),
                       (f"{HELPER[1]}:helper/issue-4", draft, state)]
+        fake.pull_extra[2] = {"user": {"id": by[0], "login": by[1]}}
         code, out = run(fake, cfg_path, "take", "4")
         if finished:
             assert code == helper.REFUSED and "is ready or closed" in out
@@ -2169,7 +2173,7 @@ class TestAnswer:
         assert pings == {} and self.answers(fake) == []
 
     @pytest.mark.parametrize("change", [
-        "withdrawn", "returned", "newer", "closed", "ready"])
+        "withdrawn", "returned", "newer", "closed", "ready", "a pull"])
     def test_an_order_that_ended_ends_it(self, fake, cfg, tmp_path,
                                          change):
         c = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)))
@@ -2181,6 +2185,8 @@ class TestAnswer:
             fake.comment(4, OPERATOR[0], order("Another."))
         elif change == "closed":
             fake.issues[4].state = "closed"
+        elif change == "a pull":
+            fake.issues[4].pull_request = True
         else:
             fake.pulls = [("helper-bot:helper/issue-4", False, "open")]
         assert not self.look(c, {}, set(), LATER + 1, LATER)
@@ -2195,6 +2201,18 @@ class TestAnswer:
         c = self.setup(fake, cfg, tmp_path)
         fake.pulls = [("helper-bot:helper/issue-4", draft, state)]
         assert self.look(c, {}, set(), LATER, LATER)
+
+    def test_a_strangers_pull_request_from_its_branch_does_not_end_it(
+            self, fake, cfg, tmp_path):
+        """Anybody can open one from the helper's pushed branch; the lead
+        counts only the helper's own (review finding: the answers
+        stopped, and a worked order was withdrawn)."""
+        c = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)))
+        fake.pulls = [("helper-bot:helper/issue-4", False, "open")]
+        fake.pull_extra[1] = {"user": {"id": STRANGER[0],
+                                       "login": STRANGER[1]}}
+        assert self.look(c, {}, set(), LATER + 1, LATER)
+        assert len(self.answers(fake)) == 1
 
     def test_a_comment_of_a_strange_shape_fails_the_look(self, fake, cfg,
                                                          tmp_path):

@@ -61,7 +61,7 @@ class FakeGitHub:
     #: fourth item: when it was last updated.
     pulls: list[tuple] = field(default_factory=list)
     #: More of each pull request, by its number (its place from 1): its
-    #: ``body``, ``merged_at``.
+    #: ``body``, ``merged_at``, or a ``user`` other than the head's owner.
     pull_extra: dict[int, dict] = field(default_factory=dict)
     #: When a comment was made, by (issue, its place from 1); others were
     #: made at noon.
