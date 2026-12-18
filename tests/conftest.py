@@ -377,10 +377,15 @@ def sandbox_systemd_user(
 
     ``tigerharness.units`` also reads the user's systemd journal, which is
     empty here, and this process's control groups, which name no unit.
+
+    ``drive_timer`` and ``units`` load only on Linux (``signal.sigwaitinfo``).
+    On a Mac, where only the helper's tests run (ADR 0015, rule 7), no test
+    can reach them, so they are left alone there.
     """
     import subprocess
+    import sys
 
-    from tigerharness import drive_timer, remote_control, units
+    from tigerharness import remote_control
 
     calls: list[list[str]] = []
     sandbox = tmp_path_factory.mktemp("systemd-user")
@@ -404,6 +409,11 @@ def sandbox_systemd_user(
     monkeypatch.setattr(remote_control, "_systemctl", _record)
     monkeypatch.setattr(remote_control, "_have_systemctl", lambda: True)
     monkeypatch.setattr(remote_control, "_which_tigerharness", lambda: None)
+    if not sys.platform.startswith("linux"):
+        return calls
+
+    from tigerharness import drive_timer, units
+
     monkeypatch.setattr(
         drive_timer, "_probe",
         lambda argv: subprocess.CompletedProcess(argv, 0, "", ""),

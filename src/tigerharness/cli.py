@@ -8,6 +8,7 @@ Dispatches to sub-package CLIs:
     tigerharness ask <vendor> [PROMPT_FILE|-]
     tigerharness notify text|file ...
     tigerharness memory export ...
+    tigerharness helper <subcommand>
 
 ``notify`` is the stable spelling the skills teach: a drive started by the
 drive timer runs with the unit's PATH, where the ``tigerharness`` script
@@ -17,6 +18,8 @@ services that call it. The ``slack-bridge`` / ``sb`` command went with the
 inbound bridge (ADR 0014, phase 5); its ``text`` / ``file`` forms are
 ``notify``'s. ``tiger-memory`` / ``tm`` went with tiger-memory (phase
 6); ``memory export`` moves an old store into a native notebook.
+``helper`` is a second computer's side of ADR 0015: it takes work orders
+from GitHub issues.
 """
 
 from __future__ import annotations
@@ -64,6 +67,9 @@ def main(argv: list[str] | None = None) -> int:
     elif cmd == "memory":
         from .memory_export import main as memory_main
         return memory_main(rest)
+    elif cmd == "helper":
+        from .helpers.helper import main as helper_main
+        return helper_main(rest)
     elif cmd in ("--help", "-h", "help"):
         _usage()
         return 0
@@ -90,6 +96,7 @@ def _usage() -> None:
     print("  ask                One prompt to codex or claude; answer on stdout")
     print("  notify             A Slack message or file: a DM, or --log to the team's channel")
     print("  memory export      Copy a 0.6 team's tiger-memory into notebooks")
+    print("  helper             Work on the project from another computer, through GitHub")
     print()
     print("Usage: tigerharness <sub-command> [args...]")
     print("       tigerharness --version")
