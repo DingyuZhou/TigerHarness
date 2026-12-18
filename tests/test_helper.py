@@ -1173,7 +1173,7 @@ class TestContinue:
     @pytest.mark.parametrize("draft,state,finished,by", [
         (False, "open", True, HELPER), (True, "closed", True, HELPER),
         (False, "closed", True, HELPER), (True, "open", False, HELPER),
-        (False, "open", False, STRANGER),
+        (False, "open", False, STRANGER), (False, "closed", False, STRANGER),
     ])
     def test_a_ready_or_closed_pull_request_finishes_it(
             self, fake, cfg_path, draft, state, finished, by):
@@ -1194,14 +1194,22 @@ class TestContinue:
         else:
             assert code == 0 and "Continuing" in out
 
-    def test_a_pull_request_of_another_shape_is_unknown(self, fake, cfg):
+    @pytest.mark.parametrize("answer,match", [
+        ('[{"draft": "yes", "state": "open"}]', "a pull request of an unknown"),
+        ('[{"draft": false, "state": "open", "user": "x"}]', "unknown shape"),
+        ('[{"draft": false, "state": "open", "user": {"id": "900"}}]',
+         "unknown shape"),
+    ])
+    def test_a_pull_request_of_another_shape_is_unknown(self, fake, cfg,
+                                                        answer, match):
+        """Never "not mine": a failed read is not "nothing there"."""
         fake.issue(4, OPERATOR[0], order())
         c = ctx(fake, cfg)
         c._login = HELPER[1]
         assert helper.to_continue(c, 4, 1) == "alive"
         c.working = Path(fake.url.replace("http://", "/nonexistent/"))
-        fake.fail = ['raw:[{"draft": "yes", "state": "open"}]']
-        with pytest.raises(Unknown, match="a pull request of an unknown"):
+        fake.fail = [f"raw:{answer}"]
+        with pytest.raises(Unknown, match=match):
             helper.to_continue(c, 4, 1)
 
     def test_without_a_working_folder_no_lease_is_kept(self, fake, cfg,
