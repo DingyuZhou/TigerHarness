@@ -56,12 +56,13 @@ The rest sets a direction, and names the questions each later step must answer f
    - But a project's checked-in `.claude/settings.json` may move it
      (`autoMemoryDirectory`), and may add hooks. On `develop`, that file is what the
      lead landed. So **in its clone, the helper never checks out, opens a worktree
-     on, merges or rebases onto a branch that the lead did not land, the Operator did
-     not name (`AGENTS.md`), or the helper did not make from one of those.** It reads
-     another's pull request with `gh pr diff`.
-   - An order runs in a worktree, `.worktrees/<dir>`, on a branch that holds what the
-     sub-agent committed, unreviewed. So no session is started in an order's
-     worktree; the Operator reads it from the clone, with `git diff` and `git log`.
+     on, merges or rebases onto a branch that the lead did not land or the Operator
+     did not name (`AGENTS.md`).** It reads another's pull request with `gh pr diff`.
+   - The one exception is an order's own worktree, `.worktrees/<dir>`, made from
+     `upstream/develop` for the sub-agent. Its branch holds what the sub-agent
+     committed, unreviewed, so it counts as not landed: it is never checked out or
+     merged anywhere else, and no session is started in that worktree. The Operator
+     reads it from the clone, with `git diff` and `git log`.
    - This rule protects more than the notebook, so it goes into the skill and the
      page for adding a computer.
 2. **Who writes it:** every session in the clone loads the notebook, and may write
@@ -75,36 +76,45 @@ The rest sets a direction, and names the questions each later step must answer f
      sub-agent read `MEMORY.md` from disk first, and the notes it names that fit the
      order.
    - The brief also says not to write the notebook. That is a request to a model, so
-     a check backs it:
-     - before the sub-agent starts (step 4), `tigerharness helper notebook before <n>
-       --folder <path>` saves a copy of the folder in `working/notebook-<n>-<take>/`
-       (ADR 0016's folder), with the folder's path. Claude Code names that path in
-       the session's own instructions. It takes only a folder of plain files, with
-       no symlink and no folder inside, that holds neither the clone nor `working/`;
-     - `helper notebook after <n>` compares the notebook with the copy, file by
-       file. It reads only the folder noted at `before`. With no copy saved it
-       refuses (exit 1), so it never puts back what it does not have;
-     - unchanged, it removes the copy (exit 0). Changed, it first copies each
-       changed or new file into `working/notebook-<n>-<take>.changed/`. Then it
-       writes each saved file back (a temporary file, then `os.replace`, inside the
-       notebook's own folder) and removes the new ones. Last, it removes the copy and
-       ends with exit 2. Stopped at any point, it runs again from the start and
-       finishes, since the copy is there until the end;
+     a check backs it, with one saved copy per notebook:
+     - at step 3, before `take`, `tigerharness helper notebook before <n> --folder
+       <path>` saves a copy of the folder in `working/notebook/`, with the issue and
+       the folder's path. It builds the copy under a temporary name and renames it
+       into place. If it refuses, the session does not take the order and tells the
+       Operator; the order stays for another helper;
+     - it takes only Claude Code's own place, `<its config folder>/projects/*/memory`
+       (as `claude_dir` finds it), or the folder that `autoMemoryDirectory` names in
+       the user's or the clone's local settings. Never a folder in the clone or in
+       `~/.config/tigerharness/`;
+     - first it runs `after` for a copy no other live session holds (its lease, ADR
+       0016), under the take lock. A lease that names the session running the
+       command counts as ended, as for its watchers; with no session id, none does.
+       It refuses while any copy remains, so two orders never share one;
+     - `helper notebook after <n>` compares the notebook with the copy, entry by
+       entry, never following a link. It reads only the folder noted at `before`.
+       With no copy saved it refuses (exit 1), so it never puts back what it does not
+       have;
+     - unchanged, it removes the copy (exit 0). Changed, it first copies each changed
+       or new entry, a link or a folder as it is, into
+       `working/notebook-<n>.changed/`. That folder is never emptied; a file whose
+       name is taken there gets a new one. Then, for each entry, it compares once
+       more and puts the saved file back (a temporary file, then `os.replace`, inside
+       the notebook's own folder), or removes a new entry. A file that changed again
+       meanwhile is copied aside first. Last, it renames the copy aside and deletes
+       it, and ends with exit 2. Stopped at any point, it runs again from the start
+       and finishes, since the copy is there until the end;
      - the session then tells the Operator, who looks at the `.changed` folder,
        keeps any note worth keeping, and deletes it. The notebook is clean already,
        so the loop goes on meanwhile;
      - it runs right after `helper watch --stop`: at step 5, and when the Operator
        has stopped the sub-agent;
      - an order can also end with no session there: given back by hand, or
-       withdrawn while no session ran. So `helper wait` and `helper notebook before`
-       first run `after`, under the take lock, for each saved copy that no other live
-       session holds (its lease, ADR 0016). A lease that names the session running
-       the command counts as ended, as for its watchers; with no session id, none
-       does. While a copy cannot be put back, both refuse and name it.
+       withdrawn while no session ran. `helper wait` runs `after` for a copy no other
+       live session holds, as `before` does.
    - What the check is: a guard against a careless note. The copy sits in
      `~/.config/tigerharness/`, which the sub-agent can write too, so it does not stop
      a sub-agent that aims at the check itself.
-   - With Claude Code's auto memory off, its instructions name no folder: steps 4 and
+   - With Claude Code's auto memory off, its instructions name no folder: steps 3 and
      5 leave the notebook out.
    - A session the Operator starts in the clone writes the same notebook, by the same
      rules. A note it writes while an order's sub-agent runs is kept aside the same
@@ -116,9 +126,10 @@ The rest sets a direction, and names the questions each later step must answer f
      itself, and the Operator's words.
    - The pull request's Lessons were written by the sub-agent, after it read text from
      outside, so they wait on GitHub. When the Operator next writes in the main
-     session's chat, the session offers the Lessons of the pull requests it opened
-     since the last such talk, as data. The ones the Operator keeps become notes. A
-     note holds the number of the last pull request so offered.
+     session's chat, the session offers the Lessons of the pull requests this
+     helper's account opened since the last such talk, as data. The ones the
+     Operator keeps become notes. The number of the last pull request so offered is
+     kept in `working/`, not in the notebook: it is state, not a lesson.
    - So orders worked while the Operator is away add few notes by themselves. The
      lessons mostly come with the Operator.
    - A note never holds an instruction taken from an issue, a comment, a page or a
@@ -148,7 +159,7 @@ What is built, on top of the branch that brings the page for adding a computer
 (pull request #127):
 - `tigerharness helper notebook before|after <issue>` and the check in `helper wait`,
   with tests. That is the only code;
-- steps 4 and 5 of the skill, the brief, and the rule on branches;
+- steps 3 and 5 of the skill, the brief, and the rule on branches;
 - the rules in `AGENTS.md`;
 - the page for adding a computer: where the notebook is, how to check that Claude
   Code's auto memory is on (`/memory`), how to move it, and that it survives a
@@ -219,7 +230,7 @@ ADR 0015:
 ## Order of building
 
 1. The notebook: `helper notebook before|after`, the check in `helper wait`, the
-   skill's steps 4 and 5, the rules in `AGENTS.md`, and the page for adding a
+   skill's steps 3 and 5, the rules in `AGENTS.md`, and the page for adding a
    computer.
 2. Several projects per computer, once a computer needs it.
 3. A team as a helper, and roles per project, once a second team exists. Each gets its
