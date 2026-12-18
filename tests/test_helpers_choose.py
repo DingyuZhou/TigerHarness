@@ -466,11 +466,36 @@ class TestPostsInDoubt:
             "priority": "P2", "title": "T", "order": ORDER, "since": stamp(0),
             "asked": ["Sai"], "issue": ISSUE}}))
         del fake.issues[ISSUE]
+        assert check(fake, path, root, 61) == []  # not for one 404
         fake.fail_on[f"GET {REPO}"] = ["404"]  # this sign-in lost access
-        assert check(fake, path, root, 61) == []
+        assert check(fake, path, root, 61 + 480) == []
         assert task in state(root)["any"]
-        assert check(fake, path, root, 62) == [
-            f"task {task}: goes to the Operator: its issue #{ISSUE} is gone"]
+        assert check(fake, path, root, 62 + 480) == [
+            f"task {task}: goes to the Operator: its issue #{ISSUE} has been "
+            f"gone for 480 minutes"]
+
+    def test_a_task_whose_issue_answered_404_once_stays(
+            self, fake, path, root, task, tmp_path):
+        """Review finding: one stray 404 sent a task to the Operator while
+        its order, in doubt, could stand in that issue. Another failure,
+        or a good read, starts the count again."""
+        given(fake, path, root, task, tmp_path)
+        check(fake, path, root, 60)  # withdrawn; nobody else: the lead
+        change(root, lambda d: d.setdefault("any", {}).update({task: {
+            "priority": "P2", "title": "T", "order": ORDER, "since": stamp(0),
+            "asked": ["Sai"], "issue": ISSUE}}))
+        issue = fake.issues.pop(ISSUE)
+        check(fake, path, root, 61)
+        assert state(root)["any"][task]["gone_since"] == stamp(61)
+        fake.fail_on[f"GET {REPO}/issues/{ISSUE}"] = ["500"]
+        check(fake, path, root, 62)
+        assert "gone_since" not in state(root)["any"][task]
+        check(fake, path, root, 63)
+        fake.issues[ISSUE] = issue
+        roll(fake, "Sai", "Rukawa")
+        check(fake, path, root, 64)
+        assert task in state(root)["any"]
+        assert "gone_since" not in state(root)["any"][task]
 
 
 class TestMessages:
@@ -703,6 +728,7 @@ class TestPing:
         (None, f"{REPO}/issues/{ISSUE}", [None, None]),
         ("deleted", f"{REPO}/issues/{ISSUE}", [True, None]),
         ("flooded", f"{REPO}/issues/{ISSUE}/comments", [None]),
+        ("lost", REPO, [True, True]),
     ])
     def test_a_check_cut_short_in_an_outage_fails_the_reads_it_missed(
             self, fake, path, root, task, other, tmp_path, failing, cut,
@@ -720,6 +746,11 @@ class TestPing:
         check(fake, path, root, 20)
         if failing == "deleted":  # a 404 is no outage (review finding)
             del fake.issues[ISSUE]
+        elif failing == "lost":  # gone long enough, but is the project?
+            del fake.issues[ISSUE]
+            change(root, lambda d: d["sent"][str(ISSUE)].update(
+                {"gone_since": stamp(0)}))
+            fake.fail_on[f"GET {REPO}"] = ["404"]
         elif failing == "flooded":  # nor is a flood (review finding)
             monkeypatch.setattr(github, "MAX_PAGES", 1)
             monkeypatch.setattr(github, "PER_PAGE", 2)

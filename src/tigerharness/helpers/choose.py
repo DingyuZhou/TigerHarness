@@ -165,11 +165,19 @@ def _place(ck: Check, data: dict[str, Any], task_id: str,
         try:
             issue = ck.gh.call("GET", f"/repos/{ck.cfg.repo}/issues/"
                                f"{task['issue']}")
-        except Gone:
-            if not repo_readable(ck):  # lost access: every read is a 404
-                raise Unknown("the project cannot be read") from None
+        except Unknown as exc:
+            if not isinstance(exc, Gone):
+                task.pop("gone_since", None)  # an unbroken run of 404s only
+                raise
+            # As for an order (rule 16): an order in doubt may stand there.
+            since = task.setdefault("gone_since", _stamp(ck.now))
+            limit = waiting_s(ck, task)
+            if ck.now - _seconds(since) < limit or not repo_readable(ck):
+                raise
             return end(ck, data, task_id, f"goes to the Operator: its issue "
-                                           f"#{task['issue']} is gone")
+                                           f"#{task['issue']} has been gone "
+                                           f"for {int(limit // 60)} minutes")
+        task.pop("gone_since", None)
         if not isinstance(issue, dict) or issue.get("state") not in (
                 "open", "closed"):
             raise Unknown(f"issue #{task['issue']}: an answer of an "

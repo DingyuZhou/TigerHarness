@@ -839,7 +839,6 @@ def _look(ck: Check, data: dict[str, Any], number: int) -> None:
     else:
         ck.read.add(str(number))
         rec.pop("failing_since", None)
-        rec.pop("gone_since", None)
         if "unreadable" in rec["told"]:
             rec["told"].remove("unreadable")
     finally:
@@ -902,6 +901,7 @@ def _follow(ck: Check, data: dict[str, Any], number: int) -> None:
     if not isinstance(issue, dict) or issue.get("state") not in ("open",
                                                                 "closed"):
         raise Unknown(f"issue #{number}: an answer of an unknown shape")
+    rec.pop("gone_since", None)  # there, even if the check stops below
     if rec.get("any"):
         from .choose import follow
         return follow(ck, data, number, rec, helper, issue)
