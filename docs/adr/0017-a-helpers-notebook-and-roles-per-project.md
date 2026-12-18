@@ -61,7 +61,7 @@ The rest sets a direction, and names the questions each later step must answer f
      branches its own sessions write with the Operator (`AGENTS.md`). It reads
      another's pull request with `gh pr diff`.
    - An order's branch is written by the sub-agent, unreviewed, so it counts as
-     someone else's, unless the Operator names it. It is used only in the order's
+     someone else's. Unless the Operator names it, it is used only in the order's
      own worktree, `.worktrees/<dir>`, by the sub-agent; no session is started in
      that worktree. The Operator reads it from the clone, with `git diff` and `git
      log`.
@@ -93,16 +93,19 @@ The rest sets a direction, and names the questions each later step must answer f
        `take` wrote, ADR 0016). A lease that names the session running the command
        counts as ended, as for its watchers; with no session id, none does. It
        refuses while any copy remains, so two orders never share one;
-     - if it refuses, the session gives the order back (`helper return`) and tells
-       the Operator why, with what clears it (most often `helper notebook after
-       <n>`). Then it waits for the Operator and takes no order: the causes do not
-       go away by themselves (a lease that cannot be read, a session that ended in
-       a process that lives on, a notebook moved by a setting `before` does not
-       accept), so going on would take and give back every later order;
+     - if it refuses, it prints why and the copy's issue: while another live
+       session holds that copy, the answer is to wait for that order; otherwise
+       `helper notebook after <that issue>`. The session gives its order back
+       (`helper return`), tells the Operator what `before` printed, and waits for
+       the Operator, taking no order: the causes do not go away by themselves (a
+       lease that cannot be read, a session that ended in a process that lives
+       on, a notebook moved by a setting `before` does not accept), so going on
+       would take and give back every later order;
      - `helper notebook after <n>` compares the notebook with the copy, entry by
-       entry, never following a link. It reads only the folder noted at `before`,
-       and refuses (exit 1) when no copy is saved, or the copy is for another issue,
-       so it never puts back what it does not have;
+       entry, never following a link. It reads only the folder noted at `before`.
+       It refuses (exit 1) when no copy is saved, when the copy is for another
+       issue, or when another live session holds it (its lease, as above). So it
+       never puts back what it does not have, nor under a sub-agent still at work;
      - unchanged, it removes the copy (exit 0). Changed, it first copies each changed
        or new entry, a link or a folder as it is, into
        `working/notebook-<n>.changed/`. That folder is never emptied; a file whose
@@ -112,19 +115,23 @@ The rest sets a direction, and names the questions each later step must answer f
        meanwhile is copied aside first. It notes "changed" in the copy before it puts
        anything back; last, it renames the copy aside, deletes it, and ends with
        exit 2. Stopped at any point, it runs again and finishes, with the same
-       result;
-     - `before` and `after` hold the take lock while they work;
+       result. A copy renamed aside but not yet deleted is finished by the next
+       `after`, `before` or `wait`, which reports the result noted in it;
+     - `before`, `after` and `wait`'s check take the take lock once each; the check
+       inside `before` runs under that same hold;
      - the session then tells the Operator, who looks at the `.changed` folder,
        keeps any note worth keeping, and deletes it. The notebook is clean already,
        so the loop goes on meanwhile;
      - step 4 runs `after` as soon as the sub-agent returns, however it ended: done,
-       failed, or stopped by the Operator. Then step 5 goes on as today;
+       failed, or stopped by the Operator. If it refuses, the session tells the
+       Operator what it printed. Then step 5 goes on as today;
      - an order can also end with no session there: the session died, or the
        Operator stopped the session itself. `helper wait` and the next `before` run
-       `after` for such a copy, as above. When that finds a change, `wait` prints
-       it before anything else, and the session tells the Operator as at step 4;
-     - when the Operator writes to the session directly, it runs `after` for such
-       a copy first, then offers the waiting Lessons (rule 3).
+       `after` for such a copy, as above. When that finds a change, they print it
+       before anything else, and the session tells the Operator as at step 4;
+     - when the Operator writes to the session directly, it runs `wait`'s check
+       first (`helper notebook after` for a copy no other live session holds),
+       then offers the waiting Lessons (rule 3).
    - What the check is: a guard against a careless note. The copy sits in
      `~/.config/tigerharness/`, which the sub-agent can write too, so it does not stop
      a sub-agent that aims at the check itself.
