@@ -81,20 +81,24 @@ The rest sets a direction, and names the questions each later step must answer f
      a check brackets each run of the sub-agent, with one saved copy per computer:
      - at step 4, right before the sub-agent starts (a continued order too),
        `tigerharness helper notebook before <n> --folder <path>` saves a copy of the
-       folder in `working/notebook/`, with the issue, this session's id and the
-       folder's path. It builds the copy under a temporary name and renames it into
+       folder in `working/notebook/`, with the issue, the take, this session's id,
+       the pid of its Claude Code process and the folder's path. It builds the copy under a temporary name and renames it into
        place. A folder that is not there yet (Claude Code makes it at its first
        note) is read as empty;
      - it takes only Claude Code's own place, `<its config folder>/projects/*/memory`
        (as `claude_dir` finds it), or the folder that `autoMemoryDirectory` names in
        the user's or the clone's local settings; never one that holds, or is inside,
        the clone or `~/.config/tigerharness/`;
-     - first it runs `after` for a copy that no other live session holds (the lease
-       `take` wrote, ADR 0016). A lease that names the session running the command
+     - first it runs `after` for a copy that no other live session holds. The copy
+       names its holder itself: the session and the process noted in it, judged as
+       ADR 0016 judges a lease, not by the issue's lease (a newer order in the same
+       issue writes over that). A copy whose session is the one running the command
        counts as ended, as for its watchers; with no session id, none does. It
-       refuses while any copy remains, so two orders never share one;
+       refuses while any copy remains, so two orders never share one. A copy
+       already renamed aside is only finished, never held;
      - if it refuses, it prints why and the copy's issue: while another live
-       session holds that copy, the answer is to wait for that order; otherwise
+       session holds that copy, the answer is to wait for that order, or, once the
+       Operator knows that session is gone, `after --holder-gone`; otherwise
        `helper notebook after <that issue>`. The session gives its order back
        (`helper return`), tells the Operator what `before` printed, and waits for
        the Operator, taking no order: the causes do not go away by themselves (a
@@ -104,8 +108,13 @@ The rest sets a direction, and names the questions each later step must answer f
      - `helper notebook after <n>` compares the notebook with the copy, entry by
        entry, never following a link. It reads only the folder noted at `before`.
        It refuses (exit 1) when no copy is saved, when the copy is for another
-       issue, or when another live session holds it (its lease, as above). So it
-       never puts back what it does not have, nor under a sub-agent still at work;
+       issue, or when another live session holds it (as above). So it never puts
+       back what it does not have, nor under a sub-agent still at work. Given no
+       issue, it takes the copy's own;
+     - a holder can look alive for good: a lease or copy that cannot be read, or a
+       session that ended in a process that lives on (a Remote Control server, an
+       editor). So `after --holder-gone` skips the hold check. Only the Operator
+       runs it, once they know that session is gone; the skill never does;
      - unchanged, it removes the copy (exit 0). Changed, it first copies each changed
        or new entry, a link or a folder as it is, into
        `working/notebook-<n>.changed/`. That folder is never emptied; a file whose
@@ -130,8 +139,8 @@ The rest sets a direction, and names the questions each later step must answer f
        `after` for such a copy, as above. When that finds a change, they print it
        before anything else, and the session tells the Operator as at step 4;
      - when the Operator writes to the session directly, it runs `wait`'s check
-       first (`helper notebook after` for a copy no other live session holds),
-       then offers the waiting Lessons (rule 3).
+       first (`helper notebook after`, with no issue), then offers the waiting
+       Lessons (rule 3).
    - What the check is: a guard against a careless note. The copy sits in
      `~/.config/tigerharness/`, which the sub-agent can write too, so it does not stop
      a sub-agent that aims at the check itself.
