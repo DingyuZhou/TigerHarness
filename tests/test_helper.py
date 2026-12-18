@@ -2162,7 +2162,7 @@ class TestAnswer:
         assert pings == {} and self.answers(fake) == []
 
     @pytest.mark.parametrize("change", [
-        "withdrawn", "returned", "newer", "closed", "ready", "pull closed"])
+        "withdrawn", "returned", "newer", "closed", "ready"])
     def test_an_order_that_ended_ends_it(self, fake, cfg, tmp_path,
                                          change):
         c = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)))
@@ -2174,18 +2174,30 @@ class TestAnswer:
             fake.comment(4, OPERATOR[0], order("Another."))
         elif change == "closed":
             fake.issues[4].state = "closed"
-        elif change == "ready":
-            fake.pulls = [("helper-bot:helper/issue-4", False, "open")]
         else:
-            fake.pulls = [("helper-bot:helper/issue-4", True, "closed")]
+            fake.pulls = [("helper-bot:helper/issue-4", False, "open")]
         assert not self.look(c, {}, set(), LATER + 1, LATER)
         assert self.answers(fake) == []
 
-    def test_a_draft_pull_request_does_not_end_it(self, fake, cfg,
-                                                  tmp_path):
+    @pytest.mark.parametrize("draft,state", [
+        (True, "open"), (True, "closed"), (False, "closed")])
+    def test_a_pull_request_not_ready_now_does_not_end_it(
+            self, fake, cfg, tmp_path, draft, state):
+        """The lead pings until it sees one ready (rule 10): a draft
+        closed to open another, or one closed, ends no watcher."""
         c = self.setup(fake, cfg, tmp_path)
-        fake.pulls = [("helper-bot:helper/issue-4", True, "open")]
+        fake.pulls = [("helper-bot:helper/issue-4", draft, state)]
         assert self.look(c, {}, set(), LATER, LATER)
+
+    def test_a_comment_whose_account_was_deleted_stays_known(
+            self, fake, cfg, tmp_path):
+        """It shows another account and is still in the list: no look
+        fails for it (review finding: every look failed)."""
+        c = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)))
+        known = set()
+        self.look(c, {}, known, 0, LATER)
+        fake.issues[4].comments[1] = (12345, ping(1))
+        assert self.look(c, {}, known, 0, LATER + 300)
 
     def test_a_missing_comment_still_there_fails_the_look(self, fake, cfg,
                                                           tmp_path):
@@ -2386,8 +2398,44 @@ class TestWatch:
         stop = helper.watch_file(c.working, 4, "stop")
         clock = WatchClock(lambda clock: helper.stop_watch(c.working, 4))
         assert self.run(c, clock) == 0
-        assert clock.slept == [helper.NAP_S] and not stop.exists()
+        assert clock.slept == [helper.NAP_S]
         assert helper._lock(helper.watch_file(c.working, 4, "lock"))
+        assert stop.exists()  # the next start removes it
+
+    def test_work_that_keeps_moving_keeps_it_on(self, fake, cfg, tmp_path,
+                                               monkeypatch):
+        """The idle end counts from the last movement, not the start."""
+        c, tree = self.setup(fake, cfg, tmp_path)
+        monkeypatch.setattr(helper, "WATCH_IDLE_S", 900.0)
+
+        def then(clock):
+            if clock.now - LATER < 1500:
+                (tree / "work.py").write_text("x")
+                os.utime(tree / "work.py", (clock.now, clock.now))
+        clock = WatchClock(then)
+        assert self.run(c, clock) == 0
+        assert clock.now - LATER >= 1500 + 900 - helper.NAP_S
+
+    def test_it_follows_the_session_a_new_take_names(self, fake, cfg,
+                                                     tmp_path):
+        """The lease is read at each look: a stop taken back by a new
+        take's start follows that take's session."""
+        c, _tree = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)))
+        claude = tmp_path / "claude"
+        (claude / "projects" / "p").mkdir(parents=True)
+        record = claude / "projects" / "p" / "s-2.jsonl"
+
+        def then(clock):
+            if len(clock.slept) == 5:
+                helper.write_lease(helper.lease_path(c.working, 4), {
+                    "issue": 4, "take": 1, "pid": 2, "session": "s-2",
+                    "checkout": str(tmp_path / "elsewhere")})
+                record.write_text("{}")
+                os.utime(record, (clock.now, clock.now))
+            if any(ANSWER_HEAD in b for b in fake.posted(4)):
+                fake.issues[4].state = "closed"
+        assert self.run(c, WatchClock(then), claude) == 0
+        assert any(ANSWER_HEAD in b for b in fake.posted(4))
 
     def test_a_failed_look_writes_nothing_and_goes_on(self, fake, cfg,
                                                       tmp_path):
@@ -2654,6 +2702,15 @@ class TestStopWatch:
         code, _out = run(fake, cfg_path, "wait", "--minutes", "0",
                          env={"CLAUDE_CODE_SESSION_ID": "s-1"})
         assert helper.watch_file(working, 4, "stop").exists()
+
+    def test_a_deleted_folder_leaves_the_lease_without_a_checkout(
+            self, monkeypatch):
+        """``check`` and ``wait`` ran in a deleted folder before the
+        watcher; they still do (review finding)."""
+        def gone():
+            raise FileNotFoundError(2, "No such file or directory")
+        monkeypatch.setattr(helper.os, "getcwd", gone)
+        assert helper._here() == ""
 
     def test_a_wait_with_no_session_stops_none(self, tmp_path):
         working = tmp_path / "working"

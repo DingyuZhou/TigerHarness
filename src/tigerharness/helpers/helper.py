@@ -579,10 +579,10 @@ def lease_state(path: Path, take: int, mine: tuple[int, str] = (0, "")) -> str:
 
 
 def pull_finished(gh: GitHub, cfg: Config, login: str, number: int,
-                  take: int) -> bool:
+                  take: int, *, closed: bool = True) -> bool:
     """Is this helper's pull request for its *take*-th order in issue
-    *number* ready, or closed? False when there is none, or only a
-    draft. GitHub lists open ones only unless asked for all."""
+    *number* ready, or (with *closed*) closed? False when there is none,
+    or only a draft. GitHub lists open ones only unless asked for all."""
     head = f"{login}:{branch(number, take)}"
     for pull in gh.pages(f"/repos/{cfg.repo}/pulls",
                          {"state": "all", "head": head}):
@@ -591,7 +591,8 @@ def pull_finished(gh: GitHub, cfg: Config, login: str, number: int,
                 or pull.get("state") not in ("open", "closed")):
             raise Unknown(f"issue #{number}: a pull request of an unknown "
                           f"shape")
-        if pull["state"] == "closed" or not pull["draft"]:
+        ready = pull["state"] == "open" and not pull["draft"]
+        if ready or (closed and pull["state"] == "closed"):
             return True
     return False
 
@@ -998,11 +999,13 @@ def _answer(ctx: Context, number: int, pings: dict[int, float],
             secrets: tuple[str, ...]) -> bool:
     """One look at issue *number*: answer the lead's newest ping, once the
     work moved after this watcher first saw it. False when the order no
-    longer stands, or its pull request is ready or closed. A comment seen
-    before, by a trusted account or this helper's, that the list lacks
-    makes the look fail (:class:`Unknown`): comments deleted while the
-    list was read shift its pages. One that is gone was deleted, and is
-    forgotten."""
+    longer stands, or its pull request is ready: open and no draft (the
+    lead pings until one has been). A comment seen before, by a trusted
+    account or this helper's, that the list lacks makes the look fail
+    (:class:`Unknown`): comments deleted while the list was read shift
+    its pages. One that is gone was deleted, and is forgotten. Any
+    comment of the list counts: one whose account was deleted shows
+    another."""
     repo, name = ctx.cfg.repo, ctx.cfg.helper
     issue = ctx.gh.call("GET", f"/repos/{repo}/issues/{number}")
     if not isinstance(issue, dict) or issue.get("state") not in ("open",
@@ -1011,15 +1014,12 @@ def _answer(ctx: Context, number: int, pings: dict[int, float],
     if issue["state"] == "closed" or "pull_request" in issue:
         return False
     raw = ctx.gh.pages(f"/repos/{repo}/issues/{number}/comments")
+    if not all(type(c.get("id")) is int for c in raw):
+        raise Unknown(f"issue #{number}: a comment of an unknown shape")
     posts = [_post(c) for c in raw]
-    ours: dict[int, Post] = {}
-    for comment, post in zip(raw, posts):
-        if post.author in ctx.cfg.trusted_ids or post.author == ctx.me:
-            if type(comment.get("id")) is not int:
-                raise Unknown(f"issue #{number}: a comment of an unknown "
-                              f"shape")
-            ours[comment["id"]] = post
-    lost = known - set(ours)
+    ours = {c["id"]: post for c, post in zip(raw, posts)
+            if post.author in ctx.cfg.trusted_ids or post.author == ctx.me}
+    lost = known - {c["id"] for c in raw}
     if lost:
         for cid in sorted(lost):
             try:
@@ -1032,7 +1032,7 @@ def _answer(ctx: Context, number: int, pings: dict[int, float],
     known.update(ours)
     st = standing([_post(issue)] + posts, ctx.cfg, ctx.me)
     if st.state != "taken" or pull_finished(ctx.gh, ctx.cfg, ctx.login,
-                                            number, st.takes):
+                                            number, st.takes, closed=False):
         return False
     ping = max((numbered(p.text, PING_HEAD, name) or 0
                 for p in ours.values() if p.author in ctx.cfg.trusted_ids),
@@ -1130,7 +1130,9 @@ def watch(ctx: Context, number: int, claude: Path,
                 sleep(min(NAP_S, wake - clock()))
         return 0
     finally:
-        stop.unlink(missing_ok=True)
+        # The stop file stays: the next start removes it. Removed here, a
+        # start between that and the lock's release would see neither a
+        # stop nor a free lock, and start none.
         held.close()
         if handler is not None:
             for name in WATCH_LOGGERS:
@@ -1461,6 +1463,14 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _here() -> str:
+    """This folder, for a lease; "" when it was deleted."""
+    try:
+        return os.getcwd()
+    except OSError:
+        return ""
+
+
 def detach(argv: list[str]) -> None:
     """Start *argv* as a process of its own, in a session of its own, so
     that the command that starts it, and its session's limits, end
@@ -1517,7 +1527,7 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                       spawn=lambda n: spawn([program_path(), "helper",
                                              "--config", config, "watch",
                                              str(n)]),
-                      checkout=os.getcwd())
+                      checkout=_here())
         lock = path.with_name("helper.lock")
         if args.cmd == "wait":
             return wait(ctx, lock, alive=session_alive(env),
