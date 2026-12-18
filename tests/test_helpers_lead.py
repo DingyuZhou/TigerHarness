@@ -273,8 +273,27 @@ class TestSend:
         assert code == 0, out
         code, out = run(fake, cfg_path, "send", task, "--to", "Sai",
                         "--order", str(order_file(tmp_path)), "--title", "T")
-        assert code == REFUSED and "with the helpers already" in out
+        assert code == REFUSED and ("has an order in issue #1 already"
+                                    if first == "Sai" else
+                                    "is for any helper already") in out
         assert len(fake.issues) == (first == "Sai")
+
+    @pytest.mark.parametrize("how", ["returned", "closed"])
+    def test_an_order_that_only_waits_for_its_message_holds_nothing(
+            self, fake, cfg_path, root, task, tmp_path, how):
+        """Review finding: refused for as long as Slack is down."""
+        sent(fake, cfg_path, task, tmp_path)
+        fake.comment(1, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        if how == "returned":
+            fake.comment(1, HELPER[0], mark(RETURNED_HEAD, "Sai"))
+        else:
+            fake.issues[1].state = "closed"
+        assert lead.check(ck(fake, cfg_path, root, slack=Slack(False))) in (
+            [], ["issue #1: returned, task " + task + " resumed"])
+        assert "1" in lead.read_state(root)["sent"]
+        code, out = run(fake, cfg_path, "send", task, "--to", "Sai",
+                        "--order", str(order_file(tmp_path)), "--title", "T")
+        assert code == 0, out
 
     @pytest.mark.parametrize("kw", [{"state": "closed"},
                                     {"pull_request": True}])

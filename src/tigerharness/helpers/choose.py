@@ -141,7 +141,10 @@ def place(ck: Check, data: dict[str, Any]) -> None:
                          if _seconds(w.get("at")) >= cutoff]
     for task_id in list(data.get("resume", [])):
         ck.go()  # one the lead works, from a check that ended first
-        _resume(ck, data, task_id)
+        try:
+            _resume(ck, data, task_id)
+        except SKIP as exc:
+            log.info("helpers check: task %s: %s", task_id, exc)
     roll: list[Any] = []  # read once, when a pick needs it
     for task_id in sorted(data["any"], key=lambda t: _task_key(data, t)):
         ck.go()
@@ -705,10 +708,14 @@ def close_withdrawn(ck: Check, data: dict[str, Any], pull: dict[str, Any],
 # ------------------------------------------------------------ roll call
 
 def read_roll(ck: Check, data: dict[str, Any]) -> dict[str, dict] | None:
-    """The listed helpers' lines in the roll call, by name: ``line``,
-    ``day``, ``v2``. It is opened when there is none. None when it cannot
-    be read now: the Operator hears so once, and a roll call past the
-    read limit (a flood) is closed and a new one opened (rule 4)."""
+    """The listed helpers' lines, by name: ``line``, ``day``, ``v2``, and
+    the ``account`` that wrote it. Those of this roll call, and, for a
+    helper with none here, its line in an earlier roll call (one closed
+    after a flood, or deleted): it stands until its day is past (pick),
+    since helpers write once a day. The roll call is opened when there
+    is none. None when it cannot be read now: the Operator hears so once,
+    and a roll call past the read limit (a flood) is closed and a new one
+    opened (rule 4)."""
     state = data.setdefault("roll", {})
     told = state.setdefault("told", [])
     number = None
@@ -737,7 +744,8 @@ def read_roll(ck: Check, data: dict[str, Any]) -> dict[str, dict] | None:
         return None
     if "unreadable" in told:
         told.remove("unreadable")
-    seen: dict[str, dict] = {}
+    own: dict[str, dict] = {}
+    other: set[str] = set()  # helpers whose account writes another name
     for comment in raw:
         post = _post(comment)
         h = ck.cfg.by_account(post.author)
@@ -746,6 +754,7 @@ def read_roll(ck: Check, data: dict[str, Any]) -> dict[str, dict] | None:
         for head, v2 in ((HERE_HEAD, True), (HERE_V1_HEAD, False)):
             for name, line in marked_names(post.text, head):
                 if not same_name(name, h.name):
+                    other.add(h.name)
                     key = f"name-{h.account}-{name}"
                     if key not in told:
                         told.append(key)
@@ -755,13 +764,19 @@ def read_roll(ck: Check, data: dict[str, Any]) -> dict[str, dict] | None:
                                    f"that name {h.name}.")
                     continue
                 what, _sep, day = line.rpartition(" · ")
-                seen[h.name] = {"line": what, "day": day, "v2": v2}
-    # A line seen before stands until its day is past (pick): a roll call
-    # opened after a flood starts empty, and helpers write once a day.
-    seen = {name: line for name, line in state.get("seen", {}).items()
-            if ck.cfg.named(name) is not None} | seen
-    state["seen"] = seen
-    return seen
+                own[h.name] = {"line": what, "day": day, "v2": v2,
+                               "account": h.account}
+    if state.get("seen_in") != number:  # a new roll call
+        state["carried"] = state.get("carried", {}) | state.get("own", {})
+    carried = {}
+    for name, line in state.get("carried", {}).items():
+        h = ck.cfg.named(name)
+        if (h is not None and line.get("account") == h.account
+                and name not in other):
+            carried[name] = line
+    state.update(seen_in=number, own=own, carried=carried,
+                 seen=carried | own)
+    return state["seen"]
 
 
 def _roll_issue(ck: Check, state: dict[str, Any]) -> int:

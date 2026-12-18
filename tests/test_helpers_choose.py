@@ -136,7 +136,7 @@ class TestSendForAny:
         for_any(fake, path, task, tmp_path)
         code, out = run(fake, path, "send", task, "--to", "any", "--order",
                         str(order_file(tmp_path)), "--title", "T")
-        assert code == REFUSED and "with the helpers already" in out
+        assert code == REFUSED and "is for any helper already" in out
         code = lead.send(github.GitHub("fake-token", fake.url),
                          lead.load_lead(path), task, "any",
                          order_file(tmp_path), "T", None, io.StringIO(), Board(), NOON, "P9")
@@ -254,6 +254,25 @@ class TestPick:
         board = Board()
         check(fake, path, root, 1, board=board)
         assert board.calls == [["--journal-dir", str(root), "resume", task]]
+        assert state(root)["resume"] == []
+
+    def test_a_resume_the_board_refuses_is_tried_again(
+            self, fake, path, root, task, tmp_path):
+        """A failing board does not stop the rest of the check (review
+        finding)."""
+        roll(fake)
+        check(fake, path, root)
+        change(root, lambda d: d.update({"resume": [task]}))
+
+        class Broken(Board):
+            def __call__(self, argv):
+                raise OSError("the board is away")
+        check(fake, path, root, 1, board=Broken())
+        assert state(root)["resume"] == [task]
+        code, out = run(fake, path, "send", task, "--to", "Sai", "--order",
+                        str(order_file(tmp_path)), "--title", "T")
+        assert code == REFUSED and "is going back on the board" in out
+        check(fake, path, root, 2)
         assert state(root)["resume"] == []
 
     def test_the_record_says_so_before_the_board(self, fake, path, root,
@@ -652,6 +671,38 @@ class TestPing:
             lead.check(ck(fake, path, root, now=at(30)))
         assert state(root)["sent"][str(ISSUE)]["ping"]["failed"] is True
         assert check(fake, path, root, 36) == [f"task {task}: asked Sai (n=2)"]
+
+    @pytest.mark.parametrize("failing,cut,failed", [
+        (f"{REPO}/issues/{ISSUE}", f"{REPO}/issues/{ISSUE}", [True, True]),
+        (f"{REPO}/pulls", f"{REPO}/pulls", [True, True]),
+        (f"{REPO}/issues/{ISSUE + 1}", f"{REPO}/issues/{ISSUE + 1}",
+         [None, True]),
+        (None, f"{REPO}/issues/{ISSUE}", [None, None]),
+    ])
+    def test_a_check_cut_short_in_an_outage_fails_the_reads_it_missed(
+            self, fake, path, root, task, other, tmp_path, failing, cut,
+            failed):
+        """Review finding: in an outage that lets the first call through,
+        the orders the check did not reach were not marked. One it read is
+        not, nor any when nothing failed: then it was only slow."""
+        roll(fake, "Sai", "Rukawa")
+        for_any(fake, path, task, tmp_path, "P0")
+        for_any(fake, path, other, tmp_path, "P0")
+        check(fake, path, root)
+        take(fake, "Sai", ISSUE)
+        take(fake, "Rukawa", ISSUE + 1)
+        check(fake, path, root, 15)
+        check(fake, path, root, 20)
+        if failing:
+            fake.fail_on[f"GET {failing}"] = ["500"]
+        start = len(fake.calls)
+        c = ck(fake, path, root, now=at(30), lead_id=OPERATOR[0],
+               lead_login=OPERATOR[1], deadline=100.0,
+               ticks=lambda: 1000.0 * (f"GET {cut}" in fake.calls[start:]))
+        lead.check(c)
+        assert c.late
+        assert [r["ping"].get("failed") for r in
+                state(root)["sent"].values()] == failed
 
     def test_a_ping_not_shown_yet_is_not_asked_again_for_it(
             self, fake, path, root, task, tmp_path):
@@ -1106,14 +1157,53 @@ class TestRollCall:
         """The new roll call starts empty, and helpers write once a day
         (review finding: every task went to the lead until the next
         day)."""
+        today = {"line": "waiting", "day": "2026-12-17", "v2": True}
         lead.write_state(root, {"sent": {}, "reviewed": [], "roll": {
-            "seen": {"Sai": {"line": "waiting", "day": "2026-12-17",
-                             "v2": True},
-                     "Gone": {"line": "waiting", "day": "2026-12-17",
-                              "v2": True}}}})
+            "seen_in": 49, "own": {"Sai": today | {"account": SAI[0]},
+                                   "Gone": today | {"account": 7}}}})
         for_any(fake, path, task, tmp_path)
         assert check(fake, path, root)[-1] == sent_to(task, "Sai", 2)
         assert list(state(root)["roll"]["seen"]) == ["Sai"]
+
+    @pytest.mark.parametrize("change", ["another name", "another account"])
+    def test_a_carried_line_counts_only_for_the_same_account_and_name(
+            self, fake, path, root, task, tmp_path, change):
+        """Review finding: one whose account now writes as another name,
+        or whose name is listed with another account, never sees the
+        order."""
+        today = {"line": "waiting", "day": "2026-12-17", "v2": True}
+        account = SAI[0] if change == "another name" else 7
+        lead.write_state(root, {"sent": {}, "reviewed": [], "roll": {
+            "seen_in": 49, "own": {"Sai": today | {"account": account}}}})
+        roll(fake)
+        if change == "another name":
+            fake.comment(ROLL, SAI[0], f"{mark(HERE_HEAD, 'Sakuragi')}\n"
+                                       f"waiting · 2026-12-17")
+        for_any(fake, path, task, tmp_path)
+        assert check(fake, path, root)[-1].endswith("the lead works it")
+
+    def test_a_line_that_changed_name_in_the_same_roll_call_is_gone(
+            self, fake, path, root, task, tmp_path):
+        """Lines carry over only from an earlier roll call (review
+        finding)."""
+        roll(fake, "Sai")
+        c = ck(fake, path, root, now=at(0), lead_id=OPERATOR[0],
+               lead_login=OPERATOR[1])
+        data = {"sent": {}, "reviewed": []}
+        assert list(choose.read_roll(c, data)) == ["Sai"]
+        fake.issues[ROLL].comments[0] = (
+            SAI[0], f"{mark(HERE_HEAD, 'Sakuragi')}\nwaiting · 2026-12-17")
+        assert choose.read_roll(c, data) == {}
+
+    def test_a_line_gone_from_the_same_roll_call_is_gone(self, fake, path,
+                                                        root):
+        roll(fake, "Sai")
+        c = ck(fake, path, root, now=at(0), lead_id=OPERATOR[0],
+               lead_login=OPERATOR[1])
+        data = {"sent": {}, "reviewed": []}
+        assert list(choose.read_roll(c, data)) == ["Sai"]
+        fake.issues[ROLL].deleted.add(1)
+        assert choose.read_roll(c, data) == {}
 
     def test_a_flooded_one_that_will_not_close_is_said(
             self, fake, path, root, task, tmp_path, monkeypatch):

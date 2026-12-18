@@ -302,7 +302,9 @@ These come in addition to ADR 0015's rules.
   team's journal: the tasks for any helper with their priority, the notes of posts,
   the helpers tried, the withdrawn orders' accounts and branches, the pings, whether
   each order's pull request has been ready, each helper's last withdrawal for going
-  quiet, the roll call's last good read, and the posts seen in each issue. Its reader
+  quiet, the roll call's last good read (and lines carried from an earlier roll call),
+  the posts seen in each issue, the messages for the Operator not yet sent, and the
+  tasks the lead works whose resume is not yet done. Its reader
   ignores keys it does not know, and the board's own files get no new field: a task
   for any helper is a paused task. So `AGENTS.md`'s two steps for a journal field are
   not needed. The waiting times and each helper's hours are in the lead's list.

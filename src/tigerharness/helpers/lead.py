@@ -530,10 +530,10 @@ def send(gh: GitHub, cfg: LeadConfig, task_id: str, name: str,
                   "holds a code block that is not closed or a marker line. "
                   "Nothing was sent.", file=out)
             return REFUSED
-        if task_id in data.get("any", {}) or any(
-                rec.get("task") == task_id for rec in data["sent"].values()):
-            print(f"Task {task_id} is with the helpers already. Nothing was "
-                  f"sent.", file=out)
+        where = _held(data, task_id)
+        if where:
+            print(f"Task {task_id} {where} already. Nothing was sent.",
+                  file=out)
             return REFUSED
         if for_any:
             return _for_any(cfg, data, task_id, title, text, priority, out,
@@ -577,6 +577,21 @@ def send(gh: GitHub, cfg: LeadConfig, task_id: str, name: str,
           f"is paused until its answer comes; `tigerharness helpers check` "
           f"follows it.", file=out)
     return 0
+
+
+def _held(data: dict[str, Any], task_id: str) -> str:
+    """Where task *task_id* is with the helpers, in words; empty when it
+    is not: an order that ended, or whose task is back on the board, only
+    waits for its message."""
+    if task_id in data.get("any", {}):
+        return "is for any helper"
+    if task_id in data.get("resume", []):
+        return "is going back on the board, for the lead"
+    for number, rec in data["sent"].items():
+        if (rec.get("task") == task_id and not rec.get("resumed")
+                and not rec.get("ended")):
+            return f"has an order in issue #{number}"
+    return ""
 
 
 def _paused(root: Path, task_id: str, journal: Journal) -> bool:
@@ -658,6 +673,9 @@ class Check:
     done: list[str] = field(default_factory=list)
     #: Set when it stopped for lack of time, or waited for the lock.
     late: bool = False
+    #: The orders whose issue this check read, and whether a read failed.
+    read: set[str] = field(default_factory=set)
+    failed: bool = False
 
     def go(self) -> None:
         """Raise :class:`Late` when too little time is left for an action:
@@ -695,48 +713,56 @@ def check(ck: Check) -> list[str]:
     try:
         with _locked(ck.root, until, ck.ticks):
             data = read_state(ck.root)
-            ck.go()
-            if not ck.lead_id:
-                try:
-                    ck.lead_id, ck.lead_login = account(ck.gh)
-                except Unknown:
-                    _none_read(ck, data)
-                    raise
             try:
-                ck.pulls = ck.gh.pages(f"/repos/{ck.cfg.repo}/pulls",
-                                       {"state": "open"}, between=ck.go)
-            except Unknown as exc:
-                log.info("helpers check: the pull requests: %s", exc)
-            for pull in ck.pulls or []:
+                ck.go()
+                if not ck.lead_id:
+                    try:
+                        ck.lead_id, ck.lead_login = account(ck.gh)
+                    except Unknown:
+                        _none_read(ck, data)
+                        raise
+                try:
+                    ck.pulls = ck.gh.pages(f"/repos/{ck.cfg.repo}/pulls",
+                                           {"state": "open"}, between=ck.go)
+                except Unknown as exc:
+                    log.info("helpers check: the pull requests: %s", exc)
+                    ck.failed = True
+                for pull in ck.pulls or []:
+                    ck.go()
+                    try:
+                        _review_open(ck, data, pull)
+                    except SKIP as exc:
+                        log.info("helpers check: a pull request: %s", exc)
+                for number in sorted(data["sent"], key=lambda n: (
+                        str(data["sent"][n].get("looked", "")), int(n))):
+                    ck.go()
+                    _look(ck, data, int(number))
+                ck.go()
+                from .choose import place
+                place(ck, data)
                 ck.go()
                 try:
-                    _review_open(ck, data, pull)
+                    next_sort(ck, data)
                 except SKIP as exc:
-                    log.info("helpers check: a pull request: %s", exc)
-            for number in sorted(data["sent"], key=lambda n: (
-                    str(data["sent"][n].get("looked", "")), int(n))):
-                ck.go()
-                _look(ck, data, int(number))
-            ck.go()
-            from .choose import place
-            place(ck, data)
-            ck.go()
-            try:
-                next_sort(ck, data)
-            except SKIP as exc:
-                log.info("helpers check: sorting issues: %s", exc)
+                    log.info("helpers check: sorting issues: %s", exc)
+            except Late:
+                if ck.failed:  # an outage: the orders not read
+                    _none_read(ck, data, ck.read)  # are no silence
+                raise
     except Late:
         ck.late = True
         log.info("helpers check: the rest waits for the next check")
     return ck.done
 
 
-def _none_read(ck: Check, data: dict[str, Any]) -> None:
-    """A check that could read no issue is a failed read of each: a ping
+def _none_read(ck: Check, data: dict[str, Any],
+               read: set[str] | frozenset[str] = frozenset()) -> None:
+    """A check that could read no issue, or that ran out of time in an
+    outage, made a failed read of each issue but those in *read*: a ping
     shown is asked again, and its answer half starts over (ADR 0016: an
     outage delays a re-assign, never causes one)."""
-    for rec in data["sent"].values():
-        if rec.get("ping", {}).get("shown"):
+    for number, rec in data["sent"].items():
+        if number not in read and rec.get("ping", {}).get("shown"):
             rec["ping"]["failed"] = True
     write_state(ck.root, data)
 
@@ -753,6 +779,7 @@ def _look(ck: Check, data: dict[str, Any], number: int) -> None:
         _follow(ck, data, number)
     except Unknown as exc:
         log.info("helpers check: issue #%s: %s", number, exc)
+        ck.failed = True
         if isinstance(exc, TooLong) and task is not None:
             # It will not become readable again (ADR 0016).
             return end(ck, data, rec["any"], f"goes to the Operator: its "
@@ -774,6 +801,7 @@ def _look(ck: Check, data: dict[str, Any], number: int) -> None:
     except SKIP as exc:
         log.info("helpers check: issue #%s: %s", number, exc)
     else:
+        ck.read.add(str(number))
         rec.pop("failing_since", None)
         if "unreadable" in rec["told"]:
             rec["told"].remove("unreadable")
@@ -884,7 +912,9 @@ def _where(rec: dict[str, Any]) -> str:
 def _ended(ck: Check, data: dict[str, Any], number: int, rec: dict[str, Any],
            how: str) -> None:
     """An order that ended: forgotten. When no review task came of it, the
-    Operator hears where its task is, once."""
+    Operator hears where its task is, once; until then it is kept, marked
+    as ended."""
+    rec["ended"] = True
     if "pull" not in rec and not ck.tell(rec, "ended", f"Issue #{number} "
                                          f"{how}. {_where(rec)}"):
         return
