@@ -12,13 +12,13 @@
 
 An order that any helper can do stays a task on the lead's board, marked **for any
 helper**. The lead's check picks a helper that should be free and sends it the usual
-named order of ADR 0015. When that helper does not take it within an hour, the lead
+named order of ADR 0015. When that helper does not take it in time, the lead
 withdraws it and tries the next helper, or works the order itself. GitHub only ever
 sees orders that name one helper, so helpers read nothing new.
 
 A helper does two new things: it keeps one line in a **roll call** issue, so the lead
 can tell who is around, and, while it works an order, a small program of its own
-answers when the lead asks whether it is **still there**. A helper that stays quiet
+answers when the lead asks whether it is **still there**, as long as the work moves. A helper that stays quiet
 past the order's **waiting time**, which depends on the order's priority, loses the
 order to the next helper.
 
@@ -70,9 +70,10 @@ held, the most urgent first and the older first among equals:
    - A helper can still take the order around the time the withdrawal lands: its
      `take` may have read the thread a moment before. So at the next check the lead
      reads the thread again.
-   - When that helper has a taken mark after its order, before or after the
-     withdrawal, with no return after it, someone may be working. The order goes to
-     the Operator, and no one gets the task, the lead included.
+   - When that helper has a taken mark after its order that the lead had not seen
+     when it withdrew, with no return after it, someone may be working. The order
+     goes to the Operator, and no one gets the task, the lead included. (A taken mark
+     the lead had seen is the ping's business, below.)
    - Otherwise the helper counts as tried, and the lead goes back to step 1.
    - The lead counts a taken or returned mark only from the account its list gives
      that helper: a stranger's fake mark changes nothing.
@@ -99,11 +100,12 @@ held, the most urgent first and the older first among equals:
 - **Waiting times:** each priority has one, in minutes, in the lead's helper list
   (`"waiting": {"P0": 30, "P1": 120, "P2": 480, "P3": 1440}` by default).
   `tigerharness helpers waiting <P0..P3> <minutes>` changes one; it refuses less than
-  30, so a helper always has at least a quarter of an hour to answer.
-- **A sign of life** is, from the account the list gives the named helper, in the
-  order's issue: its taken mark, its answer to a ping, or any newer comment; or an
-  update of its pull request for the order.
-- **The ping:** when the helper has shown no sign of life for half the waiting time,
+  30. Only the waiting time re-assigns; ADR 0015's four-hour message stays a notice to
+  the Operator.
+- **A sign of life** is a post in the order's issue from the account the list gives
+  the named helper: its taken mark, an answer to a ping, or any other comment. A pull
+  request's update is not one: anyone can comment on it.
+- **The ping:** when a working read shows no sign of life for half the waiting time,
   the lead asks. It keeps one comment of its own in the issue, holding
   `<!-- tigerharness:ping v1 helper=<name> n=<k> -->` and a plain line, and edits it
   for each new ping, with the next `n`. An edit notifies nobody.
@@ -111,22 +113,31 @@ held, the most urgent first and the older first among equals:
   background while the order is worked. Every five minutes it reads the issue. To a
   ping from a trusted account that names this helper, with an `n` it has not answered,
   it answers in one comment of its own, edited likewise, holding
-  `<!-- tigerharness:answer v1 helper=<name> n=<k> -->`.
+  `<!-- tigerharness:answer v1 helper=<name> n=<k> -->`, but **only when the work
+  moved** since its previous answer: a file in the order's worktree, or Claude Code's
+  record of the sessions in this checkout, changed. A session stuck on a usage limit,
+  or gone, moves nothing and so gives no answer.
   - It makes no model call and writes nothing when a read fails.
-  - It ends when the order no longer stands, and says so, and when the session that
-    started it is gone: an answer then would claim work that nobody does.
-- **No answer:** when the full waiting time passes with no sign of life, the lead
-  withdraws the order, as in step 3, the helper counts as tried, and the lead goes back
-  to step 1. One Slack message tells the Operator where the order went.
-  - Unlike a late taken mark (step 3), this does not send the order to the Operator.
-    The helper was asked and did not answer, and if it was working after all, the
-    withdrawal stops it before it hands anything in: it reads its order again before a
-    pull request opens (ADR 0015). At worst its work is wasted.
-  - An order the Operator named by hand (`helpers send --to`) is not given to another
-    helper: the Operator chose that helper, and hears once that it did not answer.
-- **Unknown reads:** a read that fails is no sign of life and no silence either. The
-  lead re-assigns only after a read that worked shows the waiting time passed with no
-  sign of life.
+  - It ends when the order no longer stands, and says so; in a phone session also
+    after 110 minutes, as `helper wait` does.
+  - The skill runs the order's sub-agent in the background, beside the watcher. When
+    the watcher ends, the session starts it again, or, when the order no longer
+    stands, stops the sub-agent at once.
+- **No answer:** the lead withdraws the order, as in step 3, the helper counts as
+  tried, and the lead goes back to step 1, once all of these hold:
+  - a working read showed the ping;
+  - a working read at least a quarter of an hour after that one, and after the full
+    waiting time, shows no sign of life since the ping.
+
+  A read that fails is no silence: an outage delays a re-assign, never causes one.
+  One Slack message tells the Operator where the order went.
+- **A withdrawn order's pull request is never landed:** a pull request from the
+  branch of an order the lead withdrew becomes no review task. The lead closes it with
+  a plain comment. A helper that passed its last check just before the withdrawal
+  landed, and marked its pull request ready, so changes nothing.
+- **A helper that lost an order for going quiet** is not picked again for a day.
+- **An order the Operator named by hand** (`helpers send --to`) is not given to another
+  helper: the Operator chose that helper, and hears once that it did not answer.
 
 ### Who is around: the roll call
 
@@ -178,10 +189,10 @@ These come in addition to ADR 0015's rules.
    helper.
 2. An issue holds at most one named order that is not withdrawn. The lead withdraws
    before it names another helper there.
-3. A taken mark of the named helper after its order, with no return after it, sends
-   the order to the Operator, whether it comes before or after a withdrawal: no one
-   gets the task then, the lead included. Only marks by the account the list gives
-   that helper count.
+3. A taken mark of the named helper after its order, with no return after it, that
+   the lead had not seen when it withdrew an order nobody had taken, sends the order
+   to the Operator: no one gets the task then, the lead included. Only marks by the
+   account the list gives that helper count.
 4. The lead picks only a listed helper that is inside its hours (in its own time
    zone), is named in no unfinished order, was not tried for this task, and was seen
    in the roll call today or yesterday; while the roll call cannot be read, by its hours
@@ -194,16 +205,19 @@ These come in addition to ADR 0015's rules.
    its own, and no helper gets it later.
 8. Tasks for any helper go out most urgent first, the older first among equals.
 9. Choosing, withdrawing, the roll call, pings and answers make no model call.
-10. The lead re-assigns a taken order only for a task for any helper, only after a read
-    that worked shows no sign of life from the named helper's account for the order's
-    full waiting time, and only after a ping made at least a quarter of an hour
-    before.
+10. The lead re-assigns a taken order only for a task for any helper, and only when a
+    working read showed its ping, and a working read at least a quarter of an hour
+    later, and after the full waiting time, shows no sign of life from the named
+    helper's account since the ping. A pull request's update is no sign of life.
 11. A helper answers only a ping from a trusted account that names it, in the issue of
-    an order it holds, with an `n` it has not answered; and only while the session
-    that started it runs.
+    an order it holds, with an `n` it has not answered; and only when the work moved
+    since its previous answer.
 12. The lead and the helper each keep at most one ping or answer comment per issue,
     and edit it.
 13. A waiting time under 30 minutes is refused.
+14. A pull request from the branch of an order the lead withdrew never becomes a
+    review task.
+15. A helper that lost an order for going quiet is not picked for a day.
 
 ## Costs
 
@@ -216,12 +230,14 @@ These come in addition to ADR 0015's rules.
   - When the first helper picked is around, work starts within one look of the lead's
     check and one look of that helper: up to 20 minutes at the default ten-minute
     looks.
-  - Each helper that is away when picked adds the hour the lead waits for it.
+  - Each helper that is away when picked adds the time the lead waits for it: the
+    order's waiting time, at most an hour.
 
 ## What this changes in ADR 0015
 
 - **The helper's side:** the roll-call comment, and `helper watch` while it works an
   order. It reads the same orders, and the step-1 code already reads the withdrawal.
+  The skill runs the order's sub-agent in the background, beside the watcher.
 - **The lead's side:** tasks for any helper, the choice, the helper list, the waiting
   times and the pings join step 3.
 - **The roll call and the watcher:** they join step 2.
@@ -241,7 +257,7 @@ These come in addition to ADR 0015's rules.
 - **The first taken mark wins:** two helpers collide, and a helper cannot tell a
   stranger's fake mark from another helper's.
 - **The roll call alone deciding:** a stranger who floods it would steer the choice.
-  Here the lead keeps the last good read, and a wrong guess costs an hour, not an order.
+  Here the lead keeps the last good read, and a wrong guess costs a wait, not an order.
 - **Helpers choosing from open issues:** rejected in ADR 0015, still rejected.
 - **A heartbeat the helper posts by itself,** with no ping: fewer reads, but the
   Operator asked for the lead to ask, and the watcher reads the issue anyway to see a
@@ -255,8 +271,9 @@ These come in addition to ADR 0015's rules.
 
 1. In which order to try free helpers: the order of the list, or the one idle
    longest.
-2. Whether the watcher should stop the helper's work at once when its order is
-   withdrawn, rather than at the next read of the order before a pull request.
+2. Whether a quarter of an hour with nothing moved is too short for some work, such as
+   one long test run that writes nothing until it ends. Measure on the first P0
+   orders.
 
 The Operator chose to keep the roll call (2026-12-17), knowing that the times of its
 edits show roughly when a helper is on.
