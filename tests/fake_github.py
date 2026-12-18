@@ -39,6 +39,10 @@ class Issue:
     title: str = "An issue"
     created: str = "2026-12-17T12:00:00Z"
     state_reason: str | None = None
+    #: Comments, by their place from 1, that lists leave out: *hidden*
+    #: ones are still there (the pages shifted), *deleted* ones are gone.
+    hidden: set[int] = field(default_factory=set)
+    deleted: set[int] = field(default_factory=set)
 
 
 @dataclass
@@ -139,6 +143,16 @@ class FakeGitHub:
             open_ = [self._issue(i) for _n, i in sorted(self.issues.items())
                      if i.state == "open"]
             return 200, paged(open_)
+        if (method == "GET" and parts[:2] == ["issues", "comments"]
+                and len(parts) == 3 and parts[2].isdigit()):
+            number, index = divmod(int(parts[2]), 1000)
+            issue = self.issues.get(number)
+            if (issue is None or not 0 < index <= len(issue.comments)
+                    or index in issue.deleted):
+                return 404, {"message": "Not Found"}
+            author, text = issue.comments[index - 1]
+            return 200, {"id": int(parts[2]), "user": self._user(author),
+                         "body": text}
         if (method == "PATCH" and parts[:2] == ["issues", "comments"]
                 and len(parts) == 3 and parts[2].isdigit()):
             number, index = divmod(int(parts[2]), 1000)
@@ -166,7 +180,8 @@ class FakeGitHub:
                      "user": self._user(a), "body": b,
                      "created_at": self.times.get((issue.number, n + 1),
                                                   "2026-12-17T12:00:00Z")}
-                    for n, (a, b) in enumerate(issue.comments)])
+                    for n, (a, b) in enumerate(issue.comments)
+                    if n + 1 not in issue.hidden | issue.deleted])
             if method == "POST" and parts[2:] == ["comments"]:
                 self.comment(issue.number, self.me[0], body["body"])
                 return 201, {"id": issue.number * 1000 + len(issue.comments)}

@@ -353,9 +353,39 @@ def names_helper(text: str, helper: str) -> bool:
 
 
 #: The line that makes an issue the roll call (ADR 0016), and the head
-#: of the line that makes a comment a helper's own in it.
+#: of the line that makes a comment a helper's own in it: ``v2`` from a
+#: helper that answers pings (:data:`ANSWER_HEAD`), ``v1`` from one built
+#: before, which the lead never picks.
 ROLL_CALL = "<!-- tigerharness:roll-call v1 -->"
-HERE_HEAD = "<!-- tigerharness:here v1 helper="
+HERE_HEAD = "<!-- tigerharness:here v2 helper="
+HERE_V1_HEAD = "<!-- tigerharness:here v1 helper="
+#: The lead's question in an order's issue, whether its helper is still
+#: there, and the helper's answer (ADR 0016): one comment each, edited
+#: with the next number, ``<head><helper> n=<k> -->``.
+PING_HEAD = "<!-- tigerharness:ping v1 helper="
+ANSWER_HEAD = "<!-- tigerharness:answer v1 helper="
+NUMBER_MAX = 999_999
+
+
+def numbered_mark(head: str, helper: str, n: int) -> str:
+    """The marker line *head* names, for *helper*, with the number *n*."""
+    return f"{head}{helper} n={n}{_MARK_TAIL}"
+
+
+def numbered(text: str, head: str, helper: str) -> int | None:
+    """The largest number of the marker lines *head* for *helper* in
+    *text*, outside a fenced code block; None when it holds none."""
+    found = None
+    for line, outside in _lines(text):
+        if not (outside and line.startswith(head)
+                and line.endswith(_MARK_TAIL)):
+            continue
+        name, sep, n = line[len(head):-len(_MARK_TAIL)].partition(" n=")
+        if (sep and is_name(name) and same_name(name, helper)
+                and n.isascii() and n.isdigit()
+                and 0 < int(n) <= NUMBER_MAX):
+            found = max(found or 0, int(n))
+    return found
 
 
 def has_line(text: str, wanted: str) -> bool:
