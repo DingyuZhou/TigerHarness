@@ -92,29 +92,35 @@ The rest sets a direction, and names the questions each later step must answer f
      - first it runs `after` for a copy that no other live session holds. The copy
        names its holder itself: the session and the process noted in it, judged as
        ADR 0016 judges a lease, not by the issue's lease (a newer order in the same
-       issue writes over that). A copy whose session is the one running the command
-       counts as ended, as for its watchers; with no session id, none does. It
+       issue writes over that). A copy whose session and process are those running
+       the command counts as ended, as for its watchers; with no session id, none
+       does. It
        refuses while any copy remains, so two orders never share one. A copy
        already renamed aside is only finished, never held;
-     - if it refuses, it prints why and the copy's issue: while another live
-       session holds that copy, the answer is to wait for that order, or, once the
-       Operator knows that session is gone, `after --holder-gone`; otherwise
-       `helper notebook after <that issue>`. The session gives its order back
+     - if it refuses, it prints why, the copy's issue, and its holder's session id
+       and process: while another live session holds that copy, the answer is to
+       wait for that order, or, once the Operator knows that session is gone,
+       `after --holder-gone <that session id>`; otherwise `helper notebook after
+       <that issue>`. The session gives its order back
        (`helper return`), tells the Operator what `before` printed, and waits for
        the Operator, taking no order: the causes do not go away by themselves (a
-       lease that cannot be read, a session that ended in a process that lives
-       on, a notebook moved by a setting `before` does not accept), so going on
-       would take and give back every later order;
+       copy that cannot be read, a session that ended in a process that lives on,
+       a notebook moved by a setting `before` does not accept), so going on would
+       take and give back every later order;
      - `helper notebook after <n>` compares the notebook with the copy, entry by
        entry, never following a link. It reads only the folder noted at `before`.
        It refuses (exit 1) when no copy is saved, when the copy is for another
        issue, or when another live session holds it (as above). So it never puts
        back what it does not have, nor under a sub-agent still at work. Given no
-       issue, it takes the copy's own;
-     - a holder can look alive for good: a lease or copy that cannot be read, or a
-       session that ended in a process that lives on (a Remote Control server, an
-       editor). So `after --holder-gone` skips the hold check. Only the Operator
-       runs it, once they know that session is gone; the skill never does;
+       issue, it takes the copy's own, and with no copy there it ends with exit 0;
+     - a holder can look alive for good: a session that ended in a process that
+       lives on (a Remote Control server, an editor). So `after --holder-gone
+       <session id>` skips the hold check for the copy that session holds. Only the
+       Operator runs it, once they know that session is gone; the skill never does;
+     - a copy that cannot be read (written by a newer version, say) cannot be put
+       back. `after --holder-gone` moves it aside whole, into
+       `working/notebook-unread/`, and says so, for the Operator to compare by
+       hand;
      - unchanged, it removes the copy (exit 0). Changed, it first copies each changed
        or new entry, a link or a folder as it is, into
        `working/notebook-<n>.changed/`. That folder is never emptied; a file whose
