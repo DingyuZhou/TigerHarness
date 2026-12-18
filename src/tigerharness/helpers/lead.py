@@ -747,9 +747,16 @@ def check(ck: Check) -> list[str]:
                         _review_open(ck, data, pull)
                     except SKIP as exc:
                         log.info("helpers check: a pull request: %s", exc)
+                # Half the reading time at most for the orders, whatever
+                # floods they hold: the rest is placing's and sorting's.
+                # The orders not looked at come first at the next check.
+                orders_until = None if until is None else (
+                    ck.ticks() + (until - ck.ticks()) / 2)
                 for number in sorted(data["sent"], key=lambda n: (
                         str(data["sent"][n].get("looked", "")), int(n))):
                     ck.go()
+                    if orders_until is not None and ck.ticks() >= orders_until:
+                        break
                     _look(ck, data, int(number))
                 ck.go()
                 from .choose import place

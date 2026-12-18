@@ -382,6 +382,33 @@ class TestSend:
                 not in fake.calls[start:])
         assert "failing_since" in lead.read_state(root)["sent"]["1"]
 
+    def test_floods_leave_half_a_check_for_the_rest(
+            self, fake, cfg_path, root, task, tmp_path, monkeypatch):
+        """Review finding: three slow floods took every check, so no task
+        for any helper was placed. The order not looked at comes first at
+        the next check."""
+        tasks = [task] + [scaffold.new_task(
+            prd_text=BRIEF, persona="Ayako",
+            paths=JournalPaths(root=root)).task_id for _ in range(2)]
+        for each in tasks:
+            sent(fake, cfg_path, each, tmp_path)
+        monkeypatch.setattr(github, "PER_PAGE", 2)
+        for number in (1, 2, 3):
+            for _ in range(4):
+                fake.comment(number, STRANGER[0], "Spam.")
+        pages = {f"GET /repos/owner/project/issues/{n}/comments"
+                 for n in (1, 2, 3)}
+        c = ck(fake, cfg_path, root, slack=Slack(False), deadline=50.0,
+               ticks=lambda: 5.0 * sum(call in pages for call in fake.calls))
+        lead.check(c)
+        assert not c.late
+        recs = lead.read_state(root)["sent"]
+        assert ["looked" in recs[n] for n in "123"] == [True, True, False]
+        before = len(fake.calls)
+        lead.check(ck(fake, cfg_path, root, slack=Slack(False)))
+        firsts = [call for call in fake.calls[before:] if call in pages]
+        assert firsts[0] == "GET /repos/owner/project/issues/3/comments"
+
     def test_an_ended_order_that_comes_back_holds_its_task_again(
             self, fake, cfg_path, root, task, tmp_path):
         sent(fake, cfg_path, task, tmp_path)
