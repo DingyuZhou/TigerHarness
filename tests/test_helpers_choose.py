@@ -443,12 +443,13 @@ class TestPostsInDoubt:
         check(fake, path, root)
         monkeypatch.setattr(github, "MAX_PAGES", 1)
         monkeypatch.setattr(github, "PER_PAGE", 2)
-        for _ in range(3):
-            fake.comment(ISSUE, STRANGER[0] + 1, "Spam.")
+        fake.comment(ISSUE, STRANGER[0] + 1, "Spam.")  # 2: at the limit
+        start = len(fake.calls)
         assert check(fake, path, root, 1) == [
             f"task {task}: goes to the Operator: its issue #{ISSUE} is past "
             f"the read limit, and the order there may still stand"]
         assert state(root)["any"] == {}
+        assert f"GET {REPO}/issues/{ISSUE}/comments" not in fake.calls[start:]
 
     def test_a_withdrawal_answered_strangely_is_in_doubt(
             self, fake, path, root, task, tmp_path):
@@ -764,7 +765,7 @@ class TestPing:
          [None, True]),
         (None, f"{REPO}/issues/{ISSUE}", [None, None]),
         ("deleted", f"{REPO}/issues/{ISSUE}", [True, None]),
-        ("flooded", f"{REPO}/issues/{ISSUE}/comments", [None]),
+        ("flooded", f"{REPO}/issues/{ISSUE}", [None]),
         ("lost", REPO, [True, True]),
     ])
     def test_a_check_cut_short_in_an_outage_fails_the_reads_it_missed(
@@ -1119,9 +1120,13 @@ class TestReads:
         monkeypatch.setattr(github, "MAX_PAGES", 1)
         monkeypatch.setattr(github, "PER_PAGE", 2)
         slack = Slack()
+        start = len(fake.calls)
         assert check(fake, path, root, 5, slack=slack)[0] == (
             f"task {task}: goes to the Operator: its issue #{ISSUE} is past "
             f"the read limit, and the order there may still stand")
+        # Known by its count: no page read (review finding: a flood of
+        # slow pages took each check's time).
+        assert f"GET {REPO}/issues/{ISSUE}/comments" not in fake.calls[start:]
         assert state(root)["sent"] == {} and state(root)["any"] == {}
         assert "It stays paused" in slack.said[0]
 
@@ -1298,9 +1303,11 @@ class TestRollCall:
                                             "v2": True}}}})
         for_any(fake, path, task, tmp_path)
         monkeypatch.setattr(github, "MAX_PAGES", 1)
-        monkeypatch.setattr(github, "PER_PAGE", 3)
+        monkeypatch.setattr(github, "PER_PAGE", 3)  # 3 comments: at the limit
         slack = Slack()
+        start = len(fake.calls)
         assert check(fake, path, root, slack=slack)[-1] == sent_to(task, "Sai")
+        assert f"GET {REPO}/issues/{ROLL}/comments" not in fake.calls[start:]
         assert fake.issues[ROLL].state == "closed"
         assert "flooded past the read limit" in slack.said[0]
         assert "issue" not in state(root)["roll"]
@@ -1357,6 +1364,15 @@ class TestRollCall:
         assert list(choose.read_roll(c, data)) == ["Sai"]
         fake.issues[ROLL].deleted.add(1)
         assert choose.read_roll(c, data) == {}
+
+    def test_the_newest_open_roll_call_is_read(self, fake, path, root, task,
+                                               tmp_path):
+        """Not an older one left open."""
+        fake.issue(ROLL - 10, OPERATOR[0], f"{ROLL_CALL}\nWho is around.")
+        roll(fake, "Sai")
+        for_any(fake, path, task, tmp_path)
+        assert check(fake, path, root)[-1] == sent_to(task, "Sai")
+        assert state(root)["roll"]["issue"] == ROLL
 
     def test_a_flooded_one_that_will_not_close_is_said(
             self, fake, path, root, task, tmp_path, monkeypatch):

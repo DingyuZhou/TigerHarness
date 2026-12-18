@@ -98,7 +98,9 @@ held, the most urgent first and the older first among equals:
 - An answer that is unknown never counts as "free", "not taken" or "returned": the lead
   waits for a read that works.
 - An issue past the read limit (900 comments or more) goes to the Operator: it will
-  not become readable again. Reads that fail for a while are rule 16's.
+  not become readable again. The lead knows it by the count in the issue it just
+  read, before it reads any page: a flood of slow pages would take each check's
+  time. Reads that fail for a while are rule 16's.
 
 ### Is the helper still there: the ping
 

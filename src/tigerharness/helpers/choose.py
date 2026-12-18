@@ -42,7 +42,8 @@ from .github import (
 from .helper import PRIORITIES, _post, branch, standing
 from .lead import (
     NOT_TAKEN_S, RETRY_S, SKIP, Check, Known, _comments, _did, _review,
-    _seconds, _stamp, for_order, names_order, repo_readable, write_state,
+    _seconds, _stamp, for_order, names_order, past_limit, repo_readable,
+    write_state,
 )
 
 log = logging.getLogger("tigerharness.helpers.choose")
@@ -186,6 +187,11 @@ def _place(ck: Check, data: dict[str, Any], task_id: str,
         if issue["state"] == "closed":
             return end(ck, data, task_id, f"ended: its issue "
                                            f"#{task['issue']} was closed")
+        if past_limit(issue):  # no order there could be followed
+            return end(ck, data, task_id, f"goes to the Operator: its issue "
+                                           f"#{task['issue']} is past the "
+                                           f"read limit, and the order there "
+                                           f"may still stand")
     if pending.get("kind") == "order":
         return _find_order(ck, data, task_id)
     if not roll:
@@ -385,7 +391,8 @@ def _sent(ck: Check, data: dict[str, Any], task_id: str,
 
 def _find_order(ck: Check, data: dict[str, Any], task_id: str) -> None:
     """An order whose post is in doubt: shown, it was made; not shown, it
-    is posted again."""
+    is posted again. (One in an issue past the read limit never comes
+    here: :func:`_place` sends its task to the Operator.)"""
     task = data["any"][task_id]
     helper = ck.cfg.named(task["pending"]["helper"])
     if helper is None:  # its order may stand: no second one there
@@ -394,14 +401,8 @@ def _find_order(ck: Check, data: dict[str, Any], task_id: str) -> None:
                                        f"order in issue #{task['issue']} is "
                                        f"in doubt, is no longer in the list")
     issue = ck.gh.call("GET", f"/repos/{ck.cfg.repo}/issues/{task['issue']}")
-    try:
-        comments = _comments(ck, task["issue"])
-    except TooLong:  # it will not become readable again (ADR 0016)
-        return end(ck, data, task_id, f"goes to the Operator: its issue "
-                                       f"#{task['issue']} is past the read "
-                                       f"limit, and the order there may "
-                                       f"still stand")
-    posts = [_post(issue)] + [_post(c) for c in comments]
+    # Its count was checked by _place, from the read just before.
+    posts = [_post(issue)] + [_post(c) for c in _comments(ck, task["issue"])]
     view = Config(ck.cfg.repo, helper.name, frozenset({ck.lead_id}),
                   account=helper.account)
     if standing(posts, view, helper.account).state != "none":
@@ -428,7 +429,7 @@ def follow(ck: Check, data: dict[str, Any], number: int,
         return end(ck, data, task_id, f"goes to the Operator: the helper "
                                        f"of its order in issue #{number} is "
                                        f"no longer in the list")
-    raw = _comments(ck, number)
+    raw = _comments(ck, number, issue)
     _check_seen(ck, rec, raw, helper)
     pending = task.get("pending", {})
     if pending.get("kind") == "withdraw":
@@ -741,8 +742,8 @@ def read_roll(ck: Check, data: dict[str, Any]) -> dict[str, dict] | None:
     told = state.setdefault("told", [])
     number = None
     try:
-        number = _roll_issue(ck, state)
-        raw = _comments(ck, number)
+        number, issue = _roll_issue(ck, state)
+        raw = _comments(ck, number, issue)
     except Unknown as exc:
         log.info("helpers check: the roll call: %s", exc)
         if isinstance(exc, TooLong) and number is not None:
@@ -800,10 +801,11 @@ def read_roll(ck: Check, data: dict[str, Any]) -> dict[str, dict] | None:
     return state["seen"]
 
 
-def _roll_issue(ck: Check, state: dict[str, Any]) -> int:
-    """The roll call's issue: the one noted, while it is open and the
-    lead's; else the newest open one of the lead's; else a new one. One
-    whose answer was lost is found by the next check's read."""
+def _roll_issue(ck: Check, state: dict[str, Any]) -> tuple[int, Any]:
+    """The roll call's issue, and what was read of it (None for a new
+    one): the one noted, while it is open and the lead's; else the newest
+    open one of the lead's; else a new one. One whose answer was lost is
+    found by the next check's read."""
     number = state.get("issue")
     if number is not None:
         try:
@@ -812,20 +814,21 @@ def _roll_issue(ck: Check, state: dict[str, Any]) -> int:
             issue = None  # deleted: another is found or opened
         if (isinstance(issue, dict) and issue.get("state") == "open"
                 and _post(issue).author == ck.lead_id):
-            return number
+            return number, issue
         state.pop("issue")
-    found = None
-    for issue in ck.gh.pages(f"/repos/{ck.cfg.repo}/issues",
-                             {"state": "open", "creator": ck.lead_login},
-                             between=ck.go):
+    def is_roll(issue: dict[str, Any]) -> bool:
         post = _post(issue)
-        if (post.author == ck.lead_id and has_line(post.text, ROLL_CALL)
+        return (post.author == ck.lead_id and has_line(post.text, ROLL_CALL)
                 and type(issue.get("number")) is int
-                and "pull_request" not in issue):
-            found = max(found or 0, issue["number"])
+                and "pull_request" not in issue)
+
+    found = max(filter(is_roll, ck.gh.pages(
+        f"/repos/{ck.cfg.repo}/issues",
+        {"state": "open", "creator": ck.lead_login}, between=ck.go)),
+        key=lambda issue: issue["number"], default=None)
     if found is not None:
-        state["issue"] = found
-        return found
+        state["issue"] = found["number"]
+        return found["number"], found
     ck.go()
     answer = ck.gh.call("POST", f"/repos/{ck.cfg.repo}/issues",
                         body={"title": ROLL_TITLE, "body": ROLL_BODY})
@@ -833,4 +836,4 @@ def _roll_issue(ck: Check, state: dict[str, Any]) -> int:
     if type(number) is not int:
         raise Unknown("the new roll call's answer is strange")
     state["issue"] = number
-    return number
+    return number, None

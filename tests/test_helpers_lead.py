@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from tigerharness import drive_feed
-from tigerharness.helpers import lead
+from tigerharness.helpers import github, lead
 from tigerharness.helpers.github import (
     ORDER_END, ORDER_HEAD, RETURNED_HEAD, TAKEN_HEAD, GitHub, SetupError,
     Unknown, find_order, mark,
@@ -361,6 +361,26 @@ class TestSend:
                              now=NOON + 24 * 3600)) == []
         assert not any("ended" in rec
                        for rec in lead.read_state(root)["sent"].values())
+
+    @pytest.mark.parametrize("resumed", [False, True])
+    def test_a_flooded_issue_is_known_by_its_count(
+            self, fake, cfg_path, root, task, tmp_path, monkeypatch, resumed):
+        """No page is read (review finding: a flood of slow pages took
+        each check's time)."""
+        sent(fake, cfg_path, task, tmp_path)
+        if resumed:  # only its message is left
+            data = lead.read_state(root)
+            data["sent"]["1"]["resumed"] = True
+            lead.write_state(root, data)
+        monkeypatch.setattr(github, "MAX_PAGES", 1)
+        monkeypatch.setattr(github, "PER_PAGE", 2)
+        for _ in range(2):
+            fake.comment(1, STRANGER[0], "Spam.")
+        start = len(fake.calls)
+        lead.check(ck(fake, cfg_path, root, slack=Slack(False)))
+        assert ("GET /repos/owner/project/issues/1/comments"
+                not in fake.calls[start:])
+        assert "failing_since" in lead.read_state(root)["sent"]["1"]
 
     def test_an_ended_order_that_comes_back_holds_its_task_again(
             self, fake, cfg_path, root, task, tmp_path):

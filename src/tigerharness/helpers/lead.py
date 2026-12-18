@@ -50,6 +50,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, TextIO
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from . import github as github_
 from . import hours as hours_
 
 from .github import (
@@ -885,7 +886,21 @@ def check_if_lead(root: Path, path: Path | None = None, *,
                        time.time() if now is None else now, deadline, ticks))
 
 
-def _comments(ck: Check, number: int) -> list[dict[str, Any]]:
+def past_limit(issue: Any) -> bool:
+    """Whether the *issue* just read has as many comments as a read may
+    take, or more: its pages would end in :class:`TooLong`."""
+    count = issue.get("comments") if isinstance(issue, dict) else None
+    return (type(count) is int
+            and count >= github_.MAX_PAGES * github_.PER_PAGE)
+
+
+def _comments(ck: Check, number: int,
+              issue: Any = None) -> list[dict[str, Any]]:
+    """The comments of issue *number*. Given the *issue* just read, one
+    past the read limit is refused by its count, before any page: a flood
+    whose pages are slow would spend each check's time on it."""
+    if past_limit(issue):
+        raise TooLong(f"issue #{number}: past the read limit")
     items = ck.gh.pages(f"/repos/{ck.cfg.repo}/issues/{number}/comments",
                         between=ck.go)
     if not all(isinstance(c, dict) for c in items):
@@ -908,11 +923,11 @@ def _follow(ck: Check, data: dict[str, Any], number: int) -> None:
     if rec.get("resumed") and helper is not None:
         # Its task is back on the board already; only the message is left.
         return _returned(ck, data, number, rec, helper,
-                         _comments(ck, number))
+                         _comments(ck, number, issue))
     if issue["state"] == "closed" or helper is None:
         return _ended(ck, data, number, rec, "was closed" if helper
                       else "has a helper no longer in the list")
-    raw = _comments(ck, number)
+    raw = _comments(ck, number, issue)
     lead_id = rec.get("lead") or ck.lead_id
     view = Config(ck.cfg.repo, helper.name, frozenset({lead_id}),
                   account=helper.account)
