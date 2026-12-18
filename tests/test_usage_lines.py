@@ -415,7 +415,8 @@ def _plant(path: Path, how: str, good: dict, tmp_path: Path) -> None:
         body = json.dumps(good)
         path.write_text(body + " " * (ug.STATE_FILE_MAX + 1 - len(body)))
     elif how == "deep":
-        # Under the cap: 3.15 parses it, and then str() of it overflows.
+        # Under the cap. Some Pythons refuse it as too deep; others parse
+        # it, and a list is no text.
         key = "why" if "why" in good else "error"
         deep = "[" * 30000 + "]" * 30000
         path.write_text(json.dumps({**good, key: "@"}).replace('"@"', deep))
