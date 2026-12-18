@@ -57,6 +57,9 @@ class FakeGitHub:
     #: Pull requests, as (head "login:branch", draft, state), and maybe a
     #: fourth item: when it was last updated.
     pulls: list[tuple] = field(default_factory=list)
+    #: More of each pull request, by its number (its place from 1): its
+    #: ``body``, ``merged_at``, or a ``user`` other than the head's owner.
+    pull_extra: dict[int, dict] = field(default_factory=dict)
     #: When a comment was made, by (issue, its place from 1); others were
     #: made at noon.
     times: dict[tuple[int, int], str] = field(default_factory=dict)
@@ -133,7 +136,8 @@ class FakeGitHub:
                                  "login": login},
                         "head": {"ref": ref},
                         "updated_at": more[0] if more
-                        else "2026-12-17T12:00:00Z"})
+                        else "2026-12-17T12:00:00Z",
+                        **self.pull_extra.get(n + 1, {})})
             return 200, paged(found)
         if method == "POST" and parts == ["issues"]:
             number = max(self.issues, default=0) + 1
