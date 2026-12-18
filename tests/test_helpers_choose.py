@@ -256,24 +256,26 @@ class TestPick:
         assert board.calls == [["--journal-dir", str(root), "resume", task]]
         assert state(root)["resume"] == []
 
-    def test_a_resume_the_board_refuses_is_tried_again(
-            self, fake, path, root, task, tmp_path):
-        """A failing board does not stop the rest of the check (review
-        finding)."""
+    def test_a_resume_the_board_refuses_is_said(self, fake, path, root,
+                                                task, tmp_path):
+        """A board that raises fails the resume like one that answers no:
+        the Operator hears it, and the rest of the check goes on (review
+        findings)."""
         roll(fake)
         check(fake, path, root)
         change(root, lambda d: d.update({"resume": [task]}))
+        code, out = run(fake, path, "send", task, "--to", "Sai", "--order",
+                        str(order_file(tmp_path)), "--title", "T")
+        assert code == REFUSED and "is going back on the board" in out
 
         class Broken(Board):
             def __call__(self, argv):
                 raise OSError("the board is away")
-        check(fake, path, root, 1, board=Broken())
-        assert state(root)["resume"] == [task]
-        code, out = run(fake, path, "send", task, "--to", "Sai", "--order",
-                        str(order_file(tmp_path)), "--title", "T")
-        assert code == REFUSED and "is going back on the board" in out
-        check(fake, path, root, 2)
+        slack = Slack()
+        check(fake, path, root, 1, board=Broken(), slack=slack)
         assert state(root)["resume"] == []
+        assert slack.said == [f"Resuming task {task} failed: run "
+                              f"`tigerharness journal resume {task}`."]
 
     def test_the_record_says_so_before_the_board(self, fake, path, root,
                                                  task, tmp_path):
@@ -347,6 +349,24 @@ class TestPick:
 
 
 # ------------------------------------------------- posts in doubt (rule 5)
+
+class TestBusy:
+    def test_an_ended_order_waiting_for_its_message_keeps_nobody_busy(
+            self, fake, path, root, task, other, tmp_path):
+        """Review finding: with Slack down, its helper stayed busy, and
+        every task went to the lead."""
+        roll(fake, "Sai")
+        code, out = run(fake, path, "send", other, "--to", "Sai", "--order",
+                        str(order_file(tmp_path)), "--title", "T")
+        assert code == 0, out
+        [number] = [n for n in fake.issues if n != ROLL]
+        fake.issues[number].state = "closed"
+        check(fake, path, root, slack=Slack(False))
+        assert state(root)["sent"][str(number)]["ended"] is True
+        for_any(fake, path, task, tmp_path)
+        assert check(fake, path, root, 1, slack=Slack(False))[-1] == sent_to(
+            task, "Sai", number + 1)
+
 
 class TestPostsInDoubt:
     def test_an_issue_whose_answer_was_lost_is_found(self, fake, path, root,
@@ -678,6 +698,7 @@ class TestPing:
         (f"{REPO}/issues/{ISSUE + 1}", f"{REPO}/issues/{ISSUE + 1}",
          [None, True]),
         (None, f"{REPO}/issues/{ISSUE}", [None, None]),
+        ("deleted", f"{REPO}/issues/{ISSUE}", [True, None]),
     ])
     def test_a_check_cut_short_in_an_outage_fails_the_reads_it_missed(
             self, fake, path, root, task, other, tmp_path, failing, cut,
@@ -693,7 +714,9 @@ class TestPing:
         take(fake, "Rukawa", ISSUE + 1)
         check(fake, path, root, 15)
         check(fake, path, root, 20)
-        if failing:
+        if failing == "deleted":  # a 404 is no outage (review finding)
+            del fake.issues[ISSUE]
+        elif failing:
             fake.fail_on[f"GET {failing}"] = ["500"]
         start = len(fake.calls)
         c = ck(fake, path, root, now=at(30), lead_id=OPERATOR[0],

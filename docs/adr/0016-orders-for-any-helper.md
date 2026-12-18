@@ -157,7 +157,9 @@ held, the most urgent first and the older first among equals:
     at its next working read, and the answer half starts over: an outage, which
     stops the watcher's answers too, delays a re-assign, never causes one. A check
     that can read nothing (its first call to GitHub fails) is a failed read of every
-    issue whose ping was shown.
+    issue whose ping was shown; so is one that runs out of time after a read failed,
+    for the issues it did not read. A deleted issue, or one past the read limit, is
+    no outage.
   - When the issue cannot be read for longer than the waiting time, the Operator hears
     so once, and the lead keeps trying.
   - Comments a stranger deletes between two pages of a list shift the pages, and

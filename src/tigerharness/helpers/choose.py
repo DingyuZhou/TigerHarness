@@ -141,10 +141,7 @@ def place(ck: Check, data: dict[str, Any]) -> None:
                          if _seconds(w.get("at")) >= cutoff]
     for task_id in list(data.get("resume", [])):
         ck.go()  # one the lead works, from a check that ended first
-        try:
-            _resume(ck, data, task_id)
-        except SKIP as exc:
-            log.info("helpers check: task %s: %s", task_id, exc)
+        _resume(ck, data, task_id)
     roll: list[Any] = []  # read once, when a pick needs it
     for task_id in sorted(data["any"], key=lambda t: _task_key(data, t)):
         ck.go()
@@ -214,7 +211,8 @@ def _busy(data: dict[str, Any], h: Known, roll: dict | None) -> bool:
     is posting, or the one its roll-call line says it is on?"""
     for rec in data["sent"].values():
         if (rec.get("account") == h.account and "pull" not in rec
-                and not rec.get("ready") and not rec.get("resumed")):
+                and not rec.get("ready") and not rec.get("resumed")
+                and not rec.get("ended")):
             return True
     for task in data["any"].values():
         pending = task.get("pending", {})
@@ -266,7 +264,12 @@ def _resume(ck: Check, data: dict[str, Any], task_id: str) -> None:
     """Put back on the board a task the lead works, noted in ``resume``
     first: a check that ended before it is done does it at the next one
     (:func:`place`)."""
-    if ck.journal(["--journal-dir", str(ck.root), "resume", task_id]) != 0:
+    try:
+        code = ck.journal(["--journal-dir", str(ck.root), "resume", task_id])
+    except SKIP as exc:
+        log.info("helpers check: resuming task %s: %s", task_id, exc)
+        code = None
+    if code != 0:
         _say(data, f"Resuming task {task_id} failed: run `tigerharness "
                    f"journal resume {task_id}`.")
     data["resume"].remove(task_id)

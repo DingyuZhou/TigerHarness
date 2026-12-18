@@ -295,6 +295,35 @@ class TestSend:
                         "--order", str(order_file(tmp_path)), "--title", "T")
         assert code == 0, out
 
+    def test_an_ended_orders_late_message_names_the_newer_order(
+            self, fake, cfg_path, root, task, tmp_path):
+        """Not "resume it": the lead would work it while a helper does
+        (review finding)."""
+        sent(fake, cfg_path, task, tmp_path)
+        fake.issues[1].state = "closed"
+        lead.check(ck(fake, cfg_path, root, slack=Slack(False)))
+        code, out = run(fake, cfg_path, "send", task, "--to", "Sai",
+                        "--order", str(order_file(tmp_path)), "--title", "T")
+        assert code == 0, out
+        number = out.split("Sent: issue #")[1].split(",")[0]
+        slack = Slack()
+        lead.check(ck(fake, cfg_path, root, slack=slack))
+        assert slack.said == [f"Issue #1 was closed. Task {task} has an "
+                              f"order in issue #{number} now."]
+
+    def test_an_ended_order_that_comes_back_holds_its_task_again(
+            self, fake, cfg_path, root, task, tmp_path):
+        sent(fake, cfg_path, task, tmp_path)
+        fake.issues[1].state = "closed"
+        lead.check(ck(fake, cfg_path, root, slack=Slack(False)))
+        assert lead.read_state(root)["sent"]["1"]["ended"] is True
+        fake.issues[1].state = "open"
+        lead.check(ck(fake, cfg_path, root, slack=Slack(False)))
+        assert "ended" not in lead.read_state(root)["sent"]["1"]
+        code, out = run(fake, cfg_path, "send", task, "--to", "Sai",
+                        "--order", str(order_file(tmp_path)), "--title", "T")
+        assert code == REFUSED and "has an order in issue #1" in out
+
     @pytest.mark.parametrize("kw", [{"state": "closed"},
                                     {"pull_request": True}])
     def test_never_under_a_closed_issue_or_a_pull_request(
@@ -827,6 +856,10 @@ class TestCheck:
                           now=NOON + hours * HOUR))
             assert len(slack.said) == said
         assert "has not been readable for a day" in slack.said[0]
+        assert slack.said[0].endswith(f"Task {task} is still paused: "
+                                      f"`tigerharness journal resume "
+                                      f"{task}` puts it back on the board, "
+                                      f"or finish it.")
         fake.fail = []
         lead.check(ck(fake, cfg_path, root, slack=slack, now=NOON + 31 * HOUR))
         assert "failing_since" not in lead.read_state(root)["sent"]["1"]

@@ -54,7 +54,8 @@ from . import hours as hours_
 
 from .github import (
     NAME_MAX, ORDER_END, ORDER_HEAD, RETURNED_HEAD, TAKEN_HEAD, TEXT_MAX,
-    Config, GitHub, SetupError, TooLong, Unknown, account, bounded, clean,
+    Config, GitHub, Gone, SetupError, TooLong, Unknown, account, bounded,
+    clean,
     find_order, gh_token, has_line, has_mark, is_login, is_name, is_repo,
     leaks, mark, same_name,
 )
@@ -779,7 +780,8 @@ def _look(ck: Check, data: dict[str, Any], number: int) -> None:
         _follow(ck, data, number)
     except Unknown as exc:
         log.info("helpers check: issue #%s: %s", number, exc)
-        ck.failed = True
+        if not isinstance(exc, (Gone, TooLong)):  # those are no outage
+            ck.failed = True
         if isinstance(exc, TooLong) and task is not None:
             # It will not become readable again (ADR 0016).
             return end(ck, data, rec["any"], f"goes to the Operator: its "
@@ -796,7 +798,8 @@ def _look(ck: Check, data: dict[str, Any], number: int) -> None:
                             f"{rec['task']}) has not been readable for "
                             + ("a day" if task is None else
                                f"{int(limit // 60)} minutes")
-                            + f": deleted, or moved? {_where(rec)}")):
+                            + ": deleted, or moved? "
+                            + _where(data, rec))):
             rec["told"].append("unreadable")
     except SKIP as exc:
         log.info("helpers check: issue #%s: %s", number, exc)
@@ -868,6 +871,7 @@ def _follow(ck: Check, data: dict[str, Any], number: int) -> None:
     if rec.get("any"):
         from .choose import follow
         return follow(ck, data, number, rec, helper, issue)
+    rec.pop("ended", None)  # marked again below while it still has ended
     if rec.get("resumed") and helper is not None:
         # Its task is back on the board already; only the message is left.
         return _returned(ck, data, number, rec, helper,
@@ -900,10 +904,14 @@ def _follow(ck: Check, data: dict[str, Any], number: int) -> None:
     return _taken(ck, data, number, rec, helper, st.takes, raw)
 
 
-def _where(rec: dict[str, Any]) -> str:
+def _where(data: dict[str, Any], rec: dict[str, Any]) -> str:
     """Where an order's task is now, in a sentence for the Operator."""
     if rec.get("resumed"):
         return f"Task {rec['task']} is back on the board already."
+    held = _held({**data, "sent": {n: r for n, r in data["sent"].items()
+                                   if r is not rec}}, rec["task"])
+    if held:  # sent again meanwhile: nothing to resume
+        return f"Task {rec['task']} {held} now."
     return (f"Task {rec['task']} is still paused: `tigerharness journal "
             f"resume {rec['task']}` puts it back on the board, or finish "
             f"it.")
@@ -916,7 +924,7 @@ def _ended(ck: Check, data: dict[str, Any], number: int, rec: dict[str, Any],
     as ended."""
     rec["ended"] = True
     if "pull" not in rec and not ck.tell(rec, "ended", f"Issue #{number} "
-                                         f"{how}. {_where(rec)}"):
+                                         f"{how}. {_where(data, rec)}"):
         return
     del data["sent"][str(number)]
     _did(ck, data, f"issue #{number}: {how}")
