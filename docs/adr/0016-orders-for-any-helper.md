@@ -155,7 +155,9 @@ held, the most urgent first and the older first among equals:
     was first made.
   - A failed read is no silence. After one, the lead pings again, with the next `n`,
     at its next working read, and the answer half starts over: an outage, which
-    stops the watcher's answers too, delays a re-assign, never causes one.
+    stops the watcher's answers too, delays a re-assign, never causes one. A check
+    that can read nothing (its first call to GitHub fails) is a failed read of every
+    issue whose ping was shown.
   - When the issue cannot be read for longer than the waiting time, the Operator hears
     so once, and the lead keeps trying.
   - Comments a stranger deletes between two pages of a list shift the pages, and
@@ -189,7 +191,8 @@ held, the most urgent first and the older first among equals:
     comment.
 - **How the lead reads it:**
   - It reads only the comments of the accounts in its list.
-  - It keeps the last one it could read for each helper.
+  - It keeps the last one it could read for each helper, also across a new roll
+    call: a line stands until its day is past, since helpers write once a day.
   - **When it cannot be read** (a flood past the read limit, or answers that stay
     unknown), the lead picks by hours alone, among the helpers its last good read
     showed with a `here v2` line, as if each had been seen,

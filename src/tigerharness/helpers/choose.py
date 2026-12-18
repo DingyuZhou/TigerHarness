@@ -51,6 +51,8 @@ log = logging.getLogger("tigerharness.helpers.choose")
 QUIET_S = 24 * 3600
 #: Withdrawn orders are remembered this long (rule 14).
 WITHDRAWN_S = 30 * 24 * 3600
+#: The most messages for the Operator kept while none can be sent.
+TELL_MAX = 50
 ROLL_TITLE = "Roll call of the helpers"
 ROLL_BODY = (f"{ROLL_CALL}\nEach helper keeps one line here, edited: whether "
              f"it waits for work, or which order it is on. Written by "
@@ -69,22 +71,29 @@ def _say(data: dict[str, Any], text: str) -> None:
 
 
 def tell_all(ck: Check, data: dict[str, Any]) -> None:
-    """Send the messages noted for the Operator. One that failed is tried
-    at the next check; one whose fate is unknown, after :data:`RETRY_S`,
-    so that it is not sent twice."""
+    """Send the messages noted for the Operator, oldest first. One that
+    failed waits for the next check, with those after it; one whose fate
+    is unknown is tried again after :data:`RETRY_S`, so that it is not
+    sent twice. Only the newest :data:`TELL_MAX` are kept."""
     queue = data.get("tell", [])
+    if len(queue) > TELL_MAX:
+        log.info("helpers check: %d messages were never sent: dropped",
+                 len(queue) - TELL_MAX)
+        del queue[:-TELL_MAX]
+        write_state(ck.root, data)
     for item in list(queue):
         if "tried" in item and ck.now - _seconds(item["tried"]) < RETRY_S:
             continue
         ck.go()
         said = ck.notify(item["text"])
-        if said is True:
-            queue.remove(item)
-        elif said is None:
-            item["tried"] = _stamp(ck.now)
-        else:
+        if said is False:
             log.info("helpers check: a message did not go out: %s",
                      item["text"][:80])
+            return None
+        if said is True:
+            queue.remove(item)
+        else:
+            item["tried"] = _stamp(ck.now)
         write_state(ck.root, data)
 
 
@@ -130,6 +139,9 @@ def place(ck: Check, data: dict[str, Any]) -> None:
     cutoff = ck.now - WITHDRAWN_S
     data["withdrawn"] = [w for w in data.get("withdrawn", [])
                          if _seconds(w.get("at")) >= cutoff]
+    for task_id in list(data.get("resume", [])):
+        ck.go()  # one the lead works, from a check that ended first
+        _resume(ck, data, task_id)
     roll: list[Any] = []  # read once, when a pick needs it
     for task_id in sorted(data["any"], key=lambda t: _task_key(data, t)):
         ck.go()
@@ -234,11 +246,9 @@ def _lead_works(ck: Check, data: dict[str, Any], task_id: str) -> None:
     task = data["any"].pop(task_id)
     _say(data, f"Task {task_id} ({task['priority']}): {task.get('note', '')}"
                f"no helper is free for it, so the lead works it itself.")
+    data.setdefault("resume", []).append(task_id)
     _did(ck, data, f"task {task_id}: no helper is free, the lead works it")
-    if ck.journal(["--journal-dir", str(ck.root), "resume", task_id]) != 0:
-        _say(data, f"Resuming task {task_id} failed: run `tigerharness "
-                   f"journal resume {task_id}`.")
-        write_state(ck.root, data)
+    _resume(ck, data, task_id)
     if "issue" in task:
         try:
             ck.gh.call("POST", f"/repos/{ck.cfg.repo}/issues/"
@@ -247,6 +257,17 @@ def _lead_works(ck: Check, data: dict[str, Any], task_id: str) -> None:
                                      "works it itself."})
         except Unknown as exc:
             log.info("helpers check: issue #%s: %s", task["issue"], exc)
+
+
+def _resume(ck: Check, data: dict[str, Any], task_id: str) -> None:
+    """Put back on the board a task the lead works, noted in ``resume``
+    first: a check that ended before it is done does it at the next one
+    (:func:`place`)."""
+    if ck.journal(["--journal-dir", str(ck.root), "resume", task_id]) != 0:
+        _say(data, f"Resuming task {task_id} failed: run `tigerharness "
+                   f"journal resume {task_id}`.")
+    data["resume"].remove(task_id)
+    write_state(ck.root, data)
 
 
 def _open(ck: Check, data: dict[str, Any], task_id: str) -> None:
@@ -735,6 +756,10 @@ def read_roll(ck: Check, data: dict[str, Any]) -> dict[str, dict] | None:
                     continue
                 what, _sep, day = line.rpartition(" · ")
                 seen[h.name] = {"line": what, "day": day, "v2": v2}
+    # A line seen before stands until its day is past (pick): a roll call
+    # opened after a flood starts empty, and helpers write once a day.
+    seen = {name: line for name, line in state.get("seen", {}).items()
+            if ck.cfg.named(name) is not None} | seen
     state["seen"] = seen
     return seen
 

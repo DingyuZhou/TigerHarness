@@ -21,6 +21,10 @@ requests.
   for an issue from outside the team (:mod:`.sort`). An answer from
   GitHub that fails or is strange changes nothing: it is looked at again
   next time.
+- ``send --to any`` keeps a task for any helper (ADR 0016): each check
+  then picks a helper, pings one that goes quiet, re-assigns, or has the
+  lead work it (:mod:`.choose`); ``hours`` and ``waiting`` set what the
+  pick and the pings go by.
 - ``sort`` and ``close`` are what a sorting task runs (:mod:`.sort`).
 
 What was sent and done is kept in the journal, ``.helpers/state.json``,
@@ -526,6 +530,11 @@ def send(gh: GitHub, cfg: LeadConfig, task_id: str, name: str,
                   "holds a code block that is not closed or a marker line. "
                   "Nothing was sent.", file=out)
             return REFUSED
+        if task_id in data.get("any", {}) or any(
+                rec.get("task") == task_id for rec in data["sent"].values()):
+            print(f"Task {task_id} is with the helpers already. Nothing was "
+                  f"sent.", file=out)
+            return REFUSED
         if for_any:
             return _for_any(cfg, data, task_id, title, text, priority, out,
                             journal, now)
@@ -588,11 +597,6 @@ def _for_any(cfg: LeadConfig, data: dict[str, Any], task_id: str,
     board, and noted with its priority, title and order. Nothing is
     posted: each check gives it to a helper it picks."""
     root = Path(cfg.journal)
-    if task_id in data.get("any", {}) or any(
-            rec.get("task") == task_id for rec in data["sent"].values()):
-        print(f"Task {task_id} is with the helpers already. Nothing was "
-              f"sent.", file=out)
-        return REFUSED
     if not _paused(root, task_id, journal):
         print(f"Task {task_id} is not paused: a session may still work on "
               f"it, and was asked to stop. Send it again once it is "
@@ -693,7 +697,11 @@ def check(ck: Check) -> list[str]:
             data = read_state(ck.root)
             ck.go()
             if not ck.lead_id:
-                ck.lead_id, ck.lead_login = account(ck.gh)
+                try:
+                    ck.lead_id, ck.lead_login = account(ck.gh)
+                except Unknown:
+                    _none_read(ck, data)
+                    raise
             try:
                 ck.pulls = ck.gh.pages(f"/repos/{ck.cfg.repo}/pulls",
                                        {"state": "open"}, between=ck.go)
@@ -723,6 +731,16 @@ def check(ck: Check) -> list[str]:
     return ck.done
 
 
+def _none_read(ck: Check, data: dict[str, Any]) -> None:
+    """A check that could read no issue is a failed read of each: a ping
+    shown is asked again, and its answer half starts over (ADR 0016: an
+    outage delays a re-assign, never causes one)."""
+    for rec in data["sent"].values():
+        if rec.get("ping", {}).get("shown"):
+            rec["ping"]["failed"] = True
+    write_state(ck.root, data)
+
+
 def _look(ck: Check, data: dict[str, Any], number: int) -> None:
     """Follow one order, note when it was looked at, and tell the Operator
     once when its issue has not been readable for a day (for an order for
@@ -739,7 +757,8 @@ def _look(ck: Check, data: dict[str, Any], number: int) -> None:
             # It will not become readable again (ADR 0016).
             return end(ck, data, rec["any"], f"goes to the Operator: its "
                                              f"issue #{number} is past the "
-                                             f"read limit")
+                                             f"read limit, and the order "
+                                             f"there may still stand")
         since = rec.setdefault("failing_since", _stamp(ck.now))
         if task is not None and rec.get("ping", {}).get("shown"):
             rec["ping"]["failed"] = True  # the answer half starts over
@@ -922,6 +941,8 @@ def _taken(ck: Check, data: dict[str, Any], number: int, rec: dict[str, Any],
         if not isinstance(pull, dict) or type(pull.get("number")) is not int:
             raise Unknown(f"issue #{number}: a pull request of an unknown "
                           f"shape")
+        if _post(pull).author != helper.account:
+            continue  # anybody can open one from the helper's branch
         if pull.get("state") == "open" and pull.get("draft") is False:
             _review(ck, data, pull["number"], helper, number, rec["task"])
             if pull["number"] in data["reviewed"]:

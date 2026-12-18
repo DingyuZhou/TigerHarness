@@ -11,11 +11,11 @@ from datetime import datetime, timezone
 
 import pytest
 
-from tigerharness.helpers import github, lead
+from tigerharness.helpers import choose, github, lead
 from tigerharness.helpers.github import (
     ANSWER_HEAD, HERE_HEAD, HERE_V1_HEAD, ORDER_END, ORDER_HEAD, PING_HEAD,
-    RETURNED_HEAD, ROLL_CALL, TAKEN_HEAD, find_order, mark, numbered,
-    numbered_mark,
+    RETURNED_HEAD, ROLL_CALL, TAKEN_HEAD, Unknown, find_order, mark,
+    numbered, numbered_mark,
 )
 from tigerharness.helpers.helper import REFUSED
 from tigerharness.journal import scaffold
@@ -244,6 +244,18 @@ class TestPick:
         assert slack.said[1] == (f"Resuming task {task} failed: run "
                                  f"`tigerharness journal resume {task}`.")
 
+    def test_a_resume_a_check_did_not_reach_is_done_at_the_next(
+            self, fake, path, root, task, tmp_path):
+        """A crash between the record and the board (review finding: the
+        task stayed paused, the Operator told the lead works it)."""
+        roll(fake)
+        check(fake, path, root)
+        change(root, lambda d: d.update({"resume": [task]}))
+        board = Board()
+        check(fake, path, root, 1, board=board)
+        assert board.calls == [["--journal-dir", str(root), "resume", task]]
+        assert state(root)["resume"] == []
+
     def test_the_record_says_so_before_the_board(self, fake, path, root,
                                                  task, tmp_path):
         """A crash between the two leaves the task paused, never with a
@@ -254,10 +266,10 @@ class TestPick:
 
         class Looking(Board):
             def __call__(self, argv):
-                seen.append(state(root)["any"])
+                seen.append((state(root)["any"], state(root)["resume"]))
                 return super().__call__(argv)
         check(fake, path, root, board=Looking())
-        assert seen == [{}]
+        assert seen == [({}, [task])]
 
     def test_the_most_urgent_goes_first(self, fake, path, root, task, other,
                                         tmp_path):
@@ -420,6 +432,20 @@ class TestPostsInDoubt:
 
 
 class TestMessages:
+    def test_while_slack_fails_the_rest_wait_and_the_oldest_go(
+            self, fake, path, root, task, tmp_path):
+        """One try a check, not one each; and no file that grows for ever
+        (review finding)."""
+        roll(fake)
+        check(fake, path, root)
+        change(root, lambda d: d.update({"tell": [
+            {"text": f"m{i}"} for i in range(choose.TELL_MAX + 2)]}))
+        tried = []
+        check(fake, path, root, slack=lambda text: tried.append(text) or False)
+        assert tried == ["m2"]
+        assert [m["text"] for m in state(root)["tell"]][:1] == ["m2"]
+        assert len(state(root)["tell"]) == choose.TELL_MAX
+
     def test_a_message_that_fails_is_sent_at_the_next_check(
             self, fake, path, root, task, tmp_path):
         """Review finding: the Operator was never told."""
@@ -614,6 +640,30 @@ class TestPing:
         assert check(fake, path, root, 50) == []
         assert check(fake, path, root, 51)[0].startswith(
             f"issue #{ISSUE}: withdrawn from Sai")
+
+    def test_a_check_that_reads_nothing_is_a_failed_read(
+            self, fake, path, root, task, tmp_path):
+        """Each check asks who the lead is first: in an outage that fails,
+        and no issue is read (review finding: the first working read after
+        it withdrew a helper that could not answer)."""
+        self.pinged(fake, path, root, task, tmp_path)
+        fake.fail_on["GET /user"] = ["500"]
+        with pytest.raises(Unknown):
+            lead.check(ck(fake, path, root, now=at(30)))
+        assert state(root)["sent"][str(ISSUE)]["ping"]["failed"] is True
+        assert check(fake, path, root, 36) == [f"task {task}: asked Sai (n=2)"]
+
+    def test_a_ping_not_shown_yet_is_not_asked_again_for_it(
+            self, fake, path, root, task, tmp_path):
+        """Only a shown ping's answer half starts over."""
+        given(fake, path, root, task, tmp_path, "P0")
+        take(fake)
+        assert check(fake, path, root, 15) == [f"task {task}: asked Sai (n=1)"]
+        fake.fail_on["GET /user"] = ["500"]
+        with pytest.raises(Unknown):
+            lead.check(ck(fake, path, root, now=at(16)))
+        assert check(fake, path, root, 20) == []
+        assert state(root)["sent"][str(ISSUE)]["ping"]["shown"] == stamp(20)
 
     def test_no_ping_while_the_pull_requests_cannot_be_read(
             self, fake, path, root, task, tmp_path):
@@ -867,7 +917,7 @@ class TestReads:
         slack = Slack()
         assert check(fake, path, root, 5, slack=slack)[0] == (
             f"task {task}: goes to the Operator: its issue #{ISSUE} is past "
-            f"the read limit")
+            f"the read limit, and the order there may still stand")
         assert state(root)["sent"] == {} and state(root)["any"] == {}
         assert "It stays paused" in slack.said[0]
 
@@ -1050,6 +1100,20 @@ class TestRollCall:
         assert fake.issues[ROLL].state == "closed"
         assert "flooded past the read limit" in slack.said[0]
         assert "issue" not in state(root)["roll"]
+
+    def test_the_lines_seen_before_a_flood_still_count(
+            self, fake, path, root, task, tmp_path):
+        """The new roll call starts empty, and helpers write once a day
+        (review finding: every task went to the lead until the next
+        day)."""
+        lead.write_state(root, {"sent": {}, "reviewed": [], "roll": {
+            "seen": {"Sai": {"line": "waiting", "day": "2026-12-17",
+                             "v2": True},
+                     "Gone": {"line": "waiting", "day": "2026-12-17",
+                              "v2": True}}}})
+        for_any(fake, path, task, tmp_path)
+        assert check(fake, path, root)[-1] == sent_to(task, "Sai", 2)
+        assert list(state(root)["roll"]["seen"]) == ["Sai"]
 
     def test_a_flooded_one_that_will_not_close_is_said(
             self, fake, path, root, task, tmp_path, monkeypatch):

@@ -19,7 +19,7 @@ from tigerharness import drive_feed
 from tigerharness.helpers import lead
 from tigerharness.helpers.github import (
     ORDER_END, ORDER_HEAD, RETURNED_HEAD, TAKEN_HEAD, GitHub, SetupError,
-    find_order, mark,
+    Unknown, find_order, mark,
 )
 from tigerharness.helpers.helper import REFUSED, UNKNOWN
 from tigerharness.journal import scaffold
@@ -256,9 +256,25 @@ class TestSend:
                         "--order", str(order_file(tmp_path)), "--issue", "7")
         assert code == 0 and "Sent: issue #7" in out
         assert find_order(fake.posted(7)[0], "Sai")
-        code, out = run(fake, cfg_path, "send", task, "--to", "Sai",
+        other = scaffold.new_task(prd_text="# Tidy\n\nAnother brief.",
+                                  persona="Ayako",
+                                  paths=JournalPaths(root=root)).task_id
+        code, out = run(fake, cfg_path, "send", other, "--to", "Sai",
                         "--order", str(order_file(tmp_path)), "--issue", "7")
         assert code == REFUSED and "holds an order of the lead's" in out
+
+    @pytest.mark.parametrize("first", ["Sai", "any"])
+    def test_a_task_with_the_helpers_is_not_sent_again(
+            self, fake, cfg_path, root, task, tmp_path, first):
+        """One order per task: a second would have two helpers work it
+        (review finding)."""
+        code, out = run(fake, cfg_path, "send", task, "--to", first,
+                        "--order", str(order_file(tmp_path)), "--title", "T")
+        assert code == 0, out
+        code, out = run(fake, cfg_path, "send", task, "--to", "Sai",
+                        "--order", str(order_file(tmp_path)), "--title", "T")
+        assert code == REFUSED and "with the helpers already" in out
+        assert len(fake.issues) == (first == "Sai")
 
     @pytest.mark.parametrize("kw", [{"state": "closed"},
                                     {"pull_request": True}])
@@ -360,6 +376,30 @@ class TestCheck:
                              now=NOON + HOUR)) == []
         assert lead.check(ck(fake, cfg_path, root,
                              now=NOON + HOUR)) == ["issue #1: told, not taken"]
+
+    def test_a_check_that_cannot_tell_who_the_lead_is_changes_no_order(
+            self, fake, cfg_path, root, task, tmp_path):
+        sent(fake, cfg_path, task, tmp_path)
+        before = lead.read_state(root)
+        fake.fail_on["GET /user"] = ["500"]
+        with pytest.raises(Unknown):
+            lead.check(ck(fake, cfg_path, root))
+        assert lead.read_state(root) == before
+
+    def test_a_strangers_pull_request_from_the_helpers_branch_is_not_its(
+            self, fake, cfg_path, root, task, tmp_path):
+        """GitHub's head filter matches the fork's owner, not who opened
+        it (review finding: reviewed as the helper's answer)."""
+        sent(fake, cfg_path, task, tmp_path)
+        fake.comment(1, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        fake.pulls = [(f"{HELPER[1]}:helper/issue-1", False, "open",
+                       "2026-12-18T12:00:00Z")]
+        fake.pull_extra[1] = {"user": {"id": STRANGER[0],
+                                       "login": STRANGER[1]}}
+        assert lead.check(ck(fake, cfg_path, root)) == []
+        assert lead.read_state(root)["reviewed"] == []
+        assert "silent" in lead.check(ck(fake, cfg_path, root,
+                                         now=NOON + 4 * 3600))[0]
 
     def test_a_ready_one_that_names_the_order_on_another_branch_is_reviewed(
             self, fake, cfg_path, root, task, tmp_path):
