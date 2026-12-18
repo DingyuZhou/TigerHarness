@@ -332,7 +332,8 @@ def roll_call(ctx: Context, line: str, secrets: tuple[str, ...],
     if ctx.working is None:
         return
     memory = ctx.working.parent / "roll-call.json"
-    record = {"line": line, "day": today()}
+    # The marker's version too: a helper updated today writes v2 at once.
+    record = {"line": line, "day": today(), "here": HERE_HEAD}
     try:
         before = json.loads(memory.read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):
@@ -851,6 +852,12 @@ WATCH_IDLE_S = 24 * 3600.0
 WALK_MAX = 200_000
 #: Where Claude Code keeps its files, unless this says otherwise.
 CLAUDE_DIR_ENV = "CLAUDE_CONFIG_DIR"
+#: How long a start waits for a watcher that was asked to end, and is
+#: ending, to let go of its lock; and how often it looks.
+START_WAIT_S = 2.0
+START_RETRY_S = 0.1
+#: A watcher's log longer than this is started afresh.
+LOG_MAX = 1_000_000
 
 
 def watch_file(working: Path, number: int, kind: str) -> Path:
@@ -864,22 +871,33 @@ def claude_dir(env: dict[str, str]) -> Path:
     return Path(raw).expanduser() if raw else Path.home() / ".claude"
 
 
-def start_watch(ctx: Context, number: int) -> None:
-    """Start the watcher of issue *number*, unless one runs. A start that
-    fails is logged: the next ``check`` tries again."""
+def start_watch(ctx: Context, number: int,
+                sleep: Callable[[float], None] = time.sleep) -> None:
+    """Start the watcher of issue *number*, unless one runs. A stop asked
+    for and not yet seen is taken back: that watcher goes on, and follows
+    the lease. One that is ending already is waited for, up to
+    :data:`START_WAIT_S`, and a new one starts. A start that fails is
+    said: the next ``check`` tries again."""
     if ctx.spawn is None or ctx.working is None:
         return
     try:
         ctx.working.mkdir(parents=True, exist_ok=True)
-        held = _lock(watch_file(ctx.working, number, "lock"))
+        stop = watch_file(ctx.working, number, "stop")
+        stopping = stop.exists()
+        stop.unlink(missing_ok=True)
+        lock = watch_file(ctx.working, number, "lock")
+        held, waited = _lock(lock), 0.0
+        while held is None and stopping and waited < START_WAIT_S:
+            sleep(START_RETRY_S)
+            waited += START_RETRY_S
+            held = _lock(lock)
         if held is None:
-            return  # one runs
+            return  # one runs, and goes on
         held.close()
-        watch_file(ctx.working, number, "stop").unlink(missing_ok=True)
         ctx.spawn(number)
     except OSError as exc:
-        log.info("helper: the watcher of issue #%d did not start: %r",
-                 number, exc)
+        log.warning("helper: the watcher of issue #%d did not start: %r",
+                    number, exc)
 
 
 def stop_watch(working: Path, number: int) -> None:
@@ -905,11 +923,16 @@ def stop_own_watchers(working: Path | None, session: str) -> None:
             stop_watch(working, data["issue"])
 
 
-def _newest(top: Path, limit: int = WALK_MAX) -> float:
+def _newest(top: Path, limit: int = WALK_MAX,
+            now: float = float("inf")) -> float:
     """The newest change time of *top*, and of what is in it, folders
-    too; 0 when it is not there. At most *limit* entries are read."""
+    too, but none later than *now*: a file dated later would count as
+    work at every look; 0 when it is not there. At most *limit* entries
+    are read."""
+    def stamp(st: os.stat_result) -> float:
+        return st.st_mtime if st.st_mtime <= now else 0.0
     try:
-        newest = top.stat().st_mtime
+        newest = stamp(top.stat())
     except OSError:
         return 0.0
     count, folders = 0, [str(top)]
@@ -921,8 +944,8 @@ def _newest(top: Path, limit: int = WALK_MAX) -> float:
                     if count > limit:
                         return newest
                     try:
-                        newest = max(newest, entry.stat(
-                            follow_symlinks=False).st_mtime)
+                        newest = max(newest, stamp(entry.stat(
+                            follow_symlinks=False)))
                         if entry.is_dir(follow_symlinks=False):
                             folders.append(entry.path)
                     except OSError:
@@ -946,10 +969,11 @@ def session_record(claude: Path, session: str) -> list[Path]:
             if p.exists()]
 
 
-def moved_at(working: Path, number: int, claude: Path) -> tuple[float, bool]:
-    """When the work on the order in issue *number* last moved: the
-    newest change in its worktree, or in the record of the session its
-    lease names; and whether that record was found."""
+def moved_at(working: Path, number: int, claude: Path,
+             now: float = float("inf")) -> tuple[float, bool]:
+    """When the work on the order in issue *number* last moved, up to
+    *now*: the newest change in its worktree, or in the record of the
+    session its lease names; and whether that record was found."""
     try:
         lease = json.loads(lease_path(working, number).read_text(
             encoding="utf-8"))
@@ -962,10 +986,10 @@ def moved_at(working: Path, number: int, claude: Path) -> tuple[float, bool]:
     newest = 0.0
     if isinstance(checkout, str) and type(take) is int:
         folder = branch(number, take).removeprefix("helper/")
-        newest = _newest(Path(checkout) / ".worktrees" / folder)
+        newest = _newest(Path(checkout) / ".worktrees" / folder, now=now)
     record = session_record(claude, session)
     for path in record:
-        newest = max(newest, _newest(path))
+        newest = max(newest, _newest(path, now=now))
     return newest, bool(record)
 
 
@@ -1016,7 +1040,7 @@ def _answer(ctx: Context, number: int, pings: dict[int, float],
     own = [(cid, numbered(p.text, ANSWER_HEAD, name))
            for cid, p in ours.items() if p.author == ctx.me]
     own = [(cid, n) for cid, n in own if n is not None]
-    if max((n for _c, n in own), default=0) >= ping:
+    if not ping or ping in {n for _c, n in own}:
         return True
     if moved <= pings.setdefault(ping, now):
         return True
@@ -1033,14 +1057,32 @@ def _answer(ctx: Context, number: int, pings: dict[int, float],
                              f"/comments", body={"body": body})
     if not isinstance(answer, dict) or type(answer.get("id")) is not int:
         raise Unknown(f"issue #{number}: the answer's answer is strange")
+    known.add(answer["id"])  # a later list must show it
     log.info("helper watch: issue #%d: answered ping %d", number, ping)
     return True
+
+
+def _watch_log(path: Path) -> logging.Handler:
+    """Send this module's lines to *path*, appended (afresh past
+    :data:`LOG_MAX`): the watcher has no terminal."""
+    big = path.exists() and path.stat().st_size > LOG_MAX
+    handler = logging.FileHandler(path, mode="w" if big else "a",
+                                  encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
+    for name in WATCH_LOGGERS:
+        logging.getLogger(name).addHandler(handler)
+        logging.getLogger(name).setLevel(logging.INFO)
+    return handler
+
+
+WATCH_LOGGERS = ("tigerharness.helpers.helper", "tigerharness.helpers.github")
 
 
 def watch(ctx: Context, number: int, claude: Path,
           secrets: tuple[str, ...], *,
           clock: Callable[[], float] = time.time,
-          sleep: Callable[[float], None] = time.sleep) -> int:
+          sleep: Callable[[float], None] = time.sleep,
+          log_to: Path | None = None) -> int:
     """Answer the lead's pings in issue *number* while this helper's order
     there stands and its work moves (ADR 0016), reading the issue every
     :data:`WATCH_S`. One runs per issue: a second ends at once. It ends
@@ -1048,7 +1090,8 @@ def watch(ctx: Context, number: int, claude: Path,
     closed, when nothing moved for :data:`WATCH_IDLE_S`, or when
     ``--stop`` asks. Which ping it answered, it reads from its own answer
     on GitHub; it makes no model call, and writes nothing when a read
-    fails. *clock* is the wall clock: files' change times are on it."""
+    fails. *clock* is the wall clock: files' change times are on it.
+    With *log_to*, its lines go there, once it holds its lock."""
     if ctx.working is None:
         return REFUSED
     ctx.working.mkdir(parents=True, exist_ok=True)
@@ -1057,12 +1100,13 @@ def watch(ctx: Context, number: int, claude: Path,
         log.info("helper watch: another watcher has issue #%d", number)
         return 0
     stop = watch_file(ctx.working, number, "stop")
+    handler = _watch_log(log_to) if log_to is not None else None
     try:
         pings: dict[int, float] = {}
         known: set[int] = set()
         last, said = clock(), False
         while not stop.exists():
-            moved, found = moved_at(ctx.working, number, claude)
+            moved, found = moved_at(ctx.working, number, claude, clock())
             if not found and not said:
                 said = True
                 log.info("helper watch: issue #%d: the session's record "
@@ -1088,6 +1132,10 @@ def watch(ctx: Context, number: int, claude: Path,
     finally:
         stop.unlink(missing_ok=True)
         held.close()
+        if handler is not None:
+            for name in WATCH_LOGGERS:
+                logging.getLogger(name).removeHandler(handler)
+            handler.close()
 
 
 #: Seconds one git command of ``scan`` or ``hook`` may take.
@@ -1422,18 +1470,6 @@ def detach(argv: list[str]) -> None:
                      start_new_session=True, close_fds=True)
 
 
-def _watch_log(path: Path) -> logging.Handler:
-    """Send this module's lines to *path*, from the start: the watcher
-    has no terminal."""
-    handler = logging.FileHandler(path, mode="w", encoding="utf-8")
-    handler.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
-    for name in ("tigerharness.helpers.helper",
-                 "tigerharness.helpers.github"):
-        logging.getLogger(name).addHandler(handler)
-        logging.getLogger(name).setLevel(logging.INFO)
-    return handler
-
-
 def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
          out: TextIO | None = None, api: str | None = None,
          token: Callable[[], str] = gh_token,
@@ -1488,15 +1524,8 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                         minutes=args.minutes, skip=frozenset(args.skip),
                         session=session_id(env))
         if args.cmd == "watch":
-            ctx.working.mkdir(parents=True, exist_ok=True)
-            handler = _watch_log(watch_file(ctx.working, args.issue, "log"))
-            try:
-                return watch(ctx, args.issue, claude_dir(env), (gh.token,))
-            finally:
-                for name in ("tigerharness.helpers.helper",
-                             "tigerharness.helpers.github"):
-                    logging.getLogger(name).removeHandler(handler)
-                handler.close()
+            return watch(ctx, args.issue, claude_dir(env), (gh.token,),
+                         log_to=watch_file(ctx.working, args.issue, "log"))
         if args.cmd == "take":
             return take(ctx, args.issue, path.with_name(TAKE_LOCK),
                         (gh.token,), session_pid(env), session_id(env))

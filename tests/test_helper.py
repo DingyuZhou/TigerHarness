@@ -1532,7 +1532,23 @@ class TestRollCall:
         helper.roll_call(c, "waiting", (), lambda: "2026-12-17",
                          once_a_day=True)
         assert json.loads((tmp_path / "roll-call.json").read_text()) == {
-            "line": "waiting", "day": "2026-12-17"}
+            "line": "waiting", "day": "2026-12-17", "here": HERE_HEAD}
+
+    def test_a_helper_updated_today_writes_v2_at_once(self, fake, cfg,
+                                                      tmp_path):
+        """A memory written before the marker's version was kept in it is
+        no reason to wait for the next day."""
+        self.roll_call(fake)
+        working = tmp_path / "working"
+        working.mkdir()
+        (tmp_path / "roll-call.json").write_text(
+            '{"line": "waiting", "day": "2026-12-17"}')
+        c = helper.Context(cfg, GitHub(TOKEN, fake.url), io.StringIO(),
+                           HELPER[0], working=working)
+        helper.roll_call(c, "waiting", (), lambda: "2026-12-17",
+                         once_a_day=True)
+        assert self.mine(fake) == [
+            f"{mark(HERE_HEAD, 'Sai')}\nwaiting · 2026-12-17"]
 
     def test_an_issue_list_of_another_shape_is_unknown(self, fake, cfg):
         fake.fail = ['raw:[{"number": "50"}]']
@@ -2099,6 +2115,29 @@ class TestAnswer:
         self.look(c, pings, known, LATER + 1, LATER + 600)
         assert numbered(self.answers(fake)[0], ANSWER_HEAD, "Sai") == 2
 
+    def test_its_own_new_answer_must_show_in_later_lists(self, fake, cfg,
+                                                         tmp_path):
+        """Rule 12: an answer just made, that a later list lacks, fails
+        that look, so that no second answer comment is made."""
+        c = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)))
+        pings, known = {1: LATER}, set()
+        self.look(c, pings, known, LATER + 1, LATER + 300)
+        assert 4003 in known
+        fake.issues[4].comments[1] = (OPERATOR[0], ping(2))
+        fake.issues[4].hidden = {3}
+        with pytest.raises(Unknown, match="seen before"):
+            self.look(c, {2: LATER}, known, LATER + 9, LATER + 600)
+        assert len(self.answers(fake)) == 1
+
+    def test_a_lead_that_numbers_afresh_is_answered(self, fake, cfg,
+                                                     tmp_path):
+        """It answers any number its answer does not show, not only a
+        larger one."""
+        c = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)),
+                       (HELPER[0], answer(5)))
+        self.look(c, {1: LATER}, set(), LATER + 1, LATER + 300)
+        assert numbered(self.answers(fake)[0], ANSWER_HEAD, "Sai") == 1
+
     def test_a_ping_it_answered_is_not_answered_again(self, fake, cfg,
                                                       tmp_path):
         c = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(3)),
@@ -2305,6 +2344,34 @@ class TestWatch:
         assert clock.now - LATER == 900.0
         assert [b for b in fake.posted(4) if ANSWER_HEAD in b] == []
 
+    def test_a_file_dated_later_is_no_work(self, fake, cfg, tmp_path,
+                                           monkeypatch):
+        c, tree = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)))
+        (tree / "f").write_text("x")
+        os.utime(tree / "f", (LATER + 10**6, LATER + 10**6))
+        monkeypatch.setattr(helper, "WATCH_IDLE_S", 900.0)
+        clock = WatchClock()
+        assert self.run(c, clock) == 0
+        assert clock.now - LATER == 900.0
+        assert [b for b in fake.posted(4) if ANSWER_HEAD in b] == []
+
+    def test_its_log_waits_for_its_lock(self, fake, cfg, tmp_path):
+        """A second start writes nothing to the first's log."""
+        c, _tree = self.setup(fake, cfg, tmp_path)
+        log = helper.watch_file(c.working, 4, "log")
+        log.write_text("the first watcher's line\n")
+        held = helper._lock(helper.watch_file(c.working, 4, "lock"))
+        helper.watch(c, 4, Path("/x"), (), log_to=log)
+        held.close()
+        assert log.read_text() == "the first watcher's line\n"
+        fake.issues[4].state = "closed"
+        helper.watch(c, 4, Path("/x"), (), log_to=log)
+        assert log.read_text().startswith("the first watcher's line\n")
+        assert "its order is done" in log.read_text()
+        log.write_text("x" * (helper.LOG_MAX + 1))
+        helper.watch(c, 4, Path("/x"), (), log_to=log)
+        assert not log.read_text().startswith("x")
+
     def test_a_second_watcher_ends_at_once(self, fake, cfg, tmp_path):
         c, _tree = self.setup(fake, cfg, tmp_path)
         held = helper._lock(helper.watch_file(c.working, 4, "lock"))
@@ -2477,6 +2544,33 @@ class TestStartWatch:
         assert run(fake, cfg_path, "check", "4")[0] == 0
         assert spawned == [self.argv(cfg_path, 4)] and not stop.exists()
 
+    def test_a_stop_not_yet_seen_is_taken_back(self, fake, cfg, tmp_path):
+        """A watcher asked to end, that has not yet seen it, goes on: the
+        new order is watched at once, and no second starts."""
+        c = helper.Context(cfg, GitHub(TOKEN, fake.url), io.StringIO(),
+                           HELPER[0], working=tmp_path / "working")
+        started = []
+        c.spawn = started.append
+        helper.stop_watch(c.working, 4)
+        held = helper._lock(helper.watch_file(c.working, 4, "lock"))
+        slept = []
+        helper.start_watch(c, 4, slept.append)
+        held.close()
+        assert started == [] and len(slept) == 20
+        assert not helper.watch_file(c.working, 4, "stop").exists()
+
+    def test_one_ending_is_waited_for(self, fake, cfg, tmp_path):
+        """One that saw its stop and is ending lets go of its lock: then a
+        new one starts (review finding: the new order had no watcher)."""
+        c = helper.Context(cfg, GitHub(TOKEN, fake.url), io.StringIO(),
+                           HELPER[0], working=tmp_path / "working")
+        started = []
+        c.spawn = started.append
+        helper.stop_watch(c.working, 4)
+        held = helper._lock(helper.watch_file(c.working, 4, "lock"))
+        helper.start_watch(c, 4, lambda s: held.close())
+        assert started == [4]
+
     def test_check_starts_none_without_a_lease(self, fake, cfg_path,
                                                spawned):
         fake.issue(4, OPERATOR[0], order())
@@ -2552,6 +2646,14 @@ class TestStopWatch:
                     now=clock.wall, session="s-1")
         assert sorted(p.name for p in working.glob("*.stop")) == [
             "watch-4.stop"]
+
+    def test_the_wait_command_names_its_session(self, fake, cfg_path):
+        working = cfg_path.parent / "working"
+        helper.write_lease(helper.lease_path(working, 4),
+                           {"issue": 4, "session": "s-1"})
+        code, _out = run(fake, cfg_path, "wait", "--minutes", "0",
+                         env={"CLAUDE_CODE_SESSION_ID": "s-1"})
+        assert helper.watch_file(working, 4, "stop").exists()
 
     def test_a_wait_with_no_session_stops_none(self, tmp_path):
         working = tmp_path / "working"
