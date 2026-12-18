@@ -21,3 +21,6 @@ htmlcov/
 # drafts, etc. Never meant for the repo; lived in `.tmp-*.md` by
 # convention.
 .tmp-*
+# Claude Code's settings for one computer: a helper's GH_CONFIG_DIR, with its
+# home folder's path (docs/add-a-computer.md).
+.claude/settings.local.json
