@@ -43,8 +43,9 @@ order to the next helper.
 - **What GitHub sees:** only orders that name one helper. Helpers keep reading only
   orders that name them, so "one name goes with one helper" holds by construction.
 
-A task is **held** while an order for it names a helper and is not finished, while it
-is with the Operator, or while the lead works it. The lead's check runs without a
+A task is **held** while an order for it names a helper and is not finished, while a
+pull request for it is ready and neither landed nor closed, while it is with the
+Operator, or while the lead works it. The lead's check runs without a
 model, under a lock (one check at a time). For each task for any helper that is not
 held, the most urgent first and the older first among equals:
 
@@ -81,8 +82,9 @@ held, the most urgent first and the older first among equals:
    task already is. When an issue was opened for it, a plain comment says so.
 6. **Taken, then quiet:** the lead asks whether the helper is still there, and an
    order whose helper does not answer goes to the next helper (below). For a task
-   for any helper this replaces ADR 0015's four-hour message; an order the Operator
-   named by hand keeps it.
+   for any helper this replaces ADR 0015's four-hour message. An order the Operator
+   named by hand (`helpers send --to`) is not pinged and not given to another helper:
+   the Operator chose that helper, and ADR 0015's four-hour message covers it.
 
 **Lost answers and unknown reads:**
 - A post whose answer was lost is noted as maybe made. At the next check, a read that
@@ -93,7 +95,8 @@ held, the most urgent first and the older first among equals:
 - While a post is in doubt, the lead posts nothing else in that issue.
 - An answer that is unknown never counts as "free", "not taken" or "returned": the lead
   waits for a read that works.
-- An issue past the read limit (900 comments or more) goes to the Operator.
+- An issue past the read limit (900 comments or more) goes to the Operator: it will
+  not become readable again. Reads that fail for a while are rule 16's.
 
 ### Is the helper still there: the ping
 
@@ -104,16 +107,20 @@ held, the most urgent first and the older first among equals:
   other half how long it has to answer.
 - **A sign of life** is a post in the order's issue from the account the list gives
   the named helper: its taken mark, its answer to the current ping, or any other
-  comment made after the current ping. A pull request's update is not one: anyone can
+  comment made after the current ping. An answer is an edit, so the lead notes when a
+  read first showed it, and counts the quiet from then. A pull request's update is not one: anyone can
   comment on it.
 - **The ping:** when a working read shows no sign of life for half the waiting time,
-  the lead asks. It keeps one comment of its own in the issue, holding
+  and no pull request for the order is ready, the lead asks. From the moment one is
+  ready, the work is done and the review is the lead's: no more pings, and the task
+  stays held until that pull request is landed or closed. It keeps one comment of its own in the issue, holding
   `<!-- tigerharness:ping v1 helper=<name> n=<k> -->` and a plain line, and edits it
   for each new ping, with the next `n`. An edit notifies nobody.
 - **The answer:** on the helper, `tigerharness helper watch <issue>` runs as a small
   process of its own, outside Claude Code, so no cap on background commands ends it.
-  Every `take` of the order starts it, a continued one included; a second watcher for
-  the same issue does not start. Every five minutes it reads the issue. To a ping
+  Every `take` of the order starts it, a continued one included, and so does `helper
+  check` when none runs, so a watcher that crashed comes back while the work goes
+  on. A second watcher for the same issue does not start. Every five minutes it reads the issue. To a ping
   from a trusted account that names this helper, it answers in one comment of its
   own, edited likewise, holding `<!-- tigerharness:answer v1 helper=<name> n=<k> -->`,
   but **only when the work moved after it first saw that ping**:
@@ -127,7 +134,10 @@ held, the most urgent first and the older first among equals:
     it counts only what moves from then on.
   - It makes no model call, and writes nothing when a read fails.
   - It ends when the order no longer stands, when its pull request is ready, or when
-    nothing has moved for a day.
+    nothing has moved for a day. The skill also stops it (`helper watch <issue>
+    --stop`) when the order's sub-agent returns, and when the Operator asks the
+    session for something else meanwhile: the session's record then moves for other
+    work.
 - **No answer:** once a working read has shown the ping, and a working read at least
   half the waiting time later shows no sign of life since it, the lead withdraws the
   order, as in step 3. The helper counts as tried, and the lead goes back to step 1.
@@ -146,9 +156,6 @@ held, the most urgent first and the older first among equals:
   a helper that passed its last check just before a withdrawal landed, and marked its
   pull request ready, changes nothing.
 - **A helper that lost an order for going quiet** is not picked again for a day.
-- **An order the Operator named by hand** (`helpers send --to`) is not given to another
-  helper: the Operator chose that helper, and hears once that it did not answer.
-
 ### Who is around: the roll call
 
 - **The issue:** the lead opens one, its body holding
@@ -165,7 +172,8 @@ held, the most urgent first and the older first among equals:
   - It reads only the comments of the accounts in its list.
   - It keeps the last one it could read for each helper.
   - **When it cannot be read** (a flood past the read limit, or answers that stay
-    unknown), the lead picks by hours alone, as if every listed helper had been seen,
+    unknown), the lead picks by hours alone, among the helpers its last good read
+    showed with a `here v2` line, as if each had been seen,
     and tells the Operator in one Slack message. After a flood it closes that roll call
     and opens a new one, which the helpers then find as the newest. So a flood never
     steers the choice: at worst the lead tries a helper that is away and waits its
@@ -215,8 +223,9 @@ These come in addition to ADR 0015's rules.
    its own, and no helper gets it later.
 8. Tasks for any helper go out most urgent first, the older first among equals.
 9. Choosing, withdrawing, the roll call, pings and answers make no model call.
-10. The lead re-assigns a taken order only for a task for any helper, and only when a
-    working read showed its ping, and a working read at least half the waiting time
+10. The lead pings and re-assigns a taken order only for a task for any helper, only
+    while no pull request for it is ready, and only when a working read showed its
+    ping, and a working read at least half the waiting time
     later shows no sign of life from the named helper's account since it: no answer
     with that ping's `n`, and no other comment made after it. A pull request's update
     is no sign of life.
