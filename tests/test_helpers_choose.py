@@ -434,6 +434,22 @@ class TestPostsInDoubt:
             f"task {task}: goes to the Operator: helper Sai, whose order in "
             f"issue #{ISSUE} is in doubt, is no longer in the list"]
 
+    def test_an_order_in_doubt_past_the_read_limit_goes_to_the_operator(
+            self, fake, path, root, task, tmp_path, monkeypatch):
+        """Not paused for good, its helper busy (review finding)."""
+        roll(fake, "Sai")
+        for_any(fake, path, task, tmp_path)
+        fake.fail_on[f"POST {REPO}/issues/{ISSUE}/comments"] = ["late"]
+        check(fake, path, root)
+        monkeypatch.setattr(github, "MAX_PAGES", 1)
+        monkeypatch.setattr(github, "PER_PAGE", 2)
+        for _ in range(3):
+            fake.comment(ISSUE, STRANGER[0] + 1, "Spam.")
+        assert check(fake, path, root, 1) == [
+            f"task {task}: goes to the Operator: its issue #{ISSUE} is past "
+            f"the read limit, and the order there may still stand"]
+        assert state(root)["any"] == {}
+
     def test_a_withdrawal_answered_strangely_is_in_doubt(
             self, fake, path, root, task, tmp_path):
         """Rules 2 and 6: not counted as made (review finding: two orders
@@ -473,6 +489,27 @@ class TestPostsInDoubt:
         assert check(fake, path, root, 62 + 480) == [
             f"task {task}: goes to the Operator: its issue #{ISSUE} has been "
             f"gone for 480 minutes"]
+
+    def test_a_good_read_cut_short_in_placing_starts_the_count_again(
+            self, fake, path, root, task, tmp_path):
+        """Review finding: the record was written only when the task's
+        placing ended, not when the check ran out of time."""
+        given(fake, path, root, task, tmp_path)
+        check(fake, path, root, 60)  # withdrawn; nobody else: the lead
+        change(root, lambda d: d.setdefault("any", {}).update({task: {
+            "priority": "P0", "title": "T", "order": ORDER, "since": stamp(0),
+            "asked": ["Sai"], "issue": ISSUE}}))
+        read = f"GET {REPO}/issues/{ISSUE}"
+        fake.fail_on[read] = ["404", "", "404"]
+        check(fake, path, root, 61)
+        assert state(root)["any"][task]["gone_since"] == stamp(61)
+        start = len(fake.calls)
+        c = ck(fake, path, root, now=at(71), lead_id=OPERATOR[0],
+               lead_login=OPERATOR[1], deadline=100.0,
+               ticks=lambda: 1000.0 * (read in fake.calls[start:]))
+        lead.check(c)
+        assert c.late and "gone_since" not in state(root)["any"][task]
+        assert check(fake, path, root, 91) == []
 
     def test_a_task_whose_issue_answered_404_once_stays(
             self, fake, path, root, task, tmp_path):
@@ -1037,6 +1074,26 @@ class TestReads:
             f"task {task}: goes to the Operator: its issue #{ISSUE} has been "
             f"gone for 30 minutes"]
         assert state(root)["any"] == {} and state(root)["sent"] == {}
+
+    def test_a_good_read_cut_short_starts_the_404_count_again(
+            self, fake, path, root, task, tmp_path):
+        """Review finding: the count's clear sat where a check that ran
+        out of time after the issue read never reached it."""
+        given(fake, path, root, task, tmp_path, "P0")
+        take(fake)
+        read = f"{REPO}/issues/{ISSUE}"
+        fake.fail_on[f"GET {read}"] = ["404", "", "404"]
+        check(fake, path, root, 5)
+        start = len(fake.calls)
+        c = ck(fake, path, root, now=at(20), lead_id=OPERATOR[0],
+               lead_login=OPERATOR[1], deadline=100.0,
+               ticks=lambda: 1000.0 * (f"GET {read}/comments"
+                                       in fake.calls[start:]))
+        lead.check(c)
+        assert c.late
+        assert "gone_since" not in state(root)["sent"][str(ISSUE)]
+        done = check(fake, path, root, 35)
+        assert not any("Operator" in line for line in done)
 
     def test_one_404_after_other_failures_ends_nothing(
             self, fake, path, root, task, tmp_path):

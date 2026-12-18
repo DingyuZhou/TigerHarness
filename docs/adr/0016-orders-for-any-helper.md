@@ -165,8 +165,8 @@ held, the most urgent first and the older first among equals:
     all that time, while the project itself could still be read, is gone: its order
     ends, and the task goes to the Operator. (A sign-in that lost its access gets
     "not found" for everything; a check that cannot read the project is in an
-    outage.) The same holds for the issue of a task not yet placed again, where an
-    order in doubt may stand.
+    outage.) This rule for "not found" holds too for the issue of a task not yet
+    placed again, where an order in doubt may stand.
   - Comments a stranger deletes between two pages of a list shift the pages, and
     must not hide a taken mark or an answer. So, on both sides, a read whose list
     lacks a post seen before by the lead's account or the named helper's reads that

@@ -151,7 +151,8 @@ def place(ck: Check, data: dict[str, Any]) -> None:
             _place(ck, data, task_id, roll)
         except SKIP as exc:
             log.info("helpers check: task %s: %s", task_id, exc)
-        write_state(ck.root, data)
+        finally:  # out of time too: a mark it cleared stays cleared
+            write_state(ck.root, data)
     tell_all(ck, data)
 
 
@@ -393,7 +394,14 @@ def _find_order(ck: Check, data: dict[str, Any], task_id: str) -> None:
                                        f"order in issue #{task['issue']} is "
                                        f"in doubt, is no longer in the list")
     issue = ck.gh.call("GET", f"/repos/{ck.cfg.repo}/issues/{task['issue']}")
-    posts = [_post(issue)] + [_post(c) for c in _comments(ck, task["issue"])]
+    try:
+        comments = _comments(ck, task["issue"])
+    except TooLong:  # it will not become readable again (ADR 0016)
+        return end(ck, data, task_id, f"goes to the Operator: its issue "
+                                       f"#{task['issue']} is past the read "
+                                       f"limit, and the order there may "
+                                       f"still stand")
+    posts = [_post(issue)] + [_post(c) for c in comments]
     view = Config(ck.cfg.repo, helper.name, frozenset({ck.lead_id}),
                   account=helper.account)
     if standing(posts, view, helper.account).state != "none":
