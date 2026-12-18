@@ -327,17 +327,40 @@ class TestSend:
                                                     root, task, tmp_path):
         """Not held for good (review finding)."""
         sent(fake, cfg_path, task, tmp_path)
-        fake.fail_on["GET /repos/owner/project/issues/1"] = ["404", "404"]
+        fake.fail_on["GET /repos/owner/project/issues/1"] = ["404"] * 3
         slack = Slack()
         assert lead.check(ck(fake, cfg_path, root, slack=slack)) == []
+        fake.fail_on["GET /repos/owner/project"] = ["404"]  # lost access
+        assert lead.check(ck(fake, cfg_path, root, slack=Slack(False),
+                             now=NOON + 24 * 3600)) == []
+        assert "1" in lead.read_state(root)["sent"]
         assert lead.check(ck(fake, cfg_path, root, slack=slack,
-                             now=NOON + 24 * 3600)) == [
+                             now=NOON + 24 * 3600 + 60)) == [
             "issue #1: has been gone for a day, deleted or moved"]
         assert slack.said == [f"Issue #1 has been gone for a day, deleted "
                               f"or moved. Task {task} is still paused: "
                               f"`tigerharness journal resume {task}` puts it "
                               f"back on the board, or finish it."]
         assert lead.read_state(root)["sent"] == {}
+
+    def test_the_project_is_asked_once_a_check(self, fake, cfg_path, root,
+                                               task, tmp_path):
+        """A sign-in that lost access: no order ends, though the project's
+        second read would have worked."""
+        second = scaffold.new_task(prd_text=BRIEF, persona="Ayako",
+                                   paths=JournalPaths(root=root)).task_id
+        for each in (task, second):
+            sent(fake, cfg_path, each, tmp_path)
+        numbers = sorted(int(n) for n in lead.read_state(root)["sent"])
+        for number in numbers:
+            fake.fail_on[f"GET /repos/owner/project/issues/{number}"] = [
+                "404"] * 2
+        lead.check(ck(fake, cfg_path, root, slack=Slack(False)))
+        fake.fail_on["GET /repos/owner/project"] = ["404"]
+        assert lead.check(ck(fake, cfg_path, root, slack=Slack(False),
+                             now=NOON + 24 * 3600)) == []
+        assert not any("ended" in rec
+                       for rec in lead.read_state(root)["sent"].values())
 
     def test_an_ended_order_that_comes_back_holds_its_task_again(
             self, fake, cfg_path, root, task, tmp_path):

@@ -677,6 +677,9 @@ class Check:
     #: The orders whose issue this check read, and whether a read failed.
     read: set[str] = field(default_factory=set)
     failed: bool = False
+    #: Whether this sign-in still reads the project, asked once a check
+    #: and only when needed (:func:`repo_readable`).
+    repo_ok: bool | None = None
 
     def go(self) -> None:
         """Raise :class:`Late` when too little time is left for an action:
@@ -768,10 +771,27 @@ def _none_read(ck: Check, data: dict[str, Any],
     write_state(ck.root, data)
 
 
+def repo_readable(ck: Check) -> bool:
+    """Whether this sign-in still reads the project. Only then is an
+    issue's 404 a deleted issue: a sign-in that lost its access gets a
+    404 on everything (rule 16). If not, this check is in an outage."""
+    if ck.repo_ok is None:
+        try:
+            answer = ck.gh.call("GET", f"/repos/{ck.cfg.repo}")
+        except Unknown as exc:
+            log.info("helpers check: the project: %s", exc)
+            answer = None
+        ck.repo_ok = isinstance(answer, dict)
+        ck.failed = ck.failed or not ck.repo_ok
+    return ck.repo_ok
+
+
 def _look(ck: Check, data: dict[str, Any], number: int) -> None:
     """Follow one order, note when it was looked at, and tell the Operator
     once when its issue has not been readable for a day (for an order for
-    any helper: its waiting time, rule 16)."""
+    any helper: its waiting time, rule 16). An issue that answered "not
+    found" all that time, while the project could be read, ends its
+    order."""
     from .choose import end, waiting_s
 
     rec = data["sent"][str(number)]
@@ -789,11 +809,17 @@ def _look(ck: Check, data: dict[str, Any], number: int) -> None:
                                              f"read limit, and the order "
                                              f"there may still stand")
         since = rec.setdefault("failing_since", _stamp(ck.now))
+        if isinstance(exc, Gone):
+            gone = rec.setdefault("gone_since", _stamp(ck.now))
+        else:  # "not found" all that time, not just at the end
+            rec.pop("gone_since", None)
+            gone = None
         if task is not None and rec.get("ping", {}).get("shown"):
             rec["ping"]["failed"] = True  # the answer half starts over
         limit = UNREADABLE_S if task is None else waiting_s(ck, task)
         how = "a day" if task is None else f"{int(limit // 60)} minutes"
-        if isinstance(exc, Gone) and ck.now - _seconds(since) >= limit:
+        if (gone is not None and ck.now - _seconds(gone) >= limit
+                and repo_readable(ck)):
             # Not there all that time: deleted, or moved out of reach.
             if task is not None:
                 return end(ck, data, rec["any"], f"goes to the Operator: its "
@@ -813,6 +839,7 @@ def _look(ck: Check, data: dict[str, Any], number: int) -> None:
     else:
         ck.read.add(str(number))
         rec.pop("failing_since", None)
+        rec.pop("gone_since", None)
         if "unreadable" in rec["told"]:
             rec["told"].remove("unreadable")
     finally:

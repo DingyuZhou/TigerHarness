@@ -466,7 +466,10 @@ class TestPostsInDoubt:
             "priority": "P2", "title": "T", "order": ORDER, "since": stamp(0),
             "asked": ["Sai"], "issue": ISSUE}}))
         del fake.issues[ISSUE]
-        assert check(fake, path, root, 61) == [
+        fake.fail_on[f"GET {REPO}"] = ["404"]  # this sign-in lost access
+        assert check(fake, path, root, 61) == []
+        assert task in state(root)["any"]
+        assert check(fake, path, root, 62) == [
             f"task {task}: goes to the Operator: its issue #{ISSUE} is gone"]
 
 
@@ -997,10 +1000,29 @@ class TestReads:
         take(fake)
         del fake.issues[ISSUE]
         assert check(fake, path, root, 5) == []
-        assert check(fake, path, root, 35) == [
+        fake.fail_on[f"GET {REPO}"] = ["404"]  # this sign-in lost access
+        assert check(fake, path, root, 35) == []
+        assert check(fake, path, root, 36) == [
             f"task {task}: goes to the Operator: its issue #{ISSUE} has been "
             f"gone for 30 minutes"]
         assert state(root)["any"] == {} and state(root)["sent"] == {}
+
+    def test_one_404_after_other_failures_ends_nothing(
+            self, fake, path, root, task, tmp_path):
+        """Not "gone for 30 minutes" when only the last read said so
+        (review finding: in an outage, the helper would work on while the
+        Operator works the task too)."""
+        given(fake, path, root, task, tmp_path, "P0")
+        take(fake)
+        # Another failure, or a good read (""), starts the count again.
+        fake.fail_on[f"GET {REPO}/issues/{ISSUE}"] = [
+            "500", "404", "500", "404", "", "404", "404", "404", "404"]
+        for minutes in (5, 20, 35, 50, 60, 70, 85, 95):
+            done = check(fake, path, root, minutes)  # 60: a ping, no more
+            assert not any("Operator" in line for line in done), minutes
+        assert check(fake, path, root, 100) == [
+            f"task {task}: goes to the Operator: its issue #{ISSUE} has been "
+            f"gone for 30 minutes"]
 
     def test_an_issue_past_the_read_limit_goes_to_the_operator(
             self, fake, path, root, task, tmp_path, monkeypatch):

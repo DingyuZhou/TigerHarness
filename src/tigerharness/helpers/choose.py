@@ -42,7 +42,7 @@ from .github import (
 from .helper import PRIORITIES, _post, branch, standing
 from .lead import (
     NOT_TAKEN_S, RETRY_S, SKIP, Check, Known, _comments, _did, _review,
-    _seconds, _stamp, for_order, names_order, write_state,
+    _seconds, _stamp, for_order, names_order, repo_readable, write_state,
 )
 
 log = logging.getLogger("tigerharness.helpers.choose")
@@ -166,6 +166,8 @@ def _place(ck: Check, data: dict[str, Any], task_id: str,
             issue = ck.gh.call("GET", f"/repos/{ck.cfg.repo}/issues/"
                                f"{task['issue']}")
         except Gone:
+            if not repo_readable(ck):  # lost access: every read is a 404
+                raise Unknown("the project cannot be read") from None
             return end(ck, data, task_id, f"goes to the Operator: its issue "
                                            f"#{task['issue']} is gone")
         if not isinstance(issue, dict) or issue.get("state") not in (
