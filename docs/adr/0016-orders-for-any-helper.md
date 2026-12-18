@@ -113,7 +113,10 @@ held, the most urgent first and the older first among equals:
   read first showed it, and counts the quiet from then. A pull request's update is not one: anyone can
   comment on it.
 - **The ping:** when a working read shows no sign of life for half the waiting time,
-  and no pull request for the order has been ready, the lead asks. Once one has been
+  and no pull request for the order has been ready, the lead asks. A **pull request for
+  the order** is one from the named helper's account whose branch is the order's, or
+  whose body says `Work order: #<issue>`: a sub-agent may pick another branch name.
+  Once one has been
   ready, the lead notes so on that order: the work is done and the review is the
   lead's. That order is never pinged again, even if its pull request goes back to a
   draft, and the task stays held until the reviewer lands, fixes or closes it. It keeps one comment of its own in the issue, holding
@@ -141,7 +144,9 @@ held, the most urgent first and the older first among equals:
     --stop`) once the order's sub-agent no longer runs: it returned, or the Operator
     stopped it to ask the session for something else. The session's record then
     moves for other work. And `helper wait` stops, when it starts, any watcher whose
-    lease names its own session, in case a stop was missed.
+    lease names its own session, in case a stop was missed. So the skill runs the
+    order's sub-agent in the foreground, as it does today: no wait runs while it
+    works.
 - **No answer:** once a working read has shown the ping, and a working read at least
   half the waiting time later shows no sign of life since it, with no failed read
   between the two, the lead withdraws the order, as in step 3. The helper counts as tried, and the lead goes back to step 1.
@@ -156,13 +161,15 @@ held, the most urgent first and the older first among equals:
   - Comments a stranger deletes between two pages of a list shift the pages, and
     must not hide a taken mark or an answer. So, on both sides, a read whose list
     lacks a post seen before by the lead's account or the named helper's reads that
-    post by its id. Still there: the pages shifted, and the read failed. Gone: it was
-    deleted, it is forgotten, and only that read failed. A stranger's own post that
+    post by its id. Still there: the pages shifted, and the read failed. Gone (a 404
+    to a read that otherwise worked): it was deleted, it is forgotten, and only that
+    read failed. Any other answer to that read is a failed read too. A stranger's own post that
     goes missing counts for nothing. Once known, the ping and answer comments are
     read by their ids.
 - **A withdrawn order's pull request is never landed:** the lead notes on the task
-  each withdrawn order's helper account and branch. A pull request from that account
-  and branch becomes no review task, and the lead closes it with a plain comment. So
+  each withdrawn order's helper account, branch and issue. A pull request for that
+  order (as above: that account, and that branch or `Work order: #<issue>`) becomes no
+  review task, and the lead closes it with a plain comment. So
   a helper that passed its last check just before a withdrawal landed, and marked its
   pull request ready, changes nothing.
 - **A helper that lost an order for going quiet** is not picked again for a day.
@@ -239,16 +246,17 @@ These come in addition to ADR 0015's rules.
     read between, shows no sign of life from the named helper's account since it: no
     answer with that ping's `n`, and no other comment made after it. A pull request's
     update is no sign of life. A read whose list lacks a post seen before by the
-    lead's account or the named helper's, and that post still reads by its id, is a
-    failed read.
+    lead's account or the named helper's is a failed read, whether that post still
+    reads by its id or is gone (then it is forgotten, and the next read can work).
 11. A helper answers only a ping from a trusted account that names it, in the issue of
     an order it holds, with an `n` its answer comment on GitHub does not show yet; and
     only when the work moved after it first saw that ping.
 12. The lead and the helper each keep at most one ping or answer comment per issue,
     and edit it.
 13. A waiting time under 30 minutes or over 1440 is refused.
-14. A pull request from the account and branch of an order the lead withdrew never
-    becomes a review task.
+14. A pull request for an order the lead withdrew (from that helper's account, with
+    that order's branch or `Work order: #<issue>` in its body) never becomes a review
+    task.
 15. A helper that lost an order for going quiet is not picked for a day.
 16. An issue of a taken order that cannot be read for longer than its waiting time is
     told to the Operator once; the order stays where it is.
