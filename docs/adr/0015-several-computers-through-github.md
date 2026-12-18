@@ -1,6 +1,7 @@
 # ADR 0015 — Several computers on one project, through GitHub
 
-- Status: proposed; the design to build from
+- Status: proposed; the design to build from. [ADR 0016](0016-orders-for-any-helper.md)
+  (proposed) adds orders for any helper and a roll call.
 - Date: 2026-12-16
 - Deciders: Operator (direction and the decisions listed below),
   Shohoku/Anzai (design)
