@@ -699,10 +699,11 @@ class TestPing:
          [None, True]),
         (None, f"{REPO}/issues/{ISSUE}", [None, None]),
         ("deleted", f"{REPO}/issues/{ISSUE}", [True, None]),
+        ("flooded", f"{REPO}/issues/{ISSUE}/comments", [None]),
     ])
     def test_a_check_cut_short_in_an_outage_fails_the_reads_it_missed(
             self, fake, path, root, task, other, tmp_path, failing, cut,
-            failed):
+            failed, monkeypatch):
         """Review finding: in an outage that lets the first call through,
         the orders the check did not reach were not marked. One it read is
         not, nor any when nothing failed: then it was only slow."""
@@ -716,6 +717,11 @@ class TestPing:
         check(fake, path, root, 20)
         if failing == "deleted":  # a 404 is no outage (review finding)
             del fake.issues[ISSUE]
+        elif failing == "flooded":  # nor is a flood (review finding)
+            monkeypatch.setattr(github, "MAX_PAGES", 1)
+            monkeypatch.setattr(github, "PER_PAGE", 2)
+            for _ in range(3):
+                fake.comment(ISSUE, STRANGER[0] + 1, "Spam.")
         elif failing:
             fake.fail_on[f"GET {failing}"] = ["500"]
         start = len(fake.calls)
@@ -976,11 +982,25 @@ class TestReads:
         for minutes in (5, 34, 35, 40):
             check(fake, path, root, minutes, slack=slack)
         [said] = slack.said
-        assert said.startswith(f"Issue #{ISSUE} (task {task}) has not been "
-                               f"readable for 30 minutes: deleted, or moved?")
+        assert said == (f"Issue #{ISSUE} (task {task}) has not been readable "
+                        f"for 30 minutes: deleted, or moved? The lead keeps "
+                        f"trying.")
         assert str(ISSUE) in state(root)["sent"]
         check(fake, path, root, 41)
         assert "failing_since" not in state(root)["sent"][str(ISSUE)]
+
+    def test_an_issue_gone_past_its_waiting_time_goes_to_the_operator(
+            self, fake, path, root, task, tmp_path):
+        """A 404 is no outage, but no order either (review finding: the
+        task and its helper were held for good)."""
+        given(fake, path, root, task, tmp_path, "P0")
+        take(fake)
+        del fake.issues[ISSUE]
+        assert check(fake, path, root, 5) == []
+        assert check(fake, path, root, 35) == [
+            f"task {task}: goes to the Operator: its issue #{ISSUE} has been "
+            f"gone for 30 minutes"]
+        assert state(root)["any"] == {} and state(root)["sent"] == {}
 
     def test_an_issue_past_the_read_limit_goes_to_the_operator(
             self, fake, path, root, task, tmp_path, monkeypatch):

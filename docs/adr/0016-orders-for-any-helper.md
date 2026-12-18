@@ -161,7 +161,8 @@ held, the most urgent first and the older first among equals:
     for the issues it did not read. A deleted issue, or one past the read limit, is
     no outage.
   - When the issue cannot be read for longer than the waiting time, the Operator hears
-    so once, and the lead keeps trying.
+    so once, and the lead keeps trying. One that answered "not found" all that time is
+    gone: its order ends, and the task goes to the Operator.
   - Comments a stranger deletes between two pages of a list shift the pages, and
     must not hide a taken mark or an answer. So, on both sides, a read whose list
     lacks a post seen before by the lead's account or the named helper's reads that

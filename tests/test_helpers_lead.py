@@ -311,6 +311,34 @@ class TestSend:
         assert slack.said == [f"Issue #1 was closed. Task {task} has an "
                               f"order in issue #{number} now."]
 
+    def test_a_failed_read_keeps_an_ended_order_ended(
+            self, fake, cfg_path, root, task, tmp_path):
+        """Review finding: its helper counted as busy again."""
+        sent(fake, cfg_path, task, tmp_path)
+        fake.comment(1, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        fake.comment(1, OPERATOR[0], mark(ORDER_HEAD, "Sai"))  # withdrawn
+        lead.check(ck(fake, cfg_path, root, slack=Slack(False)))
+        assert lead.read_state(root)["sent"]["1"]["ended"] is True
+        fake.fail_on["GET /repos/owner/project/issues/1/comments"] = ["500"]
+        lead.check(ck(fake, cfg_path, root, slack=Slack(False)))
+        assert lead.read_state(root)["sent"]["1"]["ended"] is True
+
+    def test_an_issue_gone_for_a_day_ends_its_order(self, fake, cfg_path,
+                                                    root, task, tmp_path):
+        """Not held for good (review finding)."""
+        sent(fake, cfg_path, task, tmp_path)
+        fake.fail_on["GET /repos/owner/project/issues/1"] = ["404", "404"]
+        slack = Slack()
+        assert lead.check(ck(fake, cfg_path, root, slack=slack)) == []
+        assert lead.check(ck(fake, cfg_path, root, slack=slack,
+                             now=NOON + 24 * 3600)) == [
+            "issue #1: has been gone for a day, deleted or moved"]
+        assert slack.said == [f"Issue #1 has been gone for a day, deleted "
+                              f"or moved. Task {task} is still paused: "
+                              f"`tigerharness journal resume {task}` puts it "
+                              f"back on the board, or finish it."]
+        assert lead.read_state(root)["sent"] == {}
+
     def test_an_ended_order_that_comes_back_holds_its_task_again(
             self, fake, cfg_path, root, task, tmp_path):
         sent(fake, cfg_path, task, tmp_path)

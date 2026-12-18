@@ -792,13 +792,20 @@ def _look(ck: Check, data: dict[str, Any], number: int) -> None:
         if task is not None and rec.get("ping", {}).get("shown"):
             rec["ping"]["failed"] = True  # the answer half starts over
         limit = UNREADABLE_S if task is None else waiting_s(ck, task)
+        how = "a day" if task is None else f"{int(limit // 60)} minutes"
+        if isinstance(exc, Gone) and ck.now - _seconds(since) >= limit:
+            # Not there all that time: deleted, or moved out of reach.
+            if task is not None:
+                return end(ck, data, rec["any"], f"goes to the Operator: its "
+                                                 f"issue #{number} has been "
+                                                 f"gone for {how}")
+            return _ended(ck, data, number, rec, f"has been gone for {how}, "
+                                                 f"deleted or moved")
         if (ck.now - _seconds(since) >= limit
                 and "unreadable" not in rec["told"]
                 and ck.tell(rec, "unreadable", f"Issue #{number} (task "
                             f"{rec['task']}) has not been readable for "
-                            + ("a day" if task is None else
-                               f"{int(limit // 60)} minutes")
-                            + ": deleted, or moved? "
+                            + how + ": deleted, or moved? "
                             + _where(data, rec))):
             rec["told"].append("unreadable")
     except SKIP as exc:
@@ -871,7 +878,6 @@ def _follow(ck: Check, data: dict[str, Any], number: int) -> None:
     if rec.get("any"):
         from .choose import follow
         return follow(ck, data, number, rec, helper, issue)
-    rec.pop("ended", None)  # marked again below while it still has ended
     if rec.get("resumed") and helper is not None:
         # Its task is back on the board already; only the message is left.
         return _returned(ck, data, number, rec, helper,
@@ -890,6 +896,7 @@ def _follow(ck: Check, data: dict[str, Any], number: int) -> None:
     if st.state == "none":
         return _ended(ck, data, number, rec, "lost its order: it was "
                                              "withdrawn")
+    rec.pop("ended", None)  # its order stands again: the issue came back
     if st.state == "open":
         told = rec["told"]
         if (ck.now - _seconds(rec.get("sent_at")) >= NOT_TAKEN_S
@@ -908,6 +915,8 @@ def _where(data: dict[str, Any], rec: dict[str, Any]) -> str:
     """Where an order's task is now, in a sentence for the Operator."""
     if rec.get("resumed"):
         return f"Task {rec['task']} is back on the board already."
+    if rec.get("any"):
+        return "The lead keeps trying."
     held = _held({**data, "sent": {n: r for n, r in data["sent"].items()
                                    if r is not rec}}, rec["task"])
     if held:  # sent again meanwhile: nothing to resume
