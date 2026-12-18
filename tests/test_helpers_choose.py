@@ -805,6 +805,38 @@ class TestPing:
         assert [r["ping"].get("failed") for r in
                 state(root)["sent"].values()] == failed
 
+    @pytest.mark.parametrize("trouble,failed", [("500", True), ("slow", None)])
+    def test_orders_not_reached_in_an_outage_are_failed_reads(
+            self, fake, path, root, task, other, tmp_path, monkeypatch,
+            trouble, failed):
+        """Review finding: a failed read that took the orders' half left
+        the others unmarked, and the first good read after the outage
+        withdrew a helper. A flood is no outage: it would start the
+        others' answer half again at every check."""
+        roll(fake, "Sai", "Rukawa")
+        for_any(fake, path, task, tmp_path, "P0")
+        for_any(fake, path, other, tmp_path, "P0")
+        check(fake, path, root)
+        take(fake, "Sai", ISSUE)
+        take(fake, "Rukawa", ISSUE + 1)
+        check(fake, path, root, 15)
+        check(fake, path, root, 20)
+        if trouble == "slow":
+            monkeypatch.setattr(github, "PER_PAGE", 1)
+            slow = f"GET {REPO}/issues/{ISSUE}/comments"
+        else:
+            fake.fail_on[f"GET {REPO}/issues/{ISSUE}"] = [trouble]
+            slow = f"GET {REPO}/issues/{ISSUE}"
+        start = len(fake.calls)
+        c = ck(fake, path, root, now=at(30), lead_id=OPERATOR[0],
+               lead_login=OPERATOR[1], deadline=50.0,
+               ticks=lambda: 20.0 * fake.calls[start:].count(slow))
+        lead.check(c)
+        assert not c.late
+        assert f"GET {REPO}/issues/{ISSUE + 1}" not in fake.calls[start:]
+        assert state(root)["sent"][str(ISSUE + 1)]["ping"].get(
+            "failed") is failed
+
     def test_a_ping_not_shown_yet_is_not_asked_again_for_it(
             self, fake, path, root, task, tmp_path):
         """Only a shown ping's answer half starts over."""

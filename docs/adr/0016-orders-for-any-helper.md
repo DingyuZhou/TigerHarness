@@ -102,10 +102,10 @@ held, the most urgent first and the older first among equals:
   read, before it reads any page. And one issue's comments may take at most a third
   of a check's reading time (about 8 seconds, checked between pages, so one page
   more at most): past that, the read fails as one that cannot be read. The orders
-  together get half the reading time at most; those not looked at come first at the
-  next check. So placing and sorting always get their half: a flood of slow pages,
-  in one issue or several, past the limit or under it, would otherwise take each
-  check's time. A roll call that reads too slowly is closed, as a flooded one is.
+  together get about half the reading time: no order is begun after that half (one
+  begun may run a little past it), and those not looked at come first at the next
+  check. So placing and sorting get the rest: a flood of slow pages, in one issue or
+  several, past the limit or under it, would otherwise take each check's time. A roll call that reads too slowly is closed, as a flooded one is.
   Reads that fail for a while are rule 16's.
 
 ### Is the helper still there: the ping
@@ -165,9 +165,9 @@ held, the most urgent first and the older first among equals:
     at its next working read, and the answer half starts over: an outage, which
     stops the watcher's answers too, delays a re-assign, never causes one. A check
     that can read nothing (its first call to GitHub fails) is a failed read of every
-    issue whose ping was shown; so is one that runs out of time after a read failed,
-    for the issues it did not read. A deleted issue, or one past the read limit, is
-    no outage.
+    issue whose ping was shown; so is one that runs out of time, or out of the
+    orders' half, after a read failed, for the issues it did not read. A deleted
+    issue, or one flooded (past the read limit, or too slow to read), is no outage.
   - When the issue cannot be read for longer than the waiting time, the Operator hears
     so once, and the lead keeps trying. One that answered "not found" at every read
     all that time, while the project itself could still be read, is gone: its order

@@ -756,6 +756,8 @@ def check(ck: Check) -> list[str]:
                         str(data["sent"][n].get("looked", "")), int(n))):
                     ck.go()
                     if orders_until is not None and ck.ticks() >= orders_until:
+                        if ck.failed:  # an outage: the orders not read
+                            _none_read(ck, data, ck.read)  # are no silence
                         break
                     _look(ck, data, int(number))
                 ck.go()
@@ -817,7 +819,7 @@ def _look(ck: Check, data: dict[str, Any], number: int) -> None:
         _follow(ck, data, number)
     except Unknown as exc:
         log.info("helpers check: issue #%s: %s", number, exc)
-        if not isinstance(exc, (Gone, TooLong)):  # those are no outage
+        if not isinstance(exc, (Gone, TooLong, Slow)):  # those are no outage
             ck.failed = True
         if isinstance(exc, TooLong) and task is not None:
             # It will not become readable again (ADR 0016).
