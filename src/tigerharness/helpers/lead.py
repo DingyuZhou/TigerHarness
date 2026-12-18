@@ -121,12 +121,21 @@ Notify = Callable[[str], "bool | None"]
 #: (The board's own errors, such as a task that cannot be made, are
 #: ValueErrors.)
 SKIP = (Unknown, ValueError, OSError)
+#: The longest one issue's comments may take to read in a check: a third
+#: of the time a check reads in. Past it, the read fails as one that
+#: cannot be read (rule 16), and the check goes on with the rest. A flood
+#: of slow pages under the read limit would otherwise take each check.
+READ_S = (CHECK_S - ACTION_S) / 3
 #: GitHub refuses a longer issue title.
 TITLE_MAX = 256
 
 
 class Late(Exception):
     """No time is left in this check for another action."""
+
+
+class Slow(Unknown):
+    """An issue's comments took longer than :data:`READ_S` to read."""
 
 
 # ------------------------------------------------------------ the list
@@ -901,8 +910,15 @@ def _comments(ck: Check, number: int,
     whose pages are slow would spend each check's time on it."""
     if past_limit(issue):
         raise TooLong(f"issue #{number}: past the read limit")
+    start = ck.ticks()
+
+    def between() -> None:
+        ck.go()
+        if ck.ticks() - start >= READ_S:
+            raise Slow(f"issue #{number}: its comments take too long")
+
     items = ck.gh.pages(f"/repos/{ck.cfg.repo}/issues/{number}/comments",
-                        between=ck.go)
+                        between=between)
     if not all(isinstance(c, dict) for c in items):
         raise Unknown(f"issue #{number}: a comment of an unknown shape")
     return items

@@ -1113,6 +1113,27 @@ class TestReads:
             f"task {task}: goes to the Operator: its issue #{ISSUE} has been "
             f"gone for 30 minutes"]
 
+    def test_an_issue_too_slow_to_read_leaves_time_for_the_rest(
+            self, fake, path, root, task, other, tmp_path, monkeypatch):
+        """Under the read limit, its slow pages took each check's time, so
+        no other task was placed (review finding). Its read fails, as one
+        that cannot be read, and the check goes on."""
+        roll(fake, "Sai", "Rukawa")
+        for_any(fake, path, task, tmp_path, "P0")
+        check(fake, path, root)
+        take(fake, "Sai", ISSUE)
+        for _ in range(4):
+            fake.comment(ISSUE, STRANGER[0] + 1, "Spam.")
+        for_any(fake, path, other, tmp_path, "P0", minutes=1)
+        monkeypatch.setattr(github, "PER_PAGE", 2)
+        page = f"GET {REPO}/issues/{ISSUE}/comments"
+        c = ck(fake, path, root, now=at(2), lead_id=OPERATOR[0],
+               lead_login=OPERATOR[1], deadline=60.0,
+               ticks=lambda: 20.0 * fake.calls.count(page))
+        assert lead.check(c)[-1] == sent_to(other, "Rukawa", ISSUE + 1)
+        assert not c.late
+        assert "failing_since" in state(root)["sent"][str(ISSUE)]
+
     def test_an_issue_past_the_read_limit_goes_to_the_operator(
             self, fake, path, root, task, tmp_path, monkeypatch):
         given(fake, path, root, task, tmp_path)
@@ -1309,7 +1330,7 @@ class TestRollCall:
         assert check(fake, path, root, slack=slack)[-1] == sent_to(task, "Sai")
         assert f"GET {REPO}/issues/{ROLL}/comments" not in fake.calls[start:]
         assert fake.issues[ROLL].state == "closed"
-        assert "flooded past the read limit" in slack.said[0]
+        assert "flooded past what a check can read" in slack.said[0]
         assert "issue" not in state(root)["roll"]
 
     def test_the_lines_seen_before_a_flood_still_count(
@@ -1373,6 +1394,22 @@ class TestRollCall:
         for_any(fake, path, task, tmp_path)
         assert check(fake, path, root)[-1] == sent_to(task, "Sai")
         assert state(root)["roll"]["issue"] == ROLL
+
+    def test_a_slow_one_is_closed_as_a_flood(self, fake, path, root, task,
+                                             tmp_path, monkeypatch):
+        """Under the read limit, but too slow to read in a check (review
+        finding: each check ran out of time on it)."""
+        roll(fake, "Sai", "Sai", "Sai")
+        for_any(fake, path, task, tmp_path)
+        monkeypatch.setattr(github, "PER_PAGE", 1)
+        page = f"GET {REPO}/issues/{ROLL}/comments"
+        slack = Slack()
+        c = ck(fake, path, root, now=at(0), lead_id=OPERATOR[0],
+               lead_login=OPERATOR[1], slack=slack, deadline=60.0,
+               ticks=lambda: 20.0 * fake.calls.count(page))
+        lead.check(c)
+        assert not c.late and fake.issues[ROLL].state == "closed"
+        assert "flooded past what a check can read" in slack.said[0]
 
     def test_a_flooded_one_that_will_not_close_is_said(
             self, fake, path, root, task, tmp_path, monkeypatch):

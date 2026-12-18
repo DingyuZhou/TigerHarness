@@ -99,8 +99,12 @@ held, the most urgent first and the older first among equals:
   waits for a read that works.
 - An issue past the read limit (900 comments or more) goes to the Operator: it will
   not become readable again. The lead knows it by the count in the issue it just
-  read, before it reads any page: a flood of slow pages would take each check's
-  time. Reads that fail for a while are rule 16's.
+  read, before it reads any page. And one issue's comments may take at most a third
+  of a check's reading time (about 8 seconds): past that, the read fails as one that
+  cannot be read, and the check goes on with the rest. A flood of slow pages, past
+  the limit or under it, would otherwise take each check's time. A roll call that
+  reads too slowly is closed, as a flooded one is. Reads that fail for a while are
+  rule 16's.
 
 ### Is the helper still there: the ping
 

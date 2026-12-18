@@ -42,8 +42,8 @@ from .github import (
 from .helper import PRIORITIES, _post, branch, standing
 from .lead import (
     NOT_TAKEN_S, RETRY_S, SKIP, Check, Known, _comments, _did, _review,
-    _seconds, _stamp, for_order, names_order, past_limit, repo_readable,
-    write_state,
+    Slow, _seconds, _stamp, for_order, names_order, past_limit,
+    repo_readable, write_state,
 )
 
 log = logging.getLogger("tigerharness.helpers.choose")
@@ -746,7 +746,7 @@ def read_roll(ck: Check, data: dict[str, Any]) -> dict[str, dict] | None:
         raw = _comments(ck, number, issue)
     except Unknown as exc:
         log.info("helpers check: the roll call: %s", exc)
-        if isinstance(exc, TooLong) and number is not None:
+        if isinstance(exc, (TooLong, Slow)) and number is not None:
             try:
                 ck.gh.call("PATCH", f"/repos/{ck.cfg.repo}/issues/{number}",
                            body={"state": "closed"})
@@ -756,7 +756,8 @@ def read_roll(ck: Check, data: dict[str, Any]) -> dict[str, dict] | None:
             if f"flood-{number}" not in told:
                 told.append(f"flood-{number}")
                 _say(data, f"The roll call of the helpers, issue #{number}, "
-                           f"was flooded past the read limit: it is closed, "
+                           f"was flooded past what a check can read: it is "
+                           f"closed, "
                            f"and a new one opens at the next check. "
                            f"Meanwhile helpers are picked by their hours.")
         elif "unreadable" not in told:
