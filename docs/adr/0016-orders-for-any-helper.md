@@ -52,7 +52,9 @@ held, the most urgent first and the older first among equals:
    - inside its hours;
    - named in no unfinished order, by anyone trusted;
    - not tried for this task before;
-   - seen in the roll call today or yesterday.
+   - not withdrawn for going quiet in the last day;
+   - seen in the roll call today or yesterday, with a line of `here v2` (a helper
+     that runs the watcher below).
 
    An order is **unfinished** until it is returned, its pull request is ready or
    closed, its issue is closed, or it is withdrawn. The lead counts the posts it noted
@@ -98,7 +100,7 @@ held, the most urgent first and the older first among equals:
 - **Waiting times:** each priority has one, in minutes, in the lead's helper list
   (`"waiting": {"P0": 30, "P1": 120, "P2": 480, "P3": 1440}` by default).
   `tigerharness helpers waiting <P0..P3> <minutes>` changes one; it refuses less than
-  30. Half of it is how long a helper may be quiet before the lead asks, and the
+  30 and more than 1440. Half of it is how long a helper may be quiet before the lead asks, and the
   other half how long it has to answer.
 - **A sign of life** is a post in the order's issue from the account the list gives
   the named helper: its taken mark, its answer to the current ping, or any other
@@ -108,23 +110,24 @@ held, the most urgent first and the older first among equals:
   the lead asks. It keeps one comment of its own in the issue, holding
   `<!-- tigerharness:ping v1 helper=<name> n=<k> -->` and a plain line, and edits it
   for each new ping, with the next `n`. An edit notifies nobody.
-- **The answer:** on the helper, `tigerharness helper watch <issue>` starts with the
-  order, as a small process of its own, outside Claude Code, so no cap on background
-  commands ends it. Every five minutes it reads the issue. To a ping from a trusted
-  account that names this helper, with an `n` it has not answered, it answers in one
-  comment of its own, edited likewise, holding
-  `<!-- tigerharness:answer v1 helper=<name> n=<k> -->`, but **only when the work
-  moved** since its previous answer:
-  - The work moved when a file in the order's worktree changed, or this session's own
-    record in Claude Code's files (by `CLAUDE_CODE_SESSION_ID`), its sub-agents'
-    included. When it cannot find that record, it says so once and watches the
-    worktree alone.
+- **The answer:** on the helper, `tigerharness helper watch <issue>` runs as a small
+  process of its own, outside Claude Code, so no cap on background commands ends it.
+  Every `take` of the order starts it, a continued one included; a second watcher for
+  the same issue does not start. Every five minutes it reads the issue. To a ping
+  from a trusted account that names this helper, it answers in one comment of its
+  own, edited likewise, holding `<!-- tigerharness:answer v1 helper=<name> n=<k> -->`,
+  but **only when the work moved after it first saw that ping**:
+  - The work moved when a file in the order's worktree changed, or the record in
+    Claude Code's files of the session the order's lease names (the session that
+    works it now, its sub-agents included). When it cannot find that record, it says
+    so once and watches the worktree alone.
   - A session stuck on a usage limit, or gone, moves nothing, and so gives no answer.
-  - It keeps the `n` it answered and what it saw then on disk, beside the helper's
-    other state, so a restart loses nothing.
+  - Which `n` it answered, it reads from its own answer comment on GitHub, not from a
+    note of its own: an edit whose answer was lost is answered again. When it starts,
+    it counts only what moves from then on.
   - It makes no model call, and writes nothing when a read fails.
   - It ends when the order no longer stands, when its pull request is ready, or when
-    nothing has moved for a day. A second watcher for the same issue does not start.
+    nothing has moved for a day.
 - **No answer:** once a working read has shown the ping, and a working read at least
   half the waiting time later shows no sign of life since it, the lead withdraws the
   order, as in step 3. The helper counts as tried, and the lead goes back to step 1.
@@ -133,8 +136,10 @@ held, the most urgent first and the older first among equals:
     was first made.
   - A failed read of the lead's is no silence: an outage on the lead's side delays a
     re-assign, never causes one.
-  - When the issue cannot be read for longer than the waiting time, the order goes to
-    the Operator, in one Slack message.
+  - When the issue cannot be read for longer than the waiting time, the Operator hears
+    so once, and the lead keeps trying: it pings again after its next working read.
+  - Once known, the ping and answer comments are read by their ids, so comments
+    deleted between two pages of a list cannot hide an answer.
 - **A withdrawn order's pull request is never landed:** the lead notes on the task
   each withdrawn order's helper account and branch. A pull request from that account
   and branch becomes no review task, and the lead closes it with a plain comment. So
@@ -150,7 +155,7 @@ held, the most urgent first and the older first among equals:
   `<!-- tigerharness:roll-call v1 -->`. The helpers and the lead both find it as the
   newest open issue whose body, by a trusted account, holds that line.
 - **Each helper's comment:** each helper keeps one comment of its own there, holding
-  `<!-- tigerharness:here v1 helper=<name> -->` and `waiting · <UTC day>` or
+  `<!-- tigerharness:here v2 helper=<name> -->` and `waiting · <UTC day>` or
   `on #<n> · <UTC day>`.
   - `helper wait` writes it once a day; `take` and `return` write it when they run.
   - It edits its one comment, which notifies nobody.
@@ -198,8 +203,9 @@ These come in addition to ADR 0015's rules.
    time the withdrawal landed. Only marks by the account the list gives that helper
    count.
 4. The lead picks only a listed helper that is inside its hours (in its own time
-   zone), is named in no unfinished order, was not tried for this task, and was seen
-   in the roll call today or yesterday; while the roll call cannot be read, by its hours
+   zone), is named in no unfinished order, was not tried for this task, was not
+   withdrawn for going quiet in the last day, and was seen in the roll call today or
+   yesterday with a `here v2` line; while the roll call cannot be read, by its hours
    alone. Within one check it names a helper at most once, counting the posts it noted.
 5. The lead notes each post before it posts. A post in doubt is posted again only
    after a read that worked does not show it, and nothing else is posted in that issue
@@ -215,16 +221,16 @@ These come in addition to ADR 0015's rules.
     with that ping's `n`, and no other comment made after it. A pull request's update
     is no sign of life.
 11. A helper answers only a ping from a trusted account that names it, in the issue of
-    an order it holds, with an `n` it has not answered; and only when the work moved
-    since its previous answer.
+    an order it holds, with an `n` its answer comment on GitHub does not show yet; and
+    only when the work moved after it first saw that ping.
 12. The lead and the helper each keep at most one ping or answer comment per issue,
     and edit it.
-13. A waiting time under 30 minutes is refused.
+13. A waiting time under 30 minutes or over 1440 is refused.
 14. A pull request from the account and branch of an order the lead withdrew never
     becomes a review task.
 15. A helper that lost an order for going quiet is not picked for a day.
-16. An issue of a taken order that cannot be read for longer than its waiting time
-    goes to the Operator.
+16. An issue of a taken order that cannot be read for longer than its waiting time is
+    told to the Operator once; the order stays where it is.
 
 ## Costs
 
@@ -239,18 +245,26 @@ These come in addition to ADR 0015's rules.
     looks.
   - Each helper that is away when picked adds the time the lead waits for it: the
     order's waiting time, at most an hour.
+  - **A helper whose work stops** loses the order at most a waiting time and two of
+    the lead's checks later: up to about 50 minutes for a `P0` at the defaults. Its
+    last answer came before the stop; the next ping comes half a waiting time after
+    that answer, and gets none.
 
 ## What this changes in ADR 0015
 
 - **The helper's side:** the roll-call comment, and `helper watch` while it works an
   order. It reads the same orders, and the step-1 code already reads the withdrawal.
+  Step 2 writes the roll call as `here v1`; the build that adds the watcher writes
+  `here v2`, so a helper without one is never picked.
 - **The lead's side:** tasks for any helper, the choice, the helper list, the waiting
   times and the pings join step 3.
 - **The roll call and the watcher:** they join step 2.
 - **"GitHub is the only record" gets one exception:** the lead's board holds its tasks
   for any helper and its notes of its own posts. Who holds a named order is still read
   from GitHub.
-- **The board's new fields** (a task for any helper, the notes of posts) take
+- **The board's new fields** (a task for any helper with its priority, the notes of
+  posts, the helpers tried, the withdrawn orders' accounts and branches, and the ping's
+  `n` and when a read showed it) take
   `AGENTS.md`'s two steps: first a reader that accepts them, released; later the
   writer.
 
