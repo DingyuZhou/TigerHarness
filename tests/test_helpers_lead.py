@@ -361,6 +361,21 @@ class TestCheck:
         assert lead.check(ck(fake, cfg_path, root,
                              now=NOON + HOUR)) == ["issue #1: told, not taken"]
 
+    def test_a_ready_one_that_names_the_order_on_another_branch_is_reviewed(
+            self, fake, cfg_path, root, task, tmp_path):
+        """Linked to its order by its body's work-order line, so reviewed
+        as the order's (review finding: never reviewed at all)."""
+        sent(fake, cfg_path, task, tmp_path)
+        fake.comment(1, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        fake.pulls = [(f"{HELPER[1]}:fix-parser", False, "open")]
+        fake.pull_extra[1] = {"body": "Fixes it.\n\nWork order: #1"}
+        [line] = lead.check(ck(fake, cfg_path, root))
+        assert line.startswith("pull request #1: review task ")
+        [review] = [p for p in (root / "active").iterdir()
+                    if "review" in p.name]
+        assert "answers the work order in issue #1" in (
+            review / "task.md").read_text()
+
     def test_a_ready_pull_request_becomes_one_review_task(
             self, fake, cfg_path, root, task, tmp_path):
         sent(fake, cfg_path, task, tmp_path)

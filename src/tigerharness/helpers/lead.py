@@ -115,6 +115,8 @@ Notify = Callable[[str], "bool | None"]
 #: (The board's own errors, such as a task that cannot be made, are
 #: ValueErrors.)
 SKIP = (Unknown, ValueError, OSError)
+#: GitHub refuses a longer issue title.
+TITLE_MAX = 256
 
 
 class Late(Exception):
@@ -507,9 +509,10 @@ def send(gh: GitHub, cfg: LeadConfig, task_id: str, name: str,
                   "task's brief, nor lines of it, and not empty. Nothing was "
                   "sent.", file=out)
             return REFUSED
-        if issue is None and not title.strip():
-            print("Give a --title for the new issue, or --issue to post "
-                  "under one. Nothing was sent.", file=out)
+        if issue is None and not 0 < len(title.strip()) <= TITLE_MAX:
+            print(f"Give a --title of at most {TITLE_MAX} characters for "
+                  f"the new issue, or --issue to post under one. Nothing "
+                  f"was sent.", file=out)
             return REFUSED
         hits = leaks(f"{title}\n{text}", cfg.private_words, (gh.token,))
         if hits:
@@ -645,6 +648,9 @@ class Check:
     #: The open pull requests, as this check read them; None when that
     #: read failed: then no order for any helper is pinged.
     pulls: list[Any] | None = None
+    #: The latest closed ones, read once an order for any helper needs
+    #: them (:func:`.choose.closed_pulls`).
+    closed: list[Any] | None = None
     done: list[str] = field(default_factory=list)
     #: Set when it stopped for lack of time, or waited for the lock.
     late: bool = False
@@ -905,6 +911,9 @@ def _taken(ck: Check, data: dict[str, Any], number: int, rec: dict[str, Any],
     head = f"{helper.login}:{branch(number, takes)}"
     pulls = ck.gh.pages(f"/repos/{ck.cfg.repo}/pulls",
                         {"state": "all", "head": head}, between=ck.go)
+    # And one on another branch whose body names the order (_linked).
+    pulls += [p for p in ck.pulls or [] if isinstance(p, dict)
+              and for_order(p, helper, number)]
     last = max([_seconds(c.get("created_at")) for c in raw
                 if _post(c).author == helper.account
                 and has_mark(_post(c).text, TAKEN_HEAD, helper.name)]

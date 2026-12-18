@@ -41,8 +41,8 @@ from .github import (
 )
 from .helper import PRIORITIES, _post, branch, standing
 from .lead import (
-    NOT_TAKEN_S, SKIP, Check, Known, _comments, _did, _review, _seconds,
-    _stamp, for_order, names_order, write_state,
+    NOT_TAKEN_S, RETRY_S, SKIP, Check, Known, _comments, _did, _review,
+    _seconds, _stamp, for_order, names_order, write_state,
 )
 
 log = logging.getLogger("tigerharness.helpers.choose")
@@ -61,12 +61,31 @@ def waiting_s(ck: Check, task: dict[str, Any]) -> float:
     return ck.cfg.waiting[task["priority"]] * 60.0
 
 
-def _say(ck: Check, text: str) -> None:
-    """Tell the Operator *text*, once, as best it can: the record already
-    holds what happened."""
-    ck.go()
-    if ck.notify(text) is not True:
-        log.info("helpers check: a message did not go out: %s", text[:80])
+def _say(data: dict[str, Any], text: str) -> None:
+    """Tell the Operator *text*: noted in the record with what happened,
+    and sent by :func:`tell_all` at the end of this check or a later
+    one."""
+    data.setdefault("tell", []).append({"text": text})
+
+
+def tell_all(ck: Check, data: dict[str, Any]) -> None:
+    """Send the messages noted for the Operator. One that failed is tried
+    at the next check; one whose fate is unknown, after :data:`RETRY_S`,
+    so that it is not sent twice."""
+    queue = data.get("tell", [])
+    for item in list(queue):
+        if "tried" in item and ck.now - _seconds(item["tried"]) < RETRY_S:
+            continue
+        ck.go()
+        said = ck.notify(item["text"])
+        if said is True:
+            queue.remove(item)
+        elif said is None:
+            item["tried"] = _stamp(ck.now)
+        else:
+            log.info("helpers check: a message did not go out: %s",
+                     item["text"][:80])
+        write_state(ck.root, data)
 
 
 def _task_key(data: dict[str, Any], task_id: str) -> tuple:
@@ -87,9 +106,10 @@ def end(ck: Check, data: dict[str, Any], task_id: str, why: str) -> None:
     number = _order_of(data, task_id)
     if number is not None:
         del data["sent"][number]
+    _say(data, f"Task {task_id} {why}. It stays paused: `tigerharness "
+               f"journal resume {task_id}` puts it back on the board, or "
+               f"finish it.")
     _did(ck, data, f"task {task_id}: {why}")
-    _say(ck, f"Task {task_id} {why}. It stays paused: `tigerharness journal "
-             f"resume {task_id}` puts it back on the board, or finish it.")
 
 
 # ---------------------------------------------------------------- place
@@ -120,6 +140,7 @@ def place(ck: Check, data: dict[str, Any]) -> None:
         except SKIP as exc:
             log.info("helpers check: task %s: %s", task_id, exc)
         write_state(ck.root, data)
+    tell_all(ck, data)
 
 
 def _place(ck: Check, data: dict[str, Any], task_id: str,
@@ -129,8 +150,12 @@ def _place(ck: Check, data: dict[str, Any], task_id: str,
         _find_opened(ck, data, task_id)  # found or not, it goes on
     pending = task.get("pending", {})
     if "issue" in task:
-        issue = ck.gh.call("GET", f"/repos/{ck.cfg.repo}/issues/"
-                           f"{task['issue']}")
+        try:
+            issue = ck.gh.call("GET", f"/repos/{ck.cfg.repo}/issues/"
+                               f"{task['issue']}")
+        except Gone:
+            return end(ck, data, task_id, f"goes to the Operator: its issue "
+                                           f"#{task['issue']} is gone")
         if not isinstance(issue, dict) or issue.get("state") not in (
                 "open", "closed"):
             raise Unknown(f"issue #{task['issue']}: an answer of an "
@@ -202,10 +227,18 @@ def _seen(data: dict[str, Any], h: Known, roll: dict | None,
 
 
 def _lead_works(ck: Check, data: dict[str, Any], task_id: str) -> None:
-    """No helper can take it: the lead works the task itself (rule 7)."""
-    task = data["any"].pop(task_id)
+    """No helper can take it: the lead works the task itself (rule 7).
+    The record says so before the board does: a crash between the two
+    leaves the task paused, never with a helper too."""
     ck.go()
-    code = ck.journal(["--journal-dir", str(ck.root), "resume", task_id])
+    task = data["any"].pop(task_id)
+    _say(data, f"Task {task_id} ({task['priority']}): {task.get('note', '')}"
+               f"no helper is free for it, so the lead works it itself.")
+    _did(ck, data, f"task {task_id}: no helper is free, the lead works it")
+    if ck.journal(["--journal-dir", str(ck.root), "resume", task_id]) != 0:
+        _say(data, f"Resuming task {task_id} failed: run `tigerharness "
+                   f"journal resume {task_id}`.")
+        write_state(ck.root, data)
     if "issue" in task:
         try:
             ck.gh.call("POST", f"/repos/{ck.cfg.repo}/issues/"
@@ -214,13 +247,6 @@ def _lead_works(ck: Check, data: dict[str, Any], task_id: str) -> None:
                                      "works it itself."})
         except Unknown as exc:
             log.info("helpers check: issue #%s: %s", task["issue"], exc)
-    _did(ck, data, f"task {task_id}: no helper is free, the lead works it")
-    note = task.get("note", "")
-    _say(ck, f"Task {task_id} ({task['priority']}): {note}no helper is free "
-             f"for it, so the lead works it itself." + (
-                 "" if code == 0 else f" Resuming it failed: run "
-                                      f"`tigerharness journal resume "
-                                      f"{task_id}`."))
 
 
 def _open(ck: Check, data: dict[str, Any], task_id: str) -> None:
@@ -281,6 +307,11 @@ def _send(ck: Check, data: dict[str, Any], task_id: str,
     (rule 5)."""
     task = data["any"][task_id]
     number = task["issue"]
+    hits = leaks(_order_body(task, helper), ck.cfg.private_words,
+                 (ck.gh.token,))
+    if hits:
+        return end(ck, data, task_id, "goes to the Operator: its order "
+                                       "would leak (" + "; ".join(hits) + ")")
     task["asked"].append(helper.name)
     task["pending"] = {"kind": "order", "helper": helper.name,
                        "at": _stamp(ck.now)}
@@ -306,12 +337,12 @@ def _sent(ck: Check, data: dict[str, Any], task_id: str,
         "task": task_id, "helper": helper.name, "account": helper.account,
         "lead": ck.lead_id, "sent_at": pending["at"], "told": [],
         "any": task_id}
+    if "note" in task:
+        _say(data, f"Task {task_id} ({task['priority']}): "
+                   f"{task.pop('note')}the order went to helper "
+                   f"{helper.name}, in issue #{task['issue']}.")
     _did(ck, data, f"task {task_id}: order sent to {helper.name} in issue "
                    f"#{task['issue']}")
-    if "note" in task:
-        _say(ck, f"Task {task_id} ({task['priority']}): {task.pop('note')}"
-                 f"the order went to helper {helper.name}, in issue "
-                 f"#{task['issue']}.")
 
 
 def _find_order(ck: Check, data: dict[str, Any], task_id: str) -> None:
@@ -319,9 +350,11 @@ def _find_order(ck: Check, data: dict[str, Any], task_id: str) -> None:
     is posted again."""
     task = data["any"][task_id]
     helper = ck.cfg.named(task["pending"]["helper"])
-    if helper is None:
-        task.pop("pending")
-        return write_state(ck.root, data)
+    if helper is None:  # its order may stand: no second one there
+        return end(ck, data, task_id, f"goes to the Operator: helper "
+                                       f"{task['pending']['helper']}, whose "
+                                       f"order in issue #{task['issue']} is "
+                                       f"in doubt, is no longer in the list")
     issue = ck.gh.call("GET", f"/repos/{ck.cfg.repo}/issues/{task['issue']}")
     posts = [_post(issue)] + [_post(c) for c in _comments(ck, task["issue"])]
     view = Config(ck.cfg.repo, helper.name, frozenset({ck.lead_id}),
@@ -402,35 +435,51 @@ def _check_seen(ck: Check, rec: dict[str, Any], raw: list[dict[str, Any]],
 def _taken(ck: Check, data: dict[str, Any], number: int, rec: dict[str, Any],
            helper: Known, task: dict[str, Any], takes: int,
            raw: list[dict[str, Any]]) -> None:
-    """A taken order: a ready pull request ends the pings and becomes a
-    review task; a closed one, once one was ready, gives the task back
-    (not landed) or ends it (landed); otherwise the ping."""
+    """A taken order: once a pull request for it has been ready (open or
+    closed since the last check, but no draft), the pings end and the
+    task is held; open, it becomes a review task; landed, the task ends;
+    closed unlanded, it goes to the next helper. Otherwise the ping."""
     if ck.pulls is None:
         raise Unknown("the open pull requests could not be read")
-    ready = [p for p in ck.pulls if for_order(p, helper, number)
-             and p.get("draft") is False and type(p.get("number")) is int]
-    if ready:
+    if not rec.get("ready"):
+        ready = [p for p in ck.pulls + closed_pulls(ck) if isinstance(p, dict)
+                 and for_order(p, helper, number) and p.get("draft") is False
+                 and type(p.get("number")) is int]
+        if not ready:
+            return _ping_or_wait(ck, data, number, rec, helper, task, takes,
+                                 raw)
         rec["ready"], rec["pull"] = True, ready[0]["number"]
         write_state(ck.root, data)
+    pull = ck.gh.call("GET", f"/repos/{ck.cfg.repo}/pulls/{rec['pull']}")
+    if not isinstance(pull, dict) or pull.get("state") not in ("open",
+                                                                "closed"):
+        raise Unknown(f"pull request #{rec['pull']}: an answer of an "
+                      f"unknown shape")
+    if pull["state"] == "open":  # never pinged again; held until closed
         return _review(ck, data, rec["pull"], helper, number, rec["task"])
-    if rec.get("ready"):  # never pinged again
-        pull = ck.gh.call("GET", f"/repos/{ck.cfg.repo}/pulls/{rec['pull']}")
-        if not isinstance(pull, dict) or pull.get("state") not in (
-                "open", "closed"):
-            raise Unknown(f"pull request #{rec['pull']}: an answer of an "
-                          f"unknown shape")
-        if pull["state"] == "open":
-            return None  # held until it is closed
-        if pull.get("merged_at"):
-            del data["any"][rec["any"]], data["sent"][str(number)]
-            return _did(ck, data, f"task {rec['any']}: its pull request "
-                                  f"#{rec['pull']} landed")
-        # Its order still stands: withdrawn before another helper is
-        # named in this issue (rule 2).
-        why = f"its pull request #{rec['pull']} was closed unlanded"
-        return _withdraw(ck, data, number, rec, helper, takes, why,
-                         note=f"helper {helper.name}'s {why[4:]}; ")
-    _ping_or_wait(ck, data, number, rec, helper, task, takes, raw)
+    if pull.get("merged_at"):
+        del data["any"][rec["any"]], data["sent"][str(number)]
+        return _did(ck, data, f"task {rec['any']}: its pull request "
+                              f"#{rec['pull']} landed")
+    # Its order still stands: withdrawn before another helper is named in
+    # this issue (rule 2).
+    why = f"its pull request #{rec['pull']} was closed unlanded"
+    _withdraw(ck, data, number, rec, helper, takes, why,
+              note=f"helper {helper.name}'s {why[4:]}; ")
+
+
+def closed_pulls(ck: Check) -> list[Any]:
+    """The latest closed pull requests, read once a check: one made ready
+    and closed between two checks has been ready (rule 10)."""
+    if ck.closed is None:
+        closed = ck.gh.call("GET", f"/repos/{ck.cfg.repo}/pulls", {
+            "state": "closed", "sort": "updated", "direction": "desc",
+            "per_page": 100})
+        if not isinstance(closed, list):
+            raise Unknown("the closed pull requests: an answer of an "
+                          "unknown shape")
+        ck.closed = closed
+    return ck.closed
 
 
 def _ping_or_wait(ck: Check, data: dict[str, Any], number: int,
@@ -549,14 +598,18 @@ def _post_withdrawal(ck: Check, data: dict[str, Any], number: int,
     why = task["pending"]["why"]
     ck.go()
     try:
-        ck.gh.call("POST", f"/repos/{ck.cfg.repo}/issues/{number}/comments",
-                   body={"body": f"{mark(ORDER_HEAD, helper.name)}\nThe lead "
-                                 f"withdrew this work order from helper "
-                                 f"{helper.name}: {why}. It may go to "
-                                 f"another helper."})
+        answer = ck.gh.call("POST", f"/repos/{ck.cfg.repo}/issues/{number}"
+                            f"/comments",
+                            body={"body": f"{mark(ORDER_HEAD, helper.name)}\n"
+                                          f"The lead withdrew this work "
+                                          f"order from helper {helper.name}: "
+                                          f"{why}. It may go to another "
+                                          f"helper."})
     except Unknown as exc:
         log.info("helpers check: issue #%d: %s", number, exc)
         return None
+    if not isinstance(answer, dict):
+        return None  # in doubt: looked for at the next check (rule 5)
     _withdrawn(ck, data, number, rec, helper)
 
 
@@ -599,6 +652,8 @@ def withdrawn_pull(data: dict[str, Any], helper: Known, pull: Any) -> bool:
     return any(w.get("account") == helper.account
                and (ref == w.get("branch")
                     or names_order(pull.get("body"), w.get("issue")))
+               and data["sent"].get(str(w.get("issue")), {}).get("account")
+               != helper.account  # not a newer order for it there
                for w in data.get("withdrawn", []))
 
 
@@ -648,14 +703,16 @@ def read_roll(ck: Check, data: dict[str, Any]) -> dict[str, dict] | None:
                 state.pop("issue")
             except Unknown as why:
                 log.info("helpers check: closing the roll call: %s", why)
-            _say(ck, f"The roll call of the helpers, issue #{number}, was "
-                     f"flooded past the read limit: it is closed, and a "
-                     f"new one opens at the next check. Meanwhile helpers "
-                     f"are picked by their hours.")
+            if f"flood-{number}" not in told:
+                told.append(f"flood-{number}")
+                _say(data, f"The roll call of the helpers, issue #{number}, "
+                           f"was flooded past the read limit: it is closed, "
+                           f"and a new one opens at the next check. "
+                           f"Meanwhile helpers are picked by their hours.")
         elif "unreadable" not in told:
             told.append("unreadable")
-            _say(ck, "The roll call of the helpers cannot be read: helpers "
-                     "are picked by their hours meanwhile.")
+            _say(data, "The roll call of the helpers cannot be read: "
+                       "helpers are picked by their hours meanwhile.")
         return None
     if "unreadable" in told:
         told.remove("unreadable")
@@ -671,10 +728,10 @@ def read_roll(ck: Check, data: dict[str, Any]) -> dict[str, dict] | None:
                     key = f"name-{h.account}-{name}"
                     if key not in told:
                         told.append(key)
-                        _say(ck, f"In the roll call, the account of helper "
-                                 f"{h.name} writes as {name!r}: that helper "
-                                 f"would never see the orders that name "
-                                 f"{h.name}.")
+                        _say(data, f"In the roll call, the account of "
+                                   f"helper {h.name} writes as {name!r}: "
+                                   f"that helper would never see the orders "
+                                   f"that name {h.name}.")
                     continue
                 what, _sep, day = line.rpartition(" · ")
                 seen[h.name] = {"line": what, "day": day, "v2": v2}
@@ -688,7 +745,10 @@ def _roll_issue(ck: Check, state: dict[str, Any]) -> int:
     whose answer was lost is found by the next check's read."""
     number = state.get("issue")
     if number is not None:
-        issue = ck.gh.call("GET", f"/repos/{ck.cfg.repo}/issues/{number}")
+        try:
+            issue = ck.gh.call("GET", f"/repos/{ck.cfg.repo}/issues/{number}")
+        except Gone:
+            issue = None  # deleted: another is found or opened
         if (isinstance(issue, dict) and issue.get("state") == "open"
                 and _post(issue).author == ck.lead_id):
             return number
