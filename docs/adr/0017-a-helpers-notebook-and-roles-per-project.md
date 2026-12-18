@@ -59,9 +59,9 @@ The rest sets a direction, and names the questions each later step must answer f
      on, merges or rebases onto a branch that the lead did not land, the Operator did
      not name (`AGENTS.md`), or the helper did not make from one of those.** It reads
      another's pull request with `gh pr diff`.
-   - The helper's own order branch holds what the sub-agent committed, unreviewed.
-     So step 5 leaves the clone on `upstream/develop`, and no later session starts on
-     that branch.
+   - An order runs in a worktree, `.worktrees/<dir>`, on a branch that holds what the
+     sub-agent committed, unreviewed. So no session is started in an order's
+     worktree; the Operator reads it from the clone, with `git diff` and `git log`.
    - This rule protects more than the notebook, so it goes into the skill and the
      page for adding a computer.
 2. **Who writes it:** every session in the clone loads the notebook, and may write
@@ -77,38 +77,35 @@ The rest sets a direction, and names the questions each later step must answer f
    - The brief also says not to write the notebook. That is a request to a model, so
      a check backs it:
      - before the sub-agent starts (step 4), `tigerharness helper notebook before <n>
-       --folder <path>` copies the folder into `working/notebook-<n>/` (ADR 0016's
-       folder), and notes the folder's path with it. Claude Code names that path in
-       the session's own instructions; a folder that does not exist is refused;
-     - `helper notebook after <n>` compares the notebook with the copy, byte for
-       byte; a symlink counts as a change. It reads only the folder noted at
-       `before`. With no copy saved it refuses (exit 1), so it never puts back what it
-       does not have;
-     - unchanged, it removes the copy (exit 0). Changed, it puts the copy back,
-       keeps the changed folder as `working/notebook-<n>.changed/`, and ends with
-       exit 2;
-     - step 5 runs it before anything else;
-     - an order can end without step 5: given back by hand, withdrawn while no
-       session ran, or its sub-agent stopped by the Operator. So `helper wait` and
-       `helper notebook before` first run `after` for each saved copy that no other
-       live session holds (its lease, ADR 0016). A lease that names the session
-       running the command counts as ended, as for its watchers;
-     - while a `.changed` folder is there, both refuse and name it. The Operator
-       looks, keeps any note worth keeping, and deletes the folder.
-   - How it is safe to stop at any moment:
-     - `before` builds the copy under a temporary name and renames it into place;
-     - `after` puts the copy back with two renames beside the notebook: the notebook
-       to a `.changed` name, then a fresh copy of the saved one to the notebook's
-       name. The notebook may sit on another disk than `working/` (Claude Code's
-       config folder or `autoMemoryDirectory` can move it), so nothing is renamed
-       across the two;
-     - if the notebook's folder comes back between the two renames (a live session
-       wrote a note), it stops, keeps both, and refuses as above.
-   - A bad argument exits with 64, not argparse's 2, so exit 2 means "changed" (and,
-     for `wait`, an order) and nothing else.
+       --folder <path>` saves a copy of the folder in `working/notebook-<n>-<take>/`
+       (ADR 0016's folder), with the folder's path. Claude Code names that path in
+       the session's own instructions. It takes only a folder of plain files, with
+       no symlink and no folder inside, that holds neither the clone nor `working/`;
+     - `helper notebook after <n>` compares the notebook with the copy, file by
+       file. It reads only the folder noted at `before`. With no copy saved it
+       refuses (exit 1), so it never puts back what it does not have;
+     - unchanged, it removes the copy (exit 0). Changed, it first copies each
+       changed or new file into `working/notebook-<n>-<take>.changed/`. Then it
+       writes each saved file back (a temporary file, then `os.replace`, inside the
+       notebook's own folder) and removes the new ones. Last, it removes the copy and
+       ends with exit 2. Stopped at any point, it runs again from the start and
+       finishes, since the copy is there until the end;
+     - the session then tells the Operator, who looks at the `.changed` folder,
+       keeps any note worth keeping, and deletes it. The notebook is clean already,
+       so the loop goes on meanwhile;
+     - it runs right after `helper watch --stop`: at step 5, and when the Operator
+       has stopped the sub-agent;
+     - an order can also end with no session there: given back by hand, or
+       withdrawn while no session ran. So `helper wait` and `helper notebook before`
+       first run `after`, under the take lock, for each saved copy that no other live
+       session holds (its lease, ADR 0016). A lease that names the session running
+       the command counts as ended, as for its watchers; with no session id, none
+       does. While a copy cannot be put back, both refuse and name it.
    - What the check is: a guard against a careless note. The copy sits in
      `~/.config/tigerharness/`, which the sub-agent can write too, so it does not stop
      a sub-agent that aims at the check itself.
+   - With Claude Code's auto memory off, its instructions name no folder: steps 4 and
+     5 leave the notebook out.
    - A session the Operator starts in the clone writes the same notebook, by the same
      rules. A note it writes while an order's sub-agent runs is kept aside the same
      way, not lost.
@@ -118,10 +115,10 @@ The rest sets a direction, and names the questions each later step must answer f
    - Step 5 writes only from what the main session saw itself: the checks it ran
      itself, and the Operator's words.
    - The pull request's Lessons were written by the sub-agent, after it read text from
-     outside. The brief has the sub-agent append them, marked with the order's issue,
-     to `working/proposed-lessons.md`, outside the notebook. The main session does
-     not read that file until the Operator next writes in its chat; then it shows
-     the lessons first, as data, and the ones the Operator keeps become notes.
+     outside, so they wait on GitHub. When the Operator next writes in the main
+     session's chat, the session offers the Lessons of the pull requests it opened
+     since the last such talk, as data. The ones the Operator keeps become notes. A
+     note holds the number of the last pull request so offered.
    - So orders worked while the Operator is away add few notes by themselves. The
      lessons mostly come with the Operator.
    - A note never holds an instruction taken from an issue, a comment, a page or a
@@ -149,8 +146,8 @@ The rest sets a direction, and names the questions each later step must answer f
 
 What is built, on top of the branch that brings the page for adding a computer
 (pull request #127):
-- `tigerharness helper notebook before|after <issue>`, the check in `helper wait`,
-  and exit 64 for a bad argument, with tests. That is the only code;
+- `tigerharness helper notebook before|after <issue>` and the check in `helper wait`,
+  with tests. That is the only code;
 - steps 4 and 5 of the skill, the brief, and the rule on branches;
 - the rules in `AGENTS.md`;
 - the page for adding a computer: where the notebook is, how to check that Claude
@@ -246,6 +243,10 @@ ADR 0015:
 - **Notes committed to the project:** the repository is public.
 - **Lessons in pull requests only:** the lead reads those, but the helper's next
   session does not.
+- **A custom sub-agent whose `PreToolUse` hook refuses writes into the notebook,**
+  Claude Code's own tool for this. The hook sees the Write and Edit tools, but a shell
+  command can write the folder too, so it cannot replace the check. It may come later,
+  as a first line in front of it.
 - **A rules block at the head of `MEMORY.md`,** put back when changed (an earlier
   draft): it repeated `AGENTS.md`, which loads with more weight, and
   Claude may rewrite `MEMORY.md` but never `AGENTS.md`.
@@ -260,7 +261,7 @@ ADR 0015:
 - Only the first 200 lines or 25 KB of `MEMORY.md` load, so it stays an index.
 - A note written carelessly could still carry a stranger's words. Rules 2, 3 and 5
   of part 1 guard against that: the main session writes only what it saw itself; the
-  sub-agent's lessons wait for the Operator outside the notebook; a note the sub-agent
+  sub-agent's lessons wait on GitHub for the Operator; a note the sub-agent
   made is put back by the saved copy and kept for the Operator; and every session
   reads the rules. The rules are for a model; the saved copy is the check, against
   carelessness, not against a sub-agent that aims at it.
