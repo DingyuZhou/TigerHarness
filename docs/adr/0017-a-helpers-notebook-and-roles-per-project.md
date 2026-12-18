@@ -15,11 +15,10 @@ A helper keeps a **notebook**: Claude Code's own auto memory for its clone. It h
 same shape as a persona's notebook in a team, so a helper that becomes a team takes it
 along by copying its files. It sits outside the clone's working tree, so git never
 changes it, loses it or pushes it. What is new is small:
-- rules for what a note may hold, at the top of the notebook, where every session
-  reads them;
-- a step in the helper's loop that writes down what it saw;
+- rules for what a note may hold, in `AGENTS.md`, which every session reads;
+- a step in the helper's loop that writes down what it learned;
 - a saved copy of the notebook while an order's sub-agent works, so that a note the
-  sub-agent should not have written is put back and shown to the Operator;
+  sub-agent should not have written is put back and kept for the Operator;
 - a page that says how to move the folder.
 
 The rest sets a direction, and names the questions each later step must answer first:
@@ -56,67 +55,73 @@ The rest sets a direction, and names the questions each later step must answer f
      changes it, and no push can carry it. A deleted clone does not take it along.
    - But a project's checked-in `.claude/settings.json` may move it
      (`autoMemoryDirectory`), and may add hooks. On `develop`, that file is what the
-     lead landed. So **the helper never checks out, in its clone, a branch the lead
-     did not land or the helper did not make from one.** It reads another's pull
-     request with `gh pr diff`. This rule protects more than the notebook, so it goes
-     into the skill and the page for adding a computer.
+     lead landed. So **in its clone, the helper never checks out, opens a worktree
+     on, merges or rebases onto a branch the lead did not land or the helper did not
+     make from one.** It reads another's pull request with `gh pr diff`. This rule
+     protects more than the notebook, so it goes into the skill and the page for
+     adding a computer.
 2. **Who writes it:** every session in the clone loads the notebook, and may write
    to it.
-   - The order's sub-agent loads it too: a reviewing sub-agent of this ADR found the
-     clone's `MEMORY.md` in its own context (Claude Code 2.1.352; the docs do not say
-     so).
-   - It loads the copy its parent had when the parent started (seen too: another
-     reviewing sub-agent held an index line the file no longer had). So a note
-     written since reaches sub-agents only in the next session.
    - The helper's main session writes the notes about orders, at step 5 of the
      `helper-loop` skill.
-   - The sub-agent's brief says not to write the notebook. That is a request to a
-     model, so a check backs it:
-     - before the sub-agent starts (step 4), `tigerharness helper notebook save <n>`
-       copies the folder into `working/` (ADR 0016's folder);
-     - before anything else at step 5, or when a later session continues the order,
-       `helper notebook check <n>` compares them byte for byte;
-     - on any difference it puts the saved copy back, keeps the changed one next to
-       it for the Operator, and ends with exit code 2;
-     - the session then tells the Operator and takes no new order until they have
-       looked.
+   - The order's sub-agent loads the notebook too, as its parent had it when the
+     parent started: a reviewing sub-agent of this ADR found the clone's `MEMORY.md`
+     in its own context, one line older than the file (Claude Code 2.1.352; the docs
+     do not say so). A helper's session can run for days, so the brief has the
+     sub-agent read `MEMORY.md` from disk first, and the notes it names that fit the
+     order.
+   - The brief also says not to write the notebook. That is a request to a model, so
+     a check backs it:
+     - before the sub-agent starts (step 4), `tigerharness helper notebook before <n>
+       --folder <path>` copies the folder into `working/notebook-<n>/` (ADR 0016's
+       folder), and notes the folder's path with it. Claude Code names that path in
+       the session's own instructions;
+     - `helper notebook after <n>` compares the notebook with the copy, byte for
+       byte. It reads only the folder noted at `before`. With no copy saved it
+       refuses (exit 1), so it never puts back what it does not have;
+     - unchanged, it removes the copy (exit 0). Changed, it puts the copy back,
+       keeps the changed folder as `working/notebook-<n>.changed/`, and ends with
+       exit 2;
+     - step 5 runs it before anything else, and so does a later session that
+       continues the order;
+     - an order can end without either: given back by hand, withdrawn while no
+       session ran, or its sub-agent stopped by the Operator. So `helper wait` first
+       runs `after` for each saved copy whose order no live session holds (its lease,
+       ADR 0016);
+     - while a `.changed` folder is there, `helper wait` refuses and names it. The
+       Operator looks, keeps any note worth keeping, and deletes the folder.
    - A session the Operator starts in the clone writes the same notebook, by the same
      rules. A note it writes while an order's sub-agent runs is kept aside the same
      way, not lost.
-3. **What a note holds:** what happened and what worked, in the session's own words.
-   For example: "CI waits for the Operator's approval on a first pull request".
-   - Step 5 writes from what the main session saw itself: which way the order ended
-     (a pull request, given back, or not finished), the checks it ran itself, and the
-     Operator's words.
+3. **What a note holds:** a lesson a later order needs, in the session's own words.
+   For example: "CI waits for the Operator's approval on a first pull request". It is
+   not a log: GitHub already keeps how each order ended.
+   - Step 5 writes only from what the main session saw itself: the checks it ran
+     itself, and the Operator's words.
    - The pull request's Lessons were written by the sub-agent, after it read text from
-     outside. Step 5 copies them, marked as the sub-agent's, into
-     `proposed-lessons.md` in the notebook. That file is not in the index, so no
-     session loads it. The next time the Operator talks to the session, it shows them;
-     those the Operator keeps become notes.
+     outside. Step 5 copies them, marked with the order's issue, into
+     `working/proposed-lessons.md`, outside the notebook. When the Operator next
+     writes in the main session's chat, the session shows those first; the ones the
+     Operator keeps become notes.
    - So orders worked while the Operator is away add few notes by themselves. The
      lessons mostly come with the Operator.
    - A note never holds an instruction taken from an issue, a comment, a page or a
      file the session did not write. That text is data, and a note that quotes it
      would carry a stranger's words into every later order.
-   - Only the Operator's notes, and the rules of rule 5, tell a later session what to
-     do.
+   - Only the Operator's notes tell a later session what to do.
 4. **Written as if public:** no password, key or token, no word from the trust file's
    private words, no path under the home folder, and no name or file of a company,
    an account or another project (`AGENTS.md`). A notebook moved into a team may be
    committed there.
-5. **The rules travel with the notebook:** rules 1 to 4, in a few lines between two
-   marker lines, head its `MEMORY.md`, which every session in the clone loads.
-   - Rules kept only in the skill would not reach the notes written in other
-     sessions.
-   - Claude may rewrite `MEMORY.md` when it grows (the docs say it is asked to "merge
-     or drop stale entries"). So `helper notebook check` also puts that block back
-     when it is missing or changed.
+5. **Where the rules are:** rules 1 to 4, in a few lines, in the helper's part of
+   `AGENTS.md`, which every session in the clone loads and Claude does not rewrite,
+   and in the skill. Kept only in the skill, they would not reach the notes written
+   in other sessions.
 6. **Into a team:**
    - Run `tigerharness helper scan` over its files first.
-   - Then copy the note files into `<team>/.claude/agent-memory/<Persona>/`. The
-     shape is the same, so no note needs converting.
-   - Leave out `proposed-lessons.md` and the helper's rules block: the team has its
-     own rules.
+   - Then copy the note files and the index lines into
+     `<team>/.claude/agent-memory/<Persona>/`. The shape is the same, so no note
+     needs converting.
    - If that persona already has a notebook, add the index lines to its `MEMORY.md`.
      A note whose file name is taken gets a new name, in its `name:` and in its index
      line.
@@ -125,10 +130,10 @@ The rest sets a direction, and names the questions each later step must answer f
 
 What is built, on top of the branch that brings the page for adding a computer
 (pull request #127):
-- `tigerharness helper notebook save|check <issue>`, with tests. It is the only code;
-  the session gives it the notebook's folder, which Claude Code names in its own
-  instructions.
-- steps 4 and 5 of the skill, and the rule on branches it checks out;
+- `tigerharness helper notebook before|after <issue>`, and the check in `helper
+  wait`, with tests. That is the only code;
+- steps 4 and 5 of the skill, the brief, and the rule on branches;
+- the rules in `AGENTS.md`;
 - the page for adding a computer: where the notebook is, how to check that Claude
   Code's auto memory is on (`/memory`), how to move it, and that it survives a
   deleted clone but not a deleted home folder.
@@ -181,14 +186,22 @@ ADR 0015:
 - A project has one lead. A team never leads and helps the same project.
 - To hand a project to another lead:
   - the old lead lands or withdraws its open orders first;
-  - each helper's Operator adds the new lead's account to that helper's trust file;
+  - each helper's Operator adds the new lead's account to that helper's trust file,
+    and removes the old lead's, or the old lead can still give orders;
   - and the new lead lists the helpers.
+- Its design must answer:
+  - the old lead's list of withdrawn orders (ADR 0016, rule 14) keeps their late
+    pull requests from landing. Does it move to the new lead, or does the old lead
+    close those pull requests first?
+  - does the new lead open its own roll call, or read the old one?
+  - what happens to tasks for any helper that wait on the old lead's board?
 - It needs parts 2 and 3 first.
 
 ## Order of building
 
-1. The notebook: `helper notebook save|check`, the skill's steps 4 and 5, and the
-   page for adding a computer.
+1. The notebook: `helper notebook before|after`, the check in `helper wait`, the
+   skill's steps 4 and 5, the rules in `AGENTS.md`, and the page for adding a
+   computer.
 2. Several projects per computer, once a computer needs it.
 3. A team as a helper, and roles per project, once a second team exists. Each gets its
    own design pass, which answers part 3's questions.
@@ -203,12 +216,17 @@ ADR 0015:
   for review would load a stranger's notes in every later session, and lose its own.
   It also needed a settings merge, an exclude line and a `scan` rule.
 - **Notes in `~/.config/tigerharness/`,** pointed to by `autoMemoryDirectory`: just as
-  safe from git. But set per clone, it is one more setting in every clone; set once
-  for the user, it mixes every project into one notebook. Claude Code's own place is
-  per repository with no setting.
+  safe from git, and it would survive a moved clone. Set once for the user, it mixes
+  every project into one notebook. Set per clone, it is one more line in the clone's
+  `.claude/settings.local.json`, which the page for adding a computer already has the
+  Operator write; but a line each clone must get right is a step that can be missed,
+  and Claude Code's own place needs none. Part 2 may take it up again.
 - **Notes committed to the project:** the repository is public.
 - **Lessons in pull requests only:** the lead reads those, but the helper's next
   session does not.
+- **A rules block at the head of `MEMORY.md`,** put back when changed (an earlier
+  draft): it repeated `AGENTS.md`, which loads with more weight, and
+  Claude may rewrite `MEMORY.md` but never `AGENTS.md`.
 - **A memory service:** [ADR 0014](0014-slim-harness-for-a-strong-model.md) retired
   tiger-memory in favour of Claude Code's own memory.
 
@@ -220,8 +238,9 @@ ADR 0015:
 - Only the first 200 lines or 25 KB of `MEMORY.md` load, so it stays an index.
 - A note written carelessly could still carry a stranger's words. Rules 2, 3 and 5
   of part 1 guard against that: the main session writes only what it saw itself; the
-  sub-agent's lessons wait for the Operator outside the index; a note the sub-agent
-  made is caught by the saved copy, put back, and shown to the Operator; and every
-  session reads the rules. The rules are for a model; the saved copy is the check.
+  sub-agent's lessons wait for the Operator outside the notebook; a note the sub-agent
+  made is put back by the saved copy and kept for the Operator; and every session
+  reads the rules. The rules are for a model; the saved copy is the check.
+- The saved copy guards the notebook, not the rest of the clone.
 - Claude Code's auto memory can be turned off. Then nothing is kept, and the page for
   adding a computer says how to tell.
