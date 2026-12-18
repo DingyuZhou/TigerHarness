@@ -93,8 +93,9 @@ The rest sets a direction, and names the questions each later step must answer f
        names its holder itself: the session and the process noted in it, judged as
        ADR 0016 judges a lease, not by the issue's lease (a newer order in the same
        issue writes over that). A copy whose session and process are those running
-       the command counts as ended, as for its watchers; with no session id, none
-       does. It
+       the command counts as ended, as `lease_state` matches them. With no
+       session id or no process to note, `before` saves no copy and refuses, as
+       `journal claim` does: a copy that names no holder could never be cleared. It
        refuses while any copy remains, so two orders never share one. A copy
        already renamed aside is only finished, never held;
      - if it refuses, it prints why, the copy's issue, and its holder's session id
@@ -119,8 +120,9 @@ The rest sets a direction, and names the questions each later step must answer f
        Operator runs it, once they know that session is gone; the skill never does;
      - a copy that cannot be read (written by a newer version, say) cannot be put
        back, and names no holder. `before` says so, and `after --set-aside`, run by
-       the Operator, moves it aside whole, into `working/notebook-unread/`, for
-       them to compare by hand;
+       the Operator, moves it aside whole, into `working/notebook-unread/` (under
+       a new name if that one is taken), for them to compare by hand. It refuses a
+       copy it can read;
      - unchanged, it removes the copy (exit 0). Changed, it first copies each changed
        or new entry, a link or a folder as it is, into
        `working/notebook-<n>.changed/`. That folder is never emptied; a file whose
