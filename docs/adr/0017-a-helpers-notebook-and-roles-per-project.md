@@ -71,10 +71,11 @@ The rest sets a direction, and names the questions each later step must answer f
      `.claude/settings.local.json`, keeping what else is there. `--notebook <folder>`
      chooses another. It refuses a folder inside the clone,
      `~/.config/tigerharness/` or Claude Code's own folder, or one that holds any of
-     them. When setup makes the notebook, notes already in Claude Code's own place
-     for this clone are copied over; that folder is left as it was, and setup says
-     it is no longer read. A notebook that was there gets no copies, since a note
-     deleted from it would come back: setup names the old notes instead.
+     them. The first time, notes already in Claude Code's own place for this clone
+     are copied over: into the project's first notebook, made by setup, in a clone
+     that named none. That folder is left as it was, and setup says it is no longer
+     read. Any other time setup names the old notes and copies none: they are older
+     than the notebook, and a note deleted from it since would come back.
    - `helper wait` checks, each time it starts, that the clone's local settings
      still name the trust file's folder, and refuses with what to run when they do
      not. Without the line, Claude Code would quietly use its own place.

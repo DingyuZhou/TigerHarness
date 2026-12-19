@@ -1316,10 +1316,13 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
     """Look up *logins*, show them, and write the trust file once the
     person confirms (*ask* None: confirmed on the command line). It also
     sets up the helper's notebook (ADR 0017): *notebook*, else the one
-    the trust file names, else :func:`.notebook.default_folder`. The
-    folder is made, the notes in Claude Code's own place for this clone
-    (under *claude*) are copied in, and the clone's local settings name
-    it as Claude Code's memory."""
+    the trust file names for this project, else
+    :func:`.notebook.default_folder`. The folder is made and the clone's
+    local settings name it as Claude Code's memory. The notes in Claude
+    Code's own place for this clone (under *claude*) are copied in only
+    the first time: a project's first notebook, made by setup, in a clone
+    that named none. Else setup names them, since a note deleted from
+    the notebook since would come back."""
     from . import notebook as nb
     bad = [x for x in logins if not is_login(x)]
     if not is_repo(repo) or not is_name(helper) or bad:
@@ -1357,7 +1360,8 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
         clone, path.parent, claude)
     new = not os.path.lexists(folder)
     settings = nb.settings_path(clone)
-    nb.read_settings(settings)  # one that cannot be read stops here
+    # One that cannot be read stops here.
+    named = nb.read_settings(settings).get(nb.SETTING)
     old = before.private_words if before else ()
     kept = tuple(dict.fromkeys([*old, *(w.strip() for w in words
                                         if w.strip())]))
@@ -1384,16 +1388,19 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
                       hours=before.hours)
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     place = nb.claude_place(claude, clone)
-    # Only into a notebook setup has just made: in one that was there, a
-    # note may have been deleted since, and would come back.
-    copied = nb.copy_notes(place, folder) if new else []
-    left = [] if new or not nb.setting_problem(str(folder), clone) \
+    # Only the first time: after that, the notes in Claude Code's own
+    # place are older than the notebook, and one deleted since would come
+    # back, also into a notebook chosen anew.
+    first = new and not kept_book and named is None
+    copied = nb.copy_notes(place, folder) if first else []
+    left = [] if first or not nb.setting_problem(str(folder), clone) \
         else nb.note_files(place)
     was = nb.write_setting(settings, folder)
     write_config(path, cfg)
     print(f"Written: {path}", file=out)
-    print(f"Written: {settings}" + (f" (it named {was})" if was not in
-                                     (None, str(folder)) else ""), file=out)
+    print(f"Written: {settings}" + (
+        f" (it named {was}: the notes there stay there; move what you want "
+        f"by hand)" if was not in (None, str(folder)) else ""), file=out)
     if copied:
         print(f"From Claude Code's own place for this clone, {place}: "
               f"{len(copied)} note file(s) copied into the notebook. Claude "
@@ -1402,9 +1409,9 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
     if left:
         print(f"Claude Code's own place for this clone, {place}, holds "
               f"{len(left)} note file(s) ({', '.join(p.name for p in left)}). "
-              f"None is copied, as the notebook was there before: a note "
-              f"deleted from it would come back. Add what you want by hand.",
-              file=out)
+              f"None is copied: they are older than the helper's notebook, "
+              f"and a note deleted from it since would come back. Add what "
+              f"you want by hand.", file=out)
     if was != str(folder):
         print("Restart each Claude Code session open in this clone, so that "
               "it keeps its notes in the notebook (`claude --continue` takes "
@@ -1472,8 +1479,8 @@ def _parser() -> argparse.ArgumentParser:
                    help="write without asking")
     p.add_argument("--notebook", metavar="FOLDER", default=None,
                    help="the helper's notebook (default: the one the trust "
-                        "file names, else ~/.local/share/tigerharness/"
-                        "notebooks/<owner>/<repo>)")
+                        "file names for this project, else ~/.local/share/"
+                        "tigerharness/notebooks/<owner>/<repo>)")
     p = sub.add_parser("wait", help="wait for a work order (exit 2: one is "
                                     "open)")
     p.add_argument("--minutes", type=float, default=None,

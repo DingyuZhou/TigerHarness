@@ -71,7 +71,7 @@ class TestSetup:
         assert code == 0 and "(it named" not in out
         assert load_config(trust).notebook == str(mine.resolve())
         code, out = run(fake, trust, *args("--notebook", str(other)))
-        assert code == 0 and f"(it named {mine.resolve()})" in out
+        assert code == 0 and f"(it named {mine.resolve()}: the notes there stay" in out
         assert notebook.read_settings(settings)["autoMemoryDirectory"] == str(
             other.resolve())
 
@@ -139,29 +139,39 @@ class TestSetup:
         assert "Restart" not in out
         assert list(book.iterdir()) == []
 
-    @pytest.mark.parametrize("how", ["a fresh clone", "a notebook moved"])
-    def test_a_notebook_that_was_there_gets_no_copies(
+    @pytest.mark.parametrize("how", [
+        "a fresh clone", "a notebook moved", "another notebook",
+        "a fresh clone, another notebook", "a trust file started over"])
+    def test_only_the_first_notebook_gets_copies(
             self, fake, trust, tmp_path, sandbox_notebook, how):
-        """A note deleted from it since would come back: setup names the
-        old notes instead."""
+        """After that, a note deleted from the notebook since would come
+        back: setup names the old notes instead."""
         claude, book = tmp_path / "claude", tmp_path / "book"
         place = notebook.claude_place(claude, sandbox_notebook)
         place.mkdir(parents=True)
         (place / "a.md").write_text("note a\n")
         env = {"CLAUDE_CONFIG_DIR": str(claude)}
-        if how == "a fresh clone":
+        if how == "a notebook moved":
+            book.mkdir()
+            now = book
+        else:
             assert run(fake, trust, *args("--notebook", str(book)),
                        env=env)[0] == 0
             (book / "a.md").unlink()
-            notebook.settings_path(sandbox_notebook).unlink()
-        else:
-            book.mkdir()
-        code, out = run(fake, trust, *args("--notebook", str(book)), env=env)
+            now = book if how == "a fresh clone" else tmp_path / "book2"
+            if how.startswith("a fresh clone"):
+                notebook.settings_path(sandbox_notebook).unlink()
+            if how == "a trust file started over":
+                trust.unlink()
+        code, out = run(fake, trust, *args("--notebook", str(now)), env=env)
         assert code == 0, out
-        assert list(book.iterdir()) == []
+        assert list(now.iterdir()) == []
         assert (f"{place}, holds 1 note file(s) (a.md). None is copied"
                 in out)
         assert "Restart each Claude Code session" in out
+        if how == "another notebook":
+            assert (f"(it named {book.resolve()}: the notes there stay "
+                    f"there") in out
 
     def test_another_project_gets_its_own_notebook(self, fake, trust):
         assert run(fake, trust, *args())[0] == 0
@@ -235,6 +245,15 @@ class TestTheSettingsLine:
 
 
 class TestPieces:
+    def test_a_line_in_another_case_names_the_notebook(self, tmp_path):
+        book = tmp_path / "Book"
+        book.mkdir()
+        if not (tmp_path / "book").exists():
+            pytest.skip("this disk tells names apart by case")
+        notebook.write_setting(notebook.settings_path(tmp_path),
+                               tmp_path / "book")
+        assert notebook.setting_problem(str(book), tmp_path) == ""
+
     def test_a_name_in_another_case_is_the_same_folder(self, tmp_path):
         clone = tmp_path / "Clone"
         clone.mkdir()
@@ -393,7 +412,7 @@ class TestBeforeAndAfter:
         changed = book.state()
         code, out = book.after()
         assert code == notebook.CHANGED
-        assert "The notebook changed while the order's sub-agent ran" in out
+        assert "The notebook changed after its copy was saved" in out
         assert book.state() == was
         aside = book.aside()
         assert aside["MEMORY.md"] == changed["MEMORY.md"]
@@ -461,6 +480,14 @@ class TestBeforeAndAfter:
         aside = book.aside()
         assert aside["a.md__x"] == ("file", b"x\n")
         assert aside["old"] == ("file", b"was a folder\n")
+
+    def test_a_notebook_deleted_whole_is_made_again_private(self, book):
+        was = book.state()
+        book.before()
+        shutil.rmtree(book.top)
+        assert book.after()[0] == notebook.CHANGED
+        assert book.state() == was
+        assert stat.S_IMODE(book.top.stat().st_mode) == 0o700
 
     def test_a_notebook_made_a_link_is_a_folder_again(self, book, tmp_path):
         was = book.state()

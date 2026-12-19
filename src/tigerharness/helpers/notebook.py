@@ -180,7 +180,7 @@ def setting_problem(notebook: str, clone: Path) -> str:
         return str(exc)
     if not isinstance(raw, str) or not raw.strip():
         return f"{path} does not name the notebook as {SETTING}"
-    if Path(raw).expanduser().resolve() != Path(notebook).resolve():
+    if not _same(Path(raw).expanduser().resolve(), Path(notebook).resolve()):
         return (f"{path} names {raw} as Claude Code's memory, not the "
                 f"notebook {notebook}")
     return ""
@@ -324,7 +324,7 @@ def put_back(top: Path, saved: dict[str, Entry], aside: Path) -> bool:
         _aside(("link", os.readlink(top)), aside, top.name)
         top.unlink()
         differed = True
-    top.mkdir(parents=True, exist_ok=True)
+    top.mkdir(mode=0o700, parents=True, exist_ok=True)  # as setup made it
     for rel in sorted(entries(top), key=_depth, reverse=True):
         now, want = _entry(top / rel), saved.get(rel)
         if now is None or (want is not None and want[0] == now[0]):
@@ -390,7 +390,8 @@ def _write_meta(path: Path, data: dict[str, Any]) -> None:
 
 
 def changed_message(top: str, aside: Path) -> str:
-    return (f"The notebook changed while the order's sub-agent ran: {top}. "
+    return (f"The notebook changed after its copy was saved, while the "
+            f"order's sub-agent ran or after that session ended: {top}. "
             f"It is as it was before the order again: each entry the "
             f"sub-agent wrote, changed or made a link is kept in {aside}, "
             f"and each it deleted is back. Tell the Operator: they look "
