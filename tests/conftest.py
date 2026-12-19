@@ -339,6 +339,36 @@ def sandbox_state_home(
 
 
 @pytest.fixture(autouse=True)
+def sandbox_helpers_list(monkeypatch: pytest.MonkeyPatch,
+                         tmp_path_factory: pytest.TempPathFactory) -> None:
+    """Autouse: the lead's list of helpers (ADR 0015) is a per-test path
+    that does not exist. The drive feed follows the helpers after every
+    check, and on a lead's computer the real list would make the suite
+    talk to GitHub."""
+    from tigerharness.helpers import lead
+
+    missing = tmp_path_factory.mktemp("helpers") / "helpers.json"
+    monkeypatch.setattr(lead, "lead_path", lambda: missing)
+
+
+@pytest.fixture(autouse=True)
+def sandbox_notebook(monkeypatch: pytest.MonkeyPatch,
+                     tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Autouse: a helper's clone is a per-test folder, and the notebook's
+    default sits under a per-test home (ADR 0017). ``helper setup`` writes
+    the clone's ``.claude/settings.local.json``: never this checkout's
+    own, nor the real ``~/.local/share``."""
+    from tigerharness.helpers import notebook
+
+    base = tmp_path_factory.mktemp("notebook")
+    clone = base / "clone"
+    clone.mkdir()
+    monkeypatch.setattr(notebook, "clone_root", lambda run=None: clone)
+    monkeypatch.setattr(notebook, "data_home", lambda: base / "share")
+    return clone
+
+
+@pytest.fixture(autouse=True)
 def sandbox_systemd_user(
     monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory,
 ) -> list[list[str]]:
@@ -377,10 +407,15 @@ def sandbox_systemd_user(
 
     ``tigerharness.units`` also reads the user's systemd journal, which is
     empty here, and this process's control groups, which name no unit.
+
+    ``drive_timer`` and ``units`` load only on Linux (``signal.sigwaitinfo``).
+    On a Mac, where only the helper's tests run (ADR 0015, rule 7), no test
+    can reach them, so they are left alone there.
     """
     import subprocess
+    import sys
 
-    from tigerharness import drive_timer, remote_control, units
+    from tigerharness import remote_control
 
     calls: list[list[str]] = []
     sandbox = tmp_path_factory.mktemp("systemd-user")
@@ -404,6 +439,11 @@ def sandbox_systemd_user(
     monkeypatch.setattr(remote_control, "_systemctl", _record)
     monkeypatch.setattr(remote_control, "_have_systemctl", lambda: True)
     monkeypatch.setattr(remote_control, "_which_tigerharness", lambda: None)
+    if not sys.platform.startswith("linux"):
+        return calls
+
+    from tigerharness import drive_timer, units
+
     monkeypatch.setattr(
         drive_timer, "_probe",
         lambda argv: subprocess.CompletedProcess(argv, 0, "", ""),
