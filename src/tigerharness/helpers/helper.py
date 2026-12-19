@@ -1312,9 +1312,15 @@ def hook(config: Path | None, out: TextIO,
 
 def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
           words: list[str], out: TextIO, ask: Callable[[str], str] | None,
-          ) -> int:
+          notebook: str | None = None, claude: Path | None = None) -> int:
     """Look up *logins*, show them, and write the trust file once the
-    person confirms (*ask* None: confirmed on the command line)."""
+    person confirms (*ask* None: confirmed on the command line). It also
+    sets up the helper's notebook (ADR 0017): *notebook*, else the one
+    the trust file names, else :func:`.notebook.default_folder`. The
+    folder is made, the notes in Claude Code's own place for this clone
+    (under *claude*) are copied in, and the clone's local settings name
+    it as Claude Code's memory."""
+    from . import notebook as nb
     bad = [x for x in logins if not is_login(x)]
     if not is_repo(repo) or not is_name(helper) or bad:
         print("Give --repo owner/name, a --name of letters, digits, - and _, "
@@ -1342,6 +1348,13 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
               f"it orders. Nothing was written.", file=out)
         return REFUSED
     before = load_config(path) if path.exists() else None
+    clone = nb.clone_root()
+    folder = nb.chosen_folder(
+        notebook or (before.notebook if before and before.notebook
+                     else str(nb.default_folder(repo))),
+        clone, path.parent)
+    settings = nb.settings_path(clone)
+    nb.read_settings(settings)  # one that cannot be read stops here
     old = before.private_words if before else ()
     kept = tuple(dict.fromkeys([*old, *(w.strip() for w in words
                                         if w.strip())]))
@@ -1351,20 +1364,37 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
         print(f"  {name} (account {number})", file=out)
     print(f"and keep {len(kept)} private word(s) from every post and push.",
           file=out)
+    print(f"Its notebook: {folder}, which {settings} names as Claude Code's "
+          f"memory for this clone.", file=out)
     if ask is not None:
         try:
-            answer = ask(f"Write this to {path}? [y/N] ")
+            answer = ask(f"Write this to {path} and {settings}? [y/N] ")
         except EOFError:
             answer = ""  # no terminal to ask in
         if answer.strip().lower() != "y":
             print("Nothing was written.", file=out)
             return REFUSED
-    cfg = Config(repo, helper, frozenset(ids), kept, me)
+    cfg = Config(repo, helper, frozenset(ids), kept, me,
+                 notebook=str(folder))
     if before:  # its schedule stays
         cfg = replace(cfg, every_minutes=before.every_minutes,
                       hours=before.hours)
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    place = nb.claude_place(claude or Path.home() / ".claude", clone)
+    copied, skipped = nb.copy_notes(place, folder)
+    was = nb.write_setting(settings, folder)
     write_config(path, cfg)
     print(f"Written: {path}", file=out)
+    print(f"Written: {settings}" + (f" (it named {was})" if was not in
+                                     (None, str(folder)) else ""), file=out)
+    if copied or skipped:
+        print(f"From Claude Code's own place for this clone, {place}: "
+              f"{len(copied)} note file(s) copied into the notebook"
+              + (f"; {len(skipped)} left out, as the notebook has a file of "
+                 f"that name ({', '.join(skipped)}): add what they hold by "
+                 f"hand" if skipped else "")
+              + ". Claude Code no longer reads that folder; delete it when "
+                "you like.", file=out)
     return 0
 
 
@@ -1426,6 +1456,10 @@ def _parser() -> argparse.ArgumentParser:
                    metavar="WORD", help="a word no post or push may hold")
     p.add_argument("--yes", action="store_true",
                    help="write without asking")
+    p.add_argument("--notebook", metavar="FOLDER", default=None,
+                   help="the helper's notebook (default: the one the trust "
+                        "file names, else ~/.local/share/tigerharness/"
+                        "notebooks/<owner>/<repo>)")
     p = sub.add_parser("wait", help="wait for a work order (exit 2: one is "
                                     "open)")
     p.add_argument("--minutes", type=float, default=None,
@@ -1527,7 +1561,8 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
         if args.cmd == "setup":
             return setup(gh, path, args.repo, args.name, args.trust,
                          args.private_word, out,
-                         None if args.yes else ask)
+                         None if args.yes else ask, args.notebook,
+                         claude_dir(env))
         # Not resolved: its working folder is beside the path given, a
         # link included, as this command's is.
         config, spawn = str(path.absolute()), spawn or detach
@@ -1539,6 +1574,11 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                       checkout=_here())
         lock = path.with_name("helper.lock")
         if args.cmd == "wait":
+            from . import notebook as nb
+            problem = nb.setting_problem(ctx.cfg.notebook, nb.clone_root())
+            if problem:
+                print(nb.setup_hint(problem), file=out)
+                return REFUSED
             return wait(ctx, lock, alive=session_alive(env),
                         minutes=args.minutes, skip=frozenset(args.skip),
                         session=session_id(env))

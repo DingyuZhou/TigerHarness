@@ -14,13 +14,14 @@ import os
 import subprocess
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from datetime import datetime, timedelta
 
 import pytest
 
-from tigerharness.helpers import github, helper, hours
+from tigerharness.helpers import github, helper, hours, notebook
 from tigerharness.helpers.github import (
     ANSWER_HEAD, HERE_HEAD, HERE_V1_HEAD, ORDER_END, ORDER_HEAD, PING_HEAD,
     RETURNED_HEAD, ROLL_CALL, TAKEN_HEAD, Config, GitHub,
@@ -69,9 +70,12 @@ def cfg() -> Config:
 
 
 @pytest.fixture
-def cfg_path(tmp_path, cfg) -> Path:
+def cfg_path(tmp_path, cfg, sandbox_notebook) -> Path:
+    """The trust file, with a notebook the clone's settings name."""
     path = tmp_path / "config" / "helper.json"
-    write_config(path, cfg)
+    book = tmp_path / "notebook"
+    write_config(path, replace(cfg, notebook=str(book)))
+    notebook.write_setting(notebook.settings_path(sandbox_notebook), book)
     return path
 
 
@@ -300,9 +304,11 @@ class TestText:
 # --------------------------------------------------------- the trust file
 
 class TestTrustFile:
-    def test_written_for_this_user_only_and_read_back(self, cfg, cfg_path):
+    def test_written_for_this_user_only_and_read_back(self, cfg, cfg_path,
+                                                      tmp_path):
         assert cfg_path.stat().st_mode & 0o777 == 0o600
-        assert load_config(cfg_path) == cfg
+        assert load_config(cfg_path) == replace(
+            cfg, notebook=str(tmp_path / "notebook"))
         assert not list(cfg_path.parent.glob(".helper-*"))
 
     def test_private_words_may_be_left_out(self, tmp_path):
@@ -1912,18 +1918,22 @@ class TestSetup:
         return ["setup", "--repo", "owner/project", "--name", "Sai",
                 "--trust", OPERATOR[1], *extra]
 
-    def test_it_shows_the_accounts_then_writes(self, fake, tmp_path):
+    def test_it_shows_the_accounts_then_writes(self, fake, tmp_path,
+                                               sandbox_notebook):
         path = tmp_path / "c" / "helper.json"
+        settings = notebook.settings_path(sandbox_notebook)
         asked = []
         code, out = run(fake, path, *self.args("--private-word", " Acme "),
                         ask=lambda q: asked.append(q) or "y")
         assert code == 0
         assert f"acts on GitHub as {HELPER[1]} (account {HELPER[0]})" in out
         assert f"{OPERATOR[1]} (account {OPERATOR[0]})" in out
-        assert asked == [f"Write this to {path}? [y/N] "]
+        assert asked == [f"Write this to {path} and {settings}? [y/N] "]
+        book = str(notebook.default_folder("owner/project").resolve())
         assert load_config(path) == Config("owner/project", "Sai",
                                            frozenset({OPERATOR[0]}),
-                                           ("Acme",), HELPER[0])
+                                           ("Acme",), HELPER[0],
+                                           notebook=book)
         code, out = run(fake, path, *self.args("--yes", "--private-word",
                                                "Acme", "--private-word", "B"))
         assert code == 0 and "keep 2 private word(s)" in out
