@@ -131,8 +131,9 @@ in lower case, and setup writes it as `autoMemoryDirectory` into
 `.claude/settings.local.json`, keeping `GH_CONFIG_DIR`. Add `--notebook FOLDER`
 to choose another, a folder for the notebook alone: the helper puts back
 anything else that changes in it while an order runs. It cannot be inside this
-clone, `~/.config/tigerharness/` or `~/.claude/`. Notes Claude Code kept for
-this clone before are copied in, the first time. Restart any Claude Code session
+clone, `~/.config/tigerharness/` or `~/.claude/`. When setup makes the notebook,
+notes Claude Code kept for this clone before are copied in; into a notebook that
+was there, setup copies none and names them. Restart any Claude Code session
 open in this clone afterwards, as setup says. The notebook stays when this clone
 is deleted or moved, but not when the home folder goes. Claude Code's `/memory`
 command shows whether its auto memory is on; it is by default.

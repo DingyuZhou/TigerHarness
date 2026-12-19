@@ -1350,10 +1350,12 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
     before = load_config(path) if path.exists() else None
     clone = nb.clone_root()
     claude = claude or Path.home() / ".claude"
+    kept_book = (before.notebook if before and before.repo.lower()
+                 == repo.lower() else "")  # another project gets its own
     folder = nb.chosen_folder(
-        notebook or (before.notebook if before and before.notebook
-                     else str(nb.default_folder(repo))),
+        notebook or kept_book or str(nb.default_folder(repo)),
         clone, path.parent, claude)
+    new = not os.path.lexists(folder)
     settings = nb.settings_path(clone)
     nb.read_settings(settings)  # one that cannot be read stops here
     old = before.private_words if before else ()
@@ -1382,23 +1384,27 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
                       hours=before.hours)
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     place = nb.claude_place(claude, clone)
-    # Once the clone names the notebook, Claude Code no longer writes its
-    # own place: what is there is older, and a note deleted since stays so.
-    copied, skipped = ([], []) if not nb.setting_problem(
-        str(folder), clone) else nb.copy_notes(place, folder)
+    # Only into a notebook setup has just made: in one that was there, a
+    # note may have been deleted since, and would come back.
+    copied = nb.copy_notes(place, folder) if new else []
+    left = [] if new or not nb.setting_problem(str(folder), clone) \
+        else nb.note_files(place)
     was = nb.write_setting(settings, folder)
     write_config(path, cfg)
     print(f"Written: {path}", file=out)
     print(f"Written: {settings}" + (f" (it named {was})" if was not in
                                      (None, str(folder)) else ""), file=out)
-    if copied or skipped:
+    if copied:
         print(f"From Claude Code's own place for this clone, {place}: "
-              f"{len(copied)} note file(s) copied into the notebook"
-              + (f"; {len(skipped)} left out, as the notebook has a file of "
-                 f"that name ({', '.join(skipped)}): add what they hold by "
-                 f"hand" if skipped else "")
-              + ". Claude Code no longer reads that folder; delete it when "
-                "you like.", file=out)
+              f"{len(copied)} note file(s) copied into the notebook. Claude "
+              f"Code no longer reads that folder; delete it when you like.",
+              file=out)
+    if left:
+        print(f"Claude Code's own place for this clone, {place}, holds "
+              f"{len(left)} note file(s) ({', '.join(p.name for p in left)}). "
+              f"None is copied, as the notebook was there before: a note "
+              f"deleted from it would come back. Add what you want by hand.",
+              file=out)
     if was != str(folder):
         print("Restart each Claude Code session open in this clone, so that "
               "it keeps its notes in the notebook (`claude --continue` takes "

@@ -108,23 +108,18 @@ class TestSetup:
         place.mkdir(parents=True)
         (place / "MEMORY.md").write_text("- [A](a.md) — a\n")
         (place / "a.md").write_text("note a\n")
-        (place / "kept.md").write_text("old\n")
         (place / "link.md").symlink_to(place / "a.md")
         (place / "sub").mkdir()
         book = tmp_path / "book"
-        book.mkdir()
-        (book / "kept.md").write_text("new\n")
         code, out = run(fake, trust, *args("--notebook", str(book)),
                         env={"CLAUDE_CONFIG_DIR": str(claude)})
         assert code == 0, out
-        assert sorted(p.name for p in book.iterdir()) == [
-            "MEMORY.md", "a.md", "kept.md"]
-        assert (book / "kept.md").read_text() == "new\n"
+        assert sorted(p.name for p in book.iterdir()) == ["MEMORY.md", "a.md"]
+        assert (book / "a.md").read_text() == "note a\n"
         assert (f"From Claude Code's own place for this clone, {place}: 2 "
                 f"note file(s) copied") in out
-        assert "1 left out" in out and "(kept.md)" in out
         assert sorted(p.name for p in place.iterdir()) == [
-            "MEMORY.md", "a.md", "kept.md", "link.md", "sub"]
+            "MEMORY.md", "a.md", "link.md", "sub"]
 
     def test_a_second_setup_copies_nothing_again(
             self, fake, trust, tmp_path, sandbox_notebook):
@@ -144,17 +139,38 @@ class TestSetup:
         assert "Restart" not in out
         assert list(book.iterdir()) == []
 
-    def test_a_note_already_in_the_notebook_is_no_conflict(
-            self, fake, trust, tmp_path, sandbox_notebook):
+    @pytest.mark.parametrize("how", ["a fresh clone", "a notebook moved"])
+    def test_a_notebook_that_was_there_gets_no_copies(
+            self, fake, trust, tmp_path, sandbox_notebook, how):
+        """A note deleted from it since would come back: setup names the
+        old notes instead."""
         claude, book = tmp_path / "claude", tmp_path / "book"
         place = notebook.claude_place(claude, sandbox_notebook)
         place.mkdir(parents=True)
         (place / "a.md").write_text("note a\n")
-        book.mkdir()
-        (book / "a.md").write_text("note a\n")
-        code, out = run(fake, trust, *args("--notebook", str(book)),
-                        env={"CLAUDE_CONFIG_DIR": str(claude)})
-        assert code == 0 and "copied" not in out
+        env = {"CLAUDE_CONFIG_DIR": str(claude)}
+        if how == "a fresh clone":
+            assert run(fake, trust, *args("--notebook", str(book)),
+                       env=env)[0] == 0
+            (book / "a.md").unlink()
+            notebook.settings_path(sandbox_notebook).unlink()
+        else:
+            book.mkdir()
+        code, out = run(fake, trust, *args("--notebook", str(book)), env=env)
+        assert code == 0, out
+        assert list(book.iterdir()) == []
+        assert (f"{place}, holds 1 note file(s) (a.md). None is copied"
+                in out)
+        assert "Restart each Claude Code session" in out
+
+    def test_another_project_gets_its_own_notebook(self, fake, trust):
+        assert run(fake, trust, *args())[0] == 0
+        assert load_config(trust).notebook.endswith("/owner/project")
+        fake.repo = "owner/other"
+        code, out = run(fake, trust, "setup", "--repo", "owner/other",
+                        "--name", "Sai", "--trust", OPERATOR[1], "--yes")
+        assert code == 0, out
+        assert load_config(trust).notebook.endswith("/owner/other")
 
     @pytest.mark.parametrize("text", ["{not json", "[1]"])
     def test_settings_that_cannot_be_read_stop_it(self, fake, trust,
@@ -281,7 +297,7 @@ class TestPieces:
         (tmp_path / "file").write_text("")
         with pytest.raises(SetupError, match="cannot be read"):
             notebook.copy_notes(tmp_path / "file", tmp_path)
-        assert notebook.copy_notes(tmp_path / "missing", tmp_path) == ([], [])
+        assert notebook.copy_notes(tmp_path / "missing", tmp_path) == []
 
     @pytest.mark.parametrize("value", [5, "relative/path"])
     def test_a_trust_file_notebook_must_be_a_full_path(self, tmp_path, value):
@@ -662,10 +678,70 @@ class TestStoppedHalfway:
                 assert "The notebook changed" in told
             assert not (book.working / "notebook.done").exists()
 
+    def test_a_copy_stopped_while_deleted_still_says_what_it_found(
+            self, book, monkeypatch):
+        """Its note goes last: some disks list it before its files, and
+        a stop between them would leave a copy that says nothing."""
+        real = shutil.rmtree
+
+        def note_first(path, *args, **kw):
+            path = Path(path)
+            if path.name == "notebook.done":
+                (path / "copy.json").unlink(missing_ok=True)
+            if "notebook.done" in path.parts:
+                raise KeyboardInterrupt
+            return real(path, *args, **kw)
+
+        book.before()
+        (book.top / "a.md").write_text("x\n")
+        monkeypatch.setattr(notebook.shutil, "rmtree", note_first)
+        with pytest.raises(KeyboardInterrupt):
+            book.after()
+        monkeypatch.undo()
+        code, out = book.after()
+        assert code == notebook.CHANGED and "The notebook changed" in out
+
+    def test_set_aside_after_a_change_ends_with_2(self, book, monkeypatch):
+        real = shutil.rmtree
+
+        def stopped(path, *args, **kw):
+            if "notebook.done" in Path(path).parts:
+                raise KeyboardInterrupt
+            return real(path, *args, **kw)
+
+        book.before()
+        (book.top / "a.md").write_text("x\n")
+        monkeypatch.setattr(notebook.shutil, "rmtree", stopped)
+        with pytest.raises(KeyboardInterrupt):
+            book.after()
+        monkeypatch.undo()
+        (book.working / "notebook").mkdir()
+        code, out = book.after(set_aside=True)
+        assert code == notebook.CHANGED and "The notebook changed" in out
+        assert "set aside whole" in out
+
+    def test_what_a_killed_before_built_is_cleared(self, book):
+        left = book.working / ".notebook.99999" / "files"
+        left.mkdir(parents=True)
+        (left / "a.md").write_text("x\n")
+        book.before()
+        assert sorted(p.name for p in book.working.iterdir()
+                      if p.name.startswith(".")) == []
+
     def test_an_unreadable_one_renamed_aside_is_deleted(self, book):
         (book.working / "notebook.done").mkdir(parents=True)
         assert book.after(None) == (0, "No copy of the notebook is saved.\n")
         assert not (book.working / "notebook.done").exists()
+
+    def test_a_put_never_writes_through_a_link_left_beside(self, tmp_path):
+        outside = tmp_path / "outside.md"
+        outside.write_text("keep\n")
+        tmp = tmp_path / f".a.md.tigerharness-{os.getpid()}"
+        tmp.symlink_to(outside)
+        notebook._put(tmp_path / "a.md", ("file", b"new\n"))
+        assert outside.read_text() == "keep\n"
+        assert (tmp_path / "a.md").read_bytes() == b"new\n"
+        assert not os.path.lexists(tmp)
 
     def test_a_failed_put_leaves_nothing_beside(self, tmp_path, monkeypatch):
         def refused(*args):

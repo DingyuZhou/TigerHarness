@@ -96,14 +96,16 @@ and `git log`.
    "Continuing". Run it in the foreground, never in the background, and
    wait for its answer: no wait may run while it works, since a wait stops
    this session's watchers.
-5. As soon as the sub-agent returns, however it ended, `TH helper watch <n>
-   --stop`: once the sub-agent no longer runs, this session's record moves
-   for other work, and must not answer for the order. Then `TH helper
-   notebook after <n>`. Exit 2: the sub-agent changed the notebook; it is
-   put back and each change kept aside. Tell the Operator what it printed.
-   Exit 1: tell the Operator what it printed, and write no note until a
-   later `after` (or `wait`) has put the copy back: a note written while
-   it stays is put back with the rest. Then the sub-agent's answer:
+5. As soon as the sub-agent returns, however it ended (if the Operator
+   moved it to the background, it has not: wait for its notification),
+   `TH helper watch <n> --stop`: once the sub-agent no longer runs, this
+   session's record moves for other work, and must not answer for the
+   order. Then `TH helper notebook after <n>`. Exit 2: the sub-agent
+   changed the notebook; it is put back and each change kept aside. Tell
+   the Operator what it printed. Exit 1: tell the Operator what it
+   printed, and write no note until a later `after` (or `wait`) has put
+   the copy back: a note written while it stays is put back with the
+   rest. Then the sub-agent's answer:
    - It opened a pull request: tell the Operator in a line, with its link.
    - It stopped because the order no longer stands (`check` said so): it
      was withdrawn or replaced. Return nothing: a newer order in the issue

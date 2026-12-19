@@ -106,31 +106,27 @@ def claude_place(claude: Path, clone: Path) -> Path:
                                         str(clone)) / "memory"
 
 
-def copy_notes(old: Path, new: Path) -> tuple[list[str], list[str]]:
-    """Copy the note files in *old* into *new*: (copied, kept), the names
-    of those copied, and of those left out because *new* has another file
-    of that name. A link or a folder is left out; a missing *old* holds
-    none."""
+def note_files(old: Path) -> list[Path]:
+    """The note files in *old*, Claude Code's own place: its files, not
+    its links or folders. A missing *old* holds none."""
     try:
         entries = sorted(old.iterdir())
     except FileNotFoundError:
-        return [], []
+        return []
     except OSError as exc:
         raise SetupError(f"{old} cannot be read ({type(exc).__name__})") \
             from None
-    copied, kept = [], []
-    for entry in entries:
-        if entry.is_symlink() or not entry.is_file():
-            continue
-        target = new / entry.name
-        if os.path.lexists(target):
-            if not (target.is_file() and not target.is_symlink()
-                    and target.read_bytes() == entry.read_bytes()):
-                kept.append(entry.name)
-            continue
-        shutil.copy2(entry, target)
+    return [e for e in entries if not e.is_symlink() and e.is_file()]
+
+
+def copy_notes(old: Path, new: Path) -> list[str]:
+    """Copy the note files in *old* into the notebook *new*, which setup
+    has just made, so that none of their names is taken: the names."""
+    copied = []
+    for entry in note_files(old):
+        shutil.copy2(entry, new / entry.name)
         copied.append(entry.name)
-    return copied, kept
+    return copied
 
 
 def settings_path(clone: Path) -> Path:
@@ -281,6 +277,7 @@ def _put(path: Path, entry: Entry) -> None:
         path.mkdir(exist_ok=True)
         return
     tmp = path.with_name(f".{path.name}.tigerharness-{os.getpid()}")
+    tmp.unlink(missing_ok=True)  # never written through, if a link
     try:
         if kind == "link":
             os.symlink(data, tmp)
@@ -424,10 +421,17 @@ def _finish(working: Path, path: Path, data: dict[str, Any]
         aside.mkdir(parents=True, exist_ok=True)  # named in the message
         put_back(top, entries(path / FILES), aside)
     os.replace(path, working / DONE)
-    shutil.rmtree(working / DONE)
+    _drop(working / DONE)
     log.info("helper notebook: the copy of issue #%s is put back (%s)",
              data["issue"], "changed" if data["changed"] else "unchanged")
     return _result(working, data), data["changed"]
+
+
+def _drop(done: Path) -> None:
+    """Delete a copy renamed aside: its files first, its note last, so
+    that one stopped meanwhile still says what it came to."""
+    shutil.rmtree(done / FILES, ignore_errors=True)
+    shutil.rmtree(done)
 
 
 def _finish_done(working: Path) -> tuple[str, bool, int | None]:
@@ -442,7 +446,7 @@ def _finish_done(working: Path) -> tuple[str, bool, int | None]:
         data = read_copy(done)
     except ValueError:
         data = None
-    shutil.rmtree(done)
+    _drop(done)
     if data is None:
         return "", False, None
     return _result(working, data), data["changed"], data["issue"]
@@ -523,9 +527,9 @@ def before(working: Path, lock: Path, folder: str, issue: int,
         if top.is_symlink():
             raise Refusal(f"the notebook {top} is a link: make it a folder "
                           f"again. Nothing was saved.")
+        for left in working.glob(f".{COPY}.*"):  # a killed before's: the
+            shutil.rmtree(left)                   # lock is held to build
         build = working / f".{COPY}.{os.getpid()}"
-        if os.path.lexists(build):
-            shutil.rmtree(build)
         try:
             _save(top, build / FILES)
             take = 0
@@ -578,7 +582,7 @@ def after(working: Path, lock: Path, issue: int | None,
             os.replace(path, dest)
             print(f"The copy that could not be read is set aside whole: "
                   f"{dest}. Compare it with the notebook by hand.", file=out)
-            return 0
+            return CHANGED if told else 0
         if set_aside:
             raise Refusal("the saved copy can be read: put it back with "
                           "`tigerharness helper notebook after`."
