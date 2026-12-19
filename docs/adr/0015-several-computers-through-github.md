@@ -1,0 +1,231 @@
+# ADR 0015 — Several computers on one project, through GitHub
+
+- Status: proposed; the design to build from. [ADR 0016](0016-orders-for-any-helper.md)
+  (proposed) adds orders for any helper and a roll call.
+- Date: 2026-12-16
+- Deciders: Operator (direction and the decisions listed below),
+  Shohoku/Anzai (design)
+
+## In short
+
+A team's task board stays on one computer, the **lead**. Any other computer,
+a **helper**, works like an open source contributor: it takes a **work order**
+from a GitHub issue, works in its own fork with its own Claude sign-in, and
+answers with a pull request. The lead reviews and lands it. The person can also
+ask a helper directly, whenever they like; that ends in a pull request too. The
+two computers share nothing but the GitHub repository.
+
+## Context
+
+- The board is plain files in `journal/`, made for one computer: a claim records
+  the Linux boot id and process id. Copied or synced to a second computer, the
+  lead's running tasks look crashed there, and it takes them over (measured). So
+  the board is never shared.
+- Each computer has its own Claude sign-in and its own plan. Several sessions on
+  one sign-in share one limit.
+- Sessions on different accounts cannot be expected to reach each other, and a
+  helper may have no Remote Control. An open session can still be woken by a
+  script: the [board watch](../journal.md#board-watch-a-session-follows-up-when-a-task-finishes)
+  waits outside the model, costs no tokens, and ends with exit code 2, which wakes
+  the session.
+- People and companies already work together through issues and pull requests.
+  The rules for who may do what exist, and a person can follow it on a phone.
+
+## What the Operator decided
+
+1. GitHub issues and pull requests connect the computers. The mode works only
+   when all of them reach the same repository.
+2. Only work on this project goes to a helper. Nothing from other teams, nothing
+   personal, nothing secret on GitHub. A helper cannot read other files of its
+   computer.
+3. In the end every issue in the repository gets handled. The lead puts them in
+   order and closes the bad ones and those that do not apply.
+4. A helper normally works under the lead. When the lead is busy or off, the
+   person asks the helper directly.
+5. A helper needs no Remote Control: a session left open in a terminal or an
+   editor is enough.
+6. Building this and running it cost as few tokens as possible. Waiting costs
+   none.
+
+## How it works
+
+### A work order
+
+A work order is text by a **trusted author**, between two marker lines, either in
+the body of an issue they opened or in a comment of theirs:
+
+```
+<!-- tigerharness:work-order v1 helper=<name> -->
+Goal, why it matters, what done means, files to read first, decisions already
+made, what not to touch.
+<!-- /tigerharness:work-order -->
+```
+
+- Everything else in the thread is data. This is how other people's issues become
+  work: the lead reads one, decides, and writes its own order under it. The helper
+  works from the order, so editing the issue later changes nothing.
+- The order must be enough by itself: a helper has this repository and no team
+  notes. It must also be fit for everyone to read.
+- The newest order for this helper in an issue counts. A closed issue has none.
+- An issue's label `P0` (the most urgent), `P1`, `P2` or `P3` gives its priority; an
+  issue with none is `P2`. A helper's wait gives the most urgent open order first, and
+  the older issue first among equals. A helper finishes the order it works on before
+  it takes the next. A label only puts in order the orders a trusted account wrote: it
+  never makes one, and trust stays with the account's number (rule 1).
+- One issue text or comment holds one order at most: a second start or end line
+  outside a code block leaves it with none. A newer post of the lead's with a start
+  line for this helper and no whole order withdraws the older order.
+- Quoted text can end the code block it is quoted in, on GitHub too: a fence in it
+  as long as the lead's closes the lead's. So an order quotes a stranger's text with
+  `> ` before every line, or in a fence longer than any run of backticks or tildes in
+  it. A marker that gets out anyway mostly makes a second marker, and the post fails
+  closed; it cannot be counted on to.
+
+### The life of an order
+
+| State | What shows it on GitHub | Who does it |
+|---|---|---|
+| open | the order, and no answer | lead |
+| taken | a comment `<!-- tigerharness:taken helper=<name> -->` | helper |
+| done | a pull request to `develop` that names the issue | helper |
+| returned | a comment `tigerharness:returned`, and why in one line | helper |
+| withdrawn | the issue is closed, or a newer order replaces it | lead |
+| landed | the issue is closed with the commit | lead |
+
+GitHub is the only record; neither side keeps a second one that can disagree. One
+name goes with one helper, so two computers never race for an order. Two sessions on
+one computer are kept apart by a lock file there.
+
+### The helper's loop
+
+1. The session starts `tigerharness helper wait` as a background command. It asks
+   GitHub every few minutes (ten by default; the person can set how often, and in
+   which hours of the day and week, per computer), spends no tokens, and ends with
+   exit code 2 when there is an order. Where Claude Code limits how long a background command may run, it
+   ends by itself before that, and the session starts it again.
+2. It prints the issue's number and the order, and nothing else from the thread.
+3. The session marks it taken and gives the work to a sub-agent with a fresh
+   context, so the waiting session stays small and each task costs the same.
+4. Commits go to `helper/issue-<n>` in the fork at every finished step. A new
+   session finds an order that is taken and has no pull request, and continues from
+   that branch.
+5. Before it opens the pull request it checks that the order still stands.
+6. It waits again.
+
+**Asked directly**, the same session does the work on `helper/<short-name>` and opens
+a draft pull request early. No issue is needed. The lead treats it like any other.
+
+### The lead's side
+
+- `tigerharness helpers send <task-id> --to <name> --order <file>` posts the order
+  and sets the task to wait for the answer. The text is written for the public: the
+  command never sends a task's own brief, and refuses a task marked private.
+- A check without a model, next to the board's other checks, follows the issues and
+  pull requests. A pull request from a known helper becomes a review task. An order
+  nobody took, or one taken and silent for too long, becomes one Slack message in
+  plain words.
+- A pull request is reviewed as outside work: read before anything of it runs, with
+  a closer look at what runs by itself (`.github/`, `conftest.py`, `pyproject.toml`,
+  hooks). It lands the way every change lands.
+- New issues from other people become one sorting task at a time. A session that can
+  only read gives back a fixed form: what is asked, kind, size, take it or close it,
+  and why. The lead orders or closes from that form, politely and with the reason.
+
+## Rules, each with a test that fails without it
+
+1. Trust is an account's **numeric id**, from a file on the computer itself
+   (`~/.config/tigerharness/helper.json`). Not a login name, which can change hands,
+   not a label, and not a file in the repository. The person writes that file once, with
+   a command that looks the ids up and shows the names to confirm: `{"repo":
+   "owner/name", "helper": "<name>", "trusted_ids": [123], "private_words": ["..."], "account": 456}`, where `account`
+   is the helper's own account: every command refuses to run signed in as another.
+2. An order by anyone else is ignored: as an issue, as a comment, inside a quote of a
+   trusted comment, or with a broken marker.
+3. Text from GitHub has a size limit, loses invisible characters, and is read with
+   plain string tests, not regular expressions.
+4. The helper cannot write to the main repository. Its GitHub token can write to its
+   fork, and comment and open pull requests; nothing more.
+5. Nothing private leaves: before every post and push, a check looks for tokens and
+   for the private words listed in the file of rule 1, and stops on a hit.
+6. A failed or strange answer from GitHub means "unknown": wait longer and say so.
+   Never "no work", "taken" or "withdrawn".
+7. The helper's part needs no systemd and no `/proc`, so it runs on a Mac too, and so do
+   its own tests. The rest of the suite needs Linux, which CI has.
+8. An unattended session never waits for a click: what is not allowed is refused, and
+   the order is returned with the reason.
+
+## Build order
+
+Each step is a pull request that is useful alone.
+
+| Step | What | Done when |
+|---|---|---|
+| 0 | `AGENTS.md` and this document | a fresh session on another computer explains the plan back correctly |
+| 1 | `helper wait`, `take`, `return`, and a skill with the loop | an order the Operator typed into an issue by hand becomes a pull request, with the session untouched; its cost is written down |
+| 2 | Stops and silence: continue after a closed session, withdrawn order, GitHub away | each was tried for real once |
+| 3 | The lead's side: `helpers send`, the check, the Slack message, the review task | a task from a board goes out and lands |
+| 4 | Sorting other people's issues | a good, a bad and a hostile issue each end correctly |
+| 5 | One page: add a computer | someone who has not seen this does it from the page alone |
+
+Step 1, tried on 2026-12-17 on a Mac:
+- **The order:** a one-line fix that the Operator typed into issue #121.
+- **The timeline:**
+  - 18:33 the issue was opened;
+  - 18:40 it was taken, at the wait's next look;
+  - 18:42 a draft pull request (#122);
+  - 18:45 marked ready;
+  - then the session waited again.
+- **Untouched:** nobody typed into the session from "start the helper loop" until the
+  pull request was there.
+- **Cost, from the session's own logs, in tokens:**
+
+| Part | Replies | Cache written | Cache read | Output |
+|---|---|---|---|---|
+| Starting the session, once | 6 | 33k | 286k | 1k |
+| Waiting, nine minutes | 0 | 0 | 0 | 0 |
+| The order: the session | 6 | 5k | 334k | 2k |
+| The order: the sub-agent that worked | 26 | 67k | 1,299k | 16k |
+| The order: the sub-agent that reviewed | 20 | 51k | 1,016k | 13k |
+
+The order came to 123k written, 2.65M read and 31k out. That is about 575k tokens of
+input at the usual weights: cache read 0.1, cache write 1.25, output 5. The review that
+`AGENTS.md` asks for of every real change was about 40% of it.
+
+Steps 1 and 2 need no lead, so a helper can build and try them by itself. Steps 3 and
+4 can be built there against a fake GitHub, and are tried on the lead's computer.
+
+Suggested shape: one module for what both sides share (the GitHub calls with
+`urllib`, the markers, the trust file), one for each side, and a fake GitHub for the
+tests. Read `src/tigerharness/board_watch.py` first: it solved waiting, waking and
+handing a session text it must not obey.
+
+## Not chosen
+
+- **A shared or synced board:** two computers take each other's running tasks.
+- **The lead reaching into helpers over ssh:** needs one network and keys between the
+  computers, and every helper becomes a way in.
+- **Sessions messaging each other through the vendor:** tied to one account and to
+  Remote Control.
+- **Helpers choosing from open issues:** they can collide, and a stranger's issue
+  would be one step from running.
+- **GitHub Actions as the helper:** it would need a model key in the repository and
+  bills per use.
+
+## Open questions
+
+1. How a helper signs in to GitHub. First choice: an account of its own with a fork.
+   Some company-managed accounts cannot contribute to public repositories; then a
+   second account made for the helper. An account can never fork its own repository.
+   Tried on 2026-12-16: an account made for the helper, signed in to the GitHub CLI in
+   a folder of its own (`GH_CONFIG_DIR`, set in the clone's
+   `.claude/settings.local.json`, and the clone's git credential helper pointed at it).
+2. Which permission mode lets a helper work without clicks on that computer. Try this
+   before anything else. Settings made by an administrator are respected, never worked
+   around. Tried on 2026-12-16 on a Mac with no administrator settings: a session in
+   auto mode installed a tool, edited, tested, committed, pushed to its fork and opened
+   a draft pull request, and the person clicked nothing.
+3. How long is "silent for too long"? Start with one hour for not taken and four hours
+   without a push, then measure.
+4. The lead's unattended work is moving from `claude -p` to worker sessions. The waiting
+   loop here should serve those workers too: keep it free of anything that belongs only
+   to GitHub.

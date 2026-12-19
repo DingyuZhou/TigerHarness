@@ -1,0 +1,172 @@
+"""A fake GitHub for the helper's tests (ADR 0015).
+
+A real HTTP server on 127.0.0.1, so the tests go through ``urllib`` as a
+helper does. It knows the few calls a helper makes: who is signed in, an
+account by login, a repository, its open issues, one issue, its comments,
+and a new comment. Each issue and comment is written by an account
+number. ``fail`` holds what the next answers do instead of answering:
+``"500"``, ``"hang"`` (no answer for a second), ``"late"`` (the call
+does what it should, then answers 500, as when GitHub's answer is lost),
+or ``"raw:<text>"`` (that text, with status 200: not JSON, or JSON of the
+wrong shape).
+"""
+from __future__ import annotations
+
+import json
+import threading
+import time
+import urllib.parse
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+TOKEN = "fake-token"
+#: The helper's own account, and the accounts that write issues.
+HELPER = (900, "helper-bot")
+OPERATOR = (100, "the-operator")
+STRANGER = (666, "a-stranger")
+
+
+@dataclass
+class Issue:
+    number: int
+    author: int
+    body: str
+    state: str = "open"
+    pull_request: bool = False
+    comments: list[tuple[int, str]] = field(default_factory=list)
+    updated: int = 0
+    labels: list[str] = field(default_factory=list)
+
+
+@dataclass
+class FakeGitHub:
+    repo: str = "owner/project"
+    me: tuple[int, str] = HELPER
+    users: dict[str, int] = field(default_factory=lambda: {
+        OPERATOR[1]: OPERATOR[0], STRANGER[1]: STRANGER[0],
+        HELPER[1]: HELPER[0]})
+    issues: dict[int, Issue] = field(default_factory=dict)
+    fail: list[str] = field(default_factory=list)
+    #: What the helper's account may do in the repository.
+    rights: dict[str, bool] = field(default_factory=lambda: {
+        "admin": False, "maintain": False, "push": False, "triage": False,
+        "pull": True})
+    calls: list[str] = field(default_factory=list)
+    url: str = ""
+
+    def issue(self, number: int, author: int, body: str, **kw) -> Issue:
+        self.issues[number] = Issue(number, author, body, **kw)
+        return self.issues[number]
+
+    def comment(self, number: int, author: int, body: str) -> None:
+        issue = self.issues[number]
+        issue.comments.append((author, body))
+        issue.updated += 1
+
+    def posted(self, number: int) -> list[str]:
+        """The comments the helper's account wrote in issue *number*."""
+        return [b for a, b in self.issues[number].comments if a == self.me[0]]
+
+    # -------------------------------------------------------------- answers
+
+    def _user(self, number: int) -> dict:
+        login = next((k for k, v in self.users.items() if v == number), "x")
+        return {"id": number, "login": login}
+
+    def _issue(self, issue: Issue) -> dict:
+        item = {"number": issue.number, "state": issue.state,
+                "user": self._user(issue.author), "body": issue.body,
+                "comments": len(issue.comments),
+                "labels": [{"name": name} for name in issue.labels],
+                "updated_at": f"2026-12-16T00:00:{issue.updated:02d}Z"}
+        if issue.pull_request:
+            item["pull_request"] = {}
+        return item
+
+    def answer(self, method: str, path: str, query: dict, body: dict | None,
+               ) -> tuple[int, object]:
+        page = int(query.get("page", ["1"])[0])
+        per = int(query.get("per_page", ["30"])[0])
+
+        def paged(items: list) -> list:
+            return items[(page - 1) * per:page * per]
+
+        base = f"/repos/{self.repo}"
+        parts = path[len(base):].strip("/").split("/") \
+            if path.startswith(base) else []
+        if method == "GET" and path == "/user":
+            return 200, {"id": self.me[0], "login": self.me[1]}
+        if method == "GET" and path.startswith("/users/"):
+            login = path[len("/users/"):]
+            if login not in self.users:
+                return 404, {"message": "Not Found"}
+            return 200, {"id": self.users[login], "login": login}
+        if method == "GET" and path == base:
+            return 200, {"full_name": self.repo, "permissions": self.rights}
+        if method == "GET" and parts == ["issues"]:
+            open_ = [self._issue(i) for _n, i in sorted(self.issues.items())
+                     if i.state == "open"]
+            return 200, paged(open_)
+        if len(parts) >= 2 and parts[0] == "issues" and parts[1].isdigit():
+            issue = self.issues.get(int(parts[1]))
+            if issue is None:
+                return 404, {"message": "Not Found"}
+            if method == "GET" and len(parts) == 2:
+                return 200, self._issue(issue)
+            if method == "GET" and parts[2:] == ["comments"]:
+                return 200, paged([{"id": n + 1, "user": self._user(a),
+                                    "body": b}
+                                   for n, (a, b) in enumerate(issue.comments)])
+            if method == "POST" and parts[2:] == ["comments"]:
+                self.comment(issue.number, self.me[0], body["body"])
+                return 201, {"id": len(issue.comments)}
+        return 404, {"message": "Not Found"}
+
+    # --------------------------------------------------------------- server
+
+    def start(self) -> ThreadingHTTPServer:
+        fake = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args) -> None:
+                pass
+
+            def _serve(self) -> None:
+                url = urllib.parse.urlsplit(self.path)
+                fake.calls.append(f"{self.command} {url.path}")
+                size = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(size)) if size else None
+                trouble = fake.fail.pop(0) if fake.fail else ""
+                if self.headers.get("Authorization") != f"Bearer {TOKEN}":
+                    status, data = 401, b'{"message": "Bad credentials"}'
+                elif trouble == "500":
+                    status, data = 500, b"{}"
+                elif trouble.startswith("raw:"):
+                    status, data = 200, trouble[4:].encode()
+                elif trouble == "late":
+                    fake.answer(self.command, url.path,
+                                urllib.parse.parse_qs(url.query), body)
+                    status, data = 500, b"{}"
+                elif trouble == "hang":
+                    time.sleep(1.0)
+                    status, data = 200, b"[]"
+                else:
+                    status, answer = fake.answer(
+                        self.command, url.path,
+                        urllib.parse.parse_qs(url.query), body)
+                    data = json.dumps(answer).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            do_GET = do_POST = _serve
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.daemon_threads = True
+        # Shutdown waits for the loop's next look; the default is half a second.
+        threading.Thread(target=server.serve_forever, args=(0.02,),
+                         daemon=True).start()
+        self.url = f"http://127.0.0.1:{server.server_address[1]}"
+        return server
