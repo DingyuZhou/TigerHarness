@@ -457,6 +457,24 @@ class TestBeforeAndAfter:
         assert aside["d"] == ("link", str(outside))
         assert aside["d__n.md"] == ("file", b"n\n")
 
+    def test_names_near_the_disks_limit_are_kept_too(self, book):
+        """A flat name joins the path's parts, past what a disk takes."""
+        long = "n" * 240 + ".md"
+        was = book.state()
+        (book.top / long).write_text("kept\n")
+        book.before()
+        (book.top / long).write_text("changed\n")
+        deep = book.top / ("d" * 200) / ("e" * 200)
+        deep.mkdir(parents=True)
+        (deep / long).write_text("deep\n")
+        assert book.after()[0] == notebook.CHANGED
+        assert book.state() == {**was, long: ("file", b"kept\n")}
+        kept = book.aside()
+        for text in (b"changed\n", b"deep\n"):
+            name = [k for k, v in kept.items() if v == ("file", text)]
+            assert len(name) == 1 and name[0].endswith("-" + "n" * 100)
+        assert all(len(k.encode()) <= 255 for k in kept)
+
     def test_notes_only_deleted_are_back(self, book):
         was = book.state()
         book.before()
@@ -763,7 +781,7 @@ class TestStoppedHalfway:
     def test_a_put_never_writes_through_a_link_left_beside(self, tmp_path):
         outside = tmp_path / "outside.md"
         outside.write_text("keep\n")
-        tmp = tmp_path / f".a.md.tigerharness-{os.getpid()}"
+        tmp = tmp_path / f".tigerharness-{os.getpid()}.tmp"
         tmp.symlink_to(outside)
         notebook._put(tmp_path / "a.md", ("file", b"new\n"))
         assert outside.read_text() == "keep\n"

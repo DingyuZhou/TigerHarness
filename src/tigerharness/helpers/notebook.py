@@ -13,6 +13,7 @@ notes in its own place, named after the clone's path.
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import logging
 import os
@@ -213,6 +214,8 @@ META = "copy.json"
 FILES = "files"
 #: ``after``'s exit when the notebook had changed (as ``wait``'s WAKE).
 CHANGED = 2
+#: The longest kept name, in bytes; disks take 255, and ``.n`` may follow.
+LONG = 200
 
 Entry = tuple[str, Any]
 
@@ -276,7 +279,8 @@ def _put(path: Path, entry: Entry) -> None:
     if kind == "dir":
         path.mkdir(exist_ok=True)
         return
-    tmp = path.with_name(f".{path.name}.tigerharness-{os.getpid()}")
+    # Not named after *path*: a long name would grow past the disk's limit.
+    tmp = path.with_name(f".tigerharness-{os.getpid()}.tmp")
     tmp.unlink(missing_ok=True)  # never written through, if a link
     try:
         if kind == "link":
@@ -291,12 +295,17 @@ def _put(path: Path, entry: Entry) -> None:
 
 def _aside(entry: Entry, into: Path, rel: str) -> None:
     """Keep *entry*, found at *rel* in the notebook, in *into*, under its
-    path with each ``/`` as ``__``; a name taken there gets ``.1``, ``.2``.
-    A flat name never goes through what an earlier run kept there, a link
-    or a file. A folder, or an entry that is neither a file nor a link,
-    keeps nothing but its name."""
+    path with each ``/`` as ``__`` (one longer than :data:`LONG`: a hash
+    of the path and the head of the entry's own name); a name taken there
+    gets ``.1``, ``.2``. A flat name never goes through what an earlier
+    run kept there, a link or a file. A folder, or an entry that is
+    neither a file nor a link, keeps nothing but its name."""
     into.mkdir(parents=True, exist_ok=True)
     name = rel.replace("/", "__")
+    if len(os.fsencode(name)) > LONG:
+        head = os.fsencode(rel.rsplit("/", 1)[-1])[:LONG // 2]
+        name = (hashlib.sha256(os.fsencode(rel)).hexdigest()[:16] + "-"
+                + head.decode(errors="ignore"))
     dest, n = into / name, 1
     while os.path.lexists(dest):
         dest = into / f"{name}.{n}"
