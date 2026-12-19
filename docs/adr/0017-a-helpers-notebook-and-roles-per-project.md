@@ -169,15 +169,17 @@ The rest sets a direction, and names the questions each later step must answer f
      - the session then tells the Operator, who looks at the `.changed` folder,
        keeps any note worth keeping, and deletes it. The notebook is clean already,
        so the loop goes on meanwhile;
-     - step 4 runs `after` as soon as the sub-agent returns, however it ended: done,
+     - step 5 runs `after` as soon as the sub-agent returns, however it ended: done,
        failed, or stopped by the Operator. If it refuses, the session tells the
-       Operator what it printed. Then step 5 goes on as today;
+       Operator what it printed, and takes no other order until they have freed
+       the copy. Then step 5 goes on as before;
      - an order can also end with no session there: the session died, or the
        Operator stopped the session itself. `helper wait` and the next `before` run
        `after` for such a copy, as above. When that finds a change, they print it
-       before anything else, and the session tells the Operator as at step 4.
+       before anything else, and the session tells the Operator as at step 5.
        While a copy stays (another live session holds it, or it cannot be read),
-       `wait` takes no order and says why, since `before` would refuse it;
+       or the notebook is a link or not a folder, `wait` takes no order and says
+       why, since `before` would refuse it;
      - when the Operator writes to the session directly, it runs `wait`'s check
        first (`helper notebook after`, with no issue), then offers the waiting
        Lessons (rule 3).

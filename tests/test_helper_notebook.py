@@ -540,11 +540,26 @@ class TestBeforeAndAfter:
         assert not os.path.lexists(book.top / "pipe")
         assert book.aside() == {"pipe": ("dir", None)}
 
-    def test_a_linked_notebook_is_refused_before(self, book, tmp_path):
+    @pytest.mark.parametrize("kind", ["a link", "not a folder"])
+    def test_a_notebook_that_is_no_folder_is_refused_before(
+            self, book, tmp_path, kind):
         shutil.move(book.top, tmp_path / "moved")
-        book.top.symlink_to(tmp_path / "moved")
-        with pytest.raises(notebook.Refusal, match="is a link"):
+        if kind == "a link":
+            book.top.symlink_to(tmp_path / "moved")
+        else:
+            book.top.write_text("a file\n")
+        with pytest.raises(notebook.Refusal, match=f"is {kind}"):
             book.before()
+        assert not (book.working / "notebook").exists()
+
+    def test_a_notebook_made_a_file_is_a_folder_again(self, book):
+        was = book.state()
+        book.before()
+        shutil.rmtree(book.top)
+        book.top.write_text("a file\n")
+        assert book.after()[0] == notebook.CHANGED
+        assert book.state() == was
+        assert book.aside()[book.top.name] == ("file", b"a file\n")
 
     @pytest.mark.parametrize("mine,missing", [
         ((0, "s"), "process (CLAUDE_PID)"),
@@ -884,6 +899,21 @@ class TestWaitAndTheCommandLine:
                 else "session other") in out
         assert ("The notebook changed" in out) == (left == "held+done")
         assert (top / "a.md").exists() and fake.calls == []
+
+    @pytest.mark.parametrize("kind", ["a link", "not a folder"])
+    def test_wait_takes_no_order_for_a_notebook_that_is_no_folder(
+            self, fake, cfg_path, tmp_path, kind):
+        top = Path(load_config(cfg_path).notebook)
+        if kind == "a link":
+            (tmp_path / "synced").mkdir()
+            top.symlink_to(tmp_path / "synced")
+        else:
+            top.write_text("a file\n")
+        code, out = run(fake, cfg_path, "wait", "--minutes", "0",
+                        env=self.env())
+        assert code == helper.REFUSED, out
+        assert f"no order is taken: the notebook {top} is {kind}" in out
+        assert fake.calls == []
 
     def test_wait_with_no_working_folder_checks_nothing(self, tmp_path):
         assert notebook.sweep(tmp_path / "none", tmp_path / "lock",

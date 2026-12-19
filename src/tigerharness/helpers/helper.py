@@ -1644,6 +1644,11 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                       f"of the notebook stays: {stays}. Nothing else was "
                       f"done.", file=out)
                 return REFUSED
+            problem = nb.root_problem(ctx.cfg.notebook)
+            if problem:  # `notebook before` would refuse too
+                print(f"tigerharness helper: no order is taken: {problem}. "
+                      f"Nothing else was done.", file=out)
+                return REFUSED
             return wait(ctx, lock, alive=session_alive(env),
                         minutes=args.minutes, skip=frozenset(args.skip),
                         session=session_id(env))

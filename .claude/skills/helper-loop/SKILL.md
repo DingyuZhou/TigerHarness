@@ -56,8 +56,8 @@ and `git log`.
    reply.) Never while an order's sub-agent still runs, in the background
    too: a wait stops its watcher and puts its copy of the notebook back.
    `wait` refuses (exit 1) while a copy of the notebook stays that another
-   live session holds or that cannot be read: `before` would refuse any
-   order taken.
+   live session holds or that cannot be read, or while the notebook is a
+   link or not a folder: `before` would refuse any order taken.
 2. When it ends, read what it printed. It says itself whether to tell the
    Operator:
    - **A work order** (exit 2): either one this helper took whose session
@@ -157,9 +157,9 @@ When the Operator asks this session for something directly:
 - **When their work is done,** the first of these that fits:
   - An order's sub-agent still runs: start no wait, and go on with step 5
     when it returns.
-  - `after` refused, here or at step 5: start no wait. Tell the Operator
-    that the loop waits until the copy is freed, as `after` said how, and
-    wait for them.
+  - The last `after`, here or at step 5, refused: start no wait. Tell the
+    Operator that the loop waits until the copy is freed, as `after` said
+    how, and wait for them.
   - They stopped an order's sub-agent: `TH helper check <n>`. Exit 0 (the
     order still stands; it starts the watcher again): give it to a
     sub-agent as in step 4 (`notebook before` first), saying "Continuing",

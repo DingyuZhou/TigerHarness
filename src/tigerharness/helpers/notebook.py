@@ -329,8 +329,9 @@ def put_back(top: Path, saved: dict[str, Entry], aside: Path) -> bool:
     changed, so one that changed again meanwhile is kept too. Returns
     whether anything differed."""
     differed = False
-    if top.is_symlink():
-        _aside(("link", os.readlink(top)), aside, top.name)
+    now = _entry(top)  # a link, a file: what is there, not followed
+    if now is not None and now[0] != "dir":
+        _aside(now, aside, top.name)
         top.unlink()
         differed = True
     top.mkdir(mode=0o700, parents=True, exist_ok=True)  # as setup made it
@@ -423,8 +424,8 @@ def _finish(working: Path, path: Path, data: dict[str, Any]
     sentence, whether the notebook had changed). Stopped anywhere, it
     runs again with the same result."""
     top, aside = Path(data["folder"]), changed_folder(working, data["issue"])
-    if not data["changed"] and (top.is_symlink() or entries(top) != entries(
-            path / FILES)):
+    if not data["changed"] and (_entry(top) not in (None, ("dir", None))
+                                or entries(top) != entries(path / FILES)):
         data["changed"] = True
         _write_meta(path / META, data)  # noted before anything is put back
     if data["changed"]:
@@ -508,6 +509,20 @@ def _sweep(working: Path, mine: tuple[int, str]
     return lines + [said], changed or more, ""
 
 
+def root_problem(folder: str) -> str:
+    """Why ``before`` cannot save a copy of the notebook *folder*, in a
+    sentence; "" when it can. One that is not there yet holds no notes."""
+    top = Path(folder)
+    if top.is_symlink():
+        return (f"the notebook {top} is a link: run `tigerharness helper "
+                f"setup` again with the same options, which names the folder "
+                f"it points to, or make it a folder again")
+    if os.path.lexists(top) and not top.is_dir():
+        return (f"the notebook {top} is not a folder: move it aside, and "
+                f"run `tigerharness helper setup` again")
+    return ""
+
+
 def before(working: Path, lock: Path, folder: str, issue: int,
            mine: tuple[int, str], out: Any) -> int:
     """Save a copy of the notebook *folder* for the order in *issue*, held
@@ -529,9 +544,9 @@ def before(working: Path, lock: Path, folder: str, issue: int,
         if stays:
             raise Refusal(stays + ". Nothing was saved.")
         top = Path(folder)
-        if top.is_symlink():
-            raise Refusal(f"the notebook {top} is a link: make it a folder "
-                          f"again. Nothing was saved.")
+        problem = root_problem(folder)
+        if problem:
+            raise Refusal(problem + ". Nothing was saved.")
         for left in working.glob(f".{COPY}.*"):  # a killed before's: the
             shutil.rmtree(left)                   # lock is held to build
         build = working / f".{COPY}.{os.getpid()}"
