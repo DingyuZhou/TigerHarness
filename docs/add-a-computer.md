@@ -133,8 +133,9 @@ to choose another, a folder for the notebook alone: the helper puts back
 anything else that changes in it while an order runs. It can neither be inside
 nor hold this clone, `~/.config/tigerharness/` or Claude Code's own folder
 (`~/.claude/`, or `$CLAUDE_CONFIG_DIR`). The first time, notes Claude
-Code kept for this clone before are copied in; any other time setup copies none
-and names them, since a note deleted from the notebook would come back. Restart
+Code kept for this clone before are copied in. Any other time setup copies none,
+since a note deleted from the notebook would come back; while this clone does
+not name the notebook yet, it lists them, to add by hand. Restart
 any Claude Code session open in this clone afterwards, as setup says. The
 notebook stays when this clone is deleted or moved, but not when the home folder
 goes. Claude Code's `/memory` command shows whether its auto memory is on; it is

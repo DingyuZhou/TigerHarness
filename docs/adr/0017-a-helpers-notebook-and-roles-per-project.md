@@ -74,8 +74,9 @@ The rest sets a direction, and names the questions each later step must answer f
      them. The first time, notes already in Claude Code's own place for this clone
      are copied over: into the project's first notebook, made by setup, in a clone
      that named none. That folder is left as it was, and setup says it is no longer
-     read. Any other time setup names the old notes and copies none: they are older
-     than the notebook, and a note deleted from it since would come back.
+     read. Any other time setup copies none: they are older than the notebook, and
+     a note deleted from it since would come back. While the clone does not name
+     the notebook yet, setup lists them, to add by hand.
    - `helper wait` checks, each time it starts, that the clone's local settings
      still name the trust file's folder, and refuses with what to run when they do
      not. Without the line, Claude Code would quietly use its own place.
