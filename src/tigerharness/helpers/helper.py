@@ -1349,10 +1349,11 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
         return REFUSED
     before = load_config(path) if path.exists() else None
     clone = nb.clone_root()
+    claude = claude or Path.home() / ".claude"
     folder = nb.chosen_folder(
         notebook or (before.notebook if before and before.notebook
                      else str(nb.default_folder(repo))),
-        clone, path.parent)
+        clone, path.parent, claude)
     settings = nb.settings_path(clone)
     nb.read_settings(settings)  # one that cannot be read stops here
     old = before.private_words if before else ()
@@ -1380,8 +1381,11 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
         cfg = replace(cfg, every_minutes=before.every_minutes,
                       hours=before.hours)
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    place = nb.claude_place(claude or Path.home() / ".claude", clone)
-    copied, skipped = nb.copy_notes(place, folder)
+    place = nb.claude_place(claude, clone)
+    # Once the clone names the notebook, Claude Code no longer writes its
+    # own place: what is there is older, and a note deleted since stays so.
+    copied, skipped = ([], []) if not nb.setting_problem(
+        str(folder), clone) else nb.copy_notes(place, folder)
     was = nb.write_setting(settings, folder)
     write_config(path, cfg)
     print(f"Written: {path}", file=out)
@@ -1395,6 +1399,10 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
                  f"hand" if skipped else "")
               + ". Claude Code no longer reads that folder; delete it when "
                 "you like.", file=out)
+    if was != str(folder):
+        print("Restart each Claude Code session open in this clone, so that "
+              "it keeps its notes in the notebook (`claude --continue` takes "
+              "up its conversation again).", file=out)
     return 0
 
 

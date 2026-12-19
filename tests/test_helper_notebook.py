@@ -84,16 +84,19 @@ class TestSetup:
 
     @pytest.mark.parametrize("where", [
         "in the clone", "the clone", "above the clone", "in the config",
-        "above the config", "relative"])
+        "above the config", "in claude", "relative"])
     def test_a_folder_git_or_the_trust_file_shares_is_refused(
             self, fake, trust, tmp_path, sandbox_notebook, where):
+        claude = tmp_path / "claude"
         raw = {"in the clone": str(sandbox_notebook / ".notes"),
                "the clone": str(sandbox_notebook),
                "above the clone": str(sandbox_notebook.parent),
                "in the config": str(trust.parent / "notes"),
                "above the config": str(tmp_path),
+               "in claude": str(claude / "projects" / "notes"),
                "relative": "notes"}[where]
-        code, out = run(fake, trust, *args("--notebook", raw))
+        code, out = run(fake, trust, *args("--notebook", raw),
+                        env={"CLAUDE_CONFIG_DIR": str(claude)})
         assert code == helper.REFUSED and "Nothing was written" in out
         assert not trust.exists()
         assert not notebook.settings_path(sandbox_notebook).exists()
@@ -122,6 +125,36 @@ class TestSetup:
         assert "1 left out" in out and "(kept.md)" in out
         assert sorted(p.name for p in place.iterdir()) == [
             "MEMORY.md", "a.md", "kept.md", "link.md", "sub"]
+
+    def test_a_second_setup_copies_nothing_again(
+            self, fake, trust, tmp_path, sandbox_notebook):
+        """Claude Code's own place is older then: a note deleted from the
+        notebook since stays deleted."""
+        claude, book = tmp_path / "claude", tmp_path / "book"
+        place = notebook.claude_place(claude, sandbox_notebook)
+        place.mkdir(parents=True)
+        (place / "a.md").write_text("note a\n")
+        env = {"CLAUDE_CONFIG_DIR": str(claude)}
+        code, out = run(fake, trust, *args("--notebook", str(book)), env=env)
+        assert code == 0 and "1 note file(s) copied" in out
+        assert "Restart each Claude Code session" in out
+        (book / "a.md").unlink()
+        code, out = run(fake, trust, *args(), env=env)
+        assert code == 0 and "copied" not in out
+        assert "Restart" not in out
+        assert list(book.iterdir()) == []
+
+    def test_a_note_already_in_the_notebook_is_no_conflict(
+            self, fake, trust, tmp_path, sandbox_notebook):
+        claude, book = tmp_path / "claude", tmp_path / "book"
+        place = notebook.claude_place(claude, sandbox_notebook)
+        place.mkdir(parents=True)
+        (place / "a.md").write_text("note a\n")
+        book.mkdir()
+        (book / "a.md").write_text("note a\n")
+        code, out = run(fake, trust, *args("--notebook", str(book)),
+                        env={"CLAUDE_CONFIG_DIR": str(claude)})
+        assert code == 0 and "copied" not in out
 
     @pytest.mark.parametrize("text", ["{not json", "[1]"])
     def test_settings_that_cannot_be_read_stop_it(self, fake, trust,
@@ -186,6 +219,15 @@ class TestTheSettingsLine:
 
 
 class TestPieces:
+    def test_a_name_in_another_case_is_the_same_folder(self, tmp_path):
+        clone = tmp_path / "Clone"
+        clone.mkdir()
+        if not (tmp_path / "clone").exists():
+            pytest.skip("this disk tells names apart by case")
+        with pytest.raises(SetupError, match="the clone"):
+            notebook.chosen_folder(str(tmp_path / "clone" / "notes"), clone,
+                                   tmp_path / "config", tmp_path / "claude")
+
     def test_the_clone_is_gits_top_folder(self, tmp_path, monkeypatch):
         repo = tmp_path / "r"
         (repo / "sub").mkdir(parents=True)
@@ -340,7 +382,8 @@ class TestBeforeAndAfter:
         aside = book.aside()
         assert aside["MEMORY.md"] == changed["MEMORY.md"]
         assert aside["evil.md"] == changed["evil.md"]
-        assert aside["new/c.md"] == changed["new/c.md"]
+        assert aside["new__c.md"] == changed["new/c.md"]
+        assert aside["new"] == ("dir", None)
         assert aside["to-a"] == ("link", "/etc/passwd")
         assert "a.md" not in aside and "old/b.md" not in aside
         assert not (book.working / "notebook").exists()
@@ -353,6 +396,42 @@ class TestBeforeAndAfter:
         aside = book.aside()
         assert {aside["a.md"][1], aside["a.md.1"][1]} == {b"one\n", b"two\n"}
 
+    def test_what_an_earlier_run_kept_is_never_gone_through(
+            self, book, tmp_path):
+        """A file kept by one run does not block a folder of that name
+        the next; a link kept is never written through."""
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        runs = [lambda: (book.top / "x").write_text("a file\n"),
+                lambda: ((book.top / "x").mkdir(),
+                         (book.top / "x" / "y.md").write_text("y\n")),
+                lambda: (book.top / "d").symlink_to(outside),
+                lambda: ((book.top / "d").mkdir(),
+                         (book.top / "d" / "n.md").write_text("n\n"))]
+        was = book.state()
+        for scribble in runs:
+            book.before()
+            scribble()
+            assert book.after()[0] == notebook.CHANGED
+            assert book.state() == was
+        assert list(outside.iterdir()) == []
+        aside = book.aside()
+        assert aside["x"] == ("file", b"a file\n")
+        assert aside["x.1"] == ("dir", None)
+        assert aside["x__y.md"] == ("file", b"y\n")
+        assert aside["d"] == ("link", str(outside))
+        assert aside["d__n.md"] == ("file", b"n\n")
+
+    def test_notes_only_deleted_are_back(self, book):
+        was = book.state()
+        book.before()
+        (book.top / "a.md").unlink()
+        code, out = book.after()
+        assert code == notebook.CHANGED and "each it deleted is back" in out
+        assert book.state() == was
+        assert notebook.changed_folder(book.working, 7).is_dir()
+        assert book.aside() == {}
+
     def test_a_kind_that_changed_is_put_back(self, book):
         was = book.state()
         book.before()
@@ -364,7 +443,7 @@ class TestBeforeAndAfter:
         assert book.after()[0] == notebook.CHANGED
         assert book.state() == was
         aside = book.aside()
-        assert aside["a.md/x"] == ("file", b"x\n")
+        assert aside["a.md__x"] == ("file", b"x\n")
         assert aside["old"] == ("file", b"was a folder\n")
 
     def test_a_notebook_made_a_link_is_a_folder_again(self, book, tmp_path):
@@ -501,6 +580,10 @@ class TestACopyThatCannotBeRead:
         book.after(set_aside=True)
         assert (book.working / "notebook-unread" / "notebook.1").is_dir()
 
+    def test_no_copy_is_nothing_to_set_aside(self, book):
+        with pytest.raises(notebook.Refusal, match="nothing to set aside"):
+            book.after(set_aside=True)
+
     def test_one_that_can_be_read_is_not_set_aside(self, book):
         book.before()
         with pytest.raises(notebook.Refusal, match="can be read"):
@@ -524,9 +607,14 @@ class TestStoppedHalfway:
         assert book.after()[0] == notebook.CHANGED
         assert book.state() == was
 
-    def test_a_copy_renamed_aside_is_finished_next(self, book, monkeypatch):
+    @pytest.mark.parametrize("issue", [None, 7])
+    @pytest.mark.parametrize("changed", [True, False])
+    def test_a_copy_renamed_aside_is_finished_next(self, book, monkeypatch,
+                                                   issue, changed):
+        """By ``after`` with its own issue too: it was that order's."""
         book.before()
-        (book.top / "a.md").write_text("x\n")
+        if changed:
+            (book.top / "a.md").write_text("x\n")
         real = shutil.rmtree
 
         def stopped(path, *args, **kw):
@@ -537,9 +625,16 @@ class TestStoppedHalfway:
         with pytest.raises(KeyboardInterrupt):
             book.after()
         monkeypatch.undo()
-        code, out = book.after(None)
-        assert code == notebook.CHANGED and "The notebook changed" in out
+        code, out = book.after(issue)
+        if changed:
+            assert code == notebook.CHANGED and out.count(
+                "The notebook changed") == 1
+        else:
+            assert (code, out) == (0, "The notebook is as it was before the "
+                                      "order of issue #7.\n")
         assert not (book.working / "notebook.done").exists()
+        with pytest.raises(notebook.Refusal, match="no copy"):
+            book.after(8)
 
     def test_before_and_wait_finish_one_renamed_aside(self, book,
                                                       monkeypatch):

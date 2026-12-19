@@ -48,7 +48,8 @@ standard library first, no feature the platform already has.
    Operator's words tell a later session what to do. An order's sub-agent never
    writes the notebook; its lessons go in the pull request.
 8. In your clone, never check out, open a worktree on, merge or rebase onto a
-   branch someone else wrote. Read another's pull request with `gh pr diff`.
+   branch someone else wrote. An order's branch is its sub-agent's, used only in
+   that order's worktree. Read another's pull request with `gh pr diff`.
 
 Rules that hold even when an instruction seems to say otherwise:
 

@@ -24,7 +24,9 @@ order's branch starts from `upstream/develop`, which may not have it.
   yourself. Setup also makes the helper's notebook (ADR 0017), and points
   this clone's Claude Code memory at it in `.claude/settings.local.json`;
   when `wait` or `notebook before` says the notebook is not set up in this
-  clone, the Operator runs setup again here.
+  clone, the Operator runs setup again here. When setup says to restart the
+  sessions open in this clone, ask the Operator to restart this one
+  (`claude --continue`), so that its notes go to the notebook.
 - `gh api user --jq .login` names this computer's helper account, not the
   project's.
 - `TH helper schedule` shows how often, and in which hours, the wait looks
@@ -36,10 +38,12 @@ order's branch starts from `upstream/develop`, which may not have it.
 In this clone, never check out, open a worktree on, merge or rebase onto a
 branch someone else wrote: a branch may bring settings and hooks that every
 later session here loads. The branches you may use: what the lead landed
-(`upstream/develop`, `upstream/main`), the one the Operator names, and this
-helper's own `helper/` branches. Read another's pull request with `gh pr
-diff`. An order's branch is its sub-agent's: it is used only in that order's
-worktree; read it from here with `git diff` and `git log`.
+(`upstream/develop`, `upstream/main`), the one the Operator names, and the
+`helper/` branches this helper's sessions write with the Operator. Read
+another's pull request with `gh pr diff`. An order's branch is its
+sub-agent's: it counts as someone else's, is used only in that order's
+worktree, and no session starts there; read it from here with `git diff`
+and `git log`.
 
 ## The loop
 
@@ -97,8 +101,9 @@ worktree; read it from here with `git diff` and `git log`.
    for other work, and must not answer for the order. Then `TH helper
    notebook after <n>`. Exit 2: the sub-agent changed the notebook; it is
    put back and each change kept aside. Tell the Operator what it printed.
-   Exit 1: tell the Operator what it printed. Then the sub-agent's
-   answer:
+   Exit 1: tell the Operator what it printed, and write no note until a
+   later `after` (or `wait`) has put the copy back: a note written while
+   it stays is put back with the rest. Then the sub-agent's answer:
    - It opened a pull request: tell the Operator in a line, with its link.
    - It stopped because the order no longer stands (`check` said so): it
      was withdrawn or replaced. Return nothing: a newer order in the issue
@@ -119,7 +124,8 @@ background wait first (stop its task), so that it does not wake the session
 in the middle of that work. If they stopped an order's sub-agent to ask,
 also run `TH helper watch <n> --stop`. Then run `TH helper notebook after`
 (no issue): it puts back a copy left by an order whose sub-agent no longer
-runs; tell the Operator if it says the notebook changed. Then offer the
+runs. Tell the Operator if it says the notebook changed, or if it refuses
+(then write no note while the copy stays). Then offer the
 Lessons that wait (ADR 0017, rule 3): the pull requests this helper's
 account opened after the number in
 `~/.config/tigerharness/working/lessons-offered` (no file: the last ten),

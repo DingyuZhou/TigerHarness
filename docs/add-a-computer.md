@@ -129,15 +129,18 @@ where Claude Code keeps what the helper learns, from one session to the next. It
 is named after the project, `~/.local/share/tigerharness/notebooks/<owner>/<repo>/`
 in lower case, and setup writes it as `autoMemoryDirectory` into
 `.claude/settings.local.json`, keeping `GH_CONFIG_DIR`. Add `--notebook FOLDER`
-to choose another; it cannot be inside this clone or `~/.config/tigerharness/`.
-Notes Claude Code kept for this clone before are copied in. The notebook stays
-when this clone is deleted or moved, but not when the home folder goes. Claude
-Code's `/memory` command shows whether its auto memory is on; it is by default.
+to choose another, a folder for the notebook alone: the helper puts back
+anything else that changes in it while an order runs. It cannot be inside this
+clone, `~/.config/tigerharness/` or `~/.claude/`. Notes Claude Code kept for
+this clone before are copied in, the first time. Restart any Claude Code session
+open in this clone afterwards, as setup says. The notebook stays when this clone
+is deleted or moved, but not when the home folder goes. Claude Code's `/memory`
+command shows whether its auto memory is on; it is by default.
 Run setup again, with the same options, whenever the helper says the notebook is
 not set up in this clone, as in a new clone: it keeps the notebook it set up
 before.
 
-**Check:** the command ends with `Written:` and a path in
+**Check:** the command prints `Written:` and a path in
 `~/.config/tigerharness/`, and `Written:` and `.claude/settings.local.json`.
 `cat .claude/settings.local.json` shows `autoMemoryDirectory` and the notebook's
 folder. If it says the account can write to the project,
@@ -208,6 +211,14 @@ not available, start `claude` without the option: the session then asks you
 before steps it may not take alone. Then say: **start the helper
 loop**. The session runs the repository's `helper-loop` skill. While it waits,
 it costs no tokens, and its last line says `Waiting for work orders.`
+
+In this folder, never check out, open a worktree on, merge or rebase onto a
+branch someone else wrote, an order's branch (`helper/issue-<n>`) included: a
+branch can bring a `.claude/settings.json` with hooks that every later session
+here would run. Use only what the lead landed (`develop`, `main`) and the
+`helper/` branches you write with the helper's session. Read an order's work
+from here with `git diff upstream/develop...<branch>` and `git log`, another's
+pull request with `gh pr diff <number>`.
 
 Leave the terminal open and the computer on and awake while it should look for
 work: a computer that sleeps makes no looks. On a Mac, `caffeinate -i` in

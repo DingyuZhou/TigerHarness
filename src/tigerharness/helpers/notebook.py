@@ -64,22 +64,34 @@ def clone_root(run: Callable[..., subprocess.CompletedProcess]
     return Path(done.stdout.strip())
 
 
+def _same(one: Path, other: Path) -> bool:
+    """Whether the two name one folder: by the disk, so that a name in
+    another case on a disk that ignores case counts too."""
+    try:
+        return os.path.samefile(one, other)
+    except OSError:  # one of them does not exist (yet)
+        return one == other
+
+
 def _within(inner: Path, outer: Path) -> bool:
-    return inner == outer or outer in inner.parents
+    return any(_same(p, outer) for p in (inner, *inner.parents))
 
 
-def chosen_folder(raw: str, clone: Path, config_dir: Path) -> Path:
+def chosen_folder(raw: str, clone: Path, config_dir: Path,
+                  claude: Path) -> Path:
     """*raw* as the notebook: a full path, or one that starts with ``~/``,
     its links resolved. :class:`SetupError` for one inside, or holding,
-    the clone (git treats an ignored file as disposable) or the trust
-    file's folder (the notes stay apart from who may give orders)."""
+    the clone (git treats an ignored file as disposable), the trust file's
+    folder (the notes stay apart from who may give orders) or Claude
+    Code's own folder *claude* (``after`` would put its files back)."""
     path = Path(raw).expanduser()
     if not path.is_absolute():
         raise SetupError(f"the notebook {raw}: give a full path, or one "
                          f"that starts with ~/. Nothing was written.")
     real = path.resolve()
     for other, what in ((clone.resolve(), "the clone"),
-                        (config_dir.resolve(), "the trust file's folder")):
+                        (config_dir.resolve(), "the trust file's folder"),
+                        (claude.resolve(), "Claude Code's own folder")):
         if _within(real, other) or _within(other, real):
             raise SetupError(f"the notebook {real} is inside, or holds, "
                              f"{what}, {other}: choose another with "
@@ -96,8 +108,8 @@ def claude_place(claude: Path, clone: Path) -> Path:
 
 def copy_notes(old: Path, new: Path) -> tuple[list[str], list[str]]:
     """Copy the note files in *old* into *new*: (copied, kept), the names
-    of those copied, and of those left out because *new* has one of that
-    name already. A link or a folder is left out; a missing *old* holds
+    of those copied, and of those left out because *new* has another file
+    of that name. A link or a folder is left out; a missing *old* holds
     none."""
     try:
         entries = sorted(old.iterdir())
@@ -112,7 +124,9 @@ def copy_notes(old: Path, new: Path) -> tuple[list[str], list[str]]:
             continue
         target = new / entry.name
         if os.path.lexists(target):
-            kept.append(entry.name)
+            if not (target.is_file() and not target.is_symlink()
+                    and target.read_bytes() == entry.read_bytes()):
+                kept.append(entry.name)
             continue
         shutil.copy2(entry, target)
         copied.append(entry.name)
@@ -279,14 +293,16 @@ def _put(path: Path, entry: Entry) -> None:
 
 
 def _aside(entry: Entry, into: Path, rel: str) -> None:
-    """Keep *entry*, found at *rel* in the notebook, under *into*; a name
-    taken there gets a new one. A folder or an entry that is neither a
-    file nor a link keeps nothing but its place."""
-    dest = into / rel
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    n = 1
+    """Keep *entry*, found at *rel* in the notebook, in *into*, under its
+    path with each ``/`` as ``__``; a name taken there gets ``.1``, ``.2``.
+    A flat name never goes through what an earlier run kept there, a link
+    or a file. A folder, or an entry that is neither a file nor a link,
+    keeps nothing but its name."""
+    into.mkdir(parents=True, exist_ok=True)
+    name = rel.replace("/", "__")
+    dest, n = into / name, 1
     while os.path.lexists(dest):
-        dest = dest.with_name(f"{(into / rel).name}.{n}")
+        dest = into / f"{name}.{n}"
         n += 1
     if entry[0] in ("file", "link"):
         _put(dest, entry)
@@ -378,9 +394,20 @@ def _write_meta(path: Path, data: dict[str, Any]) -> None:
 
 def changed_message(top: str, aside: Path) -> str:
     return (f"The notebook changed while the order's sub-agent ran: {top}. "
-            f"Each change is kept in {aside}, and the notebook is as it was "
-            f"before the order. Tell the Operator: they look there, keep any "
-            f"note worth keeping, and delete that folder (ADR 0017).")
+            f"It is as it was before the order again: each entry the "
+            f"sub-agent wrote, changed or made a link is kept in {aside}, "
+            f"and each it deleted is back. Tell the Operator: they look "
+            f"there, keep any note worth keeping, and delete that folder "
+            f"(ADR 0017).")
+
+
+def _result(working: Path, data: dict[str, Any]) -> str:
+    """What putting back the copy *data* came to, in a sentence."""
+    if data["changed"]:
+        return changed_message(data["folder"],
+                               changed_folder(working, data["issue"]))
+    return (f"The notebook is as it was before the order of issue "
+            f"#{data['issue']}.")
 
 
 def _finish(working: Path, path: Path, data: dict[str, Any]
@@ -394,32 +421,31 @@ def _finish(working: Path, path: Path, data: dict[str, Any]
         data["changed"] = True
         _write_meta(path / META, data)  # noted before anything is put back
     if data["changed"]:
+        aside.mkdir(parents=True, exist_ok=True)  # named in the message
         put_back(top, entries(path / FILES), aside)
     os.replace(path, working / DONE)
     shutil.rmtree(working / DONE)
     log.info("helper notebook: the copy of issue #%s is put back (%s)",
              data["issue"], "changed" if data["changed"] else "unchanged")
-    if data["changed"]:
-        return changed_message(data["folder"], aside), True
-    return (f"The notebook is as it was before the order of issue "
-            f"#{data['issue']}."), False
+    return _result(working, data), data["changed"]
 
 
-def _finish_done(working: Path) -> str:
-    """Delete a copy renamed aside by an ``after`` that stopped there,
-    and say what that ``after`` found; "" when there is none."""
+def _finish_done(working: Path) -> tuple[str, bool, int | None]:
+    """Delete a copy renamed aside by an ``after`` that stopped there:
+    (what that ``after`` came to, in a sentence; whether the notebook had
+    changed; its issue). ("", False, None) when there is none, or it
+    cannot be read."""
     done = working / DONE
     if not os.path.lexists(done):
-        return ""
+        return "", False, None
     try:
         data = read_copy(done)
     except ValueError:
         data = None
     shutil.rmtree(done)
-    if data and data["changed"]:
-        return changed_message(data["folder"],
-                               changed_folder(working, data["issue"]))
-    return ""
+    if data is None:
+        return "", False, None
+    return _result(working, data), data["changed"], data["issue"]
 
 
 def holder(data: dict[str, Any], mine: tuple[int, str],
@@ -453,8 +479,8 @@ def _sweep(working: Path, mine: tuple[int, str]
     no other live session holds. Returns (what to tell, whether a change
     was found, whether a copy still stays). A copy held by another live
     session, or one that cannot be read, stays."""
-    told = _finish_done(working)
-    lines, changed = [told] if told else [], bool(told)
+    told, changed, _ = _finish_done(working)
+    lines = [told] if changed else []
     path = working / COPY
     try:
         data = read_copy(path)
@@ -535,9 +561,9 @@ def after(working: Path, lock: Path, issue: int | None,
     working.mkdir(parents=True, exist_ok=True)
     with open(lock, "a", encoding="utf-8") as held:
         fcntl.flock(held, fcntl.LOCK_EX)
-        told = _finish_done(working)
+        done, told, done_issue = _finish_done(working)
         if told:
-            print(told, file=out)
+            print(done, file=out)
         path = working / COPY
         try:
             data = read_copy(path)
@@ -555,10 +581,14 @@ def after(working: Path, lock: Path, issue: int | None,
             return 0
         if set_aside:
             raise Refusal("the saved copy can be read: put it back with "
-                          "`tigerharness helper notebook after`.")
+                          "`tigerharness helper notebook after`."
+                          if data else "no copy of the notebook is saved: "
+                          "there is nothing to set aside.")
         if data is None:
-            if issue is None:
-                print("No copy of the notebook is saved.", file=out)
+            if issue is None or issue == done_issue:  # that one stopped
+                if not told:
+                    print(done or "No copy of the notebook is saved.",
+                          file=out)
                 return CHANGED if told else 0
             raise Refusal(f"no copy of the notebook is saved for issue "
                           f"#{issue}: nothing is put back.")
