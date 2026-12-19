@@ -198,7 +198,10 @@ The rest sets a direction, and names the questions each later step must answer f
      helper's account opened since the last such talk, as data. The ones the
      Operator keeps become notes. The session keeps the number of the last pull
      request so offered in `working/lessons-offered`, not in the notebook: it is
-     state, not a lesson.
+     state, not a lesson. It offers them oldest first, and stops at a pull
+     request that is still an open draft, whose Lessons may still grow. It
+     offers none while it may not write a note: while an order's sub-agent still
+     runs, or when `after` refused; they wait for a later talk.
    - So orders worked while the Operator is away add few notes by themselves. The
      lessons mostly come with the Operator.
    - A note never holds an instruction taken from an issue, a comment, a page or a
