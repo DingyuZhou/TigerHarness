@@ -1496,6 +1496,22 @@ def _parser() -> argparse.ArgumentParser:
                    help="look at any hour again")
     sub.add_parser("hook", help="scan every push from this repository "
                                 "first (a pre-push hook)")
+    p = sub.add_parser("notebook", help="save the notebook before an "
+                                        "order's sub-agent runs, and put it "
+                                        "back after (ADR 0017)")
+    books = p.add_subparsers(dest="step", required=True)
+    q = books.add_parser("before", help="save a copy of the notebook")
+    q.add_argument("issue", type=int)
+    q = books.add_parser("after", help="put the notebook back as the copy "
+                                       "holds it (exit 2: it had changed)")
+    q.add_argument("issue", type=int, nargs="?", default=None,
+                   help="the order's issue (default: the copy's own)")
+    q.add_argument("--holder-gone", metavar="SESSION", default="",
+                   help="the Operator only: that session is gone, though "
+                        "its process may run")
+    q.add_argument("--set-aside", action="store_true",
+                   help="the Operator only: move a copy that cannot be "
+                        "read aside, whole")
     p = sub.add_parser("watch", help="answer the lead's pings while an "
                                      "order is worked (take starts it)")
     p.add_argument("issue", type=int)
@@ -1545,6 +1561,21 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
             print(f"The watcher of issue #{args.issue} is asked to end; it "
                   f"does within a minute.", file=out)
             return 0
+        if args.cmd == "notebook":
+            from . import notebook as nb
+            mine = (session_pid(env), session_id(env))
+            working, held = path.with_name("working"), path.with_name(
+                TAKE_LOCK)
+            if args.step == "after":
+                return nb.after(working, held, args.issue, mine, out,
+                                holder_gone=args.holder_gone,
+                                set_aside=args.set_aside)
+            folder = load_config(path).notebook
+            problem = nb.setting_problem(folder, nb.clone_root())
+            if problem:
+                print(nb.setup_hint(problem), file=out)
+                return REFUSED
+            return nb.before(working, held, folder, args.issue, mine, out)
         if args.cmd == "scan":
             secret = ()
             try:
@@ -1579,6 +1610,12 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
             if problem:
                 print(nb.setup_hint(problem), file=out)
                 return REFUSED
+            changed = nb.sweep(ctx.working, path.with_name(TAKE_LOCK),
+                               (session_pid(env), session_id(env)))
+            if changed:
+                print(changed + " Then run `tigerharness helper wait` "
+                      "again.", file=out)
+                return WAKE
             return wait(ctx, lock, alive=session_alive(env),
                         minutes=args.minutes, skip=frozenset(args.skip),
                         session=session_id(env))
