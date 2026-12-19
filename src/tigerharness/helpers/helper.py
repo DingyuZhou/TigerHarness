@@ -1631,12 +1631,19 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
             if problem:
                 print(nb.setup_hint(problem), file=out)
                 return REFUSED
-            changed = nb.sweep(ctx.working, path.with_name(TAKE_LOCK),
-                               (session_pid(env), session_id(env)))
-            if changed:
+            changed, stays = nb.sweep(ctx.working, path.with_name(TAKE_LOCK),
+                                      (session_pid(env), session_id(env)))
+            if changed and not stays:
                 print(changed + " Then run `tigerharness helper wait` "
                       "again.", file=out)
                 return WAKE
+            if stays:  # `notebook before` would refuse any order taken
+                if changed:
+                    print(changed, file=out)
+                print(f"tigerharness helper: no order is taken while a copy "
+                      f"of the notebook stays: {stays}. Nothing else was "
+                      f"done.", file=out)
+                return REFUSED
             return wait(ctx, lock, alive=session_alive(env),
                         minutes=args.minutes, skip=frozenset(args.skip),
                         session=session_id(env))

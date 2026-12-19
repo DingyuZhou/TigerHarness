@@ -488,24 +488,24 @@ def _unread(why: str) -> str:
 
 
 def _sweep(working: Path, mine: tuple[int, str]
-           ) -> tuple[list[str], bool, bool]:
+           ) -> tuple[list[str], bool, str]:
     """Finish what an earlier run left: a copy renamed aside, and a copy
     no other live session holds. Returns (what to tell, whether a change
-    was found, whether a copy still stays). A copy held by another live
+    was found, why a copy still stays or ""). A copy held by another live
     session, or one that cannot be read, stays."""
     told, changed, _ = _finish_done(working)
     lines = [told] if changed else []
     path = working / COPY
     try:
         data = read_copy(path)
-    except ValueError:
-        return lines, changed, True
+    except ValueError as exc:
+        return lines, changed, _unread(str(exc))
     if data is None:
-        return lines, changed, False
+        return lines, changed, ""
     if holder(data, mine) == "alive":
-        return lines, changed, True
+        return lines, changed, _held(data)
     said, more = _finish(working, path, data)
-    return lines + [said], changed or more, False
+    return lines + [said], changed or more, ""
 
 
 def before(working: Path, lock: Path, folder: str, issue: int,
@@ -527,12 +527,7 @@ def before(working: Path, lock: Path, folder: str, issue: int,
         for line in told:
             print(line, file=out)
         if stays:
-            try:
-                data = read_copy(working / COPY)
-            except ValueError as exc:
-                raise Refusal(_unread(str(exc)) + ". Nothing was saved.") \
-                    from None
-            raise Refusal(_held(data) + ". Nothing was saved.")
+            raise Refusal(stays + ". Nothing was saved.")
         top = Path(folder)
         if top.is_symlink():
             raise Refusal(f"the notebook {top} is a link: make it a folder "
@@ -620,13 +615,15 @@ def after(working: Path, lock: Path, issue: int | None,
     return CHANGED if changed or told else 0
 
 
-def sweep(working: Path, lock: Path, mine: tuple[int, str]) -> str:
+def sweep(working: Path, lock: Path, mine: tuple[int, str]
+          ) -> tuple[str, str]:
     """``wait``'s check: put back a copy that no other live session holds,
-    as ``after`` would. Returns what changed, to tell the Operator; ""
-    when nothing did."""
+    as ``after`` would. Returns (what changed, to tell the Operator; why a
+    copy stays), each "" when there is nothing to say. While a copy
+    stays, ``before`` would refuse any order taken."""
     if not working.is_dir():
-        return ""
+        return "", ""
     with open(lock, "a", encoding="utf-8") as held:
         fcntl.flock(held, fcntl.LOCK_EX)
-        told, changed, _ = _sweep(working, mine)
-    return "\n".join(told) if changed else ""
+        told, changed, stays = _sweep(working, mine)
+    return ("\n".join(told) if changed else ""), stays

@@ -719,8 +719,8 @@ class TestStoppedHalfway:
                 assert code == 0 and "The notebook changed" in out
                 book.after(8)
             else:
-                told = notebook.sweep(book.working, book.lock, ME)
-                assert "The notebook changed" in told
+                told, stays = notebook.sweep(book.working, book.lock, ME)
+                assert "The notebook changed" in told and stays == ""
             assert not (book.working / "notebook.done").exists()
 
     def test_a_copy_stopped_while_deleted_still_says_what_it_found(
@@ -859,15 +859,32 @@ class TestWaitAndTheCommandLine:
         assert code == helper.WAKE and "notebook" not in out
         assert not (cfg_path.parent / "working" / "notebook").exists()
 
-    def test_wait_leaves_a_copy_another_session_holds(self, fake, cfg_path):
+    @pytest.mark.parametrize("left", ["held", "unreadable", "held+done"])
+    def test_wait_takes_no_order_while_a_copy_stays(self, fake, cfg_path,
+                                                    left):
+        """``before`` would refuse the order, which then goes back."""
         top = Path(load_config(cfg_path).notebook)
         top.mkdir()
+        working = cfg_path.parent / "working"
         run(fake, cfg_path, "notebook", "before", "7",
             env=self.env(session="other"))
         (top / "a.md").write_text("at work\n")
+        if left == "unreadable":
+            (working / "notebook" / "copy.json").write_text("{")
+        if left == "held+done":
+            shutil.copytree(working / "notebook", working / "notebook.done")
+            note = working / "notebook.done" / "copy.json"
+            note.write_text(json.dumps({**json.loads(note.read_text()),
+                                        "changed": True}))
         code, out = run(fake, cfg_path, "wait", "--minutes", "0",
                         env=self.env())
-        assert "notebook" not in out and (top / "a.md").exists()
+        assert code == helper.REFUSED, out
+        assert "no order is taken while a copy of the notebook stays" in out
+        assert ("cannot be read" if left == "unreadable"
+                else "session other") in out
+        assert ("The notebook changed" in out) == (left == "held+done")
+        assert (top / "a.md").exists() and fake.calls == []
 
     def test_wait_with_no_working_folder_checks_nothing(self, tmp_path):
-        assert notebook.sweep(tmp_path / "none", tmp_path / "lock", ME) == ""
+        assert notebook.sweep(tmp_path / "none", tmp_path / "lock",
+                              ME) == ("", "")

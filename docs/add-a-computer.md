@@ -261,8 +261,9 @@ before and has not finished comes first; then orders with the label `P0`, then
   put it back. What changed is in
   `~/.config/tigerharness/working/notebook-<issue>.changed/`: read it, tell the
   helper's session which notes to keep, in its own words, and delete the folder.
-- **`notebook before` refuses: another session holds the copy.** Wait for that
-  order to end. Only if you know that session is gone (ended, though its program
+- **`wait` or `notebook before` refuses: a copy of the notebook stays.** No
+  order is taken meanwhile. If another session holds it, wait for that order to
+  end. Only if you know that session is gone (ended, though its program
   may still run): `.venv/bin/tigerharness helper notebook after --holder-gone
   <session id>`, with the id it printed. For a copy that cannot be read:
   `.venv/bin/tigerharness helper notebook after --set-aside`, then compare the

@@ -175,7 +175,9 @@ The rest sets a direction, and names the questions each later step must answer f
      - an order can also end with no session there: the session died, or the
        Operator stopped the session itself. `helper wait` and the next `before` run
        `after` for such a copy, as above. When that finds a change, they print it
-       before anything else, and the session tells the Operator as at step 4;
+       before anything else, and the session tells the Operator as at step 4.
+       While a copy stays (another live session holds it, or it cannot be read),
+       `wait` takes no order and says why, since `before` would refuse it;
      - when the Operator writes to the session directly, it runs `wait`'s check
        first (`helper notebook after`, with no issue), then offers the waiting
        Lessons (rule 3).
