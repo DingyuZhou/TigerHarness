@@ -1,20 +1,25 @@
 # ADR 0017 — A helper's notebook, and a team that leads or helps per project
 
-- Status: proposed; builds on [ADR 0015](0015-several-computers-through-github.md) and
+- Status: part 1 accepted by the Operator (2026-12-19); parts 2 to 4 proposed;
+  builds on [ADR 0015](0015-several-computers-through-github.md) and
   [ADR 0016](0016-orders-for-any-helper.md)
 - Date: 2026-12-17
 - Deciders: Operator (direction, 2026-12-17: the most important difference between a
   helper and a team is memory that lasts across jobs, so even a lite helper keeps one,
   ready to move into a team; a team keeps its own board and can still help another
-  team; whether a team leads or helps depends on the project), helper Sai (this
-  proposal)
+  team; whether a team leads or helps depends on the project; 2026-12-19: the
+  notebook is a folder of TigerHarness's, named after the project, set up once with
+  the Operator, and they may choose another), helper Sai (this proposal)
 
 ## In short
 
-A helper keeps a **notebook**: Claude Code's own auto memory for its clone. It has the
-same shape as a persona's notebook in a team, so a helper that becomes a team takes it
-along by copying its files. It sits outside the clone's working tree, so git never
-changes it, loses it or pushes it. What is new is small:
+A helper keeps a **notebook**: a folder of TigerHarness's, named after the project,
+`~/.local/share/tigerharness/notebooks/<owner>/<repo>/`, that Claude Code uses as the
+clone's auto memory. `helper setup` points the clone at it once, with the Operator. It
+has the same shape as a persona's notebook in a team, so a helper that becomes a team
+takes it along by copying its files. It sits outside the clone, so git never changes
+it, loses it or pushes it, and a moved clone keeps it. What is new is small:
+- one line in the clone's own settings, written by `helper setup`;
 - rules for what a note may hold, in `AGENTS.md`, which every session reads;
 - a step in the helper's loop that writes down what it learned;
 - a saved copy of the notebook while an order's sub-agent works, so that a note the
@@ -36,6 +41,13 @@ The rest sets a direction, and names the questions each later step must answer f
     clone in `/Users/kim/TigerHarness`, `-Users-kim-TigerHarness`). A session
     loads the start of its `MEMORY.md` index and reads the note files it links when
     needed. The helper-loop skill does not use it today.
+  - The setting `autoMemoryDirectory` names another folder for it. Claude Code reads
+    it from any settings file; the path is absolute or starts with `~/`. Tried with
+    Claude Code 2.1.352: two clones in different folders, each naming one folder in
+    its `.claude/settings.local.json`, both loaded its notes, and a note one of them
+    saved went there and not to Claude Code's own place. A clone with no such line
+    did not see them. And with a checked-in `.claude/settings.json` naming another
+    folder, the clone's local line won.
 - A team's persona keeps its notebook in `<team>/.claude/agent-memory/<Name>/`, in
   the same shape: a `MEMORY.md` index and one note file per memory
   ([native-personas.md](../native-personas.md#the-notebook)).
@@ -49,14 +61,29 @@ The rest sets a direction, and names the questions each later step must answer f
 
 ### 1. The helper's notebook (built first)
 
-1. **Its place:** the clone's Claude Code auto memory, on by default. No setting to
-   add. Claude Code keeps one per repository, shared by its worktrees.
-   - It sits outside the working tree. No checkout, branch switch or `git clean`
-     changes it, and no push can carry it. A deleted clone does not take it along.
-   - But a project's checked-in `.claude/settings.json` may move it
-     (`autoMemoryDirectory`), and may add hooks. On `develop`, that file is what the
-     lead landed. So **in its clone, the helper never checks out, opens a worktree
-     on, merges or rebases onto a branch someone else wrote.** The branches it may
+1. **Its place:** `~/.local/share/tigerharness/notebooks/<owner>/<repo>/`, the project's
+   name in lower case (GitHub names ignore case), one folder per owner so that `a-b/c`
+   and `a/b-c` never meet. It is kept data, so it goes where Linux keeps an
+   application's data, next to TigerHarness's `~/.local/state/tigerharness/`, and
+   apart from `~/.config/tigerharness/`, which holds the trust file.
+   - `helper setup` makes the folder and writes its path into the trust file
+     (`notebook`) and, as `autoMemoryDirectory`, into the clone's
+     `.claude/settings.local.json`, keeping what else is there. `--notebook <folder>`
+     chooses another. It refuses a folder inside the clone or
+     `~/.config/tigerharness/`, or one that holds either. Notes already in Claude
+     Code's own place for this clone are copied over; that folder is left as it
+     was, and setup says it is no longer read.
+   - `helper wait` checks, each time it starts, that the clone's local settings
+     still name the trust file's folder, and refuses with what to run when they do
+     not. Without the line, Claude Code would quietly use its own place.
+   - It sits outside the clone. No checkout, branch switch or `git clean` changes it,
+     and no push can carry it. A deleted or moved clone leaves it as it is; the
+     settings line moves with the clone. A new clone gets it when setup runs there.
+     Two clones of one project on one computer share it.
+   - A project's checked-in `.claude/settings.json` cannot move it, since the local
+     line wins, but it may add hooks. On `develop`, that file is what the lead
+     landed. So **in its clone, the helper never checks out, opens a worktree on,
+     merges or rebases onto a branch someone else wrote.** The branches it may
      use are those the lead landed, the one the Operator names, and the `helper/`
      branches its own sessions write with the Operator (`AGENTS.md`). It reads
      another's pull request with `gh pr diff`.
@@ -80,15 +107,14 @@ The rest sets a direction, and names the questions each later step must answer f
    - The brief also says not to write the notebook. That is a request to a model, so
      a check brackets each run of the sub-agent, with one saved copy per computer:
      - at step 4, right before the sub-agent starts (a continued order too),
-       `tigerharness helper notebook before <n> --folder <path>` saves a copy of the
-       folder in `working/notebook/`, with the issue, the take, this session's id,
+       `tigerharness helper notebook before <n>` saves a copy of the trust file's
+       notebook folder in `working/notebook/`, with the issue, the take, this session's id,
        the pid of its Claude Code process and the folder's path. It builds the copy under a temporary name and renames it into
        place. A folder that is not there yet (Claude Code makes it at its first
        note) is read as empty;
-     - it takes only Claude Code's own place, `<its config folder>/projects/*/memory`
-       (as `claude_dir` finds it), or the folder that `autoMemoryDirectory` names in
-       the user's or the clone's local settings; never one that holds, or is inside,
-       the clone or `~/.config/tigerharness/`;
+     - it refuses when the clone's local settings do not name that folder, as
+       `wait` does: then the session's notes go elsewhere, and the copy would guard
+       the wrong folder;
      - first it runs `after` for a copy that no other live session holds. The copy
        names its holder itself: the session and the process noted in it, judged as
        ADR 0016 judges a lease, not by the issue's lease (a newer order in the same
@@ -107,7 +133,7 @@ The rest sets a direction, and names the questions each later step must answer f
        (`helper return`), tells the Operator what `before` printed, and waits for
        the Operator, taking no order: the causes do not go away by themselves (a
        copy that cannot be read, a session that ended in a process that lives on,
-       a notebook moved by a setting `before` does not accept), so going on would
+       a settings line that is missing or names another folder), so going on would
        take and give back every later order;
      - `helper notebook after <n>` compares the notebook with the copy, entry by
        entry, never following a link. It reads only the folder noted at `before`.
@@ -153,8 +179,8 @@ The rest sets a direction, and names the questions each later step must answer f
    - What the check is: a guard against a careless note. The copy sits in
      `~/.config/tigerharness/`, which the sub-agent can write too, so it does not stop
      a sub-agent that aims at the check itself.
-   - With Claude Code's auto memory off, its instructions name no folder: step 4 leaves
-     the notebook out.
+   - With Claude Code's auto memory off, nothing loads or writes the notebook; the
+     check still runs, and finds nothing changed.
    - A session the Operator starts in the clone writes the same notebook, by the same
      rules. A note it writes while an order's sub-agent runs is kept aside the same
      way, not lost.
@@ -197,14 +223,15 @@ The rest sets a direction, and names the questions each later step must answer f
 
 What is built, on top of the branch that brings the page for adding a computer
 (pull request #127):
-- `tigerharness helper notebook before|after <issue>` and the check in `helper wait`,
-  with tests. That is the only code;
+- `helper setup --notebook`, the settings line and its check in `helper wait`,
+  `tigerharness helper notebook before|after <issue>` and the copy's check in `helper
+  wait`, with tests. That is the only code;
 - steps 4 and 5 of the skill, the brief, the rule on branches, and the paragraph for
   the Operator's direct requests (`after` first, then the Lessons);
 - the rules in `AGENTS.md`;
-- the page for adding a computer: where the notebook is, how to check that Claude
-  Code's auto memory is on (`/memory`), how to move it, and that it survives a
-  deleted clone but not a deleted home folder.
+- the page for adding a computer: where the notebook is, how to choose another
+  folder, how to check that Claude Code's auto memory is on (`/memory`), and that it
+  survives a deleted clone but not a deleted home folder.
 
 ### 2. One computer, several projects (later)
 
@@ -215,8 +242,7 @@ What is built, on top of the branch that brings the page for adding a computer
   for the whole computer. Nested names cannot collide, as `a-b/c` and `a/b-c` would
   in one name.
 - The reader takes the old places for one release.
-- The notebook is already per project, since it belongs to each clone's repository,
-  unless a user-level `autoMemoryDirectory` sends every project to one folder.
+- The notebook is already per project: its folder is named after the project.
 - Its design must answer:
   - one wait and one order at a time per computer, or per project?
   - which trust file does each clone's pre-push hook read?
@@ -270,9 +296,9 @@ ADR 0015:
 
 ## Order of building
 
-1. The notebook: `helper notebook before|after`, the check in `helper wait`, the
-   skill's steps 4 and 5, the rules in `AGENTS.md`, and the page for adding a
-   computer.
+1. The notebook: `helper setup --notebook`, `helper notebook before|after`, the
+   checks in `helper wait`, the skill's steps 4 and 5, the rules in `AGENTS.md`, and
+   the page for adding a computer.
 2. Several projects per computer, once a computer needs it.
 3. A team as a helper, and roles per project, once a second team exists. Each gets its
    own design pass, which answers part 3's questions.
@@ -286,12 +312,16 @@ ADR 0015:
   adds `.claude/agent-memory/<helper name>/MEMORY.md`. A helper that checks it out
   for review would load a stranger's notes in every later session, and lose its own.
   It also needed a settings merge, an exclude line and a `scan` rule.
-- **Notes in `~/.config/tigerharness/`,** pointed to by `autoMemoryDirectory`: just as
-  safe from git, and it would survive a moved clone. Set once for the user, it mixes
-  every project into one notebook. Set per clone, it is one more line in the clone's
-  `.claude/settings.local.json`, which the page for adding a computer already has the
-  Operator write; but a line each clone must get right is a step that can be missed,
-  and Claude Code's own place needs none. Part 2 may take it up again.
+- **Claude Code's own place for the clone** (an earlier draft): no setting to add,
+  and just as safe from git. But it is named after the clone's path, so a moved or
+  second clone starts with an empty one, and `claude purge` deletes it with the
+  clone's transcripts. The Operator chose a folder of TigerHarness's, named after
+  the project (2026-12-19). The cost is one settings line per clone, which `helper
+  setup` writes and `helper wait` checks, so it cannot be missed quietly.
+- **Notes in `~/.config/tigerharness/`:** that folder holds the trust file, which
+  says who may give orders; the notes stay apart from it.
+- **One `autoMemoryDirectory` in the user's settings:** it would send every project
+  on the computer to one notebook.
 - **Notes committed to the project:** the repository is public.
 - **Lessons in pull requests only:** the lead reads those, but the helper's next
   session does not.
@@ -307,9 +337,9 @@ ADR 0015:
 
 ## Consequences
 
-- The notebook is named by the clone's path. A clone moved to another folder starts a
-  new, empty one, unless the folder is moved with it. The page for adding a computer
-  says so.
+- The notebook is named after the project, not the clone's path: a moved clone keeps
+  it. A clone whose settings line is lost (a fresh clone, a deleted settings file)
+  is caught by `helper wait`, and `helper setup` puts it back.
 - Only the first 200 lines or 25 KB of `MEMORY.md` load, so it stays an index.
 - A note written carelessly could still carry a stranger's words. Rules 2, 3 and 5
   of part 1 guard against that: the main session writes only what it saw itself; the
