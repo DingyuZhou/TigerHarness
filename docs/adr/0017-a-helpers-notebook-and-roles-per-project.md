@@ -1,6 +1,7 @@
 # ADR 0017 — A helper's notebook, and a team that leads or helps per project
 
-- Status: part 1 accepted by the Operator (2026-12-19); parts 2 to 4 proposed;
+- Status: part 1 accepted by the Operator (2026-12-19); parts 2 to 4 proposed, and
+  designed in [ADR 0018](0018-several-projects-and-a-team-that-helps.md);
   builds on [ADR 0015](0015-several-computers-through-github.md) and
   [ADR 0016](0016-orders-for-any-helper.md)
 - Date: 2026-12-17
@@ -246,6 +247,9 @@ What is built, on top of the branch that brings the page for adding a computer
 
 ### 2. One computer, several projects (later)
 
+[ADR 0018](0018-several-projects-and-a-team-that-helps.md) answers this part's
+questions, in its sections 1 to 4.
+
 - Everything a computer keeps for a project moves into a folder of its own:
   `~/.config/tigerharness/projects/<owner>/<repo>/`, in lower case, since GitHub
   names ignore case. That covers a helper's trust file, its two locks and `working/`,
@@ -264,6 +268,9 @@ What is built, on top of the branch that brings the page for adding a computer
     helper's loop and its rules come from there?
 
 ### 3. A team as a helper (later; amends ADR 0015)
+
+[ADR 0018](0018-several-projects-and-a-team-that-helps.md) answers this part's
+questions, in its section 5.
 
 The direction: a team takes another project's orders, the order becomes a task on its
 own board, and the team's personas work it. The answer is still a pull request that
@@ -286,6 +293,9 @@ ADR 0015:
   Does the team answer as one helper, or each persona as a helper of its own?
 
 ### 4. Lead or helper, per project (later)
+
+[ADR 0018](0018-several-projects-and-a-team-that-helps.md) answers this part's
+questions, in its section 6.
 
 - A role belongs to a team and a project together.
   - A team **leads** a project when its board holds that project's tasks and its
