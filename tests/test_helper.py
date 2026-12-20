@@ -1146,6 +1146,10 @@ class TestContinue:
         assert len(fake.posted(4)) == posted
         assert json.loads(self.lease(cfg_path, 4).read_text())["pid"] == (
             os.getpid())
+        # One order at a time for the project (ADR 0018): #3 waits.
+        code, out = run(fake, cfg_path, "wait", "--minutes", "0")
+        assert code == helper.BUSY and "Issue #4's order is in progress" in out
+        fake.comment(4, HELPER[0], mark(RETURNED_HEAD, "Sai") + "\nDone.")
         code, out = run(fake, cfg_path, "wait", "--minutes", "0")
         assert "issue #3 holds a work order for helper Sai" in out
 
@@ -1402,6 +1406,139 @@ class TestContinue:
 
 
 # ------------------------------------------------------ the roll call
+
+class TestOneOrderPerProject:
+    """ADR 0018, section 1: a project works one order at a time on this
+    computer. ``take`` refuses another while one is in progress, with an
+    exit code of its own, and ``wait`` holds back the order take would
+    refuse, saying so once."""
+
+    def lease(self, cfg_path, number):
+        return cfg_path.parent / "working" / f"issue-{number}.json"
+
+    def taken(self, fake, cfg_path, number, pid):
+        fake.issue(number, OPERATOR[0], order(f"Order {number}."))
+        assert run(fake, cfg_path, "take", str(number),
+                   env={"CLAUDE_PID": str(pid)})[0] == 0
+
+    def test_take_refuses_a_second_order_and_posts_nothing(self, fake,
+                                                           cfg_path):
+        self.taken(fake, cfg_path, 4, os.getpid())
+        fake.issue(5, OPERATOR[0], order())
+        code, out = run(fake, cfg_path, "take", "5",
+                        env={"CLAUDE_PID": str(os.getpid())})
+        assert code == helper.BUSY
+        assert "Issue #4's order is in progress" in out
+        assert "helper return 4" in out and "Nothing was taken" in out
+        assert fake.posted(5) == []
+        assert not self.lease(cfg_path, 5).exists()
+
+    @pytest.mark.parametrize("end", ["returned", "closed", "ready",
+                                     "withdrawn", "newer"])
+    def test_an_order_that_ended_lets_the_next_be_taken(self, fake, cfg_path,
+                                                        end):
+        self.taken(fake, cfg_path, 4, os.getpid())
+        if end == "returned":
+            fake.comment(4, HELPER[0], mark(RETURNED_HEAD, "Sai") + "\nNo.")
+        elif end == "closed":
+            fake.issues[4].state = "closed"
+        elif end == "ready":
+            fake.pulls = [(f"{HELPER[1]}:helper/issue-4", False, "open")]
+        elif end == "withdrawn":
+            fake.comment(4, OPERATOR[0], mark(ORDER_HEAD, "Sai") + "\nStop.")
+        else:
+            fake.comment(4, OPERATOR[0], order("Again."))
+            fake.comment(4, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        fake.issue(5, OPERATOR[0], order())
+        assert run(fake, cfg_path, "take", "5",
+                   env={"CLAUDE_PID": str(os.getpid())})[0] == 0
+        assert json.loads(self.lease(cfg_path, 4).read_text())["finished"]
+        # Marked finished: GitHub is not read for it again.
+        fake.calls.clear()
+        fake.issue(6, OPERATOR[0], order())
+        assert run(fake, cfg_path, "take", "6")[0] == helper.BUSY
+        assert not any("/issues/4" in c for c in fake.calls)
+
+    def test_ended_sessions_never_block_each_other(self, fake, cfg_path):
+        """Two orders whose sessions ended: each is continued in turn, and
+        a session asking again for its own continues it."""
+        self.taken(fake, cfg_path, 5, os.getpid())
+        write = json.loads(self.lease(cfg_path, 5).read_text())
+        self.lease(cfg_path, 5).write_text(json.dumps({**write,
+                                                       "pid": dead_pid()}))
+        fake.issue(7, OPERATOR[0], order("Order 7."))
+        fake.comment(7, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        helper.write_lease(self.lease(cfg_path, 7),
+                           {"issue": 7, "take": 1, "pid": dead_pid()})
+        code, out = run(fake, cfg_path, "wait", "--minutes", "0")
+        assert code == helper.WAKE and "issue #5" in out
+        me = {"CLAUDE_PID": str(os.getpid()), "CLAUDE_CODE_SESSION_ID": "s"}
+        code, out = run(fake, cfg_path, "take", "5", env=me)
+        assert code == 0 and out.startswith("Continuing: issue #5.")
+        # The same session again: #7, whose process is gone, does not
+        # count.
+        assert run(fake, cfg_path, "take", "5", env=me)[0] == 0
+        # But #7 waits for #5, whose session runs.
+        code, out = run(fake, cfg_path, "take", "7", env=me)
+        assert code == helper.BUSY and "Nothing was continued" in out
+
+    def test_a_dead_order_in_progress_blocks_a_new_one(self, fake, cfg_path):
+        self.taken(fake, cfg_path, 4, dead_pid())
+        fake.issue(5, OPERATOR[0], order())
+        assert run(fake, cfg_path, "take", "5")[0] == helper.BUSY
+
+    def test_a_lease_that_cannot_be_read_holds(self, fake, cfg_path):
+        self.lease(cfg_path, 4).parent.mkdir(parents=True)
+        self.lease(cfg_path, 4).write_text("{")
+        (self.lease(cfg_path, 4).parent / "watch-4.log").write_text("")
+        fake.issue(5, OPERATOR[0], order())
+        code, out = run(fake, cfg_path, "take", "5")
+        assert code == helper.BUSY and "cannot be read" in out
+
+    def test_a_later_take_is_named(self, fake, cfg_path):
+        helper.write_lease(self.lease(cfg_path, 4),
+                           {"issue": 4, "take": 2, "pid": os.getpid()})
+        fake.issue(4, OPERATOR[0], order())  # taken twice: take 2
+        fake.comment(4, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        fake.comment(4, OPERATOR[0], order())
+        fake.comment(4, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        fake.issue(5, OPERATOR[0], order())
+        code, out = run(fake, cfg_path, "take", "5")
+        assert code == helper.BUSY and "order (take 2)" in out
+
+    def test_the_wait_says_it_once_per_order(self, fake, cfg_path):
+        self.taken(fake, cfg_path, 4, os.getpid())
+        fake.issue(5, OPERATOR[0], order())
+        code, out = run(fake, cfg_path, "wait", "--minutes", "0")
+        assert code == helper.BUSY and "This is said once" in out
+        assert "issue #5's waits" in out
+        code, out = run(fake, cfg_path, "wait", "--minutes", "0")
+        assert code == helper.WAKE and "found no order" in out
+        # A later take in that issue is told afresh.
+        helper.write_lease(self.lease(cfg_path, 4),
+                           {"issue": 4, "take": 2, "pid": os.getpid()})
+        fake.comment(4, OPERATOR[0], order("Again."))
+        fake.comment(4, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        assert run(fake, cfg_path, "wait", "--minutes", "0")[0] == \
+            helper.BUSY
+
+    def test_a_broken_note_is_written_again(self, fake, cfg_path):
+        self.taken(fake, cfg_path, 4, os.getpid())
+        fake.issue(5, OPERATOR[0], order())
+        (cfg_path.parent / "working" / helper.HELD).write_text("{")
+        assert run(fake, cfg_path, "wait", "--minutes", "0")[0] == \
+            helper.BUSY
+
+    def test_without_a_working_folder_nothing_holds(self, fake, cfg, tmp_path):
+        c = ctx(fake, cfg)
+        assert helper.holding(c, 1, False) is None
+        assert helper._locked_holding(c, 1, False) is None
+        assert helper._told(None, (1, 1)) is True
+        assert helper.leases(tmp_path / "missing") == []
+        (tmp_path / "file").write_text("")
+        with pytest.raises(SetupError, match="cannot be read"):
+            helper.leases(tmp_path / "file")
+
 
 class TestRollCall:
     """ADR 0016: one comment of the helper's own in the roll call, which

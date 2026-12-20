@@ -37,6 +37,7 @@ import fcntl
 import json
 import logging
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -73,10 +74,12 @@ NAP_S = 60.0
 LOCK_WAIT_S = 3 * NAP_S + 15
 LOCK_RETRY_S = 5.0
 #: Exit codes: an order (or news) for the session; refused, or the order
-#: does not stand; GitHub's answer unknown.
+#: does not stand; GitHub's answer unknown; another order of the project
+#: is in progress on this computer (ADR 0018): wait again.
 WAKE = 2
 REFUSED = 1
 UNKNOWN = 3
+BUSY = 4
 #: The longest reason ``return`` posts.
 WHY_MAX = 300
 PID_ENV = "CLAUDE_PID"
@@ -623,6 +626,111 @@ def to_continue(ctx: Context, number: int, take: int,
     return "yes"
 
 
+_LEASE = re.compile(r"issue-([0-9]+)\.json")
+#: The note of the order a wait said holds it back (ADR 0018).
+HELD = "held.json"
+
+
+def leases(working: Path) -> list[tuple[int, Path]]:
+    """The leases in *working*, by issue number. A missing folder holds
+    none; one that cannot be listed raises."""
+    try:
+        names = list(working.iterdir())
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        raise SetupError(f"{working} cannot be read "
+                         f"({type(exc).__name__})") from None
+    found = [(int(m.group(1)), p) for p in names
+             if (m := _LEASE.fullmatch(p.name))]
+    return sorted(found)
+
+
+def _lease_take(path: Path) -> int | None:
+    """The take a lease names; None when it cannot be read."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    take = data.get("take", 1) if isinstance(data, dict) else None
+    return take if type(take) is int else None
+
+
+def ended(ctx: Context, number: int, take: int) -> bool:
+    """Has this helper's *take*-th order in issue *number* ended on
+    GitHub: finished (its pull request ready or closed), returned,
+    withdrawn or replaced by a newer order, or its issue closed?"""
+    st = read_standing(ctx.gh, ctx.cfg, ctx.me, number)
+    if st.state != "taken" or st.takes != take:
+        return True
+    return pull_finished(ctx.gh, ctx.cfg, ctx.login, ctx.me, number, take)
+
+
+def holding(ctx: Context, number: int, continuing: bool
+            ) -> tuple[int, int] | None:
+    """The order in progress on this computer that keeps the project from
+    taking the order in issue *number* (ADR 0018, section 1): its issue
+    and take, the lowest issue first; None when there is none. A project
+    works one order at a time. The lease of *number* is left out, and,
+    when *continuing* an order whose session ended, so is every lease
+    whose process is gone. A lease whose order ended on GitHub is marked
+    finished, so GitHub is read once for each; one that cannot be read
+    holds (take 0). The caller holds the take lock."""
+    if ctx.working is None:
+        return None
+    for other, path in leases(ctx.working):
+        if other == number:
+            continue
+        take = _lease_take(path)
+        if take is None:
+            return other, 0
+        state = lease_state(path, take)
+        if state == "finished" or (continuing and state == "dead"):
+            continue
+        if ended(ctx, other, take):
+            write_lease(path, {"issue": other, "take": take,
+                               "finished": True})
+            continue
+        return other, take
+    return None
+
+
+def busy_message(number: int, held: tuple[int, int]) -> str:
+    other, take = held
+    which = f" (take {take})" if take > 1 else (
+        " (its lease cannot be read)" if take == 0 else "")
+    return (f"Issue #{other}'s order{which} is in progress on this "
+            f"computer, and a project works one order at a time, so issue "
+            f"#{number}'s waits. It ends when its pull request is ready or "
+            f"closed, when it is returned (`tigerharness helper return "
+            f"{other} --why \"...\"`), withdrawn, or its issue closes.")
+
+
+def _told(working: Path | None, held: tuple[int, int]) -> bool:
+    """Has a wait said already that this order holds the project back?
+    Else note that it does now."""
+    if working is None:
+        return True
+    note = working / HELD
+    record = {"issue": held[0], "take": held[1]}
+    try:
+        if json.loads(note.read_text(encoding="utf-8")) == record:
+            return True
+    except (OSError, ValueError, RecursionError):
+        pass
+    write_lease(note, record)
+    return False
+
+
+def _locked_holding(ctx: Context, number: int, continuing: bool
+                    ) -> tuple[int, int] | None:
+    if ctx.working is None:
+        return None
+    with open(ctx.working.parent / TAKE_LOCK, "a", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return holding(ctx, number, continuing)
+
+
 def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
          minutes: float | None = None, skip: frozenset[int] = frozenset(),
          clock: Callable[[], float] = time.monotonic,
@@ -667,6 +775,11 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
                     orders = open_orders(
                         ctx.gh, ctx.cfg, ctx.me, seen, skip,
                         lambda n, t: _locked_continue(ctx, n, t) == "yes")
+                    # One order at a time for the project: the first is
+                    # offered only when take would not refuse it.
+                    first = orders[0] if orders else None
+                    holds = first and _locked_holding(ctx, first.number,
+                                                      first.resume)
                 except Unknown as exc:
                     log.info("helper wait: GitHub's answer is unknown: %s",
                              exc)
@@ -678,8 +791,17 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
                         return WAKE
                     delay = min(delay * 2, max(MAX_POLL_S, every))
                 else:
-                    if orders:
-                        first = orders[0]
+                    if first and holds:
+                        log.info("helper wait: issue #%d holds the project "
+                                 "back", holds[0])
+                        if not _told(ctx.working, holds):
+                            print(f"tigerharness helper wait: "
+                                  f"{busy_message(first.number, holds)} This "
+                                  f"is said once: run `tigerharness helper "
+                                  f"wait` again to go on waiting.",
+                                  file=ctx.out)
+                            return BUSY
+                    elif first:
                         log.info("helper wait: open orders in issues %s",
                                  [w.number for w in orders])
                         print(order_message(ctx.cfg, first.number,
@@ -718,7 +840,9 @@ def take(ctx: Context, number: int, lock_path: Path,
     """Mark the open order in issue *number* taken and print it; or, for
     an order this helper took whose session is gone (or that this same
     session, *pid* and *session*, asks for again), continue it. Either way
-    the lease then notes that this session works on it. A taken mark whose answer was
+    the lease then notes that this session works on it. While another
+    order of the project is in progress on this computer, :data:`BUSY`
+    and nothing is taken (:func:`holding`). A taken mark whose answer was
     lost has no lease, and the next take continues it. The roll call is
     written after the lock is let go."""
     with open(lock_path, "a", encoding="utf-8") as lock:
@@ -730,6 +854,10 @@ def take(ctx: Context, number: int, lock_path: Path,
             print(_state_line(number, st.state) + " Nothing was taken.",
                   file=ctx.out)
             code = REFUSED
+        elif held := holding(ctx, number, continuing=False):
+            print(busy_message(number, held) + " Nothing was taken: wait "
+                  "again.", file=ctx.out)
+            code = BUSY
         else:
             _post_taken(ctx, number, secrets)
             _lease(ctx, number, (pid, session), st.takes + 1)
@@ -798,6 +926,11 @@ def _continue(ctx: Context, number: int, st: Standing, pid: int,
         print(f"Issue #{number} holds an order this helper took, and "
               f"{why[state]}. Nothing to continue.", file=ctx.out)
         return REFUSED
+    held = holding(ctx, number, continuing=True)
+    if held:
+        print(busy_message(number, held) + " Nothing was continued: wait "
+              "again.", file=ctx.out)
+        return BUSY
     _lease(ctx, number, (pid, session), st.takes)
     print("\n".join([
         f"Continuing: issue #{number}. Its session is gone; continue on the "
