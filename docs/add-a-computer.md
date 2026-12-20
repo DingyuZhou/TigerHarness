@@ -203,12 +203,16 @@ line to add to it:
   The helper's own computer user should need none: remove it with `git config
   --global --unset core.hooksPath` (a system one is in the file `git config
   --system --list --show-origin` names).
+- `core.hooksPath is given in the worktree git config`: remove it, as the
+  message says; it outranks this clone's own config.
 - `core.hooksPath is set`, or `is another hook`: add the line setup printed to
-  that pre-push hook by hand, after its `#!` line and comments, as its first
-  command, and make the hook executable (`chmod +x <the hook>`): git skips a
-  hook it may not execute. Setup reads the hook's lines, not its shell, and
-  takes one of three forms, word for word, `<the line>` being the scan command
-  setup printed:
+  that pre-push hook by hand, after its comments, as its first command, and
+  make the hook executable (`chmod +x <the hook>`): git skips a hook it may not
+  execute. Its first line must be `#!/bin/sh` or `#!/usr/bin/env sh`, or it
+  has no `#!` line (git then runs it with `/bin/sh`): another interpreter, or
+  options, could skip the scan. Setup reads the hook's lines, not its shell,
+  and takes one of three forms, word for word, `<the line>` being the scan
+  command setup printed:
   - `<the line> || exit 1`, so that a push the scan refuses stops there;
   - `exec <the line>`, when the hook should do nothing else;
   - when the rest of the hook reads what git sends on standard input too, as

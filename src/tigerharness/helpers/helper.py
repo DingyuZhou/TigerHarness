@@ -1461,10 +1461,13 @@ def _hook_target(run: Callable[..., subprocess.CompletedProcess]
                 f"from that config (step 4 of docs/add-a-computer.md)."), \
                 False
         if scope != "local":
+            how = ("`git config --worktree --unset core.hooksPath`"
+                   if scope == "worktree" else
+                   "the `git -c` or GIT_CONFIG_* setting that gives it")
             return target, (
-                f"core.hooksPath is set in the {scope} git config ({where}): "
-                f"set it in this clone's own config (`git config --local`), "
-                f"or not at all."), False
+                f"core.hooksPath is given in the {scope} git config "
+                f"({where}), over this clone's own: remove it ({how})."), \
+                False
         if not Path(where).is_absolute():
             return target, (
                 f"core.hooksPath is relative ({where}): each worktree would "
@@ -1500,14 +1503,24 @@ def scan_forms() -> tuple[tuple[str, ...], ...]:
             ("refs=$(cat)", f"printf '%s\\n' \"$refs\" | {line} || exit 1"))
 
 
+#: The ``#!`` lines a hook that runs the scan may start with: none makes
+#: git run it with ``/bin/sh``. Another shell or options could skip it
+#: (``-n``, ``/bin/true``), and bash reads ``BASH_ENV`` first.
+SHEBANGS = ("#!/bin/sh", "#!/usr/bin/env sh")
+
+
 def runs_scan(text: str) -> bool:
-    """Does a pre-push hook's *text* scan each push first? Only when its
-    first commands, after the ``#!`` line, comments and blank lines, are
-    one of :func:`scan_forms`. Lines are read as the shell reads them:
+    """Does a pre-push hook's *text* scan each push first? Only when it
+    starts with one of :data:`SHEBANGS` or with no ``#!`` line, and its
+    first commands, after comments and blank lines, are one of
+    :func:`scan_forms`. Lines are read as the shell reads them:
     split at newlines only, with only spaces and tabs around them, so a
     carriage return or a form feed makes a line no form and no comment.
     The shell is not parsed: any other hook is refused, and the refusal
     gives the line to add."""
+    first = text.split("\n", 1)[0]
+    if first.startswith("#!") and first not in SHEBANGS:
+        return False
     lines = [line.strip(" \t") for line in text.split("\n")]
     commands = [line for line in lines if line and not line.startswith("#")]
     return any(tuple(commands[:len(form)]) == form for form in scan_forms())
@@ -1521,8 +1534,9 @@ def _executable(path: Path) -> bool:
 def _add_by_hand(target: Path) -> str:
     """How to make another tool's hook at *target* scan each push."""
     return (f"add `{scan_line()} || exit 1` to {target} by hand, as its "
-            f"first command, and make it executable (`chmod +x {target}`), "
-            f"as step 4 of docs/add-a-computer.md says; then run this again")
+            f"first command after a `#!/bin/sh` line, and make it executable "
+            f"(`chmod +x {shlex.quote(str(target))}`), as step 4 of "
+            f"docs/add-a-computer.md says; then run this again")
 
 
 def _shared_hooks(run: Callable[..., subprocess.CompletedProcess]
@@ -1559,9 +1573,11 @@ def _same(one: Path, other: Path) -> bool:
 
 
 def _text(path: Path) -> str:
-    """A hook's text; "" when there is none to read."""
+    """A hook's text, every byte as it is ("" when there is none to
+    read): not with Python's newlines, which make a carriage return a
+    line end where the shell sees none."""
     try:
-        return path.read_text(encoding="utf-8", errors="replace")
+        return path.read_bytes().decode("utf-8", errors="replace")
     except OSError:
         return ""
 

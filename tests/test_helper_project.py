@@ -983,6 +983,13 @@ class TestReview:
     (["{scan} || exit 1\r"], False),
     (["\u2028{scan} || exit 1"], False),
     ([], False),
+    # The #! line: /bin/sh, by name or through env, or none.
+    (["#!/usr/bin/env sh", "{scan} || exit 1"], True),
+    (["# no #! line: git runs it with /bin/sh", "{scan} || exit 1"], True),
+    (["#!/bin/true", "{scan} || exit 1"], False),
+    (["#!/bin/sh -n", "{scan} || exit 1"], False),
+    (["#!/bin/bash", "{scan} || exit 1"], False),
+    (["#!/bin/sh ", "{scan} || exit 1"], False),
 ])
 def test_runs_scan(lines, runs):
     text = "\n".join(lines).replace("{scan}", helper.scan_line())
@@ -1270,7 +1277,8 @@ class TestReviewThree:
         def shown(argv, **kw):
             return subprocess.CompletedProcess(argv, 0, f"{scope}\t/h\n", "")
         target, problem, write = helper._hook_target(shown)
-        assert "this clone's own config" in problem and not write
+        assert "remove it" in problem and not write
+        assert ("--worktree --unset" in problem) is (scope == "worktree")
 
     def test_a_hook_git_may_not_execute_is_not_the_scan(self, fake, clone):
         assert main(fake, *SETUP)[0] == 0
@@ -1313,3 +1321,19 @@ class TestReviewThree:
         git(clone, "config", "--local", "core.hooksPath", str(shared))
         code, out = main(fake, *SETUP)
         assert code == helper.REFUSED and "for every repository" in out
+
+    @pytest.mark.parametrize("text", [
+        "#!/bin/sh\n#\r{scan} || exit 1\nexit 0\n",
+        "#!/bin/sh\n# note\r{scan} || exit 1\rnpx lint\r",
+    ])
+    def test_a_carriage_return_hides_no_scan(self, fake, clone, text):
+        """Read byte for byte: Python's newlines would make a line of
+        each carriage return, where the shell reads one comment."""
+        executable(clone / ".git" / "hooks" / "pre-push",
+                   text.replace("{scan}", helper.scan_line()))
+        code, out = main(fake, *SETUP)
+        assert code == helper.REFUSED and "another hook" in out
+
+    def test_the_line_to_run_is_quoted(self):
+        assert "chmod +x '/a b/pre-push'" in helper._add_by_hand(
+            Path("/a b/pre-push"))
