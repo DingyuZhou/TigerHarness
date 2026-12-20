@@ -70,15 +70,20 @@ cd TigerHarness
 git remote -v
 git fetch upstream
 git switch -C develop upstream/develop
-uv sync --extra all
+uv tool install --reinstall .
 ```
 
-The helper's commands are on `develop`, not on `main`. To update later, stop the
+The helper's commands are on `develop`, not on `main`. `uv tool install` puts the
+`tigerharness` command in a folder of its own (`uv tool dir --bin` prints it),
+apart from this clone, so a branch checked out here never changes the program the
+helper runs ([ADR 0018](adr/0018-several-projects-and-a-team-that-helps.md)). If
+the shell cannot find `tigerharness`, run the `export PATH=...` line that `uv`
+printed, and `uv tool update-shell` for later terminals. To update later, stop the
 loop (**To stop**, at the end) and run the last three lines again.
 
 **Check:** `git remote -v` shows `origin` as your fork and `upstream` as
-`DingyuZhou/TigerHarness`, and `.venv/bin/tigerharness helper --help` lists
-`setup`.
+`DingyuZhou/TigerHarness`, and `tigerharness helper --help` lists `setup` and
+`where`.
 
 Then set this folder's git sign-in and name to the helper's own. The email is
 the address GitHub keeps for the account, so that no name of yours, nor of your
@@ -105,23 +110,36 @@ yourself, and keep the rest. The file stays on this computer: git ignores it.
 **Check:** `git config user.email` prints `<number>+kim-helper@users.noreply.github.com`,
 with the helper's login, not yours, and the last command shows `GH_CONFIG_DIR`.
 
-## 3. Write the trust file
+## 3. Set up the helper
+
+In the `TigerHarness` folder:
 
 ```sh
-.venv/bin/tigerharness helper setup --repo DingyuZhou/TigerHarness --name Kim --trust DingyuZhou
+tigerharness helper setup --repo DingyuZhou/TigerHarness --name Kim --trust DingyuZhou --base develop
 ```
 
-It shows the account this computer acts as, and the accounts whose orders count.
-Type `y` if they are right. Add `--private-word WORD` for each word that must
+It shows the account this computer acts as, the accounts whose orders count, and
+the branch its pull requests go to (`--base`; without it, the project's default
+branch on GitHub, which is `main` here). Type `y` if they are right. Add `--private-word WORD` for each word that must
 never appear in a post or a push, such as a client's name. Add
 `--private-word "$HOME"` too: a full path in a pull request would show your
 login on this computer. A private word matches inside longer words, case
 ignored, so give your full name or surname only if it is not short or common
 (`ken` is in `token`). Leave out any part of the helper's name, its account or
 `DingyuZhou/TigerHarness`. To take a word back, delete it from `private_words`
-in `~/.config/tigerharness/helper.json`, then check, in the `TigerHarness`
-folder, that `.venv/bin/tigerharness helper schedule` still reads the file:
-while it cannot, every push is refused.
+in `helper.json`, in the folder `tigerharness helper where` prints, then check,
+in the `TigerHarness` folder, that `tigerharness helper schedule` still reads the
+file: while it cannot, every push is refused.
+
+Setup writes into a folder for the project,
+`~/.config/tigerharness/projects/dingyuzhou/tigerharness/`: its trust file
+`helper.json`, and later the notes on orders in progress. It names the project
+and the program in this clone's git config (`tigerharness.project`,
+`tigerharness.program`), so that each command run in this clone or its worktrees
+finds that folder: `tigerharness helper where` prints it. It adds
+`.claude/settings.local.json` and `.worktrees/` to the clone's exclude file, and
+writes the pre-push hook (step 4). One project has one helper on a computer's
+user: setup refuses another name or account for it, unless `--replace`.
 
 Setup also makes the helper's **notebook**
 ([ADR 0017](adr/0017-a-helpers-notebook-and-roles-per-project.md)): the folder
@@ -145,7 +163,9 @@ not set up in this clone, as in a new clone: it keeps the notebook it set up
 before.
 
 **Check:** the command prints `Written:` and a path in
-`~/.config/tigerharness/`, and `Written:` and `.claude/settings.local.json`.
+`~/.config/tigerharness/projects/`, `Written:` and `.claude/settings.local.json`,
+and `Written: .git/hooks/pre-push`; `tigerharness helper where` prints the
+project's folder.
 `cat .claude/settings.local.json` shows `autoMemoryDirectory` and the notebook's
 folder. If it says the account can write to the project,
 start over, whichever account it names: the sign-in, the fork and the clone's
@@ -164,21 +184,23 @@ project. If it named your own account although step 1's check printed
 
 ## 4. Guard every push
 
-```sh
-.venv/bin/tigerharness helper hook
-```
+Setup wrote a git pre-push hook: from now on, git refuses a push from this folder
+or its worktrees that holds a token, a private word of this project, or one of
+another project set up on this computer's user.
 
-**Check:** it prints `Written: .git/hooks/pre-push`. From now on, git refuses a
-push from this folder that holds a token or a private word. If it says
-`core.hooksPath is set`, git runs hooks from another folder: do what the message
-says, and add that line to the pre-push hook there by hand.
+**Check:** `cat .git/hooks/pre-push` shows `helper scan --pre-push`, after the
+full path of the program step 2 installed. If setup said `core.hooksPath is
+set`, git runs hooks from another folder, which another tool keeps. Setup takes
+that folder only when this clone's own git config sets it (`git config --local
+core.hooksPath`), by a full path, and its pre-push hook runs the line setup
+printed: add the line to it by hand, then run step 3 again.
 
 ## 5. Choose when to look for work (optional)
 
 By default the helper looks every 10 minutes, at any hour. To change that:
 
 ```sh
-.venv/bin/tigerharness helper schedule --every 15
+tigerharness helper schedule --every 15
 ```
 
 To look only in some hours, add `--hours "22:00-24:00"`, once for each window.
@@ -186,7 +208,7 @@ The hours are this computer's local time, and a window may name days, such as
 `"fri,sat 03:00-05:00"`. `--any-time` removes the windows. Leave the hours off
 until step 7's check has passed, or that check waits for them.
 
-**Check:** `.venv/bin/tigerharness helper schedule` shows what you chose.
+**Check:** `tigerharness helper schedule` shows what you chose.
 
 ## 6. Tell the lead about this helper
 
@@ -258,30 +280,72 @@ before and has not finished comes first; then orders with the label `P0`, then
   continues the order from its branch.
 - **"The notebook is not set up in this clone".** Run step 3 again in this
   folder.
+- **"A project works one order at a time".** `wait` says it once, then goes on
+  waiting: another order of the project is in progress on this computer, which
+  it names. It ends with its pull request ready or closed, or when it is returned
+  (`tigerharness helper return <issue> --why "..."`), withdrawn, or its issue
+  closes.
+- **"Does not run `... helper scan --pre-push`", or "names the program".**
+  `wait` and `check` refuse while the pre-push hook git would run is not the
+  scan, or this clone's git config names another program, as after a project's
+  tool changed the hooks, or a second install. Run step 3 again in this folder
+  (and step 4's check, for `core.hooksPath`).
 - **"The notebook changed after its copy was saved".** The helper has
-  put it back. What changed is in
-  `~/.config/tigerharness/working/notebook-<issue>.changed/`: read it, tell the
+  put it back. What changed is in `working/notebook-<issue>.changed/`, in the
+  folder `tigerharness helper where` prints: read it, tell the
   helper's session which notes to keep, in its own words, and delete the folder.
 - **`wait` or `notebook before` refuses: a copy of the notebook stays.** No
   order is taken meanwhile. If another session holds it, wait for that order to
   end. Only if you know that session is gone (ended, though its program
-  may still run): `.venv/bin/tigerharness helper notebook after --holder-gone
+  may still run): `tigerharness helper notebook after --holder-gone
   <session id>`, with the id it printed. For a copy that cannot be read:
-  `.venv/bin/tigerharness helper notebook after --set-aside`, then compare the
-  folder in `~/.config/tigerharness/working/notebook-unread/` with the notebook
+  `tigerharness helper notebook after --set-aside`, then compare the
+  folder `working/notebook-unread/`, in the project's folder, with the notebook
   by hand. Then start the loop again.
 - **To stop.** End the Claude Code session. An order it took stays taken.
   Start the loop again to continue it, or ask the Operator to withdraw it. Its
   watcher, which answers the lead while the work moves, ends by itself after a
-  day with nothing moved; `.venv/bin/tigerharness helper watch <issue> --stop`
+  day with nothing moved; `tigerharness helper watch <issue> --stop`
   ends it within a minute, once a look in progress is done.
+
+## A computer set up before each project had a folder
+
+Before [ADR 0018](adr/0018-several-projects-and-a-team-that-helps.md), a helper
+kept its trust file and notes in `~/.config/tigerharness/` itself. To move them
+into the project's folder:
+
+1. Stop the loop (**To stop**, above), and let an order in progress end first:
+   its pull request ready, or the order returned.
+2. In the `TigerHarness` folder, run the last three lines of step 2. Setup
+   refuses to run from a checkout's `.venv`, whose code changes with the branch
+   checked out.
+3. Run step 3's setup, with the name, accounts and words you gave before. It
+   says what it moves, and moves it once you type `y`: `working/`,
+   `roll-call.json` and the trust file, which keeps its words, schedule and
+   notebook, and the base `develop`. A plain file named `working` stays in the
+   old place, so that an older tigerharness cannot use it.
+
+It moves nothing, and says why, while a wait or a take runs, an order is in
+progress (its session runs, or GitHub cannot tell), a watcher runs, or a copy of
+the notebook is saved. `--move-anyway` moves an order in progress along: the
+Operator's choice, once no session works it. Stopped halfway, every command says
+so; setup run again finishes the move.
+
+If the old place's trust file is for another project, whose repository can no
+longer be reached, setup for any project refuses until it is moved: setup with
+`--forget-old` moves it aside, into `~/.config/tigerharness/forgotten/`, where
+the scan still reads its private words.
+
+**Check:** `tigerharness helper where` prints a path that ends in
+`.config/tigerharness/projects/dingyuzhou/tigerharness`, and the loop starts as
+in step 7.
 
 ## When the helper becomes a team
 
 Its notebook has the shape of a persona's notebook in a team
 ([native-personas.md](native-personas.md#the-notebook)), so it moves by copying:
 
-1. In this folder, scan it: `.venv/bin/tigerharness helper scan
+1. In this folder, scan it: `tigerharness helper scan
    ~/.local/share/tigerharness/notebooks/<owner>/<repo>/*.md`, and take out what
    it names.
 2. Copy its note files into `<team>/.claude/agent-memory/<Persona>/`, and its
