@@ -1458,9 +1458,9 @@ def _hooks_folder(run: Callable[..., subprocess.CompletedProcess],
 def _worktrees(run: Callable[..., subprocess.CompletedProcess]
                ) -> list[Path]:
     """The folders of the clone's worktrees that are there, the main one
-    first. One that is gone pushes nothing. A path git quotes (one with
-    a control character, a quote or a backslash) reads as gone: a
-    helper's worktrees are under ``.worktrees/``, named by their issue."""
+    first. One that is gone pushes nothing. Git prints the paths as they
+    are: one with a newline in it splits, and reads as gone. A helper's
+    worktrees are under ``.worktrees/``, named by their issue."""
     listed = os.fsdecode(_git_bytes(run, [
         "-c", "core.quotePath=false", "worktree", "list", "--porcelain"]))
     trees = [Path(line.removeprefix("worktree "))
@@ -1640,7 +1640,14 @@ def hook_problem(run: Callable[..., subprocess.CompletedProcess]
     a worktree's config or branch can give it another (an order's push
     runs from its worktree)."""
     for tree in [None, *_worktrees(run)]:
-        target, problem, _write = _hook_target(run, tree)
+        try:
+            target, problem, _write = _hook_target(run, tree)
+        except SetupError as exc:
+            if tree is None:
+                raise
+            # A worktree git cannot read: say which, and how to mend it.
+            return (f"in the worktree {tree}: {exc}. Mend it (`git worktree "
+                    f"repair`) or remove it (`git worktree remove`)")
         if not problem and not (runs_scan(_text(target))
                                 and _executable(target)):
             problem = (f"the pre-push hook git runs, {target}, does not run "
@@ -2074,7 +2081,12 @@ def _write_setup(cfg: Config, path: Path, before: Config | None,
         hook(None, out, run)
         # The effect, not the exit code: every worktree's hook, as `wait`
         # and `check` read it.
-        if problem := hook_problem(run):
+        try:
+            problem = hook_problem(run)
+        except SetupError as exc:
+            # Said, not raised: the move's marker goes below all the same.
+            problem = str(exc)
+        if problem:
             print(f"The pushes are not scanned yet: {problem.rstrip('.')}. "
                   f"Run setup again once that is fixed.", file=out)
             code = REFUSED

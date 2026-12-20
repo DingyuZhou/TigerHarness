@@ -1403,6 +1403,9 @@ class TestReviewSix:
         assert main(fake, "check", "1")[0] == helper.HOOK
         code, out = main(fake, "wait", "--minutes", "0")
         assert code == helper.REFUSED and f"in the worktree {tree}" in out
+        # Read in the worktree itself, not in the clone's top.
+        assert ("given in the worktree git config" in out) is (
+            how == "worktree")
 
     def test_a_worktree_that_is_gone_pushes_nothing(self, fake, clone):
         assert main(fake, *SETUP)[0] == 0
@@ -1453,3 +1456,91 @@ class TestReviewSix:
             return subprocess.CompletedProcess(argv, 128, b"", b"not a repo")
         with pytest.raises(SetupError, match="rev-parse --git-path hooks"):
             helper._hook_target(run)
+
+
+class TestReviewSeven:
+    """What the seventh review round of build step 1 found: each worktree
+    read in its own folder, and a worktree git cannot read."""
+
+    def worktree(self, clone: Path) -> Path:
+        tree = clone / ".worktrees" / "issue-1"
+        git(clone, "worktree", "add", "-q", "-b", "helper/issue-1", str(tree))
+        return tree
+
+    def test_a_skipped_value_in_a_worktree_only(self, fake, clone, tmp_path):
+        """The worktree's branch adds a last `:(optional)` value whose
+        folder is missing: git runs .git/hooks there, not the scan."""
+        executable(tmp_path / "hooks" / "pre-push",
+                   f"#!/bin/sh\n{helper.scan_line()} || exit 1\n")
+        git(clone, "config", "--local", "core.hooksPath",
+            str(tmp_path / "hooks"))
+        assert main(fake, *SETUP)[0] == 0
+        order(fake, 1)
+        extra = tmp_path / "extra.gitconfig"
+        extra.write_text(
+            f"[core]\n\thooksPath = :(optional){tmp_path / 'missing'}\n")
+        git(clone, "config", "--local", "includeIf.onbranch:helper/**.path",
+            str(extra))
+        assert main(fake, "check", "1")[0] == 0  # no worktree on it yet
+        tree = self.worktree(clone)
+        code, out = main(fake, "check", "1")
+        assert code == helper.HOOK
+        assert f"in the worktree {tree}" in out
+        assert "git runs the hooks from" in out
+
+    @pytest.mark.parametrize("where", ["worktree", "subfolder"])
+    def test_check_runs_in_a_worktree_or_a_subfolder(
+            self, fake, clone, monkeypatch, where):
+        """The order's sub-agent runs `check` from its worktree."""
+        assert main(fake, *SETUP)[0] == 0
+        order(fake, 1)
+        tree = self.worktree(clone)
+        here = tree if where == "worktree" else clone / "docs"
+        here.mkdir(exist_ok=True)
+        monkeypatch.chdir(here)
+        code, out = main(fake, "check", "1")
+        assert code == 0, out
+
+    def test_a_worktree_git_cannot_read_is_named(self, fake, clone, tmp_path):
+        assert main(fake, *SETUP)[0] == 0
+        order(fake, 1)
+        tree = tmp_path / "elsewhere"
+        git(clone, "worktree", "add", "-q", "-b", "helper/issue-1", str(tree))
+        (tree / ".git").unlink()
+        code, out = main(fake, "check", "1")
+        assert code == helper.HOOK
+        assert f"in the worktree {tree}" in out and "git worktree" in out
+
+    @pytest.mark.parametrize("breaks", ["worktree", "raises"])
+    def test_the_move_ends_when_the_pushes_are_not_scanned_yet(
+            self, fake, clone, sandbox_config_root, tmp_path, monkeypatch,
+            breaks):
+        """Setup that refuses after its writes still removes the move's
+        marker: the move is done."""
+        root = sandbox_config_root
+        old_place(root)
+        if breaks == "worktree":
+            tree = self.worktree(clone)
+            git(clone, "config", "--local", "extensions.worktreeConfig",
+                "true")
+            git(tree, "config", "--worktree", "core.hooksPath",
+                str(tmp_path / "other"))
+        else:
+            def raises(run):
+                raise SetupError("`git worktree list` failed: broken")
+            monkeypatch.setattr(helper, "hook_problem", raises)
+        code, out = main(fake, *SETUP)
+        assert code == helper.REFUSED and "not scanned yet" in out
+        assert "Moved: this project's files" in out
+        assert not (folder(root) / project.MOVING).exists()
+        assert main(fake, "where")[1] == f"{folder(root)}\n"
+
+    def test_the_folder_here_that_git_cannot_read_raises(self):
+        def run(argv, **kw):
+            if "worktree" in argv:
+                return subprocess.CompletedProcess(argv, 0, b"", b"")
+            if "config" in argv:
+                return subprocess.CompletedProcess(argv, 1, b"", b"")
+            return subprocess.CompletedProcess(argv, 128, b"", b"not a repo")
+        with pytest.raises(SetupError, match="rev-parse --git-path hooks"):
+            helper.hook_problem(run)

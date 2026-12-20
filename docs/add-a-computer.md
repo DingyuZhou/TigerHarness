@@ -208,6 +208,16 @@ line to add to it:
   --system --list --show-origin` names).
 - `core.hooksPath is given in the worktree git config`: remove it, as the
   message says; it outranks this clone's own config.
+- `core.hooksPath names <a folder>, but git runs the hooks from <another>`:
+  git skips a last `:(optional)` value whose folder is missing. Leave one value
+  (`git config --local --get-all core.hooksPath` lists them), a folder that is
+  there.
+- `in the worktree <folder>: ...`: a worktree of the clone runs another hook,
+  or git cannot read it. Mend it as the rest of the message says, or remove the
+  worktree if it is no longer used.
+- `The pushes are not scanned yet: ...`: setup wrote everything else, then
+  found the hook git runs is still not the scan. Mend what the message says,
+  then run step 3 again.
 - `core.hooksPath is set`, or `is another hook`: add the line setup printed to
   that pre-push hook by hand, after its comments, as its first command, and
   make the hook executable (`chmod +x <the hook>`): git skips a hook it may not
