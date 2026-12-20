@@ -923,7 +923,7 @@ class TestReview:
     def test_an_old_git_without_show_scope_refuses(self):
         def old_git(argv, **kw):
             return subprocess.CompletedProcess(argv, 129, "", "unknown")
-        with pytest.raises(SetupError, match="git 2.26"):
+        with pytest.raises(SetupError, match="needs 2.26 or later"):
             helper._hook_target(old_git)
 
     def test_one_full_stop(self, fake, clone, tmp_path):
@@ -1043,14 +1043,15 @@ class TestReviewTwo:
         def failing(argv, **kw):
             code = 0 if "--show-scope" in argv else 128
             return subprocess.CompletedProcess(
-                argv, code, "local\t/h\n" if code == 0 else "", "bad")
+                argv, code, b"local\0/h\0" if code == 0 else b"", b"bad")
         with pytest.raises(SetupError, match="--global --get"):
             helper._hook_target(failing)
 
     def test_a_git_that_hangs_refuses(self):
         def hangs(argv, **kw):
             if "--show-scope" in argv:
-                return subprocess.CompletedProcess(argv, 0, "local\t/h\n", "")
+                return subprocess.CompletedProcess(argv, 0, b"local\0/h\0",
+                                                   b"")
             raise subprocess.TimeoutExpired(argv, 1)
         with pytest.raises(SetupError, match="did not finish"):
             helper._hook_target(hangs)
@@ -1275,7 +1276,8 @@ class TestReviewThree:
     @pytest.mark.parametrize("scope", ["worktree", "command"])
     def test_a_scope_of_its_own(self, scope):
         def shown(argv, **kw):
-            return subprocess.CompletedProcess(argv, 0, f"{scope}\t/h\n", "")
+            return subprocess.CompletedProcess(argv, 0,
+                                               f"{scope}\0/h\0".encode(), b"")
         target, problem, write = helper._hook_target(shown)
         assert "remove it" in problem and not write
         assert ("--worktree --unset" in problem) is (scope == "worktree")
@@ -1337,3 +1339,14 @@ class TestReviewThree:
     def test_the_line_to_run_is_quoted(self):
         assert "chmod +x '/a b/pre-push'" in helper._add_by_hand(
             Path("/a b/pre-push"))
+
+    @pytest.mark.parametrize("end", [" ", "\t", "\r", "\n"])
+    def test_a_hooks_path_read_as_git_reads_it(self, fake, clone, tmp_path,
+                                               end):
+        """Git keeps a last space, tab, carriage return or newline in the
+        value, and looks for the hook there: so does the check."""
+        self.scan_hook(tmp_path / "hooks")
+        git(clone, "config", "--local", "core.hooksPath",
+            f"{tmp_path / 'hooks'}{end}")
+        code, out = main(fake, *SETUP)
+        assert code == helper.REFUSED and "chmod +x" in out

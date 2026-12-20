@@ -186,9 +186,10 @@ project. If it named your own account although step 1's check printed
 
 ## 4. Guard every push
 
-Setup wrote a git pre-push hook: from now on, git refuses a push from this folder
-or its worktrees that holds a token, a private word of this project, or one of
-another project set up on this computer's user.
+Setup wrote a git pre-push hook: from now on, before each push from this folder
+or its worktrees, git hands the hook the commits of this repository that the push
+sends, and the hook refuses the push when they hold a token, a private word of
+this project, or one of another project set up on this computer's user.
 
 **Check:** `cat .git/hooks/pre-push` shows `helper scan --pre-push`, after a
 full path that ends in `tigerharness/bin/tigerharness`: the program step 2

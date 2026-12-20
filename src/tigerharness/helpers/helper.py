@@ -1438,8 +1438,11 @@ def _hook_target(run: Callable[..., subprocess.CompletedProcess]
     keeps, and which is used when it runs the scan already: ADR 0018,
     section 2)."""
     try:
-        shown = run(["git", "config", "--show-scope", "--type=path", "--get",
-                     "core.hooksPath"], capture_output=True, text=True,
+        # -z and bytes: the value exactly as git uses it. Text mode and
+        # strip() would drop a last space, tab or carriage return that git
+        # keeps, and the check would read another folder than git runs.
+        shown = run(["git", "config", "-z", "--show-scope", "--type=path",
+                     "--get", "core.hooksPath"], capture_output=True,
                     timeout=GIT_S)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise SetupError(f"`git config` did not finish "
@@ -1448,10 +1451,11 @@ def _hook_target(run: Callable[..., subprocess.CompletedProcess]
         # Git before 2.26 knows no --show-scope: "not set" it is not.
         raise SetupError(f"`git config --show-scope --get core.hooksPath` "
                          f"failed (exit {shown.returncode}: "
-                         f"{shown.stderr.strip()[:200]}); a helper needs git "
-                         f"2.26 or later")
-    if shown.returncode == 0 and shown.stdout.strip():
-        scope, _tab, where = shown.stdout.strip().partition("\t")
+                         f"{os.fsdecode(shown.stderr).strip()[:200]}). Git "
+                         f"older than 2.26 knows no --show-scope: a helper "
+                         f"needs 2.26 or later")
+    if shown.returncode == 0:
+        scope, where = (os.fsdecode(shown.stdout).split("\0") + [""])[:2]
         target = Path(where) / "pre-push"
         if scope in ("global", "system"):
             return target, (
@@ -1515,7 +1519,8 @@ def runs_scan(text: str) -> bool:
     first commands, after comments and blank lines, are one of
     :func:`scan_forms`. Lines are read as the shell reads them:
     split at newlines only, with only spaces and tabs around them, so a
-    carriage return or a form feed makes a line no form and no comment.
+    line that starts with a carriage return or a form feed is no comment,
+    and one that holds either is no form.
     The shell is not parsed: any other hook is refused, and the refusal
     gives the line to add."""
     first = text.split("\n", 1)[0]
@@ -1546,20 +1551,20 @@ def _shared_hooks(run: Callable[..., subprocess.CompletedProcess]
     shared = set()
     for scope in ("--global", "--system"):
         try:
-            done = run(["git", "config", scope, "--type=path", "--get",
-                        "core.hooksPath"], capture_output=True, text=True,
+            done = run(["git", "config", "-z", scope, "--type=path",
+                        "--get", "core.hooksPath"], capture_output=True,
                        timeout=GIT_S)
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise SetupError(f"`git config` did not finish "
                              f"({type(exc).__name__})") from None
-        value = Path(done.stdout.strip())
+        value = Path(os.fsdecode(done.stdout).split("\0")[0])
         if done.returncode == 0 and value.is_absolute():
             # A relative one is each repository's own folder.
             shared.add(value)
         elif done.returncode not in (0, 1):
             raise SetupError(f"`git config {scope} --get core.hooksPath` "
                              f"failed (exit {done.returncode}: "
-                             f"{done.stderr.strip()[:200]})")
+                             f"{os.fsdecode(done.stderr).strip()[:200]})")
     return shared
 
 
