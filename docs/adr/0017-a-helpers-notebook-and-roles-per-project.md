@@ -1,7 +1,7 @@
 # ADR 0017 — A helper's notebook, and a team that leads or helps per project
 
-- Status: part 1 accepted by the Operator (2026-12-19); parts 2 to 4 proposed, and
-  designed in [ADR 0018](0018-several-projects-and-a-team-that-helps.md);
+- Status: part 1 accepted by the Operator (2026-12-19); parts 2 to 4 designed in
+  [ADR 0018](0018-several-projects-and-a-team-that-helps.md);
   builds on [ADR 0015](0015-several-computers-through-github.md) and
   [ADR 0016](0016-orders-for-any-helper.md)
 - Date: 2026-12-17
@@ -111,7 +111,7 @@ The rest sets a direction, and names the questions each later step must answer f
      order.
    - The brief also says not to write the notebook. That is a request to a model, so
      a check brackets each run of the sub-agent, with one saved copy per computer
-     (proposed to be one per project by
+     (one per project since
      [ADR 0018](0018-several-projects-and-a-team-that-helps.md), section 1):
      - at step 4, right before the sub-agent starts (a continued order too),
        `tigerharness helper notebook before <n>` saves a copy of the trust file's
@@ -224,8 +224,8 @@ The rest sets a direction, and names the questions each later step must answer f
    `AGENTS.md`, which every session in the clone loads and Claude does not rewrite,
    and in the skill. Kept only in the skill, they would not reach the notes written
    in other sessions.
-   Proposed to change by [ADR 0018](0018-several-projects-and-a-team-that-helps.md),
-   section 4: the plugin's rules, which its hooks load and each brief carries.
+   Changed by [ADR 0018](0018-several-projects-and-a-team-that-helps.md),
+   section 4, to the plugin's rules, which its hooks load and each brief carries.
 6. **Into a team:**
    - Run `tigerharness helper scan` over its files first.
    - Then copy the note files and the index lines into
@@ -299,8 +299,8 @@ ADR 0015:
 ### 4. Lead or helper, per project (later)
 
 [ADR 0018](0018-several-projects-and-a-team-that-helps.md) answers this part's
-questions, in its section 6, and proposes that "leads" below means a folder and
-its project, not a team.
+questions, in its section 6, and makes "leads" below mean a folder and its
+project, not a team.
 
 - A role belongs to a team and a project together.
   - A team **leads** a project when its board holds that project's tasks and its

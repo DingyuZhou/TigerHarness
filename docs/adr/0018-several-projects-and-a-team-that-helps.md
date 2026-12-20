@@ -1,6 +1,7 @@
 # ADR 0018 — Several projects on one computer, and a team that helps
 
-- Status: proposed; answers the questions that
+- Status: accepted by the Operator (2026-12-19), with section 5's open list still
+  to settle before part 3 is built. It answers the questions that
   [ADR 0017](0017-a-helpers-notebook-and-roles-per-project.md) left for its parts 2
   to 4. It amends:
   - [ADR 0015](0015-several-computers-through-github.md): for a team that helps;
@@ -13,7 +14,7 @@
     place of the lead's list;
   - ADR 0017 part 1: rule 5 (where the notebook's rules are), and rule 2's one
     saved copy per computer (now one per project); and part 4 (what "leads"
-    means). Part 1 was accepted, so these wait for the Operator.
+    means), which the Operator accepted with this ADR.
 - Date: 2026-12-19
 - Deciders: Operator (2026-12-19: one order at a time for each project, not for
   the whole computer; the helper's skill and rules installed once, like an app; a team helps another project as one helper; each persona keeps one
