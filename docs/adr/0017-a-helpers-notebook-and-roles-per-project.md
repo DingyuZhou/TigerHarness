@@ -222,6 +222,8 @@ The rest sets a direction, and names the questions each later step must answer f
    `AGENTS.md`, which every session in the clone loads and Claude does not rewrite,
    and in the skill. Kept only in the skill, they would not reach the notes written
    in other sessions.
+   Proposed to change by [ADR 0018](0018-several-projects-and-a-team-that-helps.md),
+   section 4: the plugin's rules, which its hooks load and each brief carries.
 6. **Into a team:**
    - Run `tigerharness helper scan` over its files first.
    - Then copy the note files and the index lines into
