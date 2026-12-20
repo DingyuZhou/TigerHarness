@@ -101,7 +101,8 @@
     6. the hooks and the skill in a Remote Control session and in `claude -p`;
     7. an uninstall and install of the plugin replacing Claude Code's copy of the
        same version;
-    8. `CLAUDE_PLUGIN_ROOT` and the session's id reaching the `SessionStart` hook.
+    8. `CLAUDE_PLUGIN_ROOT`, the hook's `source` and the session's id reaching the
+       `SessionStart` hook, with that id the same as `CLAUDE_CODE_SESSION_ID`.
 - A team is a folder with:
   - a board;
   - a charter;
@@ -178,7 +179,7 @@
    clone of another project never uses the old trust file, its private words or its
    orders.
 3. The pre-push hook runs in the clone, so it reads the same line.
-   - **It scans with the private words of every project on the computer:** every
+   - **It scans with the private words of every project of this user:** every
      trust file's and every lead list's. A session for one project could read
      another project's words, so it must not be able to push them either.
    - **Not with the projects' names.** The folders under `projects/` and
@@ -280,14 +281,18 @@
    - before the move, both use the old place;
    - after it, an older command refuses, or fails at its first write (item 4).
 7. The lead's list moves too, only by the drive's own check, which runs at every
-   report. The drive that moves it is the new version, so no older check is left
-   reading an empty place; the `helpers` commands read the list wherever it is.
+   report; the `helpers` commands read the list wherever it is.
    - The check holds the journal's own lock, so two reports never move it at once,
      and `helpers add` takes the same lock to write the list, so a helper added
      during the move is not lost.
    - It never moves the list over an existing file: it links it to the new place,
-     then unlinks it from the old one. When both names are one file, a move that
-     stopped between the two, the next check finishes it.
+     then puts in the old place a small file that says where the list went. That
+     file is no list an older version can read, so an older check (an install
+     rolled back to old code) refuses it, and the refusal goes to the report's log,
+     instead of finding no list and stopping in silence. When both names are one
+     file, a move that stopped between the two, the next check finishes it.
+   - The release notes say that rolling back past this release means moving the
+     list back by hand.
    - While two different lists are in the two places, every `helpers` command
      refuses and names both.
    If the check cannot move it, or finds a lead's state in the team's journal and
@@ -325,15 +330,21 @@
    it runs from, and that the clone's line is there. It also checks that the
    session runs the plugin of this build:
    - the `SessionStart` hook gets the folder its plugin was loaded from, in
-     `CLAUDE_PLUGIN_ROOT` (documented for hooks), and records, under the
-     session's id, a hash of the files that a list made at build time names;
-   - `wait` compares that hash, for its own session's id, with the same hash of
-     its own package's plugin folder, and refuses when they differ.
+     `CLAUDE_PLUGIN_ROOT` (documented for hooks). When the session starts afresh
+     (the hook's `source` is `startup` or `clear`), it records, under the
+     session's id, a hash of the files that a list in the installed package
+     names, leaving out `plugin.json` and the list itself. On `resume` and
+     `compact` it keeps the record it has: a session taken up again keeps the
+     skill it read before;
+   - `wait` compares that record, for its own session's id, with the same hash of
+     its own package's plugin folder. It refuses when they differ, and when there
+     is no record (hooks turned off, for example), and asks for a new session,
+     not `claude --continue`.
    So a copy that Claude Code did not update is caught, whatever its version
-   says, and so is a session started before an upgrade, which loaded the old
-   files. Then `wait` installs
-   the plugin again (`claude plugin uninstall`, then `install` with the same
-   scope), and asks for a new session, which loads it. That this replaces a copy
+   says, and so is a session started before an upgrade. When the copy on disk is
+   the same as the package's, a new session is all it takes. When the copy on disk
+   differs, `wait` also installs the plugin again (`claude plugin uninstall`, then
+   `install` with the same scope) before it asks for a new session. That this replaces a copy
    of the same version is trial 7. It reinstalls at most once for each installed
    build and clone; when the files still differ after that, it refuses and tells
    the Operator. These `claude plugin` commands, from setup or from
@@ -395,14 +406,18 @@
      contributors too;
    - the helper's steps move to the plugin's rules, which reach a helper here as in
      every project;
+   - its rule on what a session may read narrows from all of
+     `~/.config/tigerharness/` to the project's folder that `helper where` names,
+     as the plugin's rules say;
    - what is TigerHarness's own stays: building, testing, the gate.
    This amends ADR 0017 part 1, rule 5: the notebook's rules are in the plugin's
    rules, which the hooks load and each brief carries.
 11. **If a trial fails** (the list in Context):
     - 1: the marketplace is this repository on GitHub, pinned to the commit the
       installed version was built from (`<owner>/<repo>#<ref>`, a documented
-      form). `wait` compares the files themselves (item 4), so a copy from GitHub
-      passes when its files are the installed build's;
+      form). `wait` compares the files that the installed package's list names,
+      leaving out `plugin.json` and the list (item 4), so a copy from GitHub
+      passes when those files are the installed build's;
     - 2: setup removes the marketplace, then adds it again from its own folder;
     - 3: the plugin is switched on for the user, and its hooks print the rules only
       in a clone that holds the git config line: elsewhere they print nothing.
@@ -624,6 +639,11 @@ these rules.
    - the skill and the brief run the program that `tigerharness.program` names,
      not a checkout's `.venv`, and `wait` checks that the hook's program and
      that line are its own;
+   - a `core.hooksPath` clone accepted as section 2 says, and `helper check`'s
+     refusal when the hook git would run is not the scan;
+   - setup's refusal of a second helper (another name or account) for a project;
+   - the skill telling a held-up wait's end, and `take`'s refusal for another
+     order in progress, from an order, and answering each by waiting again;
    - section 1's test of an order in progress: `take` refusing a second order,
      `wait` waiting and saying why, and an ended order's lease marked finished;
    - the trust file's writer carrying forward keys it does not know, so that a
@@ -696,15 +716,17 @@ these rules.
   subscription.
 - Every push from a clone with the helper's hook, and every `helper scan`, checks
   every project's private words, so a word kept for one project can stop a push to
-  another. The Operator then sees which word and which file. A push from a clone
+  another. The refusal says whether the word is this project's or another's; the
+  Operator, who can read every trust file, finds which. A push from a clone
   without the hook, or a post made with `gh` directly, is not scanned.
 - A project whose own tooling sets a relative hooks path (as husky does on
   install) cannot be helped yet: its first order goes back with that reason.
   Running the scan before the project's own hooks may come later.
 - The projects that one user helps can see each other's names. A project whose
   name must stay private from the others gets a user of its own.
-- The Operator runs `helper setup` once more on each computer set up before this. It
-  moves the files and switches the plugin on. Until then, for one release, the old
+- The Operator runs `helper setup` once more on each computer set up before this:
+  for the move (step 1), and again for the plugin if step 2 comes in a later
+  release, since `wait` checks the plugin's line but does not write it. Until then, for one release, the old
   place keeps working for its one project.
 - The skill and its rules update with tigerharness: there is no second thing to
   update by hand. After an upgrade, each running loop's `wait` updates the plugin
