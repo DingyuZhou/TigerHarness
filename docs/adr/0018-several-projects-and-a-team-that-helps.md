@@ -144,8 +144,9 @@
      lease counts, this session's own included, except that when the order
      continues one whose session has ended, other leases whose session has ended
      are left out too. "Ended" here means the lease's process is gone, as ADR 0016
-     judges a lease; not the same session asking again. So two such leases never block each other, and `wait`
-     offers them one at a time. A lease whose
+     judges a lease; for the order being continued, the same session asking
+     again counts as ended too. So two such leases never block each other, and
+     `wait` offers them one at a time. A lease whose
      session reads as alive for good is ended by the Operator with `helper return`,
      which the held-up wait's message names.
    - The first time a wait is held up that way, it ends, as for an order, with a
@@ -190,7 +191,7 @@
    orders.
 3. The pre-push hook runs in the clone, so it reads the same line.
    - **It scans with the private words of every project of this user:** every
-     trust file's and every lead list's. A session for one project could read
+     trust file's (those in `forgotten/` too) and every lead list's. A session for one project could read
      another project's words, so it must not be able to push them either.
    - **Not with the projects' names.** The folders under `projects/` and
      `notebooks/` show every project's owner and name to every session of that
@@ -262,10 +263,10 @@
    project's words, so a second project must not start beside it. An Operator who
    no longer helps the old project clones it once to move it. When its repository
    cannot be reached any more (deleted, or private), `helper setup --forget-old`
-   moves the old place's helper files, and only those (the trust file, both
-   locks, `working/` and `roll-call.json`; never the lead's list or a drive's
-   files), into a folder of their own beside `projects/`, under the same
-   conditions as the move. The scan keeps that trust file's private words, since
+   moves the old place's helper files, and only those (the trust file, `working/`
+   and `roll-call.json`; never the locks, the lead's list or a drive's files),
+   into `~/.config/tigerharness/forgotten/`, under the same conditions as the
+   move. The scan keeps that trust file's private words, since
    a project that went private still has words to keep. Setup moves only when:
    - neither of the old place's locks is held: a `wait` holds `helper.lock` for
      as long as it waits, so the Operator stops the helper's loop first, and setup
@@ -359,9 +360,9 @@
    info/exclude`, which is never pushed), and refuses a clone whose project
    tracks `.claude/settings.local.json`. A project can start tracking it later,
    and git then overwrites an excluded file on a switch without a word: so every
-   helper command, and the pre-push hook, refuses while the checked-out commit
-   tracks it, as they refuse a wrong account. This comes in step 1, with the
-   first clone of a second project. Writing the marketplace into the settings file instead was rejected: it
+   helper command, and the pre-push hook's scan, checks first and refuses while
+   the checked-out commit tracks it. This comes in step 1, with the first clone
+   of a second project. Writing the marketplace into the settings file instead was rejected: it
    is added in the background after a session starts, so that first session would
    run without the rules.
 4. Claude Code keeps one list of marketplaces for the user, so `tigerharness` names
@@ -432,7 +433,8 @@
    pushes, what it reads, who gives it orders.
 9. **The base branch.** The skill names `develop` today, and so do `take`'s own
    texts: the branch it starts from and the "taken" comment. The trust file
-   records the branch that pull requests go to:
+   records the branch that pull requests go to, and both of `take`'s texts,
+   "taken" and "continuing", print it:
    - `--base` sets it;
    - without `--base`, setup keeps the one the trust file has, and a trust file
      written before this, with no such field, keeps `develop`, as today;
@@ -707,8 +709,8 @@ these rules.
      texts use it. It comes in step 1, so a project set up in step 1's release
      does not read as an old trust file and keep `develop`;
    - setup adding `.claude/settings.local.json` and `.worktrees/` to the clone's
-     exclude file, and setup, every helper command and the pre-push hook refusing
-     while the project tracks that file (section 4, item 3);
+     exclude file, and setup, every helper command and the pre-push hook's scan
+     refusing while the checked-out commit tracks that file (section 4, item 3);
    - the trust file's writer carrying forward keys it does not know, so an older
      version run after a newer one drops nothing;
    - the refusals of section 6, item 2: no helper where a lead's list is, and no
@@ -719,8 +721,8 @@ these rules.
    - `wait` compares the loaded plugin's files with its own;
    - setup's restart line and the skill ask for a new session, no longer
      `claude --continue`;
-   - the skill and the brief take the base branch from `take`'s output, in place
-     of `develop`: both its texts, "taken" and "continuing", print it;
+   - the skill and the brief take the base branch from `take`'s output
+     (section 4, item 9), in place of `develop`;
    - `tigerharness helper rules` prints the rules;
    - this repository's skill moves into the plugin, and `AGENTS.md`'s helper steps
      move to the plugin's rules.
