@@ -7,6 +7,7 @@ Mac too.
 """
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
@@ -236,7 +237,7 @@ class TestSetupInAClone:
 
     def test_a_status_shows_no_helper_file(self, fake, clone):
         assert main(fake, *SETUP)[0] == 0
-        (clone / ".claude" / "settings.local.json").exists()
+        assert (clone / ".claude" / "settings.local.json").exists()
         (clone / ".worktrees").mkdir()
         (clone / ".worktrees" / "x").write_text("")
         assert git(clone, "status", "--porcelain") == ""
@@ -734,7 +735,7 @@ class TestHooksAndProgram:
         hooks.mkdir()
         git(clone, "config", "core.hooksPath", str(hooks))
         code, out = main(fake, *SETUP)
-        assert code == helper.REFUSED and "by hand, then run this" in out
+        assert code == helper.REFUSED and "as its first command" in out
         (hooks / "pre-push").write_text(
             f"#!/bin/sh\nnpx lint\n{helper.scan_line()}\n")
         code, out = main(fake, *SETUP)
@@ -781,3 +782,181 @@ class TestHooksAndProgram:
         fake.issue(1, OPERATOR[0], f"{mark(ORDER_HEAD, 'Sai')}\nx\n"
                    f"{ORDER_END}")
         assert main(fake, "check", "1")[0] == helper.REFUSED  # not taken
+
+
+def order(fake, number: int, name: str = "Sai", taker: int = HELPER[0]):
+    """An order for *name* in issue *number*, taken by account *taker*."""
+    fake.issue(number, OPERATOR[0],
+               f"{mark(ORDER_HEAD, name)}\nDo it.\n{ORDER_END}")
+    fake.comment(number, taker, mark(TAKEN_HEAD, name))
+
+
+class TestReview:
+    """What the first review round of build step 1 found."""
+
+    def test_the_move_waits_for_the_take_lock_too(self, fake, clone,
+                                                  sandbox_config_root):
+        old_place(sandbox_config_root)
+        with open(sandbox_config_root / helper.TAKE_LOCK, "a") as fh:
+            helper.fcntl.flock(fh, helper.fcntl.LOCK_EX)
+            code, out = main(fake, *SETUP)
+        assert code == helper.REFUSED and "stop the helper's loop" in out
+
+    @pytest.mark.parametrize("taker", [HELPER[0], STRANGER[0]])
+    def test_replace_waits_for_an_order_in_progress(
+            self, fake, clone, sandbox_config_root, taker):
+        here = folder(sandbox_config_root)
+        write_config(here / "helper.json",
+                     Config("owner/project", "Old", frozenset({OPERATOR[0]}),
+                            (), taker))
+        order(fake, 4, "Old", taker)
+        lease(here / "working", 4, pid=os.getpid())
+        code, out = main(fake, *SETUP, "--replace")
+        assert code == helper.REFUSED and "--replace waits" in out
+        assert "issue #4" in out
+        assert load_config(here / "helper.json").helper == "Old"
+        # Returned: the order ended, and the helper is replaced.
+        fake.comment(4, taker, mark(helper.RETURNED_HEAD, "Old"))
+        assert main(fake, *SETUP, "--replace")[0] == 0
+        assert load_config(here / "helper.json").helper == "Sai"
+
+    def test_replace_checks_again_under_the_locks(
+            self, fake, clone, sandbox_config_root, monkeypatch):
+        from tigerharness.helpers import moving
+        here = folder(sandbox_config_root)
+        write_config(here / "helper.json",
+                     Config("owner/project", "Old", frozenset({OPERATOR[0]}),
+                            (), HELPER[0]))
+
+        @contextlib.contextmanager
+        def taken(where):
+            yield False
+        monkeypatch.setattr(moving, "held", taken)
+        code, out = main(fake, *SETUP, "--replace")
+        assert code == helper.REFUSED and "started meanwhile" in out
+
+    def test_replace_while_moving(self, fake, clone, sandbox_config_root):
+        path = old_place(sandbox_config_root)
+        data = json.loads(path.read_text())
+        path.write_text(json.dumps({**data, "helper": "Old"}))
+        code, out = main(fake, *SETUP, "--replace")
+        assert code == 0, out
+        assert load_config(folder(sandbox_config_root)
+                           / "helper.json").helper == "Sai"
+
+    def test_forget_old_names_the_old_project(self, fake, clone,
+                                              sandbox_config_root):
+        old_place(sandbox_config_root, "owner/gone")
+        write_config(folder(sandbox_config_root) / "helper.json",
+                     Config("owner/project", "Sai", frozenset({OPERATOR[0]}),
+                            ("SecretWord",), HELPER[0]))
+        code, out = main(fake, *SETUP, "--forget-old")
+        assert code == 0, out
+        assert "owner/gone's files move aside" in out
+        assert "Moved aside: owner/gone's files" in out
+        assert "SecretWord" not in out
+
+    def test_a_half_move_is_told_in_a_clone_with_no_line(
+            self, fake, clone, sandbox_config_root):
+        from tigerharness.helpers import moving
+        root = sandbox_config_root
+        old_place(root)
+        (root / "working").mkdir()
+        (folder(root)).mkdir(parents=True)
+        (folder(root) / project.MOVING).write_text("")
+        os.rename(root / "working", folder(root) / "working")
+        (root / "working").write_text(moving.PLAIN)
+        code, out = main(fake, "where")
+        assert code == helper.REFUSED and "stopped halfway" in out
+        code, out = main(fake, "notebook", "after")
+        assert code == helper.REFUSED and "stopped halfway" in out
+        assert main(fake, *SETUP)[0] == 0
+
+    def test_two_trust_files_are_told_in_a_clone_with_no_line(
+            self, fake, clone, sandbox_config_root):
+        old_place(sandbox_config_root)
+        old_place(folder(sandbox_config_root))
+        code, out = main(fake, "where")
+        assert code == helper.REFUSED and "and one in" in out
+
+    def test_a_working_link_stops_the_move(self, fake, clone,
+                                           sandbox_config_root, tmp_path):
+        old_place(sandbox_config_root)
+        (tmp_path / "elsewhere").mkdir()
+        (sandbox_config_root / "working").symlink_to(tmp_path / "elsewhere")
+        code, out = main(fake, *SETUP)
+        assert code == helper.REFUSED and "is a link" in out
+
+    def test_a_move_that_fails_says_to_run_setup_again(
+            self, fake, clone, sandbox_config_root, monkeypatch):
+        from tigerharness.helpers import moving
+        old_place(sandbox_config_root)
+
+        def fails(root, into, marker=True):
+            raise FileExistsError("x is there already")
+        monkeypatch.setattr(moving, "move", fails)
+        code, out = main(fake, *SETUP)
+        assert code == helper.REFUSED and "run setup again" in out
+
+    def test_a_note_that_cannot_be_written_refuses(self, tmp_path):
+        (tmp_path / helper.HELD).mkdir()
+        with pytest.raises(SetupError, match="cannot be written"):
+            helper._told(tmp_path, (4, 1))
+
+    def test_an_unreadable_other_file_names_no_project(self, tmp_path):
+        bad = project.folder("o/bad", tmp_path)
+        bad.mkdir(parents=True)
+        (bad / "helper.json").write_text("{")
+        with pytest.raises(SetupError) as raised:
+            project.other_words(tmp_path / "x.json", tmp_path)
+        assert "o/bad" not in str(raised.value)
+        assert str(tmp_path) not in str(raised.value)
+
+    def test_an_old_git_without_show_scope_refuses(self):
+        def old_git(argv, **kw):
+            return subprocess.CompletedProcess(argv, 129, "", "unknown")
+        with pytest.raises(SetupError, match="git 2.26"):
+            helper._hook_target(old_git)
+
+    def test_one_full_stop(self, fake, clone, tmp_path):
+        assert main(fake, *SETUP)[0] == 0
+        git(clone, "config", "core.hooksPath", "hooks")
+        code, out = main(fake, "check", "1")
+        assert code == helper.HOOK and ".." not in out
+
+    def test_another_hook_that_runs_the_scan_is_used(self, fake, clone):
+        hook = clone / ".git" / "hooks" / "pre-push"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text(f"#!/bin/sh\n{helper.scan_line()} || exit 1\n"
+                        f"npx lint\n")
+        code, out = main(fake, *SETUP)
+        assert code == 0 and "runs the scan already" in out
+        assert hook.read_text().endswith("npx lint\n")
+        order(fake, 1)
+        assert main(fake, "check", "1")[0] != helper.HOOK
+        hook.write_text("#!/bin/sh\nnpx lint\n")
+        code, out = main(fake, *SETUP)
+        assert code == helper.REFUSED and "another hook" in out
+
+
+@pytest.mark.parametrize("lines, runs", [
+    (["exec {scan}"], True),
+    (["#!/bin/sh", "# a note", "{scan}"], True),
+    (["{scan} || exit 1", "npx lint"], True),
+    (["{scan} || exit", "npx lint"], True),
+    (["{scan} || exit $?", "npx lint"], True),
+    (["refs=$(cat)", "printf '%s\\n' \"$refs\" | {scan} || exit 1"], True),
+    (["{scan}", "npx lint"], False),          # its failure is not the hook's
+    (["{scan} || true"], False),
+    (["{scan} || exit 0", "x"], False),
+    (["exit 0", "{scan}"], False),
+    (["exec true", "{scan}"], False),
+    (["# {scan}"], False),
+    (["true || {scan}"], False),
+    (["a && b | {scan} || exit 1"], False),
+    (["npx lint"], False),
+    ([], False),
+])
+def test_runs_scan(lines, runs):
+    text = "\n".join(lines).replace("{scan}", helper.scan_line())
+    assert helper.runs_scan(text) is runs

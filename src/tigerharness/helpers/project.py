@@ -220,21 +220,29 @@ def trust_file(clone: Path, root: Path | None = None,
                              f"`tigerharness helper setup` in it")
         check_upstream(clone, line, run)
         here = folder(line, root)
-        if (here / MOVING).exists():
-            raise SetupError(f"moving {line}'s files into {here} stopped "
-                             f"halfway: run `tigerharness helper setup` in "
-                             f"this clone, which finishes it")
-        if (here / TRUST).exists() and old_repo(root).lower() == line.lower():
-            raise SetupError(f"{line} has a trust file in {here} and one in "
-                             f"{root}, which an older tigerharness wrote. "
-                             f"Remove one of {here / TRUST} and "
-                             f"{root / TRUST}.")
+        _half_moved(line, here, root, old_repo(root).lower() == line.lower())
         return here / TRUST
     old = old_repo(root)
     if old and upstream(clone, run).lower() == old.lower():
+        here = folder(old, root)
+        _half_moved(old, here, root, (here / TRUST).exists())
         return root / TRUST
     raise SetupError("this clone names no project: run `tigerharness helper "
                      "setup` in it")
+
+
+def _half_moved(repo: str, here: Path, root: Path, both: bool) -> None:
+    """Refuse while a move of *repo*'s files from the old place into
+    *here* stopped halfway, or while both places hold its trust file
+    (ADR 0018, section 3)."""
+    if (here / MOVING).exists():
+        raise SetupError(f"moving {repo}'s files into {here} stopped "
+                         f"halfway: run `tigerharness helper setup` in a "
+                         f"clone of it, which finishes it")
+    if both:
+        raise SetupError(f"{repo} has a trust file in {here} and one in "
+                         f"{root}, which an older tigerharness wrote. "
+                         f"Remove one of {here / TRUST} and {root / TRUST}.")
 
 
 def _projects(root: Path) -> list[Path]:
@@ -272,10 +280,19 @@ def other_words(own: Path, root: Path | None = None) -> tuple[str, ...]:
     leads = [p / LEAD for p in _projects(root)] + [root / LEAD]
     words: list[str] = []
     mine = own.resolve()
-    for path in trusts:
-        if path.exists() and path.resolve() != mine:
-            words += load_config(path).private_words
-    for path in leads:
-        if path.exists():
-            words += load_lead(path).private_words
+    try:
+        for path in trusts:
+            if path.exists() and path.resolve() != mine:
+                words += load_config(path).private_words
+        for path in leads:
+            if path.exists():
+                words += load_lead(path).private_words
+    except SetupError:
+        # Named by no path: the message may end up where the other
+        # project's name must not go.
+        raise SetupError("a trust file (helper.json) or lead's list "
+                         "(helpers.json) of another project, in "
+                         "~/.config/tigerharness/, cannot be read, so no "
+                         "text can be checked against its private words") \
+            from None
     return tuple(dict.fromkeys(words))

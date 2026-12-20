@@ -87,6 +87,10 @@ def problems(root: Path, into: Path, ctx: Context, anyway: bool,
                 and new.exists()):
             found.append(f"{old} and {new} are both there: remove one")
     working = root / "working"
+    if working.is_symlink():
+        found.append(f"{working} is a link: put the folder it points to in "
+                     f"its place first")
+        return found
     if not working.is_dir() or _moved(root):
         return found
     for number, path in leases(working):

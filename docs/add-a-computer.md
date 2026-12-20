@@ -11,7 +11,7 @@ Only the lead lands work.
 
 You need:
 
-- a Mac or a Linux computer with `git`, the [GitHub CLI](https://cli.github.com/)
+- a Mac or a Linux computer with `git` (2.26 or later), the [GitHub CLI](https://cli.github.com/)
   (`gh`), [uv](https://docs.astral.sh/uv/) and
   [Claude Code](https://docs.claude.com/en/docs/claude-code/quickstart), signed
   in to a Claude subscription;
@@ -139,7 +139,8 @@ and the program in this clone's git config (`tigerharness.project`,
 finds that folder: `tigerharness helper where` prints it. It adds
 `.claude/settings.local.json` and `.worktrees/` to the clone's exclude file, and
 writes the pre-push hook (step 4). One project has one helper on a computer's
-user: setup refuses another name or account for it, unless `--replace`.
+user: setup refuses another name or account for it, unless `--replace`, which
+waits while an order of the helper it replaces is in progress.
 
 Setup also makes the helper's **notebook**
 ([ADR 0017](adr/0017-a-helpers-notebook-and-roles-per-project.md)): the folder
@@ -188,12 +189,24 @@ Setup wrote a git pre-push hook: from now on, git refuses a push from this folde
 or its worktrees that holds a token, a private word of this project, or one of
 another project set up on this computer's user.
 
-**Check:** `cat .git/hooks/pre-push` shows `helper scan --pre-push`, after the
-full path of the program step 2 installed. If setup said `core.hooksPath is
-set`, git runs hooks from another folder, which another tool keeps. Setup takes
-that folder only when this clone's own git config sets it (`git config --local
-core.hooksPath`), by a full path, and its pre-push hook runs the line setup
-printed: add the line to it by hand, then run step 3 again.
+**Check:** `cat .git/hooks/pre-push` shows `helper scan --pre-push`, after a
+full path that ends in `tigerharness/bin/tigerharness`: the program step 2
+installed.
+
+If another tool keeps the pre-push hook, setup leaves it to you, and prints the
+line to add to it:
+
+- `core.hooksPath is set in the global git config`: git runs hooks from another
+  folder, for every repository. Setup takes that folder only when this clone's
+  own git config names it too, by a full path: `git config --local
+  core.hooksPath <the folder's full path>`. Then add the line as below.
+- `core.hooksPath is set`, or `is another hook`: add the line to that pre-push
+  hook by hand, as its first command, `<the line> || exit 1`, so that a push
+  the scan refuses stops there. The scan reads what git sends on standard input;
+  if the rest of the hook reads it too, save it first (`refs=$(cat)`) and give
+  it to each: `printf '%s\n' "$refs" | <the line> || exit 1`.
+
+Then run step 3 again: it finds the line and writes no hook.
 
 ## 5. Choose when to look for work (optional)
 
@@ -285,11 +298,12 @@ before and has not finished comes first; then orders with the label `P0`, then
   it names. It ends with its pull request ready or closed, or when it is returned
   (`tigerharness helper return <issue> --why "..."`), withdrawn, or its issue
   closes.
-- **"Does not run `... helper scan --pre-push`", or "names the program".**
-  `wait` and `check` refuse while the pre-push hook git would run is not the
-  scan, or this clone's git config names another program, as after a project's
-  tool changed the hooks, or a second install. Run step 3 again in this folder
-  (and step 4's check, for `core.hooksPath`).
+- **"Does not run `... helper scan --pre-push`", "names the program",
+  "another hook" or "core.hooksPath".** `wait` and `check` refuse while the
+  pre-push hook git would run is not the scan, or this clone's git config names
+  another program, as after a project's tool changed the hooks, or a second
+  install. Run step 3 again in this folder; when another tool keeps the hook,
+  do what step 4 says first.
 - **"The notebook changed after its copy was saved".** The helper has
   put it back. What changed is in `working/notebook-<issue>.changed/`, in the
   folder `tigerharness helper where` prints: read it, tell the
@@ -314,8 +328,8 @@ Before [ADR 0018](adr/0018-several-projects-and-a-team-that-helps.md), a helper
 kept its trust file and notes in `~/.config/tigerharness/` itself. To move them
 into the project's folder:
 
-1. Stop the loop (**To stop**, above), and let an order in progress end first:
-   its pull request ready, or the order returned.
+1. Stop the loop: end its Claude Code session. Let an order in progress end
+   first: its pull request ready, or the order returned.
 2. In the `TigerHarness` folder, run the last three lines of step 2. Setup
    refuses to run from a checkout's `.venv`, whose code changes with the branch
    checked out.
@@ -326,15 +340,17 @@ into the project's folder:
    old place, so that an older tigerharness cannot use it.
 
 It moves nothing, and says why, while a wait or a take runs, an order is in
-progress (its session runs, or GitHub cannot tell), a watcher runs, or a copy of
-the notebook is saved. `--move-anyway` moves an order in progress along: the
+progress (its session runs, or cannot be told, and GitHub does not show the
+order ended), a watcher runs, or a copy of the notebook is saved. `--move-anyway` moves an order in progress along: the
 Operator's choice, once no session works it. Stopped halfway, every command says
 so; setup run again finishes the move.
 
-If the old place's trust file is for another project, whose repository can no
-longer be reached, setup for any project refuses until it is moved: setup with
-`--forget-old` moves it aside, into `~/.config/tigerharness/forgotten/`, where
-the scan still reads its private words.
+If the old place's trust file is for another project, setup for this one
+refuses until it is moved: run setup in a clone of that project first (a fresh
+clone will do). If that repository can no longer be reached, setup with
+`--forget-old` moves its files aside instead, into
+`~/.config/tigerharness/forgotten/`, where the scan still reads its private
+words.
 
 **Check:** `tigerharness helper where` prints a path that ends in
 `.config/tigerharness/projects/dingyuzhou/tigerharness`, and the loop starts as

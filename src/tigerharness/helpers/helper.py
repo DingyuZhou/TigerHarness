@@ -723,7 +723,11 @@ def _told(working: Path | None, held: tuple[int, int]) -> bool:
             return True
     except (OSError, ValueError, RecursionError):
         pass
-    write_lease(note, record)
+    try:
+        write_lease(note, record)
+    except OSError as exc:
+        raise SetupError(f"{note} cannot be written "
+                         f"({type(exc).__name__})") from None
     return False
 
 
@@ -1428,12 +1432,17 @@ def _hook_target(run: Callable[..., subprocess.CompletedProcess]
     keeps, and which is used when it runs the scan already: ADR 0018,
     section 2)."""
     try:
-        shown = run(["git", "config", "--show-scope", "--get",
+        shown = run(["git", "config", "--show-scope", "--type=path", "--get",
                      "core.hooksPath"], capture_output=True, text=True,
                     timeout=GIT_S)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise SetupError(f"`git config` did not finish "
                          f"({type(exc).__name__})") from None
+    if shown.returncode not in (0, 1):
+        # Git before 2.26 knows no --show-scope: "not set" it is not.
+        raise SetupError(f"`git config --show-scope` failed (exit "
+                         f"{shown.returncode}): a helper needs git 2.26 or "
+                         f"later")
     if shown.returncode == 0 and shown.stdout.strip():
         scope, _tab, where = shown.stdout.strip().partition("\t")
         target = Path(where) / "pre-push"
@@ -1448,17 +1457,44 @@ def _hook_target(run: Callable[..., subprocess.CompletedProcess]
                 f"core.hooksPath is relative ({where}): each worktree would "
                 f"run its own copy of the hooks. Give it as a full path."), \
                 False
-        if scan_line() not in _text(target):
+        if not runs_scan(_text(target)):
             return target, (
-                f"core.hooksPath is set ({where}): add `{scan_line()}` to "
-                f"{target} by hand, then run this again."), False
+                f"core.hooksPath is set ({where}): add `{scan_line()} || "
+                f"exit 1` to {target} by hand, as its first command (step 4 "
+                f"of docs/add-a-computer.md), then run this again."), False
         return target, "", False
     hooks = Path(_git(run, "rev-parse", "--git-path", "hooks").strip())
     target = hooks / "pre-push"
     if target.exists() and not _text(target).startswith(HOOK_HEAD):
-        return target, (f"{target} is another hook: add `{scan_line()}` to "
-                        f"it by hand."), False
+        if runs_scan(_text(target)):
+            return target, "", False
+        return target, (f"{target} is another hook: add `{scan_line()} || "
+                        f"exit 1` to it by hand, as its first command (step "
+                        f"4 of docs/add-a-computer.md), then run this "
+                        f"again."), False
     return target, "", True
+
+
+def runs_scan(text: str) -> bool:
+    """Does a pre-push hook's *text* run this program's scan so that a
+    push it refuses stops? So it reads when a command runs the scan, fed
+    by a plain pipe or not, with ``exec``, followed by ``|| exit``, or as
+    the last command, and no ``exec`` or ``exit`` comes before it. The
+    shell is not parsed: a hook that does not read so plainly is refused,
+    to be written so."""
+    command = re.compile(
+        r"(?P<exec>exec\s+)?(?:[^|&;]*[^|&;\s]\s*\|\s*)?"
+        + re.escape(scan_line())
+        + r"(?P<exit>\s*\|\|\s*exit(?:\s+(?:[1-9][0-9]*|\$\?))?)?\s*")
+    lines = [line.strip() for line in text.splitlines()]
+    lines = [line for line in lines if line and not line.startswith("#")]
+    for n, line in enumerate(lines, start=1):
+        found = command.fullmatch(line)
+        if found:
+            return bool(found["exec"] or found["exit"] or n == len(lines))
+        if re.match(r"(?:exec|exit)\b", line):
+            return False
+    return False
 
 
 def _text(path: Path) -> str:
@@ -1477,7 +1513,7 @@ def hook_problem(run: Callable[..., subprocess.CompletedProcess]
     target, problem, _write = _hook_target(run)
     if problem:
         return problem
-    if scan_line() not in _text(target):
+    if not runs_scan(_text(target)):
         return (f"the pre-push hook git runs here, {target}, does not run "
                 f"`{scan_line()}`: run `tigerharness helper setup` in this "
                 f"clone again")
@@ -1681,6 +1717,14 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
               f"project has one helper here (ADR 0018, section 6); "
               f"--replace replaces it. Nothing was written.", file=out)
         return REFUSED
+    replacing = other and replace_helper
+    folders = [path.parent / "working"] + ([root / "working"] if moves
+                                           else [])
+    if replacing:
+        why = _replacing(before, gh, out, me, my_login, folders)
+        if why:
+            print(f"{why} Nothing was written.", file=out)
+            return REFUSED
     if base is None and before is not None:
         base = before.base
     if base is None:
@@ -1699,8 +1743,8 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
     settings = nb.settings_path(clone)
     # One that cannot be read stops here.
     named = nb.read_settings(settings).get(nb.SETTING)
-    old = before.private_words if before else ()
-    kept = tuple(dict.fromkeys([*old, *(w.strip() for w in words
+    old_words = before.private_words if before else ()
+    kept = tuple(dict.fromkeys([*old_words, *(w.strip() for w in words
                                         if w.strip())]))
     print(f"This computer acts on GitHub as {my_login} (account {me}). "
           f"Helper {helper} will take work orders in {repo} from:", file=out)
@@ -1738,6 +1782,13 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
         cfg = replace(cfg, every_minutes=before.every_minutes,
                       hours=before.hours)
     with contextlib.ExitStack() as stack:
+        if replacing and path.parent.is_dir():
+            free = stack.enter_context(mv.held(path.parent))
+            why = (_replacing(before, gh, out, me, my_login, folders) if free
+                   else "A wait or a take started meanwhile.")
+            if why:
+                print(f"{why} Nothing was written.", file=out)
+                return REFUSED
         if moves or aside:
             free = stack.enter_context(mv.held(root))
             stops = (mv.problems(root, root / mv.FORGOTTEN if aside
@@ -1749,17 +1800,45 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
                     print(f"Not moved: {line}.", file=out)
                 print("Nothing was moved or written.", file=out)
                 return REFUSED
-            if aside:
-                mv.move(root, root / mv.FORGOTTEN, marker=False)
-                print(f"Moved aside: {old}'s files, into "
-                      f"{root / mv.FORGOTTEN}", file=out)
-            if moves:
-                mv.move(root, path.parent)
-                print(f"Moved: this project's files, into {path.parent}",
-                      file=out)
+            try:
+                if aside:
+                    mv.move(root, root / mv.FORGOTTEN, marker=False)
+                    print(f"Moved aside: {old}'s files, into "
+                          f"{root / mv.FORGOTTEN}", file=out)
+                if moves:
+                    mv.move(root, path.parent)
+                    print(f"Moved: this project's files, into "
+                          f"{path.parent}", file=out)
+            except OSError as exc:
+                print(f"The move stopped ({type(exc).__name__}: {exc}). "
+                      f"Nothing else was written: run setup again, which "
+                      f"finishes it.", file=out)
+                return REFUSED
         return _write_setup(cfg, path, before, other, folder, new, kept_book,
                             named, claude, clone, settings, repo, in_clone,
                             moves, out, run)
+
+
+def _replacing(before: Config, gh: GitHub, out: TextIO, me: int,
+               login: str, folders: list[Path]) -> str:
+    """Why ``--replace`` waits: an order of the helper it replaces is in
+    progress on this computer, by section 1's test (ADR 0018, section 6,
+    item 1); "" when none is. The leases are read as that helper's, with
+    its own account."""
+    if before.account and before.account != me:
+        me, login = account(gh, f"/user/{before.account}")
+    for working in folders:
+        if working.is_dir() and not working.is_symlink():
+            ctx = Context(before, gh, out, me, login, working=working)
+            held = holding(ctx, 0, continuing=False)
+            if held:
+                return (f"{before.helper}'s order in issue #{held[0]} is in "
+                        f"progress on this computer, and --replace waits "
+                        f"until it ends: when its pull request is ready or "
+                        f"closed, when it is returned (`tigerharness helper "
+                        f"return {held[0]} --why \"...\"`), withdrawn, or "
+                        f"its issue closes.")
+    return ""
 
 
 def _write_setup(cfg: Config, path: Path, before: Config | None,
@@ -2015,8 +2094,8 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
             if lined and args.cmd in ("wait", "check"):
                 problem = hook_problem() or program_problem(clone)
                 if problem:
-                    print(f"tigerharness helper: {problem}. Nothing else "
-                          f"was done.", file=out)
+                    print(f"tigerharness helper: {problem.rstrip('.')}. "
+                          f"Nothing else was done.", file=out)
                     return HOOK if args.cmd == "check" else REFUSED
         if args.cmd == "where":
             print(path.parent, file=out)
