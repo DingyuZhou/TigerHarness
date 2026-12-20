@@ -280,8 +280,8 @@ def _projects(root: Path) -> list[Path]:
     for owner in owners:
         try:
             found += sorted(owner.iterdir())
-        except NotADirectoryError:
-            continue
+        except (NotADirectoryError, FileNotFoundError):  # a stray file, or
+            continue                                      # a dangling link
         except OSError:
             raise SetupError(UNREAD) from None
     return found

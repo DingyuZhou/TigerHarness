@@ -738,6 +738,10 @@ class TestHooksAndProgram:
         assert code == helper.REFUSED and "as its first command" in out
         (hooks / "pre-push").write_text(
             f"#!/bin/sh\n{helper.scan_line()} || exit 1\nnpx lint\n")
+        # Git ignores a hook it may not execute: so does setup.
+        code, out = main(fake, *SETUP)
+        assert code == helper.REFUSED and "chmod +x" in out
+        (hooks / "pre-push").chmod(0o755)
         code, out = main(fake, *SETUP)
         assert code == 0, out
         assert "runs the scan already" in out
@@ -933,6 +937,7 @@ class TestReview:
         hook.parent.mkdir(exist_ok=True)
         hook.write_text(f"#!/bin/sh\n{helper.scan_line()} || exit 1\n"
                         f"npx lint\n")
+        hook.chmod(0o755)
         code, out = main(fake, *SETUP)
         assert code == 0 and "runs the scan already" in out
         assert hook.read_text().endswith("npx lint\n")
@@ -944,33 +949,39 @@ class TestReview:
 
 
 @pytest.mark.parametrize("lines, runs", [
+    # The three forms of docs/add-a-computer.md, step 4.
     (["exec {scan}"], True),
-    (["#!/bin/sh", "# a note", "{scan}"], True),
-    (["{scan} || exit 1", "npx lint"], True),
-    (["{scan} || exit", "npx lint"], True),
-    (["{scan} || exit $?", "npx lint"], True),
-    (["refs=$(cat)", "printf '%s\\n' \"$refs\" | {scan} || exit 1"], True),
-    (["{scan}", "npx lint"], False),          # its failure is not the hook's
+    (["#!/bin/sh", "# a note", "", "  {scan} || exit 1", "npx lint"], True),
+    (["refs=$(cat)", "printf '%s\\n' \"$refs\" | {scan} || exit 1",
+      "npx lint"], True),
+    # Anything else.
+    (["{scan}"], False),
+    (["{scan} || exit"], False),
+    (["{scan} || exit $?"], False),
+    (["{scan} || exit 256"], False),
     (["{scan} || true"], False),
-    (["{scan} || exit 0", "x"], False),
-    (["exit 0", "{scan}"], False),
-    (["exec true", "{scan}"], False),
-    (["# {scan}"], False),
-    (["true || {scan}"], False),
-    (["a && b | {scan} || exit 1"], False),
+    (["{scan}", "npx lint"], False),
+    (["# {scan} || exit 1"], False),
+    (["exit 0", "{scan} || exit 1"], False),
+    (["exec true", "{scan} || exit 1"], False),
+    (["true || {scan} || exit 1"], False),
+    (["true | {scan} || exit 1"], False),
     (['. "$(dirname "$0")/h"', "{scan} || exit 1"], False),
     (['[ "$HUSKY" = "0" ] && exit 0', "{scan} || exit 1"], False),
-    (["return 0", "{scan} || exit 1"], False),
-    (["true | {scan} || exit 1"], False),
-    (["exec printf x | {scan}", "x"], False),
-    (["refs=$(cat)", "{scan} || exit 1"], False),   # reads nothing
-    (["refs=$(cat)", "printf '%s\\n' \"$other\" | {scan} || exit 1"], False),
-    (["refs=\"$(cat)\"", "printf '%s\\n' \"$refs\" | {scan} || exit 1",
-      "npx lint"], True),
-    (["exec printf '%s\\n' \"$refs\" | {scan}"], False),
-    (["{scan} || exit 1 \\", "&& true"], False),
     (["x() {", "exit 0", "}", "{scan} || exit 1"], False),
-    (["npx lint"], False),
+    (["{scan} || exit 1 \\", "&& true"], False),
+    (["refs=$(cat)", "{scan} || exit 1"], False),
+    (["input=$(cat)", "refs=$(cat)",
+      "printf '%s\\n' \"$refs\" | {scan} || exit 1"], False),
+    (["refs=$(cat)", "refs=$(cat)",
+      "printf '%s\\n' \"$refs\" | {scan} || exit 1"], False),
+    (["RANDOM=$(cat)", "printf '%s\\n' \"$RANDOM\" | {scan} || exit 1"],
+     False),
+    (["refs=\"$(cat)\"", "printf '%s\\n' \"$refs\" | {scan} || exit 1"],
+     False),
+    (["\f# ; exit 0", "{scan} || exit 1"], False),
+    (["{scan} || exit 1\r"], False),
+    (["\u2028{scan} || exit 1"], False),
     ([], False),
 ])
 def test_runs_scan(lines, runs):
@@ -993,6 +1004,7 @@ class TestReviewTwo:
         shared.mkdir()
         (shared / "pre-push").write_text(
             f"#!/bin/sh\n{helper.scan_line()} || exit 1\n")
+        (shared / "pre-push").chmod(0o755)
         home = tmp_path / "home"
         home.mkdir()
         (home / ".gitconfig").write_text(f"[core]\n\thooksPath = {shared}\n")
@@ -1007,6 +1019,7 @@ class TestReviewTwo:
         (home / "hooks").mkdir(parents=True)
         (home / "hooks" / "pre-push").write_text(
             f"#!/bin/sh\n{helper.scan_line()} || exit 1\n")
+        (home / "hooks" / "pre-push").chmod(0o755)
         monkeypatch.setenv("HOME", str(home))
         git(clone, "config", "--local", "core.hooksPath", "~/hooks")
         code, out = main(fake, *SETUP)
@@ -1179,7 +1192,7 @@ class TestReviewTwo:
                 project.other_words(tmp_path / "x.json", tmp_path)
         finally:
             owner.chmod(0o700)
-        assert "o" not in str(raised.value).split("~/.config")[0].split()
+        assert str(raised.value) == project.UNREAD
 
     def test_an_unreadable_file_is_not_skipped(self, tmp_path):
         other = project.folder("o/other", tmp_path)
@@ -1191,3 +1204,112 @@ class TestReviewTwo:
                 project.other_words(tmp_path / "x.json", tmp_path)
         finally:
             (other / "helper.json").chmod(0o600)
+
+
+def executable(path: Path, text: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    path.chmod(0o755)
+    return path
+
+
+class TestReviewThree:
+    """What the third review round of build step 1 found."""
+
+    def scan_hook(self, folder: Path) -> Path:
+        return executable(folder / "pre-push",
+                          f"#!/bin/sh\n{helper.scan_line()} || exit 1\n")
+
+    def home(self, tmp_path, monkeypatch, hooks: str) -> Path:
+        home = tmp_path / "home"
+        home.mkdir()
+        (home / ".gitconfig").write_text(f"[core]\n\thooksPath = {hooks}\n")
+        monkeypatch.setenv("HOME", str(home))
+        return home
+
+    def test_a_shared_folder_named_with_a_tilde(self, fake, clone, tmp_path,
+                                               monkeypatch):
+        home = self.home(tmp_path, monkeypatch, "~/shared")
+        self.scan_hook(home / "shared")
+        git(clone, "config", "--local", "core.hooksPath",
+            str(home / "shared"))
+        code, out = main(fake, *SETUP)
+        assert code == helper.REFUSED and "for every repository" in out
+
+    def test_a_shared_folder_named_through_a_link(self, fake, clone,
+                                                  tmp_path, monkeypatch):
+        shared = tmp_path / "shared"
+        self.scan_hook(shared)
+        self.home(tmp_path, monkeypatch, str(shared))
+        (tmp_path / "link").symlink_to(shared)
+        git(clone, "config", "--local", "core.hooksPath",
+            str(tmp_path / "link"))
+        code, out = main(fake, *SETUP)
+        assert code == helper.REFUSED and "for every repository" in out
+
+    def test_a_relative_user_wide_folder_is_each_clone_s_own(
+            self, fake, clone, tmp_path, monkeypatch):
+        self.home(tmp_path, monkeypatch, ".githooks")
+        self.scan_hook(clone / ".githooks")
+        git(clone, "config", "--local", "core.hooksPath",
+            str(clone / ".githooks"))
+        code, out = main(fake, *SETUP)
+        assert code == 0 and "runs the scan already" in out
+
+    def test_a_local_folder_that_is_not_there(self, fake, clone, tmp_path,
+                                              monkeypatch):
+        self.scan_hook(tmp_path / "shared")
+        self.home(tmp_path, monkeypatch, str(tmp_path / "shared"))
+        git(clone, "config", "--local", "core.hooksPath",
+            str(tmp_path / "missing"))
+        code, out = main(fake, *SETUP)
+        assert code == helper.REFUSED and "chmod +x" in out
+
+    @pytest.mark.parametrize("scope", ["worktree", "command"])
+    def test_a_scope_of_its_own(self, scope):
+        def shown(argv, **kw):
+            return subprocess.CompletedProcess(argv, 0, f"{scope}\t/h\n", "")
+        target, problem, write = helper._hook_target(shown)
+        assert "this clone's own config" in problem and not write
+
+    def test_a_hook_git_may_not_execute_is_not_the_scan(self, fake, clone):
+        assert main(fake, *SETUP)[0] == 0
+        order(fake, 1)
+        assert main(fake, "check", "1")[0] == 0
+        (clone / ".git" / "hooks" / "pre-push").chmod(0o644)
+        code, out = main(fake, "check", "1")
+        assert code == helper.HOOK and "not executable" in out
+        assert main(fake, *SETUP)[0] == 0  # written again, executable
+        assert main(fake, "check", "1")[0] == 0
+
+    def test_another_tool_s_hook_git_may_not_execute(self, fake, clone):
+        hook = self.scan_hook(clone / ".git" / "hooks")
+        hook.chmod(0o644)
+        code, out = main(fake, *SETUP)
+        assert code == helper.REFUSED and "chmod +x" in out
+
+    def test_an_unreadable_lease_names_its_file(self, fake, clone,
+                                                sandbox_config_root):
+        here = folder(sandbox_config_root)
+        old_helper(here / "helper.json", HELPER[0])
+        (here / "working").mkdir()
+        (here / "working" / "issue-4.json").write_text("{")
+        code, out = main(fake, *SETUP, "--replace")
+        assert code == helper.REFUSED and "cannot be read" in out
+        assert str(here / "working" / "issue-4.json") in out
+
+    def test_a_dangling_owner_link_holds_no_project(self, tmp_path):
+        (tmp_path / "projects").mkdir()
+        (tmp_path / "projects" / "gone").symlink_to(tmp_path / "nowhere")
+        assert project.other_words(tmp_path / "x.json", tmp_path) == ()
+
+    def test_a_shared_folder_named_in_another_case(self, fake, clone,
+                                                   tmp_path, monkeypatch):
+        shared = tmp_path / "shared"
+        self.scan_hook(shared)
+        if not (tmp_path / "Shared").exists():
+            pytest.skip("this disk tells cases apart")
+        self.home(tmp_path, monkeypatch, str(tmp_path / "Shared"))
+        git(clone, "config", "--local", "core.hooksPath", str(shared))
+        code, out = main(fake, *SETUP)
+        assert code == helper.REFUSED and "for every repository" in out

@@ -201,14 +201,19 @@ line to add to it:
   the hooks in that folder for every repository, where the helper's hook would
   refuse their pushes. Setup refuses it, and a clone setting to the same folder.
   The helper's own computer user should need none: remove it with `git config
-  --global --unset core.hooksPath`.
-- `core.hooksPath is set`, or `is another hook`: add the line to that pre-push
-  hook by hand, as its first command, `<the line> || exit 1`, so that a push
-  the scan refuses stops there. Only lines that save what git sends may come
-  before it: the scan reads standard input, so if the rest of the hook reads it
-  too, save it first, `refs=$(cat)`, then run the scan as `printf '%s\n'
-  "$refs" | <the line> || exit 1`, and give `"$refs"` to the rest the same way.
-  Setup reads the hook's lines, not its shell, and takes no other form.
+  --global --unset core.hooksPath` (a system one is in the file `git config
+  --system --list --show-origin` names).
+- `core.hooksPath is set`, or `is another hook`: add the line setup printed to
+  that pre-push hook by hand, after its `#!` line and comments, as its first
+  command, and make the hook executable (`chmod +x <the hook>`): git skips a
+  hook it may not execute. Setup reads the hook's lines, not its shell, and
+  takes one of three forms, word for word, `<the line>` being the scan command
+  setup printed:
+  - `<the line> || exit 1`, so that a push the scan refuses stops there;
+  - `exec <the line>`, when the hook should do nothing else;
+  - when the rest of the hook reads what git sends on standard input too, as
+    the scan does: `refs=$(cat)` on one line, then `printf '%s\n' "$refs" |
+    <the line> || exit 1`, and give `"$refs"` to the rest the same way.
 
 Then run step 3 again: it finds the line and writes no hook.
 

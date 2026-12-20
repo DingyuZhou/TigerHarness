@@ -1453,73 +1453,76 @@ def _hook_target(run: Callable[..., subprocess.CompletedProcess]
     if shown.returncode == 0 and shown.stdout.strip():
         scope, _tab, where = shown.stdout.strip().partition("\t")
         target = Path(where) / "pre-push"
-        if scope != "local":
+        if scope in ("global", "system"):
             return target, (
                 f"core.hooksPath is set in the {scope} git config ({where}): "
                 f"git runs the hooks there for every repository, and a "
                 f"helper's hook there would refuse their pushes. Remove it "
                 f"from that config (step 4 of docs/add-a-computer.md)."), \
                 False
+        if scope != "local":
+            return target, (
+                f"core.hooksPath is set in the {scope} git config ({where}): "
+                f"set it in this clone's own config (`git config --local`), "
+                f"or not at all."), False
         if not Path(where).is_absolute():
             return target, (
                 f"core.hooksPath is relative ({where}): each worktree would "
                 f"run its own copy of the hooks. Give it as a full path."), \
                 False
-        if Path(where).resolve() in _shared_hooks(run):
+        if any(_same(Path(where), shared) for shared in _shared_hooks(run)):
             return target, (
                 f"core.hooksPath ({where}) is the folder that your user's or "
                 f"the system's git config names for every repository: a "
                 f"helper's hook there would refuse their pushes. Give this "
                 f"clone a folder of its own, or none."), False
-        if not runs_scan(_text(target)):
-            return target, (
-                f"core.hooksPath is set ({where}): add `{scan_line()} || "
-                f"exit 1` to {target} by hand, as its first command (step 4 "
-                f"of docs/add-a-computer.md), then run this again."), False
+        if not (runs_scan(_text(target)) and _executable(target)):
+            return target, (f"core.hooksPath is set ({where}): "
+                            f"{_add_by_hand(target)}."), False
         return target, "", False
     hooks = Path(_git(run, "rev-parse", "--git-path", "hooks").strip())
     target = hooks / "pre-push"
     if target.exists() and not _text(target).startswith(HOOK_HEAD):
-        if runs_scan(_text(target)):
+        if runs_scan(_text(target)) and _executable(target):
             return target, "", False
-        return target, (f"{target} is another hook: add `{scan_line()} || "
-                        f"exit 1` to it by hand, as its first command (step "
-                        f"4 of docs/add-a-computer.md), then run this "
-                        f"again."), False
+        return target, (f"{target} is another hook: "
+                        f"{_add_by_hand(target)}."), False
     return target, "", True
 
 
+def scan_forms() -> tuple[tuple[str, ...], ...]:
+    """The forms in which a pre-push hook kept by another tool may run the
+    scan, as its first commands, word for word (docs/add-a-computer.md,
+    step 4): so that a push the scan refuses stops, and the scan reads
+    what git sends."""
+    line = scan_line()
+    return ((f"exec {line}",), (f"{line} || exit 1",),
+            ("refs=$(cat)", f"printf '%s\\n' \"$refs\" | {line} || exit 1"))
+
+
 def runs_scan(text: str) -> bool:
-    """Does a pre-push hook's *text* scan each push first, so that a push
-    the scan refuses stops? So it reads when its first command runs the
-    scan: with ``exec``, followed by ``|| exit`` (with no code, a code that
-    is not 0, or ``$?``), or as the hook's only command. Before it may
-    come only lines that save what git sends (``refs=$(cat)``), and then
-    the scan reads it from them: ``printf '%s\\n' "$refs" | <scan> ||
-    exit 1``. The shell is not parsed: any other hook is refused, and the
-    refusal gives the line to add."""
-    name = r"[A-Za-z_][A-Za-z0-9_]*"
-    command = re.compile(
-        r"(?P<exec>exec\s+)?"
-        r"(?:printf\s+'%s\\n'\s+\"\$(?P<fed>" + name + r")\"\s*\|\s*)?"
-        + re.escape(scan_line())
-        + r"(?P<exit>\s*\|\|\s*exit(?:\s+(?:[1-9][0-9]*|\$\?))?)?")
-    saved: set[str] = set()
-    lines = [line.strip() for line in text.splitlines()]
-    lines = [line for line in lines if line and not line.startswith("#")]
-    for n, line in enumerate(lines, start=1):
-        keep = re.fullmatch(r"(" + name + r")=(?:\$\(cat\)|\"\$\(cat\)\")",
-                            line)
-        if keep:
-            saved.add(keep[1])
-            continue
-        found = command.fullmatch(line)
-        if (found is None or (found["exec"] and found["fed"])
-                or (found["fed"] or "") not in saved | {""}
-                or (saved and not found["fed"])):
-            return False
-        return bool(found["exec"] or found["exit"] or n == len(lines))
-    return False
+    """Does a pre-push hook's *text* scan each push first? Only when its
+    first commands, after the ``#!`` line, comments and blank lines, are
+    one of :func:`scan_forms`. Lines are read as the shell reads them:
+    split at newlines only, with only spaces and tabs around them, so a
+    carriage return or a form feed makes a line no form and no comment.
+    The shell is not parsed: any other hook is refused, and the refusal
+    gives the line to add."""
+    lines = [line.strip(" \t") for line in text.split("\n")]
+    commands = [line for line in lines if line and not line.startswith("#")]
+    return any(tuple(commands[:len(form)]) == form for form in scan_forms())
+
+
+def _executable(path: Path) -> bool:
+    """Would git run the hook at *path*? A file it may execute."""
+    return path.is_file() and os.access(path, os.X_OK)
+
+
+def _add_by_hand(target: Path) -> str:
+    """How to make another tool's hook at *target* scan each push."""
+    return (f"add `{scan_line()} || exit 1` to {target} by hand, as its "
+            f"first command, and make it executable (`chmod +x {target}`), "
+            f"as step 4 of docs/add-a-computer.md says; then run this again")
 
 
 def _shared_hooks(run: Callable[..., subprocess.CompletedProcess]
@@ -1535,13 +1538,24 @@ def _shared_hooks(run: Callable[..., subprocess.CompletedProcess]
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise SetupError(f"`git config` did not finish "
                              f"({type(exc).__name__})") from None
-        if done.returncode == 0 and done.stdout.strip():
-            shared.add(Path(done.stdout.strip()).resolve())
+        value = Path(done.stdout.strip())
+        if done.returncode == 0 and value.is_absolute():
+            # A relative one is each repository's own folder.
+            shared.add(value)
         elif done.returncode not in (0, 1):
             raise SetupError(f"`git config {scope} --get core.hooksPath` "
                              f"failed (exit {done.returncode}: "
                              f"{done.stderr.strip()[:200]})")
     return shared
+
+
+def _same(one: Path, other: Path) -> bool:
+    """Are *one* and *other* the same folder, as the file system says (a
+    link, or a disk that ignores case)?"""
+    try:
+        return os.path.samefile(one, other)
+    except OSError:
+        return False
 
 
 def _text(path: Path) -> str:
@@ -1560,10 +1574,11 @@ def hook_problem(run: Callable[..., subprocess.CompletedProcess]
     target, problem, _write = _hook_target(run)
     if problem:
         return problem
-    if not runs_scan(_text(target)):
+    if not (runs_scan(_text(target)) and _executable(target)):
         return (f"the pre-push hook git runs here, {target}, does not run "
-                f"`{scan_line()}`: run `tigerharness helper setup` in this "
-                f"clone again")
+                f"`{scan_line()}` as its first command, or is not "
+                f"executable: run `tigerharness helper setup` in this clone "
+                f"again")
     return ""
 
 
@@ -1936,6 +1951,11 @@ def _replacing(before: Config, gh: GitHub, out: TextIO,
                     f"it, delete {path} and run setup again.")
         ctx = Context(before, gh, out, *who, working=working)
         held = holding(ctx, 0, continuing=False, mark=mark)
+        if held and not held[1]:
+            return (f"{before.helper}'s lease of issue #{held[0]} cannot be "
+                    f"read. Once you have checked that no session works it, "
+                    f"delete {working / f'issue-{held[0]}.json'} and run "
+                    f"setup again.")
         if held:
             return (f"{before.helper}'s order in issue #{held[0]} is in "
                     f"progress on this computer, and --replace is refused "
