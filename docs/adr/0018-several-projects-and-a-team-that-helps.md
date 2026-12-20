@@ -137,14 +137,15 @@
      loop. They share the computer and the subscription, not a lock.
    - Two clones of one project share its folder, so between them they still take
      one order at a time: `helper.lock` keeps a second wait out, and `take`, under
-     the take lock, refuses a new order while another lease in that project's
-     `working/` holds an order in progress (an order sent by hand reaches `take`
-     without a wait). `wait` uses the same test before it offers a new order, and
-     keeps waiting while it holds. For both, only a lease of the issue being taken
-     or continued is left out of the test; any other lease counts, this session's
-     own included. When `wait` offers to continue an order whose session has
-     ended, other leases whose session has ended do not count either, so two of
-     them never block each other; it offers them one at a time. A lease whose
+     the take lock, refuses an order, new or continued, while another lease in
+     that project's `working/` holds an order in progress (an order sent by hand
+     reaches `take` without a wait). `wait` uses the same test before it offers
+     an order, and keeps waiting while it holds. Both apply one rule: a lease of
+     the issue being taken or continued is left out of the test, and any other
+     lease counts, this session's own included, except that when the order
+     continues one whose session has ended, other leases whose session has ended
+     are left out too. So two such leases never block each other, and `wait`
+     offers them one at a time. A lease whose
      session reads as alive for good is ended by the Operator with `helper return`,
      which the held-up wait's message names.
    - The first time a wait is held up that way, it ends, as for an order, with a
@@ -259,7 +260,10 @@
    config line. Any clone of that project will do, a fresh one too. Setup for any
    other project refuses until then: the old place's hook scans only its own
    project's words, so a second project must not start beside it. An Operator who
-   no longer helps the old project clones it once to move it. It moves only when:
+   no longer helps the old project clones it once to move it. When its repository
+   cannot be reached any more (deleted, or private), `helper setup --forget-old`
+   moves the old place aside whole, under the same conditions as the move. It
+   moves only when:
    - neither of the old place's locks is held: a `wait` holds `helper.lock` for
      as long as it waits, so the Operator stops the helper's loop first, and setup
      says so;
@@ -283,10 +287,12 @@
      finishes it. A folder without it is never read as a half-done move.
    - Setup never overwrites a file that is on both sides: it refuses and names it.
    - The plain `working` file stays in the old place until the release that stops
-     reading the old place, which removes it.
+     reading the old place, which removes it, and a stray `roll-call.json` with
+     it.
 4. After the move, an older version finds no trust file and refuses, saying to run
    setup. An older command that read the trust file just before the move fails at
-   its first write in the old place. If it had marked an order taken, the new
+   its first write in `working/`; what it did before that (a post on GitHub, a
+   `roll-call.json` beside the plain file) stays done. If it had marked an order taken, the new
    `wait` offers that order to continue, so one session works it.
 5. If an older version's setup writes a new trust file in the old place anyway, every
    new command refuses while both exist. It names both, until the Operator removes
@@ -294,7 +300,8 @@
 6. So an older and a newer `tigerharness` on one computer never work one project
    from two places:
    - before the move, both use the old place;
-   - after it, an older command refuses, or fails at its first write (item 4).
+   - after it, an older command refuses, or fails at its first write in
+     `working/` (item 4).
 7. The lead's list moves too, only by the drive's own check, which runs at every
    report; the `helpers` commands read the list wherever it is.
    - The check holds the journal's own lock, so two reports never move it at once,
@@ -343,7 +350,12 @@
      the line into the clone's `.claude/settings.local.json`, next to
      `autoMemoryDirectory` and `GH_CONFIG_DIR`.
    They run before setup ends, so the first session in the clone already has the
-   plugin. Writing the marketplace into the settings file instead was rejected: it
+   plugin. That file holds home-folder paths, and a project other than
+   TigerHarness does not ignore it, nor `.worktrees/`, where orders run. So setup
+   adds both to the clone's `.git/info/exclude`, which is never pushed, and
+   refuses a clone whose project tracks `.claude/settings.local.json`; this comes
+   in step 1, with the first clone of a second project. The same reason rejects
+   `CLAUDE.local.md` (Rejected). Writing the marketplace into the settings file instead was rejected: it
    is added in the background after a session starts, so that first session would
    run without the rules.
 4. Claude Code keeps one list of marketplaces for the user, so `tigerharness` names
@@ -359,16 +371,20 @@
      before, and whether `/clear` loads the plugin afresh is not known;
    - `wait` compares that record, for its own session's id, with the same hash of
      its own package's plugin folder. It refuses when they differ, and when there
-     is no record (hooks turned off, for example), and asks for a new session,
-     not `claude --continue` or `/clear`.
+     is no record, and asks for a new session, not `claude --continue` or
+     `/clear`;
+   - the hook's command line is a fixed interface, the same in every build and
+     held by a test, so an old copy's hook still records with a newer program.
    So a copy that Claude Code did not update is caught, whatever its version
    says, and so is a session started before an upgrade. When the copy on disk is
    the same as the package's, a new session is all it takes. When the copy on disk
-   differs, `wait` also installs the plugin again (`claude plugin uninstall`, then
+   differs, or when there is no record (then `wait` cannot see the copy), `wait`
+   also installs the plugin again (`claude plugin uninstall`, then
    `install` with the same scope) before it asks for a new session. That this replaces a copy
    of the same version is trial 7. It reinstalls at most once for each installed
-   build and clone; when the files still differ after that, it refuses and tells
-   the Operator. These `claude plugin` commands, from setup or from
+   build and clone; when the files still differ after that, or there is still no
+   record, it refuses and tells the Operator, naming hooks turned off as one
+   cause. These `claude plugin` commands, from setup or from
    any project's `wait`, run under one lock per user, since they change the user's
    one plugin list. When the marketplace names another install that still
    exists, `wait` and setup refuse and name both, rather than point it at their
@@ -388,7 +404,8 @@
      part 1, rule 1);
    - how a direct request from the Operator is worked: look through the open
      issues and pull requests first, open a draft pull request early, commit and
-     push at every finished step, and write the Lessons in the pull request;
+     push at every finished step, add files by name and never all of them, and
+     write the Lessons in the pull request;
    - the notebook's rules;
    - stay inside the clone (in a helping folder: the folder and the helped clone),
      and of TigerHarness's own files read only the project's folder that `helper
@@ -683,6 +700,9 @@ these rules.
    - the base branch (section 4, item 9): setup records it, and `take` and its
      texts use it. It comes in step 1, so a project set up in step 1's release
      does not read as an old trust file and keep `develop`;
+   - setup adding `.claude/settings.local.json` and `.worktrees/` to the clone's
+     `.git/info/exclude`, and refusing a project that tracks that file
+     (section 4, item 3);
    - the trust file's writer carrying forward keys it does not know, so an older
      version run after a newer one drops nothing;
    - the refusals of section 6, item 2: no helper where a lead's list is, and no
@@ -693,6 +713,8 @@ these rules.
    - `wait` compares the loaded plugin's files with its own;
    - setup's restart line and the skill ask for a new session, no longer
      `claude --continue`;
+   - the skill and the brief take the base branch from `take`'s output, in place
+     of `develop`;
    - `tigerharness helper rules` prints the rules;
    - this repository's skill moves into the plugin, and `AGENTS.md`'s helper steps
      move to the plugin's rules.
