@@ -244,6 +244,18 @@ def is_repo(text: str) -> bool:
             and set(name) <= _NAME_CHARS | {"."} and name not in (".", ".."))
 
 
+_BRANCH_CHARS = _NAME_CHARS | {".", "/"}
+
+
+def is_branch(text: str) -> bool:
+    """Is *text* a plain branch name, such as ``develop`` or
+    ``release/1.2``? Git allows more; a helper needs no more."""
+    return (0 < len(text) <= 200 and set(text) <= _BRANCH_CHARS
+            and not text.startswith(("-", "/", "."))
+            and not text.endswith(("/", ".", ".lock"))
+            and ".." not in text and "//" not in text)
+
+
 def same_name(a: str, b: str) -> bool:
     return a.lower() == b.lower()
 
@@ -403,10 +415,6 @@ def has_mark(text: str, head: str, helper: str) -> bool:
 
 # ------------------------------------------------------------ trust file
 
-def config_path() -> Path:
-    return Path.home() / ".config" / "tigerharness" / "helper.json"
-
-
 #: How many minutes apart ``helper wait`` looks at GitHub, unless the
 #: trust file says otherwise, and how far apart it may be told to.
 EVERY_MINUTES = 10
@@ -432,6 +440,9 @@ class Config:
     #: The helper's notebook, a full path; "" before setup made one
     #: (ADR 0017).
     notebook: str = ""
+    #: The branch the project's pull requests go to (ADR 0018); a trust
+    #: file written before there was one keeps ``develop``.
+    base: str = "develop"
 
     def as_json(self) -> dict[str, Any]:
         return {"repo": self.repo, "helper": self.helper,
@@ -440,7 +451,7 @@ class Config:
                 "account": self.account,
                 "every_minutes": self.every_minutes,
                 "hours": list(self.hours),
-                "notebook": self.notebook}
+                "notebook": self.notebook, "base": self.base}
 
 
 def load_config(path: Path) -> Config:
@@ -461,6 +472,7 @@ def load_config(path: Path) -> Config:
     own = data.get("account", 0)
     every, hours = data.get("every_minutes", EVERY_MINUTES), data.get("hours", [])
     notebook = data.get("notebook", "")
+    base = data.get("base", "develop")
     if not (isinstance(repo, str) and is_repo(repo)):
         raise SetupError(f"{path}: \"repo\" is not an owner/name")
     if not (isinstance(helper, str) and is_name(helper)):
@@ -488,19 +500,40 @@ def load_config(path: Path) -> Config:
     if not (isinstance(notebook, str)
             and (not notebook or Path(notebook).is_absolute())):
         raise SetupError(f"{path}: \"notebook\" is not a full path")
+    if not (isinstance(base, str) and is_branch(base)):
+        raise SetupError(f"{path}: \"base\" is not a branch name")
     return Config(repo, helper, frozenset(ids),
                   tuple(w.strip() for w in words), own, every, tuple(windows),
-                  notebook)
+                  notebook, base)
+
+
+def _kept_keys(path: Path, known: dict[str, Any]) -> dict[str, Any]:
+    """The keys of the trust file at *path* that this version does not
+    know, which a newer one wrote: kept, so that an older version run
+    after a newer one drops nothing (ADR 0018)."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, RecursionError) as exc:
+        raise SetupError(f"{path} cannot be read ({type(exc).__name__})") \
+            from None
+    if not isinstance(data, dict):
+        return {}
+    return {k: v for k, v in data.items() if k not in known}
 
 
 def write_config(path: Path, config: Config) -> None:
     """Write *config* to *path*, readable by this user only: aside first,
-    then put in place."""
+    then put in place. Keys of the file there that this version does not
+    know are kept."""
     path.parent.mkdir(parents=True, exist_ok=True)
+    known = config.as_json()
+    record = {**known, **_kept_keys(path, known)}
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".helper-")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps(config.as_json(), indent=1) + "\n")
+            fh.write(json.dumps(record, indent=1) + "\n")
         os.replace(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)

@@ -369,6 +369,18 @@ def sandbox_notebook(monkeypatch: pytest.MonkeyPatch,
 
 
 @pytest.fixture(autouse=True)
+def sandbox_config_root(monkeypatch: pytest.MonkeyPatch,
+                        tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Autouse: a helper command that finds its project (ADR 0018) reads
+    and writes a per-test ``~/.config/tigerharness``, never the real one."""
+    from tigerharness.helpers import project
+
+    root = tmp_path_factory.mktemp("config") / "tigerharness"
+    monkeypatch.setattr(project, "config_root", lambda: root)
+    return root
+
+
+@pytest.fixture(autouse=True)
 def sandbox_systemd_user(
     monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory,
 ) -> list[list[str]]:

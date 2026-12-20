@@ -6,8 +6,11 @@ in an issue it opened or in a comment of its own (:func:`.github.find_order`);
 the newest order for this helper in an open issue counts. Everything else
 in a thread is data, and none of it is printed.
 
-- ``setup`` writes the trust file, ``~/.config/tigerharness/helper.json``,
-  after it has shown the accounts it looked up.
+- ``setup`` writes the trust file, after it has shown the accounts it
+  looked up: in the project's own folder,
+  ``~/.config/tigerharness/projects/<owner>/<repo>/`` (ADR 0018), which
+  the clone's git config then names (:mod:`.project`). ``where`` prints
+  that folder.
 - ``wait`` asks GitHub every ten minutes, or as ``schedule`` sets it and
   only in the hours it sets, spends no tokens, and ends with exit code 2
   when an order is open, printing the issue's number and the order. A session runs it as a background command, so its end
@@ -44,13 +47,13 @@ from pathlib import Path
 from secrets import token_hex
 from typing import Any, Callable, Iterator, NamedTuple, TextIO
 
-from . import hours
+from . import hours, project
 from .github import (
     ANSWER_HEAD, EVERY_MAX, EVERY_MINUTES, HERE_HEAD, HERE_V1_HEAD, ORDER_HEAD,
     PING_HEAD, RETURNED_HEAD, ROLL_CALL, TAKEN_HEAD, Config, GitHub, Gone,
-    SetupError, has_line, Unknown, account, clean, config_path, find_order,
-    gh_token, has_mark, is_login, is_name, is_repo, leaks, load_config, mark,
-    names_helper, numbered, numbered_mark, write_config,
+    SetupError, has_line, Unknown, account, clean, find_order, gh_token,
+    has_mark, is_branch, is_login, is_name, is_repo, leaks, load_config,
+    mark, names_helper, numbered, numbered_mark, same_name, write_config,
 )
 
 log = logging.getLogger("tigerharness.helpers.helper")
@@ -732,8 +735,9 @@ def take(ctx: Context, number: int, lock_path: Path,
             _lease(ctx, number, (pid, session), st.takes + 1)
             print("\n".join([
                 f"Taken: issue #{number}. Work it on the branch "
-                f"{branch(number, st.takes + 1)}, from upstream/develop, as "
-                f"the helper-loop skill says.", "",
+                f"{branch(number, st.takes + 1)}, from "
+                f"upstream/{ctx.cfg.base}, as the helper-loop skill says. "
+                f"Its pull request goes to {ctx.cfg.base}.", "",
                 *_quoted_order(number, st.order)]), file=ctx.out)
             code = 0
         ctx.out.flush()
@@ -748,7 +752,7 @@ def _post_taken(ctx: Context, number: int, secrets: tuple[str, ...]) -> None:
         post_comment(ctx.gh, ctx.cfg, number, "\n".join([
             mark(TAKEN_HEAD, ctx.cfg.helper),
             f"Taken by helper {ctx.cfg.helper}. The answer will be a pull "
-            f"request to `develop` that names this issue.",
+            f"request to `{ctx.cfg.base}` that names this issue.",
         ]), secrets)
     except Unknown as exc:
         # GitHub may have posted it and answered late: look again.
@@ -797,8 +801,9 @@ def _continue(ctx: Context, number: int, st: Standing, pid: int,
     _lease(ctx, number, (pid, session), st.takes)
     print("\n".join([
         f"Continuing: issue #{number}. Its session is gone; continue on the "
-        f"branch {branch(number, st.takes)}, which may hold work already, as "
-        f"the helper-loop skill says.", "",
+        f"branch {branch(number, st.takes)}, which may hold work already "
+        f"(else start it from upstream/{ctx.cfg.base}), as the helper-loop "
+        f"skill says. Its pull request goes to {ctx.cfg.base}.", "",
         *_quoted_order(number, st.order)]), file=ctx.out)
     return 0
 
@@ -1270,11 +1275,10 @@ HOOK_HEAD = ("#!/bin/sh\n# Written by `tigerharness helper hook` (ADR 0015, "
              "rule 5): what a push sends is scanned first.\n")
 
 
-def hook(config: Path | None, out: TextIO,
-         run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
-         ) -> int:
-    """Write the pre-push hook of the repository here, so that every push
-    from it, a worktree's too, is scanned and refused on a hit."""
+def _hook_target(run: Callable[..., subprocess.CompletedProcess]
+                 ) -> tuple[Path, str]:
+    """The pre-push hook git runs in the repository here, and why ``hook``
+    cannot write it ("" when it can)."""
     try:
         shared = run(["git", "config", "--get", "core.hooksPath"],
                      capture_output=True, text=True, timeout=GIT_S)
@@ -1282,19 +1286,33 @@ def hook(config: Path | None, out: TextIO,
         raise SetupError(f"`git config` did not finish "
                          f"({type(exc).__name__})") from None
     if shared.returncode == 0 and shared.stdout.strip():
-        print(f"core.hooksPath is set ({shared.stdout.strip()}): git runs the "
-              f"hooks there, maybe for other repositories too, and not this "
-              f"repository's own. Add `{program()} helper scan --pre-push` "
-              f"to that pre-push hook by hand. Nothing was written.",
-              file=out)
-        return REFUSED
+        where = shared.stdout.strip()
+        return Path(where) / "pre-push", (
+            f"core.hooksPath is set ({where}): git runs the hooks there, "
+            f"maybe for other repositories too, and not this repository's "
+            f"own. Add `{program()} helper scan --pre-push` to that pre-push "
+            f"hook by hand.")
     hooks = Path(_git(run, "rev-parse", "--git-path", "hooks").strip())
     target = hooks / "pre-push"
     if target.exists() and not target.read_text(
             encoding="utf-8", errors="replace").startswith(HOOK_HEAD):
-        print(f"{target} is another hook: add `{program()} helper scan "
-              f"--pre-push` to it by hand. Nothing was written.", file=out)
+        return target, (f"{target} is another hook: add `{program()} helper "
+                        f"scan --pre-push` to it by hand.")
+    return target, ""
+
+
+def hook(config: Path | None, out: TextIO,
+         run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+         ) -> int:
+    """Write the pre-push hook of the repository here, so that every push
+    from it, a worktree's too, is scanned and refused on a hit. Without
+    *config*, the hook's scan finds the project from the clone's git
+    config, as every command does."""
+    target, problem = _hook_target(run)
+    if problem:
+        print(f"{problem} Nothing was written.", file=out)
         return REFUSED
+    hooks = target.parent
     command = [program(), "helper"]
     if config is not None:
         # Git runs the hook from each worktree's top: a full path.
@@ -1310,13 +1328,79 @@ def hook(config: Path | None, out: TextIO,
     return 0
 
 
-def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
-          words: list[str], out: TextIO, ask: Callable[[str], str] | None,
-          notebook: str | None = None, claude: Path | None = None) -> int:
+def _clone_problem(repo: str, root: Path, run: Callable[..., subprocess
+                   .CompletedProcess]) -> tuple[Path, str]:
+    """The clone setup runs in, and why setup refuses to set it up for
+    *repo* ("" when it does not), before it asks GitHub anything (ADR
+    0018, sections 2, 3 and 6)."""
+    from . import notebook as nb
+    from .lead import load_lead
+    if project.editable():
+        return Path(), (
+            "this tigerharness is an editable install, such as a checkout's "
+            ".venv: its code changes with that checkout's branch, for every "
+            "clone it is set up in. Install it with `uv tool install` (see "
+            "docs/add-a-computer.md) and run setup from that install.")
+    clone = nb.clone_root(run)
+    up = project.upstream(clone, run)
+    if up.lower() != repo.lower():
+        has = f"names {up}" if up else "is missing"
+        return clone, (
+            f"this clone's `upstream` remote {has}, and must name {repo}. "
+            f"Add it with `git remote add upstream "
+            f"https://github.com/{repo}.git`, or run setup in a clone of "
+            f"{repo}.")
+    problem = project.tracked_problem(clone, run)
+    if problem:
+        return clone, problem
+    old = project.old_repo(root)
+    if old and old.lower() != repo.lower():
+        return clone, (
+            f"{root / project.TRUST} is for {old}, from before each project "
+            f"had a folder of its own. Run `tigerharness helper setup` in a "
+            f"clone of {old} first, which moves it; its hook scans only "
+            f"{old}'s private words, so no other project starts beside it.")
+    if old:
+        return clone, (
+            f"{root / project.TRUST} is for {repo}, from before each project "
+            f"had a folder of its own. Moving it is not built yet: keep "
+            f"using it as it is.")
+    for lead in (project.folder(repo, root) / project.LEAD,
+                 root / project.LEAD):
+        if lead.exists() and load_lead(lead).repo.lower() == repo.lower():
+            return clone, (
+                f"{lead} makes this user the lead of {repo}: one user never "
+                f"leads and helps one project (ADR 0018, section 6).")
+    _target, problem = _hook_target(run)
+    return clone, problem
+
+
+def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
+          logins: list[str], words: list[str], out: TextIO,
+          ask: Callable[[str], str] | None, notebook: str | None = None,
+          claude: Path | None = None, *, base: str | None = None,
+          replace_helper: bool = False, root: Path | None = None,
+          run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+          ) -> int:
     """Look up *logins*, show them, and write the trust file once the
-    person confirms (*ask* None: confirmed on the command line). It also
-    sets up the helper's notebook (ADR 0017): *notebook*, else the one
-    the trust file names for this project, else
+    person confirms (*ask* None: confirmed on the command line).
+
+    Without a *path* (no ``--config``), the trust file goes into the
+    project's folder (:func:`.project.folder`), and the clone it runs in
+    is set up for it (ADR 0018): its git config names the project and the
+    program, its exclude file keeps the helper's own files out of git,
+    and its pre-push hook scans every push. Setup refuses an editable
+    install, a clone whose ``upstream`` names another project, and a
+    project the user leads. With a *path*, only the trust file and the
+    notebook's line are written.
+
+    A project has one helper on this user: another name or account
+    replaces it only with *replace_helper*. The base branch is *base*,
+    else the one the trust file has, else, the first time, the project's
+    default branch on GitHub.
+
+    It also sets up the helper's notebook (ADR 0017): *notebook*, else the
+    one the trust file names for this project, else
     :func:`.notebook.default_folder`. The folder is made and the clone's
     local settings name it as Claude Code's memory. The notes in Claude
     Code's own place for this clone (under *claude*) are copied in only
@@ -1325,10 +1409,20 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
     the notebook since would come back."""
     from . import notebook as nb
     bad = [x for x in logins if not is_login(x)]
-    if not is_repo(repo) or not is_name(helper) or bad:
+    if (not is_repo(repo) or not is_name(helper) or bad
+            or (base is not None and not is_branch(base))):
         print("Give --repo owner/name, a --name of letters, digits, - and _, "
-              "and GitHub logins to --trust.", file=out)
+              "GitHub logins to --trust, and a branch name to --base.",
+              file=out)
         return REFUSED
+    in_clone = path is None
+    if path is None:
+        root = root or project.config_root()
+        clone_dir, problem = _clone_problem(repo, root, run)
+        if problem:
+            print(f"{problem} Nothing was written.", file=out)
+            return REFUSED
+        path = project.folder(repo, root) / project.TRUST
     me, my_login = account(gh)
     found = gh.call("GET", f"/repos/{repo}")
     if (not isinstance(found, dict)
@@ -1351,13 +1445,31 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
               f"it orders. Nothing was written.", file=out)
         return REFUSED
     before = load_config(path) if path.exists() else None
-    clone = nb.clone_root()
+    if before and before.repo.lower() != repo.lower() and in_clone:
+        raise SetupError(f"{path} names {before.repo}, not {repo}")
+    other = before is not None and before.repo.lower() == repo.lower() and (
+        not same_name(before.helper, helper)
+        or before.account not in (0, me))
+    if other and not replace_helper:
+        print(f"{repo} already has a helper on this computer's user: "
+              f"{before.helper}, account {before.account or 'unknown'}. One "
+              f"project has one helper here (ADR 0018, section 6); "
+              f"--replace replaces it. Nothing was written.", file=out)
+        return REFUSED
+    if base is None and before is not None:
+        base = before.base
+    if base is None:
+        base = found.get("default_branch")
+        if not (isinstance(base, str) and is_branch(base)):
+            raise Unknown(f"GET /repos/{repo}: no default branch in the "
+                          f"answer")
+    clone = nb.clone_root(run) if not in_clone else clone_dir
     claude = claude or Path.home() / ".claude"
     kept_book = (before.notebook if before and before.repo.lower()
                  == repo.lower() else "")  # another project gets its own
     folder = nb.chosen_folder(
         notebook or kept_book or str(nb.default_folder(repo)),
-        clone, path.parent, claude)
+        clone, (root if in_clone else path.parent), claude)
     new = not os.path.lexists(folder)
     settings = nb.settings_path(clone)
     # One that cannot be read stops here.
@@ -1371,8 +1483,14 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
         print(f"  {name} (account {number})", file=out)
     print(f"and keep {len(kept)} private word(s) from every post and push.",
           file=out)
+    print(f"Its pull requests go to {base}.", file=out)
     print(f"Its notebook: {folder}, which {settings} names as Claude Code's "
           f"memory for this clone.", file=out)
+    if in_clone:
+        print(f"This clone's git config will name {repo}, and the program "
+              f"{program_path()}; its exclude file keeps "
+              f"{' and '.join(project.EXCLUDED)} out of git, and its "
+              f"pre-push hook scans every push.", file=out)
     if ask is not None:
         try:
             answer = ask(f"Write this to {path} and {settings}? [y/N] ")
@@ -1382,7 +1500,7 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
             print("Nothing was written.", file=out)
             return REFUSED
     cfg = Config(repo, helper, frozenset(ids), kept, me,
-                 notebook=str(folder))
+                 notebook=str(folder), base=base)
     if before:  # its schedule stays
         cfg = replace(cfg, every_minutes=before.every_minutes,
                       hours=before.hours)
@@ -1396,11 +1514,23 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
     left = [] if first or not nb.setting_problem(str(folder), clone) \
         else nb.note_files(place)
     was = nb.write_setting(settings, folder)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     write_config(path, cfg)
     print(f"Written: {path}", file=out)
+    if before is None or other or before.trusted_ids != cfg.trusted_ids:
+        # A new helper, or new accounts: its roll-call line is written
+        # again today, into the roll call they keep.
+        (path.parent / "roll-call.json").unlink(missing_ok=True)
     print(f"Written: {settings}" + (
         f" (it named {was}: the notes there stay there; move what you want "
         f"by hand)" if was not in (None, str(folder)) else ""), file=out)
+    if in_clone:
+        project.write_lines(clone, repo, program_path(), run)
+        added = project.exclude(clone, run)
+        print(f"Written: this clone's git config" + (
+            f", and {', '.join(added)} in its exclude file" if added
+            else ""), file=out)
+        hook(None, out, run)
     if copied:
         print(f"From Claude Code's own place for this clone, {place}: "
               f"{len(copied)} note file(s) copied into the notebook. Claude "
@@ -1465,8 +1595,9 @@ def _parser() -> argparse.ArgumentParser:
         description="Work on the project from this computer through GitHub "
                     "(ADR 0015): wait for a work order, take it, return it.")
     parser.add_argument("--config", type=Path, default=None,
-                        help="the trust file (default: "
-                             "~/.config/tigerharness/helper.json)")
+                        help="the trust file (default: the one of the "
+                             "project this clone's git config names, in "
+                             "~/.config/tigerharness/projects/)")
     sub = parser.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("setup", help="write the trust file")
     p.add_argument("--repo", required=True, help="the project, owner/name")
@@ -1481,6 +1612,16 @@ def _parser() -> argparse.ArgumentParser:
                    help="the helper's notebook (default: the one the trust "
                         "file names for this project, else ~/.local/share/"
                         "tigerharness/notebooks/<owner>/<repo>)")
+    p.add_argument("--base", metavar="BRANCH", default=None,
+                   help="the branch pull requests go to (default: the one "
+                        "the trust file has, else the project's default "
+                        "branch on GitHub)")
+    p.add_argument("--replace", action="store_true",
+                   help="replace this project's helper, of another name or "
+                        "account, on this computer's user")
+    sub.add_parser("where", help="print the folder of this clone's "
+                                 "project: its trust file, locks and "
+                                 "working files")
     p = sub.add_parser("wait", help="wait for a work order (exit 2: one is "
                                     "open)")
     p.add_argument("--minutes", type=float, default=None,
@@ -1570,10 +1711,21 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
         return 0 if exc.code == 0 else REFUSED
     env = dict(os.environ) if env is None else env
     out = sys.stdout if out is None else out
-    path = args.config or config_path()
     try:
         if args.cmd == "hook":
             return hook(args.config, out)
+        if args.cmd == "setup":
+            gh = GitHub(token(), api) if api else GitHub(token())
+            return setup(gh, args.config, args.repo, args.name, args.trust,
+                         args.private_word, out,
+                         None if args.yes else ask, args.notebook,
+                         claude_dir(env), base=args.base,
+                         replace_helper=args.replace)
+        from . import notebook as nb
+        path = args.config or project.trust_file(nb.clone_root())
+        if args.cmd == "where":
+            print(path.parent, file=out)
+            return 0
         if args.cmd == "schedule":
             return schedule(path, args.every, args.hours, args.any_time, out)
         if args.cmd == "watch" and args.stop:
@@ -1583,7 +1735,6 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                   f"does within a minute.", file=out)
             return 0
         if args.cmd == "notebook":
-            from . import notebook as nb
             mine = (session_pid(env), session_id(env))
             working, held = path.with_name("working"), path.with_name(
                 TAKE_LOCK)
@@ -1610,11 +1761,6 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
             return scan(load_config(path), args.paths, ranges, out, secret,
                         refs=refs)
         gh = GitHub(token(), api) if api else GitHub(token())
-        if args.cmd == "setup":
-            return setup(gh, path, args.repo, args.name, args.trust,
-                         args.private_word, out,
-                         None if args.yes else ask, args.notebook,
-                         claude_dir(env))
         # Not resolved: its working folder is beside the path given, a
         # link included, as this command's is.
         config, spawn = str(path.absolute()), spawn or detach
@@ -1626,7 +1772,6 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                       checkout=_here())
         lock = path.with_name("helper.lock")
         if args.cmd == "wait":
-            from . import notebook as nb
             problem = nb.setting_problem(ctx.cfg.notebook, nb.clone_root())
             if problem:
                 print(nb.setup_hint(problem), file=out)

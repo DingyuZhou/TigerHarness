@@ -1,0 +1,233 @@
+"""Which project a helper command works for, and where its files are
+(ADR 0018, sections 1 and 2).
+
+Each project a user works with has a folder of its own under the config
+root, ``projects/<owner>/<repo>/``, in lower case: the helper's trust
+file, its locks, ``working/`` and ``roll-call.json``. A clone names its
+project in its own git config, ``tigerharness.project``, which ``helper
+setup`` writes, and which every command run in the clone (its worktrees
+and its pre-push hook too) reads with ``git config --local``. Setup also
+writes ``tigerharness.program``, the full path of the program, which the
+skill runs.
+
+A computer set up before this keeps its one project's files in the root
+itself: "the old place". For one release they are read there, but only
+in a clone whose ``upstream`` remote names the project the old trust
+file names, so a clone of another project never uses its words or its
+orders.
+"""
+
+from __future__ import annotations
+
+import importlib.metadata
+import json
+import re
+import subprocess
+from pathlib import Path
+from typing import Callable
+
+from .github import SetupError, is_repo, load_config
+
+#: The clone's git config lines.
+PROJECT_KEY = "tigerharness.project"
+PROGRAM_KEY = "tigerharness.program"
+#: A project folder's files, and the old place's.
+TRUST = "helper.json"
+LEAD = "helpers.json"
+#: Written into a project's folder for as long as setup moves files in.
+MOVING = "moving"
+#: What the clone's exclude file gets, so that git never adds them: the
+#: settings hold home-folder paths, and orders run in ``.worktrees/``.
+EXCLUDED = (".claude/settings.local.json", ".worktrees/")
+SETTINGS = ".claude/settings.local.json"
+GIT_S = 300
+
+Run = Callable[..., subprocess.CompletedProcess]
+
+
+def config_root() -> Path:
+    """This user's TigerHarness settings: ``~/.config/tigerharness``."""
+    return Path.home() / ".config" / "tigerharness"
+
+
+def folder(repo: str, root: Path | None = None) -> Path:
+    """The folder of project *repo* (``owner/name``): in lower case, as
+    GitHub names ignore case, and one folder per owner, so that ``a-b/c``
+    and ``a/b-c`` never meet."""
+    owner, name = repo.lower().split("/", 1)
+    return (root or config_root()) / "projects" / owner / name
+
+
+def git(clone: Path, run: Run, *args: str) -> subprocess.CompletedProcess:
+    """Run git in *clone*; :class:`SetupError` when it does not finish."""
+    try:
+        return run(["git", "-C", str(clone), *args], capture_output=True,
+                   text=True, encoding="utf-8", errors="replace",
+                   timeout=GIT_S)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise SetupError(f"`git {args[0]}` did not finish "
+                         f"({type(exc).__name__})") from None
+
+
+def local(clone: Path, key: str, run: Run = subprocess.run) -> str:
+    """The clone's own git config line *key*; "" when it has none. Only
+    the clone's own config counts: a line in the user's, which every
+    repository shares, never names a project."""
+    done = git(clone, run, "config", "--local", "--get", key)
+    if done.returncode == 1:  # no such line
+        return ""
+    if done.returncode != 0:
+        raise SetupError(f"the git config of {clone} cannot be read: "
+                         f"{done.stderr.strip()[:200]}")
+    return done.stdout.strip()
+
+
+_REMOTE = re.compile(r"[:/]([^/:]+)/([^/]+?)(?:\.git)?/*$")
+
+
+def remote_repo(url: str) -> str:
+    """The ``owner/name`` a remote's URL names (``https://host/o/r.git``,
+    ``git@host:o/r.git``, ``ssh://git@host/o/r``); "" for another."""
+    found = _REMOTE.search(url.strip())
+    if not found:
+        return ""
+    repo = f"{found.group(1)}/{found.group(2)}"
+    return repo if is_repo(repo) else ""
+
+
+def upstream(clone: Path, run: Run = subprocess.run) -> str:
+    """The project the clone's ``upstream`` remote names; "" when it has
+    none, or one that names no ``owner/name``."""
+    done = git(clone, run, "remote", "get-url", "upstream")
+    return remote_repo(done.stdout) if done.returncode == 0 else ""
+
+
+def check_upstream(clone: Path, repo: str, run: Run = subprocess.run) -> None:
+    """:class:`SetupError` unless the clone's ``upstream`` names *repo*: a
+    line changed by a mistake must not lead a command to another
+    project's folder."""
+    up = upstream(clone, run)
+    if up.lower() != repo.lower():
+        has = f"names {up}" if up else "names no GitHub project"
+        raise SetupError(
+            f"this clone's git config names {repo} as its project, but its "
+            f"`upstream` remote {has}. Add it with `git remote add upstream "
+            f"https://github.com/{repo}.git` (or `git remote set-url "
+            f"upstream ...`), or run `tigerharness helper setup` for the "
+            f"project it is a clone of.")
+
+
+def tracks_settings(clone: Path, run: Run = subprocess.run) -> bool:
+    """Does the checked-out commit track ``.claude/settings.local.json``?
+    Then git would overwrite the helper's own on a switch, without a
+    word, since the exclude file tells it the file may go."""
+    done = git(clone, run, "ls-files", "--", SETTINGS)
+    if done.returncode != 0:
+        raise SetupError(f"`git ls-files` failed in {clone}: "
+                         f"{done.stderr.strip()[:200]}")
+    return bool(done.stdout.strip())
+
+
+def tracked_problem(clone: Path, run: Run = subprocess.run) -> str:
+    """What a command says when the project tracks the settings file; ""
+    when it does not."""
+    if not tracks_settings(clone, run):
+        return ""
+    return (f"this project tracks {SETTINGS}, which holds the helper's own "
+            f"lines and home-folder paths, and which git would overwrite on "
+            f"a switch. A helper cannot work in it yet. Nothing was done.")
+
+
+def exclude(clone: Path, run: Run = subprocess.run) -> list[str]:
+    """Add :data:`EXCLUDED` to the clone's exclude file, which is never
+    pushed (in a worktree too: git names it). The lines added."""
+    done = git(clone, run, "rev-parse", "--git-path", "info/exclude")
+    if done.returncode != 0 or not done.stdout.strip():
+        raise SetupError(f"the exclude file of {clone} cannot be found: "
+                         f"{done.stderr.strip()[:200]}")
+    path = Path(done.stdout.strip())
+    if not path.is_absolute():
+        path = clone / path
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        text = ""
+    except OSError as exc:
+        raise SetupError(f"{path} cannot be read ({type(exc).__name__})") \
+            from None
+    have = {line.strip() for line in text.splitlines()}
+    new = [line for line in EXCLUDED if line not in have]
+    if new:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            if text and not text.endswith("\n"):
+                fh.write("\n")
+            fh.write("# Written by `tigerharness helper setup` (ADR 0018)\n")
+            fh.write("".join(f"{line}\n" for line in new))
+    return new
+
+
+def write_lines(clone: Path, repo: str, program: str,
+                run: Run = subprocess.run) -> None:
+    """Write the clone's two git config lines."""
+    for key, value in ((PROJECT_KEY, repo), (PROGRAM_KEY, program)):
+        done = git(clone, run, "config", "--local", key, value)
+        if done.returncode != 0:
+            raise SetupError(f"`git config {key}` failed in {clone}: "
+                             f"{done.stderr.strip()[:200]}")
+
+
+def editable() -> bool:
+    """Is this program an editable install, such as a checkout's
+    ``.venv``? Its code then changes with the checkout's branch, for every
+    project the hook and the skill name it in."""
+    try:
+        raw = importlib.metadata.distribution("tigerharness").read_text(
+            "direct_url.json")
+    except importlib.metadata.PackageNotFoundError:
+        return False
+    try:
+        data = json.loads(raw or "{}")
+    except ValueError:
+        return False
+    info = data.get("dir_info") if isinstance(data, dict) else None
+    return isinstance(info, dict) and info.get("editable") is True
+
+
+def old_repo(root: Path) -> str:
+    """The project the old place's trust file names; "" when there is
+    none. One that cannot be read raises."""
+    old = root / TRUST
+    return load_config(old).repo if old.exists() else ""
+
+
+def trust_file(clone: Path, root: Path | None = None,
+               run: Run = subprocess.run) -> Path:
+    """The trust file of the project the clone works for (ADR 0018,
+    section 2, item 2): the one its git config line names, else the old
+    place's, but only for a clone whose ``upstream`` names its project.
+    :class:`SetupError` when neither is so."""
+    root = root or config_root()
+    line = local(clone, PROJECT_KEY, run)
+    if line:
+        if not is_repo(line):
+            raise SetupError(f"this clone's git config names {line!r} as "
+                             f"its project, which is no owner/name: run "
+                             f"`tigerharness helper setup` in it")
+        check_upstream(clone, line, run)
+        here = folder(line, root)
+        if (here / MOVING).exists():
+            raise SetupError(f"moving {line}'s files into {here} stopped "
+                             f"halfway: run `tigerharness helper setup` in "
+                             f"this clone, which finishes it")
+        if (here / TRUST).exists() and old_repo(root).lower() == line.lower():
+            raise SetupError(f"{line} has a trust file in {here} and one in "
+                             f"{root}, which an older tigerharness wrote. "
+                             f"Remove one of {here / TRUST} and "
+                             f"{root / TRUST}.")
+        return here / TRUST
+    old = old_repo(root)
+    if old and upstream(clone, run).lower() == old.lower():
+        return root / TRUST
+    raise SetupError("this clone names no project: run `tigerharness helper "
+                     "setup` in it")

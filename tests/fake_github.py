@@ -64,6 +64,8 @@ class FakeGitHub:
     #: made at noon.
     times: dict[tuple[int, int], str] = field(default_factory=dict)
     #: What the helper's account may do in the repository.
+    #: The repository's default branch, as GitHub names it.
+    default_branch: str = "main"
     rights: dict[str, bool] = field(default_factory=lambda: {
         "admin": False, "maintain": False, "push": False, "triage": False,
         "pull": True})
@@ -122,6 +124,7 @@ class FakeGitHub:
             return 200, {"id": self.users[login], "login": login}
         if method == "GET" and path == base:
             return 200, {"full_name": self.repo, "has_issues": True,
+                         "default_branch": self.default_branch,
                          "permissions": self.rights}
         if method == "GET" and parts == ["pulls"]:
             head = query.get("head", [None])[0]

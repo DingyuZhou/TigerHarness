@@ -1930,10 +1930,11 @@ class TestSetup:
         assert f"{OPERATOR[1]} (account {OPERATOR[0]})" in out
         assert asked == [f"Write this to {path} and {settings}? [y/N] "]
         book = str(notebook.default_folder("owner/project").resolve())
+        # The first setup takes the project's default branch on GitHub.
         assert load_config(path) == Config("owner/project", "Sai",
                                            frozenset({OPERATOR[0]}),
                                            ("Acme",), HELPER[0],
-                                           notebook=book)
+                                           notebook=book, base="main")
         code, out = run(fake, path, *self.args("--yes", "--private-word",
                                                "Acme", "--private-word", "B"))
         assert code == 0 and "keep 2 private word(s)" in out
@@ -2014,13 +2015,14 @@ class TestMain:
         code, out = run(fake, cfg_path, "wait", "--minutes", "0")
         assert code == helper.WAKE and "found no order in 0 minutes" in out
 
-    def test_the_default_github_and_trust_file(self, monkeypatch, tmp_path):
-        monkeypatch.setenv("HOME", str(tmp_path))
+    def test_outside_a_clone_no_project_is_found(self, sandbox_notebook):
+        """Without --config, a command finds its project from the clone it
+        runs in (ADR 0018); a folder that is no git clone has none."""
         out = io.StringIO()
         assert helper.main(["check", "1"], env={}, out=out,
                            token=lambda: TOKEN) == helper.REFUSED
-        assert str(tmp_path / ".config" / "tigerharness" / "helper.json") \
-            in out.getvalue()
+        assert "cannot be read" in out.getvalue()
+        assert str(sandbox_notebook) in out.getvalue()
 
     def test_program_names_the_one_beside_this_python(self, monkeypatch,
                                                       tmp_path):
