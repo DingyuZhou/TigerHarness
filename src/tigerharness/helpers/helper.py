@@ -671,7 +671,7 @@ def ended(ctx: Context, number: int, take: int) -> bool:
     return pull_finished(ctx.gh, ctx.cfg, ctx.login, ctx.me, number, take)
 
 
-def holding(ctx: Context, number: int, continuing: bool
+def holding(ctx: Context, number: int, continuing: bool, mark: bool = True
             ) -> tuple[int, int] | None:
     """The order in progress on this computer that keeps the project from
     taking the order in issue *number* (ADR 0018, section 1): its issue
@@ -679,8 +679,9 @@ def holding(ctx: Context, number: int, continuing: bool
     works one order at a time. The lease of *number* is left out, and,
     when *continuing* an order whose session ended, so is every lease
     whose process is gone. A lease whose order ended on GitHub is marked
-    finished, so GitHub is read once for each; one that cannot be read
-    holds (take 0). The caller holds the take lock."""
+    finished, so GitHub is read once for each (only with *mark*; the
+    caller then holds the take lock); one that cannot be read holds (take
+    0)."""
     if ctx.working is None:
         return None
     for other, path in leases(ctx.working):
@@ -692,9 +693,14 @@ def holding(ctx: Context, number: int, continuing: bool
         state = lease_state(path, take)
         if state == "finished" or (continuing and state == "dead"):
             continue
-        if ended(ctx, other, take):
-            write_lease(path, {"issue": other, "take": take,
-                               "finished": True})
+        try:
+            done = ended(ctx, other, take)
+        except Gone:  # the issue was deleted, moved or hidden: the order too
+            done = True
+        if done:
+            if mark:
+                write_lease(path, {"issue": other, "take": take,
+                                   "finished": True})
             continue
         return other, take
     return None
@@ -1440,23 +1446,31 @@ def _hook_target(run: Callable[..., subprocess.CompletedProcess]
                          f"({type(exc).__name__})") from None
     if shown.returncode not in (0, 1):
         # Git before 2.26 knows no --show-scope: "not set" it is not.
-        raise SetupError(f"`git config --show-scope` failed (exit "
-                         f"{shown.returncode}): a helper needs git 2.26 or "
-                         f"later")
+        raise SetupError(f"`git config --show-scope --get core.hooksPath` "
+                         f"failed (exit {shown.returncode}: "
+                         f"{shown.stderr.strip()[:200]}); a helper needs git "
+                         f"2.26 or later")
     if shown.returncode == 0 and shown.stdout.strip():
         scope, _tab, where = shown.stdout.strip().partition("\t")
         target = Path(where) / "pre-push"
         if scope != "local":
             return target, (
                 f"core.hooksPath is set in the {scope} git config ({where}): "
-                f"git runs the hooks there for other repositories too, not "
-                f"this clone's own. Set it in this clone's own config, or "
-                f"not at all."), False
+                f"git runs the hooks there for every repository, and a "
+                f"helper's hook there would refuse their pushes. Remove it "
+                f"from that config (step 4 of docs/add-a-computer.md)."), \
+                False
         if not Path(where).is_absolute():
             return target, (
                 f"core.hooksPath is relative ({where}): each worktree would "
                 f"run its own copy of the hooks. Give it as a full path."), \
                 False
+        if Path(where).resolve() in _shared_hooks(run):
+            return target, (
+                f"core.hooksPath ({where}) is the folder that your user's or "
+                f"the system's git config names for every repository: a "
+                f"helper's hook there would refuse their pushes. Give this "
+                f"clone a folder of its own, or none."), False
         if not runs_scan(_text(target)):
             return target, (
                 f"core.hooksPath is set ({where}): add `{scan_line()} || "
@@ -1476,25 +1490,58 @@ def _hook_target(run: Callable[..., subprocess.CompletedProcess]
 
 
 def runs_scan(text: str) -> bool:
-    """Does a pre-push hook's *text* run this program's scan so that a
-    push it refuses stops? So it reads when a command runs the scan, fed
-    by a plain pipe or not, with ``exec``, followed by ``|| exit``, or as
-    the last command, and no ``exec`` or ``exit`` comes before it. The
-    shell is not parsed: a hook that does not read so plainly is refused,
-    to be written so."""
+    """Does a pre-push hook's *text* scan each push first, so that a push
+    the scan refuses stops? So it reads when its first command runs the
+    scan: with ``exec``, followed by ``|| exit`` (with no code, a code that
+    is not 0, or ``$?``), or as the hook's only command. Before it may
+    come only lines that save what git sends (``refs=$(cat)``), and then
+    the scan reads it from them: ``printf '%s\\n' "$refs" | <scan> ||
+    exit 1``. The shell is not parsed: any other hook is refused, and the
+    refusal gives the line to add."""
+    name = r"[A-Za-z_][A-Za-z0-9_]*"
     command = re.compile(
-        r"(?P<exec>exec\s+)?(?:[^|&;]*[^|&;\s]\s*\|\s*)?"
+        r"(?P<exec>exec\s+)?"
+        r"(?:printf\s+'%s\\n'\s+\"\$(?P<fed>" + name + r")\"\s*\|\s*)?"
         + re.escape(scan_line())
-        + r"(?P<exit>\s*\|\|\s*exit(?:\s+(?:[1-9][0-9]*|\$\?))?)?\s*")
+        + r"(?P<exit>\s*\|\|\s*exit(?:\s+(?:[1-9][0-9]*|\$\?))?)?")
+    saved: set[str] = set()
     lines = [line.strip() for line in text.splitlines()]
     lines = [line for line in lines if line and not line.startswith("#")]
     for n, line in enumerate(lines, start=1):
+        keep = re.fullmatch(r"(" + name + r")=(?:\$\(cat\)|\"\$\(cat\)\")",
+                            line)
+        if keep:
+            saved.add(keep[1])
+            continue
         found = command.fullmatch(line)
-        if found:
-            return bool(found["exec"] or found["exit"] or n == len(lines))
-        if re.match(r"(?:exec|exit)\b", line):
+        if (found is None or (found["exec"] and found["fed"])
+                or (found["fed"] or "") not in saved | {""}
+                or (saved and not found["fed"])):
             return False
+        return bool(found["exec"] or found["exit"] or n == len(lines))
     return False
+
+
+def _shared_hooks(run: Callable[..., subprocess.CompletedProcess]
+                  ) -> set[Path]:
+    """The hooks folders the user's and the system's git config name for
+    every repository."""
+    shared = set()
+    for scope in ("--global", "--system"):
+        try:
+            done = run(["git", "config", scope, "--type=path", "--get",
+                        "core.hooksPath"], capture_output=True, text=True,
+                       timeout=GIT_S)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise SetupError(f"`git config` did not finish "
+                             f"({type(exc).__name__})") from None
+        if done.returncode == 0 and done.stdout.strip():
+            shared.add(Path(done.stdout.strip()).resolve())
+        elif done.returncode not in (0, 1):
+            raise SetupError(f"`git config {scope} --get core.hooksPath` "
+                             f"failed (exit {done.returncode}: "
+                             f"{done.stderr.strip()[:200]})")
+    return shared
 
 
 def _text(path: Path) -> str:
@@ -1603,6 +1650,11 @@ def _clone_problem(repo: str, root: Path, run: Callable[..., subprocess
         return clone, (
             f"--forget-old: {root} holds no other project's trust file to "
             f"move aside.")
+    if forget_old and (project.folder(old, root) / project.MOVING).exists():
+        return clone, (
+            f"moving {old}'s files into {project.folder(old, root)} stopped "
+            f"halfway: run `tigerharness helper setup` in a clone of {old} "
+            f"first, which finishes it.")
     for lead in (project.folder(repo, root) / project.LEAD,
                  root / project.LEAD):
         if lead.exists() and load_lead(lead).repo.lower() == repo.lower():
@@ -1720,8 +1772,15 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
     replacing = other and replace_helper
     folders = [path.parent / "working"] + ([root / "working"] if moves
                                            else [])
+    theirs = _their_account(before, gh, me, my_login) if replacing else None
     if replacing:
-        why = _replacing(before, gh, out, me, my_login, folders)
+        with contextlib.ExitStack() as stack:
+            if path.parent.is_dir() and not stack.enter_context(
+                    mv.held(path.parent)):
+                print("A `tigerharness helper wait` or `take` runs: stop the "
+                      "helper's loop first. Nothing was written.", file=out)
+                return REFUSED
+            why = _replacing(before, gh, out, theirs, folders, mark=False)
         if why:
             print(f"{why} Nothing was written.", file=out)
             return REFUSED
@@ -1782,24 +1841,29 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
         cfg = replace(cfg, every_minutes=before.every_minutes,
                       hours=before.hours)
     with contextlib.ExitStack() as stack:
-        if replacing and path.parent.is_dir():
-            free = stack.enter_context(mv.held(path.parent))
-            why = (_replacing(before, gh, out, me, my_login, folders) if free
-                   else "A wait or a take started meanwhile.")
-            if why:
-                print(f"{why} Nothing was written.", file=out)
-                return REFUSED
         if moves or aside:
             free = stack.enter_context(mv.held(root))
             stops = (mv.problems(root, root / mv.FORGOTTEN if aside
                                  else path.parent, octx, move_anyway,
                                  locks=False) if free
-                     else ["a wait or a take started meanwhile"])
+                     else ["a wait or a take started meanwhile: stop the "
+                           "helper's loop first"])
             if stops:
                 for line in stops:
                     print(f"Not moved: {line}.", file=out)
                 print("Nothing was moved or written.", file=out)
                 return REFUSED
+        if replacing:
+            if path.parent.is_dir() and not stack.enter_context(
+                    mv.held(path.parent)):
+                print("A wait or a take started meanwhile: stop the "
+                      "helper's loop first. Nothing was written.", file=out)
+                return REFUSED
+            why = _replacing(before, gh, out, theirs, folders, mark=True)
+            if why:
+                print(f"{why} Nothing was written.", file=out)
+                return REFUSED
+        if moves or aside:
             try:
                 if aside:
                     mv.move(root, root / mv.FORGOTTEN, marker=False)
@@ -1819,25 +1883,66 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
                             moves, out, run)
 
 
-def _replacing(before: Config, gh: GitHub, out: TextIO, me: int,
-               login: str, folders: list[Path]) -> str:
-    """Why ``--replace`` waits: an order of the helper it replaces is in
-    progress on this computer, by section 1's test (ADR 0018, section 6,
-    item 1); "" when none is. The leases are read as that helper's, with
-    its own account."""
-    if before.account and before.account != me:
-        me, login = account(gh, f"/user/{before.account}")
+def _their_account(cfg: Config, gh: GitHub, me: int, login: str
+                   ) -> Callable[[], tuple[int, str] | None]:
+    """The account the helper of *cfg* took its orders with, asked of
+    GitHub at most once and only when needed: this one when the trust
+    file names it, else the one it names; None when it names none, or
+    GitHub knows it no more."""
+    found: list[tuple[int, str] | None] = []
+
+    def theirs() -> tuple[int, str] | None:
+        if not found:
+            if cfg.account == me:
+                found.append((me, login))
+            elif not cfg.account:
+                found.append(None)
+            else:
+                try:
+                    found.append(account(gh, f"/user/{cfg.account}"))
+                except Gone:
+                    found.append(None)
+        return found[0]
+    return theirs
+
+
+def _replacing(before: Config, gh: GitHub, out: TextIO,
+               theirs: Callable[[], tuple[int, str] | None],
+               folders: list[Path], mark: bool) -> str:
+    """Why ``--replace`` must wait: an order of the helper it replaces is
+    in progress on this computer, by section 1's test, read with that
+    helper's account (ADR 0018, section 6, item 1); "" when none is. When
+    that account cannot be read, every lease not finished counts. Only
+    with *mark*, under the take lock, is an ended order's lease marked
+    finished."""
     for working in folders:
-        if working.is_dir() and not working.is_symlink():
-            ctx = Context(before, gh, out, me, login, working=working)
-            held = holding(ctx, 0, continuing=False)
-            if held:
-                return (f"{before.helper}'s order in issue #{held[0]} is in "
-                        f"progress on this computer, and --replace waits "
-                        f"until it ends: when its pull request is ready or "
-                        f"closed, when it is returned (`tigerharness helper "
-                        f"return {held[0]} --why \"...\"`), withdrawn, or "
-                        f"its issue closes.")
+        if working.is_symlink():
+            return (f"{working} is a link: put the folder it points to in "
+                    f"its place first.")
+        if not working.is_dir():
+            continue
+        unfinished = [(n, p) for n, p in leases(working)
+                      if (take := _lease_take(p)) is None
+                      or lease_state(p, take) != "finished"]
+        if not unfinished:
+            continue
+        who = theirs()
+        if who is None:
+            number, path = unfinished[0]
+            return (f"{before.helper}'s lease of issue #{number} is not "
+                    f"finished, and whether its order ended cannot be read: "
+                    f"its trust file names no account, or GitHub knows it "
+                    f"no more. Once you have checked that no session works "
+                    f"it, delete {path} and run setup again.")
+        ctx = Context(before, gh, out, *who, working=working)
+        held = holding(ctx, 0, continuing=False, mark=mark)
+        if held:
+            return (f"{before.helper}'s order in issue #{held[0]} is in "
+                    f"progress on this computer, and --replace is refused "
+                    f"until it ends: when its pull request is ready or "
+                    f"closed, when it is returned (`tigerharness helper "
+                    f"return {held[0]} --why \"...\"`), withdrawn, or its "
+                    f"issue closes. Then run setup again.")
     return ""
 
 

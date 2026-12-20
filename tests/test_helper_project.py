@@ -737,7 +737,7 @@ class TestHooksAndProgram:
         code, out = main(fake, *SETUP)
         assert code == helper.REFUSED and "as its first command" in out
         (hooks / "pre-push").write_text(
-            f"#!/bin/sh\nnpx lint\n{helper.scan_line()}\n")
+            f"#!/bin/sh\n{helper.scan_line()} || exit 1\nnpx lint\n")
         code, out = main(fake, *SETUP)
         assert code == 0, out
         assert "runs the scan already" in out
@@ -812,7 +812,7 @@ class TestReview:
         order(fake, 4, "Old", taker)
         lease(here / "working", 4, pid=os.getpid())
         code, out = main(fake, *SETUP, "--replace")
-        assert code == helper.REFUSED and "--replace waits" in out
+        assert code == helper.REFUSED and "--replace is refused" in out
         assert "issue #4" in out
         assert load_config(here / "helper.json").helper == "Old"
         # Returned: the order ended, and the helper is replaced.
@@ -828,12 +828,16 @@ class TestReview:
                      Config("owner/project", "Old", frozenset({OPERATOR[0]}),
                             (), HELPER[0]))
 
+        asked = []
+
         @contextlib.contextmanager
         def taken(where):
-            yield False
+            asked.append(where)
+            yield len(asked) == 1  # free before the question, not after
         monkeypatch.setattr(moving, "held", taken)
         code, out = main(fake, *SETUP, "--replace")
         assert code == helper.REFUSED and "started meanwhile" in out
+        assert load_config(here / "helper.json").helper == "Old"
 
     def test_replace_while_moving(self, fake, clone, sandbox_config_root):
         path = old_place(sandbox_config_root)
@@ -933,7 +937,7 @@ class TestReview:
         assert code == 0 and "runs the scan already" in out
         assert hook.read_text().endswith("npx lint\n")
         order(fake, 1)
-        assert main(fake, "check", "1")[0] != helper.HOOK
+        assert main(fake, "check", "1")[0] == 0
         hook.write_text("#!/bin/sh\nnpx lint\n")
         code, out = main(fake, *SETUP)
         assert code == helper.REFUSED and "another hook" in out
@@ -954,9 +958,236 @@ class TestReview:
     (["# {scan}"], False),
     (["true || {scan}"], False),
     (["a && b | {scan} || exit 1"], False),
+    (['. "$(dirname "$0")/h"', "{scan} || exit 1"], False),
+    (['[ "$HUSKY" = "0" ] && exit 0', "{scan} || exit 1"], False),
+    (["return 0", "{scan} || exit 1"], False),
+    (["true | {scan} || exit 1"], False),
+    (["exec printf x | {scan}", "x"], False),
+    (["refs=$(cat)", "{scan} || exit 1"], False),   # reads nothing
+    (["refs=$(cat)", "printf '%s\\n' \"$other\" | {scan} || exit 1"], False),
+    (["refs=\"$(cat)\"", "printf '%s\\n' \"$refs\" | {scan} || exit 1",
+      "npx lint"], True),
+    (["exec printf '%s\\n' \"$refs\" | {scan}"], False),
+    (["{scan} || exit 1 \\", "&& true"], False),
+    (["x() {", "exit 0", "}", "{scan} || exit 1"], False),
     (["npx lint"], False),
     ([], False),
 ])
 def test_runs_scan(lines, runs):
     text = "\n".join(lines).replace("{scan}", helper.scan_line())
     assert helper.runs_scan(text) is runs
+
+
+def old_helper(path: Path, account: int, name: str = "Old") -> None:
+    """A trust file of another helper of the project, *name*."""
+    write_config(path, Config("owner/project", name,
+                              frozenset({OPERATOR[0]}), (), account))
+
+
+class TestReviewTwo:
+    """What the second review round of build step 1 found."""
+
+    def test_a_shared_hooks_folder_named_locally_is_refused(
+            self, fake, clone, tmp_path, monkeypatch):
+        shared = tmp_path / "shared"
+        shared.mkdir()
+        (shared / "pre-push").write_text(
+            f"#!/bin/sh\n{helper.scan_line()} || exit 1\n")
+        home = tmp_path / "home"
+        home.mkdir()
+        (home / ".gitconfig").write_text(f"[core]\n\thooksPath = {shared}\n")
+        monkeypatch.setenv("HOME", str(home))
+        git(clone, "config", "--local", "core.hooksPath", str(shared))
+        code, out = main(fake, *SETUP)
+        assert code == helper.REFUSED and "for every repository" in out
+
+    def test_a_home_relative_hooks_path_reads_as_git_reads_it(
+            self, fake, clone, tmp_path, monkeypatch):
+        home = tmp_path / "home"
+        (home / "hooks").mkdir(parents=True)
+        (home / "hooks" / "pre-push").write_text(
+            f"#!/bin/sh\n{helper.scan_line()} || exit 1\n")
+        monkeypatch.setenv("HOME", str(home))
+        git(clone, "config", "--local", "core.hooksPath", "~/hooks")
+        code, out = main(fake, *SETUP)
+        assert code == 0 and "runs the scan already" in out
+
+    def test_git_s_own_words_when_it_fails(self):
+        def failing(argv, **kw):
+            return subprocess.CompletedProcess(argv, 128, "",
+                                               "failed to expand user dir")
+        with pytest.raises(SetupError, match="failed to expand user dir"):
+            helper._hook_target(failing)
+
+    def test_a_shared_folder_that_cannot_be_read_refuses(self):
+        def failing(argv, **kw):
+            code = 0 if "--show-scope" in argv else 128
+            return subprocess.CompletedProcess(
+                argv, code, "local\t/h\n" if code == 0 else "", "bad")
+        with pytest.raises(SetupError, match="--global --get"):
+            helper._hook_target(failing)
+
+    def test_a_git_that_hangs_refuses(self):
+        def hangs(argv, **kw):
+            if "--show-scope" in argv:
+                return subprocess.CompletedProcess(argv, 0, "local\t/h\n", "")
+            raise subprocess.TimeoutExpired(argv, 1)
+        with pytest.raises(SetupError, match="did not finish"):
+            helper._hook_target(hangs)
+
+    def test_wait_reads_the_hook_s_commands(self, fake, clone):
+        assert main(fake, *SETUP)[0] == 0
+        order(fake, 1)
+        hook = clone / ".git" / "hooks" / "pre-push"
+        hook.write_text(helper.HOOK_HEAD + f"exit 0\nexec {helper.scan_line()}\n")
+        assert main(fake, "check", "1")[0] == helper.HOOK
+
+    @pytest.mark.parametrize("account", [0, 4242])
+    def test_replace_when_the_old_account_cannot_be_read(
+            self, fake, clone, sandbox_config_root, account):
+        here = folder(sandbox_config_root)
+        old_helper(here / "helper.json", account)
+        # No lease: nothing to read, and GitHub is not asked.
+        assert main(fake, *SETUP, "--replace")[0] == 0
+        assert not any("/user/" in c for c in fake.calls)
+        old_helper(here / "helper.json", account)
+        path = lease(here / "working", 4, pid=dead_pid())
+        code, out = main(fake, *SETUP, "--replace")
+        assert code == helper.REFUSED and "cannot be read" in out
+        assert str(path) in out
+        lease(here / "working", 4, finished=True)
+        assert main(fake, *SETUP, "--replace")[0] == 0
+
+    def test_replace_asks_github_for_the_old_account_once(
+            self, fake, clone, sandbox_config_root):
+        here = folder(sandbox_config_root)
+        old_helper(here / "helper.json", STRANGER[0])
+        order(fake, 4, "Old", STRANGER[0])
+        fake.comment(4, STRANGER[0], mark(helper.RETURNED_HEAD, "Old"))
+        lease(here / "working", 4, pid=os.getpid())
+        assert main(fake, *SETUP, "--replace")[0] == 0
+        assert sum(c.endswith(f"/user/{STRANGER[0]}")
+                   for c in fake.calls) == 1
+
+    def test_replace_refuses_while_a_wait_runs(self, fake, clone,
+                                               sandbox_config_root):
+        here = folder(sandbox_config_root)
+        old_helper(here / "helper.json", HELPER[0])
+        with open(here / "helper.lock", "a") as fh:
+            helper.fcntl.flock(fh, helper.fcntl.LOCK_EX)
+            code, out = main(fake, *SETUP, "--replace")
+        assert code == helper.REFUSED and "stop the helper's loop" in out
+
+    def test_replace_refuses_a_linked_working(self, fake, clone,
+                                              sandbox_config_root, tmp_path):
+        here = folder(sandbox_config_root)
+        old_helper(here / "helper.json", HELPER[0])
+        (tmp_path / "w").mkdir()
+        (here / "working").symlink_to(tmp_path / "w")
+        code, out = main(fake, *SETUP, "--replace")
+        assert code == helper.REFUSED and "is a link" in out
+
+    def test_replace_checks_before_the_question_without_writing(
+            self, fake, clone, sandbox_config_root):
+        here = folder(sandbox_config_root)
+        old_helper(here / "helper.json", HELPER[0])
+        order(fake, 4, "Old")
+        fake.comment(4, HELPER[0], mark(helper.RETURNED_HEAD, "Old"))
+        path = lease(here / "working", 4, pid=os.getpid())
+        before = path.read_text()
+        code, out = main(fake, *SETUP[:-1], "--replace", ask=lambda q: "n")
+        assert code != 0
+        assert path.read_text() == before  # not marked: the answer was no
+
+    def test_an_order_taken_while_the_question_waits_stops_the_move(
+            self, fake, clone, sandbox_config_root):
+        """The old helper, of another account, takes an order while the
+        Operator reads the question: the files neither move nor is the
+        helper replaced."""
+        root = sandbox_config_root
+        path = old_place(root)
+        data = json.loads(path.read_text())
+        path.write_text(json.dumps({**data, "helper": "Old",
+                                    "account": STRANGER[0]}))
+
+        def meanwhile(question):
+            order(fake, 7, "Old", STRANGER[0])
+            lease(root / "working", 7, pid=os.getpid())
+            return "y"
+        code, out = main(fake, *SETUP[:-1], "--replace", ask=meanwhile)
+        assert code == helper.REFUSED and "issue #7" in out
+        assert (root / "helper.json").exists()
+        assert not (folder(root) / "helper.json").exists()
+
+    def test_an_order_taken_while_the_question_waits_stops_replace(
+            self, fake, clone, sandbox_config_root):
+        here = folder(sandbox_config_root)
+        old_helper(here / "helper.json", HELPER[0])
+
+        def meanwhile(question):
+            order(fake, 7, "Old")
+            lease(here / "working", 7, pid=os.getpid())
+            return "y"
+        code, out = main(fake, *SETUP[:-1], "--replace", ask=meanwhile)
+        assert code == helper.REFUSED and "issue #7" in out
+        assert load_config(here / "helper.json").helper == "Old"
+
+    def test_a_deleted_issue_ends_its_lease(self, fake, clone,
+                                            sandbox_config_root):
+        assert main(fake, *SETUP)[0] == 0
+        here = folder(sandbox_config_root)
+        lease(here / "working", 99, pid=os.getpid())  # no such issue
+        fake.issue(5, OPERATOR[0], f"{mark(ORDER_HEAD, 'Sai')}\nDo it.\n"
+                   f"{ORDER_END}")
+        code, out = main(fake, "take", "5")
+        assert code == 0, out
+        assert json.loads((here / "working" / "issue-99.json")
+                          .read_text())["finished"] is True
+
+    def test_forget_old_over_a_half_move_refuses(self, fake, clone,
+                                                 sandbox_config_root):
+        root = sandbox_config_root
+        old_place(root, "owner/gone")
+        gone = project.folder("owner/gone", root)
+        gone.mkdir(parents=True)
+        (gone / project.MOVING).write_text("")
+        code, out = main(fake, *SETUP, "--forget-old")
+        assert code == helper.REFUSED and "stopped halfway" in out
+
+    def test_one_trust_file_is_not_called_two(self, fake, clone,
+                                              sandbox_config_root):
+        old_place(sandbox_config_root)
+        git(clone, "config", "--local", project.PROJECT_KEY, "owner/project")
+        code, out = main(fake, "schedule")
+        assert code == helper.REFUSED and "and one in" not in out
+
+    def test_an_unreadable_folder_is_not_skipped(self, tmp_path):
+        other = project.folder("o/other", tmp_path)
+        write_config(other / "helper.json",
+                     Config("o/other", "Sai", frozenset({1}), ("Zebra",)))
+        other.chmod(0)
+        try:
+            with pytest.raises(SetupError) as raised:
+                project.other_words(tmp_path / "x.json", tmp_path)
+        finally:
+            other.chmod(0o700)
+        assert str(raised.value) == project.UNREAD
+        owner = other.parent
+        owner.chmod(0)
+        try:
+            with pytest.raises(SetupError) as raised:
+                project.other_words(tmp_path / "x.json", tmp_path)
+        finally:
+            owner.chmod(0o700)
+        assert "o" not in str(raised.value).split("~/.config")[0].split()
+
+    def test_an_unreadable_file_is_not_skipped(self, tmp_path):
+        other = project.folder("o/other", tmp_path)
+        write_config(other / "helper.json",
+                     Config("o/other", "Sai", frozenset({1}), ("Zebra",)))
+        (other / "helper.json").chmod(0)
+        try:
+            with pytest.raises(SetupError, match="cannot be read"):
+                project.other_words(tmp_path / "x.json", tmp_path)
+        finally:
+            (other / "helper.json").chmod(0o600)

@@ -22,6 +22,7 @@ from __future__ import annotations
 import importlib.metadata
 import json
 import logging
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -220,7 +221,8 @@ def trust_file(clone: Path, root: Path | None = None,
                              f"`tigerharness helper setup` in it")
         check_upstream(clone, line, run)
         here = folder(line, root)
-        _half_moved(line, here, root, old_repo(root).lower() == line.lower())
+        _half_moved(line, here, root, (here / TRUST).exists()
+                    and old_repo(root).lower() == line.lower())
         return here / TRUST
     old = old_repo(root)
     if old and upstream(clone, run).lower() == old.lower():
@@ -245,6 +247,26 @@ def _half_moved(repo: str, here: Path, root: Path, both: bool) -> None:
                          f"Remove one of {here / TRUST} and {root / TRUST}.")
 
 
+#: Why a scan refuses when another project's private words cannot all be
+#: read. It names no path: it may end up where that project's name must
+#: not go.
+UNREAD = ("a trust file (helper.json) or lead's list (helpers.json) of "
+          "another project, in ~/.config/tigerharness/, cannot be read, so "
+          "no text can be checked against its private words")
+
+
+def _there(path: Path) -> bool:
+    """Is there something at *path*? One that cannot be told raises
+    (``Path.exists`` says no, on newer Pythons)."""
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        raise SetupError(UNREAD) from None
+    return True
+
+
 def _projects(root: Path) -> list[Path]:
     """Every project folder under *root*. A missing folder holds none;
     one that cannot be listed raises."""
@@ -253,17 +275,15 @@ def _projects(root: Path) -> list[Path]:
         owners = sorted((root / "projects").iterdir())
     except FileNotFoundError:
         return []
-    except OSError as exc:
-        raise SetupError(f"{root / 'projects'} cannot be read "
-                         f"({type(exc).__name__})") from None
+    except OSError:
+        raise SetupError(UNREAD) from None
     for owner in owners:
         try:
-            found += sorted(p for p in owner.iterdir() if p.is_dir())
+            found += sorted(owner.iterdir())
         except NotADirectoryError:
             continue
-        except OSError as exc:
-            raise SetupError(f"{owner} cannot be read "
-                             f"({type(exc).__name__})") from None
+        except OSError:
+            raise SetupError(UNREAD) from None
     return found
 
 
@@ -271,28 +291,23 @@ def other_words(own: Path, root: Path | None = None) -> tuple[str, ...]:
     """The private words of every trust file and lead's list of this user
     but *own* (ADR 0018, section 2): those in the project folders, the old
     place and ``forgotten/``. No post or push of one project may hold
-    another's either. A file that cannot be read raises: the scan refuses
-    rather than skip it."""
+    another's either. A file or folder that cannot be read raises: the
+    scan refuses rather than skip it."""
     from .lead import load_lead
     root = root or config_root()
-    trusts = [p / TRUST for p in _projects(root)]
+    folders = _projects(root)
+    trusts = [p / TRUST for p in folders]
     trusts += [root / TRUST, root / "forgotten" / TRUST]
-    leads = [p / LEAD for p in _projects(root)] + [root / LEAD]
+    leads = [p / LEAD for p in folders] + [root / LEAD]
     words: list[str] = []
     mine = own.resolve()
     try:
         for path in trusts:
-            if path.exists() and path.resolve() != mine:
+            if _there(path) and path.resolve() != mine:
                 words += load_config(path).private_words
         for path in leads:
-            if path.exists():
+            if _there(path):
                 words += load_lead(path).private_words
-    except SetupError:
-        # Named by no path: the message may end up where the other
-        # project's name must not go.
-        raise SetupError("a trust file (helper.json) or lead's list "
-                         "(helpers.json) of another project, in "
-                         "~/.config/tigerharness/, cannot be read, so no "
-                         "text can be checked against its private words") \
-            from None
+    except (SetupError, OSError):
+        raise SetupError(UNREAD) from None
     return tuple(dict.fromkeys(words))

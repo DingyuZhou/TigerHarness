@@ -139,8 +139,9 @@ and the program in this clone's git config (`tigerharness.project`,
 finds that folder: `tigerharness helper where` prints it. It adds
 `.claude/settings.local.json` and `.worktrees/` to the clone's exclude file, and
 writes the pre-push hook (step 4). One project has one helper on a computer's
-user: setup refuses another name or account for it, unless `--replace`, which
-waits while an order of the helper it replaces is in progress.
+user: setup refuses another name or account for it, unless `--replace`. That
+too is refused while an order of the helper it replaces is in progress: run it
+again once the order has ended.
 
 Setup also makes the helper's **notebook**
 ([ADR 0017](adr/0017-a-helpers-notebook-and-roles-per-project.md)): the folder
@@ -196,15 +197,18 @@ installed.
 If another tool keeps the pre-push hook, setup leaves it to you, and prints the
 line to add to it:
 
-- `core.hooksPath is set in the global git config`: git runs hooks from another
-  folder, for every repository. Setup takes that folder only when this clone's
-  own git config names it too, by a full path: `git config --local
-  core.hooksPath <the folder's full path>`. Then add the line as below.
+- `core.hooksPath is set in the global git config` (or the system's): git runs
+  the hooks in that folder for every repository, where the helper's hook would
+  refuse their pushes. Setup refuses it, and a clone setting to the same folder.
+  The helper's own computer user should need none: remove it with `git config
+  --global --unset core.hooksPath`.
 - `core.hooksPath is set`, or `is another hook`: add the line to that pre-push
   hook by hand, as its first command, `<the line> || exit 1`, so that a push
-  the scan refuses stops there. The scan reads what git sends on standard input;
-  if the rest of the hook reads it too, save it first (`refs=$(cat)`) and give
-  it to each: `printf '%s\n' "$refs" | <the line> || exit 1`.
+  the scan refuses stops there. Only lines that save what git sends may come
+  before it: the scan reads standard input, so if the rest of the hook reads it
+  too, save it first, `refs=$(cat)`, then run the scan as `printf '%s\n'
+  "$refs" | <the line> || exit 1`, and give `"$refs"` to the rest the same way.
+  Setup reads the hook's lines, not its shell, and takes no other form.
 
 Then run step 3 again: it finds the line and writes no hook.
 
