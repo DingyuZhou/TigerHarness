@@ -209,9 +209,10 @@ line to add to it:
 - `core.hooksPath is given in the worktree git config`: remove it, as the
   message says; it outranks this clone's own config.
 - `core.hooksPath names <a folder>, but git runs the hooks from <another>`:
-  git skips a last `:(optional)` value whose folder is missing. Leave one value
-  (`git config --local --get-all core.hooksPath` lists them), a folder that is
-  there.
+  git skips a last `:(optional)` value whose folder is missing. Leave one value,
+  a folder that is there. In the folder the message names (the clone, or the
+  worktree it names), `git config --show-scope --show-origin --get-all
+  core.hooksPath` lists each value and the file it comes from.
 - `in the worktree <folder>: ...`: a worktree of the clone runs another hook,
   or git cannot read it. Mend it as the rest of the message says, or remove the
   worktree if it is no longer used.

@@ -1544,3 +1544,18 @@ class TestReviewSeven:
             return subprocess.CompletedProcess(argv, 128, b"", b"not a repo")
         with pytest.raises(SetupError, match="rev-parse --git-path hooks"):
             helper.hook_problem(run)
+
+    def test_a_worktree_in_a_folder_that_cannot_be_searched(
+            self, fake, clone, tmp_path):
+        """No one pushes from there; before 3.13 `Path.is_dir` raised."""
+        assert main(fake, *SETUP)[0] == 0
+        order(fake, 1)
+        locked = tmp_path / "locked"
+        git(clone, "worktree", "add", "-q", "-b", "helper/issue-1",
+            str(locked / "issue-1"))
+        locked.chmod(0)
+        try:
+            code, out = main(fake, "check", "1")
+        finally:
+            locked.chmod(0o755)
+        assert code == 0, out

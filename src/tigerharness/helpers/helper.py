@@ -1465,7 +1465,9 @@ def _worktrees(run: Callable[..., subprocess.CompletedProcess]
         "-c", "core.quotePath=false", "worktree", "list", "--porcelain"]))
     trees = [Path(line.removeprefix("worktree "))
              for line in listed.split("\n") if line.startswith("worktree ")]
-    return [tree for tree in trees if tree.is_dir()]
+    # os.path.isdir, not Path.is_dir: before 3.13 that raises when a
+    # parent folder cannot be searched (no one pushes from there).
+    return [tree for tree in trees if os.path.isdir(tree)]
 
 
 def _hook_target(run: Callable[..., subprocess.CompletedProcess],
@@ -1647,7 +1649,8 @@ def hook_problem(run: Callable[..., subprocess.CompletedProcess]
                 raise
             # A worktree git cannot read: say which, and how to mend it.
             return (f"in the worktree {tree}: {exc}. Mend it (`git worktree "
-                    f"repair`) or remove it (`git worktree remove`)")
+                    f"repair`), or delete its folder and run `git worktree "
+                    f"prune`")
         if not problem and not (runs_scan(_text(target))
                                 and _executable(target)):
             problem = (f"the pre-push hook git runs, {target}, does not run "
