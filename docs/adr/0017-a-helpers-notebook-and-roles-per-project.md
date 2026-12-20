@@ -272,7 +272,7 @@ questions, in its sections 1 to 4.
 ### 3. A team as a helper (later; amends ADR 0015)
 
 [ADR 0018](0018-several-projects-and-a-team-that-helps.md) answers this part's
-questions, in its section 5.
+questions, in its section 5, and lists what is still open before it is built.
 
 The direction: a team takes another project's orders, the order becomes a task on its
 own board, and the team's personas work it. The answer is still a pull request that
