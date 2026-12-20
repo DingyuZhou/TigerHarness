@@ -21,12 +21,15 @@ from __future__ import annotations
 
 import importlib.metadata
 import json
+import logging
 import re
 import subprocess
 from pathlib import Path
 from typing import Callable
 
 from .github import SetupError, is_repo, load_config
+
+log = logging.getLogger(__name__)
 
 #: The clone's git config lines.
 PROJECT_KEY = "tigerharness.project"
@@ -164,6 +167,7 @@ def exclude(clone: Path, run: Run = subprocess.run) -> list[str]:
                 fh.write("\n")
             fh.write("# Written by `tigerharness helper setup` (ADR 0018)\n")
             fh.write("".join(f"{line}\n" for line in new))
+        log.info("added %s to %s", ", ".join(new), path)
     return new
 
 

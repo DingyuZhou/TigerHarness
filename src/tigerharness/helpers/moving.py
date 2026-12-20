@@ -24,6 +24,7 @@ private words.
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
 from pathlib import Path
 from typing import Iterator
@@ -34,6 +35,8 @@ from .helper import (
     TAKE_LOCK, Context, _lease_take, _lock, ended, lease_state, leases,
 )
 from .project import MOVING, TRUST
+
+log = logging.getLogger(__name__)
 
 #: What the old place's ``working`` becomes.
 PLAIN = ("This folder moved into ~/.config/tigerharness/projects/ (ADR "
@@ -128,6 +131,7 @@ def move(root: Path, into: Path, marker: bool = True) -> None:
         if (into / "working").exists():
             raise FileExistsError(f"{into / 'working'} is there already")
         os.rename(working, into / "working")
+        log.info("moved %s into %s", working, into)
     if not working.exists():
         working.write_text(PLAIN, encoding="utf-8")
     for name in LAST:
@@ -136,3 +140,4 @@ def move(root: Path, into: Path, marker: bool = True) -> None:
             if (into / name).exists():
                 raise FileExistsError(f"{into / name} is there already")
             os.rename(old, into / name)
+            log.info("moved %s into %s", old, into)
