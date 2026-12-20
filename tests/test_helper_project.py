@@ -640,3 +640,144 @@ class TestMove:
         code, out = main(fake, *SETUP)
         assert code == helper.REFUSED and "Not moved: late." in out
         monkeypatch.setattr(moving, "problems", real)
+
+
+class TestEveryProjectsWords:
+    """Section 2, item 3: a post or push of one project holds no private
+    word of another of this user's projects."""
+
+    def test_the_words_of_every_other_file_count(self, tmp_path):
+        root = tmp_path
+        own = project.folder("o/mine", root) / "helper.json"
+        write_config(own, Config("o/mine", "Sai", frozenset({1}), ("Mine",)))
+        write_config(project.folder("o/other", root) / "helper.json",
+                     Config("o/other", "Sai", frozenset({1}), ("Other",)))
+        write_config(root / "helper.json",
+                     Config("o/old", "Sai", frozenset({1}), ("Old",)))
+        write_config(root / "forgotten" / "helper.json",
+                     Config("o/gone", "Sai", frozenset({1}), ("Gone", "Old")))
+        lead.write_lead(project.folder("o/led", root) / "helpers.json",
+                        lead.LeadConfig("o/led", "/j", (), ("Led",)))
+        lead.write_lead(root / "helpers.json",
+                        lead.LeadConfig("o/led2", "/j", (), ("Led2",)))
+        (root / "projects" / "stray").write_text("")
+        assert project.other_words(own, root) == (
+            "Other", "Old", "Gone", "Led", "Led2")
+        assert "Mine" in project.other_words(root / "helper.json", root)
+
+    def test_a_file_that_cannot_be_read_refuses(self, tmp_path):
+        (project.folder("o/bad", tmp_path)).mkdir(parents=True)
+        (project.folder("o/bad", tmp_path) / "helper.json").write_text("{")
+        with pytest.raises(SetupError, match="cannot be read"):
+            project.other_words(tmp_path / "x.json", tmp_path)
+
+    def test_folders_that_cannot_be_listed_refuse(self, tmp_path,
+                                                  monkeypatch):
+        assert project._projects(tmp_path) == []
+        (tmp_path / "projects").write_text("")
+        with pytest.raises(SetupError, match="cannot be read"):
+            project._projects(tmp_path)
+        (tmp_path / "projects").unlink()
+        (tmp_path / "projects" / "o").mkdir(parents=True)
+        real = Path.iterdir
+
+        def broken(self):
+            if self.name == "o":
+                raise PermissionError(self)
+            return real(self)
+        monkeypatch.setattr(Path, "iterdir", broken)
+        with pytest.raises(SetupError, match="cannot be read"):
+            project._projects(tmp_path)
+
+    def test_a_hit_says_whose_word_never_which_project(self):
+        notes = helper.leaks("a Mine b\nan Other c", ["Mine"], (),
+                             ["Other", "mine"])
+        assert notes == ["line 1: private word 1 of this project",
+                         "line 2: a private word of another project"]
+
+    def test_a_push_with_another_projects_word_is_refused(
+            self, fake, clone, sandbox_config_root):
+        assert main(fake, *SETUP)[0] == 0
+        write_config(project.folder("o/other", sandbox_config_root)
+                     / "helper.json",
+                     Config("o/other", "Kai", frozenset({1}), ("Zebra",)))
+        (clone / "a.txt").write_text("a zebra here\n")
+        code, out = main(fake, "scan", "a.txt")
+        assert code == helper.REFUSED
+        assert "a.txt: line 1: a private word of another project" in out
+        assert "o/other" not in out and "Zebra" not in out
+
+
+class TestHooksAndProgram:
+    """Section 2, item 3: the hook names the program that wrote it; hooks
+    kept elsewhere are accepted only in the clone's own config, by a full
+    path, running the scan; wait and check refuse when the hook git would
+    run is not the scan, or the clone names another program."""
+
+    def test_hooks_in_the_users_config_are_refused(self, fake, clone,
+                                                   tmp_path, monkeypatch):
+        home = tmp_path / "home"
+        home.mkdir()
+        (home / ".gitconfig").write_text("[core]\n\thooksPath = /h\n")
+        monkeypatch.setenv("HOME", str(home))
+        code, out = main(fake, *SETUP)
+        assert code == helper.REFUSED and "global git config" in out
+
+    def test_a_relative_hooks_path_is_refused(self, fake, clone):
+        git(clone, "config", "core.hooksPath", "hooks")
+        code, out = main(fake, *SETUP)
+        assert code == helper.REFUSED and "relative" in out
+
+    def test_a_local_hooks_path_running_the_scan_is_used(self, fake, clone,
+                                                         tmp_path):
+        hooks = tmp_path / "hooks"
+        hooks.mkdir()
+        git(clone, "config", "core.hooksPath", str(hooks))
+        code, out = main(fake, *SETUP)
+        assert code == helper.REFUSED and "by hand, then run this" in out
+        (hooks / "pre-push").write_text(
+            f"#!/bin/sh\nnpx lint\n{helper.scan_line()}\n")
+        code, out = main(fake, *SETUP)
+        assert code == 0, out
+        assert "runs the scan already" in out
+        assert not (clone / ".git" / "hooks" / "pre-push").exists()
+        assert main(fake, "check", "1")[0] != helper.HOOK
+
+    def test_check_and_wait_refuse_when_the_hook_is_not_the_scan(
+            self, fake, clone):
+        fake.issue(1, OPERATOR[0], f"{mark(ORDER_HEAD, 'Sai')}\nx\n"
+                   f"{ORDER_END}")
+        assert main(fake, *SETUP)[0] == 0
+        hook = clone / ".git" / "hooks" / "pre-push"
+        hook.write_text(helper.HOOK_HEAD + "exec true\n")
+        code, out = main(fake, "check", "1")
+        assert code == helper.HOOK and "does not run" in out
+        code, out = main(fake, "wait", "--minutes", "0")
+        assert code == helper.REFUSED and "does not run" in out
+        # A project's tooling moved the hooks in the middle of an order.
+        hook.unlink()
+        git(clone, "config", "core.hooksPath", "/elsewhere")
+        assert main(fake, "check", "1")[0] == helper.HOOK
+
+    def test_check_refuses_another_program(self, fake, clone):
+        assert main(fake, *SETUP)[0] == 0
+        git(clone, "config", "--local", project.PROGRAM_KEY, "/old/venv/th")
+        code, out = main(fake, "check", "1")
+        assert code == helper.HOOK and "/old/venv/th" in out
+
+    def test_every_command_refuses_a_tracked_settings_file(self, fake,
+                                                           clone):
+        assert main(fake, *SETUP)[0] == 0
+        git(clone, "add", "-f", ".claude/settings.local.json")
+        for argv in (["where"], ["scan", "-"], ["check", "1"]):
+            code, out = main(fake, *argv)
+            assert code == helper.REFUSED and "tracks" in out, argv
+
+    def test_the_old_place_is_not_checked_for_a_program(
+            self, fake, clone, sandbox_config_root):
+        """A clone that uses the old place, before setup moved it, keeps
+        its hook as it is."""
+        old_place(sandbox_config_root)
+        fake.issue(1, OPERATOR[0], f"{mark(ORDER_HEAD, 'Sai')}\nx\n"
+                   f"{ORDER_END}")
+        assert main(fake, "check", "1")[0] == helper.REFUSED  # not taken

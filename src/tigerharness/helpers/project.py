@@ -231,3 +231,47 @@ def trust_file(clone: Path, root: Path | None = None,
         return root / TRUST
     raise SetupError("this clone names no project: run `tigerharness helper "
                      "setup` in it")
+
+
+def _projects(root: Path) -> list[Path]:
+    """Every project folder under *root*. A missing folder holds none;
+    one that cannot be listed raises."""
+    found = []
+    try:
+        owners = sorted((root / "projects").iterdir())
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        raise SetupError(f"{root / 'projects'} cannot be read "
+                         f"({type(exc).__name__})") from None
+    for owner in owners:
+        try:
+            found += sorted(p for p in owner.iterdir() if p.is_dir())
+        except NotADirectoryError:
+            continue
+        except OSError as exc:
+            raise SetupError(f"{owner} cannot be read "
+                             f"({type(exc).__name__})") from None
+    return found
+
+
+def other_words(own: Path, root: Path | None = None) -> tuple[str, ...]:
+    """The private words of every trust file and lead's list of this user
+    but *own* (ADR 0018, section 2): those in the project folders, the old
+    place and ``forgotten/``. No post or push of one project may hold
+    another's either. A file that cannot be read raises: the scan refuses
+    rather than skip it."""
+    from .lead import load_lead
+    root = root or config_root()
+    trusts = [p / TRUST for p in _projects(root)]
+    trusts += [root / TRUST, root / "forgotten" / TRUST]
+    leads = [p / LEAD for p in _projects(root)] + [root / LEAD]
+    words: list[str] = []
+    mine = own.resolve()
+    for path in trusts:
+        if path.exists() and path.resolve() != mine:
+            words += load_config(path).private_words
+    for path in leads:
+        if path.exists():
+            words += load_lead(path).private_words
+    return tuple(dict.fromkeys(words))

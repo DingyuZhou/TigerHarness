@@ -81,6 +81,9 @@ WAKE = 2
 REFUSED = 1
 UNKNOWN = 3
 BUSY = 4
+#: ``check``: the pre-push hook git would run is not the scan (ADR 0018):
+#: the order goes back, with that reason.
+HOOK = 5
 #: The longest reason ``return`` posts.
 WHY_MAX = 300
 PID_ENV = "CLAUDE_PID"
@@ -261,7 +264,7 @@ def post_comment(gh: GitHub, cfg: Config, number: int, body: str,
                  secrets: tuple[str, ...]) -> None:
     """Post *body* to issue *number*, unless it holds a token or a private
     word: then :class:`SetupError`, and nothing is posted."""
-    hits = leaks(body, cfg.private_words, secrets)
+    hits = leaks(body, cfg.private_words, secrets, cfg.other_words)
     if hits:
         log.info("helper: a comment to issue #%d was not posted: %s",
                  number, "; ".join(hits))
@@ -304,7 +307,8 @@ def write_roll_call(ctx: Context, line: str, today: str,
     if number is None:
         return False
     body = f"{mark(HERE_HEAD, ctx.cfg.helper)}\n{line} · {today}"
-    hits = leaks(body, ctx.cfg.private_words, secrets)
+    hits = leaks(body, ctx.cfg.private_words, secrets,
+                 ctx.cfg.other_words)
     if hits:
         raise SetupError("not written, it would leak: " + "; ".join(hits))
     own = None
@@ -1191,7 +1195,8 @@ def _answer(ctx: Context, number: int, pings: dict[int, float],
         return True
     body = (f"{numbered_mark(ANSWER_HEAD, name, ping)}\nHelper {name} is "
             f"still on it: its work moved after this question.")
-    hits = leaks(body, ctx.cfg.private_words, secrets)
+    hits = leaks(body, ctx.cfg.private_words, secrets,
+                 ctx.cfg.other_words)
     if hits:
         raise SetupError("not answered, it would leak: " + "; ".join(hits))
     if own:
@@ -1391,7 +1396,8 @@ def scan(cfg: Config, paths: list[str], ranges: list[tuple[str, str]],
     for base, head in ranges:
         texts += list(_diff_texts(base, head, run))
     hits = [f"{where}: {note}" for where, text in texts
-            for note in leaks(text, cfg.private_words, secrets)]
+            for note in leaks(text, cfg.private_words, secrets,
+                              cfg.other_words)]
     for hit in hits:
         print(hit, file=out)
     if hits:
@@ -1409,30 +1415,86 @@ HOOK_HEAD = ("#!/bin/sh\n# Written by `tigerharness helper hook` (ADR 0015, "
              "rule 5): what a push sends is scanned first.\n")
 
 
+def scan_line() -> str:
+    """What a pre-push hook runs to scan a push: this program's scan."""
+    return f"{program()} helper scan --pre-push"
+
+
 def _hook_target(run: Callable[..., subprocess.CompletedProcess]
-                 ) -> tuple[Path, str]:
-    """The pre-push hook git runs in the repository here, and why ``hook``
-    cannot write it ("" when it can)."""
+                 ) -> tuple[Path, str, bool]:
+    """The pre-push hook git runs in the repository here; why a helper
+    cannot use it ("" when it can); and whether ``hook`` writes it (not
+    one in a ``core.hooksPath`` of the clone's own, which another tool
+    keeps, and which is used when it runs the scan already: ADR 0018,
+    section 2)."""
     try:
-        shared = run(["git", "config", "--get", "core.hooksPath"],
-                     capture_output=True, text=True, timeout=GIT_S)
+        shown = run(["git", "config", "--show-scope", "--get",
+                     "core.hooksPath"], capture_output=True, text=True,
+                    timeout=GIT_S)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise SetupError(f"`git config` did not finish "
                          f"({type(exc).__name__})") from None
-    if shared.returncode == 0 and shared.stdout.strip():
-        where = shared.stdout.strip()
-        return Path(where) / "pre-push", (
-            f"core.hooksPath is set ({where}): git runs the hooks there, "
-            f"maybe for other repositories too, and not this repository's "
-            f"own. Add `{program()} helper scan --pre-push` to that pre-push "
-            f"hook by hand.")
+    if shown.returncode == 0 and shown.stdout.strip():
+        scope, _tab, where = shown.stdout.strip().partition("\t")
+        target = Path(where) / "pre-push"
+        if scope != "local":
+            return target, (
+                f"core.hooksPath is set in the {scope} git config ({where}): "
+                f"git runs the hooks there for other repositories too, not "
+                f"this clone's own. Set it in this clone's own config, or "
+                f"not at all."), False
+        if not Path(where).is_absolute():
+            return target, (
+                f"core.hooksPath is relative ({where}): each worktree would "
+                f"run its own copy of the hooks. Give it as a full path."), \
+                False
+        if scan_line() not in _text(target):
+            return target, (
+                f"core.hooksPath is set ({where}): add `{scan_line()}` to "
+                f"{target} by hand, then run this again."), False
+        return target, "", False
     hooks = Path(_git(run, "rev-parse", "--git-path", "hooks").strip())
     target = hooks / "pre-push"
-    if target.exists() and not target.read_text(
-            encoding="utf-8", errors="replace").startswith(HOOK_HEAD):
-        return target, (f"{target} is another hook: add `{program()} helper "
-                        f"scan --pre-push` to it by hand.")
-    return target, ""
+    if target.exists() and not _text(target).startswith(HOOK_HEAD):
+        return target, (f"{target} is another hook: add `{scan_line()}` to "
+                        f"it by hand."), False
+    return target, "", True
+
+
+def _text(path: Path) -> str:
+    """A hook's text; "" when there is none to read."""
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def hook_problem(run: Callable[..., subprocess.CompletedProcess]
+                 = subprocess.run) -> str:
+    """Why the pre-push hook git would run in the clone here is not this
+    program's scan; "" when it is (ADR 0018, section 2). A project's
+    tooling can change it in the middle of an order."""
+    target, problem, _write = _hook_target(run)
+    if problem:
+        return problem
+    if scan_line() not in _text(target):
+        return (f"the pre-push hook git runs here, {target}, does not run "
+                f"`{scan_line()}`: run `tigerharness helper setup` in this "
+                f"clone again")
+    return ""
+
+
+def program_problem(clone: Path, run: Callable[..., subprocess
+                    .CompletedProcess] = subprocess.run) -> str:
+    """Why the clone's git config names another program than this one;
+    "" when it names this one."""
+    named = project.local(clone, project.PROGRAM_KEY, run)
+    if named == program_path():
+        return ""
+    return (f"this clone's git config names the program "
+            f"{named or '(none)'}, not this one, {program_path()}: run "
+            f"`tigerharness helper setup` in it, from the installed "
+            f"tigerharness")
 
 
 def hook(config: Path | None, out: TextIO,
@@ -1442,10 +1504,14 @@ def hook(config: Path | None, out: TextIO,
     from it, a worktree's too, is scanned and refused on a hit. Without
     *config*, the hook's scan finds the project from the clone's git
     config, as every command does."""
-    target, problem = _hook_target(run)
+    target, problem, write = _hook_target(run)
     if problem:
         print(f"{problem} Nothing was written.", file=out)
         return REFUSED
+    if not write:
+        print(f"Git runs {target}, which runs the scan already. Nothing was "
+              f"written.", file=out)
+        return 0
     hooks = target.parent
     command = [program(), "helper"]
     if config is not None:
@@ -1507,7 +1573,7 @@ def _clone_problem(repo: str, root: Path, run: Callable[..., subprocess
             return clone, (
                 f"{lead} makes this user the lead of {repo}: one user never "
                 f"leads and helps one project (ADR 0018, section 6).")
-    _target, problem = _hook_target(run)
+    _target, problem, _write = _hook_target(run)
     return clone, problem
 
 
@@ -1934,6 +2000,24 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                          move_anyway=args.move_anyway)
         from . import notebook as nb
         path = args.config or project.trust_file(nb.clone_root())
+
+        def load(path: Path) -> Config:
+            """The trust file, with the other projects' private words."""
+            return replace(load_config(path),
+                           other_words=project.other_words(path))
+        if args.config is None:
+            clone = nb.clone_root()
+            problem = project.tracked_problem(clone)
+            if problem:
+                print(f"tigerharness helper: {problem}", file=out)
+                return REFUSED
+            lined = bool(project.local(clone, project.PROJECT_KEY))
+            if lined and args.cmd in ("wait", "check"):
+                problem = hook_problem() or program_problem(clone)
+                if problem:
+                    print(f"tigerharness helper: {problem}. Nothing else "
+                          f"was done.", file=out)
+                    return HOOK if args.cmd == "check" else REFUSED
         if args.cmd == "where":
             print(path.parent, file=out)
             return 0
@@ -1969,13 +2053,13 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
             if args.pre_push:
                 pushed, refs = read_push(sys.stdin.read())
                 ranges += pushed
-            return scan(load_config(path), args.paths, ranges, out, secret,
+            return scan(load(path), args.paths, ranges, out, secret,
                         refs=refs)
         gh = GitHub(token(), api) if api else GitHub(token())
         # Not resolved: its working folder is beside the path given, a
         # link included, as this command's is.
         config, spawn = str(path.absolute()), spawn or detach
-        ctx = Context(load_config(path), gh, out,
+        ctx = Context(load(path), gh, out,
                       working=path.with_name("working"),
                       spawn=lambda n: spawn([program_path(), "helper",
                                              "--config", config, "watch",

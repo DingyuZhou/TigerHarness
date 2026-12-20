@@ -28,7 +28,7 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, TypeVar
 
@@ -443,6 +443,10 @@ class Config:
     #: The branch the project's pull requests go to (ADR 0018); a trust
     #: file written before there was one keeps ``develop``.
     base: str = "develop"
+    #: The private words of the other projects this user works with,
+    #: which no post or push may hold either (ADR 0018). Read with the
+    #: trust file, never written into it.
+    other_words: tuple[str, ...] = field(default=(), compare=False)
 
     def as_json(self) -> dict[str, Any]:
         return {"repo": self.repo, "helper": self.helper,
@@ -574,11 +578,17 @@ def _fold(text: str) -> str:
 
 
 def leaks(text: str, private_words: Iterable[str] = (),
-          secrets: Iterable[str] = ()) -> list[str]:
+          secrets: Iterable[str] = (),
+          other_words: Iterable[str] = ()) -> list[str]:
     """What in *text* must not be posted or pushed, one note per line that
-    holds it. A note names the kind and the line, never the text: it may
-    be shown where the text must not go."""
+    holds it: a token, one of this project's *private_words* (by its
+    number in the trust file), or one of *other_words*, those of the
+    other projects this user works with (ADR 0018). A note names the kind
+    and the line, never the text, nor which other project: it may be
+    shown where the text must not go."""
     words = [w for w in map(_fold, private_words) if w.strip()]
+    others = [w for w in map(_fold, other_words)
+              if w.strip() and w not in words]
     exact = [s for s in secrets if s]
     notes = []
     for n, line in enumerate(str(text).split("\n"), start=1):
@@ -587,5 +597,7 @@ def leaks(text: str, private_words: Iterable[str] = (),
         low = _fold(line)
         for i, word in enumerate(words, start=1):
             if word in low:
-                notes.append(f"line {n}: private word {i} of helper.json")
+                notes.append(f"line {n}: private word {i} of this project")
+        if any(word in low for word in others):
+            notes.append(f"line {n}: a private word of another project")
     return notes

@@ -382,7 +382,7 @@ class TestLeaks:
 
     def test_private_words_are_found_without_case(self):
         assert leaks("we work at acme-secret\nfine", [" ", PRIVATE]) == [
-            "line 1: private word 1 of helper.json"]
+            "line 1: private word 1 of this project"]
 
     @pytest.mark.parametrize("line", [
         "Cafe\u0301 plans", "CAF\u00c9 plans", "Caf\u200b\u00e9 plans",
@@ -390,7 +390,7 @@ class TestLeaks:
     ])
     def test_private_words_are_found_in_any_unicode_form(self, line):
         assert leaks(line, ["Caf\u00e9"]) == [
-            "line 1: private word 1 of helper.json"]
+            "line 1: private word 1 of this project"]
 
     @pytest.mark.parametrize("word,line", [
         ("\u00e9t\u00e9", "e\u200b\u0301te\u0301"),
@@ -399,7 +399,7 @@ class TestLeaks:
     ])
     def test_marks_and_hidden_characters_do_not_hide_a_word(self, word,
                                                             line):
-        assert leaks(line, [word]) == ["line 1: private word 1 of helper.json"]
+        assert leaks(line, [word]) == ["line 1: private word 1 of this project"]
 
     def test_a_word_of_hidden_characters_only_matches_nothing(self):
         assert leaks("anything", ["\u200b\u2800"]) == []
@@ -1777,12 +1777,12 @@ class TestScan:
         h = self.head(repo)
         assert code == helper.REFUSED
         assert out.splitlines() == [
-            f"commit {h}: line 2: private word 1 of helper.json",
-            f"commit {h}: line 4: private word 1 of helper.json",
+            f"commit {h}: line 2: private word 1 of this project",
+            f"commit {h}: line 4: private word 1 of this project",
             f"commit {h}, a.txt:2: line 1: a token or key",
             f"commit {h}, blob.bin:1: line 1: a token or key",
             f"commit {h}, the file names: line 1: private word 1 of "
-            f"helper.json",
+            f"this project",
             "5 line(s) must not be pushed or posted."]
         code, out = run(fake, cfg_path, "scan", "--diff", "no-such-branch")
         assert code == helper.REFUSED and "`git log` failed" in out
@@ -1829,7 +1829,7 @@ class TestScan:
             f"refs/heads/main {head} refs/heads/main {helper.NO_COMMIT}\n"))
         code, out = run(fake, cfg_path, "scan", "--pre-push")
         assert code == helper.REFUSED
-        assert ", a.txt:1: line 1: private word 1 of helper.json" in out
+        assert ", a.txt:1: line 1: private word 1 of this project" in out
         assert ", the file names: line 1: private word 2" in out
 
     def test_git_settings_cannot_hide_text(self, fake, cfg_path, tmp_path,
@@ -1928,8 +1928,8 @@ class TestScan:
         code, out = run(fake, cfg_path, "scan", "--pre-push")
         assert code == helper.REFUSED
         assert out.splitlines()[:3] == [
-            "the ref names: line 1: private word 1 of helper.json",
-            "the ref names: line 2: private word 1 of helper.json",
+            "the ref names: line 1: private word 1 of this project",
+            "the ref names: line 2: private word 1 of this project",
             "the tag: line 6: a token or key"]
 
 
