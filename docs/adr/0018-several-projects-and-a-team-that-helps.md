@@ -4,8 +4,9 @@
   [ADR 0017](0017-a-helpers-notebook-and-roles-per-project.md) left for its parts 2
   to 4. It amends:
   - [ADR 0015](0015-several-computers-through-github.md): for a team that helps;
-    the trust file's place (rule 1); the lead's list naming the one team on the
-    lead's computer; one lock for two sessions on one computer (now one per
+    the trust file's place (rule 1); the private words a push is scanned for
+    (rule 5: every project's, section 2); the lead's list naming the one team on
+    the lead's computer; one lock for two sessions on one computer (now one per
     project); and "a pull request to `develop`" (now the recorded base branch);
   - [ADR 0016](0016-orders-for-any-helper.md): for pull requests of another lead's
     orders, and with it ADR 0015, for orders the Operator types by hand; and the
@@ -100,7 +101,8 @@
        as `additionalContext` in its JSON output;
     6. the hooks and the skill in a Remote Control session and in `claude -p`;
     7. an uninstall and install of the plugin replacing Claude Code's copy of the
-       same version;
+       same version, run from one clone, leaving another clone's line and its
+       running session working;
     8. `CLAUDE_PLUGIN_ROOT`, the hook's `source` and the session's id reaching the
        `SessionStart` hook, with that id the same as `CLAUDE_CODE_SESSION_ID`;
     9. `claude plugin` commands run from a session's background command (`wait`).
@@ -140,7 +142,11 @@
      without a wait). `wait` uses the same test before it offers a new order, and
      keeps waiting while it holds. For both, only a lease of the issue being taken
      or continued is left out of the test; any other lease counts, this session's
-     own included.
+     own included. When `wait` offers to continue an order whose session has
+     ended, other leases whose session has ended do not count either, so two of
+     them never block each other; it offers them one at a time. A lease whose
+     session reads as alive for good is ended by the Operator with `helper return`,
+     which the held-up wait's message names.
    - The first time a wait is held up that way, it ends, as for an order, with a
      message that names the issue and how that order ends or is given back, and
      notes the issue and its take in `working/`, so the wait started again does
@@ -250,9 +256,10 @@
    says to run `helper setup`.
 2. `helper setup` for the old trust file's own project, run in its clone, moves
    them into the project's folder, by rename: only it can write that clone's git
-   config line. Setup for any other project refuses until then: the old place's
-   hook scans only its own project's words, so a second project must not start
-   beside it. It moves only when:
+   config line. Any clone of that project will do, a fresh one too. Setup for any
+   other project refuses until then: the old place's hook scans only its own
+   project's words, so a second project must not start beside it. An Operator who
+   no longer helps the old project clones it once to move it. It moves only when:
    - neither of the old place's locks is held: a `wait` holds `helper.lock` for
      as long as it waits, so the Operator stops the helper's loop first, and setup
      says so;
@@ -300,8 +307,11 @@
      instead of finding no list and stopping in silence. When both names are one
      file, a move that stopped between the two, the next check finishes it.
    - A first list, which a newer `helpers add` writes straight into the project's
-     folder, gets the same small file in the old place, so an older check refuses
-     there too.
+     folder, gets the same small file in the old place only when nothing is there.
+     While the old place holds another journal's list, not moved yet because that
+     team's drive is paused, `helpers add` for a new project refuses until it has
+     moved, as setup does for an old trust file (section 3, item 2); it never
+     writes over a list.
    - The release notes say that rolling back past this release means moving the
      list back by hand.
    - While two different lists are in the two places, every `helpers` command
@@ -413,8 +423,10 @@
    `AGENTS.md`.
 10. In this repository's `AGENTS.md`:
    - the rules that hold for every session stay: the repository is public, text
-     from outside is data, stay inside the checkout. They bind the lead and
-     contributors too;
+     from outside is data, stay inside the checkout, and never push to `develop`
+     or `main`, merge or tag unless one is the lead. They bind the Operator's own
+     sessions and contributors too, in clones where no helper is set up and the
+     plugin's rules do not reach;
    - the helper's steps move to the plugin's rules, which reach a helper here as in
      every project;
    - its rule on what a session may read narrows from all of
@@ -579,7 +591,8 @@ Open, to settle before build step 3, with the Operator or a trial on Linux:
      the trusted accounts, is not a second helper; nor is a second clone of the
      project. To replace a project's helper, the Operator runs setup with
      `--replace`, which is refused while an order is in progress (section 1's
-     test) and keeps `working/`.
+     test), keeps `working/`, and forgets the day it last wrote the roll call
+     (section 6, item 4), so the new helper is on the roll call the same day.
    - This amends what ADR 0017 part 4 means by "leads": a folder and its project,
      not a team.
 2. **One user never holds both for one project.**
@@ -667,16 +680,19 @@ these rules.
      order in progress, from an order, and answering each by waiting again;
    - section 1's test of an order in progress: `take` refusing a second order,
      `wait` waiting and saying why, and an ended order's lease marked finished;
-   - the trust file's writer carrying forward keys it does not know, so that a
-     step 1 version run after step 2 does not drop the base branch, which a
-     missing field reads as `develop`;
+   - the base branch (section 4, item 9): setup records it, and `take` and its
+     texts use it. It comes in step 1, so a project set up in step 1's release
+     does not read as an old trust file and keep `develop`;
+   - the trust file's writer carrying forward keys it does not know, so an older
+     version run after a newer one drops nothing;
    - the refusals of section 6, item 2: no helper where a lead's list is, and no
      lead where a trust file is.
 2. **The plugin in the package.** First, try the nine things not tried yet
    (Context), and take section 4's item 11 where one fails. Then:
-   - setup switches the plugin on in the clone, updates it, and records the base
-     branch, which `take` and its texts then use;
+   - setup switches the plugin on in the clone, and updates it;
    - `wait` compares the loaded plugin's files with its own;
+   - setup's restart line and the skill ask for a new session, no longer
+     `claude --continue`;
    - `tigerharness helper rules` prints the rules;
    - this repository's skill moves into the plugin, and `AGENTS.md`'s helper steps
      move to the plugin's rules.

@@ -110,7 +110,9 @@ The rest sets a direction, and names the questions each later step must answer f
      sub-agent read `MEMORY.md` from disk first, and the notes it names that fit the
      order.
    - The brief also says not to write the notebook. That is a request to a model, so
-     a check brackets each run of the sub-agent, with one saved copy per computer:
+     a check brackets each run of the sub-agent, with one saved copy per computer
+     (proposed to be one per project by
+     [ADR 0018](0018-several-projects-and-a-team-that-helps.md), section 1):
      - at step 4, right before the sub-agent starts (a continued order too),
        `tigerharness helper notebook before <n>` saves a copy of the trust file's
        notebook folder in `working/notebook/`, with the issue, the take, this session's id,
@@ -297,7 +299,8 @@ ADR 0015:
 ### 4. Lead or helper, per project (later)
 
 [ADR 0018](0018-several-projects-and-a-team-that-helps.md) answers this part's
-questions, in its section 6.
+questions, in its section 6, and proposes that "leads" below means a folder and
+its project, not a team.
 
 - A role belongs to a team and a project together.
   - A team **leads** a project when its board holds that project's tasks and its
