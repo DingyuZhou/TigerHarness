@@ -84,8 +84,7 @@
   - A personal skill in `~/.claude/skills/` loads in every project, and wins over a
     project's own skill of the same name.
   - `CLAUDE.local.md` holds instructions for one clone, and sub-agents load it too.
-    But git does not ignore it by itself, and it exists only in the worktree where
-    it was made.
+    But it exists only in the worktree where it was made.
   - Tried with Claude Code 2.1.353: a plugin loaded for one run (`claude -p
     --plugin-dir`) had a `SessionStart` hook that printed a line. The line was in
     the session's context, and the plugin's skill was listed as
@@ -144,7 +143,8 @@
      the issue being taken or continued is left out of the test, and any other
      lease counts, this session's own included, except that when the order
      continues one whose session has ended, other leases whose session has ended
-     are left out too. So two such leases never block each other, and `wait`
+     are left out too. "Ended" here means the lease's process is gone, as ADR 0016
+     judges a lease; not the same session asking again. So two such leases never block each other, and `wait`
      offers them one at a time. A lease whose
      session reads as alive for good is ended by the Operator with `helper return`,
      which the held-up wait's message names.
@@ -262,8 +262,11 @@
    project's words, so a second project must not start beside it. An Operator who
    no longer helps the old project clones it once to move it. When its repository
    cannot be reached any more (deleted, or private), `helper setup --forget-old`
-   moves the old place aside whole, under the same conditions as the move. It
-   moves only when:
+   moves the old place's helper files, and only those (the trust file, both
+   locks, `working/` and `roll-call.json`; never the lead's list or a drive's
+   files), into a folder of their own beside `projects/`, under the same
+   conditions as the move. The scan keeps that trust file's private words, since
+   a project that went private still has words to keep. Setup moves only when:
    - neither of the old place's locks is held: a `wait` holds `helper.lock` for
      as long as it waits, so the Operator stops the helper's loop first, and setup
      says so;
@@ -352,10 +355,13 @@
    They run before setup ends, so the first session in the clone already has the
    plugin. That file holds home-folder paths, and a project other than
    TigerHarness does not ignore it, nor `.worktrees/`, where orders run. So setup
-   adds both to the clone's `.git/info/exclude`, which is never pushed, and
-   refuses a clone whose project tracks `.claude/settings.local.json`; this comes
-   in step 1, with the first clone of a second project. The same reason rejects
-   `CLAUDE.local.md` (Rejected). Writing the marketplace into the settings file instead was rejected: it
+   adds both to the clone's exclude file (`git rev-parse --git-path
+   info/exclude`, which is never pushed), and refuses a clone whose project
+   tracks `.claude/settings.local.json`. A project can start tracking it later,
+   and git then overwrites an excluded file on a switch without a word: so every
+   helper command, and the pre-push hook, refuses while the checked-out commit
+   tracks it, as they refuse a wrong account. This comes in step 1, with the
+   first clone of a second project. Writing the marketplace into the settings file instead was rejected: it
    is added in the background after a session starts, so that first session would
    run without the rules.
 4. Claude Code keeps one list of marketplaces for the user, so `tigerharness` names
@@ -701,8 +707,8 @@ these rules.
      texts use it. It comes in step 1, so a project set up in step 1's release
      does not read as an old trust file and keep `develop`;
    - setup adding `.claude/settings.local.json` and `.worktrees/` to the clone's
-     `.git/info/exclude`, and refusing a project that tracks that file
-     (section 4, item 3);
+     exclude file, and setup, every helper command and the pre-push hook refusing
+     while the project tracks that file (section 4, item 3);
    - the trust file's writer carrying forward keys it does not know, so an older
      version run after a newer one drops nothing;
    - the refusals of section 6, item 2: no helper where a lead's list is, and no
@@ -714,7 +720,7 @@ these rules.
    - setup's restart line and the skill ask for a new session, no longer
      `claude --continue`;
    - the skill and the brief take the base branch from `take`'s output, in place
-     of `develop`;
+     of `develop`: both its texts, "taken" and "continuing", print it;
    - `tigerharness helper rules` prints the rules;
    - this repository's skill moves into the plugin, and `AGENTS.md`'s helper steps
      move to the plugin's rules.
@@ -748,8 +754,7 @@ these rules.
   other work, and it would win over a project's own skill of the same name.
 - **The rules in `CLAUDE.local.md`.** Sub-agents load it, but:
   - it exists only in the worktree where it was made, and an order's sub-agent
-    works in a worktree of its own;
-  - git does not ignore it by itself, and a project could track one.
+    works in a worktree of its own.
 - **The marketplace written into the clone's settings file:** it is added in the
   background after a session starts, so the first session would run without the
   rules.
