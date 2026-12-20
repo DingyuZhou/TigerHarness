@@ -2045,7 +2045,8 @@ class TestHook:
                                              monkeypatch):
         monkeypatch.chdir(tmp_path)
         code, out = run(fake, cfg_path, "hook")
-        assert code == helper.REFUSED and "`git rev-parse` failed" in out
+        assert code == helper.REFUSED
+        assert "`git rev-parse --git-path hooks` failed" in out
 
 
 # ---------------------------------------------------------------- setup

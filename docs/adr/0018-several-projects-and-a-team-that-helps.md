@@ -231,9 +231,12 @@
      brief runs before every push, refuses when the pre-push hook git would run
      is not the scan, with an exit code of its own. The sub-agent stops and
      reports it, and the main session returns the order with that reason, as for
-     any order it gives back. `wait` checks the same. Both check in a clone
-     whose git config names its project, as setup leaves it; a clone not set
-     up so yet keeps the hook it has until its setup runs.
+     any order it gives back. `wait` checks the same. Both read the folder
+     git itself runs the hooks from (`git rev-parse --git-path hooks`), in
+     every worktree of the clone, since an order pushes from its own. They
+     check in a clone whose git config names its project, as setup leaves it,
+     and when no `--config` names a trust file by hand; a clone not set up so
+     yet keeps the hook it has until its setup runs.
    - The skill names the trust file's place and `working/lessons-offered` by their
      old paths today. A new command, `tigerharness helper where`, prints the
      project's folder, and the skill uses it. That change is part of build step 1,

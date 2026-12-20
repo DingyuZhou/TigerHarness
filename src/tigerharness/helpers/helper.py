@@ -1430,20 +1430,58 @@ def scan_line() -> str:
     return f"{program()} helper scan --pre-push"
 
 
-def _hook_target(run: Callable[..., subprocess.CompletedProcess]
-                 ) -> tuple[Path, str, bool]:
-    """The pre-push hook git runs in the repository here; why a helper
-    cannot use it ("" when it can); and whether ``hook`` writes it (not
-    one in a ``core.hooksPath`` of the clone's own, which another tool
-    keeps, and which is used when it runs the scan already: ADR 0018,
-    section 2)."""
+def _git_bytes(run: Callable[..., subprocess.CompletedProcess],
+               args: list[str], tree: Path | None = None) -> bytes:
+    """What ``git *args*`` prints in *tree* (the folder here when None),
+    as bytes: the names exactly as git uses them."""
+    try:
+        done = run(["git", *args], capture_output=True, timeout=GIT_S,
+                   cwd=tree)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise SetupError(f"`git {' '.join(args)}` did not finish "
+                         f"({type(exc).__name__})") from None
+    if done.returncode != 0:
+        raise SetupError(f"`git {' '.join(args)}` failed: "
+                         f"{os.fsdecode(done.stderr or b'').strip()[:200]}")
+    return done.stdout
+
+
+def _hooks_folder(run: Callable[..., subprocess.CompletedProcess],
+                  tree: Path | None) -> Path:
+    """The folder git runs the hooks from in *tree*, as git itself names
+    it: only the last newline taken off."""
+    hooks = Path(os.fsdecode(_git_bytes(
+        run, ["rev-parse", "--git-path", "hooks"], tree)).removesuffix("\n"))
+    return hooks if tree is None else tree / hooks
+
+
+def _worktrees(run: Callable[..., subprocess.CompletedProcess]
+               ) -> list[Path]:
+    """The folders of the clone's worktrees that are there, the main one
+    first. One that is gone pushes nothing. A path git quotes (one with
+    a control character, a quote or a backslash) reads as gone: a
+    helper's worktrees are under ``.worktrees/``, named by their issue."""
+    listed = os.fsdecode(_git_bytes(run, [
+        "-c", "core.quotePath=false", "worktree", "list", "--porcelain"]))
+    trees = [Path(line.removeprefix("worktree "))
+             for line in listed.split("\n") if line.startswith("worktree ")]
+    return [tree for tree in trees if tree.is_dir()]
+
+
+def _hook_target(run: Callable[..., subprocess.CompletedProcess],
+                 tree: Path | None = None) -> tuple[Path, str, bool]:
+    """The pre-push hook git runs in the worktree *tree* (the folder here
+    when None); why a helper cannot use it ("" when it can); and whether
+    ``hook`` writes it (not one in a ``core.hooksPath`` of the clone's
+    own, which another tool keeps, and which is used when it runs the
+    scan already: ADR 0018, section 2)."""
     try:
         # -z and bytes: the value exactly as git uses it. Text mode and
         # strip() would drop a last space, tab or carriage return that git
         # keeps, and the check would read another folder than git runs.
         shown = run(["git", "config", "-z", "--show-scope", "--type=path",
                      "--get", "core.hooksPath"], capture_output=True,
-                    timeout=GIT_S)
+                    timeout=GIT_S, cwd=tree)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise SetupError(f"`git config` did not finish "
                          f"({type(exc).__name__})") from None
@@ -1483,12 +1521,19 @@ def _hook_target(run: Callable[..., subprocess.CompletedProcess]
                 f"the system's git config names for every repository: a "
                 f"helper's hook there would refuse their pushes. Give this "
                 f"clone a folder of its own, or none."), False
+        hooks = _hooks_folder(run, tree)
+        if hooks != Path(where):
+            # Git skips a last `:(optional)` value whose folder is missing,
+            # and runs its own folder; `git config` names the one before.
+            return hooks / "pre-push", (
+                f"core.hooksPath names {where}, but git runs the hooks from "
+                f"{hooks}. Give core.hooksPath one value: a folder that is "
+                f"there."), False
         if not (runs_scan(_text(target)) and _executable(target)):
             return target, (f"core.hooksPath is set ({where}): "
                             f"{_add_by_hand(target)}."), False
         return target, "", False
-    hooks = Path(_git(run, "rev-parse", "--git-path", "hooks").strip())
-    target = hooks / "pre-push"
+    target = _hooks_folder(run, tree) / "pre-push"
     if target.exists() and not _text(target).startswith(HOOK_HEAD):
         if runs_scan(_text(target)) and _executable(target):
             return target, "", False
@@ -1589,17 +1634,22 @@ def _text(path: Path) -> str:
 
 def hook_problem(run: Callable[..., subprocess.CompletedProcess]
                  = subprocess.run) -> str:
-    """Why the pre-push hook git would run in the clone here is not this
-    program's scan; "" when it is (ADR 0018, section 2). A project's
-    tooling can change it in the middle of an order."""
-    target, problem, _write = _hook_target(run)
-    if problem:
-        return problem
-    if not (runs_scan(_text(target)) and _executable(target)):
-        return (f"the pre-push hook git runs here, {target}, does not run "
-                f"`{scan_line()}` as its first command, or is not "
-                f"executable: run `tigerharness helper setup` in this clone "
-                f"again")
+    """Why the pre-push hook git would run here, or in a worktree of the
+    clone, is not this program's scan; "" when it is (ADR 0018, section
+    2). A project's tooling can change it in the middle of an order, and
+    a worktree's config or branch can give it another (an order's push
+    runs from its worktree)."""
+    for tree in [None, *_worktrees(run)]:
+        target, problem, _write = _hook_target(run, tree)
+        if not problem and not (runs_scan(_text(target))
+                                and _executable(target)):
+            problem = (f"the pre-push hook git runs, {target}, does not run "
+                       f"`{scan_line()}` as its first command, or is not "
+                       f"executable: run `tigerharness helper setup` in "
+                       f"this clone again")
+        if problem:
+            return problem if tree is None else (
+                f"in the worktree {tree}: {problem}")
     return ""
 
 
@@ -2004,6 +2054,7 @@ def _write_setup(cfg: Config, path: Path, before: Config | None,
     left = [] if first or not nb.setting_problem(str(folder), clone) \
         else nb.note_files(place)
     was = nb.write_setting(settings, folder)
+    code = 0
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     write_config(path, cfg)
     print(f"Written: {path}", file=out)
@@ -2021,6 +2072,12 @@ def _write_setup(cfg: Config, path: Path, before: Config | None,
             f", and {', '.join(added)} in its exclude file" if added
             else ""), file=out)
         hook(None, out, run)
+        # The effect, not the exit code: every worktree's hook, as `wait`
+        # and `check` read it.
+        if problem := hook_problem(run):
+            print(f"The pushes are not scanned yet: {problem.rstrip('.')}. "
+                  f"Run setup again once that is fixed.", file=out)
+            code = REFUSED
     if moves:
         (path.parent / project.MOVING).unlink(missing_ok=True)
     if copied:
@@ -2038,7 +2095,7 @@ def _write_setup(cfg: Config, path: Path, before: Config | None,
         print("Restart each Claude Code session open in this clone, so that "
               "it keeps its notes in the notebook (`claude --continue` takes "
               "up its conversation again).", file=out)
-    return 0
+    return code
 
 
 def describe(cfg: Config) -> str:

@@ -11,6 +11,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import subprocess
 from dataclasses import replace
 from pathlib import Path
@@ -1350,3 +1351,105 @@ class TestReviewThree:
             f"{tmp_path / 'hooks'}{end}")
         code, out = main(fake, *SETUP)
         assert code == helper.REFUSED and "chmod +x" in out
+
+
+class TestReviewSix:
+    """What the sixth review round of build step 1 found: the check reads
+    the folder git runs the hooks from, in every worktree."""
+
+    def scan_hook(self, hooks: Path) -> Path:
+        return executable(hooks / "pre-push",
+                          f"#!/bin/sh\n{helper.scan_line()} || exit 1\n")
+
+    def test_an_optional_value_git_skips_is_not_the_folder(
+            self, fake, clone, tmp_path):
+        """`git config --get` names the value before a last `:(optional)`
+        one whose folder is missing; git runs .git/hooks."""
+        self.scan_hook(tmp_path / "hooks")
+        git(clone, "config", "--local", "core.hooksPath",
+            str(tmp_path / "hooks"))
+        assert main(fake, *SETUP)[0] == 0
+        order(fake, 1)
+        git(clone, "config", "--local", "--add", "core.hooksPath",
+            f":(optional){tmp_path / 'missing'}")
+        code, out = main(fake, "check", "1")
+        assert code == helper.HOOK and "git runs the hooks from" in out
+
+    def test_a_folder_whose_name_ends_in_a_space(self, fake, clone, tmp_path):
+        self.scan_hook(tmp_path / "hooks ")
+        git(clone, "config", "--local", "core.hooksPath",
+            f"{tmp_path / 'hooks'} ")
+        code, out = main(fake, *SETUP)
+        assert code == 0 and "runs the scan already" in out
+
+    @pytest.mark.parametrize("how", ["worktree", "branch"])
+    def test_a_worktree_with_a_hooks_path_of_its_own(self, fake, clone,
+                                                     tmp_path, how):
+        """An order pushes from its worktree: check reads that one too."""
+        assert main(fake, *SETUP)[0] == 0
+        order(fake, 1)
+        tree = clone / ".worktrees" / "issue-1"
+        git(clone, "worktree", "add", "-q", "-b", "helper/issue-1", str(tree))
+        if how == "worktree":
+            git(clone, "config", "--local", "extensions.worktreeConfig",
+                "true")
+            git(tree, "config", "--worktree", "core.hooksPath",
+                str(tmp_path / "other"))
+        else:
+            extra = tmp_path / "extra.gitconfig"
+            extra.write_text(f"[core]\n\thooksPath = {tmp_path / 'other'}\n")
+            git(clone, "config", "--local",
+                "includeIf.onbranch:helper/**.path", str(extra))
+        assert main(fake, "check", "1")[0] == helper.HOOK
+        code, out = main(fake, "wait", "--minutes", "0")
+        assert code == helper.REFUSED and f"in the worktree {tree}" in out
+
+    def test_a_worktree_that_is_gone_pushes_nothing(self, fake, clone):
+        assert main(fake, *SETUP)[0] == 0
+        order(fake, 1)
+        tree = clone / ".worktrees" / "issue-1"
+        git(clone, "worktree", "add", "-q", "-b", "helper/issue-1", str(tree))
+        shutil.rmtree(tree)
+        assert main(fake, "check", "1")[0] == 0
+
+    def test_setup_checks_what_it_wrote_in_every_worktree(self, fake, clone,
+                                                          tmp_path):
+        tree = clone / ".worktrees" / "issue-1"
+        git(clone, "worktree", "add", "-q", "-b", "helper/issue-1", str(tree))
+        git(clone, "config", "--local", "extensions.worktreeConfig", "true")
+        git(tree, "config", "--worktree", "core.hooksPath",
+            str(tmp_path / "other"))
+        code, out = main(fake, *SETUP)
+        assert code == helper.REFUSED
+        assert "Written: .git/hooks/pre-push" in out
+        assert f"not scanned yet: in the worktree {tree}" in out
+
+    def test_a_shared_folder_whose_name_ends_in_a_space(
+            self, fake, clone, tmp_path, monkeypatch):
+        shared = Path(f"{tmp_path / 'hooks'} ")
+        self.scan_hook(shared)
+        home = tmp_path / "home"
+        home.mkdir()
+        git(clone, "config", "--file", str(home / ".gitconfig"),
+            "core.hooksPath", str(shared))
+        monkeypatch.setenv("HOME", str(home))
+        git(clone, "config", "--local", "core.hooksPath", str(shared))
+        code, out = main(fake, *SETUP)
+        assert code == helper.REFUSED and "for every repository" in out
+
+    def test_an_empty_hooks_path_is_refused(self, fake, clone):
+        """Git reads it as the folder each hook runs from: no hook runs."""
+        git(clone, "config", "--local", "core.hooksPath", "")
+        code, out = main(fake, *SETUP)
+        assert code == helper.REFUSED and "is relative" in out
+
+    @pytest.mark.parametrize("fails", ["exit", "raise"])
+    def test_a_hooks_folder_git_cannot_name_refuses(self, fails):
+        def run(argv, **kw):
+            if "config" in argv:
+                return subprocess.CompletedProcess(argv, 1, b"", b"")
+            if fails == "raise":
+                raise OSError("gone")
+            return subprocess.CompletedProcess(argv, 128, b"", b"not a repo")
+        with pytest.raises(SetupError, match="rev-parse --git-path hooks"):
+            helper._hook_target(run)
