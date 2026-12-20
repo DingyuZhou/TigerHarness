@@ -100,7 +100,8 @@
        as `additionalContext` in its JSON output;
     6. the hooks and the skill in a Remote Control session and in `claude -p`;
     7. an uninstall and install of the plugin replacing Claude Code's copy of the
-       same version.
+       same version;
+    8. `CLAUDE_PLUGIN_ROOT` and the session's id reaching the `SessionStart` hook.
 - A team is a folder with:
   - a board;
   - a charter;
@@ -134,11 +135,17 @@
      one order at a time: `helper.lock` keeps a second wait out, and `take`, under
      the take lock, refuses a new order while another lease in that project's
      `working/` holds an order in progress (an order sent by hand reaches `take`
-     without a wait). The asking session's own lease does not count. `wait` uses
-     the same test before it offers a new order: while another session's order is
-     in progress it keeps waiting, so a refused `take` never ends a loop. It says
-     once which issue holds it back, and how that order ends or is given back, so
-     a wait held up for long is never silent.
+     without a wait). Only a lease of the issue being taken is left out of that
+     test. `wait` uses the same test before it offers a new order: while another
+     session's order is in progress it keeps waiting.
+   - The first time a wait is held up that way, it ends, as for an order, with a
+     message that names the issue and how that order ends or is given back, and
+     notes the issue in `working/`, so the wait started again does not repeat it.
+     A wait runs in the background and is read only when it ends, so a message
+     printed while it goes on would reach nobody.
+   - Two waits can still each offer an order before either is taken. So `take`'s
+     refusal for another order in progress has an exit code of its own, which the
+     skill answers by waiting again, not by skipping the issue.
 4. **An order in progress** is one test, used here and by the move (section 3): a
    lease holds an order in progress until that order is finished, returned or
    withdrawn, its issue is closed, or its pull request is ready or closed, as ADR
@@ -209,9 +216,9 @@
    - A project's own tooling can change the path in the middle of an order (an
      install step that sets `core.hooksPath`). So `helper check <n>`, which the
      brief runs before every push, refuses when the pre-push hook git would run
-     is not the scan, with an exit code of its own; the brief turns it into
-     `helper return <n> --why`, so the order goes back with its reason. `wait`
-     checks the same.
+     is not the scan, with an exit code of its own. The sub-agent stops and
+     reports it, and the main session returns the order with that reason, as for
+     any order it gives back. `wait` checks the same.
    - The skill names the trust file's place and `working/lessons-offered` by their
      old paths today. A new command, `tigerharness helper where`, prints the
      project's folder, and the skill uses it. That change is part of build step 1,
@@ -279,9 +286,10 @@
      and `helpers add` takes the same lock to write the list, so a helper added
      during the move is not lost.
    - It never moves the list over an existing file: it links it to the new place,
-     then unlinks it from the old one.
-   - While a list is in both places, every `helpers` command refuses and names
-     both.
+     then unlinks it from the old one. When both names are one file, a move that
+     stopped between the two, the next check finishes it.
+   - While two different lists are in the two places, every `helpers` command
+     refuses and names both.
    If the check cannot move it, or finds a lead's state in the team's journal and
    no list at all, it tells the Operator on Slack once, so a lead never stops
    following its helpers in silence.
@@ -314,17 +322,21 @@
    run without the rules.
 4. Claude Code keeps one list of marketplaces for the user, so `tigerharness` names
    one install's folder. `helper wait` checks that it is the folder of the package
-   it runs from, and that the clone's line is there. The skill also gives `wait`
-   the folder its plugin was loaded from (Claude Code fills in
-   `${CLAUDE_PLUGIN_ROOT}` in a plugin's skill). `wait` computes a hash of that
-   folder's files and of its own package's plugin folder, the same way and
-   leaving out `plugin.json`, and refuses when they differ: so a copy that Claude
-   Code did not update is caught, whatever its version says. Then `wait` installs
+   it runs from, and that the clone's line is there. It also checks that the
+   session runs the plugin of this build:
+   - the `SessionStart` hook gets the folder its plugin was loaded from, in
+     `CLAUDE_PLUGIN_ROOT` (documented for hooks), and records, under the
+     session's id, a hash of the files that a list made at build time names;
+   - `wait` compares that hash, for its own session's id, with the same hash of
+     its own package's plugin folder, and refuses when they differ.
+   So a copy that Claude Code did not update is caught, whatever its version
+   says, and so is a session started before an upgrade, which loaded the old
+   files. Then `wait` installs
    the plugin again (`claude plugin uninstall`, then `install` with the same
    scope), and asks for a new session, which loads it. That this replaces a copy
    of the same version is trial 7. It reinstalls at most once for each installed
-   build; when the files still differ after that, it refuses and tells the
-   Operator. These `claude plugin` commands, from setup or from
+   build and clone; when the files still differ after that, it refuses and tells
+   the Operator. These `claude plugin` commands, from setup or from
    any project's `wait`, run under one lock per user, since they change the user's
    one plugin list. When the marketplace names another install that still
    exists, `wait` and setup refuse and name both, rather than point it at their
@@ -342,6 +354,9 @@
    - push only to the helper's own fork; never merge, never tag;
    - never check out, merge or rebase onto a branch someone else wrote (ADR 0017
      part 1, rule 1);
+   - how a direct request from the Operator is worked: look through the open
+     issues and pull requests first, open a draft pull request early, commit and
+     push at every finished step, and write the Lessons in the pull request;
    - the notebook's rules;
    - stay inside the clone (in a helping folder: the folder and the helped clone),
      and of TigerHarness's own files read only the project's folder that `helper
@@ -399,7 +414,11 @@
     - 7: the plugin's version, written at build time, gets a part that changes with
       its files and that Claude Code compares (for example `<version>.<build
       number>`), and `wait` refuses with the way to update when that does not work
-      either.
+      either;
+    - 8: the skill gives `wait` its own folder instead, if Claude Code fills in
+      `${CLAUDE_PLUGIN_ROOT}` in a plugin's skill (documented), and `wait` hashes
+      that; a session started before an upgrade is then caught only at its next
+      start.
 
 ### 5. A team that helps another project (ADR 0017 part 3; amends ADR 0015)
 
@@ -499,10 +518,13 @@ Open, to settle before build step 3, with the Operator or a trial on Linux:
   `--config` with the project's trust file, the installed program by its full
   path, and the helping user's own sign-in. The helped clone's git credential
   helper points at that sign-in.
-- **Which user runs `init`'s check that the team's own user does not lead the
-  helped project.** The team's home is closed to the helping user, so the check
-  needs the Operator, or the team's user, to run it. Section 6's check across
-  users waits on this.
+- **Which user runs the checks that read the team's own files:** that the team's
+  user does not lead the helped project, and the permission check of item 2,
+  which reads the team's `configs/repos.yaml`. The team's places are closed to
+  the helping user, so the checks need the Operator, or the team's user, to run
+  them. Section 6's check across users waits on this.
+- **The helping user's Slack and Remote Control:** its own notice settings and
+  sign-ins, since the team's are in a home closed to it.
 - **The trust file's `notebook` field:** a helping folder's notebooks are its
   personas', so it names none.
 
@@ -528,8 +550,9 @@ Open, to settle before build step 3, with the Operator or a trial on Linux:
 2. **One user never holds both for one project.**
    - `helper setup` refuses a project whose folder holds a lead's list, or whose
      lead's list is still in the old place.
-   - `helpers add` refuses a project whose folder holds a trust file, and the move
-     of a lead's list refuses a folder that holds one.
+   - `helpers add` refuses a project whose folder holds a trust file, or whose
+     trust file is still in the old place, and the move of a lead's list refuses
+     the same.
    Across computers, ADR 0015's account rule keeps them apart: the lead's account can
    write to the project, a helper's cannot. This is stricter than ADR 0017's "a team
    never leads and helps the same project": it holds for any two folders of one
@@ -581,6 +604,11 @@ Open, to settle before build step 3, with the Operator or a trial on Linux:
 
 ## Order of building
 
+Each step is a pull request of its own, with its own tests and review. This ADR
+fixes the decisions and what must hold; how a refusal is worded, which exit
+code it uses and the like are settled in that step's pull request, against
+these rules.
+
 1. **The folder for each project.** Tested on a Mac:
    - "installed" (section 4, item 2): the page for adding a computer installs
      tigerharness with `uv tool install`, and setup refuses to run, and so to
@@ -593,6 +621,9 @@ Open, to settle before build step 3, with the Operator or a trial on Linux:
      path written again;
    - the lead's list found by journal, and moved by the drive's check;
    - `tigerharness helper where`, and the skill's two old paths replaced by it;
+   - the skill and the brief run the program that `tigerharness.program` names,
+     not a checkout's `.venv`, and `wait` checks that the hook's program and
+     that line are its own;
    - section 1's test of an order in progress: `take` refusing a second order,
      `wait` waiting and saying why, and an ended order's lease marked finished;
    - the trust file's writer carrying forward keys it does not know, so that a
@@ -600,7 +631,7 @@ Open, to settle before build step 3, with the Operator or a trial on Linux:
      missing field reads as `develop`;
    - the refusals of section 6, item 2: no helper where a lead's list is, and no
      lead where a trust file is.
-2. **The plugin in the package.** First, try the seven things not tried yet
+2. **The plugin in the package.** First, try the eight things not tried yet
    (Context), and take section 4's item 11 where one fails. Then:
    - setup switches the plugin on in the clone, updates it, and records the base
      branch, which `take` and its texts then use;
