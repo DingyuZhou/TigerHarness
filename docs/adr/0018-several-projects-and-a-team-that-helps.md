@@ -102,7 +102,8 @@
     7. an uninstall and install of the plugin replacing Claude Code's copy of the
        same version;
     8. `CLAUDE_PLUGIN_ROOT`, the hook's `source` and the session's id reaching the
-       `SessionStart` hook, with that id the same as `CLAUDE_CODE_SESSION_ID`.
+       `SessionStart` hook, with that id the same as `CLAUDE_CODE_SESSION_ID`;
+    9. `claude plugin` commands run from a session's background command (`wait`).
 - A team is a folder with:
   - a board;
   - a charter;
@@ -136,12 +137,14 @@
      one order at a time: `helper.lock` keeps a second wait out, and `take`, under
      the take lock, refuses a new order while another lease in that project's
      `working/` holds an order in progress (an order sent by hand reaches `take`
-     without a wait). Only a lease of the issue being taken is left out of that
-     test. `wait` uses the same test before it offers a new order: while another
-     session's order is in progress it keeps waiting.
+     without a wait). `wait` uses the same test before it offers a new order, and
+     keeps waiting while it holds. For both, only a lease of the issue being taken
+     or continued is left out of the test; any other lease counts, this session's
+     own included.
    - The first time a wait is held up that way, it ends, as for an order, with a
      message that names the issue and how that order ends or is given back, and
-     notes the issue in `working/`, so the wait started again does not repeat it.
+     notes the issue and its take in `working/`, so the wait started again does
+     not repeat it, and a later take in that issue is told afresh.
      A wait runs in the background and is read only when it ends, so a message
      printed while it goes on would reach nobody.
    - Two waits can still each offer an order before either is taken. So `take`'s
@@ -247,7 +250,9 @@
    says to run `helper setup`.
 2. `helper setup` for the old trust file's own project, run in its clone, moves
    them into the project's folder, by rename: only it can write that clone's git
-   config line. It moves only when:
+   config line. Setup for any other project refuses until then: the old place's
+   hook scans only its own project's words, so a second project must not start
+   beside it. It moves only when:
    - neither of the old place's locks is held: a `wait` holds `helper.lock` for
      as long as it waits, so the Operator stops the helper's loop first, and setup
      says so;
@@ -265,10 +270,13 @@
    place, so that an older command that writes there fails loudly instead of making
    a new, empty folder. Then it moves `roll-call.json`, and the trust file last.
    Then it writes the clone's git config line.
-   - The move stopped halfway while the old trust file sits beside that plain
-     file, or while the project's folder holds `working/` but no trust file. Then
-     every new command refuses, and says to run `helper setup`, which finishes it.
+   - Before it moves anything, it writes a file named `moving` in the project's
+     folder, and removes it last. While that file is there, the move stopped
+     halfway: every new command refuses, and says to run `helper setup`, which
+     finishes it. A folder without it is never read as a half-done move.
    - Setup never overwrites a file that is on both sides: it refuses and names it.
+   - The plain `working` file stays in the old place until the release that stops
+     reading the old place, which removes it.
 4. After the move, an older version finds no trust file and refuses, saying to run
    setup. An older command that read the trust file just before the move fails at
    its first write in the old place. If it had marked an order taken, the new
@@ -291,6 +299,9 @@
      rolled back to old code) refuses it, and the refusal goes to the report's log,
      instead of finding no list and stopping in silence. When both names are one
      file, a move that stopped between the two, the next check finishes it.
+   - A first list, which a newer `helpers add` writes straight into the project's
+     folder, gets the same small file in the old place, so an older check refuses
+     there too.
    - The release notes say that rolling back past this release means moving the
      list back by hand.
    - While two different lists are in the two places, every `helpers` command
@@ -330,16 +341,16 @@
    it runs from, and that the clone's line is there. It also checks that the
    session runs the plugin of this build:
    - the `SessionStart` hook gets the folder its plugin was loaded from, in
-     `CLAUDE_PLUGIN_ROOT` (documented for hooks). When the session starts afresh
-     (the hook's `source` is `startup` or `clear`), it records, under the
-     session's id, a hash of the files that a list in the installed package
-     names, leaving out `plugin.json` and the list itself. On `resume` and
-     `compact` it keeps the record it has: a session taken up again keeps the
-     skill it read before;
+     `CLAUDE_PLUGIN_ROOT` (documented for hooks). When the session starts (the
+     hook's `source` is `startup`), it records, under the session's id, a hash of
+     the files that a list in the installed package names, leaving out
+     `plugin.json` and the list itself. On `resume`, `clear` and `compact` it
+     keeps the record it has: a session taken up again keeps the skill it read
+     before, and whether `/clear` loads the plugin afresh is not known;
    - `wait` compares that record, for its own session's id, with the same hash of
      its own package's plugin folder. It refuses when they differ, and when there
      is no record (hooks turned off, for example), and asks for a new session,
-     not `claude --continue`.
+     not `claude --continue` or `/clear`.
    So a copy that Claude Code did not update is caught, whatever its version
    says, and so is a session started before an upgrade. When the copy on disk is
    the same as the package's, a new session is all it takes. When the copy on disk
@@ -421,7 +432,9 @@
     - 2: setup removes the marketplace, then adds it again from its own folder;
     - 3: the plugin is switched on for the user, and its hooks print the rules only
       in a clone that holds the git config line: elsewhere they print nothing.
-      How a helping folder's sessions get them is on section 5's open list;
+      The skill is then listed in every session of the user, the cost that
+      Rejected names against a personal skill. How a helping folder's sessions get
+      them is on section 5's open list;
     - 4: `wait` installs the plugin again (item 4), and asks for a new session;
     - 5: the brief still carries the rules;
     - 6: the page for adding a computer says which kind of session cannot run the
@@ -433,7 +446,9 @@
     - 8: the skill gives `wait` its own folder instead, if Claude Code fills in
       `${CLAUDE_PLUGIN_ROOT}` in a plugin's skill (documented), and `wait` hashes
       that; a session started before an upgrade is then caught only at its next
-      start.
+      start;
+    - 9: `wait` refuses with the two commands for the Operator to run in a
+      terminal, and asks for a new session.
 
 ### 5. A team that helps another project (ADR 0017 part 3; amends ADR 0015)
 
@@ -482,12 +497,11 @@ Settled, from the Operator's choices:
 6. **The saved copy.** A persona who works an order reads text from outside, as an
    order's sub-agent does. So around an order's task, the drive saves a copy and
    puts back what changed, keeping the changes aside for the Operator, as `notebook
-   after` does. The copy covers what later sessions load:
-   - all of `.claude/`: the personas' notebooks, their agent files, the settings,
-     the hooks (the guard among them) and the skills;
-   - everything else `init` writes: `AGENTS.md`, `CLAUDE.md`, `configs/`,
-     `charter/` and `skills/`;
-   - the journal's `OPERATING.md`.
+   after` does. The copy covers the whole helping folder, since later sessions load
+   much of it (`.claude/` with the notebooks, agent files, settings, hooks and
+   skills; `AGENTS.md`, `CLAUDE.md`, `charter/`, `configs/`, `knowledge/`,
+   `skills/`; the journal's `OPERATING.md`), except the board's tasks, which are on
+   the open list below.
    A persona's lessons go in the pull request's **Lessons**. A session the Operator
    starts in the helping folder offers them, and writes the notes the Operator
    accepts.
@@ -526,6 +540,10 @@ Open, to settle before build step 3, with the Operator or a trial on Linux:
   must be fitted together.
 - **Moving a solo helper's notebook in** (item 8) crosses Linux users, so it is a
   step for the Operator.
+- **How a helping folder looks for orders and writes the roll call.** `wait`'s
+  checks belong to a Claude Code session (the plugin's record by session id, the
+  notebook's settings line, the long wait under `helper.lock`), and a drive's
+  check has none. Steps 1 and 2 do not depend on this.
 - **The helping user's own install.** Its home is its own, and the team's home is
   closed to it, so it has its own `uv tool` install of tigerharness, its own Claude
   Code sign-in and its own `marketplace add`.
@@ -559,7 +577,9 @@ Open, to settle before build step 3, with the Operator or a trial on Linux:
      file with another name or another account, for a solo helper and a helping
      folder alike. Running setup again with the same name and account, to change
      the trusted accounts, is not a second helper; nor is a second clone of the
-     project.
+     project. To replace a project's helper, the Operator runs setup with
+     `--replace`, which is refused while an order is in progress (section 1's
+     test) and keeps `working/`.
    - This amends what ADR 0017 part 4 means by "leads": a folder and its project,
      not a team.
 2. **One user never holds both for one project.**
@@ -641,7 +661,8 @@ these rules.
      that line are its own;
    - a `core.hooksPath` clone accepted as section 2 says, and `helper check`'s
      refusal when the hook git would run is not the scan;
-   - setup's refusal of a second helper (another name or account) for a project;
+   - setup's refusal of a second helper (another name or account) for a project,
+     and `--replace`;
    - the skill telling a held-up wait's end, and `take`'s refusal for another
      order in progress, from an order, and answering each by waiting again;
    - section 1's test of an order in progress: `take` refusing a second order,
@@ -651,7 +672,7 @@ these rules.
      missing field reads as `develop`;
    - the refusals of section 6, item 2: no helper where a lead's list is, and no
      lead where a trust file is.
-2. **The plugin in the package.** First, try the eight things not tried yet
+2. **The plugin in the package.** First, try the nine things not tried yet
    (Context), and take section 4's item 11 where one fails. Then:
    - setup switches the plugin on in the clone, updates it, and records the base
      branch, which `take` and its texts then use;
@@ -729,8 +750,9 @@ these rules.
   release, since `wait` checks the plugin's line but does not write it. Until then, for one release, the old
   place keeps working for its one project.
 - The skill and its rules update with tigerharness: there is no second thing to
-  update by hand. After an upgrade, each running loop's `wait` updates the plugin
-  and stops once, asking for a new session. A helper's loop runs the installed
+  update by hand. After an upgrade, each running loop's `wait` stops once, asking
+  for a new session, and first installs the plugin again when Claude Code's copy
+  on disk is old. A helper's loop runs the installed
   version, not the clone's.
 - A clone that lost its git config line, such as a fresh clone, is refused, with the
   way to put the line back.
