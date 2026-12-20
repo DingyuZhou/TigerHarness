@@ -33,6 +33,7 @@ made: ``take`` looks again, and says when it cannot tell.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import json
 import logging
@@ -1462,7 +1463,8 @@ def hook(config: Path | None, out: TextIO,
 
 
 def _clone_problem(repo: str, root: Path, run: Callable[..., subprocess
-                   .CompletedProcess]) -> tuple[Path, str]:
+                   .CompletedProcess], forget_old: bool = False
+                   ) -> tuple[Path, str]:
     """The clone setup runs in, and why setup refuses to set it up for
     *repo* ("" when it does not), before it asks GitHub anything (ADR
     0018, sections 2, 3 and 6)."""
@@ -1487,17 +1489,18 @@ def _clone_problem(repo: str, root: Path, run: Callable[..., subprocess
     if problem:
         return clone, problem
     old = project.old_repo(root)
-    if old and old.lower() != repo.lower():
+    if old and old.lower() != repo.lower() and not forget_old:
         return clone, (
             f"{root / project.TRUST} is for {old}, from before each project "
             f"had a folder of its own. Run `tigerharness helper setup` in a "
-            f"clone of {old} first, which moves it; its hook scans only "
-            f"{old}'s private words, so no other project starts beside it.")
-    if old:
+            f"clone of {old} first (a fresh clone will do), which moves it; "
+            f"its hook scans only {old}'s private words, so no other project "
+            f"starts beside it. If {old} cannot be reached any more, "
+            f"--forget-old moves its files aside instead.")
+    if forget_old and (not old or old.lower() == repo.lower()):
         return clone, (
-            f"{root / project.TRUST} is for {repo}, from before each project "
-            f"had a folder of its own. Moving it is not built yet: keep "
-            f"using it as it is.")
+            f"--forget-old: {root} holds no other project's trust file to "
+            f"move aside.")
     for lead in (project.folder(repo, root) / project.LEAD,
                  root / project.LEAD):
         if lead.exists() and load_lead(lead).repo.lower() == repo.lower():
@@ -1514,7 +1517,7 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
           claude: Path | None = None, *, base: str | None = None,
           replace_helper: bool = False, root: Path | None = None,
           run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
-          ) -> int:
+          forget_old: bool = False, move_anyway: bool = False) -> int:
     """Look up *logins*, show them, and write the trust file once the
     person confirms (*ask* None: confirmed on the command line).
 
@@ -1526,6 +1529,11 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
     install, a clone whose ``upstream`` names another project, and a
     project the user leads. With a *path*, only the trust file and the
     notebook's line are written.
+
+    A trust file in the old place, ``~/.config/tigerharness/`` itself,
+    moves into the project's folder when setup runs for its project
+    (:mod:`.moving`), or aside with *forget_old* when it is another's;
+    *move_anyway* moves a lease whose session runs or cannot be told.
 
     A project has one helper on this user: another name or account
     replaces it only with *replace_helper*. The base branch is *base*,
@@ -1551,7 +1559,7 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
     in_clone = path is None
     if path is None:
         root = root or project.config_root()
-        clone_dir, problem = _clone_problem(repo, root, run)
+        clone_dir, problem = _clone_problem(repo, root, run, forget_old)
         if problem:
             print(f"{problem} Nothing was written.", file=out)
             return REFUSED
@@ -1577,7 +1585,25 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
         print(f"{my_login} is this helper's own account: it cannot also give "
               f"it orders. Nothing was written.", file=out)
         return REFUSED
-    before = load_config(path) if path.exists() else None
+    from . import moving as mv
+    old_trust = (root or path.parent) / project.TRUST
+    old = project.old_repo(root) if in_clone else ""
+    moves = in_clone and (old.lower() == repo.lower()
+                          or (path.parent / project.MOVING).exists())
+    aside = in_clone and forget_old
+    if moves or aside:
+        octx = Context(load_config(old_trust if old_trust.exists()
+                                   else path), gh, out, me)
+        stops = mv.problems(root, root / mv.FORGOTTEN if aside
+                            else path.parent, octx, move_anyway)
+        if stops:
+            for line in stops:
+                print(f"Not moved: {line}.", file=out)
+            print("Nothing was moved or written.", file=out)
+            return REFUSED
+    before = (load_config(path) if path.exists() else
+              load_config(old_trust) if moves and old_trust.exists()
+              else None)
     if before and before.repo.lower() != repo.lower() and in_clone:
         raise SetupError(f"{path} names {before.repo}, not {repo}")
     other = before is not None and before.repo.lower() == repo.lower() and (
@@ -1619,6 +1645,14 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
     print(f"Its pull requests go to {base}.", file=out)
     print(f"Its notebook: {folder}, which {settings} names as Claude Code's "
           f"memory for this clone.", file=out)
+    if moves:
+        print(f"Its files move from {root} into {path.parent} (ADR 0018), "
+              f"and {root / 'working'} becomes a plain file, so that an "
+              f"older tigerharness cannot use them.", file=out)
+    if aside:
+        print(f"{old}'s files move aside, from {root} into "
+              f"{root / mv.FORGOTTEN}, where the scan still reads its "
+              f"private words.", file=out)
     if in_clone:
         print(f"This clone's git config will name {repo}, and the program "
               f"{program_path()}; its exclude file keeps "
@@ -1637,6 +1671,38 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
     if before:  # its schedule stays
         cfg = replace(cfg, every_minutes=before.every_minutes,
                       hours=before.hours)
+    with contextlib.ExitStack() as stack:
+        if moves or aside:
+            free = stack.enter_context(mv.held(root))
+            stops = (mv.problems(root, root / mv.FORGOTTEN if aside
+                                 else path.parent, octx, move_anyway,
+                                 locks=False) if free
+                     else ["a wait or a take started meanwhile"])
+            if stops:
+                for line in stops:
+                    print(f"Not moved: {line}.", file=out)
+                print("Nothing was moved or written.", file=out)
+                return REFUSED
+            if aside:
+                mv.move(root, root / mv.FORGOTTEN, marker=False)
+                print(f"Moved aside: {old}'s files, into "
+                      f"{root / mv.FORGOTTEN}", file=out)
+            if moves:
+                mv.move(root, path.parent)
+                print(f"Moved: this project's files, into {path.parent}",
+                      file=out)
+        return _write_setup(cfg, path, before, other, folder, new, kept_book,
+                            named, claude, clone, settings, repo, in_clone,
+                            moves, out, run)
+
+
+def _write_setup(cfg: Config, path: Path, before: Config | None,
+                 other: bool, folder: Path, new: bool, kept_book: str,
+                 named: Any, claude: Path, clone: Path, settings: Path,
+                 repo: str, in_clone: bool, moves: bool, out: TextIO,
+                 run: Callable[..., subprocess.CompletedProcess]) -> int:
+    """What setup writes, once confirmed (and the old place moved)."""
+    from . import notebook as nb
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     place = nb.claude_place(claude, clone)
     # Only the first time: after that, the notes in Claude Code's own
@@ -1664,6 +1730,8 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
             f", and {', '.join(added)} in its exclude file" if added
             else ""), file=out)
         hook(None, out, run)
+    if moves:
+        (path.parent / project.MOVING).unlink(missing_ok=True)
     if copied:
         print(f"From Claude Code's own place for this clone, {place}: "
               f"{len(copied)} note file(s) copied into the notebook. Claude "
@@ -1752,6 +1820,14 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--replace", action="store_true",
                    help="replace this project's helper, of another name or "
                         "account, on this computer's user")
+    p.add_argument("--forget-old", action="store_true",
+                   help="move another project's files, from before each "
+                        "project had a folder, aside into "
+                        "~/.config/tigerharness/forgotten/ (its repository "
+                        "cannot be reached any more)")
+    p.add_argument("--move-anyway", action="store_true",
+                   help="the Operator only, once no session works an order: "
+                        "move a lease whose session runs or cannot be told")
     sub.add_parser("where", help="print the folder of this clone's "
                                  "project: its trust file, locks and "
                                  "working files")
@@ -1853,7 +1929,9 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                          args.private_word, out,
                          None if args.yes else ask, args.notebook,
                          claude_dir(env), base=args.base,
-                         replace_helper=args.replace)
+                         replace_helper=args.replace,
+                         forget_old=args.forget_old,
+                         move_anyway=args.move_anyway)
         from . import notebook as nb
         path = args.config or project.trust_file(nb.clone_root())
         if args.cmd == "where":

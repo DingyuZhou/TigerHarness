@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import subprocess
 from dataclasses import replace
 from pathlib import Path
@@ -17,7 +18,8 @@ import pytest
 
 from tigerharness.helpers import helper, lead, notebook, project
 from tigerharness.helpers.github import (
-    Config, SetupError, is_branch, load_config, write_config,
+    ORDER_END, ORDER_HEAD, TAKEN_HEAD, Config, SetupError, is_branch,
+    load_config, mark, write_config,
 )
 from tests.fake_github import HELPER, OPERATOR, STRANGER, TOKEN, FakeGitHub
 
@@ -414,3 +416,227 @@ class TestSetupInAClone:
         (clone / ".git" / "info" / "exclude").mkdir()
         with pytest.raises(SetupError, match="cannot be read"):
             project.exclude(clone)
+
+
+def old_place(root: Path, repo: str = "owner/project", **kw) -> Path:
+    """A trust file in the old place, as a version before ADR 0018 wrote
+    it: no base branch."""
+    path = root / "helper.json"
+    write_config(path, Config(repo, "Sai", frozenset({OPERATOR[0]}),
+                              ("Acme",), HELPER[0], **kw))
+    data = json.loads(path.read_text())
+    del data["base"]
+    path.write_text(json.dumps(data))
+    return path
+
+
+def lease(working: Path, number: int, **record) -> Path:
+    path = working / f"issue-{number}.json"
+    helper.write_lease(path, {"issue": number, "take": 1, **record})
+    return path
+
+
+def dead_pid() -> int:
+    gone = subprocess.Popen(["true"])
+    gone.wait()
+    return gone.pid
+
+
+class TestMove:
+    """Section 3: setup for the old place's project moves its files into
+    the project's folder, once nothing works with them."""
+
+    def test_the_files_move_and_the_old_place_is_closed(
+            self, fake, clone, sandbox_config_root):
+        root = sandbox_config_root
+        old_place(root, every_minutes=20)
+        lease(root / "working", 3, finished=True)
+        (root / "roll-call.json").write_text('{"day": "x"}')
+        (root / "helper.lock").write_text("")
+        # Before the move, the clone finds the old place.
+        assert main(fake, "where")[1] == f"{root}\n"
+        code, out = main(fake, *SETUP)
+        assert code == 0, out
+        here = folder(root)
+        assert "Moved: this project's files" in out
+        cfg = load_config(here / "helper.json")
+        assert (cfg.base, cfg.every_minutes, cfg.private_words) == (
+            "develop", 20, ("Acme",))
+        assert (here / "working" / "issue-3.json").exists()
+        assert (here / "roll-call.json").read_text() == '{"day": "x"}'
+        assert not (root / "helper.json").exists()
+        assert (root / "working").is_file()
+        assert not (here / project.MOVING).exists()
+        assert main(fake, "where")[1] == f"{here}\n"
+        # An older version that writes in the old working folder fails.
+        with pytest.raises(OSError):
+            helper.write_lease(root / "working" / "issue-9.json", {})
+
+    def test_a_lock_that_is_held_stops_it(self, fake, clone,
+                                          sandbox_config_root):
+        old_place(sandbox_config_root)
+        with open(sandbox_config_root / "helper.lock", "a") as fh:
+            helper.fcntl.flock(fh, helper.fcntl.LOCK_EX)
+            code, out = main(fake, *SETUP)
+        assert code == helper.REFUSED and "stop the helper's loop" in out
+        assert "Nothing was moved" in out
+        assert (sandbox_config_root / "helper.json").exists()
+
+    def test_an_order_in_progress_stops_it_unless_anyway(
+            self, fake, clone, sandbox_config_root):
+        root = sandbox_config_root
+        old_place(root)
+        fake.issue(4, OPERATOR[0], f"{mark(ORDER_HEAD, 'Sai')}\nDo it.\n{ORDER_END}")
+        fake.comment(4, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        lease(root / "working", 4, pid=os.getpid())
+        code, out = main(fake, *SETUP)
+        assert code == helper.REFUSED and "issue #4's order" in out
+        assert "--move-anyway" in out
+        assert main(fake, *SETUP, "--move-anyway")[0] == 0
+        assert (folder(root) / "working" / "issue-4.json").exists()
+
+    @pytest.mark.parametrize("kind", ["dead", "ended", "finished"])
+    def test_a_lease_nobody_works_moves_along(self, fake, clone,
+                                              sandbox_config_root, kind):
+        root = sandbox_config_root
+        old_place(root)
+        fake.issue(4, OPERATOR[0], f"{mark(ORDER_HEAD, 'Sai')}\nDo it.\n{ORDER_END}")
+        if kind == "dead":
+            fake.comment(4, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+            lease(root / "working", 4, pid=dead_pid())
+        elif kind == "ended":  # never taken: no order of this helper's
+            lease(root / "working", 4, pid=os.getpid())
+        else:
+            lease(root / "working", 4, finished=True)
+        assert main(fake, *SETUP)[0] == 0
+
+    def test_an_unreadable_project_counts_as_in_progress(
+            self, fake, clone, sandbox_config_root):
+        root = sandbox_config_root
+        old_place(root)
+        lease(root / "working", 4, pid=os.getpid())
+        fake.fail = ["", "", "", "", "500"]
+        code, out = main(fake, *SETUP)
+        assert code == helper.REFUSED and "issue #4's order" in out
+
+    def test_a_running_watcher_or_a_saved_copy_stops_it(
+            self, fake, clone, sandbox_config_root):
+        root = sandbox_config_root
+        old_place(root)
+        working = root / "working"
+        working.mkdir()
+        lock = working / "watch-4.lock"
+        with open(lock, "a") as fh:
+            helper.fcntl.flock(fh, helper.fcntl.LOCK_EX)
+            code, out = main(fake, *SETUP)
+        assert code == helper.REFUSED and "a watcher runs" in out
+        (working / notebook.COPY).mkdir()
+        code, out = main(fake, *SETUP)
+        assert code == helper.REFUSED and "notebook after" in out
+        (working / notebook.COPY).rmdir()
+        assert main(fake, *SETUP)[0] == 0
+
+    def test_a_file_on_both_sides_is_never_overwritten(
+            self, fake, clone, sandbox_config_root):
+        root = sandbox_config_root
+        old_place(root)
+        here = folder(root)
+        here.mkdir(parents=True)
+        (here / "roll-call.json").write_text("new")
+        (root / "roll-call.json").write_text("old")
+        code, out = main(fake, *SETUP)
+        assert code == helper.REFUSED and "both there" in out
+        assert (here / "roll-call.json").read_text() == "new"
+
+    def test_a_move_cut_off_is_finished_by_setup(self, fake, clone,
+                                                 sandbox_config_root):
+        root = sandbox_config_root
+        old_place(root)
+        lease(root / "working", 3, finished=True)
+        here = folder(root)
+        from tigerharness.helpers import moving
+        moving.move(root, here)  # and then nothing: a stop
+        git(clone, "config", "--local", project.PROJECT_KEY, "owner/project")
+        code, out = main(fake, "where")
+        assert code == helper.REFUSED and "stopped halfway" in out
+        code, out = main(fake, *SETUP)
+        assert code == 0, out
+        assert not (here / project.MOVING).exists()
+        assert main(fake, "where")[0] == 0
+        # Cut off before the trust file moved: setup moves it.
+        (here / project.MOVING).write_text("")
+        (here / "helper.json").rename(root / "helper.json")
+        assert main(fake, *SETUP)[0] == 0
+        assert (here / "helper.json").exists()
+
+    def test_move_never_moves_over_a_file(self, tmp_path):
+        from tigerharness.helpers import moving
+        root, into = tmp_path / "root", tmp_path / "into"
+        (root / "working").mkdir(parents=True)
+        (into / "working").mkdir(parents=True)
+        with pytest.raises(FileExistsError):
+            moving.move(root, into)
+        (into / "working").rmdir()
+        (root / "helper.json").write_text("old")
+        (into / "helper.json").write_text("new")
+        with pytest.raises(FileExistsError):
+            moving.move(root, into)
+        assert (into / "helper.json").read_text() == "new"
+
+    def test_forget_old_moves_another_project_aside(
+            self, fake, clone, sandbox_config_root):
+        root = sandbox_config_root
+        old_place(root, "owner/gone")
+        lease(root / "working", 4, pid=dead_pid())
+        code, out = main(fake, *SETUP, "--forget-old")
+        assert code == 0, out
+        aside = root / "forgotten"
+        assert load_config(aside / "helper.json").repo == "owner/gone"
+        assert (aside / "working" / "issue-4.json").exists()
+        assert (root / "working").is_file()
+        assert (folder(root) / "helper.json").exists()
+
+    def test_forget_old_reads_a_gone_project_as_in_progress(
+            self, fake, clone, sandbox_config_root):
+        root = sandbox_config_root
+        old_place(root, "owner/gone")
+        lease(root / "working", 4, pid=os.getpid())
+        code, out = main(fake, *SETUP, "--forget-old")
+        assert code == helper.REFUSED and "issue #4's order" in out
+
+    def test_forget_old_with_nothing_to_forget(self, fake, clone,
+                                               sandbox_config_root):
+        code, out = main(fake, *SETUP, "--forget-old")
+        assert code == helper.REFUSED and "no other project's" in out
+        old_place(sandbox_config_root)
+        code, out = main(fake, *SETUP, "--forget-old")
+        assert code == helper.REFUSED and "no other project's" in out
+
+    def test_a_take_that_starts_meanwhile_stops_it(
+            self, fake, clone, sandbox_config_root, monkeypatch):
+        from tigerharness.helpers import moving
+        root = sandbox_config_root
+        old_place(root)
+        real = moving.held
+
+        @__import__("contextlib").contextmanager
+        def taken(where):
+            yield False
+        monkeypatch.setattr(moving, "held", taken)
+        monkeypatch.setattr(moving, "problems",
+                            lambda *a, locks=True, **kw: [])
+        code, out = main(fake, *SETUP)
+        assert code == helper.REFUSED and "started meanwhile" in out
+        monkeypatch.setattr(moving, "held", real)
+        monkeypatch.undo()
+
+    def test_problems_found_under_the_locks_stop_it(
+            self, fake, clone, sandbox_config_root, monkeypatch):
+        from tigerharness.helpers import moving
+        old_place(sandbox_config_root)
+        real = moving.problems
+        monkeypatch.setattr(moving, "problems", lambda *a, locks=True, **kw:
+                            [] if locks else ["late"])
+        code, out = main(fake, *SETUP)
+        assert code == helper.REFUSED and "Not moved: late." in out
+        monkeypatch.setattr(moving, "problems", real)
