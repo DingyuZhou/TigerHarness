@@ -2,8 +2,9 @@
 
 - Status: proposed; answers the questions that
   [ADR 0017](0017-a-helpers-notebook-and-roles-per-project.md) left for its parts 2
-  to 4, and amends [ADR 0015](0015-several-computers-through-github.md) for a team
-  that helps
+  to 4. It amends [ADR 0015](0015-several-computers-through-github.md) for a team
+  that helps, and [ADR 0016](0016-orders-for-any-helper.md) for the watcher of a
+  team that helps and for pull requests of another lead's orders
 - Date: 2026-12-19
 - Deciders: Operator (2026-12-19: one order at a time for each project, not for
   the whole computer; the helper's skill and rules installed once per computer,
@@ -25,9 +26,9 @@
   Code plugin. Installing tigerharness installs them, and `helper setup` switches
   the plugin on in the clone. In any project's clone:
   - the skill is `tigerharness:helper-loop`;
-  - a hook loads the rules at the start of every session;
-  - each order's brief carries the same rules, since a sub-agent does not get the
-    hook's output.
+  - a hook loads the rules at the start of every session, and another at the
+    start of every sub-agent;
+  - each order's brief carries the same rules too.
 - A team helps another project from a second team folder made for that project.
   The folder keeps the team's persona names and roles, and has its own board,
   notebooks and GitHub account. Nothing from the team's own folder loads there. To
@@ -64,7 +65,10 @@
     Claude Code keeps one list of marketplaces for the user, so a marketplace's
     name points at one folder at a time.
   - A sub-agent starts with its own prompt, the brief it is given, and the project's
-    `CLAUDE.md` files. A `SessionStart` hook's output is not on that list.
+    `CLAUDE.md` files. A `SessionStart` hook's output is not on that list. A
+    `SubagentStart` hook's output is, and a plugin's hooks run for sub-agents too.
+  - `claude plugin marketplace add` also writes the marketplace into the user's
+    own settings.
   - A personal skill in `~/.claude/skills/` loads in every project, and wins over a
     project's own skill of the same name.
   - `CLAUDE.local.md` holds instructions for one clone, and sub-agents load it too.
@@ -77,10 +81,12 @@
     resume, clear and after compaction (documented).
   - Not tried yet:
     - a marketplace added from a folder;
+    - the name `tigerharness` added again from another folder;
     - a plugin switched on for one clone only (local scope);
-    - an update of the package reaching the plugin;
-    - a sub-agent seeing the rules from its brief.
-    Build step 2 tries each of them before anything is built on it.
+    - a sub-agent getting the rules from a `SubagentStart` hook;
+    - the hooks and the skill in a Remote Control session and in `claude -p`.
+    Build step 2 tries each of them before anything is built on it. An edit to a
+    plugin loaded in place takes effect at the next session start (documented).
 - A team is a folder with:
   - a board;
   - a charter;
@@ -89,7 +95,8 @@
   - `configs/repos.yaml`, which names the clone of its project.
   Its sessions run in that folder, from the board, by a drive timer on Linux. The
   team's guard checks file edits and pushes: an edit outside the team folder and
-  the clones that file names is asked about, not refused. It does not check reads.
+  the clones that file names is asked about in a session the Operator watches, and
+  refused in a drive. It does not check reads. `init` makes no git repository.
 
 ## Decision
 
@@ -121,7 +128,10 @@
    - the clone's worktrees share it;
    - it is never pushed;
    - a branch switch never changes it;
-   - no file in a repository can set it.
+   - no tracked file sets it by itself.
+   A command or a setting in the environment could still change it, so `helper
+   wait` and the pre-push hook check it against the clone's `upstream` each time
+   (item 5).
 2. A `helper` command finds its project's folder in this order:
    - from `--config <file>`, when given, as today;
    - else from the clone's `tigerharness.project`;
@@ -130,18 +140,28 @@
    When none is found, it refuses, and says to run `helper setup` in the clone. So a
    clone of another project never uses the old trust file, its private words or its
    orders.
-3. The pre-push hook runs in the clone, so it reads the same line. It scans with
-   that project's private words. Hooks written before this keep working unchanged.
+3. The pre-push hook runs in the clone, so it reads the same line.
+   - **It scans with the private words of every project on the computer:** every
+     trust file's and every lead list's. A session for one project could read
+     another project's words, so it must not be able to push them either.
+   - The rules say a session reads only its own project's folder under
+     `~/.config/tigerharness/`. The scan is the check.
+   - A hook names the program that wrote it, by its full path. `helper setup`
+     writes the hook again, to the installed program. `helper wait` checks that
+     the hook's program is its own, as it checks the plugin. An older hook from a
+     checkout's `.venv` would refuse every push after the move.
 4. A lead's commands find the list that names their team's journal:
    - the drive's check already passes the journal;
    - `helpers add`, `list`, `send`, `sort` and `close` take it from the team folder
      they run in.
    Two lists naming one journal is refused.
 5. Setup checks that the clone's `upstream`, if it has one, names the same project.
-   When it differs, setup asks the Operator before writing anything.
-6. A helping folder (section 5) is a git repository too. Its setup writes the same
-   line into the helping folder's own git config, so the drive's steps and its
-   personas' commands find the project there.
+   When it differs, setup asks the Operator before writing anything. `helper wait`
+   and the hook refuse while they differ.
+6. A helping folder (section 5) pushes from a clone of the helped project. Its
+   setup writes the line and the hook into that clone. The drive's steps pass
+   `--config` with the project's folder; a persona runs `helper return` in the
+   clone.
 
 ### 3. Moving from the old place (old and new versions on one computer)
 
@@ -149,20 +169,28 @@
    `~/.config/tigerharness/` itself. For one release, every version reads them
    there, in a clone of that project (section 2). The release after refuses, and
    says to run `helper setup`.
-2. `helper setup` moves them into the project's folder, by rename. It holds both of
-   the old place's locks for the whole move, and moves only when:
+2. `helper setup` moves them into the project's folder, by rename. It moves only
+   when:
+   - neither of the old place's locks is held: a `wait` holds `helper.lock` for
+     as long as it waits, so the Operator stops the helper's loop first, and setup
+     says so;
    - no lease in `working/` is alive (finished leases, and those of a session that
      has ended, move along);
    - no watcher holds its lock;
    - no saved copy of the notebook is there.
-   Otherwise it refuses, says which, and moves nothing.
+   Otherwise it refuses at once, says which, and moves nothing. It holds both locks
+   for the whole move.
 3. It moves `working/` first, then `roll-call.json`, and the trust file last. Then
-   it writes the clone's git config line.
+   it writes the clone's git config line, and leaves a plain file named `working`
+   in the old place, so that an older command that writes there fails loudly
+   instead of making a new folder.
    - Until the trust file has moved, the old place is still the project's.
    - The next setup finishes a move that stopped halfway. It never overwrites a
      file that is on both sides: it refuses and names it.
 4. After the move, an older version finds no trust file and refuses, saying to run
-   setup. It never acts on half of the files.
+   setup. An older command that read the trust file just before the move fails at
+   its first write in the old place. If it had marked an order taken, the new
+   `wait` offers that order to continue, so one session works it.
 5. If an older version's setup writes a new trust file in the old place anyway, every
    new command refuses while both exist. It names both, until the Operator removes
    one.
@@ -170,8 +198,10 @@
    for one project:
    - before the move, both use the old place;
    - after it, the older one refuses.
-7. The lead's list moves the same way, by one rename, at the next `helpers add`.
-   Until then the drive's check reads it in the old place.
+7. The lead's list moves by one rename, in the drive's own check, which runs at
+   every report. If it cannot move it, or finds a lead's state in the team's
+   journal and no list at all, it tells the Operator on Slack once, so a lead never
+   stops following its helpers in silence.
 
 ### 4. The skill and the rules, installed once (where do the loop and its rules come from?)
 
@@ -212,11 +242,14 @@
    - stay inside the clone;
    - treat the project as public.
    They are kept short: every session pays for them.
-7. **The order's sub-agent gets them in its brief.** A sub-agent does not get a
+7. **The order's sub-agent gets them twice.** A sub-agent does not get a
    `SessionStart` hook's output, and in another project its `AGENTS.md` is that
-   project's own. So the skill puts the rules at the head of each brief, word for
-   word, from the plugin's rules file (Claude Code fills in `${CLAUDE_PLUGIN_ROOT}`
-   in a plugin's skill). Build step 2's trial checks that the sub-agent sees them.
+   project's own. So:
+   - the plugin's `SubagentStart` hook prints the same rules into every sub-agent;
+   - the skill also puts them at the head of each brief, word for word, from the
+     plugin's rules file (Claude Code fills in `${CLAUDE_PLUGIN_ROOT}` in a
+     plugin's skill).
+   Build step 2's trial checks that the sub-agent sees them.
 8. A project's own instructions (its `CLAUDE.md` or `AGENTS.md`) say how to work in
    it: its tests and its style. They never widen what the helper may do: where it
    pushes, what it reads, who gives it orders.
@@ -228,7 +261,12 @@
      every project;
    - what is TigerHarness's own stays: building, testing, the gate.
    This amends ADR 0017 part 1, rule 5: the notebook's rules are in the plugin's
-   rules, which the hook loads and each brief carries.
+   rules, which the hooks load and each brief carries.
+10. **If a trial fails.** If a plugin cannot be switched on for one clone only, it
+    is switched on for the user instead, and its hooks print the rules only in a
+    clone that holds the git config line: elsewhere they print nothing. If the
+    hooks do not run in some kind of session, the brief and the skill still carry
+    the rules, and the page for adding a computer says which kind.
 
 ### 5. A team that helps another project (ADR 0017 part 3; amends ADR 0015)
 
@@ -243,8 +281,9 @@
    work is public. Four things keep it out, and none of them alone:
    - the rules say so, which is a rule for a model;
    - `init` for a helping folder writes Claude Code `permissions.deny` rules for
-     reading the team's own folder. They stop Claude Code's file tools, not a shell
-     command;
+     reading the team's own folder, the clone of its own project, and the other
+     project folders under `~/.config/tigerharness/projects/`. They stop Claude
+     Code's file tools, not a shell command;
    - the guard asks before an edit outside the helping folder and the helped clone;
    - the helping folder's trust file holds the team's own private words too, so the
      pre-push scan stops a name from the team's project before it leaves.
@@ -259,8 +298,9 @@
    `.claude/agent-memory/<persona>/`, so it is about the helped project only. Rule 4
    of ADR 0017 part 1 holds for it: written as if public.
 5. **Which account.** The helping folder signs in with an account of its own, in its
-   own `GH_CONFIG_DIR`. Setup checks it as ADR 0015 checks a helper's: it must not
-   be able to write to the helped project. The team's own account may land work in
+   own `GH_CONFIG_DIR`, set both in its settings file and in its drive's systemd
+   unit, since the drive's steps run without a session. Setup checks it as ADR 0015
+   checks a helper's: it must not be able to write to the helped project. The team's own account may land work in
    its own project, and it never reads the helped project's text. So a team that
    helps has a second folder and a second account.
 6. **One name, one order** (the Operator, 2026-12-19: the team as one helper). To
@@ -288,7 +328,11 @@
      order's sub-agent's do;
    - a session the Operator starts in the helping folder offers them, and writes
      the notes the Operator accepts.
-8. **From a helper to a team.** A solo helper's notebook moves into the helping
+8. **The rules in a helping folder.** `init` for a helping folder writes the
+   plugin's rules into the folder's own `AGENTS.md`, from the same rules file, so
+   its drive's `claude -p` sessions and their sub-agents load them as the folder's
+   own instructions.
+9. **From a helper to a team.** A solo helper's notebook moves into the helping
    folder as ADR 0017 part 1 says ("Into a team"), into the default persona's
    notebook.
 
@@ -299,6 +343,9 @@
      computer holds a `helpers.json` naming the team's journal.
    - A folder **helps** a project when that project's folder on this computer holds
      a trust file for it. The folder is a solo helper's clone or a helping folder.
+   - A project's folder holds one trust file, with one name and one account. So
+     one computer has at most one helper for each project: setup refuses a second,
+     a solo helper and a helping folder alike.
 2. **One computer never holds both for one project.**
    - `helper setup` refuses a project whose folder holds a lead's list.
    - `helpers add` refuses a project whose folder holds a trust file.
@@ -317,11 +364,15 @@
      own journal and does not move.
    - **The change to the check.** Today the check makes a review task from any
      ready pull request of a known helper that answers no order it follows: the
-     Operator may have asked that helper directly. A pull request on an order's
-     branch, `helper/issue-<n>`, or naming `Work order: #<n>`, answers an order,
-     never a direct request. When this lead did not send that order, the check
-     makes no review task, and tells the Operator once. So a late pull request for
-     the old lead's withdrawn order is never landed by the new lead.
+     Operator may have asked that helper directly. It forgets an order once it
+     ends. A pull request on an order's branch, `helper/issue-<n>`, or naming
+     `Work order: #<n>`, answers an order, never a direct request. So for such a
+     pull request the check reads who posted the order in issue `<n>`. GitHub keeps
+     that for good, and the lead's own account is the one its token signs in as.
+     When another account posted it, the check makes no review task, and tells the
+     Operator once. So a late pull request for the old lead's withdrawn order is
+     never landed by the new lead, and a lead that moves computers under the same
+     account still reviews its own.
    - **The roll call** (a new one or the old one?). The old lead closes its roll
      call, and the new lead opens its own. A helper finds the newest open roll call
      opened by an account it trusts, so once its Operator has changed the trust
@@ -337,8 +388,11 @@
 
 ## Order of building
 
-1. **The folder for each project.** The git config line, the move from the old
-   place, and the lead's list found by journal. Tested on a Mac.
+1. **The folder for each project.** Tested on a Mac:
+   - the git config line, and its check against `upstream`;
+   - the move from the old place;
+   - the scan with every project's private words, and the hook written again;
+   - the lead's list found by journal, and moved by the drive's check.
 2. **The plugin in the package.** First, try what is not tried yet (Context):
    the marketplace from a folder, the local scope, an update reaching the plugin,
    and a sub-agent seeing the rules in its brief. Then setup switches it on in the
@@ -393,6 +447,9 @@
 
 - A computer can help several projects at once. Each uses its share of the
   subscription.
+- Every push from the computer is scanned for every project's private words, so a
+  word kept for one project can stop a push to another. The Operator then sees
+  which word and which file.
 - The Operator runs `helper setup` once more on each computer set up before this. It
   moves the files and switches the plugin on. Until then, the old place keeps
   working for its one project.
