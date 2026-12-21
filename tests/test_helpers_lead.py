@@ -1595,6 +1595,96 @@ class TestTheLeadsSignIn:
 
 
 
+class TestARecordNotAsWritten:
+    """The record stops the check; the Operator hears so once a day."""
+
+    def bad(self, root):
+        (root / lead.STATE_DIR).mkdir(parents=True, exist_ok=True)
+        lead.state_path(root).write_text('{"sent": {}, "reviewed": "x"}')
+
+    def test_it_stops_the_check_and_is_told_once_a_day(
+            self, fake, cfg_path, root):
+        self.bad(root)
+        slack = Slack()
+        for now in (NOON, NOON + HOUR, NOON + 25 * HOUR):
+            with pytest.raises(lead.BadRecord):
+                lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
+                                   notify=slack, journal=Board(), now=now)
+        assert slack.said == 2 * [
+            f"The helpers check follows no helper: {lead.state_path(root)} "
+            f"is not the lead's record (reviewed). That file needs a look: "
+            f"the check stops at it until it reads as the check writes it."]
+        assert fake.calls == []
+
+    def test_one_that_cannot_be_read_is_told_too(self, fake, cfg_path, root):
+        (root / lead.STATE_DIR).mkdir(parents=True)
+        lead.state_path(root).write_text("{")
+        slack = Slack()
+        with pytest.raises(lead.BadRecord):
+            lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
+                               notify=slack, journal=Board(), now=NOON)
+        assert slack.said[0].startswith(
+            f"The helpers check follows no helper: {lead.state_path(root)} "
+            f"cannot be read (JSONDecodeError). That file needs a look")
+
+    @pytest.mark.parametrize("said", [None, False])
+    def test_a_message_that_did_not_go_out_is_tried_again(
+            self, fake, cfg_path, root, said):
+        """One whose fate is not known counts as told."""
+        self.bad(root)
+        seen = []
+        for now in (NOON, NOON + HOUR):
+            with pytest.raises(lead.BadRecord):
+                lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
+                                   notify=lambda t: seen.append(t) or said,
+                                   journal=Board(), now=now)
+        assert len(seen) == (1 if said is None else 2)
+
+    @pytest.mark.parametrize("told", ["", "noon\n", "x" * 100])
+    def test_a_time_told_it_cannot_read_is_told_again(
+            self, fake, cfg_path, root, told):
+        self.bad(root)
+        (root / lead.STATE_DIR / lead.RECORD_TOLD_FILE).write_text(told)
+        slack = Slack()
+        with pytest.raises(lead.BadRecord):
+            lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
+                               notify=slack, journal=Board(), now=NOON)
+        assert len(slack.said) == 1
+
+    def test_with_no_time_left_it_is_told_at_the_next_check(
+            self, fake, cfg_path, root):
+        self.bad(root)
+        slack = Slack()
+        with pytest.raises(lead.BadRecord):
+            lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
+                               notify=slack, journal=Board(), now=NOON,
+                               ticks=iter([0.0, 0.0, 99.0]).__next__)
+        assert slack.said == []
+
+    def test_a_told_file_that_is_not_a_file_tells_nothing(
+            self, fake, cfg_path, root):
+        self.bad(root)
+        (root / lead.STATE_DIR / lead.RECORD_TOLD_FILE).mkdir()
+        slack = Slack()
+        with pytest.raises(lead.BadRecord):
+            lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
+                               notify=slack, journal=Board(), now=NOON)
+        assert slack.said == []
+
+    def test_with_no_token_either_the_record_is_told_first(
+            self, fake, cfg_path, root):
+        def none():
+            raise lead.SignIn("no token")
+        self.bad(root)
+        slack = Slack()
+        for now in (NOON, NOON + HOUR):
+            with pytest.raises(lead.SignIn):
+                lead.check_if_lead(root, cfg_path, token=none, notify=slack,
+                                   journal=Board(), now=now)
+        [said] = slack.said
+        assert said.startswith("The helpers check follows no helper: ")
+        assert "needs a look" in said
+
 class TestSlack:
     def test_a_message_goes_out_or_says_it_did_not(self, monkeypatch):
         from tigerharness.slack_bridge import notify

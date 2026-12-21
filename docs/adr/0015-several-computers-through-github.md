@@ -132,7 +132,9 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
   - It keeps what it sent and reviewed in `journal/.helpers/state.json`, under a
     lock, written after each order it looks at. The next check starts with the
     orders looked at least recently. Every field read back is checked, and the
-    lead is the account the check signs in as, never one the record names.
+    lead is the account the check signs in as, never one the record names. A
+    record that cannot be read, or holds a field not as the check writes it,
+    stops the check, and the Operator hears once a day which file needs a look.
 - A pull request is reviewed as outside work: read before anything of it runs, with
   a closer look at what runs by itself (`.github/`, `conftest.py`, `pyproject.toml`,
   hooks). It lands the way every change lands.

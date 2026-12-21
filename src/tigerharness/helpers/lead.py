@@ -80,6 +80,9 @@ STATE_MAX = 8_000_000
 STATE_DIR = ".helpers"
 STATE_FILE = "state.json"
 LOCK_FILE = "lock"
+#: When the Operator last heard that the record stops the check: a file
+#: beside it, as the record cannot hold it then.
+RECORD_TOLD_FILE = "record-told"
 REASON_MAX = 200
 #: How long one check may take, how long each call to GitHub in it, and
 #: the time no new action is started without: a few calls and a Slack
@@ -151,6 +154,11 @@ SIGN_IN_TELL_S = 24 * 3600
 class SignIn(SetupError):
     """The lead cannot sign in to GitHub: no token, not a fine-grained
     one, or one GitHub refuses (expired, say)."""
+
+
+class BadRecord(SetupError):
+    """The lead's record cannot be read, or is not as the check writes
+    it: the check stops at it until the Operator puts it right."""
 
 
 def lead_token() -> str:
@@ -436,11 +444,11 @@ def read_state(root: Path) -> dict[str, Any]:
     except FileNotFoundError:
         return {"sent": {}, "reviewed": []}
     except (OSError, ValueError, RecursionError) as exc:
-        raise SetupError(f"{path} cannot be read ({type(exc).__name__})") \
+        raise BadRecord(f"{path} cannot be read ({type(exc).__name__})") \
             from None
     bad = _unfit(data)
     if bad:
-        raise SetupError(f"{path} is not the lead's record ({bad})")
+        raise BadRecord(f"{path} is not the lead's record ({bad})")
     return data
 
 
@@ -558,20 +566,24 @@ def write_state(root: Path, data: dict[str, Any]) -> None:
     """Write the record: to a new file of a random name in its folder,
     readable by this user only, then put in place. Both names are opened
     through the folder (:func:`_folder`), and no link is followed."""
-    text = json.dumps(data, indent=1) + "\n"
     with _folder(root) as folder:
-        tmp = f".{STATE_FILE}.{secrets.token_hex(8)}"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL
-                     | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=folder)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(text)
-            os.replace(tmp, STATE_FILE, src_dir_fd=folder,
-                       dst_dir_fd=folder)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                os.unlink(tmp, dir_fd=folder)
-            raise
+        _write_own(folder, STATE_FILE, json.dumps(data, indent=1) + "\n")
+
+
+def _write_own(folder: int, name: str, text: str) -> None:
+    """Write file *name* in the record's *folder*: to a new file of a
+    random name, readable by this user only, then put in place."""
+    tmp = f".{name}.{secrets.token_hex(8)}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+                 | os.O_CLOEXEC, 0o600, dir_fd=folder)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp, name, src_dir_fd=folder, dst_dir_fd=folder)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp, dir_fd=folder)
+        raise
 
 
 def _slack_safe(text: str) -> str:
@@ -1020,6 +1032,9 @@ def check_if_lead(root: Path, path: Path | None = None, *,
     except SignIn as exc:
         _cannot_sign_in(root, notify, when, exc, deadline - ACTION_S, ticks)
         raise
+    except BadRecord as exc:
+        _bad_record(root, notify, when, exc, deadline - ACTION_S, ticks)
+        raise
 
 
 def _cannot_sign_in(root: Path, notify: Notify, now: float, exc: SignIn,
@@ -1041,8 +1056,49 @@ def _cannot_sign_in(root: Path, notify: Notify, now: float, exc: SignIn,
                       f"{exc}") is not False:
                 data["sign_in_told"] = _stamp(now)
                 write_state(root, data)
+    except BadRecord as why:
+        # Its record stops the check too: that is told first.
+        _bad_record(root, notify, now, why, until, ticks)
     except (Late, SetupError) as why:
         log.info("helpers check: not told that it cannot sign in: %s", why)
+
+
+def _bad_record(root: Path, notify: Notify, now: float, exc: BadRecord,
+                until: float, ticks: Callable[[], float]) -> None:
+    """Tell the Operator that the lead's record stops the check, which
+    file and that it needs a look, at most once in
+    :data:`SIGN_IN_TELL_S`, and only with time left before *until*. When
+    it was told is kept in :data:`RECORD_TOLD_FILE`, beside the record. A
+    message whose fate is not known counts as told."""
+    try:
+        with _locked(root, until, ticks), _folder(root) as folder:
+            last = _told_at(folder)
+            if last is not None and now - last < SIGN_IN_TELL_S:
+                return
+            if ticks() >= until:
+                raise Late
+            if notify(f"The helpers check follows no helper: {exc}. That "
+                      f"file needs a look: the check stops at it until it "
+                      f"reads as the check writes it.") is not False:
+                _write_own(folder, RECORD_TOLD_FILE, _stamp(now) + "\n")
+    except (Late, SetupError, OSError) as why:
+        log.info("helpers check: not told that its record stops it: %s",
+                 why)
+
+
+def _told_at(folder: int) -> float | None:
+    """When :data:`RECORD_TOLD_FILE` says the Operator was told; None
+    when it is missing or holds no time."""
+    try:
+        with open(_open_own(folder, RECORD_TOLD_FILE, os.O_RDONLY),
+                  "rb") as fh:
+            raw = fh.read(64)
+    except FileNotFoundError:
+        return None
+    try:
+        return _seconds(raw.decode("ascii", "replace").strip())
+    except Unknown:
+        return None
 
 
 def _comments(ck: Check, number: int) -> list[dict[str, Any]]:
