@@ -49,6 +49,8 @@ order's branch starts from `upstream/develop`, which may not have it.
    - **No usable answer from GitHub**: tell the Operator in a line, then
      start it again.
    - **Already waiting**: another session on this computer waits; stop.
+   - **An issue too long to read** (a line of any of these): tell the
+     Operator in a line, once in this session.
    - **Anything else** (exit 1 or 3 at once): tell the Operator what it
      said, and wait for them.
 3. `TH helper take <n>`. For a new order it posts the "taken" mark; for one
