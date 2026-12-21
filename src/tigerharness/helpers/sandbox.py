@@ -5,18 +5,20 @@
 computer's folders. From the next session started in the clone:
 
 - each Bash command, a sub-agent's too, runs inside the sandbox and may
-  not be run outside it. Of the home folder it reads the clone,
-  TigerHarness's folder, the helper's notebook, the helper's own GitHub
-  CLI folder, Claude Code's records of sessions (``helper watch`` reads
-  when the work moved), git's settings and the programs it runs (and
-  Claude Code opens some of its own files). It writes the clone, uv's
-  cache (in the clone, also from a worktree), the notebook, the helper's
-  two lock files, its notes in ``working/`` and its temporary folder. Its
-  hosts are GitHub's and PyPI's;
-- Claude Code's Read tool refuses files outside the clone, and deny rules
-  keep its Edit and Write tools, which the sandbox does not bind, off the
-  trust file and the clone's own settings, skills, hooks and git
-  settings.
+  not be run outside it. Of the logins' home folders (all of ``/Users``
+  on a Mac, ``/home`` elsewhere) it reads only the clone, TigerHarness's
+  folder, the helper's notebook, the helper's own GitHub CLI folder,
+  Claude Code's records of sessions (``helper watch`` reads when the work
+  moved), git's settings and the programs it runs (and Claude Code opens
+  some of its own files). It writes the clone, uv's cache (in the clone,
+  also from a worktree), the notebook, the helper's two lock files, its
+  notes in ``working/`` and its temporary folder. Its hosts are GitHub's
+  and PyPI's;
+- Claude Code's Read tool refuses files outside the clone;
+- deny rules keep Bash commands, and the Edit and Write tools, which the
+  sandbox does not bind, off the trust file, the program the hook runs
+  and the Python it runs on, and what a session started in the clone
+  loads or runs (:data:`KEPT`, :data:`HOME_KEPT`).
 
 It is a second layer, not the wall: Claude Code's documentation calls
 its sandbox no security boundary. Git data written inside it can make git
@@ -64,7 +66,19 @@ GIT_FILES = ("config", "ignore", "attributes")
 #: alone: what the next session loads, and what git runs.
 KEPT = (".claude/settings.json", ".claude/settings.local.json",
         ".claude/skills/**", ".claude/hooks/**", ".claude/agents/**",
-        ".claude/commands/**", ".git/hooks/**", ".git/config")
+        ".claude/commands/**", ".claude/rules/**", ".claude/output-styles/**",
+        ".claude/CLAUDE.md", "CLAUDE.md", "CLAUDE.local.md", "AGENTS.md",
+        ".mcp.json", "src/**", ".venv/**", ".git/hooks/**", ".git/config")
+#: What the next session, and git outside the sandbox, load or run from
+#: the login's home folder: its own Claude Code settings, memory file,
+#: skills, agents, commands, hooks, rules, output styles and plugins, its
+#: MCP servers (``~/.claude.json``) and git's settings. Not all of
+#: ``~/.claude``: a session writes its memory there.
+HOME_KEPT = (".claude/settings.json", ".claude/settings.local.json",
+             ".claude/CLAUDE.md", ".claude/skills/**", ".claude/agents/**",
+             ".claude/commands/**", ".claude/hooks/**", ".claude/rules/**",
+             ".claude/output-styles/**", ".claude/plugins/**", ".claude.json",
+             ".gitconfig", ".config/git/config", ".config/git/attributes")
 
 #: The programs a helper's commands run, whose folders it must read.
 PROGRAMS = ("git", "gh", "uv")
@@ -125,24 +139,60 @@ def gh_folder(env: dict[str, str], settings: dict[str, Any], clone: Path,
     return folder if folder.is_absolute() else clone / folder
 
 
+def homes(mac: bool) -> Path:
+    """Where the logins' home folders are: a command may read none of
+    them, but the helper's own paths (:func:`block`)."""
+    return Path("/Users") if mac else Path("/home")
+
+
 def program_folders(home: Path, which: Callable[[str], str | None],
-                    python: Path) -> list[Path]:
-    """The folders under *home* that hold git, gh or uv, as the PATH finds
-    them and where they really are, and *python*, the Python setup runs
-    on (the clone's ``.venv`` is made from it: pyenv's, say)."""
-    found: list[Path] = [python] if home in python.parents else []
+                    *pythons: Path, top: Path | None = None) -> list[Path]:
+    """The folders under *home*, or under *top* (:func:`homes`: Linuxbrew
+    keeps its programs there), that hold git, gh or uv, as the PATH finds
+    them and where they really are, and *pythons*: the Python setup runs
+    on (the clone's ``.venv`` is made from it: pyenv's, say), and the
+    install setup runs from, the program every command and the hook run
+    (``uv tool``'s, wherever ``UV_TOOL_DIR`` puts it)."""
+    walled = [p for p in (home, top) if p is not None]
+
+    def inside(path: Path) -> bool:
+        return any(w in path.parents for w in walled)
+    found = list(dict.fromkeys(p for p in pythons if inside(p)))
     for name in PROGRAMS:
         where = which(name)
         if where:
             found += [p for p in dict.fromkeys(
                 (Path(where).parent, Path(where).resolve().parent))
-                if home in p.parents and p not in found]
+                if inside(p) and p not in found]
     return found
 
 
+def open_homes(own: Path, top: Path, programs: tuple[Path, ...] = (),
+               logins: Callable[[], list[Any]] = pwd.getpwall) -> list[Path]:
+    """The other logins' home folders in *top* that this login may list
+    or pass through: a session misled here could read what they keep,
+    as the sandbox is no wall. Each one's login closes it with ``chmod
+    700``. Not one that holds a folder of *programs* the helper runs
+    (Homebrew's on Linux): closed, it would cut them off."""
+    found: list[Path] = []
+    for entry in logins():
+        home = Path(entry.pw_dir)
+        if home.parent != top or home in found or any(
+                home == place or home in place.parents for place in programs):
+            continue
+        try:
+            if os.path.samefile(home, own):
+                continue
+        except OSError:
+            continue  # not there
+        if os.access(home, os.R_OK) or os.access(home, os.X_OK):
+            found.append(home)
+    return sorted(found)
+
+
 def block(clone: Path, trust: Path, home: Path, gh: Path, mac: bool,
-          programs: list[Path], claude: Path,
-          notebook: Path) -> dict[str, Any]:
+          programs: list[Path], claude: Path, notebook: Path, *,
+          installs: list[Path]) -> dict[str, Any]:
     """What setup puts into the clone's settings: ``sandbox``, the
     permission that keeps Claude Code's Read tool in the clone, the
     ``deny`` rules, and uv's cache in ``env``. (Not the one that keeps
@@ -161,7 +211,7 @@ def block(clone: Path, trust: Path, home: Path, gh: Path, mac: bool,
         "allowUnsandboxedCommands": False,
         "network": {"allowedDomains": list(HOSTS)},
         "filesystem": {
-            "denyRead": ["~/"],
+            "denyRead": ["~/", str(homes(mac))],
             "allowRead": [str(p) for p in reads],
             # uv's cache too: a session that moved into a worktree may
             # write only there, and the cache is the clone's.
@@ -182,7 +232,9 @@ def block(clone: Path, trust: Path, home: Path, gh: Path, mac: bool,
         # "//" starts a path from the top folder; "/" alone would start
         # it from the session's own folder, a worktree's too.
         "deny": [f"Edit(/{trust})",
-                 *(f"Edit(/{clone}/{name})" for name in KEPT)],
+                 *(f"Edit(/{clone}/{name})" for name in KEPT),
+                 *(f"Edit(/{home}/{name})" for name in HOME_KEPT),
+                 *(f"Edit(/{path}/**)" for path in installs)],
         "env": {"UV_CACHE_DIR": str(clone / UV_CACHE)},
     }
 

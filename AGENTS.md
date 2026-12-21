@@ -36,8 +36,8 @@ standard library first, no feature the platform already has.
    and in it `git switch -c helper/<words> --no-track upstream/develop` (or
    the branch the Operator names instead of `develop`), `<words>` being two
    or three words joined by `-`. Work there with its own `.venv` (`uv sync
-   --extra all`). The clone stays on its branch: its `.venv` is the program
-   the pre-push hook runs. Push to `origin`.
+   --extra all`). The pre-push hook runs the installed tigerharness, not a
+   `.venv`. Push to `origin`.
 3. Asked directly? You need no issue, but look through the titles of the open
    issues and pull requests first (`gh issue list`, `gh pr list`), so nobody does
    the same work twice. Open a draft pull request early: it tells the lead
