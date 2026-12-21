@@ -31,7 +31,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from tigerharness.journal.lock import after_lock, task_lock
+from tigerharness.journal.lock import WAIT_S, after_lock, task_lock
 from tigerharness.journal.models import (
     ABORTED_PREFIX,
     JournalModelError,
@@ -3009,9 +3009,9 @@ def build_parser() -> argparse.ArgumentParser:
              "`tigerharness helpers check` names itself here.")
     rs.add_argument(
         "--wait", type=_wait_seconds, default=None, metavar="SECONDS",
-        help="Wait at most this long for another journal command to finish "
-             "with the task (default: 30). A caller with a time limit of "
-             "its own sets it.")
+        help=f"Wait at most this long for another journal command to finish "
+             f"with the task (default: {WAIT_S:g}). A caller with a time "
+             f"limit of its own sets it.")
     rs.set_defaults(func=cmd_resume)
 
     an = sub.add_parser(

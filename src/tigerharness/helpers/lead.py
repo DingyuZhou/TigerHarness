@@ -72,8 +72,11 @@ PRIVATE = "PRIVATE"
 #: order in an order (case, spacing and punctuation aside), mean the order
 #: copies them.
 RUN_WORDS = 8
-#: How much of each of a task's files is compared with an order.
+#: How much of each of a task's files is compared with an order: its
+#: start, so text appended past it is not compared.
 FILE_MAX = 1_000_000
+#: The largest record read.
+STATE_MAX = 8_000_000
 #: The lead's record, in the journal, and its lock.
 STATE_DIR = ".helpers"
 STATE_FILE = "state.json"
@@ -134,13 +137,20 @@ FINE_GRAINED = "github_pat_"
 #: Where the Operator reads how to make it.
 SIGN_IN_DOC = ("docs/adr/0015-several-computers-through-github.md, rule 4 "
                "(\"The lead's sign-in\")")
+#: How often the Operator hears that the lead cannot sign in.
+SIGN_IN_TELL_S = 24 * 3600
+
+
+class SignIn(SetupError):
+    """The lead cannot sign in to GitHub: no token, not a fine-grained
+    one, or one GitHub refuses (expired, say)."""
 
 
 def lead_token(run: Callable[..., Any] | None = None) -> str:
     """The token the lead's commands sign in to GitHub with: what ``gh
     auth token`` gives with :func:`lead_gh_dir` as its folder, and no
     token from the environment, and only a fine-grained one.
-    :class:`SetupError`, saying where to read how to make it, otherwise."""
+    :class:`SignIn`, saying where to read how to make it, otherwise."""
     folder = lead_gh_dir()
     env = {k: v for k, v in os.environ.items()
            if k not in ("GH_TOKEN", "GITHUB_TOKEN")}
@@ -149,13 +159,13 @@ def lead_token(run: Callable[..., Any] | None = None) -> str:
     try:
         token = gh_token(lambda argv, **kw: real(argv, env=env, **kw))
     except SetupError as exc:
-        raise SetupError(f"the lead's sign-in to GitHub, in {folder}: {exc}. "
-                         f"How to make it: {SIGN_IN_DOC}") from None
+        raise SignIn(f"the lead's sign-in to GitHub, in {folder}: {exc}. "
+                     f"How to make it: {SIGN_IN_DOC}") from None
     if not token.startswith(FINE_GRAINED):
-        raise SetupError(f"the lead's sign-in to GitHub, in {folder}, is not "
-                         f"a fine-grained token: the lead signs in only with "
-                         f"one for the project's repository. How to make "
-                         f"it: {SIGN_IN_DOC}")
+        raise SignIn(f"the lead's sign-in to GitHub, in {folder}, is not a "
+                     f"fine-grained token: the lead signs in only with one "
+                     f"for the project's repository. How to make it: "
+                     f"{SIGN_IN_DOC}")
     return token
 
 
@@ -297,23 +307,41 @@ def state_path(root: Path) -> Path:
 
 
 @contextlib.contextmanager
-def _folder(root: Path) -> Iterator[int]:
-    """The record's folder, made when missing, open as a descriptor that
-    the files in it are opened through. A folder that is a link, or no
-    folder, is refused (:class:`SetupError`): the record is written only
-    in the journal's own ``.helpers``."""
+def _folder(root: Path, make: bool = True) -> Iterator[int | None]:
+    """The record's folder, made when missing (with *make*; None when it
+    is missing, without), open as a descriptor that the files in it are
+    opened through. A folder that is a link, or no folder, is refused
+    (:class:`SetupError`): the record is kept only in the journal's own
+    ``.helpers``."""
     folder = root / STATE_DIR
+    fd = None
     try:
-        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if make:
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
                      | os.O_CLOEXEC)
     except OSError as exc:
-        raise SetupError(f"{folder} is not a folder of its own "
-                         f"({exc.strerror or type(exc).__name__})") from None
+        if make or not isinstance(exc, FileNotFoundError):
+            raise SetupError(f"{folder} is not a folder of its own "
+                             f"({exc.strerror or type(exc).__name__})") \
+                from None
     try:
         yield fd
     finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def _open_own(folder: int, name: str, flags: int) -> int:
+    """File *name* in the record's *folder*, opened through it: never
+    through a link, never waiting on what is not a plain file, and only
+    a plain file (:class:`OSError` otherwise)."""
+    fd = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                 0o600, dir_fd=folder)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
         os.close(fd)
+        raise OSError(errno.EINVAL, "not a plain file")
+    return fd
 
 
 @contextlib.contextmanager
@@ -321,33 +349,46 @@ def _locked(root: Path, until: float | None = None,
             ticks: Callable[[], float] = time.monotonic) -> Iterator[None]:
     """Hold the record's lock: one ``send`` or ``check`` at a time. With
     *until* (on *ticks*), give up then with :class:`Late`."""
-    with _folder(root) as folder, open(
-            LOCK_FILE, "a", encoding="utf-8",
-            opener=lambda name, flags: os.open(
-                name, flags | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600,
-                dir_fd=folder)) as lock:
-        if until is None:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-        else:
-            while True:
-                try:
-                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    break
-                except BlockingIOError:
-                    if ticks() >= until:
-                        raise Late from None
-                    time.sleep(LOCK_RETRY_S)
-        yield
+    with _folder(root) as folder:
+        try:
+            lock = open(LOCK_FILE, "a", encoding="utf-8",
+                        opener=lambda name, flags: _open_own(
+                            folder, name, flags))
+        except OSError as exc:
+            raise SetupError(f"{root / STATE_DIR / LOCK_FILE} is not a file "
+                             f"of its own ({exc.strerror or type(exc).__name__}"
+                             f")") from None
+        with lock:
+            if until is None:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            else:
+                while True:
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if ticks() >= until:
+                            raise Late from None
+                        time.sleep(LOCK_RETRY_S)
+            yield
 
 
 def read_state(root: Path) -> dict[str, Any]:
     """The lead's record in the journal at *root*: what it sent, and the
     pull requests it made review tasks of. Empty when there is none; a
     record that cannot be read is an error, never read as empty: that
-    would send every order's notices again."""
+    would send every order's notices again. It is read through its
+    folder (:func:`_open_own`), and at most :data:`STATE_MAX` bytes."""
     path = state_path(root)
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        with _folder(root, make=False) as folder:
+            if folder is None:
+                return {"sent": {}, "reviewed": []}
+            with open(_open_own(folder, STATE_FILE, os.O_RDONLY), "rb") as fh:
+                raw = fh.read(STATE_MAX + 1)
+        if len(raw) > STATE_MAX:
+            raise ValueError("too long")
+        data = json.loads(raw.decode("utf-8"))
     except FileNotFoundError:
         return {"sent": {}, "reviewed": []}
     except (OSError, ValueError, RecursionError) as exc:
@@ -362,8 +403,10 @@ def read_state(root: Path) -> dict[str, Any]:
 #: The characters of a task id as the journal makes them
 #: (``journal.ids.new_task_id``).
 TASK_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789-")
-#: The longest slug :func:`_make_task` notes: a task's slug is cut at 40.
-MARK_MAX = 40
+#: What :func:`_make_task` makes a task for, and the slug it notes for
+#: it: the slug for the kind, the number, then 8 random hexadecimal
+#: digits.
+MAKING_SLUGS = {"pull": "review-pr"}
 
 
 def _is_task(value: Any) -> bool:
@@ -432,11 +475,21 @@ def _unfit_fields(rec: Any, fields: dict[str, tuple[Callable[[Any], bool],
     return None
 
 
+def _is_making(key: str, value: Any) -> bool:
+    """Is *value* the slug :func:`_make_task` notes for *key*?"""
+    kind, _, number = key.partition("-")
+    slug = MAKING_SLUGS.get(kind)
+    return (slug is not None and _is_key(number) and len(number) <= 9
+            and isinstance(value, str)
+            and value.startswith(f"{slug}-{number}-")
+            and len(value) == len(slug) + len(number) + 10
+            and set(value[-8:]) <= set("0123456789abcdef"))
+
+
 def _unfit(data: Any) -> str | None:
     """Where *data* is not the lead's record as this code writes it, or
-    None. Every field the code reads is checked: the record is in the
-    journal, where drives can write, and a task id or an account number
-    in it is passed on (to the board's commands, to the check)."""
+    None. Every field the code reads is checked: a task id or an account
+    number in it is passed on (to the board's commands, to the check)."""
     if not isinstance(data, dict):
         return "not an object"
     if not isinstance(data.get("sent"), dict):
@@ -444,16 +497,16 @@ def _unfit(data: Any) -> str | None:
     if not _all(_is_number)(data.get("reviewed")):
         return "reviewed"
     making = data.get("making", {})
-    if not (isinstance(making, dict) and all(
-            isinstance(v, str) and 0 < len(v) <= MARK_MAX
-            and set(v) <= TASK_CHARS and not v.startswith("-")
-            for v in making.values())):
+    if not (isinstance(making, dict)
+            and all(_is_making(k, v) for k, v in making.items())):
         return "making"
     for key, rec in data["sent"].items():
         bad = None if _is_key(key) else "its number"
         bad = bad or _unfit_fields(rec, SENT_FIELDS)
         if bad:
             return f"sent {key[:20]!r}: {bad}"
+    if "sign_in_told" in data and not _is_stamp(data["sign_in_told"]):
+        return "sign_in_told"
     return None
 
 
@@ -502,45 +555,60 @@ def _seconds(stamp: Any) -> float:
 # ---------------------------------------------------------------- send
 
 def _words(text: str) -> list[str]:
-    """*text* as its words: the runs of letters and digits, folded as a
-    private word is looked for (:func:`.github._fold`)."""
-    return "".join(c if c.isalnum() else " " for c in _fold(text)).split()
+    """*text* as its words: the runs of letters, digits and ``_`` (a name
+    in code is one word), folded as a private word is looked for
+    (:func:`.github._fold`)."""
+    return "".join(c if c.isalnum() or c == "_" else " "
+                   for c in _fold(text)).split()
 
 
 def _runs(words: list[str], size: int) -> set[tuple[str, ...]]:
     return {tuple(words[i:i + size]) for i in range(len(words) - size + 1)}
 
 
-def _copies(text: str, sources: list[str], title: str = "") -> bool:
-    """Does the order *text* hold one of *sources* whole, or does it or
-    its *title* hold :data:`RUN_WORDS` words in a row of one, however it
-    is wrapped?"""
-    words = _words(text)
-    runs = _runs(_words(f"{title}\n{text}"), RUN_WORDS)
-    for source in sources:
+def _copied(text: str, sources: list[tuple[str, str]],
+            title: str = "") -> str | None:
+    """Where the order *text*, or its *title*, is one of *sources* (each
+    a name and a text) whole, or holds :data:`RUN_WORDS` words in a row of
+    one, however it is wrapped: the line and the source's name; None when
+    it holds none. It names no words."""
+    where = [(w, "the title") for w in _words(title)] + [
+        (w, f"line {n} of the order")
+        for n, line in enumerate(text.split("\n"), start=1)
+        for w in _words(line)]
+    words = [w for w, _ in where]
+    for name, source in sources:
         theirs = _words(source)
-        if (theirs and theirs == words) or runs & _runs(theirs, RUN_WORDS):
-            return True
-    return False
+        if theirs and theirs in (_words(text), _words(title)):
+            return f"the {'order' if theirs == _words(text) else 'title'} " \
+                   f"is {name}, whole"
+        runs = _runs(theirs, RUN_WORDS)
+        for i in range(len(words) - RUN_WORDS + 1):
+            if tuple(words[i:i + RUN_WORDS]) in runs:
+                return f"{where[i][1]} goes on with {RUN_WORDS} words in a " \
+                       f"row of {name}"
+    return None
 
 
-def _task_folder(paths: Any, task_id: str) -> Path:
-    """The folder of task *task_id*, in whichever tray it is (in
-    ``active/`` when it is in none)."""
+def _tray_folder(paths: Any, task_id: str) -> Path | None:
+    """The folder of task *task_id*, in whichever tray it is; None when
+    it is in none."""
     for tray in (paths.active, paths.needs_input, paths.done):
         if (tray / task_id / "status.json").is_file():
             return tray / task_id
-    return paths.task_dir(task_id)
+    return None
 
 
-def _read_own(path: Path) -> str:
-    """The text of *path*, a file of the task's own; empty when it is
-    gone, or is a link or no plain file."""
+def _read_own(path: Path, missing: bool = True) -> str:
+    """The text of *path*, a file of the task's own; empty when it is a
+    link or no plain file, or (with *missing*) when it is gone."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
                      | os.O_CLOEXEC)
     except FileNotFoundError:
-        return ""
+        if missing:
+            return ""
+        raise
     except OSError as exc:
         if exc.errno == errno.ELOOP:
             return ""
@@ -551,28 +619,56 @@ def _read_own(path: Path) -> str:
         return fh.read(FILE_MAX).decode("utf-8", "replace")
 
 
-def _task_texts(paths: Any, task_id: str) -> list[str]:
+@dataclass
+class TaskFiles:
+    """A task's files, as :func:`_task_files` read them."""
+
+    folder: Path | None
+    #: Each file's name, from the task's folder, and its text.
+    texts: list[tuple[str, str]]
+    private: bool
+
+
+def _task_files(paths: Any, task_id: str) -> TaskFiles:
     """Every file of task *task_id*: its folder (``task.md``,
-    ``progress.md``, ``questions.md``, its worklog and artifacts) and the
-    Operator's words about it in ``operator/``. A file or folder that is
-    gone reads as nothing; one that cannot be read raises
-    :class:`SetupError`, and nothing is sent."""
+    ``progress.md``, ``questions.md``, its worklog and artifacts), whether
+    it is marked :data:`PRIVATE`, and the Operator's words about it in
+    ``operator/``. A file that cannot be read, or a task that moves to
+    another tray meanwhile, raises :class:`SetupError`, and nothing is
+    sent."""
     from ..journal import operator_words
 
-    files = [operator_words.words_file(paths, task_id)]
-    folder = _task_folder(paths, task_id)
+    words = operator_words.words_file(paths, task_id)
+    texts = [(f"the Operator's words ({words.name})", _read_own(words))]
+    folder = _tray_folder(paths, task_id)
+    private = False
 
     def unreadable(exc: OSError) -> None:
-        if not isinstance(exc, FileNotFoundError):
-            raise exc
+        raise exc
     try:
-        for top, _dirs, names in os.walk(folder, onerror=unreadable):
-            files += [Path(top) / name for name in sorted(names)]
-        return [_read_own(path) for path in files]
+        for top, dirs, names in (os.walk(folder, onerror=unreadable)
+                                 if folder is not None else ()):
+            private = private or (Path(top) == folder
+                                  and PRIVATE in dirs + names)
+            texts += [(str((Path(top) / name).relative_to(folder)),
+                       _read_own(Path(top) / name, missing=False))
+                      for name in sorted(names)]
+    except FileNotFoundError:
+        pass  # moved: said below
     except OSError as exc:
         raise SetupError(f"a file of task {task_id} cannot be read "
                          f"({type(exc).__name__}): nothing was sent") \
             from None
+    else:
+        if _tray_folder(paths, task_id) == folder:
+            return TaskFiles(folder, texts, private)
+    raise SetupError(f"task {task_id} moved while its files were read: "
+                     f"nothing was sent, send it again")
+
+
+#: User names that name no one: the user name is no private word then.
+COMMON_USERS = frozenset({"root", "admin", "user", "ubuntu", "debian", "pi",
+                          "ec2-user", "runner", "vagrant"})
 
 
 def _user_name() -> str:
@@ -584,13 +680,15 @@ def _user_name() -> str:
 
 def _names_this_computer(text: str, cfg: LeadConfig) -> list[str]:
     """Where *text* names this computer: the home folder, the lead team's
-    folder, or the user name (as a word): private words that every order
-    keeps out, listed or not. One note per line, naming the kind only."""
+    folder, or the user name (as a word, unless one of
+    :data:`COMMON_USERS`): private words that every order keeps out,
+    listed or not. One note per line, naming the kind only."""
     places = [(what, _fold(str(where))) for what, where in (
         ("the home folder", Path.home()),
         ("the team's folder", Path(cfg.journal).parent)) if where.parent
         != where]
-    user = _words(_user_name())
+    name = _user_name()
+    user = [] if _fold(name) in COMMON_USERS else _words(name)
     notes = []
     for n, line in enumerate(text.split("\n"), start=1):
         notes += [f"line {n}: {what}" for what, where in places
@@ -624,20 +722,21 @@ def send(gh: GitHub, cfg: LeadConfig, task_id: str, name: str,
         if status is None:
             print(f"No task {task_id!r} in {root}.", file=out)
             return REFUSED
-        folder = _task_folder(paths, task_id)
-        if (folder / PRIVATE).exists():
-            print(f"Task {task_id} is marked private ({folder / PRIVATE}): "
-                  f"it never goes to GitHub.", file=out)
+        files = _task_files(paths, task_id)
+        if files.private:
+            print(f"Task {task_id} is marked private ({files.folder} holds "
+                  f"{PRIVATE}): it never goes to GitHub.", file=out)
             return REFUSED
         try:
             text = clean(order_file.read_text(encoding="utf-8")).strip()
         except OSError as exc:
             raise SetupError(f"{order_file} cannot be read "
                              f"({type(exc).__name__})") from None
-        if not text or _copies(text, _task_texts(paths, task_id), title):
-            print("Write the order for the public in its own file: not the "
-                  "task's brief, nor words of its files, and not empty. "
-                  "Nothing was sent.", file=out)
+        copied = _copied(text, files.texts, title) if text else "it is empty"
+        if copied:
+            print(f"Write the order for the public in its own file: not the "
+                  f"task's brief, nor words of its files, and not empty "
+                  f"({copied}). Nothing was sent.", file=out)
             return REFUSED
         if issue is None and not title.strip():
             print("Give a --title for the new issue, or --issue to post "
@@ -772,7 +871,7 @@ def check(ck: Check) -> list[str]:
             data = read_state(ck.root)
             ck.go()
             if not ck.lead_id:
-                ck.lead_id = account(ck.gh)[0]
+                ck.lead_id = _signed_in(ck.gh)
             try:
                 pulls = ck.gh.pages(f"/repos/{ck.cfg.repo}/pulls",
                                     {"state": "open"}, between=ck.go)
@@ -795,6 +894,18 @@ def check(ck: Check) -> list[str]:
     return ck.done
 
 
+def _signed_in(gh: GitHub) -> int:
+    """The number of the account the lead signs in as; :class:`SignIn`
+    when GitHub refuses its token."""
+    try:
+        return account(gh)[0]
+    except Unknown as exc:
+        if str(exc) == "GitHub answered 401":
+            raise SignIn(f"GitHub refused the lead's token ({exc}). How to "
+                         f"make another: {SIGN_IN_DOC}") from None
+        raise
+
+
 def _look(ck: Check, data: dict[str, Any], number: int) -> None:
     """Follow one order, note when it was looked at, and tell the Operator
     once when its issue has not been readable for a day."""
@@ -808,7 +919,8 @@ def _look(ck: Check, data: dict[str, Any], number: int) -> None:
                 and "unreadable" not in rec["told"]
                 and ck.tell(rec, "unreadable", f"Issue #{number} (task "
                             f"{rec['task']}) has not been readable for a "
-                            f"day: deleted, or moved? {_where(rec)}")):
+                            f"day: deleted, moved, or not in the repository "
+                            f"of the lead's token? {_where(rec)}")):
             rec["told"].append("unreadable")
     except SKIP as exc:
         log.info("helpers check: issue #%s: %s", number, exc)
@@ -855,10 +967,35 @@ def check_if_lead(root: Path, path: Path | None = None, *,
     if ticks() >= deadline - ACTION_S:
         log.info("helpers check: no time left in this report")
         return []
-    return check(Check(cfg, GitHub((token or lead_token)(),
-                                   call_s=CHECK_CALL_S), root,
-                       notify or _slack(), journal or _board,
-                       time.time() if now is None else now, deadline, ticks))
+    notify = notify or _slack()
+    when = time.time() if now is None else now
+    try:
+        gh = GitHub((token or lead_token)(), call_s=CHECK_CALL_S)
+        return check(Check(cfg, gh, root, notify, journal or _board, when,
+                           deadline, ticks))
+    except SignIn as exc:
+        _cannot_sign_in(root, notify, when, exc, deadline - ACTION_S, ticks)
+        raise
+
+
+def _cannot_sign_in(root: Path, notify: Notify, now: float, exc: SignIn,
+                    until: float, ticks: Callable[[], float]) -> None:
+    """Tell the Operator that the lead cannot sign in, at most once in
+    :data:`SIGN_IN_TELL_S`: until it can, no helper is followed. A message
+    whose fate is not known counts as told."""
+    try:
+        with _locked(root, until, ticks):
+            data = read_state(root)
+            last = data.get("sign_in_told")
+            if last is not None and now - _seconds(last) < SIGN_IN_TELL_S:
+                return
+            if notify(f"The helpers check cannot sign in to GitHub as the "
+                      f"lead, so it follows no helper until it can: "
+                      f"{exc}") is not False:
+                data["sign_in_told"] = _stamp(now)
+                write_state(root, data)
+    except (Late, SetupError) as why:
+        log.info("helpers check: not told that it cannot sign in: %s", why)
 
 
 def _comments(ck: Check, number: int) -> list[dict[str, Any]]:
@@ -885,8 +1022,7 @@ def _follow(ck: Check, data: dict[str, Any], number: int) -> None:
         return _ended(ck, data, number, rec, "was closed" if helper
                       else "has a helper no longer in the list")
     raw = _comments(ck, number)
-    # The lead is the account this check signs in as, never one that the
-    # record names: the record is in the journal, where drives write.
+    # The lead is the account this check signs in as.
     view = Config(ck.cfg.repo, helper.name, frozenset({ck.lead_id}),
                   account=helper.account)
     st = standing([_post(issue)] + [_post(c) for c in raw], view,
@@ -1088,30 +1224,33 @@ def _review(ck: Check, data: dict[str, Any], pull: int, helper: Known,
                            f"commit, and finish task {task}." if issue
                            else ""),
     ])
-    made = _make_task(ck, data, f"pull-{pull}", f"review-pr-{pull}",
-                     prd_text=brief, persona=persona,
+    made = _make_task(ck, data, "pull", pull, prd_text=brief,
+                     persona=persona,
                      title=f"Review helper {helper.name}'s pull request "
                            f"#{pull}")
     data["reviewed"].append(pull)
     _did(ck, data, f"pull request #{pull}: review task {made}")
 
 
-def _make_task(ck: Check, data: dict[str, Any], key: str, slug: str,
-              **task: Any) -> str:
-    """Make one task on the board for *key*, and return its id, however
-    a check before this one ended. A slug with a random part (*slug*
-    first) goes into the record before the task is made, and the task's
-    id holds it: a check that ended between the two left a task the next
-    check finds by it, and no second one is made. The caller writes the
-    record, with the task's id, at once."""
+def _make_task(ck: Check, data: dict[str, Any], kind: str, number: int,
+               **task: Any) -> str:
+    """Make one task on the board for pull request or issue *number* (a
+    *kind* of :data:`MAKING_SLUGS`), and return its id, however a check
+    before this one ended. A slug with a random part goes into the record
+    before the task is made, and the task's id holds it: a check that
+    ended between the two left a task the next check finds by it, and no
+    second one is made. The caller writes the record, with the task's
+    id, at once."""
     from ..journal import scaffold
     from ..journal.paths import JournalPaths
 
     paths = JournalPaths(root=ck.root)
     making = data.setdefault("making", {})
+    key = f"{kind}-{number}"
     mine = making.get(key)
     if mine is None:
-        mine = making[key] = f"{slug}-{secrets.token_hex(4)}"
+        mine = making[key] = (f"{MAKING_SLUGS[kind]}-{number}-"
+                              f"{secrets.token_hex(4)}")
         write_state(ck.root, data)
     else:
         found = _made(paths, mine)
@@ -1125,15 +1264,15 @@ def _make_task(ck: Check, data: dict[str, Any], key: str, slug: str,
 
 def _made(paths: Any, mine: str) -> str | None:
     """The task whose id holds the slug *mine* (:func:`_make_task`), in
-    any tray; None when there is none. A tray that is gone holds none;
-    one that cannot be listed raises."""
+    any tray, with its ``status.json``; None when there is none. A tray
+    that is gone holds none; one that cannot be listed raises."""
     for tray in (paths.active, paths.needs_input, paths.done):
         try:
             names = sorted(os.listdir(tray))
         except FileNotFoundError:
             continue
         for name in names:
-            if f"-{mine}-" in name:
+            if f"-{mine}-" in name and (tray / name / "status.json").is_file():
                 return name
     return None
 
