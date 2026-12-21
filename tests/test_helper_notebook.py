@@ -305,9 +305,10 @@ class TestPieces:
         with pytest.raises(SetupError, match="did not finish"):
             REAL_CLONE_ROOT(broken)
 
-    def test_data_is_kept_in_local_share(self, tmp_path, monkeypatch):
+    def test_data_is_kept_in_local_share(self, tmp_path, monkeypatch,
+                                         sandbox_helper_home):
         monkeypatch.setenv("HOME", str(tmp_path))
-        assert REAL_DATA_HOME() == tmp_path / ".local" / "share"
+        assert REAL_DATA_HOME() == sandbox_helper_home / ".local" / "share"
 
     def test_a_failed_write_leaves_the_settings_as_they_were(
             self, tmp_path, monkeypatch):

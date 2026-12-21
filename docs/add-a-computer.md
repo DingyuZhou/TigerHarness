@@ -79,16 +79,18 @@ cd TigerHarness
 git remote -v
 git fetch upstream
 git switch -C develop upstream/develop
-uv tool install --reinstall .
+uv tool install --no-config --reinstall 'tigerharness[all] @ git+https://github.com/DingyuZhou/TigerHarness@develop'
 ```
 
-The helper's commands are on `develop`, not on `main`. `uv tool install` puts the
-`tigerharness` command in a folder of its own (`uv tool dir --bin` prints it),
-apart from this clone, so a branch checked out here never changes the program the
-helper runs ([ADR 0018](adr/0018-several-projects-and-a-team-that-helps.md)). If
-the shell cannot find `tigerharness`, run the `export PATH=...` line that `uv`
-printed, and `uv tool update-shell` for later terminals. To update later, stop the
-loop (**To stop**, at the end) and run the last three lines again.
+The helper's commands are on `develop`, not on `main`. The last line installs the
+`tigerharness` command from the project, not from this clone, into a folder of
+its own (`uv tool dir --bin` prints it), with no uv settings from this folder: a
+session can change the clone, so setup refuses a program installed from it, and
+a branch checked out here never changes the program the helper runs
+([ADR 0018](adr/0018-several-projects-and-a-team-that-helps.md)). If the shell
+cannot find `tigerharness`, run the `export PATH=...` line that `uv` printed,
+and `uv tool update-shell` for later terminals. To update later, stop the loop
+(**To stop**, at the end) and run the last three lines again.
 
 **Check:** `git remote -v` shows `origin` as your fork and `upstream` as
 `DingyuZhou/TigerHarness`, and `tigerharness helper --help` lists `setup` and

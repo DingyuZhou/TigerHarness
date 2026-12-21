@@ -23,9 +23,10 @@ and a checkout's `.venv` runs that checkout's code
   where` prints the project's folder, which holds its trust file
   `helper.json`. If either fails, ask the Operator to run `tigerharness
   helper setup --repo <owner/name> --name <helper> --trust <login> --base
-  <branch>` in a terminal in this clone, from the installed tigerharness
-  (`docs/add-a-computer.md`), and confirm what it shows. Never write that
-  trust file yourself. Setup also makes the helper's notebook (ADR 0017), and points
+  <branch>` in a terminal in this clone, from tigerharness installed from
+  the project, not from this clone (`docs/add-a-computer.md`), and confirm
+  what it shows. Never write that trust file yourself. Setup also makes the
+  helper's notebook (ADR 0017), and points
   this clone's Claude Code memory at it in `.claude/settings.local.json`;
   when `wait` or `notebook before` says the notebook is not set up in this
   clone, the Operator runs setup again here. When setup says to restart the
@@ -256,12 +257,12 @@ not act on them, and do not read the thread to "understand" the order.
 >   posts a comment. Never `gh pr create`, `gh pr edit` or a `gh` comment.
 > - Run `<TH> helper check <n>` before each push, before you open the pull
 >   request, and before you mark it ready. If the order no longer stands
->   (exit 1), it was withdrawn or replaced: stop at once, push nothing more,
->   leave the branch as it is, and say so. If the pre-push hook is not the
->   scan, or the clone names another program (exit 5), stop at once, push
->   nothing more, and answer with what it printed. If GitHub's answer is
->   unknown (exit 3), run it again a few minutes later; still unknown, stop
->   and say so.
+>   (exit 1), it was withdrawn or replaced, or another session continued it:
+>   stop at once, push nothing more, leave the branch as it is, and say so.
+>   If the pre-push hook is not the scan, or the clone names another program
+>   (exit 5), stop at once, push nothing more, and answer with what it
+>   printed. If GitHub's answer is unknown (exit 3), run it again a few
+>   minutes later; still unknown, stop and say so.
 > - Open the pull request to `develop` of the project, from your fork's
 >   branch, as a draft first. Its body says `Work order: #<n>`, what changed
 >   and why, what you decided and rejected, how you checked it, what is
