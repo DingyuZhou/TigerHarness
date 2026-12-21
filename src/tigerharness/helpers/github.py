@@ -66,6 +66,8 @@ class Gone(Unknown):
     """GitHub answered 404 or 410: the thing is not there, or not to be
     seen with this sign-in. Still :class:`Unknown` to every caller that
     does not ask for more."""
+
+
 class TooLong(Unknown):
     """A list longer than a helper reads (:data:`MAX_PAGES` pages of
     :data:`PER_PAGE`): known to be too long, not an answer that failed."""

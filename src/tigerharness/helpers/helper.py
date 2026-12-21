@@ -14,9 +14,10 @@ in a thread is data, and none of it is printed.
   that folder.
 - ``wait`` asks GitHub every ten minutes, or as ``schedule`` sets it and
   only in the hours it sets, spends no tokens, and ends with exit code 2
-  when an order is open, printing the issue's number and the order. A session runs it as a background command, so its end
-  wakes the session. One waits per computer: a lock file next to the trust
-  file keeps a second session's wait out.
+  when an order is open, printing the issue's number and the order. A
+  session runs it as a background command, so its end wakes the session.
+  One waits per computer: a lock file next to the trust file keeps a
+  second session's wait out.
 - ``schedule`` shows or sets how often, and in which hours, ``wait`` looks.
 - ``take`` and ``return`` answer an order with a marked comment; ``check``
   says whether the order still stands before a pull request opens.
@@ -1357,13 +1358,14 @@ def watch(ctx: Context, number: int, claude: Path,
           log_to: Path | None = None) -> int:
     """Answer the lead's pings in issue *number* while this helper's order
     there stands and its work moves (ADR 0016), reading the issue every
-    :data:`WATCH_S`. One runs per issue: a second ends at once. It ends
-    when the order no longer stands, when its pull request is ready (open,
-    no draft), when its issue has more comments than a helper reads, when
-    nothing moved for :data:`WATCH_IDLE_S`, or when ``--stop`` asks. Which ping it answered, it reads from its own answer
-    on GitHub; it makes no model call, and writes nothing when a read
-    fails. *clock* is the wall clock: files' change times are on it.
-    With *log_to*, its lines go there, once it holds its lock."""
+    :data:`WATCH_S`. One runs per issue: a second ends at once. It ends when
+    the order no longer stands, when its pull request is ready (open, no
+    draft), when its issue has more comments than a helper reads, when nothing
+    moved for :data:`WATCH_IDLE_S`, or when ``--stop`` asks. Which ping it
+    answered, it reads from its own answer on GitHub; it makes no model call,
+    and writes nothing when a read fails. *clock* is the wall clock: files'
+    change times are on it. With *log_to*, its lines go there, once it holds
+    its lock."""
     if ctx.working is None:
         return REFUSED
     ctx.working.mkdir(parents=True, exist_ok=True)
@@ -1535,16 +1537,16 @@ def _git(run: Callable[..., subprocess.CompletedProcess], *args: str) -> str:
 def _diff_texts(base: str, head: str,
                 run: Callable[..., subprocess.CompletedProcess],
                 ) -> Iterator[tuple[str, str, int]]:
-    """``(where, text, first line)`` for what *head* adds since *base*, commit by
-    commit, so that a token one commit adds and the next removes is still
+    """``(where, text, first line)`` for what *head* adds since *base*, commit
+    by commit, so that a token one commit adds and the next removes is still
     found. With no *base* (a branch new to the remote), the commits that no
     remote-tracking branch holds: what is public already, in a fork or
-    upstream, is not sent again, and an old commit cannot block every
-    branch that builds on it. For each commit: its authors and message,
-    its file names, and each run of lines it adds, as one text (a word
-    split across two of them is found), binary files read as text. A
-    tag's own text too. Diff drivers and text conversions are off: a
-    ``.gitattributes`` line cannot hide what is sent."""
+    upstream, is not sent again, and an old commit cannot block every branch
+    that builds on it. For each commit: its authors and message, its file
+    names, and each run of lines it adds, as one text (a word split across two
+    of them is found), binary files read as text. A tag's own text too. Diff
+    drivers and text conversions are off: a ``.gitattributes`` line cannot hide
+    what is sent."""
     if _git(run, "cat-file", "-t", head).strip() == "tag":
         yield "the tag", _git(run, "cat-file", "-p", head), 1
     # Between a commit's message and its patch: no file can hold it by
