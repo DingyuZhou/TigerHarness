@@ -169,6 +169,9 @@
    block every later `take` of the project. Once the test finds an order ended, it
    marks the lease finished, as `wait` already does for one it continues, so it
    reads GitHub once for each.
+   An issue that holds more comments than a helper reads ends its order too: it
+   can be neither checked nor returned. A deleted issue ends it here, but not in
+   the move, where the project itself may be the one GitHub no longer shows.
 5. Leases, watchers, logs and the notebook's saved copy live in the project's own
    `working/`, so issue numbers from two projects never meet.
 

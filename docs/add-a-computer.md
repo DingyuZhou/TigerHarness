@@ -231,7 +231,7 @@ line to add to it:
   has no `#!` line (git then runs it with `/bin/sh`): another interpreter, or
   options, could skip the scan. Setup reads the hook's lines, not its shell,
   and takes one of three forms, word for word, `<the line>` being the scan
-  command in the line setup printed, up to its `"$@"`:
+  command in the line setup printed, up to and including its `"$@"`:
   - `<the line> || exit 1`, so that a push the scan refuses stops there;
   - `exec <the line>`, when the hook should do nothing else;
   - when the rest of the hook reads what git sends on standard input too, as

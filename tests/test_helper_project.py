@@ -514,6 +514,24 @@ class TestMove:
             lease(root / "working", 4, finished=True)
         assert main(fake, *SETUP)[0] == 0
 
+    def test_an_order_too_long_to_read_moves_along(
+            self, fake, clone, sandbox_config_root, monkeypatch):
+        """As take and wait judge it (ADR 0018, section 1): its issue holds
+        more comments than a helper reads. A 404 does not: under
+        --forget-old the project itself may be gone."""
+        root = sandbox_config_root
+        old_place(root)
+        fake.issue(4, OPERATOR[0], f"{mark(ORDER_HEAD, 'Sai')}\nDo it.\n"
+                   f"{ORDER_END}")
+        for n in range(6):
+            fake.comment(4, STRANGER[0], f"comment {n}")
+        monkeypatch.setattr(github, "PER_PAGE", 2)
+        monkeypatch.setattr(github, "MAX_PAGES", 3)
+        lease(root / "working", 4, pid=os.getpid())
+        code, out = main(fake, *SETUP)
+        assert code == 0, out
+        assert (folder(root) / "working" / "issue-4.json").exists()
+
     def test_an_unreadable_project_counts_as_in_progress(
             self, fake, clone, sandbox_config_root):
         root = sandbox_config_root

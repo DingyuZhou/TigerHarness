@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Iterator
 
 from . import notebook as nb
-from .github import Unknown
+from .github import TooLong, Unknown
 from .helper import (
     TAKE_LOCK, Context, _lease_take, _lock, ended, lease_state, leases,
 )
@@ -100,6 +100,12 @@ def problems(root: Path, into: Path, ctx: Context, anyway: bool,
             continue
         try:
             done = take is not None and ended(ctx, number, take)
+        except TooLong:
+            # The project was read, and the order's issue holds more
+            # comments than a helper reads: it can go on no more, as
+            # holding() judges. A 404 stays unknown here: the project
+            # itself may be the one that cannot be reached.
+            done = True
         except Unknown:
             done = False  # the project cannot be read: it may go on
         if not done:
