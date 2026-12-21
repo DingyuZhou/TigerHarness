@@ -44,7 +44,14 @@ two computers share nothing but the GitHub repository.
 5. A helper needs no Remote Control: a session left open in a terminal or an
    editor is enough.
 6. Building this and running it cost as few tokens as possible. Waiting costs
-   none.
+   none while `wait` runs. But Bash ends a background command after two hours, so
+   the loop's wait ends by itself after 110 minutes and wakes the session, which
+   starts it again: about 13 short turns a day (24 × 60 / 110), of two replies
+   each. Each reply reads the session's whole context, and after 110 minutes its
+   prompt cache has lapsed, so the first writes it again. Not measured yet: with
+   the context the trial's loop had (about 48k tokens a reply, from the cost table
+   below), a turn comes to some 65k tokens of input at the usual weights, and a
+   day of waiting to about 0.85M.
 
 ## How it works
 
