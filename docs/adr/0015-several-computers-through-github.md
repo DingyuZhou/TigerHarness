@@ -45,7 +45,14 @@ two computers share nothing but the GitHub repository.
 5. A helper needs no Remote Control: a session left open in a terminal or an
    editor is enough.
 6. Building this and running it cost as few tokens as possible. Waiting costs
-   none.
+   none while `wait` runs. But Bash ends a background command after two hours, so
+   the loop's wait ends by itself after 110 minutes and wakes the session, which
+   starts it again: about 13 short turns a day (24 × 60 / 110), of two replies
+   each. Each reply reads the session's whole context, and after 110 minutes its
+   prompt cache has lapsed, so the first writes it again. Not measured yet: with
+   the context the trial's loop had (about 48k tokens a reply, from the cost table
+   below), a turn comes to some 65k tokens of input at the usual weights, and a
+   day of waiting to about 0.85M.
 
 ## How it works
 
@@ -133,7 +140,12 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
   - It keeps what it sent and reviewed in `journal/.helpers/state.json`, under a
     lock, written after each order it looks at. The next check starts with the
     orders looked at least recently. Every field read back is checked, and the
-    lead is the account the check signs in as, never one the record names.
+    lead is the account the check signs in as, never one the record names. A
+    record that cannot be read, or holds a field not as the check writes it,
+    stops the check, and the Operator hears once a day which file needs a look
+    (when last told is in `journal/.helpers/record-told`; when that file cannot be
+    written, the message says so, and comes at every check); a `.helpers` folder or
+    lock that is a link stops it too, and is only logged.
 - A pull request is reviewed as outside work: read before anything of it runs, with
   a closer look at what runs by itself (`.github/`, `conftest.py`, `pyproject.toml`,
   hooks). It lands the way every change lands.
@@ -197,8 +209,8 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
    not a label, and not a file in the repository. The person writes that file once, with
    a command that looks the ids up and shows the names to confirm: `{"repo":
    "owner/name", "helper": "<name>", "trusted_ids": [123], "private_words": ["..."], "account": 456,
-   "fork": "<login>/name"}`, where `account` is the helper's own account: every command
-   refuses to run signed in as another. The command asks the person at the computer
+   "fork": "<login>/name", "login": "own"}`, where `account` is the helper's own account: every command
+   refuses to run signed in as another, and `login` is in rule 9. The command asks the person at the computer
    before it writes, and runs in a terminal only; a Claude Code session in the
    repository is denied its edit tools on that file (`.claude/settings.json`).
 2. An order by anyone else is ignored: as an issue, as a comment, inside a quote of a
@@ -208,34 +220,51 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
 4. The helper cannot write to the main repository. Its GitHub token can write to its
    fork, and comment and open pull requests; nothing more. Its pushes go to its fork
    only, and to its own branches, `helper/...`: the pre-push hook refuses any other,
-   by the address git gives it. **The lead's sign-in** can
-   do no more than its work: a fine-grained token for this one repository, with Issues
-   read and write, Pull requests read-only and Metadata read-only, in a folder of its
-   own (`~/.config/tigerharness/lead-gh`), apart from the Operator's own sign-in. The
-   lead's commands read it with `gh auth token`, that folder as `GH_CONFIG_DIR` and no
-   token from the environment, and refuse a token that is not fine-grained. The
-   Operator makes it once, and again before it expires:
+   by the address git gives it. **The lead's sign-in** can do no more than its work.
+   **Its reach:** a fine-grained token for this one repository, with Issues read and
+   write, Pull requests read-only and Metadata read-only, and nothing else; like
+   every fine-grained token, it can also read all public repositories on GitHub,
+   which no setting narrows ("Managing your personal access tokens"). No Pull
+   requests write, by the lead's decision: a pull request the lead may not close, it
+   leaves to the Operator. The token is kept in a file of its own,
+   `~/.config/tigerharness/lead-gh/token`, in a folder of its own, apart from the
+   Operator's own sign-in: both this user's, and open to no one else. The lead's
+   commands read only that file, never a token from the environment, and refuse a
+   token that is not fine-grained (one that does not start with `github_pat_`), a
+   folder or file open to others or of another user, a file that is a link or not a
+   plain file, and one that holds more than the token. The rest of the reach the
+   lead cannot check: GitHub documents no way for a token to show its own
+   repositories or permissions (only a GitHub App can list a token's repositories,
+   and only for an organization's; `GET /user/repos` is documented as the account's
+   repositories, and every public repository is readable by any token, so it cannot
+   show this token's reach), and this repository is public, so any token reads it.
+   That reach holds by how the Operator makes the token. The Operator makes it once,
+   and again before it expires:
    1. On GitHub, signed in as the account the lead posts as (the one the helpers
       trust): Settings, Developer settings, Personal access tokens, Fine-grained
       tokens, Generate new token. Resource owner: the repository's owner. Repository
       access: only select repositories, this one. Repository permissions: Issues
       read and write, Pull requests read-only (GitHub adds Metadata read-only). An
       expiry date of your choice.
-   2. On the lead's computer: `env -u GH_TOKEN -u GITHUB_TOKEN
-      GH_CONFIG_DIR="$HOME/.config/tigerharness/lead-gh" gh auth login --with-token
-      --insecure-storage`, paste the token, press Enter, then Ctrl-D.
-      `--insecure-storage` keeps it in that folder, not in the system's credential
-      store; `env -u` leaves out a token the shell may hold, which `gh` would take
-      instead.
-   3. The same with `gh auth status` in place of `gh auth login ...` shows the
-      account; `tigerharness helpers check` then runs with it. When the token
-      expires, or the lead cannot sign in, the check says so in Slack once a day.
+   2. On the lead's computer, in a terminal: `mkdir -p
+      ~/.config/tigerharness/lead-gh && chmod 700 ~/.config/tigerharness/lead-gh`,
+      then `(umask 077 && cat > ~/.config/tigerharness/lead-gh/token.new) && mv
+      ~/.config/tigerharness/lead-gh/token.new ~/.config/tigerharness/lead-gh/token`,
+      paste the token, press Enter, then Ctrl-D. The token goes into that file only,
+      and into no shell history; a new token replaces the old one the same way, in
+      one step, so a check never reads half of it.
+   3. `tigerharness helpers check` then signs in with it. When the token is
+      missing, refused or expired, the check in the drive timer's report says so in
+      Slack once a day, and says what to put right; `tigerharness helpers check` run
+      by hand prints it.
 5. Nothing private leaves: before every post and push, a check looks for tokens and
    for the private words listed in the file of rule 1, and stops on a hit. A word is
    found however white space splits it, across line ends too, in a post, a file, or
-   the lines one commit adds in a row. A helper posts its pull
-   request's title and body, and its comments, through `helper pr` and `helper
-   comment`, which check them first.
+   the lines one commit adds in a row. A push whose new commits add or move a
+   submodule is refused too: git would push that submodule's own commits along,
+   and the check reads none of them. A helper posts its pull request's title and
+   body, and its comments, through `helper pr` and `helper comment`, which check
+   them first.
 6. A failed or strange answer from GitHub means "unknown": wait longer and say so.
    Never "no work", "taken" or "withdrawn". A thread longer than a helper reads is
    known, not unknown: its issue holds no order the helper takes, the wait names it
@@ -245,6 +274,57 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
    its own tests. The rest of the suite needs Linux, which CI has.
 8. An unattended session never waits for a click: what is not allowed is refused, and
    the order is returned with the reason.
+9. A helper works unattended only on a computer login of its own: nobody's own work,
+   GitHub sign-in, passwords or company files are on it. That login is the wall
+   that keeps a misled session away from what is not the helper's; the checks of
+   rules 4 and 5 catch mistakes.
+   - **The check.** Setup asks the person whether the login is the helper's alone
+     and keeps the answer in the trust file (`"login": "own"`). Without it, `wait`
+     refuses to start, and setup says so.
+   - **Why not the sandbox alone.** Claude Code's documentation calls its sandbox
+     no security boundary. Git data written inside it can make git run a program
+     later outside it, as Claude Code's own git does when it makes a worktree. On
+     a Mac it leaves the login's keychain in reach: a program gets there through
+     the system, and `/usr/bin/security` runs even when its file may not be read.
+   - **The sandbox, a second layer.** Setup still turns it on for the clone, in
+     `.claude/settings.local.json`, which git does not commit: it names the
+     computer's folders. Each Bash command of a session started in the clone, a
+     sub-agent's too, runs inside it, and none may run outside it. Such a command:
+     - reads, of the home folder, the clone, `~/.config/tigerharness/`, the
+       helper's own GitHub CLI folder, Claude Code's records of sessions (its
+       `projects` folder: `helper watch` reads when the work moved), git's
+       settings (not its `credentials` file), and the folders of git, gh, uv,
+       uv's Pythons and tools, and the Python setup ran on (Claude Code opens
+       some of its own files too);
+     - writes the clone, its temporary folder, the two lock files and the notes
+       in `working/`, never the trust file. uv's cache is in the clone
+       (`.uv-cache`), and may be written also from a worktree a session moved
+       into: one in the home folder is shared with programs that run outside
+       the sandbox;
+     - has GitHub and PyPI on its list of hosts. In auto mode a command may name
+       another host for Claude Code's checks to allow; only the login's own
+       settings can forbid that (`sandbox.network.strictAllowlist`). On a Mac
+       the network wall is the weaker one (`enableWeakerNetworkIsolation`),
+       which lets gh check GitHub's certificate through the system, and opens
+       a path out through it as well.
+   - **Claude Code's own file tools.** Read, Edit and Write run outside the
+     sandbox. The same file makes Read refuse files outside the clone
+     (`blockReadsOutsideWorkingDirectories`), and deny rules keep Edit and Write
+     off the trust file and the clone's Claude Code settings, skills, hooks, git
+     hooks and git settings. The setting that keeps Edit and Write in the clone is
+     left off: it takes away the EnterWorktree tool.
+   - **What else setup says.** It notes settings that weaken the sandbox: an
+     administrator's that turn it off, let commands out of it or turn off its
+     file walls, and the login's own `excludedCommands` and
+     `filesystem.disabled`, which the clone's settings cannot undo. It says when Linux lacks
+     bubblewrap or socat, which the sandbox needs.
+   - **In the sandbox.** Git cannot add a worktree there: a helper works in one
+     that Claude Code makes, the session's own or a sub-agent's, and makes a
+     branch with `--no-track`: git may not write `.git/config`. On Linux a
+     command runs in a process space of its own, where the session cannot be
+     seen: `wait` takes it as alive there. Commands that write the trust file
+     or git's hooks (`helper schedule` with a change, `helper hook`) are
+     refused, and the person runs them in a terminal.
 
 ## Build order
 
