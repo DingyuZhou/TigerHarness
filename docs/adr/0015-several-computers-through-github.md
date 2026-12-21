@@ -188,15 +188,19 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
    commands read only that file, never a token from the environment, and refuse a
    token that is not fine-grained (one that does not start with `github_pat_`), a
    folder or file open to others or of another user, a file that is a link or not a
-   plain file, and one that holds more than the token. Every team's hard-limits
-   guard on the computer refuses a session's command line that names `lead-gh`,
-   and an edit of a path in that folder; a Read, Grep or Glob of one too, where
-   it runs before those tools: in every drive, and in a team whose settings
-   entry names them, as a new team's does (`init --refresh` widens an older
-   team's entry when its matcher is the one init wrote; one changed by hand
-   needs `|Read|Grep|Glob` added by hand). It keeps
-   a session from reading the token by accident or because a text asked, not one
-   set on it ([security.md](../security.md#what-it-guards)). The rest of the reach the
+   plain file, and one that holds more than the token. The hard-limits guard
+   refuses a session's command line (Bash's or Monitor's) that names `lead-gh`,
+   with quotes or backslashes inside the name too, and a Read, Grep, Glob or
+   edit of a path in that folder. Every drive on the computer runs it before
+   all those tools. A team's own sessions run the team's copy, which does so
+   once `init --refresh` has put the current one in, and before Monitor, Read,
+   Grep and Glob only where the team's settings entry names them, as a new
+   team's does (`init --refresh` widens an older team's entry when its matcher
+   and command are the ones init wrote and it holds no other hook; any other
+   needs `|Monitor|Read|Grep|Glob` added by hand). It keeps a session from
+   reading the token by accident or by its name, not from a command on a folder
+   above it (`grep -r`, `cp -r` or `tar` of `~/.config`) or one that builds the
+   name, nor one set on it ([security.md](../security.md#what-it-guards)). The rest of the reach the
    lead cannot check: GitHub documents no way for a token to show its own
    repositories or permissions (only a GitHub App can list a token's repositories,
    and only for an organization's; `GET /user/repos` is documented as the account's

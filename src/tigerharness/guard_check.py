@@ -122,6 +122,7 @@ from .init import (
     GUARDED_TOOLS,
     HARD_LIMITS_COMMAND,
     HARD_LIMITS_HOOK,
+    MORE_SHELL_TOOLS,
     OLD_HOOK_COMMANDS,
     READ_TOOLS,
     STOP_CHECK_HOOK,
@@ -437,7 +438,8 @@ def drive_settings() -> str:
         "crossSessionInbound": "refuse",
         "env": {name: "" for name in sorted(EMPTIED_ENV | ROUTE_ENV)},
         "hooks": {"PreToolUse": [
-            {"matcher": "|".join(GUARDED_TOOLS + READ_TOOLS),
+            {"matcher": "|".join(GUARDED_TOOLS + MORE_SHELL_TOOLS
+                                 + READ_TOOLS),
              "hooks": [{"type": "command", "command": command}]},
             {"matcher": "|".join(AGENT_TOOLS),
              "hooks": [{"type": "command",
