@@ -432,8 +432,8 @@ def _folder(root: Path, make: bool = True) -> Iterator[int | None]:
                      | os.O_CLOEXEC)
     except OSError as exc:
         if make or not isinstance(exc, FileNotFoundError):
-            raise BadRecord(f"{folder} is not a folder of its own "
-                            f"({exc.strerror or type(exc).__name__})") \
+            raise BadRecord(f"{folder} cannot be opened as a folder of its "
+                            f"own ({exc.strerror or type(exc).__name__})") \
                 from None
     try:
         yield fd
@@ -468,9 +468,10 @@ def _locked(root: Path, until: float | None = None,
                         opener=lambda name, flags: _open_own(
                             folder, name, flags))
         except OSError as exc:
-            raise BadRecord(f"{root / STATE_DIR / LOCK_FILE} is not a file "
-                            f"of its own ({exc.strerror or type(exc).__name__}"
-                            f")") from None
+            raise BadRecord(f"{root / STATE_DIR / LOCK_FILE} cannot be "
+                            f"opened as a file of its own "
+                            f"({exc.strerror or type(exc).__name__})") \
+                from None
         with lock:
             if until is None:
                 fcntl.flock(lock, fcntl.LOCK_EX)
@@ -1242,13 +1243,19 @@ def _bad_record(root: Path, told: Path, notify: Notify, now: float,
 
 def _told_at(path: Path) -> float | None:
     """When the file at *path* says the Operator was told: None when it
-    is missing, or holds no time as :func:`_stamp` writes it (told again,
-    and written over). :class:`OSError` when it cannot be read, or is not
-    a plain file (a link, a folder): not "never told"."""
+    is missing, holds no time as :func:`_stamp` writes it, or is a link
+    or no plain file (told again, and written over: :func:`_write_told`
+    puts a plain file in its place, never through it; a folder it cannot
+    write over, and then nothing is said). :class:`OSError` when it
+    cannot be read: not "never told", which would tell at every check."""
     try:
         fd = _open_own(None, path, os.O_RDONLY)
     except FileNotFoundError:
         return None
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.EINVAL):
+            return None
+        raise
     with open(fd, "rb") as fh:
         text = fh.read(64).decode("ascii", "replace").strip()
     return _seconds(text) if _is_stamp(text) else None
