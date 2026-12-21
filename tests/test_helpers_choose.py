@@ -1375,7 +1375,8 @@ class TestPullRequest:
         assert slack.said == []
 
     @pytest.mark.parametrize("broken", [
-        TimeoutError("timed out"), http.client.IncompleteRead(b"{")])
+        TimeoutError("timed out"), http.client.IncompleteRead(b"{"),
+        ValueError("read length must be non-negative or -1")])
     def test_a_refusal_whose_answer_breaks_off_is_not_known(self, broken):
         """Whether it marks a rate limit cannot be told: it is tried
         again, as any answer not had."""
@@ -1389,17 +1390,22 @@ class TestPullRequest:
                                      email.message.Message(), Body())
         assert github._throttled(exc)
 
-    @pytest.mark.parametrize("size,known", [
-        ("\u00b2", False), ("9" * 5000, True), ("0" * 12 + "2", False),
-        ("0" * 12 + "3", True)])
+    @pytest.mark.parametrize("size,coding,cut", [
+        ("\u00b2", None, False), ("9" * 5000, None, True),
+        ("0" * 12 + "2", None, False), ("0" * 12 + "3", None, True),
+        ("3 \t", None, True), ("3", "identity", True),
+        ("3", "Chunked", False)])
     def test_a_refusal_is_held_to_its_length_as_far_as_it_reads(
-            self, size, known):
-        """Its two bytes are whole, or cut short, by the length given."""
+            self, size, coding, cut):
+        """Its two bytes are whole, or cut short, by the length given;
+        a chunked answer has none to be held to."""
         headers = email.message.Message()
         headers["Content-Length"] = size
+        if coding:
+            headers["Transfer-Encoding"] = coding
         exc = urllib.error.HTTPError("https://api.github.com/x", 403, "no",
                                      headers, io.BytesIO(b"{}"))
-        assert github._throttled(exc) is known
+        assert github._throttled(exc) is cut
 
     def test_one_with_no_answer_for_a_month_is_still_not_reviewed(
             self, fake, path, root, task, tmp_path):

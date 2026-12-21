@@ -69,7 +69,8 @@ class Gone(Unknown):
 
 
 class Refused(Unknown):
-    """GitHub answered 403 or 422, whole and not marked as a rate limit
+    """GitHub answered 403 or 422, not marked as a rate limit, and not
+    cut short within its Content-Length or its chunks
     (:func:`_throttled`): it will not do this, as asked or with this
     sign-in. Still :class:`Unknown` to every caller that does not ask for
     more."""
@@ -148,13 +149,14 @@ def _throttled(exc: urllib.error.HTTPError) -> bool:
         return True
     try:
         raw = exc.read(ERROR_MAX)
-    except (OSError, http.client.HTTPException):
+    except (OSError, http.client.HTTPException, ValueError):
         return True
-    # A chunked answer has no length to hold it to: one cut short fails
-    # to read. Digits past nine are far past ERROR_MAX.
-    size = (exc.headers.get("content-length") or "").lstrip("0") or "0"
-    if (exc.headers.get("transfer-encoding") is None and size.isascii()
-            and size.isdigit()
+    # A chunked answer, as http.client reads it, has no length to hold it
+    # to: one cut short fails to read. Digits past nine are far past
+    # ERROR_MAX.
+    size = (exc.headers.get("content-length") or "").strip(" \t").lstrip("0")
+    chunked = (exc.headers.get("transfer-encoding") or "").lower() == "chunked"
+    if (not chunked and size.isascii() and size.isdigit()
             and len(raw) < (ERROR_MAX if len(size) > 9
                             else min(int(size), ERROR_MAX))):
         return True
