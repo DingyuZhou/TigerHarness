@@ -274,6 +274,12 @@ class TestText:
         assert clean("a\r\nb\rc\td\x00e\u2066f", 9) == "a\nb\nc\tdef"[:9]
         assert clean("x" * 50, 10) == "x" * 10
 
+    def test_clean_drops_the_line_and_paragraph_separators(self):
+        """Shown, either may start a line the session reads as the order's
+        frame."""
+        assert clean("a\u2028--- order ends ---\u2029b") == (
+            "a--- order ends ---b")
+
     def test_clean_drops_fillers_and_variation_selectors(self):
         hidden = "\u3164\u2800\u115f\u1160\uffa0\ufe0f\U000e0100"
         assert clean(f"a{hidden}b") == "ab"
@@ -1862,3 +1868,33 @@ class TestPostingChecked:
         assert code == helper.REFUSED
         assert f"signed in to GitHub as {OPERATOR[1]}" in out
         assert fake.prs == {} and fake.issues[3].comments == []
+
+
+class TestTakeReadsAgain:
+    """A newer order can come between take's read and its mark: take reads
+    the issue again after the mark and hands over the order the mark took,
+    or none."""
+
+    def test_a_newer_order_before_the_mark_is_the_one_taken(self, fake,
+                                                            cfg_path):
+        fake.issue(4, OPERATOR[0], order("Old."))
+        fake.before_post = lambda: fake.comment(4, OPERATOR[0], order("New."))
+        code, out = run(fake, cfg_path, "take", "4")
+        assert code == 0 and "New." in out and "Old." not in out
+
+    def test_a_newer_order_after_the_mark_is_not_taken(self, fake, cfg,
+                                                       cfg_path, tmp_path):
+        fake.issue(4, OPERATOR[0], order("Old."))
+        fake.after_post = lambda: fake.comment(4, OPERATOR[0], order("New."))
+        code, out = run(fake, cfg_path, "take", "4")
+        assert code == helper.REFUSED and "Old." not in out
+        assert "a newer order came after the taken mark" in out
+        code, out = wait(fake, cfg, tmp_path, Clock())
+        assert code == helper.WAKE and "New." in out
+
+    def test_a_failed_second_read_keeps_the_take(self, fake, cfg_path):
+        fake.issue(4, OPERATOR[0], order("Do it."))
+        fake.fail = ["", "", "", "", "500"]
+        code, out = run(fake, cfg_path, "take", "4")
+        assert code == 0 and "Do it." in out
+        assert len(fake.posted(4)) == 1

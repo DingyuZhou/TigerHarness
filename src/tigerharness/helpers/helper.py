@@ -478,6 +478,7 @@ def take(ctx: Context, number: int, lock_path: Path,
             print(_state_line(number, st.state) + " Nothing was taken.",
                   file=ctx.out)
             return REFUSED
+        failed: Unknown | None = None
         try:
             post_comment(ctx.gh, ctx.cfg, number, "\n".join([
                 mark(TAKEN_HEAD, ctx.cfg.helper),
@@ -485,16 +486,26 @@ def take(ctx: Context, number: int, lock_path: Path,
                 f"pull request to `develop` that names this issue.",
             ]), secrets)
         except Unknown as exc:
-            # GitHub may have posted it and answered late: look again.
-            try:
-                taken = read_standing(ctx.gh, ctx.cfg, ctx.me,
-                                      number).state == "taken"
-            except Unknown:
-                raise Unknown(f"{exc}; whether the taken mark was posted is "
-                              f"not known: `helper check {number}` tells, "
-                              f"later") from None
-            if not taken:
-                raise
+            failed = exc  # GitHub may have posted it and answered late
+        # Read again: a newer order that came between the read and the
+        # mark is the one the mark took, and the one to work.
+        try:
+            st = read_standing(ctx.gh, ctx.cfg, ctx.me, number)
+        except Unknown:
+            if failed is not None:
+                raise Unknown(f"{failed}; whether the taken mark was posted "
+                              f"is not known: `helper check {number}` "
+                              f"tells, later") from None
+            log.info("helper take: issue #%d was not read again after its "
+                     "mark", number)
+        else:
+            if st.state != "taken" and failed is not None:
+                raise failed
+            if st.state != "taken":
+                print(f"Issue #{number}: a newer order came after the taken "
+                      f"mark. Nothing was taken: wait again, which gives "
+                      f"it.", file=ctx.out)
+                return REFUSED
     print("\n".join([
         f"Taken: issue #{number}. Work it on the branch {branch(number)}, "
         f"from upstream/develop, as the helper-loop skill says.", "",

@@ -201,14 +201,15 @@ INVISIBLE = frozenset("\u115f\u1160\u2800\u3164\uffa0")
 
 def _invisible(c: str) -> bool:
     return (c in INVISIBLE or unicodedata.category(c)[0] == "C"
+            or unicodedata.category(c) in ("Zl", "Zp")  # U+2028, U+2029
             or "\ufe00" <= c <= "\ufe0f" or "\U000e0100" <= c <= "\U000e01ef")
 
 
 def clean(text: str, limit: int = TEXT_MAX) -> str:
     """*text* from GitHub as plain lines: every line end made ``\\n``,
     every other control or format character (bidi overrides, zero-width
-    marks), blank filler and variation selector dropped, cut to *limit*
-    characters."""
+    marks), the line and paragraph separators (U+2028, U+2029), blank
+    filler and variation selector dropped, cut to *limit* characters."""
     text = str(text).replace("\r\n", "\n").replace("\r", "\n")
     return "".join(c for c in text
                    if c in "\n\t" or not _invisible(c))[:limit]

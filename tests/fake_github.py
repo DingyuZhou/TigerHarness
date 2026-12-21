@@ -55,6 +55,9 @@ class FakeGitHub:
     url: str = ""
     #: Whether the helper's account has its fork of the project.
     forked: bool = True
+    #: Run once, as the next comment is posted: before it and after it.
+    before_post: object = None
+    after_post: object = None
     #: Pull requests by number: title, body, head, base, draft, author.
     prs: dict[int, dict] = field(default_factory=dict)
 
@@ -139,7 +142,13 @@ class FakeGitHub:
                                     "body": b}
                                    for n, (a, b) in enumerate(issue.comments)])
             if method == "POST" and parts[2:] == ["comments"]:
+                before, self.before_post = self.before_post, None
+                if before:
+                    before()
                 self.comment(issue.number, self.me[0], body["body"])
+                after, self.after_post = self.after_post, None
+                if after:
+                    after()
                 return 201, {"id": len(issue.comments)}
         return 404, {"message": "Not Found"}
 
