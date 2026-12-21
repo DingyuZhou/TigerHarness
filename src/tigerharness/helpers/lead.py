@@ -5,7 +5,7 @@ It knows its helpers by their GitHub account numbers, in a file of its
 own (``~/.config/tigerharness/helpers.json``) that also names that team's
 journal, and talks to them only through the project's issues and pull
 requests, signed in with a fine-grained token for that repository alone,
-in a folder of its own (:func:`lead_token`).
+in a file of a folder of its own (:func:`lead_token`).
 
 - ``add`` puts a helper in that list, after it has shown the account it
   looked up; ``list`` shows the list.
@@ -42,7 +42,6 @@ import logging
 import os
 import secrets
 import stat
-import subprocess
 import sys
 import tempfile
 import time
@@ -53,8 +52,9 @@ from typing import Any, Callable, Iterator, TextIO
 
 from .github import (
     ORDER_END, ORDER_HEAD, RETURNED_HEAD, TAKEN_HEAD, TEXT_MAX, Config,
-    GitHub, SetupError, Unknown, _fold, account, bounded, clean, find_order,
-    gh_token, has_mark, is_login, is_name, is_repo, leaks, mark, same_name,
+    GitHub, SetupError, TooLong, Unknown, _fold, account, bounded, clean,
+    find_order, has_mark, is_login, is_name, is_repo, leaks, mark, same_name,
+    too_long_at,
 )
 from .helper import REFUSED, UNKNOWN, _post, branch, standing
 from .sort import Sorter, claude_sorter, next_sort
@@ -85,6 +85,9 @@ STATE_MAX = 8_000_000
 STATE_DIR = ".helpers"
 STATE_FILE = "state.json"
 LOCK_FILE = "lock"
+#: When the Operator last heard that the record stops the check: a file
+#: beside it, as the record cannot hold it then.
+RECORD_TOLD_FILE = "record-told"
 REASON_MAX = 200
 #: How long one check may take, how long each call to GitHub in it, and
 #: the time no new action is started without: a few calls and a Slack
@@ -130,9 +133,17 @@ def lead_path() -> Path:
 
 
 def lead_gh_dir() -> Path:
-    """The lead's own sign-in to GitHub: a folder of the GitHub CLI's
-    (its ``GH_CONFIG_DIR``), apart from the Operator's own sign-in."""
+    """The lead's own sign-in to GitHub: a folder of this user's that no
+    one else may read, apart from the Operator's own sign-in. Its
+    :data:`TOKEN_FILE` holds the token."""
     return Path.home() / ".config" / "tigerharness" / "lead-gh"
+
+
+#: The file in :func:`lead_gh_dir` that holds the lead's token, which the
+#: Operator writes there (ADR 0015, rule 4).
+TOKEN_FILE = "token"
+#: A token file longer than this holds more than one token.
+TOKEN_MAX = 1024
 
 
 #: How a fine-grained token starts. The only kind the lead signs in with:
@@ -150,27 +161,69 @@ class SignIn(SetupError):
     one, or one GitHub refuses (expired, say)."""
 
 
-def lead_token(run: Callable[..., Any] | None = None) -> str:
-    """The token the lead's commands sign in to GitHub with: what ``gh
-    auth token`` gives with :func:`lead_gh_dir` as its folder, and no
-    token from the environment, and only a fine-grained one.
-    :class:`SignIn`, saying where to read how to make it, otherwise."""
+class BadRecord(SetupError):
+    """The lead's record cannot be read, or is not as the check writes
+    it: the check stops at it until the Operator puts it right."""
+
+
+def lead_token() -> str:
+    """The token the lead's commands sign in to GitHub with: the one word
+    in :data:`TOKEN_FILE`, a plain file of this user's in
+    :func:`lead_gh_dir`, a folder of this user's, neither of them open to
+    anyone else, and only a fine-grained token. Never a token from the
+    environment. :class:`SignIn`, saying where to read how to make it,
+    otherwise."""
     folder = lead_gh_dir()
-    env = {k: v for k, v in os.environ.items()
-           if k not in ("GH_TOKEN", "GITHUB_TOKEN")}
-    env["GH_CONFIG_DIR"] = str(folder)
-    real = run or subprocess.run
+    path = folder / TOKEN_FILE
     try:
-        token = gh_token(lambda argv, **kw: real(argv, env=env, **kw))
-    except SetupError as exc:
-        raise SignIn(f"the lead's sign-in to GitHub, in {folder}: {exc}. "
-                     f"How to make it: {SIGN_IN_DOC}") from None
+        token = _read_token(folder)
+    except OSError as exc:
+        raise SignIn(f"the lead's sign-in to GitHub, {path}, cannot be read "
+                     f"({exc.strerror or type(exc).__name__}). How to make "
+                     f"it: {SIGN_IN_DOC}") from None
+    except ValueError as exc:
+        raise SignIn(f"the lead's sign-in to GitHub, {path}: {exc}. How to "
+                     f"make it: {SIGN_IN_DOC}") from None
     if not token.startswith(FINE_GRAINED):
-        raise SignIn(f"the lead's sign-in to GitHub, in {folder}, is not a "
+        raise SignIn(f"the lead's sign-in to GitHub, {path}, is not a "
                      f"fine-grained token: the lead signs in only with one "
                      f"for the project's repository. How to make it: "
                      f"{SIGN_IN_DOC}")
     return token
+
+
+def _read_token(folder: Path) -> str:
+    """The one word of :data:`TOKEN_FILE` in *folder*, read through the
+    folder, never through a link: :class:`ValueError` when the folder or
+    the file is another user's or open to others, or the file is not a
+    plain file holding one word."""
+    dfd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+                  | os.O_CLOEXEC)
+    try:
+        _own(os.fstat(dfd), "its folder", "700")
+        fd = os.open(TOKEN_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                     | os.O_CLOEXEC, dir_fd=dfd)
+        with open(fd, "rb") as fh:
+            st = os.fstat(fh.fileno())
+            if not stat.S_ISREG(st.st_mode):
+                raise ValueError("it is not a plain file")
+            _own(st, "it", "600")
+            raw = fh.read(TOKEN_MAX + 1)
+    finally:
+        os.close(dfd)
+    token = raw.decode("ascii", "replace").strip()
+    if (len(raw) > TOKEN_MAX or not token or not token.isprintable()
+            or any(c.isspace() or c == "\ufffd" for c in token)):
+        raise ValueError("it does not hold one token alone")
+    return token
+
+
+def _own(st: os.stat_result, what: str, mode: str) -> None:
+    if st.st_uid != os.geteuid():
+        raise ValueError(f"{what} is not this user's")
+    if st.st_mode & 0o077:
+        raise ValueError(f"{what} is open to other users: `chmod {mode}` "
+                         f"it")
 
 
 @dataclass(frozen=True)
@@ -396,11 +449,11 @@ def read_state(root: Path) -> dict[str, Any]:
     except FileNotFoundError:
         return {"sent": {}, "reviewed": []}
     except (OSError, ValueError, RecursionError) as exc:
-        raise SetupError(f"{path} cannot be read ({type(exc).__name__})") \
+        raise BadRecord(f"{path} cannot be read ({type(exc).__name__})") \
             from None
     bad = _unfit(data)
     if bad:
-        raise SetupError(f"{path} is not the lead's record ({bad})")
+        raise BadRecord(f"{path} is not the lead's record ({bad})")
     return data
 
 
@@ -558,20 +611,24 @@ def write_state(root: Path, data: dict[str, Any]) -> None:
     """Write the record: to a new file of a random name in its folder,
     readable by this user only, then put in place. Both names are opened
     through the folder (:func:`_folder`), and no link is followed."""
-    text = json.dumps(data, indent=1) + "\n"
     with _folder(root) as folder:
-        tmp = f".{STATE_FILE}.{secrets.token_hex(8)}"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL
-                     | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=folder)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(text)
-            os.replace(tmp, STATE_FILE, src_dir_fd=folder,
-                       dst_dir_fd=folder)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                os.unlink(tmp, dir_fd=folder)
-            raise
+        _write_own(folder, STATE_FILE, json.dumps(data, indent=1) + "\n")
+
+
+def _write_own(folder: int, name: str, text: str) -> None:
+    """Write file *name* in the record's *folder*: to a new file of a
+    random name, readable by this user only, then put in place."""
+    tmp = f".{name}.{secrets.token_hex(8)}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+                 | os.O_CLOEXEC, 0o600, dir_fd=folder)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp, name, src_dir_fd=folder, dst_dir_fd=folder)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp, dir_fd=folder)
+        raise
 
 
 def _slack_safe(text: str) -> str:
@@ -964,19 +1021,23 @@ def _signed_in(gh: GitHub) -> int:
 
 def _look(ck: Check, data: dict[str, Any], number: int) -> None:
     """Follow one order, note when it was looked at, and tell the Operator
-    once when its issue has not been readable for a day."""
+    once when its issue has not been readable for a day: why, when its
+    comment list is longer than the lead reads."""
     rec = data["sent"][str(number)]
     try:
         _follow(ck, data, number)
     except Unknown as exc:
         log.info("helpers check: issue #%s: %s", number, exc)
         since = rec.setdefault("failing_since", _stamp(ck.now))
+        why = (f"its comment list is too long to read ({too_long_at()} "
+               f"comments or more)." if isinstance(exc, TooLong) else
+               "deleted, moved, or not in the repository of the lead's "
+               "token?")
         if (ck.now - _seconds(since) >= UNREADABLE_S
                 and "unreadable" not in rec["told"]
                 and ck.tell(rec, "unreadable", f"Issue #{number} (task "
                             f"{rec['task']}) has not been readable for a "
-                            f"day: deleted, moved, or not in the repository "
-                            f"of the lead's token? {_where(rec)}")):
+                            f"day: {why} {_where(rec)}")):
             rec["told"].append("unreadable")
     except SKIP as exc:
         log.info("helpers check: issue #%s: %s", number, exc)
@@ -1032,6 +1093,9 @@ def check_if_lead(root: Path, path: Path | None = None, *,
     except SignIn as exc:
         _cannot_sign_in(root, notify, when, exc, deadline - ACTION_S, ticks)
         raise
+    except BadRecord as exc:
+        _bad_record(root, notify, when, exc, deadline - ACTION_S, ticks)
+        raise
 
 
 def _cannot_sign_in(root: Path, notify: Notify, now: float, exc: SignIn,
@@ -1053,8 +1117,49 @@ def _cannot_sign_in(root: Path, notify: Notify, now: float, exc: SignIn,
                       f"{exc}") is not False:
                 data["sign_in_told"] = _stamp(now)
                 write_state(root, data)
+    except BadRecord as why:
+        # Its record stops the check too: that is told first.
+        _bad_record(root, notify, now, why, until, ticks)
     except (Late, SetupError) as why:
         log.info("helpers check: not told that it cannot sign in: %s", why)
+
+
+def _bad_record(root: Path, notify: Notify, now: float, exc: BadRecord,
+                until: float, ticks: Callable[[], float]) -> None:
+    """Tell the Operator that the lead's record stops the check, which
+    file and that it needs a look, at most once in
+    :data:`SIGN_IN_TELL_S`, and only with time left before *until*. When
+    it was told is kept in :data:`RECORD_TOLD_FILE`, beside the record. A
+    message whose fate is not known counts as told."""
+    try:
+        with _locked(root, until, ticks), _folder(root) as folder:
+            last = _told_at(folder)
+            if last is not None and now - last < SIGN_IN_TELL_S:
+                return
+            if ticks() >= until:
+                raise Late
+            if notify(f"The helpers check follows no helper: {exc}. That "
+                      f"file needs a look: the check stops at it until it "
+                      f"reads as the check writes it.") is not False:
+                _write_own(folder, RECORD_TOLD_FILE, _stamp(now) + "\n")
+    except (Late, SetupError, OSError) as why:
+        log.info("helpers check: not told that its record stops it: %s",
+                 why)
+
+
+def _told_at(folder: int) -> float | None:
+    """When :data:`RECORD_TOLD_FILE` says the Operator was told; None
+    when it is missing or holds no time."""
+    try:
+        with open(_open_own(folder, RECORD_TOLD_FILE, os.O_RDONLY),
+                  "rb") as fh:
+            raw = fh.read(64)
+    except FileNotFoundError:
+        return None
+    try:
+        return _seconds(raw.decode("ascii", "replace").strip())
+    except Unknown:
+        return None
 
 
 def _comments(ck: Check, number: int) -> list[dict[str, Any]]:
