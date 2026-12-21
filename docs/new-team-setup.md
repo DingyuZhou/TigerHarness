@@ -147,7 +147,8 @@ when the vendor's CLI is not on `PATH`.
   Glob or edit of a path in `~/.config/tigerharness/lead-gh`, where the
   lead keeps its GitHub token
   ([ADR 0015](adr/0015-several-computers-through-github.md), rule 4); for
-  that it also runs before Read, Grep and Glob. It runs on the system
+  that it also runs before Monitor (whose command it reads as a Bash
+  line), Read, Grep and Glob. It runs on the system
   `python3` and lets a call through when it cannot run, so a broken guard
   never locks a session. It is a seat belt
   against mistakes, not a wall: a git alias, a script or another

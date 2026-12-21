@@ -1181,6 +1181,10 @@ def _denied(event: dict, team: Path, home: Path) -> bool:
     (f"cat ~/.config/tigerharness/{LEAD_GH}/token", True),
     (f"cd /x && base64 < {LEAD_GH}/token", True),
     (f"ls ~/.config/tigerharness/{LEAD_GH}", True),
+    # Quotes and backslashes the shell takes out of a word.
+    ("cat ~/.config/tigerharness/lead''-gh/token", True),
+    ('cat ~/.config/tigerharness/"lead"-gh/token', True),
+    ("cat ~/.config/tigerharness/lead\\-gh/token", True),
     ("tigerharness helpers check", False),
     ("cat ~/.config/tigerharness/helpers.json", False),
 ])
@@ -1245,18 +1249,43 @@ def test_every_path_key_is_looked_at(team: Path, lead_home: Path) -> None:
     assert not _denied({"tool_name": "Grep", "cwd": str(team),
                         "tool_input": {"pattern": "github_pat_"}},
                        team, lead_home)
+    # A Grep with no path searches the folder it runs in: the home's.
+    assert _denied({"tool_name": "Grep", "cwd": str(lead_home),
+                    "tool_input": {"pattern": "github_pat_"}},
+                   team, lead_home)
+    assert not _denied({"tool_name": "Glob", "cwd": str(lead_home),
+                        "tool_input": {"pattern": "**/token"}},
+                       team, lead_home)
 
 
 def test_the_guard_runs_before_the_tools_it_looks_at() -> None:
     """Its rule for the reading tools holds only where Claude Code runs it
     before them: in a new team's entry, and in every drive's."""
     assert set(init_mod.READ_TOOLS) == hl.READ_TOOLS
+    assert {"Bash", *init_mod.MORE_SHELL_TOOLS} == hl.SHELL_TOOLS
     assert set(init_mod.GUARDED_TOOLS) == hl.EDIT_TOOLS | {"Bash"}
     for matcher in (HARD_LIMITS_HOOK_ENTRY["matcher"], json.loads(
             guard_check.drive_settings())["hooks"]["PreToolUse"][0][
                 "matcher"]):
-        assert set(matcher.split("|")) == hl.EDIT_TOOLS | hl.READ_TOOLS | {
-            "Bash"}
+        assert set(matcher.split("|")) == (
+            hl.EDIT_TOOLS | hl.READ_TOOLS | hl.SHELL_TOOLS)
+
+
+@pytest.mark.parametrize("command, denied", [
+    (f"cat ~/.config/tigerharness/{LEAD_GH}/token", True),
+    ("git push --force origin x", True),
+    ("tail -f log", False),
+])
+def test_a_monitor_command_is_read_as_a_bash_line(
+        command: str, denied: bool, team: Path, lead_home: Path) -> None:
+    """Monitor runs its command in the same shell as Bash."""
+    d = hl.decide({"tool_name": "Monitor", "cwd": str(team),
+                   "tool_input": {"command": command,
+                                  "description": "x"}},
+                  team_root=team, home=lead_home)
+    assert (d is not None
+            and d["hookSpecificOutput"]["permissionDecision"] == "deny"
+            ) is denied
 
 
 def test_main_emits_decision(team: Path) -> None:
@@ -1596,6 +1625,22 @@ def test_a_guard_entry_made_by_hand_is_not_widened(
     assert settings.read_text() == before
 
 
+def test_an_entry_that_holds_another_hook_is_not_widened(
+    tmp_path: Path,
+) -> None:
+    """That hook would run before Monitor, Read, Grep and Glob too."""
+    team = tmp_path / "t"
+    settings = _guard_settings(team, "Bash|Edit|Write|MultiEdit|NotebookEdit",
+                               init_mod.HARD_LIMITS_COMMAND)
+    data = json.loads(settings.read_text())
+    data["hooks"]["PreToolUse"][0]["hooks"].append(
+        {"type": "command", "command": "mine.sh"})
+    settings.write_text(json.dumps(data))
+    before = settings.read_text()
+    assert init_mod.widen_guard_matcher(team) == "none"
+    assert settings.read_text() == before
+
+
 def test_widening_leaves_what_it_cannot_read(tmp_path: Path) -> None:
     team = tmp_path / "t"
     (team / ".claude").mkdir(parents=True)
@@ -1636,7 +1681,8 @@ def test_widening_says_why_it_could_not_write(
     assert init_mod._widen_note(why) == (
         f"note: .claude/settings.json could not be rewritten ({said}), so "
         f"sessions started here do not yet run the hard-limits guard before "
-        f"Read, Grep and Glob, which keeps them off the lead's GitHub token. "
+        f"Monitor, Read, Grep and Glob, which keeps them off the lead's "
+        f"GitHub token. "
         f"Run --refresh again.")
 
 
@@ -1652,7 +1698,7 @@ def test_refresh_widens_the_shipped_guard_matcher(
     settings.write_text(json.dumps(data, indent=2) + "\n")
     out = _refresh(tmp_path, capsys)
     assert ("Widened the hard-limits guard's matcher in .claude/settings.json "
-            "to Read, Grep and Glob") in out
+            "to Monitor, Read, Grep and Glob") in out
     assert "Nothing to do" not in out and "note:" not in out
     assert json.loads(settings.read_text())["hooks"]["PreToolUse"] == [
         HARD_LIMITS_HOOK_ENTRY]
@@ -1668,7 +1714,7 @@ def test_refresh_widens_the_shipped_guard_matcher(
     out = _refresh(tmp_path, capsys)
     assert ("note: .claude/settings.json could not be rewritten "
             "(PermissionError: [Errno 13] denied), so sessions started here "
-            "do not yet run the hard-limits guard before Read") in out
+            "do not yet run the hard-limits guard before Monitor, Read") in out
     assert "Widened" not in out
 
 

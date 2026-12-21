@@ -1630,7 +1630,7 @@ class TestCheck:
         holder.join(5)
         if holder.is_alive():  # free it
             os.close(os.open(lock, os.O_RDONLY | os.O_NONBLOCK))
-        assert len(said) == 1 and "is not a file of its own" in said[0]
+        assert len(said) == 1 and "cannot be opened as a file of its own" in said[0]
 
     def test_a_lock_that_is_a_pipe_being_read_is_refused(self, tmp_path):
         """Opened, it is still no plain file."""
@@ -1652,11 +1652,11 @@ class TestCheck:
         root = tmp_path / "journal"
         root.mkdir()
         (root / lead.STATE_DIR).symlink_to(elsewhere)
-        with pytest.raises(lead.BadRecord, match="not a folder of its own"):
+        with pytest.raises(lead.BadRecord, match="cannot be opened as a folder of its own"):
             lead.write_state(root, {"sent": {}, "reviewed": []})
-        with pytest.raises(lead.BadRecord, match="not a folder of its own"):
+        with pytest.raises(lead.BadRecord, match="cannot be opened as a folder of its own"):
             lead.read_state(root)
-        with pytest.raises(lead.BadRecord, match="not a folder of its own"):
+        with pytest.raises(lead.BadRecord, match="cannot be opened as a folder of its own"):
             with lead._locked(root):
                 pass  # pragma: no cover
         assert list(elsewhere.iterdir()) == []
@@ -2088,18 +2088,34 @@ class TestARecordNotAsWritten:
                                    **({"ticks": ticks} if ticks else {}))
             assert len(slack.said) == (0 if ticks else 1)
 
-    @pytest.mark.parametrize("kind", ["link", "fifo", "folder"])
-    def test_a_told_file_not_a_plain_one_is_not_read_and_nothing_said(
-            self, fake, cfg_path, root, tmp_path, kind, caplog):
-        """Never read through a link, nor waited on; and not read as
-        "never told", which would tell at every check."""
+    @pytest.mark.parametrize("kind", ["link", "fifo"])
+    def test_a_told_file_that_is_a_link_or_a_pipe_is_written_over(
+            self, fake, cfg_path, root, tmp_path, kind):
+        """Never read through, nor waited on: told once, and a plain file
+        of its own put in its place; what a link named stays as it is."""
         self.bad(root)
         told = lead.told_path(root, cfg_path.parent)
         elsewhere = tmp_path / "elsewhere"
         elsewhere.write_text(lead._stamp(NOON - 2 * 24 * HOUR) + "\n")
         {"link": lambda: told.symlink_to(elsewhere),
-         "fifo": lambda: os.mkfifo(told, 0o600),
-         "folder": told.mkdir}[kind]()
+         "fifo": lambda: os.mkfifo(told, 0o600)}[kind]()
+        slack = Slack()
+        for now in (NOON, NOON + HOUR):
+            with no_hang(), pytest.raises(lead.BadRecord):
+                lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
+                                   notify=slack, journal=Board(), now=now)
+        assert len(slack.said) == 1
+        assert not told.is_symlink() and told.is_file()
+        assert told.read_text() == lead._stamp(NOON) + "\n"
+        assert elsewhere.read_text() == lead._stamp(NOON - 2 * 24 * HOUR) + "\n"
+
+    def test_a_told_file_that_is_a_folder_is_not_read_and_nothing_said(
+            self, fake, cfg_path, root, tmp_path, caplog):
+        """It cannot be written over: not read as "never told", which
+        would tell at every check."""
+        self.bad(root)
+        told = lead.told_path(root, cfg_path.parent)
+        told.mkdir()
         slack = Slack()
         with caplog.at_level("WARNING", logger=lead.log.name):
             for now in (NOON, NOON + HOUR):
@@ -2111,7 +2127,7 @@ class TestARecordNotAsWritten:
         assert [r.levelname for r in caplog.records] == ["WARNING"] * 2
         assert caplog.records[0].getMessage().startswith(
             "helpers check: not told that its record stops it: ")
-        assert elsewhere.read_text() == lead._stamp(NOON - 2 * 24 * HOUR) + "\n"
+        assert list(told.iterdir()) == []
 
     def test_a_told_file_that_is_a_folder_leaves_nothing_open(
             self, cfg_path, root):
@@ -2119,9 +2135,17 @@ class TestARecordNotAsWritten:
         told.mkdir()
         before = len(os.listdir("/dev/fd"))
         for _ in range(3):
-            with pytest.raises(OSError):
-                lead._told_at(told)
+            assert lead._told_at(told) is None  # and not written over
         assert len(os.listdir("/dev/fd")) == before
+
+    def test_a_told_file_that_cannot_be_read_is_not_never_told(
+            self, cfg_path, root, monkeypatch):
+        """Read as "never told", it would tell at every check."""
+        def unreadable(*args):
+            raise OSError(errno.EIO, "I/O error")
+        monkeypatch.setattr(lead, "_open_own", unreadable)
+        with pytest.raises(OSError, match="I/O error"):
+            lead._told_at(lead.told_path(root, cfg_path.parent))
 
     def test_when_its_record_is_busy_it_is_told_at_the_next_check(
             self, fake, cfg_path, root):
@@ -2162,7 +2186,7 @@ class TestARecordNotAsWritten:
                                    notify=slack, journal=Board(), now=now)
         assert len(slack.said) == 2
         assert slack.said[0].startswith(
-            f"The helpers check follows no helper: {named} is not a ")
+            f"The helpers check follows no helper: {named} cannot be opened as a ")
         assert list(elsewhere.iterdir()) == []
         assert fake.calls == []
 
@@ -2179,7 +2203,7 @@ class TestARecordNotAsWritten:
             lead.check_if_lead(root, cfg_path, token=none, notify=slack,
                                journal=Board(), now=NOON)
         [said] = slack.said
-        assert "is not a folder of its own" in said
+        assert "cannot be opened as a folder of its own" in said
         assert list(elsewhere.iterdir()) == []
 
     def test_its_words_reach_slack_as_text(self, fake, cfg_path, root):

@@ -389,6 +389,12 @@ def roll_call(ctx: Context, line: str, secrets: tuple[str, ...],
 PROGRAM_KEY = "tigerharness.program"
 #: This package's own folder.
 PACKAGE = Path(__file__).resolve().parents[1]
+#: How setup's program is installed: from the project's own repository,
+#: not from a clone a session can change, and with no uv settings from the
+#: folder it runs in (ADR 0015, rule 9).
+INSTALL = ("uv tool install --no-config --reinstall "
+           "'tigerharness[all] @ "
+           "git+https://github.com/DingyuZhou/TigerHarness@develop'")
 
 
 def program_path() -> str:
@@ -435,9 +441,9 @@ def install_problem(clone: Path) -> str:
                "-m`): the hook would find one by the PATH, which a session "
                "sets")
     return "" if not why else (
-        f"this tigerharness is {why}. Install it with `uv tool install "
-        f"--reinstall .` in this clone, and run setup from that install "
-        f"(`tigerharness`, on the PATH uv prints)")
+        f"this tigerharness is {why}. Install it from the project, not "
+        f"from a clone a session can change: `{INSTALL}`, and run setup "
+        f"from that install (`tigerharness`, on the PATH uv prints)")
 
 
 def program_problem(run: Callable[..., subprocess.CompletedProcess]
@@ -942,24 +948,39 @@ def _lease(ctx: Context, number: int, mine: tuple[int, str],
 
 
 def _renew(ctx: Context, number: int, take: int,
-           mine: tuple[int, str]) -> None:
+           mine: tuple[int, str]) -> str:
     """Note the time again in the lease of the *take*-th order in issue
     *number*, when the session *mine* holds it: a session that still
     checks its order still works on it, however long it took. Under the
-    take lock, so that no other session takes the order meanwhile."""
+    take lock, so that no other session takes the order meanwhile. The
+    lease's path when another session Claude Code named holds it (one
+    continued the order); "" otherwise. A lease that cannot be written
+    is only logged: the order still stands."""
     if ctx.working is None or mine[0] <= 0 or not mine[1]:
-        return
+        return ""
     path = lease_path(ctx.working, number)
-    with open(ctx.working.parent / TAKE_LOCK, "a", encoding="utf-8") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError, RecursionError):
-            return  # none, or unreadable: it holds as it is
-        if (isinstance(data, dict) and data.get("take", 1) == take
-                and data.get("finished") is not True
-                and (data.get("pid"), data.get("session")) == mine):
-            write_lease(path, {**data, "at": int(time.time())})
+    try:
+        with open(ctx.working.parent / TAKE_LOCK, "a",
+                  encoding="utf-8") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError, RecursionError):
+                return ""  # none, or unreadable: it holds as it is
+            if not (isinstance(data, dict) and data.get("take", 1) == take
+                    and data.get("finished") is not True):
+                return ""
+            pid, session = data.get("pid"), data.get("session")
+            if (pid, session) == mine:
+                write_lease(path, {**data, "at": int(time.time())})
+                return ""
+            named = (type(pid) is int and pid > 0
+                     and isinstance(session, str) and session)
+            return str(path) if named else ""
+    except OSError as why:
+        log.warning("check: the lease of issue #%d was not renewed: %s",
+                    number, why)
+        return ""
 
 
 def _continue(ctx: Context, number: int, st: Standing, pid: int,
@@ -1064,7 +1085,12 @@ def check(ctx: Context, number: int,
     lease is renewed when the session *mine* holds it."""
     st = read_standing(ctx.gh, ctx.cfg, ctx.me, number)
     if st.state == "taken":
-        _renew(ctx, number, st.takes, mine)
+        other = _renew(ctx, number, st.takes, mine)
+        if other:
+            print(f"Another session on this computer continued the order "
+                  f"in issue #{number} (its note: {other}). Stop here, and "
+                  f"open no pull request for it.", file=ctx.out)
+            return REFUSED
         print(f"The order in issue #{number} stands.", file=ctx.out)
         if (ctx.working is not None
                 and lease_path(ctx.working, number).is_file()):
@@ -1531,26 +1557,55 @@ def upstream_url(repo: str) -> str:
     return f"https://github.com/{repo}.git"
 
 
+def asking_env() -> dict[str, str]:
+    """The environment git asks a remote in: the home folder the login's
+    password entry names (whose git settings deny rules keep), and no
+    ``GIT_*`` or ``XDG_CONFIG_HOME`` that a command line sets, which could
+    send the question elsewhere."""
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith("GIT_") and k != "XDG_CONFIG_HOME"}
+    env["HOME"] = str(github.real_home())
+    return env
+
+
+def _lines(commits: tuple[str, ...] | list[str], mark: str = "") -> bytes:
+    """*commits*, one a line, each after *mark*: what git reads with
+    ``--stdin``, as a list may be longer than a command line holds."""
+    return "".join(f"{mark}{commit}\n" for commit in commits).encode()
+
+
 def remote_commits(url: str,
                    run: Callable[..., subprocess.CompletedProcess],
                    ) -> tuple[str, ...]:
     """The commits the remote at *url* holds, as it says itself (``git
-    ls-remote``): not this clone's remote-tracking branches, which a
-    command in the clone can move. Asked with no ``GIT_CONFIG*`` in the
-    environment, so a command line cannot send the question elsewhere."""
-    env = {k: v for k, v in os.environ.items()
-           if not k.startswith("GIT_CONFIG")}
+    ls-remote``, in :func:`asking_env`): not this clone's remote-tracking
+    branches, which a command in the clone can move. Those this clone
+    lacks (the project moved on since its last fetch) are fetched, with
+    no branch moved, so that the scan can leave out what they hold; when
+    they cannot be, the scan counts what they hold as new."""
+    env = asking_env()
     listed = _git(run, "ls-remote", url, env=env)
-    return tuple(sorted({
+    commits = tuple(sorted({
         row.split("\t", 1)[0] for row in listed.split("\n")
         if re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?\t\S.*", row)}))
+    if not commits:
+        return commits
+    missing = [row.split(" ", 1)[0] for row in _git(
+        run, "cat-file", "--batch-check", stdin=_lines(commits)).split("\n")
+        if row.endswith(" missing")]
+    if missing:
+        try:
+            _git(run, "fetch", "-q", "--no-tags", "--no-write-fetch-head",
+                 "--no-recurse-submodules", "--stdin", url,
+                 stdin=_lines(missing), env=env)
+        except SetupError as why:
+            log.info("push scan: not fetched from %s: %s", url, why)
+    return commits
 
 
 def _excluded(held: tuple[str, ...]) -> bytes:
-    """*held* as ``git log --stdin`` reads commits to leave out: on
-    standard input, as the project's list may be longer than a command
-    line holds."""
-    return "".join(f"^{commit}\n" for commit in held).encode()
+    """*held* as ``git log --stdin`` reads commits to leave out."""
+    return _lines(held, "^")
 
 
 def _diff_texts(base: str, head: str,
