@@ -376,7 +376,12 @@ def has_mark(text: str, head: str, helper: str) -> bool:
 def real_home() -> Path:
     """This login's home folder, as its password entry names it: not
     ``$HOME``, which a command can set to a folder it wrote."""
-    return Path(pwd.getpwuid(os.getuid()).pw_dir)
+    try:
+        return Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except KeyError:
+        raise SetupError(f"this login (user id {os.getuid()}) has no "
+                         f"password entry naming its home folder, where "
+                         f"the trust file is") from None
 
 
 def config_path() -> Path:
