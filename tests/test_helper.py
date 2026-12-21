@@ -4143,6 +4143,12 @@ class TestSandbox:
                     "Library/LaunchAgents/**", ".config/systemd/user/**",
                     ".config/autostart/**", ".ssh/**", ".config/uv/**",
                     ".local/bin/**")),
+                # And Claude Code's folder where CLAUDE_CONFIG_DIR puts it.
+                *(f"Edit(/{claude}/{name})" for name in (
+                    "settings.json", "settings.local.json", "CLAUDE.md",
+                    "skills/**", "agents/**", "commands/**", "hooks/**",
+                    "rules/**", "output-styles/**", "plugins/**",
+                    ".claude.json") if claude != home / ".claude"),
                 *(f"Edit(/{path}/**)" for path in installs)],
             "env": {"UV_CACHE_DIR": str(clone / ".uv-cache")}}
 
@@ -4539,11 +4545,25 @@ class TestSandbox:
         (home / ".claude" / "settings.json").write_text("{}")
         (home / ".claude" / "link").symlink_to(home / ".claude" / "projects")
         deny = sandbox.block(tmp_path / "c", tmp_path / "t" / "h.json", home,
-                             Path("/gh"), False, [], installs=[])["deny"]
+                             Path("/gh"), False, [], home / ".claude",
+                             installs=[])["deny"]
         assert f"Edit(/{home}/.claude/statusline.sh)" in deny
         assert f"Edit(/{home}/.claude/link)" in deny
         assert deny.count(f"Edit(/{home}/.claude/settings.json)") == 1
+        assert f"Edit(/{home}/.claude/.claude.json)" not in deny
         assert not [rule for rule in deny if "projects" in rule]
+        # Where CLAUDE_CONFIG_DIR puts it, the same rules follow it.
+        other = tmp_path / "other"
+        other.mkdir()
+        (other / "statusline.sh").write_text("")
+        moved = sandbox.block(tmp_path / "c", tmp_path / "t" / "h.json",
+                              home, Path("/gh"), False, [], other,
+                              installs=[])["deny"]
+        for name in ("settings.json", "skills/**", "hooks/**", "plugins/**",
+                     ".claude.json", "statusline.sh"):
+            assert f"Edit(/{other}/{name})" in moved
+        assert not [rule for rule in moved if "projects" in rule]
+        assert len(moved) == len(set(moved))
         assert sandbox.files_in(tmp_path / "none") == []
 
         def refuse(path):

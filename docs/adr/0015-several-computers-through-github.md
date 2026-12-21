@@ -359,7 +359,8 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
      and MCP servers, its `src/` and `.venv/`, git hooks and git settings; and,
      in the login's home, Claude Code's own settings, memory file, skills,
      agents, commands, hooks, rules, output styles, plugins, the files right in
-     `~/.claude` (a status line's script) and `~/.claude.json`, and git's
+     `~/.claude` (a status line's script) and `~/.claude.json` (the same in the
+     folder `CLAUDE_CONFIG_DIR` names, when it is set), and git's
      settings, which git outside the sandbox reads too; and what the login's
      next terminal runs: the shells' startup files, what starts at login
      (`~/Library/LaunchAgents`, systemd's and the desktop's autostart folders),

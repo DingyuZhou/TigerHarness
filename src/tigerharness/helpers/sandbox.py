@@ -252,13 +252,18 @@ def block(clone: Path, trust: Path, home: Path, gh: Path, mac: bool,
         "permissions": {"blockReadsOutsideWorkingDirectories": True},
         # "//" starts a path from the top folder; "/" alone would start
         # it from the session's own folder, a worktree's too.
-        "deny": [f"Edit(/{trust})",
-                 *(f"Edit(/{clone}/{name})" for name in KEPT),
-                 *(f"Edit(/{home}/{name})" for name in HOME_KEPT),
-                 *(f"Edit(/{home}/.claude/{name})"
-                   for name in files_in(home / ".claude")
-                   if f".claude/{name}" not in HOME_KEPT),
-                 *(f"Edit(/{path}/**)" for path in installs)],
+        "deny": list(dict.fromkeys([
+            f"Edit(/{trust})",
+            *(f"Edit(/{clone}/{name})" for name in KEPT),
+            *(f"Edit(/{home}/{name})" for name in HOME_KEPT),
+            # Claude Code's folder, wherever CLAUDE_CONFIG_DIR puts it: the
+            # same, and the files right in it.
+            *(f"Edit(/{claude}/{name})" for name in (
+                *(name.removeprefix(".claude/") for name in HOME_KEPT
+                  if name.startswith(".claude/")),
+                *([] if claude == home / ".claude" else [".claude.json"]),
+                *files_in(claude))),
+            *(f"Edit(/{path}/**)" for path in installs)])),
         "env": {"UV_CACHE_DIR": str(clone / UV_CACHE)},
     }
 
