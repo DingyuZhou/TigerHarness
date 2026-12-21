@@ -231,7 +231,7 @@ line to add to it:
   has no `#!` line (git then runs it with `/bin/sh`): another interpreter, or
   options, could skip the scan. Setup reads the hook's lines, not its shell,
   and takes one of three forms, word for word, `<the line>` being the scan
-  command setup printed:
+  command in the line setup printed, up to its `"$@"`:
   - `<the line> || exit 1`, so that a push the scan refuses stops there;
   - `exec <the line>`, when the hook should do nothing else;
   - when the rest of the hook reads what git sends on standard input too, as
@@ -332,7 +332,7 @@ before and has not finished comes first; then orders with the label `P0`, then
   it names. It ends with its pull request ready or closed, or when it is returned
   (`tigerharness helper return <issue> --why "..."`), withdrawn, or its issue
   closes.
-- **"Does not run `... helper scan --pre-push`", "names the program",
+- **"Does not run `... helper scan --pre-push "$@"`", "names the program",
   "another hook" or "core.hooksPath".** `wait` and `check` refuse while the
   pre-push hook git would run is not the scan, or this clone's git config names
   another program, as after a project's tool changed the hooks, or a second

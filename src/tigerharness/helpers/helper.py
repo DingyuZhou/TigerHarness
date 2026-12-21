@@ -715,7 +715,8 @@ def holding(ctx: Context, number: int, continuing: bool, mark: bool = True
     and take, the lowest issue first; None when there is none. A project
     works one order at a time. The lease of *number* is left out, and,
     when *continuing* an order whose session ended, so is every lease
-    whose process is gone. A lease whose order ended on GitHub is marked
+    whose process is gone. A lease whose order ended on GitHub, or whose
+    issue is too long to read, is marked
     finished, so GitHub is read once for each (only with *mark*; the
     caller then holds the take lock); one that cannot be read holds (take
     0)."""
@@ -733,6 +734,9 @@ def holding(ctx: Context, number: int, continuing: bool, mark: bool = True
         try:
             done = ended(ctx, other, take)
         except Gone:  # the issue was deleted, moved or hidden: the order too
+            done = True
+        except TooLong:
+            # Its order can be neither checked nor returned (rule 6).
             done = True
         if done:
             if mark:

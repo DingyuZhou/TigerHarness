@@ -150,6 +150,8 @@
      `wait` offers them one at a time. A lease whose
      session reads as alive for good is ended by the Operator with `helper return`,
      which the held-up wait's message names.
+     A lease whose order ended on GitHub, or whose issue was deleted or holds more
+     comments than a helper reads (ADR 0015, rule 6), holds the project no longer.
    - The first time a wait is held up that way, it ends, as for an order, with a
      message that names the issue and how that order ends or is given back, and
      notes the issue and its take in `working/`, so the wait started again does

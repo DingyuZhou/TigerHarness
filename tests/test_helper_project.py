@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from tigerharness.helpers import helper, lead, notebook, project
+from tigerharness.helpers import github, helper, lead, notebook, project
 from tigerharness.helpers.github import (
     ORDER_END, ORDER_HEAD, TAKEN_HEAD, Config, SetupError, is_branch,
     load_config, mark, write_config,
@@ -1184,6 +1184,36 @@ class TestReviewTwo:
         assert code == 0, out
         assert json.loads((here / "working" / "issue-99.json")
                           .read_text())["finished"] is True
+
+    def test_an_issue_too_long_to_read_ends_its_lease(
+            self, fake, clone, sandbox_config_root, monkeypatch):
+        """Its order can be neither checked nor returned (ADR 0015, rule
+        6): it holds the project no longer."""
+        assert main(fake, *SETUP)[0] == 0
+        here = folder(sandbox_config_root)
+        fake.issue(7, OPERATOR[0], f"{mark(ORDER_HEAD, 'Sai')}\nOld.\n"
+                   f"{ORDER_END}")
+        for n in range(6):
+            fake.comment(7, STRANGER[0], f"comment {n}")
+        lease(here / "working", 7, pid=os.getpid())
+        fake.issue(5, OPERATOR[0], f"{mark(ORDER_HEAD, 'Sai')}\nDo it.\n"
+                   f"{ORDER_END}")
+        monkeypatch.setattr(github, "PER_PAGE", 2)
+        monkeypatch.setattr(github, "MAX_PAGES", 3)
+        code, out = main(fake, "take", "5")
+        assert code == 0, out
+        assert json.loads((here / "working" / "issue-7.json")
+                          .read_text())["finished"] is True
+
+    def test_a_pull_request_goes_to_the_projects_base(self, fake, clone,
+                                                      tmp_path):
+        assert main(fake, *SETUP, "--base", "release")[0] == 0
+        body = tmp_path / "body.md"
+        body.write_text("What changed.")
+        code, out = main(fake, "pr", "--title", "T", "--head", "helper/x",
+                         "--body-file", str(body))
+        assert code == 0, out
+        assert fake.prs[1]["base"] == "release"
 
     def test_forget_old_over_a_half_move_refuses(self, fake, clone,
                                                  sandbox_config_root):
