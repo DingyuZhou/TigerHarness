@@ -53,6 +53,13 @@ class FakeGitHub:
         "pull": True})
     calls: list[str] = field(default_factory=list)
     url: str = ""
+    #: Whether the helper's account has its fork of the project.
+    forked: bool = True
+    #: Run once, as the next comment is posted: before it and after it.
+    before_post: object = None
+    after_post: object = None
+    #: Pull requests by number: title, body, head, base, draft, author.
+    prs: dict[int, dict] = field(default_factory=dict)
 
     def issue(self, number: int, author: int, body: str, **kw) -> Issue:
         self.issues[number] = Issue(number, author, body, **kw)
@@ -103,10 +110,27 @@ class FakeGitHub:
             return 200, {"id": self.users[login], "login": login}
         if method == "GET" and path == base:
             return 200, {"full_name": self.repo, "permissions": self.rights}
+        fork = f"/repos/{self.me[1]}/{self.repo.split('/')[1]}"
+        if method == "GET" and path == fork and self.forked:
+            return 200, {"full_name": fork[len("/repos/"):], "fork": True,
+                         "parent": {"full_name": self.repo},
+                         "owner": {"id": self.me[0], "login": self.me[1]}}
         if method == "GET" and parts == ["issues"]:
             open_ = [self._issue(i) for _n, i in sorted(self.issues.items())
                      if i.state == "open"]
             return 200, paged(open_)
+        if method == "POST" and parts == ["pulls"]:
+            number = max([0, *self.issues, *self.prs]) + 1
+            self.prs[number] = {**body, "author": self.me[0]}
+            return 201, {"number": number}
+        if len(parts) == 2 and parts[0] == "pulls" and parts[1].isdigit():
+            pr = self.prs.get(int(parts[1]))
+            if pr is None:
+                return 404, {"message": "Not Found"}
+            if method == "PATCH":
+                pr.update(body)
+            return 200, {"number": int(parts[1]),
+                         "user": self._user(pr["author"])}
         if len(parts) >= 2 and parts[0] == "issues" and parts[1].isdigit():
             issue = self.issues.get(int(parts[1]))
             if issue is None:
@@ -118,7 +142,13 @@ class FakeGitHub:
                                     "body": b}
                                    for n, (a, b) in enumerate(issue.comments)])
             if method == "POST" and parts[2:] == ["comments"]:
+                before, self.before_post = self.before_post, None
+                if before:
+                    before()
                 self.comment(issue.number, self.me[0], body["body"])
+                after, self.after_post = self.after_post, None
+                if after:
+                    after()
                 return 201, {"id": len(issue.comments)}
         return 404, {"message": "Not Found"}
 
@@ -161,7 +191,7 @@ class FakeGitHub:
                 self.end_headers()
                 self.wfile.write(data)
 
-            do_GET = do_POST = _serve
+            do_GET = do_POST = do_PATCH = _serve
 
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         server.daemon_threads = True
