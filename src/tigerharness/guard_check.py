@@ -123,6 +123,7 @@ from .init import (
     HARD_LIMITS_COMMAND,
     HARD_LIMITS_HOOK,
     OLD_HOOK_COMMANDS,
+    READ_TOOLS,
     STOP_CHECK_HOOK,
     _CURRENT_HARD_LIMITS_HASH,
     _PRIOR_HARD_LIMITS_HASHES,
@@ -393,7 +394,8 @@ def entry_problem(team_dir: Path) -> Problem | None:
 def drive_settings() -> str:
     """The ``--settings`` JSON every drive gets (:func:`guarded_argv`):
     the installed package's ``hard_limits.py`` as a ``PreToolUse`` hook on
-    every guarded tool, run by this interpreter with ``-I``,
+    every guarded tool and the tools that read by path (for the lead's
+    token), run by this interpreter with ``-I``,
     ``disableAllHooks`` false, and an ``env`` that empties what can run
     code before a hook (:data:`EMPTIED_ENV`) and what can send the drive's
     traffic elsewhere (:data:`ROUTE_ENV`), whoever set it: a team file
@@ -435,7 +437,7 @@ def drive_settings() -> str:
         "crossSessionInbound": "refuse",
         "env": {name: "" for name in sorted(EMPTIED_ENV | ROUTE_ENV)},
         "hooks": {"PreToolUse": [
-            {"matcher": "|".join(GUARDED_TOOLS),
+            {"matcher": "|".join(GUARDED_TOOLS + READ_TOOLS),
              "hooks": [{"type": "command", "command": command}]},
             {"matcher": "|".join(AGENT_TOOLS),
              "hooks": [{"type": "command",

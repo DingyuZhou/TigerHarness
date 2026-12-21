@@ -1151,6 +1151,114 @@ def test_decide(team: Path, tmp_path: Path, on_branch) -> None:
                      team_root=team, home=home) is None
 
 
+#: The lead's token folder, spelled in two parts: the guard under test
+#: refuses a command line that names it.
+LEAD_GH = "lead" + "-gh"
+
+
+@pytest.fixture
+def lead_home(tmp_path: Path) -> Path:
+    """A home folder holding the lead's token, as ADR 0015 rule 4 makes it."""
+    home = tmp_path / "home"
+    folder = home / ".config" / "tigerharness" / LEAD_GH
+    folder.mkdir(parents=True)
+    (folder / "token").write_text("github_pat_x\n")
+    (home / ".config" / "tigerharness" / "helpers.json").write_text("{}")
+    return home
+
+
+def _denied(event: dict, team: Path, home: Path) -> bool:
+    d = hl.decide(event, team_root=team, home=home)
+    if d is None:
+        return False
+    out = d["hookSpecificOutput"]
+    assert out["permissionDecision"] == "deny", out
+    assert "the lead's GitHub token" in out["permissionDecisionReason"]
+    return True
+
+
+@pytest.mark.parametrize("command, denied", [
+    (f"cat ~/.config/tigerharness/{LEAD_GH}/token", True),
+    (f"cd /x && base64 < {LEAD_GH}/token", True),
+    (f"ls ~/.config/tigerharness/{LEAD_GH}", True),
+    ("tigerharness helpers check", False),
+    ("cat ~/.config/tigerharness/helpers.json", False),
+])
+def test_a_command_line_naming_the_lead_token_folder_is_denied(
+        command: str, denied: bool, team: Path, lead_home: Path) -> None:
+    assert _denied({"tool_name": "Bash", "cwd": str(team),
+                    "tool_input": {"command": command}},
+                   team, lead_home) is denied
+
+
+@pytest.mark.parametrize("tool, key, target, denied", [
+    ("Read", "file_path", f"~/.config/tigerharness/{LEAD_GH}/token", True),
+    ("Read", "file_path", f"{{home}}/.config/tigerharness/{LEAD_GH}/token",
+     True),
+    ("Read", "file_path", f"{{home}}/.config/tigerharness/{LEAD_GH}", True),
+    # Through `..`, and relative to the event's folder.
+    ("Read", "file_path",
+     f"{{home}}/.config/tigerharness/x/../{LEAD_GH}/token", True),
+    ("Read", "file_path", f"../home/.config/tigerharness/{LEAD_GH}/token",
+     True),
+    # Through a link in the team folder to the token's folder.
+    ("Read", "file_path", "link/token", True),
+    ("Read", "file_path", "{team}/link/token", True),
+    ("Grep", "path", f"~/.config/tigerharness/{LEAD_GH}", True),
+    ("Grep", "path", "link", True),
+    # Grep reads what it finds: a folder that holds the token's too.
+    ("Grep", "path", "~", True),
+    ("Grep", "path", "~/.config/tigerharness", True),
+    ("Glob", "path", f"~/.config/tigerharness/{LEAD_GH}", True),
+    ("Edit", "file_path", f"~/.config/tigerharness/{LEAD_GH}/token", True),
+    ("Write", "file_path", f"~/.config/tigerharness/{LEAD_GH}/token.new",
+     True),
+    ("MultiEdit", "file_path", "link/token", True),
+    ("NotebookEdit", "notebook_path", f"~/.config/tigerharness/{LEAD_GH}/n",
+     True),
+    # Glob only lists names; the rest of the home folder is not the token.
+    ("Glob", "path", "~", False),
+    ("Read", "file_path", "~/.config/tigerharness/helpers.json", False),
+    ("Read", "file_path", f"~/.config/tigerharness/{LEAD_GH}-old/token",
+     False),
+    ("Grep", "path", "{team}", False),
+    ("Read", "file_path", "notes.md", False),
+])
+def test_a_path_in_the_lead_token_folder_is_denied(
+        tool: str, key: str, target: str, denied: bool, team: Path,
+        lead_home: Path) -> None:
+    (team / "link").symlink_to(
+        lead_home / ".config" / "tigerharness" / LEAD_GH)
+    team_dir = team.parent / "team-dir"
+    team_dir.symlink_to(team)
+    path = target.format(home=lead_home, team=team_dir)
+    cwd = team.parent if target.startswith("../") else team
+    assert _denied({"tool_name": tool, "cwd": str(cwd),
+                    "tool_input": {key: path}}, team, lead_home) is denied
+
+
+def test_every_path_key_is_looked_at(team: Path, lead_home: Path) -> None:
+    token = f"~/.config/tigerharness/{LEAD_GH}/token"
+    assert _denied({"tool_name": "NotebookEdit", "cwd": str(team),
+                    "tool_input": {"notebook_path": "n.ipynb",
+                                   "file_path": token}}, team, lead_home)
+    assert not _denied({"tool_name": "Grep", "cwd": str(team),
+                        "tool_input": {"pattern": "github_pat_"}},
+                       team, lead_home)
+
+
+def test_the_guard_runs_before_the_tools_it_looks_at() -> None:
+    """Its rule for the reading tools holds only where Claude Code runs it
+    before them: in a new team's entry, and in every drive's."""
+    assert set(init_mod.READ_TOOLS) == hl.READ_TOOLS
+    assert set(init_mod.GUARDED_TOOLS) == hl.EDIT_TOOLS | {"Bash"}
+    for matcher in (HARD_LIMITS_HOOK_ENTRY["matcher"], json.loads(
+            guard_check.drive_settings())["hooks"]["PreToolUse"][0][
+                "matcher"]):
+        assert set(matcher.split("|")) == hl.EDIT_TOOLS | hl.READ_TOOLS | {
+            "Bash"}
+
+
 def test_main_emits_decision(team: Path) -> None:
     out = io.StringIO()
     event = {"tool_name": "Bash", "tool_input": {"command": "sudo ls"}}
