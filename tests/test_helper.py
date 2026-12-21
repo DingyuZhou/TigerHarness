@@ -1240,9 +1240,7 @@ class TestScan:
             self, fake, cfg_path, tmp_path, monkeypatch):
         """Git quotes such a name, and may leave a root commit's patch
         out (log.showRoot): neither hides it."""
-        repo = tmp_path / "repo"
-        repo.mkdir()
-        git(repo, "init")
+        repo = fork_clone(tmp_path)  # an empty fork to ask what it holds
         git(repo, "config", "log.showRoot", "false")
         (repo / "a.txt").write_text(f"{PRIVATE} plan\n")
         git(repo, "add", "a.txt")
@@ -1382,9 +1380,7 @@ class TestScan:
 
     def test_a_branch_name_or_a_tag_is_scanned(self, fake, cfg_path,
                                                tmp_path, monkeypatch):
-        repo = tmp_path / "repo"
-        repo.mkdir()
-        git(repo, "init")
+        repo = fork_clone(tmp_path)  # an empty fork to ask what it holds
         (repo / "a.txt").write_text("one\n")
         git(repo, "add", "a.txt")
         git(repo, "commit", "-m", "base")
@@ -1437,6 +1433,63 @@ class TestHook:
         (repo / "a.txt").write_text("one\ntwo\n")
         git(repo, "commit", "-a", "-m", "fine")
         git(repo, "push", "-q", "origin", "helper/work")
+
+    def test_a_moved_tracking_branch_hides_no_commit(
+            self, fake, cfg_path, tmp_path, monkeypatch):
+        """What a new branch adds is what the remote itself lacks: a
+        remote-tracking branch moved in the clone hides nothing."""
+        repo = self.repo(tmp_path)
+        monkeypatch.chdir(repo)
+        assert run(fake, cfg_path, "hook")[0] == 0
+        (repo / "a.txt").write_text(f"one\n{PRIVATE}\n")
+        git(repo, "commit", "-a", "-m", "oops")
+        git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        git(repo, "update-ref", "refs/remotes/x/y", "HEAD")
+        pushed = subprocess.run(["git", "push", "origin", "helper/work"],
+                                cwd=repo, capture_output=True, text=True)
+        assert pushed.returncode != 0
+        assert "a.txt: line 2: private word 1" in pushed.stdout
+        # A submodule the new branch adds is found the same way.
+        git(repo, "update-index", "--add", "--cacheinfo",
+            f"160000,{'c' * 40},sub")
+        git(repo, "commit", "-q", "-m", "a submodule")
+        git(repo, "update-ref", "refs/remotes/x/y", "HEAD")
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo,
+                              capture_output=True, text=True,
+                              check=True).stdout.strip()
+        monkeypatch.setattr(sys, "stdin", io.StringIO(
+            f"refs/heads/helper/work {head} refs/heads/helper/work "
+            f"{helper.NO_COMMIT}\n"))
+        code, out = run(fake, cfg_path, "scan", "--pre-push", "origin",
+                        FORK_URL)
+        assert code == helper.REFUSED and ", sub: a submodule changes" in out
+
+    def test_a_push_that_only_deletes_asks_the_remote_nothing(
+            self, fake, cfg_path, tmp_path, monkeypatch):
+        """No commit goes, so none is scanned: here no remote answers."""
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(sys, "stdin", io.StringIO(
+            f"(delete) {helper.NO_COMMIT} refs/heads/helper/old "
+            f"{'a' * 40}\n"))
+        code, out = run(fake, cfg_path, "scan", "--pre-push", "origin",
+                        FORK_URL)
+        assert code == 0, out
+
+    def test_what_the_remote_holds_is_its_own_list(self):
+        main, tag = "a" * 40, "b" * 40
+        listed = (f"{main}\tHEAD\n{main}\trefs/heads/main\n"
+                  f"{tag}\trefs/tags/v1^{{}}\nnot a row\n")
+
+        def ls(cmd, **kw):
+            assert cmd[-2:] == ["ls-remote", FORK_URL]
+            return subprocess.CompletedProcess(cmd, 0, listed.encode(), b"")
+        assert helper.remote_commits(FORK_URL, ls) == (main, tag)
+
+        def down(cmd, **kw):
+            return subprocess.CompletedProcess(cmd, 128, b"",
+                                               b"fatal: unreachable")
+        with pytest.raises(github.SetupError, match="ls-remote. failed"):
+            helper.remote_commits(FORK_URL, down)
 
     def test_what_the_hook_runs(self, fake, cfg_path, tmp_path,
                                 monkeypatch):

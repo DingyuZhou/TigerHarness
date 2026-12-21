@@ -161,7 +161,9 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
    found however white space splits it, across line ends too, in a post, a file, or
    the lines one commit adds in a row. A push whose new commits add or move a
    submodule is refused too: git would push that submodule's own commits along,
-   and the check reads none of them. A helper posts its pull request's title and
+   and the check reads none of them. Which commits are new, the remote says
+   itself (`git ls-remote`), not this clone's remote-tracking branches, which a
+   command in the clone can move. A helper posts its pull request's title and
    body, and its comments, through `helper pr` and `helper comment`, which check
    them first.
 6. A failed or strange answer from GitHub means "unknown": wait longer and say so.

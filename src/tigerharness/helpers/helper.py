@@ -744,15 +744,28 @@ def _git(run: Callable[..., subprocess.CompletedProcess], *args: str) -> str:
     return (done.stdout or b"").decode("utf-8", "replace")
 
 
+def remote_commits(url: str,
+                   run: Callable[..., subprocess.CompletedProcess],
+                   ) -> tuple[str, ...]:
+    """The commits the remote at *url* holds, as it says itself (``git
+    ls-remote``): not this clone's remote-tracking branches, which a
+    command in the clone can move."""
+    listed = _git(run, "ls-remote", url)
+    return tuple(sorted({
+        row.split("\t", 1)[0] for row in listed.split("\n")
+        if re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?\t\S.*", row)}))
+
+
 def _diff_texts(base: str, head: str,
                 run: Callable[..., subprocess.CompletedProcess],
+                held: tuple[str, ...] = (),
                 ) -> Iterator[tuple[str, str, int]]:
     """``(where, text, first line)`` for what *head* adds since *base*, commit by
     commit, so that a token one commit adds and the next removes is still
-    found. With no *base* (a branch new to the remote), the commits that no
-    remote-tracking branch holds: what is public already, in a fork or
-    upstream, is not sent again, and an old commit cannot block every
-    branch that builds on it. For each commit: its authors and message,
+    found. With no *base* (a branch new to the remote), the commits that
+    the remote does not hold (*held*, :func:`remote_commits`; those not in
+    this clone are left out): what is public already is not sent again,
+    and an old commit cannot block every branch that builds on it. For each commit: its authors and message,
     its file names, and each run of lines it adds, as one text (a word
     split across two of them is found), binary files read as text. A
     tag's own text too. Diff
@@ -768,7 +781,7 @@ def _diff_texts(base: str, head: str,
                "--encoding=UTF-8", "--unified=0", "--diff-merges=first-parent",
                f"--format={cut}%h%n%an%n%ae%n%cn%n%ce%n%B{cut}",
                *([f"{base}..{head}"] if base else
-                 [head, "--not", "--remotes"]))
+                 [head, "--not", "--ignore-missing", *held]))
     parts = log.split(cut)
     for meta, patch in zip(parts[1::2], parts[2::2]):
         commit = meta.split("\n", 1)[0]
@@ -798,15 +811,16 @@ SUBMODULE = "160000"
 
 def _submodules(base: str, head: str,
                 run: Callable[..., subprocess.CompletedProcess],
-                ) -> Iterator[str]:
+                held: tuple[str, ...] = ()) -> Iterator[str]:
     """``commit <c>, <path>`` for each submodule a commit of *head* adds or
-    moves, of the commits *base* and no remote-tracking branch holds. Git
+    moves, of the commits neither *base* nor the remote holds (*held*, as
+    :func:`_diff_texts` reads it). Git
     pushes such a submodule's own commits along (``--recurse-submodules``),
     which no scan of this repository reads. A merge counts where it
     differs from every parent, as git reads it then; one that takes a
     parent's submodule as it is does not."""
     log = _git(run, "log", "--root", "--raw", "-c", "--format=%x00%h", head,
-               "--not", *([base] if base else []), "--remotes")
+               "--not", "--ignore-missing", *([base] if base else []), *held)
     commit = ""
     for row in log.split("\n"):
         if row.startswith("\0"):
@@ -902,7 +916,8 @@ def fork_of(cfg: Config, gh: Callable[[], GitHub]) -> str:
 def scan(cfg: Config, paths: list[str], ranges: list[tuple[str, str]],
          out: TextIO, secrets: tuple[str, ...],
          run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
-         stdin: TextIO | None = None, refs: str = "") -> int:
+         stdin: TextIO | None = None, refs: str = "",
+         held: tuple[str, ...] = ()) -> int:
     """0 when nothing in *paths* (``-``: stdin), in the commits of each
     ``(base, head)`` of *ranges*, or in the ref names *refs* holds a token
     or a private word, and no such commit changes a submodule; 1, and
@@ -921,13 +936,13 @@ def scan(cfg: Config, paths: list[str], ranges: list[tuple[str, str]],
                                  f"({type(exc).__name__})") from None
     files = len(paths)
     for base, head in ranges:
-        texts += list(_diff_texts(base, head, run))
+        texts += list(_diff_texts(base, head, run, held))
     hits = [f"{where}: {note}" for where, text, first in texts
             for note in leaks(text, cfg.private_words, secrets, first)]
     for base, head in ranges:
         hits += [f"{where}: a submodule changes; a helper's push changes "
                  f"none (ADR 0015, rule 5)"
-                 for where in _submodules(base, head, run)]
+                 for where in _submodules(base, head, run, held)]
     for hit in hits:
         print(hit, file=out)
     if hits:
@@ -1280,6 +1295,7 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
             except SetupError:
                 pass  # no sign-in to leak
             ranges, refs = [(args.diff, "HEAD")] if args.diff else [], ""
+            held: tuple[str, ...] = ()
             cfg, paths = load_config(path), args.paths
             if args.pre_push:
                 if len(paths) != 2:
@@ -1296,7 +1312,10 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                     return REFUSED
                 pushed, refs = read_push(sent)
                 ranges += pushed
-            return scan(cfg, paths, ranges, out, secret, refs=refs)
+                if pushed:  # what the remote holds is not new
+                    held = remote_commits(url, subprocess.run)
+            return scan(cfg, paths, ranges, out, secret, refs=refs,
+                        held=held)
         gh = GitHub(token(), api) if api else GitHub(token())
         if args.cmd == "setup":
             if not (terminal or _stdin_is_a_terminal)():
