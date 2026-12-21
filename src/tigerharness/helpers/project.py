@@ -28,6 +28,7 @@ import subprocess
 from pathlib import Path
 from typing import Callable
 
+from . import github
 from .github import SetupError, is_repo, load_config
 from .sandbox import IGNORED
 
@@ -58,8 +59,10 @@ Run = Callable[..., subprocess.CompletedProcess]
 
 
 def config_root() -> Path:
-    """This user's TigerHarness settings: ``~/.config/tigerharness``."""
-    return Path.home() / ".config" / "tigerharness"
+    """This user's TigerHarness settings: ``~/.config/tigerharness``, in
+    the home folder its password entry names, not ``$HOME``, which a
+    command can set to a folder it wrote."""
+    return github.real_home() / ".config" / "tigerharness"
 
 
 def folder(repo: str, root: Path | None = None) -> Path:

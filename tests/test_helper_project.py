@@ -14,6 +14,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -91,9 +92,13 @@ class TestFolder:
         assert project.folder("a-b/c", tmp_path) != \
             project.folder("a/b-c", tmp_path)
 
-    def test_the_root_is_in_the_home_folder(self, monkeypatch, tmp_path):
+    def test_the_root_is_in_the_home_folder(self, monkeypatch, tmp_path,
+                                            sandbox_helper_home):
+        """The one the login's password entry names, not $HOME, which a
+        command can set to a folder it wrote."""
         monkeypatch.setenv("HOME", str(tmp_path))
-        assert CONFIG_ROOT() == tmp_path / ".config" / "tigerharness"
+        assert CONFIG_ROOT() == (sandbox_helper_home / ".config"
+                                 / "tigerharness")
 
     @pytest.mark.parametrize("url,repo", [
         ("https://github.com/o/r.git", "o/r"),
@@ -339,6 +344,26 @@ class TestSetupInAClone:
         monkeypatch.setattr(project, "editable", lambda: True)
         code, out = main(fake, *SETUP)
         assert code == helper.REFUSED and "uv tool install" in out
+        assert "is an editable install" in out
+        monkeypatch.setattr(project, "editable", lambda: False)
+        # Nor one installed inside the clone, where a session can change
+        # it (ADR 0015, rule 9).
+        package = helper.PACKAGE
+        for prefix, code_at in ((clone, package), (clone / ".venv", package),
+                                (Path(sys.prefix),
+                                 clone / "src" / "tigerharness")):
+            monkeypatch.setattr(sys, "prefix", str(prefix))
+            monkeypatch.setattr(helper, "PACKAGE", code_at)
+            code, out = main(fake, *SETUP)
+            assert code == helper.REFUSED, out
+            assert "is installed in this clone" in out
+        # Nor one run as `python -m`: the hook would find one by the PATH.
+        monkeypatch.setattr(sys, "prefix", "/opt/th")
+        monkeypatch.setattr(helper, "PACKAGE", package)
+        monkeypatch.setattr(helper, "program_path", lambda: "tigerharness")
+        code, out = main(fake, *SETUP)
+        assert code == helper.REFUSED
+        assert "run with no `tigerharness` beside its Python" in out
         assert not (sandbox_config_root / "projects").exists()
         assert fake.calls == []
 
@@ -466,8 +491,11 @@ def old_place(root: Path, repo: str = "owner/project", **kw) -> Path:
 
 
 def lease(working: Path, number: int, **record) -> Path:
+    """A lease, written where its session could be seen (so its process
+    tells whether it still works)."""
     path = working / f"issue-{number}.json"
-    helper.write_lease(path, {"issue": number, "take": 1, **record})
+    helper.write_lease(path, {"issue": number, "take": 1, "seen": True,
+                              **record})
     return path
 
 

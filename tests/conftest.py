@@ -513,6 +513,30 @@ def sandbox_claude_home(
     return home
 
 
+@pytest.fixture(autouse=True)
+def sandbox_helper_home(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory,
+) -> "Path":
+    """Autouse: a helper command finds its trust file in a per-test home
+    folder, never the login's real one (``github.real_home`` reads the
+    password entry, not ``$HOME``)."""
+    from tigerharness.helpers import github
+
+    home = tmp_path_factory.mktemp("helper-home")
+    monkeypatch.setattr(github, "real_home", lambda: home)
+    return home
+
+
+@pytest.fixture(autouse=True)
+def sandbox_open_homes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Autouse: setup reads no real login's home folder; a test that
+    wants some patches ``sandbox.open_homes`` itself."""
+    from tigerharness.helpers import sandbox
+
+    monkeypatch.setattr(sandbox, "open_homes",
+                        lambda own, top, programs=(): [])
+
+
 #: What the sandboxed ``claude auth status`` prints by default: a
 #: subscription login.
 SUBSCRIPTION_AUTH_STATUS = (
