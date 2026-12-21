@@ -448,6 +448,9 @@ class Config:
     #: GitHub: the one repository its pushes go to. "" in a trust file
     #: from before: the project's name under the helper's own account.
     fork: str = ""
+    #: "own" when the person at this computer told setup that its login is
+    #: the helper's alone (ADR 0015, rule 9); "" when shared, or not asked.
+    login: str = ""
 
     def as_json(self) -> dict[str, Any]:
         return {"repo": self.repo, "helper": self.helper,
@@ -456,7 +459,7 @@ class Config:
                 "account": self.account,
                 "every_minutes": self.every_minutes,
                 "hours": list(self.hours), "notebook": self.notebook,
-                "fork": self.fork}
+                "fork": self.fork, "login": self.login}
 
 
 def load_config(path: Path) -> Config:
@@ -477,7 +480,7 @@ def load_config(path: Path) -> Config:
     own = data.get("account", 0)
     every, hours = data.get("every_minutes", EVERY_MINUTES), data.get("hours", [])
     notebook = data.get("notebook", "")
-    fork = data.get("fork", "")
+    fork, login = data.get("fork", ""), data.get("login", "")
     if not (isinstance(repo, str) and is_repo(repo)):
         raise SetupError(f"{path}: \"repo\" is not an owner/name")
     if not (isinstance(helper, str) and is_name(helper)):
@@ -500,6 +503,8 @@ def load_config(path: Path) -> Config:
         raise SetupError(f"{path}: \"hours\" is not a list of windows")
     if not (fork == "" or isinstance(fork, str) and is_repo(fork)):
         raise SetupError(f"{path}: \"fork\" is not an owner/name")
+    if login not in ("", "own"):
+        raise SetupError(f"{path}: \"login\" is neither \"own\" nor \"\"")
     try:
         windows = [hours_.parse(h).text() for h in hours]
     except ValueError as exc:
@@ -509,7 +514,7 @@ def load_config(path: Path) -> Config:
         raise SetupError(f"{path}: \"notebook\" is not a full path")
     return Config(repo, helper, frozenset(ids),
                   tuple(w.strip() for w in words), own, every, tuple(windows),
-                  notebook, fork)
+                  notebook, fork, login)
 
 
 def write_config(path: Path, config: Config) -> None:

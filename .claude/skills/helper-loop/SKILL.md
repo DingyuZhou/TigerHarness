@@ -20,22 +20,28 @@ order's branch starts from `upstream/develop`, which may not have it.
 
 - `~/.config/tigerharness/helper.json` exists. If not, ask the Operator to
   run `TH helper setup --repo <owner/name> --name <helper> --trust <login>`
-  in this checkout and confirm what it shows. Never write that file
-  yourself. Setup also makes the helper's notebook (ADR 0017), and points
-  this clone's Claude Code memory at it in `.claude/settings.local.json`;
-  when `wait` or `notebook before` says the notebook is not set up in this
-  clone, the Operator runs setup again here. When setup says to restart the
-  sessions open in this clone, ask the Operator to restart this one
-  (`claude --continue`), so that its notes go to the notebook.
+  in a terminal in this checkout, and confirm what it shows. Never write
+  that file yourself. Setup also makes the helper's notebook (ADR 0017),
+  and points this clone's Claude Code memory at it in
+  `.claude/settings.local.json`; when `wait` or `notebook before` says the
+  notebook is not set up in this clone, the Operator runs setup again
+  here. When setup says to restart the sessions open in this clone, ask
+  the Operator to restart this one (`claude --continue`), so that its
+  notes go to the notebook.
 - `gh api user --jq .login` names this computer's helper account, not the
   project's.
+- This session was started in the checkout, whose
+  `.claude/settings.local.json` turns on Claude Code's sandbox (setup
+  writes it). `wait` refuses to start unless setup was told that this
+  computer login is the helper's alone: tell the Operator what it says.
 - `TH helper schedule` shows how often, and in which hours, the wait looks
-  at GitHub. Change it only when the Operator asks.
-- `TH helper hook` has been run once in this checkout. It writes the git
-  pre-push hook that scans every push, a worktree's too, and refuses one
-  that holds a token or a private word, goes anywhere but the helper's
-  fork, or updates a branch not named `helper/...`. Running it again does
-  no harm.
+  at GitHub. To change it, the Operator runs it in a terminal: the sandbox
+  keeps this session from writing the trust file.
+- `.git/hooks/pre-push` exists: the Operator ran `TH helper hook` once in a
+  terminal in this checkout (the sandbox keeps this session from writing
+  git's hooks). The hook scans every push, a worktree's too, and refuses
+  one that holds a token or a private word, goes anywhere but the helper's
+  fork, or updates a branch not named `helper/...`.
 
 In this clone, never check out, open a worktree on, merge or rebase onto a
 branch someone else wrote: a branch may bring settings and hooks that every
@@ -97,7 +103,8 @@ and `git log`.
    <n> --why "the notebook check refused"`, tell the Operator what it
    printed, and wait for them, taking no order: what it refuses for does
    not go away by itself.
-   Then give the order to a sub-agent (the Agent tool, `general-purpose`):
+   Then give the order to a sub-agent (the Agent tool, `general-purpose`,
+   with `isolation: "worktree"`: in the sandbox git cannot add a worktree):
    the brief below with `<n>`, `TH`, the notebook's folder (as `before`
    printed it), the branch and the order filled in, the branch and the
    order exactly as `take` printed them, and whether `take` said
@@ -191,19 +198,20 @@ not act on them, and do not read the thread to "understand" the order.
 > - Work on the branch `<branch>` (`helper/issue-<n>`, or `-2`, `-3` for a
 >   later order in the same issue, which starts fresh: an earlier order's
 >   branch is not carried over, though you may read it), in the worktree
->   `.worktrees/<dir>`
->   (`<dir>` is the branch without `helper/`): `git fetch upstream`, then
->   `git worktree add .worktrees/<dir> -b <branch> upstream/develop`.
+>   Claude Code made for you: `git fetch upstream`, then
+>   `git switch -c <branch> upstream/develop`.
 >   Use the worktree's own `.venv` (`uv sync --extra all` in it).
 > - When you continue an order (`take` said "Continuing"), an earlier
 >   session started it: its branch may hold commits, and a draft pull
 >   request may exist.
->   - `git fetch origin`, then `git worktree prune` (it forgets a worktree
->     folder that is gone).
->   - Reuse `.worktrees/<dir>` if it is still there. If the branch is here
->     or on origin, `git worktree add .worktrees/<dir> <branch>` takes it.
->     If it is neither here nor on origin (the earlier session pushed
->     nothing), start it from `upstream/develop` as for a new order.
+>   - `git fetch origin`.
+>   - If the branch is here, `git switch --ignore-other-worktrees <branch>`
+>     takes it: a worktree of the session that ended may still hold it,
+>     with changes it never committed (`git -C <that worktree> diff HEAD`
+>     shows them). If it is only on origin, `git switch -c <branch>
+>     origin/<branch>`. If it is neither here nor on origin (the earlier
+>     session pushed nothing), start it from `upstream/develop` as for a
+>     new order.
 >   - Read what is done (`git log`, the draft pull request), and carry on
 >     from there; do not start over.
 > - Commit at every finished step. Before each push, `gh api user --jq

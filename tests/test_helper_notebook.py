@@ -54,8 +54,11 @@ class TestSetup:
                 / "project").resolve()
         assert load_config(trust).notebook == str(book)
         assert book.is_dir() and stat.S_IMODE(book.stat().st_mode) == 0o700
-        assert json.loads(settings.read_text()) == {
-            "env": {"GH_CONFIG_DIR": "/x"}, "autoMemoryDirectory": str(book)}
+        data = json.loads(settings.read_text())
+        # Kept, and written with the sandbox (test_helper.py, TestSandbox).
+        assert data["env"]["GH_CONFIG_DIR"] == "/x"
+        assert data["autoMemoryDirectory"] == str(book)
+        assert data["sandbox"]["enabled"] is True
         assert stat.S_IMODE(settings.stat().st_mode) == 0o600
         assert sorted(p.name for p in settings.parent.iterdir()) == [
             "settings.local.json"]
@@ -189,7 +192,7 @@ class TestSetup:
         settings.parent.mkdir()
         settings.write_text(text)
         code, out = run(fake, trust, *args())
-        assert code == helper.REFUSED and "fix it, or move it aside" in out
+        assert code == helper.REFUSED and "mend or move it" in out
         assert not trust.exists() and settings.read_text() == text
         assert not notebook.default_folder("owner/project").exists()
 
@@ -245,6 +248,16 @@ class TestTheSettingsLine:
 
 
 class TestPieces:
+    @pytest.mark.parametrize("text, why", [
+        ("{not json", "cannot be read (JSONDecodeError)"),
+        ("[1]", "is not a JSON object")])
+    def test_settings_it_cannot_read_are_the_problem(self, tmp_path, text,
+                                                     why):
+        settings = notebook.settings_path(tmp_path)
+        settings.parent.mkdir()
+        settings.write_text(text)
+        assert why in notebook.setting_problem(str(tmp_path / "b"), tmp_path)
+
     def test_a_line_in_another_case_names_the_notebook(self, tmp_path):
         book = tmp_path / "Book"
         book.mkdir()

@@ -315,6 +315,8 @@ NOT_A_SETTING = {
     "a unit tigerharness wrote sets it": (
         "TIGERHARNESS_DRIVE_UNIT", "TIGERHARNESS_RC_UNIT",
     ),
+    "the GitHub CLI's own: helper setup lets the sandbox read the folder "
+    "it names": ("GH_CONFIG_DIR",),
     "uv or a virtual environment sets it": (
         "UV_RUN_RECURSION_DEPTH", "VIRTUAL_ENV",
     ),
