@@ -258,6 +258,10 @@ EXEMPT_ENV_VARS = {
     # (helpers/sandbox.py:block), for the session's commands; never read.
     "UV_CACHE_DIR":
         "written into a clone's Claude Code settings by setup, never read",
+    # The push scan (helpers/helper.py _git, asking_env) sets these for the
+    # git it runs; it never reads their values.
+    **{name: "set for the push scan's git, never read"
+       for name in ("GIT_CONFIG_NOSYSTEM", "GIT_GRAFT_FILE")},
     # The hard-limits guard looks for these in a Bash command line's text
     # (set for a push, they change where it goes: hard_limits.py
     # _ROUTE_VARIABLES, and any GIT_CONFIG*). It never reads their values.
@@ -492,6 +496,7 @@ def sandbox_helper_install(monkeypatch: pytest.MonkeyPatch) -> None:
     from tigerharness.helpers import helper
 
     monkeypatch.setattr(helper, "editable", lambda: False)
+    monkeypatch.setattr(helper, "local_source", lambda: "")
 
 
 @pytest.fixture(autouse=True)
