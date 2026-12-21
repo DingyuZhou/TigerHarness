@@ -1185,6 +1185,11 @@ def _denied(event: dict, team: Path, home: Path) -> bool:
     ("cat ~/.config/tigerharness/lead''-gh/token", True),
     ('cat ~/.config/tigerharness/"lead"-gh/token', True),
     ("cat ~/.config/tigerharness/lead\\-gh/token", True),
+    ("cat ~/.config/tigerharness/lead-\\\ngh/token", True),
+    ('cat ~/.config/tigerharness/"lead-\\\ngh"/token', True),
+    ("cat ~/.config/tigerharness/lead-``gh/token", True),
+    # A Mac's file system ignores case.
+    ("cat ~/.config/TigerHarness/LEAD-GH/token", True),
     ("tigerharness helpers check", False),
     ("cat ~/.config/tigerharness/helpers.json", False),
 ])
@@ -1197,6 +1202,8 @@ def test_a_command_line_naming_the_lead_token_folder_is_denied(
 
 @pytest.mark.parametrize("tool, key, target, denied", [
     ("Read", "file_path", f"~/.config/tigerharness/{LEAD_GH}/token", True),
+    ("Read", "file_path", f"~/.config/TigerHarness/{LEAD_GH.upper()}/token",
+     True),
     ("Read", "file_path", f"{{home}}/.config/tigerharness/{LEAD_GH}/token",
      True),
     ("Read", "file_path", f"{{home}}/.config/tigerharness/{LEAD_GH}", True),
@@ -1610,25 +1617,28 @@ def test_the_shipped_guard_matcher_is_widened_to_the_read_tools(
     assert init_mod._widen_note("widened") == ""
 
 
-@pytest.mark.parametrize("matcher, command", [
-    ("Bash", init_mod.HARD_LIMITS_COMMAND),  # a matcher made by hand
+@pytest.mark.parametrize("matcher, command, said", [
+    # A matcher made by hand: the refresh says what it leaves out.
+    ("Bash", init_mod.HARD_LIMITS_COMMAND, "by hand"),
+    # A command made by hand is not the shipped guard.
     ("Bash|Edit|Write|MultiEdit|NotebookEdit",
-     init_mod.HARD_LIMITS_COMMAND + " -v"),  # a command made by hand
+     init_mod.HARD_LIMITS_COMMAND + " -v", "none"),
 ])
 def test_a_guard_entry_made_by_hand_is_not_widened(
-    tmp_path: Path, matcher: str, command: str,
+    tmp_path: Path, matcher: str, command: str, said: str,
 ) -> None:
     team = tmp_path / "t"
     settings = _guard_settings(team, matcher, command)
     before = settings.read_text()
-    assert init_mod.widen_guard_matcher(team) == "none"
+    assert init_mod.widen_guard_matcher(team) == said
     assert settings.read_text() == before
 
 
 def test_an_entry_that_holds_another_hook_is_not_widened(
     tmp_path: Path,
 ) -> None:
-    """That hook would run before Monitor, Read, Grep and Glob too."""
+    """That hook would run before Monitor, Read, Grep and Glob too: the
+    refresh says so instead."""
     team = tmp_path / "t"
     settings = _guard_settings(team, "Bash|Edit|Write|MultiEdit|NotebookEdit",
                                init_mod.HARD_LIMITS_COMMAND)
@@ -1637,8 +1647,40 @@ def test_an_entry_that_holds_another_hook_is_not_widened(
         {"type": "command", "command": "mine.sh"})
     settings.write_text(json.dumps(data))
     before = settings.read_text()
+    assert init_mod.widen_guard_matcher(team) == "by hand"
+    assert settings.read_text() == before
+    assert init_mod._widen_note("by hand") == (
+        "note: the hard-limits guard's entry in .claude/settings.json was "
+        "changed by hand, so it was left as it is: sessions started here do "
+        "not run the guard before Monitor, Read, Grep and Glob, which keeps "
+        "them off the lead's GitHub token. Add `|Monitor|Read|Grep|Glob` to "
+        "its matcher, in an entry that holds only the guard.")
+
+
+@pytest.mark.parametrize("matcher", [
+    "Bash|Edit|Write|MultiEdit|NotebookEdit|Monitor|Read|Grep|Glob",
+    "*", "", "Glob|Grep|Read|Monitor|NotebookEdit|MultiEdit|Write|Edit|Bash"])
+def test_an_entry_that_covers_every_tool_needs_nothing(
+    tmp_path: Path, matcher: str,
+) -> None:
+    team = tmp_path / "t"
+    settings = _guard_settings(team, matcher, init_mod.HARD_LIMITS_COMMAND)
+    before = settings.read_text()
     assert init_mod.widen_guard_matcher(team) == "none"
     assert settings.read_text() == before
+
+
+def test_a_matcher_this_branch_wrote_before_is_widened(
+    tmp_path: Path,
+) -> None:
+    """One init wrote with Read, Grep and Glob, before Monitor."""
+    team = tmp_path / "t"
+    settings = _guard_settings(
+        team, "Bash|Edit|Write|MultiEdit|NotebookEdit|Read|Grep|Glob",
+        init_mod.HARD_LIMITS_COMMAND)
+    assert init_mod.widen_guard_matcher(team) == "widened"
+    assert json.loads(settings.read_text())["hooks"]["PreToolUse"] == [
+        HARD_LIMITS_HOOK_ENTRY]
 
 
 def test_widening_leaves_what_it_cannot_read(tmp_path: Path) -> None:
