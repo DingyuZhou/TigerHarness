@@ -730,10 +730,10 @@ def hook(config: Path | None, out: TextIO,
 
 
 def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
-          words: list[str], out: TextIO, ask: Callable[[str], str] | None,
+          words: list[str], out: TextIO, ask: Callable[[str], str],
           ) -> int:
     """Look up *logins*, show them, and write the trust file once the
-    person confirms (*ask* None: confirmed on the command line)."""
+    person at this computer confirms."""
     bad = [x for x in logins if not is_login(x)]
     if not is_repo(repo) or not is_name(helper) or bad:
         print("Give --repo owner/name, a --name of letters, digits, - and _, "
@@ -785,14 +785,13 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
         print(f"  {name} (account {number})", file=out)
     print(f"and keep {len(kept)} private word(s) from every post and push.",
           file=out)
-    if ask is not None:
-        try:
-            answer = ask(f"Write this to {path}? [y/N] ")
-        except EOFError:
-            answer = ""  # no terminal to ask in
-        if answer.strip().lower() != "y":
-            print("Nothing was written.", file=out)
-            return REFUSED
+    try:
+        answer = ask(f"Write this to {path}? [y/N] ")
+    except EOFError:
+        answer = ""  # no terminal to ask in
+    if answer.strip().lower() != "y":
+        print("Nothing was written.", file=out)
+        return REFUSED
     cfg = Config(repo, helper, frozenset(ids), kept, me, fork=fork)
     if before:  # its schedule stays
         cfg = replace(cfg, every_minutes=before.every_minutes,
@@ -858,8 +857,6 @@ def _parser() -> argparse.ArgumentParser:
                    metavar="LOGIN", help="an account whose orders count")
     p.add_argument("--private-word", action="append", default=[],
                    metavar="WORD", help="a word no post or push may hold")
-    p.add_argument("--yes", action="store_true",
-                   help="write without asking")
     p = sub.add_parser("wait", help="wait for a work order (exit 2: one is "
                                     "open)")
     p.add_argument("--minutes", type=float, default=None,
@@ -905,7 +902,8 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
          out: TextIO | None = None, api: str | None = None,
          token: Callable[[], str] = gh_token,
-         ask: Callable[[str], str] = input) -> int:
+         ask: Callable[[str], str] = input,
+         terminal: Callable[[], bool] | None = None) -> int:
     try:
         args = _parser().parse_args(argv)
     except SystemExit as exc:
@@ -945,9 +943,15 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
             return scan(cfg, paths, ranges, out, secret, refs=refs)
         gh = GitHub(token(), api) if api else GitHub(token())
         if args.cmd == "setup":
+            if not (terminal or sys.stdin.isatty)():
+                # The person at this computer answers, not a pipe: the
+                # trust file says whose orders a helper follows.
+                print("Setup asks the person at this computer before it "
+                      "writes the trust file: run it in a terminal. Nothing "
+                      "was written.", file=out)
+                return REFUSED
             return setup(gh, path, args.repo, args.name, args.trust,
-                         args.private_word, out,
-                         None if args.yes else ask)
+                         args.private_word, out, ask)
         ctx = Context(load_config(path), gh, out)
         lock = path.with_name("helper.lock")
         if args.cmd == "wait":

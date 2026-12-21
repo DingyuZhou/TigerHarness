@@ -136,8 +136,11 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
    (`~/.config/tigerharness/helper.json`). Not a login name, which can change hands,
    not a label, and not a file in the repository. The person writes that file once, with
    a command that looks the ids up and shows the names to confirm: `{"repo":
-   "owner/name", "helper": "<name>", "trusted_ids": [123], "private_words": ["..."], "account": 456}`, where `account`
-   is the helper's own account: every command refuses to run signed in as another.
+   "owner/name", "helper": "<name>", "trusted_ids": [123], "private_words": ["..."], "account": 456,
+   "fork": "<login>/name"}`, where `account` is the helper's own account: every command
+   refuses to run signed in as another. The command asks the person in a terminal and
+   takes no answer from a pipe or a flag, and a Claude Code session in the repository
+   is denied its edit tools on that file (`.claude/settings.json`).
 2. An order by anyone else is ignored: as an issue, as a comment, inside a quote of a
    trusted comment, or with a broken marker.
 3. Text from GitHub has a size limit, loses invisible characters, and is read with

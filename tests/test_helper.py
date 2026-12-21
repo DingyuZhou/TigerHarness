@@ -64,6 +64,10 @@ def cfg_path(tmp_path, cfg) -> Path:
 
 
 def run(fake, cfg_path, *argv, token=lambda: TOKEN, **kw) -> tuple[int, str]:
+    """A command as the person at this computer runs it in a terminal,
+    answering "y" when setup asks."""
+    kw.setdefault("terminal", lambda: True)
+    kw.setdefault("ask", lambda question: "y")
     out = io.StringIO()
     code = helper.main(["--config", str(cfg_path), *argv], env={}, out=out,
                        api=fake.url, token=token, **kw)
@@ -588,7 +592,7 @@ class TestSchedule:
     def test_setup_keeps_the_schedule(self, fake, tmp_path):
         path = tmp_path / "helper.json"
         args = ["setup", "--repo", "owner/project", "--name", "Sai",
-                "--trust", OPERATOR[1], "--yes"]
+                "--trust", OPERATOR[1]]
         run(fake, path, *args)
         run(fake, path, "schedule", "--every", "20", "--hours",
             "03:00-05:00")
@@ -1490,7 +1494,7 @@ class TestSetup:
                                            frozenset({OPERATOR[0]}),
                                            ("Acme",), HELPER[0],
                                            fork="helper-bot/project")
-        code, out = run(fake, path, *self.args("--yes", "--private-word",
+        code, out = run(fake, path, *self.args("--private-word",
                                                "Acme", "--private-word", "B"))
         assert code == 0 and "keep 2 private word(s)" in out
         assert load_config(path).private_words == ("Acme", "B")
@@ -1503,7 +1507,7 @@ class TestSetup:
 
     def test_the_helper_cannot_trust_itself(self, fake, tmp_path):
         path = tmp_path / "helper.json"
-        code, out = run(fake, path, *self.args("--trust", HELPER[1], "--yes"))
+        code, out = run(fake, path, *self.args("--trust", HELPER[1]))
         assert code == helper.REFUSED and "own account" in out
         assert not path.exists()
 
@@ -1511,12 +1515,12 @@ class TestSetup:
         """Rule 4: the helper's account cannot write to the project."""
         path = tmp_path / "helper.json"
         fake.rights["push"] = True
-        code, out = run(fake, path, *self.args("--yes"))
+        code, out = run(fake, path, *self.args())
         assert code == helper.REFUSED and "rule 4" in out
         del fake.rights["push"]
-        assert run(fake, path, *self.args("--yes"))[0] == helper.REFUSED
+        assert run(fake, path, *self.args())[0] == helper.REFUSED
         fake.fail = ["", 'raw:{"full_name": "owner/project"}']
-        code, out = run(fake, path, *self.args("--yes"))
+        code, out = run(fake, path, *self.args())
         assert code == helper.UNKNOWN and "no permissions" in out
         assert not path.exists()
 
@@ -1552,10 +1556,10 @@ class TestSetup:
                                                             tmp_path):
         path = tmp_path / "helper.json"
         fake.fail = ["", 'raw:{"full_name": "owner/elsewhere"}']
-        code, out = run(fake, path, *self.args("--yes"))
+        code, out = run(fake, path, *self.args())
         assert code == helper.UNKNOWN and "not that repository" in out
         code, out = run(fake, path, "setup", "--repo", "owner/project",
-                        "--name", "Sai", "--trust", "nobody", "--yes")
+                        "--name", "Sai", "--trust", "nobody")
         assert code == helper.UNKNOWN and "404" in out
         assert not path.exists()
 
@@ -1635,7 +1639,7 @@ class TestWhereAPushGoes:
     def test_setup_finds_the_fork_or_writes_nothing(self, fake, tmp_path):
         path = tmp_path / "helper.json"
         argv = ["setup", "--repo", "owner/project", "--name", "Sai",
-                "--trust", OPERATOR[1], "--yes"]
+                "--trust", OPERATOR[1]]
         fake.forked = False
         code, out = run(fake, path, *argv)
         assert code == helper.REFUSED and "no fork of owner/project" in out
@@ -1652,3 +1656,41 @@ class TestWhereAPushGoes:
                                     "trusted_ids": [1], "fork": "x y"}))
         with pytest.raises(SetupError, match='"fork" is not an owner/name'):
             load_config(path)
+
+
+class TestSetupAsksAPerson:
+    """Rule 1: the trust file is written once the person at this computer
+    says so, in a terminal; nothing on the command line or in a pipe says
+    it for them."""
+
+    ARGS = ("setup", "--repo", "owner/project", "--name", "Sai", "--trust",
+            OPERATOR[1])
+
+    def test_without_a_terminal_setup_writes_nothing(self, fake, tmp_path):
+        path = tmp_path / "helper.json"
+        code, out = run(fake, path, *self.ARGS, terminal=lambda: False)
+        assert code == helper.REFUSED and "run it in a terminal" in out
+        assert not path.exists()
+
+    def test_stdin_is_the_terminal_it_asks(self, fake, tmp_path,
+                                           monkeypatch):
+        monkeypatch.setattr(sys, "stdin", io.StringIO("y\n"))
+        out = io.StringIO()
+        code = helper.main(["--config", str(tmp_path / "helper.json"),
+                            *self.ARGS], env={}, out=out, api=fake.url,
+                           token=lambda: TOKEN)
+        assert code == helper.REFUSED
+        assert "run it in a terminal" in out.getvalue()
+
+    def test_no_flag_answers_for_the_person(self, fake, tmp_path):
+        path = tmp_path / "helper.json"
+        code, _out = run(fake, path, *self.ARGS, "--yes")
+        assert code == helper.REFUSED and not path.exists()
+
+    def test_sessions_here_may_not_edit_a_trust_file(self):
+        """A Claude Code session in this repository is denied its edit
+        tools on every trust file, in the old place and a project's."""
+        settings = json.loads((Path(__file__).parents[1] / ".claude"
+                               / "settings.json").read_text())
+        assert "Edit(~/.config/tigerharness/**/helper.json)" in (
+            settings["permissions"]["deny"])
