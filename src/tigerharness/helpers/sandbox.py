@@ -34,6 +34,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Callable
 
+from . import github
 from .github import SetupError
 
 #: The hosts a helper's commands reach: GitHub for git and gh, PyPI and
@@ -67,16 +68,24 @@ KEPT = (".claude/settings.json", ".claude/settings.local.json",
         ".claude/commands/**", ".claude/rules/**", ".claude/output-styles/**",
         ".claude/CLAUDE.md", "CLAUDE.md", "CLAUDE.local.md", "AGENTS.md",
         ".mcp.json", "src/**", ".venv/**", ".git/hooks/**", ".git/config")
-#: What the next session, and git outside the sandbox, load or run from
-#: the login's home folder: its own Claude Code settings, memory file,
-#: skills, agents, commands, hooks, rules, output styles and plugins, its
-#: MCP servers (``~/.claude.json``) and git's settings. Not all of
-#: ``~/.claude``: a session writes its memory there.
+#: What the next session, git outside the sandbox, and the login's next
+#: terminal load or run from its home folder: its own Claude Code
+#: settings, memory file, skills, agents, commands, hooks, rules, output
+#: styles and plugins, its MCP servers (``~/.claude.json``), git's
+#: settings, the shells' startup files, what starts at login, ssh's
+#: settings and keys, uv's settings (what an install fetches) and the
+#: folder uv puts programs in. Not all of ``~/.claude``: a session writes
+#: its memory there (the files right in it are kept too, :func:`block`).
 HOME_KEPT = (".claude/settings.json", ".claude/settings.local.json",
              ".claude/CLAUDE.md", ".claude/skills/**", ".claude/agents/**",
              ".claude/commands/**", ".claude/hooks/**", ".claude/rules/**",
              ".claude/output-styles/**", ".claude/plugins/**", ".claude.json",
-             ".gitconfig", ".config/git/config", ".config/git/attributes")
+             ".gitconfig", ".config/git/config", ".config/git/attributes",
+             ".profile", ".bashrc", ".bash_profile", ".bash_login",
+             ".bash_logout", ".zshenv", ".zprofile", ".zshrc", ".zlogin",
+             ".zlogout", ".config/fish/**", "Library/LaunchAgents/**",
+             ".config/systemd/user/**", ".config/autostart/**", ".ssh/**",
+             ".config/uv/**", ".local/bin/**")
 
 #: The programs a helper's commands run, whose folders it must read.
 PROGRAMS = ("git", "gh", "uv")
@@ -93,8 +102,24 @@ MANAGED_PLISTS = (
 
 
 def user_settings() -> Path:
-    """The login's own Claude Code settings."""
-    return Path.home() / ".claude" / "settings.json"
+    """The login's own Claude Code settings, in the home folder its
+    password entry names."""
+    return github.real_home() / ".claude" / "settings.json"
+
+
+def files_in(folder: Path) -> list[str]:
+    """The names of what is right in *folder* and is no folder (a status
+    line's script, say), sorted: none when it is missing,
+    :class:`SetupError` when it cannot be listed."""
+    try:
+        with os.scandir(folder) as found:
+            return sorted(entry.name for entry in found
+                          if not entry.is_dir(follow_symlinks=False))
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        raise SetupError(f"{folder} cannot be listed "
+                         f"({type(exc).__name__})") from None
 
 
 def settings_path(clone: Path) -> Path:
@@ -228,6 +253,9 @@ def block(clone: Path, trust: Path, home: Path, gh: Path, mac: bool,
         "deny": [f"Edit(/{trust})",
                  *(f"Edit(/{clone}/{name})" for name in KEPT),
                  *(f"Edit(/{home}/{name})" for name in HOME_KEPT),
+                 *(f"Edit(/{home}/.claude/{name})"
+                   for name in files_in(home / ".claude")
+                   if f".claude/{name}" not in HOME_KEPT),
                  *(f"Edit(/{path}/**)" for path in installs)],
         "env": {"UV_CACHE_DIR": str(clone / UV_CACHE)},
     }
