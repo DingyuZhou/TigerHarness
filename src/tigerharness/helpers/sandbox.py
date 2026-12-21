@@ -14,8 +14,9 @@ computer's folders. From the next session started in the clone:
   GitHub's and PyPI's;
 - Claude Code's Read tool refuses files outside the clone;
 - deny rules keep Bash commands, and the Edit and Write tools, which the
-  sandbox does not bind, off the trust file, the program the hook runs,
-  and what a session started in the clone loads or runs (:data:`KEPT`).
+  sandbox does not bind, off the trust file, the program the hook runs
+  and the Python it runs on, and what a session started in the clone
+  loads or runs (:data:`KEPT`, :data:`HOME_KEPT`).
 
 It is a second layer, not the wall: Claude Code's documentation calls
 its sandbox no security boundary. Git data written inside it can make git
@@ -63,6 +64,16 @@ KEPT = (".claude/settings.json", ".claude/settings.local.json",
         ".claude/commands/**", ".claude/rules/**", ".claude/output-styles/**",
         ".claude/CLAUDE.md", "CLAUDE.md", "CLAUDE.local.md", "AGENTS.md",
         ".mcp.json", "src/**", ".venv/**", ".git/hooks/**", ".git/config")
+#: What the next session, and git outside the sandbox, load or run from
+#: the login's home folder: its own Claude Code settings, memory file,
+#: skills, agents, commands, hooks, rules, output styles and plugins, its
+#: MCP servers (``~/.claude.json``) and git's settings. Not all of
+#: ``~/.claude``: a session writes its memory there.
+HOME_KEPT = (".claude/settings.json", ".claude/settings.local.json",
+             ".claude/CLAUDE.md", ".claude/skills/**", ".claude/agents/**",
+             ".claude/commands/**", ".claude/hooks/**", ".claude/rules/**",
+             ".claude/output-styles/**", ".claude/plugins/**", ".claude.json",
+             ".gitconfig", ".config/git/config", ".config/git/attributes")
 
 #: The programs a helper's commands run, whose folders it must read.
 PROGRAMS = ("git", "gh", "uv")
@@ -210,6 +221,7 @@ def block(clone: Path, trust: Path, home: Path, gh: Path, mac: bool,
         # it from the session's own folder, a worktree's too.
         "deny": [f"Edit(/{trust})",
                  *(f"Edit(/{clone}/{name})" for name in KEPT),
+                 *(f"Edit(/{home}/{name})" for name in HOME_KEPT),
                  *(f"Edit(/{path}/**)" for path in installs)],
         "env": {"UV_CACHE_DIR": str(clone / UV_CACHE)},
     }

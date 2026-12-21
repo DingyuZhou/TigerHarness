@@ -2515,7 +2515,7 @@ class TestSandbox:
     sandbox, and ``wait`` works unattended only behind a wall."""
 
     #: Where the tests' own program is, as setup finds it.
-    INSTALLS = (Path(sys.prefix), helper.PACKAGE)
+    INSTALLS = (Path(sys.prefix), helper.PACKAGE, Path(sys.base_prefix))
 
     def expected(self, clone, trust, home, gh, programs=(),
                  installs=INSTALLS):
@@ -2549,6 +2549,16 @@ class TestSandbox:
                 ".claude/output-styles/**", ".claude/CLAUDE.md", "CLAUDE.md",
                 "CLAUDE.local.md", "AGENTS.md", ".mcp.json", "src/**",
                 ".venv/**", ".git/hooks/**", ".git/config")),
+                # And what they load from the login's home, and git outside
+                # the sandbox: not its memory, which a session writes.
+                *(f"Edit(/{home}/{name})" for name in (
+                    ".claude/settings.json", ".claude/settings.local.json",
+                    ".claude/CLAUDE.md", ".claude/skills/**",
+                    ".claude/agents/**", ".claude/commands/**",
+                    ".claude/hooks/**", ".claude/rules/**",
+                    ".claude/output-styles/**", ".claude/plugins/**",
+                    ".claude.json", ".gitconfig", ".config/git/config",
+                    ".config/git/attributes")),
                 *(f"Edit(/{path}/**)" for path in installs)],
             "env": {"UV_CACHE_DIR": str(clone / ".uv-cache")}}
 
@@ -2566,6 +2576,11 @@ class TestSandbox:
         writes = got["sandbox"]["filesystem"]["allowWrite"]
         assert str(trust) not in writes and str(trust.parent) not in writes
         assert all(rule.startswith("Edit(//") for rule in got["deny"])
+        # A session still writes its memory, under ~/.claude/projects.
+        assert not [rule for rule in got["deny"]
+                    if rule in (f"Edit(/{home}/.claude/**)",
+                                f"Edit(/{home}/**)")
+                    or rule.startswith(f"Edit(/{home}/.claude/projects")]
         mac = sandbox.block(clone, trust, home, gh, True, [home / "bin"],
                             installs=[tool])
         assert mac["sandbox"].pop("enableWeakerNetworkIsolation") is True

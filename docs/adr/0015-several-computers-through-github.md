@@ -222,10 +222,14 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
      `.venv`, and one inside the clone: the program is a copy that `uv tool
      install --reinstall .` makes outside it. The hook refuses to be written
      from another program. Deny rules keep Bash commands, Edit and Write off
-     that copy and off what a session started in the clone loads or runs: its
-     `AGENTS.md`, `CLAUDE.md` and `CLAUDE.local.md`, its Claude Code settings,
-     skills, hooks, agents, commands, rules, output styles and MCP servers, its
-     `src/` and `.venv/`, git hooks and git settings. Work happens in an order's
+     that copy and the Python it runs on, and off what a session started in the
+     clone loads or runs: its `AGENTS.md`, `CLAUDE.md` and `CLAUDE.local.md`, its
+     Claude Code settings, skills, hooks, agents, commands, rules, output styles
+     and MCP servers, its `src/` and `.venv/`, git hooks and git settings; and,
+     in the login's home, Claude Code's own settings, memory file, skills,
+     agents, commands, hooks, rules, output styles, plugins and `~/.claude.json`,
+     and git's settings, which git outside the sandbox reads too. Not all of
+     `~/.claude`: a session writes its memory there. Work happens in an order's
      worktree.
    - **Claude Code's own file tools.** Read, Edit and Write run outside the
      sandbox. The same file makes Read refuse files outside the clone

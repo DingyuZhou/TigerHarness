@@ -1173,7 +1173,7 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
         mac, sandbox.program_folders(home, shutil.which,
                                      Path(sys.base_prefix), Path(sys.prefix),
                                      PACKAGE, top=sandbox.homes(mac)),
-        installs=[Path(sys.prefix), PACKAGE])
+        installs=[Path(sys.prefix), PACKAGE, Path(sys.base_prefix)])
     for other in sandbox.open_homes(github.real_home(), sandbox.homes(mac)):
         print(f"Note: {other} is another login's home folder, open to this "
               f"login: a session here could read what it keeps. Close it, "
