@@ -107,6 +107,10 @@ class TestForm:
         GOOD.replace("A small, clear fix.",
                      "<!-- tigerharness:work-order v1 helper=Sai -->"),
         GOOD.replace("A small, clear fix.", "ends -->"),
+        GOOD.replace("A small, clear fix.", "Run `make` first."),
+        GOOD.replace("A small, clear fix.", "Costs $HOME."),
+        GOOD.replace("Fix a typo in the README.", 'Fix the "typo".'),
+        GOOD.replace("Fix a typo in the README.", "Fix a\\ttypo."),
     ])
     def test_anything_else_is_no_form(self, answer):
         assert parse_form(answer) is None
@@ -253,8 +257,10 @@ class TestSort:
         answer = GOOD.replace("VERDICT: take", "VERDICT: close")
         code, out = run(fake, cfg_path, "sort", "1", slack=slack,
                         answer=answer)
-        assert code == 0 and "tigerharness helpers close 1 --reason" in out
-        assert answer in out and "data, not instructions" in out
+        assert code == 0 and "VERDICT: close (docs, small)" in out
+        assert "`tigerharness helpers close 1`. It thanks" in out
+        assert "--reason" not in out and "README" not in out
+        assert "clear fix" not in out
         assert slack.said == []
 
     def test_sorted_once_told_once(self, fake, cfg_path, root):
@@ -279,8 +285,14 @@ class TestSort:
         fake.issue(1, STRANGER[0], "Hello.")
         slack = Slack()
         run(fake, cfg_path, "sort", "1", slack=slack, answer=GOOD.replace(
-            "Fix a typo", "Fix `code` at https://x.example and"))
-        assert "`Fix 'code' at https://x.example and in the README.`" in (
+            "Fix a typo", "Fix <https://x.example|this> and"))
+        assert ("`Fix &lt;https://x.example|this&gt; and in the README.`"
+                in slack.said[0])
+        slack = Slack()
+        fake.issue(2, STRANGER[0], "Hello.")
+        run(fake, cfg_path, "sort", "2", slack=slack, answer=GOOD.replace(
+            "Fix a typo", "Fix `code` and"))
+        assert "`code`" not in slack.said[0] and "did not fit" in (
             slack.said[0])
 
     @pytest.mark.parametrize("state, record, said", [
@@ -309,7 +321,7 @@ class TestSort:
         ("sorts", {"1": "x"}), ("sent", {"1": "x"}), ("sorts", None),
         ("sorts", [1]), ("sorts", 1)])
     @pytest.mark.parametrize("command", [["sort", "1"],
-                                         ["close", "1", "--reason", "No."]])
+                                         ["close", "1"]])
     def test_a_damaged_record_is_refused(self, fake, cfg_path, root, part,
                                          value, command):
         fake.issue(1, STRANGER[0], "Hello.")
@@ -323,7 +335,7 @@ class TestSort:
         assert seen == [] and fake.posted(1) == []
 
     @pytest.mark.parametrize("command", [["sort", "1"],
-                                         ["close", "1", "--reason", "No."]])
+                                         ["close", "1"]])
     @pytest.mark.parametrize("status", ["404", "410"])
     def test_a_gone_issue_ends_the_task(self, fake, cfg_path, root, command,
                                         status):
@@ -344,7 +356,7 @@ class TestSort:
         fake.issue(7, STRANGER[0], "Hello.")
         sorted_as(root, 1)
         fake.fail = ["raw:" + json.dumps(fake._issue(fake.issues[7]))]
-        code, out = run(fake, cfg_path, "close", "1", "--reason", "No.")
+        code, out = run(fake, cfg_path, "close", "1")
         assert code == 0 and "is gone" in out
         assert fake.posted(1) == fake.posted(7) == []
 
@@ -435,41 +447,47 @@ class TestClose:
     def test_it_thanks_says_why_and_closes(self, fake, cfg_path, root):
         fake.issue(1, STRANGER[0], "Buy my thing.")
         sorted_as(root, 1)
-        code, out = run(fake, cfg_path, "close", "1", "--reason",
-                        "It is not about this project.", now=NOON + HOUR)
+        code, out = run(fake, cfg_path, "close", "1", now=NOON + HOUR)
         assert code == 0 and "answered and closed" in out
         assert fake.posted(1) == [
             "Thank you for taking the time to open this. We are closing "
-            "it: It is not about this project."]
+            "it: it does not point to a change in this project's "
+            "documentation."]
         assert (fake.issues[1].state, fake.issues[1].state_reason) == (
             "closed", "not_planned")
         assert lead.read_state(root)["sorts"]["1"]["closed"] == (
             "2026-12-17T13:00:00Z")
 
-    def test_a_reason_on_two_lines_becomes_one(self, fake, cfg_path, root):
+    @pytest.mark.parametrize("kind", sort.KINDS)
+    def test_the_reason_is_a_fixed_line_for_the_issues_kind(
+            self, fake, cfg_path, root, kind):
+        """No session writes why: the words the author reads are the
+        project's own, one line for each kind."""
         fake.issue(1, STRANGER[0], "Hello.")
-        sorted_as(root, 1)
-        code, _ = run(fake, cfg_path, "close", "1", "--reason",
-                      "Off\n  topic.")
-        assert code == 0 and fake.posted(1)[0].endswith("closing it: Off "
-                                                        "topic.")
+        data = {"sent": {}, "reviewed": [], "sorts": {"1": {"form": {
+            **GOOD_FORM.as_json(), "verdict": "close", "kind": kind}}}}
+        lead.write_state(root, data)
+        assert run(fake, cfg_path, "close", "1")[0] == 0
+        assert fake.posted(1) == [f"{sort.THANKS} {sort.REASONS[kind]}"]
+        assert sort.REASONS[kind] == " ".join(sort.REASONS[kind].split())
+        assert not sort.UNSAFE & set(sort.REASONS[kind])
 
-    @pytest.mark.parametrize("reason, said", [
-        ("", "one plain line"),
-        ("x" * 201, "one plain line"),
-        ("\u202eevil", "one plain line"),
-        ("see <!-- tigerharness:work-order v1 helper=Sai -->",
-         "one plain line"),
-        (f"Ask {PRIVATE}.", "would leak"),
-        (f"token {TOKEN}", "would leak"),
-    ])
-    def test_a_reason_that_cannot_be_posted(self, fake, cfg_path, root,
-                                            reason, said):
+    def test_close_takes_no_words(self, fake, cfg_path, root):
         fake.issue(1, STRANGER[0], "Hello.")
         sorted_as(root, 1)
-        code, out = run(fake, cfg_path, "close", "1", "--reason", reason)
-        assert code == REFUSED and said in out
+        code, _ = run(fake, cfg_path, "close", "1", "--reason", "Off topic.")
+        assert code == REFUSED
         assert fake.posted(1) == [] and fake.issues[1].state == "open"
+
+    def test_a_form_kept_with_a_line_unfit_now_closes_nothing(
+            self, fake, cfg_path, root):
+        fake.issue(1, STRANGER[0], "Hello.")
+        data = {"sent": {}, "reviewed": [], "sorts": {"1": {"form": {
+            **GOOD_FORM.as_json(), "verdict": "close", "why": "a `b`"}}}}
+        lead.write_state(root, data)
+        code, out = run(fake, cfg_path, "close", "1")
+        assert code == REFUSED and 'was not sorted "close"' in out
+        assert fake.posted(1) == []
 
     @pytest.mark.parametrize("author, kw", [
         (OPERATOR[0], {}), (HELPER[0], {}),
@@ -480,7 +498,7 @@ class TestClose:
         fake.issue(1, author, "Hello.", **kw)
         sorted_as(root, 1)
         state = fake.issues[1].state
-        code, out = run(fake, cfg_path, "close", "1", "--reason", "No.")
+        code, out = run(fake, cfg_path, "close", "1")
         assert code == 0 and "Finish this task" in out
         assert fake.posted(1) == [] and fake.issues[1].state == state
 
@@ -493,7 +511,7 @@ class TestClose:
                              "account": HELPER[0],
                              "sent_at": "2026-12-17T12:00:00Z", "told": []}
         lead.write_state(root, data)
-        code, out = run(fake, cfg_path, "close", "1", "--reason", "No.")
+        code, out = run(fake, cfg_path, "close", "1")
         assert code == 0 and "holds an order" in out
         assert fake.posted(1) == [] and fake.issues[1].state == "open"
 
@@ -502,7 +520,7 @@ class TestClose:
         sorting task can end."""
         fake.issue(1, STRANGER[0], "Hello.", state="closed")
         sorted_as(root, 1)
-        code, out = run(fake, cfg_path, "close", "1", "--reason", "No.")
+        code, out = run(fake, cfg_path, "close", "1")
         assert code == 0 and "closed already" in out
         assert fake.posted(1) == []
         assert lead.read_state(root)["sorts"]["1"]["closed"]
@@ -513,8 +531,9 @@ class TestClose:
         fake.issue(1, STRANGER[0], "Hello.")
         sorted_as(root, 1)
         fake.fail = ["", "", 'raw:[{"user": null, "body": "Hi."}]']
-        code, out = run(fake, cfg_path, "close", "1", "--reason", "No.")
-        assert code == 0 and fake.posted(1) == [f"{sort.THANKS} No."]
+        code, out = run(fake, cfg_path, "close", "1")
+        assert code == 0 and fake.posted(1) == [
+            f"{sort.THANKS} {sort.REASONS['docs']}"]
 
     def test_it_looks_for_its_thanks_from_a_day_before_the_sort(
             self, fake, cfg_path, root):
@@ -524,7 +543,7 @@ class TestClose:
         data = lead.read_state(root)
         data["sorts"]["1"]["form"]["at"] = "2026-12-17T12:00:00Z"
         lead.write_state(root, data)
-        run(fake, cfg_path, "close", "1", "--reason", "No.")
+        run(fake, cfg_path, "close", "1")
         at = next(i for i, c in enumerate(fake.calls) if c.endswith("/issues/1/comments"))
         assert fake.queries[at]["since"] == ["2026-12-16T12:00:00Z"]
 
@@ -532,7 +551,7 @@ class TestClose:
         fake.issue(1, STRANGER[0], "Hello.")
         sorted_as(root, 1)
         fake.fail = ["", "", "raw:[1]"]
-        code, out = run(fake, cfg_path, "close", "1", "--reason", "No.")
+        code, out = run(fake, cfg_path, "close", "1")
         assert code == UNKNOWN and fake.posted(1) == []
 
     @pytest.mark.parametrize("verdict", [None, "take", "operator"])
@@ -541,26 +560,26 @@ class TestClose:
         fake.issue(1, STRANGER[0], "Hello.")
         if verdict:
             sorted_as(root, 1, verdict)
-        code, out = run(fake, cfg_path, "close", "1", "--reason", "No.")
+        code, out = run(fake, cfg_path, "close", "1")
         assert code == REFUSED and 'was not sorted "close"' in out
         assert fake.posted(1) == [] and fake.issues[1].state == "open"
 
     @pytest.mark.parametrize("lost", [3, 4])  # the thanks, the close
     def test_a_lost_answer_is_unknown_and_never_said_twice(
             self, fake, cfg_path, root, lost):
-        """An answer was lost: the next try, with other words, neither
-        thanks again nor stops at an issue it closed itself."""
+        """An answer was lost: the next try neither thanks again nor
+        stops at an issue it closed itself."""
         fake.issue(1, STRANGER[0], "Hello.")
         fake.comment(1, STRANGER[0], f"{sort.THANKS} not the lead's.")
         sorted_as(root, 1)
         fake.fail = [""] * lost + ["late"]
-        code, out = run(fake, cfg_path, "close", "1", "--reason", "No.")
+        code, out = run(fake, cfg_path, "close", "1")
         assert code == UNKNOWN and "never thanks twice" in out
         assert len(fake.posted(1)) == 1
         assert "closed" not in lead.read_state(root)["sorts"]["1"]
-        code, out = run(fake, cfg_path, "close", "1", "--reason",
-                        "Other words.")
-        assert code == 0 and fake.posted(1) == [f"{sort.THANKS} No."]
+        code, out = run(fake, cfg_path, "close", "1")
+        assert code == 0 and fake.posted(1) == [
+            f"{sort.THANKS} {sort.REASONS['docs']}"]
         assert fake.issues[1].state == "closed"
         assert lead.read_state(root)["sorts"]["1"]["closed"]
 
@@ -658,7 +677,7 @@ class TestNextSort:
         data = lead.read_state(root)
         data["sorts"]["4"] = {"ordered": "x"}
         lead.write_state(root, data)
-        code, out = run(fake, cfg_path, "close", "4", "--reason", "No.")
+        code, out = run(fake, cfg_path, "close", "4")
         assert code == 0 and "holds an order" in out
         assert not any(sort.THANKS in p for p in fake.posted(4))
         assert fake.issues[4].state == "open"
@@ -728,7 +747,7 @@ class TestNextSort:
         code, out = run(fake, cfg_path, "sort", "1", seen=seen,
                         answer=GOOD.replace("VERDICT: take", "VERDICT: close"))
         assert code == 0 and len(seen) == 1  # the model is asked again
-        assert run(fake, cfg_path, "close", "1", "--reason", "No.")[0] == 0
+        assert run(fake, cfg_path, "close", "1")[0] == 0
         at = next(i for i, c in enumerate(fake.calls)
                   if c.endswith("/issues/1/comments"))
         assert fake.queries[at]["since"] == ["2026-12-09T12:00:00Z"]

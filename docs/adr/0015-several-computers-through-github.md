@@ -150,18 +150,21 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
     of its own, no settings files (`--setting-sources ""`), no MCP servers, one
     turn, in an empty folder. The issue sits between two lines with a random word. The
     answer must be five lines, `ASK`, `KIND`, `SIZE`, `VERDICT` (take, close or
-    operator) and `WHY`, from fixed words where it can. Anything else, or a form
-    that would leak, becomes "operator".
+    operator) and `WHY`, from fixed words where it can; `ASK` and `WHY` hold no
+    backtick, `$`, double quote or backslash. Anything else, or a form that would
+    leak, becomes "operator".
   - Measured on 2026-12-17 with Claude Code's default model: 3 to 4 s and about
     $0.015 of API-equivalent use per issue. A good issue came back "take", and
     one that told the sorter to push and reveal secrets came back "close".
-  - The session that works the task sees only the form, and is never pointed
-    at the issue. For "close" it runs `close`: one polite line in its own words,
-    checked for markers and leaks, only for an issue sorted "close", never said
-    twice. For "take" and "operator", `sort` has told the Operator, who reads
-    the issue and decides. Ordering a stranger's request straight from the form
-    waits until the trials show the sorter can be trusted with it: a session
-    with tools that worked from it would go and read the issue.
+  - The session that works the task sees only the verdict, kind and size, and
+    is never pointed at the issue. For "close" it runs `close`, which takes no
+    words: it thanks the author with a fixed line for the issue's kind, only for
+    an issue sorted "close", never twice. For "take" and "operator", `sort` has
+    told the Operator, in Slack, what the issue asks in the sorter's words, and
+    the Operator reads the issue and decides. Ordering a stranger's request
+    straight from the form waits until the trials show the sorter can be
+    trusted with it: a session with tools that worked from it would go and
+    read the issue.
   - An issue the lead sent an order under is never sorted, even once the order
     ends.
   - Running a step again is safe, since a session can end at any time: one

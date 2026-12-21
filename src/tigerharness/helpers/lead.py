@@ -1218,10 +1218,10 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--model", default=None,
                    help="the model (default: claude's own)")
     p = sub.add_parser("close", help="thank the author of an issue from "
-                                     "outside the team, and close it")
+                                     "outside the team sorted \"close\", "
+                                     "say why in a fixed line for its kind, "
+                                     "and close it")
     p.add_argument("issue", type=int)
-    p.add_argument("--reason", required=True,
-                   help="one polite line: why it is closed")
     return parser
 
 
@@ -1286,7 +1286,7 @@ def main(argv: list[str] | None = None, *, out: TextIO | None = None,
                         clock(), notify or _slack())
         if args.cmd == "close":
             from .sort import close
-            return close(gh, cfg, args.issue, args.reason, out, clock())
+            return close(gh, cfg, args.issue, out, clock())
         ck = Check(cfg, GitHub(gh.token, gh.api, CHECK_CALL_S),
                    Path(cfg.journal), notify or _slack(), journal, clock(),
                    time.monotonic() + CHECK_S)
