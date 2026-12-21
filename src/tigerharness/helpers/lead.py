@@ -579,6 +579,44 @@ def _stamps(value: Any) -> bool:
         isinstance(k, str) and _is_stamp(v) for k, v in value.items())
 
 
+Fields = dict[str, tuple[Callable[[Any], bool], bool]]
+
+
+def _is_text(value: Any) -> bool:
+    return isinstance(value, str)
+
+
+def _is_bool(value: Any) -> bool:
+    return isinstance(value, bool)
+
+
+def _is_helper(value: Any) -> bool:
+    """Is *value* a helper's name as the list keeps it?"""
+    return isinstance(value, str) and is_name(value)
+
+
+def _is_branch(value: Any) -> bool:
+    """Is *value* an order's branch (:func:`.helper.branch`)?"""
+    if not isinstance(value, str) or not value.startswith("helper/issue-"):
+        return False
+    number, _, take = value[len("helper/issue-"):].partition("-")
+    return _is_key(number) and (take == "" or (_is_key(take)
+                                               and int(take) > 1))
+
+
+def _fits(fields: Fields) -> Callable[[Any], bool]:
+    return lambda value: _unfit_fields(value, fields) is None
+
+
+#: A ping shown in an order's issue (:mod:`.choose`), and its answer.
+PING_FIELDS: Fields = {
+    "n": (_is_number, True),
+    "at": (_is_stamp, True),
+    "shown": (lambda v: v is None or _is_stamp(v), True),
+    "failed": (_is_bool, False),
+}
+ANSWERED_FIELDS: Fields = {"n": (_is_number, True), "at": (_is_stamp, True)}
+
 #: What each field of an order's record holds, and whether it must be
 #: there. Fields it does not name are not read.
 SENT_FIELDS: dict[str, tuple[Callable[[Any], bool], bool]] = {
@@ -593,6 +631,76 @@ SENT_FIELDS: dict[str, tuple[Callable[[Any], bool], bool]] = {
     "resumed": (lambda v: isinstance(v, bool), False),
     "resume_failed": (lambda v: isinstance(v, bool), False),
     "pull": (_is_number, False),
+    "ended": (_is_bool, False),
+    "gone_since": (_is_stamp, False),
+    "any": (_is_task, False),
+    "ready": (_is_bool, False),
+    "seen": (_all(_is_number), False),
+    "ping": (_fits(PING_FIELDS), False),
+    "answered": (_fits(ANSWERED_FIELDS), False),
+}
+
+#: A post a task for any helper notes before it makes it, by its kind.
+PENDING_FIELDS: dict[str, Fields] = {
+    "open": {"at": (_is_stamp, True)},
+    "order": {"helper": (_is_helper, True), "at": (_is_stamp, True)},
+    "ping": {"n": (_is_number, True), "at": (_is_stamp, True)},
+    "withdraw": {"why": (_is_text, True), "quiet": (_is_bool, True),
+                 "note": (_is_text, True), "branch": (_is_branch, True),
+                 "at": (_is_stamp, True)},
+}
+
+
+def _pending_fits(value: Any) -> bool:
+    return (isinstance(value, dict) and _is_text(value.get("kind"))
+            and value["kind"] in PENDING_FIELDS
+            and _unfit_fields(value, PENDING_FIELDS[value["kind"]]) is None)
+
+
+#: A task for any helper (``any``, by its task id; :mod:`.choose`).
+ANY_FIELDS: Fields = {
+    "priority": (lambda v: _is_text(v) and v in PRIORITIES, True),
+    "title": (lambda v: _is_text(v) and v.strip() != ""
+              and len(v) <= TITLE_MAX, True),
+    "order": (lambda v: _is_text(v) and v.strip() != "", True),
+    "since": (_is_stamp, True),
+    "asked": (_all(_is_helper), True),
+    "pending": (_pending_fits, False),
+    "issue": (_is_number, False),
+    "key": (lambda v: _is_text(v) and len(v) == 16
+            and set(v) <= set("0123456789abcdef"), False),
+    "note": (_is_text, False),
+    "gone_since": (_is_stamp, False),
+    "ping_id": (_is_number, False),
+    "ping_n": (lambda v: type(v) is int and v >= 0, False),
+}
+
+#: A helper's line in the roll call, as the record keeps it.
+ROLL_LINE_FIELDS: Fields = {
+    "line": (_is_text, True), "day": (_is_text, True),
+    "v2": (_is_bool, True), "account": (_is_number, True)}
+
+
+def _roll_lines(value: Any) -> bool:
+    return isinstance(value, dict) and all(
+        _is_helper(k) and _unfit_fields(v, ROLL_LINE_FIELDS) is None
+        for k, v in value.items())
+
+
+#: The roll call (``roll``; :func:`.choose.read_roll`).
+ROLL_FIELDS: Fields = {
+    "issue": (_is_number, False),
+    "told": (_all(_is_text), False),
+    "seen_in": (_is_number, False),
+    **{name: (_roll_lines, False) for name in ("own", "carried", "seen")},
+}
+
+#: The lists of the record, and what each item holds.
+LIST_FIELDS: dict[str, Fields] = {
+    "withdrawn": {"account": (_is_number, True),
+                  "branch": (_is_branch, True),
+                  "issue": (_is_number, True), "at": (_is_stamp, True)},
+    "tell": {"text": (_is_text, True), "tried": (_is_stamp, False)},
 }
 
 
@@ -680,6 +788,34 @@ def _unfit(data: Any) -> str | None:
         return f"sort_note: {bad}"
     if "sign_in_told" in data and not _is_stamp(data["sign_in_told"]):
         return "sign_in_told"
+    return _unfit_for_any(data)
+
+
+def _unfit_for_any(data: dict[str, Any]) -> str | None:
+    """Where the fields of tasks for any helper (:mod:`.choose`) are not
+    as written, or None."""
+    tasks = data.get("any", {})
+    if not isinstance(tasks, dict):
+        return "any"
+    for key, task in tasks.items():
+        bad = None if _is_task(key) else "its task id"
+        bad = bad or _unfit_fields(task, ANY_FIELDS)
+        if bad:
+            return f"any {key[:20]!r}: {bad}"
+    if not _all(_is_task)(data.get("resume", [])):
+        return "resume"
+    bad = _unfit_fields(data.get("roll", {}), ROLL_FIELDS)
+    if bad:
+        return f"roll: {bad}"
+    for name, fields in LIST_FIELDS.items():
+        if not _all(_fits(fields))(data.get(name, [])):
+            return name
+    quiet = data.get("quiet", {})
+    if not (isinstance(quiet, dict) and all(
+            _is_helper(k) and _is_stamp(v) for k, v in quiet.items())):
+        return "quiet"
+    if not _all(_is_number)(data.get("closed_pulls", [])):
+        return "closed_pulls"
     return None
 
 

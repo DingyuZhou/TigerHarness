@@ -1377,12 +1377,72 @@ class TestReads:
             f"issue #{ISSUE}: its task is gone"]
         assert state(root)["sent"] == {}
 
+    @pytest.mark.parametrize("where,value", [
+        ("any", []), ("any.<id>", "../x"), ("any.priority", "P9"),
+        ("any.title", " "), ("any.title", 5), ("any.order", ""),
+        ("any.since", "noon"), ("any.asked", "Sai"), ("any.asked", ["S ai"]),
+        ("any.pending", {"kind": "post", "at": "2026-12-17T12:00:00Z"}),
+        ("any.pending", {"kind": "order", "helper": "S ai",
+                         "at": "2026-12-17T12:00:00Z"}),
+        ("any.pending", {"kind": "ping", "n": 0,
+                         "at": "2026-12-17T12:00:00Z"}),
+        ("any.pending", {"kind": "withdraw", "why": "x", "quiet": False,
+                         "note": "", "branch": "main",
+                         "at": "2026-12-17T12:00:00Z"}),
+        ("any.pending", {"kind": ["open"]}), ("any.issue", "51"),
+        ("any.key", "zz"), ("any.key", "0123456789abcde-"), ("any.note", 5),
+        ("any.gone_since", "x"), ("any.ping_id", 0), ("any.ping_n", -1),
+        ("sent.any", "../x"), ("sent.ended", "yes"), ("sent.gone_since", 5),
+        ("sent.ready", 1), ("sent.seen", ["1"]),
+        ("sent.ping", {"n": 1, "at": "2026-12-17T12:00:00Z"}),
+        ("sent.ping", {"n": 1, "at": "2026-12-17T12:00:00Z", "shown": "x"}),
+        ("sent.ping", {"n": 1, "at": "2026-12-17T12:00:00Z", "shown": None,
+                       "failed": "y"}),
+        ("sent.answered", {"n": 1}), ("resume", ["../x"]), ("resume", "x"),
+        ("roll", []), ("roll.issue", "50"), ("roll.told", [1]),
+        ("roll.seen_in", "50"),
+        ("roll.own", {"S ai": {"line": "w", "day": "d", "v2": True,
+                               "account": 1}}),
+        ("roll.seen", {"Sai": {"line": "w", "day": "d", "v2": "yes",
+                               "account": 1}}),
+        ("withdrawn", [{"account": 1}]),
+        ("withdrawn", [{"account": 1, "branch": "helper/issue-1-1",
+                        "issue": 1, "at": "2026-12-17T12:00:00Z"}]),
+        ("tell", [{"text": 5}]), ("tell", [{"text": "x", "tried": "noon"}]),
+        ("quiet", {"Sai": "noon"}), ("quiet", []), ("closed_pulls", ["1"])])
+    def test_a_record_field_not_as_written_stops_the_check(
+            self, fake, path, root, task, tmp_path, where, value):
+        """Every field of a task for any helper is checked when the record
+        is read: one not as the check writes it stops the check before it
+        reaches GitHub or the board."""
+        given(fake, path, root, task, tmp_path)
+        data = state(root)
+        top, _, field = where.partition(".")
+        if top == "any" and field == "<id>":
+            data["any"][value] = data["any"].pop(task)
+        elif top == "any" and field:
+            data["any"][task][field] = value
+        elif top == "sent" and field:
+            data["sent"][str(ISSUE)][field] = value
+        elif top == "roll" and field:
+            data["roll"][field] = value
+        else:
+            data[top] = value
+        lead.state_path(root).write_text(json.dumps(data))
+        board, start = Board(), len(fake.calls)
+        with pytest.raises(github.SetupError,
+                           match="is not the lead's record"):
+            check(fake, path, root, 1, board=board)
+        assert board.calls == [] and fake.calls[start:] == []
+
     def test_old_withdrawals_are_forgotten_after_30_days(
             self, fake, path, root, task, tmp_path):
         roll(fake)
         lead.write_state(root, {"sent": {}, "reviewed": [], "withdrawn": [
-            {"account": 1, "branch": "b", "issue": 1, "at": stamp(-31 * 1440)},
-            {"account": 2, "branch": "b", "issue": 2, "at": stamp(-29 * 1440)},
+            {"account": 1, "branch": "helper/issue-1", "issue": 1,
+             "at": stamp(-31 * 1440)},
+            {"account": 2, "branch": "helper/issue-2", "issue": 2,
+             "at": stamp(-29 * 1440)},
         ]})
         check(fake, path, root)
         assert [w["account"] for w in state(root)["withdrawn"]] == [2]
@@ -1454,7 +1514,7 @@ class TestRollCall:
         lead.write_state(root, {"sent": {}, "reviewed": [], "roll": {
             "issue": ROLL, "seen": {"Sai": {"line": "waiting",
                                             "day": "2026-12-01",
-                                            "v2": True}}}})
+                                            "v2": True, "account": SAI[0]}}}})
         for_any(fake, path, task, tmp_path)
         monkeypatch.setattr(github, "MAX_PAGES", 1)
         monkeypatch.setattr(github, "PER_PAGE", 3)  # 3 comments: at the limit
@@ -1570,7 +1630,8 @@ class TestRollCall:
         lead.write_state(root, {"sent": {}, "reviewed": [], "roll": {
             "issue": ROLL, "seen": {"Rukawa": {"line": "waiting",
                                                "day": "2026-12-01",
-                                               "v2": True}}}})
+                                               "v2": True,
+                                               "account": RUKAWA[0]}}}})
         for_any(fake, path, task, tmp_path)
         fake.fail_on[f"GET {REPO}/issues/{ROLL}/comments"] = ["500", "500"]
         slack = Slack()

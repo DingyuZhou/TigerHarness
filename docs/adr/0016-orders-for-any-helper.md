@@ -330,8 +330,11 @@ These come in addition to ADR 0015's rules.
   each order's pull request has been ready, each helper's last withdrawal for going
   quiet, the roll call's last good read (and lines carried from an earlier roll call),
   the posts seen in each issue, the messages for the Operator not yet sent, and the
-  tasks the lead works whose resume is not yet done. Its reader
-  ignores keys it does not know, and the board's own files get no new field: a task
+  tasks the lead works whose resume is not yet done. Its reader checks each of these
+  fields as the check writes it, and refuses the record otherwise, before anything
+  reaches GitHub or the board; it ignores keys it does not know (the account an older
+  record kept for the lead is one: the lead is the account each check signs in as),
+  and the board's own files get no new field: a task
   for any helper is a paused task. So `AGENTS.md`'s two steps for a journal field are
   not needed. The waiting times and each helper's hours are in the lead's list.
 
