@@ -227,7 +227,7 @@ class TestSetupInAClone:
         assert git(clone, "config", "--local", project.PROGRAM_KEY).strip() \
             == helper.program_path()
         exclude = (clone / ".git" / "info" / "exclude").read_text()
-        assert ".claude/settings.local.json\n.worktrees/\n" in exclude
+        assert all(f"\n{line}\n" in exclude for line in project.EXCLUDED)
         hook = (clone / ".git" / "hooks" / "pre-push").read_text()
         assert hook.startswith(helper.HOOK_HEAD)
         assert "--config" not in hook and "scan --pre-push" in hook
@@ -245,12 +245,20 @@ class TestSetupInAClone:
         (clone / ".worktrees" / "x").write_text("")
         assert git(clone, "status", "--porcelain") == ""
 
-    def test_an_exclude_file_without_a_last_newline(self, fake, clone):
+    def test_an_exclude_file_without_a_last_newline(self, clone):
         (clone / ".git" / "info").mkdir(exist_ok=True)
         (clone / ".git" / "info" / "exclude").write_text("*.tmp")
-        assert main(fake, *SETUP)[0] == 0
+        assert project.exclude(clone) == list(project.EXCLUDED)
         text = (clone / ".git" / "info" / "exclude").read_text()
         assert text.startswith("*.tmp\n# Written by")
+
+    def test_setup_writes_each_exclude_line_once(self, fake, clone):
+        """The sandbox's settings' writer adds its lines first, and the
+        project's adds only the rest."""
+        assert main(fake, *SETUP)[0] == 0
+        lines = (clone / ".git" / "info" / "exclude").read_text().splitlines()
+        assert [x for x in lines if not x.startswith("#")] == list(
+            project.EXCLUDED)
 
     def test_the_exclude_file_of_a_worktree_is_the_clones(self, fake, clone):
         (clone / "a").write_text("a")
@@ -383,7 +391,7 @@ class TestSetupInAClone:
         """Section 6, item 4: the helper's line reaches the roll call the
         same day."""
         assert main(fake, *SETUP)[0] == 0
-        memory = folder(sandbox_config_root) / "roll-call.json"
+        memory = folder(sandbox_config_root) / "working" / "roll-call.json"
         memory.write_text("{}")
         assert main(fake, *SETUP)[0] == 0
         assert memory.exists()  # nothing changed
@@ -686,6 +694,43 @@ class TestEveryProjectsWords:
         assert project.other_words(own, root) == (
             "Other", "Old", "Gone", "Led", "Led2")
         assert "Mine" in project.other_words(root / "helper.json", root)
+
+    def test_a_session_may_read_each_file_the_scan_reads(self, tmp_path,
+                                                         monkeypatch):
+        """Claude Code's sandbox opens only :func:`.project.word_places`
+        of TigerHarness's folder: each place the words come from is in
+        one, and a lead's sign-in is in none."""
+        root = tmp_path
+        for repo in ("o/mine", "o/other"):
+            project.folder(repo, root).mkdir(parents=True)
+        seen: list[Path] = []
+        monkeypatch.setattr(project, "_there",
+                            lambda path: seen.append(path) or False)
+        project.other_words(project.folder("o/mine", root) / "helper.json",
+                            root)
+        places = project.word_places(root)
+
+        def opened(path):
+            return any(path == p or p in path.parents for p in places)
+        assert len(seen) == 7 and all(opened(path) for path in seen)
+        assert not opened(root / "lead-gh" / "token")
+
+    def test_setup_lets_a_session_read_and_write_its_project_only(
+            self, fake, clone, sandbox_config_root):
+        assert main(fake, *SETUP)[0] == 0
+        here = folder(sandbox_config_root)
+        data = json.loads((clone / ".claude" / "settings.local.json")
+                          .read_text())
+        walls = data["sandbox"]["filesystem"]
+        assert walls["allowWrite"][:3] == [
+            str(here / "helper.lock"), str(here / "helper-take.lock"),
+            str(here / "working")]
+        reads = walls["allowRead"]
+        assert str(here) in reads and str(sandbox_config_root) not in reads
+        assert all(str(p) in reads
+                   for p in project.word_places(sandbox_config_root))
+        assert f"Edit(/{sandbox_config_root}/**)" in data["permissions"][
+            "deny"]
 
     def test_a_file_that_cannot_be_read_refuses(self, tmp_path):
         (project.folder("o/bad", tmp_path)).mkdir(parents=True)

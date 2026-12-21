@@ -3,10 +3,10 @@
 
 Each project a user works with has a folder of its own under the config
 root, ``projects/<owner>/<repo>/``, in lower case: the helper's trust
-file, its locks, ``working/`` and ``roll-call.json``. A clone names its
-project in its own git config, ``tigerharness.project``, which ``helper
-setup`` writes, and which every command run in the clone (its worktrees
-and its pre-push hook too) reads with ``git config --local``. Setup also
+file, its locks and ``working/`` (the roll call's memory too). A clone
+names its project in its own git config, ``tigerharness.project``, which
+``helper setup`` writes, and which every command run in the clone (its
+worktrees and its pre-push hook too) reads with ``git config --local``. Setup also
 writes ``tigerharness.program``, the full path of the program, which the
 skill runs.
 
@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Callable
 
 from .github import SetupError, is_repo, load_config
+from .sandbox import IGNORED
 
 log = logging.getLogger(__name__)
 
@@ -41,8 +42,10 @@ LEAD = "helpers.json"
 #: Written into a project's folder for as long as setup moves files in.
 MOVING = "moving"
 #: What the clone's exclude file gets, so that git never adds them: the
-#: settings hold home-folder paths, and orders run in ``.worktrees/``.
-EXCLUDED = (".claude/settings.local.json", ".worktrees/")
+#: sandbox's (the settings hold home-folder paths), which its settings'
+#: writer adds first, and ``.worktrees/``, where an order ran before
+#: Claude Code made its worktrees.
+EXCLUDED = (*IGNORED, "/.worktrees/")
 SETTINGS = ".claude/settings.local.json"
 GIT_S = 300
 
@@ -285,6 +288,14 @@ def _projects(root: Path) -> list[Path]:
         except OSError:
             raise SetupError(UNREAD) from None
     return found
+
+
+def word_places(root: Path) -> list[Path]:
+    """Where :func:`other_words` reads under *root*: the project folders,
+    the old place's trust file and lead's list, and ``forgotten/``. A
+    helper's session may read them, and nothing else of *root* but its
+    own project's folder (:mod:`.sandbox`)."""
+    return [root / "projects", root / TRUST, root / LEAD, root / "forgotten"]
 
 
 def other_words(own: Path, root: Path | None = None) -> tuple[str, ...]:

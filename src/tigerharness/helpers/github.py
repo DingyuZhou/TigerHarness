@@ -459,6 +459,9 @@ class Config:
     #: GitHub: the one repository its pushes go to. "" in a trust file
     #: from before: the project's name under the helper's own account.
     fork: str = ""
+    #: "own" when the person at this computer told setup that its login is
+    #: the helper's alone (ADR 0015, rule 9); "" when shared, or not asked.
+    login: str = ""
     #: The private words of the other projects this user works with,
     #: which no post or push may hold either (ADR 0018). Read with the
     #: trust file, never written into it.
@@ -472,7 +475,7 @@ class Config:
                 "every_minutes": self.every_minutes,
                 "hours": list(self.hours),
                 "notebook": self.notebook, "base": self.base,
-                "fork": self.fork}
+                "fork": self.fork, "login": self.login}
 
 
 def load_config(path: Path) -> Config:
@@ -494,7 +497,7 @@ def load_config(path: Path) -> Config:
     every, hours = data.get("every_minutes", EVERY_MINUTES), data.get("hours", [])
     notebook = data.get("notebook", "")
     base = data.get("base", "develop")
-    fork = data.get("fork", "")
+    fork, login = data.get("fork", ""), data.get("login", "")
     if not (isinstance(repo, str) and is_repo(repo)):
         raise SetupError(f"{path}: \"repo\" is not an owner/name")
     if not (isinstance(helper, str) and is_name(helper)):
@@ -517,6 +520,8 @@ def load_config(path: Path) -> Config:
         raise SetupError(f"{path}: \"hours\" is not a list of windows")
     if not (fork == "" or isinstance(fork, str) and is_repo(fork)):
         raise SetupError(f"{path}: \"fork\" is not an owner/name")
+    if login not in ("", "own"):
+        raise SetupError(f"{path}: \"login\" is neither \"own\" nor \"\"")
     try:
         windows = [hours_.parse(h).text() for h in hours]
     except ValueError as exc:
@@ -528,7 +533,7 @@ def load_config(path: Path) -> Config:
         raise SetupError(f"{path}: \"base\" is not a branch name")
     return Config(repo, helper, frozenset(ids),
                   tuple(w.strip() for w in words), own, every, tuple(windows),
-                  notebook, base, fork)
+                  notebook, base, fork, login)
 
 
 def _kept_keys(path: Path, known: dict[str, Any]) -> dict[str, Any]:
