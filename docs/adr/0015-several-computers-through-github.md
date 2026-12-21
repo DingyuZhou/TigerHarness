@@ -152,9 +152,11 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
 5. Nothing private leaves: before every post and push, a check looks for tokens and
    for the private words listed in the file of rule 1, and stops on a hit. A word is
    found however white space splits it, across line ends too, in a post, a file, or
-   the lines one commit adds in a row. A helper posts its pull
-   request's title and body, and its comments, through `helper pr` and `helper
-   comment`, which check them first.
+   the lines one commit adds in a row. A push whose new commits add or move a
+   submodule is refused too: git would push that submodule's own commits along,
+   and the check reads none of them. A helper posts its pull request's title and
+   body, and its comments, through `helper pr` and `helper comment`, which check
+   them first.
 6. A failed or strange answer from GitHub means "unknown": wait longer and say so.
    Never "no work", "taken" or "withdrawn". A thread longer than a helper reads is
    known, not unknown: its issue holds no order the helper takes, the wait names it

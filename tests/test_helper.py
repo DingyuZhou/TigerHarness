@@ -1445,6 +1445,109 @@ class TestHook:
         assert "b.txt: line 2: private word 1" in pushed.stdout
         assert "a.txt" not in pushed.stdout
 
+    def with_submodule(self, tmp_path) -> tuple[Path, Path]:
+        """The clone of :meth:`repo` with a submodule, pushed before the
+        hook was there, and the submodule's own remote."""
+        repo = self.repo(tmp_path)
+        remote = tmp_path / "sub.git"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main",
+                        str(remote)], check=True)
+        first = tmp_path / "first"
+        subprocess.run(["git", "clone", "-q", str(remote), str(first)],
+                       check=True, capture_output=True)
+        git(first, "commit", "-q", "--allow-empty", "-m", "s0")
+        git(first, "push", "-q", "origin", "HEAD:main")
+        git(repo, "-c", "protocol.file.allow=always", "submodule", "add",
+            str(remote), "sub")
+        git(repo, "commit", "-m", "add the submodule")
+        git(repo, "push", "-q", "origin", "helper/work")
+        return repo, remote
+
+    @staticmethod
+    def commits(remote: Path) -> int:
+        return len(subprocess.run(["git", "rev-list", "--all"], cwd=remote,
+                                  capture_output=True, text=True,
+                                  check=True).stdout.split())
+
+    def test_a_push_that_moves_a_submodule_is_refused(
+            self, fake, cfg_path, tmp_path, monkeypatch):
+        """Rule 5: git would push the submodule's own commits along, which
+        no scan reads; the push is refused before any of them goes."""
+        repo, remote = self.with_submodule(tmp_path)
+        monkeypatch.chdir(repo)
+        assert run(fake, cfg_path, "hook")[0] == 0
+        # On a branch of the same name, which git pushes along.
+        git(repo / "sub", "switch", "-q", "-c", "helper/work")
+        git(repo / "sub", "commit", "-q", "--allow-empty", "-m",
+            f"s1 {PRIVATE}")
+        git(repo, "commit", "-a", "-m", "move the submodule")
+        pushed = subprocess.run(
+            ["git", "-c", "protocol.file.allow=always", "push",
+             "--recurse-submodules=on-demand", "origin", "helper/work"],
+            cwd=repo, capture_output=True, text=True)
+        assert pushed.returncode != 0
+        assert ", sub: a submodule changes; a helper's push changes none" in (
+            pushed.stdout)
+        assert self.commits(remote) == 1  # s0 only: s1 never left
+        head, base = (subprocess.run(
+            ["git", "rev-parse", "--short", ref], cwd=repo, capture_output=True,
+            text=True, check=True).stdout.strip()
+            for ref in ("HEAD", "origin/helper/work"))
+        monkeypatch.setattr(sys, "stdin", io.StringIO(
+            f"refs/heads/helper/work {head} refs/heads/helper/work {base}\n"))
+        code, out = run(fake, cfg_path, "scan", "--pre-push", "origin",
+                        FORK_URL)
+        assert code == helper.REFUSED
+        assert out.startswith(f"commit {head}, sub: a submodule changes")
+
+    def test_a_merge_that_takes_a_pushed_move_goes(
+            self, fake, cfg_path, tmp_path, monkeypatch):
+        """A submodule moved by a commit a remote-tracking branch holds,
+        and a merge that takes that move as it is, push nothing new of
+        the submodule's: such a push goes."""
+        repo, remote = self.with_submodule(tmp_path)
+        git(repo, "switch", "-q", "-c", "helper/moved")
+        git(repo / "sub", "commit", "-q", "--allow-empty", "-m", "s1")
+        git(repo / "sub", "push", "-q", "origin", "HEAD:main")
+        git(repo, "commit", "-a", "-m", "move the submodule")
+        git(repo, "push", "-q", "origin", "helper/moved")
+        monkeypatch.chdir(repo)
+        assert run(fake, cfg_path, "hook")[0] == 0
+        git(repo, "switch", "-q", "helper/work")
+        (repo / "b.txt").write_text("fine\n")
+        git(repo, "add", "b.txt")
+        git(repo, "commit", "-m", "other work")
+        git(repo, "merge", "-q", "--no-ff", "-m", "take the move",
+            "helper/moved")
+        git(repo, "-c", "protocol.file.allow=always", "push", "-q",
+            "--recurse-submodules=on-demand", "origin", "helper/work")
+        assert self.commits(remote) == 2
+
+    def test_a_merge_that_moves_a_submodule_itself_is_refused(
+            self, fake, cfg_path, tmp_path, monkeypatch):
+        """A merge whose submodule is neither parent's moves it too."""
+        repo, remote = self.with_submodule(tmp_path)
+        git(repo, "switch", "-q", "-c", "helper/moved")
+        git(repo / "sub", "switch", "-q", "-c", "helper/work")
+        git(repo / "sub", "commit", "-q", "--allow-empty", "-m", "s1")
+        git(repo / "sub", "push", "-q", "origin", "helper/work")
+        git(repo, "commit", "-a", "-m", "move the submodule")
+        git(repo, "push", "-q", "origin", "helper/moved")
+        monkeypatch.chdir(repo)
+        assert run(fake, cfg_path, "hook")[0] == 0
+        git(repo, "switch", "-q", "helper/work")
+        git(repo, "merge", "-q", "--no-ff", "--no-commit", "helper/moved")
+        git(repo / "sub", "commit", "-q", "--allow-empty", "-m", "s2")
+        git(repo, "add", "sub")
+        git(repo, "commit", "-m", "take the move, and move it again")
+        pushed = subprocess.run(
+            ["git", "-c", "protocol.file.allow=always", "push",
+             "--recurse-submodules=on-demand", "origin", "helper/work"],
+            cwd=repo, capture_output=True, text=True)
+        assert pushed.returncode != 0
+        assert "a submodule changes" in pushed.stdout
+        assert self.commits(remote) == 2  # s0 and s1: s2 never left
+
     @pytest.mark.parametrize("how", ["project", "pushurl", "main", "tag",
                                      "spaced"])
     def test_a_push_goes_to_the_fork_s_own_branches_only(

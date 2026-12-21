@@ -783,6 +783,33 @@ def _diff_texts(base: str, head: str,
             yield f"commit {commit}, {path}", "\n".join(added), line
 
 
+#: The mode git gives a submodule in a tree.
+SUBMODULE = "160000"
+
+
+def _submodules(base: str, head: str,
+                run: Callable[..., subprocess.CompletedProcess],
+                ) -> Iterator[str]:
+    """``commit <c>, <path>`` for each submodule a commit of *head* adds or
+    moves, of the commits *base* and no remote-tracking branch holds. Git
+    pushes such a submodule's own commits along (``--recurse-submodules``),
+    which no scan of this repository reads. A merge counts where it
+    differs from every parent, as git reads it then; one that takes a
+    parent's submodule as it is does not."""
+    log = _git(run, "log", "--root", "--raw", "-c", "--format=%x00%h", head,
+               "--not", *([base] if base else []), "--remotes")
+    commit = ""
+    for row in log.split("\n"):
+        if row.startswith("\0"):
+            commit = row[1:]
+        elif row.startswith(":"):
+            # ":old new ..." for one parent, "::p1 p2 new ..." for two.
+            parents = len(row) - len(row.lstrip(":"))
+            meta, _, path = row.partition("\t")
+            if meta.lstrip(":").split(" ")[parents] == SUBMODULE:
+                yield f"commit {commit}, {path}"
+
+
 #: What git gives a pre-push hook for a ref it deletes, or one the remote
 #: does not have yet.
 NO_COMMIT = "0" * 40
@@ -869,7 +896,8 @@ def scan(cfg: Config, paths: list[str], ranges: list[tuple[str, str]],
          stdin: TextIO | None = None, refs: str = "") -> int:
     """0 when nothing in *paths* (``-``: stdin), in the commits of each
     ``(base, head)`` of *ranges*, or in the ref names *refs* holds a token
-    or a private word; 1, and where, when something does."""
+    or a private word, and no such commit changes a submodule; 1, and
+    where, when something does."""
     texts: list[tuple[str, str, int]] = ([("the ref names", refs, 1)]
                                          if refs else [])
     for p in paths:
@@ -887,6 +915,10 @@ def scan(cfg: Config, paths: list[str], ranges: list[tuple[str, str]],
         texts += list(_diff_texts(base, head, run))
     hits = [f"{where}: {note}" for where, text, first in texts
             for note in leaks(text, cfg.private_words, secrets, first)]
+    for base, head in ranges:
+        hits += [f"{where}: a submodule changes; a helper's push changes "
+                 f"none (ADR 0015, rule 5)"
+                 for where in _submodules(base, head, run)]
     for hit in hits:
         print(hit, file=out)
     if hits:
