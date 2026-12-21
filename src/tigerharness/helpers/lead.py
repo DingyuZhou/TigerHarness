@@ -158,6 +158,10 @@ class SignIn(SetupError):
     fine-grained one, or one GitHub refuses (expired, say)."""
 
 
+class LongThread(TooLong):
+    """An order's issue holds more comments than the lead reads."""
+
+
 class BadRecord(SetupError):
     """The lead's record cannot be read, or is not as the check writes
     it: the check stops at it until the Operator puts it right."""
@@ -175,11 +179,9 @@ def lead_token() -> str:
     try:
         token = _read_token(folder)
     except OSError as exc:
-        why = ("it or its folder is a link: put the folder and the file "
-               "themselves there" if exc.errno in (errno.ELOOP, errno.ENOTDIR)
-               else exc.strerror or type(exc).__name__)
         raise SignIn(f"the lead's sign-in to GitHub, {path}, cannot be read "
-                     f"({why}). How to make it: {SIGN_IN_DOC}") from None
+                     f"({_why_unread(folder, exc)}). How to make it: "
+                     f"{SIGN_IN_DOC}") from None
     except ValueError as exc:
         raise SignIn(f"the lead's sign-in to GitHub, {path}: {exc}. How to "
                      f"make it: {SIGN_IN_DOC}") from None
@@ -189,6 +191,23 @@ def lead_token() -> str:
                      f"for the project's repository. How to make it: "
                      f"{SIGN_IN_DOC}")
     return token
+
+
+def _why_unread(folder: Path, exc: OSError) -> str:
+    """Why the token file in *folder* could not be opened, in words: a
+    link or a file where a folder should be, said as such."""
+    if exc.errno not in (errno.ELOOP, errno.ENOTDIR):
+        return exc.strerror or type(exc).__name__
+    try:
+        mode = os.lstat(folder).st_mode
+    except OSError:
+        return "a folder above its folder is not a folder"
+    if stat.S_ISLNK(mode):
+        return "its folder is a link: put the folder itself there"
+    if not stat.S_ISDIR(mode):
+        return "its folder is not a folder"
+    # The folder opened as one, so the file is what is not followed.
+    return "it is a link: put the file itself there"
 
 
 def _read_token(folder: Path) -> str:
@@ -977,7 +996,11 @@ def _look(ck: Check, data: dict[str, Any], number: int) -> None:
         log.info("helpers check: issue #%s: %s", number, exc)
         since = rec.setdefault("failing_since", _stamp(ck.now))
         why = (f"its comment list is too long to read ({too_long_at()} "
-               f"comments or more)." if isinstance(exc, TooLong) else
+               f"comments or more). Close the issue to end the order: its "
+               f"pull request is not made a review task while the order "
+               f"stands." if isinstance(exc, LongThread) else
+               f"a list the lead reads for it is too long to read ({exc})."
+               if isinstance(exc, TooLong) else
                "deleted, moved, or not in the repository of the lead's "
                "token?")
         if (ck.now - _seconds(since) >= UNREADABLE_S
@@ -1015,7 +1038,10 @@ def check_if_lead(root: Path, path: Path | None = None, *,
     is the journal it names; nothing otherwise: another team on this
     computer works with no helpers. What the drive timer's report calls.
     It ends within :data:`CHECK_S` of its start, and within
-    :data:`REPORT_S` of *started* (on *ticks*), when the report began."""
+    :data:`REPORT_S` of *started* (on *ticks*), when the report began.
+    When the lead cannot sign in, or its record stops the check, the
+    Operator hears so once a day (:func:`_cannot_sign_in`,
+    :func:`_bad_record`, which keeps when in :data:`RECORD_TOLD_FILE`)."""
     begin = ticks()
     deadline = begin + CHECK_S
     if started is not None:
@@ -1077,9 +1103,10 @@ def _bad_record(root: Path, notify: Notify, now: float, exc: BadRecord,
     """Tell the Operator that the lead's record stops the check, which
     file and that it needs a look, at most once in
     :data:`SIGN_IN_TELL_S`, and only with time left before *until*. When
-    it was told is kept in :data:`RECORD_TOLD_FILE`, beside the record. A
-    message whose fate is not known counts as told; a time told that is
-    still to come does not."""
+    it was told is kept in :data:`RECORD_TOLD_FILE`, beside the record;
+    when that cannot be written, the message says so, and comes at every
+    check. A message whose fate is not known counts as told; a time told
+    that is still to come does not."""
     try:
         with _locked(root, until, ticks), _folder(root) as folder:
             last = _told_at(folder)
@@ -1087,11 +1114,22 @@ def _bad_record(root: Path, notify: Notify, now: float, exc: BadRecord,
                 return
             if ticks() >= until:
                 raise Late
-            if notify(f"The helpers check follows no helper: "
-                      f"{_slack_safe(str(exc))}. That file needs a look: the "
-                      f"check stops at it until it reads as the check "
-                      f"writes it.") is not False:
+            # Noted before it is said, so that a note that cannot be
+            # written is said to be why the message comes again.
+            try:
                 _write_own(folder, RECORD_TOLD_FILE, _stamp(now) + "\n")
+                again = ""
+            except OSError as why:
+                again = (f" It cannot note that it told you, in "
+                         f"{root / STATE_DIR / RECORD_TOLD_FILE} "
+                         f"({why.strerror or type(why).__name__}), so it "
+                         f"tells you at every check until it can.")
+            said = (f"{exc}. That file needs a look: the check stops at it "
+                    f"until it reads as the check writes it.{again}")
+            if notify(f"The helpers check follows no helper: "
+                      f"{_slack_safe(said)}") is False and not again:
+                # Not sent: tried again at the next check.
+                os.unlink(RECORD_TOLD_FILE, dir_fd=folder)
     except Late as why:
         log.info("helpers check: not told that its record stops it: %r",
                  why)
@@ -1104,17 +1142,15 @@ def _told_at(folder: int) -> float | None:
     """When :data:`RECORD_TOLD_FILE` says the Operator was told. None
     when it is missing, is not a plain file (a link, say, which the next
     write puts a file in place of), or holds no time as :func:`_stamp`
-    writes it. A folder in its place, which no write replaces, is
-    :class:`SetupError`."""
+    writes it. An empty folder in its place, which a write cannot
+    replace, is removed."""
     try:
         fd = _open_own(folder, RECORD_TOLD_FILE, os.O_RDONLY)
     except FileNotFoundError:
         return None
     except OSError:
-        if stat.S_ISDIR(os.stat(RECORD_TOLD_FILE, dir_fd=folder,
-                                follow_symlinks=False).st_mode):
-            raise SetupError(f"{RECORD_TOLD_FILE} in the record's folder is "
-                             f"a folder: remove it") from None
+        with contextlib.suppress(OSError):
+            os.rmdir(RECORD_TOLD_FILE, dir_fd=folder)
         return None
     with open(fd, "rb") as fh:
         text = fh.read(64).decode("ascii", "replace").strip()
@@ -1122,8 +1158,11 @@ def _told_at(folder: int) -> float | None:
 
 
 def _comments(ck: Check, number: int) -> list[dict[str, Any]]:
-    items = ck.gh.pages(f"/repos/{ck.cfg.repo}/issues/{number}/comments",
-                        between=ck.go)
+    try:
+        items = ck.gh.pages(f"/repos/{ck.cfg.repo}/issues/{number}/comments",
+                            between=ck.go)
+    except TooLong as exc:
+        raise LongThread(str(exc)) from None
     if not all(isinstance(c, dict) for c in items):
         raise Unknown(f"issue #{number}: a comment of an unknown shape")
     return items
