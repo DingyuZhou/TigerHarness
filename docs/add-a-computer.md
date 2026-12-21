@@ -79,15 +79,18 @@ cd TigerHarness
 git remote -v
 git fetch upstream
 git switch -C develop upstream/develop
-uv sync --extra all
+uv tool install --no-config --reinstall 'tigerharness[all] @ git+https://github.com/DingyuZhou/TigerHarness@develop'
 ```
 
-The helper's commands are on `develop`, not on `main`. To update later, stop the
-loop (**To stop**, at the end) and run the last three lines again.
+The helper's commands are on `develop`, not on `main`. The helper runs the
+program the last line installs from the project, not the code in this folder:
+a session can change the folder, so setup refuses a program installed from it.
+To update later, stop the loop (**To stop**, at the end) and run the last three
+lines again. If uv says the folder it puts programs in is not on your PATH, run
+`uv tool update-shell` and open a new terminal.
 
 **Check:** `git remote -v` shows `origin` as your fork and `upstream` as
-`DingyuZhou/TigerHarness`, and `.venv/bin/tigerharness helper --help` lists
-`setup`.
+`DingyuZhou/TigerHarness`, and `tigerharness helper --help` lists `setup`.
 
 Then set this folder's git sign-in and name to the helper's own. The email is
 the address GitHub keeps for the account, so that no name of yours, nor of your
@@ -117,7 +120,7 @@ with the helper's login, not yours, and the last command shows `GH_CONFIG_DIR`.
 ## 3. Write the trust file
 
 ```sh
-.venv/bin/tigerharness helper setup --repo DingyuZhou/TigerHarness --name Kim --trust DingyuZhou
+tigerharness helper setup --repo DingyuZhou/TigerHarness --name Kim --trust DingyuZhou
 ```
 
 It shows the account this computer acts as, and the accounts whose orders count,
@@ -135,7 +138,7 @@ ignored, so give your full name or surname only if it is not short or common
 (`ken` is in `token`). Leave out any part of the helper's name, its account or
 `DingyuZhou/TigerHarness`. To take a word back, delete it from `private_words`
 in `~/.config/tigerharness/helper.json`, then check, in the `TigerHarness`
-folder, that `.venv/bin/tigerharness helper schedule` still reads the file:
+folder, that `tigerharness helper schedule` still reads the file:
 while it cannot, every push is refused.
 
 Setup also makes the helper's **notebook**
@@ -182,7 +185,7 @@ project. If it named your own account although step 1's check printed
 ## 4. Guard every push
 
 ```sh
-.venv/bin/tigerharness helper hook
+tigerharness helper hook
 ```
 
 **Check:** it prints `Written: .git/hooks/pre-push`. From now on, git refuses a
@@ -196,7 +199,7 @@ says, and add that line to the pre-push hook there by hand.
 By default the helper looks every 10 minutes, at any hour. To change that:
 
 ```sh
-.venv/bin/tigerharness helper schedule --every 15
+tigerharness helper schedule --every 15
 ```
 
 To look only in some hours, add `--hours "22:00-24:00"`, once for each window.
@@ -204,7 +207,7 @@ The hours are this computer's local time, and a window may name days, such as
 `"fri,sat 03:00-05:00"`. `--any-time` removes the windows. Leave the hours off
 until step 7's check has passed, or that check waits for them.
 
-**Check:** `.venv/bin/tigerharness helper schedule` shows what you chose.
+**Check:** `tigerharness helper schedule` shows what you chose.
 
 ## 6. Tell the lead about this helper
 

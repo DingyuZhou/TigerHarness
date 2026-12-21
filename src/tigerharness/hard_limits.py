@@ -66,14 +66,17 @@ Decisions:
   quote open while it may hold git or ``sudo`` (bash still runs the lines
   before it).
 - ``deny`` for the lead's GitHub token (ADR 0015, rule 4), which only
-  ``tigerharness helpers`` reads: a Bash command line with ``lead-gh``
-  anywhere in it, and a Read, Grep, Glob or file edit whose path
-  (``file_path``, ``notebook_path``, ``path``) is
+  ``tigerharness helpers`` reads: a Bash or Monitor command line with
+  ``lead-gh`` in it, also once the quotes and backslashes that split a
+  word for the shell are taken out, and a Read, Grep, Glob or file edit
+  whose path (``file_path``, ``notebook_path``, ``path``) is
   ``~/.config/tigerharness/lead-gh`` or inside it, once ``~``, a
   relative path, ``..`` and links are worked out; for Grep, which reads
-  what it finds, a folder that holds it too. It keeps a session from
-  reading the token by accident or because a text it read asked; a
-  ``$``, a wildcard or a script gets past it.
+  what it finds, a folder that holds it too (with no path, the folder it
+  runs in). It keeps a session from reading the token by accident or by
+  its name; a command on a folder above it (``grep -r``, ``cp -r`` or
+  ``tar`` of ``~/.config``), a ``$``, a wildcard or a script gets past
+  it.
 - ``ask`` for what would make a stranger's address a remote:
   ``git remote add``/``set-url``, a ``git config`` write of one of the
   settings above, and a file edit inside a ``.git`` folder.
@@ -133,6 +136,9 @@ EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 #: The tools that read by path, which the guard looks at only for
 #: :data:`LEAD_GH`.
 READ_TOOLS = {"Read", "Grep", "Glob"}
+#: The tools whose ``command`` runs in a shell: the guard reads each as a
+#: Bash line.
+SHELL_TOOLS = {"Bash", "Monitor"}
 #: The folder of the lead's GitHub token, in the home folder.
 LEAD_GH = Path(".config", "tigerharness", "lead-gh")
 _LEAD_GH_REASON = (
@@ -2179,9 +2185,12 @@ def decide(event: dict, *, team_root: Path, home: Path) -> dict | None:
     tool = event.get("tool_name")
     tool_input = event.get("tool_input") or {}
     cwd = Path(event.get("cwd") or team_root)
-    if tool == "Bash":
+    if tool in SHELL_TOOLS:
         command = str(tool_input.get("command", ""))
-        if LEAD_GH.name in command:
+        # Also with the quotes and backslashes that split a word for the
+        # shell taken out: lead''-gh, "lead"-gh, lead\-gh.
+        if LEAD_GH.name in command or LEAD_GH.name in re.sub(
+                r"[\"'\\]", "", command):
             return _decision("deny", _LEAD_GH_REASON)
         found = git_decision(command, cwd, team_root)
         if found and found[0] == "deny":
@@ -2191,9 +2200,12 @@ def decide(event: dict, *, team_root: Path, home: Path) -> dict | None:
                                     f"OK for this session.")
         return None
     if tool in EDIT_TOOLS | READ_TOOLS and any(
-            _at_lead_gh(str(tool_input[key]), cwd, home, tool == "Grep")
-            for key in ("file_path", "notebook_path", "path")
-            if tool_input.get(key)):
+            _at_lead_gh(str(where), cwd, home, tool == "Grep")
+            for where in [*(tool_input[key] for key in (
+                "file_path", "notebook_path", "path") if tool_input.get(key)),
+                # Grep with no path searches the folder it runs in.
+                *(["."] if tool == "Grep" and not tool_input.get("path")
+                  else [])]):
         return _decision("deny", _LEAD_GH_REASON)
     if tool in EDIT_TOOLS:
         target = tool_input.get("file_path") or tool_input.get("notebook_path")
