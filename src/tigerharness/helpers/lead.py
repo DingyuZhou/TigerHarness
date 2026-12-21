@@ -1716,9 +1716,10 @@ def _review_open(ck: Check, data: dict[str, Any], pull: Any) -> None:
     """An open pull request: a review task when a known helper opened it
     from a repository of its own (:func:`_helpers_own`), it is ready, and
     it answers no order still followed. One for an order the lead withdrew,
-    a draft too, is closed instead (ADR 0016, rule 14); so is one the lead
-    closed or tried to close for that, once the withdrawal is forgotten,
-    unless it now answers a newer order."""
+    a draft too, is closed instead (ADR 0016, rule 14). One the lead closed
+    or could not close for that is no review task, also once the
+    withdrawal is forgotten, unless it now answers a newer order: one it
+    closed is not closed again, one it could not close is tried again."""
     from .choose import close_withdrawn, withdrawn_pull
 
     if not isinstance(pull, dict) or type(pull.get("number")) is not int:
