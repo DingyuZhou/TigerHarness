@@ -148,7 +148,8 @@ held, the most urgent first and the older first among equals:
     note of its own: an edit whose answer was lost is answered again. When it starts,
     it counts only what moves from then on.
   - It makes no model call, and writes nothing when a read fails.
-  - It ends when the order no longer stands, when its pull request is ready, or when
+  - It ends when the order no longer stands, when its pull request is ready, when
+    its issue has more comments than a helper reads (ADR 0015, rule 6), or when
     nothing has moved for a day. The skill also stops it (`helper watch <issue>
     --stop`) once the order's sub-agent no longer runs: it returned, or the Operator
     stopped it to ask the session for something else. The session's record then

@@ -1049,7 +1049,7 @@ class TestPullRequest:
         self.ready(fake, ref, body)
         assert check(fake, path, root, 61) == [
             "pull request #1: closed, its order was withdrawn"]
-        assert fake.pulls[0][2] == "closed"
+        assert fake.pulls[0].state == "closed"
         assert "it is not landed" in fake.issues[1].comments[0][1]
         fake.pulls[0] = (f"{SAI[1]}:{ref}", False, "open")  # a list behind
         assert check(fake, path, root, 62) == []
@@ -1087,7 +1087,8 @@ class TestReads:
             check(fake, path, root, minutes, slack=slack)
         [said] = slack.said
         assert said == (f"Issue #{ISSUE} (task {task}) has not been readable "
-                        f"for 30 minutes: deleted, or moved? The lead keeps "
+                        f"for 30 minutes: deleted, moved, or not in the "
+                        f"repository of the lead's token? The lead keeps "
                         f"trying.")
         assert str(ISSUE) in state(root)["sent"]
         check(fake, path, root, 41)

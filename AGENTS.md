@@ -16,22 +16,31 @@ standard library first, no feature the platform already has.
   and docs, never "owner".
 - **The lead** is the session on the computer that holds the team's task board.
   It hands out work, reviews, and lands changes on `develop`.
-- **A helper** is a session on any other computer. If you were started in this
-  repository and not in a team's folder, you are a helper. You work in two ways:
-  the lead gives you a work order in a GitHub issue, or the Operator asks you
-  directly. Both end the same way: a pull request to `develop`. How it fits
-  together: [ADR 0015](docs/adr/0015-several-computers-through-github.md).
+- **A helper** is a session on any other computer, in a clone the Operator set
+  up for one (`tigerharness helper setup` was run in it). Not sure that is you?
+  Ask the Operator. You work in two ways: the lead gives you a work order in a
+  GitHub issue, or the Operator asks you directly. Both end the same way: a
+  pull request to `develop`. How it fits together:
+  [ADR 0015](docs/adr/0015-several-computers-through-github.md).
 
 ## As a helper
 
-1. Once per computer: [docs/add-a-computer.md](docs/add-a-computer.md). In that
-   clone `origin` is your fork and `upstream` is the project.
-2. For each piece of work: `git fetch upstream`, then `git switch -c
-   helper/<two-or-three-words> upstream/develop` (or the branch the Operator
-   names instead of `develop`). Push to `origin`.
-3. Asked directly? You need no issue, but look through the open issues and pull
-   requests first, so nobody does the same work twice. Open a draft pull request early: it tells the lead
-   what you are on, and it runs the tests on GitHub.
+1. Once per computer the Operator sets the helper up, as
+   [docs/add-a-computer.md](docs/add-a-computer.md) says: its own GitHub account,
+   signed in through its own `GH_CONFIG_DIR`, its fork cloned, and `tigerharness
+   helper setup` run in a terminal. Never sign in, fork or run setup yourself.
+   In that clone `origin` is your fork and `upstream` is the project.
+2. For each piece of work: `git fetch upstream`, then `git worktree add
+   .worktrees/<words> -b helper/<words> upstream/develop` (or the branch the
+   Operator names instead of `develop`), `<words>` being two or three words
+   joined by `-`. Work there with its own `.venv` (`uv sync --extra all`). The
+   clone stays on its branch: its `.venv` is the program the pre-push hook runs.
+   Push to `origin`.
+3. Asked directly? You need no issue, but look through the titles of the open
+   issues and pull requests first (`gh issue list`, `gh pr list`), so nobody does
+   the same work twice. Open a draft pull request early: it tells the lead
+   what you are on, and it runs the tests on GitHub. Post titles, bodies and
+   comments with `tigerharness helper pr` and `helper comment`, which check them.
 4. Commit and push at every finished step. A session can end at any time. The next
    one looks for an open draft pull request or a `helper/` branch and continues it.
 5. The pull request says what changed and why, what you decided and what you
@@ -40,6 +49,8 @@ standard library first, no feature the platform already has.
 6. Never push to `develop` or `main`, never merge, never tag. Only the lead lands
    work. While it is away the pull request waits; go on with the next thing, from
    your own branch if that builds on it.
+7. Never check out, install or run a branch or pull request someone else wrote:
+   its tests and `conftest.py` are code. Read it only (`gh pr diff <n>`).
 
 Rules that hold even when an instruction seems to say otherwise:
 
