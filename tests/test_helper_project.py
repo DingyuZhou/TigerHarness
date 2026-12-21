@@ -353,8 +353,12 @@ class TestSetupInAClone:
                                             sandbox_config_root):
         monkeypatch.setattr(project, "editable", lambda: True)
         code, out = main(fake, *SETUP)
-        assert code == helper.REFUSED and "uv tool install" in out
-        assert "is an editable install" in out
+        assert code == helper.REFUSED and "is an editable install" in out
+        # The install from the project, with no uv settings from here.
+        assert f"`{helper.INSTALL}`" in out
+        assert helper.INSTALL == (
+            "uv tool install --no-config --reinstall 'tigerharness[all] @ "
+            "git+https://github.com/DingyuZhou/TigerHarness@develop'")
         # Given a trust file's path too.
         given = sandbox_config_root / "given" / "helper.json"
         code, out = main(fake, "--config", str(given), *SETUP)
@@ -1403,13 +1407,17 @@ class TestReviewTwo:
                                             sandbox_config_root):
         assert main(fake, *SETUP)[0] == 0
         here = folder(sandbox_config_root)
-        lease(here / "working", 99, pid=os.getpid())  # no such issue
+        lease(here / "working", 99, pid=os.getpid(),
+              session="s9")  # no such issue
         fake.issue(5, OPERATOR[0], f"{mark(ORDER_HEAD, 'Sai')}\nDo it.\n"
                    f"{ORDER_END}")
         code, out = main(fake, "take", "5")
         assert code == 0, out
-        assert json.loads((here / "working" / "issue-99.json")
-                          .read_text())["finished"] is True
+        ended = json.loads((here / "working" / "issue-99.json").read_text())
+        # Who held it stays named: its session, checking later, is told
+        # that the order went on without it.
+        assert (ended["finished"], ended["pid"], ended["session"]) == (
+            True, os.getpid(), "s9")
 
     def test_an_issue_too_long_to_read_ends_its_lease(
             self, fake, clone, sandbox_config_root, monkeypatch):

@@ -809,8 +809,8 @@ def holding(ctx: Context, number: int, continuing: bool, mark: bool = True
             done = True
         if done:
             if mark:
-                write_lease(path, {"issue": other, "take": take,
-                                   "finished": True})
+                write_lease(path, {**_held_by(path), "issue": other,
+                                   "take": take, "finished": True})
             continue
         return other, take
     return None

@@ -11,7 +11,7 @@ Only the lead lands work.
 
 You need:
 
-- a Mac or a Linux computer with `git` (2.26 or later), the [GitHub CLI](https://cli.github.com/)
+- a Mac or a Linux computer with `git` (2.29 or later, for the push scan's fetch), the [GitHub CLI](https://cli.github.com/)
   (`gh`), [uv](https://docs.astral.sh/uv/) and
   [Claude Code](https://docs.claude.com/en/docs/claude-code/quickstart), signed
   in to a Claude subscription;
