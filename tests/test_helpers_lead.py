@@ -7,9 +7,14 @@ which needs Linux; their one real call is tested on Linux below.
 """
 from __future__ import annotations
 
+import contextlib
+import errno
 import fcntl
 import io
 import json
+import os
+import re
+import signal
 import sys
 from pathlib import Path
 
@@ -378,10 +383,17 @@ class TestSend:
         for _ in range(2):
             fake.comment(1, STRANGER[0], "Spam.")
         start = len(fake.calls)
-        lead.check(ck(fake, cfg_path, root, slack=Slack(False)))
+        slack = Slack()
+        lead.check(ck(fake, cfg_path, root, slack=slack))
         assert ("GET /repos/owner/project/issues/1/comments"
                 not in fake.calls[start:])
-        assert "failing_since" in lead.read_state(root)["sent"]["1"]
+        if resumed:  # its message goes out, its reason unread, and it ends
+            assert slack.said[0].endswith(
+                "Its reason cannot be read: the issue's comment list is too "
+                "long to read.")
+            assert lead.read_state(root)["sent"] == {}
+        else:
+            assert "failing_since" in lead.read_state(root)["sent"]["1"]
 
     def test_floods_leave_half_a_check_for_the_rest(
             self, fake, cfg_path, root, task, tmp_path, monkeypatch):
@@ -1141,6 +1153,23 @@ class TestCheck:
         assert looked == [["GET /repos/owner/project/issues/1"],
                           ["GET /repos/owner/project/issues/2"]]
 
+    def test_a_returned_order_with_too_many_comments_is_told_and_ends(
+            self, fake, cfg_path, root, task, tmp_path, monkeypatch):
+        sent(fake, cfg_path, task, tmp_path)
+        fake.comment(1, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        fake.comment(1, HELPER[0], mark(RETURNED_HEAD, "Sai")
+                     + "\nReturned by helper Sai: no time")
+        lead.check(ck(fake, cfg_path, root, slack=Slack(False)))
+        monkeypatch.setattr("tigerharness.helpers.github.PER_PAGE", 1)
+        monkeypatch.setattr("tigerharness.helpers.github.MAX_PAGES", 2)
+        slack = Slack()
+        assert lead.check(ck(fake, cfg_path, root, slack=slack)) == [
+            "issue #1: told, returned"]
+        assert slack.said[0].endswith(
+            f"Task {task} is back on the board. Its reason cannot be read: "
+            f"the issue's comment list is too long to read.")
+        assert lead.read_state(root)["sent"] == {}
+
     def test_a_returned_orders_message_outlives_its_issue(
             self, fake, cfg_path, root, task, tmp_path):
         sent(fake, cfg_path, task, tmp_path)
@@ -1308,6 +1337,53 @@ class TestCheck:
         fake.fail = []
         lead.check(ck(fake, cfg_path, root, slack=slack, now=NOON + 31 * HOUR))
         assert "failing_since" not in lead.read_state(root)["sent"]["1"]
+
+    @pytest.mark.parametrize("by", ["count", "pages"])
+    def test_an_issue_with_more_comments_than_it_reads_says_so(
+            self, fake, cfg_path, root, task, tmp_path, monkeypatch, by):
+        """Known by the issue's count, or, when that was read before the
+        comments came, by their pages."""
+        sent(fake, cfg_path, task, tmp_path)
+        if by == "pages":
+            monkeypatch.setattr(lead, "past_limit", lambda issue: False)
+        monkeypatch.setattr("tigerharness.helpers.github.PER_PAGE", 1)
+        monkeypatch.setattr("tigerharness.helpers.github.MAX_PAGES", 2)
+        for _ in range(2):
+            fake.comment(1, 4242, "A word.")
+        slack = Slack()
+        for hours in (1, 26):
+            lead.check(ck(fake, cfg_path, root, slack=slack,
+                          now=NOON + hours * HOUR))
+        assert slack.said == [
+            f"Issue #1 (task {task}) has not been readable for a day: its "
+            f"comment list is too long to read (2 comments or more). Close "
+            f"the issue to end the order: its pull request is not made a "
+            f"review task while the order stands. Task "
+            f"{task} is still paused: `tigerharness journal resume {task}` "
+            f"puts it back on the board, or finish it."]
+        fake.issues[1].state = "closed"
+        lead.check(ck(fake, cfg_path, root, slack=slack,
+                      now=NOON + 27 * HOUR))
+        assert "was closed" in slack.said[-1]
+        assert lead.read_state(root)["sent"] == {}
+
+    def test_too_many_pull_requests_of_its_branch_are_said_as_such(
+            self, fake, cfg_path, root, task, tmp_path, monkeypatch):
+        sent(fake, cfg_path, task, tmp_path)
+        fake.comment(1, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        fake.pulls = [(f"{HELPER[1]}:helper/issue-1", True, "open")] * 2
+        monkeypatch.setattr("tigerharness.helpers.github.PER_PAGE", 1)
+        monkeypatch.setattr("tigerharness.helpers.github.MAX_PAGES", 2)
+        slack = Slack()
+        for hours in (1, 26):
+            lead.check(ck(fake, cfg_path, root, slack=slack,
+                          now=NOON + hours * HOUR))
+        [said] = slack.said
+        assert ("has not been readable for a day: a list the lead reads "
+                f"for it is too long to read (the pull requests of branch "
+                f"{HELPER[1]}:helper/issue-1: 2 or more). Close the issue to "
+                f"end the order") in said
+        assert "comment list" not in said
 
     def test_one_check_or_send_at_a_time(self, fake, cfg_path, root,
                                          monkeypatch):
@@ -1599,68 +1675,162 @@ class TestMain:
         assert lead._root(None) == tmp_path / "j"
 
 
-class GhAuth:
-    """``gh auth token``, as the lead runs it: notes its words and the
-    environment it gets, and gives *token*."""
-
-    def __init__(self, token: str, code: int = 0):
-        self.token, self.code, self.seen = token, code, []
-
-    def __call__(self, argv, **kw):
-        import subprocess
-        self.seen.append((argv, kw.get("env")))
-        return subprocess.CompletedProcess(argv, self.code, self.token, "")
-
-
 FINE = "github_pat_" + "1" * 30
 
 
-class TestTheLeadsSignIn:
-    def test_it_is_a_fine_grained_token_from_a_folder_of_its_own(
-            self, monkeypatch, tmp_path):
-        monkeypatch.setenv("HOME", str(tmp_path))
-        monkeypatch.setenv("GH_TOKEN", "gho_" + "2" * 30)
-        monkeypatch.setenv("GITHUB_TOKEN", "ghp_" + "3" * 30)
-        monkeypatch.setenv("GH_CONFIG_DIR", str(tmp_path / "operators"))
-        gh = GhAuth(FINE + "\n")
-        assert lead.lead_token(gh) == FINE
-        [(argv, env)] = gh.seen
-        assert argv == ["gh", "auth", "token", "--hostname", "github.com"]
-        assert env["GH_CONFIG_DIR"] == str(
-            tmp_path / ".config" / "tigerharness" / "lead-gh")
-        assert "GH_TOKEN" not in env and "GITHUB_TOKEN" not in env
-        assert env["HOME"] == str(tmp_path)
+class Waited(BaseException):
+    """Raised by :func:`no_hang`: no ``except OSError`` of the code under
+    test can take it for an error of its own, as it could a
+    :class:`TimeoutError`."""
 
-    @pytest.mark.parametrize("token,code,words", [
-        ("gho_" + "4" * 30, 0, "is not a fine-grained token"),
-        ("ghp_" + "4" * 30, 0, "is not a fine-grained token"),
-        ("", 1, "gave no token"),
+
+@contextlib.contextmanager
+def no_hang(seconds=5.0):
+    """Fail, rather than wait for good, on an open that blocks."""
+    def stop(*_):
+        raise Waited("it waited")
+    old = signal.signal(signal.SIGALRM, stop)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+
+
+def token_file(home, text, folder_mode=0o700, file_mode=0o600):
+    """The lead's token file, as the Operator writes it (ADR 0015, rule
+    4), under *home*."""
+    folder = home / ".config" / "tigerharness" / "lead-gh"
+    folder.mkdir(parents=True, exist_ok=True)
+    folder.chmod(folder_mode)
+    path = folder / "token"
+    path.write_text(text)
+    path.chmod(file_mode)
+    return path
+
+
+class TestTheLeadsSignIn:
+    def test_it_is_a_fine_grained_token_from_a_file_of_its_own(
+            self, monkeypatch, tmp_path):
+        """Never a token from the environment."""
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("GH_TOKEN", "github_pat_" + "2" * 30)
+        monkeypatch.setenv("GITHUB_TOKEN", "github_pat_" + "3" * 30)
+        token_file(tmp_path, FINE + "\n")
+        assert lead.lead_token() == FINE
+
+    @pytest.mark.parametrize("text,words", [
+        ("gho_" + "4" * 30, "is not a fine-grained token"),
+        ("ghp_" + "4" * 30 + "\n", "is not a fine-grained token"),
+        ("", "does not hold one token alone"),
+        ("\n \n", "does not hold one token alone"),
+        (FINE + " " + FINE, "does not hold one token alone"),
+        (FINE + "\n" + FINE, "does not hold one token alone"),
+        (FINE + "\u00e9", "does not hold one token alone"),
+        (FINE + "\x07", "does not hold one token alone"),
+        (FINE + "1" * 1024, "does not hold one token alone"),
     ])
     def test_any_other_is_refused_and_says_how_to_make_it(
-            self, monkeypatch, tmp_path, token, code, words):
+            self, monkeypatch, tmp_path, text, words):
         monkeypatch.setenv("HOME", str(tmp_path))
-        with pytest.raises(SetupError) as raised:
-            lead.lead_token(GhAuth(token, code))
+        token_file(tmp_path, text)
+        with pytest.raises(lead.SignIn) as raised:
+            lead.lead_token()
         assert words in str(raised.value)
         assert "The lead's sign-in" in str(raised.value)
-        assert token[4:] not in str(raised.value) or not token
+        assert "4" * 30 not in str(raised.value)
+
+    @pytest.mark.parametrize("folder_mode,file_mode,words", [
+        (0o750, 0o600, "its folder is open to other users: `chmod 700` it"),
+        (0o701, 0o600, "its folder is open to other users: `chmod 700` it"),
+        (0o700, 0o640, "it is open to other users: `chmod 600` it"),
+        (0o700, 0o602, "it is open to other users: `chmod 600` it"),
+    ])
+    def test_one_others_may_open_is_refused(
+            self, monkeypatch, tmp_path, folder_mode, file_mode, words):
+        monkeypatch.setenv("HOME", str(tmp_path))
+        token_file(tmp_path, FINE, folder_mode, file_mode)
+        with pytest.raises(lead.SignIn, match=re.escape(words)):
+            lead.lead_token()
+
+    @pytest.mark.parametrize("owner", ["folder", "file"])
+    def test_one_of_another_user_is_refused(self, monkeypatch, tmp_path,
+                                            owner):
+        monkeypatch.setenv("HOME", str(tmp_path))
+        path = token_file(tmp_path, FINE)
+        real = os.fstat
+        mine = os.geteuid()
+        theirs = (path.parent if owner == "folder" else path).stat().st_ino
+
+        def fstat(fd):
+            st = real(fd)
+            if st.st_ino != theirs:
+                return st
+            return os.stat_result((st.st_mode, st.st_ino, st.st_dev,
+                                   st.st_nlink, mine + 1, st.st_gid,
+                                   st.st_size, st.st_atime, st.st_mtime,
+                                   st.st_ctime))
+        monkeypatch.setattr(lead.os, "fstat", fstat)
+        with pytest.raises(lead.SignIn, match="is not this user's"):
+            lead.lead_token()
+
+    @pytest.mark.parametrize("kind,why", [
+        ("none", "cannot be read"),
+        ("no folder", "cannot be read"),
+        ("folder link", "its folder is a link: put the folder itself there"),
+        ("file link", "it is a link: put the file itself there"),
+        ("folder a file", "its folder is not a folder"),
+        ("above a file", "a folder above its folder is not a folder"),
+        ("fifo", "it is not a plain file")])
+    def test_one_not_a_plain_file_in_a_folder_of_its_own_is_refused(
+            self, monkeypatch, tmp_path, kind, why):
+        monkeypatch.setenv("HOME", str(tmp_path))
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir(mode=0o700)
+        (elsewhere / "token").write_text(FINE)
+        (elsewhere / "token").chmod(0o600)
+        folder = tmp_path / ".config" / "tigerharness" / "lead-gh"
+        folder.parent.mkdir(parents=True)
+        if kind == "folder link":
+            folder.symlink_to(elsewhere)
+        elif kind == "folder a file":
+            folder.write_text(FINE)
+        elif kind == "above a file":
+            folder.parent.rmdir()
+            folder.parent.write_text(FINE)
+        elif kind != "no folder":
+            folder.mkdir(mode=0o700)
+        if kind == "file link":
+            (folder / "token").symlink_to(elsewhere / "token")
+        elif kind == "fifo":
+            os.mkfifo(folder / "token", 0o600)
+        with no_hang(), pytest.raises(lead.SignIn) as raised:
+            lead.lead_token()
+        said = str(raised.value)
+        assert said.startswith(
+            f"the lead's sign-in to GitHub, {folder / 'token'}")
+        assert why in said
 
     def test_the_lead_signs_in_with_it_by_default(
             self, fake, cfg_path, root, monkeypatch, tmp_path):
-        """Never with the GitHub CLI's own sign-in: no `gh` is found here,
-        and the refusal is the lead's."""
-        monkeypatch.setenv("PATH", str(tmp_path / "no-gh"))
+        """Never with the GitHub CLI's own sign-in."""
+        monkeypatch.setenv("HOME", str(tmp_path))
+        gh = tmp_path / "bin" / "gh"
+        gh.parent.mkdir()
+        gh.write_text(f"#!/bin/sh\necho {FINE}\n")
+        gh.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{gh.parent}{os.pathsep}"
+                                   f"{os.environ['PATH']}")
         out = io.StringIO()
         assert lead.main(["--config", str(cfg_path), "check"], out=out,
                          api=fake.url) == REFUSED
         assert "the lead's sign-in to GitHub" in out.getvalue()
-        gh = GhAuth("gho_" + "5" * 30)
-        monkeypatch.setattr(lead.subprocess, "run", gh)
+        token_file(tmp_path, "gho_" + "5" * 30)
         with pytest.raises(SetupError, match="not a fine-grained token"):
             lead.check_if_lead(root, cfg_path, notify=Slack(),
                                journal=Board(), now=NOON)
-        assert len(gh.seen) == 1 and fake.calls == []
-
+        assert fake.calls == []
 
     def test_a_lead_that_cannot_sign_in_is_told_once_a_day(
             self, fake, cfg_path, root, monkeypatch):
@@ -1689,6 +1859,18 @@ class TestTheLeadsSignIn:
             "follows no helper until it can: GitHub refused the lead's token")
         assert "rule 4" in slack.said[1]
         assert lead.read_state(root)["sign_in_told"] == "2026-12-18T13:00:00Z"
+
+    def test_a_time_told_still_to_come_is_told_again(
+            self, fake, cfg_path, root):
+        def none():
+            raise lead.SignIn("no token")
+        lead.write_state(root, {"sent": {}, "reviewed": [],
+                                "sign_in_told": "2999-01-01T00:00:00Z"})
+        slack = Slack()
+        with pytest.raises(lead.SignIn):
+            lead.check_if_lead(root, cfg_path, token=none, notify=slack,
+                               journal=Board(), now=NOON)
+        assert len(slack.said) == 1
 
     @pytest.mark.parametrize("said", [None, False])
     def test_a_message_that_did_not_go_out_is_tried_again(
@@ -1726,6 +1908,10 @@ class TestTheLeadsSignIn:
                                journal=Board(), now=NOON,
                                ticks=iter([0.0, 0.0, 99.0]).__next__)
         assert slack.said == []
+        with pytest.raises(lead.SignIn):
+            lead.check_if_lead(root, cfg_path, token=none, notify=slack,
+                               journal=Board(), now=NOON)
+        assert len(slack.said) == 1
 
     def test_when_its_record_is_busy_it_is_told_at_the_next_check(
             self, fake, cfg_path, root):
@@ -1743,6 +1929,199 @@ class TestTheLeadsSignIn:
                                    ticks=iter([0.0, 0.0, 99.0, 99.0,
                                                99.0]).__next__)
         assert slack.said == []
+        with pytest.raises(lead.SignIn):
+            lead.check_if_lead(root, cfg_path, token=none, notify=slack,
+                               journal=Board(), now=NOON)
+        assert len(slack.said) == 1
+
+
+class TestARecordNotAsWritten:
+    """The record stops the check; the Operator hears so once a day."""
+
+    def bad(self, root):
+        (root / lead.STATE_DIR).mkdir(parents=True, exist_ok=True)
+        lead.state_path(root).write_text('{"sent": {}, "reviewed": "x"}')
+
+    def test_it_stops_the_check_and_is_told_once_a_day(
+            self, fake, cfg_path, root):
+        self.bad(root)
+        slack = Slack()
+        for now in (NOON, NOON + HOUR, NOON + 25 * HOUR):
+            with pytest.raises(lead.BadRecord):
+                lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
+                                   notify=slack, journal=Board(), now=now)
+        assert slack.said == 2 * [
+            f"The helpers check follows no helper: {lead.state_path(root)} "
+            f"is not the lead's record (reviewed). That file needs a look: "
+            f"the check stops at it until it reads as the check writes it."]
+        assert fake.calls == []
+
+    def test_one_that_cannot_be_read_is_told_too(self, fake, cfg_path, root):
+        (root / lead.STATE_DIR).mkdir(parents=True)
+        lead.state_path(root).write_text("{")
+        slack = Slack()
+        with pytest.raises(lead.BadRecord):
+            lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
+                               notify=slack, journal=Board(), now=NOON)
+        assert slack.said[0].startswith(
+            f"The helpers check follows no helper: {lead.state_path(root)} "
+            f"cannot be read (JSONDecodeError). That file needs a look")
+
+    @pytest.mark.parametrize("said", [None, False])
+    def test_a_message_that_did_not_go_out_is_tried_again(
+            self, fake, cfg_path, root, said):
+        """One whose fate is not known counts as told."""
+        self.bad(root)
+        seen = []
+        for now in (NOON, NOON + HOUR):
+            with pytest.raises(lead.BadRecord):
+                lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
+                                   notify=lambda t: seen.append(t) or said,
+                                   journal=Board(), now=now)
+        assert len(seen) == (1 if said is None else 2)
+
+    @pytest.mark.parametrize("told", [
+        "", "noon\n", "x" * 100, "2999-01-01T00:00:00Z\n",
+        "2026-12-17T11:00:00+00:00\n", "2026-12-17T11:00:00\n"])
+    def test_a_time_told_it_cannot_read_or_still_to_come_is_told_again(
+            self, fake, cfg_path, root, told):
+        self.bad(root)
+        (root / lead.STATE_DIR / lead.RECORD_TOLD_FILE).write_text(told)
+        slack = Slack()
+        with pytest.raises(lead.BadRecord):
+            lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
+                               notify=slack, journal=Board(), now=NOON)
+        assert len(slack.said) == 1
+
+    def test_with_no_time_left_it_is_told_at_the_next_check(
+            self, fake, cfg_path, root):
+        self.bad(root)
+        slack = Slack()
+        for ticks in (iter([0.0, 0.0, 99.0]).__next__, None):
+            with pytest.raises(lead.BadRecord):
+                lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
+                                   notify=slack, journal=Board(), now=NOON,
+                                   **({"ticks": ticks} if ticks else {}))
+            assert len(slack.said) == (0 if ticks else 1)
+
+    @pytest.mark.parametrize("kind", ["link", "fifo"])
+    def test_a_told_file_not_a_plain_one_is_told_and_put_right(
+            self, fake, cfg_path, root, tmp_path, kind):
+        """Never read through a link, nor waited on."""
+        self.bad(root)
+        told = root / lead.STATE_DIR / lead.RECORD_TOLD_FILE
+        if kind == "link":
+            elsewhere = tmp_path / "elsewhere"
+            elsewhere.write_text(lead._stamp(NOON - HOUR) + "\n")
+            told.symlink_to(elsewhere)
+        else:
+            os.mkfifo(told, 0o600)
+        slack = Slack()
+        with no_hang(), pytest.raises(lead.BadRecord):
+            lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
+                               notify=slack, journal=Board(), now=NOON)
+        assert len(slack.said) == 1
+        assert not told.is_symlink() and told.is_file()
+        assert told.read_text() == lead._stamp(NOON) + "\n"
+
+    def test_when_its_record_is_busy_it_is_told_at_the_next_check(
+            self, fake, cfg_path, root):
+        """One check at a time tells it."""
+        self.bad(root)
+        seen = []
+        with open(root / lead.STATE_DIR / lead.LOCK_FILE, "a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            lead._bad_record(root, seen.append, NOON, lead.BadRecord("x"),
+                             10.0, iter([0.0, 99.0, 99.0]).__next__)
+        assert seen == []
+        lead._bad_record(root, seen.append, NOON, lead.BadRecord("x"),
+                         10.0, iter([0.0] * 9).__next__)
+        assert len(seen) == 1
+
+    def test_a_lock_that_is_a_link_is_logged(self, fake, cfg_path, root,
+                                             tmp_path, caplog):
+        self.bad(root)
+        (tmp_path / "elsewhere").write_text("")
+        (root / lead.STATE_DIR / lead.LOCK_FILE).symlink_to(
+            tmp_path / "elsewhere")
+        seen = []
+        with caplog.at_level("WARNING", logger=lead.log.name):
+            lead._bad_record(root, seen.append, NOON, lead.BadRecord("x"),
+                             10.0, iter([0.0] * 9).__next__)
+        assert seen == []
+        assert [r.levelname for r in caplog.records] == ["WARNING"]
+        assert caplog.records[0].getMessage().startswith(
+            "helpers check: not told that its record stops it: ")
+
+    def test_its_words_reach_slack_as_text(self, fake, cfg_path, root):
+        (root / lead.STATE_DIR).mkdir(parents=True)
+        lead.state_path(root).write_text(
+            '{"sent": {"<!channel>": {}}, "reviewed": []}')
+        slack = Slack()
+        with pytest.raises(lead.BadRecord):
+            lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
+                               notify=slack, journal=Board(), now=NOON)
+        [said] = slack.said
+        assert "&lt;!channel&gt;" in said and "<!" not in said
+
+    @pytest.mark.parametrize("empty", [True, False])
+    def test_a_folder_in_place_of_the_told_file_is_removed_if_empty(
+            self, fake, cfg_path, root, empty):
+        """One that is not, no write can put right: it is told at every
+        check, and says why."""
+        self.bad(root)
+        told = root / lead.STATE_DIR / lead.RECORD_TOLD_FILE
+        told.mkdir()
+        if not empty:
+            (told / "kept").write_text("")
+        slack = Slack()
+        for now in (NOON, NOON + HOUR):
+            with pytest.raises(lead.BadRecord):
+                lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
+                                   notify=slack, journal=Board(), now=now)
+        assert len(slack.said) == (1 if empty else 2)
+        assert told.is_file() if empty else (told / "kept").exists()
+        assert ("so it tells you at every check" in slack.said[-1]) == (
+            not empty)
+
+    def test_one_that_cannot_be_noted_says_why_it_comes_again(
+            self, fake, cfg_path, root, monkeypatch, caplog):
+        self.bad(root)
+        real = lead._write_own
+
+        def write_own(folder, name, text):
+            if name == lead.RECORD_TOLD_FILE:
+                raise PermissionError(errno.EACCES, "Permission denied")
+            real(folder, name, text)
+        monkeypatch.setattr(lead, "_write_own", write_own)
+        seen = []
+        for said in (False, None):
+            with pytest.raises(lead.BadRecord):
+                lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
+                                   notify=lambda t: seen.append(t) or said,
+                                   journal=Board(), now=NOON)
+        assert len(seen) == 2
+        # Nothing to take back when nothing was noted.
+        assert not [r for r in caplog.records if r.levelname == "WARNING"]
+        told = root / lead.STATE_DIR / lead.RECORD_TOLD_FILE
+        assert seen[1].endswith(
+            f"the check writes it. It cannot note that it told you, in "
+            f"{told} (Permission denied), so it tells you at every check "
+            f"until it can.")
+
+    def test_with_no_token_either_the_record_is_told_first(
+            self, fake, cfg_path, root):
+        def none():
+            raise lead.SignIn("no token")
+        self.bad(root)
+        slack = Slack()
+        for now in (NOON, NOON + HOUR):
+            with pytest.raises(lead.SignIn):
+                lead.check_if_lead(root, cfg_path, token=none, notify=slack,
+                                   journal=Board(), now=now)
+        [said] = slack.said
+        assert said.startswith("The helpers check follows no helper: ")
+        assert "needs a look" in said
 
 
 class TestSlack:

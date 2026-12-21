@@ -5,7 +5,7 @@ It knows its helpers by their GitHub account numbers, in a file of its
 own (``~/.config/tigerharness/helpers.json``) that also names that team's
 journal, and talks to them only through the project's issues and pull
 requests, signed in with a fine-grained token for that repository alone,
-in a folder of its own (:func:`lead_token`).
+in a file of a folder of its own (:func:`lead_token`).
 
 - ``add`` puts a helper in that list, after it has shown the account it
   looked up; ``list`` shows the list.
@@ -46,7 +46,6 @@ import logging
 import os
 import secrets
 import stat
-import subprocess
 import sys
 import tempfile
 import time
@@ -62,8 +61,8 @@ from . import hours as hours_
 from .github import (
     NAME_MAX, ORDER_END, ORDER_HEAD, RETURNED_HEAD, TAKEN_HEAD, TEXT_MAX,
     Config, GitHub, Gone, SetupError, TooLong, Unknown, _fold, account,
-    bounded, clean, find_order, gh_token, has_line, has_mark, is_login,
-    is_name, is_repo, leaks, mark, same_name,
+    bounded, clean, find_order, has_line, has_mark, is_login, is_name,
+    is_repo, leaks, mark, same_name, too_long_at,
 )
 from .helper import PRIORITIES, REFUSED, UNKNOWN, _post, branch, standing
 from .sort import Sorter, claude_sorter, next_sort
@@ -94,6 +93,9 @@ STATE_MAX = 8_000_000
 STATE_DIR = ".helpers"
 STATE_FILE = "state.json"
 LOCK_FILE = "lock"
+#: When the Operator last heard that the record stops the check: a file
+#: beside it, as the record cannot hold it then.
+RECORD_TOLD_FILE = "record-told"
 REASON_MAX = 200
 #: How long one check may take, how long each call to GitHub in it, and
 #: the time no new action is started without: a few calls and a Slack
@@ -156,9 +158,17 @@ def lead_path() -> Path:
 
 
 def lead_gh_dir() -> Path:
-    """The lead's own sign-in to GitHub: a folder of the GitHub CLI's
-    (its ``GH_CONFIG_DIR``), apart from the Operator's own sign-in."""
+    """The lead's own sign-in to GitHub: a folder of this user's that no
+    one else may read, apart from the Operator's own sign-in. Its
+    :data:`TOKEN_FILE` holds the token."""
     return Path.home() / ".config" / "tigerharness" / "lead-gh"
+
+
+#: The file in :func:`lead_gh_dir` that holds the lead's token, which the
+#: Operator writes there (ADR 0015, rule 4).
+TOKEN_FILE = "token"
+#: A token file longer than this holds more than one token.
+TOKEN_MAX = 1024
 
 
 #: How a fine-grained token starts. The only kind the lead signs in with:
@@ -172,31 +182,95 @@ SIGN_IN_TELL_S = 24 * 3600
 
 
 class SignIn(SetupError):
-    """The lead cannot sign in to GitHub: no token, not a fine-grained
-    one, or one GitHub refuses (expired, say)."""
+    """The lead cannot sign in to GitHub: no token, a token file or its
+    folder not as :func:`lead_token` asks, a token that is not a
+    fine-grained one, or one GitHub refuses (expired, say)."""
 
 
-def lead_token(run: Callable[..., Any] | None = None) -> str:
-    """The token the lead's commands sign in to GitHub with: what ``gh
-    auth token`` gives with :func:`lead_gh_dir` as its folder, and no
-    token from the environment, and only a fine-grained one.
-    :class:`SignIn`, saying where to read how to make it, otherwise."""
+class LongThread(TooLong):
+    """An order's issue holds more comments than the lead reads."""
+
+
+class BadRecord(SetupError):
+    """The lead's record cannot be read, or is not as the check writes
+    it: the check stops at it until the Operator puts it right."""
+
+
+def lead_token() -> str:
+    """The token the lead's commands sign in to GitHub with: the one word
+    in :data:`TOKEN_FILE`, a plain file of this user's in
+    :func:`lead_gh_dir`, a folder of this user's, neither of them open to
+    anyone else, and only a fine-grained token. Never a token from the
+    environment. :class:`SignIn`, saying where to read how to make it,
+    otherwise."""
     folder = lead_gh_dir()
-    env = {k: v for k, v in os.environ.items()
-           if k not in ("GH_TOKEN", "GITHUB_TOKEN")}
-    env["GH_CONFIG_DIR"] = str(folder)
-    real = run or subprocess.run
+    path = folder / TOKEN_FILE
     try:
-        token = gh_token(lambda argv, **kw: real(argv, env=env, **kw))
-    except SetupError as exc:
-        raise SignIn(f"the lead's sign-in to GitHub, in {folder}: {exc}. "
-                     f"How to make it: {SIGN_IN_DOC}") from None
+        token = _read_token(folder)
+    except OSError as exc:
+        raise SignIn(f"the lead's sign-in to GitHub, {path}, cannot be read "
+                     f"({_why_unread(folder, exc)}). How to make it: "
+                     f"{SIGN_IN_DOC}") from None
+    except ValueError as exc:
+        raise SignIn(f"the lead's sign-in to GitHub, {path}: {exc}. How to "
+                     f"make it: {SIGN_IN_DOC}") from None
     if not token.startswith(FINE_GRAINED):
-        raise SignIn(f"the lead's sign-in to GitHub, in {folder}, is not a "
+        raise SignIn(f"the lead's sign-in to GitHub, {path}, is not a "
                      f"fine-grained token: the lead signs in only with one "
                      f"for the project's repository. How to make it: "
                      f"{SIGN_IN_DOC}")
     return token
+
+
+def _why_unread(folder: Path, exc: OSError) -> str:
+    """Why the token file in *folder* could not be opened, in words: a
+    link or a file where a folder should be, said as such."""
+    if exc.errno not in (errno.ELOOP, errno.ENOTDIR):
+        return exc.strerror or type(exc).__name__
+    try:
+        mode = os.lstat(folder).st_mode
+    except OSError:
+        return "a folder above its folder is not a folder"
+    if stat.S_ISLNK(mode):
+        return "its folder is a link: put the folder itself there"
+    if not stat.S_ISDIR(mode):
+        return "its folder is not a folder"
+    # The folder opened as one, so the file is what is not followed.
+    return "it is a link: put the file itself there"
+
+
+def _read_token(folder: Path) -> str:
+    """The one word of :data:`TOKEN_FILE` in *folder*, read through the
+    folder, never through a link: :class:`ValueError` when the folder or
+    the file is another user's or open to others, or the file is not a
+    plain file holding one word."""
+    dfd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+                  | os.O_CLOEXEC)
+    try:
+        _own(os.fstat(dfd), "its folder", "700")
+        fd = os.open(TOKEN_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                     | os.O_CLOEXEC, dir_fd=dfd)
+        with open(fd, "rb") as fh:
+            st = os.fstat(fh.fileno())
+            if not stat.S_ISREG(st.st_mode):
+                raise ValueError("it is not a plain file")
+            _own(st, "it", "600")
+            raw = fh.read(TOKEN_MAX + 1)
+    finally:
+        os.close(dfd)
+    token = raw.decode("ascii", "replace").strip()
+    if (len(raw) > TOKEN_MAX or not token or not token.isprintable()
+            or any(c.isspace() or c == "\ufffd" for c in token)):
+        raise ValueError("it does not hold one token alone")
+    return token
+
+
+def _own(st: os.stat_result, what: str, mode: str) -> None:
+    if st.st_uid != os.geteuid():
+        raise ValueError(f"{what} is not this user's")
+    if st.st_mode & 0o077:
+        raise ValueError(f"{what} is open to other users: `chmod {mode}` "
+                         f"it")
 
 
 @dataclass(frozen=True)
@@ -525,11 +599,11 @@ def read_state(root: Path) -> dict[str, Any]:
     except FileNotFoundError:
         return {"sent": {}, "reviewed": []}
     except (OSError, ValueError, RecursionError) as exc:
-        raise SetupError(f"{path} cannot be read ({type(exc).__name__})") \
+        raise BadRecord(f"{path} cannot be read ({type(exc).__name__})") \
             from None
     bad = _unfit(data)
     if bad:
-        raise SetupError(f"{path} is not the lead's record ({bad})")
+        raise BadRecord(f"{path} is not the lead's record ({bad})")
     return data
 
 
@@ -824,20 +898,24 @@ def write_state(root: Path, data: dict[str, Any]) -> None:
     """Write the record: to a new file of a random name in its folder,
     readable by this user only, then put in place. Both names are opened
     through the folder (:func:`_folder`), and no link is followed."""
-    text = json.dumps(data, indent=1) + "\n"
     with _folder(root) as folder:
-        tmp = f".{STATE_FILE}.{secrets.token_hex(8)}"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL
-                     | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=folder)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(text)
-            os.replace(tmp, STATE_FILE, src_dir_fd=folder,
-                       dst_dir_fd=folder)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                os.unlink(tmp, dir_fd=folder)
-            raise
+        _write_own(folder, STATE_FILE, json.dumps(data, indent=1) + "\n")
+
+
+def _write_own(folder: int, name: str, text: str) -> None:
+    """Write file *name* in the record's *folder*: to a new file of a
+    random name, readable by this user only, then put in place."""
+    tmp = f".{name}.{secrets.token_hex(8)}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+                 | os.O_CLOEXEC, 0o600, dir_fd=folder)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp, name, src_dir_fd=folder, dst_dir_fd=folder)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp, dir_fd=folder)
+        raise
 
 
 def _slack_safe(text: str) -> str:
@@ -1357,9 +1435,9 @@ def _signed_in(gh: GitHub) -> tuple[int, str]:
 def _look(ck: Check, data: dict[str, Any], number: int) -> None:
     """Follow one order, note when it was looked at, and tell the Operator
     once when its issue has not been readable for a day (for an order for
-    any helper: its waiting time, rule 16). An issue that answered "not
-    found" all that time, while the project could be read, ends its
-    order."""
+    any helper: its waiting time, rule 16): why, when a list it reads for
+    it is longer than the lead reads. An issue that answered "not found"
+    all that time, while the project could be read, ends its order."""
     from .choose import end, waiting_s
 
     rec = data["sent"][str(number)]
@@ -1395,13 +1473,19 @@ def _look(ck: Check, data: dict[str, Any], number: int) -> None:
                                                  f"gone for {how}")
             return _ended(ck, data, number, rec, f"has been gone for {how}, "
                                                  f"deleted or moved")
+        why = ((f"its comment list is too long to read ({too_long_at()} "
+                f"comments or more)" if isinstance(exc, LongThread) else
+                f"a list the lead reads for it is too long to read ({exc})")
+               + ". Close the issue to end the order: its pull request is "
+               "not made a review task while the order stands."
+               if isinstance(exc, TooLong) else
+               "deleted, moved, or not in the repository of the lead's "
+               "token?")
         if (ck.now - _seconds(since) >= limit
                 and "unreadable" not in rec["told"]
                 and ck.tell(rec, "unreadable", f"Issue #{number} (task "
                             f"{rec['task']}) has not been readable for "
-                            + how + ": deleted, moved, or not in the "
-                            "repository of the lead's token? "
-                            + _where(data, rec))):
+                            f"{how}: {why} {_where(data, rec)}")):
             rec["told"].append("unreadable")
     except SKIP as exc:
         log.info("helpers check: issue #%s: %s", number, exc)
@@ -1433,7 +1517,10 @@ def check_if_lead(root: Path, path: Path | None = None, *,
     is the journal it names; nothing otherwise: another team on this
     computer works with no helpers. What the drive timer's report calls.
     It ends within :data:`CHECK_S` of its start, and within
-    :data:`REPORT_S` of *started* (on *ticks*), when the report began."""
+    :data:`REPORT_S` of *started* (on *ticks*), when the report began.
+    When the lead cannot sign in, or its record stops the check, the
+    Operator hears so once a day (:func:`_cannot_sign_in`,
+    :func:`_bad_record`, which keeps when in :data:`RECORD_TOLD_FILE`)."""
     begin = ticks()
     deadline = begin + CHECK_S
     if started is not None:
@@ -1458,6 +1545,9 @@ def check_if_lead(root: Path, path: Path | None = None, *,
     except SignIn as exc:
         _cannot_sign_in(root, notify, when, exc, deadline - ACTION_S, ticks)
         raise
+    except BadRecord as exc:
+        _bad_record(root, notify, when, exc, deadline - ACTION_S, ticks)
+        raise
 
 
 def _cannot_sign_in(root: Path, notify: Notify, now: float, exc: SignIn,
@@ -1470,7 +1560,8 @@ def _cannot_sign_in(root: Path, notify: Notify, now: float, exc: SignIn,
         with _locked(root, until, ticks):
             data = read_state(root)
             last = data.get("sign_in_told")
-            if last is not None and now - _seconds(last) < SIGN_IN_TELL_S:
+            if (last is not None
+                    and 0 <= now - _seconds(last) < SIGN_IN_TELL_S):
                 return
             if ticks() >= until:
                 raise Late
@@ -1479,8 +1570,70 @@ def _cannot_sign_in(root: Path, notify: Notify, now: float, exc: SignIn,
                       f"{exc}") is not False:
                 data["sign_in_told"] = _stamp(now)
                 write_state(root, data)
+    except BadRecord as why:
+        # Its record stops the check too: that is told first.
+        _bad_record(root, notify, now, why, until, ticks)
     except (Late, SetupError) as why:
         log.info("helpers check: not told that it cannot sign in: %s", why)
+
+
+def _bad_record(root: Path, notify: Notify, now: float, exc: BadRecord,
+                until: float, ticks: Callable[[], float]) -> None:
+    """Tell the Operator that the lead's record stops the check, which
+    file and that it needs a look, at most once in
+    :data:`SIGN_IN_TELL_S`, and only with time left before *until*. When
+    it was told is kept in :data:`RECORD_TOLD_FILE`, beside the record;
+    when that cannot be written, the message says so, and comes at every
+    check. A message whose fate is not known counts as told; a time told
+    that is still to come does not."""
+    try:
+        with _locked(root, until, ticks), _folder(root) as folder:
+            last = _told_at(folder)
+            if last is not None and 0 <= now - last < SIGN_IN_TELL_S:
+                return
+            if ticks() >= until:
+                raise Late
+            # Noted before it is said, so that a note that cannot be
+            # written is said to be why the message comes again.
+            try:
+                _write_own(folder, RECORD_TOLD_FILE, _stamp(now) + "\n")
+                again = ""
+            except OSError as why:
+                again = (f" It cannot note that it told you, in "
+                         f"{root / STATE_DIR / RECORD_TOLD_FILE} "
+                         f"({why.strerror or type(why).__name__}), so it "
+                         f"tells you at every check until it can.")
+            said = (f"{exc}. That file needs a look: the check stops at it "
+                    f"until it reads as the check writes it.{again}")
+            if notify(f"The helpers check follows no helper: "
+                      f"{_slack_safe(said)}") is False and not again:
+                # Not sent: tried again at the next check.
+                os.unlink(RECORD_TOLD_FILE, dir_fd=folder)
+    except Late as why:
+        log.info("helpers check: not told that its record stops it: %r",
+                 why)
+    except (SetupError, OSError) as why:
+        log.warning("helpers check: not told that its record stops it: %s",
+                    why)
+
+
+def _told_at(folder: int) -> float | None:
+    """When :data:`RECORD_TOLD_FILE` says the Operator was told. None
+    when it is missing, is not a plain file (a link, say, which the next
+    write puts a file in place of), or holds no time as :func:`_stamp`
+    writes it. An empty folder in its place, which a write cannot
+    replace, is removed."""
+    try:
+        fd = _open_own(folder, RECORD_TOLD_FILE, os.O_RDONLY)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.rmdir(RECORD_TOLD_FILE, dir_fd=folder)
+        return None
+    with open(fd, "rb") as fh:
+        text = fh.read(64).decode("ascii", "replace").strip()
+    return _seconds(text) if _is_stamp(text) else None
 
 
 def past_limit(issue: Any) -> bool:
@@ -1493,11 +1646,12 @@ def past_limit(issue: Any) -> bool:
 
 def _comments(ck: Check, number: int,
               issue: Any = None) -> list[dict[str, Any]]:
-    """The comments of issue *number*. Given the *issue* just read, one
-    past the read limit is refused by its count, before any page: a flood
-    whose pages are slow would spend each check's time on it."""
+    """The comments of issue *number*; :class:`LongThread` when there are
+    more than the lead reads. Given the *issue* just read, one past the
+    read limit is refused by its count, before any page: a flood whose
+    pages are slow would spend each check's time on it."""
     if past_limit(issue):
-        raise TooLong(f"issue #{number}: past the read limit")
+        raise LongThread(f"issue #{number}: past the read limit")
     start = ck.ticks()
 
     def between() -> None:
@@ -1505,8 +1659,11 @@ def _comments(ck: Check, number: int,
         if ck.ticks() - start >= READ_S:
             raise Slow(f"issue #{number}: its comments take too long")
 
-    items = ck.gh.pages(f"/repos/{ck.cfg.repo}/issues/{number}/comments",
-                        between=between)
+    try:
+        items = ck.gh.pages(f"/repos/{ck.cfg.repo}/issues/{number}/comments",
+                            between=between)
+    except TooLong as exc:
+        raise LongThread(str(exc)) from None
     if not all(isinstance(c, dict) for c in items):
         raise Unknown(f"issue #{number}: a comment of an unknown shape")
     return items
@@ -1525,9 +1682,13 @@ def _follow(ck: Check, data: dict[str, Any], number: int) -> None:
         from .choose import follow
         return follow(ck, data, number, rec, helper, issue)
     if rec.get("resumed") and helper is not None:
-        # Its task is back on the board already; only the message is left.
-        return _returned(ck, data, number, rec, helper,
-                         _comments(ck, number, issue))
+        # Its task is back on the board already; only the message is
+        # left, and it goes out even when the reason cannot be read.
+        try:
+            raw: list[dict[str, Any]] | None = _comments(ck, number, issue)
+        except LongThread:
+            raw = None
+        return _returned(ck, data, number, rec, helper, raw)
     if issue["state"] == "closed" or helper is None:
         return _ended(ck, data, number, rec, "was closed" if helper
                       else "has a helper no longer in the list")
@@ -1601,10 +1762,11 @@ def resume_argv(ck: Check, task: str, why: str) -> list[str]:
 
 def _returned(ck: Check, data: dict[str, Any], number: int,
               rec: dict[str, Any], helper: Known,
-              raw: list[dict[str, Any]]) -> None:
+              raw: list[dict[str, Any]] | None) -> None:
     """The helper gave the order back: its task goes back on the board,
-    and the Operator hears why, quoted as the helper's words. A message
-    that did not go out is tried again, the resume is not."""
+    and the Operator hears why, quoted as the helper's words, or that it
+    cannot be read when *raw*, the issue's comments, is None (too many).
+    A message that did not go out is tried again, the resume is not."""
     ck.go()
     if not rec.get("resumed"):
         if rec.get("resume_failed") or ck.journal(
@@ -1618,15 +1780,17 @@ def _returned(ck: Check, data: dict[str, Any], number: int,
         _did(ck, data, f"issue #{number}: returned, task {rec['task']} "
                        f"resumed")
     why = ""
-    for comment in raw:
+    for comment in raw or []:
         post = _post(comment)
         if (post.author == helper.account
                 and has_mark(post.text, RETURNED_HEAD, helper.name)):
             why = " ".join(clean(post.text).split("\n", 1)[-1].split())
+    reason = ("Its reason cannot be read: the issue's comment list is too "
+              "long to read." if raw is None else "Its reason, in the "
+              f"helper's words: {_slack_safe(json.dumps(why[:REASON_MAX]))}")
     if ck.tell(rec, "returned", f"Helper {helper.name} gave back the work "
                f"order in issue #{number}. Task {rec['task']} is back on the "
-               f"board. Its reason, in the helper's words: "
-               f"{_slack_safe(json.dumps(why[:REASON_MAX]))}"):
+               f"board. {reason}"):
         del data["sent"][str(number)]
         _did(ck, data, f"issue #{number}: told, returned")
 
@@ -1637,8 +1801,12 @@ def _taken(ck: Check, data: dict[str, Any], number: int, rec: dict[str, Any],
     a repository of its own (:func:`_helpers_own`), becomes a review
     task, once; a long silence is told, once."""
     head = f"{helper.login}:{branch(number, takes)}"
-    pulls = ck.gh.pages(f"/repos/{ck.cfg.repo}/pulls",
-                        {"state": "all", "head": head}, between=ck.go)
+    try:
+        pulls = ck.gh.pages(f"/repos/{ck.cfg.repo}/pulls",
+                            {"state": "all", "head": head}, between=ck.go)
+    except TooLong:
+        raise TooLong(f"the pull requests of branch {head}: "
+                      f"{too_long_at()} or more") from None
     # And one on another branch whose body names the order (_linked).
     pulls += [p for p in ck.pulls or [] if isinstance(p, dict)
               and for_order(p, helper, number)]
