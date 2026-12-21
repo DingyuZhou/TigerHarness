@@ -270,9 +270,10 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
      that Claude Code makes, the session's own or a sub-agent's, and makes a
      branch with `--no-track`: git may not write `.git/config`. On Linux a
      command runs in a process space of its own, where the session cannot be
-     seen: `wait` takes it as alive there. Commands that write the trust file
-     or git's hooks (`helper schedule` with a change, `helper hook`) are
-     refused, and the person runs them in a terminal.
+     seen: a session `wait` cannot see as it starts, it takes as alive to the
+     end of its `--minutes`. Commands that write the trust file or git's
+     hooks (`helper schedule` with a change, `helper hook`) are refused, and
+     the person runs them in a terminal.
 
 ## Build order
 
