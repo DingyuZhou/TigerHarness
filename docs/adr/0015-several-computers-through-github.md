@@ -135,7 +135,8 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
     lead is the account the check signs in as, never one the record names. A
     record that cannot be read, or holds a field not as the check writes it,
     stops the check, and the Operator hears once a day which file needs a look
-    (when last told is in `journal/.helpers/record-told`); a `.helpers` folder or
+    (when last told is in `journal/.helpers/record-told`; when that file cannot be
+    written, the message says so, and comes at every check); a `.helpers` folder or
     lock that is a link stops it too, and is only logged.
 - A pull request is reviewed as outside work: read before anything of it runs, with
   a closer look at what runs by itself (`.github/`, `conftest.py`, `pyproject.toml`,
@@ -211,25 +212,26 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
 4. The helper cannot write to the main repository. Its GitHub token can write to its
    fork, and comment and open pull requests; nothing more. Its pushes go to its fork
    only, and to its own branches, `helper/...`: the pre-push hook refuses any other,
-   by the address git gives it. **The lead's sign-in** can
-   do no more than its work. **Its reach:** a fine-grained token for this one
-   repository, with Issues read and write, Pull requests read-only and Metadata
-   read-only, and nothing else; like every fine-grained token, it can also read
-   all public repositories on GitHub, which no setting narrows ("Managing your
-   personal access tokens"). No Pull requests write, by the lead's decision: a
-   pull request the lead may not close, it leaves to the Operator. The token is kept
-   in a file of its own, `~/.config/tigerharness/lead-gh/token`, in a folder of its
-   own, apart from the Operator's own sign-in: both this user's, and open to no one
-   else. The lead's commands read only that file, never a token from the
-   environment, and refuse a token that is not fine-grained (one that does not
-   start with `github_pat_`), a folder or file open to others or of another user, a
-   file that is a link or not a plain file, and one that holds more than the token.
-   The rest of the reach the lead cannot check: GitHub documents no way for a token
-   to show its own repositories or permissions (only a GitHub App can list a
-   token's repositories, and only for an organization's; `GET /user/repos` lists
-   the account's, not the token's), and this repository is public, so any token
-   reads it. That reach holds by how the Operator makes the token. The Operator makes it once, and again before it
-   expires:
+   by the address git gives it. **The lead's sign-in** can do no more than its work.
+   **Its reach:** a fine-grained token for this one repository, with Issues read and
+   write, Pull requests read-only and Metadata read-only, and nothing else; like
+   every fine-grained token, it can also read all public repositories on GitHub,
+   which no setting narrows ("Managing your personal access tokens"). No Pull
+   requests write, by the lead's decision: a pull request the lead may not close, it
+   leaves to the Operator. The token is kept in a file of its own,
+   `~/.config/tigerharness/lead-gh/token`, in a folder of its own, apart from the
+   Operator's own sign-in: both this user's, and open to no one else. The lead's
+   commands read only that file, never a token from the environment, and refuse a
+   token that is not fine-grained (one that does not start with `github_pat_`), a
+   folder or file open to others or of another user, a file that is a link or not a
+   plain file, and one that holds more than the token. The rest of the reach the
+   lead cannot check: GitHub documents no way for a token to show its own
+   repositories or permissions (only a GitHub App can list a token's repositories,
+   and only for an organization's; `GET /user/repos` is documented as the account's
+   repositories, and every public repository is readable by any token, so it cannot
+   show this token's reach), and this repository is public, so any token reads it.
+   That reach holds by how the Operator makes the token. The Operator makes it once,
+   and again before it expires:
    1. On GitHub, signed in as the account the lead posts as (the one the helpers
       trust): Settings, Developer settings, Personal access tokens, Fine-grained
       tokens, Generate new token. Resource owner: the repository's owner. Repository

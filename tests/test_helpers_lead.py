@@ -7,9 +7,10 @@ which needs Linux; their one real call is tested on Linux below.
 """
 from __future__ import annotations
 
+import contextlib
+import errno
 import fcntl
 import io
-import contextlib
 import json
 import os
 import re
@@ -1115,9 +1116,33 @@ class TestCheck:
                           now=NOON + hours * HOUR))
         assert slack.said == [
             f"Issue #1 (task {task}) has not been readable for a day: its "
-            f"comment list is too long to read (2 comments or more). Task "
+            f"comment list is too long to read (2 comments or more). Close "
+            f"the issue to end the order: its pull request is not made a "
+            f"review task while the order stands. Task "
             f"{task} is still paused: `tigerharness journal resume {task}` "
             f"puts it back on the board, or finish it."]
+        fake.issues[1].state = "closed"
+        lead.check(ck(fake, cfg_path, root, slack=slack,
+                      now=NOON + 27 * HOUR))
+        assert "was closed" in slack.said[-1]
+        assert lead.read_state(root)["sent"] == {}
+
+    def test_too_many_pull_requests_of_its_branch_are_said_as_such(
+            self, fake, cfg_path, root, task, tmp_path, monkeypatch):
+        sent(fake, cfg_path, task, tmp_path)
+        fake.comment(1, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        fake.pulls = [(f"{HELPER[1]}:helper/issue-1", True, "open")] * 2
+        monkeypatch.setattr("tigerharness.helpers.github.PER_PAGE", 1)
+        monkeypatch.setattr("tigerharness.helpers.github.MAX_PAGES", 2)
+        slack = Slack()
+        for hours in (1, 26):
+            lead.check(ck(fake, cfg_path, root, slack=slack,
+                          now=NOON + hours * HOUR))
+        [said] = slack.said
+        assert ("has not been readable for a day: a list the lead reads "
+                "for it is too long to read (GET /repos/owner/project/pulls: "
+                "2 items or more).") in said
+        assert "comment list" not in said
 
     def test_one_check_or_send_at_a_time(self, fake, cfg_path, root,
                                          monkeypatch):
@@ -1412,11 +1437,17 @@ class TestMain:
 FINE = "github_pat_" + "1" * 30
 
 
+class Waited(BaseException):
+    """Raised by :func:`no_hang`: no ``except OSError`` of the code under
+    test can take it for an error of its own, as it could a
+    :class:`TimeoutError`."""
+
+
 @contextlib.contextmanager
 def no_hang(seconds=5.0):
     """Fail, rather than wait for good, on an open that blocks."""
     def stop(*_):
-        raise TimeoutError("it waited")
+        raise Waited("it waited")
     old = signal.signal(signal.SIGALRM, stop)
     signal.setitimer(signal.ITIMER_REAL, seconds)
     try:
@@ -1503,10 +1534,16 @@ class TestTheLeadsSignIn:
         with pytest.raises(lead.SignIn, match="is not this user's"):
             lead.lead_token()
 
-    @pytest.mark.parametrize("kind", ["none", "no folder", "folder link",
-                                      "file link", "fifo"])
+    @pytest.mark.parametrize("kind,why", [
+        ("none", "cannot be read"),
+        ("no folder", "cannot be read"),
+        ("folder link", "its folder is a link: put the folder itself there"),
+        ("file link", "it is a link: put the file itself there"),
+        ("folder a file", "its folder is not a folder"),
+        ("above a file", "a folder above its folder is not a folder"),
+        ("fifo", "it is not a plain file")])
     def test_one_not_a_plain_file_in_a_folder_of_its_own_is_refused(
-            self, monkeypatch, tmp_path, kind):
+            self, monkeypatch, tmp_path, kind, why):
         monkeypatch.setenv("HOME", str(tmp_path))
         elsewhere = tmp_path / "elsewhere"
         elsewhere.mkdir(mode=0o700)
@@ -1516,6 +1553,11 @@ class TestTheLeadsSignIn:
         folder.parent.mkdir(parents=True)
         if kind == "folder link":
             folder.symlink_to(elsewhere)
+        elif kind == "folder a file":
+            folder.write_text(FINE)
+        elif kind == "above a file":
+            folder.parent.rmdir()
+            folder.parent.write_text(FINE)
         elif kind != "no folder":
             folder.mkdir(mode=0o700)
         if kind == "file link":
@@ -1527,15 +1569,18 @@ class TestTheLeadsSignIn:
         said = str(raised.value)
         assert said.startswith(
             f"the lead's sign-in to GitHub, {folder / 'token'}")
-        assert ("it is not a plain file" if kind == "fifo"
-                else "cannot be read") in said
-        if kind in ("folder link", "file link"):
-            assert "it or its folder is a link" in said
+        assert why in said
 
     def test_the_lead_signs_in_with_it_by_default(
             self, fake, cfg_path, root, monkeypatch, tmp_path):
         """Never with the GitHub CLI's own sign-in."""
         monkeypatch.setenv("HOME", str(tmp_path))
+        gh = tmp_path / "bin" / "gh"
+        gh.parent.mkdir()
+        gh.write_text(f"#!/bin/sh\necho {FINE}\n")
+        gh.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{gh.parent}{os.pathsep}"
+                                   f"{os.environ['PATH']}")
         out = io.StringIO()
         assert lead.main(["--config", str(cfg_path), "check"], out=out,
                          api=fake.url) == REFUSED
@@ -1703,11 +1748,12 @@ class TestARecordNotAsWritten:
             self, fake, cfg_path, root):
         self.bad(root)
         slack = Slack()
-        with pytest.raises(lead.BadRecord):
-            lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
-                               notify=slack, journal=Board(), now=NOON,
-                               ticks=iter([0.0, 0.0, 99.0]).__next__)
-        assert slack.said == []
+        for ticks in (iter([0.0, 0.0, 99.0]).__next__, None):
+            with pytest.raises(lead.BadRecord):
+                lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
+                                   notify=slack, journal=Board(), now=NOON,
+                                   **({"ticks": ticks} if ticks else {}))
+            assert len(slack.said) == (0 if ticks else 1)
 
     @pytest.mark.parametrize("kind", ["link", "fifo"])
     def test_a_told_file_not_a_plain_one_is_told_and_put_right(
@@ -1739,6 +1785,24 @@ class TestARecordNotAsWritten:
             lead._bad_record(root, seen.append, NOON, lead.BadRecord("x"),
                              10.0, iter([0.0, 99.0, 99.0]).__next__)
         assert seen == []
+        lead._bad_record(root, seen.append, NOON, lead.BadRecord("x"),
+                         10.0, iter([0.0] * 9).__next__)
+        assert len(seen) == 1
+
+    def test_a_lock_that_is_a_link_is_logged(self, fake, cfg_path, root,
+                                             tmp_path, caplog):
+        self.bad(root)
+        (tmp_path / "elsewhere").write_text("")
+        (root / lead.STATE_DIR / lead.LOCK_FILE).symlink_to(
+            tmp_path / "elsewhere")
+        seen = []
+        with caplog.at_level("WARNING", logger=lead.log.name):
+            lead._bad_record(root, seen.append, NOON, lead.BadRecord("x"),
+                             10.0, iter([0.0] * 9).__next__)
+        assert seen == []
+        assert [r.levelname for r in caplog.records] == ["WARNING"]
+        assert caplog.records[0].getMessage().startswith(
+            "helpers check: not told that its record stops it: ")
 
     def test_its_words_reach_slack_as_text(self, fake, cfg_path, root):
         (root / lead.STATE_DIR).mkdir(parents=True)
@@ -1751,16 +1815,48 @@ class TestARecordNotAsWritten:
         [said] = slack.said
         assert "&lt;!channel&gt;" in said and "<!" not in said
 
-    def test_a_folder_in_place_of_the_told_file_tells_nothing(
-            self, fake, cfg_path, root):
-        """No write can put it right: rather than tell at every check."""
+    @pytest.mark.parametrize("empty", [True, False])
+    def test_a_folder_in_place_of_the_told_file_is_removed_if_empty(
+            self, fake, cfg_path, root, empty):
+        """One that is not, no write can put right: it is told at every
+        check, and says why."""
         self.bad(root)
-        (root / lead.STATE_DIR / lead.RECORD_TOLD_FILE).mkdir()
+        told = root / lead.STATE_DIR / lead.RECORD_TOLD_FILE
+        told.mkdir()
+        if not empty:
+            (told / "kept").write_text("")
         slack = Slack()
-        with pytest.raises(lead.BadRecord):
-            lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
-                               notify=slack, journal=Board(), now=NOON)
-        assert slack.said == []
+        for now in (NOON, NOON + HOUR):
+            with pytest.raises(lead.BadRecord):
+                lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
+                                   notify=slack, journal=Board(), now=now)
+        assert len(slack.said) == (1 if empty else 2)
+        assert told.is_file() if empty else (told / "kept").exists()
+        assert ("so it tells you at every check" in slack.said[-1]) == (
+            not empty)
+
+    def test_one_that_cannot_be_noted_says_why_it_comes_again(
+            self, fake, cfg_path, root, monkeypatch):
+        self.bad(root)
+        real = lead._write_own
+
+        def write_own(folder, name, text):
+            if name == lead.RECORD_TOLD_FILE:
+                raise PermissionError(errno.EACCES, "Permission denied")
+            real(folder, name, text)
+        monkeypatch.setattr(lead, "_write_own", write_own)
+        seen = []
+        for said in (False, None):
+            with pytest.raises(lead.BadRecord):
+                lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
+                                   notify=lambda t: seen.append(t) or said,
+                                   journal=Board(), now=NOON)
+        assert len(seen) == 2
+        told = root / lead.STATE_DIR / lead.RECORD_TOLD_FILE
+        assert seen[1].endswith(
+            f"the check writes it. It cannot note that it told you, in "
+            f"{told} (Permission denied), so it tells you at every check "
+            f"until it can.")
 
     def test_with_no_token_either_the_record_is_told_first(
             self, fake, cfg_path, root):
