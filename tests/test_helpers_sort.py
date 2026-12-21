@@ -1174,6 +1174,59 @@ class TestTheList:
         assert lead.check(late) == [] and late.late and slack.said == []
         assert lead.read_state(root)["sort_from"] == "2026-12-17T13:03:00Z"
 
+    def test_past_the_days_count_it_reads_no_further_than_an_issue_to_sort(
+            self, fake, cfg_path, root, monkeypatch):
+        """With the day's count reached, the first issue still to sort ends
+        the reading, and the Operator hears that it waits."""
+        from tigerharness.helpers import github
+        monkeypatch.setattr(github, "PER_PAGE", 2)
+        lead.check(ck(fake, cfg_path, root))
+        data = lead.read_state(root)
+        data["sorts"] = {str(90 + n): {
+            "task": f"20261217-130000-sort-issue-{90 + n}-abcd1234-0000aaaa",
+            "over": True, "author": STRANGER[0] + 10 + n,
+            "made": "2026-12-17T12:30:00Z"} for n in range(5)}
+        lead.write_state(root, data)
+        fake.issue(1, STRANGER[0], "Hi.", created=AFTER)
+        for n in range(2, 9):
+            fake.issue(n, OPERATOR[0], "Ours.", created=BEFORE,
+                       changed=f"2026-12-17T13:0{n}:00Z")
+        real, asked = fake.answer, []
+
+        def counted(method, path, query, body):
+            if path.endswith("/issues") and method == "GET":
+                asked.append(query)
+            return real(method, path, query, body)
+        monkeypatch.setattr(fake, "answer", counted)
+        slack = Slack()
+        late = ck(fake, cfg_path, root, now=NOON + HOUR, slack=slack,
+                  deadline=100.0,
+                  ticks=lambda: 1000.0 if len(asked) >= 2 else 0.0)
+        assert lead.check(late) == [] and not late.late
+        assert len(asked) == 1 and slack.said[0].startswith(
+            "Sorting issues from outside the team in owner/project waits")
+
+    def test_an_issue_to_sort_at_the_end_of_the_list_keeps_the_gone_watch(
+            self, fake, cfg_path, root, monkeypatch):
+        """A list read to its end is read whole, also when its last part
+        holds the issue sorted next: an issue gone still holds it."""
+        from tigerharness.helpers import github
+        monkeypatch.setattr(github, "PER_PAGE", 3)
+        lead.check(ck(fake, cfg_path, root))
+        data = lead.read_state(root)
+        data["sorts"] = {"1": {
+            "task": "20261217-130000-sort-issue-1-abcd1234-0000aaaa",
+            "over": True, "gone": "2026-12-17T13:00:00Z", "author": 7,
+            "created": AFTER, "made": AFTER}}
+        lead.write_state(root, data)
+        for n in (2, 3, 4):
+            fake.issue(n, OPERATOR[0], "Ours.", created=BEFORE,
+                       changed=f"2026-12-17T13:0{n}:00Z")
+        fake.issue(10, STRANGER[0], "Hello.", created="2026-12-17T13:10:00Z")
+        assert len(lead.check(ck(fake, cfg_path, root,
+                                 now=NOON + HOUR))) == 1
+        assert lead.read_state(root)["sort_from"] == AFTER
+
     def test_a_block_changed_in_one_second_is_read_past(
             self, fake, cfg_path, root, monkeypatch):
         """Issues changed in the same second fill an answer: the next

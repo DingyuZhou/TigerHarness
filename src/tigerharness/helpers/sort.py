@@ -674,7 +674,7 @@ def _sort_from(ck: Any, data: dict[str, Any], first: float | None,
 
     if first is not None:
         at = first
-    elif read != "whole":  # "long" or "late": *edge* is known
+    elif read != "whole":  # cut short; "found" always has a *first*
         at = edge
     else:
         at = ck.now - DAY_S

@@ -152,14 +152,15 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
     recently first, each part of the list from the last issue read, so that an
     issue that changes or closes meanwhile shifts no other past it (but for 30
     or more changed within two seconds, read page by page). It reads no further
-    than the first issue it can sort. That time moves on: to the issue still to
-    sort changed least recently (one waiting for the day's counts holds it), or
-    with none to the last issue read, or a day ago when all were read; when all
-    were read, never past an issue gone in the last 30 days, which may come back
-    unchanged (so a long list returns there now and then for those days). A
-    check reads at most 900 issues and pull requests, moving past those that need
-    no sorting, also when its time runs out; a longer list is told to the
-    Operator once a day.
+    than the first issue it can sort (past the day's count, the first still to
+    sort). That time moves on: to the issue still to sort changed least recently
+    (one waiting for the day's counts holds it), or with none to the last issue
+    read, or a day ago when all were read; when all were read, never past an
+    issue gone in the last 30 days, which may come back unchanged (so a long
+    list returns there now and then for those days, and a list never read whole
+    in those days does not watch it). A check reads at most 900 issues and pull
+    requests, moving past those that need no sorting, also when its time runs
+    out; a longer list is told to the Operator once a day.
   - `sort` runs `claude -p` with no tools at all (`--tools ""`), a system prompt
     of its own, no settings files (`--setting-sources ""`), no MCP servers, one
     turn, in an empty folder. The issue sits between two lines with a random word. The
