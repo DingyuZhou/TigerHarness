@@ -47,7 +47,7 @@ from pathlib import Path
 from secrets import token_hex
 from typing import Any, Callable, Iterator, NamedTuple, TextIO
 
-from . import hours, sandbox
+from . import github, hours, sandbox
 from .github import (
     EVERY_MAX, EVERY_MINUTES, ORDER_HEAD, RETURNED_HEAD, TAKEN_HEAD, Config,
     GitHub, SetupError,
@@ -1073,7 +1073,13 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
         clone, path, home,
         sandbox.gh_folder(env, sandbox.read(settings), clone, home),
         mac, sandbox.program_folders(home, shutil.which,
-                                     Path(sys.base_prefix)))
+                                     Path(sys.base_prefix),
+                                     sandbox.homes(mac)))
+    for other in sandbox.open_homes(github.real_home(), sandbox.homes(mac)):
+        print(f"Note: {other} is another login's home folder, open to this "
+              f"login: a session here could read what it keeps. Close it, "
+              f"as that login: chmod 700 {shlex.quote(str(other))}",
+              file=out)
     for problem in sandbox.problems():
         print(f"Note: {problem}: Claude Code's sandbox is weaker in this "
               f"clone.", file=out)

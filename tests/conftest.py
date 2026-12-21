@@ -485,6 +485,15 @@ def sandbox_helper_home(
     return home
 
 
+@pytest.fixture(autouse=True)
+def sandbox_open_homes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Autouse: setup reads no real login's home folder; a test that
+    wants some patches ``sandbox.open_homes`` itself."""
+    from tigerharness.helpers import sandbox
+
+    monkeypatch.setattr(sandbox, "open_homes", lambda own, top: [])
+
+
 #: What the sandboxed ``claude auth status`` prints by default: a
 #: subscription login.
 SUBSCRIPTION_AUTH_STATUS = (

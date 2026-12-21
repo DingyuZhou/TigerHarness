@@ -72,8 +72,9 @@ def cfg() -> Config:
                   fork="helper-bot/project", login="own")
 
 
-#: The real one: the tests' own home is set in conftest.py.
+#: The real ones: conftest.py sets the tests' own.
 REAL_HOME = github.real_home
+REAL_OPEN_HOMES = sandbox.open_homes
 
 
 @pytest.fixture
@@ -2372,7 +2373,7 @@ class TestSandbox:
                     "github.com", "api.github.com", "*.githubusercontent.com",
                     "pypi.org", "files.pythonhosted.org"]},
                 "filesystem": {
-                    "denyRead": ["~/"],
+                    "denyRead": ["~/", "/home"],
                     "allowRead": [str(p) for p in [
                         clone, trust.parent, gh, home / ".gitconfig",
                         home / ".config/git/config",
@@ -2403,6 +2404,11 @@ class TestSandbox:
         assert all(rule.startswith("Edit(//") for rule in got["deny"])
         mac = sandbox.block(clone, trust, home, gh, True, [home / "bin"])
         assert mac["sandbox"].pop("enableWeakerNetworkIsolation") is True
+        # Every login's home folder is closed, the helper's own paths
+        # opened again: a Mac keeps them in /Users.
+        files = mac["sandbox"]["filesystem"]
+        assert files["denyRead"] == ["~/", "/Users"]
+        files["denyRead"] = got["sandbox"]["filesystem"]["denyRead"]
         assert mac == got
 
     def test_setup_writes_them_and_keeps_what_was_there(self, fake,
@@ -2453,7 +2459,8 @@ class TestSandbox:
         assert walls == self.expected(
             clone, path, Path.home(), Path("/gh-helper"),
             sandbox.program_folders(Path.home(), shutil.which,
-                                    Path(sys.base_prefix)))["sandbox"]
+                                    Path(sys.base_prefix),
+                                    Path("/home")))["sandbox"]
         assert (path.parent / "helper.lock").exists()
         assert (path.parent / "helper-take.lock").exists()
         assert (clone / ".uv-cache").is_dir()
@@ -2612,6 +2619,43 @@ class TestSandbox:
         # The Python setup runs on, when it is under home: pyenv's, say.
         mine = home / ".pyenv" / "versions" / "3.14.0"
         assert sandbox.program_folders(home, {}.get, mine) == [mine]
+        # And under the other homes, all closed: Linuxbrew's, say.
+        brew = tmp_path / "homes" / "linuxbrew" / ".linuxbrew" / "bin"
+        found = {"gh": str(brew / "gh")}.get
+        assert sandbox.program_folders(home, found, usr) == []
+        assert sandbox.program_folders(home, found, usr,
+                                       tmp_path / "homes") == [brew]
+
+    def test_the_homes_are_where_logins_keep_them(self):
+        assert sandbox.homes(True) == Path("/Users")
+        assert sandbox.homes(False) == Path("/home")
+
+    def test_other_logins_open_homes_are_named(self, tmp_path):
+        top = tmp_path / "homes"
+        mine, ann, bob, gone = (top / n for n in ("me", "ann", "bob", "gone"))
+        for home in (mine, ann, bob):
+            home.mkdir(parents=True)
+        (tmp_path / "me-link").symlink_to(mine)
+        bob.chmod(0o000)  # closed, as `chmod 700` closes it to others
+        entry = dataclasses.make_dataclass("Entry", ["pw_dir"])
+        logins = [entry(str(p)) for p in (mine, ann, ann, bob, gone)]
+        logins.append(entry("/var/empty"))  # a system login's, not in top
+        try:
+            assert REAL_OPEN_HOMES(tmp_path / "me-link", top,
+                                   lambda: logins) == [ann]
+        finally:
+            bob.chmod(0o755)
+
+    def test_setup_names_other_logins_open_homes(self, fake, cfg_path,
+                                                 monkeypatch):
+        monkeypatch.setattr(sandbox, "open_homes",
+                            lambda own, top: [top / "ann b"])
+        code, out = run(fake, cfg_path, "setup", "--repo", "owner/project",
+                        "--name", "Sai", "--trust", OPERATOR[1])
+        assert code == 0, out
+        assert ("Note: /home/ann b is another login's home folder, open to "
+                "this login") in out
+        assert "as that login: chmod 700 '/home/ann b'" in out
 
     def test_what_opens_the_sandbox_is_named(self, tmp_path):
         root, user = tmp_path / "m", tmp_path / "user.json"

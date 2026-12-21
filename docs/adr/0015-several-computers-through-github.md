@@ -193,10 +193,11 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
      `.claude/settings.local.json`, which git does not commit: it names the
      computer's folders. Each Bash command of a session started in the clone, a
      sub-agent's too, runs inside it, and none may run outside it. Such a command:
-     - reads, of the home folder, the clone, `~/.config/tigerharness/`, the
-       helper's own GitHub CLI folder, git's settings (not its `credentials`
-       file), and the folders of git, gh, uv, uv's Pythons and tools, and the
-       Python setup ran on (Claude Code opens some of its own files too);
+     - reads, of all the logins' home folders (`/Users` on a Mac, `/home`
+       elsewhere), only the clone, `~/.config/tigerharness/`, the helper's own
+       GitHub CLI folder, git's settings (not its `credentials` file), and the
+       folders of git, gh, uv, uv's Pythons and tools, and the Python setup ran
+       on (Claude Code opens some of its own files too);
      - writes the clone, its temporary folder and the two lock files, never the
        trust file. uv's cache is in the clone (`.uv-cache`), and may be written
        also from a worktree a session moved into: one in the home folder is
@@ -207,6 +208,11 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
        the network wall is the weaker one (`enableWeakerNetworkIsolation`),
        which lets gh check GitHub's certificate through the system, and opens
        a path out through it as well.
+   - **Other logins' home folders.** The login is the wall only where file
+     permissions close what is not the helper's. Setup names each other
+     login's home folder this login may still list or pass through (a Mac
+     leaves them so), and the line that closes it, run as that login:
+     `chmod 700 <that home folder>`.
    - **Claude Code's own file tools.** Read, Edit and Write run outside the
      sandbox. The same file makes Read refuse files outside the clone
      (`blockReadsOutsideWorkingDirectories`), and deny rules keep Edit and Write
