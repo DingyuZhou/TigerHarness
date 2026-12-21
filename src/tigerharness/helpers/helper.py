@@ -94,11 +94,13 @@ class Post:
 class Standing:
     """Where this helper's order in one issue stands: ``closed``, ``none``
     (no order), ``open``, ``taken`` or ``returned`` (or, to ``wait``, ``too
-    long`` to read); the order; and how many comments the issue has."""
+    long`` to read); the order; and how many comments the issue has, and
+    their ids."""
 
     state: str
     order: str = ""
     comments: int = 0
+    ids: frozenset[int] = frozenset()
 
 
 def _post(item: Any) -> Post:
@@ -139,6 +141,14 @@ def _comments(gh: GitHub, repo: str, number: int) -> list[Post]:
             gh.pages(f"/repos/{repo}/issues/{number}/comments")]
 
 
+def _read_comments(gh: GitHub, repo: str,
+                   number: int) -> tuple[list[Post], frozenset[int]]:
+    """The comments of issue *number*, and the ids GitHub gives them."""
+    raw = gh.pages(f"/repos/{repo}/issues/{number}/comments")
+    posts = [_post(c) for c in raw]
+    return posts, frozenset(c["id"] for c in raw if type(c.get("id")) is int)
+
+
 def read_standing(gh: GitHub, cfg: Config, me: int, number: int) -> Standing:
     """Where the order in issue *number* stands, read now."""
     issue = gh.call("GET", f"/repos/{cfg.repo}/issues/{number}")
@@ -147,9 +157,9 @@ def read_standing(gh: GitHub, cfg: Config, me: int, number: int) -> Standing:
         raise Unknown(f"issue #{number}: an answer of an unknown shape")
     if issue["state"] == "closed" or "pull_request" in issue:
         return Standing("closed")
-    comments = _comments(gh, cfg.repo, number)
+    comments, ids = _read_comments(gh, cfg.repo, number)
     return replace(standing([_post(issue)] + comments, cfg, me),
-                   comments=len(comments))
+                   comments=len(comments), ids=ids)
 
 
 #: The labels that give an issue's priority, the most urgent first. An
@@ -239,9 +249,10 @@ def open_orders(gh: GitHub, cfg: Config, me: int,
 
 
 def post_comment(gh: GitHub, cfg: Config, number: int, body: str,
-                 secrets: tuple[str, ...]) -> None:
+                 secrets: tuple[str, ...]) -> int:
     """Post *body* to issue *number*, unless it holds a token or a private
-    word: then :class:`SetupError`, and nothing is posted."""
+    word: then :class:`SetupError`, and nothing is posted. The new
+    comment's id."""
     hits = leaks(body, cfg.private_words, secrets)
     if hits:
         log.info("helper: a comment to issue #%d was not posted: %s",
@@ -251,6 +262,7 @@ def post_comment(gh: GitHub, cfg: Config, number: int, body: str,
                      body={"body": body})
     if not isinstance(answer, dict) or type(answer.get("id")) is not int:
         raise Unknown(f"issue #{number}: the comment's answer is strange")
+    return answer["id"]
 
 
 # ------------------------------------------------------------- messages
@@ -487,6 +499,7 @@ TAKE_TRIES = 3
 #: mark yet, and how many seconds it waits between two reads.
 SHOW_TRIES = 3
 SHOW_WAIT_S = 2.0
+_pause = time.sleep
 
 
 def take(ctx: Context, number: int, lock_path: Path,
@@ -512,7 +525,7 @@ def take(ctx: Context, number: int, lock_path: Path,
                       f"Operator in a line: the order must be posted again "
                       f"in a new issue.", file=ctx.out)
                 return REFUSED
-            st = _mark_taken(ctx, number, secrets, st.comments)
+            st = _mark_taken(ctx, number, secrets)
             tries += 1
         if st.state != "taken":
             why = {"open": " Its order changed again each time it was "
@@ -520,7 +533,8 @@ def take(ctx: Context, number: int, lock_path: Path,
                    "too long": " Tell the Operator in a line: the order must "
                                "be posted again in a new issue."
                    }.get(st.state, "")
-            print(_state_line(number, st.state) + why + " Nothing was taken.",
+            print(_state_line(number, st.state) + why + " Its taken mark "
+                  "stays in the issue; no order was handed over.",
                   file=ctx.out)
             return REFUSED
     print("\n".join([
@@ -530,17 +544,17 @@ def take(ctx: Context, number: int, lock_path: Path,
     return 0
 
 
-def _mark_taken(ctx: Context, number: int, secrets: tuple[str, ...],
-                before: int) -> Standing:
-    """Post the taken mark in issue *number*, which had *before* comments,
-    then read the issue again: where its order stands after the mark. A
-    newer order that came before the mark is the one the mark took; one
-    that came after it leaves the issue open. A read that does not show
-    the mark yet is made again a little later, not taken for an order
-    that changed."""
+def _mark_taken(ctx: Context, number: int,
+                secrets: tuple[str, ...]) -> Standing:
+    """Post the taken mark in issue *number*, then read the issue again:
+    where its order stands after the mark. A newer order that came before
+    the mark is the one the mark took; one that came after it leaves the
+    issue open. A read that does not hold the mark (by its id) yet is made
+    again a little later, not taken for an order that changed."""
     failed: Unknown | None = None
+    mine = 0
     try:
-        post_comment(ctx.gh, ctx.cfg, number, "\n".join([
+        mine = post_comment(ctx.gh, ctx.cfg, number, "\n".join([
             mark(TAKEN_HEAD, ctx.cfg.helper),
             f"Taken by helper {ctx.cfg.helper}. The answer will be a "
             f"pull request to `develop` that names this issue.",
@@ -549,7 +563,7 @@ def _mark_taken(ctx: Context, number: int, secrets: tuple[str, ...],
         failed = exc  # GitHub may have posted it and answered late
     for look in range(SHOW_TRIES):
         if look:
-            time.sleep(SHOW_WAIT_S)
+            _pause(SHOW_WAIT_S)
         try:
             after = read_standing(ctx.gh, ctx.cfg, ctx.me, number)
         except TooLong:
@@ -563,8 +577,7 @@ def _mark_taken(ctx: Context, number: int, secrets: tuple[str, ...],
                           f"taken mark, so which order it took is not known: "
                           f"`helper check {number}` tells whether one "
                           f"stands, later") from None
-        if (failed is not None or after.state != "open"
-                or after.comments > before):
+        if failed is not None or after.state != "open" or mine in after.ids:
             break
     else:
         raise Unknown(f"GitHub does not show the taken mark in issue "
@@ -775,6 +788,10 @@ def _diff_texts(base: str, head: str,
 NO_COMMIT = "0" * 40
 
 
+UNREAD_PUSH = ("git gave the pre-push hook a line it does not read: push a "
+               "branch by its name, `git push origin helper/<name>`")
+
+
 def read_push(lines: str) -> tuple[list[tuple[str, str]], str]:
     """``(base, head)`` for each ref a push sends, and the names of the
     refs, read from what git gives a pre-push hook on stdin. A ref new to
@@ -784,10 +801,9 @@ def read_push(lines: str) -> tuple[list[tuple[str, str]], str]:
     for row in lines.split("\n"):
         if not row:
             continue
-        parts = row.split(" ")
+        parts = row.rsplit(" ", 3)  # the source, as typed, may hold one
         if len(parts) != 4:
-            raise SetupError("git gave the pre-push hook a line it does not "
-                             "read")
+            raise SetupError(UNREAD_PUSH)
         names += [parts[0], parts[2]]
         if parts[1].strip("0") == "":
             continue  # a ref the push deletes
@@ -820,9 +836,10 @@ def push_problem(url: str, sent: str, fork: str) -> str:
         return (f"a helper pushes to its fork, {fork}, only: this push goes "
                 f"to {url}")
     for row in sent.split("\n"):
-        parts = row.split(" ")  # git's own separator: a ref holds no space
+        # The source, as typed, may hold a space; the other three not.
+        parts = row.rsplit(" ", 3)
         if row and len(parts) != 4:
-            return "git gave the pre-push hook a line it does not read"
+            return UNREAD_PUSH
         if row and not parts[2].startswith(OWN_REFS):
             return (f"a helper pushes its own branches, {OWN_REFS}..., only: "
                     f"this push updates {parts[2]}")
@@ -953,21 +970,23 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
               f"an account of its own. Nothing was written.", file=out)
         return REFUSED
     fork = f"{my_login}/{repo.split('/', 1)[1]}"
+    missing = False
     try:
         forked = gh.call("GET", f"/repos/{fork}")
     except Unknown as exc:
         if str(exc) != "GitHub answered 404":
             raise  # not "no fork": unknown
-        forked = str(exc)
-    if isinstance(forked, dict) and not all(
-            isinstance(forked.get(key) or {}, dict)
-            for key in ("parent", "owner")):
+        missing, forked = True, None
+    parent = forked.get("parent") if isinstance(forked, dict) else None
+    if not missing and not (
+            isinstance(forked, dict) and isinstance(forked.get("fork"), bool)
+            and isinstance(forked.get("owner"), dict)
+            and (parent is None or isinstance(parent, dict))):
         raise Unknown(f"GET /repos/{fork}: an answer of an unknown shape")
-    if not (isinstance(forked, dict) and forked.get("fork") is True
-            and str((forked.get("parent") or {}).get("full_name")).lower()
-            == repo.lower()
-            and (forked.get("owner") or {}).get("id") == me):
-        why = f" ({forked})" if isinstance(forked, str) else ""
+    if missing or not (forked["fork"] and isinstance(parent, dict)
+                       and str(parent.get("full_name")).lower()
+                       == repo.lower() and forked["owner"].get("id") == me):
+        why = " (GitHub answered 404)" if missing else ""
         print(f"GitHub shows no fork of {repo} named {fork}{why}. A helper "
               f"pushes to its own fork only: make it with `gh repo fork "
               f"{repo} --clone`, and run setup in that clone. Nothing was "
