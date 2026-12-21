@@ -217,6 +217,40 @@ class TestList:
         with pytest.raises(SetupError, match=words):
             lead.load_lead(path)
 
+    def test_a_list_far_longer_than_add_writes_is_refused(self, tmp_path):
+        """Every team's report reads it: its size is bounded."""
+        path = tmp_path / "helpers.json"
+        text = json.dumps({"repo": "o/p", "journal": "/j"})
+        path.write_text(text + " " * (lead.LEAD_MAX - len(text)))
+        assert lead.load_lead(path).repo == "o/p"
+        path.write_text(text + " " * (lead.LEAD_MAX + 1 - len(text)))
+        with pytest.raises(SetupError, match=f"longer than {lead.LEAD_MAX}"):
+            lead.load_lead(path)
+
+    def test_a_list_that_is_a_link_is_refused(self, fake, tmp_path, root):
+        """Never read through: not by `list`, `add`, nor any team's
+        report."""
+        real = tmp_path / "real.json"
+        lead.write_lead(real, lead.LeadConfig("o/p", str(root)))
+        path = tmp_path / "helpers.json"
+        path.symlink_to(real)
+        with pytest.raises(SetupError, match="is a link"):
+            lead.load_lead(path)
+        with pytest.raises(SetupError, match="is a link"):
+            lead.check_if_lead(root, path, token=lambda: TOKEN,
+                               notify=Slack(), journal=Board(), now=NOON)
+        for argv in (["list"], ["add", "Sai", "--account", HELPER[1]]):
+            code, out = run(fake, path, *argv)
+            assert code == REFUSED and "is a link" in out
+        assert path.is_symlink()
+
+    @pytest.mark.parametrize("kind", ["fifo", "folder"])
+    def test_a_list_that_is_no_plain_file_is_refused(self, tmp_path, kind):
+        path = tmp_path / "helpers.json"
+        {"fifo": lambda: os.mkfifo(path, 0o600), "folder": path.mkdir}[kind]()
+        with no_hang(), pytest.raises(SetupError, match="not a plain file"):
+            lead.load_lead(path)
+
     def test_the_list_lives_in_the_users_config(self):
         assert REAL_LEAD_PATH() == (Path.home() / ".config" / "tigerharness"
                                     / "helpers.json")

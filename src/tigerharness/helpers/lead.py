@@ -131,6 +131,12 @@ def lead_path() -> Path:
     return Path.home() / ".config" / "tigerharness" / "helpers.json"
 
 
+#: The longest list read. One with a hundred helpers and a hundred private
+#: words is 11 kB (measured); every team's report on this computer reads
+#: the list, so one far longer than any ``add`` writes is refused unread.
+LEAD_MAX = 1_000_000
+
+
 def lead_gh_dir() -> Path:
     """The lead's own sign-in to GitHub: a folder of this user's that no
     one else may read, apart from the Operator's own sign-in. Its
@@ -284,9 +290,10 @@ class LeadConfig:
 
 def load_lead(path: Path) -> LeadConfig:
     """The lead's list at *path*; :class:`SetupError` saying what is wrong
-    when it is missing or not as ``helpers add`` writes it."""
+    when it is missing or not as ``helpers add`` writes it: a link, not a
+    plain file, or longer than :data:`LEAD_MAX` too, never read."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(_read_list(path).decode("utf-8"))
     except FileNotFoundError:
         raise SetupError(f"{path} does not exist: run `tigerharness helpers "
                          f"add` first") from None
@@ -322,6 +329,27 @@ def load_lead(path: Path) -> LeadConfig:
         known.append(Known(name, number, login))
     return LeadConfig(repo, journal, tuple(known),
                       tuple(w.strip() for w in words))
+
+
+def _read_list(path: Path) -> bytes:
+    """The bytes of the file at *path*, at most :data:`LEAD_MAX`: never
+    read through a link, nor waited on when it is not a plain file
+    (:class:`SetupError` for those, and for one longer)."""
+    try:
+        fd = _open_own(None, path, os.O_RDONLY)
+    except OSError as exc:
+        why = {errno.ELOOP: "a link",
+               errno.EINVAL: "not a plain file"}.get(exc.errno or 0)
+        if why is None:
+            raise
+        raise SetupError(f"{path} is {why}: put the file itself there") \
+            from None
+    with open(fd, "rb") as fh:
+        raw = fh.read(LEAD_MAX + 1)
+    if len(raw) > LEAD_MAX:
+        raise SetupError(f"{path} is longer than {LEAD_MAX} bytes, far "
+                         f"longer than any list `helpers add` writes")
+    return raw
 
 
 def write_lead(path: Path, cfg: LeadConfig) -> None:
@@ -410,15 +438,17 @@ def _folder(root: Path, make: bool = True) -> Iterator[int | None]:
             os.close(fd)
 
 
-def _open_own(folder: int, name: str, flags: int) -> int:
-    """File *name* in the record's *folder*, opened through it: never
-    through a link, never waiting on what is not a plain file, and only
-    a plain file (:class:`OSError` otherwise)."""
+def _open_own(folder: int | None, name: str | Path, flags: int) -> int:
+    """File *name* in the record's *folder*, opened through it (with no
+    *folder*, the file at the path *name*): never through a link, never
+    waiting on what is not a plain file, and only a plain file
+    (:class:`OSError` otherwise: ``ELOOP`` for a link, ``EINVAL`` for no
+    plain file)."""
     fd = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
                  0o600, dir_fd=folder)
     if not stat.S_ISREG(os.fstat(fd).st_mode):
         os.close(fd)
-        raise OSError(errno.EINVAL, "not a plain file")
+        raise OSError(errno.EINVAL, "not a plain file", str(name))
     return fd
 
 

@@ -134,6 +134,8 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
   ([reference.md](../reference.md#commands)).
   - "A task marked private" is one whose folder holds a file named `PRIVATE`.
   - The list names the one team on the lead's computer that works with helpers.
+    Every team's report reads it, so it is read only as a plain file, never
+    through a link, and refused when far longer than any list `add` writes.
   - The check runs in that team's drive-timer report after each of its checks,
     once the report's own lines are out, within a time limit of its own.
   - It keeps what it sent and reviewed in `journal/.helpers/state.json`, under a
