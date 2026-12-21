@@ -190,9 +190,12 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
    folder or file open to others or of another user, a file that is a link or not a
    plain file, and one that holds more than the token. Every team's hard-limits
    guard on the computer refuses a session's command line that names `lead-gh`,
-   and a Read, Grep, Glob or edit of a path in that folder: it keeps a session
-   from reading the token by accident or because a text asked, not one set on
-   it ([security.md](../security.md#what-it-guards)). The rest of the reach the
+   and an edit of a path in that folder; a Read, Grep or Glob of one too, where
+   it runs before those tools: in every drive, and in a team whose settings
+   entry names them, as a new team's does (`init --refresh` leaves an older
+   team's entry as it is; add `|Read|Grep|Glob` to its matcher by hand). It keeps
+   a session from reading the token by accident or because a text asked, not one
+   set on it ([security.md](../security.md#what-it-guards)). The rest of the reach the
    lead cannot check: GitHub documents no way for a token to show its own
    repositories or permissions (only a GitHub App can list a token's repositories,
    and only for an organization's; `GET /user/repos` is documented as the account's
