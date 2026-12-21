@@ -2003,7 +2003,7 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
               f"login: a session here could read what it keeps. Close it, "
               f"as that login: chmod 700 {shlex.quote(str(other))}",
               file=out)
-    for problem in sandbox.problems():
+    for problem in sandbox.problems(user=claude_dir(env) / "settings.json"):
         print(f"Note: {problem}: Claude Code's sandbox is weaker in this "
               f"clone.", file=out)
     lacking = sandbox.missing_tools(sys.platform.startswith("linux"),

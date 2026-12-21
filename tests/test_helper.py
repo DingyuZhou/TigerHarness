@@ -4441,12 +4441,19 @@ class TestSandbox:
 
     def test_setup_says_what_weakens_the_sandbox(self, fake, tmp_path,
                                                  monkeypatch):
-        monkeypatch.setattr(sandbox, "problems",
-                            lambda: ["/m.json turns Claude Code's sandbox off"])
+        read = []
+        monkeypatch.setattr(sandbox, "problems", lambda user: (
+            read.append(user), ["/m.json turns Claude Code's sandbox off"])[1])
         code, out = run(fake, tmp_path / "helper.json", *SETUP)
         assert code == 0
         assert ("Note: /m.json turns Claude Code's sandbox off: Claude "
                 "Code's sandbox is weaker in this clone.") in out
+        assert read == [github.real_home() / ".claude" / "settings.json"]
+        # The login's own settings where CLAUDE_CONFIG_DIR puts them.
+        moved = tmp_path / "moved"
+        code, out = run(fake, tmp_path / "helper.json", *SETUP,
+                        env={"CLAUDE_CONFIG_DIR": str(moved)})
+        assert code == 0 and read[-1] == moved / "settings.json"
 
     @pytest.mark.parametrize("platform, which, weaker, lacking", [
         ("darwin", None, True, False), ("linux", None, False, True),
