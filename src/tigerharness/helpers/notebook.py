@@ -24,6 +24,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, Callable
 
+from . import github
 from .github import SetupError
 from .helper import pid_alive
 
@@ -36,8 +37,10 @@ SETTING = "autoMemoryDirectory"
 
 
 def data_home() -> Path:
-    """Where this user's programs keep data they keep: ``~/.local/share``."""
-    return Path.home() / ".local" / "share"
+    """Where this user's programs keep data they keep: ``.local/share``
+    in the home folder its password entry names, not ``$HOME``, which a
+    command can set."""
+    return github.real_home() / ".local" / "share"
 
 
 def default_folder(repo: str) -> Path:

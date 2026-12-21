@@ -325,8 +325,8 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
        and tools, and the Python setup ran on (Claude Code opens some of its
        own files too);
      - writes the clone but for what the deny rules below keep, its temporary
-       folder, the two lock files and the notes in `working/`, never the trust
-       file. uv's cache is in the clone (`.uv-cache`), and may be written also
+       folder, the two lock files, the notes in `working/` and the notebook
+       (ADR 0017), never the trust file. uv's cache is in the clone (`.uv-cache`), and may be written also
        from a worktree a session moved into: one in the home folder is shared
        with programs that run outside the sandbox;
      - has GitHub and PyPI on its list of hosts. In auto mode a command may name
@@ -365,7 +365,7 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
      next terminal runs: the shells' startup files, what starts at login
      (`~/Library/LaunchAgents`, systemd's and the desktop's autostart folders),
      ssh's settings and keys, uv's settings and `~/.local/bin`. Not all of
-     `~/.claude`: a session writes its memory there. A script a hook runs from
+     `~/.claude`: Claude Code writes its records of each session there. A script a hook runs from
      elsewhere is not kept. Work happens in an order's worktree.
    - **Claude Code's own file tools.** Read, Edit and Write run outside the
      sandbox. The same file makes Read refuse files outside the clone

@@ -4562,7 +4562,7 @@ class TestSandbox:
     def test_the_files_right_in_claude_s_folder_are_kept(
             self, tmp_path, monkeypatch):
         """A status line's script, say: the next session runs it. Not
-        its folders: a session writes its memory in one."""
+        its folders: Claude Code writes its records in one."""
         home = tmp_path / "home"
         (home / ".claude" / "projects").mkdir(parents=True)
         (home / ".claude" / "statusline.sh").write_text("")
@@ -4570,7 +4570,7 @@ class TestSandbox:
         (home / ".claude" / "link").symlink_to(home / ".claude" / "projects")
         deny = sandbox.block(tmp_path / "c", tmp_path / "t" / "h.json", home,
                              Path("/gh"), False, [], home / ".claude",
-                             installs=[])["deny"]
+                             tmp_path / "book", installs=[])["deny"]
         assert f"Edit(/{home}/.claude/statusline.sh)" in deny
         assert f"Edit(/{home}/.claude/link)" in deny
         assert deny.count(f"Edit(/{home}/.claude/settings.json)") == 1
@@ -4582,7 +4582,7 @@ class TestSandbox:
         (other / "statusline.sh").write_text("")
         moved = sandbox.block(tmp_path / "c", tmp_path / "t" / "h.json",
                               home, Path("/gh"), False, [], other,
-                              installs=[])["deny"]
+                              tmp_path / "book", installs=[])["deny"]
         for name in ("settings.json", "skills/**", "hooks/**", "plugins/**",
                      ".claude.json", "statusline.sh"):
             assert f"Edit(/{other}/{name})" in moved

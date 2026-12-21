@@ -76,8 +76,9 @@ KEPT = (".claude/settings.json", ".claude/settings.local.json",
 #: styles and plugins, its MCP servers (``~/.claude.json``), git's
 #: settings, the shells' startup files, what starts at login, ssh's
 #: settings and keys, uv's settings (what an install fetches) and the
-#: folder uv puts programs in. Not all of ``~/.claude``: a session writes
-#: its memory there (the files right in it are kept too, :func:`block`).
+#: folder uv puts programs in. Not all of ``~/.claude``: Claude Code
+#: writes its records of each session there (the files right in it are
+#: kept too, :func:`block`).
 HOME_KEPT = (".claude/settings.json", ".claude/settings.local.json",
              ".claude/CLAUDE.md", ".claude/skills/**", ".claude/agents/**",
              ".claude/commands/**", ".claude/hooks/**", ".claude/rules/**",
