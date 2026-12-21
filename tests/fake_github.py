@@ -81,6 +81,16 @@ class FakeGitHub:
     #: The query of each call, in the same order as `calls`.
     queries: list[dict] = field(default_factory=list)
     url: str = ""
+    #: Whether the helper's account has its fork of the project.
+    forked: bool = True
+    #: How many next reads of an issue's comments leave out the newest,
+    #: as GitHub may for a moment just after a post.
+    stale: int = 0
+    #: Run once, as the next comment is posted: before it and after it.
+    before_post: object = None
+    after_post: object = None
+    #: Pull requests by number: title, body, head, base, draft, author.
+    prs: dict[int, dict] = field(default_factory=dict)
 
     def issue(self, number: int, author: int, body: str, **kw) -> Issue:
         self.issues[number] = Issue(number, author, body, **kw)
@@ -166,6 +176,11 @@ class FakeGitHub:
             number = max(self.issues, default=0) + 1
             self.issue(number, self.me[0], body["body"])
             return 201, {"number": number}
+        fork = f"/repos/{self.me[1]}/{self.repo.split('/')[1]}"
+        if method == "GET" and path == fork and self.forked:
+            return 200, {"full_name": fork[len("/repos/"):], "fork": True,
+                         "parent": {"full_name": self.repo},
+                         "owner": {"id": self.me[0], "login": self.me[1]}}
         if method == "GET" and parts == ["issues"]:
             since = query.get("since", [""])[0]
             found = [i for _n, i in sorted(self.issues.items())
@@ -186,6 +201,18 @@ class FakeGitHub:
                 return 403, {"message": "Forbidden"}
             issue.comments[index - 1] = (author, body["body"])
             return 200, {"id": int(parts[2])}
+        if method == "POST" and parts == ["pulls"]:
+            number = max([0, *self.issues, *self.prs]) + 1
+            self.prs[number] = {**body, "author": self.me[0]}
+            return 201, {"number": number}
+        if len(parts) == 2 and parts[0] == "pulls" and parts[1].isdigit():
+            pr = self.prs.get(int(parts[1]))
+            if pr is None:
+                return 404, {"message": "Not Found"}
+            if method == "PATCH":
+                pr.update(body)
+            return 200, {"number": int(parts[1]),
+                         "user": self._user(pr["author"])}
         if len(parts) >= 2 and parts[0] == "issues" and parts[1].isdigit():
             issue = self.issues.get(int(parts[1]))
             if issue is None:
@@ -197,14 +224,24 @@ class FakeGitHub:
                 issue.state_reason = body.get("state_reason")
                 return 200, self._issue(issue)
             if method == "GET" and parts[2:] == ["comments"]:
+                shown = issue.comments
+                if self.stale:
+                    self.stale -= 1
+                    shown = shown[:-1]
                 return 200, paged([
                     {"id": issue.number * 1000 + n + 1,
                      "user": self._user(a), "body": b,
                      "created_at": self.times.get((issue.number, n + 1),
                                                   "2026-12-17T12:00:00Z")}
-                    for n, (a, b) in enumerate(issue.comments)])
+                    for n, (a, b) in enumerate(shown)])
             if method == "POST" and parts[2:] == ["comments"]:
+                before, self.before_post = self.before_post, None
+                if before:
+                    before()
                 self.comment(issue.number, self.me[0], body["body"])
+                after, self.after_post = self.after_post, None
+                if after:
+                    after()
                 return 201, {"id": issue.number * 1000 + len(issue.comments)}
         return 404, {"message": "Not Found"}
 
