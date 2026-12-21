@@ -227,7 +227,10 @@ class TestPick:
         slack, board = Slack(), Board()
         assert check(fake, path, root, slack=slack, board=board) == [
             f"task {task}: no helper is free, the lead works it"]
-        assert board.calls[-1][-2:] == ["resume", task]
+        assert board.calls[-1] == [
+            "--journal-dir", str(root), "resume", task, "--by",
+            "the helpers check (no helper is free for it, so the lead works "
+            "it)"]
         assert status_of(root, task) == "pending"
         assert slack.said == [f"Task {task} (P2): no helper is free for it, "
                               f"so the lead works it itself."]
@@ -253,8 +256,23 @@ class TestPick:
         change(root, lambda d: d.update({"resume": [task]}))
         board = Board()
         check(fake, path, root, 1, board=board)
-        assert board.calls == [["--journal-dir", str(root), "resume", task]]
+        assert board.calls == [["--journal-dir", str(root), "resume", task,
+                                "--by", "the helpers check (no helper is "
+                                "free for it, so the lead works it)"]]
         assert state(root)["resume"] == []
+
+    @pytest.mark.parametrize("left,wait", [(100.0, "30.0"), (35.0, "25.0")])
+    def test_the_resume_waits_no_longer_than_the_check_may(
+            self, fake, path, root, task, tmp_path, left, wait):
+        """The task's lock is waited for at most the journal's own wait,
+        and never past the check's end, less a Slack message's time."""
+        roll(fake)
+        for_any(fake, path, task, tmp_path)
+        board = Board()
+        lead.check(ck(fake, path, root, now=at(0), board=board,
+                      lead_id=OPERATOR[0], lead_login=OPERATOR[1],
+                      deadline=left, ticks=lambda: 0.0))
+        assert board.calls[-1][-2:] == ["--wait", wait]
 
     def test_a_resume_the_board_refuses_is_said(self, fake, path, root,
                                                 task, tmp_path):

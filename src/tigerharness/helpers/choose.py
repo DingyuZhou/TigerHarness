@@ -43,7 +43,7 @@ from .helper import PRIORITIES, _post, branch, standing
 from .lead import (
     NOT_TAKEN_S, RETRY_S, SKIP, Check, Known, _comments, _did, _review,
     Slow, _seconds, _stamp, for_order, names_order, past_limit,
-    repo_readable, write_state,
+    repo_readable, resume_argv, write_state,
 )
 
 log = logging.getLogger("tigerharness.helpers.choose")
@@ -282,7 +282,8 @@ def _resume(ck: Check, data: dict[str, Any], task_id: str) -> None:
     first: a check that ended before it is done does it at the next one
     (:func:`place`)."""
     try:
-        code = ck.journal(["--journal-dir", str(ck.root), "resume", task_id])
+        code = ck.journal(resume_argv(ck, task_id, "no helper is free for "
+                                                   "it, so the lead works it"))
     except SKIP as exc:
         log.info("helpers check: resuming task %s: %s", task_id, exc)
         code = None

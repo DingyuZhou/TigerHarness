@@ -1448,16 +1448,14 @@ def _ended(ck: Check, data: dict[str, Any], number: int, rec: dict[str, Any],
     _did(ck, data, f"issue #{number}: {how}")
 
 
-def _resume_argv(ck: Check, task: str, helper: Known, number: int,
-                 ) -> list[str]:
+def resume_argv(ck: Check, task: str, why: str) -> list[str]:
     """``journal resume`` for *task*, saying in its progress.md that this
-    check resumed it, and waiting for the task's lock no longer than the
-    check has left, less the time of a Slack message."""
+    check resumed it, and *why*, and waiting for the task's lock no longer
+    than the check has left, less the time of a Slack message."""
     from ..journal.lock import WAIT_S
 
     argv = ["--journal-dir", str(ck.root), "resume", task, "--by",
-            f"the helpers check (helper {helper.name} gave back the work "
-            f"order in issue #{number})"]
+            f"the helpers check ({why})"]
     if ck.deadline is not None:
         wait = min(WAIT_S, ck.deadline - SLACK_S - ck.ticks())
         argv += ["--wait", f"{max(0.0, wait):.1f}"]
@@ -1473,7 +1471,8 @@ def _returned(ck: Check, data: dict[str, Any], number: int,
     ck.go()
     if not rec.get("resumed"):
         if rec.get("resume_failed") or ck.journal(
-                _resume_argv(ck, rec["task"], helper, number)) != 0:
+                resume_argv(ck, rec["task"], f"helper {helper.name} gave "
+                            f"back the work order in issue #{number}")) != 0:
             rec["resume_failed"] = True
             return _ended(ck, data, number, rec, "was given back, but task "
                           f"{rec['task']} could not be resumed (is it still "

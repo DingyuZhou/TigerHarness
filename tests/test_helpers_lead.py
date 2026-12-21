@@ -1806,8 +1806,8 @@ def test_the_boards_own_commands_run_here(root, task):
     assert status_of(root, task) == "paused"
     check = types.SimpleNamespace(root=root, deadline=100.0,
                                   ticks=lambda: 50.0)
-    assert lead._board(lead._resume_argv(
-        check, task, lead.Known("Sai", HELPER[0], HELPER[1]), 7)) == 0
+    assert lead._board(lead.resume_argv(
+        check, task, "helper Sai gave back the work order in issue #7")) == 0
     assert status_of(root, task) == "pending"
     assert (root / "active" / task / "progress.md").read_text().endswith(
         "the helpers check (helper Sai gave back the work order in issue "
