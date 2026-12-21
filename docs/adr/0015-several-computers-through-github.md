@@ -141,10 +141,14 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
     orders looked at least recently. Every field read back is checked, and the
     lead is the account the check signs in as, never one the record names. A
     record that cannot be read, or holds a field not as the check writes it,
-    stops the check, and the Operator hears once a day which file needs a look
-    (when last told is in `journal/.helpers/record-told`; when that file cannot be
-    written, the message says so, and comes at every check); a `.helpers` folder or
-    lock that is a link stops it too, and is only logged.
+    stops the check, and so does a `.helpers` folder or lock that is a link; the
+    Operator hears once a day which file needs a look. When last told is kept
+    out of the journal, beside the lead's list: one file per team,
+    `~/.config/tigerharness/helpers-record-told-<hash of its journal's path>`,
+    noted before the message goes out. When that file cannot be read (a link, a
+    folder) or written, nothing is said and a warning is logged, so the message
+    never comes at every check. An older `journal/.helpers/record-told` is left
+    alone.
 - A pull request is reviewed as outside work: read before anything of it runs, with
   a closer look at what runs by itself (`.github/`, `conftest.py`, `pyproject.toml`,
   hooks). It lands the way every change lands.

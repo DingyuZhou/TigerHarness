@@ -34,6 +34,7 @@ import contextlib
 import errno
 import fcntl
 import getpass
+import hashlib
 import json
 import logging
 import os
@@ -82,8 +83,10 @@ STATE_DIR = ".helpers"
 STATE_FILE = "state.json"
 LOCK_FILE = "lock"
 #: When the Operator last heard that the record stops the check: a file
-#: beside it, as the record cannot hold it then.
-RECORD_TOLD_FILE = "record-told"
+#: beside the lead's list, out of the journal, whose ``.helpers`` may be
+#: what stops it (:func:`told_path`). An earlier version kept it in
+#: ``.helpers/record-told``: that file is left alone, and not read.
+RECORD_TOLD_PREFIX = "helpers-record-told-"
 REASON_MAX = 200
 #: How long one check may take, how long each call to GitHub in it, and
 #: the time no new action is started without: a few calls and a Slack
@@ -386,8 +389,8 @@ def _folder(root: Path, make: bool = True) -> Iterator[int | None]:
     """The record's folder, made when missing (with *make*; None when it
     is missing, without), open as a descriptor that the files in it are
     opened through. A folder that is a link, or no folder, is refused
-    (:class:`SetupError`): the record is kept only in the journal's own
-    ``.helpers``."""
+    (:class:`BadRecord`, which the Operator hears of): the record is kept
+    only in the journal's own ``.helpers``."""
     folder = root / STATE_DIR
     fd = None
     try:
@@ -397,8 +400,8 @@ def _folder(root: Path, make: bool = True) -> Iterator[int | None]:
                      | os.O_CLOEXEC)
     except OSError as exc:
         if make or not isinstance(exc, FileNotFoundError):
-            raise SetupError(f"{folder} is not a folder of its own "
-                             f"({exc.strerror or type(exc).__name__})") \
+            raise BadRecord(f"{folder} is not a folder of its own "
+                            f"({exc.strerror or type(exc).__name__})") \
                 from None
     try:
         yield fd
@@ -423,16 +426,17 @@ def _open_own(folder: int, name: str, flags: int) -> int:
 def _locked(root: Path, until: float | None = None,
             ticks: Callable[[], float] = time.monotonic) -> Iterator[None]:
     """Hold the record's lock: one ``send`` or ``check`` at a time. With
-    *until* (on *ticks*), give up then with :class:`Late`."""
+    *until* (on *ticks*), give up then with :class:`Late`. A lock that is
+    not a plain file of its own is :class:`BadRecord`."""
     with _folder(root) as folder:
         try:
             lock = open(LOCK_FILE, "a", encoding="utf-8",
                         opener=lambda name, flags: _open_own(
                             folder, name, flags))
         except OSError as exc:
-            raise SetupError(f"{root / STATE_DIR / LOCK_FILE} is not a file "
-                             f"of its own ({exc.strerror or type(exc).__name__}"
-                             f")") from None
+            raise BadRecord(f"{root / STATE_DIR / LOCK_FILE} is not a file "
+                            f"of its own ({exc.strerror or type(exc).__name__}"
+                            f")") from None
         with lock:
             if until is None:
                 fcntl.flock(lock, fcntl.LOCK_EX)
@@ -1041,7 +1045,7 @@ def check_if_lead(root: Path, path: Path | None = None, *,
     :data:`REPORT_S` of *started* (on *ticks*), when the report began.
     When the lead cannot sign in, or its record stops the check, the
     Operator hears so once a day (:func:`_cannot_sign_in`,
-    :func:`_bad_record`, which keeps when in :data:`RECORD_TOLD_FILE`)."""
+    :func:`_bad_record`, which keeps when in :func:`told_path`)."""
     begin = ticks()
     deadline = begin + CHECK_S
     if started is not None:
@@ -1059,20 +1063,33 @@ def check_if_lead(root: Path, path: Path | None = None, *,
         return []
     notify = notify or _slack()
     when = time.time() if now is None else now
+    told = told_path(root, path.parent)
     try:
         gh = GitHub((token or lead_token)(), call_s=CHECK_CALL_S)
         return check(Check(cfg, gh, root, notify, journal or _board, when,
                            deadline, ticks))
     except SignIn as exc:
-        _cannot_sign_in(root, notify, when, exc, deadline - ACTION_S, ticks)
+        _cannot_sign_in(root, told, notify, when, exc, deadline - ACTION_S,
+                        ticks)
         raise
     except BadRecord as exc:
-        _bad_record(root, notify, when, exc, deadline - ACTION_S, ticks)
+        _bad_record(root, told, notify, when, exc, deadline - ACTION_S,
+                    ticks)
         raise
 
 
-def _cannot_sign_in(root: Path, notify: Notify, now: float, exc: SignIn,
-                    until: float, ticks: Callable[[], float]) -> None:
+def told_path(root: Path, folder: Path) -> Path:
+    """The file in *folder*, the lead's list's, that keeps when the
+    Operator last heard that the record of the journal at *root* stops
+    the check: one per journal, named by a hash of its resolved path, so
+    that two teams on this computer never share one."""
+    key = hashlib.sha256(str(root.resolve()).encode("utf-8")).hexdigest()
+    return folder / f"{RECORD_TOLD_PREFIX}{key[:16]}"
+
+
+def _cannot_sign_in(root: Path, told: Path, notify: Notify, now: float,
+                    exc: SignIn, until: float,
+                    ticks: Callable[[], float]) -> None:
     """Tell the Operator that the lead cannot sign in, at most once in
     :data:`SIGN_IN_TELL_S`, and only with time left before *until*: until
     it can, no helper is followed. A message whose fate is not known
@@ -1093,68 +1110,78 @@ def _cannot_sign_in(root: Path, notify: Notify, now: float, exc: SignIn,
                 write_state(root, data)
     except BadRecord as why:
         # Its record stops the check too: that is told first.
-        _bad_record(root, notify, now, why, until, ticks)
+        _bad_record(root, told, notify, now, why, until, ticks)
     except (Late, SetupError) as why:
         log.info("helpers check: not told that it cannot sign in: %s", why)
 
 
-def _bad_record(root: Path, notify: Notify, now: float, exc: BadRecord,
-                until: float, ticks: Callable[[], float]) -> None:
+def _bad_record(root: Path, told: Path, notify: Notify, now: float,
+                exc: BadRecord, until: float,
+                ticks: Callable[[], float]) -> None:
     """Tell the Operator that the lead's record stops the check, which
     file and that it needs a look, at most once in
     :data:`SIGN_IN_TELL_S`, and only with time left before *until*. When
-    it was told is kept in :data:`RECORD_TOLD_FILE`, beside the record;
-    when that cannot be written, the message says so, and comes at every
-    check. A message whose fate is not known counts as told; a time told
-    that is still to come does not."""
+    it was told is kept in *told* (:func:`told_path`), out of the journal,
+    noted before it is said: when that file cannot be read (a link, say)
+    or written, nothing is said and a warning is logged, so the message
+    never comes at every check. A message whose fate is not known counts
+    as told; a time told that is still to come does not. It holds the
+    record's lock when it can; one that is what stops the check (a link)
+    is passed over."""
     try:
-        with _locked(root, until, ticks), _folder(root) as folder:
-            last = _told_at(folder)
+        with contextlib.ExitStack() as held:
+            try:
+                held.enter_context(_locked(root, until, ticks))
+            except BadRecord:
+                pass  # the lock is what stops the check: told without it
+            last = _told_at(told)
             if last is not None and 0 <= now - last < SIGN_IN_TELL_S:
                 return
             if ticks() >= until:
                 raise Late
-            # Noted before it is said, so that a note that cannot be
-            # written is said to be why the message comes again.
-            try:
-                _write_own(folder, RECORD_TOLD_FILE, _stamp(now) + "\n")
-                again = ""
-            except OSError as why:
-                again = (f" It cannot note that it told you, in "
-                         f"{root / STATE_DIR / RECORD_TOLD_FILE} "
-                         f"({why.strerror or type(why).__name__}), so it "
-                         f"tells you at every check until it can.")
+            _write_told(told, now)
             said = (f"{exc}. That file needs a look: the check stops at it "
-                    f"until it reads as the check writes it.{again}")
+                    f"until it reads as the check writes it.")
             if notify(f"The helpers check follows no helper: "
-                      f"{_slack_safe(said)}") is False and not again:
+                      f"{_slack_safe(said)}") is False:
                 # Not sent: tried again at the next check.
-                os.unlink(RECORD_TOLD_FILE, dir_fd=folder)
+                told.unlink()
     except Late as why:
         log.info("helpers check: not told that its record stops it: %r",
                  why)
-    except (SetupError, OSError) as why:
+    except OSError as why:
         log.warning("helpers check: not told that its record stops it: %s",
                     why)
 
 
-def _told_at(folder: int) -> float | None:
-    """When :data:`RECORD_TOLD_FILE` says the Operator was told. None
-    when it is missing, is not a plain file (a link, say, which the next
-    write puts a file in place of), or holds no time as :func:`_stamp`
-    writes it. An empty folder in its place, which a write cannot
-    replace, is removed."""
+def _told_at(path: Path) -> float | None:
+    """When the file at *path* says the Operator was told: None when it
+    is missing, or holds no time as :func:`_stamp` writes it (told again,
+    and written over). :class:`OSError` when it cannot be read, or is not
+    a plain file (a link, a folder): not "never told"."""
     try:
-        fd = _open_own(folder, RECORD_TOLD_FILE, os.O_RDONLY)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                     | os.O_CLOEXEC)
     except FileNotFoundError:
         return None
-    except OSError:
-        with contextlib.suppress(OSError):
-            os.rmdir(RECORD_TOLD_FILE, dir_fd=folder)
-        return None
     with open(fd, "rb") as fh:
+        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+            raise OSError(errno.EINVAL, f"{path} is not a plain file")
         text = fh.read(64).decode("ascii", "replace").strip()
     return _seconds(text) if _is_stamp(text) else None
+
+
+def _write_told(path: Path, now: float) -> None:
+    """Note *now* in *path*: in a new file beside it, readable by this
+    user only, then put in place."""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(fd, "w", encoding="ascii") as fh:
+            fh.write(_stamp(now) + "\n")
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 def _comments(ck: Check, number: int) -> list[dict[str, Any]]:

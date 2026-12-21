@@ -1349,7 +1349,7 @@ class TestCheck:
             try:
                 with lead._locked(tmp_path, until=0.0):
                     said.append("held")
-            except SetupError as exc:
+            except lead.BadRecord as exc:
                 said.append(str(exc))
         holder = threading.Thread(target=hold, daemon=True)
         holder.start()
@@ -1366,7 +1366,7 @@ class TestCheck:
         os.mkfifo(lock)
         reader = os.open(lock, os.O_RDONLY | os.O_NONBLOCK)
         try:
-            with pytest.raises(SetupError, match="not a plain file"):
+            with pytest.raises(lead.BadRecord, match="not a plain file"):
                 with lead._locked(tmp_path, until=0.0):
                     pass
         finally:
@@ -1378,11 +1378,11 @@ class TestCheck:
         root = tmp_path / "journal"
         root.mkdir()
         (root / lead.STATE_DIR).symlink_to(elsewhere)
-        with pytest.raises(SetupError, match="not a folder of its own"):
+        with pytest.raises(lead.BadRecord, match="not a folder of its own"):
             lead.write_state(root, {"sent": {}, "reviewed": []})
-        with pytest.raises(SetupError, match="not a folder of its own"):
+        with pytest.raises(lead.BadRecord, match="not a folder of its own"):
             lead.read_state(root)
-        with pytest.raises(SetupError, match="not a folder of its own"):
+        with pytest.raises(lead.BadRecord, match="not a folder of its own"):
             with lead._locked(root):
                 pass  # pragma: no cover
         assert list(elsewhere.iterdir()) == []
@@ -1763,12 +1763,38 @@ class TestARecordNotAsWritten:
     def test_a_time_told_it_cannot_read_or_still_to_come_is_told_again(
             self, fake, cfg_path, root, told):
         self.bad(root)
-        (root / lead.STATE_DIR / lead.RECORD_TOLD_FILE).write_text(told)
+        lead.told_path(root, cfg_path.parent).write_text(told)
         slack = Slack()
+        for now in (NOON, NOON + HOUR):
+            with pytest.raises(lead.BadRecord):
+                lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
+                                   notify=slack, journal=Board(), now=now)
+        # Written over: once, not at every check.
+        assert len(slack.said) == 1
+        assert lead.told_path(root, cfg_path.parent).read_text() == (
+            lead._stamp(NOON) + "\n")
+
+    def test_the_time_told_is_kept_beside_the_list_one_file_a_team(
+            self, fake, cfg_path, root, tmp_path):
+        """Out of the journal, which the record's own trouble may be in."""
+        self.bad(root)
+        before = set(root.rglob("*"))
         with pytest.raises(lead.BadRecord):
             lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
-                               notify=slack, journal=Board(), now=NOON)
-        assert len(slack.said) == 1
+                               notify=Slack(), journal=Board(), now=NOON)
+        # The lock it held is all it added there.
+        assert set(root.rglob("*")) - before == {
+            root / lead.STATE_DIR / lead.LOCK_FILE}
+        told = lead.told_path(root, cfg_path.parent)
+        assert told.parent == cfg_path.parent and told.is_file()
+        assert told.name.startswith(lead.RECORD_TOLD_PREFIX)
+        assert told.stat().st_mode & 0o777 == 0o600
+        other = tmp_path / "other" / "journal"
+        other.mkdir(parents=True)
+        assert lead.told_path(other, cfg_path.parent) != told
+        link = tmp_path / "link"
+        link.symlink_to(root)
+        assert lead.told_path(link, cfg_path.parent) == told
 
     def test_with_no_time_left_it_is_told_at_the_next_check(
             self, fake, cfg_path, root):
@@ -1781,54 +1807,89 @@ class TestARecordNotAsWritten:
                                    **({"ticks": ticks} if ticks else {}))
             assert len(slack.said) == (0 if ticks else 1)
 
-    @pytest.mark.parametrize("kind", ["link", "fifo"])
-    def test_a_told_file_not_a_plain_one_is_told_and_put_right(
-            self, fake, cfg_path, root, tmp_path, kind):
-        """Never read through a link, nor waited on."""
+    @pytest.mark.parametrize("kind", ["link", "fifo", "folder"])
+    def test_a_told_file_not_a_plain_one_is_not_read_and_nothing_said(
+            self, fake, cfg_path, root, tmp_path, kind, caplog):
+        """Never read through a link, nor waited on; and not read as
+        "never told", which would tell at every check."""
         self.bad(root)
-        told = root / lead.STATE_DIR / lead.RECORD_TOLD_FILE
-        if kind == "link":
-            elsewhere = tmp_path / "elsewhere"
-            elsewhere.write_text(lead._stamp(NOON - HOUR) + "\n")
-            told.symlink_to(elsewhere)
-        else:
-            os.mkfifo(told, 0o600)
+        told = lead.told_path(root, cfg_path.parent)
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.write_text(lead._stamp(NOON - 2 * 24 * HOUR) + "\n")
+        {"link": lambda: told.symlink_to(elsewhere),
+         "fifo": lambda: os.mkfifo(told, 0o600),
+         "folder": told.mkdir}[kind]()
         slack = Slack()
-        with no_hang(), pytest.raises(lead.BadRecord):
-            lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
-                               notify=slack, journal=Board(), now=NOON)
-        assert len(slack.said) == 1
-        assert not told.is_symlink() and told.is_file()
-        assert told.read_text() == lead._stamp(NOON) + "\n"
+        with caplog.at_level("WARNING", logger=lead.log.name):
+            for now in (NOON, NOON + HOUR):
+                with no_hang(), pytest.raises(lead.BadRecord):
+                    lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
+                                       notify=slack, journal=Board(),
+                                       now=now)
+        assert slack.said == []
+        assert [r.levelname for r in caplog.records] == ["WARNING"] * 2
+        assert caplog.records[0].getMessage().startswith(
+            "helpers check: not told that its record stops it: ")
+        assert elsewhere.read_text() == lead._stamp(NOON - 2 * 24 * HOUR) + "\n"
 
     def test_when_its_record_is_busy_it_is_told_at_the_next_check(
             self, fake, cfg_path, root):
         """One check at a time tells it."""
         self.bad(root)
+        told = lead.told_path(root, cfg_path.parent)
         seen = []
         with open(root / lead.STATE_DIR / lead.LOCK_FILE, "a") as held:
             fcntl.flock(held, fcntl.LOCK_EX)
-            lead._bad_record(root, seen.append, NOON, lead.BadRecord("x"),
-                             10.0, iter([0.0, 99.0, 99.0]).__next__)
+            lead._bad_record(root, told, seen.append, NOON,
+                             lead.BadRecord("x"), 10.0,
+                             iter([0.0, 99.0, 99.0]).__next__)
         assert seen == []
-        lead._bad_record(root, seen.append, NOON, lead.BadRecord("x"),
+        lead._bad_record(root, told, seen.append, NOON, lead.BadRecord("x"),
                          10.0, iter([0.0] * 9).__next__)
         assert len(seen) == 1
 
-    def test_a_lock_that_is_a_link_is_logged(self, fake, cfg_path, root,
-                                             tmp_path, caplog):
-        self.bad(root)
-        (tmp_path / "elsewhere").write_text("")
-        (root / lead.STATE_DIR / lead.LOCK_FILE).symlink_to(
-            tmp_path / "elsewhere")
-        seen = []
-        with caplog.at_level("WARNING", logger=lead.log.name):
-            lead._bad_record(root, seen.append, NOON, lead.BadRecord("x"),
-                             10.0, iter([0.0] * 9).__next__)
-        assert seen == []
-        assert [r.levelname for r in caplog.records] == ["WARNING"]
-        assert caplog.records[0].getMessage().startswith(
-            "helpers check: not told that its record stops it: ")
+    @pytest.mark.parametrize("what", ["folder", "lock"])
+    def test_a_record_folder_or_lock_that_is_a_link_is_told(
+            self, fake, cfg_path, root, tmp_path, what):
+        """It stops the check as a record not as written does, and the
+        Operator hears so once a day; nothing is written through it."""
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        root.mkdir(parents=True)
+        if what == "folder":
+            (root / lead.STATE_DIR).symlink_to(elsewhere)
+            named = root / lead.STATE_DIR
+        else:
+            (root / lead.STATE_DIR).mkdir(parents=True)
+            (root / lead.STATE_DIR / lead.LOCK_FILE).symlink_to(
+                elsewhere / "lock")
+            named = root / lead.STATE_DIR / lead.LOCK_FILE
+        slack = Slack()
+        for now in (NOON, NOON + HOUR, NOON + 25 * HOUR):
+            with pytest.raises(lead.BadRecord):
+                lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
+                                   notify=slack, journal=Board(), now=now)
+        assert len(slack.said) == 2
+        assert slack.said[0].startswith(
+            f"The helpers check follows no helper: {named} is not a ")
+        assert list(elsewhere.iterdir()) == []
+        assert fake.calls == []
+
+    def test_a_record_folder_that_is_a_link_is_told_with_no_token_either(
+            self, fake, cfg_path, root, tmp_path):
+        def none():
+            raise lead.SignIn("no token")
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        root.mkdir(parents=True)
+        (root / lead.STATE_DIR).symlink_to(elsewhere)
+        slack = Slack()
+        with pytest.raises(lead.SignIn):
+            lead.check_if_lead(root, cfg_path, token=none, notify=slack,
+                               journal=Board(), now=NOON)
+        [said] = slack.said
+        assert "is not a folder of its own" in said
+        assert list(elsewhere.iterdir()) == []
 
     def test_its_words_reach_slack_as_text(self, fake, cfg_path, root):
         (root / lead.STATE_DIR).mkdir(parents=True)
@@ -1841,50 +1902,68 @@ class TestARecordNotAsWritten:
         [said] = slack.said
         assert "&lt;!channel&gt;" in said and "<!" not in said
 
-    @pytest.mark.parametrize("empty", [True, False])
-    def test_a_folder_in_place_of_the_told_file_is_removed_if_empty(
-            self, fake, cfg_path, root, empty):
-        """One that is not, no write can put right: it is told at every
-        check, and says why."""
+    @pytest.mark.parametrize("old", ["recent", "empty folder", "folder"])
+    def test_an_old_told_file_in_the_journal_is_left_alone(
+            self, fake, cfg_path, root, old):
+        """An earlier version kept the time told in the journal: it is
+        neither read nor changed, nor in the way."""
         self.bad(root)
-        told = root / lead.STATE_DIR / lead.RECORD_TOLD_FILE
-        told.mkdir()
-        if not empty:
-            (told / "kept").write_text("")
+        before = root / lead.STATE_DIR / "record-told"
+        if old == "recent":
+            before.write_text(lead._stamp(NOON - HOUR) + "\n")
+        else:
+            before.mkdir()
+            if old == "folder":
+                (before / "kept").write_text("")
         slack = Slack()
         for now in (NOON, NOON + HOUR):
             with pytest.raises(lead.BadRecord):
                 lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
                                    notify=slack, journal=Board(), now=now)
-        assert len(slack.said) == (1 if empty else 2)
-        assert told.is_file() if empty else (told / "kept").exists()
-        assert ("so it tells you at every check" in slack.said[-1]) == (
-            not empty)
+        assert len(slack.said) == 1
+        if old == "recent":
+            assert before.read_text() == lead._stamp(NOON - HOUR) + "\n"
+        else:
+            assert before.is_dir()
+            assert (before / "kept").exists() == (old == "folder")
 
-    def test_one_that_cannot_be_noted_says_why_it_comes_again(
+    def test_one_that_cannot_be_noted_is_not_said(
             self, fake, cfg_path, root, monkeypatch, caplog):
+        """Said only once noted: else it would come at every check."""
         self.bad(root)
-        real = lead._write_own
 
-        def write_own(folder, name, text):
-            if name == lead.RECORD_TOLD_FILE:
-                raise PermissionError(errno.EACCES, "Permission denied")
-            real(folder, name, text)
-        monkeypatch.setattr(lead, "_write_own", write_own)
+        def replace(src, dst, **kw):
+            raise PermissionError(errno.EACCES, "Permission denied")
+        monkeypatch.setattr(lead.os, "replace", replace)
         seen = []
-        for said in (False, None):
+        with caplog.at_level("WARNING", logger=lead.log.name):
+            for now in (NOON, NOON + HOUR):
+                with pytest.raises(lead.BadRecord):
+                    lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
+                                       notify=seen.append, journal=Board(),
+                                       now=now)
+        assert seen == []
+        assert [r.levelname for r in caplog.records] == ["WARNING"] * 2
+        assert "Permission denied" in caplog.records[0].getMessage()
+        # The new file it wrote aside is gone again.
+        assert [p.name for p in cfg_path.parent.iterdir()
+                if p.name.startswith(".")] == []
+
+    def test_a_message_not_sent_whose_note_cannot_be_taken_back_is_logged(
+            self, fake, cfg_path, root, caplog):
+        """Then it waits a day: never at every check."""
+        self.bad(root)
+        told = lead.told_path(root, cfg_path.parent)
+
+        def notify(text):
+            told.unlink()
+            told.mkdir()
+            return False
+        with caplog.at_level("WARNING", logger=lead.log.name):
             with pytest.raises(lead.BadRecord):
                 lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
-                                   notify=lambda t: seen.append(t) or said,
-                                   journal=Board(), now=NOON)
-        assert len(seen) == 2
-        # Nothing to take back when nothing was noted.
-        assert not [r for r in caplog.records if r.levelname == "WARNING"]
-        told = root / lead.STATE_DIR / lead.RECORD_TOLD_FILE
-        assert seen[1].endswith(
-            f"the check writes it. It cannot note that it told you, in "
-            f"{told} (Permission denied), so it tells you at every check "
-            f"until it can.")
+                                   notify=notify, journal=Board(), now=NOON)
+        assert [r.levelname for r in caplog.records] == ["WARNING"]
 
     def test_with_no_token_either_the_record_is_told_first(
             self, fake, cfg_path, root):
