@@ -154,7 +154,25 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
 3. Text from GitHub has a size limit, loses invisible characters, and is read with
    plain string tests, not regular expressions.
 4. The helper cannot write to the main repository. Its GitHub token can write to its
-   fork, and comment and open pull requests; nothing more.
+   fork, and comment and open pull requests; nothing more. **The lead's sign-in** can
+   do no more than its work: a fine-grained token for this one repository, with Issues
+   read and write, Pull requests read-only and Metadata read-only, in a folder of its
+   own (`~/.config/tigerharness/lead-gh`), apart from the Operator's own sign-in. The
+   lead's commands read it with `gh auth token`, that folder as `GH_CONFIG_DIR` and no
+   token from the environment, and refuse a token that is not fine-grained. The
+   Operator makes it once, and again before it expires:
+   1. On GitHub, signed in as the account the lead posts as (the one the helpers
+      trust): Settings, Developer settings, Personal access tokens, Fine-grained
+      tokens, Generate new token. Resource owner: the repository's owner. Repository
+      access: only select repositories, this one. Repository permissions: Issues
+      read and write, Pull requests read-only (GitHub adds Metadata read-only). An
+      expiry date of your choice.
+   2. On the lead's computer: `GH_CONFIG_DIR=~/.config/tigerharness/lead-gh gh auth
+      login --with-token --insecure-storage`, paste the token, press Enter, then
+      Ctrl-D. `--insecure-storage` keeps it in that folder, not in the system's
+      credential store.
+   3. `GH_CONFIG_DIR=~/.config/tigerharness/lead-gh gh auth status` shows the account;
+      `tigerharness helpers check` then runs with it.
 5. Nothing private leaves: before every post and push, a check looks for tokens and
    for the private words listed in the file of rule 1, and stops on a hit.
 6. A failed or strange answer from GitHub means "unknown": wait longer and say so.

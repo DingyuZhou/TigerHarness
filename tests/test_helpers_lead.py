@@ -1200,6 +1200,69 @@ class TestMain:
         assert lead._root(None) == tmp_path / "j"
 
 
+class GhAuth:
+    """``gh auth token``, as the lead runs it: notes its words and the
+    environment it gets, and gives *token*."""
+
+    def __init__(self, token: str, code: int = 0):
+        self.token, self.code, self.seen = token, code, []
+
+    def __call__(self, argv, **kw):
+        import subprocess
+        self.seen.append((argv, kw.get("env")))
+        return subprocess.CompletedProcess(argv, self.code, self.token, "")
+
+
+FINE = "github_pat_" + "1" * 30
+
+
+class TestTheLeadsSignIn:
+    def test_it_is_a_fine_grained_token_from_a_folder_of_its_own(
+            self, monkeypatch, tmp_path):
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("GH_TOKEN", "gho_" + "2" * 30)
+        monkeypatch.setenv("GITHUB_TOKEN", "ghp_" + "3" * 30)
+        monkeypatch.setenv("GH_CONFIG_DIR", str(tmp_path / "operators"))
+        gh = GhAuth(FINE + "\n")
+        assert lead.lead_token(gh) == FINE
+        [(argv, env)] = gh.seen
+        assert argv == ["gh", "auth", "token", "--hostname", "github.com"]
+        assert env["GH_CONFIG_DIR"] == str(
+            tmp_path / ".config" / "tigerharness" / "lead-gh")
+        assert "GH_TOKEN" not in env and "GITHUB_TOKEN" not in env
+        assert env["HOME"] == str(tmp_path)
+
+    @pytest.mark.parametrize("token,code,words", [
+        ("gho_" + "4" * 30, 0, "is not a fine-grained token"),
+        ("ghp_" + "4" * 30, 0, "is not a fine-grained token"),
+        ("", 1, "gave no token"),
+    ])
+    def test_any_other_is_refused_and_says_how_to_make_it(
+            self, monkeypatch, tmp_path, token, code, words):
+        monkeypatch.setenv("HOME", str(tmp_path))
+        with pytest.raises(SetupError) as raised:
+            lead.lead_token(GhAuth(token, code))
+        assert words in str(raised.value)
+        assert "The lead's sign-in" in str(raised.value)
+        assert token[4:] not in str(raised.value) or not token
+
+    def test_the_lead_signs_in_with_it_by_default(
+            self, fake, cfg_path, root, monkeypatch, tmp_path):
+        """Never with the GitHub CLI's own sign-in: no `gh` is found here,
+        and the refusal is the lead's."""
+        monkeypatch.setenv("PATH", str(tmp_path / "no-gh"))
+        out = io.StringIO()
+        assert lead.main(["--config", str(cfg_path), "check"], out=out,
+                         api=fake.url) == REFUSED
+        assert "the lead's sign-in to GitHub" in out.getvalue()
+        gh = GhAuth("gho_" + "5" * 30)
+        monkeypatch.setattr(lead.subprocess, "run", gh)
+        with pytest.raises(SetupError, match="not a fine-grained token"):
+            lead.check_if_lead(root, cfg_path, notify=Slack(),
+                               journal=Board(), now=NOON)
+        assert len(gh.seen) == 1 and fake.calls == []
+
+
 class TestSlack:
     def test_a_message_goes_out_or_says_it_did_not(self, monkeypatch):
         from tigerharness.slack_bridge import notify

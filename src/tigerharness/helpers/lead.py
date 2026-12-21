@@ -4,7 +4,8 @@ The lead is the computer, and the one team on it, that holds the board.
 It knows its helpers by their GitHub account numbers, in a file of its
 own (``~/.config/tigerharness/helpers.json``) that also names that team's
 journal, and talks to them only through the project's issues and pull
-requests.
+requests, signed in with a fine-grained token for that repository alone,
+in a folder of its own (:func:`lead_token`).
 
 - ``add`` puts a helper in that list, after it has shown the account it
   looked up; ``list`` shows the list.
@@ -38,6 +39,7 @@ import logging
 import os
 import secrets
 import stat
+import subprocess
 import sys
 import tempfile
 import time
@@ -118,6 +120,43 @@ class Late(Exception):
 
 def lead_path() -> Path:
     return Path.home() / ".config" / "tigerharness" / "helpers.json"
+
+
+def lead_gh_dir() -> Path:
+    """The lead's own sign-in to GitHub: a folder of the GitHub CLI's
+    (its ``GH_CONFIG_DIR``), apart from the Operator's own sign-in."""
+    return Path.home() / ".config" / "tigerharness" / "lead-gh"
+
+
+#: How a fine-grained token starts. The only kind the lead signs in with:
+#: one made for the project's repository alone (ADR 0015, rule 4).
+FINE_GRAINED = "github_pat_"
+#: Where the Operator reads how to make it.
+SIGN_IN_DOC = ("docs/adr/0015-several-computers-through-github.md, rule 4 "
+               "(\"The lead's sign-in\")")
+
+
+def lead_token(run: Callable[..., Any] | None = None) -> str:
+    """The token the lead's commands sign in to GitHub with: what ``gh
+    auth token`` gives with :func:`lead_gh_dir` as its folder, and no
+    token from the environment, and only a fine-grained one.
+    :class:`SetupError`, saying where to read how to make it, otherwise."""
+    folder = lead_gh_dir()
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("GH_TOKEN", "GITHUB_TOKEN")}
+    env["GH_CONFIG_DIR"] = str(folder)
+    real = run or subprocess.run
+    try:
+        token = gh_token(lambda argv, **kw: real(argv, env=env, **kw))
+    except SetupError as exc:
+        raise SetupError(f"the lead's sign-in to GitHub, in {folder}: {exc}. "
+                         f"How to make it: {SIGN_IN_DOC}") from None
+    if not token.startswith(FINE_GRAINED):
+        raise SetupError(f"the lead's sign-in to GitHub, in {folder}, is not "
+                         f"a fine-grained token: the lead signs in only with "
+                         f"one for the project's repository. How to make "
+                         f"it: {SIGN_IN_DOC}")
+    return token
 
 
 @dataclass(frozen=True)
@@ -792,7 +831,7 @@ def _did(ck: Check, data: dict[str, Any], line: str) -> None:
 
 
 def check_if_lead(root: Path, path: Path | None = None, *,
-                  token: Callable[[], str] = gh_token,
+                  token: Callable[[], str] | None = None,
                   notify: Notify | None = None, journal: Journal | None = None,
                   now: float | None = None, started: float | None = None,
                   ticks: Callable[[], float] = time.monotonic) -> list[str]:
@@ -816,7 +855,8 @@ def check_if_lead(root: Path, path: Path | None = None, *,
     if ticks() >= deadline - ACTION_S:
         log.info("helpers check: no time left in this report")
         return []
-    return check(Check(cfg, GitHub(token(), call_s=CHECK_CALL_S), root,
+    return check(Check(cfg, GitHub((token or lead_token)(),
+                                   call_s=CHECK_CALL_S), root,
                        notify or _slack(), journal or _board,
                        time.time() if now is None else now, deadline, ticks))
 
@@ -1177,7 +1217,7 @@ def _slack() -> Notify:
 
 
 def main(argv: list[str] | None = None, *, out: TextIO | None = None,
-         api: str | None = None, token: Callable[[], str] = gh_token,
+         api: str | None = None, token: Callable[[], str] | None = None,
          ask: Callable[[str], str] = input, journal: Journal = _board,
          notify: Notify | None = None,
          clock: Callable[[], float] = time.time) -> int:
@@ -1196,6 +1236,7 @@ def main(argv: list[str] | None = None, *, out: TextIO | None = None,
                 print(f"  {h.name}: {h.login} (account {h.account})",
                       file=out)
             return 0
+        token = token or lead_token
         gh = GitHub(token(), api) if api else GitHub(token())
         if args.cmd == "add":
             return add(gh, path, args.name, args.account, args.repo,
