@@ -27,7 +27,9 @@ order's branch starts from `upstream/develop`, which may not have it.
   at GitHub. Change it only when the Operator asks.
 - `TH helper hook` has been run once in this checkout. It writes the git
   pre-push hook that scans every push, a worktree's too, and refuses one
-  that holds a token or a private word. Running it again does no harm.
+  that holds a token or a private word, goes anywhere but the helper's
+  fork, or updates a branch not named `helper/...`. Running it again does
+  no harm.
 
 ## The loop
 

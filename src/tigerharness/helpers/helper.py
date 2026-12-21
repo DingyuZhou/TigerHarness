@@ -31,6 +31,7 @@ import argparse
 import fcntl
 import logging
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -602,6 +603,51 @@ def read_push(lines: str) -> tuple[list[tuple[str, str]], str]:
     return ranges, "\n".join(names)
 
 
+#: The forms of a GitHub repository's address a helper pushes to:
+#: https, ssh, and the short ssh form git also takes.
+_ON_GITHUB = re.compile(r"(?:https://github\.com/|ssh://git@github\.com/"
+                        r"|git@github\.com:)([A-Za-z0-9-]+/[A-Za-z0-9._-]+?)"
+                        r"(?:\.git)?/?")
+#: The only branches a helper pushes: its own (ADR 0015, rule 4).
+OWN_REFS = "refs/heads/helper/"
+
+
+def on_github(url: str) -> str:
+    """The owner/name *url* names on GitHub, in lower case; "" when it
+    names no repository there in a form a helper pushes to."""
+    found = _ON_GITHUB.fullmatch(url)
+    return found.group(1).lower() if found else ""
+
+
+def push_problem(url: str, sent: str, fork: str) -> str:
+    """Why a push to *url* of the refs git gives a pre-push hook (*sent*)
+    is not a helper's; "" when it is: to the helper's *fork* only, and
+    only its own branches, ``helper/...``."""
+    if on_github(url) != fork.lower():
+        return (f"a helper pushes to its fork, {fork}, only: this push goes "
+                f"to {url}")
+    for row in sent.split("\n"):
+        parts = row.split()
+        if len(parts) == 4 and not parts[2].startswith(OWN_REFS):
+            return (f"a helper pushes its own branches, {OWN_REFS}..., only: "
+                    f"this push updates {parts[2]}")
+    return ""
+
+
+def fork_of(cfg: Config, gh: Callable[[], GitHub]) -> str:
+    """The helper's fork: as setup found it, or, for a trust file from
+    before, the project's name under the account the helper signs in
+    as, once that account is the helper's own."""
+    if cfg.fork:
+        return cfg.fork
+    number, login = account(gh())
+    if not cfg.account or number != cfg.account:
+        raise SetupError("the trust file names no fork, and this computer "
+                         "signs in to GitHub as another account than the "
+                         "helper's: run `tigerharness helper setup` again")
+    return f"{login}/{cfg.repo.split('/', 1)[1]}"
+
+
 def scan(cfg: Config, paths: list[str], ranges: list[tuple[str, str]],
          out: TextIO, secrets: tuple[str, ...],
          run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
@@ -671,7 +717,8 @@ def hook(config: Path | None, out: TextIO,
     if config is not None:
         # Git runs the hook from each worktree's top: a full path.
         command += ["--config", shlex.quote(str(config.resolve()))]
-    command += ["scan", "--pre-push"]
+    # Git gives the hook the remote's name and the address it pushes to.
+    command += ["scan", "--pre-push", '"$@"']
     hooks.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(".pre-push.tigerharness")
     tmp.write_text(HOOK_HEAD + "exec " + " ".join(command) + "\n",
@@ -705,6 +752,21 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
               f"cannot. A helper's account must not (ADR 0015, rule 4): use "
               f"an account of its own. Nothing was written.", file=out)
         return REFUSED
+    fork = f"{my_login}/{repo.split('/', 1)[1]}"
+    try:
+        forked = gh.call("GET", f"/repos/{fork}")
+    except Unknown as exc:
+        forked = str(exc)
+    if not (isinstance(forked, dict) and forked.get("fork") is True
+            and str((forked.get("parent") or {}).get("full_name")).lower()
+            == repo.lower()
+            and (forked.get("owner") or {}).get("id") == me):
+        why = f" ({forked})" if isinstance(forked, str) else ""
+        print(f"GitHub shows no fork of {repo} named {fork}{why}. A helper "
+              f"pushes to its own fork only: make it with `gh repo fork "
+              f"{repo} --clone`, and run setup in that clone. Nothing was "
+              f"written.", file=out)
+        return REFUSED
     ids = {}
     for login in logins:
         number, name = account(gh, f"/users/{login}")
@@ -731,7 +793,7 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
         if answer.strip().lower() != "y":
             print("Nothing was written.", file=out)
             return REFUSED
-    cfg = Config(repo, helper, frozenset(ids), kept, me)
+    cfg = Config(repo, helper, frozenset(ids), kept, me, fork=fork)
     if before:  # its schedule stays
         cfg = replace(cfg, every_minutes=before.every_minutes,
                       hours=before.hours)
@@ -819,7 +881,10 @@ def _parser() -> argparse.ArgumentParser:
                    help="also what this branch adds since BASE")
     p.add_argument("--pre-push", action="store_true",
                    help="also what a push sends, as git gives a pre-push "
-                        "hook on stdin: the commits no remote has yet")
+                        "hook on stdin: the commits no remote has yet; "
+                        "FILE is then the remote's name and address, as "
+                        "git gives them, and the push must go to the "
+                        "helper's fork, to its own branches")
     p = sub.add_parser("schedule", help="show or set how often, and in "
                                         "which hours, wait looks")
     p.add_argument("--every", type=int, metavar="MINUTES",
@@ -861,11 +926,23 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
             except SetupError:
                 pass  # no sign-in to leak
             ranges, refs = [(args.diff, "HEAD")] if args.diff else [], ""
+            cfg, paths = load_config(path), args.paths
             if args.pre_push:
-                pushed, refs = read_push(sys.stdin.read())
+                if len(paths) != 2:
+                    raise SetupError(
+                        "the pre-push hook gives the scan no remote and "
+                        "address: run `tigerharness helper hook` in this "
+                        "clone again")
+                url, paths = paths[1], []
+                sent = sys.stdin.read()
+                problem = push_problem(url, sent, fork_of(cfg, lambda: (
+                    GitHub(token(), api) if api else GitHub(token()))))
+                if problem:
+                    print(f"{problem}. Nothing was pushed.", file=out)
+                    return REFUSED
+                pushed, refs = read_push(sent)
                 ranges += pushed
-            return scan(load_config(path), args.paths, ranges, out, secret,
-                        refs=refs)
+            return scan(cfg, paths, ranges, out, secret, refs=refs)
         gh = GitHub(token(), api) if api else GitHub(token())
         if args.cmd == "setup":
             return setup(gh, path, args.repo, args.name, args.trust,

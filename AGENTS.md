@@ -31,8 +31,9 @@ standard library first, no feature the platform already has.
 2. For each piece of work: `git fetch upstream`, then `git switch -c
    helper/<two-or-three-words> upstream/develop` (or the branch the Operator
    names instead of `develop`). Push to `origin`.
-3. Asked directly? You need no issue, but look through the open issues and pull
-   requests first, so nobody does the same work twice. Open a draft pull request early: it tells the lead
+3. Asked directly? You need no issue, but look through the titles of the open
+   issues and pull requests first (`gh issue list`, `gh pr list`), so nobody does
+   the same work twice. Open a draft pull request early: it tells the lead
    what you are on, and it runs the tests on GitHub.
 4. Commit and push at every finished step. A session can end at any time. The next
    one looks for an open draft pull request or a `helper/` branch and continues it.

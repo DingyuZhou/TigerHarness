@@ -10,6 +10,7 @@ import fcntl
 import io
 import json
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -31,6 +32,9 @@ FAKE_GH_TOKEN = "ghp_" + "A1b2" * 9
 PRIVATE = "Acme-Secret"
 FAKE_KEY = ("-----BEGIN OPENSSH "
             "PRIVATE KEY-----")
+#: The helper's fork, as git names it in a clone: the fake's helper
+#: account, and the project's name.
+FORK_URL = "git@github.com:helper-bot/project.git"
 
 
 def order(text: str = "Fix the thing.", name: str = "Sai") -> str:
@@ -48,7 +52,8 @@ def fake():
 
 @pytest.fixture
 def cfg() -> Config:
-    return Config("owner/project", "Sai", frozenset({OPERATOR[0]}), (PRIVATE,))
+    return Config("owner/project", "Sai", frozenset({OPERATOR[0]}), (PRIVATE,),
+                  fork="helper-bot/project")
 
 
 @pytest.fixture
@@ -63,6 +68,26 @@ def run(fake, cfg_path, *argv, token=lambda: TOKEN, **kw) -> tuple[int, str]:
     code = helper.main(["--config", str(cfg_path), *argv], env={}, out=out,
                        api=fake.url, token=token, **kw)
     return code, out.getvalue()
+
+
+def fork_clone(tmp_path) -> Path:
+    """A clone whose origin is the helper's fork, by the address GitHub
+    gives it; a stand-in ssh serves the fork from a folder here, so the
+    pre-push hook sees the address a real push would go to."""
+    served = tmp_path / "served"
+    subprocess.run(["git", "init", "-q", "--bare",
+                    str(served / "helper-bot" / "project.git")], check=True)
+    ssh = tmp_path / "ssh"
+    ssh.write_text(f'#!/bin/sh\nshift\ncd {shlex.quote(str(served))} && '
+                   f'exec sh -c "$1"\n')
+    ssh.chmod(0o755)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init")
+    git(repo, "config", "core.sshCommand", str(ssh))
+    git(repo, "config", "ssh.variant", "simple")
+    git(repo, "remote", "add", "origin", FORK_URL)
+    return repo
 
 
 def open_orders(*args) -> list[tuple[int, str]]:
@@ -1175,12 +1200,14 @@ class TestScan:
         git(repo, "commit", "-m", "named")
         cfg = load_config(cfg_path)
         write_config(cfg_path, Config(cfg.repo, cfg.helper, cfg.trusted_ids,
-                                      (PRIVATE, "n\u00e9-x")))
+                                      (PRIVATE, "n\u00e9-x"), fork=cfg.fork))
         monkeypatch.chdir(repo)
         head = self.head(repo)
         monkeypatch.setattr(sys, "stdin", io.StringIO(
-            f"refs/heads/main {head} refs/heads/main {helper.NO_COMMIT}\n"))
-        code, out = run(fake, cfg_path, "scan", "--pre-push")
+            f"refs/heads/main {head} refs/heads/helper/main "
+            f"{helper.NO_COMMIT}\n"))
+        code, out = run(fake, cfg_path, "scan", "--pre-push", "origin",
+                        FORK_URL)
         assert code == helper.REFUSED
         assert ", a.txt:1: line 1: private word 1 of helper.json" in out
         assert ", the file names: line 1: private word 2" in out
@@ -1276,9 +1303,10 @@ class TestScan:
                              capture_output=True, text=True).stdout.strip()
         monkeypatch.chdir(repo)
         monkeypatch.setattr(sys, "stdin", io.StringIO(
-            f"refs/heads/{PRIVATE} {tag} refs/heads/{PRIVATE} "
+            f"refs/heads/helper/{PRIVATE} {tag} refs/heads/helper/{PRIVATE} "
             f"{helper.NO_COMMIT}\n"))
-        code, out = run(fake, cfg_path, "scan", "--pre-push")
+        code, out = run(fake, cfg_path, "scan", "--pre-push", "origin",
+                        FORK_URL)
         assert code == helper.REFUSED
         assert out.splitlines()[:3] == [
             "the ref names: line 1: private word 1 of helper.json",
@@ -1290,17 +1318,12 @@ class TestHook:
     """Rule 5, for every push: a pre-push hook refuses one with a hit."""
 
     def repo(self, tmp_path) -> Path:
-        remote, repo = tmp_path / "remote.git", tmp_path / "repo"
-        subprocess.run(["git", "init", "-q", "--bare", str(remote)],
-                       check=True)
-        repo.mkdir()
-        git(repo, "init")
-        git(repo, "remote", "add", "origin", str(remote))
+        repo = fork_clone(tmp_path)
         (repo / "a.txt").write_text("one\n")
         git(repo, "add", "a.txt")
         git(repo, "commit", "-m", "base")
-        git(repo, "push", "-q", "origin", "main")
-        git(repo, "switch", "-c", "work")
+        git(repo, "push", "-q", "origin", "main")  # no hook yet
+        git(repo, "switch", "-c", "helper/work")
         return repo
 
     def test_a_push_with_a_token_is_refused(self, fake, cfg_path, tmp_path,
@@ -1314,14 +1337,14 @@ class TestHook:
         assert run(fake, cfg_path, "hook")[0] == 0
         (repo / "a.txt").write_text(f"one\n{FAKE_GH_TOKEN}\n")
         git(repo, "commit", "-a", "-m", "oops")
-        pushed = subprocess.run(["git", "push", "origin", "work"], cwd=repo,
+        pushed = subprocess.run(["git", "push", "origin", "helper/work"], cwd=repo,
                                 capture_output=True, text=True)
         assert pushed.returncode != 0
         assert "a.txt:2: line 1: a token or key" in pushed.stdout
         git(repo, "reset", "-q", "--hard", "main")
         (repo / "a.txt").write_text("one\ntwo\n")
         git(repo, "commit", "-a", "-m", "fine")
-        git(repo, "push", "-q", "origin", "work")
+        git(repo, "push", "-q", "origin", "helper/work")
 
     def test_what_the_hook_runs(self, fake, cfg_path, tmp_path,
                                 monkeypatch):
@@ -1332,7 +1355,7 @@ class TestHook:
         hook = (repo / ".git" / "hooks" / "pre-push").read_text()
         assert hook.startswith(helper.HOOK_HEAD)
         assert hook.endswith(f"exec {helper.program()} helper scan "
-                             f"--pre-push\n")
+                             f"--pre-push \"$@\"\n")
         assert helper.hook(Path("rel.json"), out) == 0
         assert f"--config {repo.resolve() / 'rel.json'} scan" in (
             repo / ".git" / "hooks" / "pre-push").read_text()
@@ -1341,8 +1364,10 @@ class TestHook:
         head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo,
                               capture_output=True, text=True).stdout.strip()
         monkeypatch.setattr(sys, "stdin", io.StringIO(
-            f"refs/heads/work {head} refs/heads/work {helper.NO_COMMIT}\n"))
-        code, out = run(fake, cfg_path, "scan", "--pre-push")
+            f"refs/heads/helper/work {head} refs/heads/helper/work "
+            f"{helper.NO_COMMIT}\n"))
+        code, out = run(fake, cfg_path, "scan", "--pre-push", "origin",
+                        FORK_URL)
         assert code == helper.REFUSED
         assert "a.txt:1: line 1: private word 1" in out
 
@@ -1353,21 +1378,65 @@ class TestHook:
         repo = self.repo(tmp_path)
         (repo / "a.txt").write_text(f"one\n{FAKE_GH_TOKEN}\n")
         git(repo, "commit", "-a", "-m", "old")
-        git(repo, "push", "-q", "origin", "work")
+        git(repo, "push", "-q", "origin", "helper/work")
         monkeypatch.chdir(repo)
         assert run(fake, cfg_path, "hook")[0] == 0
-        git(repo, "switch", "-c", "next")
+        git(repo, "switch", "-c", "helper/next")
         (repo / "b.txt").write_text("fine\n")
         git(repo, "add", "b.txt")
         git(repo, "commit", "-m", "builds on it")
-        git(repo, "push", "-q", "origin", "next")
+        git(repo, "push", "-q", "origin", "helper/next")
         (repo / "b.txt").write_text(f"fine\n{PRIVATE}\n")
         git(repo, "commit", "-a", "-m", "new")
-        pushed = subprocess.run(["git", "push", "origin", "next"], cwd=repo,
+        pushed = subprocess.run(["git", "push", "origin", "helper/next"], cwd=repo,
                                 capture_output=True, text=True)
         assert pushed.returncode != 0
         assert "b.txt:2: line 1: private word 1" in pushed.stdout
         assert "a.txt" not in pushed.stdout
+
+    @pytest.mark.parametrize("how", ["project", "pushurl", "main", "tag"])
+    def test_a_push_goes_to_the_fork_s_own_branches_only(
+            self, fake, cfg_path, tmp_path, monkeypatch, how):
+        """Rule 4: a helper's pushes go to its fork, to branches named
+        helper/..., and the hook sees the address git really uses."""
+        repo = self.repo(tmp_path)
+        served = tmp_path / "served"
+        subprocess.run(["git", "init", "-q", "--bare",
+                        str(served / "owner" / "project.git")], check=True)
+        git(repo, "remote", "add", "upstream",
+            "git@github.com:owner/project.git")
+        monkeypatch.chdir(repo)
+        assert run(fake, cfg_path, "hook")[0] == 0
+        push = {"project": ["upstream", "helper/work"],
+                "pushurl": ["origin", "helper/work"],
+                "main": ["origin", "HEAD:refs/heads/main"],
+                "tag": ["origin", "v1"]}[how]
+        if how == "pushurl":
+            git(repo, "config", "remote.origin.pushurl",
+                "git@github.com:owner/project.git")
+        (repo / "a.txt").write_text("one\ntwo\n")
+        git(repo, "commit", "-a", "-m", "fine")
+        git(repo, "tag", "v1")
+        pushed = subprocess.run(["git", "push", *push], cwd=repo,
+                                capture_output=True, text=True)
+        assert pushed.returncode != 0
+        assert "Nothing was pushed" in pushed.stdout
+        assert ("its own branches" if how in ("main", "tag")
+                else "to its fork") in pushed.stdout
+        for bare in served.glob("*/project.git"):
+            assert subprocess.run(
+                ["git", "for-each-ref", "--format=%(refname)"], cwd=bare,
+                capture_output=True, text=True).stdout.split() in (
+                    [], ["refs/heads/main"])
+
+    def test_a_hook_from_before_says_to_write_it_again(
+            self, fake, cfg_path, tmp_path, monkeypatch):
+        """A hook that gives the scan no remote is refused, and says how
+        to mend it."""
+        monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+        code, out = run(fake, cfg_path, "scan", "--pre-push")
+        assert code == helper.REFUSED
+        assert "`tigerharness helper hook` in this clone again" in out
 
     def test_a_shared_hooks_folder_is_left_alone(self, fake, cfg_path,
                                                  tmp_path, monkeypatch):
@@ -1419,7 +1488,8 @@ class TestSetup:
         assert asked == [f"Write this to {path}? [y/N] "]
         assert load_config(path) == Config("owner/project", "Sai",
                                            frozenset({OPERATOR[0]}),
-                                           ("Acme",), HELPER[0])
+                                           ("Acme",), HELPER[0],
+                                           fork="helper-bot/project")
         code, out = run(fake, path, *self.args("--yes", "--private-word",
                                                "Acme", "--private-word", "B"))
         assert code == 0 and "keep 2 private word(s)" in out
@@ -1515,3 +1585,70 @@ class TestMain:
         (tmp_path / "tigerharness").write_text("")
         monkeypatch.setattr(sys, "executable", str(tmp_path / "python"))
         assert helper.program() == str(tmp_path / "tigerharness")
+
+
+class TestWhereAPushGoes:
+    """Rule 4: the fork a helper pushes to, and the addresses that name
+    it."""
+
+    @pytest.mark.parametrize("url", [
+        "https://github.com/helper-bot/project",
+        "https://github.com/Helper-Bot/Project.git",
+        "ssh://git@github.com/helper-bot/project.git",
+        "git@github.com:helper-bot/project.git/",
+    ])
+    def test_the_fork_by_any_address_github_gives_it(self, url):
+        sent = f"refs/heads/helper/x {'1' * 40} refs/heads/helper/x {'0' * 40}"
+        assert helper.push_problem(url, sent, "helper-bot/project") == ""
+
+    @pytest.mark.parametrize("url", [
+        "git@github.com:owner/project.git",
+        "https://github.com/helper-bot/project-x",
+        "https://someone@github.com/helper-bot/project",
+        "https://github.com.example/helper-bot/project",
+        "https://github.com/helper-bot/project/x",
+        "/srv/helper-bot/project.git",
+    ])
+    def test_any_other_address_is_refused(self, url):
+        problem = helper.push_problem(url, "", "helper-bot/project")
+        assert "to its fork, helper-bot/project, only" in problem
+
+    def test_a_deleted_branch_counts_as_updated(self):
+        sent = f"(delete) {'0' * 40} refs/heads/develop {'1' * 40}"
+        assert "updates refs/heads/develop" in helper.push_problem(
+            FORK_URL, sent, "helper-bot/project")
+
+    def test_a_trust_file_from_before_finds_the_fork_by_the_account(
+            self, fake, cfg, tmp_path, monkeypatch):
+        path = tmp_path / "helper.json"
+        write_config(path, Config(cfg.repo, cfg.helper, cfg.trusted_ids,
+                                  cfg.private_words, HELPER[0]))
+        monkeypatch.setattr(sys, "stdin", io.StringIO(
+            f"refs/heads/main {'1' * 40} refs/heads/main {'0' * 40}\n"))
+        code, out = run(fake, path, "scan", "--pre-push", "origin", FORK_URL)
+        assert code == helper.REFUSED and "updates refs/heads/main" in out
+        write_config(path, Config(cfg.repo, cfg.helper, cfg.trusted_ids,
+                                  cfg.private_words, STRANGER[0]))
+        code, out = run(fake, path, "scan", "--pre-push", "origin", FORK_URL)
+        assert code == helper.REFUSED and "names no fork" in out
+
+    def test_setup_finds_the_fork_or_writes_nothing(self, fake, tmp_path):
+        path = tmp_path / "helper.json"
+        argv = ["setup", "--repo", "owner/project", "--name", "Sai",
+                "--trust", OPERATOR[1], "--yes"]
+        fake.forked = False
+        code, out = run(fake, path, *argv)
+        assert code == helper.REFUSED and "no fork of owner/project" in out
+        assert "gh repo fork owner/project --clone" in out
+        assert not path.exists()
+        fake.forked = True
+        assert run(fake, path, *argv)[0] == 0
+        assert load_config(path).fork == "helper-bot/project"
+
+    def test_a_trust_file_with_a_fork_that_is_no_name_is_refused(
+            self, tmp_path):
+        path = tmp_path / "helper.json"
+        path.write_text(json.dumps({"repo": "o/p", "helper": "Sai",
+                                    "trusted_ids": [1], "fork": "x y"}))
+        with pytest.raises(SetupError, match='"fork" is not an owner/name'):
+            load_config(path)

@@ -53,6 +53,8 @@ class FakeGitHub:
         "pull": True})
     calls: list[str] = field(default_factory=list)
     url: str = ""
+    #: Whether the helper's account has its fork of the project.
+    forked: bool = True
 
     def issue(self, number: int, author: int, body: str, **kw) -> Issue:
         self.issues[number] = Issue(number, author, body, **kw)
@@ -103,6 +105,11 @@ class FakeGitHub:
             return 200, {"id": self.users[login], "login": login}
         if method == "GET" and path == base:
             return 200, {"full_name": self.repo, "permissions": self.rights}
+        fork = f"/repos/{self.me[1]}/{self.repo.split('/')[1]}"
+        if method == "GET" and path == fork and self.forked:
+            return 200, {"full_name": fork[len("/repos/"):], "fork": True,
+                         "parent": {"full_name": self.repo},
+                         "owner": {"id": self.me[0], "login": self.me[1]}}
         if method == "GET" and parts == ["issues"]:
             open_ = [self._issue(i) for _n, i in sorted(self.issues.items())
                      if i.state == "open"]

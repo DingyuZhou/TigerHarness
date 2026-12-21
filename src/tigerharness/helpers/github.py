@@ -374,6 +374,10 @@ class Config:
     #: time), as :mod:`.hours` reads them.
     every_minutes: int = EVERY_MINUTES
     hours: tuple[str, ...] = ()
+    #: The helper's fork of the project, owner/name, as setup found it on
+    #: GitHub: the one repository its pushes go to. "" in a trust file
+    #: from before: the project's name under the helper's own account.
+    fork: str = ""
 
     def as_json(self) -> dict[str, Any]:
         return {"repo": self.repo, "helper": self.helper,
@@ -381,7 +385,7 @@ class Config:
                 "private_words": list(self.private_words),
                 "account": self.account,
                 "every_minutes": self.every_minutes,
-                "hours": list(self.hours)}
+                "hours": list(self.hours), "fork": self.fork}
 
 
 def load_config(path: Path) -> Config:
@@ -401,6 +405,7 @@ def load_config(path: Path) -> Config:
     ids, words = data.get("trusted_ids"), data.get("private_words", [])
     own = data.get("account", 0)
     every, hours = data.get("every_minutes", EVERY_MINUTES), data.get("hours", [])
+    fork = data.get("fork", "")
     if not (isinstance(repo, str) and is_repo(repo)):
         raise SetupError(f"{path}: \"repo\" is not an owner/name")
     if not (isinstance(helper, str) and is_name(helper)):
@@ -421,12 +426,15 @@ def load_config(path: Path) -> Config:
     if not (isinstance(hours, list) and all(isinstance(h, str)
                                             for h in hours)):
         raise SetupError(f"{path}: \"hours\" is not a list of windows")
+    if not (fork == "" or isinstance(fork, str) and is_repo(fork)):
+        raise SetupError(f"{path}: \"fork\" is not an owner/name")
     try:
         windows = [hours_.parse(h).text() for h in hours]
     except ValueError as exc:
         raise SetupError(f"{path}: \"hours\": {exc}") from None
     return Config(repo, helper, frozenset(ids),
-                  tuple(w.strip() for w in words), own, every, tuple(windows))
+                  tuple(w.strip() for w in words), own, every, tuple(windows),
+                  fork)
 
 
 def write_config(path: Path, config: Config) -> None:

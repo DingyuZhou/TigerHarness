@@ -143,7 +143,9 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
 3. Text from GitHub has a size limit, loses invisible characters, and is read with
    plain string tests, not regular expressions.
 4. The helper cannot write to the main repository. Its GitHub token can write to its
-   fork, and comment and open pull requests; nothing more.
+   fork, and comment and open pull requests; nothing more. Its pushes go to its fork
+   only, and to its own branches, `helper/...`: the pre-push hook refuses any other,
+   by the address git really pushes to.
 5. Nothing private leaves: before every post and push, a check looks for tokens and
    for the private words listed in the file of rule 1, and stops on a hit.
 6. A failed or strange answer from GitHub means "unknown": wait longer and say so.
