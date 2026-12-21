@@ -152,6 +152,12 @@ def fork_clone(tmp_path) -> Path:
     git(repo, "config", "core.sshCommand", str(ssh))
     git(repo, "config", "ssh.variant", "simple")
     git(repo, "remote", "add", "origin", FORK_URL)
+    # The project's own address, which the scan also asks, is a folder
+    # here: no test reaches GitHub.
+    upstream = served / "owner" / "project.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(upstream)], check=True)
+    git(repo, "config", f"url.{upstream}.insteadOf",
+        helper.upstream_url("owner/project"))
     # As setup names it: the hook runs this program.
     git(repo, "config", helper.PROGRAM_KEY, helper.program_path())
     return repo
@@ -1277,10 +1283,49 @@ class TestContinue:
         path.write_text(json.dumps(lease))
         code, out = run(fake, cfg_path, "wait", "--minutes", "0")
         assert code == helper.WAKE and "Started." in out
-        assert "it took the order more than 6 hours ago" in out
+        assert "it took or checked the order more than 6 hours ago" in out
         code, out = run(fake, cfg_path, "take", "4")
         assert code == 0 and out.startswith("Continuing: issue #4.")
         assert "more than 6 hours ago" in out
+
+    def test_a_session_that_checks_its_order_keeps_it(self, fake, cfg_path):
+        """However long the work takes: `check` runs before each push."""
+        fake.issue(4, OPERATOR[0], order())
+        mine = {"CLAUDE_PID": str(dead_pid()), "CLAUDE_CODE_SESSION_ID": "s1"}
+        assert run(fake, cfg_path, "take", "4", env=mine)[0] == 0
+        path = self.lease(cfg_path, 4)
+        old = json.loads(path.read_text())
+        old["at"] -= helper.LEASE_S - 60
+        path.write_text(json.dumps(old))
+        # Another session's check, or one that names none, renews nothing.
+        for env in ({**mine, "CLAUDE_CODE_SESSION_ID": "s2"},
+                    {"CLAUDE_PID": mine["CLAUDE_PID"]}, {}):
+            assert run(fake, cfg_path, "check", "4", env=env)[0] == 0
+            assert json.loads(path.read_text()) == old
+        assert run(fake, cfg_path, "check", "4", env=mine)[0] == 0
+        renewed = json.loads(path.read_text())
+        assert renewed.pop("at") >= int(time.time()) - 5
+        old.pop("at")
+        assert renewed == old
+        assert "still works on it" in run(fake, cfg_path, "take", "4")[1]
+        # A lease of another order, a finished one, or none stays as it is.
+        for text in ('{"take": 2, "pid": %s, "session": "s1", "at": 1}'
+                     % mine["CLAUDE_PID"],
+                     '{"take": 1, "pid": %s, "session": "s1", "at": 1, '
+                     '"finished": true}' % mine["CLAUDE_PID"], "{", "[]"):
+            path.write_text(text)
+            assert run(fake, cfg_path, "check", "4", env=mine)[0] == 0
+            assert path.read_text() == text
+        path.unlink()
+        assert run(fake, cfg_path, "check", "4", env=mine)[0] == 0
+        assert not path.exists()
+        # A lease whose session Claude Code did not name is no one's.
+        for pid, env in ((0, {}), (7, {"CLAUDE_PID": "7"})):
+            text = ('{"take": 1, "pid": %d, "session": "", "at": 1}'
+                    % pid)
+            path.write_text(text)
+            assert run(fake, cfg_path, "check", "4", env=env)[0] == 0
+            assert path.read_text() == text
 
     @pytest.mark.parametrize("text", [
         "{", "[]", '{"pid": "7"}', '{"pid": 7, "take": "1"}',
@@ -1993,6 +2038,58 @@ class TestHook:
                         FORK_URL)
         assert code == helper.REFUSED and ", sub: a submodule changes" in out
 
+    def test_what_the_project_holds_is_not_new(self, fake, cfg_path,
+                                               tmp_path, monkeypatch):
+        """The lead's commits reach a helper's branch through upstream,
+        never through the fork's own develop: one that holds a test's
+        token-like line must not block every branch built on it."""
+        repo = self.repo(tmp_path)
+        monkeypatch.chdir(repo)
+        upstream = tmp_path / "served" / "owner" / "project.git"
+        git(repo, "switch", "-q", "-c", "lead", "main")
+        (repo / "t.py").write_text(f"KEY = '{FAKE_GH_TOKEN}'\n")
+        git(repo, "add", "t.py")
+        git(repo, "commit", "-q", "-m", "a test's token-like line")
+        git(repo, "push", "-q", str(upstream), "lead:develop")  # no hook yet
+        assert run(fake, cfg_path, "hook")[0] == 0
+        git(repo, "switch", "-q", "-c", "helper/new", "lead")
+        (repo / "b.txt").write_text("mine\n")
+        git(repo, "add", "b.txt")
+        git(repo, "commit", "-q", "-m", "work")
+        pushed = subprocess.run(["git", "push", "origin", "helper/new"],
+                                cwd=repo, capture_output=True, text=True)
+        assert pushed.returncode == 0, pushed.stdout + pushed.stderr
+        # A project that cannot be asked stops the push.
+        git(repo, "config", f"url.{tmp_path / 'gone'}.insteadOf",
+            helper.upstream_url("owner/project"))
+        git(repo, "config", "--unset", f"url.{upstream}.insteadOf")
+        (repo / "b.txt").write_text("more\n")
+        git(repo, "commit", "-q", "-a", "-m", "more")
+        pushed = subprocess.run(["git", "push", "origin", "helper/new"],
+                                cwd=repo, capture_output=True, text=True)
+        assert pushed.returncode != 0
+        assert "`git ls-remote` failed" in pushed.stdout
+
+    def test_the_held_commits_go_on_standard_input(self):
+        """The project's list may be longer than a command line holds."""
+        held = ("a" * 40, "b" * 40)
+        calls = []
+
+        def rec(cmd, **kw):
+            calls.append((cmd, kw))
+            out = b"commit\n" if "cat-file" in cmd else b""
+            return subprocess.CompletedProcess(cmd, 0, out, b"")
+        assert list(helper._diff_texts("", "HEAD", rec, held)) == []
+        assert list(helper._submodules("", "HEAD", rec, held)) == []
+        assert list(helper._submodules("c" * 40, "HEAD", rec, held)) == []
+        logs = [(cmd, kw) for cmd, kw in calls if "log" in cmd]
+        assert len(logs) == 3
+        for cmd, kw in logs:
+            assert "--stdin" in cmd and not any(h in " ".join(cmd)
+                                                for h in held)
+            assert kw["input"] == f"^{'a' * 40}\n^{'b' * 40}\n".encode()
+        assert f"^{'c' * 40}" in logs[2][0]
+
     def test_a_push_that_only_deletes_asks_the_remote_nothing(
             self, fake, cfg_path, tmp_path, monkeypatch):
         """No commit goes, so none is scanned: here no remote answers."""
@@ -2004,14 +2101,21 @@ class TestHook:
                         FORK_URL)
         assert code == 0, out
 
-    def test_what_the_remote_holds_is_its_own_list(self):
+    def test_what_the_remote_holds_is_its_own_list(self, monkeypatch):
         main, tag = "a" * 40, "b" * 40
         listed = (f"{main}\tHEAD\n{main}\trefs/heads/main\n"
                   f"{tag}\trefs/tags/v1^{{}}\nnot a row\n")
 
         def ls(cmd, **kw):
             assert cmd[-2:] == ["ls-remote", FORK_URL]
+            # A command line's git settings cannot send it elsewhere.
+            assert "PATH" in kw["env"]
+            assert not [k for k in kw["env"] if k.startswith("GIT_CONFIG")]
             return subprocess.CompletedProcess(cmd, 0, listed.encode(), b"")
+        monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+        monkeypatch.setenv("GIT_CONFIG_KEY_0", "url./x.insteadOf")
+        monkeypatch.setenv("GIT_CONFIG_VALUE_0", FORK_URL)
+        monkeypatch.setenv("GIT_CONFIG_PARAMETERS", "'url./x.insteadOf'")
         assert helper.remote_commits(FORK_URL, ls) == (main, tag)
 
         def down(cmd, **kw):
@@ -2293,6 +2397,22 @@ class TestSetup:
              helper.PROGRAM_KEY], capture_output=True, text=True)
         assert named.stdout.strip() == helper.program_path()
         assert f"Written: {helper.PROGRAM_KEY} in {clone}" in out
+        assert "pre-push hook here runs another program" not in out
+        # A hook an older setup wrote, which runs another program, is
+        # named; one that runs this one, or someone else's, is not.
+        hook = clone / ".git" / "hooks" / "pre-push"
+        for text, named in (
+                ("exec /old/.venv/bin/tigerharness helper scan", True),
+                (f"exec {helper.program()} helper scan", False)):
+            hook.write_text(f"{helper.HOOK_HEAD}{text} --pre-push \"$@\"\n")
+            code, out = run(fake, tmp_path / "helper.json", *self.args())
+            assert code == 0, out
+            assert (f"Note: the pre-push hook here runs another program: "
+                    f"run `{helper.program()} helper hook` in this clone "
+                    f"again" in out) is named
+        hook.write_text("#!/bin/sh\nexec /old/tigerharness helper scan\n")
+        out = run(fake, tmp_path / "helper.json", *self.args())[1]
+        assert "pre-push hook here" not in out
 
     def test_only_an_install_outside_the_clone_sets_up(self, fake, tmp_path,
                                                        monkeypatch):
@@ -2313,6 +2433,13 @@ class TestSetup:
             code, out = run(fake, path, *self.args())
             assert code == helper.REFUSED, out
             assert "is installed in this clone" in out
+        # Run as `python -m`: the hook would find one by the PATH.
+        monkeypatch.setattr(sys, "prefix", "/opt/th")
+        monkeypatch.setattr(helper, "PACKAGE", package)
+        monkeypatch.setattr(helper, "program_path", lambda: "tigerharness")
+        code, out = run(fake, path, *self.args())
+        assert code == helper.REFUSED
+        assert "run with no `tigerharness` beside its Python" in out
         assert not path.exists() and fake.calls == []
 
     def test_editable_is_read_from_the_install(self, monkeypatch):
@@ -2941,7 +3068,7 @@ class TestSandbox:
     sandbox, and ``wait`` works unattended only behind a wall."""
 
     #: Where the tests' own program is, as setup finds it.
-    INSTALLS = (Path(sys.prefix), helper.PACKAGE)
+    INSTALLS = (Path(sys.prefix), helper.PACKAGE, Path(sys.base_prefix))
 
     def expected(self, clone, trust, home, gh, programs=(),
                  installs=INSTALLS):
@@ -2976,6 +3103,16 @@ class TestSandbox:
                 ".claude/output-styles/**", ".claude/CLAUDE.md", "CLAUDE.md",
                 "CLAUDE.local.md", "AGENTS.md", ".mcp.json", "src/**",
                 ".venv/**", ".git/hooks/**", ".git/config")),
+                # And what they load from the login's home, and git outside
+                # the sandbox: not its memory, which a session writes.
+                *(f"Edit(/{home}/{name})" for name in (
+                    ".claude/settings.json", ".claude/settings.local.json",
+                    ".claude/CLAUDE.md", ".claude/skills/**",
+                    ".claude/agents/**", ".claude/commands/**",
+                    ".claude/hooks/**", ".claude/rules/**",
+                    ".claude/output-styles/**", ".claude/plugins/**",
+                    ".claude.json", ".gitconfig", ".config/git/config",
+                    ".config/git/attributes")),
                 *(f"Edit(/{path}/**)" for path in installs)],
             "env": {"UV_CACHE_DIR": str(clone / ".uv-cache")}}
 
@@ -2993,6 +3130,11 @@ class TestSandbox:
         writes = got["sandbox"]["filesystem"]["allowWrite"]
         assert str(trust) not in writes and str(trust.parent) not in writes
         assert all(rule.startswith("Edit(//") for rule in got["deny"])
+        # A session still writes its memory, under ~/.claude/projects.
+        assert not [rule for rule in got["deny"]
+                    if rule in (f"Edit(/{home}/.claude/**)",
+                                f"Edit(/{home}/**)")
+                    or rule.startswith(f"Edit(/{home}/.claude/projects")]
         mac = sandbox.block(clone, trust, home, gh, True, [home / "bin"],
                             installs=[tool])
         assert mac["sandbox"].pop("enableWeakerNetworkIsolation") is True
@@ -3035,7 +3177,7 @@ class TestSandbox:
             assert "blockWritesOutsideWorkingDirectories" not in perms
             assert perms["deny"][:2] == ["Bash(curl:*)", "Edit(/.git/config)"]
             assert perms["deny"][2:] == self.expected(
-                clone, path, Path.home(), Path("/gh-helper"))["deny"]
+                clone, path, github.real_home(), Path("/gh-helper"))["deny"]
             assert exclude.read_text().splitlines() == [
                 "# git's own", "/.claude/worktrees/",
                 "/.claude/settings.local.json", "/.uv-cache/"]
@@ -3047,9 +3189,10 @@ class TestSandbox:
         assert walls.pop("autoAllowBashIfSandboxed") is True
         assert walls["filesystem"].pop("denyWrite") == ["/x"]
         assert walls["network"].pop("deniedDomains") == ["example.org"]
+        # The home is the password entry's, not $HOME.
         assert walls == self.expected(
-            clone, path, Path.home(), Path("/gh-helper"),
-            sandbox.program_folders(Path.home(), shutil.which,
+            clone, path, github.real_home(), Path("/gh-helper"),
+            sandbox.program_folders(github.real_home(), shutil.which,
                                     Path(sys.base_prefix), *self.INSTALLS,
                                     top=Path("/home")))["sandbox"]
         assert (path.parent / "helper.lock").exists()
@@ -3229,30 +3372,45 @@ class TestSandbox:
 
     def test_other_logins_open_homes_are_named(self, tmp_path):
         top = tmp_path / "homes"
-        mine, ann, bob, gone = (top / n for n in ("me", "ann", "bob", "gone"))
-        for home in (mine, ann, bob):
+        mine, ann, bob, gone, brew = (
+            top / n for n in ("me", "ann", "bob", "gone", "linuxbrew"))
+        for home in (mine, ann, bob, brew):
             home.mkdir(parents=True)
         (tmp_path / "me-link").symlink_to(mine)
         bob.chmod(0o000)  # closed, as `chmod 700` closes it to others
         entry = dataclasses.make_dataclass("Entry", ["pw_dir"])
-        logins = [entry(str(p)) for p in (mine, ann, ann, bob, gone)]
+        logins = [entry(str(p)) for p in (mine, ann, ann, bob, gone, brew)]
         logins.append(entry("/var/empty"))  # a system login's, not in top
         try:
             assert REAL_OPEN_HOMES(tmp_path / "me-link", top,
-                                   lambda: logins) == [ann]
+                                   logins=lambda: logins) == [ann, brew]
+            # Closed, Homebrew's home would cut the helper off its tools.
+            assert REAL_OPEN_HOMES(
+                tmp_path / "me-link", top,
+                (Path("/usr/bin"), brew / ".linuxbrew" / "bin"),
+                lambda: logins) == [ann]
         finally:
             bob.chmod(0o755)
 
     def test_setup_names_other_logins_open_homes(self, fake, cfg_path,
                                                  monkeypatch):
-        monkeypatch.setattr(sandbox, "open_homes",
-                            lambda own, top: [top / "ann b"])
+        seen, brew = [], Path("/home/linuxbrew/.linuxbrew/bin")
+
+        def homes(own, top, programs):
+            seen.append((own, programs))
+            return [top / "ann b"]
+        monkeypatch.setattr(sandbox, "open_homes", homes)
+        monkeypatch.setattr(sandbox, "program_folders",
+                            lambda *a, **k: [brew])
         code, out = run(fake, cfg_path, "setup", "--repo", "owner/project",
                         "--name", "Sai", "--trust", OPERATOR[1])
         assert code == 0, out
         assert ("Note: /home/ann b is another login's home folder, open to "
                 "this login") in out
         assert "as that login: chmod 700 '/home/ann b'" in out
+        # This login's home is the password entry's; the folders of the
+        # programs the helper runs stay open.
+        assert seen == [(github.real_home(), (brew,))]
 
     def test_what_opens_the_sandbox_is_named(self, tmp_path):
         root, user = tmp_path / "m", tmp_path / "user.json"
@@ -3369,6 +3527,21 @@ class TestSandbox:
         assert fake.calls == []
         real = Path(pwd.getpwuid(os.getuid()).pw_dir)
         assert REAL_HOME() == real and real != forged
+
+    def test_a_login_with_no_password_entry_is_told_so(self, fake,
+                                                       monkeypatch):
+        def none(uid):
+            raise KeyError(uid)
+        monkeypatch.setattr(pwd, "getpwuid", none)
+        with pytest.raises(github.SetupError, match="no password entry"):
+            REAL_HOME()
+        monkeypatch.setattr(github, "real_home", REAL_HOME)
+        out = io.StringIO()
+        code = helper.main(["wait"], env={}, out=out, api=fake.url,
+                           token=lambda: TOKEN)
+        assert code == helper.REFUSED
+        assert f"(user id {os.getuid()}) has no password entry" in (
+            out.getvalue())
 
     def test_the_clone_is_found_from_a_worktree_too(self, tmp_path):
         repo = tmp_path / "repo"
