@@ -1887,6 +1887,58 @@ def migrate_hook_commands(team_dir: Path) -> HookMigration:
     return result
 
 
+#: The guard's matcher as init wrote it before :data:`READ_TOOLS`.
+OLD_GUARD_MATCHER = "|".join(GUARDED_TOOLS)
+
+
+def widen_guard_matcher(team_dir: Path) -> str:
+    """Widen the guard's ``PreToolUse`` entry in ``.claude/settings.json``
+    whose matcher is exactly :data:`OLD_GUARD_MATCHER` and whose command
+    is the shipped one to the current matcher, so that the team's own
+    sessions, not only its drives, run the guard before Read, Grep and
+    Glob (the lead's token). A matcher or command made by hand is left
+    alone. Returns ``"widened"``, ``"none"`` (nothing to widen, or a file
+    the other steps of a refresh already say they cannot read) or why the
+    file could not be written."""
+    path = team_dir / ".claude" / "settings.json"
+    if path.is_symlink():
+        return "none"
+    try:
+        before = path.read_text(encoding="utf-8")
+        data = json.loads(before)
+    except (OSError, UnicodeDecodeError, ValueError):
+        return "none"
+    found = False
+    for entry, hook in hook_objects(data, "PreToolUse"):
+        if (entry.get("matcher") == OLD_GUARD_MATCHER
+                and hook.get("command") == HARD_LIMITS_COMMAND):
+            entry["matcher"] = HARD_LIMITS_HOOK_ENTRY["matcher"]
+            found = True
+    if not found:
+        return "none"
+    try:
+        _replace_file(path, json.dumps(data, indent=2, ensure_ascii=False)
+                      + "\n", expected=before)
+    except _ChangedUnderUs:
+        return "it changed while being rewritten"
+    except OSError as exc:
+        return f"{type(exc).__name__}: {exc}"
+    log.info("widened the guard's matcher to %s in %s",
+             HARD_LIMITS_HOOK_ENTRY["matcher"], path)
+    return "widened"
+
+
+def _widen_note(widened: str) -> str:
+    """The ``--refresh`` note when :func:`widen_guard_matcher` could not
+    write the file; "" otherwise."""
+    if widened in ("widened", "none"):
+        return ""
+    return (f"note: .claude/settings.json could not be rewritten "
+            f"({widened}), so sessions started here do not yet run the "
+            f"hard-limits guard before Read, Grep and Glob, which keeps "
+            f"them off the lead's GitHub token. Run --refresh again.")
+
+
 def _hook_script(command: str) -> str:
     """Which of the three shipped hooks *command* names ("" for none)."""
     for hook in (HARD_LIMITS_HOOK, BOARD_WATCH_HOOK, STOP_CHECK_HOOK):
@@ -3803,6 +3855,7 @@ def main(argv: list[str] | None = None) -> int:
         link = ensure_agents_skills_link(team_dir)
         # The old commands first, so the merges below see the new ones.
         migration = migrate_hook_commands(team_dir)
+        widened = widen_guard_matcher(team_dir)
         guard = install_hard_limits_hook(team_dir)
         guard_path = _format_path(team_dir / HARD_LIMITS_HOOK, search_root)
         guard_settings = add_hard_limits_to_settings(team_dir)
@@ -3815,6 +3868,7 @@ def main(argv: list[str] | None = None) -> int:
         settings_note = "\n".join(note for note in (
             _hard_limits_settings_note(team_dir, guard_settings),
             *_migration_notes(migration),
+            _widen_note(widened),
             _settings_note(watch_settings, "start the board watch",
                            "SessionStart", BOARD_WATCH_HOOK_ENTRY),
             _settings_note(check_settings, "hear when the Operator asks to "
@@ -3843,6 +3897,7 @@ def main(argv: list[str] | None = None) -> int:
                 and watch_settings != "added"
                 and check_settings != "added" and timer_quiet
                 and guard_settings != "added" and not migration.migrated
+                and widened != "widened"
                 and env_mode.status != "tightened"):
             where = _format_path(team_dir, search_root)
             if settings_note:
@@ -3895,6 +3950,11 @@ def main(argv: list[str] | None = None) -> int:
                   f".claude/settings.json to `python3 -I`: a file planted "
                   f"next to a hook can no longer run in place of a module "
                   f"it imports.")
+        if widened == "widened":
+            print("Widened the hard-limits guard's matcher in "
+                  ".claude/settings.json to Read, Grep and Glob: sessions "
+                  "started here from now on run it before those too, which "
+                  "keeps them off the lead's GitHub token.")
         if sync.created:
             print(f"Installed {len(sync.created)} new skill(s):")
             for p in sync.created:

@@ -192,8 +192,9 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
    guard on the computer refuses a session's command line that names `lead-gh`,
    and an edit of a path in that folder; a Read, Grep or Glob of one too, where
    it runs before those tools: in every drive, and in a team whose settings
-   entry names them, as a new team's does (`init --refresh` leaves an older
-   team's entry as it is; add `|Read|Grep|Glob` to its matcher by hand). It keeps
+   entry names them, as a new team's does (`init --refresh` widens an older
+   team's entry when its matcher is the one init wrote; one changed by hand
+   needs `|Read|Grep|Glob` added by hand). It keeps
    a session from reading the token by accident or because a text asked, not one
    set on it ([security.md](../security.md#what-it-guards)). The rest of the reach the
    lead cannot check: GitHub documents no way for a token to show its own

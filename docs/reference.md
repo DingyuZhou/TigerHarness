@@ -118,11 +118,12 @@ many tasks it works at once is `tigerharness journal parallel`.
 - **Remote Control limits come from Claude Code.** See
   [remote-control.md](remote-control.md#limits-worth-knowing).
 - **A team scaffolded by an older tigerharness** lacks newer shipped
-  files until you run `tigerharness init --refresh` in it. A refresh does
-  not change the matcher of its hard-limits guard's entry in
-  `.claude/settings.json`: to have the guard keep its sessions' Read,
-  Grep and Glob away from the lead's token, add `|Read|Grep|Glob` to that
-  matcher by hand (every drive has it already).
+  files until you run `tigerharness init --refresh` in it. A refresh
+  widens the matcher of its hard-limits guard's entry in
+  `.claude/settings.json` to Read, Grep and Glob, which the guard keeps
+  away from the lead's token, when the matcher is the one init wrote; a
+  matcher changed by hand needs `|Read|Grep|Glob` added by hand (every
+  drive has it already).
 - **The guard refuses any command line that names `lead-gh`**, a
   harmless one too (a search, a commit message given with `-m`). Search
   with the Grep tool, and give a commit message in a file (`git commit

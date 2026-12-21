@@ -1555,6 +1555,123 @@ def test_refresh_does_not_switch_what_it_cannot_read(
     assert init_mod.migrate_hook_commands(team).migrated == []
 
 
+def _guard_settings(team: Path, matcher: str, command: str) -> Path:
+    settings = team / ".claude" / "settings.json"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(json.dumps({"hooks": {"PreToolUse": [
+        {"matcher": matcher, "hooks": [{"type": "command",
+                                        "command": command}]}]},
+        "env": {"KEEP": "1"}}))
+    return settings
+
+
+def test_the_shipped_guard_matcher_is_widened_to_the_read_tools(
+    tmp_path: Path,
+) -> None:
+    """A team's own sessions, not only its drives, run the guard before
+    Read, Grep and Glob: the lead's token (ADR 0015, rule 4)."""
+    team = tmp_path / "t"
+    settings = _guard_settings(team, "Bash|Edit|Write|MultiEdit|NotebookEdit",
+                               init_mod.HARD_LIMITS_COMMAND)
+    assert init_mod.widen_guard_matcher(team) == "widened"
+    assert json.loads(settings.read_text()) == {
+        "hooks": {"PreToolUse": [HARD_LIMITS_HOOK_ENTRY]},
+        "env": {"KEEP": "1"}}
+    assert init_mod.widen_guard_matcher(team) == "none"
+    assert init_mod._widen_note("widened") == ""
+
+
+@pytest.mark.parametrize("matcher, command", [
+    ("Bash", init_mod.HARD_LIMITS_COMMAND),  # a matcher made by hand
+    ("Bash|Edit|Write|MultiEdit|NotebookEdit",
+     init_mod.HARD_LIMITS_COMMAND + " -v"),  # a command made by hand
+])
+def test_a_guard_entry_made_by_hand_is_not_widened(
+    tmp_path: Path, matcher: str, command: str,
+) -> None:
+    team = tmp_path / "t"
+    settings = _guard_settings(team, matcher, command)
+    before = settings.read_text()
+    assert init_mod.widen_guard_matcher(team) == "none"
+    assert settings.read_text() == before
+
+
+def test_widening_leaves_what_it_cannot_read(tmp_path: Path) -> None:
+    team = tmp_path / "t"
+    (team / ".claude").mkdir(parents=True)
+    settings = team / ".claude" / "settings.json"
+    assert init_mod.widen_guard_matcher(team) == "none"  # no file
+    for body in (b"\xff\xfe", b"not json"):
+        settings.write_bytes(body)
+        assert init_mod.widen_guard_matcher(team) == "none"
+        assert settings.read_bytes() == body
+    real = _guard_settings(tmp_path / "real",
+                           "Bash|Edit|Write|MultiEdit|NotebookEdit",
+                           init_mod.HARD_LIMITS_COMMAND)
+    before = real.read_text()
+    settings.unlink()
+    settings.symlink_to(real)
+    assert init_mod.widen_guard_matcher(team) == "none"
+    assert real.read_text() == before
+
+
+@pytest.mark.parametrize("error, said", [
+    (init_mod._ChangedUnderUs(), "it changed while being rewritten"),
+    (PermissionError(13, "denied"), "PermissionError: [Errno 13] denied"),
+])
+def test_widening_says_why_it_could_not_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception,
+    said: str,
+) -> None:
+    team = tmp_path / "t"
+    settings = _guard_settings(team, "Bash|Edit|Write|MultiEdit|NotebookEdit",
+                               init_mod.HARD_LIMITS_COMMAND)
+    before = settings.read_text()
+
+    def replace(*args, **kwargs):
+        raise error
+    monkeypatch.setattr(init_mod, "_replace_file", replace)
+    why = init_mod.widen_guard_matcher(team)
+    assert why == said and settings.read_text() == before
+    assert init_mod._widen_note(why) == (
+        f"note: .claude/settings.json could not be rewritten ({said}), so "
+        f"sessions started here do not yet run the hard-limits guard before "
+        f"Read, Grep and Glob, which keeps them off the lead's GitHub token. "
+        f"Run --refresh again.")
+
+
+def test_refresh_widens_the_shipped_guard_matcher(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    team = _new_team(tmp_path)
+    settings = team / ".claude" / "settings.json"
+    data = json.loads(settings.read_text())
+    data["hooks"]["PreToolUse"][0]["matcher"] = (
+        "Bash|Edit|Write|MultiEdit|NotebookEdit")
+    settings.write_text(json.dumps(data, indent=2) + "\n")
+    out = _refresh(tmp_path, capsys)
+    assert ("Widened the hard-limits guard's matcher in .claude/settings.json "
+            "to Read, Grep and Glob") in out
+    assert "Nothing to do" not in out and "note:" not in out
+    assert json.loads(settings.read_text())["hooks"]["PreToolUse"] == [
+        HARD_LIMITS_HOOK_ENTRY]
+    out = _refresh(tmp_path, capsys)
+    assert "Nothing to do" in out and "Widened" not in out
+    data["hooks"]["PreToolUse"][0]["matcher"] = (
+        "Bash|Edit|Write|MultiEdit|NotebookEdit")
+    settings.write_text(json.dumps(data, indent=2) + "\n")
+
+    def replace(*args, **kwargs):
+        raise PermissionError(13, "denied")
+    monkeypatch.setattr(init_mod, "_replace_file", replace)
+    out = _refresh(tmp_path, capsys)
+    assert ("note: .claude/settings.json could not be rewritten "
+            "(PermissionError: [Errno 13] denied), so sessions started here "
+            "do not yet run the hard-limits guard before Read") in out
+    assert "Widened" not in out
+
+
 def test_migration_of_a_symlink_or_undecodable_file(tmp_path: Path) -> None:
     team = tmp_path / "t"
     (team / ".claude").mkdir(parents=True)
