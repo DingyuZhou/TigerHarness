@@ -1153,6 +1153,23 @@ class TestCheck:
         assert looked == [["GET /repos/owner/project/issues/1"],
                           ["GET /repos/owner/project/issues/2"]]
 
+    def test_a_returned_orders_comments_that_fail_once_are_read_again(
+            self, fake, cfg_path, root, task, tmp_path):
+        """Only too many comments send its message without the reason."""
+        sent(fake, cfg_path, task, tmp_path)
+        fake.comment(1, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        fake.comment(1, HELPER[0], mark(RETURNED_HEAD, "Sai")
+                     + "\nReturned by helper Sai: no time")
+        lead.check(ck(fake, cfg_path, root, slack=Slack(False)))
+        fake.fail_on["GET /repos/owner/project/issues/1/comments"] = ["500"]
+        slack = Slack()
+        assert lead.check(ck(fake, cfg_path, root, slack=slack)) == []
+        assert slack.said == [] and "1" in lead.read_state(root)["sent"]
+        assert lead.check(ck(fake, cfg_path, root, slack=slack)) == [
+            "issue #1: told, returned"]
+        assert slack.said[0].endswith(
+            'in the helper\'s words: "Returned by helper Sai: no time"')
+
     def test_a_returned_order_with_too_many_comments_is_told_and_ends(
             self, fake, cfg_path, root, task, tmp_path, monkeypatch):
         sent(fake, cfg_path, task, tmp_path)

@@ -188,7 +188,8 @@ class SignIn(SetupError):
 
 
 class LongThread(TooLong):
-    """An order's issue holds more comments than the lead reads."""
+    """An issue holds more comments than the lead reads
+    (:func:`_comments`)."""
 
 
 class BadRecord(SetupError):
@@ -1435,9 +1436,11 @@ def _signed_in(gh: GitHub) -> tuple[int, str]:
 def _look(ck: Check, data: dict[str, Any], number: int) -> None:
     """Follow one order, note when it was looked at, and tell the Operator
     once when its issue has not been readable for a day (for an order for
-    any helper: its waiting time, rule 16): why, when a list it reads for
-    it is longer than the lead reads. An issue that answered "not found"
-    all that time, while the project could be read, ends its order."""
+    any helper: its waiting time, rule 16), and, for an order to a named
+    helper, why, when a list it reads for it is longer than the lead
+    reads; an order for any helper whose issue is past the read limit
+    goes to the Operator. An issue that answered "not found" all that
+    time, while the project could be read, ends its order."""
     from .choose import end, waiting_s
 
     rec = data["sent"][str(number)]
