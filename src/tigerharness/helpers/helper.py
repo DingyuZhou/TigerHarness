@@ -537,6 +537,92 @@ def check(ctx: Context, number: int) -> int:
     return REFUSED
 
 
+#: The longest pull request title a helper posts.
+TITLE_MAX = 200
+
+
+def _body(path: str) -> str:
+    try:
+        return Path(path).read_text(encoding="utf-8")
+    except (OSError, ValueError) as exc:
+        raise SetupError(f"{path} cannot be read ({type(exc).__name__})") \
+            from None
+
+
+def _hidden(ctx: Context, texts: list[tuple[str, str]],
+            secrets: tuple[str, ...]) -> bool:
+    """Print what in *texts*, ``(where, text)``, must not be posted;
+    True when something must not."""
+    hits = [f"{where}: {note}" for where, text in texts
+            for note in leaks(text, ctx.cfg.private_words, secrets)]
+    for hit in hits:
+        print(hit, file=ctx.out)
+    if hits:
+        print("Nothing was posted.", file=ctx.out)
+    return bool(hits)
+
+
+def pull_request(ctx: Context, number: int | None, title: str,
+                 body_file: str, head: str | None, draft: bool,
+                 secrets: tuple[str, ...],
+                 run: Callable[..., subprocess.CompletedProcess]
+                 = subprocess.run) -> int:
+    """Open a pull request to ``develop`` from this helper's fork, or
+    update this helper's pull request *number*: its title and body, once
+    neither holds a token or a private word (rule 5)."""
+    ctx.me  # signed in as this helper's own account, or refused (rule 4)
+    title = " ".join(clean(title, TITLE_MAX).split())
+    body = _body(body_file)
+    if not title:
+        print("Give it a title: --title \"...\". Nothing was posted.",
+              file=ctx.out)
+        return REFUSED
+    if _hidden(ctx, [("the title", title), ("the body", body)], secrets):
+        return REFUSED
+    pulls = f"/repos/{ctx.cfg.repo}/pulls"
+    if number is None:
+        head = head or _git(run, "rev-parse", "--abbrev-ref", "HEAD").strip()
+        if not head.startswith("helper/"):
+            print(f"A helper's pull request comes from its own branch, "
+                  f"helper/..., not {head}. Nothing was posted.",
+                  file=ctx.out)
+            return REFUSED
+        owner = fork_of(ctx.cfg, lambda: ctx.gh).split("/", 1)[0]
+        answer = ctx.gh.call("POST", pulls, body={
+            "title": title, "body": body, "head": f"{owner}:{head}",
+            "base": "develop", "draft": draft})
+    else:
+        found = ctx.gh.call("GET", f"{pulls}/{number}")
+        if not (isinstance(found, dict) and isinstance(found.get("user"), dict)
+                and found["user"].get("id") == ctx.me):
+            print(f"Pull request #{number} is not this helper's. Nothing was "
+                  f"posted.", file=ctx.out)
+            return REFUSED
+        answer = ctx.gh.call("PATCH", f"{pulls}/{number}",
+                             body={"title": title, "body": body})
+    if not isinstance(answer, dict) or type(answer.get("number")) is not int:
+        raise Unknown("the pull request's answer is strange")
+    print(f"{'Opened' if number is None else 'Updated'}: pull request "
+          f"#{answer['number']}.", file=ctx.out)
+    return 0
+
+
+def comment(ctx: Context, number: int, body_file: str,
+            secrets: tuple[str, ...]) -> int:
+    """Post the comment in *body_file* to issue or pull request *number*,
+    once it holds no token or private word (rule 5)."""
+    ctx.me  # signed in as this helper's own account, or refused (rule 4)
+    body = _body(body_file)
+    if not body.strip():
+        print("The comment is empty. Nothing was posted.", file=ctx.out)
+        return REFUSED
+    if _hidden(ctx, [("the comment", body)], secrets):
+        return REFUSED
+    post_comment(ctx.gh, ctx.cfg, number, body, secrets)
+    print(f"Posted: a comment to #{number}.", file=ctx.out)
+    return 0
+
+
 #: Seconds one git command of ``scan`` or ``hook`` may take.
 GIT_S = 300
 
@@ -888,6 +974,22 @@ def _parser() -> argparse.ArgumentParser:
         p.add_argument("issue", type=int)
         if name == "return":
             p.add_argument("--why", required=True, help="why, in a line")
+    p = sub.add_parser("pr", help="open this helper's pull request, or "
+                                  "update it, once its title and body hold "
+                                  "no token or private word")
+    p.add_argument("number", type=int, nargs="?", default=None,
+                   help="the pull request to update (none: open one)")
+    p.add_argument("--title", required=True)
+    p.add_argument("--body-file", required=True, metavar="FILE")
+    p.add_argument("--head", metavar="BRANCH", default=None,
+                   help="the branch to open it from (default: the one "
+                        "checked out)")
+    p.add_argument("--draft", action="store_true", help="open it as a draft")
+    p = sub.add_parser("comment", help="post a comment to an issue or pull "
+                                       "request, once it holds no token or "
+                                       "private word")
+    p.add_argument("issue", type=int)
+    p.add_argument("--body-file", required=True, metavar="FILE")
     p = sub.add_parser("scan", help="look for tokens and private words")
     p.add_argument("paths", nargs="*", metavar="FILE",
                    help="files to read; - reads stdin")
@@ -979,6 +1081,11 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                         (gh.token,))
         if args.cmd == "return":
             return give_back(ctx, args.issue, args.why, (gh.token,))
+        if args.cmd == "pr":
+            return pull_request(ctx, args.number, args.title, args.body_file,
+                                args.head, args.draft, (gh.token,))
+        if args.cmd == "comment":
+            return comment(ctx, args.issue, args.body_file, (gh.token,))
         return check(ctx, args.issue)
     except SetupError as exc:
         print(f"tigerharness helper: {exc}", file=out)

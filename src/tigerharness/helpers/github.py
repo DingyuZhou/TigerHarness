@@ -17,6 +17,7 @@ tokens and for the private words that file lists (rule 5).
 """
 from __future__ import annotations
 
+import bisect
 import http.client
 import json
 import logging
@@ -489,19 +490,38 @@ def _fold(text: str) -> str:
                    if unicodedata.category(c) != "Mn").casefold()
 
 
+def _spaced(text: str) -> str:
+    """*text* folded (:func:`_fold`), every run of white space one space."""
+    return " ".join(_fold(text).split())
+
+
 def leaks(text: str, private_words: Iterable[str] = (),
           secrets: Iterable[str] = ()) -> list[str]:
     """What in *text* must not be posted or pushed, one note per line that
     holds it. A note names the kind and the line, never the text: it may
-    be shown where the text must not go."""
-    words = [w for w in map(_fold, private_words) if w.strip()]
+    be shown where the text must not go. A private word is looked for
+    with white space ignored in kind and length, across line ends too:
+    the line it starts on is named."""
+    words = [w for w in map(_spaced, private_words) if w]
     exact = [s for s in secrets if s]
+    lines = str(text).split("\n")
+    joined, starts = "", []
+    for line in lines:
+        starts.append(len(joined))
+        folded = _spaced(line)
+        joined += folded + " " if folded else ""
+    hits: dict[int, list[int]] = {}
+    for i, word in enumerate(words, start=1):
+        at = joined.find(word)
+        while at >= 0:
+            n = bisect.bisect_right(starts, at)
+            if i not in hits.setdefault(n, []):
+                hits[n].append(i)
+            at = joined.find(word, at + 1)
     notes = []
-    for n, line in enumerate(str(text).split("\n"), start=1):
+    for n, line in enumerate(lines, start=1):
         if _has_token(line) or any(s in line for s in exact):
             notes.append(f"line {n}: a token or key")
-        low = _fold(line)
-        for i, word in enumerate(words, start=1):
-            if word in low:
-                notes.append(f"line {n}: private word {i} of helper.json")
+        notes += [f"line {n}: private word {i} of helper.json"
+                  for i in sorted(hits.get(n, []))]
     return notes

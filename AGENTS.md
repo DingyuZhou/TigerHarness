@@ -34,7 +34,8 @@ standard library first, no feature the platform already has.
 3. Asked directly? You need no issue, but look through the titles of the open
    issues and pull requests first (`gh issue list`, `gh pr list`), so nobody does
    the same work twice. Open a draft pull request early: it tells the lead
-   what you are on, and it runs the tests on GitHub.
+   what you are on, and it runs the tests on GitHub. Post titles, bodies and
+   comments with `tigerharness helper pr` and `helper comment`, which check them.
 4. Commit and push at every finished step. A session can end at any time. The next
    one looks for an open draft pull request or a `helper/` branch and continues it.
 5. The pull request says what changed and why, what you decided and what you

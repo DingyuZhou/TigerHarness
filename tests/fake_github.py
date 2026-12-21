@@ -55,6 +55,8 @@ class FakeGitHub:
     url: str = ""
     #: Whether the helper's account has its fork of the project.
     forked: bool = True
+    #: Pull requests by number: title, body, head, base, draft, author.
+    prs: dict[int, dict] = field(default_factory=dict)
 
     def issue(self, number: int, author: int, body: str, **kw) -> Issue:
         self.issues[number] = Issue(number, author, body, **kw)
@@ -114,6 +116,18 @@ class FakeGitHub:
             open_ = [self._issue(i) for _n, i in sorted(self.issues.items())
                      if i.state == "open"]
             return 200, paged(open_)
+        if method == "POST" and parts == ["pulls"]:
+            number = max([0, *self.issues, *self.prs]) + 1
+            self.prs[number] = {**body, "author": self.me[0]}
+            return 201, {"number": number}
+        if len(parts) == 2 and parts[0] == "pulls" and parts[1].isdigit():
+            pr = self.prs.get(int(parts[1]))
+            if pr is None:
+                return 404, {"message": "Not Found"}
+            if method == "PATCH":
+                pr.update(body)
+            return 200, {"number": int(parts[1]),
+                         "user": self._user(pr["author"])}
         if len(parts) >= 2 and parts[0] == "issues" and parts[1].isdigit():
             issue = self.issues.get(int(parts[1]))
             if issue is None:
@@ -168,7 +182,7 @@ class FakeGitHub:
                 self.end_headers()
                 self.wfile.write(data)
 
-            do_GET = do_POST = _serve
+            do_GET = do_POST = do_PATCH = _serve
 
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         server.daemon_threads = True

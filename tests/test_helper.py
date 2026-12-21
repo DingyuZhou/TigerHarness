@@ -1742,3 +1742,123 @@ class TestATooLongThread:
         assert code == helper.REFUSED
         assert "more than a helper reads" in out and "unknown" not in out
         assert fake.posted(4) == []
+
+
+class TestPostingChecked:
+    """Rule 5 for what a helper posts: a pull request's title and body,
+    and a comment, go out through commands that check them first, and a
+    private word is found however white space splits it."""
+
+    @pytest.mark.parametrize("text", [
+        "the Acme\nCorp plan", "the Acme  Corp plan", "Acme\tCorp",
+        "acme\n\n   CORP", "\u00c1cme Corp"])
+    def test_a_private_word_split_by_white_space(self, text):
+        assert leaks(text, ["Acme Corp"]) == [
+            "line 1: private word 1 of helper.json"]
+
+    def test_the_line_a_word_starts_on_is_named_once(self):
+        assert leaks("x\nAcme\nCorp Acme Corp\nAcme", ["Acme Corp", "acme"]) == [
+            "line 2: private word 1 of helper.json",
+            "line 2: private word 2 of helper.json",
+            "line 3: private word 1 of helper.json",
+            "line 3: private word 2 of helper.json",
+            "line 4: private word 2 of helper.json"]
+        assert leaks("AcmeCorp", ["Acme Corp"]) == []
+
+    def body(self, tmp_path, text: str = "What changed, and why.") -> str:
+        path = tmp_path / "body.md"
+        path.write_text(text)
+        return str(path)
+
+    def test_a_pull_request_from_the_fork_s_branch(self, fake, cfg_path,
+                                                   tmp_path):
+        code, out = run(fake, cfg_path, "pr", "--title", "Fix  the thing",
+                        "--body-file", self.body(tmp_path), "--head",
+                        "helper/issue-3", "--draft")
+        assert code == 0 and "Opened: pull request #1." in out
+        assert fake.prs[1] == {"title": "Fix the thing",
+                               "body": "What changed, and why.",
+                               "head": "helper-bot:helper/issue-3",
+                               "base": "develop", "draft": True,
+                               "author": HELPER[0]}
+        code, out = run(fake, cfg_path, "pr", "1", "--title", "Fixed",
+                        "--body-file", self.body(tmp_path, "Done."))
+        assert code == 0 and "Updated: pull request #1." in out
+        assert (fake.prs[1]["title"], fake.prs[1]["body"]) == ("Fixed",
+                                                               "Done.")
+
+    def test_the_branch_checked_out_is_the_head(self, fake, cfg_path,
+                                                tmp_path, monkeypatch):
+        repo = fork_clone(tmp_path)
+        git(repo, "commit", "--allow-empty", "-m", "x")
+        monkeypatch.chdir(repo)
+        code, out = run(fake, cfg_path, "pr", "--title", "T", "--body-file",
+                        self.body(tmp_path))
+        assert code == helper.REFUSED and "not main" in out
+        git(repo, "switch", "-c", "helper/x")
+        assert run(fake, cfg_path, "pr", "--title", "T", "--body-file",
+                   self.body(tmp_path))[0] == 0
+        assert fake.prs[1]["head"] == "helper-bot:helper/x"
+
+    @pytest.mark.parametrize("title,body,where", [
+        (f"About {PRIVATE}", "fine", "the title: line 1: private word 1"),
+        ("Fine", f"fine\n{FAKE_GH_TOKEN}", "the body: line 2: a token"),
+        ("Fine", "Acme-\nSecret", None),
+    ])
+    def test_nothing_private_is_posted(self, fake, cfg_path, tmp_path,
+                                       title, body, where):
+        code, out = run(fake, cfg_path, "pr", "--title", title, "--body-file",
+                        self.body(tmp_path, body), "--head", "helper/x")
+        if where is None:  # a word split inside, not by white space
+            assert code == 0
+            return
+        assert code == helper.REFUSED and where in out
+        assert "Nothing was posted." in out and fake.prs == {}
+
+    def test_only_this_helper_s_pull_request_is_updated(
+            self, fake, cfg_path, tmp_path):
+        fake.prs[5] = {"title": "theirs", "body": "", "author": OPERATOR[0]}
+        code, out = run(fake, cfg_path, "pr", "5", "--title", "Mine",
+                        "--body-file", self.body(tmp_path))
+        assert code == helper.REFUSED and "not this helper's" in out
+        assert fake.prs[5]["title"] == "theirs"
+
+    def test_what_cannot_be_posted(self, fake, cfg_path, tmp_path):
+        code, out = run(fake, cfg_path, "pr", "--title", "\u200b ",
+                        "--body-file", self.body(tmp_path), "--head",
+                        "helper/x")
+        assert code == helper.REFUSED and "Give it a title" in out
+        code, out = run(fake, cfg_path, "pr", "--title", "T", "--body-file",
+                        str(tmp_path / "missing.md"), "--head", "helper/x")
+        assert code == helper.REFUSED and "cannot be read" in out
+        fake.fail = ["", 'raw:{"odd": 1}']
+        code, out = run(fake, cfg_path, "pr", "--title", "T", "--body-file",
+                        self.body(tmp_path), "--head", "helper/x")
+        assert code == helper.UNKNOWN and "strange" in out
+
+    def test_a_comment_is_checked_then_posted(self, fake, cfg_path,
+                                              tmp_path):
+        fake.issue(3, OPERATOR[0], "Hello.")
+        code, out = run(fake, cfg_path, "comment", "3", "--body-file",
+                        self.body(tmp_path, f"see {PRIVATE}"))
+        assert code == helper.REFUSED and "the comment: line 1" in out
+        assert fake.posted(3) == []
+        code, out = run(fake, cfg_path, "comment", "3", "--body-file",
+                        self.body(tmp_path, " \n"))
+        assert code == helper.REFUSED and "empty" in out
+        code, out = run(fake, cfg_path, "comment", "3", "--body-file",
+                        self.body(tmp_path, "Done."))
+        assert code == 0 and fake.posted(3) == ["Done."]
+
+    @pytest.mark.parametrize("argv", [
+        ["pr", "--title", "T", "--head", "helper/x"], ["comment", "3"]])
+    def test_only_the_helper_s_own_account_posts_them(
+            self, fake, cfg_path, tmp_path, argv):
+        """Rule 4, as for take: signed in as a trusted account, nothing."""
+        fake.issue(3, OPERATOR[0], "Hello.")
+        fake.me = OPERATOR
+        code, out = run(fake, cfg_path, *argv, "--body-file",
+                        self.body(tmp_path))
+        assert code == helper.REFUSED
+        assert f"signed in to GitHub as {OPERATOR[1]}" in out
+        assert fake.prs == {} and fake.issues[3].comments == []
