@@ -995,11 +995,11 @@ def _look(ck: Check, data: dict[str, Any], number: int) -> None:
     except Unknown as exc:
         log.info("helpers check: issue #%s: %s", number, exc)
         since = rec.setdefault("failing_since", _stamp(ck.now))
-        why = (f"its comment list is too long to read ({too_long_at()} "
-               f"comments or more). Close the issue to end the order: its "
-               f"pull request is not made a review task while the order "
-               f"stands." if isinstance(exc, LongThread) else
-               f"a list the lead reads for it is too long to read ({exc})."
+        why = ((f"its comment list is too long to read ({too_long_at()} "
+                f"comments or more)" if isinstance(exc, LongThread) else
+                f"a list the lead reads for it is too long to read ({exc})")
+               + ". Close the issue to end the order: its pull request is "
+               "not made a review task while the order stands."
                if isinstance(exc, TooLong) else
                "deleted, moved, or not in the repository of the lead's "
                "token?")
@@ -1177,9 +1177,13 @@ def _follow(ck: Check, data: dict[str, Any], number: int) -> None:
                                                                 "closed"):
         raise Unknown(f"issue #{number}: an answer of an unknown shape")
     if rec.get("resumed") and helper is not None:
-        # Its task is back on the board already; only the message is left.
-        return _returned(ck, data, number, rec, helper,
-                         _comments(ck, number))
+        # Its task is back on the board already; only the message is
+        # left, and it goes out even when the reason cannot be read.
+        try:
+            raw: list[dict[str, Any]] | None = _comments(ck, number)
+        except LongThread:
+            raw = None
+        return _returned(ck, data, number, rec, helper, raw)
     if issue["state"] == "closed" or helper is None:
         return _ended(ck, data, number, rec, "was closed" if helper
                       else "has a helper no longer in the list")
@@ -1246,10 +1250,11 @@ def _resume_argv(ck: Check, task: str, helper: Known, number: int,
 
 def _returned(ck: Check, data: dict[str, Any], number: int,
               rec: dict[str, Any], helper: Known,
-              raw: list[dict[str, Any]]) -> None:
+              raw: list[dict[str, Any]] | None) -> None:
     """The helper gave the order back: its task goes back on the board,
-    and the Operator hears why, quoted as the helper's words. A message
-    that did not go out is tried again, the resume is not."""
+    and the Operator hears why, quoted as the helper's words, or that it
+    cannot be read when *raw*, the issue's comments, is None (too many).
+    A message that did not go out is tried again, the resume is not."""
     ck.go()
     if not rec.get("resumed"):
         if rec.get("resume_failed") or ck.journal(
@@ -1262,15 +1267,17 @@ def _returned(ck: Check, data: dict[str, Any], number: int,
         _did(ck, data, f"issue #{number}: returned, task {rec['task']} "
                        f"resumed")
     why = ""
-    for comment in raw:
+    for comment in raw or []:
         post = _post(comment)
         if (post.author == helper.account
                 and has_mark(post.text, RETURNED_HEAD, helper.name)):
             why = " ".join(clean(post.text).split("\n", 1)[-1].split())
+    reason = ("Its reason cannot be read: the issue's comment list is too "
+              "long to read." if raw is None else "Its reason, in the "
+              f"helper's words: {_slack_safe(json.dumps(why[:REASON_MAX]))}")
     if ck.tell(rec, "returned", f"Helper {helper.name} gave back the work "
                f"order in issue #{number}. Task {rec['task']} is back on the "
-               f"board. Its reason, in the helper's words: "
-               f"{_slack_safe(json.dumps(why[:REASON_MAX]))}"):
+               f"board. {reason}"):
         del data["sent"][str(number)]
         _did(ck, data, f"issue #{number}: told, returned")
 
@@ -1281,8 +1288,12 @@ def _taken(ck: Check, data: dict[str, Any], number: int, rec: dict[str, Any],
     a repository of its own (:func:`_helpers_own`), becomes a review
     task, once; a long silence is told, once."""
     head = f"{helper.login}:{branch(number, takes)}"
-    pulls = ck.gh.pages(f"/repos/{ck.cfg.repo}/pulls",
-                        {"state": "all", "head": head}, between=ck.go)
+    try:
+        pulls = ck.gh.pages(f"/repos/{ck.cfg.repo}/pulls",
+                            {"state": "all", "head": head}, between=ck.go)
+    except TooLong:
+        raise TooLong(f"the pull requests of branch {head}: "
+                      f"{too_long_at()} or more") from None
     last = max([_seconds(c.get("created_at")) for c in raw
                 if _post(c).author == helper.account
                 and has_mark(_post(c).text, TAKEN_HEAD, helper.name)]
