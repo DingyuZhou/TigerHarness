@@ -974,6 +974,22 @@ class TestSession:
         gone.wait()
         assert helper.session_alive({"CLAUDE_PID": str(gone.pid)})() is False
 
+    def test_unseen_from_bubblewraps_own_pid_space_is_alive(self, tmp_path,
+                                                            monkeypatch):
+        """Claude Code's sandbox on Linux runs a command where the session's
+        process cannot be seen."""
+        def unseen(pid, sig):
+            raise ProcessLookupError
+        monkeypatch.setattr(helper.os, "kill", unseen)
+        first = tmp_path / "comm"
+        env = {"CLAUDE_PID": "4242"}
+        assert helper.session_alive(env, first)() is False  # no such file
+        first.write_text("systemd\n")
+        assert helper.session_alive(env, first)() is False
+        first.write_text("bwrap\n")
+        assert helper.session_alive(env, first)() is True
+        assert helper.PID_ONE == Path("/proc/1/comm")
+
     def test_another_users_process_is_alive(self, monkeypatch):
         def denied(pid, sig):
             raise PermissionError
@@ -3617,8 +3633,9 @@ class TestReviewTwo:
         assert "run it in a terminal" in out.getvalue()
 
 
-LOGIN_QUESTION = ("Is this computer login the helper's alone, with nobody's "
-                  "own work, GitHub sign-in or company files on it? [y/N] ")
+LOGIN_QUESTION = ("Is this computer login the helper's alone: no person's own "
+                  "work, passwords, GitHub sign-in or company files on it? "
+                  "[y/N] ")
 SETUP = ["setup", "--repo", "owner/project", "--name", "Sai", "--trust",
          OPERATOR[1]]
 
@@ -3649,7 +3666,8 @@ class TestSandbox:
                         home / ".local/share/uv/tools", *programs]],
                     "allowWrite": [str(trust.parent / "helper.lock"),
                                    str(trust.parent / "helper-take.lock"),
-                                   str(trust.parent / "working")]}},
+                                   str(trust.parent / "working"),
+                                   str(clone / ".uv-cache")]}},
             "permissions": {"blockReadsOutsideWorkingDirectories": True},
             "deny": [f"Edit(/{trust})", *(f"Edit(/{clone}/{name})" for name in (
                 ".claude/settings.json", ".claude/settings.local.json",
@@ -3697,7 +3715,10 @@ class TestSandbox:
         settings.write_text(json.dumps({
             "autoMemoryDirectory": "/notes",
             "env": {"GH_CONFIG_DIR": "/gh-helper", "UV_CACHE_DIR": "/old"},
-            "sandbox": {"enabled": False, "autoAllowBashIfSandboxed": True},
+            "sandbox": {"enabled": False, "autoAllowBashIfSandboxed": True,
+                        "filesystem": {"denyWrite": ["/x"],
+                                       "allowRead": ["/mine"]},
+                        "network": {"deniedDomains": ["example.org"]}},
             "permissions": {"allow": ["Bash(ls)"], "defaultMode": "auto",
                             "deny": ["Bash(curl:*)", "Edit(/.git/config)"]}}))
         exclude = clone / ".git" / "info" / "exclude"
@@ -3725,10 +3746,16 @@ class TestSandbox:
         # The helper's GitHub CLI folder is the one the settings name.
         assert data["sandbox"]["filesystem"]["allowRead"][2] == "/gh-helper"
         # Setup's keys are setup's; the file's others stay.
-        assert data["sandbox"].pop("autoAllowBashIfSandboxed") is True
-        assert data["sandbox"] == self.expected(
+        # Setup's keys are setup's; the file's others stay, also within
+        # filesystem and network.
+        walls = data["sandbox"]
+        assert walls.pop("autoAllowBashIfSandboxed") is True
+        assert walls["filesystem"].pop("denyWrite") == ["/x"]
+        assert walls["network"].pop("deniedDomains") == ["example.org"]
+        assert walls == self.expected(
             clone, path, Path.home(), Path("/gh-helper"),
-            sandbox.program_folders(Path.home(), shutil.which))["sandbox"]
+            sandbox.program_folders(Path.home(), shutil.which,
+                                    Path(sys.base_prefix)))["sandbox"]
         assert (path.parent / "helper.lock").exists()
         assert (path.parent / "helper-take.lock").exists()
         assert (clone / ".uv-cache").is_dir()
@@ -3813,7 +3840,7 @@ class TestSandbox:
                 "Code's sandbox is weaker in this clone.") in out
 
     @pytest.mark.parametrize("platform, which, weaker, lacking", [
-        ("darwin", "/bin/x", True, False), ("linux", None, False, True),
+        ("darwin", None, True, False), ("linux", None, False, True),
         ("linux", "/bin/x", False, False)])
     def test_the_system_it_runs_on(self, fake, tmp_path, monkeypatch,
                                    platform, which, weaker, lacking):
@@ -3857,6 +3884,7 @@ class TestSandbox:
             "/Library/Managed Preferences/com.anthropic.claudecode.plist",
             "/Library/Managed Preferences/{user}/"
             "com.anthropic.claudecode.plist")
+
     def test_the_gh_folder_is_the_one_a_session_gets(self, tmp_path):
         home, clone = tmp_path / "home", tmp_path / "clone"
         named = {"env": {"GH_CONFIG_DIR": "~/gh-helper"}}
@@ -3879,9 +3907,14 @@ class TestSandbox:
         (home / "bin" / "gh").write_text("")
         where = {"uv": str(home / "bin" / "uv"),
                  "gh": str(home / "bin" / "gh")}  # git: none on the PATH
-        assert sandbox.program_folders(home, where.get) == [
+        usr = Path("/usr")
+        assert sandbox.program_folders(home, where.get, usr) == [
             home / "bin", real]
-        assert sandbox.program_folders(home, {"git": "/usr/bin/git"}.get) == []
+        assert sandbox.program_folders(
+            home, {"git": "/usr/bin/git"}.get, usr) == []
+        # The Python setup runs on, when it is under home: pyenv's, say.
+        mine = home / ".pyenv" / "versions" / "3.14.0"
+        assert sandbox.program_folders(home, {}.get, mine) == [mine]
 
     def test_what_opens_the_sandbox_is_named(self, tmp_path):
         root, user = tmp_path / "m", tmp_path / "user.json"
@@ -3895,16 +3928,21 @@ class TestSandbox:
         (drop / "20-list.json").write_text("[]")
         (drop / "30-no-sandbox.json").write_text('{"sandbox": 1}')
         (drop / "notes.txt").write_text("{")
+        (drop / "40-walls.json").write_text(json.dumps({"sandbox": {
+            "filesystem": {"disabled": False}, "allowUnsandboxedCommands":
+            False}}))  # no "enabled": it turns nothing off
         assert sandbox.problems((root,), none, user) == []
         (drop / "10-off.json").write_text(json.dumps({"sandbox": {
             "enabled": False, "allowUnsandboxedCommands": True,
-            "excludedCommands": ["git"]}}))
+            "excludedCommands": ["git"], "filesystem": {"disabled": True}}}))
         assert sandbox.problems((root,), none, user) == [
             f"{drop / '10-off.json'} turns Claude Code's sandbox off",
             f"{drop / '10-off.json'} lets commands run outside Claude "
             f"Code's sandbox",
             f"{drop / '10-off.json'} runs some commands outside Claude "
-            f"Code's sandbox (excludedCommands)"]
+            f"Code's sandbox (excludedCommands)",
+            f"{drop / '10-off.json'} turns off the file walls of Claude "
+            f"Code's sandbox (filesystem.disabled)"]
         (drop / "10-off.json").write_text("{")
         assert sandbox.problems((root,), none, user) == [
             f"{drop / '10-off.json'} cannot be read (JSONDecodeError)"]
@@ -3912,10 +3950,13 @@ class TestSandbox:
         # The login's own settings: the clone's turn the sandbox on over
         # theirs, but their excludedCommands add to the clone's.
         user.write_text(json.dumps({"sandbox": {
-            "enabled": False, "excludedCommands": ["docker"]}}))
+            "enabled": False, "allowUnsandboxedCommands": True,
+            "excludedCommands": ["docker"], "filesystem": {"disabled": True}}}))
         assert sandbox.problems((root,), none, user) == [
             f"{user} runs some commands outside Claude Code's sandbox "
-            f"(excludedCommands)"]
+            f"(excludedCommands)",
+            f"{user} turns off the file walls of Claude Code's sandbox "
+            f"(filesystem.disabled)"]
         user.unlink()
         plist = tmp_path / "{user}.plist"
         login = pwd.getpwuid(os.getuid()).pw_name
