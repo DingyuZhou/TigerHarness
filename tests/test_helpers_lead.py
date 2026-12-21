@@ -1246,9 +1246,9 @@ class TestCheck:
             os.mkfifo(path)
         elif what == "folder":
             path.mkdir()
-        else:
-            path.write_text('{"sent": {}, "reviewed": []}')
-            monkeypatch.setattr(lead, "STATE_MAX", 10)
+        else:  # whole, and longer than it reads
+            path.write_text('{"sent": {}, "reviewed": []}' + " " * 20)
+            monkeypatch.setattr(lead, "STATE_MAX", 40)
         said = []
 
         def read():
@@ -1293,6 +1293,20 @@ class TestCheck:
         if holder.is_alive():  # free it
             os.close(os.open(lock, os.O_RDONLY | os.O_NONBLOCK))
         assert len(said) == 1 and "is not a file of its own" in said[0]
+
+    def test_a_lock_that_is_a_pipe_being_read_is_refused(self, tmp_path):
+        """Opened, it is still no plain file."""
+        import os
+        lock = tmp_path / lead.STATE_DIR / lead.LOCK_FILE
+        lock.parent.mkdir()
+        os.mkfifo(lock)
+        reader = os.open(lock, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            with pytest.raises(SetupError, match="not a plain file"):
+                with lead._locked(tmp_path, until=0.0):
+                    pass
+        finally:
+            os.close(reader)
 
     def test_a_record_folder_that_is_a_link_is_refused(self, tmp_path):
         elsewhere = tmp_path / "elsewhere"
@@ -1489,6 +1503,17 @@ class TestTheLeadsSignIn:
         with pytest.raises(Unknown):
             lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
                                notify=slack, journal=Board(), now=NOON)
+        assert slack.said == []
+
+    def test_with_no_time_left_it_is_told_at_the_next_check(
+            self, fake, cfg_path, root):
+        def none():
+            raise lead.SignIn("no token")
+        slack = Slack()
+        with pytest.raises(lead.SignIn):
+            lead.check_if_lead(root, cfg_path, token=none, notify=slack,
+                               journal=Board(), now=NOON,
+                               ticks=iter([0.0, 0.0, 99.0]).__next__)
         assert slack.said == []
 
     def test_when_its_record_is_busy_it_is_told_at_the_next_check(
