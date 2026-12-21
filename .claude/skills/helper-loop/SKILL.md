@@ -26,16 +26,16 @@ order's branch starts from `upstream/develop`, which may not have it.
   project's.
 - This session was started in the checkout, whose
   `.claude/settings.local.json` turns on Claude Code's sandbox (setup
-  writes it). `wait` refuses to start when nothing walls the session in
-  (on a Mac, unless the computer login is the helper's alone): tell the
-  Operator what it says.
+  writes it). `wait` refuses to start unless setup was told that this
+  computer login is the helper's alone: tell the Operator what it says.
 - `TH helper schedule` shows how often, and in which hours, the wait looks
-  at GitHub. Change it only when the Operator asks.
-- `TH helper hook` has been run once in this checkout. It writes the git
-  pre-push hook that scans every push, a worktree's too, and refuses one
-  that holds a token or a private word, goes anywhere but the helper's
-  fork, or updates a branch not named `helper/...`. Running it again does
-  no harm.
+  at GitHub. To change it, the Operator runs it in a terminal: the sandbox
+  keeps this session from writing the trust file.
+- `.git/hooks/pre-push` exists: the Operator ran `TH helper hook` once in a
+  terminal in this checkout (the sandbox keeps this session from writing
+  git's hooks). The hook scans every push, a worktree's too, and refuses
+  one that holds a token or a private word, goes anywhere but the helper's
+  fork, or updates a branch not named `helper/...`.
 
 ## The loop
 

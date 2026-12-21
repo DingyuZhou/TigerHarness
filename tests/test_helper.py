@@ -69,7 +69,7 @@ def fake():
 @pytest.fixture
 def cfg() -> Config:
     return Config("owner/project", "Sai", frozenset({OPERATOR[0]}), (PRIVATE,),
-                  fork="helper-bot/project")
+                  fork="helper-bot/project", login="own")
 
 
 @pytest.fixture
@@ -86,9 +86,8 @@ def run(fake, cfg_path, *argv, token=lambda: TOKEN, env=None,
     kw.setdefault("terminal", lambda: True)
     kw.setdefault("ask", lambda question: "y")
     # Setup writes the sandbox into a clone of the test's own, never this
-    # repository's; and a test's wait is walled in, as a sandbox does.
+    # repository's.
     kw.setdefault("clone", lambda: cfg_path.parent / "clone")
-    kw.setdefault("walled", lambda path: True)
     kw.setdefault("mac", False)
     out = io.StringIO()
     code = helper.main(["--config", str(cfg_path), *argv], env=env or {},
@@ -2134,6 +2133,8 @@ class TestSetup:
         code, out = run(fake, path, *self.args(), ask=lambda q: "")
         assert code == helper.REFUSED and "Nothing was written" in out
         assert not path.exists()
+        # Nor the sandbox, the lock files, uv's cache or git's exclude.
+        assert list(tmp_path.iterdir()) == []
 
     def test_the_helper_cannot_trust_itself(self, fake, tmp_path):
         path = tmp_path / "helper.json"
@@ -2737,13 +2738,12 @@ class TestSandbox:
                         home / ".config/git/config",
                         home / ".config/git/ignore",
                         home / ".config/git/attributes",
-                        home / ".local/bin", home / ".local/share/uv",
-                        *programs]],
+                        home / ".local/bin", home / ".local/share/uv/python",
+                        home / ".local/share/uv/tools", *programs]],
                     "allowWrite": [str(trust.parent / "helper.lock"),
                                    str(trust.parent / "helper-take.lock"),
                                    str(trust.parent / "working")]}},
-            "permissions": {"blockReadsOutsideWorkingDirectories": True,
-                            "blockWritesOutsideWorkingDirectories": True},
+            "permissions": {"blockReadsOutsideWorkingDirectories": True},
             "deny": [f"Edit(/{trust})", *(f"Edit(/{clone}/{name})" for name in (
                 ".claude/settings.json", ".claude/settings.local.json",
                 ".claude/skills/**", ".claude/hooks/**", ".claude/agents/**",
@@ -2773,6 +2773,7 @@ class TestSandbox:
         settings.write_text(json.dumps({
             "autoMemoryDirectory": "/notes",
             "env": {"GH_CONFIG_DIR": "/gh-helper", "UV_CACHE_DIR": "/old"},
+            "sandbox": {"enabled": False, "autoAllowBashIfSandboxed": True},
             "permissions": {"allow": ["Bash(ls)"], "defaultMode": "auto",
                             "deny": ["Bash(curl:*)", "Edit(/.git/config)"]}}))
         exclude = clone / ".git" / "info" / "exclude"
@@ -2789,7 +2790,8 @@ class TestSandbox:
             assert perms["allow"] == ["Bash(ls)"]
             assert perms["defaultMode"] == "auto"
             assert perms["blockReadsOutsideWorkingDirectories"] is True
-            assert perms["blockWritesOutsideWorkingDirectories"] is True
+            # It would take away the EnterWorktree tool.
+            assert "blockWritesOutsideWorkingDirectories" not in perms
             assert perms["deny"][:2] == ["Bash(curl:*)", "Edit(/.git/config)"]
             assert perms["deny"][2:] == self.expected(
                 clone, path, Path.home(), Path("/gh-helper"))["deny"]
@@ -2798,6 +2800,8 @@ class TestSandbox:
                 "/.claude/settings.local.json", "/.uv-cache/"]
         # The helper's GitHub CLI folder is the one the settings name.
         assert data["sandbox"]["filesystem"]["allowRead"][2] == "/gh-helper"
+        # Setup's keys are setup's; the file's others stay.
+        assert data["sandbox"].pop("autoAllowBashIfSandboxed") is True
         assert data["sandbox"] == self.expected(
             clone, path, Path.home(), Path("/gh-helper"),
             sandbox.program_folders(Path.home(), shutil.which))["sandbox"]
@@ -2871,23 +2875,64 @@ class TestSandbox:
     def test_the_login_answer_is_kept(self, fake, tmp_path, own, login):
         path = tmp_path / "helper.json"
         answers = iter([own, "y"])
-        assert run(fake, path, *SETUP, ask=lambda q: next(answers))[0] == 0
-        assert load_config(path).login == login
+        code, out = run(fake, path, *SETUP, ask=lambda q: next(answers))
+        assert code == 0 and load_config(path).login == login
+        assert ("`helper wait` will not start here" in out) is (not login)
 
-    def test_setup_says_when_the_sandbox_is_no_wall(self, fake, tmp_path,
-                                                    monkeypatch):
+    def test_setup_says_what_weakens_the_sandbox(self, fake, tmp_path,
+                                                 monkeypatch):
         monkeypatch.setattr(sandbox, "problems",
                             lambda: ["/m.json turns Claude Code's sandbox off"])
-        monkeypatch.setattr(sandbox, "missing_tools",
-                            lambda linux, which: ["bwrap", "socat"])
         code, out = run(fake, tmp_path / "helper.json", *SETUP)
         assert code == 0
-        assert "Note: /m.json turns Claude Code's sandbox off" in out
-        assert "needs bwrap and socat here" in out
-        assert "keychain" not in out
-        code, out = run(fake, tmp_path / "helper.json", *SETUP, mac=True)
-        assert code == 0 and "does not wall off the login's keychain" in out
+        assert ("Note: /m.json turns Claude Code's sandbox off: Claude "
+                "Code's sandbox is weaker in this clone.") in out
 
+    @pytest.mark.parametrize("platform, which, weaker, lacking", [
+        ("darwin", "/bin/x", True, False), ("linux", None, False, True),
+        ("linux", "/bin/x", False, False)])
+    def test_the_system_it_runs_on(self, fake, tmp_path, monkeypatch,
+                                   platform, which, weaker, lacking):
+        monkeypatch.setattr(helper.sys, "platform", platform)
+        monkeypatch.setattr(helper.shutil, "which", lambda name: which)
+        code, out = run(fake, tmp_path / "helper.json", *SETUP, mac=None)
+        assert code == 0
+        written = json.loads(sandbox.settings_path(
+            tmp_path / "clone").read_text())["sandbox"]
+        assert ("enableWeakerNetworkIsolation" in written) is weaker
+        assert ("needs bwrap and socat here" in out) is lacking
+
+    def test_a_relative_trust_file_is_named_from_the_top(self, fake,
+                                                         tmp_path,
+                                                         monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        code, out = run(fake, Path("c") / "helper.json", *SETUP,
+                        clone=lambda: tmp_path / "clone")
+        assert code == 0
+        deny = json.loads(sandbox.settings_path(
+            tmp_path / "clone").read_text())["permissions"]["deny"]
+        assert deny[0] == f"Edit(/{tmp_path / 'c' / 'helper.json'})"
+
+    def test_what_the_sandbox_refuses_is_said(self, fake, cfg_path,
+                                              monkeypatch):
+        def refused(path, cfg):
+            raise PermissionError(errno.EPERM, "Operation not permitted",
+                                  str(path))
+        monkeypatch.setattr(helper, "write_config", refused)
+        code, out = run(fake, cfg_path, "schedule", "--every", "20")
+        assert code == helper.REFUSED
+        assert (f"{cfg_path} may not be written from here (Operation not "
+                f"permitted): run this in a terminal.") in out
+
+    def test_the_places_claude_code_reads(self, monkeypatch):
+        monkeypatch.undo()  # the tests' own places
+        assert sandbox.MANAGED == (
+            Path("/Library/Application Support/ClaudeCode"),
+            Path("/etc/claude-code"))
+        assert sandbox.MANAGED_PLISTS == (
+            "/Library/Managed Preferences/com.anthropic.claudecode.plist",
+            "/Library/Managed Preferences/{user}/"
+            "com.anthropic.claudecode.plist")
     def test_the_gh_folder_is_the_one_a_session_gets(self, tmp_path):
         home, clone = tmp_path / "home", tmp_path / "clone"
         named = {"env": {"GH_CONFIG_DIR": "~/gh-helper"}}
@@ -2984,68 +3029,20 @@ class TestSandbox:
         assert sandbox.missing_tools(True, lambda tool: "/bin/" + tool) == []
         assert sandbox.missing_tools(False, lambda tool: None) == []
 
-    def test_wait_waits_only_behind_a_wall(self, fake, cfg_path):
+    def test_wait_waits_only_on_a_login_of_its_own(self, fake, cfg_path):
         fake.issue(9, OPERATOR[0], order())
-        code, out = run(fake, cfg_path, "wait", walled=lambda p: False)
-        assert code == helper.REFUSED and "(ADR 0015, rule 9)" in out
-        assert str(cfg_path) in out and fake.calls == []
-        assert not (cfg_path.parent / "helper.lock").exists()
-        # On a Mac the sandbox is no wall: the keychain stays in reach.
-        code, out = run(fake, cfg_path, "wait", mac=True)
-        assert code == helper.REFUSED and "keychain" in out
+        write_config(cfg_path, dataclasses.replace(load_config(cfg_path),
+                                                   login=""))
+        for mac in (False, True):
+            code, out = run(fake, cfg_path, "wait", mac=mac)
+            assert code == helper.REFUSED and "(ADR 0015, rule 9)" in out
+            assert "second layer, not a wall" in out
         assert fake.calls == []
+        assert not (cfg_path.parent / "helper.lock").exists()
         write_config(cfg_path, dataclasses.replace(load_config(cfg_path),
                                                    login="own"))
-        for mac in (False, True):
-            fake.issues[9].comments.clear()
-            code, out = run(fake, cfg_path, "wait", mac=mac,
-                            walled=lambda p: False)
-            assert code == helper.WAKE and "issue #9" in out
-
-    def test_wait_asks_the_trust_file_itself(self, fake, cfg_path):
-        asked = []
-        fake.issue(9, OPERATOR[0], order())
-        assert run(fake, cfg_path, "wait",
-                   walled=lambda p: asked.append(p) or True)[0] == helper.WAKE
-        assert asked == [cfg_path]
-
-    def test_walled_means_rights_it_cannot_change(self, tmp_path,
-                                                  monkeypatch):
-        trust = tmp_path / "helper.json"
-        trust.write_text("{}")
-        trust.chmod(0o600)
-        assert sandbox.walled(trust) is False
-        assert trust.read_text() == "{}"
-        # Read-only, but its own file: it could make it writable again.
-        trust.chmod(0o400)
-        assert sandbox.walled(trust) is False
-        trust.chmod(0o600)
-        real = os.open
-        for exc, walled in [(PermissionError(errno.EPERM, "no"), True),
-                            (OSError(errno.EROFS, "read-only"), True),
-                            (OSError(errno.EIO, "broken"), None)]:
-            def refuse(name, *args, exc=exc):
-                if Path(name) == trust:
-                    raise exc
-                return real(name, *args)
-            monkeypatch.setattr(sandbox.os, "open", refuse)
-            if walled is None:
-                with pytest.raises(github.SetupError,
-                                   match="cannot be opened"):
-                    sandbox.walled(trust)
-            else:
-                assert sandbox.walled(trust) is walled
-        monkeypatch.undo()
-        # Someone else's file it may not write: a wall.
-        other = os.getuid() + 1
-        monkeypatch.setattr(sandbox.os, "getuid", lambda: other)
-        trust.chmod(0o400)
-        monkeypatch.setattr(sandbox.os, "open", lambda *a: (_ for _ in ()).throw(
-            PermissionError(errno.EACCES, "no")))
-        assert sandbox.walled(trust) is True
-        monkeypatch.undo()
-        with pytest.raises(github.SetupError, match="cannot be read"):
-            sandbox.walled(tmp_path / "gone.json")
+        code, out = run(fake, cfg_path, "wait")
+        assert code == helper.WAKE and "issue #9" in out
 
     def test_the_clone_is_found_from_a_worktree_too(self, tmp_path):
         repo = tmp_path / "repo"
