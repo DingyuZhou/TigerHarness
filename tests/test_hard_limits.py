@@ -1151,6 +1151,114 @@ def test_decide(team: Path, tmp_path: Path, on_branch) -> None:
                      team_root=team, home=home) is None
 
 
+#: The lead's token folder, spelled in two parts: the guard under test
+#: refuses a command line that names it.
+LEAD_GH = "lead" + "-gh"
+
+
+@pytest.fixture
+def lead_home(tmp_path: Path) -> Path:
+    """A home folder holding the lead's token, as ADR 0015 rule 4 makes it."""
+    home = tmp_path / "home"
+    folder = home / ".config" / "tigerharness" / LEAD_GH
+    folder.mkdir(parents=True)
+    (folder / "token").write_text("github_pat_x\n")
+    (home / ".config" / "tigerharness" / "helpers.json").write_text("{}")
+    return home
+
+
+def _denied(event: dict, team: Path, home: Path) -> bool:
+    d = hl.decide(event, team_root=team, home=home)
+    if d is None:
+        return False
+    out = d["hookSpecificOutput"]
+    assert out["permissionDecision"] == "deny", out
+    assert "the lead's GitHub token" in out["permissionDecisionReason"]
+    return True
+
+
+@pytest.mark.parametrize("command, denied", [
+    (f"cat ~/.config/tigerharness/{LEAD_GH}/token", True),
+    (f"cd /x && base64 < {LEAD_GH}/token", True),
+    (f"ls ~/.config/tigerharness/{LEAD_GH}", True),
+    ("tigerharness helpers check", False),
+    ("cat ~/.config/tigerharness/helpers.json", False),
+])
+def test_a_command_line_naming_the_lead_token_folder_is_denied(
+        command: str, denied: bool, team: Path, lead_home: Path) -> None:
+    assert _denied({"tool_name": "Bash", "cwd": str(team),
+                    "tool_input": {"command": command}},
+                   team, lead_home) is denied
+
+
+@pytest.mark.parametrize("tool, key, target, denied", [
+    ("Read", "file_path", f"~/.config/tigerharness/{LEAD_GH}/token", True),
+    ("Read", "file_path", f"{{home}}/.config/tigerharness/{LEAD_GH}/token",
+     True),
+    ("Read", "file_path", f"{{home}}/.config/tigerharness/{LEAD_GH}", True),
+    # Through `..`, and relative to the event's folder.
+    ("Read", "file_path",
+     f"{{home}}/.config/tigerharness/x/../{LEAD_GH}/token", True),
+    ("Read", "file_path", f"../home/.config/tigerharness/{LEAD_GH}/token",
+     True),
+    # Through a link in the team folder to the token's folder.
+    ("Read", "file_path", "link/token", True),
+    ("Read", "file_path", "{team}/link/token", True),
+    ("Grep", "path", f"~/.config/tigerharness/{LEAD_GH}", True),
+    ("Grep", "path", "link", True),
+    # Grep reads what it finds: a folder that holds the token's too.
+    ("Grep", "path", "~", True),
+    ("Grep", "path", "~/.config/tigerharness", True),
+    ("Glob", "path", f"~/.config/tigerharness/{LEAD_GH}", True),
+    ("Edit", "file_path", f"~/.config/tigerharness/{LEAD_GH}/token", True),
+    ("Write", "file_path", f"~/.config/tigerharness/{LEAD_GH}/token.new",
+     True),
+    ("MultiEdit", "file_path", "link/token", True),
+    ("NotebookEdit", "notebook_path", f"~/.config/tigerharness/{LEAD_GH}/n",
+     True),
+    # Glob only lists names; the rest of the home folder is not the token.
+    ("Glob", "path", "~", False),
+    ("Read", "file_path", "~/.config/tigerharness/helpers.json", False),
+    ("Read", "file_path", f"~/.config/tigerharness/{LEAD_GH}-old/token",
+     False),
+    ("Grep", "path", "{team}", False),
+    ("Read", "file_path", "notes.md", False),
+])
+def test_a_path_in_the_lead_token_folder_is_denied(
+        tool: str, key: str, target: str, denied: bool, team: Path,
+        lead_home: Path) -> None:
+    (team / "link").symlink_to(
+        lead_home / ".config" / "tigerharness" / LEAD_GH)
+    team_dir = team.parent / "team-dir"
+    team_dir.symlink_to(team)
+    path = target.format(home=lead_home, team=team_dir)
+    cwd = team.parent if target.startswith("../") else team
+    assert _denied({"tool_name": tool, "cwd": str(cwd),
+                    "tool_input": {key: path}}, team, lead_home) is denied
+
+
+def test_every_path_key_is_looked_at(team: Path, lead_home: Path) -> None:
+    token = f"~/.config/tigerharness/{LEAD_GH}/token"
+    assert _denied({"tool_name": "NotebookEdit", "cwd": str(team),
+                    "tool_input": {"notebook_path": "n.ipynb",
+                                   "file_path": token}}, team, lead_home)
+    assert not _denied({"tool_name": "Grep", "cwd": str(team),
+                        "tool_input": {"pattern": "github_pat_"}},
+                       team, lead_home)
+
+
+def test_the_guard_runs_before_the_tools_it_looks_at() -> None:
+    """Its rule for the reading tools holds only where Claude Code runs it
+    before them: in a new team's entry, and in every drive's."""
+    assert set(init_mod.READ_TOOLS) == hl.READ_TOOLS
+    assert set(init_mod.GUARDED_TOOLS) == hl.EDIT_TOOLS | {"Bash"}
+    for matcher in (HARD_LIMITS_HOOK_ENTRY["matcher"], json.loads(
+            guard_check.drive_settings())["hooks"]["PreToolUse"][0][
+                "matcher"]):
+        assert set(matcher.split("|")) == hl.EDIT_TOOLS | hl.READ_TOOLS | {
+            "Bash"}
+
+
 def test_main_emits_decision(team: Path) -> None:
     out = io.StringIO()
     event = {"tool_name": "Bash", "tool_input": {"command": "sudo ls"}}
@@ -1445,6 +1553,123 @@ def test_refresh_does_not_switch_what_it_cannot_read(
     assert "sessions here do not run the hard-limits guard, and no drive " \
         "starts" in out
     assert init_mod.migrate_hook_commands(team).migrated == []
+
+
+def _guard_settings(team: Path, matcher: str, command: str) -> Path:
+    settings = team / ".claude" / "settings.json"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(json.dumps({"hooks": {"PreToolUse": [
+        {"matcher": matcher, "hooks": [{"type": "command",
+                                        "command": command}]}]},
+        "env": {"KEEP": "1"}}))
+    return settings
+
+
+def test_the_shipped_guard_matcher_is_widened_to_the_read_tools(
+    tmp_path: Path,
+) -> None:
+    """A team's own sessions, not only its drives, run the guard before
+    Read, Grep and Glob: the lead's token (ADR 0015, rule 4)."""
+    team = tmp_path / "t"
+    settings = _guard_settings(team, "Bash|Edit|Write|MultiEdit|NotebookEdit",
+                               init_mod.HARD_LIMITS_COMMAND)
+    assert init_mod.widen_guard_matcher(team) == "widened"
+    assert json.loads(settings.read_text()) == {
+        "hooks": {"PreToolUse": [HARD_LIMITS_HOOK_ENTRY]},
+        "env": {"KEEP": "1"}}
+    assert init_mod.widen_guard_matcher(team) == "none"
+    assert init_mod._widen_note("widened") == ""
+
+
+@pytest.mark.parametrize("matcher, command", [
+    ("Bash", init_mod.HARD_LIMITS_COMMAND),  # a matcher made by hand
+    ("Bash|Edit|Write|MultiEdit|NotebookEdit",
+     init_mod.HARD_LIMITS_COMMAND + " -v"),  # a command made by hand
+])
+def test_a_guard_entry_made_by_hand_is_not_widened(
+    tmp_path: Path, matcher: str, command: str,
+) -> None:
+    team = tmp_path / "t"
+    settings = _guard_settings(team, matcher, command)
+    before = settings.read_text()
+    assert init_mod.widen_guard_matcher(team) == "none"
+    assert settings.read_text() == before
+
+
+def test_widening_leaves_what_it_cannot_read(tmp_path: Path) -> None:
+    team = tmp_path / "t"
+    (team / ".claude").mkdir(parents=True)
+    settings = team / ".claude" / "settings.json"
+    assert init_mod.widen_guard_matcher(team) == "none"  # no file
+    for body in (b"\xff\xfe", b"not json"):
+        settings.write_bytes(body)
+        assert init_mod.widen_guard_matcher(team) == "none"
+        assert settings.read_bytes() == body
+    real = _guard_settings(tmp_path / "real",
+                           "Bash|Edit|Write|MultiEdit|NotebookEdit",
+                           init_mod.HARD_LIMITS_COMMAND)
+    before = real.read_text()
+    settings.unlink()
+    settings.symlink_to(real)
+    assert init_mod.widen_guard_matcher(team) == "none"
+    assert real.read_text() == before
+
+
+@pytest.mark.parametrize("error, said", [
+    (init_mod._ChangedUnderUs(), "it changed while being rewritten"),
+    (PermissionError(13, "denied"), "PermissionError: [Errno 13] denied"),
+])
+def test_widening_says_why_it_could_not_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception,
+    said: str,
+) -> None:
+    team = tmp_path / "t"
+    settings = _guard_settings(team, "Bash|Edit|Write|MultiEdit|NotebookEdit",
+                               init_mod.HARD_LIMITS_COMMAND)
+    before = settings.read_text()
+
+    def replace(*args, **kwargs):
+        raise error
+    monkeypatch.setattr(init_mod, "_replace_file", replace)
+    why = init_mod.widen_guard_matcher(team)
+    assert why == said and settings.read_text() == before
+    assert init_mod._widen_note(why) == (
+        f"note: .claude/settings.json could not be rewritten ({said}), so "
+        f"sessions started here do not yet run the hard-limits guard before "
+        f"Read, Grep and Glob, which keeps them off the lead's GitHub token. "
+        f"Run --refresh again.")
+
+
+def test_refresh_widens_the_shipped_guard_matcher(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    team = _new_team(tmp_path)
+    settings = team / ".claude" / "settings.json"
+    data = json.loads(settings.read_text())
+    data["hooks"]["PreToolUse"][0]["matcher"] = (
+        "Bash|Edit|Write|MultiEdit|NotebookEdit")
+    settings.write_text(json.dumps(data, indent=2) + "\n")
+    out = _refresh(tmp_path, capsys)
+    assert ("Widened the hard-limits guard's matcher in .claude/settings.json "
+            "to Read, Grep and Glob") in out
+    assert "Nothing to do" not in out and "note:" not in out
+    assert json.loads(settings.read_text())["hooks"]["PreToolUse"] == [
+        HARD_LIMITS_HOOK_ENTRY]
+    out = _refresh(tmp_path, capsys)
+    assert "Nothing to do" in out and "Widened" not in out
+    data["hooks"]["PreToolUse"][0]["matcher"] = (
+        "Bash|Edit|Write|MultiEdit|NotebookEdit")
+    settings.write_text(json.dumps(data, indent=2) + "\n")
+
+    def replace(*args, **kwargs):
+        raise PermissionError(13, "denied")
+    monkeypatch.setattr(init_mod, "_replace_file", replace)
+    out = _refresh(tmp_path, capsys)
+    assert ("note: .claude/settings.json could not be rewritten "
+            "(PermissionError: [Errno 13] denied), so sessions started here "
+            "do not yet run the hard-limits guard before Read") in out
+    assert "Widened" not in out
 
 
 def test_migration_of_a_symlink_or_undecodable_file(tmp_path: Path) -> None:
