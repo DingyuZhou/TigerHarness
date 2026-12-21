@@ -1551,8 +1551,12 @@ GUARDED_TOOLS = ("Bash", "Edit", "Write", "MultiEdit", "NotebookEdit")
 #: token (``hard_limits.READ_TOOLS``). A drive needs no matcher to name
 #: them: a team's entry from before them does not.
 READ_TOOLS = ("Read", "Grep", "Glob")
+#: The tools besides Bash whose ``command`` runs in a shell, which the
+#: guard reads as a Bash line (``hard_limits.SHELL_TOOLS``). A drive needs
+#: no matcher to name them either.
+MORE_SHELL_TOOLS = ("Monitor",)
 HARD_LIMITS_HOOK_ENTRY: dict = {
-    "matcher": "|".join(GUARDED_TOOLS + READ_TOOLS),
+    "matcher": "|".join(GUARDED_TOOLS + MORE_SHELL_TOOLS + READ_TOOLS),
     "hooks": [{
         "type": "command",
         "command": HARD_LIMITS_COMMAND,
@@ -1581,9 +1585,11 @@ _PRIOR_HARD_LIMITS_HASHES: set[str] = {
     "3685d694830cc91f938cbd5219beadef23fda3401e8115b2e67772ae5ca03d0c",
     # 2026-12-13 (10afd67): mitsui: guard: a branch query may end in `2> /dev/null` (Codex review)
     "c6ca5ae7c9f201502eb67804ee676dc50e6d56db47c9f0bc37fcfa4420ec9e17",
+    # 2026-12-21 (ff00d46): the guard keeps sessions away from the lead's token folder
+    "25b5935be52c0e91438e8f56cee5da893f62b03d4cf1b56c2a93ab8b20d8b41c",
 }
 #: sha256 of the current ``hard_limits.py``.
-_CURRENT_HARD_LIMITS_HASH = "25b5935be52c0e91438e8f56cee5da893f62b03d4cf1b56c2a93ab8b20d8b41c"
+_CURRENT_HARD_LIMITS_HASH = "d56fa143e409c61fa623ebe3368b16b17d717fe70a8bf064cbdaf4d6c8a776d5"
 
 
 def install_hard_limits_hook(team_dir: Path) -> str:
@@ -1910,8 +1916,11 @@ def widen_guard_matcher(team_dir: Path) -> str:
         return "none"
     found = False
     for entry, hook in hook_objects(data, "PreToolUse"):
+        # Only an entry of the guard alone: another hook in it would run
+        # before Monitor, Read, Grep and Glob too.
         if (entry.get("matcher") == OLD_GUARD_MATCHER
-                and hook.get("command") == HARD_LIMITS_COMMAND):
+                and hook.get("command") == HARD_LIMITS_COMMAND
+                and len(entry.get("hooks") or ()) == 1):
             entry["matcher"] = HARD_LIMITS_HOOK_ENTRY["matcher"]
             found = True
     if not found:
@@ -1935,7 +1944,8 @@ def _widen_note(widened: str) -> str:
         return ""
     return (f"note: .claude/settings.json could not be rewritten "
             f"({widened}), so sessions started here do not yet run the "
-            f"hard-limits guard before Read, Grep and Glob, which keeps "
+            f"hard-limits guard before Monitor, Read, Grep and Glob, "
+            f"which keeps "
             f"them off the lead's GitHub token. Run --refresh again.")
 
 
@@ -3952,7 +3962,8 @@ def main(argv: list[str] | None = None) -> int:
                   f"it imports.")
         if widened == "widened":
             print("Widened the hard-limits guard's matcher in "
-                  ".claude/settings.json to Read, Grep and Glob: sessions "
+                  ".claude/settings.json to Monitor, Read, Grep and Glob: "
+                  "sessions "
                   "started here from now on run it before those too, which "
                   "keeps them off the lead's GitHub token.")
         if sync.created:
