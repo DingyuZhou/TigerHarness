@@ -1724,11 +1724,11 @@ class TestScan:
 
         def fake_git(cmd, **kw):
             if "cat-file" in cmd:
-                return subprocess.CompletedProcess(cmd, 0, "commit\n", "")
+                return subprocess.CompletedProcess(cmd, 0, b"commit\n", b"")
             cut = next(a for a in cmd if a.startswith("--format="))[
                 len("--format="):].split("%h")[0]
             return subprocess.CompletedProcess(
-                cmd, 0, f"{cut}abc1234\nme{cut}{patch}", "")
+                cmd, 0, f"{cut}abc1234\nme{cut}{patch}".encode(), b"")
         assert list(helper._diff_texts("base", "HEAD", fake_git)) == [
             ("commit abc1234", "abc1234\nme", 1),
             ("commit abc1234, the file names", "diff --git a/x b/x", 1),
@@ -1766,12 +1766,19 @@ class TestScan:
         assert helper.read_push("\n".join([
             f"refs/heads/new {a} refs/heads/new {zero}",
             f"refs/heads/old {b} refs/heads/old {a}",
-            f"(delete) {zero} refs/heads/gone {b}",
-            "", "odd line",
+            f"(delete) {zero} refs/heads/gone {b}", "",
         ])) == (
             [("", a), (a, b)],
             "refs/heads/new\nrefs/heads/new\nrefs/heads/old\nrefs/heads/old"
             "\n(delete)\nrefs/heads/gone")
+        with pytest.raises(SetupError, match="a line it does not read"):
+            helper.read_push("odd line")
+        assert "a line it does not read" in helper.push_problem(
+            FORK_URL, "odd line", "helper-bot/project")
+        # Git's separator is a space; other white space is part of a name.
+        spaced = f"refs/heads/x\u00a0y {a} refs/heads/main {zero}"
+        assert "this push updates refs/heads/main" in helper.push_problem(
+            FORK_URL, spaced, "helper-bot/project")
 
     def test_a_branch_name_or_a_tag_is_scanned(self, fake, cfg_path,
                                                tmp_path, monkeypatch):
@@ -1879,7 +1886,8 @@ class TestHook:
         assert "b.txt: line 2: private word 1" in pushed.stdout
         assert "a.txt" not in pushed.stdout
 
-    @pytest.mark.parametrize("how", ["project", "pushurl", "main", "tag"])
+    @pytest.mark.parametrize("how", ["project", "pushurl", "main", "tag",
+                                     "spaced"])
     def test_a_push_goes_to_the_fork_s_own_branches_only(
             self, fake, cfg_path, tmp_path, monkeypatch, how):
         """Rule 4: a helper's pushes go to its fork, to branches named
@@ -1895,24 +1903,29 @@ class TestHook:
         push = {"project": ["upstream", "helper/work"],
                 "pushurl": ["origin", "helper/work"],
                 "main": ["origin", "HEAD:refs/heads/main"],
-                "tag": ["origin", "v1"]}[how]
+                "tag": ["origin", "v1"],
+                "spaced": ["origin", "refs/heads/x\u00a0y:refs/heads/main"],
+                }[how]
         if how == "pushurl":
             git(repo, "config", "remote.origin.pushurl",
                 "git@github.com:owner/project.git")
+        def refs():
+            return {bare: subprocess.run(
+                ["git", "for-each-ref", "--format=%(refname) %(objectname)"],
+                cwd=bare, capture_output=True, text=True).stdout
+                for bare in served.glob("*/project.git")}
+        before = refs()
         (repo / "a.txt").write_text("one\ntwo\n")
         git(repo, "commit", "-a", "-m", "fine")
         git(repo, "tag", "v1")
+        git(repo, "branch", "x\u00a0y")
         pushed = subprocess.run(["git", "push", *push], cwd=repo,
                                 capture_output=True, text=True)
         assert pushed.returncode != 0
         assert "Nothing was pushed" in pushed.stdout
-        assert ("its own branches" if how in ("main", "tag")
+        assert ("its own branches" if how in ("main", "tag", "spaced")
                 else "to its fork") in pushed.stdout
-        for bare in served.glob("*/project.git"):
-            assert subprocess.run(
-                ["git", "for-each-ref", "--format=%(refname)"], cwd=bare,
-                capture_output=True, text=True).stdout.split() in (
-                    [], ["refs/heads/main"])
+        assert refs() == before
 
     def test_a_hook_from_before_says_to_write_it_again(
             self, fake, cfg_path, tmp_path, monkeypatch):
@@ -2457,3 +2470,92 @@ class TestTakeReadsAgain:
         assert run(fake, cfg_path, "take", "5")[0] == 0
         assert run(fake, cfg_path, "check", "5")[0] == 0
         assert run(fake, cfg_path, "return", "5", "--why", "x")[0] == 0
+
+
+class TestReviewTwo:
+    """What the second review of these fixes found."""
+
+    def test_a_read_that_does_not_show_the_mark_yet_is_made_again(
+            self, fake, cfg_path, monkeypatch):
+        """GitHub may leave a new comment out of a read for a moment: that
+        is no newer order, and take marks nothing twice for it."""
+        monkeypatch.setattr(helper, "SHOW_WAIT_S", 0)
+        fake.issue(4, OPERATOR[0], order("Do it."))
+        fake.after_post = lambda: setattr(fake, "stale", 1)
+        code, out = run(fake, cfg_path, "take", "4")
+        assert code == 0 and "Do it." in out
+        assert len(fake.posted(4)) == 1
+
+    def test_a_mark_github_never_shows_is_unknown(self, fake, cfg_path,
+                                                  monkeypatch):
+        monkeypatch.setattr(helper, "SHOW_WAIT_S", 0)
+        fake.issue(4, OPERATOR[0], order("Do it."))
+        fake.after_post = lambda: setattr(fake, "stale", 99)
+        code, out = run(fake, cfg_path, "take", "4")
+        assert code == helper.UNKNOWN and "Do it." not in out
+        assert "does not show the taken mark" in out
+        assert len(fake.posted(4)) == 1
+
+    def test_a_thread_the_mark_makes_too_long_says_so(self, fake, cfg_path,
+                                                      monkeypatch):
+        """Known, not unknown (rule 6): a comment that came just before
+        the mark made it one too many."""
+        monkeypatch.setattr(github, "PER_PAGE", 2)
+        monkeypatch.setattr(github, "MAX_PAGES", 2)
+        fake.issue(4, OPERATOR[0], order("Long."))
+        for n in range(2):
+            fake.comment(4, STRANGER[0], f"comment {n}")
+        fake.before_post = lambda: fake.comment(4, STRANGER[0], "one more")
+        code, out = run(fake, cfg_path, "take", "4")
+        assert code == helper.REFUSED and "Long." not in out
+        assert "has more comments than a helper reads" in out
+        assert "Tell the Operator" in out
+
+    def test_a_lone_carriage_return_hides_nothing_in_a_push(
+            self, fake, cfg_path, tmp_path, monkeypatch):
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        git(repo, "init")
+        (repo / "a.txt").write_text("one\n")
+        git(repo, "add", "a.txt")
+        git(repo, "commit", "-m", "base")
+        git(repo, "switch", "-c", "work")
+        (repo / "a.txt").write_bytes(
+            f"one\nfine\r{PRIVATE}\r{FAKE_GH_TOKEN}\n".encode())
+        git(repo, "commit", "-a", "-m", "carriage returns")
+        monkeypatch.chdir(repo)
+        code, out = run(fake, cfg_path, "scan", "--diff", "main")
+        assert code == helper.REFUSED
+        assert "a.txt: line 2: a token or key" in out
+        assert "a.txt: line 2: private word 1 of helper.json" in out
+
+    def test_a_fork_answer_of_another_shape_is_unknown(self, fake,
+                                                       tmp_path):
+        path = tmp_path / "helper.json"
+        argv = ["setup", "--repo", "owner/project", "--name", "Sai",
+                "--trust", OPERATOR[1]]
+        assert run(fake, path, *argv)[0] == 0
+        at = fake.calls.index("GET /repos/helper-bot/project")
+        path.unlink()
+        fake.fail = [""] * at + ['raw:{"fork": true, "parent": "x", '
+                                 '"owner": {"id": 1}}']
+        code, out = run(fake, path, *argv)
+        assert code == helper.UNKNOWN and "unknown shape" in out
+        assert not path.exists()
+
+    def test_an_old_trust_file_without_an_account_names_that(self):
+        with pytest.raises(SetupError, match="neither the helper's fork nor "
+                                             "its account"):
+            helper.fork_of(Config("owner/project", "Sai",
+                                  frozenset({OPERATOR[0]})), lambda: None)
+
+    def test_a_closed_stdin_is_no_terminal(self, fake, tmp_path,
+                                           monkeypatch):
+        monkeypatch.setattr(sys, "stdin", None)
+        out = io.StringIO()
+        code = helper.main(["--config", str(tmp_path / "helper.json"),
+                            "setup", "--repo", "owner/project", "--name",
+                            "Sai", "--trust", OPERATOR[1]], env={}, out=out,
+                           api=fake.url, token=lambda: TOKEN)
+        assert code == helper.REFUSED
+        assert "run it in a terminal" in out.getvalue()

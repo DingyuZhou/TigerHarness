@@ -57,6 +57,9 @@ class FakeGitHub:
     url: str = ""
     #: Whether the helper's account has its fork of the project.
     forked: bool = True
+    #: How many next reads of an issue's comments leave out the newest,
+    #: as GitHub may for a moment just after a post.
+    stale: int = 0
     #: Run once, as the next comment is posted: before it and after it.
     before_post: object = None
     after_post: object = None
@@ -157,9 +160,13 @@ class FakeGitHub:
             if method == "GET" and len(parts) == 2:
                 return 200, self._issue(issue)
             if method == "GET" and parts[2:] == ["comments"]:
+                shown = issue.comments
+                if self.stale:
+                    self.stale -= 1
+                    shown = shown[:-1]
                 return 200, paged([{"id": issue.number * 1000 + n + 1,
                                     "user": self._user(a), "body": b}
-                                   for n, (a, b) in enumerate(issue.comments)])
+                                   for n, (a, b) in enumerate(shown)])
             if method == "POST" and parts[2:] == ["comments"]:
                 before, self.before_post = self.before_post, None
                 if before:
