@@ -153,8 +153,9 @@ SIGN_IN_TELL_S = 24 * 3600
 
 
 class SignIn(SetupError):
-    """The lead cannot sign in to GitHub: no token, not a fine-grained
-    one, or one GitHub refuses (expired, say)."""
+    """The lead cannot sign in to GitHub: no token, a token file or its
+    folder not as :func:`lead_token` asks, a token that is not a
+    fine-grained one, or one GitHub refuses (expired, say)."""
 
 
 class BadRecord(SetupError):
@@ -174,9 +175,11 @@ def lead_token() -> str:
     try:
         token = _read_token(folder)
     except OSError as exc:
+        why = ("it or its folder is a link: put the folder and the file "
+               "themselves there" if exc.errno in (errno.ELOOP, errno.ENOTDIR)
+               else exc.strerror or type(exc).__name__)
         raise SignIn(f"the lead's sign-in to GitHub, {path}, cannot be read "
-                     f"({exc.strerror or type(exc).__name__}). How to make "
-                     f"it: {SIGN_IN_DOC}") from None
+                     f"({why}). How to make it: {SIGN_IN_DOC}") from None
     except ValueError as exc:
         raise SignIn(f"the lead's sign-in to GitHub, {path}: {exc}. How to "
                      f"make it: {SIGN_IN_DOC}") from None
@@ -1052,7 +1055,8 @@ def _cannot_sign_in(root: Path, notify: Notify, now: float, exc: SignIn,
         with _locked(root, until, ticks):
             data = read_state(root)
             last = data.get("sign_in_told")
-            if last is not None and now - _seconds(last) < SIGN_IN_TELL_S:
+            if (last is not None
+                    and 0 <= now - _seconds(last) < SIGN_IN_TELL_S):
                 return
             if ticks() >= until:
                 raise Late
@@ -1074,36 +1078,47 @@ def _bad_record(root: Path, notify: Notify, now: float, exc: BadRecord,
     file and that it needs a look, at most once in
     :data:`SIGN_IN_TELL_S`, and only with time left before *until*. When
     it was told is kept in :data:`RECORD_TOLD_FILE`, beside the record. A
-    message whose fate is not known counts as told."""
+    message whose fate is not known counts as told; a time told that is
+    still to come does not."""
     try:
         with _locked(root, until, ticks), _folder(root) as folder:
             last = _told_at(folder)
-            if last is not None and now - last < SIGN_IN_TELL_S:
+            if last is not None and 0 <= now - last < SIGN_IN_TELL_S:
                 return
             if ticks() >= until:
                 raise Late
-            if notify(f"The helpers check follows no helper: {exc}. That "
-                      f"file needs a look: the check stops at it until it "
-                      f"reads as the check writes it.") is not False:
+            if notify(f"The helpers check follows no helper: "
+                      f"{_slack_safe(str(exc))}. That file needs a look: the "
+                      f"check stops at it until it reads as the check "
+                      f"writes it.") is not False:
                 _write_own(folder, RECORD_TOLD_FILE, _stamp(now) + "\n")
-    except (Late, SetupError, OSError) as why:
-        log.info("helpers check: not told that its record stops it: %s",
+    except Late as why:
+        log.info("helpers check: not told that its record stops it: %r",
                  why)
+    except (SetupError, OSError) as why:
+        log.warning("helpers check: not told that its record stops it: %s",
+                    why)
 
 
 def _told_at(folder: int) -> float | None:
-    """When :data:`RECORD_TOLD_FILE` says the Operator was told; None
-    when it is missing or holds no time."""
+    """When :data:`RECORD_TOLD_FILE` says the Operator was told. None
+    when it is missing, is not a plain file (a link, say, which the next
+    write puts a file in place of), or holds no time as :func:`_stamp`
+    writes it. A folder in its place, which no write replaces, is
+    :class:`SetupError`."""
     try:
-        with open(_open_own(folder, RECORD_TOLD_FILE, os.O_RDONLY),
-                  "rb") as fh:
-            raw = fh.read(64)
+        fd = _open_own(folder, RECORD_TOLD_FILE, os.O_RDONLY)
     except FileNotFoundError:
         return None
-    try:
-        return _seconds(raw.decode("ascii", "replace").strip())
-    except Unknown:
+    except OSError:
+        if stat.S_ISDIR(os.stat(RECORD_TOLD_FILE, dir_fd=folder,
+                                follow_symlinks=False).st_mode):
+            raise SetupError(f"{RECORD_TOLD_FILE} in the record's folder is "
+                             f"a folder: remove it") from None
         return None
+    with open(fd, "rb") as fh:
+        text = fh.read(64).decode("ascii", "replace").strip()
+    return _seconds(text) if _is_stamp(text) else None
 
 
 def _comments(ck: Check, number: int) -> list[dict[str, Any]]:

@@ -134,7 +134,9 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
     orders looked at least recently. Every field read back is checked, and the
     lead is the account the check signs in as, never one the record names. A
     record that cannot be read, or holds a field not as the check writes it,
-    stops the check, and the Operator hears once a day which file needs a look.
+    stops the check, and the Operator hears once a day which file needs a look
+    (when last told is in `journal/.helpers/record-told`); a `.helpers` folder or
+    lock that is a link stops it too, and is only logged.
 - A pull request is reviewed as outside work: read before anything of it runs, with
   a closer look at what runs by itself (`.github/`, `conftest.py`, `pyproject.toml`,
   hooks). It lands the way every change lands.
@@ -163,7 +165,9 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
    by the address git gives it. **The lead's sign-in** can
    do no more than its work. **Its reach:** a fine-grained token for this one
    repository, with Issues read and write, Pull requests read-only and Metadata
-   read-only, and nothing else. No Pull requests write, by the lead's decision: a
+   read-only, and nothing else; like every fine-grained token, it can also read
+   all public repositories on GitHub, which no setting narrows ("Managing your
+   personal access tokens"). No Pull requests write, by the lead's decision: a
    pull request the lead may not close, it leaves to the Operator. The token is kept
    in a file of its own, `~/.config/tigerharness/lead-gh/token`, in a folder of its
    own, apart from the Operator's own sign-in: both this user's, and open to no one
@@ -173,8 +177,9 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
    file that is a link or not a plain file, and one that holds more than the token.
    The rest of the reach the lead cannot check: GitHub documents no way for a token
    to show its own repositories or permissions (only a GitHub App can list a
-   token's repositories, and only for an organization's), so it holds by how the
-   Operator makes the token. The Operator makes it once, and again before it
+   token's repositories, and only for an organization's; `GET /user/repos` lists
+   the account's, not the token's), and this repository is public, so any token
+   reads it. That reach holds by how the Operator makes the token. The Operator makes it once, and again before it
    expires:
    1. On GitHub, signed in as the account the lead posts as (the one the helpers
       trust): Settings, Developer settings, Personal access tokens, Fine-grained
@@ -184,12 +189,15 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
       expiry date of your choice.
    2. On the lead's computer, in a terminal: `mkdir -p
       ~/.config/tigerharness/lead-gh && chmod 700 ~/.config/tigerharness/lead-gh`,
-      then `(umask 077 && cat > ~/.config/tigerharness/lead-gh/token)`, paste the
-      token, press Enter, then Ctrl-D. The token goes into that file only, and into
-      no shell history; a new token replaces the old one the same way.
+      then `(umask 077 && cat > ~/.config/tigerharness/lead-gh/token.new) && mv
+      ~/.config/tigerharness/lead-gh/token.new ~/.config/tigerharness/lead-gh/token`,
+      paste the token, press Enter, then Ctrl-D. The token goes into that file only,
+      and into no shell history; a new token replaces the old one the same way, in
+      one step, so a check never reads half of it.
    3. `tigerharness helpers check` then signs in with it. When the token is
-      missing, refused or expired, the check says so in Slack once a day, and says
-      what to put right.
+      missing, refused or expired, the check in the drive timer's report says so in
+      Slack once a day, and says what to put right; `tigerharness helpers check` run
+      by hand prints it.
 5. Nothing private leaves: before every post and push, a check looks for tokens and
    for the private words listed in the file of rule 1, and stops on a hit. A word is
    found however white space splits it, across line ends too, in a post, a file, or
