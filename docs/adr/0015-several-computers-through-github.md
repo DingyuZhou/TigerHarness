@@ -159,27 +159,35 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
    fork, and comment and open pull requests; nothing more. Its pushes go to its fork
    only, and to its own branches, `helper/...`: the pre-push hook refuses any other,
    by the address git gives it. **The lead's sign-in** can
-   do no more than its work: a fine-grained token for this one repository, with Issues
-   read and write, Pull requests read-only and Metadata read-only, in a folder of its
-   own (`~/.config/tigerharness/lead-gh`), apart from the Operator's own sign-in. The
-   lead's commands read it with `gh auth token`, that folder as `GH_CONFIG_DIR` and no
-   token from the environment, and refuse a token that is not fine-grained. The
-   Operator makes it once, and again before it expires:
+   do no more than its work. **Its reach:** a fine-grained token for this one
+   repository, with Issues read and write, Pull requests read-only and Metadata
+   read-only, and nothing else. No Pull requests write, by the lead's decision: a
+   pull request the lead may not close, it leaves to the Operator. The token is kept
+   in a file of its own, `~/.config/tigerharness/lead-gh/token`, in a folder of its
+   own, apart from the Operator's own sign-in: both this user's, and open to no one
+   else. The lead's commands read only that file, never a token from the
+   environment, and refuse a token that is not fine-grained (one that does not
+   start with `github_pat_`), a folder or file open to others or of another user, a
+   file that is a link or not a plain file, and one that holds more than the token.
+   The rest of the reach the lead cannot check: GitHub documents no way for a token
+   to show its own repositories or permissions (only a GitHub App can list a
+   token's repositories, and only for an organization's), so it holds by how the
+   Operator makes the token. The Operator makes it once, and again before it
+   expires:
    1. On GitHub, signed in as the account the lead posts as (the one the helpers
       trust): Settings, Developer settings, Personal access tokens, Fine-grained
       tokens, Generate new token. Resource owner: the repository's owner. Repository
       access: only select repositories, this one. Repository permissions: Issues
       read and write, Pull requests read-only (GitHub adds Metadata read-only). An
       expiry date of your choice.
-   2. On the lead's computer: `env -u GH_TOKEN -u GITHUB_TOKEN
-      GH_CONFIG_DIR="$HOME/.config/tigerharness/lead-gh" gh auth login --with-token
-      --insecure-storage`, paste the token, press Enter, then Ctrl-D.
-      `--insecure-storage` keeps it in that folder, not in the system's credential
-      store; `env -u` leaves out a token the shell may hold, which `gh` would take
-      instead.
-   3. The same with `gh auth status` in place of `gh auth login ...` shows the
-      account; `tigerharness helpers check` then runs with it. When the token
-      expires, or the lead cannot sign in, the check says so in Slack once a day.
+   2. On the lead's computer, in a terminal: `mkdir -p
+      ~/.config/tigerharness/lead-gh && chmod 700 ~/.config/tigerharness/lead-gh`,
+      then `(umask 077 && cat > ~/.config/tigerharness/lead-gh/token)`, paste the
+      token, press Enter, then Ctrl-D. The token goes into that file only, and into
+      no shell history; a new token replaces the old one the same way.
+   3. `tigerharness helpers check` then signs in with it. When the token is
+      missing, refused or expired, the check says so in Slack once a day, and says
+      what to put right.
 5. Nothing private leaves: before every post and push, a check looks for tokens and
    for the private words listed in the file of rule 1, and stops on a hit. A word is
    found however white space splits it, across line ends too, in a post, a file, or

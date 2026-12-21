@@ -5,7 +5,7 @@ It knows its helpers by their GitHub account numbers, in a file of its
 own (``~/.config/tigerharness/helpers.json``) that also names that team's
 journal, and talks to them only through the project's issues and pull
 requests, signed in with a fine-grained token for that repository alone,
-in a folder of its own (:func:`lead_token`).
+in a file of a folder of its own (:func:`lead_token`).
 
 - ``add`` puts a helper in that list, after it has shown the account it
   looked up; ``list`` shows the list.
@@ -39,7 +39,6 @@ import logging
 import os
 import secrets
 import stat
-import subprocess
 import sys
 import tempfile
 import time
@@ -51,7 +50,7 @@ from typing import Any, Callable, Iterator, TextIO
 from .github import (
     ORDER_END, ORDER_HEAD, RETURNED_HEAD, TAKEN_HEAD, TEXT_MAX, Config,
     GitHub, SetupError, Unknown, _fold, account, bounded, clean, find_order,
-    gh_token, has_mark, is_login, is_name, is_repo, leaks, mark, same_name,
+    has_mark, is_login, is_name, is_repo, leaks, mark, same_name,
 )
 from .helper import REFUSED, UNKNOWN, _post, branch, standing
 
@@ -126,9 +125,17 @@ def lead_path() -> Path:
 
 
 def lead_gh_dir() -> Path:
-    """The lead's own sign-in to GitHub: a folder of the GitHub CLI's
-    (its ``GH_CONFIG_DIR``), apart from the Operator's own sign-in."""
+    """The lead's own sign-in to GitHub: a folder of this user's that no
+    one else may read, apart from the Operator's own sign-in. Its
+    :data:`TOKEN_FILE` holds the token."""
     return Path.home() / ".config" / "tigerharness" / "lead-gh"
+
+
+#: The file in :func:`lead_gh_dir` that holds the lead's token, which the
+#: Operator writes there (ADR 0015, rule 4).
+TOKEN_FILE = "token"
+#: A token file longer than this holds more than one token.
+TOKEN_MAX = 1024
 
 
 #: How a fine-grained token starts. The only kind the lead signs in with:
@@ -146,27 +153,64 @@ class SignIn(SetupError):
     one, or one GitHub refuses (expired, say)."""
 
 
-def lead_token(run: Callable[..., Any] | None = None) -> str:
-    """The token the lead's commands sign in to GitHub with: what ``gh
-    auth token`` gives with :func:`lead_gh_dir` as its folder, and no
-    token from the environment, and only a fine-grained one.
-    :class:`SignIn`, saying where to read how to make it, otherwise."""
+def lead_token() -> str:
+    """The token the lead's commands sign in to GitHub with: the one word
+    in :data:`TOKEN_FILE`, a plain file of this user's in
+    :func:`lead_gh_dir`, a folder of this user's, neither of them open to
+    anyone else, and only a fine-grained token. Never a token from the
+    environment. :class:`SignIn`, saying where to read how to make it,
+    otherwise."""
     folder = lead_gh_dir()
-    env = {k: v for k, v in os.environ.items()
-           if k not in ("GH_TOKEN", "GITHUB_TOKEN")}
-    env["GH_CONFIG_DIR"] = str(folder)
-    real = run or subprocess.run
+    path = folder / TOKEN_FILE
     try:
-        token = gh_token(lambda argv, **kw: real(argv, env=env, **kw))
-    except SetupError as exc:
-        raise SignIn(f"the lead's sign-in to GitHub, in {folder}: {exc}. "
-                     f"How to make it: {SIGN_IN_DOC}") from None
+        token = _read_token(folder)
+    except OSError as exc:
+        raise SignIn(f"the lead's sign-in to GitHub, {path}, cannot be read "
+                     f"({exc.strerror or type(exc).__name__}). How to make "
+                     f"it: {SIGN_IN_DOC}") from None
+    except ValueError as exc:
+        raise SignIn(f"the lead's sign-in to GitHub, {path}: {exc}. How to "
+                     f"make it: {SIGN_IN_DOC}") from None
     if not token.startswith(FINE_GRAINED):
-        raise SignIn(f"the lead's sign-in to GitHub, in {folder}, is not a "
+        raise SignIn(f"the lead's sign-in to GitHub, {path}, is not a "
                      f"fine-grained token: the lead signs in only with one "
                      f"for the project's repository. How to make it: "
                      f"{SIGN_IN_DOC}")
     return token
+
+
+def _read_token(folder: Path) -> str:
+    """The one word of :data:`TOKEN_FILE` in *folder*, read through the
+    folder, never through a link: :class:`ValueError` when the folder or
+    the file is another user's or open to others, or the file is not a
+    plain file holding one word."""
+    dfd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+                  | os.O_CLOEXEC)
+    try:
+        _own(os.fstat(dfd), "its folder", "700")
+        fd = os.open(TOKEN_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                     | os.O_CLOEXEC, dir_fd=dfd)
+        with open(fd, "rb") as fh:
+            st = os.fstat(fh.fileno())
+            if not stat.S_ISREG(st.st_mode):
+                raise ValueError("it is not a plain file")
+            _own(st, "it", "600")
+            raw = fh.read(TOKEN_MAX + 1)
+    finally:
+        os.close(dfd)
+    token = raw.decode("ascii", "replace").strip()
+    if (len(raw) > TOKEN_MAX or not token or not token.isprintable()
+            or any(c.isspace() or c == "\ufffd" for c in token)):
+        raise ValueError("it does not hold one token alone")
+    return token
+
+
+def _own(st: os.stat_result, what: str, mode: str) -> None:
+    if st.st_uid != os.geteuid():
+        raise ValueError(f"{what} is not this user's")
+    if st.st_mode & 0o077:
+        raise ValueError(f"{what} is open to other users: `chmod {mode}` "
+                         f"it")
 
 
 @dataclass(frozen=True)

@@ -10,6 +10,8 @@ from __future__ import annotations
 import fcntl
 import io
 import json
+import os
+import re
 import sys
 from pathlib import Path
 
@@ -1388,68 +1390,126 @@ class TestMain:
         assert lead._root(None) == tmp_path / "j"
 
 
-class GhAuth:
-    """``gh auth token``, as the lead runs it: notes its words and the
-    environment it gets, and gives *token*."""
-
-    def __init__(self, token: str, code: int = 0):
-        self.token, self.code, self.seen = token, code, []
-
-    def __call__(self, argv, **kw):
-        import subprocess
-        self.seen.append((argv, kw.get("env")))
-        return subprocess.CompletedProcess(argv, self.code, self.token, "")
-
-
 FINE = "github_pat_" + "1" * 30
 
 
-class TestTheLeadsSignIn:
-    def test_it_is_a_fine_grained_token_from_a_folder_of_its_own(
-            self, monkeypatch, tmp_path):
-        monkeypatch.setenv("HOME", str(tmp_path))
-        monkeypatch.setenv("GH_TOKEN", "gho_" + "2" * 30)
-        monkeypatch.setenv("GITHUB_TOKEN", "ghp_" + "3" * 30)
-        monkeypatch.setenv("GH_CONFIG_DIR", str(tmp_path / "operators"))
-        gh = GhAuth(FINE + "\n")
-        assert lead.lead_token(gh) == FINE
-        [(argv, env)] = gh.seen
-        assert argv == ["gh", "auth", "token", "--hostname", "github.com"]
-        assert env["GH_CONFIG_DIR"] == str(
-            tmp_path / ".config" / "tigerharness" / "lead-gh")
-        assert "GH_TOKEN" not in env and "GITHUB_TOKEN" not in env
-        assert env["HOME"] == str(tmp_path)
+def token_file(home, text, folder_mode=0o700, file_mode=0o600):
+    """The lead's token file, as the Operator writes it (ADR 0015, rule
+    4), under *home*."""
+    folder = home / ".config" / "tigerharness" / "lead-gh"
+    folder.mkdir(parents=True, exist_ok=True)
+    folder.chmod(folder_mode)
+    path = folder / "token"
+    path.write_text(text)
+    path.chmod(file_mode)
+    return path
 
-    @pytest.mark.parametrize("token,code,words", [
-        ("gho_" + "4" * 30, 0, "is not a fine-grained token"),
-        ("ghp_" + "4" * 30, 0, "is not a fine-grained token"),
-        ("", 1, "gave no token"),
+
+class TestTheLeadsSignIn:
+    def test_it_is_a_fine_grained_token_from_a_file_of_its_own(
+            self, monkeypatch, tmp_path):
+        """Never a token from the environment."""
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("GH_TOKEN", "github_pat_" + "2" * 30)
+        monkeypatch.setenv("GITHUB_TOKEN", "github_pat_" + "3" * 30)
+        token_file(tmp_path, FINE + "\n")
+        assert lead.lead_token() == FINE
+
+    @pytest.mark.parametrize("text,words", [
+        ("gho_" + "4" * 30, "is not a fine-grained token"),
+        ("ghp_" + "4" * 30 + "\n", "is not a fine-grained token"),
+        ("", "does not hold one token alone"),
+        ("\n \n", "does not hold one token alone"),
+        (FINE + " " + FINE, "does not hold one token alone"),
+        (FINE + "\n" + FINE, "does not hold one token alone"),
+        (FINE + "\u00e9", "does not hold one token alone"),
+        (FINE + "\x07", "does not hold one token alone"),
+        (FINE + "1" * 1024, "does not hold one token alone"),
     ])
     def test_any_other_is_refused_and_says_how_to_make_it(
-            self, monkeypatch, tmp_path, token, code, words):
+            self, monkeypatch, tmp_path, text, words):
         monkeypatch.setenv("HOME", str(tmp_path))
-        with pytest.raises(SetupError) as raised:
-            lead.lead_token(GhAuth(token, code))
+        token_file(tmp_path, text)
+        with pytest.raises(lead.SignIn) as raised:
+            lead.lead_token()
         assert words in str(raised.value)
         assert "The lead's sign-in" in str(raised.value)
-        assert token[4:] not in str(raised.value) or not token
+        assert "4" * 30 not in str(raised.value)
+
+    @pytest.mark.parametrize("folder_mode,file_mode,words", [
+        (0o750, 0o600, "its folder is open to other users: `chmod 700` it"),
+        (0o701, 0o600, "its folder is open to other users: `chmod 700` it"),
+        (0o700, 0o640, "it is open to other users: `chmod 600` it"),
+        (0o700, 0o602, "it is open to other users: `chmod 600` it"),
+    ])
+    def test_one_others_may_open_is_refused(
+            self, monkeypatch, tmp_path, folder_mode, file_mode, words):
+        monkeypatch.setenv("HOME", str(tmp_path))
+        token_file(tmp_path, FINE, folder_mode, file_mode)
+        with pytest.raises(lead.SignIn, match=re.escape(words)):
+            lead.lead_token()
+
+    @pytest.mark.parametrize("owner", ["folder", "file"])
+    def test_one_of_another_user_is_refused(self, monkeypatch, tmp_path,
+                                            owner):
+        monkeypatch.setenv("HOME", str(tmp_path))
+        path = token_file(tmp_path, FINE)
+        real = os.fstat
+        mine = os.geteuid()
+        theirs = (path.parent if owner == "folder" else path).stat().st_ino
+
+        def fstat(fd):
+            st = real(fd)
+            if st.st_ino != theirs:
+                return st
+            return os.stat_result((st.st_mode, st.st_ino, st.st_dev,
+                                   st.st_nlink, mine + 1, st.st_gid,
+                                   st.st_size, st.st_atime, st.st_mtime,
+                                   st.st_ctime))
+        monkeypatch.setattr(lead.os, "fstat", fstat)
+        with pytest.raises(lead.SignIn, match="is not this user's"):
+            lead.lead_token()
+
+    @pytest.mark.parametrize("kind", ["none", "no folder", "folder link",
+                                      "file link", "fifo"])
+    def test_one_not_a_plain_file_in_a_folder_of_its_own_is_refused(
+            self, monkeypatch, tmp_path, kind):
+        monkeypatch.setenv("HOME", str(tmp_path))
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir(mode=0o700)
+        (elsewhere / "token").write_text(FINE)
+        (elsewhere / "token").chmod(0o600)
+        folder = tmp_path / ".config" / "tigerharness" / "lead-gh"
+        folder.parent.mkdir(parents=True)
+        if kind == "folder link":
+            folder.symlink_to(elsewhere)
+        elif kind != "no folder":
+            folder.mkdir(mode=0o700)
+        if kind == "file link":
+            (folder / "token").symlink_to(elsewhere / "token")
+        elif kind == "fifo":
+            os.mkfifo(folder / "token", 0o600)
+        with pytest.raises(lead.SignIn) as raised:
+            lead.lead_token()
+        said = str(raised.value)
+        assert said.startswith(
+            f"the lead's sign-in to GitHub, {folder / 'token'}")
+        assert ("it is not a plain file" if kind == "fifo"
+                else "cannot be read") in said
 
     def test_the_lead_signs_in_with_it_by_default(
             self, fake, cfg_path, root, monkeypatch, tmp_path):
-        """Never with the GitHub CLI's own sign-in: no `gh` is found here,
-        and the refusal is the lead's."""
-        monkeypatch.setenv("PATH", str(tmp_path / "no-gh"))
+        """Never with the GitHub CLI's own sign-in."""
+        monkeypatch.setenv("HOME", str(tmp_path))
         out = io.StringIO()
         assert lead.main(["--config", str(cfg_path), "check"], out=out,
                          api=fake.url) == REFUSED
         assert "the lead's sign-in to GitHub" in out.getvalue()
-        gh = GhAuth("gho_" + "5" * 30)
-        monkeypatch.setattr(lead.subprocess, "run", gh)
+        token_file(tmp_path, "gho_" + "5" * 30)
         with pytest.raises(SetupError, match="not a fine-grained token"):
             lead.check_if_lead(root, cfg_path, notify=Slack(),
                                journal=Board(), now=NOON)
-        assert len(gh.seen) == 1 and fake.calls == []
-
+        assert fake.calls == []
 
     def test_a_lead_that_cannot_sign_in_is_told_once_a_day(
             self, fake, cfg_path, root, monkeypatch):
@@ -1532,6 +1592,7 @@ class TestTheLeadsSignIn:
                                    ticks=iter([0.0, 0.0, 99.0, 99.0,
                                                99.0]).__next__)
         assert slack.said == []
+
 
 
 class TestSlack:
