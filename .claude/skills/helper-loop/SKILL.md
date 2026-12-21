@@ -134,8 +134,9 @@ and `git log`.
    answer:
    - It opened a pull request: tell the Operator in a line, with its link.
    - It stopped because the order no longer stands (`check` said so): it
-     was withdrawn or replaced. Return nothing: a newer order in the issue
-     is one this session has not seen. Tell the Operator in a line.
+     was withdrawn or replaced, or another session continued it. Return
+     nothing: a newer order in the issue is one this session has not seen.
+     Tell the Operator in a line.
    - It could not finish for another reason:
      `TH helper return <n> --why "<its reason, one line>"`, and tell the
      Operator. If `return` refuses, a newer order replaced the one taken

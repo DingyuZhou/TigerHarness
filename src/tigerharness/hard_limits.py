@@ -67,16 +67,17 @@ Decisions:
   before it).
 - ``deny`` for the lead's GitHub token (ADR 0015, rule 4), which only
   ``tigerharness helpers`` reads: a Bash or Monitor command line with
-  ``lead-gh`` in it, also once the quotes and backslashes that split a
-  word for the shell are taken out, and a Read, Grep, Glob or file edit
+  ``lead-gh`` in it, in any case, also once what splits a word for the
+  shell without changing it is taken out (quotes, backslashes, empty
+  backticks), and a Read, Grep, Glob or file edit
   whose path (``file_path``, ``notebook_path``, ``path``) is
   ``~/.config/tigerharness/lead-gh`` or inside it, once ``~``, a
   relative path, ``..`` and links are worked out; for Grep, which reads
   what it finds, a folder that holds it too (with no path, the folder it
   runs in). It keeps a session from reading the token by accident or by
   its name; a command on a folder above it (``grep -r``, ``cp -r`` or
-  ``tar`` of ``~/.config``), a ``$``, a wildcard or a script gets past
-  it.
+  ``tar`` of ``~/.config``), or one that builds the name (a ``$``, a
+  wildcard, braces, a script), gets past it.
 - ``ask`` for what would make a stranger's address a remote:
   ``git remote add``/``set-url``, a ``git config`` write of one of the
   settings above, and a file edit inside a ``.git`` folder.
@@ -2187,10 +2188,7 @@ def decide(event: dict, *, team_root: Path, home: Path) -> dict | None:
     cwd = Path(event.get("cwd") or team_root)
     if tool in SHELL_TOOLS:
         command = str(tool_input.get("command", ""))
-        # Also with the quotes and backslashes that split a word for the
-        # shell taken out: lead''-gh, "lead"-gh, lead\-gh.
-        if LEAD_GH.name in command or LEAD_GH.name in re.sub(
-                r"[\"'\\]", "", command):
+        if _names_lead_gh(command):
             return _decision("deny", _LEAD_GH_REASON)
         found = git_decision(command, cwd, team_root)
         if found and found[0] == "deny":
@@ -2231,17 +2229,29 @@ def decide(event: dict, *, team_root: Path, home: Path) -> dict | None:
     return None
 
 
+def _names_lead_gh(command: str) -> bool:
+    """Whether the command line *command* names :data:`LEAD_GH`, in any
+    case (a Mac's file system ignores it), also once what splits a word
+    for the shell without changing it is taken out: quotes, backslashes,
+    a backslash before a line end, empty backticks (``lead''-gh``,
+    ``"lead"-gh``, ``lead\\-gh``)."""
+    text = command.lower()
+    return LEAD_GH.name in text or LEAD_GH.name in re.sub(
+        r"\\\n|[\"'\\`]", "", text)
+
+
 def _at_lead_gh(file_path: str, cwd: Path, home: Path,
                 holder: bool) -> bool:
     """Whether *file_path* is :data:`LEAD_GH` or inside it (with *holder*,
     also a folder that holds it), once ``~`` (*home*), a relative path
-    (from *cwd*), ``..`` and links are worked out."""
+    (from *cwd*), ``..`` and links are worked out, in any case (a Mac's
+    file system ignores it)."""
     if file_path == "~" or file_path.startswith("~/"):
         p = Path(str(home) + file_path[1:])
     else:
         p = _expand(file_path)
-    p = (p if p.is_absolute() else cwd / p).resolve()
-    folder = (home / LEAD_GH).resolve()
+    p = Path(str((p if p.is_absolute() else cwd / p).resolve()).lower())
+    folder = Path(str((home / LEAD_GH).resolve()).lower())
     return _inside(p, folder) or (holder and _inside(folder, p))
 
 

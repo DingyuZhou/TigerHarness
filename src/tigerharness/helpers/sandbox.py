@@ -31,6 +31,7 @@ from __future__ import annotations
 import json
 import os
 import plistlib
+import re
 import pwd
 import tempfile
 from pathlib import Path
@@ -74,11 +75,12 @@ KEPT = (".claude/settings.json", ".claude/settings.local.json",
 #: terminal load or run from its home folder: its own Claude Code
 #: settings, memory file, skills, agents, commands, hooks, rules, output
 #: styles and plugins, its MCP servers (``~/.claude.json``), git's
-#: settings, the shells' startup files, what starts at login, ssh's
-#: settings and keys, uv's settings (what an install fetches) and the
-#: folder uv puts programs in. Not all of ``~/.claude``: Claude Code
-#: writes its records of each session there (the files right in it are
-#: kept too, :func:`block`).
+#: settings, the shells' startup files and the common folders they load
+#: from, what starts at login, ssh's settings and keys, uv's settings
+#: (what an install fetches), the folder uv puts programs in, and
+#: Python's own packages for this login (a ``.pth`` file there runs). Not
+#: all of ``~/.claude``: Claude Code writes its records of each session
+#: there (the files right in it are kept too, :func:`block`).
 HOME_KEPT = (".claude/settings.json", ".claude/settings.local.json",
              ".claude/CLAUDE.md", ".claude/skills/**", ".claude/agents/**",
              ".claude/commands/**", ".claude/hooks/**", ".claude/rules/**",
@@ -88,7 +90,10 @@ HOME_KEPT = (".claude/settings.json", ".claude/settings.local.json",
              ".bash_logout", ".zshenv", ".zprofile", ".zshrc", ".zlogin",
              ".zlogout", ".config/fish/**", "Library/LaunchAgents/**",
              ".config/systemd/user/**", ".config/autostart/**", ".ssh/**",
-             ".config/uv/**", ".local/bin/**")
+             ".config/uv/**", ".local/bin/**", ".config/zsh/**",
+             ".oh-my-zsh/custom/**", ".bashrc.d/**",
+             ".config/environment.d/**", ".local/lib/**",
+             "Library/Python/**")
 
 #: The programs a helper's commands run, whose folders it must read.
 PROGRAMS = ("git", "gh", "uv")
@@ -113,11 +118,13 @@ def user_settings() -> Path:
 def files_in(folder: Path) -> list[str]:
     """The names of what is right in *folder* and is no folder (a status
     line's script, say), sorted: none when it is missing,
-    :class:`SetupError` when it cannot be listed."""
+    :class:`SetupError` when it cannot be listed. Only names of letters,
+    digits, ``.``, ``_`` and ``-``, which a deny rule takes as they are."""
     try:
         with os.scandir(folder) as found:
             return sorted(entry.name for entry in found
-                          if not entry.is_dir(follow_symlinks=False))
+                          if not entry.is_dir(follow_symlinks=False)
+                          and re.fullmatch(r"[A-Za-z0-9._-]+", entry.name))
     except FileNotFoundError:
         return []
     except OSError as exc:
