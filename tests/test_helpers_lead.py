@@ -607,9 +607,26 @@ class TestCheck:
         assert status_of(root, task) == "pending"
         assert lead.check(ck(fake, cfg_path, root, slack=slack,
                              board=board)) == ["issue #1: told, returned"]
-        assert board.calls == [["--journal-dir", str(root), "resume", task]]
+        assert board.calls == [[
+            "--journal-dir", str(root), "resume", task, "--by",
+            "the helpers check (helper Sai gave back the work order in "
+            "issue #1)"]]
         assert "needs &lt;https://x|Linux&gt;" in slack.said[0]
         assert lead.read_state(root)["sent"] == {}
+
+    @pytest.mark.parametrize("now,wait", [(10.0, "30.0"), (75.0, "15.0")])
+    def test_the_resume_waits_for_the_task_no_longer_than_the_check_may(
+            self, fake, cfg_path, root, task, tmp_path, now, wait):
+        """The board's lock is waited for at most until a Slack message's
+        time before the check's end: never past it."""
+        sent(fake, cfg_path, task, tmp_path)
+        fake.comment(1, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        fake.comment(1, HELPER[0], mark(RETURNED_HEAD, "Sai"))
+        board = Board()
+        lead.check(ck(fake, cfg_path, root, board=board, lead_id=OPERATOR[0],
+                      deadline=100.0, ticks=lambda: now))
+        assert board.calls[0][-2:] == ["--wait", wait]
+        assert float(wait) <= 100.0 - lead.SLACK_S - now
 
     def test_a_task_that_cannot_be_resumed_is_told(self, fake, cfg_path,
                                                    root, task, tmp_path):
@@ -1202,8 +1219,17 @@ def test_a_board_command_that_exits_is_a_failure_here(monkeypatch, exits,
 @pytest.mark.skipif(not sys.platform.startswith("linux"),
                     reason="the journal's CLI loads the drive timer")
 def test_the_boards_own_commands_run_here(root, task):
+    import types
     assert lead._board(["--journal-dir", str(root), "stop", task]) == 0
     assert status_of(root, task) == "paused"
+    check = types.SimpleNamespace(root=root, deadline=100.0,
+                                  ticks=lambda: 50.0)
+    assert lead._board(lead._resume_argv(
+        check, task, lead.Known("Sai", HELPER[0], HELPER[1]), 7)) == 0
+    assert status_of(root, task) == "pending"
+    assert (root / "active" / task / "progress.md").read_text().endswith(
+        "the helpers check (helper Sai gave back the work order in issue "
+        "#7) resumed this task (`journal resume`)\n")
 
 
 class TestDriveFeed:
