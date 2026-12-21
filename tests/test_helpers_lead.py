@@ -722,7 +722,8 @@ class TestCheck:
         ("failing_since", ""), ("resumed", 1), ("resume_failed", "yes"),
         ("pull", 0), ("key", "x1"), ("key", "01"), ("key", "\u0661"),
         ("reviewed", ["5"]), ("rec", []), ("making", {"pull-1": "--x"}),
-        ("making", {"pull-1": "a" * 41}), ("making", [])])
+        ("making", {"pull-1": "a" * 41}), ("making", [])
+        , ("making", {"task-1": "a"}), ("making", {"pull-x": "a"})])
     def test_a_record_field_not_as_written_stops_it(
             self, fake, cfg_path, root, task, tmp_path, change):
         """Every field the check reads is checked: a task id that is not

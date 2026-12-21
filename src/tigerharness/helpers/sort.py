@@ -486,13 +486,22 @@ def next_sort(ck: Any, data: dict[str, Any]) -> None:
     from ..journal import deps, scaffold
     from ..journal.models import State
     from ..journal.paths import JournalPaths
-    from .lead import _did, _stamp, _seconds, write_state
+    from .lead import _made, _make_task, _stamp, _seconds, write_state
 
     if "sort_since" not in data:
         data["sort_since"] = _stamp(ck.now)
         write_state(ck.root, data)
     sorts = data.setdefault("sorts", {})
     paths = JournalPaths(root=ck.root)
+    making = data.setdefault("making", {})
+    for key in [k for k in making if k.startswith(MAKING)]:
+        # A check that ended while it made a sorting task: the task is
+        # this one's, whatever its issue has become since.
+        found = _made(paths, making.pop(key))
+        if found is not None:
+            _sorting_task(ck, data, int(key[len(MAKING):]), found)
+        else:  # never made: the issue is sorted as any other
+            write_state(ck.root, data)
     for rec in sorts.values():
         if "task" in rec and not rec.get("over"):
             status = deps.load(paths, rec["task"])
@@ -523,21 +532,35 @@ def next_sort(ck: Any, data: dict[str, Any]) -> None:
                      "default_persona in configs/personas.yaml", number)
             return
         ck.go()
-        created = scaffold.new_task(prd_text=brief(ck.cfg.repo, number),
-                                    persona=persona, paths=paths,
-                                    title=f"Sort issue #{number}",
-                                    autonomy="judgement")
-        # An issue gone and back keeps what was said: said once. A "close"
-        # is sorted afresh, as the issue may have changed; `close` still
-        # looks for a thanks from its first sort on.
-        rec = sorts.setdefault(str(number), {})
-        for key in ("gone", "over"):
-            rec.pop(key, None)
-        form = rec.get("form")
-        if isinstance(form, dict) and form.get("verdict") == "close":
-            if isinstance(form.get("at"), str):
-                rec.setdefault("first_at", form["at"])
-            del rec["form"]
-        rec.update({"task": created.task_id, "made": _stamp(ck.now)})
-        _did(ck, data, f"issue #{number}: sorting task {created.task_id}")
+        made = _make_task(ck, data, f"{MAKING}{number}",
+                          f"sort-issue-{number}",
+                          prd_text=brief(ck.cfg.repo, number),
+                          persona=persona, title=f"Sort issue #{number}",
+                          autonomy="judgement")
+        _sorting_task(ck, data, number, made)
         return
+
+
+#: How the record notes a sorting task being made, before the issue's
+#: number (:func:`.lead._make_task`).
+MAKING = "issue-"
+
+
+def _sorting_task(ck: Any, data: dict[str, Any], number: int,
+                  task: str) -> None:
+    """Record *task* as issue *number*'s sorting task, and write the
+    record. An issue gone and back keeps what was said: said once. A
+    "close" is sorted afresh, as the issue may have changed; `close` still
+    looks for a thanks from its first sort on."""
+    from .lead import _did, _stamp
+
+    rec = data["sorts"].setdefault(str(number), {})
+    for key in ("gone", "over"):
+        rec.pop(key, None)
+    form = rec.get("form")
+    if isinstance(form, dict) and form.get("verdict") == "close":
+        if isinstance(form.get("at"), str):
+            rec.setdefault("first_at", form["at"])
+        del rec["form"]
+    rec.update({"task": task, "made": _stamp(ck.now)})
+    _did(ck, data, f"issue #{number}: sorting task {task}")

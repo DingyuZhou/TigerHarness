@@ -467,9 +467,11 @@ def _unfit(data: Any) -> str | None:
         return "reviewed"
     making = data.get("making", {})
     if not (isinstance(making, dict) and all(
-            isinstance(v, str) and 0 < len(v) <= MARK_MAX
+            k.partition("-")[0] in ("pull", "issue")
+            and _is_key(k.partition("-")[2])
+            and isinstance(v, str) and 0 < len(v) <= MARK_MAX
             and set(v) <= TASK_CHARS and not v.startswith("-")
-            for v in making.values())):
+            for k, v in making.items())):
         return "making"
     for key, rec in data["sent"].items():
         bad = None if _is_key(key) else "its number"

@@ -23,6 +23,7 @@ from tigerharness.helpers import lead, sort
 from tigerharness.helpers.github import GitHub, SetupError
 from tigerharness.helpers.helper import REFUSED, UNKNOWN
 from tigerharness.helpers.sort import FORM, RULES, UNFIT, Form, parse_form
+from tigerharness.journal import scaffold
 from tests.fake_github import HELPER, OPERATOR, STRANGER, TOKEN
 from tests.test_ask import FakeBackend
 from tests.test_helpers_lead import (  # noqa: F401 (fixtures)
@@ -653,6 +654,48 @@ class TestNextSort:
         assert lead.check(ck(fake, cfg_path, root)) == []
         sorts = lead.read_state(root)["sorts"]
         assert sorts["1"]["over"] and sorts["2"]["over"]
+
+    @pytest.mark.parametrize("ends", ["before", "after"])
+    def test_a_check_that_ends_while_it_makes_a_task_leaves_one(
+            self, fake, cfg_path, root, monkeypatch, ends):
+        """Ended after the sorting task was made and before the record
+        said so, the next check finds the task and keeps it as the one
+        under way, though its issue was closed meanwhile: no task is made
+        for the next issue until it is done. Ended before, the task is
+        made at the next check."""
+        lead.check(ck(fake, cfg_path, root))
+        for n in (1, 2):
+            fake.issue(n, STRANGER[0], "Hello.", created=AFTER)
+        real = scaffold.new_task
+
+        class Ended(BaseException):
+            pass
+
+        def ended(**kw):
+            if ends == "after":
+                real(**kw)
+            raise Ended
+        monkeypatch.setattr(scaffold, "new_task", ended)
+        with pytest.raises(Ended):
+            lead.check(ck(fake, cfg_path, root))
+        monkeypatch.setattr(scaffold, "new_task", real)
+        if ends == "after":
+            fake.issues[1].state = "closed"
+        [line] = lead.check(ck(fake, cfg_path, root))
+        assert line == f"issue #1: sorting task {task_of(root, 1)}"
+        tasks = [p.name for p in (root / "active").iterdir()]
+        assert tasks == [task_of(root, 1)]
+        assert lead.check(ck(fake, cfg_path, root)) == []
+        assert lead.read_state(root)["making"] == {}
+
+    def test_a_task_noted_and_never_made_is_forgotten(self, fake, cfg_path,
+                                                      root):
+        lead.check(ck(fake, cfg_path, root))
+        data = lead.read_state(root)
+        data["making"] = {"issue-9": "sort-issue-9-abcd1234"}
+        lead.write_state(root, data)
+        assert lead.check(ck(fake, cfg_path, root)) == []
+        assert lead.read_state(root)["making"] == {}
 
     def test_the_team_pull_requests_and_orders_are_not_sorted(
             self, fake, cfg_path, root):
