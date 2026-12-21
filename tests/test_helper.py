@@ -3109,3 +3109,9 @@ class TestSandbox:
         with pytest.raises(github.SetupError, match="not in a .git folder"):
             helper.clone_root(
                 lambda cmd, **kw: subprocess.run(cmd, cwd=other, **kw))
+        # A worktree's git folder whose commondir cannot be read.
+        broken = tmp_path / "broken"
+        (broken / "commondir").mkdir(parents=True)
+        with pytest.raises(github.SetupError, match="cannot be read"):
+            helper.clone_root(lambda cmd, **kw: subprocess.CompletedProcess(
+                cmd, 0, f"{broken}\n".encode(), b""))
