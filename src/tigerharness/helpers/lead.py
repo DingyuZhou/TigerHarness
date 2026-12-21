@@ -437,8 +437,16 @@ SORT_FIELDS: dict[str, tuple[Callable[[Any], bool], bool]] = {
     "form": (_form_fits, False),
     "task": (_is_task, False),
     "over": (lambda v: isinstance(v, bool), False),
+    "author": (_is_number, False),
     **{name: (_is_stamp, False) for name in (
-        "made", "gone", "ordered", "told", "tried", "first_at", "closed")},
+        "made", "gone", "ordered", "told", "tried", "first_at", "closed",
+        "created")},
+}
+#: What the note of what sorting told the Operator holds (:mod:`.sort`).
+SORT_NOTE_FIELDS: dict[str, tuple[Callable[[Any], bool], bool]] = {
+    "long": (_is_stamp, False),
+    "capped": (_is_stamp, False),
+    "tried": (_stamps, False),
 }
 
 
@@ -486,8 +494,12 @@ def _unfit(data: Any) -> str | None:
         bad = bad or _unfit_fields(rec, SORT_FIELDS)
         if bad:
             return f"sorts {key[:20]!r}: {bad}"
-    if "sort_since" in data and not _is_stamp(data["sort_since"]):
-        return "sort_since"
+    for name in ("sort_since", "sort_from"):
+        if name in data and not _is_stamp(data[name]):
+            return name
+    bad = _unfit_fields(data.get("sort_note", {}), SORT_NOTE_FIELDS)
+    if bad:
+        return f"sort_note: {bad}"
     return None
 
 

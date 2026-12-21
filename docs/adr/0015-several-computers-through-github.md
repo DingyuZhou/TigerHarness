@@ -146,6 +146,14 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
   - The check makes a sorting task for the oldest such issue, and the next one
     only once that task is done. The task's brief holds the issue's number and
     nothing of its text.
+  - At most 5 sorting tasks in 24 hours, and at most 2 for issues from one
+    account; past either, the rest wait, and the Operator hears so in Slack once
+    a day (issue numbers and counts only).
+  - GitHub lists the issues changed since a time. That time moves on: to the
+    oldest issue still to sort, or with none to a day ago, but never past an
+    issue gone in the last 30 days, which may come back unchanged. A list longer
+    than GitHub's 900 that a check reads is sorted from its oldest on, each
+    check moving past what it read, and the Operator hears of it once a day.
   - `sort` runs `claude -p` with no tools at all (`--tools ""`), a system prompt
     of its own, no settings files (`--setting-sources ""`), no MCP servers, one
     turn, in an empty folder. The issue sits between two lines with a random word. The

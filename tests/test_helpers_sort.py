@@ -323,7 +323,10 @@ class TestSort:
         ("form", {"verdict": 1}), ("form", {"verdict": "close", "at": "x"}),
         *((name, "x") for name in ("made", "gone", "ordered", "told", "tried",
                                    "first_at", "closed")),
-        ("key", "01"), ("sort_since", "today")])
+        ("author", "a-stranger"), ("author", 0), ("created", "x"),
+        ("key", "01"), ("sort_since", "today"), ("sort_from", "x"),
+        ("sort_note", []), ("sort_note", {"long": "x"}),
+        ("sort_note", {"capped": 1}), ("sort_note", {"tried": {"a": "x"}})])
     def test_a_sorting_record_not_as_written_stops_the_check(
             self, fake, cfg_path, root, field, value):
         """Every field read back is checked: a task id that is not one
@@ -335,8 +338,8 @@ class TestSort:
                 "sort_since": BEFORE}
         if field == "key":
             data["sorts"] = {value: rec}
-        elif field == "sort_since":
-            data["sort_since"] = value
+        elif field.startswith("sort_"):
+            data[field] = value
         else:
             rec[field] = value
         path = root / lead.STATE_DIR / lead.STATE_FILE
@@ -345,7 +348,9 @@ class TestSort:
         with pytest.raises(SetupError, match="is not the lead's record"):
             lead.check(ck(fake, cfg_path, root, lead_id=OPERATOR[0]))
         del data["sorts"]["01" if field == "key" else "1"]
-        data["sort_since"] = BEFORE
+        data.update({"sort_since": BEFORE, "sort_from": BEFORE,
+                     "sort_note": {"long": BEFORE, "capped": BEFORE,
+                                   "tried": {"long": BEFORE}}})
         path.write_text(json.dumps(data))
         lead.check(ck(fake, cfg_path, root, lead_id=OPERATOR[0]))
 
@@ -920,3 +925,177 @@ class TestNextSort:
         done = lead.check(ck(fake, cfg_path, root, now=NOON + 2 * HOUR))
         assert done == ["issue #2: told, not taken",
                         f"issue #1: sorting task {task_of(root, 1)}"]
+
+
+# ------------------------------------------------------- the list, the day
+
+DAY = 24 * HOUR
+
+
+def listed_since(fake):
+    """The time the last list of issues started at."""
+    return [q for c, q in zip(fake.calls, fake.queries)
+            if c.endswith(f"/repos/{fake.repo}/issues")][-1]["since"][0]
+
+
+def sort_all(fake, cfg_path, root, now, slack=None):
+    """Checks at *now* until one makes no task, each task finished; the
+    issues sorted, in order."""
+    numbers = []
+    while True:
+        done = lead.check(ck(fake, cfg_path, root, now=now, slack=slack))
+        if not done:
+            return numbers
+        [line] = done
+        number = int(line.split("#")[1].split(":")[0])
+        finish(root, task_of(root, number))
+        numbers.append(number)
+
+
+class TestTheList:
+    def test_it_starts_at_the_oldest_issue_still_to_sort(self, fake,
+                                                        cfg_path, root):
+        """GitHub lists the issues changed since a time: that time moves
+        on as issues are sorted, and never past one still to sort."""
+        lead.check(ck(fake, cfg_path, root))
+        fake.issue(1, STRANGER[0], "Hello.", created=AFTER)
+        fake.issue(2, STRANGER[0] + 1, "Hello.",
+                   created="2026-12-17T14:00:00Z")
+        later = NOON + 3 * DAY
+        lead.check(ck(fake, cfg_path, root, now=later))
+        assert listed_since(fake) == "2026-12-17T12:00:00Z"
+        assert lead.read_state(root)["sort_from"] == AFTER
+        finish(root, task_of(root, 1))
+        assert len(lead.check(ck(fake, cfg_path, root, now=later))) == 1
+        assert listed_since(fake) == AFTER
+        assert lead.read_state(root)["sort_from"] == "2026-12-17T14:00:00Z"
+        finish(root, task_of(root, 2))
+        assert lead.check(ck(fake, cfg_path, root, now=later)) == []
+        assert lead.read_state(root)["sort_from"] == "2026-12-19T12:00:00Z"
+        lead.check(ck(fake, cfg_path, root, now=later))
+        assert listed_since(fake) == "2026-12-19T12:00:00Z"
+        rec = lead.read_state(root)["sorts"]["1"]
+        assert (rec["author"], rec["created"]) == (STRANGER[0], AFTER)
+
+    def test_an_issue_gone_keeps_the_list_where_it_would_come_back(
+            self, fake, cfg_path, root):
+        lead.check(ck(fake, cfg_path, root))
+        fake.issue(1, STRANGER[0], "Hello.", created=AFTER)
+        lead.check(ck(fake, cfg_path, root))
+        finish(root, task_of(root, 1))
+        gone = fake.issues.pop(1)
+        data = lead.read_state(root)
+        data["sorts"]["1"]["gone"] = AFTER
+        lead.write_state(root, data)
+        lead.check(ck(fake, cfg_path, root, now=NOON + 3 * DAY))
+        assert lead.read_state(root)["sort_from"] == AFTER
+        fake.issues[1] = gone  # back, unchanged
+        assert sort_all(fake, cfg_path, root, NOON + 3 * DAY) == [1]
+        fake.issues.pop(1)  # gone again
+        data = lead.read_state(root)
+        data["sorts"]["1"]["gone"] = AFTER
+        del data["sorts"]["1"]["created"]  # a task found after a check ended
+        lead.write_state(root, data)
+        lead.check(ck(fake, cfg_path, root, now=NOON + 3 * DAY))
+        assert lead.read_state(root)["sort_from"] == "2026-12-17T12:00:00Z"
+        lead.check(ck(fake, cfg_path, root, now=NOON + 31 * DAY))
+        assert lead.read_state(root)["sort_from"] == "2027-01-16T12:00:00Z"
+
+    def test_a_list_too_long_is_told_once_a_day(self, fake, cfg_path, root,
+                                                monkeypatch):
+        from tigerharness.helpers import github
+        monkeypatch.setattr(github, "PER_PAGE", 2)
+        monkeypatch.setattr(github, "MAX_PAGES", 2)
+        lead.check(ck(fake, cfg_path, root))
+        for n in range(1, 6):
+            fake.issue(n, OPERATOR[0], "Ours.", created=AFTER)
+        slack = Slack()
+        for now in (NOON, NOON + HOUR, NOON + DAY + HOUR):
+            assert lead.check(ck(fake, cfg_path, root, now=now,
+                                 slack=slack)) == []
+        assert len(slack.said) == 2
+        assert slack.said[0].startswith(
+            "More than 4 open issues in owner/project have changed since "
+            "2026-12-17T12:00:00Z: each check sorts only from the oldest 4")
+        assert lead.read_state(root)["sort_note"]["long"] == (
+            "2026-12-18T13:00:00Z")
+
+    def test_a_list_too_long_is_sorted_from_its_oldest_on(
+            self, fake, cfg_path, root, monkeypatch):
+        """Each check moves on past the issues it read: none is missed."""
+        from tigerharness.helpers import github
+        monkeypatch.setattr(github, "PER_PAGE", 2)
+        monkeypatch.setattr(github, "MAX_PAGES", 2)
+        lead.check(ck(fake, cfg_path, root))
+        for n in range(1, 10):
+            fake.issue(n, OPERATOR[0] if n != 7 else STRANGER[0], "Hi.",
+                       created=f"2026-12-17T13:0{n}:00Z")
+        slack = Slack()
+        assert lead.check(ck(fake, cfg_path, root, now=NOON + HOUR,
+                             slack=slack)) == []
+        assert sort_all(fake, cfg_path, root, NOON + HOUR, slack) == [7]
+        assert len(slack.said) == 1  # once a day
+
+    def test_a_list_it_cannot_read_is_unknown(self, fake, cfg_path, root):
+        lead.check(ck(fake, cfg_path, root))
+        fake.issue(1, STRANGER[0], "Hello.", created=AFTER)
+        fake.fail = ["", "", 'raw:{"message": "x"}']
+        assert lead.check(ck(fake, cfg_path, root)) == []
+        assert lead.read_state(root).get("sorts", {}) == {}
+
+
+class TestTheDay:
+    def test_at_most_a_days_tasks_then_the_rest_wait(self, fake, cfg_path,
+                                                     root):
+        lead.check(ck(fake, cfg_path, root))
+        for n in range(1, 9):
+            fake.issue(n, STRANGER[0] + n, "Hello.",
+                       created=f"2026-12-17T13:0{n}:00Z")
+        slack = Slack()
+        assert sort_all(fake, cfg_path, root, NOON + HOUR, slack) == [
+            1, 2, 3, 4, 5]
+        assert lead.check(ck(fake, cfg_path, root, now=NOON + 2 * HOUR,
+                             slack=slack)) == []
+        assert slack.said == [
+            "Sorting issues from outside the team in owner/project waits: 5 "
+            "sorting tasks were made in the last 24 hours, the most for a "
+            "day. Issue #6, and those after it, are sorted as that count "
+            "falls."]
+        assert lead.read_state(root)["sort_from"] == "2026-12-17T13:06:00Z"
+        assert sort_all(fake, cfg_path, root, NOON + DAY + 2 * HOUR,
+                        slack) == [6, 7, 8]
+        assert len(slack.said) == 1
+
+    def test_at_most_two_a_day_for_one_account(self, fake, cfg_path, root):
+        lead.check(ck(fake, cfg_path, root))
+        for n in range(1, 5):
+            fake.issue(n, STRANGER[0] if n < 4 else STRANGER[0] + 1, "Hi.",
+                       created=f"2026-12-17T13:0{n}:00Z")
+        slack = Slack()
+        assert sort_all(fake, cfg_path, root, NOON + HOUR, slack) == [
+            1, 2, 4]
+        assert slack.said == [
+            "Issue #3 in owner/project, from outside the team, waits to be "
+            "sorted: its author had 2 issues sorted in the last 24 hours, "
+            "the most for one account."]
+        assert lead.read_state(root)["sort_from"] == "2026-12-17T13:03:00Z"
+        assert sort_all(fake, cfg_path, root, NOON + DAY + 2 * HOUR,
+                        slack) == [3]
+
+    def test_a_tell_whose_fate_is_unknown_waits_an_hour(
+            self, fake, cfg_path, root):
+        lead.check(ck(fake, cfg_path, root))
+        for n in range(1, 4):
+            fake.issue(n, STRANGER[0], "Hi.",
+                       created=f"2026-12-17T13:0{n}:00Z")
+        said = []
+
+        def lost(text):
+            said.append(text)
+            return None
+        sort_all(fake, cfg_path, root, NOON + HOUR, lost)
+        sort_all(fake, cfg_path, root, NOON + HOUR, lost)
+        assert len(said) == 1
+        note = lead.read_state(root)["sort_note"]
+        assert "capped" not in note and note["tried"] == {
+            "capped": "2026-12-17T13:00:00Z"}

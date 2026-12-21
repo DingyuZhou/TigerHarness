@@ -39,6 +39,8 @@ class Issue:
     title: str = "An issue"
     created: str = "2026-12-17T12:00:00Z"
     state_reason: str | None = None
+    #: When it last changed, if after it was opened.
+    changed: str = ""
 
 
 @dataclass
@@ -155,9 +157,13 @@ class FakeGitHub:
             self.issue(number, self.me[0], body["body"])
             return 201, {"number": number}
         if method == "GET" and parts == ["issues"]:
-            open_ = [self._issue(i) for _n, i in sorted(self.issues.items())
-                     if i.state == "open"]
-            return 200, paged(open_)
+            since = query.get("since", [""])[0]
+            found = [i for _n, i in sorted(self.issues.items())
+                     if i.state == "open" and max(i.created, i.changed)
+                     >= since]
+            if query.get("sort") == ["created"]:
+                found.sort(key=lambda i: i.created)
+            return 200, paged([self._issue(i) for i in found])
         if (method == "PATCH" and parts[:2] == ["issues", "comments"]
                 and len(parts) == 3 and parts[2].isdigit()):
             number, index = divmod(int(parts[2]), 1000)
