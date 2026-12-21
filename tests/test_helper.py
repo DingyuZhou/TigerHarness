@@ -1297,9 +1297,16 @@ class TestContinue:
         old = json.loads(path.read_text())
         old["at"] -= helper.LEASE_S - 60
         path.write_text(json.dumps(old))
-        # Another session's check, or one that names none, renews nothing.
+        # Another session's check renews nothing, and is told that its
+        # order went on elsewhere; one that names none, nothing either.
         for env in ({**mine, "CLAUDE_CODE_SESSION_ID": "s2"},
-                    {"CLAUDE_PID": mine["CLAUDE_PID"]}, {}):
+                    {**mine, "CLAUDE_PID": "7"}):
+            code, out = run(fake, cfg_path, "check", "4", env=env)
+            assert code == helper.REFUSED and (
+                f"Another session on this computer continued the order in "
+                f"issue #4 (its note: {path})") in out
+            assert json.loads(path.read_text()) == old
+        for env in ({"CLAUDE_PID": mine["CLAUDE_PID"]}, {}):
             assert run(fake, cfg_path, "check", "4", env=env)[0] == 0
             assert json.loads(path.read_text()) == old
         assert run(fake, cfg_path, "check", "4", env=mine)[0] == 0
@@ -1326,6 +1333,27 @@ class TestContinue:
             path.write_text(text)
             assert run(fake, cfg_path, "check", "4", env=env)[0] == 0
             assert path.read_text() == text
+        for text in ('{"take": 1, "pid": 0, "session": "s2", "at": 1}',
+                     '{"take": 1, "pid": true, "session": "s2", "at": 1}',
+                     '{"take": 1, "pid": 7, "session": "", "at": 1}',
+                     '{"take": 1, "pid": 7, "at": 1}'):
+            path.write_text(text)
+            assert run(fake, cfg_path, "check", "4", env=mine)[0] == 0
+
+    def test_a_lease_not_renewed_still_stands(self, fake, cfg_path,
+                                              monkeypatch, caplog):
+        """Only logged: exit 1 would tell the session its order is gone."""
+        fake.issue(4, OPERATOR[0], order())
+        mine = {"CLAUDE_PID": str(dead_pid()), "CLAUDE_CODE_SESSION_ID": "s1"}
+        assert run(fake, cfg_path, "take", "4", env=mine)[0] == 0
+
+        def full(path, data):
+            raise OSError(28, "No space left on device")
+        monkeypatch.setattr(helper, "write_lease", full)
+        with caplog.at_level("WARNING", logger=helper.log.name):
+            code, out = run(fake, cfg_path, "check", "4", env=mine)
+        assert code == 0 and "stands" in out
+        assert "the lease of issue #4 was not renewed" in caplog.text
 
     @pytest.mark.parametrize("text", [
         "{", "[]", '{"pid": "7"}', '{"pid": 7, "take": "1"}',

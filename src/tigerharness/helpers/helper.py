@@ -924,24 +924,39 @@ def _lease(ctx: Context, number: int, mine: tuple[int, str],
 
 
 def _renew(ctx: Context, number: int, take: int,
-           mine: tuple[int, str]) -> None:
+           mine: tuple[int, str]) -> str:
     """Note the time again in the lease of the *take*-th order in issue
     *number*, when the session *mine* holds it: a session that still
     checks its order still works on it, however long it took. Under the
-    take lock, so that no other session takes the order meanwhile."""
+    take lock, so that no other session takes the order meanwhile. The
+    lease's path when another session Claude Code named holds it (one
+    continued the order); "" otherwise. A lease that cannot be written
+    is only logged: the order still stands."""
     if ctx.working is None or mine[0] <= 0 or not mine[1]:
-        return
+        return ""
     path = lease_path(ctx.working, number)
-    with open(ctx.working.parent / TAKE_LOCK, "a", encoding="utf-8") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError, RecursionError):
-            return  # none, or unreadable: it holds as it is
-        if (isinstance(data, dict) and data.get("take", 1) == take
-                and data.get("finished") is not True
-                and (data.get("pid"), data.get("session")) == mine):
-            write_lease(path, {**data, "at": int(time.time())})
+    try:
+        with open(ctx.working.parent / TAKE_LOCK, "a",
+                  encoding="utf-8") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError, RecursionError):
+                return ""  # none, or unreadable: it holds as it is
+            if not (isinstance(data, dict) and data.get("take", 1) == take
+                    and data.get("finished") is not True):
+                return ""
+            pid, session = data.get("pid"), data.get("session")
+            if (pid, session) == mine:
+                write_lease(path, {**data, "at": int(time.time())})
+                return ""
+            named = (type(pid) is int and pid > 0
+                     and isinstance(session, str) and session)
+            return str(path) if named else ""
+    except OSError as why:
+        log.warning("check: the lease of issue #%d was not renewed: %s",
+                    number, why)
+        return ""
 
 
 def _continue(ctx: Context, number: int, st: Standing, pid: int,
@@ -1046,7 +1061,12 @@ def check(ctx: Context, number: int,
     lease is renewed when the session *mine* holds it."""
     st = read_standing(ctx.gh, ctx.cfg, ctx.me, number)
     if st.state == "taken":
-        _renew(ctx, number, st.takes, mine)
+        other = _renew(ctx, number, st.takes, mine)
+        if other:
+            print(f"Another session on this computer continued the order "
+                  f"in issue #{number} (its note: {other}). Stop here, and "
+                  f"open no pull request for it.", file=ctx.out)
+            return REFUSED
         print(f"The order in issue #{number} stands.", file=ctx.out)
         return 0
     why = (" A newer order came after it was taken, or it was never taken."
