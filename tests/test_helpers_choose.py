@@ -128,6 +128,25 @@ class TestSendForAny:
             "priority": "P1", "title": "Fix the parser", "order": ORDER,
             "since": stamp(0), "asked": []}}
 
+    @pytest.mark.parametrize("to", ["any", "Sai"])
+    def test_a_token_github_refuses_pauses_nothing(self, fake, path, root,
+                                                    task, tmp_path, to):
+        """The sign-in is tried before the task is paused, for any helper
+        too, and a refused token says how to make another."""
+        out = io.StringIO()
+        code = lead.main(["--config", str(path), "send", task, "--to", to,
+                          "--order", str(order_file(tmp_path)), "--title",
+                          "Fix the parser", "--priority", "P2"], out=out,
+                         api=fake.url, token=lambda: "a-token-it-refuses",
+                         journal=Board(), notify=Slack(),
+                         clock=lambda: NOON)
+        assert code == REFUSED
+        assert "GitHub refused the lead's token" in out.getvalue()
+        assert lead.SIGN_IN_DOC in out.getvalue()
+        assert status_of(root, task) != "paused"
+        assert not lead.state_path(root).exists() or state(root).get(
+            "any", {}) == {}
+
     def test_it_refuses_an_issue_a_task_sent_and_a_bad_priority(
             self, fake, path, root, task, tmp_path):
         code, out = run(fake, path, "send", task, "--to", "any", "--order",

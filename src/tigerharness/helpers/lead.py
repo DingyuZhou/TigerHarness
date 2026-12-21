@@ -1078,6 +1078,11 @@ def send(gh: GitHub, cfg: LeadConfig, task_id: str, name: str,
             print(f"Task {task_id} {where} already. Nothing was sent.",
                   file=out)
             return REFUSED
+        if not _is_task(task_id):
+            print(f"Task {task_id!r} is not named as the journal names "
+                  f"tasks. Nothing was sent.", file=out)
+            return REFUSED
+        _signed_in(gh)  # the sign-in works, before the task is paused
         if for_any:
             return _for_any(cfg, data, task_id, title, text, priority, out,
                             journal, now)
@@ -1092,11 +1097,6 @@ def send(gh: GitHub, cfg: LeadConfig, task_id: str, name: str,
                 print(f"Issue #{issue} holds an order of the lead's already. "
                       f"Nothing was sent.", file=out)
                 return REFUSED
-        if not _is_task(task_id):
-            print(f"Task {task_id!r} is not named as the journal names "
-                  f"tasks. Nothing was sent.", file=out)
-            return REFUSED
-        account(gh)  # the sign-in works, before the task is paused
         if not _paused(root, task_id, journal):
             print(f"Task {task_id} is not paused: a session may still work "
                   f"on it, and was asked to stop. Send it again once it is "

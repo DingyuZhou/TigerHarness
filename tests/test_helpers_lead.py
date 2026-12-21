@@ -1052,8 +1052,9 @@ class TestCheck:
             lead.check(ck(fake, cfg_path, root, board=board))
         assert board.calls == []
 
+    @pytest.mark.parametrize("to", ["Sai", "any"])
     def test_send_names_only_a_task_id_as_the_journal_makes_them(
-            self, fake, cfg_path, root, tmp_path):
+            self, fake, cfg_path, root, tmp_path, to):
         task = scaffold.new_task(prd_text="# X\n\nY.", persona="A",
                                  paths=JournalPaths(root=root),
                                  slug="x").task_id
@@ -1064,11 +1065,12 @@ class TestCheck:
         (root / "active" / odd / "status.json").write_text(
             json.dumps({**status, "id": odd}))
         board = Board()
-        code, out = run(fake, cfg_path, "send", odd, "--to", "Sai",
+        code, out = run(fake, cfg_path, "send", odd, "--to", to,
                         "--order", str(order_file(tmp_path)), "--title", "T",
                         board=board)
         assert code == REFUSED and "not named as the journal names" in out
         assert board.calls == [] and fake.issues == {}
+        assert lead.read_state(root).get("any", {}) == {}
 
     def test_an_unknown_answer_about_one_order_changes_nothing(
             self, fake, cfg_path, root, task, tmp_path):
