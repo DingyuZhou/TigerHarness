@@ -388,36 +388,30 @@ def _lock(path: Path) -> Any:
 
 
 #: Where Linux names the first process of this process's PID space.
-PID_ONE = Path("/proc/1/comm")
+def _seen(pid: int) -> bool:
+    """Can process *pid* be seen running from here?"""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True  # it runs, as another user
+    return True
 
 
-def session_alive(env: dict[str, str],
-                  pid_one: Path = PID_ONE) -> Callable[[], bool]:
+def session_alive(env: dict[str, str]) -> Callable[[], bool]:
     """Is the session that started this command still running? Always
-    True when Claude Code did not say which process it is. Also True when
-    it cannot be seen because this command runs in a PID space of its own,
-    as Claude Code's sandbox runs commands on Linux (bubblewrap, named by
-    *pid_one*): from there it cannot be told, and at worst the wait runs
-    to its time limit."""
+    True when Claude Code did not say which process it is, and when that
+    process cannot be seen as the command starts, while it surely runs:
+    then the command runs in a process space of its own, as Claude Code's
+    sandbox runs each command on Linux, and the wait ends at its time
+    limit (``--minutes``), if it has one. A session seen at the start and
+    gone later is gone."""
     raw = env.get(PID_ENV, "").strip()
     pid = int(raw) if raw.isdigit() else 0
-    if pid <= 0:
+    if pid <= 0 or not _seen(pid):
         return lambda: True
-
-    def alive() -> bool:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            try:
-                first = pid_one.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                return False
-            return first.strip() == "bwrap"
-        except OSError:
-            return True  # it runs, as another user
-        return True
-
-    return alive
+    return lambda: _seen(pid)
 
 
 def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],

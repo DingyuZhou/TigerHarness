@@ -945,27 +945,24 @@ class TestSession:
         assert helper.session_alive({"CLAUDE_PID": "0"})() is True
         assert helper.session_alive({"CLAUDE_PID": "x"})() is True
 
-    def test_a_running_session_is_alive_and_a_gone_one_is_not(self):
+    def test_a_running_session_is_alive_until_it_is_gone(self):
         assert helper.session_alive({"CLAUDE_PID": str(os.getpid())})()
-        gone = subprocess.Popen([sys.executable, "-c", "pass"])
-        gone.wait()
-        assert helper.session_alive({"CLAUDE_PID": str(gone.pid)})() is False
+        session = subprocess.Popen([sys.executable, "-c",
+                                    "import time; time.sleep(60)"])
+        alive = helper.session_alive({"CLAUDE_PID": str(session.pid)})
+        assert alive() is True
+        session.kill()
+        session.wait()
+        assert alive() is False
 
-    def test_unseen_from_bubblewraps_own_pid_space_is_alive(self, tmp_path,
-                                                            monkeypatch):
-        """Claude Code's sandbox on Linux runs a command where the session's
-        process cannot be seen."""
+    def test_a_session_unseen_at_the_start_is_alive(self, monkeypatch):
+        """Claude Code's sandbox on Linux runs a command in a process space
+        of its own, where the session's process cannot be seen, whatever
+        the space's first process is named."""
         def unseen(pid, sig):
             raise ProcessLookupError
         monkeypatch.setattr(helper.os, "kill", unseen)
-        first = tmp_path / "comm"
-        env = {"CLAUDE_PID": "4242"}
-        assert helper.session_alive(env, first)() is False  # no such file
-        first.write_text("systemd\n")
-        assert helper.session_alive(env, first)() is False
-        first.write_text("bwrap\n")
-        assert helper.session_alive(env, first)() is True
-        assert helper.PID_ONE == Path("/proc/1/comm")
+        assert helper.session_alive({"CLAUDE_PID": "4242"})() is True
 
     def test_another_users_process_is_alive(self, monkeypatch):
         def denied(pid, sig):
