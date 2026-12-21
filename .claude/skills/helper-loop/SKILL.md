@@ -82,7 +82,9 @@ and `git log`.
    - **The notebook changed after its copy was saved** (exit 2): it is
      put back already. Tell the Operator what it printed, then start the
      wait again.
-   - **Already waiting**: another session on this computer waits; stop.
+   - **Already waiting**: another session on this computer waits; stop,
+     and tell the Operator in a line. A wait left behind by a closed
+     session ends within its `--minutes`; then `wait` starts again.
    - **Held up by an order in progress** (exit 4): another order of this
      project is in progress on this computer, which it names. Tell the
      Operator in a line, then start the wait again: it goes on waiting while

@@ -982,10 +982,12 @@ class TestSession:
         assert helper.session_alive({"CLAUDE_PID": str(os.getpid())})()
         session = subprocess.Popen([sys.executable, "-c",
                                     "import time; time.sleep(60)"])
-        alive = helper.session_alive({"CLAUDE_PID": str(session.pid)})
-        assert alive() is True
-        session.kill()
-        session.wait()
+        try:
+            alive = helper.session_alive({"CLAUDE_PID": str(session.pid)})
+            assert alive() is True
+        finally:
+            session.kill()
+            session.wait()
         assert alive() is False
 
     def test_a_session_unseen_at_the_start_is_alive(self, monkeypatch):
@@ -997,11 +999,17 @@ class TestSession:
         monkeypatch.setattr(helper.os, "kill", unseen)
         assert helper.session_alive({"CLAUDE_PID": "4242"})() is True
 
-    def test_another_users_process_is_alive(self, monkeypatch):
-        def denied(pid, sig):
-            raise PermissionError
-        monkeypatch.setattr(helper.os, "kill", denied)
-        assert helper.session_alive({"CLAUDE_PID": "1"})() is True
+    def test_a_process_that_may_not_be_signalled_runs(self, monkeypatch):
+        """Another user's, or one the system's sandbox keeps signals from:
+        seen at the start, and alive until it cannot be found."""
+        answers = [PermissionError, PermissionError, ProcessLookupError]
+
+        def kill(pid, sig):
+            raise answers.pop(0)
+        monkeypatch.setattr(helper.os, "kill", kill)
+        alive = helper.session_alive({"CLAUDE_PID": "1"})
+        assert alive() is True
+        assert alive() is False
 
 
 # ------------------------------------------------- take, return, check
@@ -4199,3 +4207,9 @@ class TestSandbox:
         with pytest.raises(github.SetupError, match="not in a .git folder"):
             helper.clone_root(
                 lambda cmd, **kw: subprocess.run(cmd, cwd=other, **kw))
+        # A worktree's git folder whose commondir cannot be read.
+        broken = tmp_path / "broken"
+        (broken / "commondir").mkdir(parents=True)
+        with pytest.raises(github.SetupError, match="cannot be read"):
+            helper.clone_root(lambda cmd, **kw: subprocess.CompletedProcess(
+                cmd, 0, f"{broken}\n".encode(), b""))

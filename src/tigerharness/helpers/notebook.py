@@ -33,7 +33,6 @@ log = logging.getLogger(__name__)
 SETTINGS = Path(".claude") / "settings.local.json"
 #: The setting that moves Claude Code's auto memory.
 SETTING = "autoMemoryDirectory"
-GIT_S = 300
 
 
 def data_home() -> Path:
@@ -51,18 +50,11 @@ def default_folder(repo: str) -> Path:
 
 def clone_root(run: Callable[..., subprocess.CompletedProcess]
                = subprocess.run) -> Path:
-    """The top folder of the clone this command runs in."""
-    try:
-        done = run(["git", "rev-parse", "--show-toplevel"],
-                   capture_output=True, text=True, encoding="utf-8",
-                   errors="replace", timeout=GIT_S)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise SetupError(f"`git rev-parse` did not finish "
-                         f"({type(exc).__name__})") from None
-    if done.returncode != 0 or not done.stdout.strip():
-        raise SetupError("this folder is in no git clone: run it in the "
-                         "project's clone")
-    return Path(done.stdout.strip())
+    """The clone this command runs in: its main folder, also from one of
+    its worktrees (:func:`.helper.clone_root`). Setup writes the settings
+    there, and Claude Code reads them there, a worktree's session too."""
+    from .helper import clone_root as main_folder
+    return main_folder(run)
 
 
 def _same(one: Path, other: Path) -> bool:
