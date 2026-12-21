@@ -2125,8 +2125,9 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
     and its pre-push hook scans every push. Setup refuses an editable
     install, a clone whose ``upstream`` names another project, and a
     project the user leads. With a *path*, the trust file goes there, and
-    the clone gets the sandbox's settings and the notebook's line, but no
-    git config lines, exclude lines of the project's or hook.
+    the clone gets the sandbox's settings, its exclude lines and the
+    notebook's line, but no git config lines, no ``/.worktrees/`` line
+    and no hook.
 
     A trust file in the old place, ``~/.config/tigerharness/`` itself,
     moves into the project's folder when setup runs for its project
@@ -2303,7 +2304,7 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
         mac, sandbox.program_folders(home, shutil.which,
                                      Path(sys.base_prefix),
                                      Path(sys.prefix)), claude, folder,
-        top, project.word_places(top))
+        project.closed_places(top), project.word_places(top))
     for problem in sandbox.problems():
         print(f"Note: {problem}: Claude Code's sandbox is weaker in this "
               f"clone.", file=out)
@@ -2773,7 +2774,11 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                            other_words=project.other_words(path))
         if args.config is None:
             top = nb.clone_root()
-            problem = project.tracked_problem(top)
+            # The clone's commit, whose file Claude Code reads, and the
+            # one of the worktree the command runs in: switched in the
+            # clone later, it would overwrite the file there.
+            problem = (project.tracked_problem(top)
+                       or project.tracked_problem(Path.cwd()))
             if problem:
                 print(f"tigerharness helper: {problem}", file=out)
                 return REFUSED

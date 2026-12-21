@@ -372,11 +372,12 @@
    TigerHarness does not ignore it, nor `.worktrees/`, where orders ran before
    Claude Code made their worktrees (`.claude/worktrees/`; ADR 0015, rule 9).
    So setup adds them to the clone's exclude file, with uv's cache in the clone
-   (`git rev-parse --git-path info/exclude`, which is never pushed), and refuses a clone whose project
-   tracks `.claude/settings.local.json`. A project can start tracking it later,
-   and git then overwrites an excluded file on a switch without a word: so every
-   helper command, and the pre-push hook's scan, checks first and refuses while
-   the checked-out commit tracks it. This comes in step 1, with the first clone
+   (`git rev-parse --git-path info/exclude`, which is never pushed), and
+   refuses a clone whose project tracks `.claude/settings.local.json`. A
+   project can start tracking it later, and git then overwrites an excluded
+   file on a switch without a word: so every helper command, and the pre-push
+   hook's scan, checks first and refuses while the commit checked out in the
+   clone, or in the worktree the command runs in, tracks it. This comes in step 1, with the first clone
    of a second project. Writing the marketplace into the settings file instead was rejected: it
    is added in the background after a session starts, so that first session would
    run without the rules.
@@ -725,7 +726,8 @@ these rules.
      does not read as an old trust file and keep `develop`;
    - setup adding `.claude/settings.local.json` and `.worktrees/` to the clone's
      exclude file, and setup, every helper command and the pre-push hook's scan
-     refusing while the checked-out commit tracks that file (section 4, item 3);
+     refusing while the commit checked out in the clone, or in the worktree the
+     command runs in, tracks that file (section 4, item 3);
    - the trust file's writer carrying forward keys it does not know, so an older
      version run after a newer one drops nothing;
    - the refusals of section 6, item 2: no helper where a lead's list is, and no

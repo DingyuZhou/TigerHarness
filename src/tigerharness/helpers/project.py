@@ -39,6 +39,8 @@ PROGRAM_KEY = "tigerharness.program"
 #: A project folder's files, and the old place's.
 TRUST = "helper.json"
 LEAD = "helpers.json"
+#: The lead's own sign-in to GitHub (:func:`.lead.lead_gh_dir`).
+LEAD_GH = "lead-gh"
 #: Written into a project's folder for as long as setup moves files in.
 MOVING = "moving"
 #: What the clone's exclude file gets, so that git never adds them: the
@@ -125,10 +127,11 @@ def check_upstream(clone: Path, repo: str, run: Run = subprocess.run) -> None:
 
 
 def tracks_settings(clone: Path, run: Run = subprocess.run) -> bool:
-    """Does the checked-out commit track ``.claude/settings.local.json``?
-    Then git would overwrite the helper's own on a switch, without a
-    word, since the exclude file tells it the file may go."""
-    done = git(clone, run, "ls-files", "--", SETTINGS)
+    """Does the commit checked out in *clone*, or in the worktree a
+    folder of it, track ``.claude/settings.local.json``? Then git would
+    overwrite the helper's own on a switch, without a word, since the
+    exclude file tells it the file may go."""
+    done = git(clone, run, "ls-files", "--", f":(top){SETTINGS}")
     if done.returncode != 0:
         raise SetupError(f"`git ls-files` failed in {clone}: "
                          f"{done.stderr.strip()[:200]}")
@@ -296,6 +299,20 @@ def word_places(root: Path) -> list[Path]:
     helper's session may read them, and nothing else of *root* but its
     own project's folder (:mod:`.sandbox`)."""
     return [root / "projects", root / TRUST, root / LEAD, root / "forgotten"]
+
+
+def closed_places(root: Path) -> list[str]:
+    """What Claude Code's Edit and Write tools may not change in *root*,
+    as deny rules name them (a folder ends in ``/**``): each project's
+    trust file and lead's list there as setup runs, the old place's,
+    ``forgotten/`` and the lead's sign-in. Not *root* whole: Claude Code
+    makes each Edit deny rule a write deny of its sandbox too, and that
+    would close the lock files and ``working/`` that the helper's own
+    commands write. A project set up later is in a clone's rules once
+    setup runs there again."""
+    files = [p / name for p in _projects(root) for name in (TRUST, LEAD)]
+    return [*(str(p) for p in files), str(root / TRUST), str(root / LEAD),
+            f"{root / 'forgotten'}/**", f"{root / LEAD_GH}/**"]
 
 
 def other_words(own: Path, root: Path | None = None) -> tuple[str, ...]:

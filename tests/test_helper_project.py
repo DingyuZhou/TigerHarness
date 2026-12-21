@@ -739,6 +739,7 @@ class TestEveryProjectsWords:
 
     def test_setup_lets_a_session_read_and_write_its_project_only(
             self, fake, clone, sandbox_config_root):
+        project.folder("o/other", sandbox_config_root).mkdir(parents=True)
         assert main(fake, *SETUP)[0] == 0
         here = folder(sandbox_config_root)
         data = json.loads((clone / ".claude" / "settings.local.json")
@@ -751,8 +752,29 @@ class TestEveryProjectsWords:
         assert str(here) in reads and str(sandbox_config_root) not in reads
         assert all(str(p) in reads
                    for p in project.word_places(sandbox_config_root))
-        assert f"Edit(/{sandbox_config_root}/**)" in data["permissions"][
-            "deny"]
+        # Edit and Write may change no trust file or lead's file there,
+        # another project's too; and since each deny rule is a write deny
+        # of the sandbox as well, which wins, none covers a place the
+        # helper's commands write.
+        other = project.folder("o/other", sandbox_config_root)
+        deny = data["permissions"]["deny"]
+        for place in (here / "helper.json", other / "helper.json",
+                      other / "helpers.json",
+                      sandbox_config_root / "helper.json",
+                      sandbox_config_root / "helpers.json"):
+            assert f"Edit(/{place})" in deny, place
+        for place in ("forgotten", "lead-gh"):
+            assert f"Edit(/{sandbox_config_root / place}/**)" in deny
+        closed = [Path(rule[len("Edit(/"):-1].removesuffix("/**"))
+                  for rule in deny]
+        for path in map(Path, walls["allowWrite"]):
+            assert not any(c == path or c in path.parents for c in closed), (
+                path)
+
+    def test_the_lead_sign_in_closed_is_the_leads(self):
+        # (config_root is moved for each test; the real one is this.)
+        assert lead.lead_gh_dir() == (Path.home() / ".config"
+                                      / "tigerharness" / project.LEAD_GH)
 
     def test_a_file_that_cannot_be_read_refuses(self, tmp_path):
         (project.folder("o/bad", tmp_path)).mkdir(parents=True)
@@ -882,6 +904,24 @@ class TestHooksAndProgram:
         for argv in (["where"], ["scan", "-"], ["check", "1"]):
             code, out = main(fake, *argv)
             assert code == helper.REFUSED and "tracks" in out, argv
+
+    def test_a_worktree_that_tracks_the_settings_file(self, fake, clone,
+                                                      monkeypatch):
+        """Refused in the worktree too, from a folder of it, before the
+        clone itself is switched to such a commit."""
+        assert main(fake, *SETUP)[0] == 0
+        git(clone, "commit", "-q", "--allow-empty", "-m", "a")
+        tree = clone / ".claude" / "worktrees" / "w"
+        git(clone, "worktree", "add", "-q", str(tree))
+        (tree / ".claude").mkdir()
+        (tree / ".claude" / "settings.local.json").write_text("{}")
+        git(tree, "add", "-f", ".claude/settings.local.json")
+        (tree / "sub").mkdir()
+        monkeypatch.chdir(tree / "sub")
+        code, out = main(fake, "where")
+        assert code == helper.REFUSED and "tracks" in out
+        monkeypatch.chdir(clone)
+        assert main(fake, "where")[0] == 0
 
     def test_the_old_place_is_not_checked_for_a_program(
             self, fake, clone, sandbox_config_root):

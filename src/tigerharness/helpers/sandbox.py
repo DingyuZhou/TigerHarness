@@ -17,8 +17,8 @@ computer's folders. From the next session started in the clone:
   temporary folder. Its hosts are GitHub's and PyPI's;
 - Claude Code's Read tool refuses files outside the clone, and deny rules
   keep its Edit and Write tools, which the sandbox does not bind, off
-  TigerHarness's folder, the trust file and the clone's own settings,
-  skills, hooks and git settings.
+  the trust files and the lead's files in TigerHarness's folder, and the
+  clone's own settings, skills, hooks and git settings.
 
 It is a second layer, not the wall: Claude Code's documentation calls
 its sandbox no security boundary. Git data written inside it can make git
@@ -145,15 +145,19 @@ def program_folders(home: Path, which: Callable[[str], str | None],
 
 
 def block(clone: Path, trust: Path, home: Path, gh: Path, mac: bool,
-          programs: list[Path], claude: Path, notebook: Path, root: Path,
-          scanned: list[Path]) -> dict[str, Any]:
+          programs: list[Path], claude: Path, notebook: Path,
+          closed: list[str], scanned: list[Path]) -> dict[str, Any]:
     """What setup puts into the clone's settings: ``sandbox``, the
     permission that keeps Claude Code's Read tool in the clone, the
     ``deny`` rules, and uv's cache in ``env``. (Not the one that keeps
     Edit and Write in the clone: it takes away the EnterWorktree tool.)
-    Of TigerHarness's folder *root*, a command reads the project's folder
-    and the *scanned* places, whose private words the scan reads: not the
-    rest, such as a lead's sign-in."""
+    Of TigerHarness's folder, a command reads the project's folder and
+    the *scanned* places, whose private words the scan reads: not the
+    rest, such as a lead's sign-in. Edit and Write may change neither
+    the trust file nor the *closed* places (:func:`.project.closed_places`).
+    Claude Code makes each Edit deny rule a write deny of the sandbox
+    as well, which wins over ``allowWrite``: so no rule may cover a place
+    the helper's commands write."""
     reads = list(dict.fromkeys([
         clone, trust.parent, *scanned, notebook, gh, claude / "projects",
         home / ".gitconfig",
@@ -188,8 +192,9 @@ def block(clone: Path, trust: Path, home: Path, gh: Path, mac: bool,
         "permissions": {"blockReadsOutsideWorkingDirectories": True},
         # "//" starts a path from the top folder; "/" alone would start
         # it from the session's own folder, a worktree's too.
-        "deny": [f"Edit(/{trust})", f"Edit(/{root}/**)",
-                 *(f"Edit(/{clone}/{name})" for name in KEPT)],
+        "deny": list(dict.fromkeys([
+            f"Edit(/{trust})", *(f"Edit(/{place})" for place in closed),
+            *(f"Edit(/{clone}/{name})" for name in KEPT)])),
         "env": {"UV_CACHE_DIR": str(clone / UV_CACHE)},
     }
 
