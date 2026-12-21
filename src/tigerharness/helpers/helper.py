@@ -1409,7 +1409,11 @@ def clone_root(run: Callable[..., subprocess.CompletedProcess]
     its worktrees, whose own git folder names the clone's in its
     ``commondir`` file (as git 2.26 reads it, which has no
     ``--path-format``)."""
-    own = Path(_git(run, "rev-parse", "--absolute-git-dir").strip())
+    try:
+        own = Path(_git(run, "rev-parse", "--absolute-git-dir").strip())
+    except SetupError as exc:
+        raise SetupError(f"{str(exc).rstrip('.')}. Run it in the project's "
+                         f"clone.") from None
     try:
         common = (own / (own / "commondir").read_text(
             encoding="utf-8").strip()).resolve()
