@@ -424,6 +424,24 @@ SENT_FIELDS: dict[str, tuple[Callable[[Any], bool], bool]] = {
 }
 
 
+def _form_fits(value: Any) -> bool:
+    """A sorter's form as ``sort`` keeps it: words, and when it was made.
+    The words are read again as a form (:func:`.sort.parse_form`)."""
+    return isinstance(value, dict) and all(
+        isinstance(v, str) for k, v in value.items() if k != "at") and (
+        "at" not in value or _is_stamp(value["at"]))
+
+
+#: What each field of an issue's sorting record holds (:mod:`.sort`).
+SORT_FIELDS: dict[str, tuple[Callable[[Any], bool], bool]] = {
+    "form": (_form_fits, False),
+    "task": (_is_task, False),
+    "over": (lambda v: isinstance(v, bool), False),
+    **{name: (_is_stamp, False) for name in (
+        "made", "gone", "ordered", "told", "tried", "first_at", "closed")},
+}
+
+
 def _unfit_fields(rec: Any, fields: dict[str, tuple[Callable[[Any], bool],
                                                    bool]]) -> str | None:
     """The first field of *rec* not as *fields* says; None when all are."""
@@ -459,9 +477,15 @@ def _unfit(data: Any) -> str | None:
         if bad:
             return f"sent {key[:20]!r}: {bad}"
     sorts = data.get("sorts", {})
-    if not (isinstance(sorts, dict)
-            and all(isinstance(rec, dict) for rec in sorts.values())):
+    if not isinstance(sorts, dict):
         return "sorts"
+    for key, rec in sorts.items():
+        bad = None if _is_key(key) else "its number"
+        bad = bad or _unfit_fields(rec, SORT_FIELDS)
+        if bad:
+            return f"sorts {key[:20]!r}: {bad}"
+    if "sort_since" in data and not _is_stamp(data["sort_since"]):
+        return "sort_since"
     return None
 
 

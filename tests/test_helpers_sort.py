@@ -20,7 +20,7 @@ from tigerharness import billing
 from tigerharness.agent_sdk import CLIError
 from tigerharness.agent_sdk.backends.claude_p import ClaudePBackend
 from tigerharness.helpers import lead, sort
-from tigerharness.helpers.github import GitHub
+from tigerharness.helpers.github import GitHub, SetupError
 from tigerharness.helpers.helper import REFUSED, UNKNOWN
 from tigerharness.helpers.sort import FORM, RULES, UNFIT, Form, parse_form
 from tests.fake_github import HELPER, OPERATOR, STRANGER, TOKEN
@@ -296,7 +296,7 @@ class TestSort:
             slack.said[0])
 
     @pytest.mark.parametrize("state, record, said", [
-        ("open", {"ordered": "x"}, "holds an order"),
+        ("open", {"ordered": BEFORE}, "holds an order"),
         ("closed", {}, "is closed"),
         ("closed", None, "is closed"),
     ])
@@ -316,6 +316,37 @@ class TestSort:
         assert seen == [] and slack.said == []
         assert "says there is nothing more to do, go on" in sort.brief(
             "o/r", 1)
+
+    @pytest.mark.parametrize("field, value", [
+        ("task", "--x"), ("task", "A b"), ("over", "yes"), ("form", []),
+        ("form", {"verdict": 1}), ("form", {"verdict": "close", "at": "x"}),
+        *((name, "x") for name in ("made", "gone", "ordered", "told", "tried",
+                                   "first_at", "closed")),
+        ("key", "01"), ("sort_since", "today")])
+    def test_a_sorting_record_not_as_written_stops_the_check(
+            self, fake, cfg_path, root, field, value):
+        """Every field read back is checked: a task id that is not one
+        never reaches the board."""
+        rec = {"form": {**GOOD_FORM.as_json(), "at": BEFORE},
+               "task": "20261217-120000-sort-issue-1-abcd1234-0000aaaa",
+               "made": BEFORE}
+        data = {"sent": {}, "reviewed": [], "sorts": {"1": rec},
+                "sort_since": BEFORE}
+        if field == "key":
+            data["sorts"] = {value: rec}
+        elif field == "sort_since":
+            data["sort_since"] = value
+        else:
+            rec[field] = value
+        path = root / lead.STATE_DIR / lead.STATE_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data))
+        with pytest.raises(SetupError, match="is not the lead's record"):
+            lead.check(ck(fake, cfg_path, root, lead_id=OPERATOR[0]))
+        del data["sorts"]["01" if field == "key" else "1"]
+        data["sort_since"] = BEFORE
+        path.write_text(json.dumps(data))
+        lead.check(ck(fake, cfg_path, root, lead_id=OPERATOR[0]))
 
     @pytest.mark.parametrize("part, value", [
         ("sorts", {"1": "x"}), ("sent", {"1": "x"}), ("sorts", None),
@@ -675,7 +706,7 @@ class TestNextSort:
         assert data["sent"] == {} and "ordered" in data["sorts"]["4"]
         sorted_as(root, 4, "take")  # and close keeps off it too
         data = lead.read_state(root)
-        data["sorts"]["4"] = {"ordered": "x"}
+        data["sorts"]["4"] = {"ordered": BEFORE}
         lead.write_state(root, data)
         code, out = run(fake, cfg_path, "close", "4")
         assert code == 0 and "holds an order" in out
@@ -721,8 +752,8 @@ class TestNextSort:
         fake.issue(1, STRANGER[0], "Hello.", created=AFTER)
         data = lead.read_state(root)
         data.setdefault("sorts", {})["1"] = {
-            "task": "t", "over": True, "gone": "x",
-            **({"ordered": "x"} if ordered else {})}
+            "task": "t", "over": True, "gone": BEFORE,
+            **({"ordered": BEFORE} if ordered else {})}
         lead.write_state(root, data)
         assert bool(lead.check(ck(fake, cfg_path, root))) is sorted_again
         rec = lead.read_state(root)["sorts"]["1"]
@@ -738,7 +769,7 @@ class TestNextSort:
         sorted_as(root, 1, "close")
         data = lead.read_state(root)
         data["sorts"]["1"]["form"]["at"] = "2026-12-10T12:00:00Z"
-        data["sorts"]["1"].update({"task": "t", "over": True, "gone": "x"})
+        data["sorts"]["1"].update({"task": "t", "over": True, "gone": BEFORE})
         lead.write_state(root, data)
         assert lead.check(ck(fake, cfg_path, root))
         rec = lead.read_state(root)["sorts"]["1"]
@@ -759,8 +790,8 @@ class TestNextSort:
         sorted_as(root, 1, "close")
         data = lead.read_state(root)
         data["sorts"]["1"]["form"]["at"] = "2026-12-10T12:00:00Z"
-        data["sorts"]["1"].update({"task": "t", "over": True, "gone": "x",
-                                   "closed": "y",
+        data["sorts"]["1"].update({"task": "t", "over": True, "gone": BEFORE,
+                                   "closed": BEFORE,
                                    "first_at": "2026-12-01T12:00:00Z"})
         lead.write_state(root, data)
         assert lead.check(ck(fake, cfg_path, root))
@@ -774,7 +805,7 @@ class TestNextSort:
         fake.issue(1, STRANGER[0], "Hello.", created=AFTER)
         sorted_as(root, 1, "close")  # a form with no `at`
         data = lead.read_state(root)
-        data["sorts"]["1"].update({"task": "t", "over": True, "gone": "x"})
+        data["sorts"]["1"].update({"task": "t", "over": True, "gone": BEFORE})
         lead.write_state(root, data)
         assert lead.check(ck(fake, cfg_path, root))
         rec = lead.read_state(root)["sorts"]["1"]
@@ -788,12 +819,12 @@ class TestNextSort:
         fake.issue(1, STRANGER[0], "Hello.", created=AFTER)
         sorted_as(root, 1, "take")
         data = lead.read_state(root)
-        data["sorts"]["1"].update({"task": "t", "over": True, "gone": "x",
-                                   "told": "y"})
+        data["sorts"]["1"].update({"task": "t", "over": True, "gone": BEFORE,
+                                   "told": BEFORE})
         lead.write_state(root, data)
         assert lead.check(ck(fake, cfg_path, root))
         rec = lead.read_state(root)["sorts"]["1"]
-        assert rec["told"] == "y" and rec["form"]["verdict"] == "take"
+        assert rec["told"] == BEFORE and rec["form"]["verdict"] == "take"
         assert "gone" not in rec and "over" not in rec
         seen, slack = [], Slack()
         code, out = run(fake, cfg_path, "sort", "1", seen=seen, slack=slack)
