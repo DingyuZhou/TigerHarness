@@ -5,12 +5,14 @@
 computer's folders. From the next session started in the clone:
 
 - each Bash command, a sub-agent's too, runs inside the sandbox and may
-  not be run outside it. Of the home folder it reads only the clone,
+  not be run outside it. Of the home folder it reads the clone,
   TigerHarness's folder, the helper's own GitHub CLI folder, Claude
   Code's records of sessions (``helper watch`` reads when the work
-  moved), git's settings and the programs it runs. It writes the clone (uv's cache is
-  there too), the helper's two lock files, its notes in ``working/`` and
-  its temporary folder. Its hosts are GitHub's and PyPI's;
+  moved), git's settings and the programs it runs (and Claude Code opens
+  some of its own files). It writes the clone, uv's cache (in the clone,
+  also from a worktree), the helper's two lock files, its notes in
+  ``working/`` and its temporary folder. Its hosts are GitHub's and
+  PyPI's;
 - Claude Code's Read tool refuses files outside the clone, and deny rules
   keep its Edit and Write tools, which the sandbox does not bind, off the
   trust file and the clone's own settings, skills, hooks and git
@@ -124,10 +126,11 @@ def gh_folder(env: dict[str, str], settings: dict[str, Any], clone: Path,
 
 
 def program_folders(home: Path, which: Callable[[str], str | None],
-                    ) -> list[Path]:
+                    python: Path) -> list[Path]:
     """The folders under *home* that hold git, gh or uv, as the PATH finds
-    them and where they really are."""
-    found: list[Path] = []
+    them and where they really are, and *python*, the Python setup runs
+    on (the clone's ``.venv`` is made from it: pyenv's, say)."""
+    found: list[Path] = [python] if home in python.parents else []
     for name in PROGRAMS:
         where = which(name)
         if where:
@@ -158,8 +161,11 @@ def block(clone: Path, trust: Path, home: Path, gh: Path, mac: bool,
         "filesystem": {
             "denyRead": ["~/"],
             "allowRead": [str(p) for p in reads],
+            # uv's cache too: a session that moved into a worktree may
+            # write only there, and the cache is the clone's.
             "allowWrite": [*(str(trust.parent / name) for name in LOCKS),
-                           str(trust.parent / WORKING)],
+                           str(trust.parent / WORKING),
+                           str(clone / UV_CACHE)],
         },
     }
     if mac:
@@ -180,12 +186,17 @@ def block(clone: Path, trust: Path, home: Path, gh: Path, mac: bool,
 def merged(data: dict[str, Any], settings: dict[str, Any]) -> dict[str, Any]:
     """The settings file *data* (:func:`read`) with *settings*
     (:func:`block`) put in, keeping all else it holds: of its own
-    ``sandbox``, the keys setup does not set."""
+    ``sandbox``, the keys setup does not set, also within its
+    ``filesystem`` and ``network``."""
     perms = data.get("permissions", {})
     deny = perms.get("deny", [])
     had = data.get("sandbox")
-    return {**data, "sandbox": {**(had if isinstance(had, dict) else {}),
-                                **settings["sandbox"]},
+    had = had if isinstance(had, dict) else {}
+    walls = {**had, **settings["sandbox"]}
+    for key in ("filesystem", "network"):
+        if isinstance(had.get(key), dict):
+            walls[key] = {**had[key], **settings["sandbox"][key]}
+    return {**data, "sandbox": walls,
             "env": {**data.get("env", {}), **settings["env"]},
             "permissions": {**perms, **settings["permissions"],
                             "deny": deny + [rule for rule in settings["deny"]
@@ -239,6 +250,10 @@ def _opened(data: Any) -> list[str]:
     if walls.get("excludedCommands"):
         found.append("runs some commands outside Claude Code's sandbox "
                      "(excludedCommands)")
+    files = walls.get("filesystem")
+    if isinstance(files, dict) and files.get("disabled") is True:
+        found.append("turns off the file walls of Claude Code's sandbox "
+                     "(filesystem.disabled)")
     return found
 
 
@@ -247,9 +262,10 @@ def problems(roots: tuple[Path, ...] | None = None,
              user: Path | None = None) -> list[str]:
     """What opens Claude Code's sandbox on this computer, in sentences:
     an administrator's settings that turn it off or let commands out of
-    it; the login's own ``excludedCommands``, which add to the clone's
-    (its others the clone's outrank); and any of those files that cannot
-    be read."""
+    it, or turn off its file walls; the login's own ``excludedCommands``,
+    which add to the clone's, and ``filesystem.disabled``, which the
+    clone's settings cannot turn back (its others the clone's outrank);
+    and any of those files that cannot be read."""
     roots = MANAGED if roots is None else roots
     plists = MANAGED_PLISTS if plists is None else plists
     user = user_settings() if user is None else user
@@ -280,7 +296,8 @@ def problems(roots: tuple[Path, ...] | None = None,
             found.append(f"{path} cannot be read ({type(exc).__name__})")
             continue
         found += [f"{path} {how}" for how in _opened(data)
-                  if path != user or how.endswith("(excludedCommands)")]
+                  if path != user or how.endswith(("(excludedCommands)",
+                                                   "(filesystem.disabled)"))]
     return found
 
 
