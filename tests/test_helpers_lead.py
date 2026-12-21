@@ -814,12 +814,44 @@ class TestCheck:
 
     def test_a_record_that_cannot_be_written_leaves_nothing_aside(
             self, tmp_path, monkeypatch):
-        def broken(*args):
+        def broken(*args, **kw):
             raise OSError("disk full")
         monkeypatch.setattr(lead.os, "replace", broken)
         with pytest.raises(OSError):
             lead.write_state(tmp_path, {"sent": {}, "reviewed": []})
         assert list((tmp_path / ".helpers").iterdir()) == []
+
+    def test_the_record_is_written_only_into_a_new_file_of_its_own(
+            self, tmp_path):
+        """Links in its folder, of any name, are never written through;
+        the record is readable by this user only."""
+        import os
+        other = tmp_path / "other.txt"
+        other.write_text("kept\n")
+        folder = tmp_path / lead.STATE_DIR
+        folder.mkdir()
+        for name in (f".{lead.STATE_FILE}.{os.getpid()}",
+                     f".{lead.STATE_FILE}.tmp"):
+            (folder / name).symlink_to(other)
+        data = {"sent": {}, "reviewed": [3]}
+        lead.write_state(tmp_path, data)
+        assert other.read_text() == "kept\n"
+        assert not lead.state_path(tmp_path).is_symlink()
+        assert lead.read_state(tmp_path) == data
+        assert lead.state_path(tmp_path).stat().st_mode & 0o777 == 0o600
+
+    def test_a_record_folder_that_is_a_link_is_refused(self, tmp_path):
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        root = tmp_path / "journal"
+        root.mkdir()
+        (root / lead.STATE_DIR).symlink_to(elsewhere)
+        with pytest.raises(SetupError, match="not a folder of its own"):
+            lead.write_state(root, {"sent": {}, "reviewed": []})
+        with pytest.raises(SetupError, match="not a folder of its own"):
+            with lead._locked(root):
+                pass  # pragma: no cover
+        assert list(elsewhere.iterdir()) == []
 
     def test_a_journal_by_another_path_is_the_same_journal(
             self, fake, cfg_path, root, tmp_path, monkeypatch):

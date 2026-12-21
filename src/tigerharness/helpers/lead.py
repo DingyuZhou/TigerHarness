@@ -34,6 +34,7 @@ import fcntl
 import json
 import logging
 import os
+import secrets
 import sys
 import tempfile
 import time
@@ -251,13 +252,35 @@ def state_path(root: Path) -> Path:
 
 
 @contextlib.contextmanager
+def _folder(root: Path) -> Iterator[int]:
+    """The record's folder, made when missing, open as a descriptor that
+    the files in it are opened through. A folder that is a link, or no
+    folder, is refused (:class:`SetupError`): the record is written only
+    in the journal's own ``.helpers``."""
+    folder = root / STATE_DIR
+    try:
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+                     | os.O_CLOEXEC)
+    except OSError as exc:
+        raise SetupError(f"{folder} is not a folder of its own "
+                         f"({exc.strerror or type(exc).__name__})") from None
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+@contextlib.contextmanager
 def _locked(root: Path, until: float | None = None,
             ticks: Callable[[], float] = time.monotonic) -> Iterator[None]:
     """Hold the record's lock: one ``send`` or ``check`` at a time. With
     *until* (on *ticks*), give up then with :class:`Late`."""
-    folder = root / STATE_DIR
-    folder.mkdir(parents=True, exist_ok=True)
-    with open(folder / LOCK_FILE, "a", encoding="utf-8") as lock:
+    with _folder(root) as folder, open(
+            LOCK_FILE, "a", encoding="utf-8",
+            opener=lambda name, flags: os.open(
+                name, flags | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600,
+                dir_fd=folder)) as lock:
         if until is None:
             fcntl.flock(lock, fcntl.LOCK_EX)
         else:
@@ -292,15 +315,23 @@ def read_state(root: Path) -> dict[str, Any]:
 
 
 def write_state(root: Path, data: dict[str, Any]) -> None:
-    path = state_path(root)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}")
-    try:
-        tmp.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
-        os.replace(tmp, path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
+    """Write the record: to a new file of a random name in its folder,
+    readable by this user only, then put in place. Both names are opened
+    through the folder (:func:`_folder`), and no link is followed."""
+    text = json.dumps(data, indent=1) + "\n"
+    with _folder(root) as folder:
+        tmp = f".{STATE_FILE}.{secrets.token_hex(8)}"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                     | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=folder)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            os.replace(tmp, STATE_FILE, src_dir_fd=folder,
+                       dst_dir_fd=folder)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp, dir_fd=folder)
+            raise
 
 
 def _slack_safe(text: str) -> str:
