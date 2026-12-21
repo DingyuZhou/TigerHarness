@@ -201,17 +201,17 @@ held, the most urgent first and the older first among equals:
   order (as above: that account, and a branch of that issue or `Work order: #<issue>`)
   becomes no review task, and the lead closes it, a draft too, with a plain comment.
   It closes it through the issues endpoint; its token has Issues write and no Pull
-  requests write (ADR 0015, rule 4). For one GitHub will not let it close (it
-  answers 403 or 422 not marked as a rate limit, or 404 or 410), the lead tries
-  once to comment instead, that the order was withdrawn and the Operator closes it,
-  and the Operator is told once; it is not tried again. One whose close failed any
-  other way (no answer in time, a server's error, a rate limit marked by a
-  `retry-after` or `x-ratelimit-remaining: 0` header or by a message of a rate limit
-  or of an endpoint "spammed", an answer cut short, or any other failure) is tried
-  at the next check. The lead keeps the number of each pull
-  request it closed, left to the Operator, or still tries to close, so none becomes
-  a review task once the withdrawal itself is forgotten, after 30 days; one that now
-  answers a newer order to the same helper is followed as that order's. So
+  requests write (ADR 0015, rule 4). For one GitHub will not let it close (a whole
+  403 or 422 answer not marked as a rate limit, or 404 or 410), the lead tries once
+  to comment instead, that the order was withdrawn and the Operator closes it, and
+  the Operator is told once; it is not tried again. One whose close failed any other
+  way (no answer in time, a server's error, a rate limit marked by a `retry-after`
+  or `x-ratelimit-remaining: 0` header or by a message of a rate limit or of an
+  endpoint "spammed", an answer cut short, or any other failure) is tried at the
+  next check. The lead keeps the number of each pull request it closed, left to the
+  Operator, or still tries to close, so none becomes a review task once the
+  withdrawal itself is forgotten, after 30 days; one that now answers a newer order
+  to the same helper is followed as that order's. So
   a helper that passed its last check just before a withdrawal landed, and marked its
   pull request ready, changes nothing.
 - **A helper that lost an order for going quiet** is not picked again for a day.

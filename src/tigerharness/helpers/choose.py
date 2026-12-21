@@ -752,10 +752,11 @@ def close_withdrawn(ck: Check, data: dict[str, Any], pull: dict[str, Any],
                     ) -> None:
     """Close a pull request for a withdrawn order, with a plain comment,
     once: it is never landed (rule 14). It is closed as an issue, through
-    the issues endpoint. One GitHub will not let the lead close
-    (:class:`Refused`, :class:`Gone`) gets :data:`LEFT_LINE` instead, and
-    the Operator is told once; it is not tried again. One whose close got
-    no answer is tried at the next check, its number kept so that it
+    the issues endpoint. For one GitHub will not let the lead close
+    (:class:`Refused`, :class:`Gone`), the lead tries once to comment
+    :data:`LEFT_LINE` instead (a comment that fails is logged), and the
+    Operator is told once; it is not tried again. One whose close failed
+    any other way is tried at the next check, its number kept so that it
     never becomes a review task meanwhile."""
     number = pull["number"]
     closed = data.setdefault("closed_pulls", [])

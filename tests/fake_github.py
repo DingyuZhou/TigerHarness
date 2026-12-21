@@ -321,6 +321,23 @@ class FakeGitHub:
                     self.wfile.write(b'{"m')
                     self.close_connection = True
                     return
+                elif trouble[:3].isdigit() and trouble[4:] in (
+                        "chunked", "chunked cut", "unsized"):
+                    # That status, its answer chunked (with a length that
+                    # does not count there, as a proxy may add), chunked
+                    # and cut short, or of no length: ended by the close.
+                    whole = b'{"message": "Resource not accessible"}'
+                    self.send_response(int(trouble[:3]))
+                    if trouble[4:] != "unsized":
+                        self.send_header("Transfer-Encoding", "chunked")
+                        self.send_header("Content-Length", "100")
+                    self.end_headers()
+                    self.wfile.write(
+                        whole if trouble[4:] == "unsized" else
+                        b"40\r\n" + whole[:3] if trouble.endswith("cut")
+                        else b"%x\r\n%s\r\n0\r\n\r\n" % (len(whole), whole))
+                    self.close_connection = True
+                    return
                 elif trouble[:3].isdigit() and trouble[3:4] == " ":
                     # "403 retry-after: 60": that status, with that header;
                     # '403 {"message": ...}', "403 [": with that answer.

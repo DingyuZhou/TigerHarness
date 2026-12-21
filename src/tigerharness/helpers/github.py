@@ -69,7 +69,7 @@ class Gone(Unknown):
 
 
 class Refused(Unknown):
-    """GitHub answered 403 or 422, not marked as a rate limit
+    """GitHub answered 403 or 422, whole and not marked as a rate limit
     (:func:`_throttled`): it will not do this, as asked or with this
     sign-in. Still :class:`Unknown` to every caller that does not ask for
     more."""
@@ -138,11 +138,11 @@ def _throttled(exc: urllib.error.HTTPError) -> bool:
     """Does GitHub's error answer *exc* mark a rate limit, or is it not
     known whether it does? Its "Rate limits for the REST API" gives 403
     or 429 with ``x-ratelimit-remaining: 0`` or a ``retry-after`` header,
-    or with a message saying so; "Update an issue" gives 422 for an
-    endpoint that "has been spammed" (the docs give no message for it:
-    the word is a guess). An answer whose body does not arrive whole is
-    not known; one that arrives and is no JSON object, or has no such
-    message, is no rate limit."""
+    or with a message saying so; "Update an issue" gives 422 "Validation
+    failed, or the endpoint has been spammed", so a message that holds
+    "spammed" counts as one. An answer whose reading fails, or that is
+    shorter than its Content-Length, is not known; one that arrives and
+    is no JSON object, or has no such message, is no rate limit."""
     if (exc.headers.get("retry-after") is not None
             or exc.headers.get("x-ratelimit-remaining") == "0"):
         return True
@@ -150,8 +150,13 @@ def _throttled(exc: urllib.error.HTTPError) -> bool:
         raw = exc.read(ERROR_MAX)
     except (OSError, http.client.HTTPException):
         return True
-    size = exc.headers.get("content-length") or ""
-    if size.isdigit() and len(raw) < min(int(size), ERROR_MAX):
+    # A chunked answer has no length to hold it to: one cut short fails
+    # to read. Digits past nine are far past ERROR_MAX.
+    size = (exc.headers.get("content-length") or "").lstrip("0") or "0"
+    if (exc.headers.get("transfer-encoding") is None and size.isascii()
+            and size.isdigit()
+            and len(raw) < (ERROR_MAX if len(size) > 9
+                            else min(int(size), ERROR_MAX))):
         return True
     try:
         message = json.loads(raw).get("message")
