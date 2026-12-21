@@ -1564,8 +1564,8 @@ def check_if_lead(root: Path, path: Path | None = None, *,
     if started is not None:
         deadline = min(deadline, started + REPORT_S)
     path = path or lead_path()
-    if not path.is_file():
-        return []
+    if not (path.is_file() or path.is_symlink()):
+        return []  # a link, one that names nothing too, load_lead refuses
     cfg = load_lead(path)
     if Path(cfg.journal).resolve() != root.resolve():
         log.info("helpers check: the list of helpers names %s, not %s",
@@ -1635,8 +1635,8 @@ def _bad_record(root: Path, told: Path, notify: Notify, now: float,
     file and that it needs a look, at most once in
     :data:`SIGN_IN_TELL_S`, and only with time left before *until*. When
     it was told is kept in *told* (:func:`told_path`), out of the journal,
-    noted before it is said: when that file cannot be read (a link, say)
-    or written, nothing is said and a warning is logged, so the message
+    noted before it is said: when that file cannot be read or written (a
+    folder, say), nothing is said and a warning is logged, so the message
     never comes at every check. A message whose fate is not known counts
     as told; a time told that is still to come does not. It holds the
     record's lock when it can; one that is what stops the check (a link)
@@ -1670,9 +1670,9 @@ def _bad_record(root: Path, told: Path, notify: Notify, now: float,
 def _told_at(path: Path) -> float | None:
     """When the file at *path* says the Operator was told: None when it
     is missing, holds no time as :func:`_stamp` writes it, or is a link
-    or no plain file (told again, and written over: :func:`_write_told`
-    puts a plain file in its place, never through it; a folder it cannot
-    write over, and then nothing is said). :class:`OSError` when it
+    or a pipe (told again, and written over: :func:`_write_told` puts a
+    plain file in its place, never through it; a folder it cannot write
+    over, and then nothing is said). :class:`OSError` when it
     cannot be read: not "never told", which would tell at every check."""
     try:
         fd = _open_own(None, path, os.O_RDONLY)

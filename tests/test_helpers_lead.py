@@ -247,6 +247,11 @@ class TestList:
             code, out = run(fake, path, *argv)
             assert code == REFUSED and "is a link" in out
         assert path.is_symlink()
+        # One that names nothing is refused too, not read as no list.
+        real.unlink()
+        with pytest.raises(SetupError, match="is a link"):
+            lead.check_if_lead(root, path, token=lambda: TOKEN,
+                               notify=Slack(), journal=Board(), now=NOON)
 
     @pytest.mark.parametrize("kind", ["fifo", "folder"])
     def test_a_list_that_is_no_plain_file_is_refused(self, tmp_path, kind):
@@ -2128,6 +2133,8 @@ class TestARecordNotAsWritten:
         assert caplog.records[0].getMessage().startswith(
             "helpers check: not told that its record stops it: ")
         assert list(told.iterdir()) == []
+        assert not [p for p in told.parent.iterdir()
+                    if p.name.startswith(f".{told.name}.")]
 
     def test_a_told_file_that_is_a_folder_leaves_nothing_open(
             self, cfg_path, root):
