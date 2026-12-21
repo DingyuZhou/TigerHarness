@@ -299,20 +299,36 @@ def program() -> str:
     return shlex.quote(program_path())
 
 
-def editable() -> bool:
-    """Is this program an editable install, such as a checkout's
-    ``.venv``? Its code then changes with the checkout's branch."""
+def _direct_url() -> dict[str, Any]:
+    """What the installer noted of where this program came from (PEP
+    610's ``direct_url.json``): empty when it noted nothing, as for one
+    from an index, or the note cannot be read."""
     try:
         raw = importlib.metadata.distribution("tigerharness").read_text(
             "direct_url.json")
     except importlib.metadata.PackageNotFoundError:
-        return False
+        return {}
     try:
         data = json.loads(raw or "{}")
     except ValueError:
-        return False
-    info = data.get("dir_info") if isinstance(data, dict) else None
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def editable() -> bool:
+    """Is this program an editable install, such as a checkout's
+    ``.venv``? Its code then changes with the checkout's branch."""
+    info = _direct_url().get("dir_info")
     return isinstance(info, dict) and info.get("editable") is True
+
+
+def local_source() -> str:
+    """The ``file:`` address this program was built from, a folder or
+    file on this computer (``uv tool install .`` in a clone, say); ""
+    when it came from elsewhere."""
+    url = _direct_url().get("url")
+    return url if isinstance(url, str) and url.lower().startswith(
+        "file:") else ""
 
 
 def install_problem(clone: Path) -> str:
@@ -325,6 +341,9 @@ def install_problem(clone: Path) -> str:
     for place in (Path(sys.prefix).resolve(), PACKAGE.resolve()):
         if not why and (place == root or root in place.parents):
             why = f"installed in this clone ({place}): a session can change it"
+    if not why and local_source():
+        why = (f"built from {local_source()}, on this computer: a session "
+               f"may change what a later install builds")
     if not why and not Path(program_path()).is_absolute():
         why = ("run with no `tigerharness` beside its Python (as `python "
                "-m`): the hook would find one by the PATH, which a session "
@@ -812,10 +831,14 @@ def _git(run: Callable[..., subprocess.CompletedProcess], *args: str,
     extra: dict[str, Any] = {}
     if stdin is not None:
         extra["input"] = stdin
-    if env is not None:
-        extra["env"] = env
+    # No replace refs and no grafts, which a session can write in the
+    # clone or name on a command line: they would show the scan other
+    # commits than the ones a push sends.
+    extra["env"] = {**(os.environ if env is None else env),
+                    "GIT_GRAFT_FILE": os.devnull}
     try:
-        done = run(["git", "-c", "core.quotePath=false", *args],
+        done = run(["git", "--no-replace-objects", "-c",
+                    "core.quotePath=false", *args],
                    capture_output=True, timeout=GIT_S, **extra)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise SetupError(f"`git {args[0]}` did not finish "
@@ -839,6 +862,7 @@ def asking_env() -> dict[str, str]:
     env = {k: v for k, v in os.environ.items()
            if not k.startswith("GIT_") and k != "XDG_CONFIG_HOME"}
     env["HOME"] = str(github.real_home())
+    env["GIT_CONFIG_NOSYSTEM"] = "1"  # a public remote needs none of it
     return env
 
 
@@ -850,30 +874,38 @@ def _lines(commits: tuple[str, ...] | list[str], mark: str = "") -> bytes:
 
 def remote_commits(url: str,
                    run: Callable[..., subprocess.CompletedProcess],
-                   ) -> tuple[str, ...]:
+                   out: TextIO | None = None) -> tuple[str, ...]:
     """The commits the remote at *url* holds, as it says itself (``git
     ls-remote``, in :func:`asking_env`): not this clone's remote-tracking
-    branches, which a command in the clone can move. Those this clone
-    lacks (the project moved on since its last fetch) are fetched, with
-    no branch moved, so that the scan can leave out what they hold; when
-    they cannot be, the scan counts what they hold as new."""
+    branches, which a command in the clone can move. Those of its
+    branches and tags this clone lacks (the project moved on since its
+    last fetch) are fetched, with no branch moved, so that the scan can
+    leave out what they hold; when they cannot be, the scan counts what
+    they hold as new, and says so on *out*. Not its pull requests' refs,
+    which move with every push to them."""
     env = asking_env()
-    listed = _git(run, "ls-remote", url, env=env)
-    commits = tuple(sorted({
-        row.split("\t", 1)[0] for row in listed.split("\n")
-        if re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?\t\S.*", row)}))
+    rows = [row.split("\t", 1) for row in _git(
+        run, "ls-remote", url, env=env).split("\n")
+        if re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?\t\S.*", row)]
+    commits = tuple(sorted({sha for sha, _ in rows}))
     if not commits:
         return commits
-    missing = [row.split(" ", 1)[0] for row in _git(
+    missing = {row.split(" ", 1)[0] for row in _git(
         run, "cat-file", "--batch-check", stdin=_lines(commits)).split("\n")
-        if row.endswith(" missing")]
-    if missing:
+        if row.endswith(" missing")}
+    wanted = sorted({sha for sha, ref in rows if sha in missing
+                     and ref.startswith(("refs/heads/", "refs/tags/"))})
+    if wanted:
         try:
             _git(run, "fetch", "-q", "--no-tags", "--no-write-fetch-head",
                  "--no-recurse-submodules", "--stdin", url,
-                 stdin=_lines(missing), env=env)
+                 stdin=_lines(wanted), env=env)
         except SetupError as why:
             log.info("push scan: not fetched from %s: %s", url, why)
+            if out is not None:
+                print(f"Note: what {url} holds and this clone lacks could "
+                      f"not be fetched ({why}), so the scan counts it as "
+                      f"new: `git fetch` it, then push again.", file=out)
     return commits
 
 
@@ -1487,9 +1519,9 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                 ranges += pushed
                 if pushed:  # what the fork or the project holds is not new
                     held = tuple(sorted(set(
-                        remote_commits(url, subprocess.run)
+                        remote_commits(url, subprocess.run, out)
                         + remote_commits(upstream_url(cfg.repo),
-                                         subprocess.run))))
+                                         subprocess.run, out))))
             return scan(cfg, paths, ranges, out, secret, refs=refs,
                         held=held)
         gh = GitHub(token(), api) if api else GitHub(token())
