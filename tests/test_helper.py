@@ -2595,13 +2595,13 @@ class TestWatch:
         working = tmp_path / "working"
         working.mkdir()
         checkout = tmp_path / "checkout"
-        (checkout / ".worktrees" / "issue-4").mkdir(parents=True)
+        tree = worktree(checkout, "agent-1", "helper/issue-4")
         helper.write_lease(helper.lease_path(working, 4), {
             "issue": 4, "take": 1, "pid": 1, "session": "s-1",
             "checkout": str(checkout)})
         c = helper.Context(cfg, GitHub(TOKEN, fake.url), io.StringIO(),
                            HELPER[0], HELPER[1], working=working)
-        return c, checkout / ".worktrees" / "issue-4"
+        return c, tree
 
     def run(self, c, clock, claude=None):
         return helper.watch(c, 4, claude or Path("/nonexistent"), (),
@@ -2795,13 +2795,28 @@ class TestWatch:
             helper.REFUSED
 
 
+def worktree(checkout: Path, name: str, on: str) -> Path:
+    """A worktree of the clone *checkout*, made as Claude Code makes one
+    (under ``.claude/worktrees/``), on branch *on*: git's own files of it
+    included."""
+    tree = checkout / ".claude" / "worktrees" / name
+    tree.mkdir(parents=True)
+    (tree / ".git").write_text(f"gitdir: {checkout}/.git/worktrees/{name}\n")
+    entry = checkout / ".git" / "worktrees" / name
+    entry.mkdir(parents=True)
+    (entry / "HEAD").write_text(f"ref: refs/heads/{on}\n")
+    (entry / "gitdir").write_text(f"{tree}/.git\n")
+    return tree
+
+
 class TestWorkMoved:
-    """ADR 0016: the work moved when a file in the order's worktree
-    changed, or the record of the session the order's lease names."""
+    """ADR 0016: the work moved when a file in a worktree on the order's
+    branch changed, or the record of the session the order's lease
+    names."""
 
     def test_it_reads_the_worktree_and_the_sessions_record(self, tmp_path):
         working, checkout = tmp_path / "working", tmp_path / "co"
-        tree = checkout / ".worktrees" / "issue-4-2"
+        tree = worktree(checkout, "agent-a1", "helper/issue-4-2")
         (tree / "src").mkdir(parents=True)
         (tree / "src" / "a.py").write_text("x")
         os.utime(tree / "src" / "a.py", (LATER + 5, LATER + 5))
@@ -2815,6 +2830,34 @@ class TestWorkMoved:
         os.utime(claude / "projects" / "p" / "s-1.jsonl",
                  (LATER + 9, LATER + 9))
         assert helper.moved_at(working, 4, claude) == (LATER + 9, True)
+
+    def test_the_newest_of_the_worktrees_on_its_branch(self, tmp_path):
+        """A session that continues an order may make a worktree of its
+        own while the one that ended still holds the branch."""
+        working, checkout = tmp_path / "working", tmp_path / "co"
+        for name, t in (("agent-a1", 30), ("agent-b2", 20)):
+            tree = worktree(checkout, name, "helper/issue-4")
+            (tree / "f").write_text("x")
+            os.utime(tree / "f", (LATER + t, LATER + t))
+        helper.write_lease(helper.lease_path(working, 4), {
+            "issue": 4, "take": 1, "checkout": str(checkout)})
+        assert helper.moved_at(working, 4, tmp_path / "claude") == (
+            LATER + 30, False)
+
+    def test_only_worktrees_on_the_orders_branch(self, tmp_path):
+        checkout = tmp_path / "co"
+        mine = worktree(checkout, "agent-a1", "helper/issue-4")
+        worktree(checkout, "agent-b2", "helper/issue-40")
+        worktree(checkout, "agent-c3", "worktree-agent-c3")
+        (checkout / ".git" / "worktrees" / "gone").mkdir()  # no HEAD
+        half = checkout / ".git" / "worktrees" / "half"
+        half.mkdir()
+        (half / "HEAD").write_text("ref: refs/heads/helper/issue-4\n")
+        (half / "gitdir").write_text("")  # not yet written
+        (checkout / ".git" / "worktrees" / "bad").mkdir()
+        (checkout / ".git" / "worktrees" / "bad" / "HEAD").write_bytes(b"\xff")
+        assert helper.worktrees_on(checkout, "helper/issue-4") == [mine]
+        assert helper.worktrees_on(tmp_path / "none", "helper/issue-4") == []
 
     @pytest.mark.parametrize("lease", [
         "{", "[]", '{"take": "1", "checkout": "/x", "session": "s-1"}',
@@ -3584,8 +3627,9 @@ class TestSandbox:
     """Rule 9: setup walls the helper's sessions in with Claude Code's
     sandbox, and ``wait`` works unattended only behind a wall."""
 
-    def expected(self, clone, trust, home, gh, programs=()):
+    def expected(self, clone, trust, home, gh, programs=(), claude=None):
         """The settings setup writes off a Mac, in full."""
+        claude = claude or home / ".claude"
         return {
             "sandbox": {
                 "enabled": True, "failIfUnavailable": True,
@@ -3596,7 +3640,8 @@ class TestSandbox:
                 "filesystem": {
                     "denyRead": ["~/"],
                     "allowRead": [str(p) for p in [
-                        clone, trust.parent, gh, home / ".gitconfig",
+                        clone, trust.parent, gh, claude / "projects",
+                        home / ".gitconfig",
                         home / ".config/git/config",
                         home / ".config/git/ignore",
                         home / ".config/git/attributes",
@@ -3612,18 +3657,35 @@ class TestSandbox:
                 ".claude/commands/**", ".git/hooks/**", ".git/config"))],
             "env": {"UV_CACHE_DIR": str(clone / ".uv-cache")}}
 
+    def test_claude_codes_records_are_where_its_settings_say(self, fake,
+                                                             tmp_path):
+        """``helper watch``, which the session starts in the sandbox,
+        reads them."""
+        code, out = run(fake, tmp_path / "helper.json", *SETUP,
+                        env={"CLAUDE_CONFIG_DIR": str(tmp_path / "cc")})
+        assert code == 0
+        reads = json.loads(sandbox.settings_path(
+            tmp_path / "clone").read_text())["sandbox"]["filesystem"][
+                "allowRead"]
+        assert str(tmp_path / "cc" / "projects") in reads
+        assert str(Path.home() / ".claude" / "projects") not in reads
+
     def test_the_settings_in_full(self, tmp_path):
         home, clone = tmp_path / "home", tmp_path / "clone"
         trust = home / ".config" / "tigerharness" / "helper.json"
         gh = home / "gh-helper"
-        got = sandbox.block(clone, trust, home, gh, False, [home / "bin"])
-        assert got == self.expected(clone, trust, home, gh, [home / "bin"])
+        claude = tmp_path / "claude-config"
+        got = sandbox.block(clone, trust, home, gh, False, [home / "bin"],
+                            claude)
+        assert got == self.expected(clone, trust, home, gh, [home / "bin"],
+                                    claude)
         # Nothing of setup's may be written, and no rule starts from the
         # session's own folder, which may be a worktree.
         writes = got["sandbox"]["filesystem"]["allowWrite"]
         assert str(trust) not in writes and str(trust.parent) not in writes
         assert all(rule.startswith("Edit(//") for rule in got["deny"])
-        mac = sandbox.block(clone, trust, home, gh, True, [home / "bin"])
+        mac = sandbox.block(clone, trust, home, gh, True, [home / "bin"],
+                            claude)
         assert mac["sandbox"].pop("enableWeakerNetworkIsolation") is True
         assert mac == got
 

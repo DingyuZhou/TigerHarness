@@ -291,8 +291,10 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
      computer's folders. Each Bash command of a session started in the clone, a
      sub-agent's too, runs inside it, and none may run outside it. Such a command:
      - reads, of the home folder, only the clone, `~/.config/tigerharness/`, the
-       helper's own GitHub CLI folder, git's settings (not its `credentials`
-       file), and the folders of git, gh, uv and uv's Pythons and tools;
+       helper's own GitHub CLI folder, Claude Code's records of sessions (its
+       `projects` folder: `helper watch` reads when the work moved), git's
+       settings (not its `credentials` file), and the folders of git, gh, uv
+       and uv's Pythons and tools;
      - writes the clone, its temporary folder, the two lock files and the notes
        in `working/`, never the trust file. uv's cache is in the clone (`.uv-cache`): one in the home
        folder is shared with programs that run outside the sandbox;

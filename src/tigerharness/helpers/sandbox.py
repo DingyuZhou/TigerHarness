@@ -6,8 +6,9 @@ computer's folders. From the next session started in the clone:
 
 - each Bash command, a sub-agent's too, runs inside the sandbox and may
   not be run outside it. Of the home folder it reads only the clone,
-  TigerHarness's folder, the helper's own GitHub CLI folder, git's
-  settings and the programs it runs. It writes the clone (uv's cache is
+  TigerHarness's folder, the helper's own GitHub CLI folder, Claude
+  Code's records of sessions (``helper watch`` reads when the work
+  moved), git's settings and the programs it runs. It writes the clone (uv's cache is
   there too), the helper's two lock files, its notes in ``working/`` and
   its temporary folder. Its hosts are GitHub's and PyPI's;
 - Claude Code's Read tool refuses files outside the clone, and deny rules
@@ -137,13 +138,13 @@ def program_folders(home: Path, which: Callable[[str], str | None],
 
 
 def block(clone: Path, trust: Path, home: Path, gh: Path, mac: bool,
-          programs: list[Path]) -> dict[str, Any]:
+          programs: list[Path], claude: Path) -> dict[str, Any]:
     """What setup puts into the clone's settings: ``sandbox``, the
     permission that keeps Claude Code's Read tool in the clone, the
     ``deny`` rules, and uv's cache in ``env``. (Not the one that keeps
     Edit and Write in the clone: it takes away the EnterWorktree tool.)"""
     reads = list(dict.fromkeys([
-        clone, trust.parent, gh, home / ".gitconfig",
+        clone, trust.parent, gh, claude / "projects", home / ".gitconfig",
         *(home / ".config" / "git" / name for name in GIT_FILES),
         home / ".local" / "bin",
         *(home / ".local" / "share" / "uv" / name

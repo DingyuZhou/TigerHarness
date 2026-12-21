@@ -491,7 +491,7 @@ class Context:
     #: starts none.
     spawn: Callable[[int], None] | None = None
     #: The checkout ``take`` runs in, noted in the lease: the order's
-    #: worktree is under it (the helper-loop skill).
+    #: worktree is one of its clone's (the helper-loop skill).
     checkout: str = ""
 
     def _whoami(self) -> None:
@@ -1085,11 +1085,31 @@ def session_record(claude: Path, session: str) -> list[Path]:
             if p.exists()]
 
 
+def worktrees_on(checkout: Path, name: str) -> list[Path]:
+    """The worktrees of the clone *checkout* that are on branch *name*, as
+    git's own files there name them: wherever they are, Claude Code's
+    included (in its sandbox git cannot add one)."""
+    try:
+        entries = sorted((checkout / ".git" / "worktrees").iterdir())
+    except OSError:
+        return []
+    found = []
+    for entry in entries:
+        try:
+            head = (entry / "HEAD").read_text(encoding="utf-8").strip()
+            gitdir = (entry / "gitdir").read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError):
+            continue  # not a worktree's, or one being made or removed
+        if head == f"ref: refs/heads/{name}" and gitdir:
+            found.append(Path(gitdir).parent)
+    return found
+
+
 def moved_at(working: Path, number: int, claude: Path,
              now: float = float("inf")) -> tuple[float, bool]:
     """When the work on the order in issue *number* last moved, up to
-    *now*: the newest change in its worktree, or in the record of the
-    session its lease names; and whether that record was found."""
+    *now*: the newest change in a worktree on its branch, or in the record
+    of the session its lease names; and whether that record was found."""
     try:
         lease = json.loads(lease_path(working, number).read_text(
             encoding="utf-8"))
@@ -1101,8 +1121,8 @@ def moved_at(working: Path, number: int, claude: Path,
     session = session_id({SESSION_ENV: str(lease.get("session") or "")})
     newest = 0.0
     if isinstance(checkout, str) and type(take) is int:
-        folder = branch(number, take).removeprefix("helper/")
-        newest = _newest(Path(checkout) / ".worktrees" / folder, now=now)
+        for tree in worktrees_on(Path(checkout), branch(number, take)):
+            newest = max(newest, _newest(tree, now=now))
     record = session_record(claude, session)
     for path in record:
         newest = max(newest, _newest(path, now=now))
@@ -1687,7 +1707,7 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
     walls = sandbox.block(
         clone, path, home,
         sandbox.gh_folder(env, sandbox.read(settings), clone, home),
-        mac, sandbox.program_folders(home, shutil.which))
+        mac, sandbox.program_folders(home, shutil.which), claude_dir(env))
     for problem in sandbox.problems():
         print(f"Note: {problem}: Claude Code's sandbox is weaker in this "
               f"clone.", file=out)
