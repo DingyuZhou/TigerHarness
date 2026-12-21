@@ -317,6 +317,8 @@ NOT_A_SETTING = {
     ),
     "the GitHub CLI's own: helper setup lets the sandbox read the folder "
     "it names": ("GH_CONFIG_DIR",),
+    "git's own: the push scan sets it or leaves it out for the git it "
+    "runs": ("GIT_CONFIG_NOSYSTEM", "GIT_GRAFT_FILE"),
     "uv or a virtual environment sets it": (
         "UV_RUN_RECURSION_DEPTH", "VIRTUAL_ENV",
     ),
