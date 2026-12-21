@@ -20,13 +20,12 @@ You need:
 - on Linux, also `bubblewrap` and `socat`, from the system's packages: Claude
   Code's sandbox needs them.
 
-The helper works while nobody watches, so it works only behind a wall
-([rule 9](adr/0015-several-computers-through-github.md#rules-each-with-a-test-that-fails-without-it)):
-a computer login of its own, or, on Linux, Claude Code's sandbox, which step 3
-turns on for its folder either way. On a Mac it needs a login of its own: the
-sandbox there cannot keep a session away from the login's keychain. Make one in
-System Settings, Users & Groups, sign in to it, and do every step below there.
-On Linux a login of its own is the better wall too.
+The helper works while nobody watches, so it works only on a computer login of
+its own, with nobody's own work, GitHub sign-in, passwords or company files on
+it ([rule 9](adr/0015-several-computers-through-github.md#rules-each-with-a-test-that-fails-without-it)).
+Make one (on a Mac: System Settings, Users & Groups; on Linux: the system's
+settings for users), sign in to it, and do every step below there. Step 3 also turns on Claude Code's
+sandbox for the helper's folder, as a second layer.
 
 In the commands below, replace `Kim` with the helper's name (letters, digits, `-`
 and `_`, but not `any` or `lead`) and `kim-helper` with its GitHub account. Do
@@ -123,8 +122,8 @@ with the helper's login, not yours, and the last command shows `GH_CONFIG_DIR`.
 
 It shows the account this computer acts as, and the accounts whose orders count,
 then asks two questions. To the first, type `y` only if this computer login is
-the helper's alone: nobody's own work, GitHub sign-in or company files are on
-it. To the second, type `y` if the accounts are right: it writes the trust file,
+the helper's alone: nobody's own work, GitHub sign-in, passwords or company
+files are on it. Without that `y`, the helper will not wait for work. To the second, type `y` if the accounts are right: it writes the trust file,
 and Claude Code's sandbox into this folder's `.claude/settings.local.json`. It
 asks only in a terminal, so a Claude Code session cannot answer for you. It also finds the helper's fork of the project,
 where its pushes may go. Add `--private-word WORD` for each word that must
@@ -140,7 +139,7 @@ while it cannot, every push is refused.
 
 **Check:** it prints `Written:` and a path in `~/.config/tigerharness/`, then
 `Written:` and the path of `.claude/settings.local.json`. If it notes settings
-that open the sandbox, the helper works only on a login of its own. If it says the account can write to the project,
+that weaken the sandbox, the helper still works: they weaken the second layer. If it says the account can write to the project,
 start over, whichever account it names: the sign-in, the fork and the clone's
 email may all have come from it. Close every private window, then, in a new
 terminal, `cd` to the folder you ran step 2 from, and:
@@ -246,12 +245,12 @@ before and has not finished comes first; then orders with the label `P0`, then
   helper's login), and do step 3 again. Else, in the terminal of step 1, `cd`
   to the folder you ran step 2 from, move the clone aside (`mv TigerHarness
   "TigerHarness-old-$(date +%s)"`), and do steps 2 and 3 again.
-- **The wait says nothing walls the session in.** Step 3 was not told that
-  this login is the helper's alone. On a Mac, give the helper a login of its
-  own and do every step there. On Linux, Claude Code may have been started
-  somewhere other than the `TigerHarness` folder, or step 3 has not been run
-  there since it began to write the sandbox: do step 3 again, then start the
-  loop again.
+- **The wait says setup was not told that this login is the helper's
+  alone.** Give the helper a login of its own, do every step there, and answer
+  `y` to step 3's first question.
+- **The session says a command may not be written from here.** The sandbox
+  keeps the session from writing the trust file and git's hooks: run that
+  command yourself, in a terminal in the `TigerHarness` folder.
 - **On Linux, Claude Code does not start in the folder.** Its sandbox lacks
   `bubblewrap` or `socat`: install them, and start it again.
 - **"No usable answer from GitHub".** GitHub or the network is away. The
