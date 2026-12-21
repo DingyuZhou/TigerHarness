@@ -33,10 +33,10 @@ order's branch starts from `upstream/develop`, which may not have it.
 
 ## The loop
 
-1. Start `TH helper wait` as a background command (Bash with
-   `run_in_background`), with `--skip <n>` for every issue skipped so far
-   (step 3). In a phone session (Remote Control) also give it
-   `--minutes 110` and the Bash `timeout` 7200000. Then end your turn with
+1. Start `TH helper wait --minutes 110` as a background command (Bash
+   with `run_in_background` and the `timeout` 7200000), with `--skip <n>`
+   for every issue skipped so far (step 3). Always give both: the wait must
+   end on its own time limit, before Bash's ends it. Then end your turn with
    one short line, "Waiting for work orders.": waiting costs no tokens. (A
    turn with no text at all makes Claude Code ask for one, which costs a
    reply.)
