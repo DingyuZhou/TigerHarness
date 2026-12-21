@@ -49,8 +49,9 @@ from typing import Any, Callable, Iterator, TextIO
 
 from .github import (
     ORDER_END, ORDER_HEAD, RETURNED_HEAD, TAKEN_HEAD, TEXT_MAX, Config,
-    GitHub, SetupError, Unknown, _fold, account, bounded, clean, find_order,
-    has_mark, is_login, is_name, is_repo, leaks, mark, same_name,
+    GitHub, SetupError, TooLong, Unknown, _fold, account, bounded, clean,
+    find_order, has_mark, is_login, is_name, is_repo, leaks, mark, same_name,
+    too_long_at,
 )
 from .helper import REFUSED, UNKNOWN, _post, branch, standing
 
@@ -964,19 +965,23 @@ def _signed_in(gh: GitHub) -> int:
 
 def _look(ck: Check, data: dict[str, Any], number: int) -> None:
     """Follow one order, note when it was looked at, and tell the Operator
-    once when its issue has not been readable for a day."""
+    once when its issue has not been readable for a day: why, when its
+    comment list is longer than the lead reads."""
     rec = data["sent"][str(number)]
     try:
         _follow(ck, data, number)
     except Unknown as exc:
         log.info("helpers check: issue #%s: %s", number, exc)
         since = rec.setdefault("failing_since", _stamp(ck.now))
+        why = (f"its comment list is too long to read ({too_long_at()} "
+               f"comments or more)." if isinstance(exc, TooLong) else
+               "deleted, moved, or not in the repository of the lead's "
+               "token?")
         if (ck.now - _seconds(since) >= UNREADABLE_S
                 and "unreadable" not in rec["told"]
                 and ck.tell(rec, "unreadable", f"Issue #{number} (task "
                             f"{rec['task']}) has not been readable for a "
-                            f"day: deleted, moved, or not in the repository "
-                            f"of the lead's token? {_where(rec)}")):
+                            f"day: {why} {_where(rec)}")):
             rec["told"].append("unreadable")
     except SKIP as exc:
         log.info("helpers check: issue #%s: %s", number, exc)

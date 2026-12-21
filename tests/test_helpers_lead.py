@@ -1100,6 +1100,23 @@ class TestCheck:
         lead.check(ck(fake, cfg_path, root, slack=slack, now=NOON + 31 * HOUR))
         assert "failing_since" not in lead.read_state(root)["sent"]["1"]
 
+    def test_an_issue_with_more_comments_than_it_reads_says_so(
+            self, fake, cfg_path, root, task, tmp_path, monkeypatch):
+        sent(fake, cfg_path, task, tmp_path)
+        monkeypatch.setattr("tigerharness.helpers.github.PER_PAGE", 1)
+        monkeypatch.setattr("tigerharness.helpers.github.MAX_PAGES", 2)
+        for _ in range(2):
+            fake.comment(1, 4242, "A word.")
+        slack = Slack()
+        for hours in (1, 26):
+            lead.check(ck(fake, cfg_path, root, slack=slack,
+                          now=NOON + hours * HOUR))
+        assert slack.said == [
+            f"Issue #1 (task {task}) has not been readable for a day: its "
+            f"comment list is too long to read (2 comments or more). Task "
+            f"{task} is still paused: `tigerharness journal resume {task}` "
+            f"puts it back on the board, or finish it."]
+
     def test_one_check_or_send_at_a_time(self, fake, cfg_path, root,
                                          monkeypatch):
         held = []
