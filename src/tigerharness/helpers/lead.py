@@ -30,11 +30,14 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import errno
 import fcntl
+import getpass
 import json
 import logging
 import os
 import secrets
+import stat
 import sys
 import tempfile
 import time
@@ -45,7 +48,7 @@ from typing import Any, Callable, Iterator, TextIO
 
 from .github import (
     ORDER_END, ORDER_HEAD, RETURNED_HEAD, TAKEN_HEAD, TEXT_MAX, Config,
-    GitHub, SetupError, Unknown, account, bounded, clean, find_order,
+    GitHub, SetupError, Unknown, _fold, account, bounded, clean, find_order,
     gh_token, has_mark, is_login, is_name, is_repo, leaks, mark, same_name,
 )
 from .helper import REFUSED, UNKNOWN, _post, branch, standing
@@ -63,9 +66,12 @@ SILENT_S = 4 * 3600
 RESERVED = ("any", "lead")
 #: A task folder holding this file is never sent to a helper.
 PRIVATE = "PRIVATE"
-#: A line of a task's brief this long or longer found in an order means
-#: the order copies the brief.
-BRIEF_LINE = 40
+#: This many words in a row from one of a task's files, found in the same
+#: order in an order (case, spacing and punctuation aside), mean the order
+#: copies them.
+RUN_WORDS = 8
+#: How much of each of a task's files is compared with an order.
+FILE_MAX = 1_000_000
 #: The lead's record, in the journal, and its lock.
 STATE_DIR = ".helpers"
 STATE_FILE = "state.json"
@@ -358,13 +364,103 @@ def _seconds(stamp: Any) -> float:
 
 # ---------------------------------------------------------------- send
 
-def _copies_brief(text: str, brief: str) -> bool:
-    """Does the order *text* hold the task's brief, or a long line of it?"""
-    brief = clean(brief).strip()
-    if text == brief:
-        return True
-    return any(len(line.strip()) >= BRIEF_LINE and line.strip() in text
-               for line in brief.split("\n"))
+def _words(text: str) -> list[str]:
+    """*text* as its words: the runs of letters and digits, folded as a
+    private word is looked for (:func:`.github._fold`)."""
+    return "".join(c if c.isalnum() else " " for c in _fold(text)).split()
+
+
+def _runs(words: list[str], size: int) -> set[tuple[str, ...]]:
+    return {tuple(words[i:i + size]) for i in range(len(words) - size + 1)}
+
+
+def _copies(text: str, sources: list[str], title: str = "") -> bool:
+    """Does the order *text* hold one of *sources* whole, or does it or
+    its *title* hold :data:`RUN_WORDS` words in a row of one, however it
+    is wrapped?"""
+    words = _words(text)
+    runs = _runs(_words(f"{title}\n{text}"), RUN_WORDS)
+    for source in sources:
+        theirs = _words(source)
+        if (theirs and theirs == words) or runs & _runs(theirs, RUN_WORDS):
+            return True
+    return False
+
+
+def _task_folder(paths: Any, task_id: str) -> Path:
+    """The folder of task *task_id*, in whichever tray it is (in
+    ``active/`` when it is in none)."""
+    for tray in (paths.active, paths.needs_input, paths.done):
+        if (tray / task_id / "status.json").is_file():
+            return tray / task_id
+    return paths.task_dir(task_id)
+
+
+def _read_own(path: Path) -> str:
+    """The text of *path*, a file of the task's own; empty when it is
+    gone, or is a link or no plain file."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                     | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return ""
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            return ""
+        raise
+    with os.fdopen(fd, "rb") as fh:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return ""
+        return fh.read(FILE_MAX).decode("utf-8", "replace")
+
+
+def _task_texts(paths: Any, task_id: str) -> list[str]:
+    """Every file of task *task_id*: its folder (``task.md``,
+    ``progress.md``, ``questions.md``, its worklog and artifacts) and the
+    Operator's words about it in ``operator/``. A file or folder that is
+    gone reads as nothing; one that cannot be read raises
+    :class:`SetupError`, and nothing is sent."""
+    from ..journal import operator_words
+
+    files = [operator_words.words_file(paths, task_id)]
+    folder = _task_folder(paths, task_id)
+
+    def unreadable(exc: OSError) -> None:
+        if not isinstance(exc, FileNotFoundError):
+            raise exc
+    try:
+        for top, _dirs, names in os.walk(folder, onerror=unreadable):
+            files += [Path(top) / name for name in sorted(names)]
+        return [_read_own(path) for path in files]
+    except OSError as exc:
+        raise SetupError(f"a file of task {task_id} cannot be read "
+                         f"({type(exc).__name__}): nothing was sent") \
+            from None
+
+
+def _user_name() -> str:
+    try:
+        return getpass.getuser()
+    except (OSError, KeyError):
+        return Path.home().name
+
+
+def _names_this_computer(text: str, cfg: LeadConfig) -> list[str]:
+    """Where *text* names this computer: the home folder, the lead team's
+    folder, or the user name (as a word): private words that every order
+    keeps out, listed or not. One note per line, naming the kind only."""
+    places = [(what, _fold(str(where))) for what, where in (
+        ("the home folder", Path.home()),
+        ("the team's folder", Path(cfg.journal).parent)) if where.parent
+        != where]
+    user = _words(_user_name())
+    notes = []
+    for n, line in enumerate(text.split("\n"), start=1):
+        notes += [f"line {n}: {what}" for what, where in places
+                  if where in _fold(line)]
+        if user and _runs(_words(line), len(user)) & {tuple(user)}:
+            notes.append(f"line {n}: the user name")
+    return notes
 
 
 def send(gh: GitHub, cfg: LeadConfig, task_id: str, name: str,
@@ -391,7 +487,7 @@ def send(gh: GitHub, cfg: LeadConfig, task_id: str, name: str,
         if status is None:
             print(f"No task {task_id!r} in {root}.", file=out)
             return REFUSED
-        folder = paths.status_json(task_id).parent
+        folder = _task_folder(paths, task_id)
         if (folder / PRIVATE).exists():
             print(f"Task {task_id} is marked private ({folder / PRIVATE}): "
                   f"it never goes to GitHub.", file=out)
@@ -401,20 +497,17 @@ def send(gh: GitHub, cfg: LeadConfig, task_id: str, name: str,
         except OSError as exc:
             raise SetupError(f"{order_file} cannot be read "
                              f"({type(exc).__name__})") from None
-        try:
-            brief = paths.task_md(task_id).read_text(encoding="utf-8")
-        except OSError:
-            brief = ""
-        if not text or _copies_brief(text, brief):
+        if not text or _copies(text, _task_texts(paths, task_id), title):
             print("Write the order for the public in its own file: not the "
-                  "task's brief, nor lines of it, and not empty. Nothing was "
-                  "sent.", file=out)
+                  "task's brief, nor words of its files, and not empty. "
+                  "Nothing was sent.", file=out)
             return REFUSED
         if issue is None and not title.strip():
             print("Give a --title for the new issue, or --issue to post "
                   "under one. Nothing was sent.", file=out)
             return REFUSED
-        hits = leaks(f"{title}\n{text}", cfg.private_words, (gh.token,))
+        hits = leaks(f"{title}\n{text}", cfg.private_words, (gh.token,)) \
+            + _names_this_computer(f"{title}\n{text}", cfg)
         if hits:
             print("Not sent, it would leak: " + "; ".join(hits), file=out)
             return REFUSED

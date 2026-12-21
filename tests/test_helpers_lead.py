@@ -315,10 +315,144 @@ class TestSend:
         assert status_of(root, task) == "paused"
         assert lead.read_state(root)["sent"] == {}
 
-    def test_a_brief_it_cannot_read_does_not_stop_it(self, fake, cfg_path,
-                                                     root, task, tmp_path):
+    def test_a_brief_that_is_gone_does_not_stop_it(self, fake, cfg_path,
+                                                   root, task, tmp_path):
         (root / "active" / task / "task.md").unlink()
         sent(fake, cfg_path, task, tmp_path)
+
+    WORDS = ("Keep the cache warm on the second machine before nine, and "
+             "never restart it")
+
+    @pytest.mark.parametrize("where", [
+        "task.md", "progress.md", "questions.md", "worklog/1.md",
+        "artifacts/notes.txt", "operator"])
+    def test_an_order_holds_no_run_of_words_from_the_tasks_files(
+            self, fake, cfg_path, root, task, tmp_path, where):
+        """However the order wraps them: eight words in a row from any of
+        the task's files, the Operator's words about it included."""
+        path = (root / "operator" / f"{task}.md" if where == "operator"
+                else root / "active" / task / where)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"Some words first.\n\n{self.WORDS}.\n")
+        order = ("Please:   keep  the CACHE\nwarm - on the second\n"
+                 "machine, then report.")
+        code, out = run(fake, cfg_path, "send", task, "--to", "Sai",
+                        "--order", str(order_file(tmp_path, order)),
+                        "--title", "T")
+        assert code == REFUSED and "nor words of its files" in out
+        assert fake.issues == {}
+        code, out = run(fake, cfg_path, "send", task, "--to", "Sai",
+                        "--order", str(order_file(tmp_path, "Fix it.")),
+                        "--title", "Keep the cache warm on the second "
+                                   "machine")
+        assert code == REFUSED and fake.issues == {}
+
+    def test_a_private_task_in_any_tray_is_refused(self, fake, cfg_path,
+                                                   root, task, tmp_path):
+        JournalPaths(root=root).ensure()
+        (root / "active" / task).rename(root / "needs_input" / task)
+        (root / "needs_input" / task / lead.PRIVATE).touch()
+        code, out = run(fake, cfg_path, "send", task, "--to", "Sai",
+                        "--order", str(order_file(tmp_path)), "--title", "T")
+        assert code == REFUSED and "is marked private" in out
+
+    def test_a_short_brief_copied_whole_is_refused(self, fake, cfg_path,
+                                                   root, task, tmp_path):
+        (root / "active" / task / "task.md").write_text("# Fix: the parser")
+        code, out = run(fake, cfg_path, "send", task, "--to", "Sai",
+                        "--order", str(order_file(tmp_path, "Fix the parser")),
+                        "--title", "T")
+        assert code == REFUSED and fake.issues == {}
+
+    def test_links_and_odd_files_in_the_task_are_not_read(
+            self, fake, cfg_path, root, task, tmp_path):
+        import os
+        folder = root / "active" / task
+        other = tmp_path / "elsewhere.md"
+        other.write_text(f"{self.WORDS}.\n")
+        (folder / "linked.md").symlink_to(other)
+        os.mkfifo(folder / "pipe")
+        order = f"{self.WORDS}, as said elsewhere."
+        sent_ok = run(fake, cfg_path, "send", task, "--to", "Sai", "--order",
+                      str(order_file(tmp_path, order)), "--title", "T")
+        assert sent_ok[0] == 0, sent_ok[1]
+
+    def test_a_task_file_it_cannot_read_stops_it(self, fake, cfg_path, root,
+                                                 task, tmp_path, monkeypatch):
+        import os
+        real = os.open
+
+        def refusing(path, *args, **kw):
+            if str(path).endswith("progress.md"):
+                raise PermissionError(13, "Permission denied")
+            return real(path, *args, **kw)
+        monkeypatch.setattr(lead.os, "open", refusing)
+        code, out = run(fake, cfg_path, "send", task, "--to", "Sai",
+                        "--order", str(order_file(tmp_path)), "--title", "T")
+        monkeypatch.undo()
+        assert code == REFUSED and "cannot be read (PermissionError)" in out
+        assert fake.issues == {}
+
+    def test_a_task_folder_it_cannot_list_stops_it(
+            self, fake, cfg_path, root, task, tmp_path, monkeypatch):
+        def walk(top, onerror):
+            onerror(PermissionError(13, "Permission denied"))
+            return iter(())
+        monkeypatch.setattr(lead.os, "walk", walk)
+        code, out = run(fake, cfg_path, "send", task, "--to", "Sai",
+                        "--order", str(order_file(tmp_path)), "--title", "T")
+        assert code == REFUSED and "cannot be read" in out
+
+    @pytest.mark.parametrize("where", ["home", "user", "user-title"])
+    def test_an_order_never_names_this_computer(
+            self, fake, cfg_path, root, task, tmp_path, monkeypatch, where):
+        """The home folder, the team's folder and the user name are kept
+        out like the private words, though no list names them."""
+        monkeypatch.setenv("HOME", "/home/kogure")
+        monkeypatch.setenv("LOGNAME", "kogure")
+        order, title = {
+            "home": ("Read /home/kogure/notes first.", "T"),
+            "user": ("Ask Kogure's script for the list.", "T"),
+            "user-title": ("Fix it.", "For kogure"),
+        }[where]
+        code, out = run(fake, cfg_path, "send", task, "--to", "Sai",
+                        "--order", str(order_file(tmp_path, order)),
+                        "--title", title)
+        assert code == REFUSED and "it would leak" in out
+        assert {"home": "line 2: the home folder",
+                "user": "line 2: the user name",
+                "user-title": "line 1: the user name"}[where] in out
+        assert fake.issues == {} and "kogure" not in out.lower()
+
+    def test_nor_the_teams_folder(self, monkeypatch):
+        monkeypatch.setenv("HOME", "/home/kogure")
+        monkeypatch.setenv("LOGNAME", "kogure")
+        cfg = lead.LeadConfig("o/p", "/srv/teams/shohoku/journal")
+        assert lead._names_this_computer(
+            "Fix it.\nThe log: /SRV/teams/shohoku/journal/x.log", cfg) == [
+            "line 2: the team's folder"]
+
+    def test_a_task_with_no_folder_has_no_files_but_the_operators(
+            self, root):
+        paths = JournalPaths(root=root)
+        assert lead._task_texts(paths, "20261217-none-00000000") == [""]
+
+    def test_a_word_that_holds_the_user_name_is_not_it(
+            self, fake, cfg_path, task, tmp_path, monkeypatch):
+        monkeypatch.setenv("LOGNAME", "sai")
+        monkeypatch.setenv("HOME", "/")
+        code, out = run(fake, cfg_path, "send", task, "--to", "Sai",
+                        "--order", str(order_file(tmp_path, "He said so.")),
+                        "--title", "T")
+        assert code == 0, out
+
+    def test_without_a_user_name_the_home_folder_names_it(self, monkeypatch,
+                                                          tmp_path):
+        def none():
+            raise OSError("no such user")
+        monkeypatch.setattr(lead.getpass, "getuser", none)
+        monkeypatch.setenv("HOME", str(tmp_path / "akagi"))
+        assert lead._user_name() == "akagi"
 
     def test_an_order_file_or_record_it_cannot_read(self, fake, cfg_path,
                                                     root, task, tmp_path):
