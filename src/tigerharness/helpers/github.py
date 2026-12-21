@@ -69,9 +69,10 @@ class Gone(Unknown):
 
 
 class Refused(Unknown):
-    """GitHub answered 403 or 422, and not for a rate limit: it will not
-    do this with this sign-in. Still :class:`Unknown` to every caller
-    that does not ask for more."""
+    """GitHub answered 403 or 422, not marked as a rate limit
+    (:func:`_throttled`): it will not do this, as asked or with this
+    sign-in. Still :class:`Unknown` to every caller that does not ask for
+    more."""
 
 
 class TooLong(Unknown):
@@ -117,8 +118,8 @@ def _fetch(req: urllib.request.Request) -> bytes:
         log.info("helper: %s %s: GitHub answered %s", req.get_method(),
                  urllib.parse.urlsplit(req.full_url).path, exc.code)
         kind = (Gone if exc.code in (404, 410) else
-                Refused if exc.code in (403, 422)
-                and not _rate_limited(exc.headers) else Unknown)
+                Refused if exc.code in (403, 422) and not _throttled(exc)
+                else Unknown)
         raise kind(f"GitHub answered {exc.code}") from None
     except (OSError, http.client.HTTPException, ValueError) as exc:
         log.info("helper: no answer from GitHub: %r", exc)
@@ -129,12 +130,25 @@ def _fetch(req: urllib.request.Request) -> bytes:
     return raw
 
 
-def _rate_limited(headers: Any) -> bool:
-    """Do *headers* mark a rate limit? GitHub answers one with 403 or 429,
-    and ``x-ratelimit-remaining: 0`` or a ``retry-after`` ("Rate limits
-    for the REST API")."""
-    return (headers.get("retry-after") is not None
-            or headers.get("x-ratelimit-remaining") == "0")
+#: How much of an error's answer is read for its message.
+ERROR_MAX = 4096
+
+
+def _throttled(exc: urllib.error.HTTPError) -> bool:
+    """Does GitHub's error answer *exc* mark a rate limit? Its "Rate
+    limits for the REST API" gives 403 or 429 with ``x-ratelimit-remaining:
+    0`` or a ``retry-after`` header, or with a message saying so; "Update
+    an issue" gives 422 for an endpoint that "has been spammed"."""
+    if (exc.headers.get("retry-after") is not None
+            or exc.headers.get("x-ratelimit-remaining") == "0"):
+        return True
+    try:
+        message = json.loads(exc.read(ERROR_MAX)).get("message")
+    except (OSError, ValueError, AttributeError, RecursionError,
+            http.client.HTTPException):
+        return False
+    return isinstance(message, str) and any(
+        word in message.lower() for word in ("rate limit", "spammed"))
 
 
 @dataclass(frozen=True)

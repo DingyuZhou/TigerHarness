@@ -307,16 +307,22 @@ class FakeGitHub:
                 aimed = fake.fail_on.get(f"{self.command} {url.path}")
                 trouble = (aimed.pop(0) if aimed else
                            fake.fail.pop(0) if fake.fail else "")
-                extra: dict[str, str] = {}
+                # GitHub sends what is left of the rate limit every time.
+                extra = {"x-ratelimit-remaining": "4999"}
                 if self.headers.get("Authorization") != f"Bearer {TOKEN}":
                     status, data = 401, b'{"message": "Bad credentials"}'
                 elif trouble.isdigit():  # "500", "410": that status
                     status, data = int(trouble), b"{}"
                 elif trouble[:3].isdigit() and trouble[3:4] == " ":
-                    # "403 retry-after: 60": that status, with that header
-                    status, data = int(trouble[:3]), b"{}"
-                    name, _, value = trouble[4:].partition(": ")
-                    extra[name] = value
+                    # "403 retry-after: 60": that status, with that header;
+                    # '403 {"message": ...}', "403 [": with that answer.
+                    status, rest = int(trouble[:3]), trouble[4:]
+                    if rest[:1] in ("{", "["):
+                        data = rest.encode()
+                    else:
+                        data = b"{}"
+                        name, _, value = rest.partition(": ")
+                        extra[name] = value
                 elif trouble.startswith("raw:"):
                     status, data = 200, trouble[4:].encode()
                 elif trouble == "late":

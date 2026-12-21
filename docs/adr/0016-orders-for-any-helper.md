@@ -202,10 +202,12 @@ held, the most urgent first and the older first among equals:
   becomes no review task, and the lead closes it, a draft too, with a plain comment.
   It closes it through the issues endpoint; its token has Issues write and no Pull
   requests write (ADR 0015, rule 4). One GitHub will not let it close (it answers
-  403 or 422, not for a rate limit, or 404) gets one comment instead, that the order
+  403 or 422 not marked as a rate limit, or 404 or 410) gets one comment instead,
+  that the order
   was withdrawn and the Operator closes it, and the Operator is told once; it is not
   tried again. One whose close got no answer (none in time, a server's error, a
-  rate limit) is tried at the next check. The lead keeps the number of each pull
+  rate limit, marked by a `retry-after` or `x-ratelimit-remaining: 0` header or by
+  a message of a rate limit or of an endpoint "spammed") is tried at the next check. The lead keeps the number of each pull
   request it closed, left to the Operator, or still tries to close, so none becomes
   a review task once the withdrawal itself is forgotten, after 30 days; one that now
   answers a newer order to the same helper is followed as that order's. So

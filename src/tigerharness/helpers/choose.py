@@ -791,7 +791,7 @@ def close_withdrawn(ck: Check, data: dict[str, Any], pull: dict[str, Any],
         log.info("helpers check: pull request #%d: %s", number, exc)
     _did(ck, data, f"pull request #{number}: " + (
         "closed, its order was withdrawn" if refused is None else
-        "not closed, GitHub refused; commented, and told"))
+        "not closed, GitHub refused; left to the Operator"))
 
 
 # ------------------------------------------------------------ roll call

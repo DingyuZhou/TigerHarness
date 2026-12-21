@@ -1279,9 +1279,12 @@ class TestPullRequest:
         assert fake.pulls[0].state == "closed"
         assert fake.issues[1].comments == []
 
-    @pytest.mark.parametrize("status", ["403", "404", "422"])
+    @pytest.mark.parametrize("trouble", [
+        "403", "404", "410", "422", "403 x-ratelimit-remaining: 4999",
+        '403 {"message": "Resource not accessible by personal access '
+        'token"}', "403 [", "403 []", "403 " + "[" * 2000 + "]" * 2000])
     def test_one_github_will_not_let_it_close_is_left_to_the_operator(
-            self, fake, path, root, task, tmp_path, status):
+            self, fake, path, root, task, tmp_path, trouble):
         """It is closed as an issue. One GitHub will not let the lead
         close gets one comment saying so, the Operator hears once, and it
         is not tried again, nor ever reviewed."""
@@ -1289,17 +1292,17 @@ class TestPullRequest:
         check(fake, path, root, 60)
         fake.issue(1, SAI[0], "a pull request", pull_request=True)
         self.ready(fake)
-        fake.fail_on[f"PATCH {REPO}/issues/1"] = [status]
+        fake.fail_on[f"PATCH {REPO}/issues/1"] = [trouble]
         slack = Slack()
         assert check(fake, path, root, 61, slack=slack) == [
-            "pull request #1: not closed, GitHub refused; commented, and "
-            "told"]
+            "pull request #1: not closed, GitHub refused; left to the "
+            "Operator"]
         assert f"PATCH {REPO}/pulls/1" not in fake.calls
         assert [b for _, b in fake.issues[1].comments] == [choose.LEFT_LINE]
         assert slack.said == [
             "Pull request #1 answers a work order the lead withdrew, so it "
             "is never landed. GitHub did not let the lead close it (GitHub "
-            f"answered {status}): close it."]
+            f"answered {trouble[:3]}): close it."]
         start = len(fake.calls)
         days = 31 * 24 * 60
         for now in (62, days, days + 1):
@@ -1309,8 +1312,40 @@ class TestPullRequest:
         assert not [p for p in (root / "active").iterdir()
                     if "review" in p.name]
 
+    def test_a_check_cut_short_after_the_comment_comments_once(
+            self, fake, path, root, task, tmp_path, monkeypatch):
+        """The refusal is noted, and the Operator's message queued, before
+        the comment is posted."""
+        given(fake, path, root, task, tmp_path)
+        check(fake, path, root, 60)
+        fake.issue(1, SAI[0], "a pull request", pull_request=True)
+        self.ready(fake)
+        fake.fail_on[f"PATCH {REPO}/issues/1"] = ["403"]
+        real = github.GitHub.call
+
+        class Cut(BaseException):
+            pass
+
+        def call(gh, method, url, *args, **kw):
+            answer = real(gh, method, url, *args, **kw)
+            if method == "POST" and url.endswith("/issues/1/comments"):
+                raise Cut
+            return answer
+        monkeypatch.setattr(github.GitHub, "call", call)
+        slack = Slack()
+        with pytest.raises(Cut):
+            check(fake, path, root, 61, slack=slack)
+        monkeypatch.setattr(github.GitHub, "call", real)
+        for now in (62, 63):
+            check(fake, path, root, now, slack=slack)
+        assert [b for _, b in fake.issues[1].comments] == [choose.LEFT_LINE]
+        assert len(slack.said) == 1
+
     @pytest.mark.parametrize("trouble", [
-        "502", "429", "403 x-ratelimit-remaining: 0", "403 retry-after: 60"])
+        "502", "429", "403 x-ratelimit-remaining: 0", "403 retry-after: 60",
+        '403 {"message": "You have exceeded a secondary rate limit."}',
+        '422 {"message": "Validation Failed: the endpoint has been '
+        'spammed."}'])
     def test_a_close_with_no_answer_is_tried_at_the_next_check(
             self, fake, path, root, task, tmp_path, trouble):
         """No reply, a server's error, or a rate limit: not a refusal."""
@@ -1343,6 +1378,7 @@ class TestPullRequest:
         fake.fail_on[f"PATCH {REPO}/issues/1"] = ["502", "502"]
         assert check(fake, path, root, days) == []
         assert state(root)["withdrawn"] == []
+        assert state(root)["close_again"] == [1]
         assert check(fake, path, root, days + 1) == []
         assert not [p for p in (root / "active").iterdir()
                     if "review" in p.name]
