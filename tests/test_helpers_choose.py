@@ -1127,7 +1127,7 @@ class TestPullRequest:
         self.ready(fake)
         fake.fail_on[f"PATCH {REPO}/issues/1"] = ["502"]
         check(fake, path, root, 61)
-        assert state(root)["close_told"] == [1]
+        assert state(root)["close_again"] == [1]
         code, out = run(fake, path, "send", task, "--to", "Sai", "--order",
                         str(order_file(tmp_path)), "--issue", str(ISSUE),
                         now=at(62))
@@ -1279,38 +1279,75 @@ class TestPullRequest:
         assert fake.pulls[0].state == "closed"
         assert fake.issues[1].comments == []
 
-    def test_it_closes_as_an_issue_and_retries_and_tells_once(
-            self, fake, path, root, task, tmp_path):
-        """The lead's token may try to close an issue; a pull request is
-        one. One it could not close is tried again at each check, never
-        reviewed, also once its order is forgotten, and the Operator
-        hears of it once."""
+    @pytest.mark.parametrize("status", ["403", "404", "422"])
+    def test_one_github_will_not_let_it_close_is_left_to_the_operator(
+            self, fake, path, root, task, tmp_path, status):
+        """It is closed as an issue. One GitHub will not let the lead
+        close gets one comment saying so, the Operator hears once, and it
+        is not tried again, nor ever reviewed."""
         given(fake, path, root, task, tmp_path)
         check(fake, path, root, 60)
         fake.issue(1, SAI[0], "a pull request", pull_request=True)
         self.ready(fake)
-        fake.fail_on[f"PATCH {REPO}/issues/1"] = ["403", "502"]
+        fake.fail_on[f"PATCH {REPO}/issues/1"] = [status]
         slack = Slack()
         assert check(fake, path, root, 61, slack=slack) == [
-            "pull request #1: not closed yet, its order was withdrawn; told"]
+            "pull request #1: not closed, GitHub refused; commented, and "
+            "told"]
         assert f"PATCH {REPO}/pulls/1" not in fake.calls
+        assert [b for _, b in fake.issues[1].comments] == [choose.LEFT_LINE]
         assert slack.said == [
             "Pull request #1 answers a work order the lead withdrew, so it "
-            "is never landed. The lead could not close it (GitHub answered "
-            "403), and tries again at each check: close it if it stays "
-            "open."]
+            "is never landed. GitHub did not let the lead close it (GitHub "
+            f"answered {status}): close it."]
         start = len(fake.calls)
-        assert check(fake, path, root, 62, slack=slack) == []
-        assert fake.calls[start:].count(f"PATCH {REPO}/issues/1") == 1
         days = 31 * 24 * 60
-        fake.fail_on[f"PATCH {REPO}/issues/1"] = ["403"]
-        assert check(fake, path, root, days, slack=slack) == []
-        assert state(root)["withdrawn"] == []
+        for now in (62, days, days + 1):
+            assert check(fake, path, root, now, slack=slack) == []
+        assert f"PATCH {REPO}/issues/1" not in fake.calls[start:]
+        assert len(fake.issues[1].comments) == 1 and len(slack.said) == 1
         assert not [p for p in (root / "active").iterdir()
                     if "review" in p.name]
-        assert check(fake, path, root, days + 1, slack=slack) == [
+
+    @pytest.mark.parametrize("trouble", [
+        "502", "429", "403 x-ratelimit-remaining: 0", "403 retry-after: 60"])
+    def test_a_close_with_no_answer_is_tried_at_the_next_check(
+            self, fake, path, root, task, tmp_path, trouble):
+        """No reply, a server's error, or a rate limit: not a refusal."""
+        given(fake, path, root, task, tmp_path)
+        check(fake, path, root, 60)
+        fake.issue(1, SAI[0], "a pull request", pull_request=True)
+        self.ready(fake)
+        fake.fail_on[f"PATCH {REPO}/issues/1"] = [trouble]
+        slack = Slack()
+        assert check(fake, path, root, 61, slack=slack) == []
+        assert state(root)["close_again"] == [1]
+        assert slack.said == [] and fake.issues[1].comments == []
+        assert check(fake, path, root, 62, slack=slack) == [
             "pull request #1: closed, its order was withdrawn"]
-        assert fake.pulls[0].state == "closed" and len(slack.said) == 1
+        assert state(root)["close_again"] == []
+        assert state(root)["closed_pulls"] == [1]
+        assert [b for _, b in fake.issues[1].comments] == [
+            choose.CLOSED_LINE]
+        assert slack.said == []
+
+    def test_one_with_no_answer_for_a_month_is_still_not_reviewed(
+            self, fake, path, root, task, tmp_path):
+        given(fake, path, root, task, tmp_path)
+        check(fake, path, root, 60)
+        fake.issue(1, SAI[0], "a pull request", pull_request=True)
+        self.ready(fake)
+        fake.fail_on[f"PATCH {REPO}/issues/1"] = ["502"]
+        assert check(fake, path, root, 61) == []
+        days = 31 * 24 * 60
+        fake.fail_on[f"PATCH {REPO}/issues/1"] = ["502", "502"]
+        assert check(fake, path, root, days) == []
+        assert state(root)["withdrawn"] == []
+        assert check(fake, path, root, days + 1) == []
+        assert not [p for p in (root / "active").iterdir()
+                    if "review" in p.name]
+        assert check(fake, path, root, days + 2) == [
+            "pull request #1: closed, its order was withdrawn"]
 
     def test_one_closed_is_never_reviewed_once_its_order_is_forgotten(
             self, fake, path, root, task, tmp_path):
@@ -1595,7 +1632,7 @@ class TestReads:
                         "issue": 1, "at": "2026-12-17T12:00:00Z"}]),
         ("tell", [{"text": 5}]), ("tell", [{"text": "x", "tried": "noon"}]),
         ("quiet", {"Sai": "noon"}), ("quiet", []), ("closed_pulls", ["1"]),
-        ("close_told", [0])])
+        ("close_again", [0])])
     def test_a_record_field_not_as_written_stops_the_check(
             self, fake, path, root, task, tmp_path, where, value):
         """Every field of a task for any helper is checked when the record

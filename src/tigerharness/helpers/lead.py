@@ -814,7 +814,7 @@ def _unfit_for_any(data: dict[str, Any]) -> str | None:
     if not (isinstance(quiet, dict) and all(
             _is_helper(k) and _is_stamp(v) for k, v in quiet.items())):
         return "quiet"
-    for name in ("closed_pulls", "close_told"):
+    for name in ("closed_pulls", "close_again"):
         if not _all(_is_number)(data.get(name, [])):
             return name
     return None
@@ -1716,10 +1716,11 @@ def _review_open(ck: Check, data: dict[str, Any], pull: Any) -> None:
     """An open pull request: a review task when a known helper opened it
     from a repository of its own (:func:`_helpers_own`), it is ready, and
     it answers no order still followed. One for an order the lead withdrew,
-    a draft too, is closed instead (ADR 0016, rule 14). One the lead closed
-    or could not close for that is no review task, also once the
-    withdrawal is forgotten, unless it now answers a newer order: one it
-    closed is not closed again, one it could not close is tried again."""
+    a draft too, is closed instead (ADR 0016, rule 14). One the lead
+    closed or left to the Operator for that, or still tries to close, is
+    no review task, also once the withdrawal is forgotten, unless it now
+    answers a newer order: one closed or left is not tried again, one
+    whose close got no answer is."""
     from .choose import close_withdrawn, withdrawn_pull
 
     if not isinstance(pull, dict) or type(pull.get("number")) is not int:
@@ -1729,7 +1730,7 @@ def _review_open(ck: Check, data: dict[str, Any], pull: Any) -> None:
                                else None)
     if helper is None or not _helpers_own(pull, helper):
         return
-    tried = data.get("closed_pulls", []) + data.get("close_told", [])
+    tried = data.get("closed_pulls", []) + data.get("close_again", [])
     if (withdrawn_pull(data, helper, pull)
             or pull["number"] in tried and not _linked(data, helper, pull)):
         return close_withdrawn(ck, data, pull)  # never a review task

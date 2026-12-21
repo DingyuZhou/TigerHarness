@@ -68,6 +68,12 @@ class Gone(Unknown):
     does not ask for more."""
 
 
+class Refused(Unknown):
+    """GitHub answered 403 or 422, and not for a rate limit: it will not
+    do this with this sign-in. Still :class:`Unknown` to every caller
+    that does not ask for more."""
+
+
 class TooLong(Unknown):
     """A list longer than a helper reads (:data:`MAX_PAGES` pages of
     :data:`PER_PAGE`): known to be too long, not an answer that failed. It
@@ -110,8 +116,10 @@ def _fetch(req: urllib.request.Request) -> bytes:
     except urllib.error.HTTPError as exc:
         log.info("helper: %s %s: GitHub answered %s", req.get_method(),
                  urllib.parse.urlsplit(req.full_url).path, exc.code)
-        raise (Gone if exc.code in (404, 410) else Unknown)(
-            f"GitHub answered {exc.code}") from None
+        kind = (Gone if exc.code in (404, 410) else
+                Refused if exc.code in (403, 422)
+                and not _rate_limited(exc.headers) else Unknown)
+        raise kind(f"GitHub answered {exc.code}") from None
     except (OSError, http.client.HTTPException, ValueError) as exc:
         log.info("helper: no answer from GitHub: %r", exc)
         raise Unknown(f"no answer from GitHub ({type(exc).__name__})") from None
@@ -119,6 +127,14 @@ def _fetch(req: urllib.request.Request) -> bytes:
         log.info("helper: an answer from GitHub over %d bytes", MAX_BYTES)
         raise Unknown("GitHub's answer is too long")
     return raw
+
+
+def _rate_limited(headers: Any) -> bool:
+    """Do *headers* mark a rate limit? GitHub answers one with 403 or 429,
+    and ``x-ratelimit-remaining: 0`` or a ``retry-after`` ("Rate limits
+    for the REST API")."""
+    return (headers.get("retry-after") is not None
+            or headers.get("x-ratelimit-remaining") == "0")
 
 
 @dataclass(frozen=True)

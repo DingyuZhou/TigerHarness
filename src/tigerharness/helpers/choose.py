@@ -36,7 +36,8 @@ from typing import Any
 
 from .github import (
     ANSWER_HEAD, HERE_HEAD, HERE_V1_HEAD, ORDER_END, ORDER_HEAD, PING_HEAD,
-    ROLL_CALL, Config, Gone, SetupError, TooLong, Unknown, has_line, leaks,
+    ROLL_CALL, Config, Gone, Refused, SetupError, TooLong, Unknown, has_line,
+    leaks,
     mark, marked_names, numbered, numbered_mark, same_name,
 )
 from .helper import PRIORITIES, _post, branch, standing
@@ -739,44 +740,58 @@ def withdrawn_pull(data: dict[str, Any], helper: Known, pull: Any) -> bool:
                for w in data.get("withdrawn", []))
 
 
+#: The lead's comment on a pull request it closed for a withdrawn order,
+#: and on one GitHub would not let it close.
+CLOSED_LINE = ("This pull request answers a work order the lead withdrew, so "
+               "it is not landed. Thank you all the same.")
+LEFT_LINE = ("This pull request answers a work order the lead withdrew, so it "
+             "is not landed. The Operator closes it.")
+
+
 def close_withdrawn(ck: Check, data: dict[str, Any], pull: dict[str, Any],
                     ) -> None:
     """Close a pull request for a withdrawn order, with a plain comment,
     once: it is never landed (rule 14). It is closed as an issue, through
-    the issues endpoint (a token with Issues: write may try that). One it
-    could not close is tried again at each check, and its number kept so
-    that it never becomes a review task; the Operator hears of it once."""
+    the issues endpoint. One GitHub will not let the lead close
+    (:class:`Refused`, :class:`Gone`) gets :data:`LEFT_LINE` instead, and
+    the Operator is told once; it is not tried again. One whose close got
+    no answer is tried at the next check, its number kept so that it
+    never becomes a review task meanwhile."""
     number = pull["number"]
     closed = data.setdefault("closed_pulls", [])
     if number in closed:
         return
+    again = data.setdefault("close_again", [])
     ck.go()
+    refused: Unknown | None = None
     try:
         ck.gh.call("PATCH", f"/repos/{ck.cfg.repo}/issues/{number}",
                    body={"state": "closed"})
+    except (Refused, Gone) as exc:
+        refused = exc
     except Unknown as exc:
         log.info("helpers check: closing pull request #%d: %s", number, exc)
-        told = data.setdefault("close_told", [])
-        if number in told:
-            return None
-        told.append(number)
-        _say(data, f"Pull request #{number} answers a work order the lead "
-                   f"withdrew, so it is never landed. The lead could not "
-                   f"close it ({exc}), and tries again at each check: close "
-                   f"it if it stays open.")
-        return _did(ck, data, f"pull request #{number}: not closed yet, its "
-                              f"order was withdrawn; told")
+        if number not in again:
+            again.append(number)
+            write_state(ck.root, data)
+        return
+    if number in again:
+        again.remove(number)
     closed.append(number)
+    if refused is not None:
+        _say(data, f"Pull request #{number} answers a work order the lead "
+                   f"withdrew, so it is never landed. GitHub did not let the "
+                   f"lead close it ({refused}): close it.")
     write_state(ck.root, data)
     try:
         ck.gh.call("POST", f"/repos/{ck.cfg.repo}/issues/{number}/comments",
-                   body={"body": "This pull request answers a work order the "
-                                 "lead withdrew, so it is not landed. Thank "
-                                 "you all the same."})
+                   body={"body": CLOSED_LINE if refused is None
+                         else LEFT_LINE})
     except Unknown as exc:
         log.info("helpers check: pull request #%d: %s", number, exc)
-    _did(ck, data, f"pull request #{number}: closed, its order was "
-                   f"withdrawn")
+    _did(ck, data, f"pull request #{number}: " + (
+        "closed, its order was withdrawn" if refused is None else
+        "not closed, GitHub refused; commented, and told"))
 
 
 # ------------------------------------------------------------ roll call

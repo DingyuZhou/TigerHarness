@@ -200,12 +200,15 @@ held, the most urgent first and the older first among equals:
   each withdrawn order's helper account, branch and issue. A pull request for that
   order (as above: that account, and a branch of that issue or `Work order: #<issue>`)
   becomes no review task, and the lead closes it, a draft too, with a plain comment.
-  It closes it through the issues endpoint, as a token with Issues: write may try.
-  One it could not close is tried again at each check and told to the Operator once,
-  to close it if it stays open. The lead keeps the number of each pull request it
-  closed or tried to, so none becomes a review task once the withdrawal itself is
-  forgotten, after 30 days; one that now answers a newer order to the same helper
-  is followed as that order's. So
+  It closes it through the issues endpoint; its token has Issues write and no Pull
+  requests write (ADR 0015, rule 4). One GitHub will not let it close (it answers
+  403 or 422, not for a rate limit, or 404) gets one comment instead, that the order
+  was withdrawn and the Operator closes it, and the Operator is told once; it is not
+  tried again. One whose close got no answer (none in time, a server's error, a
+  rate limit) is tried at the next check. The lead keeps the number of each pull
+  request it closed, left to the Operator, or still tries to close, so none becomes
+  a review task once the withdrawal itself is forgotten, after 30 days; one that now
+  answers a newer order to the same helper is followed as that order's. So
   a helper that passed its last check just before a withdrawal landed, and marked its
   pull request ready, changes nothing.
 - **A helper that lost an order for going quiet** is not picked again for a day.
@@ -343,7 +346,8 @@ These come in addition to ADR 0015's rules.
   quiet, the roll call's last good read (and lines carried from an earlier roll call),
   the posts seen in each issue, the messages for the Operator not yet sent, the
   tasks the lead works whose resume is not yet done, and the pull requests of
-  withdrawn orders it closed or could not close. Its reader checks each of these
+  withdrawn orders it closed or left to the Operator, and those it still tries to
+  close. Its reader checks each of these
   fields as the check writes it, and refuses the record otherwise, before anything
   reaches GitHub or the board; it ignores keys it does not know (the account an older
   record kept for the lead is one: the lead is the account each check signs in as),

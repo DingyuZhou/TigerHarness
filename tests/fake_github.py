@@ -307,10 +307,16 @@ class FakeGitHub:
                 aimed = fake.fail_on.get(f"{self.command} {url.path}")
                 trouble = (aimed.pop(0) if aimed else
                            fake.fail.pop(0) if fake.fail else "")
+                extra: dict[str, str] = {}
                 if self.headers.get("Authorization") != f"Bearer {TOKEN}":
                     status, data = 401, b'{"message": "Bad credentials"}'
                 elif trouble.isdigit():  # "500", "410": that status
                     status, data = int(trouble), b"{}"
+                elif trouble[:3].isdigit() and trouble[3:4] == " ":
+                    # "403 retry-after: 60": that status, with that header
+                    status, data = int(trouble[:3]), b"{}"
+                    name, _, value = trouble[4:].partition(": ")
+                    extra[name] = value
                 elif trouble.startswith("raw:"):
                     status, data = 200, trouble[4:].encode()
                 elif trouble == "late":
@@ -328,6 +334,8 @@ class FakeGitHub:
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))
+                for name, value in extra.items():
+                    self.send_header(name, value)
                 self.end_headers()
                 self.wfile.write(data)
 
