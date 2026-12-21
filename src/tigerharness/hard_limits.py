@@ -65,6 +65,15 @@ Decisions:
   line nested too deep to read is refused, and so is one that leaves a
   quote open while it may hold git or ``sudo`` (bash still runs the lines
   before it).
+- ``deny`` for the lead's GitHub token (ADR 0015, rule 4), which only
+  ``tigerharness helpers`` reads: a Bash command line with ``lead-gh``
+  anywhere in it, and a Read, Grep, Glob or file edit whose path
+  (``file_path``, ``notebook_path``, ``path``) is
+  ``~/.config/tigerharness/lead-gh`` or inside it, once ``~``, a
+  relative path, ``..`` and links are worked out; for Grep, which reads
+  what it finds, a folder that holds it too. It keeps a session from
+  reading the token by accident or because a text it read asked; a
+  ``$``, a wildcard or a script gets past it.
 - ``ask`` for what would make a stranger's address a remote:
   ``git remote add``/``set-url``, a ``git config`` write of one of the
   settings above, and a file edit inside a ``.git`` folder.
@@ -121,6 +130,16 @@ from pathlib import Path
 log = logging.getLogger("tigerharness.hard_limits")
 
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
+#: The tools that read by path, which the guard looks at only for
+#: :data:`LEAD_GH`.
+READ_TOOLS = {"Read", "Grep", "Glob"}
+#: The folder of the lead's GitHub token, in the home folder.
+LEAD_GH = Path(".config", "tigerharness", "lead-gh")
+_LEAD_GH_REASON = (
+    "Hard limit: ~/.config/tigerharness/lead-gh holds the lead's GitHub "
+    "token, which only `tigerharness helpers` reads (ADR 0015, rule 4). A "
+    "session does not read it, change it or name it on a command line; "
+    "the Operator does that in a terminal.")
 _PROTECTED_BRANCHES = {"main", "master"}
 
 # ------------------------------------------------------------ shell lexing
@@ -2161,14 +2180,21 @@ def decide(event: dict, *, team_root: Path, home: Path) -> dict | None:
     tool_input = event.get("tool_input") or {}
     cwd = Path(event.get("cwd") or team_root)
     if tool == "Bash":
-        found = git_decision(str(tool_input.get("command", "")), cwd,
-                             team_root)
+        command = str(tool_input.get("command", ""))
+        if LEAD_GH.name in command:
+            return _decision("deny", _LEAD_GH_REASON)
+        found = git_decision(command, cwd, team_root)
         if found and found[0] == "deny":
             return _decision("deny", f"Hard limit: {found[1]}.")
         if found:
             return _decision("ask", f"{found[1]}: it needs the Operator's "
                                     f"OK for this session.")
         return None
+    if tool in EDIT_TOOLS | READ_TOOLS and any(
+            _at_lead_gh(str(tool_input[key]), cwd, home, tool == "Grep")
+            for key in ("file_path", "notebook_path", "path")
+            if tool_input.get(key)):
+        return _decision("deny", _LEAD_GH_REASON)
     if tool in EDIT_TOOLS:
         target = tool_input.get("file_path") or tool_input.get("notebook_path")
         if not target:
@@ -2191,6 +2217,20 @@ def decide(event: dict, *, team_root: Path, home: Path) -> dict | None:
                 f"Operator's OK for this session.",
             )
     return None
+
+
+def _at_lead_gh(file_path: str, cwd: Path, home: Path,
+                holder: bool) -> bool:
+    """Whether *file_path* is :data:`LEAD_GH` or inside it (with *holder*,
+    also a folder that holds it), once ``~`` (*home*), a relative path
+    (from *cwd*), ``..`` and links are worked out."""
+    if file_path == "~" or file_path.startswith("~/"):
+        p = Path(str(home) + file_path[1:])
+    else:
+        p = _expand(file_path)
+    p = (p if p.is_absolute() else cwd / p).resolve()
+    folder = (home / LEAD_GH).resolve()
+    return _inside(p, folder) or (holder and _inside(folder, p))
 
 
 def _in_git_folder(file_path: str, cwd: Path) -> bool:

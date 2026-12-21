@@ -11,17 +11,19 @@ request to `develop`. The design is
 rules for a helper are in [AGENTS.md](../../../AGENTS.md). This session waits
 and stays small; a sub-agent with a fresh context does each order.
 
-`TH` below is this checkout's own command, by its full path:
-`<this checkout>/.venv/bin/tigerharness` (run `uv sync --extra all` once if
-it is missing). Run it by that path everywhere, also from a worktree: an
-order's branch starts from `upstream/develop`, which may not have it.
+`TH` below is the installed tigerharness, by the full path this clone's git
+config names: `git config --local tigerharness.program` prints it. Run it by
+that path everywhere, also from a worktree: a session's PATH may not hold it,
+and a checkout's `.venv` runs that checkout's code (ADR 0015, rule 9).
 
 ## Before the first wait
 
-- `~/.config/tigerharness/helper.json` exists. If not, ask the Operator to
-  run `TH helper setup --repo <owner/name> --name <helper> --trust <login>`
-  in a terminal in this checkout, and confirm what it shows. Never write
-  that file yourself.
+- `~/.config/tigerharness/helper.json` exists, and `git config --local
+  tigerharness.program` prints a path. If not, ask the Operator to install
+  tigerharness from this checkout (`uv tool install --reinstall .`) and run
+  `tigerharness helper setup --repo <owner/name> --name <helper> --trust
+  <login>` from that install, in a terminal in this checkout, and confirm
+  what it shows. Never write that file yourself.
 - `gh api user --jq .login` names this computer's helper account, not the
   project's.
 - This session was started in the checkout, whose
@@ -49,7 +51,8 @@ order's branch starts from `upstream/develop`, which may not have it.
 2. When it ends, read what it printed. It says itself whether to tell the
    Operator:
    - **A work order** (exit 2): either one this helper took whose session
-     is gone, to continue (these come first), or the most urgent open one,
+     is gone (on Linux: that took it over six hours ago), to continue
+     (these come first), or the most urgent open one,
      by its issue's label `P0` to `P3`. Go on with step 3.
    - **No order before its time limit**: start it again, silently.
    - **No usable answer from GitHub**: tell the Operator in a line, then
