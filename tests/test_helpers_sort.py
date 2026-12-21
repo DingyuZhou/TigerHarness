@@ -245,6 +245,7 @@ class TestSort:
         assert f'sorted "{verdict}" (docs, small)' in said
         assert "&lt;!channel&gt;" in said and "<!channel>" not in said
         assert "<https" not in said and "a stranger's text" in said
+        assert "Ping" not in out and "clear fix" not in out
 
     def test_when_slack_fails_the_task_says_so(self, fake, cfg_path):
         fake.issue(1, STRANGER[0], "Hello.")
@@ -692,6 +693,29 @@ class TestNextSort:
         assert tasks == [task_of(root, 1)]
         assert lead.check(ck(fake, cfg_path, root)) == []
         assert lead.read_state(root)["making"] == {}
+        rec = lead.read_state(root)["sorts"]["1"]
+        assert (rec["author"], rec["created"]) == (STRANGER[0], AFTER)
+
+    def test_a_task_found_for_an_issue_gone_is_kept_without_its_author(
+            self, fake, cfg_path, root, monkeypatch):
+        lead.check(ck(fake, cfg_path, root))
+        fake.issue(1, STRANGER[0], "Hello.", created=AFTER)
+        real = scaffold.new_task
+
+        class Ended(BaseException):
+            pass
+
+        def ended(**kw):
+            real(**kw)
+            raise Ended
+        monkeypatch.setattr(scaffold, "new_task", ended)
+        with pytest.raises(Ended):
+            lead.check(ck(fake, cfg_path, root))
+        monkeypatch.setattr(scaffold, "new_task", real)
+        del fake.issues[1]
+        [line] = lead.check(ck(fake, cfg_path, root))
+        rec = lead.read_state(root)["sorts"]["1"]
+        assert "task" in rec and "author" not in rec and "created" not in rec
 
     def test_a_task_noted_and_never_made_is_forgotten(self, fake, cfg_path,
                                                       root):
@@ -953,8 +977,8 @@ def sort_all(fake, cfg_path, root, now, slack=None):
 
 
 class TestTheList:
-    def test_it_starts_at_the_oldest_issue_still_to_sort(self, fake,
-                                                        cfg_path, root):
+    def test_it_starts_at_the_issue_still_to_sort_changed_least_recently(
+            self, fake, cfg_path, root):
         """GitHub lists the issues changed since a time: that time moves
         on as issues are sorted, and never past one still to sort."""
         lead.check(ck(fake, cfg_path, root))
@@ -963,19 +987,28 @@ class TestTheList:
                    created="2026-12-17T14:00:00Z")
         later = NOON + 3 * DAY
         lead.check(ck(fake, cfg_path, root, now=later))
-        assert listed_since(fake) == "2026-12-17T12:00:00Z"
+        assert listed_since(fake) == "2026-12-17T11:59:59Z"
         assert lead.read_state(root)["sort_from"] == AFTER
         finish(root, task_of(root, 1))
         assert len(lead.check(ck(fake, cfg_path, root, now=later))) == 1
-        assert listed_since(fake) == AFTER
+        assert listed_since(fake) == "2026-12-17T12:59:59Z"
         assert lead.read_state(root)["sort_from"] == "2026-12-17T14:00:00Z"
         finish(root, task_of(root, 2))
         assert lead.check(ck(fake, cfg_path, root, now=later)) == []
         assert lead.read_state(root)["sort_from"] == "2026-12-19T12:00:00Z"
         lead.check(ck(fake, cfg_path, root, now=later))
-        assert listed_since(fake) == "2026-12-19T12:00:00Z"
+        assert listed_since(fake) == "2026-12-19T11:59:59Z"
         rec = lead.read_state(root)["sorts"]["1"]
         assert (rec["author"], rec["created"]) == (STRANGER[0], AFTER)
+
+    def test_an_issue_changed_after_it_was_opened_is_found(
+            self, fake, cfg_path, root):
+        lead.check(ck(fake, cfg_path, root))
+        fake.issue(1, STRANGER[0], "Hello.", created=AFTER,
+                   changed="2026-12-19T12:00:00Z")
+        fake.issue(2, STRANGER[0] + 1, "Hello.",
+                   created="2026-12-17T14:00:00Z")
+        assert sort_all(fake, cfg_path, root, NOON + 3 * DAY) == [2, 1]
 
     def test_an_issue_gone_keeps_the_list_where_it_would_come_back(
             self, fake, cfg_path, root):
@@ -994,15 +1027,15 @@ class TestTheList:
         fake.issues.pop(1)  # gone again
         data = lead.read_state(root)
         data["sorts"]["1"]["gone"] = AFTER
-        del data["sorts"]["1"]["created"]  # a task found after a check ended
+        del data["sorts"]["1"]["created"]  # not known
         lead.write_state(root, data)
         lead.check(ck(fake, cfg_path, root, now=NOON + 3 * DAY))
         assert lead.read_state(root)["sort_from"] == "2026-12-17T12:00:00Z"
         lead.check(ck(fake, cfg_path, root, now=NOON + 31 * DAY))
         assert lead.read_state(root)["sort_from"] == "2027-01-16T12:00:00Z"
 
-    def test_a_list_too_long_is_told_once_a_day(self, fake, cfg_path, root,
-                                                monkeypatch):
+    def test_a_list_cut_short_is_told_once_a_day(self, fake, cfg_path, root,
+                                                 monkeypatch):
         from tigerharness.helpers import github
         monkeypatch.setattr(github, "PER_PAGE", 2)
         monkeypatch.setattr(github, "MAX_PAGES", 2)
@@ -1015,33 +1048,61 @@ class TestTheList:
                                  slack=slack)) == []
         assert len(slack.said) == 2
         assert slack.said[0].startswith(
-            "More than 4 open issues in owner/project have changed since "
-            "2026-12-17T12:00:00Z: each check sorts only from the oldest 4")
+            "At least 4 open issues in owner/project have changed since "
+            "2026-12-17T12:00:00Z, as many as a check reads")
         assert lead.read_state(root)["sort_note"]["long"] == (
             "2026-12-18T13:00:00Z")
 
-    def test_a_list_too_long_is_sorted_from_its_oldest_on(
+    def test_a_list_cut_short_moves_on_past_what_it_read(
             self, fake, cfg_path, root, monkeypatch):
-        """Each check moves on past the issues it read: none is missed."""
+        """Older issues changed lately fill the list a check reads: the
+        next check starts after them, and finds the new one."""
         from tigerharness.helpers import github
         monkeypatch.setattr(github, "PER_PAGE", 2)
         monkeypatch.setattr(github, "MAX_PAGES", 2)
         lead.check(ck(fake, cfg_path, root))
-        for n in range(1, 10):
-            fake.issue(n, OPERATOR[0] if n != 7 else STRANGER[0], "Hi.",
-                       created=f"2026-12-17T13:0{n}:00Z")
+        lead.check(ck(fake, cfg_path, root, now=NOON + 2 * DAY))
+        assert lead.read_state(root)["sort_from"] == "2026-12-18T12:00:00Z"
+        for n in range(1, 5):
+            fake.issue(n, OPERATOR[0], "Ours.", created=BEFORE,
+                       changed=f"2026-12-20T12:0{n}:00Z")
+        fake.issue(5, STRANGER[0], "Hello.", created="2026-12-20T12:10:00Z")
         slack = Slack()
-        assert lead.check(ck(fake, cfg_path, root, now=NOON + HOUR,
-                             slack=slack)) == []
-        assert sort_all(fake, cfg_path, root, NOON + HOUR, slack) == [7]
-        assert len(slack.said) == 1  # once a day
+        froms = []
+        for _ in range(2):
+            lead.check(ck(fake, cfg_path, root, now=NOON + 3 * DAY + HOUR,
+                          slack=slack))
+            froms.append(lead.read_state(root)["sort_from"])
+        assert froms == ["2026-12-20T12:02:00Z", "2026-12-20T12:03:00Z"]
+        assert "task" in lead.read_state(root)["sorts"]["5"]
+        assert len(slack.said) == 1
+
+    def test_an_issue_that_moves_between_pages_is_sorted_later(
+            self, fake, cfg_path, root, monkeypatch):
+        """Read page by page, the list may shift under the check: the
+        next check starts no later than the first page's end."""
+        from tigerharness.helpers import github
+        monkeypatch.setattr(github, "PER_PAGE", 2)
+        lead.check(ck(fake, cfg_path, root))
+        for n in range(1, 6):
+            fake.issue(n, OPERATOR[0] if n < 3 else STRANGER[0] + n, "Hi.",
+                       created=f"2026-12-17T13:0{n}:00Z")
+        real = fake.answer
+
+        def shifting(method, path, query, body):
+            if path.endswith("/issues") and query.get("page") == ["2"]:
+                fake.issues[1].state = "closed"
+            return real(method, path, query, body)
+        monkeypatch.setattr(fake, "answer", shifting)
+        assert sort_all(fake, cfg_path, root, NOON + 3 * DAY) == [4, 3, 5]
 
     def test_a_list_it_cannot_read_is_unknown(self, fake, cfg_path, root):
         lead.check(ck(fake, cfg_path, root))
         fake.issue(1, STRANGER[0], "Hello.", created=AFTER)
-        fake.fail = ["", "", 'raw:{"message": "x"}']
-        assert lead.check(ck(fake, cfg_path, root)) == []
-        assert lead.read_state(root).get("sorts", {}) == {}
+        for answer in ('{"message": "x"}', "[1]"):
+            fake.fail = ["", "", f"raw:{answer}"]
+            assert lead.check(ck(fake, cfg_path, root)) == []
+            assert lead.read_state(root).get("sorts", {}) == {}
 
 
 class TestTheDay:

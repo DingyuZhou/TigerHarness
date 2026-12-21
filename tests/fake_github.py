@@ -17,6 +17,7 @@ import threading
 import time
 import urllib.parse
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TOKEN = "fake-token"
@@ -100,13 +101,22 @@ class FakeGitHub:
         login = next((k for k, v in self.users.items() if v == number), "x")
         return {"id": number, "login": login}
 
+    @staticmethod
+    def _changed(issue: Issue) -> str:
+        """When *issue* last changed: when it was opened or last changed
+        by a test, a second on for each comment."""
+        at = datetime.fromisoformat(max(issue.created, issue.changed)
+                                    .replace("Z", "+00:00"))
+        return (at + timedelta(seconds=issue.updated)).strftime(
+            "%Y-%m-%dT%H:%M:%SZ")
+
     def _issue(self, issue: Issue) -> dict:
         item = {"number": issue.number, "state": issue.state,
                 "title": issue.title, "created_at": issue.created,
                 "user": self._user(issue.author), "body": issue.body,
                 "comments": len(issue.comments),
                 "labels": [{"name": name} for name in issue.labels],
-                "updated_at": f"2026-12-16T00:00:{issue.updated:02d}Z"}
+                "updated_at": self._changed(issue)}
         if issue.pull_request:
             item["pull_request"] = {}
         return item
@@ -159,9 +169,10 @@ class FakeGitHub:
         if method == "GET" and parts == ["issues"]:
             since = query.get("since", [""])[0]
             found = [i for _n, i in sorted(self.issues.items())
-                     if i.state == "open" and max(i.created, i.changed)
-                     >= since]
-            if query.get("sort") == ["created"]:
+                     if i.state == "open" and self._changed(i) >= since]
+            if query.get("sort") == ["updated"]:
+                found.sort(key=self._changed)
+            elif query.get("sort") == ["created"]:
                 found.sort(key=lambda i: i.created)
             return 200, paged([self._issue(i) for i in found])
         if (method == "PATCH" and parts[:2] == ["issues", "comments"]

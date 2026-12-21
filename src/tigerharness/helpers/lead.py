@@ -892,9 +892,9 @@ class Check:
             raise Late
 
     def tell(self, rec: dict[str, Any], key: str, text: str) -> bool:
-        """Tell the Operator *text* about the order *rec*; True only once
-        it went out. One whose fate is not known is noted under *key*, and
-        not tried again within :data:`RETRY_S`."""
+        """Tell the Operator *text* about *rec* (an order, or what sorting
+        told); True only once it went out. One whose fate is not known is
+        noted under *key*, and not tried again within :data:`RETRY_S`."""
         tried = rec.get("tried", {})
         if key in tried and self.now - _seconds(tried[key]) < RETRY_S:
             return False
