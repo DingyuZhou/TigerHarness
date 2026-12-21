@@ -31,7 +31,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from tigerharness.journal.lock import after_lock, task_lock
+from tigerharness.journal.lock import WAIT_S, after_lock, task_lock
 from tigerharness.journal.models import (
     ABORTED_PREFIX,
     JournalModelError,
@@ -433,14 +433,15 @@ def _load_task(paths: JournalPaths, task_id: str) -> Status | None:
 
 
 def _run_locked(paths: JournalPaths, task_id: str,
-                body: Callable[[], int]) -> int:
+                body: Callable[[], int], wait_s: float | None = None) -> int:
     """Run *body* holding the task's lock (:mod:`.lock`), so its read,
     checks and write cannot interleave with another command's. Exit 1,
     changing nothing, when the lock cannot be had: an unsafe id, no
-    journal, or another command holding it past the wait."""
+    journal, or another command holding it past the wait (*wait_s*, or
+    the lock's own)."""
     with contextlib.ExitStack() as stack:
         try:
-            stack.enter_context(task_lock(paths, task_id))
+            stack.enter_context(task_lock(paths, task_id, wait_s=wait_s))
         except JournalPathError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
@@ -2307,12 +2308,24 @@ def _stopping(paths: JournalPaths, status: Status) -> str:
     return "\n".join(lines)
 
 
+def _wait_seconds(text: str) -> float:
+    """``--wait``: a number of seconds, 0 or more."""
+    try:
+        seconds = float(text)
+    except ValueError:
+        seconds = -1.0
+    if not 0 <= seconds < float("inf"):
+        raise argparse.ArgumentTypeError(
+            f"{text!r} is not a number of seconds, 0 or more")
+    return seconds
+
+
 def cmd_resume(args: argparse.Namespace) -> int:
     """``journal resume`` under the task's lock: see
     :func:`_resume_locked`."""
     paths = _paths_from_args(args)
     return _run_locked(paths, args.task_id,
-                       lambda: _resume_locked(args, paths))
+                       lambda: _resume_locked(args, paths), args.wait)
 
 
 def _resume_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
@@ -2348,14 +2361,15 @@ def _resume_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         status.max_sessions = status.sessions + 1
     status.updated_at = _utcnow_iso()
     _write_status_atomic(paths, status)
+    who = " ".join((args.by or "").split()) or "the Operator"
     if attended:
         _log_progress(paths, status.id,
-                      "the Operator called the stop off (`journal resume`)")
+                      f"{who} called the stop off (`journal resume`)")
         log.info("resume: called off the stop of %s", status.id)
         print(f"The stop is called off: {_named(status)} goes on.")
         return 0
     _log_progress(paths, status.id,
-                  "the Operator resumed this task (`journal resume`)"
+                  f"{who} resumed this task (`journal resume`)"
                   + ("; its last session had ended without releasing it"
                      if cut_off else ""))
     _wake_watcher(paths)
@@ -2989,6 +3003,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Let a stopped (paused) task go on: the next drive takes it.",
     )
     rs.add_argument("task_id")
+    rs.add_argument(
+        "--by", default=None, metavar="WHO",
+        help="Who resumes it, for its progress.md (default: the Operator). "
+             "`tigerharness helpers check` names itself here.")
+    rs.add_argument(
+        "--wait", type=_wait_seconds, default=None, metavar="SECONDS",
+        help=f"Wait at most this long for another journal command to finish "
+             f"with the task (default: {WAIT_S:g}). A caller with a time "
+             f"limit of its own sets it.")
     rs.set_defaults(func=cmd_resume)
 
     an = sub.add_parser(

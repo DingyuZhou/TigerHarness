@@ -112,7 +112,9 @@ with the helper's login, not yours, and the last command shows `GH_CONFIG_DIR`.
 ```
 
 It shows the account this computer acts as, and the accounts whose orders count.
-Type `y` if they are right. Add `--private-word WORD` for each word that must
+Type `y` if they are right. It asks only in a terminal, so a Claude Code
+session cannot answer for you. It also finds the helper's fork of the project,
+where its pushes may go. Add `--private-word WORD` for each word that must
 never appear in a post or a push, such as a client's name. Add
 `--private-word "$HOME"` too: a full path in a pull request would show your
 login on this computer. A private word matches inside longer words, case
@@ -146,7 +148,8 @@ project. If it named your own account although step 1's check printed
 ```
 
 **Check:** it prints `Written: .git/hooks/pre-push`. From now on, git refuses a
-push from this folder that holds a token or a private word. If it says
+push from this folder that holds a token or a private word, or that goes
+anywhere but a `helper/...` branch of the helper's fork. If it says
 `core.hooksPath is set`, git runs hooks from another folder: do what the message
 says, and add that line to the pre-push hook there by hand.
 
@@ -221,6 +224,8 @@ before and has not finished comes first; then orders with the label `P0`, then
   one of its `--hours`.
 - **Step 3 says the account can write to the project.** Start over, as step 3
   says under its check.
+- **Step 3 says GitHub shows no fork.** The helper account has no fork of the
+  project by that name. Do step 2 again in the terminal of step 1.
 - **"No usable answer from GitHub".** GitHub or the network is away. The
   helper waits and looks again, and never takes "no answer" for "no work".
 - **The session closed mid-order.** Start the loop again. The new session
