@@ -939,6 +939,23 @@ class TestCheck:
         assert looked == [["GET /repos/owner/project/issues/1"],
                           ["GET /repos/owner/project/issues/2"]]
 
+    def test_a_returned_order_with_too_many_comments_is_told_and_ends(
+            self, fake, cfg_path, root, task, tmp_path, monkeypatch):
+        sent(fake, cfg_path, task, tmp_path)
+        fake.comment(1, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        fake.comment(1, HELPER[0], mark(RETURNED_HEAD, "Sai")
+                     + "\nReturned by helper Sai: no time")
+        lead.check(ck(fake, cfg_path, root, slack=Slack(False)))
+        monkeypatch.setattr("tigerharness.helpers.github.PER_PAGE", 1)
+        monkeypatch.setattr("tigerharness.helpers.github.MAX_PAGES", 2)
+        slack = Slack()
+        assert lead.check(ck(fake, cfg_path, root, slack=slack)) == [
+            "issue #1: told, returned"]
+        assert slack.said[0].endswith(
+            f"Task {task} is back on the board. Its reason cannot be read: "
+            f"the issue's comment list is too long to read.")
+        assert lead.read_state(root)["sent"] == {}
+
     def test_a_returned_orders_message_outlives_its_issue(
             self, fake, cfg_path, root, task, tmp_path):
         sent(fake, cfg_path, task, tmp_path)
@@ -1140,8 +1157,9 @@ class TestCheck:
                           now=NOON + hours * HOUR))
         [said] = slack.said
         assert ("has not been readable for a day: a list the lead reads "
-                "for it is too long to read (GET /repos/owner/project/pulls: "
-                "2 items or more).") in said
+                f"for it is too long to read (the pull requests of branch "
+                f"{HELPER[1]}:helper/issue-1: 2 or more). Close the issue to "
+                f"end the order") in said
         assert "comment list" not in said
 
     def test_one_check_or_send_at_a_time(self, fake, cfg_path, root,
@@ -1667,6 +1685,10 @@ class TestTheLeadsSignIn:
                                journal=Board(), now=NOON,
                                ticks=iter([0.0, 0.0, 99.0]).__next__)
         assert slack.said == []
+        with pytest.raises(lead.SignIn):
+            lead.check_if_lead(root, cfg_path, token=none, notify=slack,
+                               journal=Board(), now=NOON)
+        assert len(slack.said) == 1
 
     def test_when_its_record_is_busy_it_is_told_at_the_next_check(
             self, fake, cfg_path, root):
@@ -1684,6 +1706,10 @@ class TestTheLeadsSignIn:
                                    ticks=iter([0.0, 0.0, 99.0, 99.0,
                                                99.0]).__next__)
         assert slack.said == []
+        with pytest.raises(lead.SignIn):
+            lead.check_if_lead(root, cfg_path, token=none, notify=slack,
+                               journal=Board(), now=NOON)
+        assert len(slack.said) == 1
 
 
 class TestARecordNotAsWritten:
@@ -1836,7 +1862,7 @@ class TestARecordNotAsWritten:
             not empty)
 
     def test_one_that_cannot_be_noted_says_why_it_comes_again(
-            self, fake, cfg_path, root, monkeypatch):
+            self, fake, cfg_path, root, monkeypatch, caplog):
         self.bad(root)
         real = lead._write_own
 
@@ -1852,6 +1878,8 @@ class TestARecordNotAsWritten:
                                    notify=lambda t: seen.append(t) or said,
                                    journal=Board(), now=NOON)
         assert len(seen) == 2
+        # Nothing to take back when nothing was noted.
+        assert not [r for r in caplog.records if r.levelname == "WARNING"]
         told = root / lead.STATE_DIR / lead.RECORD_TOLD_FILE
         assert seen[1].endswith(
             f"the check writes it. It cannot note that it told you, in "
