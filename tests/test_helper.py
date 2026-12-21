@@ -130,6 +130,12 @@ def fork_clone(tmp_path) -> Path:
     git(repo, "config", "core.sshCommand", str(ssh))
     git(repo, "config", "ssh.variant", "simple")
     git(repo, "remote", "add", "origin", FORK_URL)
+    # The project's own address, which the scan also asks, is a folder
+    # here: no test reaches GitHub.
+    upstream = served / "owner" / "project.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(upstream)], check=True)
+    git(repo, "config", f"url.{upstream}.insteadOf",
+        helper.upstream_url("owner/project"))
     # As setup names it: the hook runs this program.
     git(repo, "config", helper.PROGRAM_KEY, helper.program_path())
     return repo
@@ -1502,6 +1508,58 @@ class TestHook:
                         FORK_URL)
         assert code == helper.REFUSED and ", sub: a submodule changes" in out
 
+    def test_what_the_project_holds_is_not_new(self, fake, cfg_path,
+                                               tmp_path, monkeypatch):
+        """The lead's commits reach a helper's branch through upstream,
+        never through the fork's own develop: one that holds a test's
+        token-like line must not block every branch built on it."""
+        repo = self.repo(tmp_path)
+        monkeypatch.chdir(repo)
+        upstream = tmp_path / "served" / "owner" / "project.git"
+        git(repo, "switch", "-q", "-c", "lead", "main")
+        (repo / "t.py").write_text(f"KEY = '{FAKE_GH_TOKEN}'\n")
+        git(repo, "add", "t.py")
+        git(repo, "commit", "-q", "-m", "a test's token-like line")
+        git(repo, "push", "-q", str(upstream), "lead:develop")  # no hook yet
+        assert run(fake, cfg_path, "hook")[0] == 0
+        git(repo, "switch", "-q", "-c", "helper/new", "lead")
+        (repo / "b.txt").write_text("mine\n")
+        git(repo, "add", "b.txt")
+        git(repo, "commit", "-q", "-m", "work")
+        pushed = subprocess.run(["git", "push", "origin", "helper/new"],
+                                cwd=repo, capture_output=True, text=True)
+        assert pushed.returncode == 0, pushed.stdout + pushed.stderr
+        # A project that cannot be asked stops the push.
+        git(repo, "config", f"url.{tmp_path / 'gone'}.insteadOf",
+            helper.upstream_url("owner/project"))
+        git(repo, "config", "--unset", f"url.{upstream}.insteadOf")
+        (repo / "b.txt").write_text("more\n")
+        git(repo, "commit", "-q", "-a", "-m", "more")
+        pushed = subprocess.run(["git", "push", "origin", "helper/new"],
+                                cwd=repo, capture_output=True, text=True)
+        assert pushed.returncode != 0
+        assert "`git ls-remote` failed" in pushed.stdout
+
+    def test_the_held_commits_go_on_standard_input(self):
+        """The project's list may be longer than a command line holds."""
+        held = ("a" * 40, "b" * 40)
+        calls = []
+
+        def rec(cmd, **kw):
+            calls.append((cmd, kw))
+            out = b"commit\n" if "cat-file" in cmd else b""
+            return subprocess.CompletedProcess(cmd, 0, out, b"")
+        assert list(helper._diff_texts("", "HEAD", rec, held)) == []
+        assert list(helper._submodules("", "HEAD", rec, held)) == []
+        assert list(helper._submodules("c" * 40, "HEAD", rec, held)) == []
+        logs = [(cmd, kw) for cmd, kw in calls if "log" in cmd]
+        assert len(logs) == 3
+        for cmd, kw in logs:
+            assert "--stdin" in cmd and not any(h in " ".join(cmd)
+                                                for h in held)
+            assert kw["input"] == f"^{'a' * 40}\n^{'b' * 40}\n".encode()
+        assert f"^{'c' * 40}" in logs[2][0]
+
     def test_a_push_that_only_deletes_asks_the_remote_nothing(
             self, fake, cfg_path, tmp_path, monkeypatch):
         """No commit goes, so none is scanned: here no remote answers."""
@@ -1513,14 +1571,21 @@ class TestHook:
                         FORK_URL)
         assert code == 0, out
 
-    def test_what_the_remote_holds_is_its_own_list(self):
+    def test_what_the_remote_holds_is_its_own_list(self, monkeypatch):
         main, tag = "a" * 40, "b" * 40
         listed = (f"{main}\tHEAD\n{main}\trefs/heads/main\n"
                   f"{tag}\trefs/tags/v1^{{}}\nnot a row\n")
 
         def ls(cmd, **kw):
             assert cmd[-2:] == ["ls-remote", FORK_URL]
+            # A command line's git settings cannot send it elsewhere.
+            assert "PATH" in kw["env"]
+            assert not [k for k in kw["env"] if k.startswith("GIT_CONFIG")]
             return subprocess.CompletedProcess(cmd, 0, listed.encode(), b"")
+        monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+        monkeypatch.setenv("GIT_CONFIG_KEY_0", "url./x.insteadOf")
+        monkeypatch.setenv("GIT_CONFIG_VALUE_0", FORK_URL)
+        monkeypatch.setenv("GIT_CONFIG_PARAMETERS", "'url./x.insteadOf'")
         assert helper.remote_commits(FORK_URL, ls) == (main, tag)
 
         def down(cmd, **kw):

@@ -791,13 +791,22 @@ def comment(ctx: Context, number: int, body_file: str,
 GIT_S = 300
 
 
-def _git(run: Callable[..., subprocess.CompletedProcess], *args: str) -> str:
+def _git(run: Callable[..., subprocess.CompletedProcess], *args: str,
+         stdin: bytes | None = None,
+         env: dict[str, str] | None = None) -> str:
     """What git prints, as UTF-8 with bad bytes replaced. Read as bytes:
     a text read would make a lone carriage return a line end, and the
-    text after it would no longer be on a line that starts with ``+``."""
+    text after it would no longer be on a line that starts with ``+``.
+    *stdin*, when given, is what git reads (``--stdin``); *env*, when
+    given, its environment."""
+    extra: dict[str, Any] = {}
+    if stdin is not None:
+        extra["input"] = stdin
+    if env is not None:
+        extra["env"] = env
     try:
         done = run(["git", "-c", "core.quotePath=false", *args],
-                   capture_output=True, timeout=GIT_S)
+                   capture_output=True, timeout=GIT_S, **extra)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise SetupError(f"`git {args[0]}` did not finish "
                          f"({type(exc).__name__})") from None
@@ -807,33 +816,48 @@ def _git(run: Callable[..., subprocess.CompletedProcess], *args: str) -> str:
     return (done.stdout or b"").decode("utf-8", "replace")
 
 
+def upstream_url(repo: str) -> str:
+    """The project's own repository on GitHub, which is public."""
+    return f"https://github.com/{repo}.git"
+
+
 def remote_commits(url: str,
                    run: Callable[..., subprocess.CompletedProcess],
                    ) -> tuple[str, ...]:
     """The commits the remote at *url* holds, as it says itself (``git
     ls-remote``): not this clone's remote-tracking branches, which a
-    command in the clone can move."""
-    listed = _git(run, "ls-remote", url)
+    command in the clone can move. Asked with no ``GIT_CONFIG*`` in the
+    environment, so a command line cannot send the question elsewhere."""
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith("GIT_CONFIG")}
+    listed = _git(run, "ls-remote", url, env=env)
     return tuple(sorted({
         row.split("\t", 1)[0] for row in listed.split("\n")
         if re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?\t\S.*", row)}))
+
+
+def _excluded(held: tuple[str, ...]) -> bytes:
+    """*held* as ``git log --stdin`` reads commits to leave out: on
+    standard input, as the project's list may be longer than a command
+    line holds."""
+    return "".join(f"^{commit}\n" for commit in held).encode()
 
 
 def _diff_texts(base: str, head: str,
                 run: Callable[..., subprocess.CompletedProcess],
                 held: tuple[str, ...] = (),
                 ) -> Iterator[tuple[str, str, int]]:
-    """``(where, text, first line)`` for what *head* adds since *base*, commit by
-    commit, so that a token one commit adds and the next removes is still
-    found. With no *base* (a branch new to the remote), the commits that
-    the remote does not hold (*held*, :func:`remote_commits`; those not in
-    this clone are left out): what is public already is not sent again,
-    and an old commit cannot block every branch that builds on it. For
-    each commit: its authors and message, its file names, and each run of
-    lines it adds, as one text (a word split across two of them is found),
-    binary files read as text. A tag's own text too. Diff drivers and
-    text conversions are off: a ``.gitattributes`` line cannot hide what
-    is sent."""
+    """``(where, text, first line)`` for what *head* adds since *base*,
+    commit by commit, so that a token one commit adds and the next removes
+    is still found. With no *base* (a branch new to the remote), the
+    commits that neither the remote nor the project holds (*held*,
+    :func:`remote_commits`; those not in this clone are left out): what is
+    public already is not sent again, and an old commit cannot block every
+    branch that builds on it. For each commit: its authors and message,
+    its file names, and each run of lines it adds, as one text (a word
+    split across two of them is found), binary files read as text. A
+    tag's own text too. Diff drivers and text conversions are off: a
+    ``.gitattributes`` line cannot hide what is sent."""
     if _git(run, "cat-file", "-t", head).strip() == "tag":
         yield "the tag", _git(run, "cat-file", "-p", head), 1
     # Between a commit's message and its patch: no file can hold it by
@@ -844,7 +868,8 @@ def _diff_texts(base: str, head: str,
                "--encoding=UTF-8", "--unified=0", "--diff-merges=first-parent",
                f"--format={cut}%h%n%an%n%ae%n%cn%n%ce%n%B{cut}",
                *([f"{base}..{head}"] if base else
-                 [head, "--not", "--ignore-missing", *held]))
+                 [head, "--ignore-missing", "--stdin"]),
+               stdin=None if base else _excluded(held))
     parts = log.split(cut)
     for meta, patch in zip(parts[1::2], parts[2::2]):
         commit = meta.split("\n", 1)[0]
@@ -883,7 +908,8 @@ def _submodules(base: str, head: str,
     differs from every parent, as git reads it then; one that takes a
     parent's submodule as it is does not."""
     log = _git(run, "log", "--root", "--raw", "-c", "--format=%x00%h", head,
-               "--not", "--ignore-missing", *([base] if base else []), *held)
+               "--ignore-missing", *([f"^{base}"] if base else []),
+               "--stdin", stdin=_excluded(held))
     commit = ""
     for row in log.split("\n"):
         if row.startswith("\0"):
@@ -1281,7 +1307,8 @@ def _parser() -> argparse.ArgumentParser:
                     "(ADR 0015): wait for a work order, take it, return it.")
     parser.add_argument("--config", type=Path, default=None,
                         help="the trust file (default: "
-                             "~/.config/tigerharness/helper.json)")
+                             "~/.config/tigerharness/helper.json, in this "
+                             "login's own home; `wait` takes no other)")
     sub = parser.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("setup", help="write the trust file")
     p.add_argument("--repo", required=True, help="the project, owner/name")
@@ -1330,7 +1357,8 @@ def _parser() -> argparse.ArgumentParser:
                    help="also what this branch adds since BASE")
     p.add_argument("--pre-push", action="store_true",
                    help="also what a push sends, as git gives a pre-push "
-                        "hook on stdin: the commits no remote has yet; "
+                        "hook on stdin: the commits neither the fork nor "
+                        "the project holds; "
                         "FILE is then the remote's name and address, as "
                         "git gives them, and the push must go to the "
                         "helper's fork, to its own branches")
@@ -1403,8 +1431,11 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                     return REFUSED
                 pushed, refs = read_push(sent)
                 ranges += pushed
-                if pushed:  # what the remote holds is not new
-                    held = remote_commits(url, subprocess.run)
+                if pushed:  # what the fork or the project holds is not new
+                    held = tuple(sorted(set(
+                        remote_commits(url, subprocess.run)
+                        + remote_commits(upstream_url(cfg.repo),
+                                         subprocess.run))))
             return scan(cfg, paths, ranges, out, secret, refs=refs,
                         held=held)
         gh = GitHub(token(), api) if api else GitHub(token())
