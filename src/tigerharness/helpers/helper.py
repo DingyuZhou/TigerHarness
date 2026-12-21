@@ -7,7 +7,8 @@ the newest order for this helper in an open issue counts. Everything else
 in a thread is data, and none of it is printed.
 
 - ``setup`` writes the trust file, ``~/.config/tigerharness/helper.json``,
-  after it has shown the accounts it looked up.
+  after it has shown the accounts it looked up and found the helper's
+  fork, once the person at the computer says yes in a terminal.
 - ``wait`` asks GitHub every ten minutes, or as ``schedule`` sets it and
   only in the hours it sets, spends no tokens, and ends with exit code 2
   when an order is open, printing the issue's number and the order. A session runs it as a background command, so its end
@@ -16,8 +17,11 @@ in a thread is data, and none of it is printed.
 - ``schedule`` shows or sets how often, and in which hours, ``wait`` looks.
 - ``take`` and ``return`` answer an order with a marked comment; ``check``
   says whether the order still stands before a pull request opens.
+- ``pr`` and ``comment`` post a pull request's title and body, or a
+  comment, once ``scan``'s check finds nothing in them.
 - ``scan`` looks for tokens and private words in files or in a branch's
-  diff, before a push.
+  diff, before a push; ``hook`` makes git run it on every push, and the
+  push go to the helper's fork and its ``helper/...`` branches only.
 
 GitHub is the only record. An answer from it that fails or is strange is
 "unknown": the wait keeps waiting and says so after :data:`UNKNOWN_SAY_S`;
@@ -315,6 +319,7 @@ _STATE_WORDS = {
     "open": "holds an order this helper has not taken",
     "taken": "holds an order this helper took",
     "returned": "holds an order this helper returned",
+    "too long": "has more comments than a helper reads",
 }
 
 
@@ -322,6 +327,10 @@ def too_long_message(number: int) -> str:
     return (f"Issue #{number} has more comments than a helper reads, so it "
             f"takes no order from it. Tell the Operator in a line: an order "
             f"there must be posted again in a new issue.")
+
+
+def _stdin_is_a_terminal() -> bool:
+    return sys.stdin is not None and sys.stdin.isatty()
 
 
 def _state_line(number: int, state: str) -> str:
@@ -474,6 +483,10 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
 #: How many taken marks ``take`` posts at most, when the order changes
 #: again each time just after its mark.
 TAKE_TRIES = 3
+#: How many times ``take`` reads an issue whose comments do not show its
+#: mark yet, and how many seconds it waits between two reads.
+SHOW_TRIES = 3
+SHOW_WAIT_S = 2.0
 
 
 def take(ctx: Context, number: int, lock_path: Path,
@@ -499,11 +512,14 @@ def take(ctx: Context, number: int, lock_path: Path,
                       f"Operator in a line: the order must be posted again "
                       f"in a new issue.", file=ctx.out)
                 return REFUSED
-            st = _mark_taken(ctx, number, secrets)
+            st = _mark_taken(ctx, number, secrets, st.comments)
             tries += 1
         if st.state != "taken":
-            why = (" Its order changed again each time it was marked."
-                   if st.state == "open" else "")
+            why = {"open": " Its order changed again each time it was "
+                           "marked.",
+                   "too long": " Tell the Operator in a line: the order must "
+                               "be posted again in a new issue."
+                   }.get(st.state, "")
             print(_state_line(number, st.state) + why + " Nothing was taken.",
                   file=ctx.out)
             return REFUSED
@@ -514,12 +530,14 @@ def take(ctx: Context, number: int, lock_path: Path,
     return 0
 
 
-def _mark_taken(ctx: Context, number: int,
-                secrets: tuple[str, ...]) -> Standing:
-    """Post the taken mark in issue *number*, then read the issue again:
-    where its order stands after the mark. A newer order that came before
-    the mark is the one the mark took; one that came after it leaves the
-    issue open."""
+def _mark_taken(ctx: Context, number: int, secrets: tuple[str, ...],
+                before: int) -> Standing:
+    """Post the taken mark in issue *number*, which had *before* comments,
+    then read the issue again: where its order stands after the mark. A
+    newer order that came before the mark is the one the mark took; one
+    that came after it leaves the issue open. A read that does not show
+    the mark yet is made again a little later, not taken for an order
+    that changed."""
     failed: Unknown | None = None
     try:
         post_comment(ctx.gh, ctx.cfg, number, "\n".join([
@@ -529,17 +547,30 @@ def _mark_taken(ctx: Context, number: int,
         ]), secrets)
     except Unknown as exc:
         failed = exc  # GitHub may have posted it and answered late
-    try:
-        after = read_standing(ctx.gh, ctx.cfg, ctx.me, number)
-    except Unknown:
-        if failed is not None:
-            raise Unknown(f"{failed}; whether the taken mark was posted is "
-                          f"not known: `helper check {number}` tells, "
-                          f"later") from None
-        raise Unknown(f"issue #{number} was not read again after the taken "
-                      f"mark, so which order it took is not known: `helper "
-                      f"check {number}` tells whether one stands, "
-                      f"later") from None
+    for look in range(SHOW_TRIES):
+        if look:
+            time.sleep(SHOW_WAIT_S)
+        try:
+            after = read_standing(ctx.gh, ctx.cfg, ctx.me, number)
+        except TooLong:
+            return Standing("too long")
+        except Unknown:
+            if failed is not None:
+                raise Unknown(f"{failed}; whether the taken mark was posted "
+                              f"is not known: `helper check {number}` "
+                              f"tells, later") from None
+            raise Unknown(f"issue #{number} was not read again after the "
+                          f"taken mark, so which order it took is not known: "
+                          f"`helper check {number}` tells whether one "
+                          f"stands, later") from None
+        if (failed is not None or after.state != "open"
+                or after.comments > before):
+            break
+    else:
+        raise Unknown(f"GitHub does not show the taken mark in issue "
+                      f"#{number} yet, so which order it took is not known: "
+                      f"`helper check {number}` tells whether one stands, "
+                      f"later")
     if after.state != "taken" and failed is not None:
         raise failed
     return after
@@ -676,17 +707,19 @@ GIT_S = 300
 
 
 def _git(run: Callable[..., subprocess.CompletedProcess], *args: str) -> str:
+    """What git prints, as UTF-8 with bad bytes replaced. Read as bytes:
+    a text read would make a lone carriage return a line end, and the
+    text after it would no longer be on a line that starts with ``+``."""
     try:
         done = run(["git", "-c", "core.quotePath=false", *args],
-                   capture_output=True, text=True, encoding="utf-8",
-                   errors="replace", timeout=GIT_S)
+                   capture_output=True, timeout=GIT_S)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise SetupError(f"`git {args[0]}` did not finish "
                          f"({type(exc).__name__})") from None
     if done.returncode != 0:
-        raise SetupError(f"`git {args[0]}` failed: "
-                         f"{(done.stderr or '').strip()[:200]}")
-    return done.stdout
+        why = (done.stderr or b"").decode("utf-8", "replace").strip()[:200]
+        raise SetupError(f"`git {args[0]}` failed: {why}")
+    return (done.stdout or b"").decode("utf-8", "replace")
 
 
 def _diff_texts(base: str, head: str,
@@ -749,9 +782,12 @@ def read_push(lines: str) -> tuple[list[tuple[str, str]], str]:
     branch's name is public once pushed."""
     ranges, names = [], []
     for row in lines.split("\n"):
-        parts = row.split()
+        if not row:
+            continue
+        parts = row.split(" ")
         if len(parts) != 4:
-            continue  # a blank line
+            raise SetupError("git gave the pre-push hook a line it does not "
+                             "read")
         names += [parts[0], parts[2]]
         if parts[1].strip("0") == "":
             continue  # a ref the push deletes
@@ -784,8 +820,10 @@ def push_problem(url: str, sent: str, fork: str) -> str:
         return (f"a helper pushes to its fork, {fork}, only: this push goes "
                 f"to {url}")
     for row in sent.split("\n"):
-        parts = row.split()
-        if len(parts) == 4 and not parts[2].startswith(OWN_REFS):
+        parts = row.split(" ")  # git's own separator: a ref holds no space
+        if row and len(parts) != 4:
+            return "git gave the pre-push hook a line it does not read"
+        if row and not parts[2].startswith(OWN_REFS):
             return (f"a helper pushes its own branches, {OWN_REFS}..., only: "
                     f"this push updates {parts[2]}")
     return ""
@@ -797,8 +835,11 @@ def fork_of(cfg: Config, gh: Callable[[], GitHub]) -> str:
     as, once that account is the helper's own."""
     if cfg.fork:
         return cfg.fork
+    if not cfg.account:
+        raise SetupError("the trust file names neither the helper's fork nor "
+                         "its account: run `tigerharness helper setup` again")
     number, login = account(gh())
-    if not cfg.account or number != cfg.account:
+    if number != cfg.account:
         raise SetupError("the trust file names no fork, and this computer "
                          "signs in to GitHub as another account than the "
                          "helper's: run `tigerharness helper setup` again")
@@ -918,6 +959,10 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
         if str(exc) != "GitHub answered 404":
             raise  # not "no fork": unknown
         forked = str(exc)
+    if isinstance(forked, dict) and not all(
+            isinstance(forked.get(key) or {}, dict)
+            for key in ("parent", "owner")):
+        raise Unknown(f"GET /repos/{fork}: an answer of an unknown shape")
     if not (isinstance(forked, dict) and forked.get("fork") is True
             and str((forked.get("parent") or {}).get("full_name")).lower()
             == repo.lower()
@@ -1123,7 +1168,7 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
             return scan(cfg, paths, ranges, out, secret, refs=refs)
         gh = GitHub(token(), api) if api else GitHub(token())
         if args.cmd == "setup":
-            if not (terminal or sys.stdin.isatty)():
+            if not (terminal or _stdin_is_a_terminal)():
                 # The person at this computer answers, not a pipe: the
                 # trust file says whose orders a helper follows.
                 print("Setup asks the person at this computer before it "
