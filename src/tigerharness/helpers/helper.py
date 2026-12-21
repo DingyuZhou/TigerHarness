@@ -38,6 +38,7 @@ import logging
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -47,7 +48,7 @@ from pathlib import Path
 from secrets import token_hex
 from typing import Any, Callable, Iterator, NamedTuple, TextIO
 
-from . import hours
+from . import hours, sandbox
 from .github import (
     EVERY_MAX, EVERY_MINUTES, HERE_HEAD, ORDER_HEAD, RETURNED_HEAD, ROLL_CALL,
     TAKEN_HEAD, Config, GitHub, SetupError, has_line,
@@ -353,7 +354,7 @@ def roll_call(ctx: Context, line: str, secrets: tuple[str, ...],
     write that worked."""
     if ctx.working is None:
         return
-    memory = ctx.working.parent / "roll-call.json"
+    memory = ctx.working / "roll-call.json"  # where a session may write
     record = {"line": line, "day": today()}
     try:
         before = json.loads(memory.read_text(encoding="utf-8"))
@@ -1086,6 +1087,33 @@ def _diff_texts(base: str, head: str,
             yield f"commit {commit}, {path}", "\n".join(added), line
 
 
+#: The mode git gives a submodule in a tree.
+SUBMODULE = "160000"
+
+
+def _submodules(base: str, head: str,
+                run: Callable[..., subprocess.CompletedProcess],
+                ) -> Iterator[str]:
+    """``commit <c>, <path>`` for each submodule a commit of *head* adds or
+    moves, of the commits *base* and no remote-tracking branch holds. Git
+    pushes such a submodule's own commits along (``--recurse-submodules``),
+    which no scan of this repository reads. A merge counts where it
+    differs from every parent, as git reads it then; one that takes a
+    parent's submodule as it is does not."""
+    log = _git(run, "log", "--root", "--raw", "-c", "--format=%x00%h", head,
+               "--not", *([base] if base else []), "--remotes")
+    commit = ""
+    for row in log.split("\n"):
+        if row.startswith("\0"):
+            commit = row[1:]
+        elif row.startswith(":"):
+            # ":old new ..." for one parent, "::p1 p2 new ..." for two.
+            parents = len(row) - len(row.lstrip(":"))
+            meta, _, path = row.partition("\t")
+            if meta.lstrip(":").split(" ")[parents] == SUBMODULE:
+                yield f"commit {commit}, {path}"
+
+
 #: What git gives a pre-push hook for a ref it deletes, or one the remote
 #: does not have yet.
 NO_COMMIT = "0" * 40
@@ -1172,7 +1200,8 @@ def scan(cfg: Config, paths: list[str], ranges: list[tuple[str, str]],
          stdin: TextIO | None = None, refs: str = "") -> int:
     """0 when nothing in *paths* (``-``: stdin), in the commits of each
     ``(base, head)`` of *ranges*, or in the ref names *refs* holds a token
-    or a private word; 1, and where, when something does."""
+    or a private word, and no such commit changes a submodule; 1, and
+    where, when something does."""
     texts: list[tuple[str, str, int]] = ([("the ref names", refs, 1)]
                                          if refs else [])
     for p in paths:
@@ -1190,6 +1219,10 @@ def scan(cfg: Config, paths: list[str], ranges: list[tuple[str, str]],
         texts += list(_diff_texts(base, head, run))
     hits = [f"{where}: {note}" for where, text, first in texts
             for note in leaks(text, cfg.private_words, secrets, first)]
+    for base, head in ranges:
+        hits += [f"{where}: a submodule changes; a helper's push changes "
+                 f"none (ADR 0015, rule 5)"
+                 for where in _submodules(base, head, run)]
     for hit in hits:
         print(hit, file=out)
     if hits:
@@ -1251,9 +1284,10 @@ def hook(config: Path | None, out: TextIO,
 
 def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
           words: list[str], out: TextIO, ask: Callable[[str], str],
-          ) -> int:
-    """Look up *logins*, show them, and write the trust file once the
-    person at this computer confirms."""
+          clone: Path, env: dict[str, str]) -> int:
+    """Look up *logins*, show them, and write the trust file, and Claude
+    Code's sandbox into *clone* (:mod:`.sandbox`), once the person at this
+    computer confirms."""
     bad = [x for x in logins if not is_login(x)]
     if not is_repo(repo) or not is_name(helper) or bad:
         print("Give --repo owner/name, a --name of letters, digits, - and _, "
@@ -1313,20 +1347,74 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
         print(f"  {name} (account {number})", file=out)
     print(f"and keep {len(kept)} private word(s) from every post and push.",
           file=out)
+    settings = sandbox.settings_path(clone)
+    walls = sandbox.merged(clone, sandbox.block(
+        clone, path, Path.home(), env, sys.platform == "darwin", _git_exec()))
+    off = sandbox.managed_off()
+    if off:
+        print(f"Note: {off}. A helper here waits for work unattended only "
+              f"on a computer login of its own (ADR 0015, rule 9).", file=out)
+    lacking = sandbox.missing_tools(sys.platform.startswith("linux"),
+                                    shutil.which)
+    if lacking:
+        print(f"Note: Claude Code's sandbox needs {' and '.join(lacking)} "
+              f"here, which this computer lacks: install bubblewrap and "
+              f"socat, or Claude Code will not start in this clone.",
+              file=out)
     try:
-        answer = ask(f"Write this to {path}? [y/N] ")
+        own = ask("Is this computer login the helper's alone, with nobody's "
+                  "own work, GitHub sign-in or company files on it? [y/N] ")
+        answer = ask(f"Write this to {path}, and Claude Code's sandbox to "
+                     f"{settings}? [y/N] ")
     except EOFError:
-        answer = ""  # no terminal to ask in
+        own = answer = ""  # no terminal to ask in
     if answer.strip().lower() != "y":
         print("Nothing was written.", file=out)
         return REFUSED
-    cfg = Config(repo, helper, frozenset(ids), kept, me, fork=fork)
+    cfg = Config(repo, helper, frozenset(ids), kept, me, fork=fork,
+                 login="own" if own.strip().lower() == "y" else "")
     if before:  # its schedule stays
         cfg = replace(cfg, every_minutes=before.every_minutes,
                       hours=before.hours)
     write_config(path, cfg)
     print(f"Written: {path}", file=out)
+    sandbox.write(clone, path, walls)
+    print(f"Written: {settings}: Claude Code's sandbox, for each session "
+          f"started in this clone from now on.", file=out)
     return 0
+
+
+def _git_exec() -> Path | None:
+    """Where git keeps its own programs, or None when it does not say."""
+    try:
+        done = subprocess.run(["git", "--exec-path"], capture_output=True,
+                              text=True, timeout=GIT_S)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return Path(done.stdout.strip()) if done.returncode == 0 else None
+
+
+def clone_root(run: Callable[..., subprocess.CompletedProcess]
+               = subprocess.run) -> Path:
+    """The clone this command runs in: its main folder, also from one of
+    its worktrees."""
+    common = Path(_git(run, "rev-parse", "--path-format=absolute",
+                       "--git-common-dir").strip())
+    if common.name != ".git":
+        raise SetupError(f"git keeps this clone's history in {common}, not "
+                         f"in a .git folder of the clone: run setup in a "
+                         f"clone `git clone` made")
+    return common.parent
+
+
+#: What ``wait`` says when nothing walls this session in (rule 9).
+NO_WALL = ("this session can write the trust file {path}, and setup was not "
+           "told that this computer login is the helper's alone: a helper "
+           "waits for work unattended only behind a wall (ADR 0015, rule 9). "
+           "Start Claude Code again in the clone, whose "
+           ".claude/settings.local.json turns its sandbox on (run `tigerharness "
+           "helper setup` in a terminal there if it does not), or give the "
+           "helper a computer login of its own. Nothing was done")
 
 
 def describe(cfg: Config) -> str:
@@ -1450,7 +1538,9 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
          out: TextIO | None = None, api: str | None = None,
          token: Callable[[], str] = gh_token,
          ask: Callable[[str], str] = input,
-         terminal: Callable[[], bool] | None = None) -> int:
+         terminal: Callable[[], bool] | None = None,
+         clone: Callable[[], Path] | None = None,
+         walled: Callable[[Path], bool] = sandbox.walled) -> int:
     try:
         args = _parser().parse_args(argv)
     except SystemExit as exc:
@@ -1498,11 +1588,14 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                       "was written.", file=out)
                 return REFUSED
             return setup(gh, path, args.repo, args.name, args.trust,
-                         args.private_word, out, ask)
+                         args.private_word, out, ask,
+                         (clone or clone_root)(), env)
         ctx = Context(load_config(path), gh, out,
                       working=path.with_name("working"))
         lock = path.with_name("helper.lock")
         if args.cmd == "wait":
+            if ctx.cfg.login != "own" and not walled(path):
+                raise SetupError(NO_WALL.format(path=path))
             return wait(ctx, lock, alive=session_alive(env),
                         minutes=args.minutes, skip=frozenset(args.skip))
         if args.cmd == "take":

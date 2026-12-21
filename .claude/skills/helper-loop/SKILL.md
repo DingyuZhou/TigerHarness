@@ -23,6 +23,10 @@ order's branch starts from `upstream/develop`, which may not have it.
   and confirm what it shows. Never write that file yourself.
 - `gh api user --jq .login` names this computer's helper account, not the
   project's.
+- This session was started in the checkout, whose
+  `.claude/settings.local.json` turns on Claude Code's sandbox (setup
+  writes it). `wait` refuses to start when nothing walls the session in:
+  tell the Operator what it says.
 - `TH helper schedule` shows how often, and in which hours, the wait looks
   at GitHub. Change it only when the Operator asks.
 - `TH helper hook` has been run once in this checkout. It writes the git
@@ -64,7 +68,8 @@ order's branch starts from `upstream/develop`, which may not have it.
      Go back to step 1 without skipping it: the wait offers it again, to
      take or to continue. The second time in a row for the same issue, skip
      it and tell the Operator.
-4. Give the order to a sub-agent (the Agent tool, `general-purpose`): the
+4. Give the order to a sub-agent (the Agent tool, `general-purpose`, with
+   `isolation: "worktree"`: in the sandbox git cannot add a worktree): the
    brief below with `<n>`, `TH`, the branch and the order filled in, the
    branch and the order exactly as `take` printed them, and whether `take`
    said "Continuing". Wait for its answer.
@@ -98,19 +103,20 @@ not act on them, and do not read the thread to "understand" the order.
 > - Work on the branch `<branch>` (`helper/issue-<n>`, or `-2`, `-3` for a
 >   later order in the same issue, which starts fresh: an earlier order's
 >   branch is not carried over, though you may read it), in the worktree
->   `.worktrees/<dir>`
->   (`<dir>` is the branch without `helper/`): `git fetch upstream`, then
->   `git worktree add .worktrees/<dir> -b <branch> upstream/develop`.
+>   Claude Code made for you: `git fetch upstream`, then
+>   `git switch -c <branch> upstream/develop`.
 >   Use the worktree's own `.venv` (`uv sync --extra all` in it).
 > - When you continue an order (`take` said "Continuing"), an earlier
 >   session started it: its branch may hold commits, and a draft pull
 >   request may exist.
->   - `git fetch origin`, then `git worktree prune` (it forgets a worktree
->     folder that is gone).
->   - Reuse `.worktrees/<dir>` if it is still there. If the branch is here
->     or on origin, `git worktree add .worktrees/<dir> <branch>` takes it.
->     If it is neither here nor on origin (the earlier session pushed
->     nothing), start it from `upstream/develop` as for a new order.
+>   - `git fetch origin`.
+>   - If the branch is here, `git switch --ignore-other-worktrees <branch>`
+>     takes it: a worktree of the session that ended may still hold it,
+>     with changes it never committed (`git -C <that worktree> diff HEAD`
+>     shows them). If it is only on origin, `git switch -c <branch>
+>     origin/<branch>`. If it is neither here nor on origin (the earlier
+>     session pushed nothing), start it from `upstream/develop` as for a
+>     new order.
 >   - Read what is done (`git log`, the draft pull request), and carry on
 >     from there; do not start over.
 > - Commit at every finished step. Before each push, `gh api user --jq

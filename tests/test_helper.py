@@ -10,7 +10,9 @@ import dataclasses
 import fcntl
 import io
 import json
+import errno
 import os
+import plistlib
 import shlex
 import subprocess
 import sys
@@ -20,7 +22,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from tigerharness.helpers import github, helper, hours
+from tigerharness.helpers import github, helper, hours, sandbox
 from tigerharness.helpers.github import (
     HERE_HEAD, ORDER_END, ORDER_HEAD, RETURNED_HEAD, ROLL_CALL, TAKEN_HEAD,
     Config, GitHub,
@@ -71,6 +73,10 @@ def run(fake, cfg_path, *argv, token=lambda: TOKEN, env=None,
     answering "y" when setup asks."""
     kw.setdefault("terminal", lambda: True)
     kw.setdefault("ask", lambda question: "y")
+    # Setup writes the sandbox into a clone of the test's own, never this
+    # repository's; and a test's wait is walled in, as a sandbox does.
+    kw.setdefault("clone", lambda: cfg_path.parent / "clone")
+    kw.setdefault("walled", lambda path: True)
     out = io.StringIO()
     code = helper.main(["--config", str(cfg_path), *argv], env=env or {},
                        out=out, api=fake.url, token=token, **kw)
@@ -346,6 +352,8 @@ class TestTrustFile:
         ({"every_minutes": 2.5}, "\"every_minutes\""),
         ({"hours": "03:00-05:00"}, "\"hours\" is not a list"),
         ({"hours": ["soon"]}, "\"hours\": 'soon' is not like"),
+        ({"login": "shared"}, "\"login\" is neither"),
+        ({"login": True}, "\"login\" is neither"),
     ])
     def test_a_file_not_as_setup_writes_it_is_refused(self, tmp_path, data,
                                                       words):
@@ -1495,7 +1503,7 @@ class TestRollCall:
         code, out = run(fake, cfg_path, "take", "4")
         assert code == 0 and out.startswith("Taken: issue #4.")
         assert len(self.mine(fake)) <= 1
-        assert not (cfg_path.parent / "roll-call.json").exists()
+        assert not (cfg_path.parent / "working" / "roll-call.json").exists()
 
     def test_a_line_that_would_leak_is_not_written(self, fake, cfg,
                                                    tmp_path):
@@ -1523,7 +1531,7 @@ class TestRollCall:
                                                     tmp_path):
         self.roll_call(fake)
         working = tmp_path / "working"
-        (tmp_path / "roll-call.json").mkdir()
+        (working / "roll-call.json").mkdir(parents=True)
         c = helper.Context(cfg, GitHub(TOKEN, fake.url), io.StringIO(),
                            HELPER[0], working=working)
         helper.roll_call(c, "waiting", (), lambda: "2026-12-17")
@@ -1534,12 +1542,12 @@ class TestRollCall:
         self.roll_call(fake)
         working = tmp_path / "working"
         working.mkdir()
-        (tmp_path / "roll-call.json").write_text("{")
+        (working / "roll-call.json").write_text("{")
         c = helper.Context(cfg, GitHub(TOKEN, fake.url), io.StringIO(),
                            HELPER[0], working=working)
         helper.roll_call(c, "waiting", (), lambda: "2026-12-17",
                          once_a_day=True)
-        assert json.loads((tmp_path / "roll-call.json").read_text()) == {
+        assert json.loads((working / "roll-call.json").read_text()) == {
             "line": "waiting", "day": "2026-12-17"}
 
     def test_an_issue_list_of_another_shape_is_unknown(self, fake, cfg):
@@ -1893,6 +1901,109 @@ class TestHook:
         assert "b.txt: line 2: private word 1" in pushed.stdout
         assert "a.txt" not in pushed.stdout
 
+    def with_submodule(self, tmp_path) -> tuple[Path, Path]:
+        """The clone of :meth:`repo` with a submodule, pushed before the
+        hook was there, and the submodule's own remote."""
+        repo = self.repo(tmp_path)
+        remote = tmp_path / "sub.git"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main",
+                        str(remote)], check=True)
+        first = tmp_path / "first"
+        subprocess.run(["git", "clone", "-q", str(remote), str(first)],
+                       check=True, capture_output=True)
+        git(first, "commit", "-q", "--allow-empty", "-m", "s0")
+        git(first, "push", "-q", "origin", "HEAD:main")
+        git(repo, "-c", "protocol.file.allow=always", "submodule", "add",
+            str(remote), "sub")
+        git(repo, "commit", "-m", "add the submodule")
+        git(repo, "push", "-q", "origin", "helper/work")
+        return repo, remote
+
+    @staticmethod
+    def commits(remote: Path) -> int:
+        return len(subprocess.run(["git", "rev-list", "--all"], cwd=remote,
+                                  capture_output=True, text=True,
+                                  check=True).stdout.split())
+
+    def test_a_push_that_moves_a_submodule_is_refused(
+            self, fake, cfg_path, tmp_path, monkeypatch):
+        """Rule 5: git would push the submodule's own commits along, which
+        no scan reads; the push is refused before any of them goes."""
+        repo, remote = self.with_submodule(tmp_path)
+        monkeypatch.chdir(repo)
+        assert run(fake, cfg_path, "hook")[0] == 0
+        # On a branch of the same name, which git pushes along.
+        git(repo / "sub", "switch", "-q", "-c", "helper/work")
+        git(repo / "sub", "commit", "-q", "--allow-empty", "-m",
+            f"s1 {PRIVATE}")
+        git(repo, "commit", "-a", "-m", "move the submodule")
+        pushed = subprocess.run(
+            ["git", "-c", "protocol.file.allow=always", "push",
+             "--recurse-submodules=on-demand", "origin", "helper/work"],
+            cwd=repo, capture_output=True, text=True)
+        assert pushed.returncode != 0
+        assert ", sub: a submodule changes; a helper's push changes none" in (
+            pushed.stdout)
+        assert self.commits(remote) == 1  # s0 only: s1 never left
+        head, base = (subprocess.run(
+            ["git", "rev-parse", "--short", ref], cwd=repo, capture_output=True,
+            text=True, check=True).stdout.strip()
+            for ref in ("HEAD", "origin/helper/work"))
+        monkeypatch.setattr(sys, "stdin", io.StringIO(
+            f"refs/heads/helper/work {head} refs/heads/helper/work {base}\n"))
+        code, out = run(fake, cfg_path, "scan", "--pre-push", "origin",
+                        FORK_URL)
+        assert code == helper.REFUSED
+        assert out.startswith(f"commit {head}, sub: a submodule changes")
+
+    def test_a_merge_that_takes_a_pushed_move_goes(
+            self, fake, cfg_path, tmp_path, monkeypatch):
+        """A submodule moved by a commit a remote-tracking branch holds,
+        and a merge that takes that move as it is, push nothing new of
+        the submodule's: such a push goes."""
+        repo, remote = self.with_submodule(tmp_path)
+        git(repo, "switch", "-q", "-c", "helper/moved")
+        git(repo / "sub", "commit", "-q", "--allow-empty", "-m", "s1")
+        git(repo / "sub", "push", "-q", "origin", "HEAD:main")
+        git(repo, "commit", "-a", "-m", "move the submodule")
+        git(repo, "push", "-q", "origin", "helper/moved")
+        monkeypatch.chdir(repo)
+        assert run(fake, cfg_path, "hook")[0] == 0
+        git(repo, "switch", "-q", "helper/work")
+        (repo / "b.txt").write_text("fine\n")
+        git(repo, "add", "b.txt")
+        git(repo, "commit", "-m", "other work")
+        git(repo, "merge", "-q", "--no-ff", "-m", "take the move",
+            "helper/moved")
+        git(repo, "-c", "protocol.file.allow=always", "push", "-q",
+            "--recurse-submodules=on-demand", "origin", "helper/work")
+        assert self.commits(remote) == 2
+
+    def test_a_merge_that_moves_a_submodule_itself_is_refused(
+            self, fake, cfg_path, tmp_path, monkeypatch):
+        """A merge whose submodule is neither parent's moves it too."""
+        repo, remote = self.with_submodule(tmp_path)
+        git(repo, "switch", "-q", "-c", "helper/moved")
+        git(repo / "sub", "switch", "-q", "-c", "helper/work")
+        git(repo / "sub", "commit", "-q", "--allow-empty", "-m", "s1")
+        git(repo / "sub", "push", "-q", "origin", "helper/work")
+        git(repo, "commit", "-a", "-m", "move the submodule")
+        git(repo, "push", "-q", "origin", "helper/moved")
+        monkeypatch.chdir(repo)
+        assert run(fake, cfg_path, "hook")[0] == 0
+        git(repo, "switch", "-q", "helper/work")
+        git(repo, "merge", "-q", "--no-ff", "--no-commit", "helper/moved")
+        git(repo / "sub", "commit", "-q", "--allow-empty", "-m", "s2")
+        git(repo, "add", "sub")
+        git(repo, "commit", "-m", "take the move, and move it again")
+        pushed = subprocess.run(
+            ["git", "-c", "protocol.file.allow=always", "push",
+             "--recurse-submodules=on-demand", "origin", "helper/work"],
+            cwd=repo, capture_output=True, text=True)
+        assert pushed.returncode != 0
+        assert "a submodule changes" in pushed.stdout
+        assert self.commits(remote) == 2  # s0 and s1: s2 never left
+
     @pytest.mark.parametrize("how", ["project", "pushurl", "main", "tag",
                                      "spaced"])
     def test_a_push_goes_to_the_fork_s_own_branches_only(
@@ -1992,11 +2103,14 @@ class TestSetup:
         assert code == 0
         assert f"acts on GitHub as {HELPER[1]} (account {HELPER[0]})" in out
         assert f"{OPERATOR[1]} (account {OPERATOR[0]})" in out
-        assert asked == [f"Write this to {path}? [y/N] "]
+        settings = path.parent / "clone" / ".claude" / "settings.local.json"
+        assert asked == [LOGIN_QUESTION, f"Write this to {path}, and Claude "
+                         f"Code's sandbox to {settings}? [y/N] "]
         assert load_config(path) == Config("owner/project", "Sai",
                                            frozenset({OPERATOR[0]}),
                                            ("Acme",), HELPER[0],
-                                           fork="helper-bot/project")
+                                           fork="helper-bot/project",
+                                           login="own")
         code, out = run(fake, path, *self.args("--private-word",
                                                "Acme", "--private-word", "B"))
         assert code == 0 and "keep 2 private word(s)" in out
@@ -2582,3 +2696,241 @@ class TestReviewTwo:
                            api=fake.url, token=lambda: TOKEN)
         assert code == helper.REFUSED
         assert "run it in a terminal" in out.getvalue()
+
+
+LOGIN_QUESTION = ("Is this computer login the helper's alone, with nobody's "
+                  "own work, GitHub sign-in or company files on it? [y/N] ")
+SETUP = ["setup", "--repo", "owner/project", "--name", "Sai", "--trust",
+         OPERATOR[1]]
+
+
+class TestSandbox:
+    """Rule 9: setup walls the helper's sessions in with Claude Code's
+    sandbox, and ``wait`` works unattended only behind a wall."""
+
+    def test_setup_writes_it_and_keeps_what_was_there(self, fake, tmp_path):
+        path, clone = tmp_path / "c" / "helper.json", tmp_path / "clone"
+        settings = clone / ".claude" / "settings.local.json"
+        settings.parent.mkdir(parents=True)
+        settings.write_text(json.dumps({
+            "autoMemoryDirectory": "/notes",
+            "permissions": {"allow": ["Bash(ls)"],
+                            "deny": ["Bash(curl:*)", "Edit(/.git/config)"]}}))
+        exclude = clone / ".git" / "info" / "exclude"
+        exclude.parent.mkdir(parents=True)
+        exclude.write_text("# git's own\n/.claude/worktrees/")
+        for _ in range(2):  # a second run changes nothing more
+            code, out = run(fake, path, *SETUP, clone=lambda: clone)
+            assert code == 0 and f"Written: {settings}" in out
+            data = json.loads(settings.read_text())
+            assert data["autoMemoryDirectory"] == "/notes"
+            assert data["permissions"]["allow"] == ["Bash(ls)"]
+            deny = data["permissions"]["deny"]
+            assert deny[0] == "Bash(curl:*)"
+            assert deny.count("Edit(/.git/config)") == 1
+            assert f"Edit(/{path})" in deny
+            assert exclude.read_text().splitlines() == [
+                "# git's own", "/.claude/worktrees/",
+                "/.claude/settings.local.json"]
+        walls = data["sandbox"]
+        assert walls["enabled"] and walls["failIfUnavailable"]
+        assert walls["allowUnsandboxedCommands"] is False
+        assert walls["network"]["allowedDomains"] == list(sandbox.HOSTS)
+        assert walls["filesystem"]["denyRead"][0] == "~/"
+        assert str(clone) in walls["filesystem"]["allowRead"]
+        assert str(path.parent) in walls["filesystem"]["allowRead"]
+        assert walls["filesystem"]["allowWrite"][:2] == [
+            str(path.parent / "helper.lock"),
+            str(path.parent / "helper-take.lock")]
+        assert str(path.parent / "working") in walls["filesystem"][
+            "allowWrite"]
+        assert (path.parent / "helper.lock").exists()
+        assert (path.parent / "helper-take.lock").exists()
+        assert (path.parent / "working").is_dir()
+
+    def test_a_new_clone_gets_its_own_exclude_lines(self, fake, tmp_path):
+        clone = tmp_path / "clone"
+        assert run(fake, tmp_path / "helper.json", *SETUP,
+                   clone=lambda: clone)[0] == 0
+        assert (clone / ".git" / "info" / "exclude").read_text() == (
+            "/.claude/settings.local.json\n/.claude/worktrees/\n")
+        exclude = clone / ".git" / "info" / "exclude"
+        exclude.write_text("/.claude/settings.local.json\n")
+        assert run(fake, tmp_path / "helper.json", *SETUP,
+                   clone=lambda: clone)[0] == 0
+        assert exclude.read_text() == (
+            "/.claude/settings.local.json\n/.claude/worktrees/\n")
+
+    @pytest.mark.parametrize("text, why", [
+        ("{", "cannot be read (JSONDecodeError)"),
+        ("[]", "not as Claude Code reads it"),
+        ('{"permissions": []}', "not as Claude Code reads it"),
+        ('{"permissions": {"deny": "x"}}', "not as Claude Code reads it"),
+    ])
+    def test_a_settings_file_it_cannot_read_stops_setup_first(
+            self, fake, tmp_path, text, why):
+        path, clone = tmp_path / "helper.json", tmp_path / "clone"
+        settings = clone / ".claude" / "settings.local.json"
+        settings.parent.mkdir(parents=True)
+        settings.write_text(text)
+        asked = []
+        code, out = run(fake, path, *SETUP, clone=lambda: clone,
+                        ask=lambda q: asked.append(q) or "y")
+        assert code == helper.REFUSED and why in out and "mend" in out
+        assert asked == [] and not path.exists()
+        assert settings.read_text() == text
+
+    def test_a_failed_write_leaves_nothing_aside(self, tmp_path,
+                                                 monkeypatch):
+        def fail(*args):
+            raise OSError("disk full")
+        monkeypatch.setattr(sandbox.os, "replace", fail)
+        with pytest.raises(OSError):
+            sandbox.write(tmp_path, tmp_path / "helper.json", {})
+        assert list((tmp_path / ".claude").iterdir()) == []
+
+    @pytest.mark.parametrize("own, login", [("y", "own"), ("", ""),
+                                            ("no", "")])
+    def test_the_login_answer_is_kept(self, fake, tmp_path, own, login):
+        path = tmp_path / "helper.json"
+        answers = iter([own, "y"])
+        assert run(fake, path, *SETUP, ask=lambda q: next(answers))[0] == 0
+        assert load_config(path).login == login
+
+    def test_setup_says_when_the_sandbox_cannot_work(self, fake, tmp_path,
+                                                     monkeypatch):
+        monkeypatch.setattr(sandbox, "managed_off",
+                            lambda: "/m.json turns Claude Code's sandbox off")
+        monkeypatch.setattr(sandbox, "missing_tools",
+                            lambda linux, which: ["bwrap", "socat"])
+        code, out = run(fake, tmp_path / "helper.json", *SETUP)
+        assert code == 0
+        assert "Note: /m.json turns Claude Code's sandbox off" in out
+        assert "computer login of its own" in out
+        assert "needs bwrap and socat here" in out
+
+    def test_on_a_mac_it_walls_off_the_keychain_readers(self, tmp_path):
+        home, git_exec = tmp_path / "home", tmp_path / "git-core"
+        git_exec.mkdir()
+        (git_exec / "git-credential-osxkeychain").write_text("")
+        trust = home / ".config" / "tigerharness" / "helper.json"
+        env = {"GH_CONFIG_DIR": str(home / "gh-helper")}
+        mac = sandbox.block(tmp_path, trust, home, env, True, git_exec)
+        reads = mac["sandbox"]["filesystem"]["denyRead"]
+        assert str(git_exec / "git-credential-osxkeychain") in reads
+        assert ("/usr/bin/security" in reads) == Path(
+            "/usr/bin/security").exists()
+        assert mac["sandbox"]["enableWeakerNetworkIsolation"] is True
+        assert str(home / "gh-helper") in mac["sandbox"]["filesystem"][
+            "allowRead"]
+        assert f"Read(/{home}/.config/gh/**)" in mac["deny"]
+        assert f"Read(/{home}/Library/Keychains/**)" in mac["deny"]
+        linux = sandbox.block(tmp_path, trust, home, {}, False, git_exec)
+        assert linux["sandbox"]["filesystem"]["denyRead"] == ["~/"]
+        assert "enableWeakerNetworkIsolation" not in linux["sandbox"]
+        assert not [r for r in linux["deny"] if r.startswith("Read(")]
+        assert git_exec not in sandbox.keychain_readers(None)
+
+    def test_the_gh_folder_is_the_one_gh_uses(self, tmp_path):
+        home = tmp_path
+        assert sandbox.gh_folder({"GH_CONFIG_DIR": "/g"}, home) == Path("/g")
+        assert sandbox.gh_folder({"GH_CONFIG_DIR": ""}, home) == (
+            home / ".config" / "gh")
+
+    def test_managed_settings_that_turn_it_off_are_named(self, tmp_path):
+        root, plist = tmp_path / "m", tmp_path / "x.plist"
+        root.mkdir()
+        assert sandbox.managed_off((root,), plist) == ""
+        (root / "managed-settings.json").write_text(
+            '{"sandbox": {"enabled": true}}')
+        drop = root / "managed-settings.d"
+        drop.mkdir()
+        (drop / "20-list.json").write_text("[]")
+        assert sandbox.managed_off((root,), plist) == ""
+        (drop / "10-off.json").write_text('{"sandbox": {"enabled": false}}')
+        assert sandbox.managed_off((root,), plist) == (
+            f"{drop / '10-off.json'} turns Claude Code's sandbox off")
+        (drop / "10-off.json").write_text("{")
+        assert sandbox.managed_off((root,), plist) == (
+            f"{drop / '10-off.json'} cannot be read (JSONDecodeError)")
+        (drop / "10-off.json").unlink()
+        plist.write_bytes(plistlib.dumps({"sandbox": {"enabled": False}}))
+        assert "turns Claude Code's sandbox off" in sandbox.managed_off(
+            (root,), plist)
+        plist.write_bytes(b"not a plist")
+        assert "cannot be read" in sandbox.managed_off((root,), plist)
+
+    def test_linux_needs_two_programs(self):
+        assert sandbox.missing_tools(True, lambda tool: None) == [
+            "bwrap", "socat"]
+        assert sandbox.missing_tools(True, lambda tool: "/bin/" + tool) == []
+        assert sandbox.missing_tools(False, lambda tool: None) == []
+
+    def test_wait_waits_only_behind_a_wall(self, fake, cfg_path):
+        fake.issue(9, OPERATOR[0], order())
+        code, out = run(fake, cfg_path, "wait", walled=lambda p: False)
+        assert code == helper.REFUSED and "(ADR 0015, rule 9)" in out
+        assert str(cfg_path) in out and fake.calls == []
+        assert not (cfg_path.parent / "helper.lock").exists()
+        write_config(cfg_path, dataclasses.replace(load_config(cfg_path),
+                                                   login="own"))
+        code, out = run(fake, cfg_path, "wait", walled=lambda p: False)
+        assert code == helper.WAKE and "issue #9" in out
+
+    def test_wait_asks_the_trust_file_itself(self, fake, cfg_path):
+        asked = []
+        fake.issue(9, OPERATOR[0], order())
+        assert run(fake, cfg_path, "wait",
+                   walled=lambda p: asked.append(p) or True)[0] == helper.WAKE
+        assert asked == [cfg_path]
+
+    def test_walled_means_the_trust_file_cannot_be_written(self, tmp_path,
+                                                           monkeypatch):
+        trust = tmp_path / "helper.json"
+        trust.write_text("{}")
+        assert sandbox.walled(trust) is False
+        assert trust.read_text() == "{}"
+        real = os.open
+        for exc, walled in [(PermissionError(errno.EPERM, "no"), True),
+                            (OSError(errno.EROFS, "read-only"), True)]:
+            def refuse(name, *args, exc=exc):
+                if Path(name) == trust:
+                    raise exc
+                return real(name, *args)
+            monkeypatch.setattr(sandbox.os, "open", refuse)
+            assert sandbox.walled(trust) is walled
+        monkeypatch.undo()
+        with pytest.raises(github.SetupError, match="cannot be opened"):
+            sandbox.walled(tmp_path / "gone.json")
+
+    def test_git_says_where_its_programs_are(self, monkeypatch):
+        found = helper._git_exec()
+        assert found is not None and found.is_dir()
+        def missing(*args, **kw):
+            raise OSError("no git")
+        monkeypatch.setattr(helper.subprocess, "run", missing)
+        assert helper._git_exec() is None
+        monkeypatch.setattr(helper.subprocess, "run",
+                            lambda *a, **kw: subprocess.CompletedProcess(
+                                a, 1, "", "no"))
+        assert helper._git_exec() is None
+
+    def test_the_clone_is_found_from_a_worktree_too(self, tmp_path):
+        repo = tmp_path / "repo"
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run([*git, "init", "-q", str(repo)], check=True)
+        subprocess.run([*git, "-C", str(repo), "commit", "-q",
+                        "--allow-empty", "-m", "base"], check=True)
+        subprocess.run([*git, "-C", str(repo), "worktree", "add", "-q",
+                        str(repo / ".claude" / "worktrees" / "a")],
+                       check=True)
+        for where in (repo, repo / ".claude" / "worktrees" / "a"):
+            assert helper.clone_root(
+                lambda cmd, **kw: subprocess.run(cmd, cwd=where, **kw)
+            ) == repo.resolve()
+        other = tmp_path / "other"
+        subprocess.run([*git, "init", "-q", "--separate-git-dir",
+                        str(tmp_path / "history"), str(other)], check=True)
+        with pytest.raises(github.SetupError, match="not in a .git folder"):
+            helper.clone_root(
+                lambda cmd, **kw: subprocess.run(cmd, cwd=other, **kw))
