@@ -1587,9 +1587,11 @@ _PRIOR_HARD_LIMITS_HASHES: set[str] = {
     "c6ca5ae7c9f201502eb67804ee676dc50e6d56db47c9f0bc37fcfa4420ec9e17",
     # 2026-12-21 (ff00d46): the guard keeps sessions away from the lead's token folder
     "25b5935be52c0e91438e8f56cee5da893f62b03d4cf1b56c2a93ab8b20d8b41c",
+    # 2026-12-21 (ddb1732): the guard reads Monitor and quoted names
+    "d56fa143e409c61fa623ebe3368b16b17d717fe70a8bf064cbdaf4d6c8a776d5",
 }
 #: sha256 of the current ``hard_limits.py``.
-_CURRENT_HARD_LIMITS_HASH = "d56fa143e409c61fa623ebe3368b16b17d717fe70a8bf064cbdaf4d6c8a776d5"
+_CURRENT_HARD_LIMITS_HASH = "0739b6e2c792326683c7bb8481b50d00aeb9eaf4dacfd5981592786943089a06"
 
 
 def install_hard_limits_hook(team_dir: Path) -> str:
@@ -1894,18 +1896,28 @@ def migrate_hook_commands(team_dir: Path) -> HookMigration:
 
 
 #: The guard's matcher as init wrote it before :data:`READ_TOOLS`.
-OLD_GUARD_MATCHER = "|".join(GUARDED_TOOLS)
+OLD_GUARD_MATCHERS = ("|".join(GUARDED_TOOLS),
+                      "|".join(GUARDED_TOOLS + READ_TOOLS))
+
+
+def _covers(matcher: object) -> bool:
+    """Whether the guard's *matcher* names every tool it runs before."""
+    return matcher in ("", "*") or isinstance(matcher, str) and set(
+        HARD_LIMITS_HOOK_ENTRY["matcher"].split("|")) <= set(
+            matcher.split("|"))
 
 
 def widen_guard_matcher(team_dir: Path) -> str:
     """Widen the guard's ``PreToolUse`` entry in ``.claude/settings.json``
-    whose matcher is exactly :data:`OLD_GUARD_MATCHER` and whose command
-    is the shipped one to the current matcher, so that the team's own
-    sessions, not only its drives, run the guard before Read, Grep and
-    Glob (the lead's token). A matcher or command made by hand is left
-    alone. Returns ``"widened"``, ``"none"`` (nothing to widen, or a file
-    the other steps of a refresh already say they cannot read) or why the
-    file could not be written."""
+    whose matcher is one init wrote before (:data:`OLD_GUARD_MATCHERS`),
+    whose command is the shipped one and which holds no other hook, to
+    the current matcher, so that the team's own sessions, not only its
+    drives, run the guard before Monitor, Read, Grep and Glob (the lead's
+    token). A matcher or entry made by hand is left alone. Returns
+    ``"widened"``, ``"by hand"`` (an entry of the shipped guard left
+    alone that leaves some of those tools out), ``"none"`` (nothing to
+    widen, or a file the other steps of a refresh already say they cannot
+    read) or why the file could not be written."""
     path = team_dir / ".claude" / "settings.json"
     if path.is_symlink():
         return "none"
@@ -1914,17 +1926,20 @@ def widen_guard_matcher(team_dir: Path) -> str:
         data = json.loads(before)
     except (OSError, UnicodeDecodeError, ValueError):
         return "none"
-    found = False
+    found = by_hand = False
     for entry, hook in hook_objects(data, "PreToolUse"):
+        if hook.get("command") != HARD_LIMITS_COMMAND:
+            continue
         # Only an entry of the guard alone: another hook in it would run
         # before Monitor, Read, Grep and Glob too.
-        if (entry.get("matcher") == OLD_GUARD_MATCHER
-                and hook.get("command") == HARD_LIMITS_COMMAND
+        if (entry.get("matcher") in OLD_GUARD_MATCHERS
                 and len(entry.get("hooks") or ()) == 1):
             entry["matcher"] = HARD_LIMITS_HOOK_ENTRY["matcher"]
             found = True
+        elif not _covers(entry.get("matcher")):
+            by_hand = True
     if not found:
-        return "none"
+        return "by hand" if by_hand else "none"
     try:
         _replace_file(path, json.dumps(data, indent=2, ensure_ascii=False)
                       + "\n", expected=before)
@@ -1938,10 +1953,17 @@ def widen_guard_matcher(team_dir: Path) -> str:
 
 
 def _widen_note(widened: str) -> str:
-    """The ``--refresh`` note when :func:`widen_guard_matcher` could not
-    write the file; "" otherwise."""
+    """The ``--refresh`` note when :func:`widen_guard_matcher` left the
+    guard's entry as it was, or could not write the file; "" otherwise."""
     if widened in ("widened", "none"):
         return ""
+    if widened == "by hand":
+        return ("note: the hard-limits guard's entry in .claude/settings.json "
+                "was changed by hand, so it was left as it is: sessions "
+                "started here do not run the guard before Monitor, Read, "
+                "Grep and Glob, which keeps them off the lead's GitHub "
+                "token. Add `|Monitor|Read|Grep|Glob` to its matcher, in "
+                "an entry that holds only the guard.")
     return (f"note: .claude/settings.json could not be rewritten "
             f"({widened}), so sessions started here do not yet run the "
             f"hard-limits guard before Monitor, Read, Grep and Glob, "

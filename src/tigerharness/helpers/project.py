@@ -26,7 +26,7 @@ import os
 import re
 import subprocess
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 from . import github
 from .github import SetupError, is_repo, load_config
@@ -194,21 +194,37 @@ def write_lines(clone: Path, repo: str, program: str,
                              f"{done.stderr.strip()[:200]}")
 
 
-def editable() -> bool:
-    """Is this program an editable install, such as a checkout's
-    ``.venv``? Its code then changes with the checkout's branch, for every
-    project the hook and the skill name it in."""
+def _direct_url() -> dict[str, Any]:
+    """What the installer noted of where this program came from (PEP
+    610's ``direct_url.json``): empty when it noted nothing, as for one
+    from an index, or the note cannot be read."""
     try:
         raw = importlib.metadata.distribution("tigerharness").read_text(
             "direct_url.json")
     except importlib.metadata.PackageNotFoundError:
-        return False
+        return {}
     try:
         data = json.loads(raw or "{}")
     except ValueError:
-        return False
-    info = data.get("dir_info") if isinstance(data, dict) else None
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def editable() -> bool:
+    """Is this program an editable install, such as a checkout's
+    ``.venv``? Its code then changes with the checkout's branch, for every
+    project the hook and the skill name it in."""
+    info = _direct_url().get("dir_info")
     return isinstance(info, dict) and info.get("editable") is True
+
+
+def local_source() -> str:
+    """The ``file:`` address this program was built from, a folder or
+    file on this computer (``uv tool install .`` in a clone, say); ""
+    when it came from elsewhere."""
+    url = _direct_url().get("url")
+    return url if isinstance(url, str) and url.lower().startswith(
+        "file:") else ""
 
 
 def old_repo(root: Path) -> str:

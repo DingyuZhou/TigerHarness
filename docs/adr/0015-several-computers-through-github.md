@@ -240,14 +240,15 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
    folder or file open to others or of another user, a file that is a link or not a
    plain file, and one that holds more than the token. The hard-limits guard
    refuses a session's command line (Bash's or Monitor's) that names `lead-gh`,
-   with quotes or backslashes inside the name too, and a Read, Grep, Glob or
+   with quotes, backslashes or empty backticks inside the name too, in any case,
+   and a Read, Grep, Glob or
    edit of a path in that folder. Every drive on the computer runs it before
    all those tools. A team's own sessions run the team's copy, which does so
    once `init --refresh` has put the current one in, and before Monitor, Read,
    Grep and Glob only where the team's settings entry names them, as a new
    team's does (`init --refresh` widens an older team's entry when its matcher
    and command are the ones init wrote and it holds no other hook; any other
-   needs `|Monitor|Read|Grep|Glob` added by hand). It keeps a session from
+   needs `|Monitor|Read|Grep|Glob` added by hand, as the refresh says). It keeps a session from
    reading the token by accident or by its name, not from a command on a folder
    above it (`grep -r`, `cp -r` or `tar` of `~/.config`) or one that builds the
    name, nor one set on it ([security.md](../security.md#what-it-guards)). The rest of the reach the
@@ -285,8 +286,11 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
    folder the login's password entry names and no `GIT_*` or `XDG_CONFIG_HOME`
    from the command line), not this clone's remote-tracking branches, which a
    command in the clone can move: the lead's commits reach a helper's branch
-   through the project, never through the fork's own `develop`. Commits they
-   hold that the clone lacks are fetched first, with no branch moved. A helper posts
+   through the project, never through the fork's own `develop`. Their branches
+   and tags that the clone lacks are fetched first, with no branch moved; the
+   scan says so when that fails, and then counts what they hold as new. It
+   reads commits with no replace refs and no grafts, which would show it other
+   commits than the push sends. A helper posts
    its pull request's title and body, and its comments, through `helper pr` and
    `helper comment`, which check them first. A session that means to can skip a
    git hook: the login of rule 9 is the wall, the check catches mistakes.
@@ -348,7 +352,8 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
    - **What a later session runs.** The hook and the skill run the program
      setup names in the clone's git config (`tigerharness.program`): the one
      setup ran from, by its full path. Setup refuses an editable install, such
-     as a checkout's `.venv`, one inside the clone, and one with no
+     as a checkout's `.venv`, one inside the clone, one built from a folder
+     or file on this computer (`uv tool install .`), and one with no
      `tigerharness` beside its Python (run as `python -m`): the program is
      installed from the project's own repository, not from the clone, whose
      files a session can change, and with no uv settings from the folder it
@@ -364,9 +369,12 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
      `~/.claude` (a status line's script) and `~/.claude.json` (the same in the
      folder `CLAUDE_CONFIG_DIR` names, when it is set), and git's
      settings, which git outside the sandbox reads too; and what the login's
-     next terminal runs: the shells' startup files, what starts at login
-     (`~/Library/LaunchAgents`, systemd's and the desktop's autostart folders),
-     ssh's settings and keys, uv's settings and `~/.local/bin`. Not all of
+     next terminal runs: the shells' standard startup files and the common
+     folders they load from (not every file one may load), what starts at
+     login (`~/Library/LaunchAgents`, systemd's and the desktop's autostart
+     folders), ssh's settings and keys, uv's settings, `~/.local/bin` and
+     Python's packages for this login. The files right in `~/.claude` are kept
+     as setup finds them, those named with letters, digits, `.`, `_` and `-`. Not all of
      `~/.claude`: Claude Code writes its records of each session there. A script a hook runs from
      elsewhere is not kept. Work happens in an order's worktree.
    - **Claude Code's own file tools.** Read, Edit and Write run outside the
@@ -401,8 +409,11 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
      age: it holds the order for six hours from when its session took it or
      last ran `helper check` (before each push, as the skill says), and then a
      new session may continue it; the old session's next `helper check` then
-     refuses, naming the note. A lease that cannot be renewed is logged, and
-     the order still stands. Commands that write the trust file or git's
+     refuses, naming the note, also once the new one finished the order (a
+     finished lease keeps the session it names). The same session started
+     again (its id, another process) renews it, unless its old process is
+     seen to run. A lease that cannot be renewed is logged, and the order
+     still stands. Commands that write the trust file or git's
      hooks (`helper schedule` with a change, `helper hook`) are refused, and
      the person runs them in a terminal.
 

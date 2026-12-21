@@ -31,6 +31,7 @@ from tests.fake_github import HELPER, OPERATOR, STRANGER, TOKEN, FakeGitHub
 #: place.
 REAL_CLONE_ROOT = notebook.clone_root
 REAL_EDITABLE = project.editable
+REAL_LOCAL_SOURCE = project.local_source
 
 
 #: The real one, before the suite's sandbox replaces it in every test.
@@ -131,19 +132,27 @@ class TestFolder:
                 assert name == "direct_url.json"
                 return self.text
 
-        for text, editable in (
-                ('{"dir_info": {"editable": true}}', True),
-                ('{"dir_info": {}}', False), (None, False), ("{", False),
-                ('["x"]', False)):
+        for text, editable, source in (
+                ('{"dir_info": {"editable": true}}', True, ""),
+                ('{"url": "file:///x/clone", "dir_info": {}}', False,
+                 "file:///x/clone"),
+                ('{"url": "FILE:/x/a.whl", "archive_info": {}}', False,
+                 "FILE:/x/a.whl"),
+                ('{"url": "https://github.com/o/p", "vcs_info": {}}', False,
+                 ""), ('{"url": 7}', False, ""),
+                ('{"dir_info": {}}', False, ""), (None, False, ""),
+                ("{", False, ""), ('["x"]', False, "")):
             monkeypatch.setattr(project.importlib.metadata, "distribution",
                                 lambda name, t=text: Dist(t))
             assert REAL_EDITABLE() is editable
+            assert REAL_LOCAL_SOURCE() == source
 
         def missing(name):
             raise project.importlib.metadata.PackageNotFoundError(name)
         monkeypatch.setattr(project.importlib.metadata, "distribution",
                             missing)
         assert REAL_EDITABLE() is False
+        assert REAL_LOCAL_SOURCE() == ""
 
 
 class TestFinding:
@@ -363,6 +372,16 @@ class TestSetupInAClone:
             code, out = main(fake, *SETUP)
             assert code == helper.REFUSED, out
             assert "is installed in this clone" in out
+        # Nor one built from a folder on this computer (`uv tool install
+        # .`): a session can change what a later install builds.
+        monkeypatch.setattr(sys, "prefix", "/opt/th")
+        monkeypatch.setattr(helper, "PACKAGE", package)
+        monkeypatch.setattr(project, "local_source",
+                            lambda: "file:///x/clone")
+        code, out = main(fake, *SETUP)
+        assert code == helper.REFUSED
+        assert "is built from file:///x/clone, on this computer" in out
+        monkeypatch.setattr(project, "local_source", lambda: "")
         # Nor one run as `python -m`: the hook would find one by the PATH.
         monkeypatch.setattr(sys, "prefix", "/opt/th")
         monkeypatch.setattr(helper, "PACKAGE", package)
