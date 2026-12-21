@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import fcntl
 import io
+import contextlib
 import json
 import os
 import re
+import signal
 import sys
 from pathlib import Path
 
@@ -1410,6 +1412,20 @@ class TestMain:
 FINE = "github_pat_" + "1" * 30
 
 
+@contextlib.contextmanager
+def no_hang(seconds=5.0):
+    """Fail, rather than wait for good, on an open that blocks."""
+    def stop(*_):
+        raise TimeoutError("it waited")
+    old = signal.signal(signal.SIGALRM, stop)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+
+
 def token_file(home, text, folder_mode=0o700, file_mode=0o600):
     """The lead's token file, as the Operator writes it (ADR 0015, rule
     4), under *home*."""
@@ -1506,13 +1522,15 @@ class TestTheLeadsSignIn:
             (folder / "token").symlink_to(elsewhere / "token")
         elif kind == "fifo":
             os.mkfifo(folder / "token", 0o600)
-        with pytest.raises(lead.SignIn) as raised:
+        with no_hang(), pytest.raises(lead.SignIn) as raised:
             lead.lead_token()
         said = str(raised.value)
         assert said.startswith(
             f"the lead's sign-in to GitHub, {folder / 'token'}")
         assert ("it is not a plain file" if kind == "fifo"
                 else "cannot be read") in said
+        if kind in ("folder link", "file link"):
+            assert "it or its folder is a link" in said
 
     def test_the_lead_signs_in_with_it_by_default(
             self, fake, cfg_path, root, monkeypatch, tmp_path):
@@ -1555,6 +1573,18 @@ class TestTheLeadsSignIn:
             "follows no helper until it can: GitHub refused the lead's token")
         assert "rule 4" in slack.said[1]
         assert lead.read_state(root)["sign_in_told"] == "2026-12-18T13:00:00Z"
+
+    def test_a_time_told_still_to_come_is_told_again(
+            self, fake, cfg_path, root):
+        def none():
+            raise lead.SignIn("no token")
+        lead.write_state(root, {"sent": {}, "reviewed": [],
+                                "sign_in_told": "2999-01-01T00:00:00Z"})
+        slack = Slack()
+        with pytest.raises(lead.SignIn):
+            lead.check_if_lead(root, cfg_path, token=none, notify=slack,
+                               journal=Board(), now=NOON)
+        assert len(slack.said) == 1
 
     @pytest.mark.parametrize("said", [None, False])
     def test_a_message_that_did_not_go_out_is_tried_again(
@@ -1611,7 +1641,6 @@ class TestTheLeadsSignIn:
         assert slack.said == []
 
 
-
 class TestARecordNotAsWritten:
     """The record stops the check; the Operator hears so once a day."""
 
@@ -1657,8 +1686,10 @@ class TestARecordNotAsWritten:
                                    journal=Board(), now=now)
         assert len(seen) == (1 if said is None else 2)
 
-    @pytest.mark.parametrize("told", ["", "noon\n", "x" * 100])
-    def test_a_time_told_it_cannot_read_is_told_again(
+    @pytest.mark.parametrize("told", [
+        "", "noon\n", "x" * 100, "2999-01-01T00:00:00Z\n",
+        "2026-12-17T11:00:00+00:00\n", "2026-12-17T11:00:00\n"])
+    def test_a_time_told_it_cannot_read_or_still_to_come_is_told_again(
             self, fake, cfg_path, root, told):
         self.bad(root)
         (root / lead.STATE_DIR / lead.RECORD_TOLD_FILE).write_text(told)
@@ -1678,8 +1709,51 @@ class TestARecordNotAsWritten:
                                ticks=iter([0.0, 0.0, 99.0]).__next__)
         assert slack.said == []
 
-    def test_a_told_file_that_is_not_a_file_tells_nothing(
+    @pytest.mark.parametrize("kind", ["link", "fifo"])
+    def test_a_told_file_not_a_plain_one_is_told_and_put_right(
+            self, fake, cfg_path, root, tmp_path, kind):
+        """Never read through a link, nor waited on."""
+        self.bad(root)
+        told = root / lead.STATE_DIR / lead.RECORD_TOLD_FILE
+        if kind == "link":
+            elsewhere = tmp_path / "elsewhere"
+            elsewhere.write_text(lead._stamp(NOON - HOUR) + "\n")
+            told.symlink_to(elsewhere)
+        else:
+            os.mkfifo(told, 0o600)
+        slack = Slack()
+        with no_hang(), pytest.raises(lead.BadRecord):
+            lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
+                               notify=slack, journal=Board(), now=NOON)
+        assert len(slack.said) == 1
+        assert not told.is_symlink() and told.is_file()
+        assert told.read_text() == lead._stamp(NOON) + "\n"
+
+    def test_when_its_record_is_busy_it_is_told_at_the_next_check(
             self, fake, cfg_path, root):
+        """One check at a time tells it."""
+        self.bad(root)
+        seen = []
+        with open(root / lead.STATE_DIR / lead.LOCK_FILE, "a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            lead._bad_record(root, seen.append, NOON, lead.BadRecord("x"),
+                             10.0, iter([0.0, 99.0, 99.0]).__next__)
+        assert seen == []
+
+    def test_its_words_reach_slack_as_text(self, fake, cfg_path, root):
+        (root / lead.STATE_DIR).mkdir(parents=True)
+        lead.state_path(root).write_text(
+            '{"sent": {"<!channel>": {}}, "reviewed": []}')
+        slack = Slack()
+        with pytest.raises(lead.BadRecord):
+            lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
+                               notify=slack, journal=Board(), now=NOON)
+        [said] = slack.said
+        assert "&lt;!channel&gt;" in said and "<!" not in said
+
+    def test_a_folder_in_place_of_the_told_file_tells_nothing(
+            self, fake, cfg_path, root):
+        """No write can put it right: rather than tell at every check."""
         self.bad(root)
         (root / lead.STATE_DIR / lead.RECORD_TOLD_FILE).mkdir()
         slack = Slack()
@@ -1701,6 +1775,7 @@ class TestARecordNotAsWritten:
         [said] = slack.said
         assert said.startswith("The helpers check follows no helper: ")
         assert "needs a look" in said
+
 
 class TestSlack:
     def test_a_message_goes_out_or_says_it_did_not(self, monkeypatch):
