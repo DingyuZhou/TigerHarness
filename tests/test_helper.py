@@ -4066,7 +4066,7 @@ class TestSandbox:
         lone.mkdir()
         with pytest.raises(github.SetupError, match="in the project's clone"):
             helper.clone_root(lambda cmd, **kw: subprocess.run(
-                cmd, cwd=lone, env={**os.environ,
+                cmd, cwd=lone, env={**os.environ, "LC_ALL": "C",
                                     "GIT_CEILING_DIRECTORIES": str(tmp_path)},
                 **kw))
         # Only there: git that fails otherwise is said as it is.
