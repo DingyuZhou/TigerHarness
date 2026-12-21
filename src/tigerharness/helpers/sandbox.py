@@ -162,16 +162,18 @@ def program_folders(home: Path, which: Callable[[str], str | None],
     return found
 
 
-def open_homes(own: Path, top: Path,
+def open_homes(own: Path, top: Path, programs: tuple[Path, ...] = (),
                logins: Callable[[], list[Any]] = pwd.getpwall) -> list[Path]:
     """The other logins' home folders in *top* that this login may list
     or pass through: a session misled here could read what they keep,
     as the sandbox is no wall. Each one's login closes it with ``chmod
-    700``."""
+    700``. Not one that holds a folder of *programs* the helper runs
+    (Homebrew's on Linux): closed, it would cut them off."""
     found: list[Path] = []
     for entry in logins():
         home = Path(entry.pw_dir)
-        if home.parent != top or home in found:
+        if home.parent != top or home in found or any(
+                home == place or home in place.parents for place in programs):
             continue
         try:
             if os.path.samefile(home, own):

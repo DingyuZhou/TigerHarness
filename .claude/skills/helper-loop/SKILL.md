@@ -33,9 +33,9 @@ and a checkout's `.venv` runs that checkout's code (ADR 0015, rule 9).
 - `TH helper schedule` shows how often, and in which hours, the wait looks
   at GitHub. To change it, the Operator runs it in a terminal: the sandbox
   keeps this session from writing the trust file.
-- `.git/hooks/pre-push` exists: the Operator ran `TH helper hook` once in a
-  terminal in this checkout (the sandbox keeps this session from writing
-  git's hooks). The hook scans every push, a worktree's too, and refuses
+- `.git/hooks/pre-push` exists and its last line runs TH: the Operator ran
+  `TH helper hook` in a terminal in this checkout (the sandbox keeps this
+  session from writing git's hooks). The hook scans every push, a worktree's too, and refuses
   one that holds a token or a private word, goes anywhere but the helper's
   fork, or updates a branch not named `helper/...`.
 

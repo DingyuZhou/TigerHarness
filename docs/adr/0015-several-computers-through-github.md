@@ -165,9 +165,10 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
    project holds it, as each says itself (`git ls-remote`, with no git settings
    from the command line), not this clone's remote-tracking branches, which a
    command in the clone can move: the lead's commits reach a helper's branch
-   through the project, never through the fork's own `develop`. A helper posts its pull request's title and
-   body, and its comments, through `helper pr` and `helper comment`, which check
-   them first.
+   through the project, never through the fork's own `develop`. A helper posts
+   its pull request's title and body, and its comments, through `helper pr` and
+   `helper comment`, which check them first. A session that means to can skip a
+   git hook: the login of rule 9 is the wall, the check catches mistakes.
 6. A failed or strange answer from GitHub means "unknown": wait longer and say so.
    Never "no work", "taken" or "withdrawn". A thread longer than a helper reads is
    known, not unknown: its issue holds no order the helper takes, the wait names it
@@ -215,13 +216,17 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
      permissions close what is not the helper's. Setup names each other
      login's home folder this login may still list or pass through (a Mac
      leaves them so), and the line that closes it, run as that login:
-     `chmod 700 <that home folder>`.
+     `chmod 700 <that home folder>`. Not one that holds programs the helper
+     runs (Homebrew's, on Linux): closed, it would cut them off. This login's
+     own home is the one its password entry names, not `$HOME`.
    - **What a later session runs.** The hook and the skill run the program
      setup names in the clone's git config (`tigerharness.program`): the one
-     setup ran from. Setup refuses an editable install, such as a checkout's
-     `.venv`, and one inside the clone: the program is a copy that `uv tool
-     install --reinstall .` makes outside it. The hook refuses to be written
-     from another program. Deny rules keep Bash commands, Edit and Write off
+     setup ran from, by its full path. Setup refuses an editable install, such
+     as a checkout's `.venv`, one inside the clone, and one with no
+     `tigerharness` beside its Python (run as `python -m`): the program is a
+     copy that `uv tool install --reinstall .` makes outside it. The hook
+     refuses to be written from another program, and setup names a hook an
+     older setup wrote that runs another one. Deny rules keep Bash commands, Edit and Write off
      that copy and the Python it runs on, and off what a session started in the
      clone loads or runs: its `AGENTS.md`, `CLAUDE.md` and `CLAUDE.local.md`, its
      Claude Code settings, skills, hooks, agents, commands, rules, output styles

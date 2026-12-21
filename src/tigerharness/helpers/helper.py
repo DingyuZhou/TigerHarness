@@ -319,6 +319,10 @@ def install_problem(clone: Path) -> str:
     for place in (Path(sys.prefix).resolve(), PACKAGE.resolve()):
         if not why and (place == root or root in place.parents):
             why = f"installed in this clone ({place}): a session can change it"
+    if not why and not Path(program_path()).is_absolute():
+        why = ("run with no `tigerharness` beside its Python (as `python "
+               "-m`): the hook would find one by the PATH, which a session "
+               "sets")
     return "" if not why else (
         f"this tigerharness is {why}. Install it with `uv tool install "
         f"--reinstall .` in this clone, and run setup from that install "
@@ -1166,15 +1170,18 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
     print(f"and keep {len(kept)} private word(s) from every post and push.",
           file=out)
     settings = sandbox.settings_path(clone)
-    home = Path.home()
+    # The password entry's, not $HOME: `sudo -u` may keep another's.
+    home = github.real_home()
+    programs = sandbox.program_folders(
+        home, shutil.which, Path(sys.base_prefix), Path(sys.prefix), PACKAGE,
+        top=sandbox.homes(mac))
     walls = sandbox.block(
         clone, path, home,
         sandbox.gh_folder(env, sandbox.read(settings), clone, home),
-        mac, sandbox.program_folders(home, shutil.which,
-                                     Path(sys.base_prefix), Path(sys.prefix),
-                                     PACKAGE, top=sandbox.homes(mac)),
+        mac, programs,
         installs=[Path(sys.prefix), PACKAGE, Path(sys.base_prefix)])
-    for other in sandbox.open_homes(github.real_home(), sandbox.homes(mac)):
+    for other in sandbox.open_homes(home, sandbox.homes(mac),
+                                    tuple(programs)):
         print(f"Note: {other} is another login's home folder, open to this "
               f"login: a session here could read what it keeps. Close it, "
               f"as that login: chmod 700 {shlex.quote(str(other))}",
@@ -1216,6 +1223,18 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
     print(f"Written: {PROGRAM_KEY} in {clone}'s git config: "
           f"{program_path()}, the program the hook and the skill run.",
           file=out)
+    # A hook an older setup had written runs the program it named.
+    hooks = clone / _git(functools.partial(subprocess.run, cwd=clone),
+                         "rev-parse", "--git-path", "hooks").strip()
+    try:
+        text = (hooks / "pre-push").read_text(encoding="utf-8",
+                                              errors="replace")
+    except FileNotFoundError:
+        text = ""  # none yet: the skill asks the Operator for one
+    if text.startswith(HOOK_HEAD) and f"\nexec {program()} helper " not in text:
+        print(f"Note: the pre-push hook here runs another program: run "
+              f"`{program()} helper hook` in this clone again, so that it "
+              f"runs this one.", file=out)
     if cfg.login != "own":
         print("Note: `helper wait` will not start here: a helper waits for "
               "work unattended only on a computer login of its own (ADR "
@@ -1400,9 +1419,9 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
               "login's own home folder only, as its password entry names "
               "it: run it without --config. Nothing was done.", file=out)
         return REFUSED
-    path = Path(os.path.abspath(args.config or config_path()))
     mac = sys.platform == "darwin" if mac is None else mac
     try:
+        path = Path(os.path.abspath(args.config or config_path()))
         if args.cmd == "hook":
             return hook(args.config, out)
         if args.cmd == "schedule":

@@ -1867,6 +1867,22 @@ class TestSetup:
              helper.PROGRAM_KEY], capture_output=True, text=True)
         assert named.stdout.strip() == helper.program_path()
         assert f"Written: {helper.PROGRAM_KEY} in {clone}" in out
+        assert "pre-push hook here runs another program" not in out
+        # A hook an older setup wrote, which runs another program, is
+        # named; one that runs this one, or someone else's, is not.
+        hook = clone / ".git" / "hooks" / "pre-push"
+        for text, named in (
+                ("exec /old/.venv/bin/tigerharness helper scan", True),
+                (f"exec {helper.program()} helper scan", False)):
+            hook.write_text(f"{helper.HOOK_HEAD}{text} --pre-push \"$@\"\n")
+            code, out = run(fake, tmp_path / "helper.json", *self.args())
+            assert code == 0, out
+            assert (f"Note: the pre-push hook here runs another program: "
+                    f"run `{helper.program()} helper hook` in this clone "
+                    f"again" in out) is named
+        hook.write_text("#!/bin/sh\nexec /old/tigerharness helper scan\n")
+        out = run(fake, tmp_path / "helper.json", *self.args())[1]
+        assert "pre-push hook here" not in out
 
     def test_only_an_install_outside_the_clone_sets_up(self, fake, tmp_path,
                                                        monkeypatch):
@@ -1887,6 +1903,13 @@ class TestSetup:
             code, out = run(fake, path, *self.args())
             assert code == helper.REFUSED, out
             assert "is installed in this clone" in out
+        # Run as `python -m`: the hook would find one by the PATH.
+        monkeypatch.setattr(sys, "prefix", "/opt/th")
+        monkeypatch.setattr(helper, "PACKAGE", package)
+        monkeypatch.setattr(helper, "program_path", lambda: "tigerharness")
+        code, out = run(fake, path, *self.args())
+        assert code == helper.REFUSED
+        assert "run with no `tigerharness` beside its Python" in out
         assert not path.exists() and fake.calls == []
 
     def test_editable_is_read_from_the_install(self, monkeypatch):
@@ -2623,7 +2646,7 @@ class TestSandbox:
             assert "blockWritesOutsideWorkingDirectories" not in perms
             assert perms["deny"][:2] == ["Bash(curl:*)", "Edit(/.git/config)"]
             assert perms["deny"][2:] == self.expected(
-                clone, path, Path.home(), Path("/gh-helper"))["deny"]
+                clone, path, github.real_home(), Path("/gh-helper"))["deny"]
             assert exclude.read_text().splitlines() == [
                 "# git's own", "/.claude/worktrees/",
                 "/.claude/settings.local.json", "/.uv-cache/"]
@@ -2635,9 +2658,10 @@ class TestSandbox:
         assert walls.pop("autoAllowBashIfSandboxed") is True
         assert walls["filesystem"].pop("denyWrite") == ["/x"]
         assert walls["network"].pop("deniedDomains") == ["example.org"]
+        # The home is the password entry's, not $HOME.
         assert walls == self.expected(
-            clone, path, Path.home(), Path("/gh-helper"),
-            sandbox.program_folders(Path.home(), shutil.which,
+            clone, path, github.real_home(), Path("/gh-helper"),
+            sandbox.program_folders(github.real_home(), shutil.which,
                                     Path(sys.base_prefix), *self.INSTALLS,
                                     top=Path("/home")))["sandbox"]
         assert (path.parent / "helper.lock").exists()
@@ -2816,30 +2840,45 @@ class TestSandbox:
 
     def test_other_logins_open_homes_are_named(self, tmp_path):
         top = tmp_path / "homes"
-        mine, ann, bob, gone = (top / n for n in ("me", "ann", "bob", "gone"))
-        for home in (mine, ann, bob):
+        mine, ann, bob, gone, brew = (
+            top / n for n in ("me", "ann", "bob", "gone", "linuxbrew"))
+        for home in (mine, ann, bob, brew):
             home.mkdir(parents=True)
         (tmp_path / "me-link").symlink_to(mine)
         bob.chmod(0o000)  # closed, as `chmod 700` closes it to others
         entry = dataclasses.make_dataclass("Entry", ["pw_dir"])
-        logins = [entry(str(p)) for p in (mine, ann, ann, bob, gone)]
+        logins = [entry(str(p)) for p in (mine, ann, ann, bob, gone, brew)]
         logins.append(entry("/var/empty"))  # a system login's, not in top
         try:
             assert REAL_OPEN_HOMES(tmp_path / "me-link", top,
-                                   lambda: logins) == [ann]
+                                   logins=lambda: logins) == [ann, brew]
+            # Closed, Homebrew's home would cut the helper off its tools.
+            assert REAL_OPEN_HOMES(
+                tmp_path / "me-link", top,
+                (Path("/usr/bin"), brew / ".linuxbrew" / "bin"),
+                lambda: logins) == [ann]
         finally:
             bob.chmod(0o755)
 
     def test_setup_names_other_logins_open_homes(self, fake, cfg_path,
                                                  monkeypatch):
-        monkeypatch.setattr(sandbox, "open_homes",
-                            lambda own, top: [top / "ann b"])
+        seen, brew = [], Path("/home/linuxbrew/.linuxbrew/bin")
+
+        def homes(own, top, programs):
+            seen.append((own, programs))
+            return [top / "ann b"]
+        monkeypatch.setattr(sandbox, "open_homes", homes)
+        monkeypatch.setattr(sandbox, "program_folders",
+                            lambda *a, **k: [brew])
         code, out = run(fake, cfg_path, "setup", "--repo", "owner/project",
                         "--name", "Sai", "--trust", OPERATOR[1])
         assert code == 0, out
         assert ("Note: /home/ann b is another login's home folder, open to "
                 "this login") in out
         assert "as that login: chmod 700 '/home/ann b'" in out
+        # This login's home is the password entry's; the folders of the
+        # programs the helper runs stay open.
+        assert seen == [(github.real_home(), (brew,))]
 
     def test_what_opens_the_sandbox_is_named(self, tmp_path):
         root, user = tmp_path / "m", tmp_path / "user.json"
@@ -2956,6 +2995,21 @@ class TestSandbox:
         assert fake.calls == []
         real = Path(pwd.getpwuid(os.getuid()).pw_dir)
         assert REAL_HOME() == real and real != forged
+
+    def test_a_login_with_no_password_entry_is_told_so(self, fake,
+                                                       monkeypatch):
+        def none(uid):
+            raise KeyError(uid)
+        monkeypatch.setattr(pwd, "getpwuid", none)
+        with pytest.raises(github.SetupError, match="no password entry"):
+            REAL_HOME()
+        monkeypatch.setattr(github, "real_home", REAL_HOME)
+        out = io.StringIO()
+        code = helper.main(["wait"], env={}, out=out, api=fake.url,
+                           token=lambda: TOKEN)
+        assert code == helper.REFUSED
+        assert f"(user id {os.getuid()}) has no password entry" in (
+            out.getvalue())
 
     def test_the_clone_is_found_from_a_worktree_too(self, tmp_path):
         repo = tmp_path / "repo"
