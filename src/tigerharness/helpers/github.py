@@ -157,7 +157,12 @@ class GitHub:
             items += answer
             if len(answer) < PER_PAGE:
                 return items
-        raise TooLong(f"GET {path}: more than {MAX_PAGES * PER_PAGE} items")
+        raise TooLong(f"GET {path}: {too_long_at()} items or more")
+
+
+def too_long_at() -> int:
+    """How many items make a list :class:`TooLong`: a helper reads fewer."""
+    return MAX_PAGES * PER_PAGE
 
 
 def gh_token(run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
@@ -492,17 +497,20 @@ def _fold(text: str) -> str:
 
 
 def _spaced(text: str) -> str:
-    """*text* folded (:func:`_fold`), every run of white space one space."""
-    return " ".join(_fold(text).split())
+    """*text* folded (:func:`_fold`), every run of white space one space:
+    the line and paragraph separators, form feeds and the like too, made
+    spaces before :func:`clean` would drop them."""
+    return " ".join(_fold("".join(" " if c.isspace() else c
+                                  for c in text)).split())
 
 
 def leaks(text: str, private_words: Iterable[str] = (),
-          secrets: Iterable[str] = ()) -> list[str]:
+          secrets: Iterable[str] = (), first: int = 1) -> list[str]:
     """What in *text* must not be posted or pushed, one note per line that
-    holds it. A note names the kind and the line, never the text: it may
-    be shown where the text must not go. A private word is looked for
-    with white space ignored in kind and length, across line ends too:
-    the line it starts on is named."""
+    holds it. A note names the kind and the line (*text*'s first line is
+    line *first*), never the text: it may be shown where the text must
+    not go. A private word is looked for with white space ignored in kind
+    and length, across line ends too: the line it starts on is named."""
     words = [w for w in map(_spaced, private_words) if w]
     exact = [s for s in secrets if s]
     lines = str(text).split("\n")
@@ -521,8 +529,9 @@ def leaks(text: str, private_words: Iterable[str] = (),
             at = joined.find(word, at + 1)
     notes = []
     for n, line in enumerate(lines, start=1):
+        at = n + first - 1
         if _has_token(line) or any(s in line for s in exact):
-            notes.append(f"line {n}: a token or key")
-        notes += [f"line {n}: private word {i} of helper.json"
+            notes.append(f"line {at}: a token or key")
+        notes += [f"line {at}: private word {i} of helper.json"
                   for i in sorted(hits.get(n, []))]
     return notes
