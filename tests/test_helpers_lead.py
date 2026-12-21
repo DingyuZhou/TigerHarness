@@ -1866,6 +1866,16 @@ class TestARecordNotAsWritten:
             "helpers check: not told that its record stops it: ")
         assert elsewhere.read_text() == lead._stamp(NOON - 2 * 24 * HOUR) + "\n"
 
+    def test_a_told_file_that_is_a_folder_leaves_nothing_open(
+            self, cfg_path, root):
+        told = lead.told_path(root, cfg_path.parent)
+        told.mkdir()
+        before = len(os.listdir("/dev/fd"))
+        for _ in range(3):
+            with pytest.raises(OSError):
+                lead._told_at(told)
+        assert len(os.listdir("/dev/fd")) == before
+
     def test_when_its_record_is_busy_it_is_told_at_the_next_check(
             self, fake, cfg_path, root):
         """One check at a time tells it."""

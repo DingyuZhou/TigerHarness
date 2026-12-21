@@ -1190,13 +1190,10 @@ def _told_at(path: Path) -> float | None:
     and written over). :class:`OSError` when it cannot be read, or is not
     a plain file (a link, a folder): not "never told"."""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-                     | os.O_CLOEXEC)
+        fd = _open_own(None, path, os.O_RDONLY)
     except FileNotFoundError:
         return None
     with open(fd, "rb") as fh:
-        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
-            raise OSError(errno.EINVAL, f"{path} is not a plain file")
         text = fh.read(64).decode("ascii", "replace").strip()
     return _seconds(text) if _is_stamp(text) else None
 
