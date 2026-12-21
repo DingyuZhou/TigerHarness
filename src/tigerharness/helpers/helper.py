@@ -75,7 +75,9 @@ UNKNOWN_SAY_S = 3600.0
 #: still there.
 NAP_S = 60.0
 #: How long a new wait waits for the lock: a wait left behind by a closed
-#: session notices within :data:`NAP_S`, or after the look it is in.
+#: session notices within :data:`NAP_S`, or after the look it is in. (One
+#: that cannot see its session, in Claude Code's sandbox on Linux, ends
+#: with the sandbox, else at its ``--minutes``: :func:`session_alive`.)
 LOCK_WAIT_S = 3 * NAP_S + 15
 LOCK_RETRY_S = 5.0
 #: Exit codes: an order (or news) for the session; refused, or the order
@@ -554,7 +556,7 @@ def pid_alive(pid: int) -> bool:
     except ProcessLookupError:
         return False
     except OSError:
-        return True  # it runs, as another user
+        return True  # it runs, but may not be signalled from here
     return True
 
 
@@ -563,10 +565,10 @@ def session_alive(env: dict[str, str]) -> Callable[[], bool]:
     True when Claude Code did not say which process it is, and when that
     process cannot be seen as the command starts, while it surely runs:
     then the command runs in a process space of its own, as Claude Code's
-    sandbox runs each command on Linux, and the wait ends at its time
-    limit (``--minutes``), if it has one. A session seen at the start and
-    gone later is gone. (A lease's session, another, :func:`pid_alive`
-    reads as gone there.)"""
+    sandbox runs each command on Linux, and the wait ends when the sandbox
+    ends the command, or at its time limit (``--minutes``), if it has one.
+    A session seen at the start and gone later is gone. (A lease's
+    session, another, :func:`pid_alive` reads as gone there.)"""
     pid = session_pid(env)
     if not pid_alive(pid):
         return lambda: True
