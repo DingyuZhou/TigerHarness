@@ -1113,7 +1113,7 @@ def told_path(root: Path, folder: Path) -> Path:
     Operator last heard that the record of the journal at *root* stops
     the check: one per journal, named by a hash of its resolved path, so
     that two teams on this computer never share one."""
-    key = hashlib.sha256(str(root.resolve()).encode("utf-8")).hexdigest()
+    key = hashlib.sha256(os.fsencode(root.resolve())).hexdigest()
     return folder / f"{RECORD_TOLD_PREFIX}{key[:16]}"
 
 

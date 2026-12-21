@@ -1830,6 +1830,13 @@ class TestARecordNotAsWritten:
         link.symlink_to(root)
         assert lead.told_path(link, cfg_path.parent) == told
 
+    def test_a_journal_path_of_any_bytes_has_a_told_file(self, tmp_path):
+        """A name Linux allows that is no UTF-8 (read as surrogates)."""
+        odd = tmp_path / "t\udcff" / "journal"
+        told = lead.told_path(odd, tmp_path)
+        assert told.parent == tmp_path and told != lead.told_path(
+            tmp_path / "t" / "journal", tmp_path)
+
     def test_with_no_time_left_it_is_told_at_the_next_check(
             self, fake, cfg_path, root):
         self.bad(root)
