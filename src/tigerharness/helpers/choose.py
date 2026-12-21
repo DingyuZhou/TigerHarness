@@ -36,14 +36,15 @@ from typing import Any
 
 from .github import (
     ANSWER_HEAD, HERE_HEAD, HERE_V1_HEAD, ORDER_END, ORDER_HEAD, PING_HEAD,
-    ROLL_CALL, Config, Gone, TooLong, Unknown, has_line, leaks, mark,
-    marked_names, numbered, numbered_mark, same_name,
+    ROLL_CALL, Config, Gone, SetupError, TooLong, Unknown, has_line, leaks,
+    mark, marked_names, numbered, numbered_mark, same_name,
 )
 from .helper import PRIORITIES, _post, branch, standing
 from .lead import (
-    NOT_TAKEN_S, RETRY_S, SKIP, Check, Known, _comments, _did, _review,
-    Slow, _seconds, _stamp, for_order, names_order, past_limit,
-    repo_readable, resume_argv, write_state,
+    NOT_TAKEN_S, RETRY_S, SKIP, Check, Known, _comments, _copied, _did,
+    _names_this_computer, _review, _task_files, Slow, _seconds, _stamp,
+    for_order, names_order, past_limit, repo_readable, resume_argv,
+    write_state,
 )
 
 log = logging.getLogger("tigerharness.helpers.choose")
@@ -302,11 +303,9 @@ def _open(ck: Check, data: dict[str, Any], task_id: str) -> None:
     body = (f"A task the lead gives to one of its helpers (ADR 0016). Its "
             f"work order follows in a comment.\n\n<!-- tigerharness:task "
             f"key={key} -->")
-    hits = leaks(f"{task['title']}\n{body}", ck.cfg.private_words,
-                 (ck.gh.token,))
-    if hits:
-        return end(ck, data, task_id, "goes to the Operator: its title "
-                                       "would leak (" + "; ".join(hits) + ")")
+    why = _unfit_post(ck, task_id, task, "title", f"{task['title']}\n{body}")
+    if why:
+        return end(ck, data, task_id, f"goes to the Operator: {why}")
     task["pending"] = {"kind": "open", "at": _stamp(ck.now)}
     write_state(ck.root, data)
     ck.go()
@@ -342,6 +341,32 @@ def _find_opened(ck: Check, data: dict[str, Any], task_id: str) -> None:
     write_state(ck.root, data)
 
 
+def _unfit_post(ck: Check, task_id: str, task: dict[str, Any], what: str,
+                text: str) -> str | None:
+    """Why *text*, with the task's *what* (its title, or its order), may
+    not be posted now, as ``send`` would refuse it: the task is marked
+    private, its order or title holds words of its files, or *text* would
+    leak or name this computer. None when it may. The task's files are
+    read anew each time: they change while the task waits. One that
+    cannot be read now is :class:`Unknown`: tried at the next check."""
+    from ..journal.paths import JournalPaths
+
+    try:
+        files = _task_files(JournalPaths(root=ck.root), task_id)
+    except SetupError as exc:
+        raise Unknown(str(exc)) from None
+    if files.private:
+        return "it is marked private"
+    copied = _copied(task["order"], files.texts, task["title"])
+    if copied:
+        return f"its order holds words of its files ({copied})"
+    hits = leaks(text, ck.cfg.private_words, (ck.gh.token,)) \
+        + _names_this_computer(text, ck.cfg)
+    if hits:
+        return f"its {what} would leak (" + "; ".join(hits) + ")"
+    return None
+
+
 def _order_body(task: dict[str, Any], helper: Known) -> str:
     return f"{mark(ORDER_HEAD, helper.name)}\n{task['order']}\n{ORDER_END}"
 
@@ -352,11 +377,9 @@ def _send(ck: Check, data: dict[str, Any], task_id: str,
     (rule 5)."""
     task = data["any"][task_id]
     number = task["issue"]
-    hits = leaks(_order_body(task, helper), ck.cfg.private_words,
-                 (ck.gh.token,))
-    if hits:
-        return end(ck, data, task_id, "goes to the Operator: its order "
-                                       "would leak (" + "; ".join(hits) + ")")
+    why = _unfit_post(ck, task_id, task, "order", _order_body(task, helper))
+    if why:
+        return end(ck, data, task_id, f"goes to the Operator: {why}")
     task["asked"].append(helper.name)
     task["pending"] = {"kind": "order", "helper": helper.name,
                        "at": _stamp(ck.now)}

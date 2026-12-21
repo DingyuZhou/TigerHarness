@@ -67,7 +67,12 @@ held, the most urgent first and the older first among equals:
    opened for this task. The text and the issue's title come from the task, written
    for the public, as for `helpers send --order` in ADR 0015. The lead notes the post
    in the task before it posts, and checks it for tokens and private words first, as
-   rule 5 of ADR 0015 asks of every post.
+   rule 5 of ADR 0015 asks of every post. Before each post, the issue and every
+   order to a next helper alike, it checks them again as `helpers send` does, with
+   the task's files read anew: a task marked private since, or whose files now hold
+   eight words in a row of its order, or an order that names this computer, goes to
+   the Operator, and nothing is posted. A file it cannot read waits for the next
+   check.
 3. **Not taken within its waiting time** (below), and at most an hour: the lead
    withdraws the order. It posts the one post
    that today's helper already reads as a withdrawal, holding only a start line for that

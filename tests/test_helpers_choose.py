@@ -492,6 +492,59 @@ class TestPostsInDoubt:
             f"task {task}: goes to the Operator: its order would leak")
         assert lead_says(fake) == []
 
+    def test_a_task_marked_private_after_the_send_goes_to_the_operator(
+            self, fake, path, root, task, tmp_path):
+        """As ``send`` refuses it: no issue opened, no order posted."""
+        roll(fake, "Sai")
+        for_any(fake, path, task, tmp_path)
+        (root / "active" / task / lead.PRIVATE).touch()
+        slack = Slack()
+        assert check(fake, path, root, slack=slack) == [
+            f"task {task}: goes to the Operator: it is marked private"]
+        assert ISSUE not in fake.issues and state(root)["any"] == {}
+        assert "It stays paused" in slack.said[0]
+
+    def test_an_order_whose_task_now_holds_its_words_is_not_given_again(
+            self, fake, path, root, task, tmp_path):
+        """Each post reads the task's files anew: a re-assign included."""
+        given(fake, path, root, task, tmp_path, "P2", "Rukawa")
+        with (root / "active" / task / "progress.md").open("a") as fh:
+            fh.write(f"\nSent: {ORDER}\n")
+        assert check(fake, path, root, 60) == [
+            f"issue #{ISSUE}: withdrawn from Sai: it was not taken in time",
+            f"task {task}: goes to the Operator: its order holds words of "
+            f"its files (line 1 of the order goes on with 8 words in a row "
+            f"of progress.md)"]
+        assert not any(find_order(s, "Rukawa") for s in lead_says(fake))
+
+    def test_an_order_naming_this_computer_goes_to_the_operator(
+            self, fake, path, root, task, tmp_path):
+        """One kept from before this check named this computer's folders
+        is posted to no helper."""
+        from pathlib import Path
+        roll(fake, "Sai")
+        for_any(fake, path, task, tmp_path)
+        change(root, lambda d: d["any"][task].update(
+            order=f"Look in {Path.home()} for the log."))
+        assert check(fake, path, root)[-1].startswith(
+            f"task {task}: goes to the Operator: its order would leak "
+            f"(line 2: the home folder")
+        assert lead_says(fake) == []
+
+    def test_a_task_file_it_cannot_read_waits_for_the_next_check(
+            self, fake, path, root, task, tmp_path):
+        roll(fake, "Sai")
+        for_any(fake, path, task, tmp_path)
+        brief = root / "active" / task / "task.md"
+        brief.chmod(0)
+        try:
+            assert check(fake, path, root) == []
+            assert ISSUE not in fake.issues and task in state(root)["any"]
+        finally:
+            brief.chmod(0o600)
+        assert check(fake, path, root, 1) == [
+            f"task {task}: issue #{ISSUE} opened", sent_to(task, "Sai")]
+
     def test_a_task_whose_issue_is_gone_goes_to_the_operator(
             self, fake, path, root, task, tmp_path):
         given(fake, path, root, task, tmp_path)
