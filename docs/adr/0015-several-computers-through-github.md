@@ -162,10 +162,12 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
    the lines one commit adds in a row. A push whose new commits add or move a
    submodule is refused too: git would push that submodule's own commits along,
    and the check reads none of them. A commit is new unless the fork or the
-   project holds it, as each says itself (`git ls-remote`, with no git settings
+   project holds it, as each says itself (`git ls-remote`, asked with the home
+   folder the login's password entry names and no `GIT_*` or `XDG_CONFIG_HOME`
    from the command line), not this clone's remote-tracking branches, which a
    command in the clone can move: the lead's commits reach a helper's branch
-   through the project, never through the fork's own `develop`. A helper posts
+   through the project, never through the fork's own `develop`. Commits they
+   hold that the clone lacks are fetched first, with no branch moved. A helper posts
    its pull request's title and body, and its comments, through `helper pr` and
    `helper comment`, which check them first. A session that means to can skip a
    git hook: the login of rule 9 is the wall, the check catches mistakes.
@@ -223,8 +225,11 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
      setup names in the clone's git config (`tigerharness.program`): the one
      setup ran from, by its full path. Setup refuses an editable install, such
      as a checkout's `.venv`, one inside the clone, and one with no
-     `tigerharness` beside its Python (run as `python -m`): the program is a
-     copy that `uv tool install --reinstall .` makes outside it. The hook
+     `tigerharness` beside its Python (run as `python -m`): the program is
+     installed from the project's own repository, not from the clone, whose
+     files a session can change, and with no uv settings from the folder it
+     runs in (`uv tool install --no-config --reinstall 'tigerharness[all] @
+     git+https://github.com/DingyuZhou/TigerHarness@develop'`). The hook
      refuses to be written from another program, and setup names a hook an
      older setup wrote that runs another one. Deny rules keep Bash commands, Edit and Write off
      that copy and the Python it runs on, and off what a session started in the
@@ -232,10 +237,14 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
      Claude Code settings, skills, hooks, agents, commands, rules, output styles
      and MCP servers, its `src/` and `.venv/`, git hooks and git settings; and,
      in the login's home, Claude Code's own settings, memory file, skills,
-     agents, commands, hooks, rules, output styles, plugins and `~/.claude.json`,
-     and git's settings, which git outside the sandbox reads too. Not all of
-     `~/.claude`: a session writes its memory there. Work happens in an order's
-     worktree.
+     agents, commands, hooks, rules, output styles, plugins, the files right in
+     `~/.claude` (a status line's script) and `~/.claude.json`, and git's
+     settings, which git outside the sandbox reads too; and what the login's
+     next terminal runs: the shells' startup files, what starts at login
+     (`~/Library/LaunchAgents`, systemd's and the desktop's autostart folders),
+     ssh's settings and keys, uv's settings and `~/.local/bin`. Not all of
+     `~/.claude`: a session writes its memory there. A script a hook runs from
+     elsewhere is not kept. Work happens in an order's worktree.
    - **Claude Code's own file tools.** Read, Edit and Write run outside the
      sandbox. The same file makes Read refuse files outside the clone
      (`blockReadsOutsideWorkingDirectories`), and the deny rules above and one
