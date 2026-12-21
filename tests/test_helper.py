@@ -4041,6 +4041,14 @@ class TestSandbox:
                 cmd, cwd=lone, env={**os.environ,
                                     "GIT_CEILING_DIRECTORIES": str(tmp_path)},
                 **kw))
+        # Only there: git that fails otherwise is said as it is.
+        def refused(cmd, **kw):
+            return subprocess.CompletedProcess(
+                cmd, 128, b"", b"fatal: detected dubious ownership")
+        with pytest.raises(github.SetupError) as caught:
+            helper.clone_root(refused)
+        assert "dubious" in str(caught.value)
+        assert "project's clone" not in str(caught.value)
         # A worktree's git folder whose commondir cannot be read.
         broken = tmp_path / "broken"
         (broken / "commondir").mkdir(parents=True)

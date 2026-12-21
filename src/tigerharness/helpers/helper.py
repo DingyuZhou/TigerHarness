@@ -1767,6 +1767,8 @@ def clone_root(run: Callable[..., subprocess.CompletedProcess]
     try:
         own = Path(_git(run, "rev-parse", "--absolute-git-dir").strip())
     except SetupError as exc:
+        if "not a git repository" not in str(exc):
+            raise  # no git, or git failed in a clone: said as it is
         raise SetupError(f"{str(exc).rstrip('.')}. Run it in the project's "
                          f"clone.") from None
     try:
