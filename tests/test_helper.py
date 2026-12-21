@@ -1775,6 +1775,13 @@ class TestScan:
             helper.read_push("odd line")
         assert "a line it does not read" in helper.push_problem(
             FORK_URL, "odd line", "helper-bot/project")
+        # The source, as typed, may hold a space; the rest of a line not.
+        typed = f"main^{{/fine commit}} {a} refs/heads/helper/x {zero}"
+        assert helper.push_problem(FORK_URL, typed, "helper-bot/project") == ""
+        assert helper.read_push(typed) == (
+            [("", a)], "main^{/fine commit}\nrefs/heads/helper/x")
+        assert "updates refs/heads/main" in helper.push_problem(
+            FORK_URL, typed.replace("helper/x", "main"), "helper-bot/project")
         # Git's separator is a space; other white space is part of a name.
         spaced = f"refs/heads/x\u00a0y {a} refs/heads/main {zero}"
         assert "this push updates refs/heads/main" in helper.push_problem(
@@ -2435,7 +2442,8 @@ class TestTakeReadsAgain:
         fake.after_post = lambda: setattr(fake.issues[4], "state", "closed")
         code, out = run(fake, cfg_path, "take", "4")
         assert code == helper.REFUSED and "Old." not in out
-        assert "Issue #4 is closed" in out and "Nothing was taken." in out
+        assert "Issue #4 is closed" in out
+        assert "no order was handed over" in out
 
     @pytest.mark.parametrize("newer", [False, True])
     def test_a_failed_second_read_hands_over_nothing(self, fake, cfg_path,
@@ -2475,26 +2483,37 @@ class TestTakeReadsAgain:
 class TestReviewTwo:
     """What the second review of these fixes found."""
 
+    @pytest.mark.parametrize("chat", [False, True])
     def test_a_read_that_does_not_show_the_mark_yet_is_made_again(
-            self, fake, cfg_path, monkeypatch):
+            self, fake, cfg_path, monkeypatch, chat):
         """GitHub may leave a new comment out of a read for a moment: that
-        is no newer order, and take marks nothing twice for it."""
-        monkeypatch.setattr(helper, "SHOW_WAIT_S", 0)
+        is no newer order, and take marks nothing twice for it, also when
+        someone else's comment came just before the mark."""
+        pauses = []
+        monkeypatch.setattr(helper, "_pause", pauses.append)
         fake.issue(4, OPERATOR[0], order("Do it."))
+        if chat:
+            fake.before_post = lambda: fake.comment(4, STRANGER[0], "hi")
         fake.after_post = lambda: setattr(fake, "stale", 1)
         code, out = run(fake, cfg_path, "take", "4")
         assert code == 0 and "Do it." in out
         assert len(fake.posted(4)) == 1
+        assert pauses == [helper.SHOW_WAIT_S]
 
     def test_a_mark_github_never_shows_is_unknown(self, fake, cfg_path,
                                                   monkeypatch):
-        monkeypatch.setattr(helper, "SHOW_WAIT_S", 0)
+        pauses = []
+        monkeypatch.setattr(helper, "_pause", pauses.append)
         fake.issue(4, OPERATOR[0], order("Do it."))
         fake.after_post = lambda: setattr(fake, "stale", 99)
         code, out = run(fake, cfg_path, "take", "4")
         assert code == helper.UNKNOWN and "Do it." not in out
         assert "does not show the taken mark" in out
         assert len(fake.posted(4)) == 1
+        assert pauses == [helper.SHOW_WAIT_S] * (helper.SHOW_TRIES - 1)
+        reads = [c for c in fake.calls
+                 if c == "GET /repos/owner/project/issues/4/comments"]
+        assert len(reads) == 1 + helper.SHOW_TRIES
 
     def test_a_thread_the_mark_makes_too_long_says_so(self, fake, cfg_path,
                                                       monkeypatch):
@@ -2529,16 +2548,20 @@ class TestReviewTwo:
         assert "a.txt: line 2: a token or key" in out
         assert "a.txt: line 2: private word 1 of helper.json" in out
 
+    @pytest.mark.parametrize("answer", [
+        "null", "[]", '{"fork": true, "parent": "x", "owner": {"id": 1}}',
+        '{"fork": true, "parent": [], "owner": {"id": 1}}',
+        '{"fork": true, "parent": 0, "owner": {"id": 1}}',
+        '{"fork": true, "owner": []}', '{"fork": "yes", "owner": {}}'])
     def test_a_fork_answer_of_another_shape_is_unknown(self, fake,
-                                                       tmp_path):
+                                                       tmp_path, answer):
         path = tmp_path / "helper.json"
         argv = ["setup", "--repo", "owner/project", "--name", "Sai",
                 "--trust", OPERATOR[1]]
         assert run(fake, path, *argv)[0] == 0
         at = fake.calls.index("GET /repos/helper-bot/project")
         path.unlink()
-        fake.fail = [""] * at + ['raw:{"fork": true, "parent": "x", '
-                                 '"owner": {"id": 1}}']
+        fake.fail = [""] * at + [f"raw:{answer}"]
         code, out = run(fake, path, *argv)
         assert code == helper.UNKNOWN and "unknown shape" in out
         assert not path.exists()
