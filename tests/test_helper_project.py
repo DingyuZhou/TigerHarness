@@ -30,6 +30,7 @@ from tests.fake_github import HELPER, OPERATOR, STRANGER, TOKEN, FakeGitHub
 #: The real one, before conftest's fixture puts a per-test clone in its
 #: place.
 REAL_CLONE_ROOT = notebook.clone_root
+REAL_EDITABLE = project.editable
 
 
 #: The real one, before the suite's sandbox replaces it in every test.
@@ -136,13 +137,13 @@ class TestFolder:
                 ('["x"]', False)):
             monkeypatch.setattr(project.importlib.metadata, "distribution",
                                 lambda name, t=text: Dist(t))
-            assert project.editable() is editable
+            assert REAL_EDITABLE() is editable
 
         def missing(name):
             raise project.importlib.metadata.PackageNotFoundError(name)
         monkeypatch.setattr(project.importlib.metadata, "distribution",
                             missing)
-        assert project.editable() is False
+        assert REAL_EDITABLE() is False
 
 
 class TestFinding:
@@ -345,6 +346,11 @@ class TestSetupInAClone:
         code, out = main(fake, *SETUP)
         assert code == helper.REFUSED and "uv tool install" in out
         assert "is an editable install" in out
+        # Given a trust file's path too.
+        given = sandbox_config_root / "given" / "helper.json"
+        code, out = main(fake, "--config", str(given), *SETUP)
+        assert code == helper.REFUSED and "is an editable install" in out
+        assert not given.parent.exists()
         monkeypatch.setattr(project, "editable", lambda: False)
         # Nor one installed inside the clone, where a session can change
         # it (ADR 0015, rule 9).

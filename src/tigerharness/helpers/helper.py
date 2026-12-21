@@ -2233,9 +2233,6 @@ def _clone_problem(repo: str, root: Path, clone: Path,
     not), before it asks GitHub anything (ADR 0018, sections 2, 3 and
     6)."""
     from .lead import load_lead
-    problem = install_problem(clone)
-    if problem:
-        return problem
     up = project.upstream(clone, run)
     if up.lower() != repo.lower():
         has = f"names {up}" if up else "is missing"
@@ -2329,6 +2326,11 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
               file=out)
         return REFUSED
     clone = clone or clone_root(run)
+    # Given --config too: the hook and the skill run this program.
+    problem = install_problem(clone)
+    if problem:
+        print(f"{problem} Nothing was written.", file=out)
+        return REFUSED
     in_clone = path is None
     if path is None:
         root = root or project.config_root()
