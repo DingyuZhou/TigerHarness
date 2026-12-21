@@ -19,12 +19,14 @@ from tigerharness import drive_feed
 from tigerharness.helpers import lead
 from tigerharness.helpers.github import (
     ORDER_END, ORDER_HEAD, RETURNED_HEAD, TAKEN_HEAD, GitHub, SetupError,
-    find_order, mark,
+    Unknown, find_order, mark,
 )
 from tigerharness.helpers.helper import REFUSED, UNKNOWN
 from tigerharness.journal import scaffold
 from tigerharness.journal.paths import JournalPaths
-from tests.fake_github import HELPER, OPERATOR, STRANGER, TOKEN, FakeGitHub
+from tests.fake_github import (
+    HELPER, OPERATOR, STRANGER, TOKEN, FakeGitHub, Pull,
+)
 
 #: The real path of the list: the suite's conftest points the module's at
 #: a temp file in every test, after this module is loaded.
@@ -242,8 +244,7 @@ class TestSend:
         assert "The brief" not in issue.body
         assert lead.read_state(root)["sent"]["1"] == {
             "task": task, "helper": "Sai", "account": HELPER[0],
-            "lead": OPERATOR[0], "sent_at": "2026-12-17T12:00:00Z",
-            "told": []}
+            "sent_at": "2026-12-17T12:00:00Z", "told": []}
 
     def test_or_under_an_open_issue_once(self, fake, cfg_path, root, task,
                                          tmp_path):
@@ -315,10 +316,238 @@ class TestSend:
         assert status_of(root, task) == "paused"
         assert lead.read_state(root)["sent"] == {}
 
-    def test_a_brief_it_cannot_read_does_not_stop_it(self, fake, cfg_path,
-                                                     root, task, tmp_path):
+    def test_a_brief_that_is_gone_does_not_stop_it(self, fake, cfg_path,
+                                                   root, task, tmp_path):
         (root / "active" / task / "task.md").unlink()
         sent(fake, cfg_path, task, tmp_path)
+
+    WORDS = ("Keep the cache warm on the second machine before nine, and "
+             "never restart it")
+
+    @pytest.mark.parametrize("where", [
+        "task.md", "progress.md", "questions.md", "worklog/1.md",
+        "artifacts/notes.txt", "operator"])
+    def test_an_order_holds_no_run_of_words_from_the_tasks_files(
+            self, fake, cfg_path, root, task, tmp_path, where):
+        """However the order wraps them: eight words in a row from any of
+        the task's files, the Operator's words about it included."""
+        path = (root / "operator" / f"{task}.md" if where == "operator"
+                else root / "active" / task / where)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"Some words first.\n\n{self.WORDS}.\n")
+        order = ("Please:   keep  the CACHE\nwarm - on the second\n"
+                 "machine, then report.")
+        code, out = run(fake, cfg_path, "send", task, "--to", "Sai",
+                        "--order", str(order_file(tmp_path, order)),
+                        "--title", "T")
+        assert code == REFUSED and "nor words of its files" in out
+        name = (f"the Operator's words ({task}.md)" if where == "operator"
+                else where)
+        assert (f"(line 1 of the order goes on with 8 words in a row of "
+                f"{name})") in out
+        assert fake.issues == {}
+        code, out = run(fake, cfg_path, "send", task, "--to", "Sai",
+                        "--order", str(order_file(tmp_path, "Fix it.")),
+                        "--title", "Keep the cache warm on the second "
+                                   "machine")
+        assert code == REFUSED and fake.issues == {}
+        assert "(the title goes on with 8 words in a row of" in out
+
+    def test_a_name_in_code_is_one_word(self, fake, cfg_path, root, task,
+                                        tmp_path):
+        """Words joined by ``_`` are one word: a test's name, quoted in
+        the order and in the task's files, is no run of words."""
+        name = "test_a_record_field_not_as_written_stops_it"
+        (root / "active" / task / "progress.md").write_text(
+            f"Ran the tests; {name} fails on the Mac.\n")
+        code, out = run(fake, cfg_path, "send", task, "--to", "Sai",
+                        "--order", str(order_file(
+                            tmp_path, f"Make {name} pass on Linux.")),
+                        "--title", "T")
+        assert code == 0, out
+
+    def test_a_title_that_is_the_brief_whole_is_refused(
+            self, fake, cfg_path, root, task, tmp_path):
+        (root / "active" / task / "task.md").write_text("# Fix: the parser")
+        code, out = run(fake, cfg_path, "send", task, "--to", "Sai",
+                        "--order", str(order_file(tmp_path, "Fix it.")),
+                        "--title", "Fix the parser")
+        assert code == REFUSED and "(the title is task.md, whole)" in out
+        assert fake.issues == {}
+
+    @pytest.mark.parametrize("when", ["listed", "read", "after"])
+    def test_a_task_that_moves_while_it_is_read_stops_it(
+            self, fake, cfg_path, root, task, tmp_path, monkeypatch, when):
+        """Its files are read from one tray: a task moved meanwhile is
+        read again by a send run again."""
+        import os
+        JournalPaths(root=root).ensure()
+        real_walk, real_open = os.walk, os.open
+        here, there = root / "active" / task, root / "done" / task
+
+        def moving_walk(top, onerror):
+            for found in real_walk(top, onerror=onerror):
+                if when == "listed":
+                    here.rename(there)
+                yield found
+            if when == "after":
+                here.rename(there)
+
+        def moving_open(path, *args, **kw):
+            if when == "read" and str(path).startswith(str(here)) \
+                    and here.exists():
+                here.rename(there)
+            return real_open(path, *args, **kw)
+        monkeypatch.setattr(lead.os, "walk", moving_walk)
+        monkeypatch.setattr(lead.os, "open", moving_open)
+        code, out = run(fake, cfg_path, "send", task, "--to", "Sai",
+                        "--order", str(order_file(tmp_path)), "--title", "T")
+        monkeypatch.undo()
+        assert code == REFUSED and "moved while its files were read" in out
+        assert fake.issues == {}
+
+    def test_a_task_marked_private_as_it_moves_is_refused(
+            self, fake, cfg_path, root, task, tmp_path, monkeypatch):
+        """Whether it is private is read with its files, from one tray:
+        a task moved, and marked, just after it was found is not sent."""
+        JournalPaths(root=root).ensure()
+        real = Path.is_file
+        status = root / "active" / task / "status.json"
+
+        def moving(path):
+            found = real(path)
+            if (path == status and found and sys._getframe(1).f_globals[
+                    "__name__"] == lead.__name__):
+                (root / "active" / task).rename(root / "needs_input" / task)
+                (root / "needs_input" / task / lead.PRIVATE).touch()
+            return found
+        monkeypatch.setattr(Path, "is_file", moving)
+        code, out = run(fake, cfg_path, "send", task, "--to", "Sai",
+                        "--order", str(order_file(tmp_path)), "--title", "T")
+        monkeypatch.undo()
+        assert code == REFUSED and fake.issues == {}
+        assert "moved while its files were read" in out
+
+    def test_a_private_task_in_any_tray_is_refused(self, fake, cfg_path,
+                                                   root, task, tmp_path):
+        JournalPaths(root=root).ensure()
+        (root / "active" / task).rename(root / "needs_input" / task)
+        (root / "needs_input" / task / lead.PRIVATE).touch()
+        code, out = run(fake, cfg_path, "send", task, "--to", "Sai",
+                        "--order", str(order_file(tmp_path)), "--title", "T")
+        assert code == REFUSED and "is marked private" in out
+
+    def test_a_short_brief_copied_whole_is_refused(self, fake, cfg_path,
+                                                   root, task, tmp_path):
+        (root / "active" / task / "task.md").write_text("# Fix: the parser")
+        code, out = run(fake, cfg_path, "send", task, "--to", "Sai",
+                        "--order", str(order_file(tmp_path, "Fix the parser")),
+                        "--title", "T")
+        assert code == REFUSED and fake.issues == {}
+
+    def test_links_and_odd_files_in_the_task_are_not_read(
+            self, fake, cfg_path, root, task, tmp_path):
+        import os
+        folder = root / "active" / task
+        other = tmp_path / "elsewhere.md"
+        other.write_text(f"{self.WORDS}.\n")
+        (folder / "linked.md").symlink_to(other)
+        os.mkfifo(folder / "pipe")
+        order = f"{self.WORDS}, as said elsewhere."
+        sent_ok = run(fake, cfg_path, "send", task, "--to", "Sai", "--order",
+                      str(order_file(tmp_path, order)), "--title", "T")
+        assert sent_ok[0] == 0, sent_ok[1]
+
+    def test_a_task_file_it_cannot_read_stops_it(self, fake, cfg_path, root,
+                                                 task, tmp_path, monkeypatch):
+        import os
+        real = os.open
+
+        def refusing(path, *args, **kw):
+            if str(path).endswith("progress.md"):
+                raise PermissionError(13, "Permission denied")
+            return real(path, *args, **kw)
+        monkeypatch.setattr(lead.os, "open", refusing)
+        code, out = run(fake, cfg_path, "send", task, "--to", "Sai",
+                        "--order", str(order_file(tmp_path)), "--title", "T")
+        monkeypatch.undo()
+        assert code == REFUSED and "cannot be read (PermissionError)" in out
+        assert fake.issues == {}
+
+    def test_a_task_folder_it_cannot_list_stops_it(
+            self, fake, cfg_path, root, task, tmp_path, monkeypatch):
+        def walk(top, onerror):
+            onerror(PermissionError(13, "Permission denied"))
+            return iter(())
+        monkeypatch.setattr(lead.os, "walk", walk)
+        code, out = run(fake, cfg_path, "send", task, "--to", "Sai",
+                        "--order", str(order_file(tmp_path)), "--title", "T")
+        assert code == REFUSED and "cannot be read" in out
+
+    @pytest.mark.parametrize("where", ["home", "user", "user-title"])
+    def test_an_order_never_names_this_computer(
+            self, fake, cfg_path, root, task, tmp_path, monkeypatch, where):
+        """The home folder, the team's folder and the user name are kept
+        out like the private words, though no list names them."""
+        monkeypatch.setenv("HOME", "/home/kogure")
+        monkeypatch.setenv("LOGNAME", "kogure")
+        order, title = {
+            "home": ("Read /home/kogure/notes first.", "T"),
+            "user": ("Ask Kogure's script for the list.", "T"),
+            "user-title": ("Fix it.", "For kogure"),
+        }[where]
+        code, out = run(fake, cfg_path, "send", task, "--to", "Sai",
+                        "--order", str(order_file(tmp_path, order)),
+                        "--title", title)
+        assert code == REFUSED and "it would leak" in out
+        assert {"home": "line 2: the home folder",
+                "user": "line 2: the user name",
+                "user-title": "line 1: the user name"}[where] in out
+        assert fake.issues == {} and "kogure" not in out.lower()
+
+    @pytest.mark.parametrize("user", ["ubuntu", "Admin", "root"])
+    def test_a_common_user_name_is_no_private_word(
+            self, fake, cfg_path, task, tmp_path, monkeypatch, user):
+        monkeypatch.setenv("LOGNAME", user)
+        monkeypatch.setenv("HOME", "/")
+        code, out = run(fake, cfg_path, "send", task, "--to", "Sai",
+                        "--order", str(order_file(
+                            tmp_path, f"Run it as {user.lower()} on CI.")),
+                        "--title", "T")
+        assert code == 0, out
+
+    def test_nor_the_teams_folder(self, monkeypatch):
+        monkeypatch.setenv("HOME", "/home/kogure")
+        monkeypatch.setenv("LOGNAME", "kogure")
+        cfg = lead.LeadConfig("o/p", "/srv/teams/shohoku/journal")
+        assert lead._names_this_computer(
+            "Fix it.\nThe log: /SRV/teams/shohoku/journal/x.log", cfg) == [
+            "line 2: the team's folder"]
+
+    def test_a_task_with_no_folder_has_no_files_but_the_operators(
+            self, root):
+        paths = JournalPaths(root=root)
+        files = lead._task_files(paths, "20261217-none-00000000")
+        assert files.texts == [
+            ("the Operator's words (20261217-none-00000000.md)", "")]
+        assert files.folder is None and not files.private
+
+    def test_a_word_that_holds_the_user_name_is_not_it(
+            self, fake, cfg_path, task, tmp_path, monkeypatch):
+        monkeypatch.setenv("LOGNAME", "sai")
+        monkeypatch.setenv("HOME", "/")
+        code, out = run(fake, cfg_path, "send", task, "--to", "Sai",
+                        "--order", str(order_file(tmp_path, "He said so.")),
+                        "--title", "T")
+        assert code == 0, out
+
+    def test_without_a_user_name_the_home_folder_names_it(self, monkeypatch,
+                                                          tmp_path):
+        def none():
+            raise OSError("no such user")
+        monkeypatch.setattr(lead.getpass, "getuser", none)
+        monkeypatch.setenv("HOME", str(tmp_path / "akagi"))
+        assert lead._user_name() == "akagi"
 
     def test_an_order_file_or_record_it_cannot_read(self, fake, cfg_path,
                                                     root, task, tmp_path):
@@ -410,6 +639,42 @@ class TestCheck:
         assert lead.check(ck(fake, cfg_path, root)) == []
         assert lead.read_state(root)["reviewed"] == []
 
+    @pytest.mark.parametrize("author,owner", [
+        (STRANGER[0], None), (None, 777), (None, "none")])
+    def test_only_the_helpers_own_pull_request_answers_its_order(
+            self, fake, cfg_path, root, task, tmp_path, author, owner):
+        """At the helper's branch, a pull request that another account
+        opened, or whose repository is another account's (its login has
+        changed hands, or it is gone), is no answer: no review task, and
+        it does not keep the order from being told silent."""
+        sent(fake, cfg_path, task, tmp_path)
+        fake.comment(1, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        fake.pulls = [Pull(f"{HELPER[1]}:helper/issue-1", False, "open",
+                           "2026-12-17T17:00:00Z", author=author,
+                           owner=owner)]
+        if owner == "none":
+            fake.fail = ["", "", "", "", 'raw:[{"number": 1, '
+                         '"state": "open", '
+                         '"draft": false, "user": {"id": 900}, '
+                         '"head": {"ref": "helper/issue-1", "repo": null}, '
+                         '"updated_at": "2026-12-17T17:00:00Z"}]']
+        slack = Slack()
+        assert lead.check(ck(fake, cfg_path, root, slack=slack,
+                             now=NOON + 4 * HOUR)) == [
+            "issue #1: told, silent"]
+        assert lead.read_state(root)["reviewed"] == []
+        assert not [p for p in (root / "active").iterdir()
+                    if "review" in p.name]
+
+    def test_a_helpers_pull_request_from_anothers_repository_is_not_reviewed(
+            self, fake, cfg_path, root):
+        fake.pulls = [Pull(f"{STRANGER[1]}:helper/fix", False, "open",
+                           author=HELPER[0]),
+                      Pull(f"{HELPER[1]}:helper/fix", False, "open",
+                           author=HELPER[0], owner=777)]
+        assert lead.check(ck(fake, cfg_path, root)) == []
+        assert lead.read_state(root)["reviewed"] == []
+
     def test_a_taken_order_that_falls_silent_is_told_once(
             self, fake, cfg_path, root, task, tmp_path):
         sent(fake, cfg_path, task, tmp_path)
@@ -436,9 +701,26 @@ class TestCheck:
         assert status_of(root, task) == "pending"
         assert lead.check(ck(fake, cfg_path, root, slack=slack,
                              board=board)) == ["issue #1: told, returned"]
-        assert board.calls == [["--journal-dir", str(root), "resume", task]]
+        assert board.calls == [[
+            "--journal-dir", str(root), "resume", task, "--by",
+            "the helpers check (helper Sai gave back the work order in "
+            "issue #1)"]]
         assert "needs &lt;https://x|Linux&gt;" in slack.said[0]
         assert lead.read_state(root)["sent"] == {}
+
+    @pytest.mark.parametrize("now,wait", [(10.0, "30.0"), (75.0, "15.0")])
+    def test_the_resume_waits_for_the_task_no_longer_than_the_check_may(
+            self, fake, cfg_path, root, task, tmp_path, now, wait):
+        """The board's lock is waited for at most until a Slack message's
+        time before the check's end: never past it."""
+        sent(fake, cfg_path, task, tmp_path)
+        fake.comment(1, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        fake.comment(1, HELPER[0], mark(RETURNED_HEAD, "Sai"))
+        board = Board()
+        lead.check(ck(fake, cfg_path, root, board=board, lead_id=OPERATOR[0],
+                      deadline=100.0, ticks=lambda: now))
+        assert board.calls[0][-2:] == ["--wait", wait]
+        assert float(wait) <= 100.0 - lead.SLACK_S - now
 
     def test_a_task_that_cannot_be_resumed_is_told(self, fake, cfg_path,
                                                    root, task, tmp_path):
@@ -513,13 +795,75 @@ class TestCheck:
         assert f"Task {task} is still paused" in slack.said[0]
         assert lead.read_state(root)["sent"] == {}
 
-    def test_the_senders_account_counts_not_todays_sign_in(
+    def test_the_lead_is_the_account_it_signs_in_as(
             self, fake, cfg_path, root, task, tmp_path):
-        """After `gh auth switch`, the order is still the lead's."""
+        """An account the record names is not the lead's: a post of that
+        account's does not withdraw the order."""
         sent(fake, cfg_path, task, tmp_path)
-        assert lead.check(ck(fake, cfg_path, root, lead_id=STRANGER[0],
-                             now=NOON + HOUR)) == [
+        data = lead.read_state(root)
+        data["sent"]["1"]["lead"] = STRANGER[0]
+        lead.write_state(root, data)
+        fake.comment(1, STRANGER[0], mark(ORDER_HEAD, "Sai"))
+        assert lead.check(ck(fake, cfg_path, root, now=NOON + HOUR)) == [
             "issue #1: told, not taken"]
+
+    @pytest.mark.parametrize("change", [
+        ("task", "--x"), ("task", "a b"), ("task", "../x"), ("task", None),
+        ("account", "900"), ("account", True), ("helper", "S ai"),
+        ("sent_at", "noon"), ("sent_at", "2026-12-17T12:00:00+00:00"),
+        ("sent_at", "2026-13-17T12:00:00Z"),
+        ("told", "not-taken"), ("tried", {"x": 1}), ("looked", 5),
+        ("failing_since", ""), ("resumed", 1), ("resume_failed", "yes"),
+        ("pull", 0), ("key", "x1"), ("key", "01"), ("key", "\u0661"),
+        ("reviewed", ["5"]), ("rec", []), ("making", {"pull-1": "--x"}),
+        ("making", {"pull-1": "a" * 41}), ("making", []),
+        ("making", {"pull-1": "a"}), ("making", {"pull-1": "review-pr-2-"
+                                                           "abcd1234"}),
+        ("making", {"pull-1": "review-pr-1-abcd123g"}),
+        ("making", {"pull-1": "review-pr-1-abcd12345"}),
+        ("making", {"issue-1": "review-pr-1-abcd1234"}),
+        ("making", {"pull-x": "review-pr-x-abcd1234"}),
+        ("making", {"task-1": "a"}), ("sign_in_told", "noon")])
+    def test_a_record_field_not_as_written_stops_it(
+            self, fake, cfg_path, root, task, tmp_path, change):
+        """Every field the check reads is checked: a task id that is not
+        one stops the check before it reaches the board."""
+        sent(fake, cfg_path, task, tmp_path)
+        data = lead.read_state(root)
+        field, value = change
+        if field == "key":
+            data["sent"][value] = data["sent"].pop("1")
+        elif field in ("reviewed", "making", "sign_in_told"):
+            data[field] = value
+        elif field == "rec":
+            data["sent"]["1"] = value
+        elif value is None:
+            del data["sent"]["1"][field]
+        else:
+            data["sent"]["1"][field] = value
+        lead.state_path(root).write_text(json.dumps(data))
+        board = Board()
+        with pytest.raises(SetupError, match="is not the lead's record"):
+            lead.check(ck(fake, cfg_path, root, board=board))
+        assert board.calls == []
+
+    def test_send_names_only_a_task_id_as_the_journal_makes_them(
+            self, fake, cfg_path, root, tmp_path):
+        task = scaffold.new_task(prd_text="# X\n\nY.", persona="A",
+                                 paths=JournalPaths(root=root),
+                                 slug="x").task_id
+        odd = task.upper()
+        (root / "active" / task).rename(root / "active" / odd)
+        status = json.loads((root / "active" / odd / "status.json")
+                            .read_text())
+        (root / "active" / odd / "status.json").write_text(
+            json.dumps({**status, "id": odd}))
+        board = Board()
+        code, out = run(fake, cfg_path, "send", odd, "--to", "Sai",
+                        "--order", str(order_file(tmp_path)), "--title", "T",
+                        board=board)
+        assert code == REFUSED and "not named as the journal names" in out
+        assert board.calls == [] and fake.issues == {}
 
     def test_an_unknown_answer_about_one_order_changes_nothing(
             self, fake, cfg_path, root, task, tmp_path):
@@ -749,6 +1093,7 @@ class TestCheck:
                           now=NOON + hours * HOUR))
             assert len(slack.said) == said
         assert "has not been readable for a day" in slack.said[0]
+        assert "not in the repository of the lead's token" in slack.said[0]
         fake.fail = []
         lead.check(ck(fake, cfg_path, root, slack=slack, now=NOON + 31 * HOUR))
         assert "failing_since" not in lead.read_state(root)["sent"]["1"]
@@ -780,6 +1125,46 @@ class TestCheck:
         assert json.loads((review / "status.json").read_text())[
             "persona"] == "Akagi"
 
+    @pytest.mark.parametrize("ends", ["before", "after"])
+    def test_a_check_that_ends_while_it_makes_a_task_leaves_one(
+            self, fake, cfg_path, root, monkeypatch, ends):
+        """A check can be ended at any point (systemd ends the report at
+        its limit): ended before the review task is made, or after it was
+        made and before the record says so, the next check leaves one
+        review task, and the record says which."""
+        fake.pulls = [(f"{HELPER[1]}:helper/fix", False, "open")]
+        real = scaffold.new_task
+
+        class Ended(BaseException):
+            pass
+
+        def ended(**kw):
+            if ends == "after":
+                real(**kw)
+            raise Ended
+        monkeypatch.setattr(scaffold, "new_task", ended)
+        with pytest.raises(Ended):
+            lead.check(ck(fake, cfg_path, root))
+        monkeypatch.setattr(scaffold, "new_task", real)
+        [line] = lead.check(ck(fake, cfg_path, root))
+        reviews = [p.name for p in (root / "active").iterdir()
+                   if "review" in p.name]
+        assert len(reviews) == 1 and line.endswith(reviews[0])
+        data = lead.read_state(root)
+        assert data["reviewed"] == [1] and data["making"] == {}
+        assert lead.check(ck(fake, cfg_path, root)) == []
+
+    def test_a_task_made_earlier_is_found_in_any_tray(self, root):
+        paths = JournalPaths(root=root)
+        assert lead._made(paths, "review-pr-1-abcd1234") is None
+        paths.ensure()
+        made = paths.done / "20261217-120000-review-pr-1-abcd1234-0000aaaa"
+        made.mkdir()
+        assert lead._made(paths, "review-pr-1-abcd1234") is None  # half
+        (made / "status.json").write_text("{}")
+        assert lead._made(paths, "review-pr-1-abcd1234") == made.name
+        assert lead._made(paths, "review-pr-1-abcd12") is None
+
     def test_without_a_persona_no_review_task_is_made(self, fake, cfg_path,
                                                       root, team):
         (team / "configs" / "personas.yaml").write_text("{}\n")
@@ -790,6 +1175,7 @@ class TestCheck:
     def test_a_pull_request_it_cannot_follow_is_skipped(
             self, fake, cfg_path, root, monkeypatch):
         fake.fail = ["", 'raw:[1, {"number": 5, "user": {"id": 900}, '
+                         '"head": {"repo": {"owner": {"id": 900}}}, '
                          '"draft": false}]']
 
         def broken(**kw):
@@ -806,7 +1192,7 @@ class TestCheck:
 
     def test_a_record_it_cannot_read_stops_the_check(self, fake, cfg_path,
                                                      root):
-        for text in ("{", '{"sent": []}'):
+        for text in ("{", "[]", '{"sent": []}'):
             lead.state_path(root).parent.mkdir(parents=True, exist_ok=True)
             lead.state_path(root).write_text(text)
             with pytest.raises(SetupError, match="state.json"):
@@ -814,12 +1200,128 @@ class TestCheck:
 
     def test_a_record_that_cannot_be_written_leaves_nothing_aside(
             self, tmp_path, monkeypatch):
-        def broken(*args):
+        def broken(*args, **kw):
             raise OSError("disk full")
         monkeypatch.setattr(lead.os, "replace", broken)
         with pytest.raises(OSError):
             lead.write_state(tmp_path, {"sent": {}, "reviewed": []})
         assert list((tmp_path / ".helpers").iterdir()) == []
+
+    def test_the_record_is_written_only_into_a_new_file_of_its_own(
+            self, tmp_path, monkeypatch):
+        """A link at the name it writes first is never written through;
+        the record is readable by this user only."""
+        import os
+        other = tmp_path / "other.txt"
+        other.write_text("kept\n")
+        folder = tmp_path / lead.STATE_DIR
+        folder.mkdir()
+        monkeypatch.setattr(lead.secrets, "token_hex", lambda n: "f" * 2 * n)
+        (folder / f".{lead.STATE_FILE}.{'f' * 16}").symlink_to(other)
+        data = {"sent": {}, "reviewed": [3]}
+        with pytest.raises(OSError):
+            lead.write_state(tmp_path, data)
+        assert other.read_text() == "kept\n"
+        assert not lead.state_path(tmp_path).exists()
+        (folder / f".{lead.STATE_FILE}.{'f' * 16}").unlink()
+        lead.write_state(tmp_path, data)
+        assert sorted(p.name for p in folder.iterdir()) == [lead.STATE_FILE]
+        assert lead.read_state(tmp_path) == data
+        assert lead.state_path(tmp_path).stat().st_mode & 0o777 == 0o600
+
+    @pytest.mark.parametrize("what", ["link", "pipe", "folder", "long"])
+    def test_a_record_that_is_no_plain_file_of_its_own_is_refused(
+            self, tmp_path, monkeypatch, what):
+        """It is read through its folder, never through a link, never
+        waiting on a pipe, and only so much of it."""
+        import os
+        import threading
+        other = tmp_path / "other.json"
+        other.write_text('{"sent": {}, "reviewed": []}')
+        path = lead.state_path(tmp_path)
+        path.parent.mkdir()
+        if what == "link":
+            path.symlink_to(other)
+        elif what == "pipe":
+            os.mkfifo(path)
+        elif what == "folder":
+            path.mkdir()
+        else:  # whole, and longer than it reads
+            path.write_text('{"sent": {}, "reviewed": []}' + " " * 20)
+            monkeypatch.setattr(lead, "STATE_MAX", 40)
+        said = []
+
+        def read():
+            try:
+                lead.read_state(tmp_path)
+            except SetupError as exc:
+                said.append(str(exc))
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+        reader.join(5)
+        if reader.is_alive():  # free it
+            with open(path, "w"):
+                pass
+        assert len(said) == 1 and "cannot be read" in said[0]
+
+    def test_a_missing_record_folder_is_an_empty_record(self, tmp_path):
+        assert lead.read_state(tmp_path) == {"sent": {}, "reviewed": []}
+        assert not (tmp_path / lead.STATE_DIR).exists()
+
+    @pytest.mark.parametrize("what", ["link", "pipe", "folder"])
+    def test_a_lock_that_is_no_plain_file_of_its_own_is_refused(
+            self, tmp_path, what):
+        import os
+        import threading
+        other = tmp_path / "other"
+        other.write_text("")
+        lock = tmp_path / lead.STATE_DIR / lead.LOCK_FILE
+        lock.parent.mkdir()
+        {"link": lambda: lock.symlink_to(other),
+         "pipe": lambda: os.mkfifo(lock), "folder": lock.mkdir}[what]()
+        said = []
+
+        def hold():
+            try:
+                with lead._locked(tmp_path, until=0.0):
+                    said.append("held")
+            except SetupError as exc:
+                said.append(str(exc))
+        holder = threading.Thread(target=hold, daemon=True)
+        holder.start()
+        holder.join(5)
+        if holder.is_alive():  # free it
+            os.close(os.open(lock, os.O_RDONLY | os.O_NONBLOCK))
+        assert len(said) == 1 and "is not a file of its own" in said[0]
+
+    def test_a_lock_that_is_a_pipe_being_read_is_refused(self, tmp_path):
+        """Opened, it is still no plain file."""
+        import os
+        lock = tmp_path / lead.STATE_DIR / lead.LOCK_FILE
+        lock.parent.mkdir()
+        os.mkfifo(lock)
+        reader = os.open(lock, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            with pytest.raises(SetupError, match="not a plain file"):
+                with lead._locked(tmp_path, until=0.0):
+                    pass
+        finally:
+            os.close(reader)
+
+    def test_a_record_folder_that_is_a_link_is_refused(self, tmp_path):
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        root = tmp_path / "journal"
+        root.mkdir()
+        (root / lead.STATE_DIR).symlink_to(elsewhere)
+        with pytest.raises(SetupError, match="not a folder of its own"):
+            lead.write_state(root, {"sent": {}, "reviewed": []})
+        with pytest.raises(SetupError, match="not a folder of its own"):
+            lead.read_state(root)
+        with pytest.raises(SetupError, match="not a folder of its own"):
+            with lead._locked(root):
+                pass  # pragma: no cover
+        assert list(elsewhere.iterdir()) == []
 
     def test_a_journal_by_another_path_is_the_same_journal(
             self, fake, cfg_path, root, tmp_path, monkeypatch):
@@ -886,6 +1388,152 @@ class TestMain:
         assert lead._root(None) == tmp_path / "j"
 
 
+class GhAuth:
+    """``gh auth token``, as the lead runs it: notes its words and the
+    environment it gets, and gives *token*."""
+
+    def __init__(self, token: str, code: int = 0):
+        self.token, self.code, self.seen = token, code, []
+
+    def __call__(self, argv, **kw):
+        import subprocess
+        self.seen.append((argv, kw.get("env")))
+        return subprocess.CompletedProcess(argv, self.code, self.token, "")
+
+
+FINE = "github_pat_" + "1" * 30
+
+
+class TestTheLeadsSignIn:
+    def test_it_is_a_fine_grained_token_from_a_folder_of_its_own(
+            self, monkeypatch, tmp_path):
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("GH_TOKEN", "gho_" + "2" * 30)
+        monkeypatch.setenv("GITHUB_TOKEN", "ghp_" + "3" * 30)
+        monkeypatch.setenv("GH_CONFIG_DIR", str(tmp_path / "operators"))
+        gh = GhAuth(FINE + "\n")
+        assert lead.lead_token(gh) == FINE
+        [(argv, env)] = gh.seen
+        assert argv == ["gh", "auth", "token", "--hostname", "github.com"]
+        assert env["GH_CONFIG_DIR"] == str(
+            tmp_path / ".config" / "tigerharness" / "lead-gh")
+        assert "GH_TOKEN" not in env and "GITHUB_TOKEN" not in env
+        assert env["HOME"] == str(tmp_path)
+
+    @pytest.mark.parametrize("token,code,words", [
+        ("gho_" + "4" * 30, 0, "is not a fine-grained token"),
+        ("ghp_" + "4" * 30, 0, "is not a fine-grained token"),
+        ("", 1, "gave no token"),
+    ])
+    def test_any_other_is_refused_and_says_how_to_make_it(
+            self, monkeypatch, tmp_path, token, code, words):
+        monkeypatch.setenv("HOME", str(tmp_path))
+        with pytest.raises(SetupError) as raised:
+            lead.lead_token(GhAuth(token, code))
+        assert words in str(raised.value)
+        assert "The lead's sign-in" in str(raised.value)
+        assert token[4:] not in str(raised.value) or not token
+
+    def test_the_lead_signs_in_with_it_by_default(
+            self, fake, cfg_path, root, monkeypatch, tmp_path):
+        """Never with the GitHub CLI's own sign-in: no `gh` is found here,
+        and the refusal is the lead's."""
+        monkeypatch.setenv("PATH", str(tmp_path / "no-gh"))
+        out = io.StringIO()
+        assert lead.main(["--config", str(cfg_path), "check"], out=out,
+                         api=fake.url) == REFUSED
+        assert "the lead's sign-in to GitHub" in out.getvalue()
+        gh = GhAuth("gho_" + "5" * 30)
+        monkeypatch.setattr(lead.subprocess, "run", gh)
+        with pytest.raises(SetupError, match="not a fine-grained token"):
+            lead.check_if_lead(root, cfg_path, notify=Slack(),
+                               journal=Board(), now=NOON)
+        assert len(gh.seen) == 1 and fake.calls == []
+
+
+    def test_a_lead_that_cannot_sign_in_is_told_once_a_day(
+            self, fake, cfg_path, root, monkeypatch):
+        """No token, or one GitHub refuses: the check follows no helper,
+        and the Operator hears why in Slack, once a day."""
+        monkeypatch.setattr(lead, "GitHub",
+                            lambda token, call_s: GitHub(token, fake.url,
+                                                         call_s))
+
+        def none():
+            raise lead.SignIn("no token")
+        slack = Slack()
+        expired = lambda: "github_pat_expired"  # noqa: E731
+        for now, token in ((NOON, none), (NOON + HOUR, none),
+                           (NOON + 25 * HOUR, expired),
+                           (NOON + 26 * HOUR, expired)):
+            with pytest.raises(lead.SignIn):
+                lead.check_if_lead(root, cfg_path, token=token, notify=slack,
+                                   journal=Board(), now=now)
+        assert len(slack.said) == 2
+        assert slack.said[0] == (
+            "The helpers check cannot sign in to GitHub as the lead, so it "
+            "follows no helper until it can: no token")
+        assert slack.said[1].startswith(
+            "The helpers check cannot sign in to GitHub as the lead, so it "
+            "follows no helper until it can: GitHub refused the lead's token")
+        assert "rule 4" in slack.said[1]
+        assert lead.read_state(root)["sign_in_told"] == "2026-12-18T13:00:00Z"
+
+    @pytest.mark.parametrize("said", [None, False])
+    def test_a_message_that_did_not_go_out_is_tried_again(
+            self, fake, cfg_path, root, said):
+        """One whose fate is not known counts as told."""
+        def none():
+            raise lead.SignIn("no token")
+        seen = []
+        for now in (NOON, NOON + HOUR):
+            with pytest.raises(lead.SignIn):
+                lead.check_if_lead(root, cfg_path, token=none,
+                                   notify=lambda t: seen.append(t) or said,
+                                   journal=Board(), now=now)
+        assert len(seen) == (1 if said is None else 2)
+
+    def test_another_failure_of_github_is_not_a_sign_in(
+            self, fake, cfg_path, root, monkeypatch):
+        monkeypatch.setattr(lead, "GitHub",
+                            lambda token, call_s: GitHub(token, fake.url,
+                                                         call_s))
+        fake.fail = ["500"]
+        slack = Slack()
+        with pytest.raises(Unknown):
+            lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
+                               notify=slack, journal=Board(), now=NOON)
+        assert slack.said == []
+
+    def test_with_no_time_left_it_is_told_at_the_next_check(
+            self, fake, cfg_path, root):
+        def none():
+            raise lead.SignIn("no token")
+        slack = Slack()
+        with pytest.raises(lead.SignIn):
+            lead.check_if_lead(root, cfg_path, token=none, notify=slack,
+                               journal=Board(), now=NOON,
+                               ticks=iter([0.0, 0.0, 99.0]).__next__)
+        assert slack.said == []
+
+    def test_when_its_record_is_busy_it_is_told_at_the_next_check(
+            self, fake, cfg_path, root):
+        import fcntl as locks
+
+        def none():
+            raise lead.SignIn("no token")
+        slack = Slack()
+        lead.write_state(root, {"sent": {}, "reviewed": []})
+        with open(root / lead.STATE_DIR / lead.LOCK_FILE, "a") as held:
+            locks.flock(held, locks.LOCK_EX)
+            with pytest.raises(lead.SignIn):
+                lead.check_if_lead(root, cfg_path, token=none, notify=slack,
+                                   journal=Board(), now=NOON,
+                                   ticks=iter([0.0, 0.0, 99.0, 99.0,
+                                               99.0]).__next__)
+        assert slack.said == []
+
+
 class TestSlack:
     def test_a_message_goes_out_or_says_it_did_not(self, monkeypatch):
         from tigerharness.slack_bridge import notify
@@ -924,11 +1572,37 @@ class TestSlack:
             stop.set()
 
 
+@pytest.mark.parametrize("exits,code", [(None, 0), (2, 2), (0, 1),
+                                        ("no", 1)])
+def test_a_board_command_that_exits_is_a_failure_here(monkeypatch, exits,
+                                                     code):
+    """Its words refused, say: argparse exits, and the caller (the drive
+    timer's report) must go on."""
+    import types
+
+    def main(argv):
+        if exits is None:
+            return 0
+        raise SystemExit(exits)
+    monkeypatch.setitem(sys.modules, "tigerharness.journal.cli",
+                        types.SimpleNamespace(main=main))
+    assert lead._board(["resume", "--x"]) == code
+
+
 @pytest.mark.skipif(not sys.platform.startswith("linux"),
                     reason="the journal's CLI loads the drive timer")
 def test_the_boards_own_commands_run_here(root, task):
+    import types
     assert lead._board(["--journal-dir", str(root), "stop", task]) == 0
     assert status_of(root, task) == "paused"
+    check = types.SimpleNamespace(root=root, deadline=100.0,
+                                  ticks=lambda: 50.0)
+    assert lead._board(lead._resume_argv(
+        check, task, lead.Known("Sai", HELPER[0], HELPER[1]), 7)) == 0
+    assert status_of(root, task) == "pending"
+    assert (root / "active" / task / "progress.md").read_text().endswith(
+        "the helpers check (helper Sai gave back the work order in issue "
+        "#7) resumed this task (`journal resume`)\n")
 
 
 class TestDriveFeed:
@@ -959,14 +1633,17 @@ class TestDriveFeed:
         drive_feed.unit_ended(team, task, {}, NOON)
         assert order == (["lines", "team"] if task is None else ["lines"])
 
+    @pytest.mark.parametrize("error", [
+        SetupError("helpers.json cannot be read"), SystemExit(2)])
     def test_a_failure_there_stops_nothing_else(self, team, monkeypatch,
-                                                caplog):
+                                                caplog, error):
         def broken(team_dir):
-            raise SetupError("helpers.json cannot be read")
+            raise error
         monkeypatch.setattr(drive_feed, "_follow_helpers", broken)
         monkeypatch.setattr(drive_feed, "_unit_ended", lambda *a: None)
         drive_feed.unit_ended(team, None, {}, NOON)
-        assert "following the helpers: SetupError" in caplog.text
+        assert (f"following the helpers: {type(error).__name__}"
+                in caplog.text)
 
     def test_it_has_a_time_limit_of_its_own(self, fake, cfg_path, root,
                                             monkeypatch):

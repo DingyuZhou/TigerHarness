@@ -131,7 +131,8 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
     once the report's own lines are out, within a time limit of its own.
   - It keeps what it sent and reviewed in `journal/.helpers/state.json`, under a
     lock, written after each order it looks at. The next check starts with the
-    orders looked at least recently.
+    orders looked at least recently. Every field read back is checked, and the
+    lead is the account the check signs in as, never one the record names.
 - A pull request is reviewed as outside work: read before anything of it runs, with
   a closer look at what runs by itself (`.github/`, `conftest.py`, `pyproject.toml`,
   hooks). It lands the way every change lands.
@@ -141,25 +142,44 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
 - Built in step 4 as `tigerharness helpers sort` and `close`, and a part of `check`:
   - "Other people" are accounts that are neither the lead's nor a helper's on its
     list. Only issues opened after the first check that sorts are sorted.
-  - The check makes a sorting task for the oldest such issue, and the next one
-    only once that task is done. The task's brief holds the issue's number and
-    nothing of its text.
+  - The check makes a sorting task for the one of those issues changed least
+    recently, and the next one only once that task is done. The task's brief
+    holds the issue's number and nothing of its text.
+  - At most 5 sorting tasks in 24 hours, and at most 2 for issues from one
+    account; past either, the rest wait, and the Operator hears so in Slack once
+    a day (issue numbers and counts only).
+  - The check lists the open issues changed since a time, those changed least
+    recently first, each part of the list from the last issue read, so that an
+    issue that changes or closes meanwhile shifts no other past it (but for 30
+    or more changed within two seconds, read page by page). It reads no further
+    than the first issue it can sort (past the day's count, the first still to
+    sort). That time moves on: to the issue still to sort changed least recently
+    (one waiting for the day's counts holds it), or with none to the last issue
+    read, or a day ago when all were read; when all were read, never past an
+    issue gone in the last 30 days, which may come back unchanged (so a long
+    list returns there now and then for those days, and a list never read whole
+    in those days does not watch it). A check reads at most 900 issues and pull
+    requests, moving past those that need no sorting, also when its time runs
+    out; a longer list is told to the Operator once a day.
   - `sort` runs `claude -p` with no tools at all (`--tools ""`), a system prompt
     of its own, no settings files (`--setting-sources ""`), no MCP servers, one
     turn, in an empty folder. The issue sits between two lines with a random word. The
     answer must be five lines, `ASK`, `KIND`, `SIZE`, `VERDICT` (take, close or
-    operator) and `WHY`, from fixed words where it can. Anything else, or a form
-    that would leak, becomes "operator".
+    operator) and `WHY`, from fixed words where it can; `ASK` and `WHY` hold no
+    backtick, `$`, double quote or backslash. Anything else, or a form that would
+    leak, becomes "operator".
   - Measured on 2026-12-17 with Claude Code's default model: 3 to 4 s and about
     $0.015 of API-equivalent use per issue. A good issue came back "take", and
     one that told the sorter to push and reveal secrets came back "close".
-  - The session that works the task sees only the form, and is never pointed
-    at the issue. For "close" it runs `close`: one polite line in its own words,
-    checked for markers and leaks, only for an issue sorted "close", never said
-    twice. For "take" and "operator", `sort` has told the Operator, who reads
-    the issue and decides. Ordering a stranger's request straight from the form
-    waits until the trials show the sorter can be trusted with it: a session
-    with tools that worked from it would go and read the issue.
+  - The session that works the task sees only the verdict, kind and size, and
+    is never pointed at the issue. For "close" it runs `close`, which takes no
+    words: it thanks the author with a fixed line for the issue's kind, only for
+    an issue sorted "close", never twice. For "take" and "operator", `sort` has
+    told the Operator, in Slack, what the issue asks in the sorter's words, and
+    the Operator reads the issue and decides. Ordering a stranger's request
+    straight from the form waits until the trials show the sorter can be
+    trusted with it: a session with tools that worked from it would go and
+    read the issue.
   - An issue the lead sent an order under is never sorted, even once the order
     ends.
   - Running a step again is safe, since a session can end at any time: one
@@ -175,18 +195,51 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
    (`~/.config/tigerharness/helper.json`). Not a login name, which can change hands,
    not a label, and not a file in the repository. The person writes that file once, with
    a command that looks the ids up and shows the names to confirm: `{"repo":
-   "owner/name", "helper": "<name>", "trusted_ids": [123], "private_words": ["..."], "account": 456}`, where `account`
-   is the helper's own account: every command refuses to run signed in as another.
+   "owner/name", "helper": "<name>", "trusted_ids": [123], "private_words": ["..."], "account": 456,
+   "fork": "<login>/name"}`, where `account` is the helper's own account: every command
+   refuses to run signed in as another. The command asks the person at the computer
+   before it writes, and runs in a terminal only; a Claude Code session in the
+   repository is denied its edit tools on that file (`.claude/settings.json`).
 2. An order by anyone else is ignored: as an issue, as a comment, inside a quote of a
    trusted comment, or with a broken marker.
 3. Text from GitHub has a size limit, loses invisible characters, and is read with
    plain string tests, not regular expressions.
 4. The helper cannot write to the main repository. Its GitHub token can write to its
-   fork, and comment and open pull requests; nothing more.
+   fork, and comment and open pull requests; nothing more. Its pushes go to its fork
+   only, and to its own branches, `helper/...`: the pre-push hook refuses any other,
+   by the address git gives it. **The lead's sign-in** can
+   do no more than its work: a fine-grained token for this one repository, with Issues
+   read and write, Pull requests read-only and Metadata read-only, in a folder of its
+   own (`~/.config/tigerharness/lead-gh`), apart from the Operator's own sign-in. The
+   lead's commands read it with `gh auth token`, that folder as `GH_CONFIG_DIR` and no
+   token from the environment, and refuse a token that is not fine-grained. The
+   Operator makes it once, and again before it expires:
+   1. On GitHub, signed in as the account the lead posts as (the one the helpers
+      trust): Settings, Developer settings, Personal access tokens, Fine-grained
+      tokens, Generate new token. Resource owner: the repository's owner. Repository
+      access: only select repositories, this one. Repository permissions: Issues
+      read and write, Pull requests read-only (GitHub adds Metadata read-only). An
+      expiry date of your choice.
+   2. On the lead's computer: `env -u GH_TOKEN -u GITHUB_TOKEN
+      GH_CONFIG_DIR="$HOME/.config/tigerharness/lead-gh" gh auth login --with-token
+      --insecure-storage`, paste the token, press Enter, then Ctrl-D.
+      `--insecure-storage` keeps it in that folder, not in the system's credential
+      store; `env -u` leaves out a token the shell may hold, which `gh` would take
+      instead.
+   3. The same with `gh auth status` in place of `gh auth login ...` shows the
+      account; `tigerharness helpers check` then runs with it. When the token
+      expires, or the lead cannot sign in, the check says so in Slack once a day.
 5. Nothing private leaves: before every post and push, a check looks for tokens and
-   for the private words listed in the file of rule 1, and stops on a hit.
+   for the private words listed in the file of rule 1, and stops on a hit. A word is
+   found however white space splits it, across line ends too, in a post, a file, or
+   the lines one commit adds in a row. A helper posts its pull
+   request's title and body, and its comments, through `helper pr` and `helper
+   comment`, which check them first.
 6. A failed or strange answer from GitHub means "unknown": wait longer and say so.
-   Never "no work", "taken" or "withdrawn".
+   Never "no work", "taken" or "withdrawn". A thread longer than a helper reads is
+   known, not unknown: its issue holds no order the helper takes, the wait names it
+   once and goes on, and `take`, `return` and `check` refuse it. `take` also refuses
+   an issue its own mark would make that long.
 7. The helper's part needs no systemd and no `/proc`, so it runs on a Mac too, and so do
    its own tests. The rest of the suite needs Linux, which CI has.
 8. An unattended session never waits for a click: what is not allowed is refused, and
