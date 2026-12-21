@@ -1277,10 +1277,49 @@ class TestContinue:
         path.write_text(json.dumps(lease))
         code, out = run(fake, cfg_path, "wait", "--minutes", "0")
         assert code == helper.WAKE and "Started." in out
-        assert "it took the order more than 6 hours ago" in out
+        assert "it took or checked the order more than 6 hours ago" in out
         code, out = run(fake, cfg_path, "take", "4")
         assert code == 0 and out.startswith("Continuing: issue #4.")
         assert "more than 6 hours ago" in out
+
+    def test_a_session_that_checks_its_order_keeps_it(self, fake, cfg_path):
+        """However long the work takes: `check` runs before each push."""
+        fake.issue(4, OPERATOR[0], order())
+        mine = {"CLAUDE_PID": str(dead_pid()), "CLAUDE_CODE_SESSION_ID": "s1"}
+        assert run(fake, cfg_path, "take", "4", env=mine)[0] == 0
+        path = self.lease(cfg_path, 4)
+        old = json.loads(path.read_text())
+        old["at"] -= helper.LEASE_S - 60
+        path.write_text(json.dumps(old))
+        # Another session's check, or one that names none, renews nothing.
+        for env in ({**mine, "CLAUDE_CODE_SESSION_ID": "s2"},
+                    {"CLAUDE_PID": mine["CLAUDE_PID"]}, {}):
+            assert run(fake, cfg_path, "check", "4", env=env)[0] == 0
+            assert json.loads(path.read_text()) == old
+        assert run(fake, cfg_path, "check", "4", env=mine)[0] == 0
+        renewed = json.loads(path.read_text())
+        assert renewed.pop("at") >= int(time.time()) - 5
+        old.pop("at")
+        assert renewed == old
+        assert "still works on it" in run(fake, cfg_path, "take", "4")[1]
+        # A lease of another order, a finished one, or none stays as it is.
+        for text in ('{"take": 2, "pid": %s, "session": "s1", "at": 1}'
+                     % mine["CLAUDE_PID"],
+                     '{"take": 1, "pid": %s, "session": "s1", "at": 1, '
+                     '"finished": true}' % mine["CLAUDE_PID"], "{", "[]"):
+            path.write_text(text)
+            assert run(fake, cfg_path, "check", "4", env=mine)[0] == 0
+            assert path.read_text() == text
+        path.unlink()
+        assert run(fake, cfg_path, "check", "4", env=mine)[0] == 0
+        assert not path.exists()
+        # A lease whose session Claude Code did not name is no one's.
+        for pid, env in ((0, {}), (7, {"CLAUDE_PID": "7"})):
+            text = ('{"take": 1, "pid": %d, "session": "", "at": 1}'
+                    % pid)
+            path.write_text(text)
+            assert run(fake, cfg_path, "check", "4", env=env)[0] == 0
+            assert path.read_text() == text
 
     @pytest.mark.parametrize("text", [
         "{", "[]", '{"pid": "7"}', '{"pid": 7, "take": "1"}',

@@ -632,8 +632,8 @@ def lease_path(working: Path, number: int) -> Path:
 #: lets a busy task go unwritten before it tells the Operator.
 LEASE_S = 6 * 3600
 #: What "gone" means there.
-UNSEEN = (f" (or, where no command can see it, it took the order more "
-          f"than {LEASE_S // 3600} hours ago)")
+UNSEEN = (f" (or, where no command can see it, it took or checked the "
+          f"order more than {LEASE_S // 3600} hours ago)")
 
 
 #: The lock ``take`` holds while it reads and writes, beside the trust file.
@@ -913,6 +913,27 @@ def _lease(ctx: Context, number: int, mine: tuple[int, str],
                      "seen": mine[0] > 0 and pid_alive(mine[0])})
 
 
+def _renew(ctx: Context, number: int, take: int,
+           mine: tuple[int, str]) -> None:
+    """Note the time again in the lease of the *take*-th order in issue
+    *number*, when the session *mine* holds it: a session that still
+    checks its order still works on it, however long it took. Under the
+    take lock, so that no other session takes the order meanwhile."""
+    if ctx.working is None or mine[0] <= 0 or not mine[1]:
+        return
+    path = lease_path(ctx.working, number)
+    with open(ctx.working.parent / TAKE_LOCK, "a", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, RecursionError):
+            return  # none, or unreadable: it holds as it is
+        if (isinstance(data, dict) and data.get("take", 1) == take
+                and data.get("finished") is not True
+                and (data.get("pid"), data.get("session")) == mine):
+            write_lease(path, {**data, "at": int(time.time())})
+
+
 def _continue(ctx: Context, number: int, st: Standing, pid: int,
               session: str) -> int:
     """Continue the order this helper took in issue *number*, when its
@@ -1008,11 +1029,14 @@ def give_back(ctx: Context, number: int, why: str,
     return 0
 
 
-def check(ctx: Context, number: int) -> int:
+def check(ctx: Context, number: int,
+          mine: tuple[int, str] = (0, "")) -> int:
     """0 when this helper's order in issue *number* stands: taken, and no
-    newer order since. 1 when it does not, and why."""
+    newer order since. 1 when it does not, and why. A standing order's
+    lease is renewed when the session *mine* holds it."""
     st = read_standing(ctx.gh, ctx.cfg, ctx.me, number)
     if st.state == "taken":
+        _renew(ctx, number, st.takes, mine)
         print(f"The order in issue #{number} stands.", file=ctx.out)
         return 0
     why = (" A newer order came after it was taken, or it was never taken."
@@ -1764,7 +1788,7 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                                 args.base)
         if args.cmd == "comment":
             return comment(ctx, args.issue, args.body_file, (gh.token,))
-        return check(ctx, args.issue)
+        return check(ctx, args.issue, (session_pid(env), session_id(env)))
     except SetupError as exc:
         print(f"tigerharness helper: {exc}", file=out)
         return REFUSED

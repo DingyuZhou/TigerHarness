@@ -51,7 +51,8 @@ and a checkout's `.venv` runs that checkout's code (ADR 0015, rule 9).
 2. When it ends, read what it printed. It says itself whether to tell the
    Operator:
    - **A work order** (exit 2): either one this helper took whose session
-     is gone (on Linux: that took it over six hours ago), to continue
+     is gone (on Linux: that took or checked it over six hours ago), to
+     continue
      (these come first), or the most urgent open one,
      by its issue's label `P0` to `P3`. Go on with step 3.
    - **No order before its time limit**: start it again, silently.

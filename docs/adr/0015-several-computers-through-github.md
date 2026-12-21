@@ -245,8 +245,9 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
      one, until an order comes). A lease, the note in `working/` of the
      session that works an order, is judged by that session's process only
      where the command that wrote it could see the process; elsewhere by its
-     age: it holds the order for six hours, and then a new session may
-     continue it. Commands that write the trust file or git's
+     age: it holds the order for six hours from when its session took it or
+     last ran `helper check` (before each push, as the skill says), and then a
+     new session may continue it. Commands that write the trust file or git's
      hooks (`helper schedule` with a change, `helper hook`) are refused, and
      the person runs them in a terminal.
 
