@@ -135,6 +135,8 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
   ([reference.md](../reference.md#commands)).
   - "A task marked private" is one whose folder holds a file named `PRIVATE`.
   - The list names the one team on the lead's computer that works with helpers.
+    Every team's report reads it, so it is read only as a plain file, never
+    through a link, and refused when far longer than any list `add` writes.
   - The check runs in that team's drive-timer report after each of its checks,
     once the report's own lines are out, within a time limit of its own.
   - It keeps what it sent and reviewed in `journal/.helpers/state.json`, under a
@@ -142,10 +144,14 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
     orders looked at least recently. Every field read back is checked, and the
     lead is the account the check signs in as, never one the record names. A
     record that cannot be read, or holds a field not as the check writes it,
-    stops the check, and the Operator hears once a day which file needs a look
-    (when last told is in `journal/.helpers/record-told`; when that file cannot be
-    written, the message says so, and comes at every check); a `.helpers` folder or
-    lock that is a link stops it too, and is only logged.
+    stops the check, and so does a `.helpers` folder or lock that is a link; the
+    Operator hears once a day which file needs a look. When last told is kept
+    out of the journal, beside the lead's list: one file per team,
+    `~/.config/tigerharness/helpers-record-told-<hash of its journal's path>`,
+    noted before the message goes out. When that file cannot be read (a link, a
+    folder) or written, nothing is said and a warning is logged, so the message
+    never comes at every check. An older `journal/.helpers/record-told` is left
+    alone.
 - A pull request is reviewed as outside work: read before anything of it runs, with
   a closer look at what runs by itself (`.github/`, `conftest.py`, `pyproject.toml`,
   hooks). It lands the way every change lands.
@@ -232,7 +238,15 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
    commands read only that file, never a token from the environment, and refuse a
    token that is not fine-grained (one that does not start with `github_pat_`), a
    folder or file open to others or of another user, a file that is a link or not a
-   plain file, and one that holds more than the token. The rest of the reach the
+   plain file, and one that holds more than the token. Every team's hard-limits
+   guard on the computer refuses a session's command line that names `lead-gh`,
+   and an edit of a path in that folder; a Read, Grep or Glob of one too, where
+   it runs before those tools: in every drive, and in a team whose settings
+   entry names them, as a new team's does (`init --refresh` widens an older
+   team's entry when its matcher is the one init wrote; one changed by hand
+   needs `|Read|Grep|Glob` added by hand). It keeps
+   a session from reading the token by accident or because a text asked, not one
+   set on it ([security.md](../security.md#what-it-guards)). The rest of the reach the
    lead cannot check: GitHub documents no way for a token to show its own
    repositories or permissions (only a GitHub App can list a token's repositories,
    and only for an organization's; `GET /user/repos` is documented as the account's
@@ -262,7 +276,9 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
    found however white space splits it, across line ends too, in a post, a file, or
    the lines one commit adds in a row. A push whose new commits add or move a
    submodule is refused too: git would push that submodule's own commits along,
-   and the check reads none of them. A helper posts its pull request's title and
+   and the check reads none of them. Which commits are new, the remote says
+   itself (`git ls-remote`), not this clone's remote-tracking branches, which a
+   command in the clone can move. A helper posts its pull request's title and
    body, and its comments, through `helper pr` and `helper comment`, which check
    them first.
 6. A failed or strange answer from GitHub means "unknown": wait longer and say so.
@@ -280,7 +296,9 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
    rules 4 and 5 catch mistakes.
    - **The check.** Setup asks the person whether the login is the helper's alone
      and keeps the answer in the trust file (`"login": "own"`). Without it, `wait`
-     refuses to start, and setup says so.
+     refuses to start, and setup says so. `wait` reads that file only in the
+     login's own home folder, as its password entry names it: never one
+     `--config` names, nor one under a `$HOME` a command set.
    - **Why not the sandbox alone.** Claude Code's documentation calls its sandbox
      no security boundary. Git data written inside it can make git run a program
      later outside it, as Claude Code's own git does when it makes a worktree. On
@@ -290,29 +308,46 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
      `.claude/settings.local.json`, which git does not commit: it names the
      computer's folders. Each Bash command of a session started in the clone, a
      sub-agent's too, runs inside it, and none may run outside it. Such a command:
-     - reads, of the home folder, the clone, `~/.config/tigerharness/`, the
-       helper's own GitHub CLI folder, Claude Code's records of sessions (its
-       `projects` folder: `helper watch` reads when the work moved), git's
-       settings (not its `credentials` file), and the folders of git, gh, uv,
-       uv's Pythons and tools, and the Python setup ran on (Claude Code opens
-       some of its own files too);
-     - writes the clone, its temporary folder, the two lock files and the notes
-       in `working/`, never the trust file. uv's cache is in the clone
-       (`.uv-cache`), and may be written also from a worktree a session moved
-       into: one in the home folder is shared with programs that run outside
-       the sandbox;
+     - reads, of all the logins' home folders (`/Users` on a Mac, `/home`
+       elsewhere), only the clone, `~/.config/tigerharness/`, the helper's own
+       GitHub CLI folder, Claude Code's records of sessions (its `projects`
+       folder: `helper watch` reads when the work moved), git's settings (not
+       its `credentials` file), and the folders of git, gh, uv, uv's Pythons
+       and tools, and the Python setup ran on (Claude Code opens some of its
+       own files too);
+     - writes the clone but for what the deny rules below keep, its temporary
+       folder, the two lock files and the notes in `working/`, never the trust
+       file. uv's cache is in the clone (`.uv-cache`), and may be written also
+       from a worktree a session moved into: one in the home folder is shared
+       with programs that run outside the sandbox;
      - has GitHub and PyPI on its list of hosts. In auto mode a command may name
        another host for Claude Code's checks to allow; only the login's own
        settings can forbid that (`sandbox.network.strictAllowlist`). On a Mac
        the network wall is the weaker one (`enableWeakerNetworkIsolation`),
        which lets gh check GitHub's certificate through the system, and opens
        a path out through it as well.
+   - **Other logins' home folders.** The login is the wall only where file
+     permissions close what is not the helper's. Setup names each other
+     login's home folder this login may still list or pass through (a Mac
+     leaves them so), and the line that closes it, run as that login:
+     `chmod 700 <that home folder>`.
+   - **What a later session runs.** The hook and the skill run the program
+     setup names in the clone's git config (`tigerharness.program`): the one
+     setup ran from. Setup refuses an editable install, such as a checkout's
+     `.venv`, and one inside the clone: the program is a copy that `uv tool
+     install --reinstall .` makes outside it. The hook refuses to be written
+     from another program. Deny rules keep Bash commands, Edit and Write off
+     that copy and off what a session started in the clone loads or runs: its
+     `AGENTS.md`, `CLAUDE.md` and `CLAUDE.local.md`, its Claude Code settings,
+     skills, hooks, agents, commands, rules, output styles and MCP servers, its
+     `src/` and `.venv/`, git hooks and git settings. Work happens in an order's
+     worktree.
    - **Claude Code's own file tools.** Read, Edit and Write run outside the
      sandbox. The same file makes Read refuse files outside the clone
-     (`blockReadsOutsideWorkingDirectories`), and deny rules keep Edit and Write
-     off the trust file and the clone's Claude Code settings, skills, hooks, git
-     hooks and git settings. The setting that keeps Edit and Write in the clone is
-     left off: it takes away the EnterWorktree tool.
+     (`blockReadsOutsideWorkingDirectories`), and the deny rules above and one
+     for the trust file keep Edit and Write off them. The setting that keeps
+     Edit and Write in the clone is left off: it takes away the EnterWorktree
+     tool.
    - **What else setup says.** It notes settings that weaken the sandbox: an
      administrator's that turn it off, let commands out of it or turn off its
      file walls, and the login's own `excludedCommands` and
@@ -324,7 +359,11 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
      command runs in a process space of its own, where the session cannot be
      seen: a session `wait` cannot see as it starts, it takes as alive until
      the sandbox ends the command, or to the end of its `--minutes` (without
-     one, until an order comes). Commands that write the trust file or git's
+     one, until an order comes). A lease, the note in `working/` of the
+     session that works an order, is judged by that session's process only
+     where the command that wrote it could see the process; elsewhere by its
+     age: it holds the order for six hours, and then a new session may
+     continue it. Commands that write the trust file or git's
      hooks (`helper schedule` with a change, `helper hook`) are refused, and
      the person runs them in a terminal.
 
