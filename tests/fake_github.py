@@ -260,6 +260,11 @@ class FakeGitHub:
             if method == "PATCH" and len(parts) == 2:
                 issue.state = body.get("state", issue.state)
                 issue.state_reason = body.get("state_reason")
+                n = issue.number
+                if issue.pull_request and 0 < n <= len(self.pulls):
+                    # A pull request is an issue too: closed as one.
+                    self.pulls[n - 1] = replace(self._pull_at(n),
+                                                state=issue.state)
                 return 200, self._issue(issue)
             if method == "GET" and parts[2:] == ["comments"]:
                 shown = issue.comments

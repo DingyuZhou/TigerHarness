@@ -501,15 +501,17 @@ class TestPostsInDoubt:
 
     def test_an_order_that_would_leak_goes_to_the_operator(
             self, fake, path, root, task, tmp_path):
-        """A private word added after the send (review finding: posted)."""
+        """A private word added after the send (review finding: posted):
+        no issue opens for an order that cannot go."""
         roll(fake, "Sai")
         for_any(fake, path, task, tmp_path)
         cfg = lead.load_lead(path)
         lead.write_lead(path, lead.LeadConfig(cfg.repo, cfg.journal,
                                               cfg.helpers, ("drops",)))
-        assert check(fake, path, root)[-1].startswith(
-            f"task {task}: goes to the Operator: its order would leak")
-        assert lead_says(fake) == []
+        assert check(fake, path, root) == [
+            f"task {task}: goes to the Operator: its order would leak (line "
+            f"2: private word 1 of helper.json)"]
+        assert ISSUE not in fake.issues
 
     def test_a_task_marked_private_after_the_send_goes_to_the_operator(
             self, fake, path, root, task, tmp_path):
@@ -547,8 +549,36 @@ class TestPostsInDoubt:
             order=f"Look in {Path.home()} for the log."))
         assert check(fake, path, root)[-1].startswith(
             f"task {task}: goes to the Operator: its order would leak "
-            f"(line 2: the home folder")
-        assert lead_says(fake) == []
+            f"(line 1: the home folder")
+        assert ISSUE not in fake.issues
+
+    def test_an_order_in_doubt_survives_a_task_file_it_cannot_read(
+            self, fake, path, root, task, tmp_path):
+        """Rule 5 with the files read anew: an order whose post is in
+        doubt and whose task's file cannot be read at the next check is
+        posted once, when it can be."""
+        roll(fake, "Sai")
+        for_any(fake, path, task, tmp_path)
+        fake.fail_on[f"POST {REPO}/issues/{ISSUE}/comments"] = ["500"]
+        assert check(fake, path, root) == [
+            f"task {task}: issue #{ISSUE} opened"]
+        brief = root / "active" / task / "task.md"
+        brief.chmod(0)
+        try:
+            assert check(fake, path, root, 1) == []
+        finally:
+            brief.chmod(0o600)
+        assert check(fake, path, root, 2) == [sent_to(task, "Sai")]
+        assert len([s for s in lead_says(fake)
+                    if find_order(s, "Sai") == ORDER]) == 1
+        assert state(root)["any"][task]["asked"] == ["Sai"]
+
+    def test_a_helper_named_as_this_computers_user_gets_its_order(
+            self, fake, path, root, task, tmp_path, monkeypatch):
+        """Only the task's own words are looked at for this computer's
+        names, as ``send`` does: not the order's marker line."""
+        monkeypatch.setattr(lead, "_user_name", lambda: "sai")
+        given(fake, path, root, task, tmp_path)
 
     def test_a_task_file_it_cannot_read_waits_for_the_next_check(
             self, fake, path, root, task, tmp_path):
@@ -1179,7 +1209,47 @@ class TestPullRequest:
             self, fake, path, root, task, tmp_path):
         given(fake, path, root, task, tmp_path)
         check(fake, path, root, 60)
+        fake.issue(1, SAI[0], "a pull request", pull_request=True)
         self.ready(fake)
+        fake.fail_on[f"POST {REPO}/issues/1/comments"] = ["500"]
+        assert check(fake, path, root, 61) == [
+            "pull request #1: closed, its order was withdrawn"]
+        assert fake.pulls[0].state == "closed"
+        assert fake.issues[1].comments == []
+
+    def test_it_is_closed_as_an_issue_and_one_it_cannot_close_is_told(
+            self, fake, path, root, task, tmp_path):
+        """The lead's token may close an issue; a pull request is one. One
+        it cannot close is never landed, nor reviewed: the Operator hears
+        once that it is to be closed, and the lead leaves it to them."""
+        given(fake, path, root, task, tmp_path)
+        check(fake, path, root, 60)
+        fake.issue(1, SAI[0], "a pull request", pull_request=True)
+        self.ready(fake)
+        fake.fail_on[f"PATCH {REPO}/issues/1"] = ["403"]
+        slack = Slack()
+        assert check(fake, path, root, 61, slack=slack) == [
+            "pull request #1: not closed, its order was withdrawn; told"]
+        assert f"PATCH {REPO}/pulls/1" not in fake.calls
+        assert slack.said[-1].startswith(
+            "Pull request #1 answers a work order the lead withdrew, so it "
+            "is never landed, but the lead could not close it")
+        start = len(fake.calls)
+        assert check(fake, path, root, 62, slack=slack) == []
+        assert len(slack.said) == 1 and not [
+            p for p in (root / "active").iterdir() if "review" in p.name]
+        assert f"PATCH {REPO}/issues/1" not in fake.calls[start:]
+
+    @pytest.mark.parametrize("ref", [f"helper/issue-{ISSUE}-2",
+                                     f"helper/issue-{ISSUE}-fix"])
+    def test_one_on_another_branch_of_a_withdrawn_order_is_closed(
+            self, fake, path, root, task, tmp_path, ref):
+        """As a pull request counts for an order, so it counts for one
+        withdrawn: on any branch of that order's issue."""
+        given(fake, path, root, task, tmp_path)
+        check(fake, path, root, 60)
+        fake.issue(1, SAI[0], "a pull request", pull_request=True)
+        self.ready(fake, ref)
         assert check(fake, path, root, 61) == [
             "pull request #1: closed, its order was withdrawn"]
 

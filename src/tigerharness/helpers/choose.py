@@ -35,9 +35,9 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .github import (
-    ANSWER_HEAD, HERE_HEAD, HERE_V1_HEAD, ORDER_END, ORDER_HEAD, PING_HEAD,
-    ROLL_CALL, Config, Gone, SetupError, TooLong, Unknown, has_line, leaks,
-    mark, marked_names, numbered, numbered_mark, same_name,
+    ANSWER_HEAD, HERE_HEAD, HERE_V1_HEAD, NAME_MAX, ORDER_END, ORDER_HEAD,
+    PING_HEAD, ROLL_CALL, Config, Gone, SetupError, TooLong, Unknown,
+    has_line, leaks, mark, marked_names, numbered, numbered_mark, same_name,
 )
 from .helper import PRIORITIES, _post, branch, standing
 from .lead import (
@@ -303,7 +303,10 @@ def _open(ck: Check, data: dict[str, Any], task_id: str) -> None:
     body = (f"A task the lead gives to one of its helpers (ADR 0016). Its "
             f"work order follows in a comment.\n\n<!-- tigerharness:task "
             f"key={key} -->")
-    why = _unfit_post(ck, task_id, task, "title", f"{task['title']}\n{body}")
+    # The order is checked too: no issue opens for one that cannot go.
+    why = _unfit_post(ck, task_id, task, [
+        ("title", f"{task['title']}\n{body}", task["title"]),
+        ("order", _order_body(task, "x" * NAME_MAX), task["order"])])
     if why:
         return end(ck, data, task_id, f"goes to the Operator: {why}")
     task["pending"] = {"kind": "open", "at": _stamp(ck.now)}
@@ -341,34 +344,36 @@ def _find_opened(ck: Check, data: dict[str, Any], task_id: str) -> None:
     write_state(ck.root, data)
 
 
-def _unfit_post(ck: Check, task_id: str, task: dict[str, Any], what: str,
-                text: str) -> str | None:
-    """Why *text*, with the task's *what* (its title, or its order), may
-    not be posted now, as ``send`` would refuse it: the task is marked
-    private, its order or title holds words of its files, or *text* would
-    leak or name this computer. None when it may. The task's files are
-    read anew each time: they change while the task waits. One that
-    cannot be read now is :class:`Unknown`: tried at the next check."""
+def _unfit_post(ck: Check, task_id: str, task: dict[str, Any],
+                posts: list[tuple[str, str, str]]) -> str | None:
+    """Why *posts* may not be made now, as ``send`` would refuse them:
+    the task is marked private, its order or title holds words of its
+    files, or a post would leak, or its words from the task name this
+    computer. Each post is (what it is, its text, the task's words in
+    it). None when they may. The task's files are read anew each time:
+    they change while the task waits. One that cannot be read now is
+    :class:`Unknown`: tried at the next check."""
     from ..journal.paths import JournalPaths
 
     try:
         files = _task_files(JournalPaths(root=ck.root), task_id)
-    except SetupError as exc:
-        raise Unknown(str(exc)) from None
+    except (SetupError, OSError) as exc:
+        raise Unknown(f"task {task_id}: {exc}") from None
     if files.private:
         return "it is marked private"
     copied = _copied(task["order"], files.texts, task["title"])
     if copied:
         return f"its order holds words of its files ({copied})"
-    hits = leaks(text, ck.cfg.private_words, (ck.gh.token,)) \
-        + _names_this_computer(text, ck.cfg)
-    if hits:
-        return f"its {what} would leak (" + "; ".join(hits) + ")"
+    for what, text, words in posts:
+        hits = leaks(text, ck.cfg.private_words, (ck.gh.token,)) \
+            + _names_this_computer(words, ck.cfg)
+        if hits:
+            return f"its {what} would leak (" + "; ".join(hits) + ")"
     return None
 
 
-def _order_body(task: dict[str, Any], helper: Known) -> str:
-    return f"{mark(ORDER_HEAD, helper.name)}\n{task['order']}\n{ORDER_END}"
+def _order_body(task: dict[str, Any], name: str) -> str:
+    return f"{mark(ORDER_HEAD, name)}\n{task['order']}\n{ORDER_END}"
 
 
 def _send(ck: Check, data: dict[str, Any], task_id: str,
@@ -377,10 +382,12 @@ def _send(ck: Check, data: dict[str, Any], task_id: str,
     (rule 5)."""
     task = data["any"][task_id]
     number = task["issue"]
-    why = _unfit_post(ck, task_id, task, "order", _order_body(task, helper))
+    why = _unfit_post(ck, task_id, task, [
+        ("order", _order_body(task, helper.name), task["order"])])
     if why:
         return end(ck, data, task_id, f"goes to the Operator: {why}")
-    task["asked"].append(helper.name)
+    if not any(same_name(helper.name, t) for t in task["asked"]):
+        task["asked"].append(helper.name)  # once: an order again is one
     task["pending"] = {"kind": "order", "helper": helper.name,
                        "at": _stamp(ck.now)}
     write_state(ck.root, data)
@@ -388,7 +395,7 @@ def _send(ck: Check, data: dict[str, Any], task_id: str,
     try:
         answer = ck.gh.call("POST", f"/repos/{ck.cfg.repo}/issues/{number}"
                             f"/comments",
-                            body={"body": _order_body(task, helper)})
+                            body={"body": _order_body(task, helper.name)})
     except Unknown as exc:
         log.info("helpers check: issue #%d: %s", number, exc)
         return None  # in doubt: looked for at the next check
@@ -430,7 +437,6 @@ def _find_order(ck: Check, data: dict[str, Any], task_id: str) -> None:
                   account=helper.account)
     if standing(posts, view, helper.account).state != "none":
         return _sent(ck, data, task_id, helper)
-    task["asked"].remove(helper.name)
     _send(ck, data, task_id, helper)
 
 
@@ -714,13 +720,18 @@ def _find_withdrawal(ck: Check, data: dict[str, Any], number: int,
 
 def withdrawn_pull(data: dict[str, Any], helper: Known, pull: Any) -> bool:
     """Is *pull* one for an order the lead withdrew from *helper* (rule
-    14): from its account, with that order's branch or ``Work order:
-    #<issue>``?"""
+    14): from its account, on a branch of that order's issue or saying
+    ``Work order: #<issue>``, as :func:`.lead.for_order` tells a pull
+    request for an order?"""
     head = pull.get("head") if isinstance(pull, dict) else None
     ref = head.get("ref") if isinstance(head, dict) else None
-    return any(w.get("account") == helper.account
-               and (ref == w.get("branch")
-                    or names_order(pull.get("body"), w.get("issue")))
+
+    def ours(issue: Any) -> bool:
+        own = f"helper/issue-{issue}"
+        return (isinstance(ref, str)
+                and (ref == own or ref.startswith(own + "-"))
+                or names_order(pull.get("body"), issue))
+    return any(w.get("account") == helper.account and ours(w.get("issue"))
                and data["sent"].get(str(w.get("issue")), {}).get("account")
                != helper.account  # not a newer order for it there
                for w in data.get("withdrawn", []))
@@ -729,14 +740,25 @@ def withdrawn_pull(data: dict[str, Any], helper: Known, pull: Any) -> bool:
 def close_withdrawn(ck: Check, data: dict[str, Any], pull: dict[str, Any],
                     ) -> None:
     """Close a pull request for a withdrawn order, with a plain comment,
-    once: it is never landed (rule 14)."""
+    once: it is never landed (rule 14). It is closed as an issue, which
+    the lead's token may do (Issues: write). One the lead cannot close
+    is told to the Operator, once, to close it."""
     number = pull["number"]
     closed = data.setdefault("closed_pulls", [])
     if number in closed:
         return
     ck.go()
-    ck.gh.call("PATCH", f"/repos/{ck.cfg.repo}/pulls/{number}",
-               body={"state": "closed"})
+    try:
+        ck.gh.call("PATCH", f"/repos/{ck.cfg.repo}/issues/{number}",
+                   body={"state": "closed"})
+    except Unknown as exc:
+        log.info("helpers check: closing pull request #%d: %s", number, exc)
+        closed.append(number)
+        _say(data, f"Pull request #{number} answers a work order the lead "
+                   f"withdrew, so it is never landed, but the lead could not "
+                   f"close it ({exc}): close it.")
+        return _did(ck, data, f"pull request #{number}: not closed, its "
+                              f"order was withdrawn; told")
     closed.append(number)
     write_state(ck.root, data)
     try:

@@ -70,9 +70,10 @@ held, the most urgent first and the older first among equals:
    rule 5 of ADR 0015 asks of every post. Before each post, the issue and every
    order to a next helper alike, it checks them again as `helpers send` does, with
    the task's files read anew: a task marked private since, or whose files now hold
-   eight words in a row of its order, or an order that names this computer, goes to
-   the Operator, and nothing is posted. A file it cannot read waits for the next
-   check.
+   eight words in a row of its order, or whose title or order names this computer,
+   goes to the Operator, and nothing is posted. The order is checked before its issue
+   opens, so no issue opens for an order that cannot go. A file it cannot read waits
+   for the next check, an order whose post is in doubt with it.
 3. **Not taken within its waiting time** (below), and at most an hour: the lead
    withdraws the order. It posts the one post
    that today's helper already reads as a withdrawal, holding only a start line for that
@@ -128,8 +129,10 @@ held, the most urgent first and the older first among equals:
   comment on it.
 - **The ping:** when a working read shows no sign of life for half the waiting time,
   and no pull request for the order has been ready, the lead asks. A **pull request for
-  the order** is one from the named helper's account whose branch is the order's, or
-  whose body says `Work order: #<issue>`: a sub-agent may pick another branch name.
+  the order** is one the named helper opened from a repository of its own (its author
+  and its head's owner are both that helper's account) whose branch is one of the
+  order's issue (`helper/issue-<issue>`, or with `-` and more after it), or whose body
+  says `Work order: #<issue>`: a sub-agent may pick another branch name.
   Once one has been
   ready, the lead notes so on that order: the work is done and the review is the
   lead's. That order is never pinged again, even if its pull request goes back to a
@@ -194,8 +197,10 @@ held, the most urgent first and the older first among equals:
     read by their ids.
 - **A withdrawn order's pull request is never landed:** the lead notes on the task
   each withdrawn order's helper account, branch and issue. A pull request for that
-  order (as above: that account, and that branch or `Work order: #<issue>`) becomes no
-  review task, and the lead closes it with a plain comment. So
+  order (as above: that account, and a branch of that issue or `Work order: #<issue>`)
+  becomes no review task, and the lead closes it with a plain comment. It closes it as
+  an issue, which its token may do; one it cannot close is told to the Operator once,
+  to close it. So
   a helper that passed its last check just before a withdrawal landed, and marked its
   pull request ready, changes nothing.
 - **A helper that lost an order for going quiet** is not picked again for a day.
@@ -285,9 +290,9 @@ These come in addition to ADR 0015's rules.
 12. The lead and the helper each keep at most one ping or answer comment per issue,
     and edit it.
 13. A waiting time under 30 minutes or over 1440 is refused.
-14. A pull request for an order the lead withdrew (from that helper's account, with
-    that order's branch or `Work order: #<issue>` in its body) never becomes a review
-    task.
+14. A pull request for an order the lead withdrew (opened by that helper from a
+    repository of its own, on a branch of that order's issue or with `Work order:
+    #<issue>` in its body) never becomes a review task.
 15. A helper that lost an order for going quiet is not picked for a day.
 16. An issue of a taken order that cannot be read for longer than its waiting time is
     told to the Operator once; the order stays where it is. Unless it answered "not
