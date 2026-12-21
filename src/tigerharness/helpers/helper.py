@@ -33,6 +33,8 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import functools
+import importlib.metadata
 import json
 import logging
 import os
@@ -48,7 +50,7 @@ from pathlib import Path
 from secrets import token_hex
 from typing import Any, Callable, Iterator, NamedTuple, TextIO
 
-from . import hours, sandbox
+from . import github, hours, sandbox
 from .github import (
     EVERY_MAX, EVERY_MINUTES, HERE_HEAD, ORDER_HEAD, RETURNED_HEAD, ROLL_CALL,
     TAKEN_HEAD, Config, GitHub, SetupError, has_line,
@@ -374,12 +376,72 @@ def roll_call(ctx: Context, line: str, secrets: tuple[str, ...],
 
 # ------------------------------------------------------------- messages
 
-def program() -> str:
-    """How a session runs this command: the ``tigerharness`` beside this
-    Python, by its full path (``uv run`` puts it on this command's PATH,
-    not on the session's), else by name."""
+#: The clone's git config line that names the program setup ran from:
+#: the hook runs it, and the skill.
+PROGRAM_KEY = "tigerharness.program"
+#: This package's own folder.
+PACKAGE = Path(__file__).resolve().parents[1]
+
+
+def program_path() -> str:
+    """The ``tigerharness`` beside this Python, by its full path (``uv
+    run`` puts it on this command's PATH, not on the session's), else its
+    name."""
     beside = Path(sys.executable).parent / "tigerharness"
-    return shlex.quote(str(beside)) if beside.is_file() else "tigerharness"
+    return str(beside) if beside.is_file() else "tigerharness"
+
+
+def program() -> str:
+    """How a session runs this command: :func:`program_path`, quoted."""
+    return shlex.quote(program_path())
+
+
+def editable() -> bool:
+    """Is this program an editable install, such as a checkout's
+    ``.venv``? Its code then changes with the checkout's branch."""
+    try:
+        raw = importlib.metadata.distribution("tigerharness").read_text(
+            "direct_url.json")
+    except importlib.metadata.PackageNotFoundError:
+        return False
+    try:
+        data = json.loads(raw or "{}")
+    except ValueError:
+        return False
+    info = data.get("dir_info") if isinstance(data, dict) else None
+    return isinstance(info, dict) and info.get("editable") is True
+
+
+def install_problem(clone: Path) -> str:
+    """Why this tigerharness may not be the one the hook and the skill
+    run, "" when it may: its code must be a copy outside *clone*, which no
+    session in the clone can change (ADR 0015, rule 9)."""
+    why = ("an editable install, such as a checkout's .venv: its code "
+           "changes with that checkout" if editable() else "")
+    root = clone.resolve()
+    for place in (Path(sys.prefix).resolve(), PACKAGE.resolve()):
+        if not why and (place == root or root in place.parents):
+            why = f"installed in this clone ({place}): a session can change it"
+    return "" if not why else (
+        f"this tigerharness is {why}. Install it with `uv tool install "
+        f"--reinstall .` in this clone, and run setup from that install "
+        f"(`tigerharness`, on the PATH uv prints)")
+
+
+def program_problem(run: Callable[..., subprocess.CompletedProcess]
+                    = subprocess.run) -> str:
+    """Why this clone's git config names another program than this one;
+    "" when it names this one."""
+    try:
+        named = _git(run, "config", "--local", "--get", PROGRAM_KEY).strip()
+    except SetupError:
+        named = ""  # no such line
+    if named == program_path():
+        return ""
+    return (f"this clone's git config names the program "
+            f"{named or '(none)'}, not this one, {program_path()}: run "
+            f"`tigerharness helper setup` in it, from the installed "
+            f"tigerharness")
 
 
 def branch(number: int, take: int = 1) -> str:
@@ -1071,20 +1133,33 @@ def _git(run: Callable[..., subprocess.CompletedProcess], *args: str) -> str:
     return (done.stdout or b"").decode("utf-8", "replace")
 
 
+def remote_commits(url: str,
+                   run: Callable[..., subprocess.CompletedProcess],
+                   ) -> tuple[str, ...]:
+    """The commits the remote at *url* holds, as it says itself (``git
+    ls-remote``): not this clone's remote-tracking branches, which a
+    command in the clone can move."""
+    listed = _git(run, "ls-remote", url)
+    return tuple(sorted({
+        row.split("\t", 1)[0] for row in listed.split("\n")
+        if re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?\t\S.*", row)}))
+
+
 def _diff_texts(base: str, head: str,
                 run: Callable[..., subprocess.CompletedProcess],
+                held: tuple[str, ...] = (),
                 ) -> Iterator[tuple[str, str, int]]:
     """``(where, text, first line)`` for what *head* adds since *base*, commit by
     commit, so that a token one commit adds and the next removes is still
-    found. With no *base* (a branch new to the remote), the commits that no
-    remote-tracking branch holds: what is public already, in a fork or
-    upstream, is not sent again, and an old commit cannot block every
-    branch that builds on it. For each commit: its authors and message,
-    its file names, and each run of lines it adds, as one text (a word
-    split across two of them is found), binary files read as text. A
-    tag's own text too. Diff
-    drivers and text conversions are off: a ``.gitattributes`` line cannot
-    hide what is sent."""
+    found. With no *base* (a branch new to the remote), the commits that
+    the remote does not hold (*held*, :func:`remote_commits`; those not in
+    this clone are left out): what is public already is not sent again,
+    and an old commit cannot block every branch that builds on it. For
+    each commit: its authors and message, its file names, and each run of
+    lines it adds, as one text (a word split across two of them is found),
+    binary files read as text. A tag's own text too. Diff drivers and
+    text conversions are off: a ``.gitattributes`` line cannot hide what
+    is sent."""
     if _git(run, "cat-file", "-t", head).strip() == "tag":
         yield "the tag", _git(run, "cat-file", "-p", head), 1
     # Between a commit's message and its patch: no file can hold it by
@@ -1095,7 +1170,7 @@ def _diff_texts(base: str, head: str,
                "--encoding=UTF-8", "--unified=0", "--diff-merges=first-parent",
                f"--format={cut}%h%n%an%n%ae%n%cn%n%ce%n%B{cut}",
                *([f"{base}..{head}"] if base else
-                 [head, "--not", "--remotes"]))
+                 [head, "--not", "--ignore-missing", *held]))
     parts = log.split(cut)
     for meta, patch in zip(parts[1::2], parts[2::2]):
         commit = meta.split("\n", 1)[0]
@@ -1125,15 +1200,16 @@ SUBMODULE = "160000"
 
 def _submodules(base: str, head: str,
                 run: Callable[..., subprocess.CompletedProcess],
-                ) -> Iterator[str]:
+                held: tuple[str, ...] = ()) -> Iterator[str]:
     """``commit <c>, <path>`` for each submodule a commit of *head* adds or
-    moves, of the commits *base* and no remote-tracking branch holds. Git
+    moves, of the commits neither *base* nor the remote holds (*held*, as
+    :func:`_diff_texts` reads it). Git
     pushes such a submodule's own commits along (``--recurse-submodules``),
     which no scan of this repository reads. A merge counts where it
     differs from every parent, as git reads it then; one that takes a
     parent's submodule as it is does not."""
     log = _git(run, "log", "--root", "--raw", "-c", "--format=%x00%h", head,
-               "--not", *([base] if base else []), "--remotes")
+               "--not", "--ignore-missing", *([base] if base else []), *held)
     commit = ""
     for row in log.split("\n"):
         if row.startswith("\0"):
@@ -1229,7 +1305,8 @@ def fork_of(cfg: Config, gh: Callable[[], GitHub]) -> str:
 def scan(cfg: Config, paths: list[str], ranges: list[tuple[str, str]],
          out: TextIO, secrets: tuple[str, ...],
          run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
-         stdin: TextIO | None = None, refs: str = "") -> int:
+         stdin: TextIO | None = None, refs: str = "",
+         held: tuple[str, ...] = ()) -> int:
     """0 when nothing in *paths* (``-``: stdin), in the commits of each
     ``(base, head)`` of *ranges*, or in the ref names *refs* holds a token
     or a private word, and no such commit changes a submodule; 1, and
@@ -1248,13 +1325,13 @@ def scan(cfg: Config, paths: list[str], ranges: list[tuple[str, str]],
                                  f"({type(exc).__name__})") from None
     files = len(paths)
     for base, head in ranges:
-        texts += list(_diff_texts(base, head, run))
+        texts += list(_diff_texts(base, head, run, held))
     hits = [f"{where}: {note}" for where, text, first in texts
             for note in leaks(text, cfg.private_words, secrets, first)]
     for base, head in ranges:
         hits += [f"{where}: a submodule changes; a helper's push changes "
                  f"none (ADR 0015, rule 5)"
-                 for where in _submodules(base, head, run)]
+                 for where in _submodules(base, head, run, held)]
     for hit in hits:
         print(hit, file=out)
     if hits:
@@ -1276,7 +1353,8 @@ def hook(config: Path | None, out: TextIO,
          run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
          ) -> int:
     """Write the pre-push hook of the repository here, so that every push
-    from it, a worktree's too, is scanned and refused on a hit."""
+    from it, a worktree's too, is scanned and refused on a hit. It runs
+    the program setup named in the clone's git config: this one."""
     try:
         shared = run(["git", "config", "--get", "core.hooksPath"],
                      capture_output=True, text=True, timeout=GIT_S)
@@ -1291,6 +1369,10 @@ def hook(config: Path | None, out: TextIO,
               file=out)
         return REFUSED
     hooks = Path(_git(run, "rev-parse", "--git-path", "hooks").strip())
+    problem = program_problem(run)
+    if problem:
+        print(f"{problem}. Nothing was written.", file=out)
+        return REFUSED
     target = hooks / "pre-push"
     if target.exists() and not target.read_text(
             encoding="utf-8", errors="replace").startswith(HOOK_HEAD):
@@ -1324,6 +1406,10 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
     if not is_repo(repo) or not is_name(helper) or bad:
         print("Give --repo owner/name, a --name of letters, digits, - and _, "
               "and GitHub logins to --trust.", file=out)
+        return REFUSED
+    problem = install_problem(clone)
+    if problem:
+        print(f"{problem}. Nothing was written.", file=out)
         return REFUSED
     me, my_login = account(gh)
     found = gh.call("GET", f"/repos/{repo}")
@@ -1385,7 +1471,14 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
         clone, path, home,
         sandbox.gh_folder(env, sandbox.read(settings), clone, home),
         mac, sandbox.program_folders(home, shutil.which,
-                                     Path(sys.base_prefix)))
+                                     Path(sys.base_prefix), Path(sys.prefix),
+                                     PACKAGE, top=sandbox.homes(mac)),
+        installs=[Path(sys.prefix), PACKAGE])
+    for other in sandbox.open_homes(github.real_home(), sandbox.homes(mac)):
+        print(f"Note: {other} is another login's home folder, open to this "
+              f"login: a session here could read what it keeps. Close it, "
+              f"as that login: chmod 700 {shlex.quote(str(other))}",
+              file=out)
     for problem in sandbox.problems():
         print(f"Note: {problem}: Claude Code's sandbox is weaker in this "
               f"clone.", file=out)
@@ -1418,6 +1511,11 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
           f"started in this clone from now on.", file=out)
     write_config(path, cfg)
     print(f"Written: {path}", file=out)
+    _git(functools.partial(subprocess.run, cwd=clone), "config", "--local",
+         PROGRAM_KEY, program_path())
+    print(f"Written: {PROGRAM_KEY} in {clone}'s git config: "
+          f"{program_path()}, the program the hook and the skill run.",
+          file=out)
     if cfg.login != "own":
         print("Note: `helper wait` will not start here: a helper waits for "
               "work unattended only on a computer login of its own (ADR "
@@ -1593,6 +1691,13 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
         return 0 if exc.code == 0 else REFUSED
     env = dict(os.environ) if env is None else env
     out = sys.stdout if out is None else out
+    if args.cmd == "wait" and args.config is not None:
+        # Its trust file says whether this login is the helper's alone:
+        # never one a session could have written.
+        print("tigerharness helper: `wait` reads the trust file in this "
+              "login's own home folder only, as its password entry names "
+              "it: run it without --config. Nothing was done.", file=out)
+        return REFUSED
     path = Path(os.path.abspath(args.config or config_path()))
     mac = sys.platform == "darwin" if mac is None else mac
     try:
@@ -1607,6 +1712,7 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
             except SetupError:
                 pass  # no sign-in to leak
             ranges, refs = [(args.diff, "HEAD")] if args.diff else [], ""
+            held: tuple[str, ...] = ()
             cfg, paths = load_config(path), args.paths
             if args.pre_push:
                 if len(paths) != 2:
@@ -1623,7 +1729,10 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                     return REFUSED
                 pushed, refs = read_push(sent)
                 ranges += pushed
-            return scan(cfg, paths, ranges, out, secret, refs=refs)
+                if pushed:  # what the remote holds is not new
+                    held = remote_commits(url, subprocess.run)
+            return scan(cfg, paths, ranges, out, secret, refs=refs,
+                        held=held)
         gh = GitHub(token(), api) if api else GitHub(token())
         if args.cmd == "setup":
             if not (terminal or _stdin_is_a_terminal)():
