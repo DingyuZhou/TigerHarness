@@ -497,7 +497,7 @@ def next_sort(ck: Any, data: dict[str, Any]) -> None:
     from ..journal import deps, scaffold
     from ..journal.models import State
     from ..journal.paths import JournalPaths
-    from .lead import _made, _make_task, _stamp, _seconds, write_state
+    from .lead import Late, _made, _make_task, _stamp, _seconds, write_state
 
     if "sort_since" not in data:
         data["sort_since"] = _stamp(ck.now)
@@ -505,10 +505,10 @@ def next_sort(ck: Any, data: dict[str, Any]) -> None:
     sorts = data.setdefault("sorts", {})
     paths = JournalPaths(root=ck.root)
     making = data.setdefault("making", {})
-    for key in [k for k in making if k.startswith(f"{KIND}-")]:
+    for key in [k for k in making if k.startswith(f"{MAKING_KIND}-")]:
         # A check that ended while it made a sorting task: the task is
         # this one's, whatever its issue has become since.
-        number = int(key[len(KIND) + 1:])
+        number = int(key[len(MAKING_KIND) + 1:])
         found = _made(paths, making[key])
         if found is None:  # never made: the issue is sorted as any other
             del making[key]
@@ -530,14 +530,15 @@ def next_sort(ck: Any, data: dict[str, Any]) -> None:
     listed_from = data.get("sort_from", since)
     team = {ck.lead_id, *(h.account for h in ck.cfg.helpers)}
     note = data.setdefault("sort_note", {})
-    issues, whole, bound = _open_issues(ck, listed_from)
-    if not whole:
+    issues, read, edge = _open_issues(ck, listed_from)
+    if read == "long":
         _tell_daily(ck, data, note, "long", (
-            f"At least {len(issues)} open issues in {ck.cfg.repo} have "
-            f"changed since {listed_from}, as many as a check reads: each "
-            f"check sorts from those changed least recently, and moves on "
-            f"past them. Closing the issues that need nothing more shortens "
-            f"the list."))
+            f"At least {len(issues)} open issues and pull requests in "
+            f"{ck.cfg.repo} have changed since {listed_from}, as many as a "
+            f"check reads: each check reads them from the one changed least "
+            f"recently, and moves on past those that need no sorting. "
+            f"Closing the issues that need nothing more shortens the "
+            f"list."))
     day = [rec for rec in sorts.values()
            if "made" in rec and ck.now - _seconds(rec["made"]) < DAY_S]
     first = pick = waits = None
@@ -553,7 +554,8 @@ def next_sort(ck: Any, data: dict[str, Any]) -> None:
                 or str(number) in data["sent"]
                 or _seconds(found.get("created_at")) < _seconds(since)):
             continue
-        first = _seconds(found.get("updated_at")) if first is None else first
+        changed = _seconds(found.get("updated_at"))
+        first = changed if first is None else min(first, changed)
         author = found["user"]["id"]
         if len(day) >= SORTS_A_DAY:
             waits = waits or (
@@ -572,10 +574,12 @@ def next_sort(ck: Any, data: dict[str, Any]) -> None:
             continue
         pick = (number, author, _seconds(found["created_at"]))
         break
-    moved = _stamp(_sort_from(ck, data, first, issues, whole, bound))
+    moved = _stamp(_sort_from(ck, data, first, read, edge))
     if data.get("sort_from") != moved:
         data["sort_from"] = moved
         write_state(ck.root, data)
+    if read == "late":  # the check's time ran out while it read
+        raise Late
     if pick is not None:
         number, author, created = pick
         persona = scaffold.resolve_default_persona(ck.root.parent)
@@ -584,7 +588,7 @@ def next_sort(ck: Any, data: dict[str, Any]) -> None:
                      "default_persona in configs/personas.yaml", number)
             return
         ck.go()
-        made = _make_task(ck, data, KIND, number,
+        made = _make_task(ck, data, MAKING_KIND, number,
                           prd_text=brief(ck.cfg.repo, number),
                           persona=persona, title=f"Sort issue #{number}",
                           autonomy="judgement")
@@ -593,59 +597,66 @@ def next_sort(ck: Any, data: dict[str, Any]) -> None:
         _tell_daily(ck, data, note, "capped", waits)
 
 
-def _open_issues(ck: Any, since: str) -> tuple[list[Any], bool,
+def _open_issues(ck: Any, since: str) -> tuple[list[Any], str,
                                                 float | None]:
-    """The open issues changed since *since* (from a second before, in
-    case GitHub reads "since" as "after"), those changed least recently
-    first; whether that is all of them (at most :data:`.github.MAX_PAGES`
-    pages are read); and, when more than one page was read, when the last
-    issue of the first was changed: an issue that moved between two pages
-    while they were read was changed since then."""
+    """The open issues (and pull requests) changed since *since*, those
+    changed least recently first; how the read ended: "whole", "long" (as
+    many as a check reads, :data:`.github.MAX_PAGES` answers) or "late"
+    (the check's time ran out); and, when it did not end whole, when the
+    last one read was changed. Each answer after the first starts at the
+    last one read (a second before, in case GitHub reads "since" as
+    "after"), so that an issue that changes or closes meanwhile shifts no
+    other past the check; one seen twice is kept once. Only an answer
+    that brings nothing later is followed by the next page of the
+    same."""
     from . import github
-    from .lead import _seconds, _stamp
+    from .lead import Late, _seconds, _stamp
 
     items: list[Any] = []
-    bound = None
-    for page in range(1, github.MAX_PAGES + 1):
-        if page > 1:
-            ck.go()
+    seen: set[Any] = set()
+    start, page, last = _seconds(since) - 1, 1, None
+    for n in range(github.MAX_PAGES):
+        if n:
+            try:
+                ck.go()
+            except Late:
+                return items, "late", last
         answer = ck.gh.call("GET", f"/repos/{ck.cfg.repo}/issues", {
-            "state": "open", "since": _stamp(_seconds(since) - 1),
-            "sort": "updated", "direction": "asc",
-            "per_page": github.PER_PAGE, "page": page})
+            "state": "open", "since": _stamp(start), "sort": "updated",
+            "direction": "asc", "per_page": github.PER_PAGE, "page": page})
         if not isinstance(answer, list) or not all(
                 isinstance(item, dict) for item in answer):
             raise Unknown("the issues: the answer is not a list of issues")
-        if page == 2:
-            bound = _seconds(items[-1].get("updated_at"))
-        items += answer
+        items += [item for item in answer if item.get("number") not in seen]
+        seen.update(item.get("number") for item in answer)
         if len(answer) < github.PER_PAGE:
-            return items, True, bound
-    return items, False, bound
+            return items, "whole", None
+        last = _seconds(answer[-1].get("updated_at"))
+        if last - 1 > start:
+            start, page = last - 1, 1
+        else:  # a whole answer changed within the same second
+            page += 1
+    return items, "long", last
 
 
 def _sort_from(ck: Any, data: dict[str, Any], first: float | None,
-               issues: list[Any], whole: bool, bound: float | None) -> float:
+               read: str, edge: float | None) -> float:
     """Where the next check's list of issues starts: it lists those
     changed since a time, and an issue's last change only ever moves on.
     At the issue still to sort changed least recently; with none, at the
-    last one read, or when all were read a day ago (this computer's clock
-    may not be GitHub's). Never after the last issue of the first page
-    (*bound*), when more were read: one may have moved between pages and
-    been passed by. Never after an issue gone in the last
-    :data:`GONE_WATCH_S` was opened, nor before the first check that
-    sorted."""
+    last one read (*edge*) when not all were, or a day ago when all were
+    (this computer's clock may not be GitHub's). When all were read, never
+    after an issue gone in the last :data:`GONE_WATCH_S` was opened, as it
+    may come back unchanged. Never before the first check that sorted."""
     from .lead import _seconds
 
     if first is not None:
         at = first
-    elif whole:
-        at = ck.now - DAY_S
+    elif read != "whole":
+        at = edge
     else:
-        at = _seconds(issues[-1].get("updated_at"))
-    if bound is not None:
-        at = min(at, bound)
-    for rec in data["sorts"].values():
+        at = ck.now - DAY_S
+    for rec in data["sorts"].values() if read == "whole" else ():
         if ("gone" in rec and "ordered" not in rec
                 and ck.now - _seconds(rec["gone"]) < GONE_WATCH_S):
             at = min(at, _seconds(rec["created"]) if "created" in rec else 0)
@@ -669,7 +680,7 @@ def _tell_daily(ck: Any, data: dict[str, Any], note: dict[str, Any],
 
 #: The kind the record notes a sorting task under while it is made
 #: (:func:`.lead._make_task`, :data:`.lead.MAKING_SLUGS`).
-KIND = "issue"
+MAKING_KIND = "issue"
 
 
 def _sorting_task(ck: Any, data: dict[str, Any], number: int,

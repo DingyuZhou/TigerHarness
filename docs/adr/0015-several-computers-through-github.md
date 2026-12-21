@@ -142,19 +142,21 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
 - Built in step 4 as `tigerharness helpers sort` and `close`, and a part of `check`:
   - "Other people" are accounts that are neither the lead's nor a helper's on its
     list. Only issues opened after the first check that sorts are sorted.
-  - The check makes a sorting task for the oldest such issue, and the next one
-    only once that task is done. The task's brief holds the issue's number and
+  - The check makes a sorting task for the such issue changed least recently,
+    and the next one only once that task is done. The task's brief holds the issue's number and
     nothing of its text.
   - At most 5 sorting tasks in 24 hours, and at most 2 for issues from one
     account; past either, the rest wait, and the Operator hears so in Slack once
     a day (issue numbers and counts only).
   - The check lists the open issues changed since a time, those changed least
-    recently first. That time moves on: to the issue still to sort changed least
-    recently, or with none to a day ago, but never past the end of the first
-    page read (the list may shift between pages), nor past an issue gone in the
-    last 30 days, which may come back unchanged. A check reads at most 900
-    issues; a longer list is sorted from its start, each check moving past what
-    it read, and the Operator hears of it once a day.
+    recently first, each part of the list from the last issue read, so that an
+    issue that changes or closes meanwhile shifts no other past it. That time
+    moves on: to the issue still to sort changed least recently (one waiting
+    for the day's counts holds it), or with none to the last issue read, or a
+    day ago when all were read; when all were read, never past an issue gone in
+    the last 30 days, which may come back unchanged. A check reads at most 900
+    issues and pull requests, moving past those that need no sorting, also when
+    its time runs out; a longer list is told to the Operator once a day.
   - `sort` runs `claude -p` with no tools at all (`--tools ""`), a system prompt
     of its own, no settings files (`--setting-sources ""`), no MCP servers, one
     turn, in an empty folder. The issue sits between two lines with a random word. The
