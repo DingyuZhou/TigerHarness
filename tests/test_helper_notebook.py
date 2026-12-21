@@ -276,18 +276,27 @@ class TestPieces:
             notebook.chosen_folder(str(tmp_path / "clone" / "notes"), clone,
                                    tmp_path / "config", tmp_path / "claude")
 
-    def test_the_clone_is_gits_top_folder(self, tmp_path, monkeypatch):
+    def test_the_clone_is_its_main_folder(self, tmp_path, monkeypatch):
+        """Also from a worktree's folder: the settings that setup writes,
+        and Claude Code reads, are the clone's."""
         repo = tmp_path / "r"
         (repo / "sub").mkdir(parents=True)
-        subprocess.run(["git", "init", "-q", str(repo)], check=True)
-        monkeypatch.chdir(repo / "sub")
-        assert REAL_CLONE_ROOT().resolve() == repo.resolve()
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run([*git, "init", "-q", str(repo)], check=True)
+        subprocess.run([*git, "-C", str(repo), "commit", "-q",
+                        "--allow-empty", "-m", "base"], check=True)
+        tree = repo / ".claude" / "worktrees" / "w"
+        subprocess.run([*git, "-C", str(repo), "worktree", "add", "-q",
+                        str(tree)], check=True)
+        for where in (repo / "sub", tree):
+            monkeypatch.chdir(where)
+            assert REAL_CLONE_ROOT().resolve() == repo.resolve()
 
     def test_outside_a_clone_it_refuses(self, tmp_path, monkeypatch):
         monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
         (tmp_path / "x").mkdir()
         monkeypatch.chdir(tmp_path / "x")
-        with pytest.raises(SetupError, match="in no git clone"):
+        with pytest.raises(SetupError, match="rev-parse. failed"):
             REAL_CLONE_ROOT()
 
     def test_no_git_is_refused(self):
