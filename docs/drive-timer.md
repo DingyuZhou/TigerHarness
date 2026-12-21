@@ -836,7 +836,8 @@ force-push, a push to `main` or a blanket `git add`.
 run` starts `claude --settings '<json>' -p ...`: the `<json>` runs the
 installed package's `hard_limits.py` with the interpreter that runs
 tigerharness (absolute paths, `-I`), before Bash, Edit, Write, MultiEdit
-and NotebookEdit, and sets `disableAllHooks` to `false`. Measured on
+and NotebookEdit (and Read, Grep and Glob, where it refuses only the lead's
+token), and sets `disableAllHooks` to `false`. Measured on
 Claude Code 2.1.341, that hook still runs and denies when the team's
 `.claude/settings.json` is thrown away (a `NaN`, one value of the wrong
 type), when a `settings.local.json` in the team or in the git root above

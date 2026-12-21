@@ -143,8 +143,13 @@ when the vendor's CLI is not on `PATH`.
   file edit outside the write zones (the team folder, each path in
   `configs/repos.yaml`, Claude Code's memory under `~/.claude/`, temp
   folders). With nobody there to answer, as in a timer drive, asking means
-  no. It runs on the system `python3` and lets a call through when it
-  cannot run, so a broken guard never locks a session. It is a seat belt
+  no. It denies a command line that names `lead-gh`, and a Read, Grep,
+  Glob or edit of a path in `~/.config/tigerharness/lead-gh`, where the
+  lead keeps its GitHub token
+  ([ADR 0015](adr/0015-several-computers-through-github.md), rule 4); for
+  that it also runs before Read, Grep and Glob. It runs on the system
+  `python3` and lets a call through when it cannot run, so a broken guard
+  never locks a session. It is a seat belt
   against mistakes, not a wall: a git alias, a script or another
   language gets past it. Each hook runs as `python3 -I`, so a `.py` file
   put next to it cannot run in place of a module it imports. A timer drive
