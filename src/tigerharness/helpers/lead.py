@@ -323,6 +323,8 @@ def read_state(root: Path) -> dict[str, Any]:
 #: The characters of a task id as the journal makes them
 #: (``journal.ids.new_task_id``).
 TASK_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789-")
+#: The longest slug :func:`_make_task` notes: a task's slug is cut at 40.
+MARK_MAX = 40
 
 
 def _is_task(value: Any) -> bool:
@@ -402,6 +404,12 @@ def _unfit(data: Any) -> str | None:
         return "sent"
     if not _all(_is_number)(data.get("reviewed")):
         return "reviewed"
+    making = data.get("making", {})
+    if not (isinstance(making, dict) and all(
+            isinstance(v, str) and 0 < len(v) <= MARK_MAX
+            and set(v) <= TASK_CHARS and not v.startswith("-")
+            for v in making.values())):
+        return "making"
     for key, rec in data["sent"].items():
         bad = None if _is_key(key) else "its number"
         bad = bad or _unfit_fields(rec, SENT_FIELDS)
@@ -1040,11 +1048,54 @@ def _review(ck: Check, data: dict[str, Any], pull: int, helper: Known,
                            f"commit, and finish task {task}." if issue
                            else ""),
     ])
-    created = scaffold.new_task(prd_text=brief, persona=persona, paths=paths,
-                                title=f"Review helper {helper.name}'s pull "
-                                      f"request #{pull}")
+    made = _make_task(ck, data, f"pull-{pull}", f"review-pr-{pull}",
+                     prd_text=brief, persona=persona,
+                     title=f"Review helper {helper.name}'s pull request "
+                           f"#{pull}")
     data["reviewed"].append(pull)
-    _did(ck, data, f"pull request #{pull}: review task {created.task_id}")
+    _did(ck, data, f"pull request #{pull}: review task {made}")
+
+
+def _make_task(ck: Check, data: dict[str, Any], key: str, slug: str,
+              **task: Any) -> str:
+    """Make one task on the board for *key*, and return its id, however
+    a check before this one ended. A slug with a random part (*slug*
+    first) goes into the record before the task is made, and the task's
+    id holds it: a check that ended between the two left a task the next
+    check finds by it, and no second one is made. The caller writes the
+    record, with the task's id, at once."""
+    from ..journal import scaffold
+    from ..journal.paths import JournalPaths
+
+    paths = JournalPaths(root=ck.root)
+    making = data.setdefault("making", {})
+    mine = making.get(key)
+    if mine is None:
+        mine = making[key] = f"{slug}-{secrets.token_hex(4)}"
+        write_state(ck.root, data)
+    else:
+        found = _made(paths, mine)
+        if found is not None:
+            del making[key]
+            return found
+    created = scaffold.new_task(paths=paths, slug=mine, **task)
+    del making[key]
+    return created.task_id
+
+
+def _made(paths: Any, mine: str) -> str | None:
+    """The task whose id holds the slug *mine* (:func:`_make_task`), in
+    any tray; None when there is none. A tray that is gone holds none;
+    one that cannot be listed raises."""
+    for tray in (paths.active, paths.needs_input, paths.done):
+        try:
+            names = sorted(os.listdir(tray))
+        except FileNotFoundError:
+            continue
+        for name in names:
+            if f"-{mine}-" in name:
+                return name
+    return None
 
 
 # ------------------------------------------------------------------ CLI

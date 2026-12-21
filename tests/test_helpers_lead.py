@@ -721,7 +721,8 @@ class TestCheck:
         ("told", "not-taken"), ("tried", {"x": 1}), ("looked", 5),
         ("failing_since", ""), ("resumed", 1), ("resume_failed", "yes"),
         ("pull", 0), ("key", "x1"), ("key", "01"), ("key", "\u0661"),
-        ("reviewed", ["5"]), ("rec", [])])
+        ("reviewed", ["5"]), ("rec", []), ("making", {"pull-1": "--x"}),
+        ("making", {"pull-1": "a" * 41}), ("making", [])])
     def test_a_record_field_not_as_written_stops_it(
             self, fake, cfg_path, root, task, tmp_path, change):
         """Every field the check reads is checked: a task id that is not
@@ -731,8 +732,8 @@ class TestCheck:
         field, value = change
         if field == "key":
             data["sent"][value] = data["sent"].pop("1")
-        elif field == "reviewed":
-            data["reviewed"] = value
+        elif field in ("reviewed", "making"):
+            data[field] = value
         elif field == "rec":
             data["sent"]["1"] = value
         elif value is None:
@@ -1021,6 +1022,44 @@ class TestCheck:
             review / "task.md").read_text()
         assert json.loads((review / "status.json").read_text())[
             "persona"] == "Akagi"
+
+    @pytest.mark.parametrize("ends", ["before", "after"])
+    def test_a_check_that_ends_while_it_makes_a_task_leaves_one(
+            self, fake, cfg_path, root, monkeypatch, ends):
+        """A check can be ended at any point (systemd ends the report at
+        its limit): ended before the review task is made, or after it was
+        made and before the record says so, the next check leaves one
+        review task, and the record says which."""
+        fake.pulls = [(f"{HELPER[1]}:helper/fix", False, "open")]
+        real = scaffold.new_task
+
+        class Ended(BaseException):
+            pass
+
+        def ended(**kw):
+            if ends == "after":
+                real(**kw)
+            raise Ended
+        monkeypatch.setattr(scaffold, "new_task", ended)
+        with pytest.raises(Ended):
+            lead.check(ck(fake, cfg_path, root))
+        monkeypatch.setattr(scaffold, "new_task", real)
+        [line] = lead.check(ck(fake, cfg_path, root))
+        reviews = [p.name for p in (root / "active").iterdir()
+                   if "review" in p.name]
+        assert len(reviews) == 1 and line.endswith(reviews[0])
+        data = lead.read_state(root)
+        assert data["reviewed"] == [1] and data["making"] == {}
+        assert lead.check(ck(fake, cfg_path, root)) == []
+
+    def test_a_task_made_earlier_is_found_in_any_tray(self, root):
+        paths = JournalPaths(root=root)
+        assert lead._made(paths, "review-pr-1-abcd1234") is None
+        paths.ensure()
+        (paths.done / "20261217-120000-review-pr-1-abcd1234-0000aaaa").mkdir()
+        assert lead._made(paths, "review-pr-1-abcd1234") == (
+            "20261217-120000-review-pr-1-abcd1234-0000aaaa")
+        assert lead._made(paths, "review-pr-1-abcd12") is None
 
     def test_without_a_persona_no_review_task_is_made(self, fake, cfg_path,
                                                       root, team):
