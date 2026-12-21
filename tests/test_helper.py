@@ -2512,6 +2512,20 @@ class TestWatch:
         assert self.run(c, WatchClock(then), claude) == 0
         assert any(ANSWER_HEAD in b for b in fake.posted(4))
 
+    def test_a_thread_too_long_to_read_ends_it(self, fake, cfg, tmp_path,
+                                               monkeypatch, caplog):
+        c, _tree = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)))
+        for n in range(5):
+            fake.comment(4, STRANGER[0], f"comment {n}")
+        monkeypatch.setattr(github, "PER_PAGE", 2)
+        monkeypatch.setattr(github, "MAX_PAGES", 2)
+        clock = WatchClock()
+        with caplog.at_level(logging.INFO, logger="tigerharness"):
+            assert self.run(c, clock) == 0
+        assert clock.slept == []
+        assert "has more comments than a helper reads; it ends" in caplog.text
+        assert [b for b in fake.posted(4) if ANSWER_HEAD in b] == []
+
     def test_a_stuck_session_gives_no_answer_and_ends_in_a_day(
             self, fake, cfg, tmp_path, monkeypatch):
         c, _tree = self.setup(fake, cfg, tmp_path, (OPERATOR[0], ping(1)))

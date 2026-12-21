@@ -1202,8 +1202,8 @@ def watch(ctx: Context, number: int, claude: Path,
     there stands and its work moves (ADR 0016), reading the issue every
     :data:`WATCH_S`. One runs per issue: a second ends at once. It ends
     when the order no longer stands, when its pull request is ready (open,
-    no draft), when nothing moved for :data:`WATCH_IDLE_S`, or when
-    ``--stop`` asks. Which ping it answered, it reads from its own answer
+    no draft), when its issue has more comments than a helper reads, when
+    nothing moved for :data:`WATCH_IDLE_S`, or when ``--stop`` asks. Which ping it answered, it reads from its own answer
     on GitHub; it makes no model call, and writes nothing when a read
     fails. *clock* is the wall clock: files' change times are on it.
     With *log_to*, its lines go there, once it holds its lock."""
@@ -1238,6 +1238,11 @@ def watch(ctx: Context, number: int, claude: Path,
                     log.info("helper watch: issue #%d: its order is done",
                              number)
                     break
+            except TooLong:
+                # Known, not unknown (rule 6): no later look reads it.
+                log.info("helper watch: issue #%d has more comments than "
+                         "a helper reads; it ends", number)
+                break
             except (Unknown, SetupError) as exc:
                 log.info("helper watch: issue #%d: %s", number, exc)
             wake = clock() + WATCH_S
