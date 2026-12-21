@@ -224,7 +224,8 @@
      accepts such a clone only when the path is set in the clone's own config (not
      the user's, which every other repository would share), is absolute, is the
      folder git runs the hooks from, and its pre-push hook runs `helper scan
-     --pre-push` with the installed program. A
+     --pre-push "$@"` with the installed program (git's remote and its
+     address, which the scan checks). A
      relative path is refused, since each worktree would read its own copy of the
      hooks.
    - A project's own tooling can change the path in the middle of an order (an

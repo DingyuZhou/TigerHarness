@@ -17,6 +17,7 @@ tokens and for the private words that file lists (rule 5).
 """
 from __future__ import annotations
 
+import bisect
 import http.client
 import json
 import logging
@@ -65,6 +66,9 @@ class Gone(Unknown):
     """GitHub answered 404 or 410: the thing is not there, or not to be
     seen with this sign-in. Still :class:`Unknown` to every caller that
     does not ask for more."""
+class TooLong(Unknown):
+    """A list longer than a helper reads (:data:`MAX_PAGES` pages of
+    :data:`PER_PAGE`): known to be too long, not an answer that failed."""
 
 
 class SetupError(Exception):
@@ -164,7 +168,12 @@ class GitHub:
             items += answer
             if len(answer) < PER_PAGE:
                 return items
-        raise Unknown(f"GET {path}: more than {MAX_PAGES * PER_PAGE} items")
+        raise TooLong(f"GET {path}: {too_long_at()} items or more")
+
+
+def too_long_at() -> int:
+    """How many items make a list :class:`TooLong`: a helper reads fewer."""
+    return MAX_PAGES * PER_PAGE
 
 
 def gh_token(run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
@@ -208,14 +217,15 @@ INVISIBLE = frozenset("\u115f\u1160\u2800\u3164\uffa0")
 
 def _invisible(c: str) -> bool:
     return (c in INVISIBLE or unicodedata.category(c)[0] == "C"
+            or unicodedata.category(c) in ("Zl", "Zp")  # U+2028, U+2029
             or "\ufe00" <= c <= "\ufe0f" or "\U000e0100" <= c <= "\U000e01ef")
 
 
 def clean(text: str, limit: int = TEXT_MAX) -> str:
     """*text* from GitHub as plain lines: every line end made ``\\n``,
     every other control or format character (bidi overrides, zero-width
-    marks), blank filler and variation selector dropped, cut to *limit*
-    characters."""
+    marks), the line and paragraph separators (U+2028, U+2029), blank
+    filler and variation selector dropped, cut to *limit* characters."""
     text = str(text).replace("\r\n", "\n").replace("\r", "\n")
     return "".join(c for c in text
                    if c in "\n\t" or not _invisible(c))[:limit]
@@ -443,6 +453,10 @@ class Config:
     #: The branch the project's pull requests go to (ADR 0018); a trust
     #: file written before there was one keeps ``develop``.
     base: str = "develop"
+    #: The helper's fork of the project, owner/name, as setup found it on
+    #: GitHub: the one repository its pushes go to. "" in a trust file
+    #: from before: the project's name under the helper's own account.
+    fork: str = ""
     #: The private words of the other projects this user works with,
     #: which no post or push may hold either (ADR 0018). Read with the
     #: trust file, never written into it.
@@ -455,7 +469,8 @@ class Config:
                 "account": self.account,
                 "every_minutes": self.every_minutes,
                 "hours": list(self.hours),
-                "notebook": self.notebook, "base": self.base}
+                "notebook": self.notebook, "base": self.base,
+                "fork": self.fork}
 
 
 def load_config(path: Path) -> Config:
@@ -477,6 +492,7 @@ def load_config(path: Path) -> Config:
     every, hours = data.get("every_minutes", EVERY_MINUTES), data.get("hours", [])
     notebook = data.get("notebook", "")
     base = data.get("base", "develop")
+    fork = data.get("fork", "")
     if not (isinstance(repo, str) and is_repo(repo)):
         raise SetupError(f"{path}: \"repo\" is not an owner/name")
     if not (isinstance(helper, str) and is_name(helper)):
@@ -497,6 +513,8 @@ def load_config(path: Path) -> Config:
     if not (isinstance(hours, list) and all(isinstance(h, str)
                                             for h in hours)):
         raise SetupError(f"{path}: \"hours\" is not a list of windows")
+    if not (fork == "" or isinstance(fork, str) and is_repo(fork)):
+        raise SetupError(f"{path}: \"fork\" is not an owner/name")
     try:
         windows = [hours_.parse(h).text() for h in hours]
     except ValueError as exc:
@@ -508,7 +526,7 @@ def load_config(path: Path) -> Config:
         raise SetupError(f"{path}: \"base\" is not a branch name")
     return Config(repo, helper, frozenset(ids),
                   tuple(w.strip() for w in words), own, every, tuple(windows),
-                  notebook, base)
+                  notebook, base, fork)
 
 
 def _kept_keys(path: Path, known: dict[str, Any]) -> dict[str, Any]:
@@ -577,27 +595,55 @@ def _fold(text: str) -> str:
                    if unicodedata.category(c) != "Mn").casefold()
 
 
+def _spaced(text: str) -> str:
+    """*text* folded (:func:`_fold`), every run of white space one space:
+    the line and paragraph separators, form feeds and the like too, made
+    spaces before :func:`clean` would drop them."""
+    return " ".join(_fold("".join(" " if c.isspace() else c
+                                  for c in text)).split())
+
+
 def leaks(text: str, private_words: Iterable[str] = (),
           secrets: Iterable[str] = (),
-          other_words: Iterable[str] = ()) -> list[str]:
+          other_words: Iterable[str] = (), first: int = 1) -> list[str]:
     """What in *text* must not be posted or pushed, one note per line that
     holds it: a token, one of this project's *private_words* (by its
     number in the trust file), or one of *other_words*, those of the
     other projects this user works with (ADR 0018). A note names the kind
-    and the line, never the text, nor which other project: it may be
-    shown where the text must not go."""
-    words = [w for w in map(_fold, private_words) if w.strip()]
-    others = [w for w in map(_fold, other_words)
-              if w.strip() and w not in words]
+    and the line (*text*'s first line is line *first*), never the text,
+    nor which other project: it may be shown where the text must not go.
+    A private word is looked for with white space ignored in kind and
+    length, across line ends too: the line it starts on is named."""
+    words = [w for w in map(_spaced, private_words) if w]
+    others = [w for w in map(_spaced, other_words) if w and w not in words]
     exact = [s for s in secrets if s]
+    lines = str(text).split("\n")
+    joined, starts = "", []
+    for line in lines:
+        starts.append(len(joined))
+        folded = _spaced(line)
+        joined += folded + " " if folded else ""
+    hits: dict[int, list[int]] = {}
+    for i, word in enumerate(words, start=1):
+        at = joined.find(word)
+        while at >= 0:
+            n = bisect.bisect_right(starts, at)
+            if i not in hits.setdefault(n, []):
+                hits[n].append(i)
+            at = joined.find(word, at + 1)
+    other: set[int] = set()
+    for word in others:
+        at = joined.find(word)
+        while at >= 0:
+            other.add(bisect.bisect_right(starts, at))
+            at = joined.find(word, at + 1)
     notes = []
-    for n, line in enumerate(str(text).split("\n"), start=1):
+    for n, line in enumerate(lines, start=1):
+        at = n + first - 1
         if _has_token(line) or any(s in line for s in exact):
-            notes.append(f"line {n}: a token or key")
-        low = _fold(line)
-        for i, word in enumerate(words, start=1):
-            if word in low:
-                notes.append(f"line {n}: private word {i} of this project")
-        if any(word in low for word in others):
-            notes.append(f"line {n}: a private word of another project")
+            notes.append(f"line {at}: a token or key")
+        notes += [f"line {at}: private word {i} of this project"
+                  for i in sorted(hits.get(n, []))]
+        if n in other:
+            notes.append(f"line {at}: a private word of another project")
     return notes

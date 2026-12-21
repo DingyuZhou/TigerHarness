@@ -17,6 +17,7 @@ import threading
 import time
 import urllib.parse
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TOKEN = "fake-token"
@@ -43,6 +44,23 @@ class Issue:
     #: ones are still there (the pages shifted), *deleted* ones are gone.
     hidden: set[int] = field(default_factory=set)
     deleted: set[int] = field(default_factory=set)
+    #: When it last changed, if after it was opened.
+    changed: str = ""
+
+
+@dataclass
+class Pull:
+    """A pull request: its head ("login:branch"), whether it is a draft,
+    its state, and maybe when it was last updated. Its author, and the
+    owner of its head's repository, are account numbers; by default both
+    are the account of the head's login."""
+
+    head: str
+    draft: bool
+    state: str
+    updated: str = "2026-12-17T12:00:00Z"
+    author: int | None = None
+    owner: int | None = None
 
 
 @dataclass
@@ -54,11 +72,10 @@ class FakeGitHub:
         HELPER[1]: HELPER[0]})
     issues: dict[int, Issue] = field(default_factory=dict)
     fail: list[str] = field(default_factory=list)
-    #: Pull requests, as (head "login:branch", draft, state), and maybe a
-    #: fourth item: when it was last updated.
-    pulls: list[tuple] = field(default_factory=list)
+    #: Pull requests: each a :class:`Pull`, or a tuple of its fields.
+    pulls: list = field(default_factory=list)
     #: More of each pull request, by its number (its place from 1): its
-    #: ``body``, ``merged_at``, or a ``user`` other than the head's owner.
+    #: ``body``, ``merged_at``, or a ``user`` other than its author.
     pull_extra: dict[int, dict] = field(default_factory=dict)
     #: When a comment was made, by (issue, its place from 1); others were
     #: made at noon.
@@ -73,6 +90,16 @@ class FakeGitHub:
     #: The query of each call, in the same order as `calls`.
     queries: list[dict] = field(default_factory=list)
     url: str = ""
+    #: Whether the helper's account has its fork of the project.
+    forked: bool = True
+    #: How many next reads of an issue's comments leave out the newest,
+    #: as GitHub may for a moment just after a post.
+    stale: int = 0
+    #: Run once, as the next comment is posted: before it and after it.
+    before_post: object = None
+    after_post: object = None
+    #: Pull requests by number: title, body, head, base, draft, author.
+    prs: dict[int, dict] = field(default_factory=dict)
 
     def issue(self, number: int, author: int, body: str, **kw) -> Issue:
         self.issues[number] = Issue(number, author, body, **kw)
@@ -93,13 +120,22 @@ class FakeGitHub:
         login = next((k for k, v in self.users.items() if v == number), "x")
         return {"id": number, "login": login}
 
+    @staticmethod
+    def _changed(issue: Issue) -> str:
+        """When *issue* last changed: when it was opened or last changed
+        by a test, a second on for each comment."""
+        at = datetime.fromisoformat(max(issue.created, issue.changed)
+                                    .replace("Z", "+00:00"))
+        return (at + timedelta(seconds=issue.updated)).strftime(
+            "%Y-%m-%dT%H:%M:%SZ")
+
     def _issue(self, issue: Issue) -> dict:
         item = {"number": issue.number, "state": issue.state,
                 "title": issue.title, "created_at": issue.created,
                 "user": self._user(issue.author), "body": issue.body,
                 "comments": len(issue.comments),
                 "labels": [{"name": name} for name in issue.labels],
-                "updated_at": f"2026-12-16T00:00:{issue.updated:02d}Z"}
+                "updated_at": self._changed(issue)}
         if issue.pull_request:
             item["pull_request"] = {}
         return item
@@ -137,26 +173,41 @@ class FakeGitHub:
             head = query.get("head", [None])[0]
             wanted = query.get("state", ["open"])[0]
             found = []
-            for n, (h, d, st, *more) in enumerate(self.pulls):
-                if (head is None or h == head) and wanted in ("all", st):
-                    login, _, ref = h.partition(":")
+            for n, pull in enumerate(self.pulls):
+                pull = pull if isinstance(pull, Pull) else Pull(*pull)
+                if (head is None or pull.head == head) and wanted in (
+                        "all", pull.state):
+                    login, _, ref = pull.head.partition(":")
+                    own = self.users.get(login, 0)
+                    owner = own if pull.owner is None else pull.owner
                     found.append({
-                        "number": n + 1, "draft": d, "state": st,
-                        "user": {"id": self.users.get(login, 0),
-                                 "login": login},
-                        "head": {"ref": ref},
-                        "updated_at": more[0] if more
-                        else "2026-12-17T12:00:00Z",
+                        "number": n + 1, "draft": pull.draft,
+                        "state": pull.state,
+                        "user": self._user(own if pull.author is None
+                                           else pull.author),
+                        "head": {"ref": ref, "repo": {"owner": {
+                            "id": owner, "login": login}}},
+                        "updated_at": pull.updated,
                         **self.pull_extra.get(n + 1, {})})
             return 200, paged(found)
         if method == "POST" and parts == ["issues"]:
             number = max(self.issues, default=0) + 1
             self.issue(number, self.me[0], body["body"])
             return 201, {"number": number}
+        fork = f"/repos/{self.me[1]}/{self.repo.split('/')[1]}"
+        if method == "GET" and path == fork and self.forked:
+            return 200, {"full_name": fork[len("/repos/"):], "fork": True,
+                         "parent": {"full_name": self.repo},
+                         "owner": {"id": self.me[0], "login": self.me[1]}}
         if method == "GET" and parts == ["issues"]:
-            open_ = [self._issue(i) for _n, i in sorted(self.issues.items())
-                     if i.state == "open"]
-            return 200, paged(open_)
+            since = query.get("since", [""])[0]
+            found = [i for _n, i in sorted(self.issues.items())
+                     if i.state == "open" and self._changed(i) >= since]
+            if query.get("sort") == ["updated"]:
+                found.sort(key=self._changed)
+            elif query.get("sort") == ["created"]:
+                found.sort(key=lambda i: i.created)
+            return 200, paged([self._issue(i) for i in found])
         if (method == "GET" and parts[:2] == ["issues", "comments"]
                 and len(parts) == 3 and parts[2].isdigit()):
             number, index = divmod(int(parts[2]), 1000)
@@ -178,6 +229,18 @@ class FakeGitHub:
                 return 403, {"message": "Forbidden"}
             issue.comments[index - 1] = (author, body["body"])
             return 200, {"id": int(parts[2])}
+        if method == "POST" and parts == ["pulls"]:
+            number = max([0, *self.issues, *self.prs]) + 1
+            self.prs[number] = {**body, "author": self.me[0]}
+            return 201, {"number": number}
+        if len(parts) == 2 and parts[0] == "pulls" and parts[1].isdigit():
+            pr = self.prs.get(int(parts[1]))
+            if pr is None:
+                return 404, {"message": "Not Found"}
+            if method == "PATCH":
+                pr.update(body)
+            return 200, {"number": int(parts[1]),
+                         "user": self._user(pr["author"])}
         if len(parts) >= 2 and parts[0] == "issues" and parts[1].isdigit():
             issue = self.issues.get(int(parts[1]))
             if issue is None:
@@ -189,15 +252,25 @@ class FakeGitHub:
                 issue.state_reason = body.get("state_reason")
                 return 200, self._issue(issue)
             if method == "GET" and parts[2:] == ["comments"]:
+                shown = issue.comments
+                if self.stale:
+                    self.stale -= 1
+                    shown = shown[:-1]
                 return 200, paged([
                     {"id": issue.number * 1000 + n + 1,
                      "user": self._user(a), "body": b,
                      "created_at": self.times.get((issue.number, n + 1),
                                                   "2026-12-17T12:00:00Z")}
-                    for n, (a, b) in enumerate(issue.comments)
+                    for n, (a, b) in enumerate(shown)
                     if n + 1 not in issue.hidden | issue.deleted])
             if method == "POST" and parts[2:] == ["comments"]:
+                before, self.before_post = self.before_post, None
+                if before:
+                    before()
                 self.comment(issue.number, self.me[0], body["body"])
+                after, self.after_post = self.after_post, None
+                if after:
+                    after()
                 return 201, {"id": issue.number * 1000 + len(issue.comments)}
         return 404, {"message": "Not Found"}
 

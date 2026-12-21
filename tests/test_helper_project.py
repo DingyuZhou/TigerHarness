@@ -62,15 +62,17 @@ def clone(tmp_path, monkeypatch) -> Path:
 
 
 def main(fake, *argv, ask=None) -> tuple[int, str]:
+    """A command as the person at this computer runs it in a terminal,
+    answering *ask*, else "y", when setup asks."""
     out = io.StringIO()
-    kw = {} if ask is None else {"ask": ask}
     code = helper.main(list(argv), env={}, out=out, api=fake.url,
-                       token=lambda: TOKEN, **kw)
+                       token=lambda: TOKEN, terminal=lambda: True,
+                       ask=ask or (lambda question: "y"))
     return code, out.getvalue()
 
 
 SETUP = ("setup", "--repo", "owner/project", "--name", "Sai", "--trust",
-         OPERATOR[1], "--yes")
+         OPERATOR[1])
 
 
 def folder(root: Path) -> Path:
@@ -365,7 +367,7 @@ class TestSetupInAClone:
         assert main(fake, *SETUP)[0] == 0
         path = folder(sandbox_config_root) / "helper.json"
         other = ("setup", "--repo", "owner/project", "--name", "Kai",
-                 "--trust", OPERATOR[1], "--yes")
+                 "--trust", OPERATOR[1])
         code, out = main(fake, *other)
         assert code == helper.REFUSED and "already has a helper" in out
         assert load_config(path).helper == "Sai"
@@ -1117,7 +1119,7 @@ class TestReviewTwo:
         fake.comment(4, HELPER[0], mark(helper.RETURNED_HEAD, "Old"))
         path = lease(here / "working", 4, pid=os.getpid())
         before = path.read_text()
-        code, out = main(fake, *SETUP[:-1], "--replace", ask=lambda q: "n")
+        code, out = main(fake, *SETUP, "--replace", ask=lambda q: "n")
         assert code != 0
         assert path.read_text() == before  # not marked: the answer was no
 
@@ -1136,7 +1138,7 @@ class TestReviewTwo:
             order(fake, 7, "Old", STRANGER[0])
             lease(root / "working", 7, pid=os.getpid())
             return "y"
-        code, out = main(fake, *SETUP[:-1], "--replace", ask=meanwhile)
+        code, out = main(fake, *SETUP, "--replace", ask=meanwhile)
         assert code == helper.REFUSED and "issue #7" in out
         assert (root / "helper.json").exists()
         assert not (folder(root) / "helper.json").exists()
@@ -1150,7 +1152,7 @@ class TestReviewTwo:
             order(fake, 7, "Old")
             lease(here / "working", 7, pid=os.getpid())
             return "y"
-        code, out = main(fake, *SETUP[:-1], "--replace", ask=meanwhile)
+        code, out = main(fake, *SETUP, "--replace", ask=meanwhile)
         assert code == helper.REFUSED and "issue #7" in out
         assert load_config(here / "helper.json").helper == "Old"
 

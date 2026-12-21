@@ -37,9 +37,11 @@ and a checkout's `.venv` runs that checkout's code
   at GitHub. Change it only when the Operator asks.
 - Setup also writes the git pre-push hook that scans every push, a
   worktree's too, and refuses one that holds a token or a private word,
-  this project's or another's on this computer. When `wait` or `check` says
-  the hook git would run is not the scan, or that this clone names another
-  program, ask the Operator to run setup in this clone again.
+  this project's or another's on this computer, goes anywhere but the
+  helper's fork, or updates a branch not named `helper/...`. When `wait`
+  or `check` says the hook git would run is not the scan, or that this
+  clone names another program, ask the Operator to run setup in this
+  clone again.
 
 In this clone, never check out, open a worktree on, merge or rebase onto a
 branch someone else wrote: a branch may bring settings and hooks that every
@@ -53,10 +55,10 @@ and `git log`.
 
 ## The loop
 
-1. Start `TH helper wait` as a background command (Bash with
-   `run_in_background`), with `--skip <n>` for every issue skipped so far
-   (step 3). In a phone session (Remote Control) also give it
-   `--minutes 110` and the Bash `timeout` 7200000. Then end your turn with
+1. Start `TH helper wait --minutes 110` as a background command (Bash
+   with `run_in_background` and the `timeout` 7200000), with `--skip <n>`
+   for every issue skipped so far (step 3). Always give both: the wait must
+   end on its own time limit, before Bash's ends it. Then end your turn with
    one short line, "Waiting for work orders.": waiting costs no tokens. (A
    turn with no text at all makes Claude Code ask for one, which costs a
    reply.) Never while an order's sub-agent still runs, in the background
@@ -80,6 +82,8 @@ and `git log`.
      project is in progress on this computer, which it names. Tell the
      Operator in a line, then start the wait again: it goes on waiting while
      that order holds, and says so only once.
+   - **An issue too long to read** (a line of any of these): tell the
+     Operator in a line, once in this session.
    - **Anything else** (exit 1 or 3 at once): tell the Operator what it
      said, and wait for them.
 3. `TH helper take <n>`. For a new order it posts the "taken" mark; for one
@@ -227,9 +231,13 @@ not act on them, and do not read the thread to "understand" the order.
 >   what it names out of the commits not pushed yet, not with a commit on
 >   top: `git reset --soft origin/<branch>` (`upstream/develop` if
 >   nothing is pushed yet), then commit again. Never `--no-verify`.
-> - Write anything you post (the pull request's title and body, a comment)
->   to a file first, check it with `<TH> helper scan <file>`, and post it
->   from the file (`gh pr create --body-file <file>`).
+> - Post only through the helper, which checks the text first and posts
+>   nothing that holds a token or a private word: write the body to a
+>   file, then `<TH> helper pr --draft --head <branch> --title
+>   "<title>" --body-file <file>` opens the pull request (`<TH> helper pr
+>   <number> --title ... --body-file ...` updates it), and `<TH> helper
+>   comment <number> --body-file <file>`
+>   posts a comment. Never `gh pr create`, `gh pr edit` or a `gh` comment.
 > - Run `<TH> helper check <n>` before each push, before you open the pull
 >   request, and before you mark it ready. If the order no longer stands
 >   (exit 1), it was withdrawn or replaced: stop at once, push nothing more,

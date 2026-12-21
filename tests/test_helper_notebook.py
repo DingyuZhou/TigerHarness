@@ -31,7 +31,7 @@ REAL_DATA_HOME = notebook.data_home
 
 def args(*extra: str) -> list[str]:
     return ["setup", "--repo", "owner/project", "--name", "Sai", "--trust",
-            OPERATOR[1], "--yes", *extra]
+            OPERATOR[1], *extra]
 
 
 @pytest.fixture
@@ -178,7 +178,7 @@ class TestSetup:
         assert load_config(trust).notebook.endswith("/owner/project")
         fake.repo = "owner/other"
         code, out = run(fake, trust, "setup", "--repo", "owner/other",
-                        "--name", "Sai", "--trust", OPERATOR[1], "--yes")
+                        "--name", "Sai", "--trust", OPERATOR[1])
         assert code == 0, out
         assert load_config(trust).notebook.endswith("/owner/other")
 
@@ -195,7 +195,7 @@ class TestSetup:
 
     def test_without_a_yes_no_folder_or_line_is_made(self, fake, trust,
                                                      sandbox_notebook):
-        code, out = run(fake, trust, *args()[:-1], ask=lambda q: "")
+        code, out = run(fake, trust, *args(), ask=lambda q: "")
         assert code == helper.REFUSED and "Nothing was written" in out
         assert not notebook.default_folder("owner/project").exists()
         assert not notebook.settings_path(sandbox_notebook).exists()

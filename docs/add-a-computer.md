@@ -120,7 +120,10 @@ tigerharness helper setup --repo DingyuZhou/TigerHarness --name Kim --trust Ding
 
 It shows the account this computer acts as, the accounts whose orders count, and
 the branch its pull requests go to (`--base`; without it, the project's default
-branch on GitHub, which is `main` here). Type `y` if they are right. Add `--private-word WORD` for each word that must
+branch on GitHub, which is `main` here). Type `y` if they are right. It asks
+only in a terminal, so a Claude Code session cannot answer for you. It also
+finds the helper's fork of the project, where its pushes may go. Add
+`--private-word WORD` for each word that must
 never appear in a post or a push, such as a client's name. Add
 `--private-word "$HOME"` too: a full path in a pull request would show your
 login on this computer. A private word matches inside longer words, case
@@ -193,9 +196,11 @@ refuses the push when those hold a token, a private word of this project, or one
 of another project set up on this computer's user. Setup then checks the hook git
 runs in every worktree of the clone, as `wait` and `check` do.
 
-**Check:** `cat .git/hooks/pre-push` shows `helper scan --pre-push`, after a
-full path that ends in `tigerharness/bin/tigerharness`: the program step 2
-installed.
+**Check:** `cat .git/hooks/pre-push` shows `helper scan --pre-push "$@"`,
+after a full path that ends in `tigerharness/bin/tigerharness`: the program
+step 2 installed. From now on, git refuses a push from this clone that holds a
+token or a private word, or that goes anywhere but a `helper/...` branch of
+the helper's fork.
 
 If another tool keeps the pre-push hook, setup leaves it to you, and prints the
 line to add to it:
@@ -314,6 +319,8 @@ before and has not finished comes first; then orders with the label `P0`, then
   one of its `--hours`.
 - **Step 3 says the account can write to the project.** Start over, as step 3
   says under its check.
+- **Step 3 says GitHub shows no fork.** The helper account has no fork of the
+  project by that name. Do step 2 again in the terminal of step 1.
 - **"No usable answer from GitHub".** GitHub or the network is away. The
   helper waits and looks again, and never takes "no answer" for "no work".
 - **The session closed mid-order.** Start the loop again. The new session

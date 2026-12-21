@@ -258,6 +258,11 @@ EXEMPT_ENV_VARS = {
                     "GIT_PROXY_COMMAND", "GIT_SSL_NO_VERIFY",
                     "GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "GIT_EXEC_PATH",
                     "CURL_CA_BUNDLE", "NIX_SSL_CERT_FILE")},
+    # The lead's `gh auth token` runs with its own folder and no token
+    # from the environment (helpers/lead.py lead_token): these are left
+    # out of, or set in, that one child's environment. No value is read.
+    **{name: "left out of, or set in, the lead's gh child only, never read"
+       for name in ("GH_TOKEN", "GITHUB_TOKEN", "GH_CONFIG_DIR")},
 }
 
 #: Literals that match the env-var *shape* but are not environment variables.
