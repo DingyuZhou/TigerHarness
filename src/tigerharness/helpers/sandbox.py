@@ -5,30 +5,28 @@
 computer's folders. From the next session started in the clone:
 
 - each Bash command, a sub-agent's too, runs inside the sandbox and may
-  not be run outside it. It reads nothing of the home folder but the
-  clone, TigerHarness's folder, the helper's own GitHub CLI folder, git's
+  not be run outside it. Of the home folder it reads only the clone,
+  TigerHarness's folder, the helper's own GitHub CLI folder, git's
   settings and the programs it runs. It writes the clone (uv's cache is
-  there too) and the helper's two lock files. Its hosts are GitHub's and
-  PyPI's;
-- Claude Code's Read, Edit and Write tools, which the sandbox does not
-  bind, refuse files outside the clone, and deny rules keep Edit and
-  Write off the clone's own settings, skills, hooks and git settings.
+  there too), the helper's two lock files and its temporary folder. Its
+  hosts are GitHub's and PyPI's;
+- Claude Code's Read tool refuses files outside the clone, and deny rules
+  keep its Edit and Write tools, which the sandbox does not bind, off the
+  trust file and the clone's own settings, skills, hooks and git
+  settings.
 
-The sandbox is a layer, not a boundary: Claude Code's documentation says
-so. On a Mac it does not wall off the login's keychain (a program reaches
-it through the system, and ``/usr/bin/security`` still runs when its file
-may not be read), so there only a computer login of the helper's own
-counts as a wall.
+It is a second layer, not the wall: Claude Code's documentation calls
+its sandbox no security boundary. Git data written inside it can make git
+run a program later outside it, and on a Mac it leaves the login's
+keychain in reach. The wall is a computer login of the helper's own.
 """
 
 from __future__ import annotations
 
-import errno
 import json
 import os
 import plistlib
 import pwd
-import stat
 import tempfile
 from pathlib import Path
 from typing import Any, Callable
@@ -138,12 +136,15 @@ def program_folders(home: Path, which: Callable[[str], str | None],
 def block(clone: Path, trust: Path, home: Path, gh: Path, mac: bool,
           programs: list[Path]) -> dict[str, Any]:
     """What setup puts into the clone's settings: ``sandbox``, the
-    permissions that keep Claude Code's file tools in the clone, the
-    ``deny`` rules, and uv's cache in ``env``."""
+    permission that keeps Claude Code's Read tool in the clone, the
+    ``deny`` rules, and uv's cache in ``env``. (Not the one that keeps
+    Edit and Write in the clone: it takes away the EnterWorktree tool.)"""
     reads = list(dict.fromkeys([
         clone, trust.parent, gh, home / ".gitconfig",
         *(home / ".config" / "git" / name for name in GIT_FILES),
-        home / ".local" / "bin", home / ".local" / "share" / "uv",
+        home / ".local" / "bin",
+        *(home / ".local" / "share" / "uv" / name
+          for name in ("python", "tools")),
         *programs]))
     sandbox: dict[str, Any] = {
         "enabled": True,
@@ -162,8 +163,7 @@ def block(clone: Path, trust: Path, home: Path, gh: Path, mac: bool,
         sandbox["enableWeakerNetworkIsolation"] = True
     return {
         "sandbox": sandbox,
-        "permissions": {"blockReadsOutsideWorkingDirectories": True,
-                        "blockWritesOutsideWorkingDirectories": True},
+        "permissions": {"blockReadsOutsideWorkingDirectories": True},
         # "//" starts a path from the top folder; "/" alone would start
         # it from the session's own folder, a worktree's too.
         "deny": [f"Edit(/{trust})",
@@ -174,10 +174,13 @@ def block(clone: Path, trust: Path, home: Path, gh: Path, mac: bool,
 
 def merged(data: dict[str, Any], settings: dict[str, Any]) -> dict[str, Any]:
     """The settings file *data* (:func:`read`) with *settings*
-    (:func:`block`) put in, keeping all else it holds."""
+    (:func:`block`) put in, keeping all else it holds: of its own
+    ``sandbox``, the keys setup does not set."""
     perms = data.get("permissions", {})
     deny = perms.get("deny", [])
-    return {**data, "sandbox": settings["sandbox"],
+    had = data.get("sandbox")
+    return {**data, "sandbox": {**(had if isinstance(had, dict) else {}),
+                                **settings["sandbox"]},
             "env": {**data.get("env", {}), **settings["env"]},
             "permissions": {**perms, **settings["permissions"],
                             "deny": deny + [rule for rule in settings["deny"]
@@ -238,8 +241,8 @@ def problems(roots: tuple[Path, ...] | None = None,
              user: Path | None = None) -> list[str]:
     """What opens Claude Code's sandbox on this computer, in sentences:
     an administrator's settings that turn it off or let commands out of
-    it; the login's own settings that let commands out of it (the
-    clone's turn it on over theirs); and any of those files that cannot
+    it; the login's own ``excludedCommands``, which add to the clone's
+    (its others the clone's outrank); and any of those files that cannot
     be read."""
     roots = MANAGED if roots is None else roots
     plists = MANAGED_PLISTS if plists is None else plists
@@ -271,34 +274,10 @@ def problems(roots: tuple[Path, ...] | None = None,
             found.append(f"{path} cannot be read ({type(exc).__name__})")
             continue
         found += [f"{path} {how}" for how in _opened(data)
-                  if path != user or not how.startswith("turns")]
+                  if path != user or how.endswith("(excludedCommands)")]
     return found
 
 
 def missing_tools(linux: bool, which: Callable[[str], str | None]) -> list[str]:
     """What Claude Code's sandbox needs on Linux and this computer lacks."""
     return [tool for tool in ("bwrap", "socat") if linux and not which(tool)]
-
-
-def walled(trust: Path) -> bool:
-    """Whether something this process cannot change keeps it from writing
-    the trust file: a sandbox, or the rights of a file not its own. A
-    file of its own that is merely read-only is no wall: it could make it
-    writable again. Opens the file to add to it, and adds nothing."""
-    try:
-        info = os.stat(trust)
-    except OSError as exc:
-        raise SetupError(f"{trust} cannot be read "
-                         f"({type(exc).__name__})") from None
-    if info.st_uid == os.getuid() and not info.st_mode & stat.S_IWUSR:
-        return False
-    try:
-        fd = os.open(trust, os.O_WRONLY | os.O_APPEND)
-    except OSError as exc:
-        # Refused, or a read-only mount, as Linux's sandbox has it.
-        if isinstance(exc, PermissionError) or exc.errno == errno.EROFS:
-            return True
-        raise SetupError(f"{trust} cannot be opened "
-                         f"({type(exc).__name__})") from None
-    os.close(fd)
-    return False

@@ -1051,14 +1051,8 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
         sandbox.gh_folder(env, sandbox.read(settings), clone, home),
         mac, sandbox.program_folders(home, shutil.which))
     for problem in sandbox.problems():
-        print(f"Note: {problem}. A helper here waits for work unattended "
-              f"only on a computer login of its own (ADR 0015, rule 9).",
-              file=out)
-    if mac:
-        print("Note: on a Mac Claude Code's sandbox does not wall off the "
-              "login's keychain: a helper here waits for work unattended "
-              "only on a computer login of its own (ADR 0015, rule 9).",
-              file=out)
+        print(f"Note: {problem}: Claude Code's sandbox is weaker in this "
+              f"clone.", file=out)
     lacking = sandbox.missing_tools(sys.platform.startswith("linux"),
                                     shutil.which)
     if lacking:
@@ -1087,6 +1081,10 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
           f"started in this clone from now on.", file=out)
     write_config(path, cfg)
     print(f"Written: {path}", file=out)
+    if cfg.login != "own":
+        print("Note: `helper wait` will not start here: a helper waits for "
+              "work unattended only on a computer login of its own (ADR "
+              "0015, rule 9).", file=out)
     return 0
 
 
@@ -1103,30 +1101,13 @@ def clone_root(run: Callable[..., subprocess.CompletedProcess]
     return common.parent
 
 
-def no_wall(cfg: Config, path: Path, mac: bool,
-            walled: Callable[[Path], bool]) -> str:
-    """Why nothing walls this session in (rule 9), or "": on a computer
-    login of the helper's own, or, but on a Mac, in a session that cannot
-    write the trust file."""
-    if cfg.login == "own":
-        return ""
-    if mac:
-        return ("setup was not told that this computer login is the "
-                "helper's alone, and on a Mac only such a login walls a "
-                "helper in: Claude Code's sandbox does not wall off the "
-                "login's keychain (ADR 0015, rule 9). Give the helper a "
-                "login of its own, and run `tigerharness helper setup` in a "
-                "terminal there. Nothing was done")
-    if walled(path):
-        return ""
-    return (f"this session can write the trust file {path}, and setup was "
-            f"not told that this computer login is the helper's alone: a "
-            f"helper waits for work unattended only behind a wall (ADR "
-            f"0015, rule 9). Start Claude Code again in the clone, whose "
-            f".claude/settings.local.json turns its sandbox on (run "
-            f"`tigerharness helper setup` in a terminal there if it does "
-            f"not), or give the helper a computer login of its own. Nothing "
-            f"was done")
+#: What ``wait`` says on a login setup was not told is the helper's own.
+NO_WALL = ("setup was not told that this computer login is the helper's "
+           "alone, and a helper waits for work unattended only on such a "
+           "login (ADR 0015, rule 9): Claude Code's sandbox, which setup "
+           "also turns on, is a second layer, not a wall. Give the helper "
+           "a login of its own, and run `tigerharness helper setup` there "
+           "in a terminal. Nothing was done")
 
 
 def describe(cfg: Config) -> str:
@@ -1252,7 +1233,6 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
          ask: Callable[[str], str] = input,
          terminal: Callable[[], bool] | None = None,
          clone: Callable[[], Path] | None = None,
-         walled: Callable[[Path], bool] = sandbox.walled,
          mac: bool | None = None) -> int:
     try:
         args = _parser().parse_args(argv)
@@ -1261,7 +1241,7 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
         return 0 if exc.code == 0 else REFUSED
     env = dict(os.environ) if env is None else env
     out = sys.stdout if out is None else out
-    path = args.config or config_path()
+    path = Path(os.path.abspath(args.config or config_path()))
     mac = sys.platform == "darwin" if mac is None else mac
     try:
         if args.cmd == "hook":
@@ -1307,9 +1287,8 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
         ctx = Context(load_config(path), gh, out)
         lock = path.with_name("helper.lock")
         if args.cmd == "wait":
-            problem = no_wall(ctx.cfg, path, mac, walled)
-            if problem:
-                raise SetupError(problem)
+            if ctx.cfg.login != "own":
+                raise SetupError(NO_WALL)
             return wait(ctx, lock, alive=session_alive(env),
                         minutes=args.minutes, skip=frozenset(args.skip))
         if args.cmd == "take":
@@ -1326,6 +1305,12 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
         return check(ctx, args.issue)
     except SetupError as exc:
         print(f"tigerharness helper: {exc}", file=out)
+        return REFUSED
+    except PermissionError as exc:
+        # Claude Code's sandbox: the person runs it in a terminal.
+        print(f"tigerharness helper: {exc.filename} may not be written "
+              f"from here ({exc.strerror}): run this in a terminal.",
+              file=out)
         return REFUSED
     except TooLong as exc:
         print(f"tigerharness helper: {exc}: too many for a helper to read. "

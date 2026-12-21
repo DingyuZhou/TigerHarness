@@ -173,43 +173,45 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
    its own tests. The rest of the suite needs Linux, which CI has.
 8. An unattended session never waits for a click: what is not allowed is refused, and
    the order is returned with the reason.
-9. A helper works unattended only behind a wall. The checks of rules 4 and 5 catch
-   mistakes; the wall keeps a misled session away from what is not the helper's.
-   - **The walls.** A computer login of the helper's own, or, but on a Mac, Claude
-     Code's sandbox. Setup asks whether the login is the helper's alone and keeps
-     the answer (`"login": "own"`). `wait` refuses to start without that answer
-     on a Mac, and elsewhere also when the session can write the trust file.
-   - **Why not on a Mac.** There the sandbox does not wall off the login's
-     keychain: a program reaches it through the system, and `/usr/bin/security`
-     runs even when its file may not be read. A Mac login where anybody signs in
-     to GitHub, or keeps other passwords, is no place for a helper.
-   - **What setup writes.** Setup turns the sandbox on for the clone, also on a
-     login of the helper's own, in `.claude/settings.local.json`, which git does
-     not commit: it names the computer's folders. Then each Bash command of a
-     session started in the clone, a sub-agent's too, runs inside it, and none
-     may run outside it. Such a command:
-     - reads nothing of the home folder but the clone, `~/.config/tigerharness/`,
-       the helper's own GitHub CLI folder, git's settings (not its `credentials`
-       file) and the folders of git, gh and uv;
-     - writes the clone and the two lock files, never the trust file. uv's cache
-       is in the clone (`.uv-cache`): one in the home folder is shared with
-       programs that run outside the sandbox;
+9. A helper works unattended only on a computer login of its own: nobody's own work,
+   GitHub sign-in, passwords or company files are on it. That login is the wall
+   that keeps a misled session away from what is not the helper's; the checks of
+   rules 4 and 5 catch mistakes.
+   - **The check.** Setup asks the person whether the login is the helper's alone
+     and keeps the answer in the trust file (`"login": "own"`). Without it, `wait`
+     refuses to start, and setup says so.
+   - **Why not the sandbox alone.** Claude Code's documentation calls its sandbox
+     no security boundary. Git data written inside it can make git run a program
+     later outside it, as Claude Code's own git does when it makes a worktree. On
+     a Mac it leaves the login's keychain in reach: a program gets there through
+     the system, and `/usr/bin/security` runs even when its file may not be read.
+   - **The sandbox, a second layer.** Setup still turns it on for the clone, in
+     `.claude/settings.local.json`, which git does not commit: it names the
+     computer's folders. Each Bash command of a session started in the clone, a
+     sub-agent's too, runs inside it, and none may run outside it. Such a command:
+     - reads, of the home folder, only the clone, `~/.config/tigerharness/`, the
+       helper's own GitHub CLI folder, git's settings (not its `credentials`
+       file), and the folders of git, gh, uv and uv's Pythons and tools;
+     - writes the clone, its temporary folder and the two lock files, never the
+       trust file. uv's cache is in the clone (`.uv-cache`): one in the home
+       folder is shared with programs that run outside the sandbox;
      - has GitHub and PyPI on its list of hosts. In auto mode a command may name
        another host for Claude Code's checks to allow; only the login's own
        settings can forbid that (`sandbox.network.strictAllowlist`).
    - **Claude Code's own file tools.** Read, Edit and Write run outside the
-     sandbox. The same file makes them refuse any file outside the clone
-     (`blockReadsOutsideWorkingDirectories`, `blockWritesOutsideWorkingDirectories`),
-     and deny rules keep Edit and Write off the trust file and the clone's Claude
-     Code settings, skills, hooks, git hooks and git settings.
-   - **What else setup says.** It notes any settings that open the sandbox: an
+     sandbox. The same file makes Read refuse files outside the clone
+     (`blockReadsOutsideWorkingDirectories`), and deny rules keep Edit and Write
+     off the trust file and the clone's Claude Code settings, skills, hooks, git
+     hooks and git settings. The setting that keeps Edit and Write in the clone is
+     left off: it takes away the EnterWorktree tool.
+   - **What else setup says.** It notes settings that weaken the sandbox: an
      administrator's that turn it off or let commands out of it, and the login's
      own `excludedCommands`, which add to the clone's. It says when Linux lacks
      bubblewrap or socat, which the sandbox needs.
-   - **Worktrees.** Inside the sandbox git cannot add a worktree. A helper works in
-     one that Claude Code makes: the session's own, or a sub-agent's.
-   - **A layer, not a boundary.** Claude Code's documentation calls its sandbox
-     that, so a login of the helper's own is the better wall everywhere.
+   - **In the sandbox.** Git cannot add a worktree there: a helper works in one
+     that Claude Code makes, the session's own or a sub-agent's. Commands that
+     write the trust file or git's hooks (`helper schedule` with a change,
+     `helper hook`) are refused, and the person runs them in a terminal.
 
 ## Build order
 
