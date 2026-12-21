@@ -576,8 +576,7 @@ def next_sort(ck: Any, data: dict[str, Any]) -> None:
                      "default_persona in configs/personas.yaml", number)
             return
         ck.go()
-        made = _make_task(ck, data, f"{MAKING}{number}",
-                          f"sort-issue-{number}",
+        made = _make_task(ck, data, "issue", number,
                           prd_text=brief(ck.cfg.repo, number),
                           persona=persona, title=f"Sort issue #{number}",
                           autonomy="judgement")
@@ -646,7 +645,7 @@ def _tell_daily(ck: Any, data: dict[str, Any], note: dict[str, Any],
 
 
 #: How the record notes a sorting task being made, before the issue's
-#: number (:func:`.lead._make_task`).
+#: number (:func:`.lead._make_task`, :data:`.lead.MAKING_SLUGS`).
 MAKING = "issue-"
 
 

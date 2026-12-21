@@ -131,9 +131,8 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
     once the report's own lines are out, within a time limit of its own.
   - It keeps what it sent and reviewed in `journal/.helpers/state.json`, under a
     lock, written after each order it looks at. The next check starts with the
-    orders looked at least recently. Drives can write in the journal, so every
-    field read back is checked, and the record is never trusted with who the
-    lead is: that is the account the check signs in as.
+    orders looked at least recently. Every field read back is checked, and the
+    lead is the account the check signs in as, never one the record names.
 - A pull request is reviewed as outside work: read before anything of it runs, with
   a closer look at what runs by itself (`.github/`, `conftest.py`, `pyproject.toml`,
   hooks). It lands the way every change lands.
@@ -208,12 +207,15 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
       access: only select repositories, this one. Repository permissions: Issues
       read and write, Pull requests read-only (GitHub adds Metadata read-only). An
       expiry date of your choice.
-   2. On the lead's computer: `GH_CONFIG_DIR=~/.config/tigerharness/lead-gh gh auth
-      login --with-token --insecure-storage`, paste the token, press Enter, then
-      Ctrl-D. `--insecure-storage` keeps it in that folder, not in the system's
-      credential store.
-   3. `GH_CONFIG_DIR=~/.config/tigerharness/lead-gh gh auth status` shows the account;
-      `tigerharness helpers check` then runs with it.
+   2. On the lead's computer: `env -u GH_TOKEN -u GITHUB_TOKEN
+      GH_CONFIG_DIR="$HOME/.config/tigerharness/lead-gh" gh auth login --with-token
+      --insecure-storage`, paste the token, press Enter, then Ctrl-D.
+      `--insecure-storage` keeps it in that folder, not in the system's credential
+      store; `env -u` leaves out a token the shell may hold, which `gh` would take
+      instead.
+   3. The same with `gh auth status` in place of `gh auth login ...` shows the
+      account; `tigerharness helpers check` then runs with it. When the token
+      expires, or the lead cannot sign in, the check says so in Slack once a day.
 5. Nothing private leaves: before every post and push, a check looks for tokens and
    for the private words listed in the file of rule 1, and stops on a hit.
 6. A failed or strange answer from GitHub means "unknown": wait longer and say so.
