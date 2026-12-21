@@ -314,10 +314,100 @@ def read_state(root: Path) -> dict[str, Any]:
     except (OSError, ValueError, RecursionError) as exc:
         raise SetupError(f"{path} cannot be read ({type(exc).__name__})") \
             from None
-    if not (isinstance(data, dict) and isinstance(data.get("sent"), dict)
-            and isinstance(data.get("reviewed"), list)):
-        raise SetupError(f"{path} is not the lead's record")
+    bad = _unfit(data)
+    if bad:
+        raise SetupError(f"{path} is not the lead's record ({bad})")
     return data
+
+
+#: The characters of a task id as the journal makes them
+#: (``journal.ids.new_task_id``).
+TASK_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789-")
+
+
+def _is_task(value: Any) -> bool:
+    from ..journal.ids import is_safe_task_id
+
+    return (isinstance(value, str) and 0 < len(value) <= 200
+            and set(value) <= TASK_CHARS and is_safe_task_id(value))
+
+
+def _is_stamp(value: Any) -> bool:
+    """Is *value* a time as :func:`_stamp` writes it?"""
+    try:
+        return (isinstance(value, str) and len(value) == 20
+                and _stamp(datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+                           .replace(tzinfo=timezone.utc).timestamp())
+                == value)
+    except ValueError:
+        return False
+
+
+def _is_number(value: Any) -> bool:
+    return type(value) is int and value > 0
+
+
+def _is_key(key: str) -> bool:
+    """Is *key* an issue's number as the record keeps it?"""
+    return key.isascii() and key.isdigit() and str(int(key)) == key \
+        and int(key) > 0
+
+
+def _all(fits: Callable[[Any], bool]) -> Callable[[Any], bool]:
+    return lambda value: isinstance(value, list) and all(map(fits, value))
+
+
+def _stamps(value: Any) -> bool:
+    return isinstance(value, dict) and all(
+        isinstance(k, str) and _is_stamp(v) for k, v in value.items())
+
+
+#: What each field of an order's record holds, and whether it must be
+#: there. Fields it does not name are not read.
+SENT_FIELDS: dict[str, tuple[Callable[[Any], bool], bool]] = {
+    "task": (_is_task, True),
+    "helper": (lambda v: isinstance(v, str) and is_name(v), True),
+    "account": (_is_number, True),
+    "sent_at": (_is_stamp, True),
+    "told": (_all(lambda v: isinstance(v, str)), True),
+    "looked": (_is_stamp, False),
+    "tried": (_stamps, False),
+    "failing_since": (_is_stamp, False),
+    "resumed": (lambda v: isinstance(v, bool), False),
+    "resume_failed": (lambda v: isinstance(v, bool), False),
+    "pull": (_is_number, False),
+}
+
+
+def _unfit_fields(rec: Any, fields: dict[str, tuple[Callable[[Any], bool],
+                                                   bool]]) -> str | None:
+    """The first field of *rec* not as *fields* says; None when all are."""
+    if not isinstance(rec, dict):
+        return "not an object"
+    for name, (fits, needed) in fields.items():
+        if (name in rec and not fits(rec[name])) or (
+                needed and name not in rec):
+            return name
+    return None
+
+
+def _unfit(data: Any) -> str | None:
+    """Where *data* is not the lead's record as this code writes it, or
+    None. Every field the code reads is checked: the record is in the
+    journal, where drives can write, and a task id or an account number
+    in it is passed on (to the board's commands, to the check)."""
+    if not isinstance(data, dict):
+        return "not an object"
+    if not isinstance(data.get("sent"), dict):
+        return "sent"
+    if not _all(_is_number)(data.get("reviewed")):
+        return "reviewed"
+    for key, rec in data["sent"].items():
+        bad = None if _is_key(key) else "its number"
+        bad = bad or _unfit_fields(rec, SENT_FIELDS)
+        if bad:
+            return f"sent {key[:20]!r}: {bad}"
+    return None
 
 
 def write_state(root: Path, data: dict[str, Any]) -> None:
@@ -528,7 +618,11 @@ def send(gh: GitHub, cfg: LeadConfig, task_id: str, name: str,
                 print(f"Issue #{issue} holds an order of the lead's already. "
                       f"Nothing was sent.", file=out)
                 return REFUSED
-        lead_id = account(gh)[0]
+        if not _is_task(task_id):
+            print(f"Task {task_id!r} is not named as the journal names "
+                  f"tasks. Nothing was sent.", file=out)
+            return REFUSED
+        account(gh)  # the sign-in works, before the task is paused
         journal(["--journal-dir", str(root), "stop", task_id])
         status = deps.load(paths, task_id)
         if status is None or status.state is not State.PAUSED:
@@ -545,7 +639,7 @@ def send(gh: GitHub, cfg: LeadConfig, task_id: str, name: str,
             return UNKNOWN
         data["sent"][str(number)] = {
             "task": task_id, "helper": helper.name,
-            "account": helper.account, "lead": lead_id,
+            "account": helper.account,
             "sent_at": _stamp(now), "told": []}
         write_state(root, data)
     print(f"Sent: issue #{number}, for helper {helper.name}. Task {task_id} "
@@ -743,8 +837,9 @@ def _follow(ck: Check, data: dict[str, Any], number: int) -> None:
         return _ended(ck, data, number, rec, "was closed" if helper
                       else "has a helper no longer in the list")
     raw = _comments(ck, number)
-    lead_id = rec.get("lead") or ck.lead_id
-    view = Config(ck.cfg.repo, helper.name, frozenset({lead_id}),
+    # The lead is the account this check signs in as, never one that the
+    # record names: the record is in the journal, where drives write.
+    view = Config(ck.cfg.repo, helper.name, frozenset({ck.lead_id}),
                   account=helper.account)
     st = standing([_post(issue)] + [_post(c) for c in raw], view,
                   helper.account)
@@ -940,10 +1035,15 @@ def _review(ck: Check, data: dict[str, Any], pull: int, helper: Known,
 
 def _board(argv: list[str]) -> int:
     """The board's own commands, run in this process. Linux only: the
-    journal's CLI loads the drive timer."""
+    journal's CLI loads the drive timer. A command that exits (its words
+    refused, say) is a failure here, never the end of the caller."""
     from ..journal.cli import main as journal_main
 
-    return journal_main(argv)
+    try:
+        return journal_main(argv)
+    except SystemExit as exc:
+        log.info("helpers: the board's command exited (%s)", exc.code)
+        return exc.code if type(exc.code) is int and exc.code else 1
 
 
 def _root(given: str | None) -> Path:

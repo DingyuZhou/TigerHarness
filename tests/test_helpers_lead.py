@@ -244,8 +244,7 @@ class TestSend:
         assert "The brief" not in issue.body
         assert lead.read_state(root)["sent"]["1"] == {
             "task": task, "helper": "Sai", "account": HELPER[0],
-            "lead": OPERATOR[0], "sent_at": "2026-12-17T12:00:00Z",
-            "told": []}
+            "sent_at": "2026-12-17T12:00:00Z", "told": []}
 
     def test_or_under_an_open_issue_once(self, fake, cfg_path, root, task,
                                          tmp_path):
@@ -685,13 +684,67 @@ class TestCheck:
         assert f"Task {task} is still paused" in slack.said[0]
         assert lead.read_state(root)["sent"] == {}
 
-    def test_the_senders_account_counts_not_todays_sign_in(
+    def test_the_lead_is_the_account_it_signs_in_as(
             self, fake, cfg_path, root, task, tmp_path):
-        """After `gh auth switch`, the order is still the lead's."""
+        """An account the record names is not the lead's: a post of that
+        account's does not withdraw the order."""
         sent(fake, cfg_path, task, tmp_path)
-        assert lead.check(ck(fake, cfg_path, root, lead_id=STRANGER[0],
-                             now=NOON + HOUR)) == [
+        data = lead.read_state(root)
+        data["sent"]["1"]["lead"] = STRANGER[0]
+        lead.write_state(root, data)
+        fake.comment(1, STRANGER[0], mark(ORDER_HEAD, "Sai"))
+        assert lead.check(ck(fake, cfg_path, root, now=NOON + HOUR)) == [
             "issue #1: told, not taken"]
+
+    @pytest.mark.parametrize("change", [
+        ("task", "--x"), ("task", "a b"), ("task", "../x"), ("task", None),
+        ("account", "900"), ("account", True), ("helper", "S ai"),
+        ("sent_at", "noon"), ("sent_at", "2026-12-17T12:00:00+00:00"),
+        ("sent_at", "2026-13-17T12:00:00Z"),
+        ("told", "not-taken"), ("tried", {"x": 1}), ("looked", 5),
+        ("failing_since", ""), ("resumed", 1), ("resume_failed", "yes"),
+        ("pull", 0), ("key", "x1"), ("key", "01"), ("key", "\u0661"),
+        ("reviewed", ["5"]), ("rec", [])])
+    def test_a_record_field_not_as_written_stops_it(
+            self, fake, cfg_path, root, task, tmp_path, change):
+        """Every field the check reads is checked: a task id that is not
+        one stops the check before it reaches the board."""
+        sent(fake, cfg_path, task, tmp_path)
+        data = lead.read_state(root)
+        field, value = change
+        if field == "key":
+            data["sent"][value] = data["sent"].pop("1")
+        elif field == "reviewed":
+            data["reviewed"] = value
+        elif field == "rec":
+            data["sent"]["1"] = value
+        elif value is None:
+            del data["sent"]["1"][field]
+        else:
+            data["sent"]["1"][field] = value
+        lead.state_path(root).write_text(json.dumps(data))
+        board = Board()
+        with pytest.raises(SetupError, match="is not the lead's record"):
+            lead.check(ck(fake, cfg_path, root, board=board))
+        assert board.calls == []
+
+    def test_send_names_only_a_task_id_as_the_journal_makes_them(
+            self, fake, cfg_path, root, tmp_path):
+        task = scaffold.new_task(prd_text="# X\n\nY.", persona="A",
+                                 paths=JournalPaths(root=root),
+                                 slug="x").task_id
+        odd = task.upper()
+        (root / "active" / task).rename(root / "active" / odd)
+        status = json.loads((root / "active" / odd / "status.json")
+                            .read_text())
+        (root / "active" / odd / "status.json").write_text(
+            json.dumps({**status, "id": odd}))
+        board = Board()
+        code, out = run(fake, cfg_path, "send", odd, "--to", "Sai",
+                        "--order", str(order_file(tmp_path)), "--title", "T",
+                        board=board)
+        assert code == REFUSED and "not named as the journal names" in out
+        assert board.calls == [] and fake.issues == {}
 
     def test_an_unknown_answer_about_one_order_changes_nothing(
             self, fake, cfg_path, root, task, tmp_path):
@@ -979,7 +1032,7 @@ class TestCheck:
 
     def test_a_record_it_cannot_read_stops_the_check(self, fake, cfg_path,
                                                      root):
-        for text in ("{", '{"sent": []}'):
+        for text in ("{", "[]", '{"sent": []}'):
             lead.state_path(root).parent.mkdir(parents=True, exist_ok=True)
             lead.state_path(root).write_text(text)
             with pytest.raises(SetupError, match="state.json"):
@@ -1129,6 +1182,23 @@ class TestSlack:
             stop.set()
 
 
+@pytest.mark.parametrize("exits,code", [(None, 0), (2, 2), (0, 1),
+                                        ("no", 1)])
+def test_a_board_command_that_exits_is_a_failure_here(monkeypatch, exits,
+                                                     code):
+    """Its words refused, say: argparse exits, and the caller (the drive
+    timer's report) must go on."""
+    import types
+
+    def main(argv):
+        if exits is None:
+            return 0
+        raise SystemExit(exits)
+    monkeypatch.setitem(sys.modules, "tigerharness.journal.cli",
+                        types.SimpleNamespace(main=main))
+    assert lead._board(["resume", "--x"]) == code
+
+
 @pytest.mark.skipif(not sys.platform.startswith("linux"),
                     reason="the journal's CLI loads the drive timer")
 def test_the_boards_own_commands_run_here(root, task):
@@ -1164,14 +1234,17 @@ class TestDriveFeed:
         drive_feed.unit_ended(team, task, {}, NOON)
         assert order == (["lines", "team"] if task is None else ["lines"])
 
+    @pytest.mark.parametrize("error", [
+        SetupError("helpers.json cannot be read"), SystemExit(2)])
     def test_a_failure_there_stops_nothing_else(self, team, monkeypatch,
-                                                caplog):
+                                                caplog, error):
         def broken(team_dir):
-            raise SetupError("helpers.json cannot be read")
+            raise error
         monkeypatch.setattr(drive_feed, "_follow_helpers", broken)
         monkeypatch.setattr(drive_feed, "_unit_ended", lambda *a: None)
         drive_feed.unit_ended(team, None, {}, NOON)
-        assert "following the helpers: SetupError" in caplog.text
+        assert (f"following the helpers: {type(error).__name__}"
+                in caplog.text)
 
     def test_it_has_a_time_limit_of_its_own(self, fake, cfg_path, root,
                                             monkeypatch):
