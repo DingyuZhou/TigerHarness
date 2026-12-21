@@ -1127,6 +1127,89 @@ class TestTheList:
             return real(method, path, query, body)
         monkeypatch.setattr(fake, "answer", shifting)
         assert sort_all(fake, cfg_path, root, NOON + 3 * DAY) == [3, 4, 5]
+        assert [q["since"] for q in asked[:2]] == [
+            ["2026-12-17T11:59:59Z"], ["2026-12-17T13:01:59Z"]]
+
+    def test_it_reads_no_further_than_an_issue_it_can_sort(
+            self, fake, cfg_path, root, monkeypatch):
+        from tigerharness.helpers import github
+        monkeypatch.setattr(github, "PER_PAGE", 2)
+        lead.check(ck(fake, cfg_path, root))
+        fake.issue(1, STRANGER[0], "Hello.", created=AFTER)
+        for n in range(2, 8):
+            fake.issue(n, OPERATOR[0], "Ours.", created=BEFORE,
+                       changed=f"2026-12-17T13:0{n}:00Z")
+        real, asked = fake.answer, []
+
+        def counted(method, path, query, body):
+            if path.endswith("/issues") and method == "GET":
+                asked.append(query)
+            return real(method, path, query, body)
+        monkeypatch.setattr(fake, "answer", counted)
+        assert len(lead.check(ck(fake, cfg_path, root, now=NOON + HOUR))) == 1
+        assert len(asked) == 1
+
+    def test_the_list_moves_on_before_a_long_list_is_told(
+            self, fake, cfg_path, root, monkeypatch):
+        """A check whose time runs out as it tells of a long list has
+        moved the list on already."""
+        from tigerharness.helpers import github
+        monkeypatch.setattr(github, "PER_PAGE", 2)
+        monkeypatch.setattr(github, "MAX_PAGES", 2)
+        lead.check(ck(fake, cfg_path, root))
+        for n in range(1, 6):
+            fake.issue(n, OPERATOR[0], "Ours.", created=BEFORE,
+                       changed=f"2026-12-17T13:0{n}:00Z")
+        real, asked = fake.answer, []
+
+        def counted(method, path, query, body):
+            if path.endswith("/issues") and method == "GET":
+                asked.append(query)
+            return real(method, path, query, body)
+        monkeypatch.setattr(fake, "answer", counted)
+        slack = Slack()
+        late = ck(fake, cfg_path, root, now=NOON + HOUR, slack=slack,
+                  deadline=100.0,
+                  ticks=lambda: 1000.0 if len(asked) >= 2 else 0.0)
+        assert lead.check(late) == [] and late.late and slack.said == []
+        assert lead.read_state(root)["sort_from"] == "2026-12-17T13:03:00Z"
+
+    def test_a_block_changed_in_one_second_is_read_past(
+            self, fake, cfg_path, root, monkeypatch):
+        """Issues changed in the same second fill an answer: the next
+        page of the same is read, and the issue after them is sorted."""
+        from tigerharness.helpers import github
+        monkeypatch.setattr(github, "PER_PAGE", 2)
+        lead.check(ck(fake, cfg_path, root))
+        for n in range(1, 4):
+            fake.issue(n, OPERATOR[0], "Ours.", created=BEFORE,
+                       changed="2026-12-17T13:00:00Z")
+        fake.issue(4, STRANGER[0], "Hello.", created="2026-12-17T13:05:00Z")
+        assert sort_all(fake, cfg_path, root, NOON + HOUR) == [4]
+
+    def test_a_long_list_is_not_held_by_an_issue_gone(
+            self, fake, cfg_path, root, monkeypatch):
+        """An issue gone holds the list only when all of it was read."""
+        from tigerharness.helpers import github
+        monkeypatch.setattr(github, "PER_PAGE", 2)
+        monkeypatch.setattr(github, "MAX_PAGES", 2)
+        lead.check(ck(fake, cfg_path, root))
+        data = lead.read_state(root)
+        data["sorts"] = {"1": {
+            "task": "20261217-130000-sort-issue-1-abcd1234-0000aaaa",
+            "over": True, "gone": "2026-12-20T00:00:00Z", "author": 7,
+            "created": AFTER, "made": AFTER}}
+        data["sort_from"] = AFTER
+        lead.write_state(root, data)
+        for n in range(2, 8):
+            fake.issue(n, OPERATOR[0], "Ours.", created=BEFORE,
+                       changed=f"2026-12-20T12:0{n}:00Z")
+        fake.issue(10, STRANGER[0], "Hello.", created="2026-12-20T12:10:00Z")
+        made = []
+        for _ in range(4):
+            made += lead.check(ck(fake, cfg_path, root,
+                                  now=NOON + 3 * DAY + HOUR))
+        assert made == [f"issue #10: sorting task {task_of(root, 10)}"]
 
     def test_a_check_out_of_time_mid_list_still_moves_it_on(
             self, fake, cfg_path, root, monkeypatch):

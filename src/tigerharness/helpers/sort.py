@@ -515,10 +515,10 @@ def next_sort(ck: Any, data: dict[str, Any]) -> None:
             write_state(ck.root, data)
             continue
         issue = _issue(ck.gh, ck.cfg.repo, number)
+        known = ((issue["user"]["id"], _seconds(issue.get("created_at")))
+                 if issue is not None else ())
         del making[key]
-        _sorting_task(ck, data, number, found, *(
-            (issue["user"]["id"], _seconds(issue.get("created_at")))
-            if issue is not None else ()))
+        _sorting_task(ck, data, number, found, *known)
     for rec in sorts.values():
         if "task" in rec and not rec.get("over"):
             status = deps.load(paths, rec["task"])
@@ -530,49 +530,55 @@ def next_sort(ck: Any, data: dict[str, Any]) -> None:
     listed_from = data.get("sort_from", since)
     team = {ck.lead_id, *(h.account for h in ck.cfg.helpers)}
     note = data.setdefault("sort_note", {})
-    issues, read, edge = _open_issues(ck, listed_from)
-    if read == "long":
-        _tell_daily(ck, data, note, "long", (
-            f"At least {len(issues)} open issues and pull requests in "
-            f"{ck.cfg.repo} have changed since {listed_from}, as many as a "
-            f"check reads: each check reads them from the one changed least "
-            f"recently, and moves on past those that need no sorting. "
-            f"Closing the issues that need nothing more shortens the "
-            f"list."))
     day = [rec for rec in sorts.values()
            if "made" in rec and ck.now - _seconds(rec["made"]) < DAY_S]
-    first = pick = waits = None
-    for found in issues:
+    full = len(day) >= SORTS_A_DAY
+
+    def to_sort(found: Any) -> bool:
+        """Is *found* an open issue from outside the team, opened since
+        the first check that sorted, under no order, and not sorted (or
+        sorted, gone, and back)?"""
         if not _shaped(found):
             raise Unknown("an issue of an unknown shape")
         number = found["number"]
         kept = sorts.get(str(number))
         back = (kept is not None and "gone" in kept
                 and "ordered" not in kept)  # gone, and back: sorted afresh
-        if (found["state"] != "open" or _outside(found, team)
-                or (kept is not None and not back)
-                or str(number) in data["sent"]
-                or _seconds(found.get("created_at")) < _seconds(since)):
+        return not (found["state"] != "open" or _outside(found, team)
+                    or (kept is not None and not back)
+                    or str(number) in data["sent"]
+                    or _seconds(found.get("created_at")) < _seconds(since))
+
+    def their_day(found: Any) -> bool:
+        """Has the author of *found* had the most sorting tasks for a
+        day?"""
+        return sum(rec.get("author") == found["user"]["id"]
+                   for rec in day) >= SORTS_A_DAY_EACH
+
+    issues, read, edge = _open_issues(ck, listed_from, lambda found: (
+        to_sort(found) and (full or not their_day(found))))
+    first = pick = waits = None
+    for found in issues:
+        if not to_sort(found):
             continue
+        number = found["number"]
         changed = _seconds(found.get("updated_at"))
         first = changed if first is None else min(first, changed)
-        author = found["user"]["id"]
-        if len(day) >= SORTS_A_DAY:
+        if full:
             waits = waits or (
                 f"Sorting issues from outside the team in {ck.cfg.repo} "
                 f"waits: {len(day)} sorting tasks were made in the last 24 "
                 f"hours, the most for a day. Issue #{number}, and those "
                 f"after it, are sorted as that count falls.")
             break
-        if sum(rec.get("author") == author for rec in day) >= (
-                SORTS_A_DAY_EACH):
+        if their_day(found):
             waits = waits or (
                 f"Issue #{number} in {ck.cfg.repo}, from outside the team, "
                 f"waits to be sorted: its author had {SORTS_A_DAY_EACH} "
                 f"issues sorted in the last 24 hours, the most for one "
                 f"account.")
             continue
-        pick = (number, author, _seconds(found["created_at"]))
+        pick = (number, found["user"]["id"], _seconds(found["created_at"]))
         break
     moved = _stamp(_sort_from(ck, data, first, read, edge))
     if data.get("sort_from") != moved:
@@ -593,22 +599,35 @@ def next_sort(ck: Any, data: dict[str, Any]) -> None:
                           persona=persona, title=f"Sort issue #{number}",
                           autonomy="judgement")
         _sorting_task(ck, data, number, made, author, created)
+    if read == "long":
+        _tell_daily(ck, data, note, "long", (
+            f"At least {len(issues)} open issues and pull requests in "
+            f"{ck.cfg.repo} have changed since {listed_from}, as many as a "
+            f"check reads: each check reads them from the one changed least "
+            f"recently, and moves on past those that need no sorting. "
+            f"Closing the issues that need nothing more shortens the "
+            f"list."))
     if waits is not None:
         _tell_daily(ck, data, note, "capped", waits)
 
 
-def _open_issues(ck: Any, since: str) -> tuple[list[Any], str,
-                                                float | None]:
+def _open_issues(ck: Any, since: str, stops: Callable[[Any], bool],
+                 ) -> tuple[list[Any], str, float | None]:
     """The open issues (and pull requests) changed since *since*, those
-    changed least recently first; how the read ended: "whole", "long" (as
-    many as a check reads, :data:`.github.MAX_PAGES` answers) or "late"
-    (the check's time ran out); and, when it did not end whole, when the
-    last one read was changed. Each answer after the first starts at the
-    last one read (a second before, in case GitHub reads "since" as
-    "after"), so that an issue that changes or closes meanwhile shifts no
-    other past the check; one seen twice is kept once. Only an answer
-    that brings nothing later is followed by the next page of the
-    same."""
+    changed least recently first, read until an answer holds one that
+    *stops* the reading; how the read ended: "whole", "found" (an answer
+    held one that stops it), "long" (as many answers as a check reads,
+    :data:`.github.MAX_PAGES`) or "late" (the check's time ran out); and,
+    when it ended "long" or "late", when the last one read was changed.
+
+    Each answer after the first starts at the last issue read, a second
+    before it (in case GitHub reads "since" as "after"), so that an issue
+    that changes or closes meanwhile shifts no other past the check; one
+    seen twice is kept once. Only when the last issue of an answer
+    changed no later than a second after where the answer started is the
+    next page of the same asked: there, an issue that closes or changes
+    meanwhile can shift another past the check, which needs a whole
+    answer changed within two seconds."""
     from . import github
     from .lead import Late, _seconds, _stamp
 
@@ -627,14 +646,17 @@ def _open_issues(ck: Any, since: str) -> tuple[list[Any], str,
         if not isinstance(answer, list) or not all(
                 isinstance(item, dict) for item in answer):
             raise Unknown("the issues: the answer is not a list of issues")
-        items += [item for item in answer if item.get("number") not in seen]
+        new = [item for item in answer if item.get("number") not in seen]
+        items += new
         seen.update(item.get("number") for item in answer)
         if len(answer) < github.PER_PAGE:
             return items, "whole", None
+        if any(map(stops, new)):
+            return items, "found", None
         last = _seconds(answer[-1].get("updated_at"))
         if last - 1 > start:
             start, page = last - 1, 1
-        else:  # a whole answer changed within the same second
+        else:
             page += 1
     return items, "long", last
 
@@ -652,7 +674,7 @@ def _sort_from(ck: Any, data: dict[str, Any], first: float | None,
 
     if first is not None:
         at = first
-    elif read != "whole":
+    elif read != "whole":  # "long" or "late": *edge* is known
         at = edge
     else:
         at = ck.now - DAY_S
