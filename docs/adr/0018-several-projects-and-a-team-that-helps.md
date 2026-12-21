@@ -127,7 +127,8 @@
    The folder holds:
    - a helper's trust file, `helper.json`;
    - its locks, `helper.lock` and `helper-take.lock`;
-   - its `working/` folder and its `roll-call.json`;
+   - its `working/` folder, which also holds the roll call's memory,
+     `roll-call.json`;
    - a lead's list, `helpers.json`.
 2. The notebook stays where ADR 0017 part 1 put it, under
    `~/.local/share/tigerharness/notebooks/`: notes are not settings.
