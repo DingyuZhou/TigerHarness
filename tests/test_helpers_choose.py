@@ -1119,8 +1119,44 @@ class TestPullRequest:
         [line] = check(fake, path, root, 62)
         assert line.startswith("pull request #1: review task ")
 
-    def ready(self, fake, ref=f"helper/issue-{ISSUE}", body=None):
-        fake.pulls = [(f"{SAI[1]}:{ref}", False, "open")]
+    def test_one_tried_that_now_answers_a_newer_order_is_reviewed(
+            self, fake, path, root, task, tmp_path):
+        given(fake, path, root, task, tmp_path)
+        check(fake, path, root, 60)
+        fake.issue(1, SAI[0], "a pull request", pull_request=True)
+        self.ready(fake)
+        fake.fail_on[f"PATCH {REPO}/issues/1"] = ["502"]
+        check(fake, path, root, 61)
+        assert state(root)["close_told"] == [1]
+        code, out = run(fake, path, "send", task, "--to", "Sai", "--order",
+                        str(order_file(tmp_path)), "--issue", str(ISSUE),
+                        now=at(62))
+        assert code == 0, out
+        take(fake)
+        start = len(fake.calls)
+        [line] = check(fake, path, root, 63)
+        assert line.startswith("pull request #1: review task ")
+        assert f"PATCH {REPO}/issues/1" not in fake.calls[start:]
+
+    def test_a_draft_is_closed_too(self, fake, path, root, task, tmp_path):
+        """A draft for a withdrawn order is closed while the lead keeps
+        the withdrawal: made ready later, it is still no review task."""
+        given(fake, path, root, task, tmp_path)
+        check(fake, path, root, 60)
+        fake.issue(1, SAI[0], "a pull request", pull_request=True)
+        self.ready(fake, draft=True)
+        assert check(fake, path, root, 61) == [
+            "pull request #1: closed, its order was withdrawn"]
+        self.ready(fake)
+        days = 31 * 24 * 60
+        assert check(fake, path, root, days) == []
+        assert check(fake, path, root, days + 1) == []
+        assert not [p for p in (root / "active").iterdir()
+                    if "review" in p.name]
+
+    def ready(self, fake, ref=f"helper/issue-{ISSUE}", body=None,
+              draft=False):
+        fake.pulls = [(f"{SAI[1]}:{ref}", draft, "open")]
         if body:
             fake.pull_extra[1] = {"body": body}
 
@@ -1243,7 +1279,7 @@ class TestPullRequest:
         assert fake.pulls[0].state == "closed"
         assert fake.issues[1].comments == []
 
-    def test_it_is_closed_as_an_issue_and_one_it_cannot_close_is_told(
+    def test_it_closes_as_an_issue_and_retries_and_tells_once(
             self, fake, path, root, task, tmp_path):
         """The lead's token may try to close an issue; a pull request is
         one. One it could not close is tried again at each check, never

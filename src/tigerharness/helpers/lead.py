@@ -1715,8 +1715,10 @@ def _linked(data: dict[str, Any], helper: Known, pull: dict[str, Any]) -> bool:
 def _review_open(ck: Check, data: dict[str, Any], pull: Any) -> None:
     """An open pull request: a review task when a known helper opened it
     from a repository of its own (:func:`_helpers_own`), it is ready, and
-    it answers no order still followed. One for an order the lead withdrew
-    is closed instead (ADR 0016, rule 14)."""
+    it answers no order still followed. One for an order the lead withdrew,
+    a draft too, is closed instead (ADR 0016, rule 14); so is one the lead
+    closed or tried to close for that, once the withdrawal is forgotten,
+    unless it now answers a newer order."""
     from .choose import close_withdrawn, withdrawn_pull
 
     if not isinstance(pull, dict) or type(pull.get("number")) is not int:
@@ -1724,13 +1726,13 @@ def _review_open(ck: Check, data: dict[str, Any], pull: Any) -> None:
     user = pull.get("user")
     helper = ck.cfg.by_account(user.get("id") if isinstance(user, dict)
                                else None)
-    if (helper is None or pull.get("draft") is not False
-            or not _helpers_own(pull, helper)):
+    if helper is None or not _helpers_own(pull, helper):
         return
     tried = data.get("closed_pulls", []) + data.get("close_told", [])
-    if pull["number"] in tried or withdrawn_pull(data, helper, pull):
+    if (withdrawn_pull(data, helper, pull)
+            or pull["number"] in tried and not _linked(data, helper, pull)):
         return close_withdrawn(ck, data, pull)  # never a review task
-    if not _linked(data, helper, pull):
+    if pull.get("draft") is False and not _linked(data, helper, pull):
         _review(ck, data, pull["number"], helper, None, None)
 
 
