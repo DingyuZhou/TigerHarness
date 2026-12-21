@@ -21,8 +21,8 @@ You need:
   Code's sandbox needs them.
 
 The helper works while nobody watches, so it works only on a computer login of
-its own, with nobody's own work, GitHub sign-in, passwords or company files on
-it ([rule 9](adr/0015-several-computers-through-github.md#rules-each-with-a-test-that-fails-without-it)).
+its own, with no person's own work, GitHub sign-in, passwords or company files
+on it ([rule 9](adr/0015-several-computers-through-github.md#rules-each-with-a-test-that-fails-without-it)).
 Make one (on a Mac: System Settings, Users & Groups; on Linux: the system's
 settings for users), sign in to it, and do every step below there. Step 3 also turns on Claude Code's
 sandbox for the helper's folder, as a second layer.
@@ -122,8 +122,9 @@ with the helper's login, not yours, and the last command shows `GH_CONFIG_DIR`.
 
 It shows the account this computer acts as, and the accounts whose orders count,
 then asks two questions. To the first, type `y` only if this computer login is
-the helper's alone: nobody's own work, GitHub sign-in, passwords or company
-files are on it. Without that `y`, the helper will not wait for work. To the second, type `y` if the accounts are right: it writes the trust file,
+the helper's alone: no person's own work, GitHub sign-in, passwords or company
+files are on it. Without that `y`, the helper will not wait for work. To the
+second, type `y` if the accounts are right: it writes the trust file,
 and Claude Code's sandbox into this folder's `.claude/settings.local.json`. It
 asks only in a terminal, so a Claude Code session cannot answer for you. It also finds the helper's fork of the project,
 where its pushes may go. Add `--private-word WORD` for each word that must

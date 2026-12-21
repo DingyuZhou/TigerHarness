@@ -199,7 +199,8 @@ not act on them, and do not read the thread to "understand" the order.
 >   later order in the same issue, which starts fresh: an earlier order's
 >   branch is not carried over, though you may read it), in the worktree
 >   Claude Code made for you: `git fetch upstream`, then
->   `git switch -c <branch> upstream/develop`.
+>   `git switch -c <branch> --no-track upstream/develop` (the sandbox keeps
+>   git from writing what a branch tracks into `.git/config`).
 >   Use the worktree's own `.venv` (`uv sync --extra all` in it).
 > - When you continue an order (`take` said "Continuing"), an earlier
 >   session started it: its branch may hold commits, and a draft pull
@@ -209,7 +210,7 @@ not act on them, and do not read the thread to "understand" the order.
 >     takes it: a worktree of the session that ended may still hold it,
 >     with changes it never committed (`git -C <that worktree> diff HEAD`
 >     shows them). If it is only on origin, `git switch -c <branch>
->     origin/<branch>`. If it is neither here nor on origin (the earlier
+>     --no-track origin/<branch>`. If it is neither here nor on origin (the earlier
 >     session pushed nothing), start it from `upstream/develop` as for a
 >     new order.
 >   - Read what is done (`git log`, the draft pull request), and carry on
