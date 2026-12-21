@@ -72,7 +72,8 @@ held, the most urgent first and the older first among equals:
    the task's files read anew: a task marked private since, or whose files now hold
    eight words in a row of its order, or whose title or order names this computer,
    goes to the Operator, and nothing is posted. The order is checked before its issue
-   opens, so no issue opens for an order that cannot go. A file it cannot read waits
+   opens, as it goes to the helper picked, so no issue opens for an order that cannot
+   go. A file it cannot read waits
    for the next check, an order whose post is in doubt with it.
 3. **Not taken within its waiting time** (below), and at most an hour: the lead
    withdraws the order. It posts the one post
@@ -198,9 +199,11 @@ held, the most urgent first and the older first among equals:
 - **A withdrawn order's pull request is never landed:** the lead notes on the task
   each withdrawn order's helper account, branch and issue. A pull request for that
   order (as above: that account, and a branch of that issue or `Work order: #<issue>`)
-  becomes no review task, and the lead closes it with a plain comment. It closes it as
-  an issue, which its token may do; one it cannot close is told to the Operator once,
-  to close it. So
+  becomes no review task, and the lead closes it with a plain comment. It closes it
+  through the issues endpoint, as a token with Issues: write may try. One it could not
+  close is tried again at each check and told to the Operator once, to close it if it
+  stays open. The lead keeps the number of each pull request it closed or tried to,
+  so none becomes a review task once the withdrawal itself is forgotten. So
   a helper that passed its last check just before a withdrawal landed, and marked its
   pull request ready, changes nothing.
 - **A helper that lost an order for going quiet** is not picked again for a day.
@@ -292,7 +295,8 @@ These come in addition to ADR 0015's rules.
 13. A waiting time under 30 minutes or over 1440 is refused.
 14. A pull request for an order the lead withdrew (opened by that helper from a
     repository of its own, on a branch of that order's issue or with `Work order:
-    #<issue>` in its body) never becomes a review task.
+    #<issue>` in its body) never becomes a review task, not even after the 30 days
+    the lead keeps the withdrawal.
 15. A helper that lost an order for going quiet is not picked for a day.
 16. An issue of a taken order that cannot be read for longer than its waiting time is
     told to the Operator once; the order stays where it is. Unless it answered "not
@@ -334,8 +338,9 @@ These come in addition to ADR 0015's rules.
   the helpers tried, the withdrawn orders' accounts and branches, the pings, whether
   each order's pull request has been ready, each helper's last withdrawal for going
   quiet, the roll call's last good read (and lines carried from an earlier roll call),
-  the posts seen in each issue, the messages for the Operator not yet sent, and the
-  tasks the lead works whose resume is not yet done. Its reader checks each of these
+  the posts seen in each issue, the messages for the Operator not yet sent, the
+  tasks the lead works whose resume is not yet done, and the pull requests of
+  withdrawn orders it closed or could not close. Its reader checks each of these
   fields as the check writes it, and refuses the record otherwise, before anything
   reaches GitHub or the board; it ignores keys it does not know (the account an older
   record kept for the lead is one: the lead is the account each check signs in as),

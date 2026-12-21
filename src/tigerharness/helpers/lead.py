@@ -814,8 +814,9 @@ def _unfit_for_any(data: dict[str, Any]) -> str | None:
     if not (isinstance(quiet, dict) and all(
             _is_helper(k) and _is_stamp(v) for k, v in quiet.items())):
         return "quiet"
-    if not _all(_is_number)(data.get("closed_pulls", [])):
-        return "closed_pulls"
+    for name in ("closed_pulls", "close_told"):
+        if not _all(_is_number)(data.get(name, [])):
+            return name
     return None
 
 
@@ -1726,8 +1727,9 @@ def _review_open(ck: Check, data: dict[str, Any], pull: Any) -> None:
     if (helper is None or pull.get("draft") is not False
             or not _helpers_own(pull, helper)):
         return
-    if withdrawn_pull(data, helper, pull):
-        return close_withdrawn(ck, data, pull)
+    tried = data.get("closed_pulls", []) + data.get("close_told", [])
+    if pull["number"] in tried or withdrawn_pull(data, helper, pull):
+        return close_withdrawn(ck, data, pull)  # never a review task
     if not _linked(data, helper, pull):
         _review(ck, data, pull["number"], helper, None, None)
 

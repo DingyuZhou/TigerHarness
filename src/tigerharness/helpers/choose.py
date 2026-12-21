@@ -35,9 +35,9 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .github import (
-    ANSWER_HEAD, HERE_HEAD, HERE_V1_HEAD, NAME_MAX, ORDER_END, ORDER_HEAD,
-    PING_HEAD, ROLL_CALL, Config, Gone, SetupError, TooLong, Unknown,
-    has_line, leaks, mark, marked_names, numbered, numbered_mark, same_name,
+    ANSWER_HEAD, HERE_HEAD, HERE_V1_HEAD, ORDER_END, ORDER_HEAD, PING_HEAD,
+    ROLL_CALL, Config, Gone, SetupError, TooLong, Unknown, has_line, leaks,
+    mark, marked_names, numbered, numbered_mark, same_name,
 )
 from .helper import PRIORITIES, _post, branch, standing
 from .lead import (
@@ -201,7 +201,7 @@ def _place(ck: Check, data: dict[str, Any], task_id: str,
     if helper is None:
         return _lead_works(ck, data, task_id)
     if "issue" not in task:
-        _open(ck, data, task_id)
+        _open(ck, data, task_id, helper)
         if "issue" not in task:
             return None  # its answer was lost: found at the next check
     _send(ck, data, task_id, helper)
@@ -295,18 +295,20 @@ def _resume(ck: Check, data: dict[str, Any], task_id: str) -> None:
     write_state(ck.root, data)
 
 
-def _open(ck: Check, data: dict[str, Any], task_id: str) -> None:
+def _open(ck: Check, data: dict[str, Any], task_id: str,
+          helper: Known) -> None:
     """Open the task's issue, noted first: one whose answer was lost is
-    found at the next check by the key in its text."""
+    found at the next check by the key in its text. The order to
+    *helper*, picked for it, is checked too: no issue opens for an order
+    that cannot go."""
     task = data["any"][task_id]
     key = task.setdefault("key", secrets.token_hex(8))
     body = (f"A task the lead gives to one of its helpers (ADR 0016). Its "
             f"work order follows in a comment.\n\n<!-- tigerharness:task "
             f"key={key} -->")
-    # The order is checked too: no issue opens for one that cannot go.
     why = _unfit_post(ck, task_id, task, [
         ("title", f"{task['title']}\n{body}", task["title"]),
-        ("order", _order_body(task, "x" * NAME_MAX), task["order"])])
+        ("order", _order_body(task, helper.name), task["order"])])
     if why:
         return end(ck, data, task_id, f"goes to the Operator: {why}")
     task["pending"] = {"kind": "open", "at": _stamp(ck.now)}
@@ -387,7 +389,7 @@ def _send(ck: Check, data: dict[str, Any], task_id: str,
     if why:
         return end(ck, data, task_id, f"goes to the Operator: {why}")
     if not any(same_name(helper.name, t) for t in task["asked"]):
-        task["asked"].append(helper.name)  # once: an order again is one
+        task["asked"].append(helper.name)  # once, however often posted
     task["pending"] = {"kind": "order", "helper": helper.name,
                        "at": _stamp(ck.now)}
     write_state(ck.root, data)
@@ -740,9 +742,10 @@ def withdrawn_pull(data: dict[str, Any], helper: Known, pull: Any) -> bool:
 def close_withdrawn(ck: Check, data: dict[str, Any], pull: dict[str, Any],
                     ) -> None:
     """Close a pull request for a withdrawn order, with a plain comment,
-    once: it is never landed (rule 14). It is closed as an issue, which
-    the lead's token may do (Issues: write). One the lead cannot close
-    is told to the Operator, once, to close it."""
+    once: it is never landed (rule 14). It is closed as an issue, through
+    the issues endpoint (a token with Issues: write may try that). One it
+    could not close is tried again at each check, and its number kept so
+    that it never becomes a review task; the Operator hears of it once."""
     number = pull["number"]
     closed = data.setdefault("closed_pulls", [])
     if number in closed:
@@ -753,11 +756,15 @@ def close_withdrawn(ck: Check, data: dict[str, Any], pull: dict[str, Any],
                    body={"state": "closed"})
     except Unknown as exc:
         log.info("helpers check: closing pull request #%d: %s", number, exc)
-        closed.append(number)
+        told = data.setdefault("close_told", [])
+        if number in told:
+            return None
+        told.append(number)
         _say(data, f"Pull request #{number} answers a work order the lead "
-                   f"withdrew, so it is never landed, but the lead could not "
-                   f"close it ({exc}): close it.")
-        return _did(ck, data, f"pull request #{number}: not closed, its "
+                   f"withdrew, so it is never landed. The lead could not "
+                   f"close it ({exc}), and tries again at each check: close "
+                   f"it if it stays open.")
+        return _did(ck, data, f"pull request #{number}: not closed yet, its "
                               f"order was withdrawn; told")
     closed.append(number)
     write_state(ck.root, data)

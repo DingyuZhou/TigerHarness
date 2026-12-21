@@ -580,6 +580,32 @@ class TestPostsInDoubt:
         monkeypatch.setattr(lead, "_user_name", lambda: "sai")
         given(fake, path, root, task, tmp_path)
 
+    def test_a_title_naming_this_computer_opens_no_issue(
+            self, fake, path, root, task, tmp_path):
+        from pathlib import Path
+        roll(fake, "Sai")
+        for_any(fake, path, task, tmp_path)
+        change(root, lambda d: d["any"][task].update(
+            title=f"Logs in {Path.home()}"))
+        assert check(fake, path, root)[-1].startswith(
+            f"task {task}: goes to the Operator: its title would leak "
+            f"(line 1: the home folder")
+        assert ISSUE not in fake.issues
+
+    def test_an_order_that_would_leak_to_the_helper_picked_opens_no_issue(
+            self, fake, path, root, task, tmp_path):
+        """The order is checked at the issue's opening as it goes to the
+        helper picked, its name in it."""
+        roll(fake, "Sai")
+        for_any(fake, path, task, tmp_path)
+        cfg = lead.load_lead(path)
+        lead.write_lead(path, lead.LeadConfig(cfg.repo, cfg.journal,
+                                              cfg.helpers, ("sai",)))
+        assert check(fake, path, root) == [
+            f"task {task}: goes to the Operator: its order would leak (line "
+            f"1: private word 1 of helper.json)"]
+        assert ISSUE not in fake.issues
+
     def test_a_task_file_it_cannot_read_waits_for_the_next_check(
             self, fake, path, root, task, tmp_path):
         roll(fake, "Sai")
@@ -1219,26 +1245,52 @@ class TestPullRequest:
 
     def test_it_is_closed_as_an_issue_and_one_it_cannot_close_is_told(
             self, fake, path, root, task, tmp_path):
-        """The lead's token may close an issue; a pull request is one. One
-        it cannot close is never landed, nor reviewed: the Operator hears
-        once that it is to be closed, and the lead leaves it to them."""
+        """The lead's token may try to close an issue; a pull request is
+        one. One it could not close is tried again at each check, never
+        reviewed, also once its order is forgotten, and the Operator
+        hears of it once."""
         given(fake, path, root, task, tmp_path)
         check(fake, path, root, 60)
         fake.issue(1, SAI[0], "a pull request", pull_request=True)
         self.ready(fake)
-        fake.fail_on[f"PATCH {REPO}/issues/1"] = ["403"]
+        fake.fail_on[f"PATCH {REPO}/issues/1"] = ["403", "502"]
         slack = Slack()
         assert check(fake, path, root, 61, slack=slack) == [
-            "pull request #1: not closed, its order was withdrawn; told"]
+            "pull request #1: not closed yet, its order was withdrawn; told"]
         assert f"PATCH {REPO}/pulls/1" not in fake.calls
-        assert slack.said[-1].startswith(
+        assert slack.said == [
             "Pull request #1 answers a work order the lead withdrew, so it "
-            "is never landed, but the lead could not close it")
+            "is never landed. The lead could not close it (GitHub answered "
+            "403), and tries again at each check: close it if it stays "
+            "open."]
         start = len(fake.calls)
         assert check(fake, path, root, 62, slack=slack) == []
-        assert len(slack.said) == 1 and not [
-            p for p in (root / "active").iterdir() if "review" in p.name]
-        assert f"PATCH {REPO}/issues/1" not in fake.calls[start:]
+        assert fake.calls[start:].count(f"PATCH {REPO}/issues/1") == 1
+        days = 31 * 24 * 60
+        fake.fail_on[f"PATCH {REPO}/issues/1"] = ["403"]
+        assert check(fake, path, root, days, slack=slack) == []
+        assert state(root)["withdrawn"] == []
+        assert not [p for p in (root / "active").iterdir()
+                    if "review" in p.name]
+        assert check(fake, path, root, days + 1, slack=slack) == [
+            "pull request #1: closed, its order was withdrawn"]
+        assert fake.pulls[0].state == "closed" and len(slack.said) == 1
+
+    def test_one_closed_is_never_reviewed_once_its_order_is_forgotten(
+            self, fake, path, root, task, tmp_path):
+        given(fake, path, root, task, tmp_path)
+        check(fake, path, root, 60)
+        fake.issue(1, SAI[0], "a pull request", pull_request=True)
+        self.ready(fake)
+        assert check(fake, path, root, 61) == [
+            "pull request #1: closed, its order was withdrawn"]
+        self.ready(fake)
+        days = 31 * 24 * 60
+        assert check(fake, path, root, days) == []
+        assert state(root)["withdrawn"] == []
+        assert check(fake, path, root, days + 1) == []
+        assert not [p for p in (root / "active").iterdir()
+                    if "review" in p.name]
 
     @pytest.mark.parametrize("ref", [f"helper/issue-{ISSUE}-2",
                                      f"helper/issue-{ISSUE}-fix"])
@@ -1252,6 +1304,14 @@ class TestPullRequest:
         self.ready(fake, ref)
         assert check(fake, path, root, 61) == [
             "pull request #1: closed, its order was withdrawn"]
+
+    def test_one_on_another_issues_branch_is_reviewed(
+            self, fake, path, root, task, tmp_path):
+        given(fake, path, root, task, tmp_path)
+        check(fake, path, root, 60)
+        self.ready(fake, f"helper/issue-{ISSUE}0")
+        [line] = check(fake, path, root, 61)
+        assert line.startswith("pull request #1: review task ")
 
     def test_another_of_the_helpers_is_reviewed(self, fake, path, root, task,
                                                 tmp_path):
@@ -1498,7 +1558,8 @@ class TestReads:
         ("withdrawn", [{"account": 1, "branch": "helper/issue-1-1",
                         "issue": 1, "at": "2026-12-17T12:00:00Z"}]),
         ("tell", [{"text": 5}]), ("tell", [{"text": "x", "tried": "noon"}]),
-        ("quiet", {"Sai": "noon"}), ("quiet", []), ("closed_pulls", ["1"])])
+        ("quiet", {"Sai": "noon"}), ("quiet", []), ("closed_pulls", ["1"]),
+        ("close_told", [0])])
     def test_a_record_field_not_as_written_stops_the_check(
             self, fake, path, root, task, tmp_path, where, value):
         """Every field of a task for any helper is checked when the record
