@@ -190,14 +190,15 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
    folder or file open to others or of another user, a file that is a link or not a
    plain file, and one that holds more than the token. The hard-limits guard
    refuses a session's command line (Bash's or Monitor's) that names `lead-gh`,
-   with quotes or backslashes inside the name too, and a Read, Grep, Glob or
+   with quotes, backslashes or empty backticks inside the name too, in any case,
+   and a Read, Grep, Glob or
    edit of a path in that folder. Every drive on the computer runs it before
    all those tools. A team's own sessions run the team's copy, which does so
    once `init --refresh` has put the current one in, and before Monitor, Read,
    Grep and Glob only where the team's settings entry names them, as a new
    team's does (`init --refresh` widens an older team's entry when its matcher
    and command are the ones init wrote and it holds no other hook; any other
-   needs `|Monitor|Read|Grep|Glob` added by hand). It keeps a session from
+   needs `|Monitor|Read|Grep|Glob` added by hand, as the refresh says). It keeps a session from
    reading the token by accident or by its name, not from a command on a folder
    above it (`grep -r`, `cp -r` or `tar` of `~/.config`) or one that builds the
    name, nor one set on it ([security.md](../security.md#what-it-guards)). The rest of the reach the

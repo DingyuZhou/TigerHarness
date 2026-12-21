@@ -148,7 +148,9 @@ when the vendor's CLI is not on `PATH`.
   lead keeps its GitHub token
   ([ADR 0015](adr/0015-several-computers-through-github.md), rule 4); for
   that it also runs before Monitor (whose command it reads as a Bash
-  line), Read, Grep and Glob. It runs on the system
+  line), Read, Grep and Glob. A command on a folder above the token
+  (`grep -r ~/.config`), or one that builds its name, gets past it. It
+  runs on the system
   `python3` and lets a call through when it cannot run, so a broken guard
   never locks a session. It is a seat belt
   against mistakes, not a wall: a git alias, a script or another
