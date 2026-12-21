@@ -2304,7 +2304,7 @@ def setup(gh: GitHub, path: Path | None, repo: str, helper: str,
         mac, sandbox.program_folders(home, shutil.which,
                                      Path(sys.base_prefix),
                                      Path(sys.prefix)), claude, folder,
-        project.closed_places(top), project.word_places(top))
+        project.closed_places(top, path.parent), project.word_places(top))
     for problem in sandbox.problems():
         print(f"Note: {problem}: Claude Code's sandbox is weaker in this "
               f"clone.", file=out)

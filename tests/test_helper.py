@@ -3840,7 +3840,10 @@ class TestSandbox:
                                    str(book)]}},
             "permissions": {"blockReadsOutsideWorkingDirectories": True},
             "deny": list(dict.fromkeys([
-                f"Edit(/{trust})", f"Edit(/{root}/helper.json)",
+                f"Edit(/{trust})",
+                *(f"Edit(/{root}/projects/*/*/{name})"
+                  for name in ("helper.json", "helpers.json", "moving")),
+                f"Edit(/{root}/helper.json)",
                 f"Edit(/{root}/helpers.json)", f"Edit(/{root}/forgotten/**)",
                 f"Edit(/{root}/lead-gh/**)",
                 *(f"Edit(/{clone}/{name})" for name in (
@@ -3871,7 +3874,7 @@ class TestSandbox:
         book = tmp_path / "book"
         root = trust.parent
         got = sandbox.block(clone, trust, home, gh, False, [home / "bin"],
-                            claude, book, project.closed_places(root),
+                            claude, book, project.closed_places(root, root),
                             project.word_places(root))
         assert got == self.expected(clone, trust, home, gh, [home / "bin"],
                                     claude, book, root)
@@ -3881,7 +3884,7 @@ class TestSandbox:
         assert str(trust) not in writes and str(trust.parent) not in writes
         assert all(rule.startswith("Edit(//") for rule in got["deny"])
         mac = sandbox.block(clone, trust, home, gh, True, [home / "bin"],
-                            claude, book, project.closed_places(root),
+                            claude, book, project.closed_places(root, root),
                             project.word_places(root))
         assert mac["sandbox"].pop("enableWeakerNetworkIsolation") is True
         assert mac == got

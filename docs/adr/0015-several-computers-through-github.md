@@ -312,13 +312,17 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
    - **Claude Code's own file tools.** Read, Edit and Write run outside the
      sandbox. The same file makes Read refuse files outside the clone
      (`blockReadsOutsideWorkingDirectories`), and deny rules keep Edit and Write
-     off the trust files and the lead's files in `~/.config/tigerharness/`
-     (every project's there as setup runs, the old place's, `forgotten/`, the
-     lead's sign-in), and off the clone's Claude Code settings, skills, hooks,
-     git hooks and git settings. Not off that folder whole: Claude Code makes
-     each Edit deny rule a write deny of the sandbox too, which wins over the
-     places a command may write, and the helper's commands write their lock
-     files and `working/` there. The setting that keeps Edit and Write in the
+     off what decides trust and sign-in in `~/.config/tigerharness/`: every
+     project's trust file, lead's list and move marker (as patterns, so a
+     project set up later's too), each other project's folder as setup runs,
+     the old place's files, `forgotten/` and the lead's sign-in. They also
+     keep them off the clone's Claude Code settings, skills, hooks, git hooks
+     and git settings. Not off that folder whole: Claude Code makes each Edit
+     deny rule a write deny of the sandbox too, which wins over the places a
+     command may write, and the helper's commands write their lock files and
+     `working/` there. On Linux the sandbox takes no `*` inside a path, so
+     `/sandbox` warns of the three patterns; commands may not write there
+     anyway. The setting that keeps Edit and Write in the
      clone is left off: it takes away the EnterWorktree tool.
    - **What else setup says.** It notes settings that weaken the sandbox: an
      administrator's that turn it off, let commands out of it or turn off its

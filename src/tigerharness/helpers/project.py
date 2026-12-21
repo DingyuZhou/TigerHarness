@@ -41,6 +41,9 @@ TRUST = "helper.json"
 LEAD = "helpers.json"
 #: The lead's own sign-in to GitHub (:func:`.lead.lead_gh_dir`).
 LEAD_GH = "lead-gh"
+#: A project folder's two names, as :func:`folder` makes them.
+_OWNER = re.compile(r"[a-z0-9][a-z0-9-]*")
+_NAME = re.compile(r"[a-z0-9._-]+")
 #: Written into a project's folder for as long as setup moves files in.
 MOVING = "moving"
 #: What the clone's exclude file gets, so that git never adds them: the
@@ -301,17 +304,29 @@ def word_places(root: Path) -> list[Path]:
     return [root / "projects", root / TRUST, root / LEAD, root / "forgotten"]
 
 
-def closed_places(root: Path) -> list[str]:
+def closed_places(root: Path, own: Path) -> list[str]:
     """What Claude Code's Edit and Write tools may not change in *root*,
-    as deny rules name them (a folder ends in ``/**``): each project's
-    trust file and lead's list there as setup runs, the old place's,
-    ``forgotten/`` and the lead's sign-in. Not *root* whole: Claude Code
-    makes each Edit deny rule a write deny of its sandbox too, and that
-    would close the lock files and ``working/`` that the helper's own
-    commands write. A project set up later is in a clone's rules once
-    setup runs there again."""
-    files = [p / name for p in _projects(root) for name in (TRUST, LEAD)]
-    return [*(str(p) for p in files), str(root / TRUST), str(root / LEAD),
+    as deny rules name them (a folder ends in ``/**``), for the project
+    whose folder is *own*:
+
+    - every project's trust file, lead's list and move marker, as
+      patterns, so that a project set up later is closed too. (On Linux
+      the sandbox takes no ``*`` inside a path: ``/sandbox`` warns of
+      these three, and commands may not write there anyway.)
+    - each other project's folder whole, as setup runs; one set up later
+      is, once setup runs in this clone again. Only folders named as
+      :func:`folder` names them: a stray name may not make a rule.
+    - the old place's trust file and list, ``forgotten/`` and the lead's
+      sign-in.
+
+    Not *root* whole: Claude Code makes each Edit deny rule a write deny
+    of its sandbox too, and that would close the lock files and
+    ``working/`` that the helper's own commands write."""
+    every = root / "projects" / "*" / "*"
+    others = [p for p in _projects(root) if p != own
+              and _OWNER.fullmatch(p.parent.name) and _NAME.fullmatch(p.name)]
+    return [*(str(every / name) for name in (TRUST, LEAD, MOVING)),
+            *(f"{p}/**" for p in others), str(root / TRUST), str(root / LEAD),
             f"{root / 'forgotten'}/**", f"{root / LEAD_GH}/**"]
 
 

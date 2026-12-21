@@ -8,6 +8,7 @@ Mac too.
 from __future__ import annotations
 
 import contextlib
+import fnmatch
 import io
 import json
 import os
@@ -740,7 +741,14 @@ class TestEveryProjectsWords:
     def test_setup_lets_a_session_read_and_write_its_project_only(
             self, fake, clone, sandbox_config_root):
         project.folder("o/other", sandbox_config_root).mkdir(parents=True)
+        stray = sandbox_config_root / "projects" / "o" / "we*rd"
+        stray.mkdir()
+        # Twice: the second run finds its own folder there, and keeps it
+        # open.
         assert main(fake, *SETUP)[0] == 0
+        assert (folder(sandbox_config_root) / "working").is_dir()
+        code, out = main(fake, *SETUP)
+        assert code == 0, out
         here = folder(sandbox_config_root)
         data = json.loads((clone / ".claude" / "settings.local.json")
                           .read_text())
@@ -752,24 +760,39 @@ class TestEveryProjectsWords:
         assert str(here) in reads and str(sandbox_config_root) not in reads
         assert all(str(p) in reads
                    for p in project.word_places(sandbox_config_root))
-        # Edit and Write may change no trust file or lead's file there,
-        # another project's too; and since each deny rule is a write deny
-        # of the sandbox as well, which wins, none covers a place the
+        # Edit and Write may change no trust file, lead's list or move
+        # marker there, a project's set up later too, nor another
+        # project's folder; and since each deny rule is a write deny of
+        # the sandbox as well, which wins, none covers a place the
         # helper's commands write.
         other = project.folder("o/other", sandbox_config_root)
-        deny = data["permissions"]["deny"]
-        for place in (here / "helper.json", other / "helper.json",
-                      other / "helpers.json",
+        later = project.folder("o/later", sandbox_config_root)
+        rules = [rule[len("Edit(/"):-1] for rule in data["permissions"][
+            "deny"]]
+
+        def closed(path: Path) -> bool:
+            """As Claude Code reads a rule: ``*`` within one name, and a
+            last ``/**`` for all below."""
+            for rule in rules:
+                if rule.endswith("/**"):
+                    if Path(rule[:-3]) in path.parents:
+                        return True
+                elif len(Path(rule).parts) == len(path.parts) and all(
+                        fnmatch.fnmatchcase(name, part) for name, part in
+                        zip(path.parts, Path(rule).parts)):
+                    return True
+            return False
+        for place in (here / "helper.json", here / "helpers.json",
+                      here / "moving", later / "helper.json",
+                      later / "helpers.json", other / "working" / "x",
                       sandbox_config_root / "helper.json",
-                      sandbox_config_root / "helpers.json"):
-            assert f"Edit(/{place})" in deny, place
-        for place in ("forgotten", "lead-gh"):
-            assert f"Edit(/{sandbox_config_root / place}/**)" in deny
-        closed = [Path(rule[len("Edit(/"):-1].removesuffix("/**"))
-                  for rule in deny]
+                      sandbox_config_root / "helpers.json",
+                      sandbox_config_root / "forgotten" / "helper.json",
+                      sandbox_config_root / "lead-gh" / "token"):
+            assert closed(place), place
         for path in map(Path, walls["allowWrite"]):
-            assert not any(c == path or c in path.parents for c in closed), (
-                path)
+            assert not closed(path) and not closed(path / "x"), path
+        assert not any("we*rd" in rule for rule in rules)
 
     def test_the_lead_sign_in_closed_is_the_leads(self):
         # (config_root is moved for each test; the real one is this.)
@@ -922,6 +945,17 @@ class TestHooksAndProgram:
         assert code == helper.REFUSED and "tracks" in out
         monkeypatch.chdir(clone)
         assert main(fake, "where")[0] == 0
+
+    def test_a_clone_that_tracks_it_refuses_in_its_worktrees_too(
+            self, fake, clone, monkeypatch):
+        assert main(fake, *SETUP)[0] == 0
+        git(clone, "commit", "-q", "--allow-empty", "-m", "a")
+        tree = clone / ".claude" / "worktrees" / "w"
+        git(clone, "worktree", "add", "-q", str(tree))
+        git(clone, "add", "-f", ".claude/settings.local.json")
+        monkeypatch.chdir(tree)
+        code, out = main(fake, "where")
+        assert code == helper.REFUSED and "tracks" in out
 
     def test_the_old_place_is_not_checked_for_a_program(
             self, fake, clone, sandbox_config_root):

@@ -119,3 +119,7 @@ many tasks it works at once is `tigerharness journal parallel`.
   [remote-control.md](remote-control.md#limits-worth-knowing).
 - **A team scaffolded by an older tigerharness** lacks newer shipped
   files until you run `tigerharness init --refresh` in it.
+- **A helper's project set up later on the same login** is closed to the
+  Edit and Write tools of the clones set up before it only in part (its
+  trust file, lead's list and move marker), until `tigerharness helper
+  setup` runs in each of them again.
