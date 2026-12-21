@@ -387,9 +387,18 @@ def _lock(path: Path) -> Any:
     return fh
 
 
-def session_alive(env: dict[str, str]) -> Callable[[], bool]:
+#: Where Linux names the first process of this process's PID space.
+PID_ONE = Path("/proc/1/comm")
+
+
+def session_alive(env: dict[str, str],
+                  pid_one: Path = PID_ONE) -> Callable[[], bool]:
     """Is the session that started this command still running? Always
-    True when Claude Code did not say which process it is."""
+    True when Claude Code did not say which process it is. Also True when
+    it cannot be seen because this command runs in a PID space of its own,
+    as Claude Code's sandbox runs commands on Linux (bubblewrap, named by
+    *pid_one*): from there it cannot be told, and at worst the wait runs
+    to its time limit."""
     raw = env.get(PID_ENV, "").strip()
     pid = int(raw) if raw.isdigit() else 0
     if pid <= 0:
@@ -399,7 +408,11 @@ def session_alive(env: dict[str, str]) -> Callable[[], bool]:
         try:
             os.kill(pid, 0)
         except ProcessLookupError:
-            return False
+            try:
+                first = pid_one.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                return False
+            return first.strip() == "bwrap"
         except OSError:
             return True  # it runs, as another user
         return True
@@ -1049,7 +1062,8 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
     walls = sandbox.block(
         clone, path, home,
         sandbox.gh_folder(env, sandbox.read(settings), clone, home),
-        mac, sandbox.program_folders(home, shutil.which))
+        mac, sandbox.program_folders(home, shutil.which,
+                                     Path(sys.base_prefix)))
     for problem in sandbox.problems():
         print(f"Note: {problem}: Claude Code's sandbox is weaker in this "
               f"clone.", file=out)
@@ -1061,8 +1075,9 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
               f"socat, or Claude Code will not start in this clone.",
               file=out)
     try:
-        own = ask("Is this computer login the helper's alone, with nobody's "
-                  "own work, GitHub sign-in or company files on it? [y/N] ")
+        own = ask("Is this computer login the helper's alone: no person's "
+                  "own work, passwords, GitHub sign-in or company files on "
+                  "it? [y/N] ")
         answer = ask(f"Write this to {path}, and Claude Code's sandbox to "
                      f"{settings}? [y/N] ")
     except EOFError:
@@ -1106,8 +1121,8 @@ NO_WALL = ("setup was not told that this computer login is the helper's "
            "alone, and a helper waits for work unattended only on such a "
            "login (ADR 0015, rule 9): Claude Code's sandbox, which setup "
            "also turns on, is a second layer, not a wall. Give the helper "
-           "a login of its own, and run `tigerharness helper setup` there "
-           "in a terminal. Nothing was done")
+           "a login of its own, and run `tigerharness helper setup` there, "
+           "in a terminal in its clone. Nothing was done")
 
 
 def describe(cfg: Config) -> str:
