@@ -181,7 +181,9 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
    rules 4 and 5 catch mistakes.
    - **The check.** Setup asks the person whether the login is the helper's alone
      and keeps the answer in the trust file (`"login": "own"`). Without it, `wait`
-     refuses to start, and setup says so.
+     refuses to start, and setup says so. `wait` reads that file only in the
+     login's own home folder, as its password entry names it: never one
+     `--config` names, nor one under a `$HOME` a command set.
    - **Why not the sandbox alone.** Claude Code's documentation calls its sandbox
      no security boundary. Git data written inside it can make git run a program
      later outside it, as Claude Code's own git does when it makes a worktree. On

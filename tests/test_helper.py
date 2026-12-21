@@ -18,6 +18,7 @@ import shutil
 import shlex
 import subprocess
 import sys
+from unittest import mock
 from pathlib import Path
 
 from datetime import datetime, timedelta
@@ -71,6 +72,10 @@ def cfg() -> Config:
                   fork="helper-bot/project", login="own")
 
 
+#: The real one: the tests' own home is set in conftest.py.
+REAL_HOME = github.real_home
+
+
 @pytest.fixture
 def cfg_path(tmp_path, cfg) -> Path:
     path = tmp_path / "config" / "helper.json"
@@ -88,6 +93,12 @@ def run(fake, cfg_path, *argv, token=lambda: TOKEN, **kw) -> tuple[int, str]:
     kw.setdefault("clone", lambda: cfg_path.parent / "clone")
     kw.setdefault("mac", False)
     out = io.StringIO()
+    if argv[:1] == ("wait",):
+        # wait takes no --config: its trust file is the login's own.
+        with mock.patch.object(helper, "config_path", lambda: cfg_path):
+            code = helper.main(list(argv), env={}, out=out, api=fake.url,
+                               token=token, **kw)
+        return code, out.getvalue()
     code = helper.main(["--config", str(cfg_path), *argv], env={}, out=out,
                        api=fake.url, token=token, **kw)
     return code, out.getvalue()
@@ -1831,13 +1842,15 @@ class TestMain:
         code, out = run(fake, cfg_path, "wait", "--minutes", "0")
         assert code == helper.WAKE and "found no order in 0 minutes" in out
 
-    def test_the_default_github_and_trust_file(self, monkeypatch, tmp_path):
+    def test_the_default_github_and_trust_file(self, monkeypatch, tmp_path,
+                                               sandbox_helper_home):
+        """The trust file is in the login's own home, not in $HOME."""
         monkeypatch.setenv("HOME", str(tmp_path))
         out = io.StringIO()
         assert helper.main(["check", "1"], env={}, out=out,
                            token=lambda: TOKEN) == helper.REFUSED
-        assert str(tmp_path / ".config" / "tigerharness" / "helper.json") \
-            in out.getvalue()
+        assert str(sandbox_helper_home / ".config" / "tigerharness"
+                   / "helper.json") in out.getvalue()
 
     def test_program_names_the_one_beside_this_python(self, monkeypatch,
                                                       tmp_path):
@@ -2692,6 +2705,29 @@ class TestSandbox:
                                                    login="own"))
         code, out = run(fake, cfg_path, "wait")
         assert code == helper.WAKE and "issue #9" in out
+
+    def test_wait_reads_only_the_logins_own_trust_file(
+            self, fake, cfg_path, tmp_path, monkeypatch, sandbox_helper_home):
+        """Not one --config names, nor one in the folder $HOME names: a
+        session could have written either."""
+        fake.issue(9, OPERATOR[0], order())
+        out = io.StringIO()
+        code = helper.main(["--config", str(cfg_path), "wait"], env={},
+                           out=out, api=fake.url, token=lambda: TOKEN)
+        assert code == helper.REFUSED
+        assert "without --config" in out.getvalue()
+        forged = tmp_path / "forged"
+        write_config(forged / ".config" / "tigerharness" / "helper.json",
+                     load_config(cfg_path))
+        monkeypatch.setenv("HOME", str(forged))
+        out = io.StringIO()
+        code = helper.main(["wait"], env={}, out=out, api=fake.url,
+                           token=lambda: TOKEN)
+        assert code == helper.REFUSED
+        assert f"{sandbox_helper_home / '.config'}" in out.getvalue()
+        assert fake.calls == []
+        real = Path(pwd.getpwuid(os.getuid()).pw_dir)
+        assert REAL_HOME() == real and real != forged
 
     def test_the_clone_is_found_from_a_worktree_too(self, tmp_path):
         repo = tmp_path / "repo"

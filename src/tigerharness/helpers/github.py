@@ -22,6 +22,7 @@ import http.client
 import json
 import logging
 import os
+import pwd
 import subprocess
 import tempfile
 import threading
@@ -360,8 +361,15 @@ def has_mark(text: str, head: str, helper: str) -> bool:
 
 # ------------------------------------------------------------ trust file
 
+def real_home() -> Path:
+    """This login's home folder, as its password entry names it: not
+    ``$HOME``, which a command can set to a folder it wrote."""
+    return Path(pwd.getpwuid(os.getuid()).pw_dir)
+
+
 def config_path() -> Path:
-    return Path.home() / ".config" / "tigerharness" / "helper.json"
+    """The trust file, in this login's own home folder."""
+    return real_home() / ".config" / "tigerharness" / "helper.json"
 
 
 #: How many minutes apart ``helper wait`` looks at GitHub, unless the

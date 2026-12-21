@@ -1281,6 +1281,13 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
         return 0 if exc.code == 0 else REFUSED
     env = dict(os.environ) if env is None else env
     out = sys.stdout if out is None else out
+    if args.cmd == "wait" and args.config is not None:
+        # Its trust file says whether this login is the helper's alone:
+        # never one a session could have written.
+        print("tigerharness helper: `wait` reads the trust file in this "
+              "login's own home folder only, as its password entry names "
+              "it: run it without --config. Nothing was done.", file=out)
+        return REFUSED
     path = Path(os.path.abspath(args.config or config_path()))
     mac = sys.platform == "darwin" if mac is None else mac
     try:
