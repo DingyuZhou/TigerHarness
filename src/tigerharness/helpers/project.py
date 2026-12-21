@@ -322,8 +322,9 @@ def closed_places(root: Path, own: Path) -> list[str]:
     Not *root* whole: Claude Code makes each Edit deny rule a write deny
     of its sandbox too, and that would close the lock files and
     ``working/`` that the helper's own commands write."""
+    from .notebook import _same  # by the disk: a link, or another case
     every = root / "projects" / "*" / "*"
-    others = [p for p in _projects(root) if p != own
+    others = [p for p in _projects(root) if not _same(p, own)
               and _OWNER.fullmatch(p.parent.name) and _NAME.fullmatch(p.name)]
     return [*(str(every / name) for name in (TRUST, LEAD, MOVING)),
             *(f"{p}/**" for p in others), str(root / TRUST), str(root / LEAD),

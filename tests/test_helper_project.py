@@ -743,6 +743,9 @@ class TestEveryProjectsWords:
         project.folder("o/other", sandbox_config_root).mkdir(parents=True)
         stray = sandbox_config_root / "projects" / "o" / "we*rd"
         stray.mkdir()
+        # An owner's name no project folder has, beside this project's.
+        (sandbox_config_root / "projects" / "w*rd" / "project").mkdir(
+            parents=True)
         # Twice: the second run finds its own folder there, and keeps it
         # open.
         assert main(fake, *SETUP)[0] == 0
@@ -792,7 +795,18 @@ class TestEveryProjectsWords:
             assert closed(place), place
         for path in map(Path, walls["allowWrite"]):
             assert not closed(path) and not closed(path / "x"), path
-        assert not any("we*rd" in rule for rule in rules)
+        assert not any("we*rd" in rule or "w*rd" in rule for rule in rules)
+
+    def test_the_own_folder_is_never_closed_whole(self, tmp_path):
+        """Also named through a link (or, on a disk that ignores case,
+        in other letters), as --config may name it."""
+        mine = project.folder("o/mine", tmp_path)
+        mine.mkdir(parents=True)
+        (tmp_path / "link").symlink_to(mine)
+        assert f"{mine}/**" not in project.closed_places(tmp_path,
+                                                         tmp_path / "link")
+        assert f"{mine}/**" in project.closed_places(tmp_path,
+                                                     tmp_path / "elsewhere")
 
     def test_the_lead_sign_in_closed_is_the_leads(self):
         # (config_root is moved for each test; the real one is this.)

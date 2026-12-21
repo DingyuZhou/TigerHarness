@@ -17,8 +17,10 @@ computer's folders. From the next session started in the clone:
   temporary folder. Its hosts are GitHub's and PyPI's;
 - Claude Code's Read tool refuses files outside the clone, and deny rules
   keep its Edit and Write tools, which the sandbox does not bind, off
-  the trust files and the lead's files in TigerHarness's folder, and the
-  clone's own settings, skills, hooks and git settings.
+  what decides trust and sign-in in TigerHarness's folder (every
+  project's trust file, lead's list and move marker, other projects'
+  folders, the lead's sign-in: :func:`.project.closed_places`), and off
+  the clone's own settings, skills, hooks and git settings.
 
 It is a second layer, not the wall: Claude Code's documentation calls
 its sandbox no security boundary. Git data written inside it can make git
