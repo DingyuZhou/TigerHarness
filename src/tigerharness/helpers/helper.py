@@ -42,6 +42,7 @@ import logging
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -51,7 +52,7 @@ from pathlib import Path
 from secrets import token_hex
 from typing import Any, Callable, Iterator, NamedTuple, TextIO
 
-from . import hours
+from . import hours, sandbox
 from .github import (
     ANSWER_HEAD, EVERY_MAX, EVERY_MINUTES, HERE_HEAD, HERE_V1_HEAD, ORDER_HEAD,
     PING_HEAD, RETURNED_HEAD, ROLL_CALL, TAKEN_HEAD, Config, GitHub, Gone,
@@ -359,7 +360,7 @@ def roll_call(ctx: Context, line: str, secrets: tuple[str, ...],
     write that worked."""
     if ctx.working is None:
         return
-    memory = ctx.working.parent / "roll-call.json"
+    memory = ctx.working / "roll-call.json"  # where a session may write
     # The marker's version too: a helper updated today writes v2 at once.
     record = {"line": line, "day": today(), "here": HERE_HEAD}
     try:
@@ -1421,6 +1422,33 @@ def _diff_texts(base: str, head: str,
             yield f"commit {commit}, {path}", "\n".join(added), line
 
 
+#: The mode git gives a submodule in a tree.
+SUBMODULE = "160000"
+
+
+def _submodules(base: str, head: str,
+                run: Callable[..., subprocess.CompletedProcess],
+                ) -> Iterator[str]:
+    """``commit <c>, <path>`` for each submodule a commit of *head* adds or
+    moves, of the commits *base* and no remote-tracking branch holds. Git
+    pushes such a submodule's own commits along (``--recurse-submodules``),
+    which no scan of this repository reads. A merge counts where it
+    differs from every parent, as git reads it then; one that takes a
+    parent's submodule as it is does not."""
+    log = _git(run, "log", "--root", "--raw", "-c", "--format=%x00%h", head,
+               "--not", *([base] if base else []), "--remotes")
+    commit = ""
+    for row in log.split("\n"):
+        if row.startswith("\0"):
+            commit = row[1:]
+        elif row.startswith(":"):
+            # ":old new ..." for one parent, "::p1 p2 new ..." for two.
+            parents = len(row) - len(row.lstrip(":"))
+            meta, _, path = row.partition("\t")
+            if meta.lstrip(":").split(" ")[parents] == SUBMODULE:
+                yield f"commit {commit}, {path}"
+
+
 #: What git gives a pre-push hook for a ref it deletes, or one the remote
 #: does not have yet.
 NO_COMMIT = "0" * 40
@@ -1507,7 +1535,8 @@ def scan(cfg: Config, paths: list[str], ranges: list[tuple[str, str]],
          stdin: TextIO | None = None, refs: str = "") -> int:
     """0 when nothing in *paths* (``-``: stdin), in the commits of each
     ``(base, head)`` of *ranges*, or in the ref names *refs* holds a token
-    or a private word; 1, and where, when something does."""
+    or a private word, and no such commit changes a submodule; 1, and
+    where, when something does."""
     texts: list[tuple[str, str, int]] = ([("the ref names", refs, 1)]
                                          if refs else [])
     for p in paths:
@@ -1525,6 +1554,10 @@ def scan(cfg: Config, paths: list[str], ranges: list[tuple[str, str]],
         texts += list(_diff_texts(base, head, run))
     hits = [f"{where}: {note}" for where, text, first in texts
             for note in leaks(text, cfg.private_words, secrets, first)]
+    for base, head in ranges:
+        hits += [f"{where}: a submodule changes; a helper's push changes "
+                 f"none (ADR 0015, rule 5)"
+                 for where in _submodules(base, head, run)]
     for hit in hits:
         print(hit, file=out)
     if hits:
@@ -1586,9 +1619,10 @@ def hook(config: Path | None, out: TextIO,
 
 def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
           words: list[str], out: TextIO, ask: Callable[[str], str],
-          ) -> int:
-    """Look up *logins*, show them, and write the trust file once the
-    person at this computer confirms."""
+          clone: Path, env: dict[str, str], mac: bool) -> int:
+    """Look up *logins*, show them, and write the trust file, and Claude
+    Code's sandbox into *clone* (:mod:`.sandbox`), once the person at this
+    computer confirms."""
     bad = [x for x in logins if not is_login(x)]
     if not is_repo(repo) or not is_name(helper) or bad:
         print("Give --repo owner/name, a --name of letters, digits, - and _, "
@@ -1648,20 +1682,70 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
         print(f"  {name} (account {number})", file=out)
     print(f"and keep {len(kept)} private word(s) from every post and push.",
           file=out)
+    settings = sandbox.settings_path(clone)
+    home = Path.home()
+    walls = sandbox.block(
+        clone, path, home,
+        sandbox.gh_folder(env, sandbox.read(settings), clone, home),
+        mac, sandbox.program_folders(home, shutil.which))
+    for problem in sandbox.problems():
+        print(f"Note: {problem}: Claude Code's sandbox is weaker in this "
+              f"clone.", file=out)
+    lacking = sandbox.missing_tools(sys.platform.startswith("linux"),
+                                    shutil.which)
+    if lacking:
+        print(f"Note: Claude Code's sandbox needs {' and '.join(lacking)} "
+              f"here, which this computer lacks: install bubblewrap and "
+              f"socat, or Claude Code will not start in this clone.",
+              file=out)
     try:
-        answer = ask(f"Write this to {path}? [y/N] ")
+        own = ask("Is this computer login the helper's alone, with nobody's "
+                  "own work, GitHub sign-in or company files on it? [y/N] ")
+        answer = ask(f"Write this to {path}, and Claude Code's sandbox to "
+                     f"{settings}? [y/N] ")
     except EOFError:
-        answer = ""  # no terminal to ask in
+        own = answer = ""  # no terminal to ask in
     if answer.strip().lower() != "y":
         print("Nothing was written.", file=out)
         return REFUSED
-    cfg = Config(repo, helper, frozenset(ids), kept, me, fork=fork)
+    cfg = Config(repo, helper, frozenset(ids), kept, me, fork=fork,
+                 login="own" if own.strip().lower() == "y" else "")
     if before:  # its schedule stays
         cfg = replace(cfg, every_minutes=before.every_minutes,
                       hours=before.hours)
+    # Read again: Claude Code may have written it while the person read.
+    sandbox.write(clone, path, sandbox.merged(sandbox.read(settings), walls))
+    print(f"Written: {settings}: Claude Code's sandbox, for each session "
+          f"started in this clone from now on.", file=out)
     write_config(path, cfg)
     print(f"Written: {path}", file=out)
+    if cfg.login != "own":
+        print("Note: `helper wait` will not start here: a helper waits for "
+              "work unattended only on a computer login of its own (ADR "
+              "0015, rule 9).", file=out)
     return 0
+
+
+def clone_root(run: Callable[..., subprocess.CompletedProcess]
+               = subprocess.run) -> Path:
+    """The clone this command runs in: its main folder, also from one of
+    its worktrees."""
+    common = Path(_git(run, "rev-parse", "--path-format=absolute",
+                       "--git-common-dir").strip())
+    if common.name != ".git":
+        raise SetupError(f"git keeps this clone's history in {common}, not "
+                         f"in a .git folder of the clone: run setup in a "
+                         f"clone `git clone` made")
+    return common.parent
+
+
+#: What ``wait`` says on a login setup was not told is the helper's own.
+NO_WALL = ("setup was not told that this computer login is the helper's "
+           "alone, and a helper waits for work unattended only on such a "
+           "login (ADR 0015, rule 9): Claude Code's sandbox, which setup "
+           "also turns on, is a second layer, not a wall. Give the helper "
+           "a login of its own, and run `tigerharness helper setup` there "
+           "in a terminal. Nothing was done")
 
 
 def describe(cfg: Config) -> str:
@@ -1808,7 +1892,9 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
          token: Callable[[], str] = gh_token,
          ask: Callable[[str], str] = input,
          spawn: Callable[[list[str]], None] | None = None,
-         terminal: Callable[[], bool] | None = None) -> int:
+         terminal: Callable[[], bool] | None = None,
+         clone: Callable[[], Path] | None = None,
+         mac: bool | None = None) -> int:
     try:
         args = _parser().parse_args(argv)
     except SystemExit as exc:
@@ -1816,7 +1902,8 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
         return 0 if exc.code == 0 else REFUSED
     env = dict(os.environ) if env is None else env
     out = sys.stdout if out is None else out
-    path = args.config or config_path()
+    path = Path(os.path.abspath(args.config or config_path()))
+    mac = sys.platform == "darwin" if mac is None else mac
     try:
         if args.cmd == "hook":
             return hook(args.config, out)
@@ -1862,7 +1949,8 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                       "was written.", file=out)
                 return REFUSED
             return setup(gh, path, args.repo, args.name, args.trust,
-                         args.private_word, out, ask)
+                         args.private_word, out, ask,
+                         (clone or clone_root)(), env, mac)
         # Not resolved: its working folder is beside the path given, a
         # link included, as this command's is.
         config, spawn = str(path.absolute()), spawn or detach
@@ -1874,6 +1962,8 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                       checkout=_here())
         lock = path.with_name("helper.lock")
         if args.cmd == "wait":
+            if ctx.cfg.login != "own":
+                raise SetupError(NO_WALL)
             return wait(ctx, lock, alive=session_alive(env),
                         minutes=args.minutes, skip=frozenset(args.skip),
                         session=session_id(env))
@@ -1894,6 +1984,12 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
         return check(ctx, args.issue)
     except SetupError as exc:
         print(f"tigerharness helper: {exc}", file=out)
+        return REFUSED
+    except PermissionError as exc:
+        # Claude Code's sandbox: the person runs it in a terminal.
+        print(f"tigerharness helper: {exc.filename} may not be written "
+              f"from here ({exc.strerror}): run this in a terminal.",
+              file=out)
         return REFUSED
     except TooLong as exc:
         print(f"tigerharness helper: {exc}: too many for a helper to read. "

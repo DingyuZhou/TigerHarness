@@ -39,6 +39,7 @@ NO_LOGGER_BY_AUDIT = {
     "tigerharness.cli",                   # thin dispatch; subcommands log
     "tigerharness.helpers",               # package docstring only
     "tigerharness.helpers.hours",         # pure time arithmetic
+    "tigerharness.helpers.sandbox",       # setup prints what it does
     "tigerharness.journal",               # re-exports
     "tigerharness.journal.ids",           # pure id helpers
     "tigerharness.journal.models",        # dataclasses + (de)serialization
