@@ -53,7 +53,9 @@ order's branch starts from `upstream/develop`, which may not have it.
    - **No order before its time limit**: start it again, silently.
    - **No usable answer from GitHub**: tell the Operator in a line, then
      start it again.
-   - **Already waiting**: another session on this computer waits; stop.
+   - **Already waiting**: another session on this computer waits; stop,
+     and tell the Operator in a line. A wait left behind by a closed
+     session ends within its `--minutes`; then `wait` starts again.
    - **An issue too long to read** (a line of any of these): tell the
      Operator in a line, once in this session.
    - **Anything else** (exit 1 or 3 at once): tell the Operator what it
