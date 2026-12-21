@@ -530,6 +530,38 @@ class TestResume:
         log = paths.progress_md("t1").read_text()
         assert log.endswith("resumed this task (`journal resume`)\n")
 
+    def test_it_says_who_resumed_it(self, paths, sandbox_proc):
+        _seed(paths, "t1", state=State.PAUSED)
+        assert _run(paths, "resume", "t1", "--by",
+                    "the helpers check  (issue #3)") == 0
+        log = paths.progress_md("t1").read_text()
+        assert log.endswith("the helpers check (issue #3) resumed this task "
+                            "(`journal resume`)\n")
+        assert "the Operator" not in log
+        _held(paths, sandbox_proc.other(), stop_asked=ASKED)
+        assert _run(paths, "resume", "t1", "--by", "the helpers check") == 0
+        assert paths.progress_md("t1").read_text().endswith(
+            "the helpers check called the stop off (`journal resume`)\n")
+
+    def test_it_waits_for_the_tasks_lock_only_as_long_as_asked(self, paths,
+                                                               capsys):
+        import time
+        _seed(paths, "t1", state=State.PAUSED)
+        with task_lock(paths, "t1"):
+            began = time.monotonic()
+            assert _run(paths, "resume", "t1", "--wait", "0.2") == 1
+            assert time.monotonic() - began < 5
+        assert "locked by another journal command" in capsys.readouterr().err
+        assert _status(paths).state is State.PAUSED
+        assert _run(paths, "resume", "t1", "--wait", "0") == 0
+
+    @pytest.mark.parametrize("wait", ["-1", "nan", "inf", "soon"])
+    def test_a_wait_that_is_no_number_of_seconds(self, paths, wait):
+        _seed(paths, "t1", state=State.PAUSED)
+        with pytest.raises(SystemExit):
+            _run(paths, "resume", "t1", "--wait", wait)
+        assert _status(paths).state is State.PAUSED
+
     def test_wakes_the_drive_timers_watcher(self, paths):
         """It watches active/ itself, which a change inside a task's
         folder does not touch."""

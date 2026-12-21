@@ -489,7 +489,9 @@ class TestClose:
         fake.issue(1, STRANGER[0], "Hello.")
         sorted_as(root, 1)
         data = lead.read_state(root)
-        data["sent"]["1"] = {"task": "t"}
+        data["sent"]["1"] = {"task": "t", "helper": "Sai",
+                             "account": HELPER[0],
+                             "sent_at": "2026-12-17T12:00:00Z", "told": []}
         lead.write_state(root, data)
         code, out = run(fake, cfg_path, "close", "1", "--reason", "No.")
         assert code == 0 and "holds an order" in out

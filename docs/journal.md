@@ -312,6 +312,10 @@ tigerharness journal step-done --task <id> --step review \
 tigerharness journal stop <task-id>
 tigerharness journal stop <task-id> --now
 tigerharness journal resume <task-id>
+# A caller with a time limit of its own (the lead's helpers check) waits
+# at most --wait seconds for another command to finish with the task, and
+# --by names who resumed it in progress.md (default: the Operator).
+tigerharness journal resume <task-id> --by "the helpers check" --wait 10
 
 # Close a task without finishing it, any kind, from active/ or
 # needs_input/: state done, session_ref and owner cleared, a postmortem
