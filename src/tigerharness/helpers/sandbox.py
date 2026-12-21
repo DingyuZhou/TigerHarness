@@ -59,7 +59,9 @@ GIT_FILES = ("config", "ignore", "attributes")
 #: alone: what the next session loads, and what git runs.
 KEPT = (".claude/settings.json", ".claude/settings.local.json",
         ".claude/skills/**", ".claude/hooks/**", ".claude/agents/**",
-        ".claude/commands/**", ".git/hooks/**", ".git/config")
+        ".claude/commands/**", ".claude/rules/**", ".claude/output-styles/**",
+        ".claude/CLAUDE.md", "CLAUDE.md", "CLAUDE.local.md", "AGENTS.md",
+        ".mcp.json", "src/**", ".venv/**", ".git/hooks/**", ".git/config")
 
 #: The programs a helper's commands run, whose folders it must read.
 PROGRAMS = ("git", "gh", "uv")
@@ -127,16 +129,18 @@ def homes(mac: bool) -> Path:
 
 
 def program_folders(home: Path, which: Callable[[str], str | None],
-                    python: Path, top: Path | None = None) -> list[Path]:
+                    *pythons: Path, top: Path | None = None) -> list[Path]:
     """The folders under *home*, or under *top* (:func:`homes`: Linuxbrew
     keeps its programs there), that hold git, gh or uv, as the PATH finds
-    them and where they really are, and *python*, the Python setup runs
-    on (the clone's ``.venv`` is made from it: pyenv's, say)."""
+    them and where they really are, and *pythons*: the Python setup runs
+    on (the clone's ``.venv`` is made from it: pyenv's, say), and the
+    install setup runs from, the program every command and the hook run
+    (``uv tool``'s, wherever ``UV_TOOL_DIR`` puts it)."""
     walled = [p for p in (home, top) if p is not None]
 
     def inside(path: Path) -> bool:
         return any(w in path.parents for w in walled)
-    found: list[Path] = [python] if inside(python) else []
+    found = list(dict.fromkeys(p for p in pythons if inside(p)))
     for name in PROGRAMS:
         where = which(name)
         if where:
@@ -168,7 +172,7 @@ def open_homes(own: Path, top: Path,
 
 
 def block(clone: Path, trust: Path, home: Path, gh: Path, mac: bool,
-          programs: list[Path]) -> dict[str, Any]:
+          programs: list[Path], *, installs: list[Path]) -> dict[str, Any]:
     """What setup puts into the clone's settings: ``sandbox``, the
     permission that keeps Claude Code's Read tool in the clone, the
     ``deny`` rules, and uv's cache in ``env``. (Not the one that keeps
@@ -204,7 +208,8 @@ def block(clone: Path, trust: Path, home: Path, gh: Path, mac: bool,
         # "//" starts a path from the top folder; "/" alone would start
         # it from the session's own folder, a worktree's too.
         "deny": [f"Edit(/{trust})",
-                 *(f"Edit(/{clone}/{name})" for name in KEPT)],
+                 *(f"Edit(/{clone}/{name})" for name in KEPT),
+                 *(f"Edit(/{path}/**)" for path in installs)],
         "env": {"UV_CACHE_DIR": str(clone / UV_CACHE)},
     }
 

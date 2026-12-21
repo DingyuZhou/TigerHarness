@@ -198,8 +198,9 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
        GitHub CLI folder, git's settings (not its `credentials` file), and the
        folders of git, gh, uv, uv's Pythons and tools, and the Python setup ran
        on (Claude Code opens some of its own files too);
-     - writes the clone, its temporary folder and the two lock files, never the
-       trust file. uv's cache is in the clone (`.uv-cache`), and may be written
+     - writes the clone but for what the deny rules below keep, its temporary
+       folder and the two lock files, never the trust file. uv's cache is in
+       the clone (`.uv-cache`), and may be written
        also from a worktree a session moved into: one in the home folder is
        shared with programs that run outside the sandbox;
      - has GitHub and PyPI on its list of hosts. In auto mode a command may name
@@ -213,12 +214,23 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
      login's home folder this login may still list or pass through (a Mac
      leaves them so), and the line that closes it, run as that login:
      `chmod 700 <that home folder>`.
+   - **What a later session runs.** The hook and the skill run the program
+     setup names in the clone's git config (`tigerharness.program`): the one
+     setup ran from. Setup refuses an editable install, such as a checkout's
+     `.venv`, and one inside the clone: the program is a copy that `uv tool
+     install --reinstall .` makes outside it. The hook refuses to be written
+     from another program. Deny rules keep Bash commands, Edit and Write off
+     that copy and off what a session started in the clone loads or runs: its
+     `AGENTS.md`, `CLAUDE.md` and `CLAUDE.local.md`, its Claude Code settings,
+     skills, hooks, agents, commands, rules, output styles and MCP servers, its
+     `src/` and `.venv/`, git hooks and git settings. Work happens in an order's
+     worktree.
    - **Claude Code's own file tools.** Read, Edit and Write run outside the
      sandbox. The same file makes Read refuse files outside the clone
-     (`blockReadsOutsideWorkingDirectories`), and deny rules keep Edit and Write
-     off the trust file and the clone's Claude Code settings, skills, hooks, git
-     hooks and git settings. The setting that keeps Edit and Write in the clone is
-     left off: it takes away the EnterWorktree tool.
+     (`blockReadsOutsideWorkingDirectories`), and the deny rules above and one
+     for the trust file keep Edit and Write off them. The setting that keeps
+     Edit and Write in the clone is left off: it takes away the EnterWorktree
+     tool.
    - **What else setup says.** It notes settings that weaken the sandbox: an
      administrator's that turn it off, let commands out of it or turn off its
      file walls, and the login's own `excludedCommands` and

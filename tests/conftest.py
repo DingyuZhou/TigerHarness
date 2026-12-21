@@ -486,6 +486,15 @@ def sandbox_helper_home(
 
 
 @pytest.fixture(autouse=True)
+def sandbox_helper_install(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Autouse: the tests run from a checkout's editable install, which
+    setup refuses; they stand in for an installed one."""
+    from tigerharness.helpers import helper
+
+    monkeypatch.setattr(helper, "editable", lambda: False)
+
+
+@pytest.fixture(autouse=True)
 def sandbox_open_homes(monkeypatch: pytest.MonkeyPatch) -> None:
     """Autouse: setup reads no real login's home folder; a test that
     wants some patches ``sandbox.open_homes`` itself."""

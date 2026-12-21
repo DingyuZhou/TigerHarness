@@ -75,6 +75,7 @@ def cfg() -> Config:
 #: The real ones: conftest.py sets the tests' own.
 REAL_HOME = github.real_home
 REAL_OPEN_HOMES = sandbox.open_homes
+REAL_EDITABLE = helper.editable
 
 
 @pytest.fixture
@@ -91,7 +92,7 @@ def run(fake, cfg_path, *argv, token=lambda: TOKEN, **kw) -> tuple[int, str]:
     kw.setdefault("ask", lambda question: "y")
     # Setup writes the sandbox into a clone of the test's own, never this
     # repository's.
-    kw.setdefault("clone", lambda: cfg_path.parent / "clone")
+    kw.setdefault("clone", lambda: git_init(cfg_path.parent / "clone"))
     kw.setdefault("mac", False)
     out = io.StringIO()
     if argv[:1] == ("wait",):
@@ -103,6 +104,13 @@ def run(fake, cfg_path, *argv, token=lambda: TOKEN, **kw) -> tuple[int, str]:
     code = helper.main(["--config", str(cfg_path), *argv], env={}, out=out,
                        api=fake.url, token=token, **kw)
     return code, out.getvalue()
+
+
+def git_init(path: Path) -> Path:
+    """*path*, a git repository: setup names the program in its config."""
+    if not (path / ".git").exists():
+        subprocess.run(["git", "init", "-q", str(path)], check=True)
+    return path
 
 
 def fork_clone(tmp_path) -> Path:
@@ -122,6 +130,8 @@ def fork_clone(tmp_path) -> Path:
     git(repo, "config", "core.sshCommand", str(ssh))
     git(repo, "config", "ssh.variant", "simple")
     git(repo, "remote", "add", "origin", FORK_URL)
+    # As setup names it: the hook runs this program.
+    git(repo, "config", helper.PROGRAM_KEY, helper.program_path())
     return repo
 
 
@@ -1426,6 +1436,22 @@ class TestHook:
         git(repo, "switch", "-c", "helper/work")
         return repo
 
+    def test_the_hook_runs_the_program_setup_named(self, fake, cfg_path,
+                                                   tmp_path, monkeypatch):
+        repo = self.repo(tmp_path)
+        monkeypatch.chdir(repo)
+        hook = repo / ".git" / "hooks" / "pre-push"
+        git(repo, "config", "--unset", helper.PROGRAM_KEY)
+        for named in ("(none)", "/elsewhere/tigerharness"):
+            code, out = run(fake, cfg_path, "hook")
+            assert code == helper.REFUSED, out
+            assert f"names the program {named}, not this one" in out
+            assert not hook.exists()
+            git(repo, "config", helper.PROGRAM_KEY, "/elsewhere/tigerharness")
+        git(repo, "config", helper.PROGRAM_KEY, helper.program_path())
+        assert run(fake, cfg_path, "hook")[0] == 0
+        assert f"exec {helper.program()} helper" in hook.read_text()
+
     def test_a_push_with_a_token_is_refused(self, fake, cfg_path, tmp_path,
                                             monkeypatch):
         repo = self.repo(tmp_path)
@@ -1766,13 +1792,73 @@ class TestSetup:
         assert code == 0 and "keep 2 private word(s)" in out
         assert load_config(path).private_words == ("Acme", "B")
 
+    def test_setup_names_the_program_in_the_clones_git_config(self, fake,
+                                                              tmp_path):
+        clone = tmp_path / "clone"
+        code, out = run(fake, tmp_path / "helper.json", *self.args())
+        assert code == 0, out
+        named = subprocess.run(
+            ["git", "-C", str(clone), "config", "--local", "--get",
+             helper.PROGRAM_KEY], capture_output=True, text=True)
+        assert named.stdout.strip() == helper.program_path()
+        assert f"Written: {helper.PROGRAM_KEY} in {clone}" in out
+
+    def test_only_an_install_outside_the_clone_sets_up(self, fake, tmp_path,
+                                                       monkeypatch):
+        """The hook and the skill run it: a session must not be able to
+        change its code (ADR 0015, rule 9)."""
+        path, clone = tmp_path / "helper.json", tmp_path / "clone"
+        monkeypatch.setattr(helper, "editable", lambda: True)
+        code, out = run(fake, path, *self.args())
+        assert code == helper.REFUSED and "is an editable install" in out
+        assert "`uv tool install --reinstall .` in this clone" in out
+        monkeypatch.setattr(helper, "editable", lambda: False)
+        package = helper.PACKAGE
+        for prefix, code_at in ((clone, package), (clone / ".venv", package),
+                                (Path(sys.prefix),
+                                 clone / "src" / "tigerharness")):
+            monkeypatch.setattr(sys, "prefix", str(prefix))
+            monkeypatch.setattr(helper, "PACKAGE", code_at)
+            code, out = run(fake, path, *self.args())
+            assert code == helper.REFUSED, out
+            assert "is installed in this clone" in out
+        assert not path.exists() and fake.calls == []
+
+    def test_editable_is_read_from_the_install(self, monkeypatch):
+        class Dist:
+            def __init__(self, text):
+                self.text = text
+
+            def read_text(self, name):
+                assert name == "direct_url.json"
+                return self.text
+
+        for text, editable in (
+                ('{"dir_info": {"editable": true}}', True),
+                ('{"dir_info": {}}', False), (None, False), ("{", False),
+                ('["x"]', False)):
+            monkeypatch.setattr(helper.importlib.metadata, "distribution",
+                                lambda name, t=text: Dist(t))
+            assert REAL_EDITABLE() is editable
+
+        def missing(name):
+            raise helper.importlib.metadata.PackageNotFoundError(name)
+        monkeypatch.setattr(helper.importlib.metadata, "distribution",
+                            missing)
+        assert REAL_EDITABLE() is False
+
     def test_nothing_is_written_without_a_yes(self, fake, tmp_path):
         path = tmp_path / "helper.json"
         code, out = run(fake, path, *self.args(), ask=lambda q: "")
         assert code == helper.REFUSED and "Nothing was written" in out
         assert not path.exists()
-        # Nor the sandbox, the lock files, uv's cache or git's exclude.
-        assert list(tmp_path.iterdir()) == []
+        # Nor the sandbox, the lock files, uv's cache, git's exclude or
+        # the program's line in the clone's git config.
+        clone = tmp_path / "clone"
+        assert list(tmp_path.iterdir()) == [clone]
+        assert os.listdir(clone) == [".git"]
+        assert subprocess.run(["git", "-C", str(clone), "config", "--get",
+                               helper.PROGRAM_KEY]).returncode == 1
 
     def test_the_helper_cannot_trust_itself(self, fake, tmp_path):
         path = tmp_path / "helper.json"
@@ -2363,7 +2449,11 @@ class TestSandbox:
     """Rule 9: setup walls the helper's sessions in with Claude Code's
     sandbox, and ``wait`` works unattended only behind a wall."""
 
-    def expected(self, clone, trust, home, gh, programs=()):
+    #: Where the tests' own program is, as setup finds it.
+    INSTALLS = (Path(sys.prefix), helper.PACKAGE)
+
+    def expected(self, clone, trust, home, gh, programs=(),
+                 installs=INSTALLS):
         """The settings setup writes off a Mac, in full."""
         return {
             "sandbox": {
@@ -2385,24 +2475,34 @@ class TestSandbox:
                                    str(trust.parent / "helper-take.lock"),
                                    str(clone / ".uv-cache")]}},
             "permissions": {"blockReadsOutsideWorkingDirectories": True},
+            # What a session started in the clone loads or runs, and the
+            # program the hook runs: a session may change none of them.
             "deny": [f"Edit(/{trust})", *(f"Edit(/{clone}/{name})" for name in (
                 ".claude/settings.json", ".claude/settings.local.json",
                 ".claude/skills/**", ".claude/hooks/**", ".claude/agents/**",
-                ".claude/commands/**", ".git/hooks/**", ".git/config"))],
+                ".claude/commands/**", ".claude/rules/**",
+                ".claude/output-styles/**", ".claude/CLAUDE.md", "CLAUDE.md",
+                "CLAUDE.local.md", "AGENTS.md", ".mcp.json", "src/**",
+                ".venv/**", ".git/hooks/**", ".git/config")),
+                *(f"Edit(/{path}/**)" for path in installs)],
             "env": {"UV_CACHE_DIR": str(clone / ".uv-cache")}}
 
     def test_the_settings_in_full(self, tmp_path):
         home, clone = tmp_path / "home", tmp_path / "clone"
         trust = home / ".config" / "tigerharness" / "helper.json"
         gh = home / "gh-helper"
-        got = sandbox.block(clone, trust, home, gh, False, [home / "bin"])
-        assert got == self.expected(clone, trust, home, gh, [home / "bin"])
+        tool = home / ".local" / "share" / "uv" / "tools" / "tigerharness"
+        got = sandbox.block(clone, trust, home, gh, False, [home / "bin"],
+                            installs=[tool])
+        assert got == self.expected(clone, trust, home, gh, [home / "bin"],
+                                    [tool])
         # Nothing of setup's may be written, and no rule starts from the
         # session's own folder, which may be a worktree.
         writes = got["sandbox"]["filesystem"]["allowWrite"]
         assert str(trust) not in writes and str(trust.parent) not in writes
         assert all(rule.startswith("Edit(//") for rule in got["deny"])
-        mac = sandbox.block(clone, trust, home, gh, True, [home / "bin"])
+        mac = sandbox.block(clone, trust, home, gh, True, [home / "bin"],
+                            installs=[tool])
         assert mac["sandbox"].pop("enableWeakerNetworkIsolation") is True
         # Every login's home folder is closed, the helper's own paths
         # opened again: a Mac keeps them in /Users.
@@ -2413,7 +2513,8 @@ class TestSandbox:
 
     def test_setup_writes_them_and_keeps_what_was_there(self, fake,
                                                         tmp_path):
-        path, clone = tmp_path / "c" / "helper.json", tmp_path / "clone"
+        path = tmp_path / "c" / "helper.json"
+        clone = git_init(tmp_path / "clone")
         settings = clone / ".claude" / "settings.local.json"
         settings.parent.mkdir(parents=True)
         settings.write_text(json.dumps({
@@ -2426,7 +2527,6 @@ class TestSandbox:
             "permissions": {"allow": ["Bash(ls)"], "defaultMode": "auto",
                             "deny": ["Bash(curl:*)", "Edit(/.git/config)"]}}))
         exclude = clone / ".git" / "info" / "exclude"
-        exclude.parent.mkdir(parents=True)
         exclude.write_text("# git's own\n/.claude/worktrees/")
         for _ in range(2):  # a second run changes nothing more
             code, out = run(fake, path, *SETUP, clone=lambda: clone)
@@ -2449,7 +2549,6 @@ class TestSandbox:
                 "/.claude/settings.local.json", "/.uv-cache/"]
         # The helper's GitHub CLI folder is the one the settings name.
         assert data["sandbox"]["filesystem"]["allowRead"][2] == "/gh-helper"
-        # Setup's keys are setup's; the file's others stay.
         # Setup's keys are setup's; the file's others stay, also within
         # filesystem and network.
         walls = data["sandbox"]
@@ -2459,15 +2558,16 @@ class TestSandbox:
         assert walls == self.expected(
             clone, path, Path.home(), Path("/gh-helper"),
             sandbox.program_folders(Path.home(), shutil.which,
-                                    Path(sys.base_prefix),
-                                    Path("/home")))["sandbox"]
+                                    Path(sys.base_prefix), *self.INSTALLS,
+                                    top=Path("/home")))["sandbox"]
         assert (path.parent / "helper.lock").exists()
         assert (path.parent / "helper-take.lock").exists()
         assert (clone / ".uv-cache").is_dir()
 
     def test_a_new_clone_gets_its_own_exclude_lines(self, fake, tmp_path):
-        clone = tmp_path / "clone"
+        clone = git_init(tmp_path / "clone")
         exclude = clone / ".git" / "info" / "exclude"
+        exclude.unlink(missing_ok=True)  # not yet written
         assert run(fake, tmp_path / "helper.json", *SETUP,
                    clone=lambda: clone)[0] == 0
         assert exclude.read_text() == (
@@ -2489,7 +2589,7 @@ class TestSandbox:
     ])
     def test_a_settings_file_it_cannot_read_stops_setup_first(
             self, fake, tmp_path, text, why):
-        path, clone = tmp_path / "helper.json", tmp_path / "clone"
+        path, clone = tmp_path / "helper.json", git_init(tmp_path / "clone")
         settings = clone / ".claude" / "settings.local.json"
         settings.parent.mkdir(parents=True)
         settings.write_text(text)
@@ -2502,7 +2602,7 @@ class TestSandbox:
 
     def test_a_rule_added_while_the_person_reads_is_kept(self, fake,
                                                          tmp_path):
-        path, clone = tmp_path / "helper.json", tmp_path / "clone"
+        path, clone = tmp_path / "helper.json", git_init(tmp_path / "clone")
         settings = clone / ".claude" / "settings.local.json"
 
         def meanwhile(question):
@@ -2562,7 +2662,7 @@ class TestSandbox:
                                                          monkeypatch):
         monkeypatch.chdir(tmp_path)
         code, out = run(fake, Path("c") / "helper.json", *SETUP,
-                        clone=lambda: tmp_path / "clone")
+                        clone=lambda: git_init(tmp_path / "clone"))
         assert code == 0
         deny = json.loads(sandbox.settings_path(
             tmp_path / "clone").read_text())["permissions"]["deny"]
@@ -2624,7 +2724,11 @@ class TestSandbox:
         found = {"gh": str(brew / "gh")}.get
         assert sandbox.program_folders(home, found, usr) == []
         assert sandbox.program_folders(home, found, usr,
-                                       tmp_path / "homes") == [brew]
+                                       top=tmp_path / "homes") == [brew]
+        # The install setup runs from, once: the hook runs it.
+        tool = home / ".local" / "share" / "uv" / "tools" / "tigerharness"
+        assert sandbox.program_folders(home, {}.get, usr, tool, tool) == [
+            tool]
 
     def test_the_homes_are_where_logins_keep_them(self):
         assert sandbox.homes(True) == Path("/Users")

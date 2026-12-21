@@ -33,6 +33,9 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import functools
+import importlib.metadata
+import json
 import logging
 import os
 import re
@@ -270,12 +273,72 @@ def post_comment(gh: GitHub, cfg: Config, number: int, body: str,
 
 # ------------------------------------------------------------- messages
 
-def program() -> str:
-    """How a session runs this command: the ``tigerharness`` beside this
-    Python, by its full path (``uv run`` puts it on this command's PATH,
-    not on the session's), else by name."""
+#: The clone's git config line that names the program setup ran from:
+#: the hook runs it, and the skill.
+PROGRAM_KEY = "tigerharness.program"
+#: This package's own folder.
+PACKAGE = Path(__file__).resolve().parents[1]
+
+
+def program_path() -> str:
+    """The ``tigerharness`` beside this Python, by its full path (``uv
+    run`` puts it on this command's PATH, not on the session's), else its
+    name."""
     beside = Path(sys.executable).parent / "tigerharness"
-    return shlex.quote(str(beside)) if beside.is_file() else "tigerharness"
+    return str(beside) if beside.is_file() else "tigerharness"
+
+
+def program() -> str:
+    """How a session runs this command: :func:`program_path`, quoted."""
+    return shlex.quote(program_path())
+
+
+def editable() -> bool:
+    """Is this program an editable install, such as a checkout's
+    ``.venv``? Its code then changes with the checkout's branch."""
+    try:
+        raw = importlib.metadata.distribution("tigerharness").read_text(
+            "direct_url.json")
+    except importlib.metadata.PackageNotFoundError:
+        return False
+    try:
+        data = json.loads(raw or "{}")
+    except ValueError:
+        return False
+    info = data.get("dir_info") if isinstance(data, dict) else None
+    return isinstance(info, dict) and info.get("editable") is True
+
+
+def install_problem(clone: Path) -> str:
+    """Why this tigerharness may not be the one the hook and the skill
+    run, "" when it may: its code must be a copy outside *clone*, which no
+    session in the clone can change (ADR 0015, rule 9)."""
+    why = ("an editable install, such as a checkout's .venv: its code "
+           "changes with that checkout" if editable() else "")
+    root = clone.resolve()
+    for place in (Path(sys.prefix).resolve(), PACKAGE.resolve()):
+        if not why and (place == root or root in place.parents):
+            why = f"installed in this clone ({place}): a session can change it"
+    return "" if not why else (
+        f"this tigerharness is {why}. Install it with `uv tool install "
+        f"--reinstall .` in this clone, and run setup from that install "
+        f"(`tigerharness`, on the PATH uv prints)")
+
+
+def program_problem(run: Callable[..., subprocess.CompletedProcess]
+                    = subprocess.run) -> str:
+    """Why this clone's git config names another program than this one;
+    "" when it names this one."""
+    try:
+        named = _git(run, "config", "--local", "--get", PROGRAM_KEY).strip()
+    except SetupError:
+        named = ""  # no such line
+    if named == program_path():
+        return ""
+    return (f"this clone's git config names the program "
+            f"{named or '(none)'}, not this one, {program_path()}: run "
+            f"`tigerharness helper setup` in it, from the installed "
+            f"tigerharness")
 
 
 def branch(number: int) -> str:
@@ -964,7 +1027,8 @@ def hook(config: Path | None, out: TextIO,
          run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
          ) -> int:
     """Write the pre-push hook of the repository here, so that every push
-    from it, a worktree's too, is scanned and refused on a hit."""
+    from it, a worktree's too, is scanned and refused on a hit. It runs
+    the program setup named in the clone's git config: this one."""
     try:
         shared = run(["git", "config", "--get", "core.hooksPath"],
                      capture_output=True, text=True, timeout=GIT_S)
@@ -979,6 +1043,10 @@ def hook(config: Path | None, out: TextIO,
               file=out)
         return REFUSED
     hooks = Path(_git(run, "rev-parse", "--git-path", "hooks").strip())
+    problem = program_problem(run)
+    if problem:
+        print(f"{problem}. Nothing was written.", file=out)
+        return REFUSED
     target = hooks / "pre-push"
     if target.exists() and not target.read_text(
             encoding="utf-8", errors="replace").startswith(HOOK_HEAD):
@@ -1012,6 +1080,10 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
     if not is_repo(repo) or not is_name(helper) or bad:
         print("Give --repo owner/name, a --name of letters, digits, - and _, "
               "and GitHub logins to --trust.", file=out)
+        return REFUSED
+    problem = install_problem(clone)
+    if problem:
+        print(f"{problem}. Nothing was written.", file=out)
         return REFUSED
     me, my_login = account(gh)
     found = gh.call("GET", f"/repos/{repo}")
@@ -1073,8 +1145,9 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
         clone, path, home,
         sandbox.gh_folder(env, sandbox.read(settings), clone, home),
         mac, sandbox.program_folders(home, shutil.which,
-                                     Path(sys.base_prefix),
-                                     sandbox.homes(mac)))
+                                     Path(sys.base_prefix), Path(sys.prefix),
+                                     PACKAGE, top=sandbox.homes(mac)),
+        installs=[Path(sys.prefix), PACKAGE])
     for other in sandbox.open_homes(github.real_home(), sandbox.homes(mac)):
         print(f"Note: {other} is another login's home folder, open to this "
               f"login: a session here could read what it keeps. Close it, "
@@ -1112,6 +1185,11 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
           f"started in this clone from now on.", file=out)
     write_config(path, cfg)
     print(f"Written: {path}", file=out)
+    _git(functools.partial(subprocess.run, cwd=clone), "config", "--local",
+         PROGRAM_KEY, program_path())
+    print(f"Written: {PROGRAM_KEY} in {clone}'s git config: "
+          f"{program_path()}, the program the hook and the skill run.",
+          file=out)
     if cfg.login != "own":
         print("Note: `helper wait` will not start here: a helper waits for "
               "work unattended only on a computer login of its own (ADR "
