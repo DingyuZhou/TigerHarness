@@ -753,9 +753,24 @@ def to_continue(ctx: Context, number: int, take: int,
     if state in ("alive", "finished"):
         return state
     if pull_finished(ctx.gh, ctx.cfg, ctx.login, number, take):
-        write_lease(path, {"issue": number, "take": take, "finished": True})
+        # Who held it stays: a session that went quiet and checks later
+        # learns that another one finished the order.
+        write_lease(path, {**_held_by(path), "issue": number, "take": take,
+                           "finished": True})
         return "finished"
     return "yes"
+
+
+def _held_by(path: Path) -> dict[str, Any]:
+    """The session the lease at *path* names (its ``pid`` and
+    ``session``), or nothing when it names none or cannot be read."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {key: data[key] for key in ("pid", "session") if key in data}
 
 
 def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
@@ -946,11 +961,14 @@ def _renew(ctx: Context, number: int, take: int,
            mine: tuple[int, str]) -> str:
     """Note the time again in the lease of the *take*-th order in issue
     *number*, when the session *mine* holds it: a session that still
-    checks its order still works on it, however long it took. Under the
-    take lock, so that no other session takes the order meanwhile. The
-    lease's path when another session Claude Code named holds it (one
-    continued the order); "" otherwise. A lease that cannot be written
-    is only logged: the order still stands."""
+    checks its order still works on it, however long it took. The same
+    session started again (its id, another process) holds it too, when
+    its old process is not known to run: the lease then names the new
+    one. Under the take lock, so that no other session takes the order
+    meanwhile. The lease's path when another session Claude Code named
+    holds it, or held it until the order was finished (one continued
+    the order); "" otherwise. A lease that cannot be written is only
+    logged: the order still stands."""
     if ctx.working is None or mine[0] <= 0 or not mine[1]:
         return ""
     path = lease_path(ctx.working, number)
@@ -962,15 +980,22 @@ def _renew(ctx: Context, number: int, take: int,
                 data = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, ValueError, RecursionError):
                 return ""  # none, or unreadable: it holds as it is
-            if not (isinstance(data, dict) and data.get("take", 1) == take
-                    and data.get("finished") is not True):
+            if not (isinstance(data, dict) and data.get("take", 1) == take):
                 return ""
             pid, session = data.get("pid"), data.get("session")
+            named = (type(pid) is int and pid > 0
+                     and isinstance(session, str) and session)
+            if data.get("finished") is True:
+                return str(path) if named and session != mine[1] else ""
             if (pid, session) == mine:
                 write_lease(path, {**data, "at": int(time.time())})
                 return ""
-            named = (type(pid) is int and pid > 0
-                     and isinstance(session, str) and session)
+            if named and session == mine[1] and not (
+                    data.get("seen") is True and pid_alive(pid)):
+                write_lease(path, {**data, "pid": mine[0],
+                                   "at": int(time.time()),
+                                   "seen": pid_alive(mine[0])})
+                return ""
             return str(path) if named else ""
     except OSError as why:
         log.warning("check: the lease of issue #%d was not renewed: %s",

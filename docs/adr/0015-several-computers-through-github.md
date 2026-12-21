@@ -275,8 +275,11 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
      age: it holds the order for six hours from when its session took it or
      last ran `helper check` (before each push, as the skill says), and then a
      new session may continue it; the old session's next `helper check` then
-     refuses, naming the note. A lease that cannot be renewed is logged, and
-     the order still stands. Commands that write the trust file or git's
+     refuses, naming the note, also once the new one finished the order (a
+     finished lease keeps the session it names). The same session started
+     again (its id, another process) renews it, unless its old process is
+     seen to run. A lease that cannot be renewed is logged, and the order
+     still stands. Commands that write the trust file or git's
      hooks (`helper schedule` with a change, `helper hook`) are refused, and
      the person runs them in a terminal.
 
