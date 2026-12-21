@@ -177,8 +177,7 @@ class TestPick:
         assert order.startswith(mark(ORDER_HEAD, "Sai") + "\n")
         assert order.endswith(ORDER_END) and find_order(order, "Sai") == ORDER
         rec = state(root)["sent"][str(ISSUE)]
-        assert (rec["helper"], rec["any"], rec["lead"]) == ("Sai", task,
-                                                            OPERATOR[0])
+        assert (rec["helper"], rec["any"]) == ("Sai", task)
         assert check(fake, path, root, 1) == []
 
     @pytest.mark.parametrize("why", [
@@ -620,6 +619,18 @@ class TestNotTaken:
                                       f"helper/issue-{ISSUE}", "issue": ISSUE,
                                       "at": stamp(minutes)}]
         assert "quiet" not in data
+
+    def test_only_the_account_the_check_signs_in_as_speaks_for_the_lead(
+            self, fake, path, root, task, tmp_path):
+        """An order's record names no account for the lead: in its issue,
+        only the account this check signs in as withdraws or asks, also
+        when an older record names another."""
+        given(fake, path, root, task, tmp_path)
+        assert "lead" not in state(root)["sent"][str(ISSUE)]
+        change(root, lambda d: d["sent"][str(ISSUE)].update(lead=4242))
+        fake.comment(ISSUE, 4242, f"{withdrawal('Sai')}\nWithdrawn.")
+        assert check(fake, path, root, 1) == []
+        assert state(root)["sent"][str(ISSUE)]["helper"] == "Sai"
 
     def test_a_withdrawal_whose_answer_was_lost_is_not_posted_again(
             self, fake, path, root, task, tmp_path):

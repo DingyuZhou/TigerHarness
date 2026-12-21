@@ -380,8 +380,7 @@ def _sent(ck: Check, data: dict[str, Any], task_id: str,
     pending = task.pop("pending")
     data["sent"][str(task["issue"])] = {
         "task": task_id, "helper": helper.name, "account": helper.account,
-        "lead": ck.lead_id, "sent_at": pending["at"], "told": [],
-        "any": task_id}
+        "sent_at": pending["at"], "told": [], "any": task_id}
     if "note" in task:
         _say(data, f"Task {task_id} ({task['priority']}): "
                    f"{task.pop('note')}the order went to helper "
@@ -437,7 +436,7 @@ def follow(ck: Check, data: dict[str, Any], number: int,
         return _find_withdrawal(ck, data, number, rec, helper, issue, raw)
     if pending.get("kind") == "ping":
         return _find_ping(ck, data, number, rec, helper, raw)
-    view = Config(ck.cfg.repo, helper.name, frozenset({rec["lead"]}),
+    view = Config(ck.cfg.repo, helper.name, frozenset({ck.lead_id}),
                   account=helper.account)
     st = standing([_post(issue)] + [_post(c) for c in raw], view,
                   helper.account)
@@ -466,7 +465,7 @@ def _check_seen(ck: Check, rec: dict[str, Any], raw: list[dict[str, Any]],
     if not all(type(i) is int for i in ids):
         raise Unknown("a comment of an unknown shape")
     ours = [c["id"] for c in raw
-            if _post(c).author in (rec["lead"], helper.account)]
+            if _post(c).author in (ck.lead_id, helper.account)]
     lost = set(rec.get("seen", [])) - set(ids)
     if lost:
         for cid in sorted(lost):
@@ -555,7 +554,7 @@ def _ping_or_wait(ck: Check, data: dict[str, Any], number: int,
     if ping.get("failed"):
         return _ping(ck, data, number, rec, helper, task)
     if ping.get("shown") is None:
-        if not any(_post(c).author == rec["lead"]
+        if not any(_post(c).author == ck.lead_id
                    and numbered(_post(c).text, PING_HEAD, helper.name)
                    == ping["n"] for c in raw):
             return _ping(ck, data, number, rec, helper, task)  # rule 5
@@ -616,7 +615,7 @@ def _find_ping(ck: Check, data: dict[str, Any], number: int,
     n = task["pending"]["n"]
     for comment in raw:
         post = _post(comment)
-        if (post.author == rec["lead"]
+        if (post.author == ck.lead_id
                 and numbered(post.text, PING_HEAD, helper.name) == n):
             return _pinged(ck, data, rec, task, comment["id"],
                            _stamp(ck.now))
@@ -682,7 +681,7 @@ def _find_withdrawal(ck: Check, data: dict[str, Any], number: int,
                      ) -> None:
     """A withdrawal whose post is in doubt: shown, it was made; not shown,
     it is posted again."""
-    view = Config(ck.cfg.repo, helper.name, frozenset({rec["lead"]}),
+    view = Config(ck.cfg.repo, helper.name, frozenset({ck.lead_id}),
                   account=helper.account)
     if standing([_post(issue)] + [_post(c) for c in raw], view,
                 helper.account).state == "none":
