@@ -313,6 +313,14 @@ class FakeGitHub:
                     status, data = 401, b'{"message": "Bad credentials"}'
                 elif trouble.isdigit():  # "500", "410": that status
                     status, data = int(trouble), b"{}"
+                elif trouble[:3].isdigit() and trouble[4:] == "cut":
+                    # "403 cut": that status, its answer cut short
+                    self.send_response(int(trouble[:3]))
+                    self.send_header("Content-Length", "100")
+                    self.end_headers()
+                    self.wfile.write(b'{"m')
+                    self.close_connection = True
+                    return
                 elif trouble[:3].isdigit() and trouble[3:4] == " ":
                     # "403 retry-after: 60": that status, with that header;
                     # '403 {"message": ...}', "403 [": with that answer.

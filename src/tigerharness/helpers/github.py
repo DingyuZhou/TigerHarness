@@ -135,17 +135,27 @@ ERROR_MAX = 4096
 
 
 def _throttled(exc: urllib.error.HTTPError) -> bool:
-    """Does GitHub's error answer *exc* mark a rate limit? Its "Rate
-    limits for the REST API" gives 403 or 429 with ``x-ratelimit-remaining:
-    0`` or a ``retry-after`` header, or with a message saying so; "Update
-    an issue" gives 422 for an endpoint that "has been spammed"."""
+    """Does GitHub's error answer *exc* mark a rate limit, or is it not
+    known whether it does? Its "Rate limits for the REST API" gives 403
+    or 429 with ``x-ratelimit-remaining: 0`` or a ``retry-after`` header,
+    or with a message saying so; "Update an issue" gives 422 for an
+    endpoint that "has been spammed" (the docs give no message for it:
+    the word is a guess). An answer whose body does not arrive whole is
+    not known; one that arrives and is no JSON object, or has no such
+    message, is no rate limit."""
     if (exc.headers.get("retry-after") is not None
             or exc.headers.get("x-ratelimit-remaining") == "0"):
         return True
     try:
-        message = json.loads(exc.read(ERROR_MAX)).get("message")
-    except (OSError, ValueError, AttributeError, RecursionError,
-            http.client.HTTPException):
+        raw = exc.read(ERROR_MAX)
+    except (OSError, http.client.HTTPException):
+        return True
+    size = exc.headers.get("content-length") or ""
+    if size.isdigit() and len(raw) < min(int(size), ERROR_MAX):
+        return True
+    try:
+        message = json.loads(raw).get("message")
+    except (ValueError, AttributeError, RecursionError):
         return False
     return isinstance(message, str) and any(
         word in message.lower() for word in ("rate limit", "spammed"))

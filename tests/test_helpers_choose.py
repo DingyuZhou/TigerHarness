@@ -5,8 +5,11 @@ ADR's rules has a test here that fails without it, against
 """
 from __future__ import annotations
 
+import email.message
+import http.client
 import io
 import json
+import urllib.error
 from datetime import datetime, timezone
 
 import pytest
@@ -1280,9 +1283,10 @@ class TestPullRequest:
         assert fake.issues[1].comments == []
 
     @pytest.mark.parametrize("trouble", [
-        "403", "404", "410", "422", "403 x-ratelimit-remaining: 4999",
+        "403", "404", "410", "422",
         '403 {"message": "Resource not accessible by personal access '
-        'token"}', "403 [", "403 []", "403 " + "[" * 2000 + "]" * 2000])
+        'token"}', "403 [", "403 []", "403 " + "[" * 2000 + "]" * 2000,
+        '403 {"message": "' + "x" * 4096 + ' rate limit"}'])
     def test_one_github_will_not_let_it_close_is_left_to_the_operator(
             self, fake, path, root, task, tmp_path, trouble):
         """It is closed as an issue. One GitHub will not let the lead
@@ -1344,6 +1348,7 @@ class TestPullRequest:
     @pytest.mark.parametrize("trouble", [
         "502", "429", "403 x-ratelimit-remaining: 0", "403 retry-after: 60",
         '403 {"message": "You have exceeded a secondary rate limit."}',
+        '403 {"message": "API Rate Limit exceeded."}', "403 cut",
         '422 {"message": "Validation Failed: the endpoint has been '
         'spammed."}'])
     def test_a_close_with_no_answer_is_tried_at_the_next_check(
@@ -1365,6 +1370,21 @@ class TestPullRequest:
         assert [b for _, b in fake.issues[1].comments] == [
             choose.CLOSED_LINE]
         assert slack.said == []
+
+    @pytest.mark.parametrize("broken", [
+        TimeoutError("timed out"), http.client.IncompleteRead(b"{")])
+    def test_a_refusal_whose_answer_breaks_off_is_not_known(self, broken):
+        """Whether it marks a rate limit cannot be told: it is tried
+        again, as any answer not had."""
+        class Body:
+            def read(self, size):
+                raise broken
+
+            def close(self):
+                pass
+        exc = urllib.error.HTTPError("https://api.github.com/x", 403, "no",
+                                     email.message.Message(), Body())
+        assert github._throttled(exc)
 
     def test_one_with_no_answer_for_a_month_is_still_not_reviewed(
             self, fake, path, root, task, tmp_path):
