@@ -8,13 +8,14 @@ computer's folders. From the next session started in the clone:
   not be run outside it. Of the logins' home folders (all of ``/Users``
   on a Mac, ``/home`` elsewhere) it reads only the clone, TigerHarness's
   folder, the helper's own GitHub CLI folder, git's settings and the
-  programs it runs (and Claude Code opens some of its own files). It writes the clone, uv's cache (in the clone, also from a
-  worktree), the helper's two lock files and its temporary folder. Its
-  hosts are GitHub's and PyPI's;
-- Claude Code's Read tool refuses files outside the clone, and deny rules
-  keep its Edit and Write tools, which the sandbox does not bind, off the
-  trust file and the clone's own settings, skills, hooks and git
-  settings.
+  programs it runs (and Claude Code opens some of its own files). It
+  writes the clone, uv's cache (in the clone, also from a worktree), the
+  helper's two lock files and its temporary folder. Its hosts are
+  GitHub's and PyPI's;
+- Claude Code's Read tool refuses files outside the clone;
+- deny rules keep Bash commands, and the Edit and Write tools, which the
+  sandbox does not bind, off the trust file, the program the hook runs,
+  and what a session started in the clone loads or runs (:data:`KEPT`).
 
 It is a second layer, not the wall: Claude Code's documentation calls
 its sandbox no security boundary. Git data written inside it can make git

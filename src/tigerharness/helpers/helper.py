@@ -828,12 +828,12 @@ def _diff_texts(base: str, head: str,
     found. With no *base* (a branch new to the remote), the commits that
     the remote does not hold (*held*, :func:`remote_commits`; those not in
     this clone are left out): what is public already is not sent again,
-    and an old commit cannot block every branch that builds on it. For each commit: its authors and message,
-    its file names, and each run of lines it adds, as one text (a word
-    split across two of them is found), binary files read as text. A
-    tag's own text too. Diff
-    drivers and text conversions are off: a ``.gitattributes`` line cannot
-    hide what is sent."""
+    and an old commit cannot block every branch that builds on it. For
+    each commit: its authors and message, its file names, and each run of
+    lines it adds, as one text (a word split across two of them is found),
+    binary files read as text. A tag's own text too. Diff drivers and
+    text conversions are off: a ``.gitattributes`` line cannot hide what
+    is sent."""
     if _git(run, "cat-file", "-t", head).strip() == "tag":
         yield "the tag", _git(run, "cat-file", "-p", head), 1
     # Between a commit's message and its patch: no file can hold it by
