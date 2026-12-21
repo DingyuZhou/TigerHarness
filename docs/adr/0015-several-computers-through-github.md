@@ -138,9 +138,9 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
    a command that looks the ids up and shows the names to confirm: `{"repo":
    "owner/name", "helper": "<name>", "trusted_ids": [123], "private_words": ["..."], "account": 456,
    "fork": "<login>/name"}`, where `account` is the helper's own account: every command
-   refuses to run signed in as another. The command asks the person in a terminal and
-   takes no answer from a pipe or a flag, and a Claude Code session in the repository
-   is denied its edit tools on that file (`.claude/settings.json`).
+   refuses to run signed in as another. The command asks the person at the computer
+   before it writes, and runs in a terminal only; a Claude Code session in the
+   repository is denied its edit tools on that file (`.claude/settings.json`).
 2. An order by anyone else is ignored: as an issue, as a comment, inside a quote of a
    trusted comment, or with a broken marker.
 3. Text from GitHub has a size limit, loses invisible characters, and is read with
@@ -148,7 +148,7 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
 4. The helper cannot write to the main repository. Its GitHub token can write to its
    fork, and comment and open pull requests; nothing more. Its pushes go to its fork
    only, and to its own branches, `helper/...`: the pre-push hook refuses any other,
-   by the address git really pushes to.
+   by the address git gives it.
 5. Nothing private leaves: before every post and push, a check looks for tokens and
    for the private words listed in the file of rule 1, and stops on a hit. A word is
    found however white space splits it, across line ends too. A helper posts its pull
@@ -157,7 +157,8 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
 6. A failed or strange answer from GitHub means "unknown": wait longer and say so.
    Never "no work", "taken" or "withdrawn". A thread longer than a helper reads is
    known, not unknown: its issue holds no order the helper takes, the wait names it
-   once and goes on, and `take`, `return` and `check` refuse it.
+   once and goes on, and `take`, `return` and `check` refuse it. `take` also refuses
+   an issue its own mark would make that long.
 7. The helper's part needs no systemd and no `/proc`, so it runs on a Mac too, and so do
    its own tests. The rest of the suite needs Linux, which CI has.
 8. An unattended session never waits for a click: what is not allowed is refused, and

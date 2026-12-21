@@ -157,7 +157,12 @@ class GitHub:
             items += answer
             if len(answer) < PER_PAGE:
                 return items
-        raise TooLong(f"GET {path}: more than {MAX_PAGES * PER_PAGE} items")
+        raise TooLong(f"GET {path}: {too_long_at()} items or more")
+
+
+def too_long_at() -> int:
+    """How many items make a list :class:`TooLong`: a helper reads fewer."""
+    return MAX_PAGES * PER_PAGE
 
 
 def gh_token(run: Callable[..., subprocess.CompletedProcess] = subprocess.run,

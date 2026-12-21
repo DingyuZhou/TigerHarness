@@ -461,7 +461,7 @@ class TestGitHub:
         for n in range(1, 4):
             fake.issue(n, STRANGER[0], "")
         gh = GitHub(TOKEN, fake.url)
-        with pytest.raises(Unknown, match="more than 2 items"):
+        with pytest.raises(Unknown, match="2 items or more"):
             gh.pages("/repos/owner/project/issues")
         fake.fail = ['raw:{"odd": true}']
         with pytest.raises(Unknown, match="not a list"):
@@ -1482,6 +1482,7 @@ class TestHook:
         monkeypatch.chdir(repo)
         code, out = run(fake, cfg_path, "hook")
         assert code == helper.REFUSED and "core.hooksPath is set" in out
+        assert 'helper scan --pre-push "$@"` to that pre-push hook' in out
         assert not (tmp_path / "shared").exists()
 
     def test_no_git_is_a_refusal(self):
@@ -1498,6 +1499,7 @@ class TestHook:
         monkeypatch.chdir(repo)
         code, out = run(fake, cfg_path, "hook")
         assert code == helper.REFUSED and "is another hook" in out
+        assert 'helper scan --pre-push "$@"` to it by hand' in out
         assert hook.read_text() == "#!/bin/sh\nexit 0\n"
 
     def test_outside_a_repository_it_says_so(self, fake, cfg_path, tmp_path,
@@ -1682,6 +1684,20 @@ class TestWhereAPushGoes:
         assert run(fake, path, *argv)[0] == 0
         assert load_config(path).fork == "helper-bot/project"
 
+    def test_a_failed_look_for_the_fork_is_unknown(self, fake, tmp_path):
+        """Rule 6: not "no fork"."""
+        path = tmp_path / "helper.json"
+        argv = ["setup", "--repo", "owner/project", "--name", "Sai",
+                "--trust", OPERATOR[1]]
+        assert run(fake, path, *argv)[0] == 0
+        at = fake.calls.index("GET /repos/helper-bot/project")
+        path.unlink()
+        fake.calls.clear()
+        fake.fail = [""] * at + ["500"]
+        code, out = run(fake, path, *argv)
+        assert code == helper.UNKNOWN and "no fork" not in out
+        assert not path.exists()
+
     def test_a_trust_file_with_a_fork_that_is_no_name_is_refused(
             self, tmp_path):
         path = tmp_path / "helper.json"
@@ -1773,7 +1789,7 @@ class TestATooLongThread:
         self.long_issue(fake, 4)
         code, out = run(fake, cfg_path, *argv)
         assert code == helper.REFUSED
-        assert "more than a helper reads" in out and "unknown" not in out
+        assert "too many for a helper to read" in out and "unknown" not in out
         assert fake.posted(4) == []
 
 
@@ -1871,6 +1887,22 @@ class TestPostingChecked:
                         self.body(tmp_path), "--head", "helper/x")
         assert code == helper.UNKNOWN and "strange" in out
 
+    @pytest.mark.parametrize("head", [TAKEN_HEAD, RETURNED_HEAD])
+    def test_a_comment_posts_no_mark(self, fake, cfg_path, tmp_path, head):
+        """Only take and return post a mark: they check the order first."""
+        fake.issue(3, OPERATOR[0], order())
+        code, out = run(fake, cfg_path, "comment", "3", "--body-file",
+                        self.body(tmp_path, f"x\n{mark(head, 'Sai')}\n"))
+        assert code == helper.REFUSED and "only `take` and `return`" in out
+        assert fake.posted(3) == []
+
+    def test_a_pull_request_to_another_branch(self, fake, cfg_path,
+                                              tmp_path):
+        code, out = run(fake, cfg_path, "pr", "--title", "T", "--body-file",
+                        self.body(tmp_path), "--head", "helper/x", "--base",
+                        "release")
+        assert code == 0 and fake.prs[1]["base"] == "release"
+
     def test_a_comment_is_checked_then_posted(self, fake, cfg_path,
                                               tmp_path):
         fake.issue(3, OPERATOR[0], "Hello.")
@@ -1911,19 +1943,69 @@ class TestTakeReadsAgain:
         code, out = run(fake, cfg_path, "take", "4")
         assert code == 0 and "New." in out and "Old." not in out
 
-    def test_a_newer_order_after_the_mark_is_not_taken(self, fake, cfg,
-                                                       cfg_path, tmp_path):
+    def test_a_newer_order_after_the_mark_is_marked_in_turn(self, fake,
+                                                            cfg_path):
         fake.issue(4, OPERATOR[0], order("Old."))
         fake.after_post = lambda: fake.comment(4, OPERATOR[0], order("New."))
         code, out = run(fake, cfg_path, "take", "4")
-        assert code == helper.REFUSED and "Old." not in out
-        assert "a newer order came after the taken mark" in out
-        code, out = wait(fake, cfg, tmp_path, Clock())
-        assert code == helper.WAKE and "New." in out
+        assert code == 0 and "New." in out and "Old." not in out
+        assert len(fake.posted(4)) == 2
+        assert run(fake, cfg_path, "check", "4")[0] == 0
 
-    def test_a_failed_second_read_keeps_the_take(self, fake, cfg_path):
-        fake.issue(4, OPERATOR[0], order("Do it."))
+    def test_an_order_that_changes_after_every_mark_is_not_taken(
+            self, fake, cfg, cfg_path, tmp_path):
+        fake.issue(4, OPERATOR[0], order("Old."))
+        orders = iter(["One.", "Two.", "Three.", "Four."])
+
+        def again():
+            fake.comment(4, OPERATOR[0], order(next(orders)))
+            fake.after_post = again
+        fake.after_post = again
+        code, out = run(fake, cfg_path, "take", "4")
+        assert code == helper.REFUSED
+        assert "Its order changed again each time it was marked." in out
+        assert len(fake.posted(4)) == helper.TAKE_TRIES
+        fake.after_post = None
+        code, out = wait(fake, cfg, tmp_path, Clock())
+        assert code == helper.WAKE and "Three." in out
+
+    def test_an_issue_closed_after_the_mark_says_so(self, fake, cfg_path):
+        fake.issue(4, OPERATOR[0], order("Old."))
+        fake.after_post = lambda: setattr(fake.issues[4], "state", "closed")
+        code, out = run(fake, cfg_path, "take", "4")
+        assert code == helper.REFUSED and "Old." not in out
+        assert "Issue #4 is closed" in out and "Nothing was taken." in out
+
+    @pytest.mark.parametrize("newer", [False, True])
+    def test_a_failed_second_read_hands_over_nothing(self, fake, cfg_path,
+                                                     newer):
+        """Unknown, not the order of the first read: a newer one may have
+        come before the mark."""
+        fake.issue(4, OPERATOR[0], order("Old."))
+        if newer:
+            fake.before_post = lambda: fake.comment(4, OPERATOR[0],
+                                                    order("New."))
         fake.fail = ["", "", "", "", "500"]
         code, out = run(fake, cfg_path, "take", "4")
-        assert code == 0 and "Do it." in out
+        assert code == helper.UNKNOWN and "Old." not in out
+        assert "which order it took is not known" in out
         assert len(fake.posted(4)) == 1
+
+    def test_an_order_its_own_mark_would_make_too_long_is_not_taken(
+            self, fake, cfg_path, monkeypatch):
+        """With the mark the issue must stay short enough to read, or the
+        order could be neither checked nor returned."""
+        monkeypatch.setattr(github, "PER_PAGE", 2)
+        monkeypatch.setattr(github, "MAX_PAGES", 2)
+        fake.issue(4, OPERATOR[0], order("Long."))
+        for n in range(3):  # the mark would make four: too many
+            fake.comment(4, STRANGER[0], f"comment {n}")
+        code, out = run(fake, cfg_path, "take", "4")
+        assert code == helper.REFUSED and "too long to take" in out
+        assert fake.posted(4) == []
+        fake.issue(5, OPERATOR[0], order("Short."))
+        for n in range(2):  # the mark makes three: read still
+            fake.comment(5, STRANGER[0], f"comment {n}")
+        assert run(fake, cfg_path, "take", "5")[0] == 0
+        assert run(fake, cfg_path, "check", "5")[0] == 0
+        assert run(fake, cfg_path, "return", "5", "--why", "x")[0] == 0
