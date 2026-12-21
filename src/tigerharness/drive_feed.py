@@ -151,7 +151,7 @@ def newest_entry(text: str) -> str:
 # ---------------------------------------------------------------- state
 
 
-def _said(exc: Exception) -> str:
+def _said(exc: BaseException) -> str:
     """*exc* for the log. Not its repr: that of a ``.env`` which is not
     UTF-8 holds the whole file, secrets included."""
     return f"{type(exc).__name__}: {exc}"
@@ -404,7 +404,7 @@ def unit_ended(team_dir: Path, task: str | None, env: Mapping[str, str],
         # it has a time limit of its own (lead.CHECK_S), within systemd's.
         try:
             _follow_helpers(team_dir)
-        except Exception as exc:
+        except (Exception, SystemExit) as exc:
             log.warning("drive feed: following the helpers: %s", _said(exc))
 
 
