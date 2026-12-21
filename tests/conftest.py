@@ -93,9 +93,14 @@ TLS_ENV_VARS = (
 #:
 #: ``XDG_STATE_HOME`` is the second rung of the same journal resolver.
 #: (``TIGER_MEMORY_CONFIG`` went with ``tiger_memory``: ADR 0014, phase 6.)
+#:
+#: ``GH_CONFIG_DIR`` is the GitHub CLI folder ``helper setup`` lets the
+#: helper's sandbox read (``helpers/sandbox.py:gh_folder``): ambient, a
+#: test of the settings it writes would name this computer's folder.
 PATH_ROOT_ENV_VARS = (
     "TIGERHARNESS_JOURNAL_DIR",
     "XDG_STATE_HOME",
+    "GH_CONFIG_DIR",
 )
 
 #: Numeric/level knobs whose ambient value changes observable behaviour
@@ -249,6 +254,10 @@ EXEMPT_ENV_VARS = {
         "leftover .env key name init --refresh reports, never read",
     "TIGER_MEMORY_CLI":
         "leftover .env key name init --refresh reports, never read",
+    # helper setup writes it into a helper clone's Claude Code settings
+    # (helpers/sandbox.py:block), for the session's commands; never read.
+    "UV_CACHE_DIR":
+        "written into a clone's Claude Code settings by setup, never read",
     # The hard-limits guard looks for these in a Bash command line's text
     # (set for a push, they change where it goes: hard_limits.py
     # _ROUTE_VARIABLES, and any GIT_CONFIG*). It never reads their values.
@@ -258,9 +267,6 @@ EXEMPT_ENV_VARS = {
                     "GIT_PROXY_COMMAND", "GIT_SSL_NO_VERIFY",
                     "GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "GIT_EXEC_PATH",
                     "CURL_CA_BUNDLE", "NIX_SSL_CERT_FILE")},
-    # Named in a helper's message, and in the GitHub client's docstring:
-    # where the GitHub CLI finds a helper's own sign-in. Never read here.
-    "GH_CONFIG_DIR": "named in the helper's words only, never read",
 }
 
 #: Literals that match the env-var *shape* but are not environment variables.

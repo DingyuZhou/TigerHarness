@@ -44,7 +44,14 @@ two computers share nothing but the GitHub repository.
 5. A helper needs no Remote Control: a session left open in a terminal or an
    editor is enough.
 6. Building this and running it cost as few tokens as possible. Waiting costs
-   none.
+   none while `wait` runs. But Bash ends a background command after two hours, so
+   the loop's wait ends by itself after 110 minutes and wakes the session, which
+   starts it again: about 13 short turns a day (24 × 60 / 110), of two replies
+   each. Each reply reads the session's whole context, and after 110 minutes its
+   prompt cache has lapsed, so the first writes it again. Not measured yet: with
+   the context the trial's loop had (about 48k tokens a reply, from the cost table
+   below), a turn comes to some 65k tokens of input at the usual weights, and a
+   day of waiting to about 0.85M.
 
 ## How it works
 
@@ -152,8 +159,8 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
    not a label, and not a file in the repository. The person writes that file once, with
    a command that looks the ids up and shows the names to confirm: `{"repo":
    "owner/name", "helper": "<name>", "trusted_ids": [123], "private_words": ["..."], "account": 456,
-   "fork": "<login>/name"}`, where `account` is the helper's own account: every command
-   refuses to run signed in as another. The command asks the person at the computer
+   "fork": "<login>/name", "login": "own"}`, where `account` is the helper's own account: every command
+   refuses to run signed in as another, and `login` is in rule 9. The command asks the person at the computer
    before it writes, and runs in a terminal only; a Claude Code session in the
    repository is denied its edit tools on that file (`.claude/settings.json`).
 2. An order by anyone else is ignored: as an issue, as a comment, inside a quote of a
@@ -203,9 +210,11 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
 5. Nothing private leaves: before every post and push, a check looks for tokens and
    for the private words listed in the file of rule 1, and stops on a hit. A word is
    found however white space splits it, across line ends too, in a post, a file, or
-   the lines one commit adds in a row. A helper posts its pull
-   request's title and body, and its comments, through `helper pr` and `helper
-   comment`, which check them first.
+   the lines one commit adds in a row. A push whose new commits add or move a
+   submodule is refused too: git would push that submodule's own commits along,
+   and the check reads none of them. A helper posts its pull request's title and
+   body, and its comments, through `helper pr` and `helper comment`, which check
+   them first.
 6. A failed or strange answer from GitHub means "unknown": wait longer and say so.
    Never "no work", "taken" or "withdrawn". A thread longer than a helper reads is
    known, not unknown: its issue holds no order the helper takes, the wait names it
@@ -215,6 +224,45 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
    its own tests. The rest of the suite needs Linux, which CI has.
 8. An unattended session never waits for a click: what is not allowed is refused, and
    the order is returned with the reason.
+9. A helper works unattended only on a computer login of its own: nobody's own work,
+   GitHub sign-in, passwords or company files are on it. That login is the wall
+   that keeps a misled session away from what is not the helper's; the checks of
+   rules 4 and 5 catch mistakes.
+   - **The check.** Setup asks the person whether the login is the helper's alone
+     and keeps the answer in the trust file (`"login": "own"`). Without it, `wait`
+     refuses to start, and setup says so.
+   - **Why not the sandbox alone.** Claude Code's documentation calls its sandbox
+     no security boundary. Git data written inside it can make git run a program
+     later outside it, as Claude Code's own git does when it makes a worktree. On
+     a Mac it leaves the login's keychain in reach: a program gets there through
+     the system, and `/usr/bin/security` runs even when its file may not be read.
+   - **The sandbox, a second layer.** Setup still turns it on for the clone, in
+     `.claude/settings.local.json`, which git does not commit: it names the
+     computer's folders. Each Bash command of a session started in the clone, a
+     sub-agent's too, runs inside it, and none may run outside it. Such a command:
+     - reads, of the home folder, only the clone, `~/.config/tigerharness/`, the
+       helper's own GitHub CLI folder, git's settings (not its `credentials`
+       file), and the folders of git, gh, uv and uv's Pythons and tools;
+     - writes the clone, its temporary folder, the two lock files and the notes
+       in `working/`, never the trust file. uv's cache is in the clone (`.uv-cache`): one in the home
+       folder is shared with programs that run outside the sandbox;
+     - has GitHub and PyPI on its list of hosts. In auto mode a command may name
+       another host for Claude Code's checks to allow; only the login's own
+       settings can forbid that (`sandbox.network.strictAllowlist`).
+   - **Claude Code's own file tools.** Read, Edit and Write run outside the
+     sandbox. The same file makes Read refuse files outside the clone
+     (`blockReadsOutsideWorkingDirectories`), and deny rules keep Edit and Write
+     off the trust file and the clone's Claude Code settings, skills, hooks, git
+     hooks and git settings. The setting that keeps Edit and Write in the clone is
+     left off: it takes away the EnterWorktree tool.
+   - **What else setup says.** It notes settings that weaken the sandbox: an
+     administrator's that turn it off or let commands out of it, and the login's
+     own `excludedCommands`, which add to the clone's. It says when Linux lacks
+     bubblewrap or socat, which the sandbox needs.
+   - **In the sandbox.** Git cannot add a worktree there: a helper works in one
+     that Claude Code makes, the session's own or a sub-agent's. Commands that
+     write the trust file or git's hooks (`helper schedule` with a change,
+     `helper hook`) are refused, and the person runs them in a terminal.
 
 ## Build order
 
