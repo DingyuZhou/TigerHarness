@@ -3109,6 +3109,14 @@ class TestSandbox:
         with pytest.raises(github.SetupError, match="not in a .git folder"):
             helper.clone_root(
                 lambda cmd, **kw: subprocess.run(cmd, cwd=other, **kw))
+        # Outside a clone, it says where to run it.
+        lone = tmp_path / "lone"
+        lone.mkdir()
+        with pytest.raises(github.SetupError, match="in the project's clone"):
+            helper.clone_root(lambda cmd, **kw: subprocess.run(
+                cmd, cwd=lone, env={**os.environ,
+                                    "GIT_CEILING_DIRECTORIES": str(tmp_path)},
+                **kw))
         # A worktree's git folder whose commondir cannot be read.
         broken = tmp_path / "broken"
         (broken / "commondir").mkdir(parents=True)
