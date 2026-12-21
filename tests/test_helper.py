@@ -2070,6 +2070,45 @@ class TestHook:
         assert pushed.returncode != 0
         assert "`git ls-remote` failed" in pushed.stdout
 
+    def test_a_project_that_moved_on_since_the_last_fetch(
+            self, fake, cfg_path, tmp_path, monkeypatch):
+        """Its new tip, which this clone lacks, is fetched first: the
+        lead's commit under it is still not new."""
+        repo = self.repo(tmp_path)
+        monkeypatch.chdir(repo)
+        upstream = tmp_path / "served" / "owner" / "project.git"
+        git(repo, "switch", "-q", "-c", "lead", "main")
+        (repo / "t.py").write_text(f"KEY = '{FAKE_GH_TOKEN}'\n")
+        git(repo, "add", "t.py")
+        git(repo, "commit", "-q", "-m", "a test's token-like line")
+        git(repo, "push", "-q", str(upstream), "lead:develop")  # no hook yet
+        # The lead lands more from elsewhere; this clone fetches nothing.
+        other = tmp_path / "other"
+        git(tmp_path, "clone", "-q", "-b", "develop", str(upstream),
+            str(other))
+        git(other, "commit", "-q", "--allow-empty", "-m", "more")
+        git(other, "push", "-q", "origin", "develop")
+        assert run(fake, cfg_path, "hook")[0] == 0
+        git(repo, "switch", "-q", "-c", "helper/new", "lead")
+        (repo / "b.txt").write_text("mine\n")
+        git(repo, "add", "b.txt")
+        git(repo, "commit", "-q", "-m", "work")
+
+        def refs():
+            return subprocess.run(["git", "for-each-ref"], cwd=repo,
+                                  capture_output=True, text=True,
+                                  check=True).stdout
+        before = refs()
+        pushed = subprocess.run(["git", "push", "origin", "helper/new"],
+                                cwd=repo, capture_output=True, text=True)
+        assert pushed.returncode == 0, pushed.stdout + pushed.stderr
+        # Fetched with no branch moved, and no FETCH_HEAD written.
+        assert [line for line in refs().splitlines()
+                if line not in before.splitlines()] == [
+            line for line in refs().splitlines()
+            if line.endswith("refs/remotes/origin/helper/new")]
+        assert not (repo / ".git" / "FETCH_HEAD").exists()
+
     def test_the_held_commits_go_on_standard_input(self):
         """The project's list may be longer than a command line holds."""
         held = ("a" * 40, "b" * 40)
@@ -2101,22 +2140,69 @@ class TestHook:
                         FORK_URL)
         assert code == 0, out
 
-    def test_what_the_remote_holds_is_its_own_list(self, monkeypatch):
+    def test_what_the_remote_holds_is_its_own_list(self, monkeypatch,
+                                                   sandbox_helper_home,
+                                                   caplog):
         main, tag = "a" * 40, "b" * 40
         listed = (f"{main}\tHEAD\n{main}\trefs/heads/main\n"
                   f"{tag}\trefs/tags/v1^{{}}\nnot a row\n")
+        calls = []
 
-        def ls(cmd, **kw):
-            assert cmd[-2:] == ["ls-remote", FORK_URL]
-            # A command line's git settings cannot send it elsewhere.
+        def git_(fetched):
+            def answer(cmd, **kw):
+                calls.append((cmd[3:], kw))
+                if "ls-remote" in cmd:
+                    assert cmd[-2:] == ["ls-remote", FORK_URL]
+                    out = listed
+                elif "cat-file" in cmd:
+                    assert kw["input"] == f"{main}\n{tag}\n".encode()
+                    assert "env" not in kw  # the clone's own store
+                    out = f"{main} commit 200\n{tag} missing\n"
+                else:
+                    assert cmd[3:] == [
+                        "fetch", "-q", "--no-tags", "--no-write-fetch-head",
+                        "--no-recurse-submodules", "--stdin", FORK_URL]
+                    assert kw["input"] == f"{tag}\n".encode()
+                    if not fetched:
+                        return subprocess.CompletedProcess(
+                            cmd, 128, b"", b"fatal: unreachable")
+                    out = ""
+                return subprocess.CompletedProcess(cmd, 0, out.encode(),
+                                                   b"")
+            return answer
+        # Nothing a command line sets sends the question elsewhere: the
+        # git settings it reads are the real home's.
+        for name, value in (("GIT_CONFIG_COUNT", "1"),
+                            ("GIT_CONFIG_KEY_0", "url./x.insteadOf"),
+                            ("GIT_CONFIG_VALUE_0", FORK_URL),
+                            ("GIT_CONFIG_PARAMETERS", "'url./x.insteadOf'"),
+                            ("GIT_DIR", "/decoy"), ("HOME", "/decoy"),
+                            ("XDG_CONFIG_HOME", "/decoy")):
+            monkeypatch.setenv(name, value)
+        assert helper.remote_commits(FORK_URL, git_(True)) == (main, tag)
+        assert [cmd[0] for cmd, kw in calls] == [
+            "ls-remote", "cat-file", "fetch"]
+        for cmd, kw in (calls[0], calls[2]):
             assert "PATH" in kw["env"]
-            assert not [k for k in kw["env"] if k.startswith("GIT_CONFIG")]
-            return subprocess.CompletedProcess(cmd, 0, listed.encode(), b"")
-        monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
-        monkeypatch.setenv("GIT_CONFIG_KEY_0", "url./x.insteadOf")
-        monkeypatch.setenv("GIT_CONFIG_VALUE_0", FORK_URL)
-        monkeypatch.setenv("GIT_CONFIG_PARAMETERS", "'url./x.insteadOf'")
-        assert helper.remote_commits(FORK_URL, ls) == (main, tag)
+            assert kw["env"]["HOME"] == str(sandbox_helper_home)
+            assert not [k for k in kw["env"]
+                        if k.startswith("GIT_") or k == "XDG_CONFIG_HOME"]
+        # Not fetched: the scan counts what they hold as new.
+        calls.clear()
+        with caplog.at_level("INFO", logger=helper.log.name):
+            assert helper.remote_commits(FORK_URL, git_(False)) == (main,
+                                                                    tag)
+        assert "not fetched from" in caplog.text
+        # All here: nothing fetched; nothing listed: nothing asked.
+        calls.clear()
+        listed = f"{main}\tHEAD\n"
+        assert helper.remote_commits(FORK_URL, lambda cmd, **kw: (
+            calls.append(cmd[3]), subprocess.CompletedProcess(
+                cmd, 0, (listed if "ls-remote" in cmd else
+                         f"{main} commit 1\n").encode(), b""))[1]) == (main,)
+        assert calls == ["ls-remote", "cat-file"]
+        listed = "not a row\n"
+        assert helper.remote_commits(FORK_URL, git_(True)) == ()
 
         def down(cmd, **kw):
             return subprocess.CompletedProcess(cmd, 128, b"",
@@ -2422,7 +2508,10 @@ class TestSetup:
         monkeypatch.setattr(helper, "editable", lambda: True)
         code, out = run(fake, path, *self.args())
         assert code == helper.REFUSED and "is an editable install" in out
-        assert "`uv tool install --reinstall .` in this clone" in out
+        assert f"Install it from the project, not from a clone a session " \
+            f"can change: `{helper.INSTALL}`" in out
+        assert "git+https://github.com/DingyuZhou/TigerHarness@develop" in (
+            helper.INSTALL) and "--no-config" in helper.INSTALL
         monkeypatch.setattr(helper, "editable", lambda: False)
         package = helper.PACKAGE
         for prefix, code_at in ((clone, package), (clone / ".venv", package),
@@ -3112,7 +3201,14 @@ class TestSandbox:
                     ".claude/hooks/**", ".claude/rules/**",
                     ".claude/output-styles/**", ".claude/plugins/**",
                     ".claude.json", ".gitconfig", ".config/git/config",
-                    ".config/git/attributes")),
+                    ".config/git/attributes",
+                    # And what the login's next terminal runs.
+                    ".profile", ".bashrc", ".bash_profile", ".bash_login",
+                    ".bash_logout", ".zshenv", ".zprofile", ".zshrc",
+                    ".zlogin", ".zlogout", ".config/fish/**",
+                    "Library/LaunchAgents/**", ".config/systemd/user/**",
+                    ".config/autostart/**", ".ssh/**", ".config/uv/**",
+                    ".local/bin/**")),
                 *(f"Edit(/{path}/**)" for path in installs)],
             "env": {"UV_CACHE_DIR": str(clone / ".uv-cache")}}
 
@@ -3481,8 +3577,32 @@ class TestSandbox:
     def test_the_real_places_are_where_claude_code_looks(self,
                                                          monkeypatch):
         monkeypatch.undo()  # the tests' own place
+        monkeypatch.setenv("HOME", "/decoy")
         assert sandbox.user_settings() == (
-            Path.home() / ".claude" / "settings.json")
+            github.real_home() / ".claude" / "settings.json")
+
+    def test_the_files_right_in_claude_s_folder_are_kept(
+            self, tmp_path, monkeypatch):
+        """A status line's script, say: the next session runs it. Not
+        its folders: a session writes its memory in one."""
+        home = tmp_path / "home"
+        (home / ".claude" / "projects").mkdir(parents=True)
+        (home / ".claude" / "statusline.sh").write_text("")
+        (home / ".claude" / "settings.json").write_text("{}")
+        (home / ".claude" / "link").symlink_to(home / ".claude" / "projects")
+        deny = sandbox.block(tmp_path / "c", tmp_path / "t" / "h.json", home,
+                             Path("/gh"), False, [], installs=[])["deny"]
+        assert f"Edit(/{home}/.claude/statusline.sh)" in deny
+        assert f"Edit(/{home}/.claude/link)" in deny
+        assert deny.count(f"Edit(/{home}/.claude/settings.json)") == 1
+        assert not [rule for rule in deny if "projects" in rule]
+        assert sandbox.files_in(tmp_path / "none") == []
+
+        def refuse(path):
+            raise PermissionError(13, "denied")
+        monkeypatch.setattr(sandbox.os, "scandir", refuse)
+        with pytest.raises(github.SetupError, match="cannot be listed"):
+            sandbox.files_in(home / ".claude")
 
     def test_linux_needs_two_programs(self):
         assert sandbox.missing_tools(True, lambda tool: None) == [

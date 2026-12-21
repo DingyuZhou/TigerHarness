@@ -20,7 +20,9 @@ and a checkout's `.venv` runs that checkout's code (ADR 0015, rule 9).
 
 - `~/.config/tigerharness/helper.json` exists, and `git config --local
   tigerharness.program` prints a path. If not, ask the Operator to install
-  tigerharness from this checkout (`uv tool install --reinstall .`) and run
+  tigerharness from the project, not this checkout (`uv tool install
+  --no-config --reinstall 'tigerharness[all] @
+  git+https://github.com/DingyuZhou/TigerHarness@develop'`), and run
   `tigerharness helper setup --repo <owner/name> --name <helper> --trust
   <login>` from that install, in a terminal in this checkout, and confirm
   what it shows. Never write that file yourself.
