@@ -981,14 +981,17 @@ def check_if_lead(root: Path, path: Path | None = None, *,
 def _cannot_sign_in(root: Path, notify: Notify, now: float, exc: SignIn,
                     until: float, ticks: Callable[[], float]) -> None:
     """Tell the Operator that the lead cannot sign in, at most once in
-    :data:`SIGN_IN_TELL_S`: until it can, no helper is followed. A message
-    whose fate is not known counts as told."""
+    :data:`SIGN_IN_TELL_S`, and only with time left before *until*: until
+    it can, no helper is followed. A message whose fate is not known
+    counts as told."""
     try:
         with _locked(root, until, ticks):
             data = read_state(root)
             last = data.get("sign_in_told")
             if last is not None and now - _seconds(last) < SIGN_IN_TELL_S:
                 return
+            if ticks() >= until:
+                raise Late
             if notify(f"The helpers check cannot sign in to GitHub as the "
                       f"lead, so it follows no helper until it can: "
                       f"{exc}") is not False:
