@@ -257,9 +257,11 @@ before and has not finished comes first; then orders with the label `P0`, then
   says under its check.
 - **Step 3 says GitHub shows no fork.** The helper account has no fork of the
   project named `TigerHarness`. If it has one by another name, rename that
-  fork on GitHub to `TigerHarness`. Else, in the terminal of step 1, `cd` to
-  the folder you ran step 2 from, move the clone aside (`mv TigerHarness
-  "TigerHarness-old-$(date +%s)"`), and do step 2 again.
+  fork on GitHub to `TigerHarness`, point this clone at it (`git remote
+  set-url origin https://github.com/kim-helper/TigerHarness.git`, with the
+  helper's login), and do step 3 again. Else, in the terminal of step 1, `cd`
+  to the folder you ran step 2 from, move the clone aside (`mv TigerHarness
+  "TigerHarness-old-$(date +%s)"`), and do steps 2 and 3 again.
 - **"No usable answer from GitHub".** GitHub or the network is away. The
   helper waits and looks again, and never takes "no answer" for "no work".
 - **The session closed mid-order.** Start the loop again. The new session
