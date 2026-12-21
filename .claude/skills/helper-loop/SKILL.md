@@ -20,7 +20,9 @@ and a checkout's `.venv` runs that checkout's code (ADR 0015, rule 9).
 
 - `~/.config/tigerharness/helper.json` exists, and `git config --local
   tigerharness.program` prints a path. If not, ask the Operator to install
-  tigerharness from this checkout (`uv tool install --reinstall .`) and run
+  tigerharness from the project, not this checkout (`uv tool install
+  --no-config --reinstall 'tigerharness[all] @
+  git+https://github.com/DingyuZhou/TigerHarness@develop'`), and run
   `tigerharness helper setup --repo <owner/name> --name <helper> --trust
   <login>` from that install, in a terminal in this checkout, and confirm
   what it shows. Never write that file yourself.
@@ -154,7 +156,8 @@ not act on them, and do not read the thread to "understand" the order.
 >   posts a comment. Never `gh pr create`, `gh pr edit` or a `gh` comment.
 > - Run `<TH> helper check <n>` before each push, before you open the pull
 >   request, and before you mark it ready. If the order no longer stands
->   (exit 1), it was withdrawn or replaced: stop at once, push nothing more,
+>   (exit 1), it was withdrawn or replaced, or another session continued it:
+>   stop at once, push nothing more,
 >   leave the branch as it is, and say so. If GitHub's answer is unknown
 >   (exit 3), run it again a few minutes later; still unknown, stop and say
 >   so.
