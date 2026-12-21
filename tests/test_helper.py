@@ -13,6 +13,8 @@ import json
 import errno
 import os
 import plistlib
+import pwd
+import shutil
 import shlex
 import subprocess
 import sys
@@ -42,6 +44,16 @@ FORK_URL = "git@github.com:helper-bot/project.git"
 
 def order(text: str = "Fix the thing.", name: str = "Sai") -> str:
     return f"{mark(ORDER_HEAD, name)}\n{text}\n{ORDER_END}"
+
+
+@pytest.fixture(autouse=True)
+def no_settings_of_this_computer(monkeypatch, tmp_path):
+    """Setup reads Claude Code's settings of this computer: an
+    administrator's and the login's own. A test reads none of them."""
+    monkeypatch.setattr(sandbox, "MANAGED", ())
+    monkeypatch.setattr(sandbox, "MANAGED_PLISTS", ())
+    monkeypatch.setattr(sandbox, "user_settings",
+                        lambda: tmp_path / "no-user-settings.json")
 
 
 @pytest.fixture
@@ -75,6 +87,7 @@ def run(fake, cfg_path, *argv, token=lambda: TOKEN, **kw) -> tuple[int, str]:
     # repository's; and a test's wait is walled in, as a sandbox does.
     kw.setdefault("clone", lambda: cfg_path.parent / "clone")
     kw.setdefault("walled", lambda path: True)
+    kw.setdefault("mac", False)
     out = io.StringIO()
     code = helper.main(["--config", str(cfg_path), *argv], env={}, out=out,
                        api=fake.url, token=token, **kw)
@@ -2260,13 +2273,58 @@ class TestSandbox:
     """Rule 9: setup walls the helper's sessions in with Claude Code's
     sandbox, and ``wait`` works unattended only behind a wall."""
 
-    def test_setup_writes_it_and_keeps_what_was_there(self, fake, tmp_path):
+    def expected(self, clone, trust, home, gh, programs=()):
+        """The settings setup writes off a Mac, in full."""
+        return {
+            "sandbox": {
+                "enabled": True, "failIfUnavailable": True,
+                "allowUnsandboxedCommands": False,
+                "network": {"allowedDomains": [
+                    "github.com", "api.github.com", "*.githubusercontent.com",
+                    "pypi.org", "files.pythonhosted.org"]},
+                "filesystem": {
+                    "denyRead": ["~/"],
+                    "allowRead": [str(p) for p in [
+                        clone, trust.parent, gh, home / ".gitconfig",
+                        home / ".config/git/config",
+                        home / ".config/git/ignore",
+                        home / ".config/git/attributes",
+                        home / ".local/bin", home / ".local/share/uv",
+                        *programs]],
+                    "allowWrite": [str(trust.parent / "helper.lock"),
+                                   str(trust.parent / "helper-take.lock")]}},
+            "permissions": {"blockReadsOutsideWorkingDirectories": True,
+                            "blockWritesOutsideWorkingDirectories": True},
+            "deny": [f"Edit(/{trust})", *(f"Edit(/{clone}/{name})" for name in (
+                ".claude/settings.json", ".claude/settings.local.json",
+                ".claude/skills/**", ".claude/hooks/**", ".claude/agents/**",
+                ".claude/commands/**", ".git/hooks/**", ".git/config"))],
+            "env": {"UV_CACHE_DIR": str(clone / ".uv-cache")}}
+
+    def test_the_settings_in_full(self, tmp_path):
+        home, clone = tmp_path / "home", tmp_path / "clone"
+        trust = home / ".config" / "tigerharness" / "helper.json"
+        gh = home / "gh-helper"
+        got = sandbox.block(clone, trust, home, gh, False, [home / "bin"])
+        assert got == self.expected(clone, trust, home, gh, [home / "bin"])
+        # Nothing of setup's may be written, and no rule starts from the
+        # session's own folder, which may be a worktree.
+        writes = got["sandbox"]["filesystem"]["allowWrite"]
+        assert str(trust) not in writes and str(trust.parent) not in writes
+        assert all(rule.startswith("Edit(//") for rule in got["deny"])
+        mac = sandbox.block(clone, trust, home, gh, True, [home / "bin"])
+        assert mac["sandbox"].pop("enableWeakerNetworkIsolation") is True
+        assert mac == got
+
+    def test_setup_writes_them_and_keeps_what_was_there(self, fake,
+                                                        tmp_path):
         path, clone = tmp_path / "c" / "helper.json", tmp_path / "clone"
         settings = clone / ".claude" / "settings.local.json"
         settings.parent.mkdir(parents=True)
         settings.write_text(json.dumps({
             "autoMemoryDirectory": "/notes",
-            "permissions": {"allow": ["Bash(ls)"],
+            "env": {"GH_CONFIG_DIR": "/gh-helper", "UV_CACHE_DIR": "/old"},
+            "permissions": {"allow": ["Bash(ls)"], "defaultMode": "auto",
                             "deny": ["Bash(curl:*)", "Edit(/.git/config)"]}}))
         exclude = clone / ".git" / "info" / "exclude"
         exclude.parent.mkdir(parents=True)
@@ -2276,45 +2334,49 @@ class TestSandbox:
             assert code == 0 and f"Written: {settings}" in out
             data = json.loads(settings.read_text())
             assert data["autoMemoryDirectory"] == "/notes"
-            assert data["permissions"]["allow"] == ["Bash(ls)"]
-            deny = data["permissions"]["deny"]
-            assert deny[0] == "Bash(curl:*)"
-            assert deny.count("Edit(/.git/config)") == 1
-            assert f"Edit(/{path})" in deny
+            assert data["env"] == {"GH_CONFIG_DIR": "/gh-helper",
+                                   "UV_CACHE_DIR": str(clone / ".uv-cache")}
+            perms = data["permissions"]
+            assert perms["allow"] == ["Bash(ls)"]
+            assert perms["defaultMode"] == "auto"
+            assert perms["blockReadsOutsideWorkingDirectories"] is True
+            assert perms["blockWritesOutsideWorkingDirectories"] is True
+            assert perms["deny"][:2] == ["Bash(curl:*)", "Edit(/.git/config)"]
+            assert perms["deny"][2:] == self.expected(
+                clone, path, Path.home(), Path("/gh-helper"))["deny"]
             assert exclude.read_text().splitlines() == [
                 "# git's own", "/.claude/worktrees/",
-                "/.claude/settings.local.json"]
-        walls = data["sandbox"]
-        assert walls["enabled"] and walls["failIfUnavailable"]
-        assert walls["allowUnsandboxedCommands"] is False
-        assert walls["network"]["allowedDomains"] == list(sandbox.HOSTS)
-        assert walls["filesystem"]["denyRead"][0] == "~/"
-        assert str(clone) in walls["filesystem"]["allowRead"]
-        assert str(path.parent) in walls["filesystem"]["allowRead"]
-        assert walls["filesystem"]["allowWrite"][:2] == [
-            str(path.parent / "helper.lock"),
-            str(path.parent / "helper-take.lock")]
+                "/.claude/settings.local.json", "/.uv-cache/"]
+        # The helper's GitHub CLI folder is the one the settings name.
+        assert data["sandbox"]["filesystem"]["allowRead"][2] == "/gh-helper"
+        assert data["sandbox"] == self.expected(
+            clone, path, Path.home(), Path("/gh-helper"),
+            sandbox.program_folders(Path.home(), shutil.which))["sandbox"]
         assert (path.parent / "helper.lock").exists()
         assert (path.parent / "helper-take.lock").exists()
+        assert (clone / ".uv-cache").is_dir()
 
     def test_a_new_clone_gets_its_own_exclude_lines(self, fake, tmp_path):
         clone = tmp_path / "clone"
+        exclude = clone / ".git" / "info" / "exclude"
         assert run(fake, tmp_path / "helper.json", *SETUP,
                    clone=lambda: clone)[0] == 0
-        assert (clone / ".git" / "info" / "exclude").read_text() == (
-            "/.claude/settings.local.json\n/.claude/worktrees/\n")
-        exclude = clone / ".git" / "info" / "exclude"
+        assert exclude.read_text() == (
+            "/.claude/settings.local.json\n/.claude/worktrees/\n"
+            "/.uv-cache/\n")
         exclude.write_text("/.claude/settings.local.json\n")
         assert run(fake, tmp_path / "helper.json", *SETUP,
                    clone=lambda: clone)[0] == 0
         assert exclude.read_text() == (
-            "/.claude/settings.local.json\n/.claude/worktrees/\n")
+            "/.claude/settings.local.json\n/.claude/worktrees/\n"
+            "/.uv-cache/\n")
 
     @pytest.mark.parametrize("text, why", [
         ("{", "cannot be read (JSONDecodeError)"),
         ("[]", "not as Claude Code reads it"),
         ('{"permissions": []}', "not as Claude Code reads it"),
         ('{"permissions": {"deny": "x"}}', "not as Claude Code reads it"),
+        ('{"env": []}', "not as Claude Code reads it"),
     ])
     def test_a_settings_file_it_cannot_read_stops_setup_first(
             self, fake, tmp_path, text, why):
@@ -2329,14 +2391,30 @@ class TestSandbox:
         assert asked == [] and not path.exists()
         assert settings.read_text() == text
 
-    def test_a_failed_write_leaves_nothing_aside(self, tmp_path,
-                                                 monkeypatch):
+    def test_a_rule_added_while_the_person_reads_is_kept(self, fake,
+                                                         tmp_path):
+        path, clone = tmp_path / "helper.json", tmp_path / "clone"
+        settings = clone / ".claude" / "settings.local.json"
+
+        def meanwhile(question):
+            settings.parent.mkdir(parents=True, exist_ok=True)
+            settings.write_text('{"permissions": {"allow": ["Bash(ls)"]}}')
+            return "y"
+        assert run(fake, path, *SETUP, clone=lambda: clone,
+                   ask=meanwhile)[0] == 0
+        data = json.loads(settings.read_text())
+        assert data["permissions"]["allow"] == ["Bash(ls)"]
+        assert data["sandbox"]["enabled"] is True
+
+    def test_a_failed_write_leaves_nothing_aside_and_no_trust_file(
+            self, fake, tmp_path, monkeypatch):
         def fail(*args):
             raise OSError("disk full")
         monkeypatch.setattr(sandbox.os, "replace", fail)
         with pytest.raises(OSError):
-            sandbox.write(tmp_path, tmp_path / "helper.json", {})
-        assert list((tmp_path / ".claude").iterdir()) == []
+            run(fake, tmp_path / "helper.json", *SETUP)
+        assert list((tmp_path / "clone" / ".claude").iterdir()) == []
+        assert not (tmp_path / "helper.json").exists()
 
     @pytest.mark.parametrize("own, login", [("y", "own"), ("", ""),
                                             ("no", "")])
@@ -2346,68 +2424,109 @@ class TestSandbox:
         assert run(fake, path, *SETUP, ask=lambda q: next(answers))[0] == 0
         assert load_config(path).login == login
 
-    def test_setup_says_when_the_sandbox_cannot_work(self, fake, tmp_path,
-                                                     monkeypatch):
-        monkeypatch.setattr(sandbox, "managed_off",
-                            lambda: "/m.json turns Claude Code's sandbox off")
+    def test_setup_says_when_the_sandbox_is_no_wall(self, fake, tmp_path,
+                                                    monkeypatch):
+        monkeypatch.setattr(sandbox, "problems",
+                            lambda: ["/m.json turns Claude Code's sandbox off"])
         monkeypatch.setattr(sandbox, "missing_tools",
                             lambda linux, which: ["bwrap", "socat"])
         code, out = run(fake, tmp_path / "helper.json", *SETUP)
         assert code == 0
         assert "Note: /m.json turns Claude Code's sandbox off" in out
-        assert "computer login of its own" in out
         assert "needs bwrap and socat here" in out
+        assert "keychain" not in out
+        code, out = run(fake, tmp_path / "helper.json", *SETUP, mac=True)
+        assert code == 0 and "does not wall off the login's keychain" in out
 
-    def test_on_a_mac_it_walls_off_the_keychain_readers(self, tmp_path):
-        home, git_exec = tmp_path / "home", tmp_path / "git-core"
-        git_exec.mkdir()
-        (git_exec / "git-credential-osxkeychain").write_text("")
-        trust = home / ".config" / "tigerharness" / "helper.json"
-        env = {"GH_CONFIG_DIR": str(home / "gh-helper")}
-        mac = sandbox.block(tmp_path, trust, home, env, True, git_exec)
-        reads = mac["sandbox"]["filesystem"]["denyRead"]
-        assert str(git_exec / "git-credential-osxkeychain") in reads
-        assert ("/usr/bin/security" in reads) == Path(
-            "/usr/bin/security").exists()
-        assert mac["sandbox"]["enableWeakerNetworkIsolation"] is True
-        assert str(home / "gh-helper") in mac["sandbox"]["filesystem"][
-            "allowRead"]
-        assert f"Read(/{home}/.config/gh/**)" in mac["deny"]
-        assert f"Read(/{home}/Library/Keychains/**)" in mac["deny"]
-        linux = sandbox.block(tmp_path, trust, home, {}, False, git_exec)
-        assert linux["sandbox"]["filesystem"]["denyRead"] == ["~/"]
-        assert "enableWeakerNetworkIsolation" not in linux["sandbox"]
-        assert not [r for r in linux["deny"] if r.startswith("Read(")]
-        assert git_exec not in sandbox.keychain_readers(None)
+    def test_the_gh_folder_is_the_one_a_session_gets(self, tmp_path):
+        home, clone = tmp_path / "home", tmp_path / "clone"
+        named = {"env": {"GH_CONFIG_DIR": "~/gh-helper"}}
+        assert sandbox.gh_folder({"GH_CONFIG_DIR": "/g"}, named, clone,
+                                 home) == Path("~/gh-helper").expanduser()
+        assert sandbox.gh_folder({"GH_CONFIG_DIR": "/g"}, {}, clone,
+                                 home) == Path("/g")
+        assert sandbox.gh_folder({}, {"env": {"GH_CONFIG_DIR": "gh"}}, clone,
+                                 home) == clone / "gh"
+        assert sandbox.gh_folder({"GH_CONFIG_DIR": ""}, {"env": {
+            "GH_CONFIG_DIR": 7}}, clone, home) == home / ".config" / "gh"
 
-    def test_the_gh_folder_is_the_one_gh_uses(self, tmp_path):
-        home = tmp_path
-        assert sandbox.gh_folder({"GH_CONFIG_DIR": "/g"}, home) == Path("/g")
-        assert sandbox.gh_folder({"GH_CONFIG_DIR": ""}, home) == (
-            home / ".config" / "gh")
+    def test_the_folders_of_its_programs_under_home(self, tmp_path):
+        home = tmp_path / "home"
+        real = home / ".local" / "share" / "uv" / "bin"
+        real.mkdir(parents=True)
+        (real / "uv").write_text("")
+        (home / "bin").mkdir()
+        (home / "bin" / "uv").symlink_to(real / "uv")
+        (home / "bin" / "gh").write_text("")
+        where = {"uv": str(home / "bin" / "uv"),
+                 "gh": str(home / "bin" / "gh")}  # git: none on the PATH
+        assert sandbox.program_folders(home, where.get) == [
+            home / "bin", real]
+        assert sandbox.program_folders(home, {"git": "/usr/bin/git"}.get) == []
 
-    def test_managed_settings_that_turn_it_off_are_named(self, tmp_path):
-        root, plist = tmp_path / "m", tmp_path / "x.plist"
+    def test_what_opens_the_sandbox_is_named(self, tmp_path):
+        root, user = tmp_path / "m", tmp_path / "user.json"
         root.mkdir()
-        assert sandbox.managed_off((root,), plist) == ""
+        none = (str(tmp_path / "none.plist"),)
+        assert sandbox.problems((root,), none, user) == []
         (root / "managed-settings.json").write_text(
             '{"sandbox": {"enabled": true}}')
         drop = root / "managed-settings.d"
         drop.mkdir()
         (drop / "20-list.json").write_text("[]")
-        assert sandbox.managed_off((root,), plist) == ""
-        (drop / "10-off.json").write_text('{"sandbox": {"enabled": false}}')
-        assert sandbox.managed_off((root,), plist) == (
-            f"{drop / '10-off.json'} turns Claude Code's sandbox off")
+        (drop / "30-no-sandbox.json").write_text('{"sandbox": 1}')
+        (drop / "notes.txt").write_text("{")
+        assert sandbox.problems((root,), none, user) == []
+        (drop / "10-off.json").write_text(json.dumps({"sandbox": {
+            "enabled": False, "allowUnsandboxedCommands": True,
+            "excludedCommands": ["git"]}}))
+        assert sandbox.problems((root,), none, user) == [
+            f"{drop / '10-off.json'} turns Claude Code's sandbox off",
+            f"{drop / '10-off.json'} lets commands run outside Claude "
+            f"Code's sandbox",
+            f"{drop / '10-off.json'} runs some commands outside Claude "
+            f"Code's sandbox (excludedCommands)"]
         (drop / "10-off.json").write_text("{")
-        assert sandbox.managed_off((root,), plist) == (
-            f"{drop / '10-off.json'} cannot be read (JSONDecodeError)")
+        assert sandbox.problems((root,), none, user) == [
+            f"{drop / '10-off.json'} cannot be read (JSONDecodeError)"]
         (drop / "10-off.json").unlink()
-        plist.write_bytes(plistlib.dumps({"sandbox": {"enabled": False}}))
-        assert "turns Claude Code's sandbox off" in sandbox.managed_off(
-            (root,), plist)
-        plist.write_bytes(b"not a plist")
-        assert "cannot be read" in sandbox.managed_off((root,), plist)
+        # The login's own settings: the clone's turn the sandbox on over
+        # theirs, but their excludedCommands add to the clone's.
+        user.write_text(json.dumps({"sandbox": {
+            "enabled": False, "excludedCommands": ["docker"]}}))
+        assert sandbox.problems((root,), none, user) == [
+            f"{user} runs some commands outside Claude Code's sandbox "
+            f"(excludedCommands)"]
+        user.unlink()
+        plist = tmp_path / "{user}.plist"
+        login = pwd.getpwuid(os.getuid()).pw_name
+        (tmp_path / f"{login}.plist").write_bytes(plistlib.dumps(
+            {"sandbox": {"enabled": False}}))
+        assert sandbox.problems((root,), (str(plist),), user) == [
+            f"{tmp_path / login}.plist turns Claude Code's sandbox off"]
+        (tmp_path / f"{login}.plist").write_bytes(b"not a plist")
+        assert "cannot be read" in sandbox.problems((root,), (str(plist),),
+                                                    user)[0]
+
+    def test_a_managed_folder_it_cannot_list_is_named(self, tmp_path,
+                                                      monkeypatch):
+        root = tmp_path / "m"
+        (root / "managed-settings.d").mkdir(parents=True)
+        real = os.scandir
+
+        def refuse(path):
+            if Path(path) == root / "managed-settings.d":
+                raise PermissionError(errno.EACCES, "no")
+            return real(path)
+        monkeypatch.setattr(sandbox.os, "scandir", refuse)
+        assert sandbox.problems((root,), (), tmp_path / "u.json") == [
+            f"{root / 'managed-settings.d'} cannot be read (PermissionError)"]
+
+    def test_the_real_places_are_where_claude_code_looks(self,
+                                                         monkeypatch):
+        monkeypatch.undo()  # the tests' own place
+        assert sandbox.user_settings() == (
+            Path.home() / ".claude" / "settings.json")
 
     def test_linux_needs_two_programs(self):
         assert sandbox.missing_tools(True, lambda tool: None) == [
@@ -2421,10 +2540,17 @@ class TestSandbox:
         assert code == helper.REFUSED and "(ADR 0015, rule 9)" in out
         assert str(cfg_path) in out and fake.calls == []
         assert not (cfg_path.parent / "helper.lock").exists()
+        # On a Mac the sandbox is no wall: the keychain stays in reach.
+        code, out = run(fake, cfg_path, "wait", mac=True)
+        assert code == helper.REFUSED and "keychain" in out
+        assert fake.calls == []
         write_config(cfg_path, dataclasses.replace(load_config(cfg_path),
                                                    login="own"))
-        code, out = run(fake, cfg_path, "wait", walled=lambda p: False)
-        assert code == helper.WAKE and "issue #9" in out
+        for mac in (False, True):
+            fake.issues[9].comments.clear()
+            code, out = run(fake, cfg_path, "wait", mac=mac,
+                            walled=lambda p: False)
+            assert code == helper.WAKE and "issue #9" in out
 
     def test_wait_asks_the_trust_file_itself(self, fake, cfg_path):
         asked = []
@@ -2433,36 +2559,43 @@ class TestSandbox:
                    walled=lambda p: asked.append(p) or True)[0] == helper.WAKE
         assert asked == [cfg_path]
 
-    def test_walled_means_the_trust_file_cannot_be_written(self, tmp_path,
-                                                           monkeypatch):
+    def test_walled_means_rights_it_cannot_change(self, tmp_path,
+                                                  monkeypatch):
         trust = tmp_path / "helper.json"
         trust.write_text("{}")
+        trust.chmod(0o600)
         assert sandbox.walled(trust) is False
         assert trust.read_text() == "{}"
+        # Read-only, but its own file: it could make it writable again.
+        trust.chmod(0o400)
+        assert sandbox.walled(trust) is False
+        trust.chmod(0o600)
         real = os.open
         for exc, walled in [(PermissionError(errno.EPERM, "no"), True),
-                            (OSError(errno.EROFS, "read-only"), True)]:
+                            (OSError(errno.EROFS, "read-only"), True),
+                            (OSError(errno.EIO, "broken"), None)]:
             def refuse(name, *args, exc=exc):
                 if Path(name) == trust:
                     raise exc
                 return real(name, *args)
             monkeypatch.setattr(sandbox.os, "open", refuse)
-            assert sandbox.walled(trust) is walled
+            if walled is None:
+                with pytest.raises(github.SetupError,
+                                   match="cannot be opened"):
+                    sandbox.walled(trust)
+            else:
+                assert sandbox.walled(trust) is walled
         monkeypatch.undo()
-        with pytest.raises(github.SetupError, match="cannot be opened"):
+        # Someone else's file it may not write: a wall.
+        other = os.getuid() + 1
+        monkeypatch.setattr(sandbox.os, "getuid", lambda: other)
+        trust.chmod(0o400)
+        monkeypatch.setattr(sandbox.os, "open", lambda *a: (_ for _ in ()).throw(
+            PermissionError(errno.EACCES, "no")))
+        assert sandbox.walled(trust) is True
+        monkeypatch.undo()
+        with pytest.raises(github.SetupError, match="cannot be read"):
             sandbox.walled(tmp_path / "gone.json")
-
-    def test_git_says_where_its_programs_are(self, monkeypatch):
-        found = helper._git_exec()
-        assert found is not None and found.is_dir()
-        def missing(*args, **kw):
-            raise OSError("no git")
-        monkeypatch.setattr(helper.subprocess, "run", missing)
-        assert helper._git_exec() is None
-        monkeypatch.setattr(helper.subprocess, "run",
-                            lambda *a, **kw: subprocess.CompletedProcess(
-                                a, 1, "", "no"))
-        assert helper._git_exec() is None
 
     def test_the_clone_is_found_from_a_worktree_too(self, tmp_path):
         repo = tmp_path / "repo"

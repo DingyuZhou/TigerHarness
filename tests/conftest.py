@@ -254,6 +254,10 @@ EXEMPT_ENV_VARS = {
         "leftover .env key name init --refresh reports, never read",
     "TIGER_MEMORY_CLI":
         "leftover .env key name init --refresh reports, never read",
+    # helper setup writes it into a helper clone's Claude Code settings
+    # (helpers/sandbox.py:block), for the session's commands; never read.
+    "UV_CACHE_DIR":
+        "written into a clone's Claude Code settings by setup, never read",
     # The hard-limits guard looks for these in a Bash command line's text
     # (set for a push, they change where it goes: hard_limits.py
     # _ROUTE_VARIABLES, and any GIT_CONFIG*). It never reads their values.

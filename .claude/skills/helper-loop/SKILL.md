@@ -20,13 +20,15 @@ order's branch starts from `upstream/develop`, which may not have it.
 
 - `~/.config/tigerharness/helper.json` exists. If not, ask the Operator to
   run `TH helper setup --repo <owner/name> --name <helper> --trust <login>`
-  and confirm what it shows. Never write that file yourself.
+  in a terminal in this checkout, and confirm what it shows. Never write
+  that file yourself.
 - `gh api user --jq .login` names this computer's helper account, not the
   project's.
 - This session was started in the checkout, whose
   `.claude/settings.local.json` turns on Claude Code's sandbox (setup
-  writes it). `wait` refuses to start when nothing walls the session in:
-  tell the Operator what it says.
+  writes it). `wait` refuses to start when nothing walls the session in
+  (on a Mac, unless the computer login is the helper's alone): tell the
+  Operator what it says.
 - `TH helper schedule` shows how often, and in which hours, the wait looks
   at GitHub. Change it only when the Operator asks.
 - `TH helper hook` has been run once in this checkout. It writes the git
