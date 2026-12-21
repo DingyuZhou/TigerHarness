@@ -152,7 +152,9 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
 5. Nothing private leaves: before every post and push, a check looks for tokens and
    for the private words listed in the file of rule 1, and stops on a hit.
 6. A failed or strange answer from GitHub means "unknown": wait longer and say so.
-   Never "no work", "taken" or "withdrawn".
+   Never "no work", "taken" or "withdrawn". A thread longer than a helper reads is
+   known, not unknown: its issue holds no order the helper takes, the wait names it
+   once and goes on, and `take`, `return` and `check` refuse it.
 7. The helper's part needs no systemd and no `/proc`, so it runs on a Mac too, and so do
    its own tests. The rest of the suite needs Linux, which CI has.
 8. An unattended session never waits for a click: what is not allowed is refused, and

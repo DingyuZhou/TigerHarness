@@ -61,6 +61,11 @@ class Unknown(Exception):
     never what answered."""
 
 
+class TooLong(Unknown):
+    """A list longer than a helper reads (:data:`MAX_PAGES` pages of
+    :data:`PER_PAGE`): known to be too long, not an answer that failed."""
+
+
 class SetupError(Exception):
     """This computer is not set up for the command: no trust file, a file
     not as it should be, or no GitHub sign-in."""
@@ -151,7 +156,7 @@ class GitHub:
             items += answer
             if len(answer) < PER_PAGE:
                 return items
-        raise Unknown(f"GET {path}: more than {MAX_PAGES * PER_PAGE} items")
+        raise TooLong(f"GET {path}: more than {MAX_PAGES * PER_PAGE} items")
 
 
 def gh_token(run: Callable[..., subprocess.CompletedProcess] = subprocess.run,

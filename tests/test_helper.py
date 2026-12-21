@@ -1694,3 +1694,51 @@ class TestSetupAsksAPerson:
                                / "settings.json").read_text())
         assert "Edit(~/.config/tigerharness/**/helper.json)" in (
             settings["permissions"]["deny"])
+
+
+class TestATooLongThread:
+    """Rule 6, for a thread longer than a helper reads: that is known, not
+    unknown. Its issue holds no order the helper takes, the wait names it
+    once and goes on, and take, return and check refuse it."""
+
+    @pytest.fixture
+    def short(self, monkeypatch):
+        """A helper that reads two pages of two comments."""
+        monkeypatch.setattr(github, "PER_PAGE", 2)
+        monkeypatch.setattr(github, "MAX_PAGES", 2)
+
+    def long_issue(self, fake, number: int) -> None:
+        fake.issue(number, OPERATOR[0], order("Long."))
+        for n in range(5):
+            fake.comment(number, STRANGER[0], f"comment {n}")
+
+    def test_the_wait_names_it_once_and_goes_on(self, fake, cfg, tmp_path,
+                                                short):
+        self.long_issue(fake, 4)
+
+        def then(clock):
+            if len(clock.slept) == 3:
+                fake.issue(5, OPERATOR[0], order("Short."))
+        code, out = wait(fake, cfg, tmp_path, Clock(then))
+        assert code == helper.WAKE and "Short." in out
+        assert out.count("Issue #4 has more comments than a helper "
+                         "reads") == 1
+        assert "unknown" not in out
+
+    def test_alone_it_is_no_order_and_not_unknown(self, fake, cfg, short):
+        self.long_issue(fake, 4)
+        assert helper.open_orders(GitHub(TOKEN, fake.url), cfg, HELPER[0],
+                                  {}) == []
+        with pytest.raises(github.TooLong):
+            GitHub(TOKEN, fake.url).pages(
+                "/repos/owner/project/issues/4/comments")
+
+    @pytest.mark.parametrize("argv", [["take", "4"], ["check", "4"],
+                                      ["return", "4", "--why", "x"]])
+    def test_take_return_and_check_refuse_it(self, fake, cfg_path, short,
+                                             argv):
+        self.long_issue(fake, 4)
+        code, out = run(fake, cfg_path, *argv)
+        assert code == helper.REFUSED
+        assert "more than a helper reads" in out and "unknown" not in out
+        assert fake.posted(4) == []

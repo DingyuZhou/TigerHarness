@@ -46,7 +46,7 @@ from . import hours
 from .github import (
     EVERY_MAX, EVERY_MINUTES, ORDER_HEAD, RETURNED_HEAD, TAKEN_HEAD, Config,
     GitHub, SetupError,
-    Unknown, account, clean, config_path, find_order, gh_token, has_mark,
+    TooLong, Unknown, account, clean, config_path, find_order, gh_token, has_mark,
     is_login, is_name, is_repo, leaks, load_config, mark, names_helper,
     write_config,
 )
@@ -212,6 +212,12 @@ def open_orders(gh: GitHub, cfg: Config, me: int,
                 posts = [first] + (_comments(gh, cfg.repo, number)
                                    if comments else [])
                 fresh[number] = (key, standing(posts, cfg, me))
+        except TooLong as exc:
+            # Read to the end it cannot be, ever: no order is taken from
+            # it, and the other issues' orders are known all the same.
+            log.info("helper: issue #%d is too long to read: %s", number,
+                     exc)
+            fresh[number] = (key, Standing("too long"))
         except Unknown as exc:
             log.info("helper: issue #%d cannot be read: %s", number, exc)
             unread.append(f"issue #{number}: {exc}")
@@ -309,6 +315,12 @@ _STATE_WORDS = {
 }
 
 
+def too_long_message(number: int) -> str:
+    return (f"Issue #{number} has more comments than a helper reads, so it "
+            f"takes no order from it. An order there must be posted again in "
+            f"a new issue.")
+
+
 def _state_line(number: int, state: str) -> str:
     return f"Issue #{number} {_STATE_WORDS[state]}."
 
@@ -395,6 +407,7 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
         every = ctx.cfg.every_minutes * 60.0
         windows = [hours.parse(h) for h in ctx.cfg.hours]
         seen: dict[int, tuple[Any, Standing]] = {}
+        named: set[int] = set()  # the too long issues said once
         failed_since: float | None = None
         why, looked, delay = "", False, every
         end = None if minutes is None else start + minutes * 60
@@ -419,6 +432,10 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
                         return WAKE
                     delay = min(delay * 2, max(MAX_POLL_S, every))
                 else:
+                    for number, (_key, st) in sorted(seen.items()):
+                        if st.state == "too long" and number not in named:
+                            named.add(number)
+                            print(too_long_message(number), file=ctx.out)
                     if orders:
                         first = orders[0]
                         log.info("helper wait: open orders in issues %s",
@@ -965,6 +982,10 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
         return check(ctx, args.issue)
     except SetupError as exc:
         print(f"tigerharness helper: {exc}", file=out)
+        return REFUSED
+    except TooLong as exc:
+        print(f"tigerharness helper: {exc}: more than a helper reads, so it "
+              f"takes no order from there. Nothing was done.", file=out)
         return REFUSED
     except Unknown as exc:
         print(f"tigerharness helper: GitHub's answer is unknown ({exc}). "
