@@ -39,6 +39,21 @@ class Issue:
 
 
 @dataclass
+class Pull:
+    """A pull request: its head ("login:branch"), whether it is a draft,
+    its state, and maybe when it was last updated. Its author, and the
+    owner of its head's repository, are account numbers; by default both
+    are the account of the head's login."""
+
+    head: str
+    draft: bool
+    state: str
+    updated: str = "2026-12-17T12:00:00Z"
+    author: int | None = None
+    owner: int | None = None
+
+
+@dataclass
 class FakeGitHub:
     repo: str = "owner/project"
     me: tuple[int, str] = HELPER
@@ -47,9 +62,8 @@ class FakeGitHub:
         HELPER[1]: HELPER[0]})
     issues: dict[int, Issue] = field(default_factory=dict)
     fail: list[str] = field(default_factory=list)
-    #: Pull requests, as (head "login:branch", draft, state), and maybe a
-    #: fourth item: when it was last updated.
-    pulls: list[tuple] = field(default_factory=list)
+    #: Pull requests: each a :class:`Pull`, or a tuple of its fields.
+    pulls: list = field(default_factory=list)
     #: When a comment was made, by (issue, its place from 1); others were
     #: made at noon.
     times: dict[tuple[int, int], str] = field(default_factory=dict)
@@ -113,16 +127,21 @@ class FakeGitHub:
             head = query.get("head", [None])[0]
             wanted = query.get("state", ["open"])[0]
             found = []
-            for n, (h, d, st, *more) in enumerate(self.pulls):
-                if (head is None or h == head) and wanted in ("all", st):
-                    login, _, ref = h.partition(":")
+            for n, pull in enumerate(self.pulls):
+                pull = pull if isinstance(pull, Pull) else Pull(*pull)
+                if (head is None or pull.head == head) and wanted in (
+                        "all", pull.state):
+                    login, _, ref = pull.head.partition(":")
+                    own = self.users.get(login, 0)
+                    owner = own if pull.owner is None else pull.owner
                     found.append({
-                        "number": n + 1, "draft": d, "state": st,
-                        "user": {"id": self.users.get(login, 0),
-                                 "login": login},
-                        "head": {"ref": ref},
-                        "updated_at": more[0] if more
-                        else "2026-12-17T12:00:00Z"})
+                        "number": n + 1, "draft": pull.draft,
+                        "state": pull.state,
+                        "user": self._user(own if pull.author is None
+                                           else pull.author),
+                        "head": {"ref": ref, "repo": {"owner": {
+                            "id": owner, "login": login}}},
+                        "updated_at": pull.updated})
             return 200, paged(found)
         if method == "POST" and parts == ["issues"]:
             number = max(self.issues, default=0) + 1

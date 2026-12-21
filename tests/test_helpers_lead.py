@@ -24,7 +24,9 @@ from tigerharness.helpers.github import (
 from tigerharness.helpers.helper import REFUSED, UNKNOWN
 from tigerharness.journal import scaffold
 from tigerharness.journal.paths import JournalPaths
-from tests.fake_github import HELPER, OPERATOR, STRANGER, TOKEN, FakeGitHub
+from tests.fake_github import (
+    HELPER, OPERATOR, STRANGER, TOKEN, FakeGitHub, Pull,
+)
 
 #: The real path of the list: the suite's conftest points the module's at
 #: a temp file in every test, after this module is loaded.
@@ -544,6 +546,42 @@ class TestCheck:
         assert lead.check(ck(fake, cfg_path, root)) == []
         assert lead.read_state(root)["reviewed"] == []
 
+    @pytest.mark.parametrize("author,owner", [
+        (STRANGER[0], None), (None, 777), (None, "none")])
+    def test_only_the_helpers_own_pull_request_answers_its_order(
+            self, fake, cfg_path, root, task, tmp_path, author, owner):
+        """At the helper's branch, a pull request that another account
+        opened, or whose repository is another account's (its login has
+        changed hands, or it is gone), is no answer: no review task, and
+        it does not keep the order from being told silent."""
+        sent(fake, cfg_path, task, tmp_path)
+        fake.comment(1, HELPER[0], mark(TAKEN_HEAD, "Sai"))
+        fake.pulls = [Pull(f"{HELPER[1]}:helper/issue-1", False, "open",
+                           "2026-12-17T17:00:00Z", author=author,
+                           owner=owner)]
+        if owner == "none":
+            fake.fail = ["", "", "", "", 'raw:[{"number": 1, '
+                         '"state": "open", '
+                         '"draft": false, "user": {"id": 900}, '
+                         '"head": {"ref": "helper/issue-1", "repo": null}, '
+                         '"updated_at": "2026-12-17T17:00:00Z"}]']
+        slack = Slack()
+        assert lead.check(ck(fake, cfg_path, root, slack=slack,
+                             now=NOON + 4 * HOUR)) == [
+            "issue #1: told, silent"]
+        assert lead.read_state(root)["reviewed"] == []
+        assert not [p for p in (root / "active").iterdir()
+                    if "review" in p.name]
+
+    def test_a_helpers_pull_request_from_anothers_repository_is_not_reviewed(
+            self, fake, cfg_path, root):
+        fake.pulls = [Pull(f"{STRANGER[1]}:helper/fix", False, "open",
+                           author=HELPER[0]),
+                      Pull(f"{HELPER[1]}:helper/fix", False, "open",
+                           author=HELPER[0], owner=777)]
+        assert lead.check(ck(fake, cfg_path, root)) == []
+        assert lead.read_state(root)["reviewed"] == []
+
     def test_a_taken_order_that_falls_silent_is_told_once(
             self, fake, cfg_path, root, task, tmp_path):
         sent(fake, cfg_path, task, tmp_path)
@@ -924,6 +962,7 @@ class TestCheck:
     def test_a_pull_request_it_cannot_follow_is_skipped(
             self, fake, cfg_path, root, monkeypatch):
         fake.fail = ["", 'raw:[1, {"number": 5, "user": {"id": 900}, '
+                         '"head": {"repo": {"owner": {"id": 900}}}, '
                          '"draft": false}]']
 
         def broken(**kw):

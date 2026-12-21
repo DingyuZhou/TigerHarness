@@ -820,8 +820,9 @@ def _returned(ck: Check, data: dict[str, Any], number: int,
 
 def _taken(ck: Check, data: dict[str, Any], number: int, rec: dict[str, Any],
            helper: Known, takes: int, raw: list[dict[str, Any]]) -> None:
-    """A taken order: its ready pull request becomes a review task, once;
-    a long silence is told, once."""
+    """A taken order: its ready pull request, opened by its helper from
+    a repository of its own (:func:`_helpers_own`), becomes a review
+    task, once; a long silence is told, once."""
     head = f"{helper.login}:{branch(number, takes)}"
     pulls = ck.gh.pages(f"/repos/{ck.cfg.repo}/pulls",
                         {"state": "all", "head": head}, between=ck.go)
@@ -833,6 +834,8 @@ def _taken(ck: Check, data: dict[str, Any], number: int, rec: dict[str, Any],
         if not isinstance(pull, dict) or type(pull.get("number")) is not int:
             raise Unknown(f"issue #{number}: a pull request of an unknown "
                           f"shape")
+        if not _helpers_own(pull, helper):
+            continue  # another account's, at the branch's name
         if pull.get("state") == "open" and pull.get("draft") is False:
             _review(ck, data, pull["number"], helper, number, rec["task"])
             if pull["number"] in data["reviewed"]:
@@ -850,6 +853,19 @@ def _taken(ck: Check, data: dict[str, Any], number: int, rec: dict[str, Any],
         _did(ck, data, f"issue #{number}: told, silent")
 
 
+def _helpers_own(pull: dict[str, Any], helper: Known) -> bool:
+    """Did *helper* open *pull*, from a repository of its own? Both by
+    account number: a login can change hands, and anyone can open a pull
+    request from another's branch."""
+    def number(item: Any, *keys: str) -> Any:
+        for key in keys:
+            item = item.get(key) if isinstance(item, dict) else None
+        return item
+    return all(type(n) is int and n == helper.account for n in (
+        number(pull, "user", "id"),
+        number(pull, "head", "repo", "owner", "id")))
+
+
 def _linked(data: dict[str, Any], helper: Known, ref: Any) -> bool:
     """Is branch *ref* of *helper* the answer to an order still followed?
     Then :func:`_follow` reviews it, linked to its order."""
@@ -862,14 +878,16 @@ def _linked(data: dict[str, Any], helper: Known, ref: Any) -> bool:
 
 
 def _review_open(ck: Check, data: dict[str, Any], pull: Any) -> None:
-    """An open pull request: a review task when a known helper made it,
-    it is ready, and it answers no order still followed."""
+    """An open pull request: a review task when a known helper opened it
+    from a repository of its own (:func:`_helpers_own`), it is ready, and
+    it answers no order still followed."""
     if not isinstance(pull, dict) or type(pull.get("number")) is not int:
         raise Unknown("a pull request of an unknown shape")
     user, head = pull.get("user"), pull.get("head")
     helper = ck.cfg.by_account(user.get("id") if isinstance(user, dict)
                                else None)
     if (helper is None or pull.get("draft") is not False
+            or not _helpers_own(pull, helper)
             or _linked(data, helper,
                        head.get("ref") if isinstance(head, dict) else None)):
         return
