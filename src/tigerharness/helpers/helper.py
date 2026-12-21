@@ -557,31 +557,19 @@ def pid_alive(pid: int) -> bool:
     return True
 
 
-#: Where Linux names the first process of this process's PID space.
-PID_ONE = Path("/proc/1/comm")
-
-
-def session_alive(env: dict[str, str],
-                  pid_one: Path = PID_ONE) -> Callable[[], bool]:
+def session_alive(env: dict[str, str]) -> Callable[[], bool]:
     """Is the session that started this command still running? Always
-    True when Claude Code did not say which process it is. Also True when
-    it cannot be seen because this command runs in a PID space of its own,
-    as Claude Code's sandbox runs commands on Linux (bubblewrap, named by
-    *pid_one*): from there it cannot be told, and at worst the wait runs
-    to its time limit. (A lease's session, another, :func:`pid_alive`
+    True when Claude Code did not say which process it is, and when that
+    process cannot be seen as the command starts, while it surely runs:
+    then the command runs in a process space of its own, as Claude Code's
+    sandbox runs each command on Linux, and the wait ends at its time
+    limit (``--minutes``), if it has one. A session seen at the start and
+    gone later is gone. (A lease's session, another, :func:`pid_alive`
     reads as gone there.)"""
     pid = session_pid(env)
-
-    def alive() -> bool:
-        if pid_alive(pid):
-            return True
-        try:
-            first = pid_one.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            return False
-        return first.strip() == "bwrap"
-
-    return alive
+    if not pid_alive(pid):
+        return lambda: True
+    return lambda: pid_alive(pid)
 
 
 # ------------------------------------------------------------ leases
