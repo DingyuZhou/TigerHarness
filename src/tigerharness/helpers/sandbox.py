@@ -5,12 +5,13 @@
 computer's folders. From the next session started in the clone:
 
 - each Bash command, a sub-agent's too, runs inside the sandbox and may
-  not be run outside it. Of the home folder it reads the clone, the
-  project's folder in TigerHarness's and the files there whose private
-  words the scan reads (not a lead's sign-in), the helper's notebook, the
-  helper's own GitHub CLI folder, Claude Code's records of sessions
-  (``helper watch`` reads when the work moved), git's settings and the
-  programs it runs (and Claude Code opens some of its own files). It
+  not be run outside it. Of the home folder it reads the clone; of
+  TigerHarness's folder the project folders, every project's notes
+  included, and the old place's files the scan reads (not a lead's
+  sign-in); the helper's notebook, the helper's own GitHub CLI folder,
+  Claude Code's records of sessions (``helper watch`` reads when the
+  work moved), git's settings and the programs it runs (and Claude Code
+  opens some of its own files). It
   writes the clone, uv's cache (in the clone, also from a worktree), the
   notebook, the helper's two lock files, its notes in ``working/`` and its
   temporary folder. Its hosts are GitHub's and PyPI's;
@@ -127,11 +128,13 @@ def gh_folder(env: dict[str, str], settings: dict[str, Any], clone: Path,
 
 
 def program_folders(home: Path, which: Callable[[str], str | None],
-                    python: Path) -> list[Path]:
+                    *pythons: Path) -> list[Path]:
     """The folders under *home* that hold git, gh or uv, as the PATH finds
-    them and where they really are, and *python*, the Python setup runs
-    on (the clone's ``.venv`` is made from it: pyenv's, say)."""
-    found: list[Path] = [python] if home in python.parents else []
+    them and where they really are, and *pythons*: the Python setup runs
+    on (the clone's ``.venv`` is made from it: pyenv's, say), and the
+    install setup runs from, the program every command and the hook run
+    (``uv tool``'s, wherever ``UV_TOOL_DIR`` puts it)."""
+    found = list(dict.fromkeys(p for p in pythons if home in p.parents))
     for name in PROGRAMS:
         where = which(name)
         if where:

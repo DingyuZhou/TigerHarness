@@ -25,6 +25,10 @@ from tigerharness.helpers.github import (
 )
 from tests.fake_github import HELPER, OPERATOR, STRANGER, TOKEN, FakeGitHub
 
+#: The real one, before conftest's fixture puts a per-test clone in its
+#: place.
+REAL_CLONE_ROOT = notebook.clone_root
+
 
 #: The real one, before the suite's sandbox replaces it in every test.
 CONFIG_ROOT = project.config_root
@@ -269,6 +273,24 @@ class TestSetupInAClone:
         assert project.exclude(tree) == list(project.EXCLUDED)
         assert ".worktrees/" in (clone / ".git" / "info" / "exclude"
                                  ).read_text()
+
+    def test_a_worktree_uses_the_settings_of_the_clone(self, fake, clone,
+                                                      monkeypatch):
+        """Claude Code reads the clone's .claude/settings.local.json for a
+        session in one of its worktrees too: setup run there writes that
+        file, and the commands run there read it."""
+        monkeypatch.setattr(notebook, "clone_root", REAL_CLONE_ROOT)
+        git(clone, "commit", "-q", "--allow-empty", "-m", "a")
+        tree = clone / ".claude" / "worktrees" / "w"
+        git(clone, "worktree", "add", "-q", str(tree))
+        monkeypatch.chdir(tree)
+        code, out = main(fake, *SETUP)
+        assert code == 0, out
+        assert (clone / ".claude" / "settings.local.json").exists()
+        assert not (tree / ".claude" / "settings.local.json").exists()
+        here = notebook.clone_root()
+        cfg = load_config(project.trust_file(here))
+        assert notebook.setting_problem(cfg.notebook, here) == ""
 
     def test_the_base_is_given_kept_or_the_default(self, fake, clone,
                                                    sandbox_config_root):

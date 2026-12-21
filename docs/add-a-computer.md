@@ -153,8 +153,9 @@ Setup writes into a folder for the project,
 and the program in this clone's git config (`tigerharness.project`,
 `tigerharness.program`), so that each command run in this clone or its worktrees
 finds that folder: `tigerharness helper where` prints it. It adds
-`.claude/settings.local.json` and `.worktrees/` to the clone's exclude file, and
-writes the pre-push hook (step 4). One project has one helper on a computer's
+`/.claude/settings.local.json`, `/.claude/worktrees/`, `/.uv-cache/` and
+`/.worktrees/` to the clone's exclude file, and writes the pre-push hook (step
+4). One project has one helper on a computer's
 user: setup refuses another name or account for it, unless `--replace`. That
 too is refused while an order of the helper it replaces is in progress: run it
 again once the order has ended.

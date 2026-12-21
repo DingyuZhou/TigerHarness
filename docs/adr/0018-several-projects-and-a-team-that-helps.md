@@ -369,9 +369,10 @@
      `autoMemoryDirectory` and `GH_CONFIG_DIR`.
    They run before setup ends, so the first session in the clone already has the
    plugin. That file holds home-folder paths, and a project other than
-   TigerHarness does not ignore it, nor `.worktrees/`, where orders run. So setup
-   adds both to the clone's exclude file (`git rev-parse --git-path
-   info/exclude`, which is never pushed), and refuses a clone whose project
+   TigerHarness does not ignore it, nor `.worktrees/`, where orders ran before
+   Claude Code made their worktrees (`.claude/worktrees/`; ADR 0015, rule 9).
+   So setup adds them to the clone's exclude file, with uv's cache in the clone
+   (`git rev-parse --git-path info/exclude`, which is never pushed), and refuses a clone whose project
    tracks `.claude/settings.local.json`. A project can start tracking it later,
    and git then overwrites an excluded file on a switch without a word: so every
    helper command, and the pre-push hook's scan, checks first and refuses while

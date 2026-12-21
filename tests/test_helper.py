@@ -3930,7 +3930,7 @@ class TestSandbox:
         assert walls == self.expected(
             clone, path, Path.home(), Path("/gh-helper"),
             sandbox.program_folders(Path.home(), shutil.which,
-                                    Path(sys.base_prefix)),
+                                    Path(sys.base_prefix), Path(sys.prefix)),
             book=Path(load_config(path).notebook))["sandbox"]
         assert (path.parent / "helper.lock").exists()
         assert (path.parent / "helper-take.lock").exists()
@@ -4091,6 +4091,10 @@ class TestSandbox:
         # The Python setup runs on, when it is under home: pyenv's, say.
         mine = home / ".pyenv" / "versions" / "3.14.0"
         assert sandbox.program_folders(home, {}.get, mine) == [mine]
+        # And the install setup runs from, once: uv's tool folder, say.
+        tool = home / "tools" / "tigerharness"
+        assert sandbox.program_folders(home, {}.get, usr, mine, tool,
+                                       mine) == [mine, tool]
 
     def test_what_opens_the_sandbox_is_named(self, tmp_path):
         root, user = tmp_path / "m", tmp_path / "user.json"
