@@ -1541,13 +1541,14 @@ def names_order(body: Any, number: Any) -> bool:
 
 
 def for_order(pull: dict[str, Any], helper: Known, number: Any) -> bool:
-    """Is *pull* one for the order in issue *number*: from *helper*'s
-    account, on that order's branch or saying ``Work order: #<number>``
-    (a sub-agent may pick another branch name)?"""
-    user, head = pull.get("user"), pull.get("head")
+    """Is *pull* one for the order in issue *number*: opened by *helper*
+    from a repository of its own (:func:`_helpers_own`), on that order's
+    branch or saying ``Work order: #<number>`` (a sub-agent may pick
+    another branch name)?"""
+    head = pull.get("head")
     ref = head.get("ref") if isinstance(head, dict) else None
     own = f"helper/issue-{number}"
-    return (isinstance(user, dict) and user.get("id") == helper.account
+    return (_helpers_own(pull, helper)
             and ((isinstance(ref, str)
                   and (ref == own or ref.startswith(own + "-")))
                  or names_order(pull.get("body"), number)))

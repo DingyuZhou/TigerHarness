@@ -20,7 +20,7 @@ from tigerharness.helpers.github import (
 from tigerharness.helpers.helper import REFUSED
 from tigerharness.journal import scaffold
 from tigerharness.journal.paths import JournalPaths
-from tests.fake_github import HELPER, OPERATOR, STRANGER
+from tests.fake_github import HELPER, OPERATOR, STRANGER, Pull
 from tests.test_helpers_lead import (  # noqa: F401 - the fixtures
     NOON, Board, Slack, ck, fake, order_file, root, run, status_of, task, team,
 )
@@ -1021,6 +1021,24 @@ class TestPullRequest:
         take(fake)
         self.ready(fake, ref, body)
         check(fake, path, root, 5)
+        assert check(fake, path, root, 15)[-1] == (f"task {task}: asked Sai "
+                                                   f"(n=1)")
+
+    @pytest.mark.parametrize("state_", ["open", "closed"])
+    @pytest.mark.parametrize("author,owner", [(None, STRANGER[0]),
+                                              (STRANGER[0], None)])
+    def test_one_its_helper_did_not_open_from_its_own_repository_is_not(
+            self, fake, path, root, task, tmp_path, state_, author, owner):
+        """Its author and its head's owner are both the helper's account:
+        another's, at the order's branch, neither becomes a review task
+        nor lands the task, and the pings go on."""
+        given(fake, path, root, task, tmp_path, "P0")
+        take(fake)
+        fake.pulls = [Pull(f"{SAI[1]}:helper/issue-{ISSUE}", False, state_,
+                           author=author, owner=owner)]
+        fake.pull_extra[1] = {"merged_at": "2026-12-17T12:04:00Z"}
+        assert check(fake, path, root, 5) == []
+        assert task in state(root)["any"]
         assert check(fake, path, root, 15)[-1] == (f"task {task}: asked Sai "
                                                    f"(n=1)")
 
