@@ -1428,10 +1428,12 @@ def _body(path: str) -> str:
 
 def _hidden(ctx: Context, texts: list[tuple[str, str]],
             secrets: tuple[str, ...]) -> bool:
-    """Print what in *texts*, ``(where, text)``, must not be posted;
+    """Print what in *texts*, ``(where, text)``, must not be posted, this
+    project's private words and every other project's on this user;
     True when something must not."""
     hits = [f"{where}: {note}" for where, text in texts
-            for note in leaks(text, ctx.cfg.private_words, secrets)]
+            for note in leaks(text, ctx.cfg.private_words, secrets,
+                              ctx.cfg.other_words)]
     for hit in hits:
         print(hit, file=ctx.out)
     if hits:

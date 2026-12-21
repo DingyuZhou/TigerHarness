@@ -711,6 +711,23 @@ class TestEveryProjectsWords:
         assert "a.txt: line 1: a private word of another project" in out
         assert "o/other" not in out and "Zebra" not in out
 
+    @pytest.mark.parametrize("argv", [
+        ["comment", "3"], ["pr", "--title", "T", "--head", "helper/x"]])
+    def test_a_post_with_another_projects_word_is_refused(
+            self, fake, clone, sandbox_config_root, tmp_path, argv):
+        assert main(fake, *SETUP)[0] == 0
+        write_config(project.folder("o/other", sandbox_config_root)
+                     / "helper.json",
+                     Config("o/other", "Kai", frozenset({1}), ("Zebra",)))
+        fake.issue(3, OPERATOR[0], "Hello.")
+        body = tmp_path / "body.md"
+        body.write_text("a zebra here\n")
+        code, out = main(fake, *argv, "--body-file", str(body))
+        assert code == helper.REFUSED
+        assert "line 1: a private word of another project" in out
+        assert "o/other" not in out and "Zebra" not in out
+        assert fake.posted(3) == [] and fake.prs == {}
+
 
 class TestHooksAndProgram:
     """Section 2, item 3: the hook names the program that wrote it; hooks
