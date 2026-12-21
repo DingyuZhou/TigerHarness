@@ -402,7 +402,8 @@ def order_message(cfg: Config, number: int, order: str, waiting: int,
     more = (f"; {waiting} orders wait in all, and this is the first"
             if waiting > 1 else "")
     what = (f"holds a work order helper {cfg.helper} took and did not "
-            f"finish, and the session that took it is gone: continue it"
+            f"finish, and the session that took it is gone{UNSEEN}: "
+            f"continue it"
             if resume else f"holds a work order for helper {cfg.helper}")
     return "\n".join([
         f"{NOT_AN_ERROR} It is `tigerharness helper wait` for {cfg.repo}: "
@@ -549,7 +550,8 @@ def session_alive(env: dict[str, str]) -> Callable[[], bool]:
     sandbox runs each command on Linux, and the wait ends when the sandbox
     ends the command, or at its time limit (``--minutes``), if it has one.
     A session seen at the start and gone later is gone. (A lease's
-    session, another, :func:`pid_alive` reads as gone there.)"""
+    session cannot be seen there either: :func:`lease_state` judges such
+    a lease by its age.)"""
     pid = session_pid(env)
     if not pid_alive(pid):
         return lambda: True
@@ -560,6 +562,16 @@ def session_alive(env: dict[str, str]) -> Callable[[], bool]:
 
 def lease_path(working: Path, number: int) -> Path:
     return working / f"issue-{number}.json"
+
+
+#: How long a lease holds its order when the command that wrote it could
+#: not see its session (Claude Code's sandbox runs each command in a
+#: process space of its own on Linux): six hours, as long as the journal
+#: lets a busy task go unwritten before it tells the Operator.
+LEASE_S = 6 * 3600
+#: What "gone" means there.
+UNSEEN = (f" (or, where no command can see it, it took the order more "
+          f"than {LEASE_S // 3600} hours ago)")
 
 
 #: The lock ``take`` holds while it reads and writes, beside the trust file.
@@ -579,11 +591,14 @@ def write_lease(path: Path, record: dict[str, Any]) -> None:
         raise
 
 
-def lease_state(path: Path, take: int, mine: tuple[int, str] = (0, "")) -> str:
+def lease_state(path: Path, take: int, mine: tuple[int, str] = (0, ""),
+                now: Callable[[], float] = time.time) -> str:
     """What the lease of the *take*-th order taken in an issue on this
     computer says: ``none``, ``alive`` (its session runs, or that cannot
     be told), ``dead`` (its session is gone, or it is the session *mine*,
-    its process and its id, asking again) or ``finished``. A lease that
+    its process and its id, asking again) or ``finished``. Where the
+    command that wrote it saw its session, its session's process tells;
+    elsewhere its age: it is alive for :data:`LEASE_S`. A lease that
     cannot be read counts as alive: never two sessions on one order. A
     lease of another order in the issue counts as none."""
     try:
@@ -607,7 +622,12 @@ def lease_state(path: Path, take: int, mine: tuple[int, str] = (0, "")) -> str:
         return "alive"
     if mine[0] > 0 and mine[1] and (pid, data.get("session")) == mine:
         return "dead"  # the same session, taking its order again
-    return "alive" if pid_alive(pid) else "dead"
+    if data.get("seen") is True:
+        return "alive" if pid_alive(pid) else "dead"
+    at = data.get("at")
+    if type(at) is not int:
+        return "alive"
+    return "alive" if now() - at < LEASE_S else "dead"
 
 
 def pull_finished(gh: GitHub, cfg: Config, login: str, number: int,
@@ -827,7 +847,8 @@ def _lease(ctx: Context, number: int, mine: tuple[int, str],
     if ctx.working is not None:
         write_lease(lease_path(ctx.working, number),
                     {"issue": number, "take": take, "pid": mine[0],
-                     "session": mine[1]})
+                     "session": mine[1], "at": int(time.time()),
+                     "seen": mine[0] > 0 and pid_alive(mine[0])})
 
 
 def _continue(ctx: Context, number: int, st: Standing, pid: int,
@@ -845,7 +866,8 @@ def _continue(ctx: Context, number: int, st: Standing, pid: int,
         return REFUSED
     _lease(ctx, number, (pid, session), st.takes)
     print("\n".join([
-        f"Continuing: issue #{number}. Its session is gone; continue on the "
+        f"Continuing: issue #{number}. Its session is gone{UNSEEN}; "
+        f"continue on the "
         f"branch {branch(number, st.takes)}, which may hold work already, as "
         f"the helper-loop skill says.", "",
         *_quoted_order(number, st.order)]), file=ctx.out)

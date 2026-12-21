@@ -18,6 +18,7 @@ import shutil
 import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from datetime import datetime, timedelta
@@ -93,6 +94,18 @@ def run(fake, cfg_path, *argv, token=lambda: TOKEN, env=None,
     code = helper.main(["--config", str(cfg_path), *argv], env=env or {},
                        out=out, api=fake.url, token=token, **kw)
     return code, out.getvalue()
+
+
+def ended(fake, cfg_path, *argv) -> tuple[int, str]:
+    """*argv* run by a session that is seen as it runs, and gone after."""
+    session = subprocess.Popen([sys.executable, "-c",
+                                "import time; time.sleep(60)"])
+    try:
+        return run(fake, cfg_path, *argv,
+                   env={"CLAUDE_PID": str(session.pid)})
+    finally:
+        session.kill()
+        session.wait()
 
 
 def dead_pid() -> int:
@@ -1177,14 +1190,16 @@ class TestContinue:
         assert run(fake, cfg_path, "take", "4",
                    env={"CLAUDE_PID": str(os.getpid()),
                         "CLAUDE_CODE_SESSION_ID": "s-1"})[0] == 0
-        assert json.loads(self.lease(cfg_path, 4).read_text()) == {
-            "issue": 4, "take": 1, "pid": os.getpid(), "session": "s-1"}
+        lease = json.loads(self.lease(cfg_path, 4).read_text())
+        assert abs(lease.pop("at") - time.time()) < 60
+        assert lease == {"issue": 4, "take": 1, "pid": os.getpid(),
+                         "session": "s-1", "seen": True}
 
     def test_a_gone_sessions_order_comes_first_and_is_continued(
             self, fake, cfg_path):
         fake.issue(3, OPERATOR[0], order("New."), labels=["P0"])
         fake.issue(4, OPERATOR[0], order("Started."))
-        run(fake, cfg_path, "take", "4", env={"CLAUDE_PID": str(dead_pid())})
+        ended(fake, cfg_path, "take", "4")
         code, out = run(fake, cfg_path, "wait", "--minutes", "0")
         assert code == helper.WAKE
         assert ("issue #4 holds a work order helper Sai took and did not "
@@ -1217,13 +1232,42 @@ class TestContinue:
         assert code == helper.REFUSED
         assert "a session on this computer still works on it" in out
 
+    def test_a_session_no_command_sees_holds_its_order_for_hours(
+            self, fake, cfg_path):
+        """On Linux the sandbox runs each command in a process space of
+        its own: no command sees the session, live or gone."""
+        fake.issue(4, OPERATOR[0], order("Started."))
+        run(fake, cfg_path, "take", "4", env={"CLAUDE_PID": str(dead_pid())})
+        path = self.lease(cfg_path, 4)
+        lease = json.loads(path.read_text())
+        assert lease["seen"] is False
+        assert "found no order" in run(fake, cfg_path, "wait", "--minutes",
+                                       "0")[1]
+        code, out = run(fake, cfg_path, "take", "4")
+        assert code == helper.REFUSED and "still works on it" in out
+        lease["at"] -= helper.LEASE_S - 60
+        path.write_text(json.dumps(lease))
+        code, out = run(fake, cfg_path, "take", "4")
+        assert code == helper.REFUSED and "still works on it" in out
+        lease["at"] -= 61
+        path.write_text(json.dumps(lease))
+        code, out = run(fake, cfg_path, "wait", "--minutes", "0")
+        assert code == helper.WAKE and "Started." in out
+        assert "it took the order more than 6 hours ago" in out
+        code, out = run(fake, cfg_path, "take", "4")
+        assert code == 0 and out.startswith("Continuing: issue #4.")
+        assert "more than 6 hours ago" in out
+
     @pytest.mark.parametrize("text", [
         "{", "[]", '{"pid": "7"}', '{"pid": 7, "take": "1"}',
-        '{"pid": 7, "take": null}'])
+        '{"pid": 7, "take": null}', '{"pid": 7, "take": 1}',
+        '{"pid": 7, "take": 1, "at": "1"}',
+        '{"pid": 7, "take": 1, "at": true}',
+        '{"pid": 7, "take": 1, "at": 1.5}'])
     def test_a_lease_that_cannot_be_read_counts_as_alive(self, fake,
                                                          cfg_path, text):
         fake.issue(4, OPERATOR[0], order())
-        run(fake, cfg_path, "take", "4", env={"CLAUDE_PID": str(dead_pid())})
+        ended(fake, cfg_path, "take", "4")
         self.lease(cfg_path, 4).write_text(text)
         code, out = run(fake, cfg_path, "take", "4")
         assert code == helper.REFUSED and "still works on it" in out
@@ -1235,7 +1279,7 @@ class TestContinue:
     def test_a_ready_or_closed_pull_request_finishes_it(
             self, fake, cfg_path, draft, state, finished):
         fake.issue(4, OPERATOR[0], order())
-        run(fake, cfg_path, "take", "4", env={"CLAUDE_PID": str(dead_pid())})
+        ended(fake, cfg_path, "take", "4")
         fake.pulls = [("someone:helper/issue-4", False, "open"),
                       (f"{HELPER[1]}:helper/issue-4", draft, state)]
         code, out = run(fake, cfg_path, "take", "4")
@@ -1288,20 +1332,18 @@ class TestContinue:
         """The lead gives the order again after its pull request was
         closed: the old pull request does not finish the new order."""
         fake.issue(4, OPERATOR[0], order("V1."))
-        code, out = run(fake, cfg_path, "take", "4",
-                        env={"CLAUDE_PID": str(dead_pid())})
+        code, out = ended(fake, cfg_path, "take", "4")
         assert "branch helper/issue-4," in out
         fake.pulls = [(f"{HELPER[1]}:helper/issue-4", False, "closed")]
         fake.comment(4, OPERATOR[0], order("V2."))
-        code, out = run(fake, cfg_path, "take", "4",
-                        env={"CLAUDE_PID": str(dead_pid())})
+        code, out = ended(fake, cfg_path, "take", "4")
         assert code == 0 and "branch helper/issue-4-2," in out
         code, out = run(fake, cfg_path, "wait", "--minutes", "0")
         assert code == helper.WAKE and "V2." in out
         code, out = run(fake, cfg_path, "take", "4")
         assert code == 0 and "branch helper/issue-4-2, which may" in out
         fake.pulls.append((f"{HELPER[1]}:helper/issue-4-2", False, "open"))
-        run(fake, cfg_path, "take", "4", env={"CLAUDE_PID": str(dead_pid())})
+        ended(fake, cfg_path, "take", "4")
         assert "found no order" in run(fake, cfg_path, "wait", "--minutes",
                                        "0")[1]
 
@@ -1310,14 +1352,13 @@ class TestContinue:
         but its answer is lost, so V2 has no note of its own: V1's note,
         of another take, says nothing of V2, which is continued."""
         fake.issue(4, OPERATOR[0], order("V1."))
-        run(fake, cfg_path, "take", "4", env={"CLAUDE_PID": str(dead_pid())})
+        ended(fake, cfg_path, "take", "4")
         fake.pulls = [(f"{HELPER[1]}:helper/issue-4", False, "open")]
         assert "found no order" in run(fake, cfg_path, "wait", "--minutes",
                                        "0")[1]
         fake.comment(4, OPERATOR[0], order("V2."))
         fake.fail = ["", "", "", "late", "500"]
-        code, out = run(fake, cfg_path, "take", "4",
-                        env={"CLAUDE_PID": str(dead_pid())})
+        code, out = ended(fake, cfg_path, "take", "4")
         assert code == helper.UNKNOWN and "not known" in out
         code, out = run(fake, cfg_path, "wait", "--minutes", "0")
         assert code == helper.WAKE and "V2." in out and "continue it" in out

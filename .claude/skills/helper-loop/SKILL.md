@@ -49,7 +49,8 @@ order's branch starts from `upstream/develop`, which may not have it.
 2. When it ends, read what it printed. It says itself whether to tell the
    Operator:
    - **A work order** (exit 2): either one this helper took whose session
-     is gone, to continue (these come first), or the most urgent open one,
+     is gone (on Linux: that took it over six hours ago), to continue
+     (these come first), or the most urgent open one,
      by its issue's label `P0` to `P3`. Go on with step 3.
    - **No order before its time limit**: start it again, silently.
    - **No usable answer from GitHub**: tell the Operator in a line, then
