@@ -289,15 +289,21 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
      `.claude/settings.local.json`, which git does not commit: it names the
      computer's folders. Each Bash command of a session started in the clone, a
      sub-agent's too, runs inside it, and none may run outside it. Such a command:
-     - reads, of the home folder, only the clone, `~/.config/tigerharness/`, the
+     - reads, of the home folder, the clone, `~/.config/tigerharness/`, the
        helper's own GitHub CLI folder, git's settings (not its `credentials`
-       file), and the folders of git, gh, uv and uv's Pythons and tools;
+       file), and the folders of git, gh, uv, uv's Pythons and tools, and the
+       Python setup ran on (Claude Code opens some of its own files too);
      - writes the clone, its temporary folder, the two lock files and the notes
-       in `working/`, never the trust file. uv's cache is in the clone (`.uv-cache`): one in the home
-       folder is shared with programs that run outside the sandbox;
+       in `working/`, never the trust file. uv's cache is in the clone
+       (`.uv-cache`), and may be written also from a worktree a session moved
+       into: one in the home folder is shared with programs that run outside
+       the sandbox;
      - has GitHub and PyPI on its list of hosts. In auto mode a command may name
        another host for Claude Code's checks to allow; only the login's own
-       settings can forbid that (`sandbox.network.strictAllowlist`).
+       settings can forbid that (`sandbox.network.strictAllowlist`). On a Mac
+       the network wall is the weaker one (`enableWeakerNetworkIsolation`),
+       which lets gh check GitHub's certificate through the system, and opens
+       a path out through it as well.
    - **Claude Code's own file tools.** Read, Edit and Write run outside the
      sandbox. The same file makes Read refuse files outside the clone
      (`blockReadsOutsideWorkingDirectories`), and deny rules keep Edit and Write
@@ -305,13 +311,17 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
      hooks and git settings. The setting that keeps Edit and Write in the clone is
      left off: it takes away the EnterWorktree tool.
    - **What else setup says.** It notes settings that weaken the sandbox: an
-     administrator's that turn it off or let commands out of it, and the login's
-     own `excludedCommands`, which add to the clone's. It says when Linux lacks
+     administrator's that turn it off, let commands out of it or turn off its
+     file walls, and the login's own `excludedCommands` and
+     `filesystem.disabled`, which the clone's settings cannot undo. It says when Linux lacks
      bubblewrap or socat, which the sandbox needs.
    - **In the sandbox.** Git cannot add a worktree there: a helper works in one
-     that Claude Code makes, the session's own or a sub-agent's. Commands that
-     write the trust file or git's hooks (`helper schedule` with a change,
-     `helper hook`) are refused, and the person runs them in a terminal.
+     that Claude Code makes, the session's own or a sub-agent's, and makes a
+     branch with `--no-track`: git may not write `.git/config`. On Linux a
+     command runs in a process space of its own, where the session cannot be
+     seen: `wait` takes it as alive there. Commands that write the trust file
+     or git's hooks (`helper schedule` with a change, `helper hook`) are
+     refused, and the person runs them in a terminal.
 
 ## Build order
 

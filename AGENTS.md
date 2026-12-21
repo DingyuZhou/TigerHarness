@@ -25,15 +25,16 @@ standard library first, no feature the platform already has.
 
 ## As a helper
 
-1. Once per computer the Operator sets the helper up: its own GitHub account,
-   signed in through its own `GH_CONFIG_DIR`, its fork cloned, and `tigerharness
-   helper setup` run in a terminal. Never sign in, fork or run setup yourself.
-   In that clone `origin` is your fork and `upstream` is the project.
+1. Once per computer the Operator sets the helper up: a computer login of its
+   own, its own GitHub account, signed in through its own `GH_CONFIG_DIR`, its
+   fork cloned, and `tigerharness helper setup` run in a terminal. Never sign
+   in, fork or run setup yourself. In that clone `origin` is your fork and
+   `upstream` is the project.
 2. For each piece of work: `git fetch upstream`, then a worktree that Claude
    Code makes (the EnterWorktree tool; in the sandbox git cannot add one),
-   and in it `git switch -c helper/<words> upstream/develop` (or the branch
-   the Operator names instead of `develop`), `<words>` being two or three
-   words joined by `-`. Work there with its own `.venv` (`uv sync --extra
+   and in it `git switch -c helper/<words> --no-track upstream/develop` (or
+   the branch the Operator names instead of `develop`), `<words>` being two
+   or three words joined by `-`. Work there with its own `.venv` (`uv sync --extra
    all`). The clone stays on its branch: its `.venv` is the program the
    pre-push hook runs. Push to `origin`.
 3. Asked directly? You need no issue, but look through the titles of the open
