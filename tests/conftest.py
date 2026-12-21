@@ -513,7 +513,8 @@ def sandbox_open_homes(monkeypatch: pytest.MonkeyPatch) -> None:
     wants some patches ``sandbox.open_homes`` itself."""
     from tigerharness.helpers import sandbox
 
-    monkeypatch.setattr(sandbox, "open_homes", lambda own, top: [])
+    monkeypatch.setattr(sandbox, "open_homes",
+                        lambda own, top, programs=(): [])
 
 
 #: What the sandboxed ``claude auth status`` prints by default: a
