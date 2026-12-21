@@ -654,18 +654,20 @@ def _git(run: Callable[..., subprocess.CompletedProcess], *args: str) -> str:
 
 def _diff_texts(base: str, head: str,
                 run: Callable[..., subprocess.CompletedProcess],
-                ) -> Iterator[tuple[str, str]]:
-    """``(where, text)`` for what *head* adds since *base*, commit by
+                ) -> Iterator[tuple[str, str, int]]:
+    """``(where, text, first line)`` for what *head* adds since *base*, commit by
     commit, so that a token one commit adds and the next removes is still
     found. With no *base* (a branch new to the remote), the commits that no
     remote-tracking branch holds: what is public already, in a fork or
     upstream, is not sent again, and an old commit cannot block every
-    branch that builds on it. For each commit: each commit's authors and message, its file names, and every
-    line it adds, binary files read as text. A tag's own text too. Diff
+    branch that builds on it. For each commit: its authors and message,
+    its file names, and each run of lines it adds, as one text (a word
+    split across two of them is found), binary files read as text. A
+    tag's own text too. Diff
     drivers and text conversions are off: a ``.gitattributes`` line cannot
     hide what is sent."""
     if _git(run, "cat-file", "-t", head).strip() == "tag":
-        yield "the tag", _git(run, "cat-file", "-p", head)
+        yield "the tag", _git(run, "cat-file", "-p", head), 1
     # Between a commit's message and its patch: no file can hold it by
     # chance, which a NUL byte in a binary file read as text could.
     cut = f"tigerharness-scan-{token_hex(16)}"
@@ -678,20 +680,24 @@ def _diff_texts(base: str, head: str,
     parts = log.split(cut)
     for meta, patch in zip(parts[1::2], parts[2::2]):
         commit = meta.split("\n", 1)[0]
-        yield f"commit {commit}", meta
-        path, line, in_hunk = "", 0, False
+        yield f"commit {commit}", meta, 1
+        path, line, in_hunk, added = "", 0, False, []
         for row in patch.split("\n"):
+            if added and row.startswith(("diff --git ", "@@ ")):
+                yield f"commit {commit}, {path}", "\n".join(added), line
+                added = []
             if row.startswith("diff --git "):
                 path, in_hunk = "", False
-                yield f"commit {commit}, the file names", row
+                yield f"commit {commit}, the file names", row, 1
             elif row.startswith("@@ "):
                 start = (row.split(" ")[2:3] or ["+0"])[0][1:].split(",")[0]
                 line, in_hunk = int(start) if start.isdigit() else 0, True
             elif not in_hunk and row.startswith("+++ "):
                 path = row[6:] if row.startswith("+++ b/") else row[4:]
             elif in_hunk and row.startswith("+"):
-                yield f"commit {commit}, {path}:{line}", row[1:]
-                line += 1
+                added.append(row[1:])
+        if added:
+            yield f"commit {commit}, {path}", "\n".join(added), line
 
 
 #: What git gives a pre-push hook for a ref it deletes, or one the remote
@@ -769,22 +775,23 @@ def scan(cfg: Config, paths: list[str], ranges: list[tuple[str, str]],
     """0 when nothing in *paths* (``-``: stdin), in the commits of each
     ``(base, head)`` of *ranges*, or in the ref names *refs* holds a token
     or a private word; 1, and where, when something does."""
-    texts: list[tuple[str, str]] = [("the ref names", refs)] if refs else []
+    texts: list[tuple[str, str, int]] = ([("the ref names", refs, 1)]
+                                         if refs else [])
     for p in paths:
         if p == "-":
-            texts.append(("stdin", (stdin or sys.stdin).read()))
+            texts.append(("stdin", (stdin or sys.stdin).read(), 1))
         else:
             try:
                 texts.append((p, Path(p).read_text(encoding="utf-8",
-                                                    errors="replace")))
+                                                    errors="replace"), 1))
             except OSError as exc:
                 raise SetupError(f"{p} cannot be read "
                                  f"({type(exc).__name__})") from None
     files = len(paths)
     for base, head in ranges:
         texts += list(_diff_texts(base, head, run))
-    hits = [f"{where}: {note}" for where, text in texts
-            for note in leaks(text, cfg.private_words, secrets)]
+    hits = [f"{where}: {note}" for where, text, first in texts
+            for note in leaks(text, cfg.private_words, secrets, first)]
     for hit in hits:
         print(hit, file=out)
     if hits:

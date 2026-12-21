@@ -6,6 +6,7 @@ the ADR has a class here that fails without it.
 """
 from __future__ import annotations
 
+import dataclasses
 import fcntl
 import io
 import json
@@ -1167,8 +1168,8 @@ class TestScan:
         assert out.splitlines() == [
             f"commit {h}: line 2: private word 1 of helper.json",
             f"commit {h}: line 4: private word 1 of helper.json",
-            f"commit {h}, a.txt:2: line 1: a token or key",
-            f"commit {h}, blob.bin:1: line 1: a token or key",
+            f"commit {h}, a.txt: line 2: a token or key",
+            f"commit {h}, blob.bin: line 1: a token or key",
             f"commit {h}, the file names: line 1: private word 1 of "
             f"helper.json",
             "5 line(s) must not be pushed or posted."]
@@ -1192,7 +1193,7 @@ class TestScan:
         monkeypatch.chdir(repo)
         code, out = run(fake, cfg_path, "scan", "--diff", "HEAD~2")
         assert code == helper.REFUSED
-        assert f"commit {oops}, a.txt:2: line 1: a token or key" in out
+        assert f"commit {oops}, a.txt: line 2: a token or key" in out
 
     def test_a_file_name_out_of_ascii_or_a_root_commit_is_read(
             self, fake, cfg_path, tmp_path, monkeypatch):
@@ -1219,7 +1220,7 @@ class TestScan:
         code, out = run(fake, cfg_path, "scan", "--pre-push", "origin",
                         FORK_URL)
         assert code == helper.REFUSED
-        assert ", a.txt:1: line 1: private word 1 of helper.json" in out
+        assert ", a.txt: line 1: private word 1 of helper.json" in out
         assert ", the file names: line 1: private word 2" in out
 
     def test_git_settings_cannot_hide_text(self, fake, cfg_path, tmp_path,
@@ -1243,7 +1244,7 @@ class TestScan:
         monkeypatch.chdir(repo / "sub")
         code, out = run(fake, cfg_path, "scan", "--diff", "HEAD~1")
         assert code == helper.REFUSED
-        assert ", top.txt:1: line 1: private word 1" in out
+        assert ", top.txt: line 1: private word 1" in out
         assert ": line 6: private word 2" in out
 
     def test_a_git_that_does_not_finish_refuses(self, cfg):
@@ -1281,10 +1282,36 @@ class TestScan:
             return subprocess.CompletedProcess(
                 cmd, 0, f"{cut}abc1234\nme{cut}{patch}", "")
         assert list(helper._diff_texts("base", "HEAD", fake_git)) == [
-            ("commit abc1234", "abc1234\nme"),
-            ("commit abc1234, the file names", "diff --git a/x b/x"),
-            ("commit abc1234, /dev/null:0", "one"),
-            ("commit abc1234, /dev/null:3", "two")]
+            ("commit abc1234", "abc1234\nme", 1),
+            ("commit abc1234, the file names", "diff --git a/x b/x", 1),
+            ("commit abc1234, /dev/null", "one", 0),
+            ("commit abc1234, /dev/null", "two", 3)]
+
+    def test_a_word_split_across_added_lines_is_found(
+            self, fake, cfg, tmp_path, monkeypatch):
+        """Rule 5, for a push as for a post: a private word split over two
+        lines a commit adds, named by the line it starts on."""
+        cfg_path = tmp_path / "config" / "helper.json"
+        write_config(cfg_path, dataclasses.replace(
+            cfg, private_words=(PRIVATE, "Acme Corp")))
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        git(repo, "init")
+        (repo / "a.txt").write_text("one\ntwo\nthree\n")
+        git(repo, "add", "a.txt")
+        git(repo, "commit", "-m", "base")
+        git(repo, "switch", "-c", "work")
+        (repo / "a.txt").write_text(
+            f"one\nfine\nsaid Acme\nCorp here\ntwo\nthree\n{FAKE_GH_TOKEN}\n")
+        git(repo, "add", "a.txt")
+        git(repo, "commit", "-m", "split")
+        monkeypatch.chdir(repo)
+        code, out = run(fake, cfg_path, "scan", "--diff", "main")
+        h = self.head(repo)
+        assert code == helper.REFUSED
+        assert out.splitlines()[:-1] == [
+            f"commit {h}, a.txt: line 3: private word 2 of helper.json",
+            f"commit {h}, a.txt: line 7: a token or key"]
 
     def test_what_a_push_sends(self):
         zero, a, b = helper.NO_COMMIT, "a" * 40, "b" * 40
@@ -1350,7 +1377,7 @@ class TestHook:
         pushed = subprocess.run(["git", "push", "origin", "helper/work"], cwd=repo,
                                 capture_output=True, text=True)
         assert pushed.returncode != 0
-        assert "a.txt:2: line 1: a token or key" in pushed.stdout
+        assert "a.txt: line 2: a token or key" in pushed.stdout
         git(repo, "reset", "-q", "--hard", "main")
         (repo / "a.txt").write_text("one\ntwo\n")
         git(repo, "commit", "-a", "-m", "fine")
@@ -1379,7 +1406,7 @@ class TestHook:
         code, out = run(fake, cfg_path, "scan", "--pre-push", "origin",
                         FORK_URL)
         assert code == helper.REFUSED
-        assert "a.txt:1: line 1: private word 1" in out
+        assert "a.txt: line 1: private word 1" in out
 
     def test_what_a_remote_has_already_blocks_no_new_branch(
             self, fake, cfg_path, tmp_path, monkeypatch):
@@ -1401,7 +1428,7 @@ class TestHook:
         pushed = subprocess.run(["git", "push", "origin", "helper/next"], cwd=repo,
                                 capture_output=True, text=True)
         assert pushed.returncode != 0
-        assert "b.txt:2: line 1: private word 1" in pushed.stdout
+        assert "b.txt: line 2: private word 1" in pushed.stdout
         assert "a.txt" not in pushed.stdout
 
     @pytest.mark.parametrize("how", ["project", "pushurl", "main", "tag"])
@@ -1757,7 +1784,9 @@ class TestPostingChecked:
 
     @pytest.mark.parametrize("text", [
         "the Acme\nCorp plan", "the Acme  Corp plan", "Acme\tCorp",
-        "acme\n\n   CORP", "\u00c1cme Corp"])
+        "acme\n\n   CORP", "\u00c1cme Corp", "Acme\u2028Corp",
+        "Acme\u2029Corp", "Acme\x85Corp", "Acme\x0bCorp", "Acme\x0cCorp",
+        "Acme\r\nCorp"])
     def test_a_private_word_split_by_white_space(self, text):
         assert leaks(text, ["Acme Corp"]) == [
             "line 1: private word 1 of helper.json"]
