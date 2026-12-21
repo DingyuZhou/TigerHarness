@@ -1762,9 +1762,18 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
 def clone_root(run: Callable[..., subprocess.CompletedProcess]
                = subprocess.run) -> Path:
     """The clone this command runs in: its main folder, also from one of
-    its worktrees."""
-    common = Path(_git(run, "rev-parse", "--path-format=absolute",
-                       "--git-common-dir").strip())
+    its worktrees, whose own git folder names the clone's in its
+    ``commondir`` file (as git 2.26 reads it, which has no
+    ``--path-format``)."""
+    own = Path(_git(run, "rev-parse", "--absolute-git-dir").strip())
+    try:
+        common = (own / (own / "commondir").read_text(
+            encoding="utf-8").strip()).resolve()
+    except FileNotFoundError:
+        common = own.resolve()  # the clone's own
+    except (OSError, UnicodeDecodeError) as exc:
+        raise SetupError(f"{own / 'commondir'} cannot be read "
+                         f"({type(exc).__name__})") from None
     if common.name != ".git":
         raise SetupError(f"git keeps this clone's history in {common}, not "
                          f"in a .git folder of the clone: run setup in a "
