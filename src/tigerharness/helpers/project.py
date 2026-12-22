@@ -225,10 +225,11 @@ PROJECT_SOURCE = "https://github.com/dingyuzhou/tigerharness"
 
 def other_source() -> str:
     """Where this program was built from, when that is not the project's
-    own repository (:data:`PROJECT_SOURCE`, not a pull request's ref) nor
-    a package index (which notes nothing): a folder or file on this
-    computer, a fork, an archive, any of which a session may change. ""
-    for those two."""
+    own repository (:data:`PROJECT_SOURCE`) fetched with git by a branch
+    or tag name, nor a package index (which notes nothing): a folder or
+    file on this computer, a fork, an archive, a pull request's ref or a
+    commit id (which GitHub serves from any fork through the project's
+    address too), any of which a session may change. "" for those two."""
     data = _direct_url()
     if not data:
         return ""
@@ -237,8 +238,9 @@ def other_source() -> str:
         where = url.lower().removeprefix("git+").rstrip("/").removesuffix(
             ".git")
         revision = vcs.get("requested_revision") or ""
-        if (where == PROJECT_SOURCE and vcs.get("vcs") in ("git", None)
-                and isinstance(revision, str) and "pull/" not in revision):
+        if (where == PROJECT_SOURCE and vcs.get("vcs") == "git"
+                and isinstance(revision, str) and "pull/" not in revision
+                and not re.fullmatch(r"[0-9a-fA-F]{7,64}", revision)):
             return ""
     return url if isinstance(url, str) and url else "an unknown place"
 

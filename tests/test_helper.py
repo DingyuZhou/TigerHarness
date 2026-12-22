@@ -1642,6 +1642,22 @@ class TestContinue:
         assert code == 0 and out.startswith("Continuing: issue #4.")
         assert json.loads(path.read_text())["pid"] == os.getpid()
 
+    def test_a_running_session_is_not_offered_its_own_order(self, fake,
+                                                             cfg_path):
+        """Its order is not finished, and the session that took it still
+        runs: wait offers it to nobody, that session neither. Take
+        continues it for that session."""
+        fake.issue(4, OPERATOR[0], order("Started."))
+        mine = {"CLAUDE_PID": str(os.getpid()),
+                "CLAUDE_CODE_SESSION_ID": "s-1"}
+        assert run(fake, cfg_path, "take", "4", env=mine)[0] == 0
+        assert json.loads(self.lease(cfg_path, 4).read_text())["seen"] is True
+        assert "found no order" in run(fake, cfg_path, "wait", "--minutes",
+                                       "0", env=mine)[1]
+        code, out = run(fake, cfg_path, "take", "4", env=mine)
+        assert code == 0 and "Its session is gone" in out
+        assert "or is this one; continue on the branch" in out
+
     def test_a_session_id_is_kept_plain(self):
         assert helper.session_id({"CLAUDE_CODE_SESSION_ID": " a/b\n-c_1 "}) == (
             "ab-c_1")
@@ -2436,7 +2452,8 @@ class TestHook:
     @pytest.mark.parametrize("how", [
         "graft under", "graft under the project's",
         "commit-graph under the project's", "commit-graph by a setting",
-        "commit-graph tree", "bitmap"])
+        "commit-graph tree", "bitmap", "multi-pack-index bitmap",
+        "graft, no bitmaps", "graft, shallow"])
     def test_a_history_other_than_the_commits_hold_is_refused(
             self, fake, cfg_path, tmp_path, monkeypatch, how):
         """Git push reads grafts, the commit-graph and bitmaps to choose
@@ -2472,17 +2489,32 @@ class TestHook:
         grafts = repo / ".git" / "info" / "grafts"
         grafts.parent.mkdir(exist_ok=True)
         line: dict[str, str] = {}
-        if how == "graft under":  # the hidden one under the new one
+        if how.startswith("graft, "):  # an honest bitmap, which push
+            # does not read: a setting or a shallow file says not to.
+            git(repo, "repack", "-adbq")
+            grafts.write_text(f"{new} {base} {hidden}\n")
+            if how.endswith("shallow"):  # names an unrelated commit
+                (repo / ".git" / "shallow").write_text(git_out(
+                    repo, "commit-tree", "-m", "x", f"{base}^{{tree}}") + "\n")
+            else:
+                line = {"GIT_CONFIG_PARAMETERS": "'pack.usebitmaps'='false'"}
+        elif how == "graft under":  # the hidden one under the new one
             grafts.write_text(f"{new} {base} {hidden}\n")
         elif how == "graft under the project's":
             grafts.write_text(f"{held} {base} {hidden}\n")
         elif how == "commit-graph tree":  # the hidden one's files
             forge_commit_graph(repo, new, tree=git_out(
                 repo, "rev-parse", f"{hidden}^{{tree}}"))
-        elif how == "bitmap":  # written under a graft, which is gone
+        elif how.endswith("bitmap"):  # written under a graft, now gone
             grafts.write_text(f"{new} {base} {hidden}\n")
-            git(repo, "-c", "advice.graftFileDeprecated=false", "repack",
-                "-adbq")
+            if how == "bitmap":
+                git(repo, "-c", "advice.graftFileDeprecated=false", "repack",
+                    "-adbq")
+            else:
+                git(repo, "-c", "advice.graftFileDeprecated=false", "repack",
+                    "-adq")
+                git(repo, "-c", "advice.graftFileDeprecated=false",
+                    "multi-pack-index", "write", "--bitmap")
             grafts.unlink()
             assert list((repo / ".git" / "objects" / "pack").glob("*.bitmap"))
         else:
@@ -2510,11 +2542,13 @@ class TestHook:
         code, out = run(fake, cfg_path, "scan", "--pre-push", "origin",
                         FORK_URL)
         assert code == helper.REFUSED
-        assert out.endswith("`git repack -ad`. Nothing was pushed.\n")
+        assert out.endswith("`git multi-pack-index write`. Nothing was "
+                            "pushed.\n")
         # Written again as the refusal says, the push goes.
         grafts.unlink(missing_ok=True)
         git(repo, "commit-graph", "write", "--reachable")
         git(repo, "repack", "-adq")
+        git(repo, "multi-pack-index", "write")
         git(repo, "push", "-q", "origin", "helper/work")
 
     def test_git_says_why_it_failed_not_how_grafts_are_read(self, tmp_path):

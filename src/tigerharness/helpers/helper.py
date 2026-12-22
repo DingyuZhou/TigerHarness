@@ -1159,10 +1159,11 @@ def _continue(ctx: Context, number: int, st: Standing, pid: int,
         return BUSY
     _lease(ctx, number, (pid, session), st.takes)
     print("\n".join([
-        f"Continuing: issue #{number}. Its session is gone{UNSEEN}; continue "
-        f"on the branch {branch(number, st.takes)}, which may hold work "
-        f"already (else start it from upstream/{ctx.cfg.base}), as the "
-        f"helper-loop skill says. Its pull request goes to {ctx.cfg.base}.",
+        f"Continuing: issue #{number}. Its session is gone{UNSEEN}, or is "
+        f"this one; continue on the branch {branch(number, st.takes)}, which "
+        f"may hold work already (else start it from upstream/"
+        f"{ctx.cfg.base}), as the helper-loop skill says. Its pull request "
+        f"goes to {ctx.cfg.base}.",
         "",
         *_quoted_order(number, st.order)]), file=ctx.out)
     return 0
@@ -1803,27 +1804,29 @@ def history_problem(heads: list[str], fork: tuple[str, ...],
                     run: Callable[..., subprocess.CompletedProcess]) -> str:
     """Why a push of *heads* to the fork, which holds *fork*, may send
     what no scan reads. Git push chooses the objects it sends with the
-    clone's grafts, commit-graph and bitmaps, which a session can write,
-    and with the ``GIT_*`` settings of the push's command line: they can
-    give a commit other parents or another tree than it holds, or count
-    more objects as reachable, also under a commit the project holds,
-    which the scan leaves out. "" when every object the push would send
-    is one of the new commits as they hold themselves, or in their trees:
-    what the scan reads."""
+    clone's grafts and commit-graph, which a session can write, and with
+    the ``GIT_*`` settings of the push's command line: they can give a
+    commit other parents or another tree than it holds, also under a
+    commit the project holds, which the scan leaves out. It reads the
+    clone's bitmaps, which can count more objects as reachable, unless a
+    setting, a file or the command line says not to: the push is read
+    both ways. "" when every object it would send either way is one of
+    the new commits as they hold themselves, or in their trees: what the
+    scan reads."""
     lines = _lines(heads) + _excluded(fork)
-    pushed, held = ({row.split(" ", 1)[0] for row in _git(
-        run, "rev-list", "--objects",
-        *(["--use-bitmap-index"] if view else []), "--ignore-missing",
-        "--stdin", stdin=lines, as_pushed=view).split("\n") if row}
-        for view in (True, False))
-    if pushed <= held:
+    bitmaps, walked, held = (set(_git(
+        run, "rev-list", "--objects", "--no-object-names", *how,
+        "--ignore-missing", "--stdin", stdin=lines,
+        as_pushed=view).split()) for view, how in (
+            (True, ["--use-bitmap-index"]), (True, []), (False, [])))
+    if bitmaps | walked <= held:
         return ""
     return ("this clone's grafts, commit-graph or bitmaps, or a GIT_ "
             "setting on the push's command line, would make git push send "
             "objects outside the history the commits hold, which the scan "
             "reads. Remove .git/info/grafts first, then write the others "
-            "again: `git commit-graph write --reachable` and `git repack "
-            "-ad`")
+            "again: `git commit-graph write --reachable`, `git repack -ad` "
+            "and `git multi-pack-index write`")
 
 
 def _excluded(held: tuple[str, ...]) -> bytes:

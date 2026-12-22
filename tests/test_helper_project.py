@@ -138,13 +138,20 @@ class TestFolder:
                 # package index (no note): accepted.
                 ('{"url": "%s", "vcs_info": {"vcs": "git", '
                  '"requested_revision": "develop"}}' % repo, False, ""),
-                ('{"url": "git+%s.git/", "vcs_info": {}}' % repo, False, ""),
+                ('{"url": "git+%s.git/", "vcs_info": {"vcs": "git"}}' % repo,
+                 False, ""),
                 (None, False, ""),
-                # Anywhere else: what it was built from.
-                ('{"url": "%s", "vcs_info": {"requested_revision": '
-                 '"refs/pull/7/head"}}' % repo, False, repo),
-                ('{"url": "%s", "vcs_info": {"requested_revision": 7}}'
-                 % repo, False, repo),
+                # Anywhere else: what it was built from, also a commit id,
+                # which GitHub serves from any fork through the project's
+                # address.
+                ('{"url": "%s", "vcs_info": {"vcs": "git", '
+                 '"requested_revision": "0123abc"}}' % repo, False, repo),
+                ('{"url": "%s", "vcs_info": {}}' % repo, False, repo),
+                ('{"url": "%s", "vcs_info": {"vcs": "git", '
+                 '"requested_revision": "refs/pull/7/head"}}' % repo, False,
+                 repo),
+                ('{"url": "%s", "vcs_info": {"vcs": "git", '
+                 '"requested_revision": 7}}' % repo, False, repo),
                 ('{"url": "%s", "vcs_info": {"vcs": "hg"}}' % repo, False,
                  repo),
                 ('{"url": "https://github.com/helper-bot/TigerHarness", '
