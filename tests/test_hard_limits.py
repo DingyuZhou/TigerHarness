@@ -1217,6 +1217,18 @@ def _denied(event: dict, team: Path, home: Path) -> bool:
      + "\n\n\ngh/token\\``", True),
     ('eval "eval \\"cat ~/.config/tigerharness/lead-' + "\\" * 7
      + '\n\n\ngh/token\\""', True),
+    # What an outer read takes out first (quotes, an escape), and
+    # backticks around blanks and a backslash before a line end, read
+    # three times: any run of what a shell takes out is read as nothing.
+    (r"eval cat ~/.config/tigerharness/lead-\`\ \`gh/token", True),
+    ("bash -c 'cat ~/.config/tigerharness/lead-`'\" \"'`gh/token'", True),
+    ("eval 'cat ~/.config/tigerharness/lead-\\'\"\n\"'gh/token'", True),
+    ("echo `echo \\`cat ~/.config/tigerharness/lead-" + "\\" * 3 + "` "
+     + "\\" * 4 + "\n " + "\\" * 3 + "`gh/token\\``", True),
+    ('eval "eval \\"cat ~/.config/tigerharness/lead-' + "\\" * 3 + "` "
+     + "\\" * 4 + "\n " + "\\" * 3 + '`gh/token\\""', True),
+    # So a harmless line is refused too: the docs say so.
+    ("echo the lead - gh line", True),
     # Inside backticks, a backslash written twice before a line end is
     # one: they hold nothing.
     ("cat ~/.config/tigerharness/lead-`\\\\\n\n`gh/token", True),

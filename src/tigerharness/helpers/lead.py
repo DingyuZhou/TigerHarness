@@ -1141,7 +1141,8 @@ def _cannot_sign_in(root: Path, told: Path, notify: Notify, now: float,
     record cannot be written, nothing is said and a warning is logged,
     so the message never comes at every check. A message whose fate is
     not known counts as told; one that did not go out, or whose sending
-    raised, does not."""
+    raised, does not, unless the record cannot be put back
+    (:func:`_put_back`)."""
     try:
         with _locked(root, until, ticks):
             data = read_state(root)
@@ -1159,7 +1160,8 @@ def _cannot_sign_in(root: Path, told: Path, notify: Notify, now: float,
                               f"it can: {exc}")
             finally:
                 if sent is False:  # not sent: told at the next check
-                    write_state(root, data)
+                    _put_back(lambda: write_state(root, data),
+                              "it cannot sign in")
     except BadRecord as why:
         # Its record stops the check too: that is told first.
         _bad_record(root, told, notify, now, why, until, ticks)
@@ -1180,8 +1182,9 @@ def _bad_record(root: Path, told: Path, notify: Notify, now: float,
     noted before it is said: when that file cannot be read or written (a
     folder, say), nothing is said and a warning is logged, so the message
     never comes at every check. A message whose fate is not known counts
-    as told; one that did not go out, or whose sending raised, and a time
-    told that is still to come do not. It holds the
+    as told; one that did not go out, or whose sending raised (unless
+    *told* cannot be put back, :func:`_put_back`), and a time told that
+    is still to come do not. It holds the
     record's lock when it can; one that is what stops the check (a link)
     is passed over."""
     try:
@@ -1204,13 +1207,27 @@ def _bad_record(root: Path, told: Path, notify: Notify, now: float,
                               f"{_slack_safe(said)}")
             finally:
                 if sent is False:  # not sent: tried again at the next check
-                    told.unlink()
+                    _put_back(lambda: told.unlink(missing_ok=True),
+                              "its record stops it")
     except Late as why:
         log.info("helpers check: not told that its record stops it: %r",
                  why)
     except OSError as why:
         log.warning("helpers check: not told that its record stops it: %s",
                     why)
+
+
+def _put_back(undo: Callable[[], object], what: str) -> None:
+    """Take back the note that the Operator was told *what*, for a message
+    that did not go out, with *undo*. One that cannot be taken back
+    counts as told, with a warning, and whatever stopped the message
+    still comes out."""
+    try:
+        undo()
+    except OSError as why:
+        log.warning("helpers check: the message that %s did not go out but "
+                    "counts as told: its record cannot be put back: %s",
+                    what, why)
 
 
 def _told_at(path: Path) -> float | None:

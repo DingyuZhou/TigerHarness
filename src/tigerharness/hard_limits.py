@@ -2231,38 +2231,24 @@ def decide(event: dict, *, team_root: Path, home: Path) -> dict | None:
 
 def _names_lead_gh(command: str) -> bool:
     """Whether the command line *command* names :data:`LEAD_GH`, in any
-    case (a Mac's file system ignores it), also once what splits a word
-    for the shell without changing it is taken out: quotes, backslashes,
-    a backslash before a line end, backticks around nothing or blanks
-    (also a backslash before a line end there): ``lead''-gh``,
-    ``"lead"-gh``, ``lead\\-gh``, and ``lead-`` and ``gh`` with two
-    backticks and a blank between them. Read four ways: as written, and
-    with the line ends after a backslash taken out first, as the shell
-    does; each also with the backslashes before a backtick taken out, as
-    a shell that reads the text again does (inside backticks, ``eval``,
-    ``bash -c``): an escaped backtick, a blank and another escaped
-    backtick are then backticks around a blank.
-    Each is then read with each of :data:`_EMPTY_BACKTICKS` taken out,
-    and the rest: every backslash with the backslashes and line ends
-    after it, however many times the text is read again. So it refuses
-    all that any earlier version refused, and some lines that are
-    harmless where the shell reads them once."""
-    text = command.lower()
-    lines = (text, text.replace("\\\n", ""))
-    lines += tuple(re.sub(r"(?<!\\)\\+(?=`)", "", line) for line in lines)
-    return any(
-        LEAD_GH.name in line
-        or any(LEAD_GH.name in re.sub(r"\\[\\\n]*|[\"'`]", "",
-                                      re.sub(empty, "", line))
-               for empty in _EMPTY_BACKTICKS)
-        for line in lines)
+    case (a Mac's file system ignores it), also with blanks, quotes,
+    backslashes or backticks between its letters: ``lead''-gh``,
+    ``lead\\-gh``, ``lead-`` and ``gh`` with two backticks and a blank
+    between them. A shell takes those out without changing the word
+    (backticks around nothing, a backslash before a line end), also where
+    it reads the text again, as many times as it is read (inside
+    backticks, ``eval``, ``bash -c``). So it refuses all that any
+    earlier version refused, and some lines that are harmless
+    (``lead - gh``). What builds the name otherwise (a ``$``, braces, a
+    wildcard, a backtick command) gets past, as the docs say."""
+    return _SPLIT_LEAD_GH.search(command.lower()) is not None
 
 
-#: Backticks around what the shell reads as nothing, for
-#: :func:`_names_lead_gh`: blanks; and blanks or a backslash before a line
-#: end, which inside backticks may be written twice. Both, as each takes
-#: out spans the other leaves.
-_EMPTY_BACKTICKS = (r"`\s*`", r"`(?:\s|\\{1,2}\n)*`")
+#: :data:`LEAD_GH`'s name with any run of what a shell may take out
+#: between its letters, for :func:`_names_lead_gh`. No letter of the name
+#: is in the run, so the search is linear.
+_SPLIT_LEAD_GH = re.compile(
+    r"[\s\"'\\`]*".join(map(re.escape, LEAD_GH.name)))
 
 
 def _at_lead_gh(file_path: str, cwd: Path, home: Path,
