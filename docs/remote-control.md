@@ -157,7 +157,7 @@ The reload puts the limits on the running server at once, without a
 restart, so no phone session ends. It writes the unit only when all of
 these hold, and otherwise writes nothing and says why in a line starting
 "left claude-rc-<team>.service unchanged" (it still ends well; a later
-refresh tries again):
+refresh tries again; a reload that fails puts the old file back too):
 
 - the unit serves this team folder and has the name tigerharness gives it
   (a copy of the team folder never touches the real team's unit);
@@ -176,16 +176,21 @@ which ends every phone session (deferred when run from one).
 
 **Taking a bad limit back.** An undo of the tigerharness update takes back
 only the team's files, and an older tigerharness never rewrites this unit.
-So add a drop-in with the old values, then reload; no restart is needed:
+So add a drop-in that puts the old settings back, which applies at once, with
+no restart. An empty value returns a limit to systemd's default (no memory
+limit, the user manager's process limit: 19165 here); `OOMPolicy=` needs
+its old value written out, since an empty one leaves `continue` in force
+(both measured, systemd 262):
 
 ```bash
 systemctl --user edit --drop-in=limits.conf --stdin claude-rc-<team>.service <<'EOF'
 [Service]
-MemoryMax=infinity
-MemorySwapMax=infinity
-TasksMax=infinity
+MemoryMax=
+MemorySwapMax=
+TasksMax=
 OOMPolicy=stop
 EOF
+systemctl --user show claude-rc-<team> -p MemoryMax,MemorySwapMax,TasksMax,OOMPolicy
 ```
 
 ## Limits worth knowing

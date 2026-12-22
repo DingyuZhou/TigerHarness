@@ -107,9 +107,6 @@ LIMITS = (
 _WELL_UNDER = 0.5
 #: The most :func:`refresh` reads of a unit file (ours are under 2 KiB).
 _UNIT_READ_MAX = 64 * 1024
-#: A unit name as :func:`unit_name` makes it (a file name: short, and the
-#: pattern has one open-ended part).
-_UNIT_NAME_SHAPE = re.compile(r"claude-rc-[a-z0-9_.-]{1,200}\.service")
 
 Runner = Callable[[list[str]], "subprocess.CompletedProcess[str]"]
 
@@ -878,17 +875,16 @@ def refresh(
         return None
     result = Result(ok=True)
     name = unit_name(team_dir)
-    for unit in owned:
-        if unit.name != name:
-            # A name found in the folder, which anyone can write: printed
-            # only in the shape unit_name gives, since the landing passes
-            # these lines on to agents.
-            shown = unit.name if _UNIT_NAME_SHAPE.fullmatch(unit.name) else (
-                "a unit whose name is not in the shape tigerharness writes")
-            result.messages.append(
-                f"left {shown} unchanged: it serves {team_dir}, but "
-                f"tigerharness names this team's unit {name}, so it was not "
-                f"written by tigerharness")
+    # Their names are not printed: anyone can name a file in the folder,
+    # and the landing passes these lines on to agents.
+    others = sum(unit.name != name for unit in owned)
+    if others:
+        result.messages.append(
+            f"left {others} other unit{'s' if others > 1 else ''} that "
+            f"serve{'' if others > 1 else 's'} {team_dir} unchanged: "
+            f"tigerharness names this team's unit {name}, so "
+            f"{'they were' if others > 1 else 'it was'} not written by "
+            f"tigerharness (`tigerharness units` lists them)")
     if unit_dir / name not in owned:
         return result
     result.unit_path = unit_dir / name
@@ -958,10 +954,21 @@ def _refresh_at(dir_fd: int, team_dir: Path, name: str, result: Result,
             f"wrote {name}: its server may use {_size(memory_max)} of memory, "
             f"no swap and {_TASKS_MAX} tasks; a reload put the limits on "
             f"the running server, without a restart")
-    else:
+        return
+    # Not applied: the old file goes back, or a later reload, from
+    # anywhere, would apply the limits unchecked, and the next refresh,
+    # finding the file current, would not look again.
+    try:
+        _write_unit_at(dir_fd, name, was, text)
+    except (OSError, _LeftAlone):
         result.messages.append(
-            f"{name} has its limits in its file; the next `systemctl --user "
-            f"daemon-reload` puts them on the server")
+            f"{name} has its limits in its file, and the old file could not "
+            f"be put back; the next `systemctl --user daemon-reload` puts "
+            f"them on the server")
+        return
+    result.changed = False
+    raise _LeftAlone("the reload failed, so the old file was put back; a "
+                     "later `tigerharness init --refresh` tries again")
 
 
 def main(argv: list[str] | None = None) -> int:
