@@ -382,6 +382,13 @@ class Status:
             )
         after = check_after(after, data["id"])
 
+        journal_root = data.get("journal_root")
+        if journal_root is not None and not isinstance(journal_root, str):
+            raise JournalModelError(
+                f"journal_root must be a string; got "
+                f"{type(journal_root).__name__}"
+            )
+
         stop_asked = data.get("stop_asked")
         if stop_asked is not None and parse_utc(stop_asked) is None:
             raise JournalModelError(
@@ -403,7 +410,7 @@ class Status:
             session_ref=data.get("session_ref"),
             owner=owner,
             autonomy=autonomy_val,
-            journal_root=data.get("journal_root"),
+            journal_root=journal_root,
             after=after,
             stop_asked=stop_asked,
         )
@@ -416,6 +423,8 @@ class Status:
             raise JournalModelError(
                 f"status.json is not valid JSON: {exc}"
             ) from exc
+        except RecursionError:  # a drive can write it: a raise stopped sweep()
+            raise JournalModelError("status.json is nested too deep") from None
         if not isinstance(data, dict):
             raise JournalModelError(
                 f"status.json must be a JSON object; got {type(data).__name__}"
