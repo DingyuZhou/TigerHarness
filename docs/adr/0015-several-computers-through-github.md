@@ -239,8 +239,8 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
    folder or file open to others or of another user, a file that is a link or not a
    plain file, and one that holds more than the token. The hard-limits guard
    refuses a session's command line (Bash's or Monitor's) that names `lead-gh`,
-   with blanks, quotes, backslashes or backticks between its letters too, in
-   any case, and a Read, Grep, Glob or
+   with blanks or line ends, quotes (`$'...'` too), backslashes or backticks
+   between its letters too, in any case, and a Read, Grep, Glob or
    edit of a path in that folder. Every drive on the computer runs it before
    all those tools. A team's own sessions run the team's copy, which does so
    once `init --refresh` has put the current one in, and before Monitor, Read,
