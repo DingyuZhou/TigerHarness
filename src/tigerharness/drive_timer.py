@@ -216,11 +216,12 @@ NOT_RUNNABLE_EXIT = 126
 #: force (:mod:`tigerharness.guard_check`; EX_NOPERM): no ``claude``
 #: starts, the unit fails, and the report tells the Operator what is wrong.
 GUARD_EXIT = 77
-#: How long each of the report's looks at a drive's tools waits for
-#: claude's start line (:func:`_tools_problems`; two when new tools are
-#: turned off): it runs inside ``ExecStopPost=``, which systemd ends after
-#: 90 s, and a look can take its stop's 9 s more.
-REPORT_LOOK_S = 10.0
+#: How long the report's look at a drive's tools waits for claude's start
+#: line (:func:`_tools_problems`), and how long its two looks may wait in
+#: all when new tools are turned off: it runs inside ``ExecStopPost=``,
+#: which systemd ends after 90 s, and a look can take its stop's 9 s more.
+REPORT_LOOK_S = 20.0
+REPORT_LOOKS_S = 30.0
 #: Both scripts run under ``/bin/sh`` with the paths as arguments, never
 #: inside the script, so no path is parsed by the shell. It also keeps
 #: tigerharness out of the executable slot, where systemd refuses a path
@@ -1722,7 +1723,8 @@ def _tools_problems(words: list[str]) -> list["guard_check.Problem"]:
     try:
         return tool_check.check(guard_check.guarded_argv(words),
                                 _claude_env(os.environ), setup=setup,
-                                deadline=REPORT_LOOK_S).problems
+                                deadline=REPORT_LOOK_S,
+                                total=REPORT_LOOKS_S).problems
     except tool_check.CannotStart as exc:
         return [tool_check.failed(f"claude cannot be started "
                                   f"({type(exc.cause).__name__})")]

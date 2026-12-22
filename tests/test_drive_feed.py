@@ -1464,12 +1464,15 @@ def test_a_note_that_did_not_go_out_is_tried_again(
     team: Path, paths: JournalPaths, slack: Slack,
 ) -> None:
     df.tools_turned_off(team, ("Teleport",), 100.0)
+    df.tools_turned_off(team, ("Beam",), 50.0)
+    (paths.root / df.TOOLS_TOLD_FILE).write_text('{"told": {"Beam": 60}}')
     slack.down = True
     _check(team)
-    assert not (paths.root / df.TOOLS_TOLD_FILE).exists()
+    told = json.loads((paths.root / df.TOOLS_TOLD_FILE).read_text())["told"]
+    assert told == {"Beam": 60.0}  # recorded first, taken out again
     slack.down = False
     _check(team)
-    assert len(slack.texts) == 1
+    assert len(slack.texts) == 1 and "reviewed: Teleport." in slack.texts[0]
 
 
 def test_no_slack_at_all_tells_nobody(
@@ -1557,15 +1560,50 @@ def test_recording_never_fails_a_drive(
     assert caplog.text.count("cannot record the tools turned off") == 2
 
 
-def test_a_told_record_that_cannot_be_written_is_logged(
+def test_nothing_is_said_that_cannot_be_recorded(
     team: Path, paths: JournalPaths, slack: Slack,
-    caplog: pytest.LogCaptureFixture,
+    caplog: pytest.LogCaptureFixture, tmp_path: Path,
 ) -> None:
+    """Sakuragi, attack 1 on this change, L1: said first, it was said at
+    every check while the record could not be kept."""
     df.tools_turned_off(team, ("Teleport",), 100.0)
     (paths.root / df.TOOLS_TOLD_FILE).mkdir()
+    for _ in range(3):
+        _check(team)
+    assert slack.texts == []
+    assert "telling of the tools turned off" in caplog.text
+    (paths.root / df.TOOLS_TOLD_FILE).rmdir()
+    paths.root.chmod(0o555)
+    try:
+        for _ in range(3):
+            _check(team)
+    finally:
+        paths.root.chmod(0o755)
+    assert slack.texts == []
     _check(team)
     assert len(slack.texts) == 1
-    assert "telling of the tools turned off" in caplog.text
+
+
+def test_planted_names_never_crowd_out_a_real_tool(
+    team: Path, paths: JournalPaths, slack: Slack,
+) -> None:
+    """L1 too: 200 planted names that sort first kept the real tool from
+    ever being told. The newest come first, a record keeps the newest
+    100, and a time from the future is none."""
+    planted = {f"Aaa{chr(ord('a') + i // 26)}{chr(ord('a') + i % 26)}": 1.0
+               for i in range(200)}
+    planted.update({"Future": 10 ** 12, "Soon": 1.0 + df.AHEAD_S})
+    (paths.root / df.TOOLS_OFF_FILE).write_text(json.dumps({"off": planted}))
+    df.tools_turned_off(team, ("Teleport",), 1.5)
+    _check(team)
+    assert slack.texts[0].startswith(
+        "Shohoku: Claude Code offers the drives new tools nobody has "
+        "reviewed: Soon, Teleport, Aaa")
+    assert "Future" not in "".join(slack.texts)
+    for _ in range(15):
+        _check(team)
+    assert len(slack.texts) == 10  # the 100 kept, told once each
+    assert len(_off(paths)) == df.TOOLS_KEPT
 
 
 def test_status_lists_the_tools_turned_off_this_week(
@@ -1577,13 +1615,20 @@ def test_status_lists_the_tools_turned_off_this_week(
     df.tools_turned_off(team, ("Teleport", "Bash"), now - 5)
     assert df.tools_off_text(team, now) == (
         "Teleport: nobody has reviewed it, so each drive turns it off")
-    df.tools_turned_off(team, ("Beam",), now + 1)  # a clock set back
+    df.tools_turned_off(team, ("Beam",), now + df.AHEAD_S + 1)  # the future
     df.tools_turned_off(team, ("Ray",), now)
     assert df.tools_off_text(team, now) == (
         "Ray, Teleport: nobody has reviewed them, so each drive turns them "
         "off")
+    names = [f"Tool{chr(ord('a') + i)}" for i in range(df.TOOLS_SHOWN + 3)]
+    for at, name in enumerate(names):
+        df.tools_turned_off(team, (name,), now - 100 + at)
+    text = df.tools_off_text(team, now)
+    assert text.startswith("Ray, Teleport, Toolm, Tooll, ")  # newest first
+    assert text.endswith(", Toolf and 5 more: nobody has reviewed them, so "
+                         "each drive turns them off")
 
-    def broken(paths: JournalPaths) -> dict:
+    def broken(paths: JournalPaths, now: float) -> dict:
         raise OSError("boom")
     monkeypatch.setattr(df, "_still_off", broken)
     assert df.tools_off_text(team, now) == "unknown: OSError: boom"
@@ -1614,3 +1659,50 @@ def test_the_records_keep_the_newest_names(
     for at, name in enumerate(names):
         df.tools_turned_off(team, (name,), float(at))
     assert sorted(_off(paths)) == sorted(names[5:])
+
+
+def test_the_usage_guards_line_goes_first(
+    team: Path, paths: JournalPaths, slack: Slack,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sakuragi, attack 1 on this change, N1: the report waits 10 s for
+    the check's posts, and the pause comes before a tool's note."""
+    from tigerharness import usage_guard
+
+    monkeypatch.setattr(usage_guard, "tell",
+                        lambda paths, team, post: post("drives pause"))
+    df.tools_turned_off(team, ("Teleport",), 100.0)
+    _check(team)
+    assert slack.texts[0] == "drives pause"
+    assert "Teleport" in slack.texts[1]
+
+
+def test_a_drive_keeps_its_own_names_in_a_full_record(
+    team: Path, paths: JournalPaths,
+) -> None:
+    """A record full of newer names does not push out the tool a drive
+    has just turned off."""
+    newer = {f"Aaa{chr(ord('a') + i // 26)}{chr(ord('a') + i % 26)}": 200.0
+             for i in range(df.TOOLS_KEPT + 5)}
+    (paths.root / df.TOOLS_OFF_FILE).write_text(json.dumps({"off": newer}))
+    df.tools_turned_off(team, ("Teleport", "Beam"), 100.0)
+    off = _off(paths)
+    assert len(off) == df.TOOLS_KEPT
+    assert off["Teleport"] == off["Beam"] == 100.0
+    names = tuple(f"New{chr(ord('A') + i // 26)}{chr(ord('a') + i % 26)}"
+                  for i in range(df.TOOLS_KEPT + 1))
+    df.tools_turned_off(team, names, 300.0)  # more than a record holds
+    assert sorted(_off(paths)) == sorted(names)
+
+
+def test_a_planted_record_is_read_to_its_newest_hundred(
+    team: Path, paths: JournalPaths, slack: Slack,
+) -> None:
+    """Sakuragi, attack 1 on this change, L1: read whole, 200 planted
+    names were told again and again, since the told record keeps 100."""
+    planted = {f"Aaa{chr(ord('a') + i // 26)}{chr(ord('a') + i % 26)}":
+               float(i) for i in range(150)}
+    (paths.root / df.TOOLS_OFF_FILE).write_text(json.dumps({"off": planted}))
+    for _ in range(25):
+        df.unit_ended(team, None, CHECK, 200.0)
+    assert len(slack.texts) == df.TOOLS_KEPT // 10

@@ -36,12 +36,23 @@ if "turned_off" in plan:  # what a command that turns tools off meets
     from tigerharness import guard_check as gc
     if [d for d in deny if d not in (*gc.DRIVE_DENY, *gc.WEB_DENY)]:
         plan.update(plan["turned_off"])
+mine = []
+if plan.get("record"):  # Claude Code's session record, and its key
+    sessions = os.path.join(os.environ["HOME"], ".claude", "sessions")
+    os.makedirs(sessions, exist_ok=True)
+    mine = [os.path.join(sessions, f"{os.getpid()}.json"),
+            os.path.join(sessions, f"{os.getpid()}.{'ab' * 32}.key")]
+    for path in mine:
+        with open(path, "w") as fh:
+            fh.write("{}")
 if plan.get("term"):
     import signal
     def term(signo, frame):
         time.sleep(plan.get("term_after", 0))  # a slow SessionEnd hook
         with open(plan["term"], "w") as fh:
             fh.write("TERM")
+        for path in mine:  # as Claude Code does when it ends
+            os.unlink(path)
         sys.exit(143)
     signal.signal(signal.SIGTERM, term)
 if plan.get("ignore_term"):
@@ -833,6 +844,173 @@ def test_a_look_with_no_start_line_removes_nothing(tmp_path: Path) -> None:
     assert found.key == "tools-probe" and (folder / SID).is_dir()
 
 
+# ---------------------------------------------------------------- killed looks
+
+
+def _records(home: Path) -> list[str]:
+    folder = home / ".claude" / "sessions"
+    return sorted(p.name for p in folder.iterdir()) if folder.is_dir() else []
+
+
+def test_a_killed_look_leaves_no_session_record(tmp_path: Path) -> None:
+    """Sakuragi, attack 1 on this change, L3: SIGKILL leaves
+    sessions/<pid>.json and its key; the look removes both, before it
+    reaps claude, and nothing else."""
+    log = tmp_path / "runs"
+    sessions = tmp_path / ".claude" / "sessions"
+    sessions.mkdir(parents=True)
+    keep = ["1.json", f"1.{'ab' * 32}.key", "notes.txt"]
+    for name in keep:
+        (sessions / name).write_text("{}")
+    env = {**_env(init=INIT, hooks=False, record=True, log=str(log)),
+           "HOME": str(tmp_path)}
+    [found] = _found(_argv(_fake(tmp_path)), env)
+    assert found.key == "tools-settings"  # killed at once: no marker
+    assert _records(tmp_path) == sorted(keep)
+    env = {**_env(then=0, record=True, log=str(log)), "HOME": str(tmp_path)}
+    [found] = _found(_argv(_fake(tmp_path)), env)  # it ended, unreaped
+    assert found.key == "tools-probe" and _records(tmp_path) == sorted(keep)
+    assert len(_runs(log)) == 2
+
+
+def test_a_gently_ended_look_needs_no_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(tc, "_forget_record",
+                        lambda *a: pytest.fail("looked for a record"))
+    env = {**_env(init=INIT, record=True, term=str(tmp_path / "term")),
+           "HOME": str(tmp_path)}
+    assert _found(_argv(_fake(tmp_path)), env) == []
+    assert _records(tmp_path) == []  # claude removed its own
+
+
+def test_only_the_killed_looks_own_files_go(tmp_path: Path) -> None:
+    sessions = tmp_path / ".claude" / "sessions"
+    sessions.mkdir(parents=True)
+    target = tmp_path / "target.json"
+    target.write_text("keep")
+    (sessions / "77.json").symlink_to(target)
+    (sessions / f"77.{'ab' * 32}.key").mkdir()
+    for name in ("77.json.bak", "77..key", f"77.{'AB' * 32}.key",
+                 f"77.{'ab' * 31}.key", f"77.{'ab' * 32}.keys", "777.json",
+                 f"777.{'ab' * 32}.key", f"x77.{'ab' * 32}.key"):
+        (sessions / name).write_text("{}")
+    before = _records(tmp_path)
+    tc._forget_record(77, {"HOME": str(tmp_path)})
+    assert _records(tmp_path) == before and target.read_text() == "keep"
+    (sessions / "77.json").unlink()
+    (sessions / "77.json").write_text("{}")
+    (sessions / f"77.{'ab' * 32}.key").rmdir()
+    (sessions / f"77.{'cd' * 32}.key").write_text("{}")
+    tc._forget_record(77, {"HOME": str(tmp_path)})
+    assert "77.json" not in _records(tmp_path)
+    assert f"77.{'cd' * 32}.key" not in _records(tmp_path)
+    assert len(_records(tmp_path)) == len(before) - 2
+
+
+def test_the_record_search_is_bounded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    sessions = tmp_path / ".claude" / "sessions"
+    sessions.mkdir(parents=True)
+    (sessions / "77.json").write_text("{}")
+    caplog.set_level("INFO", logger="tigerharness.tool_check")
+    monkeypatch.setattr(tc, "SESSIONS_SCAN_MAX", 0)
+    tc._forget_record(77, {"HOME": str(tmp_path)})
+    assert (sessions / "77.json").exists()
+    assert "stopped looking for the killed look's session record" in caplog.text
+    monkeypatch.setattr(tc, "SESSIONS_SCAN_MAX", 1)
+    tc._forget_record(77, {"CLAUDE_CONFIG_DIR": str(tmp_path / ".claude")})
+    assert not (sessions / "77.json").exists()
+
+
+def test_a_record_folder_that_is_a_link_or_missing_is_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "77.json").write_text("{}")
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude" / "sessions").symlink_to(elsewhere)
+    tc._forget_record(77, {"HOME": str(tmp_path)})
+    assert (elsewhere / "77.json").exists()
+    tc._forget_record(77, {"HOME": str(tmp_path / "none")})  # no folder
+    (tmp_path / ".claude" / "sessions").unlink()
+    (tmp_path / ".claude" / "sessions").mkdir()
+    (tmp_path / ".claude" / "sessions" / "77.json").write_text("{}")
+
+    def refuse(*args: object, **kw: object) -> None:
+        raise PermissionError(13, "Permission denied")
+    monkeypatch.setattr(tc.os, "unlink", refuse)
+    caplog.set_level("INFO", logger="tigerharness.tool_check")
+    tc._forget_record(77, {"HOME": str(tmp_path)})
+    assert "left the killed look's session record: Permission denied" in caplog.text
+
+
+def test_a_probe_that_will_not_end_is_not_cleaned_up_after(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its id is free only once it is reaped; while it has not ended, the
+    record is left (and the stop says the probe would not die)."""
+    calls = []
+    monkeypatch.setattr(tc, "_ended", lambda pid: False)
+    monkeypatch.setattr(tc, "STOP_WAIT_S", 0.2)
+
+    class Proc:
+        pid = 2 ** 22 + 7  # no such process: the signals find none
+        stdout = open(os.devnull, "rb")
+
+        def wait(self, timeout: float) -> int:
+            return 0
+    tc._stop(Proc(), gently=False, killed=calls.append)  # type: ignore[arg-type]
+    assert calls == []
+
+
+# ---------------------------------------------------------------- budgets
+
+
+def test_the_second_look_gets_what_is_left_of_the_total(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    deadlines = []
+
+    def look(argv, env, setup, deadline, off=()):
+        deadlines.append(deadline)
+        if not off:
+            time.sleep(0.3)
+            return [], ["Teleport"], [*SHIM_TOOLS, "Teleport"]
+        return [], [], SHIM_TOOLS
+    monkeypatch.setattr(tc, "_look_once", look)
+    argv = _argv("/bin/claude")
+    assert tc.check(argv, {}, deadline=5.0, total=0.5).problems == []
+    assert deadlines[0] == 5.0 and 0 < deadlines[1] <= 0.2
+    assert tc.check(argv, {}, deadline=5.0, total=0.1).off == ("Teleport",)
+    assert deadlines[3] == 0.0
+    assert tc.check(argv, {}, deadline=5.0).problems == []
+    assert deadlines[5] == 5.0
+
+
+def test_a_tool_lost_besides_the_ones_turned_off_is_logged(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Claude Code reads old tool names as aliases (Sakuragi, attack 1,
+    N2: a deny of Agent also removed Task): the drive starts, and the log
+    says what else went."""
+    lost = [t for t in NEW if t != "NotebookEdit"]
+    verdict = tc.check(_argv(_fake(tmp_path)), _env(
+        init={**INIT, "tools": NEW}, deny_works=True,
+        turned_off={"init": {**INIT, "tools": lost}}))
+    assert verdict.problems == [] and verdict.off == ("Teleport", "Beam")
+    assert ('turning off ["Teleport", "Beam"] also took away ["NotebookEdit"]'
+            in caplog.text)
+    caplog.clear()
+    tc.check(_argv(_fake(tmp_path)), _env(init={**INIT, "tools": NEW},
+                                          deny_works=True))
+    assert "also took away" not in caplog.text
+
+
 # ---------------------------------------------------------------- run
 
 
@@ -1064,8 +1242,8 @@ def test_report_looks_with_a_short_deadline(
     seen = []
 
     def check(argv: list[str], env: dict, *, setup: object,
-              deadline: float) -> list:
-        seen.append((argv, deadline, callable(setup),
+              deadline: float, total: float) -> list:
+        seen.append((argv, (deadline, total), callable(setup),
                      set(env) & (gc.HOOKS_OFF_ENV | gc.START_ENV)))
         raise tc.CannotStart(FileNotFoundError(2, "gone"))
     monkeypatch.setattr(tc, "check", check)
@@ -1074,7 +1252,8 @@ def test_report_looks_with_a_short_deadline(
     dt.report(team, env=REFUSED, now=1000.0, notifier=lambda: slack)
     [(argv, deadline, has_setup, dropped)] = seen
     assert argv[0] == "/bin/claude" and argv[1] == "--settings"
-    assert deadline == dt.REPORT_LOOK_S and has_setup and not dropped
+    assert deadline == (dt.REPORT_LOOK_S, dt.REPORT_LOOKS_S)
+    assert has_setup and not dropped
     assert ("the look at the tools a drive is offered failed: claude cannot "
             "be started (FileNotFoundError)") in slack.sent[0]
     assert "If nobody changed it" not in slack.sent[0]

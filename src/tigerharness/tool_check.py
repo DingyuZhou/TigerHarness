@@ -96,7 +96,11 @@ drive unit's, and whoever can write that file chooses the program anyway.
 Each look's own session leaves an empty folder in Claude Code's
 ``session-env`` (measured: one per ``claude -p``, persistence off too).
 The look removes it once claude has ended: the one named by the
-``session_id`` of its own init line, and only when empty.
+``session_id`` of its own init line, and only when empty. A look that
+had to be killed also leaves its session record in ``sessions``
+(``<pid>.json`` and ``<pid>.<64 hex>.key``, measured): those go too,
+named by the look's own process id while it is not yet reaped, so no
+other process can have that id (Sakuragi, attack 1 on this change, L3).
 
 A stop holds every drive, the approvals of the develop flow among them,
 so the fix happens in a session the Operator opens: the note says what
@@ -146,6 +150,9 @@ READ_MAX = 8 * 1024 * 1024
 STOP_GRACE_S = 4.0
 #: How long a killed probe is waited for.
 STOP_WAIT_S = 5.0
+#: The most entries of Claude Code's ``sessions`` folder looked at for a
+#: killed look's record.
+SESSIONS_SCAN_MAX = 10_000
 #: The program of the health check's command (module docstring).
 NO_TOOLS = "true"
 #: The longest tool name said in a note to the Operator.
@@ -216,19 +223,21 @@ def offers_no_tools(argv: list[str]) -> bool:
 
 
 def check(argv: list[str], env: Mapping[str, str], *,
-          setup: Setup | None = None,
-          deadline: float = DEADLINE_S) -> Verdict:
+          setup: Setup | None = None, deadline: float = DEADLINE_S,
+          total: float | None = None) -> Verdict:
     """Whether, and on what command, the drive's guarded command *argv*
     (:func:`~tigerharness.guard_check.guarded_argv`) may start, as looked
     at by starting it as a probe (module docstring), once, or twice when
-    new tools are turned off, each look within *deadline* seconds, with
-    the environment *env* the drive gets and *setup* as its
-    ``preexec_fn``. Raises :class:`CannotStart` when the program cannot
-    be started at all; any other failure is a problem itself."""
+    new tools are turned off, each look within *deadline* seconds and,
+    with *total*, the second within what is left of that many, with the
+    environment *env* the drive gets and *setup* as its ``preexec_fn``.
+    Raises :class:`CannotStart` when the program cannot be started at
+    all; any other failure is a problem itself."""
     refused = _refused(argv)
     if refused:
         return Verdict(argv, [refused])
-    found, new = _look_once(argv, env, setup, deadline)
+    begun = time.monotonic()
+    found, new, offered = _look_once(argv, env, setup, deadline)
     off = () if found else turn_off(new)
     if not off:
         if new:
@@ -244,10 +253,16 @@ def check(argv: list[str], env: Mapping[str, str], *,
         log.warning("tool check: %s", exc)
         return Verdict(argv, [failed("the drive's --settings could not be "
                                      "read")])
-    found, new = _look_once(drive, env, setup, deadline, off)
+    if total is not None:
+        deadline = min(deadline, max(total - (time.monotonic() - begun), 0.0))
+    found, new, again = _look_once(drive, env, setup, deadline, off)
     if new:
         found.append(_unreviewed(new, "; it was offered once the others "
                                       "were turned off"))
+    lost = [t for t in offered if again and t not in again and t not in off]
+    if lost:  # an old name a deny rule also reads as this one (attack 1, N2)
+        log.warning("tool check: turning off %s also took away %s",
+                    _logged(list(off)), _logged(lost))
     return Verdict(drive, found, off)
 
 
@@ -276,21 +291,22 @@ def denying(argv: list[str], names: tuple[str, ...]) -> list[str]:
 
 def _look_once(argv: list[str], env: Mapping[str, str], setup: Setup | None,
                deadline: float, off: tuple[str, ...] = ()
-               ) -> tuple[list[Problem], list[str]]:
-    """One look at *argv* (:func:`_look`): what stops the drive, and the
-    tools offered that nobody reviewed, apart."""
+               ) -> tuple[list[Problem], list[str], list[str]]:
+    """One look at *argv* (:func:`_look`): what stops the drive, the
+    tools offered that nobody reviewed, apart, and every tool offered
+    (none when the look failed)."""
     try:
         folder = Path(tempfile.mkdtemp(prefix="tigerharness-tools-"))
     except OSError as exc:
         return [failed(f"no folder could be made for its marker "
-                       f"({type(exc).__name__})")], []
+                       f"({type(exc).__name__})")], [], []
     try:
         return _look(argv, env, folder / "started", setup, deadline, off)
     except CannotStart:
         raise
     except Exception as exc:  # proves nothing, so no drive on its word
         log.warning("tool check failed: %s: %s", type(exc).__name__, exc)
-        return [failed(f"it raised {type(exc).__name__}")], []
+        return [failed(f"it raised {type(exc).__name__}")], [], []
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 
@@ -328,12 +344,12 @@ def probe_argv(argv: list[str], marker: Path) -> list[str]:
 
 def _look(argv: list[str], env: Mapping[str, str], marker: Path,
           setup: Setup | None, deadline: float, off: tuple[str, ...]
-          ) -> tuple[list[Problem], list[str]]:
+          ) -> tuple[list[Problem], list[str], list[str]]:
     try:
         words = probe_argv(argv, marker)
     except ValueError as exc:
         log.warning("tool check: %s", exc)
-        return [failed("the drive's --settings could not be read")], []
+        return [failed("the drive's --settings could not be read")], [], []
     # SIGCHLD ignored by whoever started this process would have the
     # kernel reap the probe unseen, and free its id while it is killed.
     chld = signal.signal(signal.SIGCHLD, signal.SIG_DFL)
@@ -351,16 +367,20 @@ def _look(argv: list[str], env: Mapping[str, str], marker: Path,
                 init, why = _read_init(proc, deadline)
             finally:
                 started = init is not None and _is_file(marker)
-                _stop(proc, gently=started)
+                _stop(proc, gently=started,
+                      killed=lambda pid: _forget_record(pid, env))
                 if init is not None:
                     _forget(init.get("session_id"), env)
             if why:
                 log.warning("tool check: %s; claude exited %s; it said: %s",
                             why, proc.returncode, json.dumps(_tail(err)))
-                return [failed(why)], []
+                return [failed(why)], [], []
     finally:
         signal.signal(signal.SIGCHLD, chld)
-    return judge(init, started, off)
+    found, new = judge(init, started, off)
+    tools = init.get("tools") if isinstance(init, dict) else None
+    offered = tools if isinstance(tools, list) else []
+    return found, new, [t for t in offered if isinstance(t, str)]
 
 
 def _forget(session: object, env: Mapping[str, str]) -> None:
@@ -372,15 +392,58 @@ def _forget(session: object, env: Mapping[str, str]) -> None:
     if not _is_session_id(session):
         log.info("tool check: no session id to clean up after")
         return
-    config = env.get("CLAUDE_CONFIG_DIR") or os.path.join(
-        env.get("HOME") or os.path.expanduser("~"), ".claude")
     try:
-        os.rmdir(os.path.join(config, "session-env", str(session)))
+        os.rmdir(os.path.join(_config(env), "session-env", str(session)))
     except FileNotFoundError:
         pass
     except OSError as exc:
         log.info("tool check: left the look's session-env folder %s: %s",
                  session, exc.strerror)
+
+
+def _config(env: Mapping[str, str]) -> str:
+    """Claude Code's config folder in the environment *env*."""
+    return env.get("CLAUDE_CONFIG_DIR") or os.path.join(
+        env.get("HOME") or os.path.expanduser("~"), ".claude")
+
+
+def _forget_record(pid: int, env: Mapping[str, str]) -> None:
+    """Remove the session record a killed look left in Claude Code's
+    ``sessions`` folder: ``<pid>.json`` and ``<pid>.<64 hex>.key``,
+    regular files only. *pid* is the look's own, ended but not reaped,
+    so no other process has it; whatever else is there stays. Looks at
+    no more than :data:`SESSIONS_SCAN_MAX` entries."""
+    record = f"{pid}.json"
+    try:
+        folder = os.open(os.path.join(_config(env), "sessions"),
+                         os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+                         | os.O_CLOEXEC)
+    except OSError:
+        return  # no folder, nothing left in it
+    try:
+        with os.scandir(folder) as entries:
+            for seen, entry in enumerate(entries):
+                if seen >= SESSIONS_SCAN_MAX:
+                    log.info("tool check: stopped looking for the killed "
+                             "look's session record after %d entries", seen)
+                    break
+                if ((entry.name == record or _is_key(entry.name, pid))
+                        and entry.is_file(follow_symlinks=False)):
+                    os.unlink(entry.name, dir_fd=folder)
+    except OSError as exc:
+        log.info("tool check: left the killed look's session record: %s",
+                 exc.strerror)
+    finally:
+        os.close(folder)
+
+
+def _is_key(name: str, pid: int) -> bool:
+    """Whether *name* is ``<pid>.<64 lower-case hex>.key``."""
+    lead, dot, rest = name.partition(".")
+    digest, dot2, tail = rest.partition(".")
+    return (lead == str(pid) and dot == dot2 == "." and tail == "key"
+            and len(digest) == 64
+            and all(c in "0123456789abcdef" for c in digest))
 
 
 def _is_session_id(text: object) -> bool:
@@ -439,20 +502,30 @@ def _event(line: bytes) -> dict | None:
     return None
 
 
-def _stop(proc: "subprocess.Popen[bytes]", *, gently: bool) -> None:
+def _stop(proc: "subprocess.Popen[bytes]", *, gently: bool,
+          killed: Callable[[int], None] | None = None) -> None:
     """End *proc*'s process group and reap it: *gently*, ``SIGTERM`` and
     up to :data:`STOP_GRACE_S` to end, then ``SIGKILL``; otherwise
     ``SIGKILL`` at once (module docstring). *proc* is never reaped before
     the last signal, so its id still names its group, not somebody
-    else's."""
+    else's. When ``SIGKILL`` ended it, *killed* gets its id once it has
+    ended, before it is reaped."""
+    by_itself = False
     try:
         if gently:
             _signal_group(proc.pid, signal.SIGTERM)
             end = time.monotonic() + STOP_GRACE_S
             while not _ended(proc.pid) and time.monotonic() < end:
                 time.sleep(0.02)
+            by_itself = _ended(proc.pid)
     finally:  # whatever cut the wait short
         _signal_group(proc.pid, signal.SIGKILL)
+    if killed is not None and not by_itself:
+        end = time.monotonic() + STOP_WAIT_S
+        while not _ended(proc.pid) and time.monotonic() < end:
+            time.sleep(0.02)
+        if _ended(proc.pid):
+            killed(proc.pid)
     try:
         proc.wait(timeout=STOP_WAIT_S)
     except subprocess.TimeoutExpired:

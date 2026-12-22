@@ -1220,7 +1220,10 @@ claude ending, and leaves no transcript. Claude Code still makes an empty
 folder for each session in `~/.claude/session-env/` (`CLAUDE_CONFIG_DIR`
 if set), the look's too: the look removes its own once claude has ended,
 the one named by the `session_id` of its start line, and only when it is
-empty. It runs in the drive's folder
+empty. A look that had to be killed also leaves its session record in
+`~/.claude/sessions/` (`<pid>.json` and `<pid>.<64 hex>.key`): those go
+too, named by the look's own process id before it is reaped, while no
+other process can have that id. It runs in the drive's folder
 with the drive's environment, in a process group of its own; the kernel
 kills it if `run` dies first. The `SessionStart` hooks of your team's
 and your user settings run in it, as in the drive, and with `SIGTERM` the
@@ -1251,10 +1254,15 @@ be offered at all under `--strict-mcp-config`. Any other name, more than
 10 new at once, or a new tool beside any other finding keeps the stop.
 
 `run` records each tool it turned off in `journal/.tools-off.json`, and
-the report of the next check tells the team of each one once, ever, in
-its log channel (a DM for a team with none): drives go on, so it needs
-nobody at once. `drive-timer status` lists the tools drives turned off in
-the last week (`tools off:`). A tool stays off until a tigerharness
+the report of the next check tells the team of each one once, ever, the
+newest first, in its log channel (a DM for a team with none): drives go
+on, so it needs nobody at once. Nothing is said that cannot be recorded
+first (`journal/.tools-told.json`), so a record that cannot be kept
+silences the note rather than repeat it at every check. `drive-timer
+status` lists the tools drives turned off in the last week, the newest
+ten by name (`tools off:`). A drive can write both records, so it can
+hide a tool from the note and the status line; the tool stays off all
+the same. A tool stays off until a tigerharness
 update reviews it: one that stays on this computer goes in `DRIVE_TOOLS`
 (`src/tigerharness/guard_check.py`, each with why it is safe for a
 drive), one that reaches past the drive (your account, other sessions,
@@ -1298,8 +1306,14 @@ rest: an MCP server's or a plugin's tool names come from files a session
 could write. The log line lists them, quoted. The note comes once a day,
 like a guard problem, and without the "if nobody changed it" line: Claude
 Code updates itself. To say which, the report looks again, as `run` did
-(each look within 10 s there). The health check's `drive-timer run --
-true` is not looked at (a lone `true` offers no tools).
+(within 20 s there, and 30 s for both looks when new tools are turned
+off: it runs in `ExecStopPost=`, which systemd ends after 90 s). A team
+whose `SessionStart` hooks take longer gets "no start line" in the note;
+the drive's own log line says what `run` found. The health check's
+`drive-timer run -- true` is not looked at (a lone `true` offers no
+tools). A deny can take away more than the tool it names, since Claude
+Code reads some old names as another tool's (a deny of `Agent` also takes
+`Task`): the log says when turning a tool off took another away.
 
 The look sees what a drive is offered when it starts, not a tool Claude
 Code offers later in a session, nor what a drive's shell can start itself.
