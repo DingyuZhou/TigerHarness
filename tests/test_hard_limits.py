@@ -1207,6 +1207,16 @@ def _denied(event: dict, team: Path, home: Path) -> bool:
      True),
     ("echo `echo \\`cat ~/.config/tigerharness/lead-\\\\\\\\\\\n\ngh/"
      "token\\``", True),
+    # Read again, an escaped backtick is one: two around a blank hold
+    # nothing. And text read three times takes out three line ends.
+    ("echo `cat ~/.config/tigerharness/lead-\\` \\`gh/token`", True),
+    ('eval "cat ~/.config/tigerharness/lead-\\` \\`gh/token"', True),
+    ('bash -c "cat ~/.config/tigerharness/LEAD-\\`\t\\`GH/token"', True),
+    ("echo `cat ~/.config/tigerharness/l\\`\n\\`ead-gh/token`", True),
+    ("echo `echo \\`cat ~/.config/tigerharness/lead-" + "\\" * 7
+     + "\n\n\ngh/token\\``", True),
+    ('eval "eval \\"cat ~/.config/tigerharness/lead-' + "\\" * 7
+     + '\n\n\ngh/token\\""', True),
     # Inside backticks, a backslash written twice before a line end is
     # one: they hold nothing.
     ("cat ~/.config/tigerharness/lead-`\\\\\n\n`gh/token", True),

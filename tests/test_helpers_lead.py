@@ -1718,20 +1718,29 @@ class TestTheLeadsSignIn:
                                journal=Board(), now=NOON)
         assert len(slack.said) == 1
 
-    @pytest.mark.parametrize("said", [None, False])
+    @pytest.mark.parametrize("said", [None, False,
+                                      IsADirectoryError(21, "a folder")])
     def test_a_message_that_did_not_go_out_is_tried_again(
-            self, fake, cfg_path, root, said):
-        """One whose fate is not known counts as told."""
+            self, fake, cfg_path, root, said, caplog):
+        """One whose fate is not known counts as told; one whose sending
+        raised (Slack's settings a folder, say) does not."""
         def none():
             raise lead.SignIn("no token")
         seen = []
+
+        def notify(text):
+            seen.append(text)
+            if isinstance(said, Exception):
+                raise said
+            return said
         for now in (NOON, NOON + HOUR):
             with pytest.raises(lead.SignIn):
-                lead.check_if_lead(root, cfg_path, token=none,
-                                   notify=lambda t: seen.append(t) or said,
+                lead.check_if_lead(root, cfg_path, token=none, notify=notify,
                                    journal=Board(), now=now)
         assert len(seen) == (1 if said is None else 2)
         assert ("sign_in_told" in lead.read_state(root)) is (said is None)
+        assert ("not told that it cannot sign in: [Errno 21]"
+                in caplog.text) is isinstance(said, Exception)
 
     def test_a_record_that_cannot_be_written_tells_nothing(
             self, fake, cfg_path, root, monkeypatch, caplog):
@@ -1832,18 +1841,29 @@ class TestARecordNotAsWritten:
             f"The helpers check follows no helper: {lead.state_path(root)} "
             f"cannot be read (JSONDecodeError). That file needs a look")
 
-    @pytest.mark.parametrize("said", [None, False])
+    @pytest.mark.parametrize("said", [None, False,
+                                      IsADirectoryError(21, "a folder")])
     def test_a_message_that_did_not_go_out_is_tried_again(
-            self, fake, cfg_path, root, said):
-        """One whose fate is not known counts as told."""
+            self, fake, cfg_path, root, said, caplog):
+        """One whose fate is not known counts as told; one whose sending
+        raised does not."""
         self.bad(root)
         seen = []
+
+        def notify(text):
+            seen.append(text)
+            if isinstance(said, Exception):
+                raise said
+            return said
         for now in (NOON, NOON + HOUR):
             with pytest.raises(lead.BadRecord):
                 lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
-                                   notify=lambda t: seen.append(t) or said,
-                                   journal=Board(), now=now)
+                                   notify=notify, journal=Board(), now=now)
         assert len(seen) == (1 if said is None else 2)
+        assert lead.told_path(root, cfg_path.parent).exists() is (
+            said is None)
+        assert ("not told that its record stops it: [Errno 21]"
+                in caplog.text) is isinstance(said, Exception)
 
     @pytest.mark.parametrize("told", [
         "", "noon\n", "x" * 100, "2999-01-01T00:00:00Z\n",
@@ -2123,11 +2143,15 @@ class TestSlack:
                 if isinstance(self.result, Exception):
                     raise self.result
                 return self.result
+        def load(result):
+            if isinstance(result, OSError):  # its settings a folder, say
+                raise result
+            return None if result is None else Fake(result)
         for result, said in ((True, True), (False, False),
-                             (RuntimeError("down"), False), (None, False)):
+                             (RuntimeError("down"), False), (None, False),
+                             (IsADirectoryError(21, "a folder"), False)):
             monkeypatch.setattr(notify.SlackNotifier, "try_load",
-                                lambda result=result: None if result is None
-                                else Fake(result))
+                                lambda result=result: load(result))
             assert lead._slack()("hello") is said
 
     def test_a_slow_message_is_not_known_to_be_sent(self, monkeypatch):

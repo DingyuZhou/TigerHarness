@@ -443,7 +443,9 @@ def other_source() -> str:
     or tag name, nor a package index (which notes nothing): a folder or
     file on this computer, a fork, an archive, a pull request's ref or a
     commit id (which GitHub serves from any fork through the project's
-    address too), any of which a session may change. "" for those two."""
+    address too), any of which a session may change; with the revision,
+    for the project's own. A name is letters, digits and ``_./-``, not
+    hex digits alone, which may be a commit id. "" for those two."""
     data = _direct_url()
     if not data:
         return ""
@@ -452,11 +454,12 @@ def other_source() -> str:
         where = url.lower().removeprefix("git+").rstrip("/").removesuffix(
             ".git")
         revision = vcs.get("requested_revision") or ""
-        if (where == PROJECT_SOURCE and vcs.get("vcs") == "git"
-                and isinstance(revision, str) and "pull/" not in revision
-                and re.fullmatch(r"[A-Za-z0-9_./-]*", revision)
-                and not re.fullmatch(r"[0-9a-fA-F]{4,64}", revision)):
-            return ""
+        if where == PROJECT_SOURCE and vcs.get("vcs") == "git":
+            if (isinstance(revision, str) and "pull/" not in revision
+                    and re.fullmatch(r"[A-Za-z0-9_./-]*", revision)
+                    and not re.fullmatch(r"[0-9a-fA-F]{4,64}", revision)):
+                return ""
+            return f"{url} at {revision!r}"
     return url if isinstance(url, str) and url else "an unknown place"
 
 
@@ -472,8 +475,8 @@ def install_problem(clone: Path) -> str:
             why = f"installed in this clone ({place}): a session can change it"
     if not why and other_source():
         why = (f"built from {other_source()}, not the project's own "
-               f"repository: a session may change what a later install "
-               f"builds")
+               f"repository by a branch or tag name: a session may change "
+               f"what a later install builds")
     if not why and not Path(program_path()).is_absolute():
         why = ("run with no `tigerharness` beside its Python (as `python "
                "-m`): the hook would find one by the PATH, which a session "
@@ -1731,11 +1734,14 @@ def history_problem(heads: list[str], fork: tuple[str, ...],
     It keeps the clone's files and settings as git and tools write them
     from sending what no scan reads. A session that means to can get
     past it, as it can skip the hook (ADR 0015)."""
-    kinds = _git(run, "cat-file", "--batch-check=%(objecttype)",
-                 stdin=_lines(heads)).split()
-    if any(kind != "commit" for kind in kinds):
-        return ("a helper's branches hold commits only: this push gives "
-                "one a tag or another object, which the scan does not read")
+    for row in _git(run, "cat-file", "--batch-check=%(objecttype) "
+                    "%(objectname)", stdin=_lines(heads)).splitlines():
+        kind, name = row.split(" ", 1)
+        if kind != "commit":
+            return (f"a helper's branches hold commits only: this push "
+                    f"gives one the {kind} {name[:12]}, which the scan does "
+                    f"not read. Push the commit it points at instead, as "
+                    f"`git push origin <name>^{{commit}}:<branch>`")
     lines = _lines(heads) + _excluded(fork)
     bitmaps, walked, held = (set(_git(
         run, "rev-list", "--objects", "--no-object-names", *how,
@@ -1743,9 +1749,8 @@ def history_problem(heads: list[str], fork: tuple[str, ...],
         as_pushed=view).split()) for view, how in (
             (True, ["--use-bitmap-index"]), (True, []), (False, [])))
     trees, own = (set(_git(
-        run, "rev-list", "--no-commit-header", "--format=%H %T",
-        "--ignore-missing", "--stdin", stdin=lines,
-        as_pushed=view).splitlines()) for view in (True, False))
+        run, "rev-list", "--format=%H %T", "--ignore-missing", "--stdin",
+        stdin=lines, as_pushed=view).splitlines()) for view in (True, False))
     if bitmaps | walked <= held and trees <= own:
         return ""
     return ("this clone's grafts, commit-graph or bitmaps, or a GIT_ "
