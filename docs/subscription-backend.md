@@ -135,6 +135,14 @@ track it, replace that line with:
     /journal/*
     !/journal/OPERATING.md
 
+`init --refresh` reads `/journal/*` (or `/journal/**`) as covering
+`/journal/` and does not add that line back: git never looks inside a
+folder ignored whole, so it would undo the `!` line. Any other spelling
+gets `/journal/` added after it. The price: since git now looks inside
+`journal/`, a `.gitignore` written there overrides these lines, and any
+drive can write one; with a `!*` in it, `git add -A` would take the
+journal's state. Nothing secret lives there, but add files by name.
+
 Nothing depends on `OPERATING.md` being in git (the scaffolder rewrites
 it from the package, below), so this only keeps its edit history.
 
