@@ -1132,8 +1132,8 @@ def check_if_lead(root: Path, path: Path | None = None, *,
     or is not as ``helpers add`` writes it (not a plain file, out of
     reach, of a wrong shape) raises :class:`SetupError`, as
     :func:`load_lead` says why; so do a failed sign-in and a bad record,
-    after the Operator is told of them. What the drive timer's report
-    calls.
+    whether the Operator is told of them this time or not. What the drive
+    timer's report calls.
     It ends within :data:`CHECK_S` of its start, and within
     :data:`REPORT_S` of *started* (on *ticks*), when the report began.
     When the lead cannot sign in, or its record stops the check, the
@@ -1192,8 +1192,11 @@ def _cannot_sign_in(root: Path, told: Path, notify: Notify, now: float,
                     ticks: Callable[[], float]) -> None:
     """Tell the Operator that the lead cannot sign in, at most once in
     :data:`SIGN_IN_TELL_S`, and only with time left before *until*: until
-    it can, no helper is followed. A message whose fate is not known
-    counts as told."""
+    it can, no helper is followed. When it was told is noted in the
+    record before it is said, as :func:`_bad_record` does: when the
+    record cannot be written, nothing is said and a warning is logged,
+    so the message never comes at every check. A message whose fate is
+    not known counts as told; one that did not go out does not."""
     try:
         with _locked(root, until, ticks):
             data = read_state(root)
@@ -1203,16 +1206,19 @@ def _cannot_sign_in(root: Path, told: Path, notify: Notify, now: float,
                 return
             if ticks() >= until:
                 raise Late
+            write_state(root, {**data, "sign_in_told": _stamp(now)})
             if notify(f"The helpers check cannot sign in to GitHub as the "
                       f"lead, so it follows no helper until it can: "
-                      f"{exc}") is not False:
-                data["sign_in_told"] = _stamp(now)
-                write_state(root, data)
+                      f"{exc}") is False:
+                write_state(root, data)  # not sent: told at the next check
     except BadRecord as why:
         # Its record stops the check too: that is told first.
         _bad_record(root, told, notify, now, why, until, ticks)
     except (Late, SetupError) as why:
         log.info("helpers check: not told that it cannot sign in: %s", why)
+    except OSError as why:
+        log.warning("helpers check: not told that it cannot sign in: %s",
+                    why)
 
 
 def _bad_record(root: Path, told: Path, notify: Notify, now: float,
