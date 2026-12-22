@@ -76,8 +76,10 @@ Decisions:
   (``$'...'`` too), backslashes or backticks between its letters, and a
   Read, Grep, Glob or file edit whose
   path (``file_path``, ``notebook_path``, ``path``) is
-  ``~/.config/tigerharness/lead-gh`` or inside it, in any case, once
-  ``~``, a relative path, ``..`` and links are worked out; for Grep, which reads
+  ``~/.config/tigerharness/lead-gh`` or inside it, in any case and
+  Unicode form, once ``~``, a relative path and links are worked out,
+  with ``..`` taken out before links are followed (as the tools do) and
+  after (as the file system does); for Grep, which reads
   what it finds, a folder that holds it too (with no path, the folder it
   runs in). It keeps a session from reading the token by accident or by
   its name; a command on a folder above it (``grep -r``, ``cp -r`` or
@@ -288,6 +290,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import unicodedata
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -3861,12 +3864,12 @@ def _names_lead_gh(command: str) -> bool:
     return _SPLIT_LEAD_GH.search(command.lower()) is not None
 
 
-#: :data:`LEAD_GH`'s name with any run of what a shell may take out
-#: between its letters, for :func:`_names_lead_gh`. No letter of the name
-#: is in the run, so the search is linear.
 #: A lone surrogate: a character with no UTF-8 form.
 _NO_UTF8 = re.compile("[\ud800-\udfff]")
 
+#: :data:`LEAD_GH`'s name with any run of what a shell may take out
+#: between its letters, for :func:`_names_lead_gh`. No letter of the name
+#: is in the run, so the search is linear.
 _SPLIT_LEAD_GH = re.compile(
     r"[\s\"'\\`$]*".join(map(re.escape, LEAD_GH.name)))
 
@@ -3875,22 +3878,45 @@ def _at_lead_gh(file_path: str, cwd: Path, home: Path,
                 holder: bool) -> bool:
     """Whether *file_path* is :data:`LEAD_GH` or inside it (with *holder*,
     also a folder that holds it), once ``~`` (*home*), a relative path
-    (from *cwd*), ``..`` and links are worked out, in any case (a Mac's
-    file system ignores it). A character with no UTF-8 form is read as
-    U+FFFD, as Node, which Claude Code's tools run on, writes it; a path
-    with a NUL, which no tool opens, counts when it names the folder."""
+    (from *cwd*) and links are worked out, with ``..`` taken out both
+    before links are followed (as Claude Code's tools do) and after (as
+    the file system does); in any case and Unicode form (a Mac's file
+    system ignores both). A character with no UTF-8 form is read as
+    U+FFFD, as Node, which the tools run on, writes it. A path that
+    cannot be worked out (a NUL, which no tool opens, or a loop of links,
+    which Python 3.11 and 3.12 raise on) counts when it names the
+    folder."""
     if file_path == "~" or file_path.startswith("~/"):
         p = Path(str(home) + file_path[1:])
     else:
         p = _expand(file_path)
-    p = p if p.is_absolute() else cwd / p
+    path = _NO_UTF8.sub("\ufffd", str(p if p.is_absolute() else cwd / p))
+    folder = _folded(_resolved(home / LEAD_GH) or home / LEAD_GH)
+    for each in (path, os.path.normpath(path)):
+        found = _resolved(Path(each))
+        if found is None:
+            if _names_lead_gh(file_path):
+                return True
+            continue
+        found = _folded(found)
+        if _inside(found, folder) or (holder and _inside(folder, found)):
+            return True
+    return False
+
+
+def _resolved(path: Path) -> Path | None:
+    """*path* with its links followed, or None when it cannot be."""
     try:
-        p = Path(_NO_UTF8.sub("\ufffd", str(p))).resolve()
-    except ValueError:
-        return _names_lead_gh(file_path)
-    p = Path(str(p).lower())
-    folder = Path(str((home / LEAD_GH).resolve()).lower())
-    return _inside(p, folder) or (holder and _inside(folder, p))
+        return path.resolve()
+    except (ValueError, RuntimeError):
+        return None
+
+
+def _folded(path: Path) -> Path:
+    """*path* as a Mac's file system compares names: in any case
+    (``ß`` as ``ss``) and Unicode form."""
+    return Path(unicodedata.normalize(
+        "NFD", unicodedata.normalize("NFD", str(path)).casefold()))
 
 
 def _in_git_folder(file_path: str, cwd: Path) -> bool:
