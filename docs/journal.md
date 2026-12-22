@@ -475,10 +475,17 @@ parked is in its `questions.md`, for you to read.
   (about five minutes; a full disk, say), it stops and wakes the session
   to say so. A tray it cannot list counts as a failed read, never as an
   empty tray.
-- In a phone session Claude Code ends a background command at a time
-  limit, ten minutes unless the command asks for more. There the update
-  asks for the longest, two hours, and for a fresh watch each time that
-  ends it.
+- In a phone session Claude Code stops a background command at a time
+  limit: ten minutes unless the command asks for more, two hours at
+  most. When it stops one that had the longest, its notice says not to
+  start it again. So there the update asks for the longest, and a watch
+  started that way ends itself after 1.5 hours, before Claude Code would
+  stop it, saying it "ended itself": the session starts a fresh one and
+  says no more than "Nothing new on the board." (Claude Code wants a
+  line after each turn). Its messages also say to start it again should
+  Claude Code's notice come anyway. (`BASH_MAX_TIMEOUT_MS` in Claude
+  Code's settings raises that limit, and the foreground one with it; the
+  watch still ends after 1.5 hours.)
 - It does not run where nobody is: `claude -p` sessions (drive-timer
   drives, `tigerharness ask`), a session with `TIGERHARNESS_DRIVE_UNIT`
   set, or outside a team folder.

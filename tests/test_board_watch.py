@@ -826,9 +826,12 @@ def test_a_phone_session_asks_for_the_longest_time_limit(team: Path) -> None:
             " as a background command (in Claude Code, Bash with "
             "run_in_background and timeout 7200000, the longest there is):")
         assert lines[at + 1] == (
-            "This is a phone session, which ends a background command at "
-            "its time limit, here 2 hours. Each time that ends this one, "
-            "start it again the same way; don't tell the Operator.")
+            "This is a phone session: Claude Code stops a background "
+            "command after 2 hours, so this watch ends itself after 1.5 "
+            "hours, saying \"ended itself\". Each time it does, start it "
+            "again the same way and tell the Operator nothing. If Claude "
+            "Code stops it instead and says not to start it again, start it "
+            "again anyway: that notice is not meant for this watch.")
         other = lines[:at - 1] + lines[at:at + 1] + lines[at + 2:]
         plain = says().splitlines()
         at = plain.index(command)
@@ -969,9 +972,14 @@ def test_watch_knows_a_phone_session(
     fake_proc(tmp_path / "proc", 7, args=args)
 
     def said(**kwargs) -> str:
+        clock = Clock()
+
+        def nap(seconds: float) -> None:
+            clock.now += seconds
+            assert clock.now - 1.7e9 < 600, "it watched on"
         out = io.StringIO()
-        assert bw.watch(team, proc=bw.Proc(7, "777"), out=out, clock=Clock(),
-                        sleep=lambda s: None, **kwargs) == bw.WAKE
+        assert bw.watch(team, proc=bw.Proc(7, "777"), out=out, clock=clock,
+                        sleep=nap, ticks=clock, **kwargs) == bw.WAKE
         return out.getvalue()
     still = said(run_for=0)  # records the baseline too
     task(team, "active", "t1", "done")
@@ -998,6 +1006,115 @@ def test_watch_ends_before_the_hook_time_limit(team: Path) -> None:
                     ticks=clock) == bw.WAKE
     assert "must end before its time limit" in out.getvalue()
     assert str(Path(bw.__file__).resolve()) in out.getvalue()
+
+
+@pytest.fixture
+def phone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> bw.Proc:
+    """A phone session's process: Remote Control runs it with --sdk-url."""
+    monkeypatch.setattr(bw, "PROC", tmp_path / "proc")
+    fake_proc(tmp_path / "proc", 7,
+              args=["claude", "--print", "--sdk-url", "wss://x"])
+    return bw.Proc(7, "777")
+
+
+def test_a_phone_watch_ends_itself_before_claude_code_stops_it(
+    team: Path, phone: bw.Proc,
+) -> None:
+    """Claude Code stops a phone session's background command at two
+    hours, and its notice then says not to start it again: a session
+    obeyed it and the board went unwatched (2026-12-15). A watch started
+    that way ends itself after 1.5 hours, before that, and its message
+    says to start it again and tell nobody. A task that finished while no
+    watch ran is reported by the next one, at its first read."""
+    baseline(team)
+    clock = Clock()
+
+    def nap(seconds: float) -> None:
+        assert seconds == bw.POLL_SECONDS
+        assert clock.now - 1.7e9 < bw.REMOTE_RUN_S, "it watched on"
+        clock.now += seconds
+    script = Path("/x/board-watch.py")
+    out = io.StringIO()
+    assert bw.watch(team, proc=phone, out=out, clock=clock, sleep=nap,
+                    ticks=clock, script=script) == bw.WAKE
+    ran = clock.now - 1.7e9
+    assert bw.REMOTE_RUN_S <= ran < bw.REMOTE_RUN_S + bw.POLL_SECONDS
+    text = out.getvalue()
+    assert text == bw.phone_watch_ends(team, script) + "\n"
+    lines = text.splitlines()
+    assert lines[0] == (
+        "This is not an error. The board watch for team Shohoku ended "
+        "itself, as planned: nothing finished in its 1.5 hours, and in a "
+        "phone session it ends then, before Claude Code's 2-hour limit for "
+        "a background command would stop it. This end means: start it "
+        "again, nothing to tell. If a reply is wanted all the same (Claude "
+        "Code asks for one after a turn with no words), write only: Nothing "
+        "new on the board.")
+    # The same request for a fresh watch as every phone message makes.
+    assert lines[1:] == bw._rearm_lines(script, team, remote=True)
+    assert "   " + bw.rearm_command(script, team) in lines
+    # The words the starting message told the session to look for.
+    assert f'saying "{bw.ENDED_ITSELF}"' in text and bw.ENDED_ITSELF in lines[0]
+
+    task(team, "active", "t-gap", "done", title="Finished in the gap")
+    out = io.StringIO()
+    assert bw.watch(team, proc=phone, out=out, clock=clock, sleep=_boom,
+                    ticks=clock, script=script) == bw.WAKE
+    assert '- task 1, done: id "t-gap"' in out.getvalue()
+
+
+def test_a_phone_watch_reports_a_finish_up_to_its_end(
+    team: Path, phone: bw.Proc,
+) -> None:
+    baseline(team)
+    clock = Clock()
+
+    def nap(seconds: float) -> None:
+        clock.now += seconds
+        if clock.now - 1.7e9 == bw.REMOTE_RUN_S - bw.POLL_SECONDS:
+            task(team, "active", "t-late", "done")
+    out = io.StringIO()
+    assert bw.watch(team, proc=phone, out=out, clock=clock, sleep=nap,
+                    ticks=clock) == bw.WAKE
+    assert clock.now - 1.7e9 < bw.REMOTE_RUN_S
+    first = out.getvalue().splitlines()[0]
+    assert "1 task(s) finished" in first and bw.ENDED_ITSELF not in first
+    assert '- task 1, done: id "t-late"' in out.getvalue()
+
+
+@pytest.mark.parametrize("args, run_for", [
+    # The hook's watch in a phone session keeps the hook's own limit.
+    (["claude", "--print", "--sdk-url", "wss://x"], bw.HOOK_RUN_S),
+    # Elsewhere a background command has no limit, and the watch sets none.
+    (["claude"], None),
+])
+def test_only_a_phone_sessions_background_watch_ends_itself(
+    team: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    args: list[str], run_for: float | None,
+) -> None:
+    monkeypatch.setattr(bw, "PROC", tmp_path / "proc")
+    fake_proc(tmp_path / "proc", 7, args=args)
+    baseline(team)
+    clock = Clock()
+
+    def nap(seconds: float) -> None:
+        clock.now += seconds
+        if clock.now - 1.7e9 == 2 * bw.REMOTE_RUN_S:
+            task(team, "active", "t1", "done")
+    out = io.StringIO()
+    assert bw.watch(team, proc=bw.Proc(7, "777"), run_for=run_for, out=out,
+                    clock=clock, sleep=nap, ticks=clock) == bw.WAKE
+    assert clock.now - 1.7e9 == 2 * bw.REMOTE_RUN_S
+    assert '- task 1, done: id "t1"' in out.getvalue()
+    assert bw.ENDED_ITSELF not in out.getvalue().splitlines()[0]
+
+
+def test_the_phone_watch_ends_well_inside_claude_codes_limit() -> None:
+    assert bw.REMOTE_RUN_S == 90 * 60  # the Operator's 1.5 hours
+    # Its last poll, and a start that waited for another watch's lock,
+    # still end it long before Claude Code would stop it.
+    longest = bw.REMOTE_RUN_S + bw.POLL_SECONDS + bw.LOCK_WAIT_S
+    assert longest * 1000 + 15 * 60_000 < bw.REMOTE_LIMIT_MS
 
 
 def test_a_wall_clock_step_does_not_stretch_the_time_limit(team: Path) -> None:
@@ -1048,8 +1165,9 @@ def test_one_watch_per_session(
         out, clock.now = io.StringIO(), 1.7e9
         assert bw.watch(team, session="s-1", out=out, clock=clock, sleep=nap,
                         ticks=clock) == 0
-        assert ("only when a new board update asks you to, or a time limit "
-                "ends the first, and don't report") in out.getvalue()
+        assert ("only when a new board update asks you to, or the first "
+                "says it \"ended itself\" (it does every 1.5 hours here), and "
+                "don't report") in out.getvalue()
         monkeypatch.undo()
         assert clock.now - 1.7e9 >= bw.LOCK_WAIT_S > 2 * bw.POLL_SECONDS
         assert not (state / bw.LEDGER).exists()  # it claimed nothing
