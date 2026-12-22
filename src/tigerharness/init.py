@@ -1585,21 +1585,23 @@ _PRIOR_HARD_LIMITS_HASHES: set[str] = {
     "3685d694830cc91f938cbd5219beadef23fda3401e8115b2e67772ae5ca03d0c",
     # 2026-12-13 (10afd67): mitsui: guard: a branch query may end in `2> /dev/null` (Codex review)
     "c6ca5ae7c9f201502eb67804ee676dc50e6d56db47c9f0bc37fcfa4420ec9e17",
-    # 2026-12-21 (ff00d46): the guard keeps sessions away from the lead's token folder
+    # 2026-12-21 (ff00d46): fix: the guard keeps sessions away from the lead's token folder
     "25b5935be52c0e91438e8f56cee5da893f62b03d4cf1b56c2a93ab8b20d8b41c",
-    # 2026-12-21 (ddb1732): the guard reads Monitor and quoted names
+    # 2026-12-21 (ddb1732): fix: the guard reads Monitor and quoted names; told files written over
     "d56fa143e409c61fa623ebe3368b16b17d717fe70a8bf064cbdaf4d6c8a776d5",
-    # 2026-12-21 (7365ff0): split and any-case names of the token folder
+    # 2026-12-21 (7365ff0): fix: the guard reads split and any-case names; refresh notes a hand entry
     "0739b6e2c792326683c7bb8481b50d00aeb9eaf4dacfd5981592786943089a06",
-    # 2026-12-21 (edf0362): refresh reads the guard's matchers as Claude Code does
+    # 2026-12-21 (edf0362): fix: refresh reads the guard's matchers as Claude Code does
     "ace1d805733ca9a02f03118ff1ee79ab20e19b81264208bf79da392a2a081cd1",
     # 2026-12-21 (1e69c21): fix: refresh gives a guard-only entry to add; only blocking ones count
     "302f4c2ffea07fe911512e361b7faa9578234ac30bdc117a758671f191b9bb8b",
     # 2026-12-21 (a15b4ba): fix: the guard reads a line both ways; widening needs no extra keys
     "29734cf7e51e73e9c2fa62f1eccbd34f64c6435611891b01eaf8af5725569253",
+    # 2026-12-21 (72e6cf2): fix: the guard takes a line end after a backslash out once
+    "7131634312b6d288bddc6d658a62511fc5f5c9546276dcb6259e2137764d5447",
 }
 #: sha256 of the current ``hard_limits.py``.
-_CURRENT_HARD_LIMITS_HASH = "7131634312b6d288bddc6d658a62511fc5f5c9546276dcb6259e2137764d5447"
+_CURRENT_HARD_LIMITS_HASH = "60536ba728684c829473d77d264366a07821dc066d72b654527a49043be09b0d"
 
 
 def install_hard_limits_hook(team_dir: Path) -> str:
