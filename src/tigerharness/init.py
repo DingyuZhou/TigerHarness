@@ -1602,7 +1602,7 @@ _PRIOR_HARD_LIMITS_HASHES: set[str] = {
     "22dcde6d938a9ab21ee9520e81e17ca4c6cdee74788ea4a395da18fc0978b669",
 }
 #: sha256 of the current ``hard_limits.py``.
-_CURRENT_HARD_LIMITS_HASH = "0159613e86d919a0e4bd15545c2db76ce911cc1fb8418fea92f7305681b4bad7"
+_CURRENT_HARD_LIMITS_HASH = "8e9d4f8bfeee493b26d667dda09f78b63a8adb2b3737270de76e70c7291218c7"
 
 
 def install_hard_limits_hook(team_dir: Path) -> str:
@@ -1746,7 +1746,7 @@ _PRIOR_STOP_CHECK_HASHES: set[str] = {
     "4505762e99ed48fe43e24facc5f32723424c7d1cf7c52f61c829013de4cef313",
 }
 #: sha256 of the current ``stop_check.py``.
-_CURRENT_STOP_CHECK_HASH = "d84ffefb5f644efac92e70a298933556146120f12dc0c95517a93632dfbe83c4"
+_CURRENT_STOP_CHECK_HASH = "be261c90dc049c2f10fc2fcf3680f2d2ea8b75bcfd436095d689b5234fe3032a"
 
 
 def install_stop_check_hook(team_dir: Path) -> str:

@@ -24,7 +24,11 @@ task folder named with a sentence for the session to obey. So a file is
 read only when it is a regular file, not a link, of at most
 :data:`STATUS_MAX` bytes (:func:`_read`); one that is not, or will not
 parse, is skipped; a folder whose name is no task id is skipped too, and
-the message says the pause in fixed words, not in the file's.
+the message says the pause in fixed words, not in the file's. Many files,
+each within the bound, would still take longer to read than the hook's
+time: past :data:`FOLDERS_MAX` folders or :data:`SCAN_MAX` bytes in all,
+the check says it could not read the journal (:data:`UNREAD`), so that a
+stop hidden that way is an alarm, not silence.
 
 The task is found by the session id its claim recorded
 (``owner.session_id``), so it reaches the drive timer's drives and a
@@ -59,10 +63,34 @@ PAUSE_FILE = ".usage-pause.json"
 #: is no task's. ``tigerharness.journal.final_check.STATUS_MAX``, copied:
 #: this hook imports nothing of tigerharness.
 STATUS_MAX = 1024 * 1024
-#: What a task id is made of, and its longest (``journal new``'s ids,
-#: as the board watch and ``journal final-check`` check them).
+#: What a task id is made of, and its longest (``journal new``'s ids;
+#: ``final_check.is_task_id`` checks their shape too, which narrows
+#: nothing here: the slug between the date and the hex is free words).
 _ID_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789-")
 ID_MAX = 80
+#: The most entries of ``journal/active`` looked at, and the most bytes
+#: of their ``status.json`` files read in all: a team has a few dozen
+#: tasks there, of about 2 KiB each. A session can plant many files, each
+#: within :data:`STATUS_MAX` (hard links cost no disk): 600 of 1 MiB took
+#: 12 s to read, past the hook's 10 s, so a later task's stop went
+#: untold (attack 1 of the planted-files task).
+FOLDERS_MAX = 1000
+SCAN_MAX = 4 * 1024 * 1024
+#: What the session reads when the journal holds more than that. Fixed
+#: words: nothing of the files.
+UNREAD = (
+    f"The stop check could not read this team's journal in time: "
+    f"`journal/active` holds more than {FOLDERS_MAX} entries, or its "
+    f"`status.json` files more than {SCAN_MAX // (1024 * 1024)} MiB in all, "
+    f"far more than a team's tasks need (a session may have planted files "
+    f"there). So it cannot tell whether a journal task you work on was "
+    f"asked to stop: if you work on one, look with `tigerharness journal "
+    f"status <task-id>`. Tell the Operator once (a helper session: tell the "
+    f"session that started you).")
+
+
+class _TooMuch(Exception):
+    """The journal holds more than the check reads in time."""
 
 
 def _read(path: Path) -> bytes | None:
@@ -70,7 +98,8 @@ def _read(path: Path) -> bytes | None:
     :data:`STATUS_MAX` bytes: absent, a link (refused at once: the journal
     writes both files in place), a FIFO, a device, a folder or too big.
     Opened without waiting (``O_NONBLOCK``), so that a FIFO cannot hold
-    the tool call up, and read only up to the bound."""
+    the tool call up, not read at all when its size says it is too big
+    (a sparse file costs no disk), and read only up to the bound."""
     flags = (os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_NOCTTY
              | os.O_CLOEXEC)
     try:
@@ -78,7 +107,8 @@ def _read(path: Path) -> bytes | None:
     except (OSError, ValueError):
         return None
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > STATUS_MAX:
             return None
         chunks: list[bytes] = []
         size = 0
@@ -106,18 +136,36 @@ def _is_task_id(name: str) -> bool:
 
 def held_task(journal: Path, session: str, asked: bool) -> str | None:
     """The id of the task that *session* holds, or None; with *asked*,
-    only of one the Operator asked to stop."""
-    for path in sorted(journal.glob("active/*/status.json")):
-        if not _is_task_id(path.parent.name):
+    only of one the Operator asked to stop. Raises :class:`_TooMuch` when
+    the journal holds more than :data:`FOLDERS_MAX` entries, or its files
+    more than :data:`SCAN_MAX` bytes, before that task is found."""
+    active = journal / "active"
+    names: list[str] = []
+    try:
+        with os.scandir(active) as entries:
+            for entry in entries:
+                names.append(entry.name)
+                if len(names) > FOLDERS_MAX:
+                    raise _TooMuch
+    except OSError:  # no journal, or no folder there
+        return None
+    left = SCAN_MAX
+    for name in sorted(names):
+        if not _is_task_id(name):
             continue
-        data = _read(path)
-        if data is None or (asked and b'"stop_asked"' not in data):
+        data = _read(active / name / "status.json")
+        if data is None:
+            continue
+        left -= len(data)
+        if left < 0:
+            raise _TooMuch
+        if asked and b'"stop_asked"' not in data:
             continue
         try:
             task = json.loads(data.decode("utf-8"))
             if ((task.get("stop_asked") or not asked)
                     and task["owner"]["session_id"] == session):
-                return path.parent.name
+                return name
         except (ValueError, KeyError, TypeError, AttributeError,
                 RecursionError):
             continue  # half-known or not a task: not ours to judge
@@ -168,16 +216,20 @@ def message(task: str, helper: bool, usage: bool = False) -> str:
 def answer(event: dict, team: Path) -> dict | None:
     """The hook's answer to *event*, or None when it has nothing to say."""
     journal, session, usage = team / "journal", event["session_id"], False
-    task = held_task(journal, session, asked=True)
-    if task is None and os.environ.get(DRIVE_ENV):
-        usage = usage_pause(journal)
-        if usage:
-            task = held_task(journal, session, asked=False)
-    if task is None:
-        return None
-    return {"hookSpecificOutput": {
-        "hookEventName": EVENT,
-        "additionalContext": message(task, bool(event.get("agent_id")), usage)}}
+    try:
+        task = held_task(journal, session, asked=True)
+        if task is None and os.environ.get(DRIVE_ENV):
+            usage = usage_pause(journal)
+            if usage:
+                task = held_task(journal, session, asked=False)
+    except _TooMuch:
+        said = UNREAD
+    else:
+        if task is None:
+            return None
+        said = message(task, bool(event.get("agent_id")), usage)
+    return {"hookSpecificOutput": {"hookEventName": EVENT,
+                                   "additionalContext": said}}
 
 
 def main() -> int:

@@ -335,14 +335,21 @@ def _run(team: Path, drive: bool = False) -> Run:
     return run
 
 
-@pytest.mark.parametrize("plant", ["fifo", "zero"])
+@pytest.mark.parametrize("plant", ["fifo", "zero", "sparse"])
 def test_a_planted_status_hides_no_later_stop(paths, team, sandbox_proc,
                                               plant) -> None:
     """The old hook waited on the FIFO for good, and ran out of memory on
-    /dev/zero (a MemoryError past held_task: no message)."""
+    /dev/zero and on a sparse file of 4 GB, which costs no disk (a
+    MemoryError past held_task: no message)."""
     _claimed(paths, sandbox_proc, "t1")
     status = _planted(paths)
-    os.mkfifo(status) if plant == "fifo" else status.symlink_to("/dev/zero")
+    if plant == "fifo":
+        os.mkfifo(status)
+    elif plant == "zero":
+        status.symlink_to("/dev/zero")
+    else:
+        with status.open("wb") as f:
+            f.truncate(4 << 30)
     said = _run(team).said()
     assert said["additionalContext"].startswith(
         "The Operator asked to stop journal task t1 ")
@@ -438,3 +445,87 @@ def test_a_read_that_fails_is_no_file(tmp_path: Path, monkeypatch) -> None:
     assert sc._read(tmp_path / "f") == b"{}"
     monkeypatch.setattr(sc.os, "read", read)
     assert sc._read(tmp_path / "f") is None
+
+
+def test_a_file_that_grows_while_read_is_cut_off(tmp_path: Path,
+                                                monkeypatch) -> None:
+    """Its size said it was small, but more came: read no further than
+    the bound."""
+    (tmp_path / "f").write_bytes(b"x" * (sc.STATUS_MAX + 10))
+    real_fstat = os.fstat
+
+    def fstat(fd: int) -> os.stat_result:
+        got = list(real_fstat(fd))
+        got[6] = 2  # st_size
+        return os.stat_result(got)
+
+    monkeypatch.setattr(sc.os, "fstat", fstat)
+    assert sc._read(tmp_path / "f") is None
+
+
+# Many planted files, each within the bound, took longer to read than the
+# hook's 10 s (attack 1): past FOLDERS_MAX entries or SCAN_MAX bytes the
+# check says so in fixed words. (Spelled out, and the bounds patched with
+# raising=False, so that a test of the old code fails on what it says.)
+UNREAD_START = "The stop check could not read this team's journal in time: "
+
+def test_many_planted_files_are_an_alarm_not_silence(
+        paths, team, sandbox_proc) -> None:
+    """(Attack 1, M2.) 600 folders before the real task, each status.json a
+    hard link to one 1 MiB file holding "stop_asked" (no disk, and not a
+    link O_NOFOLLOW refuses): 12 s on the old code, past the hook's 10 s
+    timeout, so the real stop was never told."""
+    _claimed(paths, sandbox_proc, "t1")
+    big = paths.root / ".pad.json"
+    big.write_text('{"stop_asked": "' + ASKED + '", "pad": ['
+                   + ",".join(["[]"] * 349_000) + "]}")
+    assert big.stat().st_size <= 1024 * 1024  # STATUS_MAX
+    for i in range(600):
+        os.link(big, _planted(paths, f"a{i}"))
+    run = _run(team)
+    assert run.seconds < 2, run
+    assert run.said()["additionalContext"].startswith(UNREAD_START)
+
+
+def test_too_many_folders_are_an_alarm(paths, team, sandbox_proc,
+                                       monkeypatch) -> None:
+    _claimed(paths, sandbox_proc, "t1")
+    for i in range(1000):  # the installed copy, at its own bound
+        (paths.root / "active" / f"y{i}").mkdir()
+    assert _run(team).said()["additionalContext"].startswith(UNREAD_START)
+    for i in range(3, 1000):
+        (paths.root / "active" / f"y{i}").rmdir()
+    monkeypatch.setattr(sc, "FOLDERS_MAX", 4, raising=False)
+    assert _said(team).startswith("The Operator asked to stop journal task t1 ")
+    (paths.root / "active" / "x").mkdir()
+    assert _said(team).startswith(UNREAD_START)
+
+
+def test_the_byte_budget_counts_what_is_read(paths, team, sandbox_proc,
+                                             monkeypatch) -> None:
+    """A task found before the budget runs out is told; files over the
+    bound are not read, so they cost nothing."""
+    _claimed(paths, sandbox_proc, "t1")
+    size = len(paths.status_json("t1").read_bytes())
+    for name in ("u1", "u2"):  # sorted after t1
+        _planted(paths, name).write_text("{}" + " " * size)
+    monkeypatch.setattr(sc, "SCAN_MAX", size, raising=False)
+    assert _said(team).startswith("The Operator asked to stop journal task t1 ")
+    _planted(paths, "a0").write_text("{}")  # sorted before: 2 bytes more
+    assert _said(team).startswith(UNREAD_START)
+    (paths.root / "active" / "a0" / "status.json").write_text(
+        "{}" + " " * sc.STATUS_MAX)  # over the bound: not read
+    assert _said(team).startswith("The Operator asked to stop journal task t1 ")
+    monkeypatch.setattr(sc.os, "environ", {sc.DRIVE_ENV: "x"})
+    _claimed(paths, sandbox_proc, "t1", stop_asked=None)
+    (paths.root / sc.PAUSE_FILE).write_text(json.dumps(
+        {"paused": True, "why": USED_UP, "until": time.time() + 60}))
+    monkeypatch.setattr(sc, "SCAN_MAX", size - 1, raising=False)
+    assert _said(team).startswith(UNREAD_START)  # a drive in a pause too
+
+
+def test_the_alarm_says_nothing_of_the_files() -> None:
+    """(Of the new words themselves: no file's text, the bounds named.)"""
+    assert sc.UNREAD.startswith(UNREAD_START)
+    assert "{" not in sc.UNREAD and str(sc.FOLDERS_MAX) in sc.UNREAD
+    assert "4 MiB" in sc.UNREAD
