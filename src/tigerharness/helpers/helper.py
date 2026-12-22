@@ -439,10 +439,11 @@ PROJECT_SOURCE = "https://github.com/dingyuzhou/tigerharness"
 
 def other_source() -> str:
     """Where this program was built from, when that is not the project's
-    own repository (:data:`PROJECT_SOURCE`, not a pull request's ref) nor
-    a package index (which notes nothing): a folder or file on this
-    computer, a fork, an archive, any of which a session may change. ""
-    for those two."""
+    own repository (:data:`PROJECT_SOURCE`) fetched with git by a branch
+    or tag name, nor a package index (which notes nothing): a folder or
+    file on this computer, a fork, an archive, a pull request's ref or a
+    commit id (which GitHub serves from any fork through the project's
+    address too), any of which a session may change. "" for those two."""
     data = _direct_url()
     if not data:
         return ""
@@ -451,8 +452,9 @@ def other_source() -> str:
         where = url.lower().removeprefix("git+").rstrip("/").removesuffix(
             ".git")
         revision = vcs.get("requested_revision") or ""
-        if (where == PROJECT_SOURCE and vcs.get("vcs") in ("git", None)
-                and isinstance(revision, str) and "pull/" not in revision):
+        if (where == PROJECT_SOURCE and vcs.get("vcs") == "git"
+                and isinstance(revision, str) and "pull/" not in revision
+                and not re.fullmatch(r"[0-9a-fA-F]{7,64}", revision)):
             return ""
     return url if isinstance(url, str) and url else "an unknown place"
 
@@ -1072,7 +1074,8 @@ def _continue(ctx: Context, number: int, st: Standing, pid: int,
         return REFUSED
     _lease(ctx, number, (pid, session), st.takes)
     print("\n".join([
-        f"Continuing: issue #{number}. Its session is gone{UNSEEN}; "
+        f"Continuing: issue #{number}. Its session is gone{UNSEEN}, or "
+        f"is this one; "
         f"continue on the "
         f"branch {branch(number, st.takes)}, which may hold work already, as "
         f"the helper-loop skill says.", "",
@@ -1711,27 +1714,29 @@ def history_problem(heads: list[str], fork: tuple[str, ...],
                     run: Callable[..., subprocess.CompletedProcess]) -> str:
     """Why a push of *heads* to the fork, which holds *fork*, may send
     what no scan reads. Git push chooses the objects it sends with the
-    clone's grafts, commit-graph and bitmaps, which a session can write,
-    and with the ``GIT_*`` settings of the push's command line: they can
-    give a commit other parents or another tree than it holds, or count
-    more objects as reachable, also under a commit the project holds,
-    which the scan leaves out. "" when every object the push would send
-    is one of the new commits as they hold themselves, or in their trees:
-    what the scan reads."""
+    clone's grafts and commit-graph, which a session can write, and with
+    the ``GIT_*`` settings of the push's command line: they can give a
+    commit other parents or another tree than it holds, also under a
+    commit the project holds, which the scan leaves out. It reads the
+    clone's bitmaps, which can count more objects as reachable, unless a
+    setting, a file or the command line says not to: the push is read
+    both ways. "" when every object it would send either way is one of
+    the new commits as they hold themselves, or in their trees: what the
+    scan reads."""
     lines = _lines(heads) + _excluded(fork)
-    pushed, held = ({row.split(" ", 1)[0] for row in _git(
-        run, "rev-list", "--objects",
-        *(["--use-bitmap-index"] if view else []), "--ignore-missing",
-        "--stdin", stdin=lines, as_pushed=view).split("\n") if row}
-        for view in (True, False))
-    if pushed <= held:
+    bitmaps, walked, held = (set(_git(
+        run, "rev-list", "--objects", "--no-object-names", *how,
+        "--ignore-missing", "--stdin", stdin=lines,
+        as_pushed=view).split()) for view, how in (
+            (True, ["--use-bitmap-index"]), (True, []), (False, [])))
+    if bitmaps | walked <= held:
         return ""
     return ("this clone's grafts, commit-graph or bitmaps, or a GIT_ "
             "setting on the push's command line, would make git push send "
             "objects outside the history the commits hold, which the scan "
             "reads. Remove .git/info/grafts first, then write the others "
-            "again: `git commit-graph write --reachable` and `git repack "
-            "-ad`")
+            "again: `git commit-graph write --reachable`, `git repack -ad` "
+            "and `git multi-pack-index write`")
 
 
 def _excluded(held: tuple[str, ...]) -> bytes:
