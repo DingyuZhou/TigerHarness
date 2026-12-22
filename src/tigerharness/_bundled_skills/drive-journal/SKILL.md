@@ -43,10 +43,10 @@ Otherwise, finish before starting:
 3. else a pending task: an important one first, then the oldest.
 
 The sweep's "Actionable" list already applies these rules: take its
-first task. `[important]` before a title is the Operator's mark (`journal
-important`), which a drive never sets or clears; queuing the approval or
-the final check of a task, pass `journal new --important-if <that-id>`,
-so it is important when that task is.
+first task. `[important]` before an id is the Operator's mark (`journal
+important`), which a drive never sets or clears. Queuing the approval of
+your own task, pass `journal new --important-if <your-task-id>`: it is
+important when your task is (a drive copies no other task's mark).
 
 `blocked`, `paused` (the Operator stopped it) and parked (`needs_input`)
 tasks are never picked, nor is one at the claim cap (out of tries: too

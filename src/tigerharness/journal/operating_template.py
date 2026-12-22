@@ -175,8 +175,8 @@ asking for the `drive-journal` skill.
   It names each task waiting for it; run `tigerharness journal after
   <that-id> --clear` to let one start.
 - `tigerharness journal important <task-id> [--clear]` (the Operator's,
-  never a drive's) marks a task important. Queuing the approval or final
-  check of a task, pass `journal new --important-if <that-id>`.
+  never a drive's) marks a task important. A drive queuing the approval
+  of its own task passes `journal new --important-if <its id>`.
 
 ## Review
 

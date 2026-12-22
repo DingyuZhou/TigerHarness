@@ -27,10 +27,13 @@ misled by what it read, or keen on its own follow-ups, would otherwise put
 its own work first, and the mark would soon mean nothing. A seat belt, not
 a wall: a drive that writes the file by hand, as it could hand-edit
 ``status.json``, is still seen, since every mark shows in ``journal list``
-and the sweep. One mark a drive may copy: ``journal new --important-if
-<task>`` marks a new task when a task it names is marked, and records
-which, so the approval and the final check of an important task are
-important too (:mod:`tigerharness.journal.final_check`).
+and the sweep, where no title can pass for it. One mark a drive may copy,
+its own task's: ``journal new --important-if <task>`` marks a new task
+when a task it names is marked, and records which, so the approval a
+drive queues for its own important work, and the final check
+(:mod:`tigerharness.journal.final_check`), are important too. Inside a
+drive only the drive's own task counts, so an unrelated mark lends its
+new work nothing.
 """
 
 from __future__ import annotations

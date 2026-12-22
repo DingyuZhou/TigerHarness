@@ -279,23 +279,38 @@ def _new_mark(args: argparse.Namespace,
     None, exit code)``; a code that is not 0 refuses the task, after
     printing why. ``--important`` is a person's call, refused inside a
     drive; ``--important-if`` copies the mark of the tasks it names, when
-    one has it (:mod:`tigerharness.journal.important`)."""
-    sources = list(args.important_if or [])
+    one has it (:mod:`tigerharness.journal.important`). Inside a drive it
+    copies only the mark of the drive's own task, so that a drive puts
+    first only the approval of its own important work, never a task of
+    its choosing behind an unrelated mark; the other ids give none, and a
+    note says so (the task is still made: an approval queued unmarked
+    beats none)."""
+    sources = list(dict.fromkeys(args.important_if or []))
     odd = [t for t in sources if not is_safe_task_id(t)]
     if odd:
         print(f"error: --important-if: not a task id: "
               f"{', '.join(map(repr, odd))}. Nothing was created.",
               file=sys.stderr)
         return None, 2
+    unit = os.environ.get(DRIVE_UNIT_ENV, "")
     if args.important:
-        if os.environ.get(DRIVE_UNIT_ENV):
+        if unit:
             print(f"error: --important: {_important.IN_DRIVE}",
                   file=sys.stderr)
             return None, 1
         return _important.record("journal new --important",
                                  _utcnow_iso()), 0
-    marked = [t for t in dict.fromkeys(sources)
-              if _important.is_important(paths, t)]
+    if unit:
+        own = drive_timer.drive_task(paths.root.resolve().parent, unit)
+        others = [t for t in sources if t != own]
+        if others:
+            log.info("new: in drive %s, --important-if %s copies nothing",
+                     own, others)
+            print(f"note: --important-if: a drive copies only the mark of "
+                  f"its own task ({own or 'none here'}), so "
+                  f"{', '.join(others)} gave none.", file=sys.stderr)
+        sources = [t for t in sources if t == own]
+    marked = [t for t in sources if _important.is_important(paths, t)]
     if not marked:
         return None, 0
     log.info("new: important, as %s is", ", ".join(marked))
@@ -563,10 +578,12 @@ def _state_cell(paths: JournalPaths, status: Status) -> str:
     return status.state.value
 
 
-def _titled(status: Status, marks: set[str]) -> str:
-    """A task's title as the board shows it: ``[important]`` before it
-    when the task is marked (:mod:`tigerharness.journal.important`)."""
-    return ("[important] " if status.id in marks else "") + status.title
+def _marked_id(status: Status, marks: set[str]) -> str:
+    """A task's id as the sweep shows it: ``[important]`` before it when
+    the task is marked (:mod:`tigerharness.journal.important`). Before
+    the id, where no title can reach, so a task titled "[important] ..."
+    cannot pass for one."""
+    return ("[important] " if status.id in marks else "") + status.id
 
 
 def cmd_list(args: argparse.Namespace) -> int:
@@ -609,19 +626,23 @@ def cmd_list(args: argparse.Namespace) -> int:
     cells += [(s, s.state.value if s.state is State.DONE
                else State.NEEDS_INPUT.value) for s in parked]
     wide = max([len("ID"), *(len(s.id) for s, _ in cells)])
+    # The mark has a column of its own, where no title can reach; only
+    # when a task is marked, so a team that marks none sees the old table.
+    mark_head, mark_rule = ("IMPORTANT  ", "---------  ") if marks else ("", "")
     print(
         f"{'ID':{wide}}  {'STATE':12}  {'KIND':8}  "
-        f"{'PERSONA':12}  TITLE"
+        f"{'PERSONA':12}  {mark_head}TITLE"
     )
     print(
         f"{'-'*wide}  {'-'*12}  {'-'*8}  "
-        f"{'-'*12}  -----"
+        f"{'-'*12}  {mark_rule}-----"
     )
     for s, state_cell in cells:
         persona_cell = s.persona if s.persona else "(none)"
+        mark_cell = f"{'yes' if s.id in marks else '':9}  " if marks else ""
         print(
             f"{s.id:{wide}}  {state_cell:12}  {s.kind:8}  "
-            f"{persona_cell:12}  {_titled(s, marks)}"
+            f"{persona_cell:12}  {mark_cell}{s.title}"
         )
     retired = [s.id for s in rows + parked
                if s.retired and s.state is not State.DONE]
@@ -731,7 +752,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
         print()
         print("Actionable (pick one of these next):")
         for s in actionable:
-            print(f"  - {s.id}  [{s.state.value}]  {_titled(s, result.important)}")
+            print(f"  - {_marked_id(s, result.important)}  [{s.state.value}]  {s.title}")
     elif result.pending:
         print()
         print(f"Pending work waits: {len(result.in_progress_busy)} busy "
@@ -742,7 +763,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
         print("Busy (LEAVE ALONE -- a live session owns these):")
         for s in result.in_progress_busy:
             # Busy means the owner is alive or uncheckable, so it is set.
-            print(f"  - {s.id}  {_titled(s, result.important)}  "
+            print(f"  - {_marked_id(s, result.important)}  {s.title}  "
                   f"(held by {_owner.describe(s.owner)}; last written "
                   f"{age_text(s, now)} ago)")
             if s.stop_asked:
@@ -761,13 +782,13 @@ def cmd_sweep(args: argparse.Namespace) -> int:
         print("Paused (the Operator stopped these; `tigerharness journal "
               "resume <id>` lets a drive take one again):")
         for s in result.paused:
-            print(f"  - {s.id}  {_titled(s, result.important)}")
+            print(f"  - {_marked_id(s, result.important)}  {s.title}")
     if result.waiting:
         print()
         print("Waiting (each starts once every task it names is done):")
         for s in result.waiting:
             waits = result.waits[s.id]
-            print(f"  - {s.id}  {_titled(s, result.important)}  (after "
+            print(f"  - {_marked_id(s, result.important)}  {s.title}  (after "
                   + ", ".join(f"{dep}: {state}" for dep, state in waits) + ")")
             if deps.never(waits):
                 print(f"      never starts by itself: a task it waits for "
@@ -780,18 +801,18 @@ def cmd_sweep(args: argparse.Namespace) -> int:
               "decides: `tigerharness journal release <id>` allows one more "
               "drive, `journal abort <id>` closes it):")
         for s in result.at_cap:
-            print(f"  - {s.id}  [{s.state.value}]  {_titled(s, result.important)}  "
+            print(f"  - {_marked_id(s, result.important)}  [{s.state.value}]  {s.title}  "
                   f"({s.sessions}/{s.max_sessions} claims)")
     if result.blocked:
         print()
         print("Blocked (need human attention):")
         for s in result.blocked:
-            print(f"  - {s.id}  {_titled(s, result.important)}")
+            print(f"  - {_marked_id(s, result.important)}  {s.title}")
     if result.needs_input:
         print()
         print("Parked (needs_input/: waiting for the Operator's answer):")
         for s in result.needs_input:
-            print(f"  - {s.id}  {_titled(s, result.important)}")
+            print(f"  - {_marked_id(s, result.important)}  {s.title}")
     if result.retired:
         print()
         print(
@@ -799,7 +820,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
             "tigerharness 0.6.2, or close with `journal abort <id>`):"
         )
         for s in result.retired:
-            print(f"  - {s.id}  [{s.state.value}]  {_titled(s, result.important)}")
+            print(f"  - {_marked_id(s, result.important)}  [{s.state.value}]  {s.title}")
     if result.malformed:
         print()
         print("Malformed status.json (sweep skipped these):")
@@ -2915,7 +2936,7 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Mark the task important when TASK_ID is (repeat for several: "
             "when one is), as the approval or the final check of that task. "
-            "Allowed in a drive: it copies a mark and records whose."
+            "A drive copies only its own task's mark."
         ),
     )
     n.set_defaults(func=cmd_new)

@@ -422,8 +422,10 @@ resumed before anything new starts, and a pending one still waits for its
 `after` tasks and for room under the team's setting. Among the started
 ones, the important ones come before the one written longest ago; among
 the pending ones, before the oldest. A team that marks nothing keeps the
-old order. `journal list` and the sweep show `[important]` before the
-title; their `--format json` gives the ids as `important`.
+old order. `journal list` shows the mark in an `IMPORTANT` column (only
+while a task is marked), the sweep as `[important]` before the id: never
+next to the title, so a task titled "[important] ..." cannot pass for
+one. Their `--format json` gives the ids as `important`.
 
 The mark is a file, `important.json`, in the task's folder, not a
 `status.json` field, which older tigerharness would refuse: after an undo
@@ -436,11 +438,16 @@ important` and `journal new --important` refuse inside a drive (by
 `TIGERHARNESS_DRIVE_UNIT`, as `journal parallel` does): a drive misled by
 what it read, or keen on its own follow-ups, would put its own work first,
 and the mark would soon mean nothing. A seat belt, not a wall: a mark a
-drive wrote by hand still shows in `journal list`. A drive may copy a mark:
-`journal new --important-if <task-id>` (repeat for several) marks the new
-task when a task it names is marked, and the file records which, so the
-approval and the final check of an important task are important too
-(`journal final-check` passes it for every task it checks).
+drive wrote by hand still shows in `journal list`, since the list, the
+sweep and the order all use the one check. `journal new --important-if
+<task-id>` (repeat for several) copies a mark: the new task is marked when
+a task it names is, and the file records which. `journal final-check`
+passes it for every task it checks, so the final check of an important
+task is important too; a script that queues the approval of a branch
+passes the id of the task that built it. Inside a drive only the drive's
+own task counts: the approval of its own important work goes first, but
+an unrelated mark lends a task of its choosing nothing (the others give
+none, and a note says so).
 
 ## Drives at once on one computer
 

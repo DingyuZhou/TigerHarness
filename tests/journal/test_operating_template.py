@@ -116,7 +116,7 @@ def test_pick_order_finishes_before_starting():
     assert a < b < c < FLAT.index(
         "In a and c, a task marked `[important]` goes first.")
     assert "(the Operator's, never a drive's) marks a task important" in FLAT
-    assert "`journal new --important-if <that-id>`" in FLAT
+    assert "`journal new --important-if <its id>`" in FLAT
 
 
 def test_one_task_per_drive_and_compaction():

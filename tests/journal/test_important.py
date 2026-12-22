@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from tigerharness import drive_timer
 from tigerharness.journal import important as imp
 from tigerharness.journal import scaffold
 from tigerharness.journal.cli import main
@@ -345,13 +346,11 @@ class TestNew:
         assert "a drive does not mark" in capsys.readouterr().err
         assert JournalPaths(root=jdir).list_active_ids() == []
 
-    def test_important_if_copies_a_mark_in_a_drive_too(self, jdir, tmp_path,
-                                                       capsys, monkeypatch,
-                                                       caplog):
+    def test_important_if_copies_a_mark(self, jdir, tmp_path, capsys,
+                                        caplog):
         paths = JournalPaths(root=jdir)
         _task(paths, A, tray="done", state=State.DONE, mark=True)
         _task(paths, B)
-        monkeypatch.setenv(DRIVE, "claude-drive-t@x.service")
         with caplog.at_level("INFO", logger="tigerharness.journal.cli"):
             assert _j(jdir, "new", "--prd", _prd(tmp_path), "--persona",
                       "P", "--important-if", B, "--important-if", A,
@@ -363,6 +362,47 @@ class TestNew:
         assert data["by"] == "journal new --important-if"
         assert data["as_important_as"] == [A]
         assert f"new: important, as {A} is" in caplog.text
+
+    def test_a_drive_copies_only_its_own_tasks_mark(self, jdir, tmp_path,
+                                                     capsys, monkeypatch):
+        """The approval a drive queues for its own important work is
+        important; an unrelated marked task lends a drive's new task
+        nothing (review 1, medium)."""
+        paths = JournalPaths(root=jdir)
+        _task(paths, A, state=State.IN_PROGRESS, mark=True)  # the drive's
+        _task(paths, C, mark=True)                           # somebody's
+        unit = drive_timer.drive_unit_name(tmp_path, A)
+        assert unit is not None
+        monkeypatch.setenv(DRIVE, unit)
+        assert _j(jdir, "new", "--prd", _prd(tmp_path), "--persona", "P",
+                  "--important-if", C, "--important-if", A) == 0
+        out, err = capsys.readouterr()
+        assert "important:    yes" in out
+        data = json.loads((paths.task_dir(self._made(out)) / imp.FILE)
+                          .read_text())
+        assert data["as_important_as"] == [A]
+        assert (f"a drive copies only the mark of its own task ({A}), so "
+                f"{C} gave none.") in err
+
+    @pytest.mark.parametrize("unit", [
+        "claude-drive-elsewhere@20260603-c-0000000c.service", "odd"])
+    def test_a_drive_cannot_borrow_an_unrelated_mark(self, jdir, tmp_path,
+                                                      capsys, monkeypatch,
+                                                      unit):
+        paths = JournalPaths(root=jdir)
+        _task(paths, C, mark=True)
+        _task(paths, D)
+        own = drive_timer.drive_unit_name(tmp_path, D)
+        monkeypatch.setenv(DRIVE, unit if unit != "odd" else own)
+        assert _j(jdir, "new", "--prd", _prd(tmp_path), "--persona", "P",
+                  "--important-if", C) == 0
+        out, err = capsys.readouterr()
+        assert "important:" not in out
+        assert not imp.marked(paths.task_dir(self._made(out)))
+        assert (f"its own task ({D if unit == 'odd' else 'none here'}), "
+                f"so {C} gave none") in err
+        assert _j(jdir, "sweep", "--format", "json") == 0
+        assert json.loads(capsys.readouterr().out)["actionable"][0] == C
 
     def test_important_if_an_unmarked_task_marks_nothing(self, jdir,
                                                          tmp_path, capsys):
@@ -406,17 +446,39 @@ class TestShows:
         paths = JournalPaths(root=jdir)
         _task(paths, A)
         assert _j(jdir, "list") == 0
-        assert "[important]" not in capsys.readouterr().out
+        plain = capsys.readouterr().out
+        assert "IMPORTANT" not in plain and "yes" not in plain
         assert _j(jdir, "list", "--format", "json") == 0
         assert json.loads(capsys.readouterr().out)["important"] == []
         _task(paths, B, mark=True)
         _task(paths, C, tray="needs_input", state=State.NEEDS_INPUT, mark=True)
         assert _j(jdir, "list") == 0
-        rows = capsys.readouterr().out.splitlines()
-        assert [r.split()[0] for r in rows if "[important]" in r] == [B, C]
-        assert any(r.endswith("[important] Task b") for r in rows)
+        head, rule, *rows = capsys.readouterr().out.splitlines()
+        assert head.split() == ["ID", "STATE", "KIND", "PERSONA",
+                                "IMPORTANT", "TITLE"]
+        col = head.index("IMPORTANT")
+        assert {r.split()[0]: r[col:col + 9].strip() for r in rows} == {
+            A: "", B: "yes", C: "yes"}
+        assert {r.split()[0]: r[col + 11:] for r in rows} == {
+            A: "Task a", B: "Task b", C: "Task c"}
         assert _j(jdir, "list", "--format", "json") == 0
         assert json.loads(capsys.readouterr().out)["important"] == [B, C]
+
+    def test_a_title_cannot_pass_for_the_mark(self, jdir, capsys):
+        """Review 1, low: the mark is shown where no title reaches."""
+        paths = JournalPaths(root=jdir)
+        _task(paths, A, mark=True)
+        fake = _task(paths, B)
+        fake.title = "[important] fake"
+        paths.status_json(B).write_text(fake.to_json())
+        assert _j(jdir, "list") == 0
+        head, rule, *rows = capsys.readouterr().out.splitlines()
+        col = head.index("IMPORTANT")
+        assert [r[col:col + 9].strip() for r in rows] == ["yes", ""]
+        assert _j(jdir, "sweep") == 0
+        out = capsys.readouterr().out
+        assert f"  - [important] {A}  [pending]  Task a" in out
+        assert f"  - {B}  [pending]  [important] fake" in out
 
     def test_sweep(self, jdir, capsys):
         paths = JournalPaths(root=jdir)
@@ -425,9 +487,10 @@ class TestShows:
         _task(paths, C, after=[A], mark=True)
         assert _j(jdir, "sweep") == 0
         out = capsys.readouterr().out
-        assert f"  - {B}  [pending]  [important] Task b" in out
-        assert out.index(f"  - {B}") < out.index(f"  - {A}  [pending]")
-        assert f"  - {C}  [important] Task c  (after {A}: pending)" in out
+        assert f"  - [important] {B}  [pending]  Task b" in out
+        assert out.index(f"  - [important] {B}") < out.index(
+            f"  - {A}  [pending]")
+        assert f"  - [important] {C}  Task c  (after {A}: pending)" in out
         assert _j(jdir, "sweep", "--format", "json") == 0
         data = json.loads(capsys.readouterr().out)
         assert data["important"] == [B, C]
