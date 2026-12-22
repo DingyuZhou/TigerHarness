@@ -248,8 +248,8 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
    its own: `git push` chooses what it sends with the clone's grafts and
    commit-graph and the `GIT_` settings of its command line, and with the
    bitmaps unless a setting or a shallow clone says not to. A branch is
-   pushed with a commit only, not a tag, whose tags inside the scan would
-   not read. A helper posts its pull request's title and body, and its
+   pushed with commits only: the scan reads no tag or other object pushed
+   as one. A helper posts its pull request's title and body, and its
    comments, through `helper pr` and `helper comment`, which check them
    first. A session that means to can skip a git hook, or write git's own
    files in more ways than the hook reads: the login of rule 9 is the wall,
@@ -311,7 +311,8 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
      but the project's own repository, fetched with git by a branch or tag
      name, or a package index (a folder on this computer, `uv tool install .`;
      a fork; a pull request's ref; a commit id, which GitHub serves from any
-     fork through the project's address too), and one with no
+     fork through the project's address too, and so a name of hex digits
+     alone; another revision), and one with no
      `tigerharness` beside its Python (run as `python -m`): the program is
      installed from the project's own repository, not from the clone, whose
      files a session can change, and with no uv settings from the folder it
