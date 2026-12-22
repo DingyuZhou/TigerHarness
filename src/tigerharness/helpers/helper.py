@@ -427,8 +427,8 @@ def install_problem(clone: Path) -> str:
             why = f"installed in this clone ({place}): a session can change it"
     if not why and project.other_source():
         why = (f"built from {project.other_source()}, not the project's "
-               f"own repository: a session may change what a later install "
-               f"builds")
+               f"own repository by a branch or tag name: a session may "
+               f"change what a later install builds")
     if not why and not Path(program_path()).is_absolute():
         why = ("run with no `tigerharness` beside its Python (as `python "
                "-m`): the hook would find one by the PATH, which a session "
@@ -1820,11 +1820,14 @@ def history_problem(heads: list[str], fork: tuple[str, ...],
     It keeps the clone's files and settings as git and tools write them
     from sending what no scan reads. A session that means to can get
     past it, as it can skip the hook (ADR 0015)."""
-    kinds = _git(run, "cat-file", "--batch-check=%(objecttype)",
-                 stdin=_lines(heads)).split()
-    if any(kind != "commit" for kind in kinds):
-        return ("a helper's branches hold commits only: this push gives "
-                "one a tag or another object, which the scan does not read")
+    for row in _git(run, "cat-file", "--batch-check=%(objecttype) "
+                    "%(objectname)", stdin=_lines(heads)).splitlines():
+        kind, name = row.split(" ", 1)
+        if kind != "commit":
+            return (f"a helper's branches hold commits only: this push "
+                    f"gives one the {kind} {name[:12]}, which the scan does "
+                    f"not read. Push the commit it points at instead, as "
+                    f"`git push origin <name>^{{commit}}:<branch>`")
     lines = _lines(heads) + _excluded(fork)
     bitmaps, walked, held = (set(_git(
         run, "rev-list", "--objects", "--no-object-names", *how,
@@ -1832,9 +1835,8 @@ def history_problem(heads: list[str], fork: tuple[str, ...],
         as_pushed=view).split()) for view, how in (
             (True, ["--use-bitmap-index"]), (True, []), (False, [])))
     trees, own = (set(_git(
-        run, "rev-list", "--no-commit-header", "--format=%H %T",
-        "--ignore-missing", "--stdin", stdin=lines,
-        as_pushed=view).splitlines()) for view in (True, False))
+        run, "rev-list", "--format=%H %T", "--ignore-missing", "--stdin",
+        stdin=lines, as_pushed=view).splitlines()) for view in (True, False))
     if bitmaps | walked <= held and trees <= own:
         return ""
     return ("this clone's grafts, commit-graph or bitmaps, or a GIT_ "

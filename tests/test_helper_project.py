@@ -141,21 +141,27 @@ class TestFolder:
                 ('{"url": "git+%s.git/", "vcs_info": {"vcs": "git"}}' % repo,
                  False, ""),
                 (None, False, ""),
+                *(('{"url": "%s", "vcs_info": {"vcs": "git", '
+                   '"requested_revision": "%s"}}' % (repo, name), False, "")
+                  for name in ("v0.8.0", "release/1.0", "feature-Ab_c")),
                 # Anywhere else: what it was built from, also a commit id,
                 # which GitHub serves from any fork through the project's
                 # address.
                 ('{"url": "%s", "vcs_info": {"vcs": "git", '
-                 '"requested_revision": "0123abc"}}' % repo, False, repo),
+                 '"requested_revision": "0123abc"}}' % repo, False,
+                 repo + " at '0123abc'"),
                 ('{"url": "%s", "vcs_info": {"vcs": "git", '
-                 '"requested_revision": "beef"}}' % repo, False, repo),
+                 '"requested_revision": "beef"}}' % repo, False,
+                 repo + " at 'beef'"),
                 ('{"url": "%s", "vcs_info": {"vcs": "git", '
-                 '"requested_revision": "v1^0"}}' % repo, False, repo),
+                 '"requested_revision": "v1^0"}}' % repo, False,
+                 repo + " at 'v1^0'"),
                 ('{"url": "%s", "vcs_info": {}}' % repo, False, repo),
                 ('{"url": "%s", "vcs_info": {"vcs": "git", '
                  '"requested_revision": "refs/pull/7/head"}}' % repo, False,
-                 repo),
+                 repo + " at 'refs/pull/7/head'"),
                 ('{"url": "%s", "vcs_info": {"vcs": "git", '
-                 '"requested_revision": 7}}' % repo, False, repo),
+                 '"requested_revision": 7}}' % repo, False, repo + " at 7"),
                 ('{"url": "%s", "vcs_info": {"vcs": "hg"}}' % repo, False,
                  repo),
                 ('{"url": "https://github.com/helper-bot/TigerHarness", '
@@ -414,7 +420,7 @@ class TestSetupInAClone:
         code, out = main(fake, *SETUP)
         assert code == helper.REFUSED
         assert ("is built from file:///x/clone, not the project's own "
-                "repository") in out
+                "repository by a branch or tag name") in out
         assert f"`{helper.INSTALL}`" in out
         monkeypatch.setattr(project, "other_source", lambda: "")
         # Nor one run as `python -m`: the hook would find one by the PATH.

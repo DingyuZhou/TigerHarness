@@ -229,7 +229,9 @@ def other_source() -> str:
     or tag name, nor a package index (which notes nothing): a folder or
     file on this computer, a fork, an archive, a pull request's ref or a
     commit id (which GitHub serves from any fork through the project's
-    address too), any of which a session may change. "" for those two."""
+    address too), any of which a session may change; with the revision,
+    for the project's own. A name is letters, digits and ``_./-``, not
+    hex digits alone, which may be a commit id. "" for those two."""
     data = _direct_url()
     if not data:
         return ""
@@ -238,11 +240,12 @@ def other_source() -> str:
         where = url.lower().removeprefix("git+").rstrip("/").removesuffix(
             ".git")
         revision = vcs.get("requested_revision") or ""
-        if (where == PROJECT_SOURCE and vcs.get("vcs") == "git"
-                and isinstance(revision, str) and "pull/" not in revision
-                and re.fullmatch(r"[A-Za-z0-9_./-]*", revision)
-                and not re.fullmatch(r"[0-9a-fA-F]{4,64}", revision)):
-            return ""
+        if where == PROJECT_SOURCE and vcs.get("vcs") == "git":
+            if (isinstance(revision, str) and "pull/" not in revision
+                    and re.fullmatch(r"[A-Za-z0-9_./-]*", revision)
+                    and not re.fullmatch(r"[0-9a-fA-F]{4,64}", revision)):
+                return ""
+            return f"{url} at {revision!r}"
     return url if isinstance(url, str) and url else "an unknown place"
 
 

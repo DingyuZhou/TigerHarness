@@ -2231,8 +2231,6 @@ class TestScan:
         ])
 
         def fake_git(cmd, **kw):
-            if "cat-file" in cmd:
-                return subprocess.CompletedProcess(cmd, 0, b"commit\n", b"")
             cut = next(a for a in cmd if a.startswith("--format="))[
                 len("--format="):].split("%h")[0]
             return subprocess.CompletedProcess(
@@ -2310,9 +2308,12 @@ class TestScan:
                           "this project",
                           "the ref names: line 2: private word 1 of "
                           "this project"]),
-                ("v1", ["a helper's branches hold commits only: this push "
-                        "gives one a tag or another object, which the scan "
-                        "does not read. Nothing was pushed."])):
+                ("v1", [f"a helper's branches hold commits only: this push "
+                        f"gives one the tag "
+                        f"{git_out(repo, 'rev-parse', 'v1')[:12]}, which the "
+                        f"scan does not read. Push the commit it points at "
+                        f"instead, as `git push origin <name>^{{commit}}:"
+                        f"<branch>`. Nothing was pushed."])):
             sha = git_out(repo, "rev-parse", head)
             monkeypatch.setattr(sys, "stdin", io.StringIO(
                 f"refs/heads/helper/{PRIVATE} {sha} "
@@ -2585,7 +2586,10 @@ class TestHook:
             capture_output=True, text=True)
         assert pushed.returncode != 0
         assert ("a helper's branches hold commits only: this push gives one "
-                "a tag or another object") in pushed.stdout
+                f"the tag {git_out(repo, 'rev-parse', 'outer')[:12]}, which "
+                "the scan does not read. Push the commit it points at "
+                "instead, as `git push origin <name>^{commit}:<branch>`. "
+                "Nothing was pushed.") in pushed.stdout
         served = tmp_path / "served" / "helper-bot" / "project.git"
         assert subprocess.run(
             ["git", "--git-dir", str(served), "cat-file", "-e",
