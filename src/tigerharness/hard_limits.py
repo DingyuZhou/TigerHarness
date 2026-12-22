@@ -2236,20 +2236,26 @@ def _names_lead_gh(command: str) -> bool:
     a backslash before a line end, backticks around nothing or blanks
     (also a backslash before a line end there): ``lead''-gh``,
     ``"lead"-gh``, ``lead\\-gh``, and ``lead-`` and ``gh`` with two
-    backticks and a blank between them. Read twice: as written, and with
-    the line ends after a backslash taken out first, as the shell does;
-    each then with those line ends taken out again with the rest, as a
-    shell that reads the text again does (inside backticks, ``eval``,
-    ``bash -c``), and with each of :data:`_EMPTY_BACKTICKS`. So it
-    refuses all that any earlier version refused, and some lines that
-    are harmless where the shell reads them once."""
+    backticks and a blank between them. Read four ways: as written, and
+    with the line ends after a backslash taken out first, as the shell
+    does; each also with the backslashes before a backtick taken out, as
+    a shell that reads the text again does (inside backticks, ``eval``,
+    ``bash -c``): an escaped backtick, a blank and another escaped
+    backtick are then backticks around a blank.
+    Each is then read with each of :data:`_EMPTY_BACKTICKS` taken out,
+    and the rest: every backslash with the backslashes and line ends
+    after it, however many times the text is read again. So it refuses
+    all that any earlier version refused, and some lines that are
+    harmless where the shell reads them once."""
     text = command.lower()
+    lines = (text, text.replace("\\\n", ""))
+    lines += tuple(re.sub(r"(?<!\\)\\+(?=`)", "", line) for line in lines)
     return any(
         LEAD_GH.name in line
-        or any(LEAD_GH.name in re.sub(r"\\\n|[\"'\\`]", "",
+        or any(LEAD_GH.name in re.sub(r"\\[\\\n]*|[\"'`]", "",
                                       re.sub(empty, "", line))
                for empty in _EMPTY_BACKTICKS)
-        for line in (text, text.replace("\\\n", "")))
+        for line in lines)
 
 
 #: Backticks around what the shell reads as nothing, for
