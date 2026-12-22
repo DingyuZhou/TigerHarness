@@ -248,9 +248,9 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
    Grep and Glob only where the team's settings entry names them, as a new
    team's does (`init --refresh` widens an older team's entry when its matcher
    and command are the ones init wrote, of a `command` hook, and it holds no
-   other hook or key; for
-   entries changed by hand it names the tools they leave out and prints an
-   entry of the guard alone to add for them). It keeps a session from
+   other hook or key; for entries changed by hand it names the tools they
+   leave out and prints an entry of the guard alone to add for them). It
+   keeps a session from
    reading the token by accident or by its name, not from a command on a folder
    above it (`grep -r`, `cp -r` or `tar` of `~/.config`) or one that builds the
    name, nor one set on it ([security.md](../security.md#what-it-guards)). The rest of the reach the
