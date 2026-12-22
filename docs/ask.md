@@ -10,7 +10,7 @@ one prompt to the vendor's own CLI and prints the answer.
 ```bash
 tigerharness ask codex review-prompt.md          # prompt from a file
 git diff main | tigerharness ask codex -         # prompt from stdin
-tigerharness ask claude --model opus brief.md    # a second Claude session
+tigerharness ask claude --model opus --cwd ../repo brief.md  # a second Claude session on that folder
 ```
 
 ```
@@ -52,8 +52,8 @@ tigerharness ask <vendor> [--model M] [--write] [--timeout 900] [--cwd DIR] [PRO
   applies, not the one your settings name. The prompt may be somebody
   else's text too, and one that started with `/` ran a built-in command
   that needs no tool (`/heapdump` wrote the whole environment into your
-  home folder); now such a prompt gets "isn't available" instead, so
-  start yours with the question. Its `CLAUDE.md`
+  home folder). Now none runs, and `ask` refuses a `claude` prompt that
+  starts with `/` (exit 2): start yours with the question. Its `CLAUDE.md`
   does not load either (measured on Claude Code 2.1.341); the session can
   still read any file there with its tools. `codex exec` needs no flag for
   this: it loads a
@@ -68,7 +68,7 @@ tigerharness ask <vendor> [--model M] [--write] [--timeout 900] [--cwd DIR] [PRO
 |---|---|
 | 0 | An answer was printed. |
 | 1 | The CLI failed, timed out, or finished without an answer. Nothing goes to stdout. |
-| 2 | Usage error: unknown vendor, unreadable or empty prompt, bad `--cwd` or `--timeout`. |
+| 2 | Usage error: unknown vendor, unreadable or empty prompt, a `claude` prompt that starts with `/`, bad `--cwd` or `--timeout`. |
 | 3 | Refused: the CLI would bill the API instead of the subscription. |
 
 ## Billing refusal
@@ -102,5 +102,5 @@ enough and when to ask for three.
 A Claude reviewer has no shell: it cannot run `git diff` or the tests.
 Write the diff into the prompt file, under the question, or point it at
 the files in `--cwd`; anything outside `--cwd` it cannot open. Its search
-skips what the folder's `.ignore` or `.rgignore` names, and the folder's
-author writes those: the diff in the prompt is what it cannot miss.
+skips what the folder's `.gitignore`, `.ignore` or `.rgignore` names,
+and the folder's author writes those: the diff in the prompt is what it cannot miss.

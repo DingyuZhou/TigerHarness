@@ -182,7 +182,8 @@ claude.ai login.
     tigerharness ask codex review-prompt.md
     git diff main | tigerharness ask codex -
 
-Sends one prompt to `codex exec` or `claude -p` in `--cwd` (default: here)
+Sends one prompt to `codex exec` or `claude -p` in `--cwd` (default: here;
+name the folder under review, since a team's own holds `configs/.env`)
 and prints the answer on stdout and the cost on stderr. Read-only unless
 `--write`; claude gets file tools only, inside `--cwd` (no shell, web or
 account tools), so put the diff in its prompt. Exit 3 means it refused

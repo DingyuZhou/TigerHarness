@@ -472,6 +472,31 @@ class TestUsageErrors:
         assert _ask(["codex", "-"], factory, stdin="  \n") == 2
         assert "prompt is empty" in capsys.readouterr().err
 
+    @pytest.mark.parametrize("write", [[], ["--write"]])
+    def test_claude_prompt_that_starts_with_a_slash(
+        self, work, factory, backend, capsys, write,
+    ):
+        """Claude takes it for a command: with every command off it answers
+        "isn't available" and exit 0 read as an answer (attack 2). Refused
+        before anything starts, and the prompt is not echoed."""
+        assert _ask(["claude", *write, "-"], factory,
+                    stdin="/heapdump SECRET-WORDS\nreview this") == 2
+        assert backend.calls == []
+        assert factory.seen == []
+        err = capsys.readouterr().err
+        assert "starts with '/'" in err
+        assert "SECRET-WORDS" not in err and "heapdump" not in err
+
+    @pytest.mark.parametrize("vendor, prompt", [
+        ("claude", " /heapdump"),        # claude reads it as text
+        ("claude", "Review this:\n/x"),  # only the first character counts
+        ("codex", "/heapdump"),          # codex's call is unchanged
+    ])
+    def test_other_slashes_still_run(self, work, factory, backend, vendor,
+                                     prompt):
+        assert _ask([vendor, "-"], factory, stdin=prompt) == 0
+        assert backend.calls[0][1] == prompt
+
     def test_cwd_not_a_directory(self, work, factory, capsys):
         assert _ask(["codex", "--cwd", "prompt.md", "prompt.md"], factory) == 2
         assert "not a directory" in capsys.readouterr().err

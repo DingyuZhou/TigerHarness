@@ -38,8 +38,9 @@ settings files too (``--model`` names the model, else the CLI's default
 applies), and keeps the file tools inside ``--cwd``: a path outside it, or
 a link in it that leads out, is refused (2.1.346). The prompt may be such
 text too, and one that started with ``/`` ran a built-in command that
-needs no tool (``/heapdump`` wrote the environment into ``$HOME``); with
-no commands at all it gets "isn't available" instead. Its ``CLAUDE.md``
+needs no tool (``/heapdump`` wrote the environment into ``$HOME``). Now
+none runs, and ``ask`` refuses such a prompt before starting anything
+(exit 2): claude would only say "isn't available". Its ``CLAUDE.md``
 does not load either (measured on Claude
 Code 2.1.341); the session can still read any file there with its tools.
 Codex needs no such flag: it loads a folder's own config, hooks and rules
@@ -54,7 +55,8 @@ default). For Claude: any of the sources
 included. The refusal names where the key is and never prints its value.
 
 Exit codes: 0 an answer was printed; 1 the CLI failed, timed out, or
-returned no answer; 2 a usage error; 3 the billing refusal.
+returned no answer; 2 a usage error (a claude prompt that starts with
+``/`` too); 3 the billing refusal.
 """
 
 from __future__ import annotations
@@ -285,6 +287,14 @@ def main(
         return EXIT_USAGE
     if not prompt.strip():
         print("ask: the prompt is empty", file=sys.stderr)
+        return EXIT_USAGE
+    if vendor == "claude" and prompt.startswith("/"):
+        # claude -p takes it for a command; with every command off it says
+        # "isn't available", which would pass for an answer. Fixed words:
+        # the prompt is often somebody else's text.
+        print("ask: the prompt starts with '/', which claude takes for a "
+              "command (and runs none here); start it with the question",
+              file=sys.stderr)
         return EXIT_USAGE
 
     sources = billing_sources(vendor, cwd)
