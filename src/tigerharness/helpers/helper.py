@@ -699,12 +699,25 @@ def write_lease(path: Path, record: dict[str, Any]) -> None:
         raise
 
 
+def _same_session(data: dict[str, Any], mine: tuple[int, str]) -> bool:
+    """Whether the lease *data* names the session *mine* (its process and
+    its id, as Claude Code gives them): the same process, or the same id
+    started again (``claude --continue``) when the old process is not
+    known to run."""
+    pid, session = data.get("pid"), data.get("session")
+    if not (mine[0] > 0 and mine[1] and type(pid) is int
+            and session == mine[1]):
+        return False
+    return pid == mine[0] or not (data.get("seen") is True
+                                  and pid_alive(pid))
+
+
 def lease_state(path: Path, take: int, mine: tuple[int, str] = (0, ""),
                 now: Callable[[], float] = time.time) -> str:
     """What the lease of the *take*-th order taken in an issue on this
     computer says: ``none``, ``alive`` (its session runs, or that cannot
-    be told), ``dead`` (its session is gone, or it is the session *mine*,
-    its process and its id, asking again) or ``finished``. Where the
+    be told), ``dead`` (its session is gone, or it is the session *mine*
+    asking again, :func:`_same_session`) or ``finished``. Where the
     command that wrote it saw its session, its session's process tells;
     elsewhere its age: it is alive for :data:`LEASE_S`. A lease that
     cannot be read counts as alive: never two sessions on one order. A
@@ -728,7 +741,7 @@ def lease_state(path: Path, take: int, mine: tuple[int, str] = (0, ""),
     pid = data.get("pid")
     if type(pid) is not int:
         return "alive"
-    if mine[0] > 0 and mine[1] and (pid, data.get("session")) == mine:
+    if _same_session(data, mine):
         return "dead"  # the same session, taking its order again
     if data.get("seen") is True:
         return "alive" if pid_alive(pid) else "dead"
@@ -792,6 +805,7 @@ def _held_by(path: Path) -> dict[str, Any]:
 
 def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
          minutes: float | None = None, skip: frozenset[int] = frozenset(),
+         mine: tuple[int, str] = (0, ""),
          clock: Callable[[], float] = time.monotonic,
          sleep: Callable[[float], None] = time.sleep,
          now: Callable[[], datetime] = datetime.now,
@@ -831,7 +845,8 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
                 try:
                     orders = open_orders(
                         ctx.gh, ctx.cfg, ctx.me, seen, skip,
-                        lambda n, t: _locked_continue(ctx, n, t) == "yes")
+                        lambda n, t: _locked_continue(ctx, n, t,
+                                                      mine) == "yes")
                 except Unknown as exc:
                     log.info("helper wait: GitHub's answer is unknown: %s",
                              exc)
@@ -955,14 +970,16 @@ def _take_open(ctx: Context, number: int, secrets: tuple[str, ...],
     return st
 
 
-def _locked_continue(ctx: Context, number: int, take: int) -> str:
+def _locked_continue(ctx: Context, number: int, take: int,
+                     mine: tuple[int, str] = (0, "")) -> str:
     """:func:`to_continue` under the take lock, so that the wait never
-    writes a lease while ``take`` writes one."""
+    writes a lease while ``take`` writes one; *mine*, the session that
+    waits."""
     if ctx.working is None:
         return "alive"
     with open(ctx.working.parent / TAKE_LOCK, "a", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        return to_continue(ctx, number, take)
+        return to_continue(ctx, number, take, mine)
 
 
 def _lease(ctx: Context, number: int, mine: tuple[int, str],
@@ -1007,8 +1024,7 @@ def _renew(ctx: Context, number: int, take: int,
             if (pid, session) == mine:
                 write_lease(path, {**data, "at": int(time.time())})
                 return ""
-            if named and session == mine[1] and not (
-                    data.get("seen") is True and pid_alive(pid)):
+            if named and _same_session(data, mine):
                 write_lease(path, {**data, "pid": mine[0],
                                    "at": int(time.time()),
                                    "seen": pid_alive(mine[0])})
@@ -1124,9 +1140,10 @@ def check(ctx: Context, number: int,
     if st.state == "taken":
         other = _renew(ctx, number, st.takes, mine)
         if other:
-            print(f"Another session on this computer continued the order "
-                  f"in issue #{number} (its note: {other}). Stop here, and "
-                  f"open no pull request for it.", file=ctx.out)
+            print(f"Another session on this computer, or this one in "
+                  f"another process that runs, holds the order in issue "
+                  f"#{number} or continued it (its note: {other}). Stop "
+                  f"here, and open no pull request for it.", file=ctx.out)
             return REFUSED
         print(f"The order in issue #{number} stands.", file=ctx.out)
         return 0
@@ -1995,7 +2012,8 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
             if ctx.cfg.login != "own":
                 raise SetupError(NO_WALL)
             return wait(ctx, lock, alive=session_alive(env),
-                        minutes=args.minutes, skip=frozenset(args.skip))
+                        minutes=args.minutes, skip=frozenset(args.skip),
+                        mine=(session_pid(env), session_id(env)))
         if args.cmd == "take":
             return take(ctx, args.issue, path.with_name(TAKE_LOCK),
                         (gh.token,), session_pid(env), session_id(env))

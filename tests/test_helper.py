@@ -1304,8 +1304,9 @@ class TestContinue:
         code, out = run(fake, cfg_path, "check", "4",
                         env={**mine, "CLAUDE_CODE_SESSION_ID": "s2"})
         assert code == helper.REFUSED and (
-            f"Another session on this computer continued the order in "
-            f"issue #4 (its note: {path})") in out
+            f"Another session on this computer, or this one in another "
+            f"process that runs, holds the order in issue #4 or continued "
+            f"it (its note: {path})") in out
         assert json.loads(path.read_text()) == old
         for env in ({"CLAUDE_PID": mine["CLAUDE_PID"]}, {}):
             assert run(fake, cfg_path, "check", "4", env=env)[0] == 0
@@ -1326,7 +1327,7 @@ class TestContinue:
         assert moved["at"] >= int(time.time()) - 5
         # While that one runs, another process of the session is not it.
         code, out = run(fake, cfg_path, "check", "4", env=mine)
-        assert code == helper.REFUSED and "continued the order" in out
+        assert code == helper.REFUSED and "or continued it" in out
         assert json.loads(path.read_text()) == moved
         # A finished lease that names another session: it finished the
         # order. One that names this session, or none, stands.
@@ -1334,7 +1335,7 @@ class TestContinue:
                     '"finished": true}')
         path.write_text(finished)
         code, out = run(fake, cfg_path, "check", "4", env=mine)
-        assert code == helper.REFUSED and "continued the order" in out
+        assert code == helper.REFUSED and "or continued it" in out
         assert path.read_text() == finished
         for text in ('{"take": 1, "finished": true}',
                      '{"take": 1, "pid": 7, "session": "", "finished": true}'):
@@ -1571,6 +1572,31 @@ class TestContinue:
                         env={"CLAUDE_PID": str(os.getpid()),
                              "CLAUDE_CODE_SESSION_ID": "s-1"})
         assert code == helper.REFUSED and "still works on it" in out
+
+    def test_the_same_session_started_again_continues_where_unseen(
+            self, fake, cfg_path):
+        """`claude --continue` where no command could see the old process
+        (Claude Code's sandbox on Linux): the same session id, in a new
+        process, is the session that holds the order, for wait and take
+        as for check; another session is still kept out."""
+        fake.issue(4, OPERATOR[0], order("Started."))
+        run(fake, cfg_path, "take", "4", env={"CLAUDE_PID": str(os.getpid()),
+                                              "CLAUDE_CODE_SESSION_ID": "s-1"})
+        path = self.lease(cfg_path, 4)
+        path.write_text(json.dumps({
+            **json.loads(path.read_text()), "pid": 999999, "seen": False}))
+        again = {"CLAUDE_PID": str(os.getpid()),
+                 "CLAUDE_CODE_SESSION_ID": "s-1"}
+        other = {**again, "CLAUDE_CODE_SESSION_ID": "s-2"}
+        assert "found no order" in run(fake, cfg_path, "wait", "--minutes",
+                                       "0", env=other)[1]
+        code, out = run(fake, cfg_path, "take", "4", env=other)
+        assert code == helper.REFUSED and "still works on it" in out
+        code, out = run(fake, cfg_path, "wait", "--minutes", "0", env=again)
+        assert code == helper.WAKE and "Started." in out
+        code, out = run(fake, cfg_path, "take", "4", env=again)
+        assert code == 0 and out.startswith("Continuing: issue #4.")
+        assert json.loads(path.read_text())["pid"] == os.getpid()
 
     def test_a_session_id_is_kept_plain(self):
         assert helper.session_id({"CLAUDE_CODE_SESSION_ID": " a/b\n-c_1 "}) == (
