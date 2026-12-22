@@ -1995,22 +1995,30 @@ class TestTheLeadsSignIn:
             lead.check_if_lead(root, cfg_path, token=none, notify=down,
                                journal=Board(), now=NOON)
         assert "sign_in_told" not in lead.read_state(root)
-        writes, real = [], lead.write_state
+        real = lead.write_state
+        for broken in (OSError(28, "No space left on device"),
+                       lead.BadRecord("the folder is a link now")):
+            for notify, comes_out in ((lambda t: False, lead.SignIn),
+                                      (down, RuntimeError)):
+                lead.write_state(root, {"sent": {}, "reviewed": []})
+                writes = []
 
-        def once(path, data):
-            writes.append(data)
-            if len(writes) > 1:
-                raise OSError(28, "No space left on device")
-            real(path, data)
-        monkeypatch.setattr(lead, "write_state", once)
-        with pytest.raises(lead.SignIn):
-            lead.check_if_lead(root, cfg_path, token=none,
-                               notify=lambda t: False, journal=Board(),
-                               now=NOON)
-        assert "sign_in_told" in lead.read_state(root)
-        assert ("the message that it cannot sign in did not go out but "
-                "counts as told: its record cannot be put back: [Errno 28]"
-                in caplog.text)
+                def once(path, data, broken=broken):
+                    writes.append(data)
+                    if len(writes) > 1:
+                        raise broken
+                    real(path, data)
+                monkeypatch.setattr(lead, "write_state", once)
+                caplog.clear()
+                with pytest.raises(comes_out):
+                    lead.check_if_lead(root, cfg_path, token=none,
+                                       notify=notify, journal=Board(),
+                                       now=NOON)
+                monkeypatch.setattr(lead, "write_state", real)
+                assert "sign_in_told" in lead.read_state(root)
+                assert ("the message that it cannot sign in did not go out "
+                        f"but counts as told: its record cannot be put back: "
+                        f"{broken}" in caplog.text)
 
     def test_a_record_that_cannot_be_written_tells_nothing(
             self, fake, cfg_path, root, monkeypatch, caplog):
@@ -2151,10 +2159,26 @@ class TestARecordNotAsWritten:
         def gone(text):
             told.unlink()
             return False
+        caplog.clear()
         with pytest.raises(lead.BadRecord):
             lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
                                notify=gone, journal=Board(), now=NOON)
-        assert not told.exists() and "counts as told" not in caplog.text
+        assert not told.exists()
+        assert [r for r in caplog.records if r.levelname == "WARNING"] == []
+
+        # One that cannot be taken back (a folder now) counts as told,
+        # with a warning, and what stopped the message comes out.
+        def folder(text):
+            told.unlink()
+            (told / "x").mkdir(parents=True)
+            raise RuntimeError("down")
+        with pytest.raises(RuntimeError, match="down"):
+            lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
+                               notify=folder, journal=Board(), now=NOON)
+        assert told.is_dir()
+        assert ("the message that its record stops it did not go out but "
+                "counts as told: its record cannot be put back"
+                in caplog.text)
 
     @pytest.mark.parametrize("told", [
         "", "noon\n", "x" * 100, "2999-01-01T00:00:00Z\n",

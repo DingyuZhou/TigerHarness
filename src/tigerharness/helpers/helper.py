@@ -392,9 +392,11 @@ PACKAGE = Path(__file__).resolve().parents[1]
 #: How setup's program is installed: from the project's own repository,
 #: not from a clone a session can change, and with no uv settings from the
 #: folder it runs in (ADR 0015, rule 9).
+#: The project's own repository, the one place :data:`INSTALL` builds
+#: from; :data:`PROJECT_SOURCE` in lower case, as an installer notes it.
+PROJECT_URL = "https://github.com/DingyuZhou/TigerHarness"
 INSTALL = ("uv tool install --no-config --reinstall "
-           "'tigerharness[all] @ "
-           "git+https://github.com/DingyuZhou/TigerHarness@develop'")
+           f"'tigerharness[all] @ git+{PROJECT_URL}@develop'")
 
 
 def program_path() -> str:
@@ -433,9 +435,6 @@ def editable() -> bool:
     return isinstance(info, dict) and info.get("editable") is True
 
 
-#: The project's own repository, the one place :data:`INSTALL` builds
-#: from; :data:`PROJECT_SOURCE` in lower case, as an installer notes it.
-PROJECT_URL = "https://github.com/DingyuZhou/TigerHarness"
 PROJECT_SOURCE = PROJECT_URL.lower()
 
 
@@ -1733,8 +1732,9 @@ def kind_problem(sent: str,
     for (source, _, ref, _), line in zip(rows, found.splitlines()):
         name, kind = line.split(" ", 1)
         if kind != "commit":
+            spec = shlex.quote(f"{source}^{{commit}}:{ref}")
             how = (f". To push the commit it points at: `git push origin "
-                   f"'{source}^{{commit}}:{ref}'`" if kind == "tag" else "")
+                   f"{spec}`" if kind == "tag" else "")
             return (f"a helper's branches hold commits only: this push gives "
                     f"{ref} the {kind} {name[:12]} ({source}), which the "
                     f"scan does not read{how}")
@@ -1800,7 +1800,7 @@ def _diff_texts(base: str, head: str,
     split across two of them is found), binary files read as text. Diff
     drivers and text conversions are off: a ``.gitattributes`` line
     cannot hide what is sent. *head* is a commit: the hook refuses any
-    other head (:func:`history_problem`)."""
+    other head (:func:`kind_problem`)."""
     # Between a commit's message and its patch: no file can hold it by
     # chance, which a NUL byte in a binary file read as text could.
     cut = f"tigerharness-scan-{token_hex(16)}"
@@ -1922,9 +1922,12 @@ def push_problem(url: str, sent: str, fork: str) -> str:
         if row and len(parts) != 4:
             return UNREAD_PUSH
         if row and not parts[2].startswith(OWN_REFS):
-            tag = (" (`push.followTags` or `--follow-tags` adds the tags "
-                   "the branch holds: push with `--no-follow-tags`)"
-                   if parts[2].startswith("refs/tags/") else "")
+            tag = "" if not parts[2].startswith("refs/tags/") else (
+                " (a helper pushes no tag; one it did not name was added "
+                "by `push.followTags` or `--follow-tags`: push with "
+                "`--no-follow-tags`)" if parts[0] == parts[2] else
+                " (git reads a branch named after a tag as a tag: name the "
+                "branch in full, `refs/heads/helper/...`)")
             return (f"a helper pushes its own branches, {OWN_REFS}..., only: "
                     f"this push updates {parts[2]}{tag}")
     return ""
