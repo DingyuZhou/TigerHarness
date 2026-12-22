@@ -80,7 +80,8 @@ Decisions:
   Unicode form, in every reading a tool may make of it: as written and
   trimmed, ``~user`` as a name and as that user's home, ``..`` taken out
   before links are followed (as the tools do) and after (as the file
-  system does), and a Mac's ``/System/Volumes/Data`` in front taken off;
+  system does), and as a Mac opens it (``/System/Volumes/Data``,
+  ``/.nofollow`` or ``/.resolve/1`` in front; a path in ``/.vol`` counts);
   for Grep, which reads
   what it finds, a folder that holds it too (with no path, the folder it
   runs in). It keeps a session from reading the token by accident or by
@@ -3878,8 +3879,17 @@ _JS_SPACE = ("\t\n\v\f\r \u00a0\u1680"
 
 #: Where a Mac keeps its data volume, whose folders it also shows at the
 #: top through firmlinks, which no link reveals: ``/Users`` is
-#: ``/System/Volumes/Data/Users``. Its name in any case.
+#: ``/System/Volumes/Data/Users``. Its name folded.
 _DATA_VOLUME = "/system/volumes/data"
+
+#: What a Mac reads in front of a path as a way to open the rest:
+#: :data:`_DATA_VOLUME`, ``/.nofollow`` and ``/.resolve/<number>``.
+_MAC_FRONT = re.compile(r"(?:/system/volumes/data|/\.nofollow|/\.resolve/\d+)"
+                        r"(?=/|\Z)")
+
+#: Where a Mac names a file by its numbers (``/.vol/<device>/<inode>``):
+#: a path there may be any file.
+_BY_NUMBER = Path("/.vol")
 
 #: :data:`LEAD_GH`'s name with any run of what a shell may take out
 #: between its letters, for :func:`_names_lead_gh`. No letter of the name
@@ -3899,12 +3909,15 @@ def _at_lead_gh(file_path: str, cwd: Path, home: Path,
     and after (as the file system does). Names are compared in any case
     and Unicode form (a Mac's file system ignores both). A character with
     no UTF-8 form is read as U+FFFD, as Node, which the tools run on,
-    writes it. A path in a Mac's data volume (:data:`_DATA_VOLUME`)
-    counts also without it. A reading that cannot be worked out (a NUL,
+    writes it. A path is also read without what a Mac reads in front of
+    it (:data:`_MAC_FRONT`), and the folder is also looked for in the
+    data volume, so that a Grep of ``/System`` holds it; a path in
+    ``/.vol`` counts. A reading that cannot be worked out (a NUL,
     which no tool opens; on Python 3.11 and 3.12 a loop or long chain of
     links, or a link that changes while it is read) counts when the path
     names the folder."""
-    folder = _folded(_resolved(home / LEAD_GH) or home / LEAD_GH)
+    top = _top(_folded(_resolved(home / LEAD_GH) or home / LEAD_GH))
+    folders = (top, Path(_DATA_VOLUME + str(top)))
     for text in dict.fromkeys((file_path, file_path.strip(_JS_SPACE))):
         if text == "~" or text.startswith("~/"):
             starts = [Path(str(home) + text[1:])]
@@ -3919,20 +3932,25 @@ def _at_lead_gh(file_path: str, cwd: Path, home: Path,
                     if _names_lead_gh(file_path):
                         return True
                     continue
-                for seen in _without_data_volume(_folded(found)):
-                    if _inside(seen, folder) or (
-                            holder and _inside(folder, seen)):
-                        return True
+                seen = _folded(found)
+                if _inside(seen, _BY_NUMBER):
+                    return True
+                for each_seen in (seen, _top(seen)):
+                    for folder in folders:
+                        if _inside(each_seen, folder) or (
+                                holder and _inside(folder, each_seen)):
+                            return True
     return False
 
 
-def _without_data_volume(path: Path) -> list[Path]:
-    """*path*, and when it is in a Mac's data volume, also the name the
-    Mac shows at the top."""
+def _top(path: Path) -> Path:
+    """*path*, folded, without what a Mac reads in front of it as a way
+    to open the rest (:data:`_MAC_FRONT`): the name it shows at the
+    top."""
     text = str(path)
-    if text == _DATA_VOLUME or text.startswith(_DATA_VOLUME + "/"):
-        return [path, Path(text[len(_DATA_VOLUME):] or "/")]
-    return [path]
+    while front := _MAC_FRONT.match(text):
+        text = text[front.end():] or "/"
+    return Path(text)
 
 
 def _resolved(path: Path) -> Path | None:
