@@ -25,6 +25,7 @@ names, that rots in exactly the same silence as the first.
 """
 from __future__ import annotations
 
+import argparse
 import os
 import re
 from pathlib import Path
@@ -35,6 +36,7 @@ from tests import conftest
 from tests.conftest import (
     EXEMPT_ENV_VARS,
     NOT_ENV_VAR_LITERALS,
+    PLAIN_HELP_ENV,
     SANDBOXED_ENV_NAMES,
     SCRUBBED_ENV_VARS,
     SCRUBBED_NOT_IN_SOURCE,
@@ -399,6 +401,22 @@ class TestScrubActuallyHappens:
             f"{var} leaked into the test env; the autouse scrub in "
             f"tests/conftest.py did not run or no longer lists it"
         )
+
+
+class TestHelpTextIsPlain:
+    """``conftest.plain_help_text`` in effect. CI sets no width and no
+    color, so a suite that lost the fixture would stay green there and go
+    red only in a shell that sets them; this goes red everywhere."""
+
+    def test_help_is_80_columns_and_has_no_color(self):
+        assert "FORCE_COLOR" not in os.environ
+        for name, value in PLAIN_HELP_ENV.items():
+            assert os.environ.get(name) == value, name
+        parser = argparse.ArgumentParser(prog="tigerharness demo")
+        parser.add_argument("--five-hour", help="a long help line " * 12)
+        text = parser.format_help()
+        assert chr(0x1B) not in text  # the escape that starts a color
+        assert max(len(line) for line in text.splitlines()) <= 80
 
 
 class TestTheJournalFallbackIsSandboxed:
