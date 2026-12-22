@@ -539,7 +539,7 @@ def sandbox_helper_install(monkeypatch: pytest.MonkeyPatch) -> None:
     from tigerharness.helpers import project
 
     monkeypatch.setattr(project, "editable", lambda: False)
-    monkeypatch.setattr(project, "local_source", lambda: "")
+    monkeypatch.setattr(project, "other_source", lambda: "")
 
 
 @pytest.fixture(autouse=True)

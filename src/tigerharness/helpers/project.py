@@ -218,13 +218,29 @@ def editable() -> bool:
     return isinstance(info, dict) and info.get("editable") is True
 
 
-def local_source() -> str:
-    """The ``file:`` address this program was built from, a folder or
-    file on this computer (``uv tool install .`` in a clone, say); ""
-    when it came from elsewhere."""
-    url = _direct_url().get("url")
-    return url if isinstance(url, str) and url.lower().startswith(
-        "file:") else ""
+#: The project's own repository, the one place the helper's install
+#: command builds from, in lower case, as an installer notes it.
+PROJECT_SOURCE = "https://github.com/dingyuzhou/tigerharness"
+
+
+def other_source() -> str:
+    """Where this program was built from, when that is not the project's
+    own repository (:data:`PROJECT_SOURCE`, not a pull request's ref) nor
+    a package index (which notes nothing): a folder or file on this
+    computer, a fork, an archive, any of which a session may change. ""
+    for those two."""
+    data = _direct_url()
+    if not data:
+        return ""
+    url, vcs = data.get("url"), data.get("vcs_info")
+    if isinstance(url, str) and isinstance(vcs, dict):
+        where = url.lower().removeprefix("git+").rstrip("/").removesuffix(
+            ".git")
+        revision = vcs.get("requested_revision") or ""
+        if (where == PROJECT_SOURCE and isinstance(revision, str)
+                and "pull/" not in revision):
+            return ""
+    return url if isinstance(url, str) and url else "an unknown place"
 
 
 def old_repo(root: Path) -> str:

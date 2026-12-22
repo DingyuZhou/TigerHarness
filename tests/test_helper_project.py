@@ -31,7 +31,7 @@ from tests.fake_github import HELPER, OPERATOR, STRANGER, TOKEN, FakeGitHub
 #: place.
 REAL_CLONE_ROOT = notebook.clone_root
 REAL_EDITABLE = project.editable
-REAL_LOCAL_SOURCE = project.local_source
+REAL_OTHER_SOURCE = project.other_source
 
 
 #: The real one, before the suite's sandbox replaces it in every test.
@@ -132,27 +132,42 @@ class TestFolder:
                 assert name == "direct_url.json"
                 return self.text
 
+        repo = "https://github.com/DingyuZhou/TigerHarness"
         for text, editable, source in (
-                ('{"dir_info": {"editable": true}}', True, ""),
+                # The project's own repository, as INSTALL names it, or a
+                # package index (no note): accepted.
+                ('{"url": "%s", "vcs_info": {"vcs": "git", '
+                 '"requested_revision": "develop"}}' % repo, False, ""),
+                ('{"url": "git+%s.git/", "vcs_info": {}}' % repo, False, ""),
+                (None, False, ""),
+                # Anywhere else: what it was built from.
+                ('{"url": "%s", "vcs_info": {"requested_revision": '
+                 '"refs/pull/7/head"}}' % repo, False, repo),
+                ('{"url": "%s", "vcs_info": {"requested_revision": 7}}'
+                 % repo, False, repo),
+                ('{"url": "https://github.com/helper-bot/TigerHarness", '
+                 '"vcs_info": {}}', False,
+                 "https://github.com/helper-bot/TigerHarness"),
+                ('{"url": "%s/archive/x.zip", "archive_info": {}}' % repo,
+                 False, repo + "/archive/x.zip"),
+                ('{"dir_info": {"editable": true}, "url": "file:///x"}', True,
+                 "file:///x"),
                 ('{"url": "file:///x/clone", "dir_info": {}}', False,
                  "file:///x/clone"),
-                ('{"url": "FILE:/x/a.whl", "archive_info": {}}', False,
-                 "FILE:/x/a.whl"),
-                ('{"url": "https://github.com/o/p", "vcs_info": {}}', False,
-                 ""), ('{"url": 7}', False, ""),
-                ('{"dir_info": {}}', False, ""), (None, False, ""),
+                ('{"url": 7}', False, "an unknown place"),
+                ('{"dir_info": {}}', False, "an unknown place"),
                 ("{", False, ""), ('["x"]', False, "")):
             monkeypatch.setattr(project.importlib.metadata, "distribution",
                                 lambda name, t=text: Dist(t))
             assert REAL_EDITABLE() is editable
-            assert REAL_LOCAL_SOURCE() == source
+            assert REAL_OTHER_SOURCE() == source, text
 
         def missing(name):
             raise project.importlib.metadata.PackageNotFoundError(name)
         monkeypatch.setattr(project.importlib.metadata, "distribution",
                             missing)
         assert REAL_EDITABLE() is False
-        assert REAL_LOCAL_SOURCE() == ""
+        assert REAL_OTHER_SOURCE() == ""
 
 
 class TestFinding:
@@ -376,16 +391,19 @@ class TestSetupInAClone:
             code, out = main(fake, *SETUP)
             assert code == helper.REFUSED, out
             assert "is installed in this clone" in out
-        # Nor one built from a folder on this computer (`uv tool install
-        # .`): a session can change what a later install builds.
+        # Nor one built from anywhere but the project's own repository
+        # (`uv tool install .`, a fork): a session can change what a later
+        # install builds.
         monkeypatch.setattr(sys, "prefix", "/opt/th")
         monkeypatch.setattr(helper, "PACKAGE", package)
-        monkeypatch.setattr(project, "local_source",
+        monkeypatch.setattr(project, "other_source",
                             lambda: "file:///x/clone")
         code, out = main(fake, *SETUP)
         assert code == helper.REFUSED
-        assert "is built from file:///x/clone, on this computer" in out
-        monkeypatch.setattr(project, "local_source", lambda: "")
+        assert ("is built from file:///x/clone, not the project's own "
+                "repository") in out
+        assert f"`{helper.INSTALL}`" in out
+        monkeypatch.setattr(project, "other_source", lambda: "")
         # Nor one run as `python -m`: the hook would find one by the PATH.
         monkeypatch.setattr(sys, "prefix", "/opt/th")
         monkeypatch.setattr(helper, "PACKAGE", package)

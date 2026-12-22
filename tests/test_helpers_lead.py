@@ -249,6 +249,36 @@ class TestList:
             lead.check_if_lead(root, path, token=lambda: TOKEN,
                                notify=Slack(), journal=Board(), now=NOON)
 
+    def test_the_check_refuses_a_list_that_is_no_plain_file(self, tmp_path,
+                                                            root):
+        """A pipe or a folder there, or a folder above it that cannot be
+        read, stops the check with a warning: only a list that is not
+        there is no list."""
+        def check(path):
+            return lead.check_if_lead(root, path, token=lambda: TOKEN,
+                                      notify=Slack(), journal=Board(),
+                                      now=NOON)
+        pipe = tmp_path / "pipe" / "helpers.json"
+        pipe.parent.mkdir()
+        os.mkfifo(pipe)
+        folder = tmp_path / "folder" / "helpers.json"
+        folder.mkdir(parents=True)
+        for path in (pipe, folder):
+            with pytest.raises(SetupError, match="is not a plain file"):
+                check(path)
+        shut = tmp_path / "shut"
+        shut.mkdir(mode=0o000)
+        try:
+            if not os.access(shut, os.R_OK):  # not as root
+                with pytest.raises(SetupError, match="cannot be read"):
+                    check(shut / "helpers.json")
+        finally:
+            shut.chmod(0o700)
+        # Not there, or under a file: no list.
+        assert check(tmp_path / "none.json") == []
+        (tmp_path / "file").write_text("")
+        assert check(tmp_path / "file" / "helpers.json") == []
+
     @pytest.mark.parametrize("kind", ["fifo", "folder"])
     def test_a_list_that_is_no_plain_file_is_refused(self, tmp_path, kind):
         path = tmp_path / "helpers.json"

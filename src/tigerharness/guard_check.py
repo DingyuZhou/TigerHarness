@@ -612,20 +612,22 @@ def _shipped_commands() -> frozenset[str]:
                         if new == HARD_LIMITS_COMMAND)})
 
 
-def _left_out(matcher: object) -> list[str]:
-    """The guarded tools *matcher* leaves out (none: it covers them all)."""
+def _left_out(matcher: object,
+              tools: tuple[str, ...] = GUARDED_TOOLS) -> list[str]:
+    """The *tools* (by default the guarded ones) *matcher* leaves out
+    (none: it covers them all)."""
     if matcher is None or matcher in ("", "*"):
         return []
     if not isinstance(matcher, str):
-        return list(GUARDED_TOOLS)
+        return list(tools)
     if _PLAIN_MATCHER.fullmatch(matcher):
         names = {name.strip() for name in re.split(r"[|,]", matcher)}
-        return [tool for tool in GUARDED_TOOLS if tool not in names]
+        return [tool for tool in tools if tool not in names]
     if _EVERY_NAME.fullmatch(matcher):
         return []
     if shape := _NAMES_PATTERN.fullmatch(matcher):
-        return [tool for tool in GUARDED_TOOLS if not _finds(shape, tool)]
-    return list(GUARDED_TOOLS)
+        return [tool for tool in tools if not _finds(shape, tool)]
+    return list(tools)
 
 
 def _finds(shape: re.Match, tool: str) -> bool:
