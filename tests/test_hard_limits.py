@@ -1199,6 +1199,10 @@ def _denied(event: dict, team: Path, home: Path) -> bool:
     # But a backslash the shell reads as one, before a line end, ends
     # the line: no reading takes that line end out twice.
     ("echo team-lead-\\\\\n\ngh pr list", False),
+    # Inside backticks, a backslash written twice before a line end is
+    # one: they hold nothing.
+    ("cat ~/.config/tigerharness/lead-`\\\\\n\n`gh/token", True),
+    ("cat ~/.config/tigerharness/lead-`\\\\\n \n`gh/token", True),
     # A backtick command builds it: what the docs say gets past.
     ("cat ~/.config/tigerharness/lead-`:`gh/token", False),
     # A Mac's file system ignores case.
