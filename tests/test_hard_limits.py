@@ -1229,6 +1229,12 @@ def _denied(event: dict, team: Path, home: Path) -> bool:
      + "\\" * 4 + "\n " + "\\" * 3 + '`gh/token\\""', True),
     # So a harmless line is refused too: the docs say so.
     ("echo the lead - gh line", True),
+    # Quoting with a $ is quoting too; a $ variable builds the name.
+    ("cat ~/.config/tigerharness/lea$'d-gh'/token", True),
+    ("cat ~/.config/tigerharness/lead$''-gh/token", True),
+    ('cat ~/.config/tigerharness/lead$""-gh/token', True),
+    ("eval cat\\ ~/.config/tigerharness/lea\\$\\'d-g\\'h/token", True),
+    ("cat ~/.config/tigerharness/lead-${x}gh/token", False),
     # Inside backticks, a backslash written twice before a line end is
     # one: they hold nothing.
     ("cat ~/.config/tigerharness/lead-`\\\\\n\n`gh/token", True),

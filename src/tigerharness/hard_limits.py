@@ -67,9 +67,9 @@ Decisions:
   before it).
 - ``deny`` for the lead's GitHub token (ADR 0015, rule 4), which only
   ``tigerharness helpers`` reads: a Bash or Monitor command line with
-  ``lead-gh`` in it, in any case, also once what splits a word for the
-  shell without changing it is taken out (quotes, backslashes, backticks
-  around nothing or blanks), and a Read, Grep, Glob or file edit whose
+  ``lead-gh`` in it, in any case, also with blanks or line ends, quotes
+  (``$'...'`` too), backslashes or backticks between its letters, and a
+  Read, Grep, Glob or file edit whose
   path (``file_path``, ``notebook_path``, ``path``) is
   ``~/.config/tigerharness/lead-gh`` or inside it, in any case, once
   ``~``, a relative path, ``..`` and links are worked out; for Grep, which reads
@@ -2231,16 +2231,18 @@ def decide(event: dict, *, team_root: Path, home: Path) -> dict | None:
 
 def _names_lead_gh(command: str) -> bool:
     """Whether the command line *command* names :data:`LEAD_GH`, in any
-    case (a Mac's file system ignores it), also with blanks, quotes,
-    backslashes or backticks between its letters: ``lead''-gh``,
-    ``lead\\-gh``, ``lead-`` and ``gh`` with two backticks and a blank
-    between them. A shell takes those out without changing the word
-    (backticks around nothing, a backslash before a line end), also where
+    case (a Mac's file system ignores it), also with blanks or line ends,
+    quotes (``$'...'`` too), backslashes or backticks between its letters:
+    ``lead''-gh``, ``lead\\-gh``, ``lea$'d-gh'``, ``lead-`` and ``gh``
+    with two backticks and a blank between them. A shell takes such
+    quoting out without changing the word (backticks around nothing, a
+    backslash before a line end), also where
     it reads the text again, as many times as it is read (inside
     backticks, ``eval``, ``bash -c``). So it refuses all that any
     earlier version refused, and some lines that are harmless
-    (``lead - gh``). What builds the name otherwise (a ``$``, braces, a
-    wildcard, a backtick command) gets past, as the docs say."""
+    (``lead - gh``). What builds the name otherwise (a ``$`` variable or
+    command, braces, a wildcard, a backtick command) gets past, as the
+    docs say."""
     return _SPLIT_LEAD_GH.search(command.lower()) is not None
 
 
@@ -2248,7 +2250,7 @@ def _names_lead_gh(command: str) -> bool:
 #: between its letters, for :func:`_names_lead_gh`. No letter of the name
 #: is in the run, so the search is linear.
 _SPLIT_LEAD_GH = re.compile(
-    r"[\s\"'\\`]*".join(map(re.escape, LEAD_GH.name)))
+    r"[\s\"'\\`$]*".join(map(re.escape, LEAD_GH.name)))
 
 
 def _at_lead_gh(file_path: str, cwd: Path, home: Path,
