@@ -1329,6 +1329,20 @@ def test_a_command_line_naming_the_lead_token_folder_is_denied(
     ("Grep", "path", "/system/VOLUMES/data", True),
     ("Grep", "path", "/System/Volumes/Datax", False),
     ("Read", "file_path", "/System/Volumes/Data/etc/x", False),
+    # A Grep above the data volume searches it too.
+    ("Grep", "path", "/System/Volumes", True),
+    ("Grep", "path", "/System", True),
+    ("Grep", "path", "/System/Volumes/Data/..", True),
+    ("Grep", "path", "/System/Library", False),
+    # Other ways a Mac opens a path: the rest as written, or by numbers.
+    ("Read", "file_path",
+     f"/.nofollow{{home}}/.config/tigerharness/{LEAD_GH}/token", True),
+    ("Read", "file_path",
+     f"/.resolve/1{{home}}/.config/tigerharness/{LEAD_GH}/token", True),
+    ("Grep", "path", "/.nofollow/.resolve/0/System/Volumes/Data", True),
+    ("Read", "file_path", "/.vol/16777233/33175", True),
+    ("Read", "file_path", "/.resolve/x/etc/hosts", False),
+    ("Read", "file_path", "/.volume/x", False),
 ])
 def test_a_path_in_the_lead_token_folder_is_denied(
         tool: str, key: str, target: str, denied: bool, team: Path,
@@ -1403,6 +1417,16 @@ def test_a_users_home_is_read_as_python_expands_it_too(
     assert _denied({"tool_name": "Read", "cwd": str(team), "tool_input": {
         "file_path": f"~lead/.config/tigerharness/{LEAD_GH}/token"}},
         team, lead_home)
+
+
+def test_a_home_in_a_macs_data_volume_is_the_same(
+        team: Path, lead_home: Path) -> None:
+    """A home given as the data volume shows it is the home at the top."""
+    home = Path(f"/System/Volumes/Data{lead_home}")
+    token = lead_home / ".config" / "tigerharness" / LEAD_GH / "token"
+    for path in (str(token), f"/System/Volumes/Data{token}"):
+        assert _denied({"tool_name": "Read", "cwd": str(team),
+                        "tool_input": {"file_path": path}}, team, home)
 
 
 def test_a_home_given_through_a_link_is_followed(
