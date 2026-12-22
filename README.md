@@ -35,7 +35,7 @@ everything around the sitting:
 | The AI that wrote the code also says the code is fine. | A second teammate, who did not write it, tries to break it first. Codex can give an outside opinion too. |
 | You explain the same things again next week. | Each teammate keeps a notebook of what it learned, and starts the next job with it. |
 | It needs you there to say yes or no. | You set the rules once, and a guard watches for the riskiest mistakes. A real question waits for you, and other work goes on. |
-| A long job can use up the Claude plan you need for yourself. | You pick a line, say 30% of the plan's 5-hour limit. Once the plan is used that far, by you or the team, work that runs by itself finishes its step and waits. It goes on by itself when the limit resets. |
+| A long job can use up the Claude plan you need for yourself. | You pick a number, say 30% of the plan's 5-hour limit. Once the plan is used that far, by you or the team, work that runs by itself finishes its step and waits. It goes on by itself when the limit resets. |
 | You have to sit at the computer. | Start, check and steer work from your phone, and get a Slack message when something finishes. |
 
 It is deliberately thin: files in a folder and one small command, with no
@@ -68,13 +68,13 @@ December 2026.
   took 18 steps and $2.67. It missed two small things, but found a serious
   bug that the first had missed. The leaner way went into the team's
   instructions, and later sessions start with it.
-- **Part of the plan kept for the person.** The team shares one Claude plan
-  with the person it works for. One week that person needed the plan for
-  other work too, and said so in one chat message. The team's unattended
-  work was then set to stop when the plan reached 30% of its 5-hour limit
-  or 40% of its weekly one. When the plan reaches either number, work
-  finishes the step it is on and waits (so use can go a little past it);
-  once that limit resets, it goes on by itself, with nobody there. To do
+- **Keeping part of the plan for yourself.** The team shares one Claude
+  plan with the person it works for. One week that person needed the plan
+  for other work too, and said so in one chat message. The team's work
+  that runs by itself was then set to wait at 30% of the plan's 5-hour
+  limit or 40% of its weekly one. At either number, work finishes the step
+  it is on and then waits, so use can go a little past the number. Once
+  that limit resets, the work goes on by itself, with nobody there. To do
   the same, tell Claude in the team's folder "pause the team's work when my
   plan reaches 30% of the 5-hour limit or 40% of the week", or type this
   there: `tigerharness journal usage --five-hour 30 --weekly 40`. Each team
@@ -313,7 +313,8 @@ tigerharness drive-timer show
 **👤 Ask the person**, and go on only after a clear yes:
 
 > This lets Claude work on queued tasks without you. It uses your Claude
-> plan, and waits when it sees that 75% of your limit is used. It does not
+> plan, and waits when it sees that 75% of either of your limits (5-hour or
+> weekly) is used. It does not
 > ask before each action. A guard refuses risky git commands, such as a
 > force-push, a push to the main branch or to someone else's server, and
 > file edits outside your team
