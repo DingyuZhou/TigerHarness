@@ -32,8 +32,10 @@ its own task's: ``journal new --important-if <task>`` marks a new task
 when a task it names is marked, and records which, so the approval a
 drive queues for its own important work, and the final check
 (:mod:`tigerharness.journal.final_check`), are important too. Inside a
-drive only the drive's own task counts, so an unrelated mark lends its
-new work nothing.
+drive only the drive's own task counts, and only a mark a person set, so
+an unrelated mark lends its new work nothing and copies do not chain.
+``journal list`` shows a copy as ``copied``, apart from a person's
+``yes``.
 """
 
 from __future__ import annotations
@@ -52,6 +54,13 @@ log = logging.getLogger("tigerharness.journal.important")
 
 #: The mark's name in a task's folder.
 FILE = "important.json"
+
+#: How a copied mark says it was set (:func:`record`'s *how*).
+COPIED = "journal new --important-if"
+#: How a person's marks say they were set.
+BY_PERSON = frozenset({"journal important", "journal new --important"})
+#: The most of a mark's text :func:`set_by_person` reads.
+_READ_MAX = 4096
 
 #: What a drive is told when it tries to set or clear a mark.
 IN_DRIVE = ("a drive does not mark tasks important or clear the mark: which "
@@ -74,13 +83,44 @@ def marked(folder: Path) -> bool:
     return False
 
 
+def set_by_person(folder: Path) -> bool:
+    """Whether the mark in *folder* says a person set it (``journal
+    important`` or ``journal new --important``), not that it was copied.
+    Its text is a drive's to write, so it is read once, never blocking,
+    from a regular file of at most 4 KB, and decides only between two
+    fixed answers; anything else is no person's mark. Not for the board's
+    order, which never opens the file."""
+    try:
+        fd = os.open(folder / FILE, os.O_RDONLY | os.O_NOFOLLOW
+                     | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return False
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > _READ_MAX:
+            return False
+        data = json.loads(os.read(fd, _READ_MAX).decode("utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return False
+    finally:
+        os.close(fd)
+    return isinstance(data, dict) and data.get("by") in BY_PERSON
+
+
+def folder_of(paths: JournalPaths, task_id: str) -> Path | None:
+    """The folder of the marked task *task_id*, in whichever tray it is,
+    or None when it is not marked (or the name is no safe task id)."""
+    if not is_safe_task_id(task_id):
+        return None
+    return next((tray / task_id
+                 for tray in (paths.active, paths.needs_input, paths.done)
+                 if marked(tray / task_id)), None)
+
+
 def is_important(paths: JournalPaths, task_id: str) -> bool:
     """Whether the task *task_id* is marked, in whichever tray it is.
     False for a name that is not a safe task id."""
-    if not is_safe_task_id(task_id):
-        return False
-    return any(marked(tray / task_id)
-               for tray in (paths.active, paths.needs_input, paths.done))
+    return folder_of(paths, task_id) is not None
 
 
 def record(how: str, now: str, sources: list[str] | None = None) -> str:

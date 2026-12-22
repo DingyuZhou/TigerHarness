@@ -284,7 +284,9 @@ def _new_mark(args: argparse.Namespace,
     first only the approval of its own important work, never a task of
     its choosing behind an unrelated mark; the other ids give none, and a
     note says so (the task is still made: an approval queued unmarked
-    beats none)."""
+    beats none). Nor, in a drive, does a mark that is itself a copy: one
+    important task's approval is important, not every task its drives
+    queue after it."""
     sources = list(dict.fromkeys(args.important_if or []))
     odd = [t for t in sources if not is_safe_task_id(t)]
     if odd:
@@ -301,7 +303,15 @@ def _new_mark(args: argparse.Namespace,
         return _important.record("journal new --important",
                                  _utcnow_iso()), 0
     if unit:
-        own = drive_timer.drive_task(paths.root.resolve().parent, unit)
+        # The team folder as the drive timer named the unit (resolved):
+        # the journal's, the one --journal-dir names before a link in it
+        # is followed, or the folder a drive runs in.
+        teams = [paths.root.parent, Path.cwd().resolve()]
+        if args.journal_dir:
+            teams.append(Path(args.journal_dir).expanduser().absolute()
+                         .parent.resolve())
+        own = next(filter(None, (drive_timer.drive_task(team, unit)
+                                 for team in teams)), None)
         others = [t for t in sources if t != own]
         if others:
             log.info("new: in drive %s, --important-if %s copies nothing",
@@ -310,12 +320,18 @@ def _new_mark(args: argparse.Namespace,
                   f"its own task ({own or 'none here'}), so "
                   f"{', '.join(others)} gave none.", file=sys.stderr)
         sources = [t for t in sources if t == own]
+        folder = _important.folder_of(paths, own) if sources else None
+        if folder is not None and not _important.set_by_person(folder):
+            log.info("new: in drive %s, its mark is a copy; not copied", own)
+            print(f"note: --important-if: the mark of {own} is itself a "
+                  f"copy, and a drive does not copy one again.",
+                  file=sys.stderr)
+            sources = []
     marked = [t for t in sources if _important.is_important(paths, t)]
     if not marked:
         return None, 0
     log.info("new: important, as %s is", ", ".join(marked))
-    return _important.record("journal new --important-if", _utcnow_iso(),
-                             marked), 0
+    return _important.record(_important.COPIED, _utcnow_iso(), marked), 0
 
 
 def _ensure_operator_folder(paths: JournalPaths) -> str:
@@ -578,6 +594,16 @@ def _state_cell(paths: JournalPaths, status: Status) -> str:
     return status.state.value
 
 
+def _mark_word(task_id: str, marks: set[str],
+               folders: dict[str, Path]) -> str:
+    """The IMPORTANT cell of ``journal list``: ``yes`` for a mark a person
+    set, ``copied`` for any other (copied from another task's by
+    ``journal new --important-if``, or not written by a command)."""
+    if task_id not in marks:
+        return ""
+    return "yes" if _important.set_by_person(folders[task_id]) else "copied"
+
+
 def _marked_id(status: Status, marks: set[str]) -> str:
     """A task's id as the sweep shows it: ``[important]`` before it when
     the task is marked (:mod:`tigerharness.journal.important`). Before
@@ -596,9 +622,9 @@ def cmd_list(args: argparse.Namespace) -> int:
         [i for i in paths.list_needs_input_ids() if i not in seen])
     malformed += bad
     _note_per_user(args, paths)
-    marks = ({s.id for s in rows if _important.marked(paths.active / s.id)}
-             | {s.id for s in parked
-                if _important.marked(paths.needs_input / s.id)})
+    folders = {**{s.id: paths.active / s.id for s in rows},
+               **{s.id: paths.needs_input / s.id for s in parked}}
+    marks = {t for t, f in folders.items() if _important.marked(f)}
 
     if args.format == "json":
         # Status.to_dict() (not dataclasses.asdict) so each row has the
@@ -639,10 +665,11 @@ def cmd_list(args: argparse.Namespace) -> int:
     )
     for s, state_cell in cells:
         persona_cell = s.persona if s.persona else "(none)"
-        mark_cell = f"{'yes' if s.id in marks else '':9}  " if marks else ""
+        mark_cell = f"{_mark_word(s.id, marks, folders):9}  " if marks else ""
         print(
             f"{s.id:{wide}}  {state_cell:12}  {s.kind:8}  "
-            f"{persona_cell:12}  {mark_cell}{s.title}"
+            f"{persona_cell:12}  {mark_cell}"
+            f"{operator_words.printable(s.title)}"
         )
     retired = [s.id for s in rows + parked
                if s.retired and s.state is not State.DONE]
@@ -752,7 +779,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
         print()
         print("Actionable (pick one of these next):")
         for s in actionable:
-            print(f"  - {_marked_id(s, result.important)}  [{s.state.value}]  {s.title}")
+            print(f"  - {_marked_id(s, result.important)}  [{s.state.value}]  {operator_words.printable(s.title)}")
     elif result.pending:
         print()
         print(f"Pending work waits: {len(result.in_progress_busy)} busy "
@@ -763,7 +790,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
         print("Busy (LEAVE ALONE -- a live session owns these):")
         for s in result.in_progress_busy:
             # Busy means the owner is alive or uncheckable, so it is set.
-            print(f"  - {_marked_id(s, result.important)}  {s.title}  "
+            print(f"  - {_marked_id(s, result.important)}  {operator_words.printable(s.title)}  "
                   f"(held by {_owner.describe(s.owner)}; last written "
                   f"{age_text(s, now)} ago)")
             if s.stop_asked:
@@ -782,13 +809,13 @@ def cmd_sweep(args: argparse.Namespace) -> int:
         print("Paused (the Operator stopped these; `tigerharness journal "
               "resume <id>` lets a drive take one again):")
         for s in result.paused:
-            print(f"  - {_marked_id(s, result.important)}  {s.title}")
+            print(f"  - {_marked_id(s, result.important)}  {operator_words.printable(s.title)}")
     if result.waiting:
         print()
         print("Waiting (each starts once every task it names is done):")
         for s in result.waiting:
             waits = result.waits[s.id]
-            print(f"  - {_marked_id(s, result.important)}  {s.title}  (after "
+            print(f"  - {_marked_id(s, result.important)}  {operator_words.printable(s.title)}  (after "
                   + ", ".join(f"{dep}: {state}" for dep, state in waits) + ")")
             if deps.never(waits):
                 print(f"      never starts by itself: a task it waits for "
@@ -801,18 +828,18 @@ def cmd_sweep(args: argparse.Namespace) -> int:
               "decides: `tigerharness journal release <id>` allows one more "
               "drive, `journal abort <id>` closes it):")
         for s in result.at_cap:
-            print(f"  - {_marked_id(s, result.important)}  [{s.state.value}]  {s.title}  "
+            print(f"  - {_marked_id(s, result.important)}  [{s.state.value}]  {operator_words.printable(s.title)}  "
                   f"({s.sessions}/{s.max_sessions} claims)")
     if result.blocked:
         print()
         print("Blocked (need human attention):")
         for s in result.blocked:
-            print(f"  - {_marked_id(s, result.important)}  {s.title}")
+            print(f"  - {_marked_id(s, result.important)}  {operator_words.printable(s.title)}")
     if result.needs_input:
         print()
         print("Parked (needs_input/: waiting for the Operator's answer):")
         for s in result.needs_input:
-            print(f"  - {_marked_id(s, result.important)}  {s.title}")
+            print(f"  - {_marked_id(s, result.important)}  {operator_words.printable(s.title)}")
     if result.retired:
         print()
         print(
@@ -820,7 +847,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
             "tigerharness 0.6.2, or close with `journal abort <id>`):"
         )
         for s in result.retired:
-            print(f"  - {_marked_id(s, result.important)}  [{s.state.value}]  {s.title}")
+            print(f"  - {_marked_id(s, result.important)}  [{s.state.value}]  {operator_words.printable(s.title)}")
     if result.malformed:
         print()
         print("Malformed status.json (sweep skipped these):")

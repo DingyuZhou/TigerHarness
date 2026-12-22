@@ -227,12 +227,13 @@ tigerharness journal after <task-id> --clear
 
 # An important task: the board takes it before the others (started tasks
 # are still finished first, and waits still hold). `journal list` shows
-# it in an IMPORTANT column, the sweep as `[important]` before the id.
+# it in an IMPORTANT column (`yes`, or `copied` for a copy), the sweep as
+# `[important]` before the id.
 # Which task goes first is the Operator's call: a drive may not mark or
 # clear one. --important-if marks a new task when a task it names is
 # marked: `journal final-check` passes it for each task it checks, and a
 # drive queuing the approval of its own task passes its id (in a drive,
-# only its own task's mark is copied).
+# only its own task's mark is copied, and only one a person set).
 tigerharness journal new --prd brief.md --important
 tigerharness journal important <task-id>
 tigerharness journal important <task-id> --clear

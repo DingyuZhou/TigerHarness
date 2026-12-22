@@ -45,7 +45,7 @@ def _task(paths: JournalPaths, tid: str, *, state: State = State.PENDING,
     (folder / "status.json").write_text(s.to_json())
     (folder / "progress.md").write_text(f"# Progress: {tid}\n\n")
     if mark:
-        (folder / imp.FILE).write_text(imp.record("test", OLD))
+        (folder / imp.FILE).write_text(imp.record("journal important", OLD))
     return s
 
 
@@ -109,6 +109,34 @@ class TestMarked:
             True, True, True, False]
         assert not imp.is_important(paths, "../" + A)
         assert not imp.is_important(paths, "20260605-gone-0000000e")
+
+    def test_set_by_person_reads_only_a_clean_small_record(self, tmp_path):
+        folder = tmp_path / "t"
+        folder.mkdir()
+        mark = folder / imp.FILE
+        cases = [
+            (imp.record("journal important", OLD), True),
+            (imp.record("journal new --important", OLD), True),
+            (imp.record(imp.COPIED, OLD, [A]), False),
+            ("{", False), ("[1]", False), ('{"by": 1}', False),
+            ("[" * 4000 + "]" * 0, False),
+            ('{"by": "journal important", "x": "' + "y" * 5000 + '"}', False),
+        ]
+        for text, want in cases:
+            mark.write_text(text)
+            assert imp.set_by_person(folder) is want, text[:40]
+        mark.write_bytes(b"\xff\xfe")
+        assert imp.set_by_person(folder) is False
+        mark.unlink()
+        assert imp.set_by_person(folder) is False
+        os.mkfifo(mark)
+        started = time.monotonic()
+        assert imp.set_by_person(folder) is False  # never waits on it
+        assert time.monotonic() - started < 5
+        mark.unlink()
+        (tmp_path / "real").write_text(imp.record("journal important", OLD))
+        os.symlink(tmp_path / "real", mark)
+        assert imp.set_by_person(folder) is False
 
     def test_record_is_for_people(self):
         assert json.loads(imp.record("x", OLD)) == {"marked_at": OLD,
@@ -384,6 +412,49 @@ class TestNew:
         assert (f"a drive copies only the mark of its own task ({A}), so "
                 f"{C} gave none.") in err
 
+    def test_a_drive_does_not_copy_a_copy(self, jdir, tmp_path, capsys,
+                                          monkeypatch):
+        """Review 2, low: one important task's approval is important, not
+        every task the drives after it queue."""
+        paths = JournalPaths(root=jdir)
+        _task(paths, A, state=State.IN_PROGRESS)
+        (paths.task_dir(A) / imp.FILE).write_text(
+            imp.record(imp.COPIED, OLD, [B]))
+        monkeypatch.setenv(DRIVE, drive_timer.drive_unit_name(tmp_path, A))
+        assert _j(jdir, "new", "--prd", _prd(tmp_path), "--persona", "P",
+                  "--important-if", A) == 0
+        out, err = capsys.readouterr()
+        assert not imp.marked(paths.task_dir(self._made(out)))
+        assert f"the mark of {A} is itself a copy" in err
+        monkeypatch.delenv(DRIVE)  # a person may: the final check of it
+        assert _j(jdir, "new", "--prd", _prd(tmp_path), "--persona", "P",
+                  "--important-if", A) == 0
+        assert imp.marked(paths.task_dir(self._made(
+            capsys.readouterr().out)))
+
+    def test_a_linked_journal_folder_still_finds_the_own_task(
+            self, tmp_path, capsys, monkeypatch):
+        """Review 2, low: the team folder is the one the unit was named for,
+        though journal/ is a link to elsewhere."""
+        team = tmp_path / "Team"
+        team.mkdir()
+        real = _paths(tmp_path / "store")
+        os.symlink(real.root, team / "journal")
+        _task(real, A, state=State.IN_PROGRESS, mark=True)
+        monkeypatch.setenv(DRIVE, drive_timer.drive_unit_name(team, A))
+        for cwd, journal in ((tmp_path, str(team / "journal")),
+                             (team, "journal")):
+            monkeypatch.chdir(cwd)
+            assert main(["--journal-dir", journal, "new", "--prd",
+                         _prd(tmp_path), "--persona", "P",
+                         "--important-if", A]) == 0
+            out = capsys.readouterr().out
+            assert imp.marked(real.task_dir(self._made(out)))
+        monkeypatch.setenv("TIGERHARNESS_JOURNAL_DIR", "journal")  # no flag
+        assert main(["new", "--prd", _prd(tmp_path), "--persona", "P",
+                     "--important-if", A]) == 0
+        assert imp.marked(real.task_dir(self._made(capsys.readouterr().out)))
+
     @pytest.mark.parametrize("unit", [
         "claude-drive-elsewhere@20260603-c-0000000c.service", "odd"])
     def test_a_drive_cannot_borrow_an_unrelated_mark(self, jdir, tmp_path,
@@ -463,6 +534,32 @@ class TestShows:
             A: "Task a", B: "Task b", C: "Task c"}
         assert _j(jdir, "list", "--format", "json") == 0
         assert json.loads(capsys.readouterr().out)["important"] == [B, C]
+
+    def test_a_copy_shows_as_copied(self, jdir, capsys):
+        paths = JournalPaths(root=jdir)
+        _task(paths, A, mark=True)
+        _task(paths, B)
+        (paths.task_dir(B) / imp.FILE).write_text(
+            imp.record(imp.COPIED, OLD, [A]))
+        assert _j(jdir, "list") == 0
+        head, rule, *rows = capsys.readouterr().out.splitlines()
+        col = head.index("IMPORTANT")
+        assert [r[col:col + 9].strip() for r in rows] == ["yes", "copied"]
+
+    def test_a_title_cannot_start_a_line(self, jdir, capsys):
+        """Review 2, low: control characters in a title are escaped."""
+        paths = JournalPaths(root=jdir)
+        _task(paths, A, mark=True)
+        odd = _task(paths, B)
+        odd.title = f"x\n{A}  pending  task  P  yes  y\rz\u2028w"
+        paths.status_json(B).write_text(odd.to_json())
+        for argv in (["list"], ["sweep"]):
+            assert _j(jdir, *argv) == 0
+            out = capsys.readouterr().out
+            assert "\r" not in out and "\u2028" not in out
+            assert "x\\n" in out and "y\\rz\\u2028w" in out
+            assert len(out.splitlines()) == len(
+                out.replace("\\n", "").splitlines())
 
     def test_a_title_cannot_pass_for_the_mark(self, jdir, capsys):
         """Review 1, low: the mark is shown where no title reaches."""

@@ -425,7 +425,10 @@ the pending ones, before the oldest. A team that marks nothing keeps the
 old order. `journal list` shows the mark in an `IMPORTANT` column (only
 while a task is marked), the sweep as `[important]` before the id: never
 next to the title, so a task titled "[important] ..." cannot pass for
-one. Their `--format json` gives the ids as `important`.
+one. The column says `yes` for a mark a person set and `copied` for any
+other. Titles are printed with control characters escaped, so a title
+cannot start a line of its own. Their `--format json` gives the ids as
+`important`.
 
 The mark is a file, `important.json`, in the task's folder, not a
 `status.json` field, which older tigerharness would refuse: after an undo
@@ -447,7 +450,9 @@ task is important too; a script that queues the approval of a branch
 passes the id of the task that built it. Inside a drive only the drive's
 own task counts: the approval of its own important work goes first, but
 an unrelated mark lends a task of its choosing nothing (the others give
-none, and a note says so).
+none, and a note says so). And only a mark a person set: a drive does not
+copy a copy, so copies do not chain from one drive's follow-ups to the
+next.
 
 ## Drives at once on one computer
 
