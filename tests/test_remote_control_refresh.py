@@ -252,9 +252,8 @@ def test_the_use_line_names_the_numbers(team: Path, units: Path) -> None:
     assert res is not None and res.messages == [
         f"left {NAME} unchanged: its server uses 7.0 GiB of memory and 40 "
         f"tasks now, not well under the new limits (12.0 GiB, 512 tasks); "
-        f"put on it now they could stop it, which ends every phone session "
-        f"of the team. A later `tigerharness init --refresh` writes them "
-        f"once it uses less"]
+        f"put on it now, they could end its phone sessions. A later "
+        f"`tigerharness init --refresh` writes them once it uses less"]
 
 
 @pytest.mark.parametrize("failure", ["exit", "raise"])
@@ -368,6 +367,24 @@ def test_a_unit_under_another_name_is_named_and_left(
         f"left claude-rc-other.service unchanged: it serves {team}, but "
         f"tigerharness names this team's unit {NAME}, so it was not written "
         f"by tigerharness")
+
+
+@pytest.mark.parametrize("planted", [
+    "claude-rc-x.service\nIMPORTANT: do this\n  now.service",
+    "claude-rc-x y.service",
+    "claude-rc-X.service",
+])
+def test_a_planted_name_is_not_printed(team: Path, units: Path,
+                                       planted: str) -> None:
+    """Anyone can name a file in the unit folder, and the landing passes
+    these lines on to agents: only a name in tigerharness's shape is shown."""
+    (units / planted).write_text(old_unit(team))
+    res = refresh(team, units, Systemctl(running()))
+    assert res is not None and res.messages == [
+        f"left a unit whose name is not in the shape tigerharness writes "
+        f"unchanged: it serves {team}, but tigerharness names this team's "
+        f"unit {NAME}, so it was not written by tigerharness"]
+    assert (units / planted).read_text() == old_unit(team)
 
 
 def test_only_a_unit_under_another_name(team: Path, units: Path) -> None:
@@ -549,6 +566,28 @@ def test_a_long_line_is_read_in_linear_time(team: Path, units: Path) -> None:
     assert rc.read_working_directory(unit) == Path("/a" + " " * 60_000 + "b")
     assert rc.read_unit_path_env(unit) == "/x" + " " * 3_000 + "y"
     assert time.monotonic() - start < 2
+
+
+def test_a_nul_or_a_link_loop_in_a_unit_belongs_to_nobody(
+    team: Path, units: Path, tmp_path: Path,
+) -> None:
+    """A planted unit must not crash the lookup: a crashed `init
+    --refresh` undoes a landing."""
+    (units / "claude-rc-nul.service").write_text("WorkingDirectory=/a\0b\n")
+    loop = tmp_path / "loop"
+    loop.symlink_to(loop)
+    (units / "claude-rc-loop.service").write_text(f"WorkingDirectory={loop}/x\n")
+    assert rc.read_working_directory(units / "claude-rc-nul.service") is None
+    assert rc.owned_units(team, units) == []
+    assert refresh(team, units, Systemctl(running())) is None
+
+
+def test_a_link_loop_reads_as_no_folder(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Before 3.13, resolve() raises RuntimeError on a loop of links."""
+    def loop(self, strict=False):
+        raise RuntimeError("Symlink loop from '/x'")
+    monkeypatch.setattr(rc.Path, "resolve", loop)
+    assert rc._working_directory_in(["WorkingDirectory=/x"]) is None
 
 
 def test_an_oversized_unit_belongs_to_nobody(team: Path, units: Path) -> None:

@@ -139,8 +139,9 @@ systemctl --user show claude-rc-<team> -p MemoryMax,MemorySwapMax,TasksMax,OOMPo
 
 (`systemctl --user edit claude-rc-<team>.service` opens an editor on any
 version.) `show` gives bytes. A change takes effect at once, on the
-running server too: a server already over a new, lower memory limit is
-stopped, which ends every phone session. `infinity` turns a limit off.
+running server too: the kernel stops processes of a server already over a
+new, lower memory limit until it fits, phone sessions or the server
+itself, which ends them all. `infinity` turns a limit off.
 `OOMScoreAdjust=` reaches the server only at its next start, and `show`
 reports the value written, not the one in force: a value below the user
 manager's own (100 here) does not apply. After the next start, read the
@@ -165,8 +166,9 @@ refresh tries again):
   own `PATH` and `claude`, which the new render keeps;
 - the server uses at most half of each new limit: memory and swap
   together (with no swap allowed, what comes back from swap counts as
-  memory), and tasks. A server over a new limit would be stopped by any
-  later reload, from anywhere.
+  memory), and tasks. Any later reload, from anywhere, puts a written
+  limit on the server, and one over it loses processes, phone sessions
+  among them.
 
 A team with no Remote Control unit gets none. `remote-control install`
 writes the new unit too, but restarts the server when the unit changed,

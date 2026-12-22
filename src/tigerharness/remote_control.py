@@ -101,11 +101,15 @@ LIMITS = (
 )
 #: :func:`refresh` writes new limits on a running server only when it uses
 #: at most this share of them: a reload puts them on the server at once,
-#: and one over a new memory limit is stopped, which ends every phone
-#: session of the team.
+#: and the kernel then stops processes of a server over its new memory
+#: limit until it fits (phone sessions, or the server, which ends them
+#: all); over its new process limit, no session can start a command.
 _WELL_UNDER = 0.5
 #: The most :func:`refresh` reads of a unit file (ours are under 2 KiB).
 _UNIT_READ_MAX = 64 * 1024
+#: A unit name as :func:`unit_name` makes it (a file name: short, and the
+#: pattern has one open-ended part).
+_UNIT_NAME_SHAPE = re.compile(r"claude-rc-[a-z0-9_.-]{1,200}\.service")
 
 Runner = Callable[[list[str]], "subprocess.CompletedProcess[str]"]
 
@@ -490,7 +494,13 @@ def _working_directory_in(lines: list[str]) -> Path | None:
     value = value.replace("%%", "%") if value else value
     if not value or not os.path.isabs(value):
         return None
-    return Path(value).resolve()
+    try:
+        return Path(value).resolve()
+    except (OSError, ValueError, RuntimeError):
+        # A NUL in the path (ValueError), a loop of links (RuntimeError
+        # before 3.13): no folder, so owned by nobody, never a crash of
+        # whatever looks (a crashed `init --refresh` undoes a landing).
+        return None
 
 
 def read_unit_path_env(unit_path: Path) -> str | None:
@@ -775,8 +785,8 @@ def _use_check(runner: Runner, name: str, memory_max: int) -> str | None:
         return None
     return (f"its server uses {_size(memory + swap)} of memory and {tasks} "
             f"tasks now, not well under the new limits ({_size(memory_max)}, "
-            f"{_TASKS_MAX} tasks); put on it now they could stop it, which "
-            f"ends every phone session of the team")
+            f"{_TASKS_MAX} tasks); put on it now, they could end its phone "
+            f"sessions")
 
 
 def _read_unit_at(dir_fd: int, name: str) -> str:
@@ -870,8 +880,13 @@ def refresh(
     name = unit_name(team_dir)
     for unit in owned:
         if unit.name != name:
+            # A name found in the folder, which anyone can write: printed
+            # only in the shape unit_name gives, since the landing passes
+            # these lines on to agents.
+            shown = unit.name if _UNIT_NAME_SHAPE.fullmatch(unit.name) else (
+                "a unit whose name is not in the shape tigerharness writes")
             result.messages.append(
-                f"left {unit.name} unchanged: it serves {team_dir}, but "
+                f"left {shown} unchanged: it serves {team_dir}, but "
                 f"tigerharness names this team's unit {name}, so it was not "
                 f"written by tigerharness")
     if unit_dir / name not in owned:
