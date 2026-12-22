@@ -73,13 +73,29 @@ service and kill the watcher for good. ``RuntimeMaxSec=4h`` caps one
 drive. There is no budget cap unless one is given at install time; the
 Operator runs drives uncapped by design.
 
+Each unit has a memory and a process limit (:data:`DRIVE_LIMITS`,
+:data:`CHECK_LIMITS`), so a runaway (a test reading ``/dev/zero``, a fork
+bomb) stays inside its own unit: the kernel stops it there and touches
+nothing else. A drive may use three quarters of the computer's memory and
+no swap, and a drive's processes are the first the kernel stops when the
+computer as a whole runs out. A drive stopped by its limit
+ends with result ``oom-kill``; the report says so in plain words
+(:func:`_memory_words`) and its task is resumed as after any crash. A
+process started through ``systemd-run`` or ``systemctl start`` runs in a
+unit of its own, outside these limits. ``init --refresh`` writes the
+limits into an installed team's units, and its ``daemon-reload`` applies
+the memory and process limits to running drives at once (measured,
+systemd 262); a drive started before it keeps its old OOM score.
+
 A team installed before parallel drives has the drive in the service
 itself (it runs ``claude``); ``drive-timer install`` (or ``init
 --refresh``) turns that unit into the dispatcher and adds the template,
 keeping its settings. A drive still running in the old unit finishes
-undisturbed (the check keeps its four-hour ``TimeoutStartSec``, which a
+(the check keeps its four-hour ``TimeoutStartSec``, which a
 ``daemon-reload`` applies to the running unit), and no check runs until
-it ends.
+it ends; but the same reload gives it the check's small memory limit, so
+one that holds more is stopped and resumed as after a crash. (That shape
+was only ever on ``develop``, 2026-12-08 to 09, and never released.)
 
 The patterns are :mod:`tigerharness.remote_control`'s, and so are its
 helpers, called through the module so the suite's sandbox applies:
@@ -197,6 +213,10 @@ NOT_RUNNABLE_EXIT = 126
 #: force (:mod:`tigerharness.guard_check`; EX_NOPERM): no ``claude``
 #: starts, the unit fails, and the report tells the Operator what is wrong.
 GUARD_EXIT = 77
+#: How long the report's look at a drive's tools waits for claude's start
+#: line (:func:`_tools_problems`): it runs inside ``ExecStopPost=``, which
+#: systemd ends after 90 s.
+REPORT_LOOK_S = 20.0
 #: Both scripts run under ``/bin/sh`` with the paths as arguments, never
 #: inside the script, so no path is parsed by the shell. It also keeps
 #: tigerharness out of the executable slot, where systemd refuses a path
@@ -211,6 +231,47 @@ DISPATCH_NAME = "drive-dispatch"
 #: picked (or could not tell which run): the unit fails, and the report
 #: says to read the log.
 DISPATCH_FAILED_EXIT = 1
+
+#: A drive's limits, as ``[Service]`` lines. A share of the computer's
+#: memory, so it fits any computer. Over 110 drives here (2026-12) the
+#: median peak was 0.9 GB and 9 in 10 stayed under 2.7 GB; the two
+#: biggest that ended well, 9.2 GiB (with 1 GiB of swap) and 10.7 GiB
+#: (fuzzers, mutation runs and memory probes, page cache counted), fit
+#: under 75% of 15.6 GiB; the two kills, 13.8 and 13.9 GiB with 5 to 6
+#: GiB of swap on top, would have stopped here. No swap: swap counts too,
+#: or a runaway fills it first. (A swap share is no fit for any computer:
+#: systemd 262 reads ``MemorySwapMax=25%`` as a quarter of the memory, not
+#: of the swap, measured on an installed unit.) The rest of the computer
+#: keeps a quarter of the memory and all of the swap. Live drives ran 26
+#: to 47 tasks (threads count), the fork bomb about 2,700.
+#: ``OOMScoreAdjust``: when the computer as a whole runs out (two drives
+#: running away at once, say), the kernel stops a drive's process before
+#: anything at the user's default (200 here). ``OOMPolicy=stop``
+#: (systemd's default, written out) then ends the whole drive.
+DRIVE_LIMITS = (
+    ("MemoryMax", "75%"),
+    ("MemorySwapMax", "0"),
+    ("TasksMax", "512"),
+    ("OOMScoreAdjust", "500"),
+    ("OOMPolicy", "stop"),
+)
+#: The check's limits: a fixed size, since a one-second job does not grow
+#: with the computer. It peaked at 64 to 160 MiB here (2026-12-12 to 19),
+#: the hand-off a drop-in runs after it included. A unit its
+#: ``OnFailure=`` starts (the watchdog) runs outside them.
+CHECK_LIMITS = (
+    ("MemoryMax", "512M"),
+    ("MemorySwapMax", "0"),
+    ("TasksMax", "64"),
+)
+#: The cgroup v2 hierarchy, and where a process finds its own group there.
+#: ``ExecStopPost=`` runs in the unit's group, so the report reads the
+#: unit's memory and process counters (:func:`_memory_words`,
+#: :func:`_tasks_words`).
+CGROUP_ROOT = Path("/sys/fs/cgroup")
+PROC_CGROUP = Path("/proc/self/cgroup")
+#: The most the report reads of one kernel file.
+_CGROUP_READ_MAX = 4096
 
 _MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/\[\]-]*$")
 _BUDGET_RE = re.compile(r"^[0-9]+(\.[0-9]+)?$")
@@ -557,6 +618,11 @@ def _edited_by_hand(path: Path) -> bool:
         return True
 
 
+def _limit_lines(limits: tuple[tuple[str, str], ...]) -> str:
+    """*limits* as unit lines, one ``Key=value`` each."""
+    return "\n".join(f"{key}={value}" for key, value in limits)
+
+
 def render_service(
     *, team_dir: Path, tigerharness_bin: Path, path_env: str,
 ) -> str:
@@ -582,6 +648,10 @@ Nice=10
 # from when it started, so a shorter cap would kill a drive still running
 # in it.
 TimeoutStartSec=4h
+# Limits: a runaway check stays inside this unit, where the kernel stops
+# it and nothing else. What runs after the check in this unit (a drop-in's
+# hand-off, say) has them too; a unit its OnFailure= starts does not.
+{_limit_lines(CHECK_LIMITS)}
 # The gate. `journal due` exit 10 (nothing a drive would claim) skips the
 # check quietly. Any other failure (255 for an unreadable journal or a
 # session that would bill the API, a crash, an old or missing
@@ -639,6 +709,12 @@ Environment={INSIDE_ENV}=%n
 Nice=10
 # The hard cap on one drive. There is no budget cap unless one was given.
 RuntimeMaxSec=4h
+# Limits: a runaway (a test reading /dev/zero, a fork bomb) stays inside
+# this drive, where the kernel stops it and nothing else; when the whole
+# computer runs out, a drive goes first. A process started through
+# systemd-run runs outside them. To change them, see "Limits" in
+# docs/drive-timer.md: a drop-in, which a refresh leaves alone.
+{_limit_lines(DRIVE_LIMITS)}
 # `drive-timer run` holds a drive slot (a machine-wide limit shared by every
 # team) for as long as claude runs, and exits as claude did. When another
 # drive took the last slot first, it exits {NO_SLOT_EXIT}: a quiet skip.
@@ -1591,29 +1667,57 @@ def _guard_failure(team_dir: Path) -> tuple[str, str]:
     drives of every task due tell the Operator once a day, and a new
     problem is told at once. The drive's command is read from its
     installed unit file (a drop-in is not read)."""
-    from . import guard_check
+    from . import guard_check, tool_check
 
     service = rc.default_unit_dir() / service_name(team_dir)
+    words: list[str] | None = None
     try:
-        command = guard_check.command_problems(_claude_words(service),
-                                               team_dir)
+        words = _claude_words(service)
+        command = guard_check.command_problems(words, team_dir)
     except ValueError as exc:
         command = [guard_check.Problem(
             "command-unreadable", f"the drive's command cannot be read "
             f"({exc})", f"`tigerharness drive-timer install --force "
             f"--team-dir {team_dir}` writes it again")]
     found = guard_check.check(team_dir) + command
+    if not found and words:
+        found = _tools_problems(words)
     if not found:
         return "guard:gone", (
             f"{team_dir.name}: a drive did not start, because the "
             f"hard-limits guard was not in force when it started. A look "
-            f"now finds nothing wrong in the team's guard files or in the "
-            f"drive's command in its unit file. The log shows what was "
-            f"wrong.")
+            f"now finds nothing wrong in the team's guard files, in the "
+            f"drive's command in its unit file, or in the tools that "
+            f"command is offered. The log shows what was wrong.")
+    if all(p.key in tool_check.KEYS for p in found):
+        # Claude Code updates itself: nobody here need have changed a thing.
+        return guard_check.key(found), (
+            f"{team_dir.name}: no drive starts, because "
+            f"{guard_check.describe(found)}")
     return guard_check.key(found), (
         f"{team_dir.name}: no drive starts, because "
         f"{guard_check.describe(found)} If nobody changed it on purpose, "
         f"find out what did before you put it back.")
+
+
+def _tools_problems(words: list[str]) -> list["guard_check.Problem"]:
+    """What the tool check (:func:`tigerharness.tool_check.check`) finds
+    now in the installed drive's command *words*, so the note says what
+    made ``drive-timer run`` refuse a drive when the guard's files are
+    fine. Its own deadline is short: this runs in ``ExecStopPost=``."""
+    from . import guard_check, tool_check
+
+    if tool_check.offers_no_tools(words):
+        return []
+    setup = _child_setup(os.getpid(), signal.pthread_sigmask(signal.SIG_BLOCK, ()),
+                         _load_prctl())
+    try:
+        return tool_check.check(guard_check.guarded_argv(words),
+                                _claude_env(os.environ), setup=setup,
+                                deadline=REPORT_LOOK_S)
+    except tool_check.CannotStart as exc:
+        return [tool_check.failed(f"claude cannot be started "
+                                  f"({type(exc.cause).__name__})")]
 
 
 def _slot_failure() -> str:
@@ -1630,6 +1734,105 @@ def _slot_failure() -> str:
     return ("No drive ran: the drive slots could not be used when it "
             "started, though a look at them now finds nothing wrong. The "
             "log shows why.")
+
+
+def _read_kernel(path: Path) -> str:
+    """The start of a small kernel file (``/proc``, ``/sys/fs/cgroup``)."""
+    with open(path, "rb") as fh:
+        return fh.read(_CGROUP_READ_MAX).decode("ascii")
+
+
+def _own_group() -> Path | None:
+    """The folder of the control group this process runs in (cgroup v2),
+    or None when it cannot be told. ``ExecStopPost=`` runs in the unit's
+    own group, which still holds the counters of the run that just
+    ended."""
+    try:
+        group = next((line[3:] for line in
+                      _read_kernel(PROC_CGROUP).splitlines()
+                      if line.startswith("0::")), "")
+    except (OSError, ValueError):
+        return None
+    parts = group.split("/")
+    if not group.startswith("/") or ".." in parts:
+        return None
+    return CGROUP_ROOT.joinpath(*filter(None, parts))
+
+
+def _count(path: Path, key: str) -> int:
+    """The number on *key*'s line of a kernel counter file such as
+    ``memory.events``. Raises OSError, ValueError or StopIteration."""
+    return int(next(line[len(key) + 1:]
+                    for line in _read_kernel(path).splitlines()
+                    if line.startswith(key + " ")))
+
+
+def _own_memory() -> tuple[bool, str] | None:
+    """Whether the unit this process runs in reached its own memory limit
+    (the kernel's ``oom`` count in its ``memory.events``), and that limit
+    in words ("" when it has none). None when either cannot be read: no
+    cgroup v2, or not run by systemd."""
+    folder = _own_group()
+    try:
+        if folder is None:
+            return None
+        reached = _count(folder / "memory.events", "oom") > 0
+        limit = _read_kernel(folder / "memory.max").strip()
+    except (OSError, ValueError, StopIteration):
+        return None
+    if not limit.isdigit():
+        return reached, ""
+    size = int(limit)
+    return reached, (f"{size / 2**30:.1f} GiB" if size >= 2**30
+                     else f"{size // 2**20} MiB")
+
+
+def _tasks_words(who: str) -> str:
+    """A sentence for a failed unit in which a new process was refused at
+    some point (the ``max`` count in its ``pids.events``): nothing is
+    stopped there, new processes just cannot start, so a drive may hang or
+    fail for it. "" when none was, or that cannot be read.
+
+    Its own limit is named only when its peak reached it (``pids.peak``):
+    before Linux 6.13, or with ``pids_localevents``, the count also takes
+    in refusals by a limit above the unit (Sakuragi, review 2)."""
+    folder = _own_group()
+    try:
+        if folder is None or not _count(folder / "pids.events", "max"):
+            return ""
+        limit = _read_kernel(folder / "pids.max").strip()
+    except (OSError, ValueError, StopIteration):
+        return ""
+    try:
+        own = (limit.isdigit() and int(_read_kernel(
+            folder / "pids.peak").strip()) >= int(limit))
+    except (OSError, ValueError):
+        own = False
+    if own:
+        return (f"It reached the most processes {who} may have ({limit}), "
+                f"so new ones could not start.")
+    return ("At some point new processes could not start in it (its own "
+            "process limit, or one above it).")
+
+
+def _memory_words(who: str) -> str:
+    """Why a unit that ended ``oom-kill`` (the kernel's out-of-memory
+    killer stopped a process in it) ran out, in plain words. *who* is "a
+    drive" or "the check". ``ExecStopPost=`` runs in the unit's own group,
+    so its counters say whether it reached its own limit or the computer
+    as a whole ran out (measured on systemd 262)."""
+    found = _own_memory()
+    if found is None:
+        return ("It ran out of memory: its own limit or the computer's "
+                "(the kernel's log says which: `journalctl -k -g 'out of "
+                "memory'`).")
+    reached, limit = found
+    if reached:
+        return (f"It used all the memory {who} may have"
+                f"{f' ({limit})' if limit else ''}, so the computer stopped "
+                f"it; nothing else was touched.")
+    return ("The computer as a whole ran out of memory, so other programs "
+            "may have been stopped too.")
 
 
 def _first_stderr_line(probe: Runner, argv: list[str]) -> str:
@@ -1725,6 +1928,15 @@ def _report_failure(
         return result
     slots = (" " + _slot_failure()
              if code == "exited" and exit_status == str(SLOT_ERROR_EXIT) else "")
+    who = "the check" if is_check else "a drive"
+    memory = _memory_words(who) if kind == "oom-kill" else ""
+    tasks = _tasks_words(who)
+    # The unit's log too: what the report prints lands there.
+    if memory:
+        result.messages.append(f"out of memory: {memory}")
+    if tasks:
+        result.messages.append(f"process limit: {tasks}")
+    limits = " ".join(filter(None, (memory, tasks)))
     logs = f"Logs: `journalctl --user -u {unit.removesuffix('.service')} -n 50`"
     if kind == "exit-code" and not code:
         key, why = _gate_failure(team_dir, unit, probe)
@@ -1737,7 +1949,7 @@ def _report_failure(
         text = (f"{team_dir.name}: some work may not have started, because "
                 f"the check for work did not end cleanly (result {kind}"
                 f"{', exit ' + exit_status if exit_status else ''})."
-                f"{slots}\n{logs}")
+                f"{' ' + limits if limits else ''}{slots}\n{logs}")
     elif kind == "exit-code" and exit_status == str(GUARD_EXIT):
         key, text = _guard_failure(team_dir)
         text += f"\n{logs}"
@@ -1759,6 +1971,8 @@ def _report_failure(
                 + (f": {title or task}" if task else "") + f"\n{ending}")
         if kind == "exit-code" and exit_status == str(STOPPED_EXIT):
             text += " Something sent it a stop signal."
+        if limits:
+            text += f" {limits}"
         text += stuck
         text += f"\n{logs}"
     from .journal.lock import report_lock
@@ -2017,6 +2231,17 @@ def _wait(child: "subprocess.Popen[bytes]", parent: int,
     return code
 
 
+def _claude_env(environ: Mapping[str, str]) -> dict[str, str]:
+    """The environment a drive's ``claude`` gets: *environ* without what
+    turns every hook off or can run something before the guard
+    (:data:`~tigerharness.guard_check.HOOKS_OFF_ENV`,
+    :data:`~tigerharness.guard_check.START_ENV`)."""
+    from . import guard_check
+
+    dropped = guard_check.HOOKS_OFF_ENV | guard_check.START_ENV
+    return {k: v for k, v in environ.items() if k not in dropped}
+
+
 def run_drive(
     team_dir: Path,
     argv: list[str],
@@ -2024,6 +2249,7 @@ def run_drive(
     env: Mapping[str, str] | None = None,
     popen: Callable[..., "subprocess.Popen[bytes]"] = subprocess.Popen,
     kill: Callable[[int, int], None] = os.kill,
+    probe: Callable[..., list] | None = None,
 ) -> int:
     """``ExecStart``: run the drive's ``claude`` command *argv* while
     holding a drive slot, and exit as it did.
@@ -2037,8 +2263,12 @@ def run_drive(
     (:func:`~tigerharness.guard_check.guarded_argv`), and starts without
     the variables that turn every hook off
     (:data:`~tigerharness.guard_check.HOOKS_OFF_ENV`) or can run something
-    before the guard (:data:`~tigerharness.guard_check.START_ENV`). No
-    slot free:
+    before the guard (:data:`~tigerharness.guard_check.START_ENV`). With a
+    slot taken, the tool check looks at what tools that command is offered
+    (:func:`tigerharness.tool_check.check`, or *probe*, the same way;
+    never for the health check's ``true``): a tool it must not have, a
+    ``--settings`` that did not take effect, or a look that failed is
+    :data:`GUARD_EXIT` too. No slot free:
     :data:`NO_SLOT_EXIT`, a quiet skip. The limit or the slots unusable:
     :data:`SLOT_ERROR_EXIT`. ``claude`` not startable:
     :data:`NOT_FOUND_EXIT` or :data:`NOT_RUNNABLE_EXIT`. Otherwise
@@ -2073,9 +2303,12 @@ def run_drive(
         print(f"drive-timer run: no drive started in {team_dir}: "
               f"{guard_check.describe(found)}", file=sys.stderr)
         return GUARD_EXIT
+    from . import tool_check
+
+    look = not tool_check.offers_no_tools(argv)
     argv = guard_check.guarded_argv(argv)
     dropped = guard_check.HOOKS_OFF_ENV | guard_check.START_ENV
-    child_env = {k: v for k, v in os.environ.items() if k not in dropped}
+    child_env = _claude_env(os.environ)
     for name in sorted(dropped & set(os.environ)):
         why = ("it can turn every hook off"
                if name in guard_check.HOOKS_OFF_ENV else
@@ -2093,8 +2326,23 @@ def run_drive(
               f"computer is in use, so a later check starts it. "
               f"`tigerharness drive-timer limit` shows them.", file=sys.stderr)
         return NO_SLOT_EXIT
-    _version.note_in_log()  # a drive starts here
     prctl = _load_prctl()
+    if look:
+        try:
+            found = (probe or tool_check.check)(argv, child_env, setup=_child_setup(
+                os.getpid(), signal.pthread_sigmask(signal.SIG_BLOCK, ()), prctl))
+        except tool_check.CannotStart as exc:
+            lease.release()
+            print(f"drive-timer run: cannot start {argv[0]}: {exc}",
+                  file=sys.stderr)
+            return (NOT_FOUND_EXIT if isinstance(exc.cause, FileNotFoundError)
+                    else NOT_RUNNABLE_EXIT)
+        if found:
+            lease.release()
+            print(f"drive-timer run: no drive started in {team_dir}: "
+                  f"{guard_check.describe(found)}", file=sys.stderr)
+            return GUARD_EXIT
+    _version.note_in_log()  # a drive starts here
     feed = drive_feed.open_feed(team_dir, drive_task(team_dir, unit), env)
     with lease:
         # SIGCHLD ignored by whoever started this process would have the
