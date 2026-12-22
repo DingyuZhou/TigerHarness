@@ -200,10 +200,10 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
    and command are the ones init wrote, of a `command` hook, and it holds no
    other hook or key; for entries changed by hand it names the tools they
    leave out and prints an entry of the guard alone to add for them). It
-   keeps a session from
-   reading the token by accident or by its name, not from a command on a folder
-   above it (`grep -r`, `cp -r` or `tar` of `~/.config`) or one that builds the
-   name, nor one set on it ([security.md](../security.md#what-it-guards)). The rest of the reach the
+   keeps a session from reading the token by accident or by its name, not
+   from a command on a folder above it (`grep -r`, `cp -r` or `tar` of
+   `~/.config`) or one that builds the name, nor one set on it
+   ([security.md](../security.md#what-it-guards)). The rest of the reach the
    lead cannot check: GitHub documents no way for a token to show its own
    repositories or permissions (only a GitHub App can list a token's repositories,
    and only for an organization's; `GET /user/repos` is documented as the account's
