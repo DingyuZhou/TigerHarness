@@ -1301,6 +1301,11 @@ def test_a_command_line_naming_the_lead_token_folder_is_denied(
     ("Read", "file_path", "link\x00/token", False),
     ("Read", "file_path", "/etc/x\x00.conf", False),
     ("Read", "file_path", "/etc/x\ud800.conf", False),
+    # In any case as a Mac's file system folds it: ß as ss, ſ as s.
+    ("Read", "file_path", f"~/.config/tigerharneß/{LEAD_GH}/token", True),
+    ("Grep", "path", "~/.config/tigerharneſs", True),
+    # `..` once the link is followed: the folder that holds the token's.
+    ("Grep", "path", "link/..", True),
 ])
 def test_a_path_in_the_lead_token_folder_is_denied(
         tool: str, key: str, target: str, denied: bool, team: Path,
@@ -1313,6 +1318,81 @@ def test_a_path_in_the_lead_token_folder_is_denied(
     cwd = team.parent if target.startswith("../") else team
     assert _denied({"tool_name": tool, "cwd": str(cwd),
                     "tool_input": {key: path}}, team, lead_home) is denied
+
+
+def test_dots_are_taken_out_before_links_too(team: Path,
+                                            lead_home: Path) -> None:
+    """Claude Code's tools take `..` out of a path as text, before any
+    link is followed; the file system follows links first. Both count."""
+    config = lead_home / ".config"
+    (config / "away").symlink_to(team)
+    for tool, key, path in (
+            ("Read", "file_path",
+             f"{config}/away/../tigerharness/{LEAD_GH}/token"),
+            ("Glob", "path", f"{config}/away/../tigerharness/{LEAD_GH}"),
+            ("Grep", "path", f"{config}/away/..")):
+        assert _denied({"tool_name": tool, "cwd": str(team),
+                        "tool_input": {key: path}}, team, lead_home), path
+    assert not _denied({"tool_name": "Grep", "cwd": str(team),
+                        "tool_input": {"path": f"{config}/away/x/.."}},
+                       team, lead_home)
+
+
+def test_a_home_in_another_unicode_form_is_the_same(
+        tmp_path: Path, team: Path) -> None:
+    """A Mac's file system opens a name in either Unicode form."""
+    home = tmp_path / "caf\u00e9"
+    (home / ".config" / "tigerharness" / LEAD_GH).mkdir(parents=True)
+    assert _denied({"tool_name": "Read", "cwd": str(team), "tool_input": {
+        "file_path": f"{tmp_path}/cafe\u0301/.config/tigerharness/"
+                     f"{LEAD_GH}/token"}}, team, home)
+
+
+def test_a_home_given_through_a_link_is_followed(
+        tmp_path: Path, team: Path, lead_home: Path) -> None:
+    """The token's folder is judged where its links lead, as a path is."""
+    home = tmp_path / "home-link"
+    home.symlink_to(lead_home)
+    token = lead_home / ".config" / "tigerharness" / LEAD_GH / "token"
+    assert _denied({"tool_name": "Read", "cwd": str(team),
+                    "tool_input": {"file_path": str(token)}}, team, home)
+
+
+def test_a_path_python_cannot_resolve_is_read_by_its_name(
+        team: Path, lead_home: Path,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Python 3.11 and 3.12 raise on a loop of links. Such a path counts
+    when it names the token's folder, its other reading is judged, and
+    the rest of the guard goes on."""
+    (team / "link").symlink_to(
+        lead_home / ".config" / "tigerharness" / LEAD_GH)
+    real = Path.resolve
+
+    def resolve(self: Path, strict: bool = False) -> Path:
+        if "ring" in self.parts:
+            raise RuntimeError(f"Symlink loop from {self}")
+        return real(self, strict)
+    monkeypatch.setattr(Path, "resolve", resolve)
+
+    def read(path: str) -> bool:
+        return _denied({"tool_name": "Read", "cwd": str(team),
+                        "tool_input": {"file_path": path}}, team, lead_home)
+    assert read(f"~/.config/tigerharness/{LEAD_GH}/ring")
+    assert read("ring/../link/token")
+    assert not read("ring/token")
+
+    # A loop where the token's folder is: it is judged as written.
+    def at_folder(self: Path, strict: bool = False) -> Path:
+        if self.name == LEAD_GH:
+            raise RuntimeError(f"Symlink loop from {self}")
+        return real(self, strict)
+    monkeypatch.setattr(Path, "resolve", at_folder)
+    assert read(f"~/.config/tigerharness/{LEAD_GH}/token")
+    asked = hl.decide({"tool_name": "Write", "cwd": str(team), "tool_input": {
+        "file_path": "/etc/x.conf"}},
+        team_root=team, home=lead_home)
+    assert asked is not None and asked["hookSpecificOutput"][
+        "permissionDecision"] == "ask"
 
 
 def test_every_path_key_is_looked_at(team: Path, lead_home: Path) -> None:
