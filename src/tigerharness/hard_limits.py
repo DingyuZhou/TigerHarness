@@ -2238,13 +2238,21 @@ def _names_lead_gh(command: str) -> bool:
     ``"lead"-gh``, ``lead\\-gh``, and ``lead-`` and ``gh`` with two
     backticks and a blank between them. Read twice: with the line ends
     after a backslash taken out with the rest, and taken out first, as
-    the shell does, so that no line either reading finds gets past."""
+    the shell does, so that no line either reading finds gets past; and
+    each of those with each of :data:`_EMPTY_BACKTICKS`."""
     text = command.lower()
     joined = text.replace("\\\n", "")
-    return any(LEAD_GH.name in line for line in (
-        text, joined,
-        re.sub(r"\\\n|[\"'\\`]", "", re.sub(r"`\s*`", "", text)),
-        re.sub(r"[\"'\\`]", "", re.sub(r"`\s*`", "", joined))))
+    return LEAD_GH.name in text or LEAD_GH.name in joined or any(
+        LEAD_GH.name in re.sub(r"\\\n|[\"'\\`]", "", re.sub(empty, "", text))
+        or LEAD_GH.name in re.sub(r"[\"'\\`]", "", re.sub(empty, "", joined))
+        for empty in _EMPTY_BACKTICKS)
+
+
+#: Backticks around what the shell reads as nothing, for
+#: :func:`_names_lead_gh`: blanks; and blanks or a backslash before a line
+#: end, which inside backticks may be written twice. Both, as each takes
+#: out spans the other leaves.
+_EMPTY_BACKTICKS = (r"`\s*`", r"`(?:\s|\\{1,2}\n)*`")
 
 
 def _at_lead_gh(file_path: str, cwd: Path, home: Path,
