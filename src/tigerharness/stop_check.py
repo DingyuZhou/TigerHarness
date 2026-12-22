@@ -28,9 +28,9 @@ the message says the pause in fixed words, not in the file's. Many files,
 each within the bound, would still take longer to read than the hook's
 time: past :data:`FOLDERS_MAX` folders, or :data:`SCAN_MAX` bytes read
 before a stop for the session's task is found, and when
-``journal/active`` cannot be listed (a ``chmod``), the check says it could not read the journal
-(:data:`UNREAD`), so that a stop hidden that way is an alarm, not
-silence.
+``journal/active`` cannot be listed (a ``chmod``), the check says it
+could not read the journal (:data:`UNREAD`), so that a stop hidden that
+way is an alarm, not silence.
 
 The task is found by the session id its claim recorded
 (``owner.session_id``), so it reaches the drive timer's drives and a
@@ -85,10 +85,10 @@ UNREAD = (
     f"cannot be listed, or holds far more than a team's tasks need (more "
     f"than {FOLDERS_MAX} entries, or more than "
     f"{SCAN_MAX // (1024 * 1024)} MiB of `status.json` files to read); a "
-    f"session may have planted files there. So it cannot tell whether a journal task you work on was "
-    f"asked to stop: if you work on one, look with `tigerharness journal "
-    f"status <task-id>`. Tell the Operator once (a helper session: tell the "
-    f"session that started you).")
+    f"session may have planted files there. So it cannot tell whether a "
+    f"journal task you work on was asked to stop: if you work on one, look "
+    f"with `tigerharness journal status <task-id>`. Tell the Operator once "
+    f"(a helper session: tell the session that started you).")
 
 
 class _Unreadable(Exception):
@@ -142,8 +142,9 @@ def held_task(journal: Path, session: str, asked: bool) -> str | None:
     only of one the Operator asked to stop. Raises :class:`_Unreadable`
     when ``journal/active`` cannot be listed for any reason but its
     absence (a ``chmod``: the journal still finds each task by its path,
-    so a stop would hide there; a file in its place), or holds more than :data:`FOLDERS_MAX` entries, or more than
-    :data:`SCAN_MAX` bytes of files before that task is found."""
+    so a stop would hide there; a file in its place), or holds more than
+    :data:`FOLDERS_MAX` entries, or more than :data:`SCAN_MAX` bytes of
+    files before that task is found."""
     active = journal / "active"
     names: list[str] = []
     try:
