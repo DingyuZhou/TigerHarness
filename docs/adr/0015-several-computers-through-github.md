@@ -291,9 +291,11 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
    and tags that the clone lacks are fetched first, with no branch moved; the
    scan says so when that fails, and then counts what they hold as new. It
    reads the history the commits hold (no replace refs, grafts or
-   commit-graph), and refuses a push that would send an object outside it:
-   `git push` chooses what it sends with the clone's grafts, commit-graph and
-   bitmaps, and the `GIT_` settings of its command line. A helper posts
+   commit-graph), and refuses a push that would send an object outside it,
+   with or without the clone's bitmaps: `git push` chooses what it sends with
+   the clone's grafts and commit-graph and the `GIT_` settings of its command
+   line, and with the bitmaps unless a setting or a shallow clone says not to.
+   A helper posts
    its pull request's title and body, and its comments, through `helper pr` and
    `helper comment`, which check them first. A session that means to can skip a
    git hook: the login of rule 9 is the wall, the check catches mistakes.
@@ -351,17 +353,19 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
      setup names in the clone's git config (`tigerharness.program`): the one
      setup ran from, by its full path. Setup refuses an editable install, such
      as a checkout's `.venv`, one inside the clone, one built from anywhere
-     but the project's own repository or a package index (a folder on this
-     computer, `uv tool install .`; a fork; a pull request's ref; a wheel
-     installed by name from a folder, with `--find-links`, notes nothing and
-     looks like one from an index), and one with no
+     but the project's own repository, fetched with git by a branch or tag
+     name, or a package index (a folder on this computer, `uv tool install .`;
+     a fork; a pull request's ref; a commit id, which GitHub serves from any
+     fork through the project's address too), and one with no
      `tigerharness` beside its Python (run as `python -m`): the program is
      installed from the project's own repository, not from the clone, whose
      files a session can change, and with no uv settings from the folder it
      runs in (`uv tool install --no-config --reinstall 'tigerharness[all] @
      git+https://github.com/DingyuZhou/TigerHarness@develop'`). The hook
      refuses to be written from another program, and setup names a hook an
-     older setup wrote that runs another one. Deny rules keep Bash commands, Edit and Write off
+     older setup wrote that runs another one. A wheel installed by name from
+     a folder (`--find-links`) notes nothing, so setup cannot tell it from one
+     from an index. Deny rules keep Bash commands, Edit and Write off
      that copy and the Python it runs on, and off what a session started in the
      clone loads or runs: its `AGENTS.md`, `CLAUDE.md` and `CLAUDE.local.md`, its
      Claude Code settings, skills, hooks, agents, commands, rules, output styles
