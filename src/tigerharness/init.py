@@ -1643,9 +1643,11 @@ _PRIOR_HARD_LIMITS_HASHES: set[str] = {
     "694f980c1520a43533f6a8b1e7ee4069790257ee8a537445b63d1205228fa0ed",
     # 2026-12-21 (69ea7cb): fix: the token check reads a Mac's data volume path as the top one
     "123b33d6b984771bcd0a580b50d9840f0206665c631f18bd2bb0f86d60793488",
+    # 2026-12-21 (a90cd43): fix: the token check looks for the folder in the data volume too
+    "0659577c40675614c2c828165a8b79adce05d9a79c325c13d574e5c8d8eadbc3",
 }
 #: sha256 of the current ``hard_limits.py``.
-_CURRENT_HARD_LIMITS_HASH = "0659577c40675614c2c828165a8b79adce05d9a79c325c13d574e5c8d8eadbc3"
+_CURRENT_HARD_LIMITS_HASH = "1975f45cb2514a4e5aabd585f2b389bf3eafcbbc75e75d5403ccf3d5957b6f35"
 
 
 def install_hard_limits_hook(team_dir: Path) -> str:
