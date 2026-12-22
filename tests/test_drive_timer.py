@@ -1667,7 +1667,8 @@ def test_report_of_a_guard_put_back_before_it_looked(tmp_path: Path) -> None:
     assert slack.sent == [
         "Shohoku: a drive did not start, because the hard-limits guard was "
         "not in force when it started. A look now finds nothing wrong in the "
-        "team's guard files or in the drive's command in its unit file. The "
+        "team's guard files, in the drive's command in its unit file, or in "
+        "the tools that command is offered. The "
         "log shows what was wrong.\n"
         "Logs: `journalctl --user -u claude-drive-shohoku -n 50`"]
 
@@ -1774,9 +1775,11 @@ def test_a_failed_drives_note_reads_on_a_phone(tmp_path: Path) -> None:
      "`claude` could not be started, and drives fail until it can be."),
     ({"EXIT_STATUS": "143"}, "Stopped. The task is not started. A later check "
      "tries it again. Something sent it a stop signal."),
+    # Where the unit's memory counters cannot be read (the suite's sandbox).
     ({"SERVICE_RESULT": "oom-kill", "EXIT_CODE": "killed", "EXIT_STATUS": "KILL"},
      "Failed (out of memory). The task is not started. A later check tries it "
-     "again."),
+     "again. It ran out of memory: its own limit or the computer's (the "
+     "kernel's log says which: `journalctl -k -g 'out of memory'`)."),
 ])
 def test_a_failed_drives_note_says_what_happened(
     tmp_path: Path, env: dict[str, str], said: str,
