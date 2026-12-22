@@ -332,7 +332,7 @@ DRIVE_DENY = ("SendMessage", "ListAgents", "RemoteTrigger", "mcp__claude_ai_*",
 #: not the default.
 DRIVE_TOOLS = {
     "Bash": "the shell; the hard-limits guard sees every call",
-    "Read": "reads a file",
+    "Read": "reads a file; the guard sees every call",
     "Edit": "edits a file; the guard sees every call",
     "Write": "writes a file; the guard sees every call",
     "NotebookEdit": "edits a notebook file; the guard sees every call",
@@ -342,7 +342,8 @@ DRIVE_TOOLS = {
     "EnterWorktree": "moves this session into a git worktree here",
     "ExitWorktree": "moves this session out of that worktree",
     "Monitor": "runs a shell command and reads its output as it comes; "
-               "the guard sees every call, as Bash's",
+               "the guard reads the command as Bash's, and the web check "
+               "refuses a Monitor that opens a WebSocket (ws) instead",
     "TaskStop": "stops a background command or helper of this session",
     "McpTaskCheck": "reads how a task of an MCP server is going (a drive "
                     "starts none: --strict-mcp-config)",
