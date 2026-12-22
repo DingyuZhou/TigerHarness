@@ -355,15 +355,25 @@ def test_a_planted_status_hides_no_later_stop(paths, team, sandbox_proc,
         "The Operator asked to stop journal task t1 ")
 
 
-@pytest.mark.parametrize("plant", ["fifo", "zero"])
+@pytest.mark.parametrize("plant", ["fifo", "zero", "link"])
 def test_a_planted_pause_file_is_no_pause(paths, team, sandbox_proc,
                                           plant) -> None:
     """Read only in a drive that holds no stop-asked task: this one holds
-    a task, so a pause would be told."""
+    a task, so a pause would be told. A link, even to a real pause, is no
+    pause, as for the drive timer's own reader."""
     _claimed(paths, sandbox_proc, "t1", stop_asked=None)
     pause = paths.root / sc.PAUSE_FILE
-    os.mkfifo(pause) if plant == "fifo" else pause.symlink_to("/dev/zero")
+    if plant == "fifo":
+        os.mkfifo(pause)
+    elif plant == "zero":
+        pause.symlink_to("/dev/zero")
+    else:
+        real = paths.root / "real-pause.json"
+        real.write_text(json.dumps({"paused": True, "why": USED_UP,
+                                    "until": time.time() + 60}))
+        pause.symlink_to(real)
     assert _run(team, drive=True).out == ""
+    assert not sc.usage_pause(paths.root)
     pause.unlink()
     pause.write_text(json.dumps({"paused": True, "why": USED_UP,
                                  "until": time.time() + 60}))
@@ -428,6 +438,16 @@ def test_the_bound_is_the_final_checks() -> None:
     assert sc._ID_CHARS == final_check._ID_CHARS
 
 
+def _read_as(path: Path) -> object:
+    """What ``_read`` gives, a file it raises ``_Held`` for as "held"
+    (spelled by name, so that a test of older code fails on what it
+    gives, not on a missing name)."""
+    try:
+        return sc._read(path)
+    except Exception as exc:
+        return "held" if type(exc).__name__ == "_Held" else exc
+
+
 def test_a_read_that_fails_is_no_file(tmp_path: Path, monkeypatch) -> None:
     (tmp_path / "f").write_text("{}")
     assert sc._read(tmp_path / "f") == b"{}"
@@ -460,7 +480,7 @@ def test_a_file_that_grows_while_read_is_cut_off(tmp_path: Path,
         return os.stat_result(got)
 
     monkeypatch.setattr(sc.os, "fstat", fstat)
-    assert sc._read(tmp_path / "f") is None
+    assert _read_as(tmp_path / "f") == "held"
 
 
 # Many planted files, each within the bound, took longer to read than the
@@ -562,17 +582,32 @@ def test_a_journal_folder_that_is_a_loop_is_an_alarm(paths, team) -> None:
 #: the next 45 s (``/proc/sys/fs/lease-break-time``) an open that does not
 #: wait fails (EWOULDBLOCK), and one that waits waits.
 _HOLDER = """
-import fcntl, os, signal, sys
+import errno, fcntl, os, signal, sys
 fd = os.open(sys.argv[1], os.O_RDWR)
 signal.signal(signal.SIGIO, signal.SIG_IGN)
 try:
     fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_WRLCK)
 except OSError as e:
-    print("no lease:", e.strerror, flush=True)
+    print("no lease:", errno.errorcode.get(e.errno, e.errno), flush=True)
     sys.exit()
 print("leased", flush=True)
 sys.stdin.read()
 """
+
+
+def _hold(status: Path) -> subprocess.Popen:
+    """A lease holder on *status*, holding; the test is skipped where
+    leases cannot be had (leases off, a file system without them), and
+    fails on anything else (EAGAIN: the test left the file open)."""
+    holder = subprocess.Popen([sys.executable, "-I", "-c", _HOLDER,
+                               str(status)], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, text=True)
+    said = holder.stdout.readline().strip()
+    if said.startswith("no lease:") and "EAGAIN" not in said:
+        holder.wait()
+        pytest.skip(said)
+    assert said == "leased", said
+    return holder
 
 
 def test_a_held_task_file_is_an_alarm_not_silence(
@@ -582,19 +617,70 @@ def test_a_held_task_file_is_an_alarm_not_silence(
     not wait, was refused, and the file skipped in silence, while the
     journal's own commands, which wait, still read the stop."""
     _claimed(paths, sandbox_proc, "t1")
-    holder = subprocess.Popen(
-        [sys.executable, "-I", "-c", _HOLDER, str(paths.status_json("t1"))],
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    holder = _hold(paths.status_json("t1"))
     try:
-        said = holder.stdout.readline().strip()
-        if said.startswith("no lease:"):  # leases off, or a file system
-            pytest.skip(said)             # without them: never a pass
-        assert said == "leased"
         assert _run(team).said()["additionalContext"].startswith(UNREAD_START)
+        assert _said(team).startswith(UNREAD_START)  # and in this process
     finally:
         holder.kill()
         holder.wait()
     assert _said(team).startswith("The Operator asked to stop journal task t1 ")
+
+
+def test_a_held_file_of_another_task_hides_no_stop(
+        paths, team, sandbox_proc) -> None:
+    """(Attack 4.) Skipped: the session's own stop, found later, is told;
+    the alarm is for when it is not found."""
+    _claimed(paths, sandbox_proc, "t1")
+    _claimed(paths, sandbox_proc, "a0", session="other")
+    holder = _hold(paths.status_json("a0"))
+    try:
+        assert _said(team).startswith(
+            "The Operator asked to stop journal task t1 ")
+        assert _said(team, session_id="third").startswith(UNREAD_START)
+    finally:
+        holder.kill()
+        holder.wait()
+    assert _said(team, session_id="third") == ""
+
+
+def test_a_task_file_the_journal_reads_is_never_skipped_in_silence(
+        paths, team, sandbox_proc) -> None:
+    """(Attack 4, L-2 and L-3.) The journal's own read follows a link, has
+    no size bound and parses the key however it is spelled, so it still
+    finds the stop: the check must tell it, or say it could not."""
+    from tigerharness.journal.models import read_status
+    _claimed(paths, sandbox_proc, "t1")
+    status = paths.status_json("t1")
+    text = status.read_text()
+    copy = paths.root / "copy.json"
+    copy.write_text(text)
+    status.unlink()
+    status.symlink_to(copy)
+    assert read_status(status, "t1").stop_asked == ASKED
+    assert _said(team).startswith(UNREAD_START)
+    status.unlink()
+    status.write_text(text + " " * sc.STATUS_MAX)
+    assert read_status(status, "t1").stop_asked == ASKED
+    assert _said(team).startswith(UNREAD_START)
+    status.write_text(text.replace('"stop_asked"', '"stop\\u005fasked"'))
+    assert read_status(status, "t1").stop_asked == ASKED
+    assert _said(team).startswith("The Operator asked to stop journal task t1 ")
+
+
+def test_a_link_to_no_file_is_no_task(paths, team, sandbox_proc) -> None:
+    """The journal lists a task only when its status.json is a regular
+    file, links followed: a link to a device or to nothing is no task, and
+    nothing to say; a link to a file is one the check does not read."""
+    _claimed(paths, sandbox_proc, "a0", session="other")
+    status = paths.status_json("a0")
+    real = paths.root / "real.json"
+    real.write_text(status.read_text())
+    for target in ("/dev/zero", paths.root / "nowhere", real):
+        status.unlink()
+        status.symlink_to(target)
+        said = _said(team)  # this session holds nothing
+        assert said.startswith(UNREAD_START) if target == real else not said
 
 
 def test_a_file_too_big_is_not_read_at_all(tmp_path: Path,
@@ -608,4 +694,4 @@ def test_a_file_too_big_is_not_read_at_all(tmp_path: Path,
     real_read = os.read
     monkeypatch.setattr(sc.os, "read",
                         lambda fd, n: reads.append(n) or real_read(fd, n))
-    assert sc._read(big) is None and reads == []
+    assert _read_as(big) == "held" and reads == []
