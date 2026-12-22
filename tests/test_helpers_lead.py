@@ -1982,6 +1982,36 @@ class TestTheLeadsSignIn:
         assert ("not told that it cannot sign in: [Errno 21]"
                 in caplog.text) is isinstance(said, Exception)
 
+    def test_any_error_of_the_message_puts_the_record_back(
+            self, fake, cfg_path, root, caplog, monkeypatch):
+        """And comes out; a record that cannot then be put back counts as
+        told, with a warning."""
+        def none():
+            raise lead.SignIn("no token")
+
+        def down(text):
+            raise RuntimeError("down")
+        with pytest.raises(RuntimeError, match="down"):
+            lead.check_if_lead(root, cfg_path, token=none, notify=down,
+                               journal=Board(), now=NOON)
+        assert "sign_in_told" not in lead.read_state(root)
+        writes, real = [], lead.write_state
+
+        def once(path, data):
+            writes.append(data)
+            if len(writes) > 1:
+                raise OSError(28, "No space left on device")
+            real(path, data)
+        monkeypatch.setattr(lead, "write_state", once)
+        with pytest.raises(lead.SignIn):
+            lead.check_if_lead(root, cfg_path, token=none,
+                               notify=lambda t: False, journal=Board(),
+                               now=NOON)
+        assert "sign_in_told" in lead.read_state(root)
+        assert ("the message that it cannot sign in did not go out but "
+                "counts as told: its record cannot be put back: [Errno 28]"
+                in caplog.text)
+
     def test_a_record_that_cannot_be_written_tells_nothing(
             self, fake, cfg_path, root, monkeypatch, caplog):
         """When it was told is noted before it is said: a record that
@@ -2104,6 +2134,27 @@ class TestARecordNotAsWritten:
             said is None)
         assert ("not told that its record stops it: [Errno 21]"
                 in caplog.text) is isinstance(said, Exception)
+
+    def test_any_error_of_the_message_puts_the_record_back(
+            self, fake, cfg_path, root, caplog):
+        """Also when the told file is gone already: no warning then."""
+        self.bad(root)
+        told = lead.told_path(root, cfg_path.parent)
+
+        def down(text):
+            raise RuntimeError("down")
+        with pytest.raises(RuntimeError, match="down"):
+            lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
+                               notify=down, journal=Board(), now=NOON)
+        assert not told.exists()
+
+        def gone(text):
+            told.unlink()
+            return False
+        with pytest.raises(lead.BadRecord):
+            lead.check_if_lead(root, cfg_path, token=lambda: TOKEN,
+                               notify=gone, journal=Board(), now=NOON)
+        assert not told.exists() and "counts as told" not in caplog.text
 
     @pytest.mark.parametrize("told", [
         "", "noon\n", "x" * 100, "2999-01-01T00:00:00Z\n",

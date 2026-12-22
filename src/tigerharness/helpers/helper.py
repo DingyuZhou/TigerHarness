@@ -434,8 +434,9 @@ def editable() -> bool:
 
 
 #: The project's own repository, the one place :data:`INSTALL` builds
-#: from, in lower case, as an installer notes it.
-PROJECT_SOURCE = "https://github.com/dingyuzhou/tigerharness"
+#: from; :data:`PROJECT_SOURCE` in lower case, as an installer notes it.
+PROJECT_URL = "https://github.com/DingyuZhou/TigerHarness"
+PROJECT_SOURCE = PROJECT_URL.lower()
 
 
 def other_source() -> str:
@@ -446,7 +447,8 @@ def other_source() -> str:
     commit id (which GitHub serves from any fork through the project's
     address too), any of which a session may change; with the revision,
     for the project's own. A name is letters, digits and ``_./-``, not
-    hex digits alone, which may be a commit id. "" for those two."""
+    four or more hex digits alone, which may be a commit id. "" for those
+    two."""
     data = _direct_url()
     if not data:
         return ""
@@ -475,9 +477,9 @@ def install_problem(clone: Path) -> str:
         if not why and (place == root or root in place.parents):
             why = f"installed in this clone ({place}): a session can change it"
     if not why and other_source():
-        why = (f"built from {other_source()}, not the project's own "
-               f"repository by a branch or tag name: a session may change "
-               f"what a later install builds")
+        why = (f"built from {other_source()}, not from the project's "
+               f"repository ({PROJECT_URL}) fetched with git by a branch or "
+               f"tag name: a session may change what a later install builds")
     if not why and not Path(program_path()).is_absolute():
         why = ("run with no `tigerharness` beside its Python (as `python "
                "-m`): the hook would find one by the PATH, which a session "
@@ -1715,6 +1717,30 @@ def remote_commits(url: str,
     return commits
 
 
+def kind_problem(sent: str,
+                 run: Callable[..., subprocess.CompletedProcess]) -> str:
+    """Why a push of the refs git gives a pre-push hook (*sent*) gives a
+    branch what is no commit: a tag, which may hold another tag, or a
+    folder's tree or a file, none of which the scan reads. "" when each
+    ref it sends gets a commit. It asks the clone only, so it runs before
+    anything asks the network."""
+    rows = [row for row in (line.rsplit(" ", 3) for line in sent.split("\n"))
+            if len(row) == 4 and row[1].strip("0")]  # not a deletion
+    if not rows:
+        return ""
+    found = _git(run, "cat-file", "--batch-check=%(objectname) "
+                 "%(objecttype)", stdin=_lines([row[1] for row in rows]))
+    for (source, _, ref, _), line in zip(rows, found.splitlines()):
+        name, kind = line.split(" ", 1)
+        if kind != "commit":
+            how = (f". To push the commit it points at: `git push origin "
+                   f"'{source}^{{commit}}:{ref}'`" if kind == "tag" else "")
+            return (f"a helper's branches hold commits only: this push gives "
+                    f"{ref} the {kind} {name[:12]} ({source}), which the "
+                    f"scan does not read{how}")
+    return ""
+
+
 def history_problem(heads: list[str], fork: tuple[str, ...],
                     run: Callable[..., subprocess.CompletedProcess]) -> str:
     """Why a push of *heads* to the fork, which holds *fork*, may send
@@ -1729,20 +1755,12 @@ def history_problem(heads: list[str], fork: tuple[str, ...],
     walk), and send a tree the commit-graph gives a commit whole: each
     commit it sends must have its own tree. "" when every object it would
     send either way is one of the new commits as they hold themselves, or
-    in their trees: what the scan reads. A head that is no commit (a tag,
-    which may hold another) is refused first: a branch holds commits.
+    in their trees: what the scan reads. *heads* are commits
+    (:func:`kind_problem`).
 
     It keeps the clone's files and settings as git and tools write them
     from sending what no scan reads. A session that means to can get
     past it, as it can skip the hook (ADR 0015)."""
-    for row in _git(run, "cat-file", "--batch-check=%(objecttype) "
-                    "%(objectname)", stdin=_lines(heads)).splitlines():
-        kind, name = row.split(" ", 1)
-        if kind != "commit":
-            return (f"a helper's branches hold commits only: this push "
-                    f"gives one the {kind} {name[:12]}, which the scan does "
-                    f"not read. Push the commit it points at instead, as "
-                    f"`git push origin <name>^{{commit}}:<branch>`")
     lines = _lines(heads) + _excluded(fork)
     bitmaps, walked, held = (set(_git(
         run, "rev-list", "--objects", "--no-object-names", *how,
@@ -1904,8 +1922,11 @@ def push_problem(url: str, sent: str, fork: str) -> str:
         if row and len(parts) != 4:
             return UNREAD_PUSH
         if row and not parts[2].startswith(OWN_REFS):
+            tag = (" (`push.followTags` or `--follow-tags` adds the tags "
+                   "the branch holds: push with `--no-follow-tags`)"
+                   if parts[2].startswith("refs/tags/") else "")
             return (f"a helper pushes its own branches, {OWN_REFS}..., only: "
-                    f"this push updates {parts[2]}")
+                    f"this push updates {parts[2]}{tag}")
     return ""
 
 
@@ -2399,6 +2420,7 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                 sent = sys.stdin.read()
                 problem = push_problem(url, sent, fork_of(cfg, lambda: (
                     GitHub(token(), api) if api else GitHub(token()))))
+                problem = problem or kind_problem(sent, subprocess.run)
                 if problem:
                     print(f"{problem}. Nothing was pushed.", file=out)
                     return REFUSED
