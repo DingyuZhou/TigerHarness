@@ -341,7 +341,8 @@ DRIVE_TOOLS = {
     "ToolSearch": "loads the description of another tool of this list",
     "EnterWorktree": "moves this session into a git worktree here",
     "ExitWorktree": "moves this session out of that worktree",
-    "Monitor": "watches a background command of this session",
+    "Monitor": "runs a shell command and reads its output as it comes; "
+               "the guard sees every call, as Bash's",
     "TaskStop": "stops a background command or helper of this session",
     "McpTaskCheck": "reads how a task of an MCP server is going (a drive "
                     "starts none: --strict-mcp-config)",
