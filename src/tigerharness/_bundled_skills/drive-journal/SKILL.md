@@ -205,10 +205,11 @@ rest at a glance:
 
     tigerharness notify text '<plain words>' --kind <kind> --task <id>
 
-`<kind>` is `question` (once the task is parked), `blocked`, `paused`,
-`done`, `broken` or `risk`. tigerharness writes the first line (what it
-is, whose task, its title; for a question, how to answer), and your words
-follow, quoted: don't repeat those. They are read on a phone: plain
+`<kind>` is `question` (once the task is parked: a wait for their review
+or approval is one too), `blocked`, `paused`, `done`, `broken`, `risk` or
+`news`. tigerharness writes the first line (what it is, whose task, its
+title; for a question, how to answer), and your words follow, quoted:
+don't repeat those. They are read on a phone: plain
 words, what it means for them first, then what you need; no task ids,
 hashes, branch names or test counts, except in a command they need to
 run. The `slack-notify` skill has examples. The question itself lives in

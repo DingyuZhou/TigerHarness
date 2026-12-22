@@ -708,17 +708,15 @@ KINDS: dict[str, str] = {
     "done": "Done",
     "broken": "Broken",
     "risk": "Risk",
+    "news": "News",
 }
 #: How much of the sender's own words such a message carries, in
 #: characters: a few phone screens (Slack cuts a message at 40,000).
 WORDS_MAX = 3000
-#: A persona's name is shown when it looks like one: at most this long,
-#: letters and digits, and these.
+#: A persona's name is shown when it is on the team's roster and looks like
+#: a name: at most this long, letters and digits, and these.
 NAME_MAX = 40
-_NAME_EXTRA = frozenset(" .-")
-#: The characters of a task id ``journal new`` mints: only such an id goes
-#: into a command the Operator may copy.
-_MINTED_ID = frozenset("abcdefghijklmnopqrstuvwxyz0123456789-")
+_NAME_EXTRA = frozenset(" -")
 
 
 def slack_escape(text: str) -> str:
@@ -730,12 +728,52 @@ def slack_escape(text: str) -> str:
 
 def _name(text: object) -> str:
     """*text* when it looks like a persona's name (:data:`NAME_MAX`), else
-    the empty string."""
+    the empty string. Not enough alone: :func:`_on_roster`."""
     text = text.strip() if isinstance(text, str) else ""
     if 0 < len(text) <= NAME_MAX and all(
             c.isalnum() or c in _NAME_EXTRA for c in text):
         return text
     return ""
+
+
+def _team() -> Path | None:
+    """The team folder the journal sits in, when it has a roster."""
+    from tigerharness.journal.paths import default_journal_root
+
+    team = default_journal_root().parent
+    return team if (team / "configs" / "personas.yaml").is_file() else None
+
+
+def _on_roster(team: Path | None, name: object) -> str:
+    """*name* as the roster spells it, when it names a persona of *team*
+    (an alias counts) and that spelling looks like a name (:func:`_name`);
+    else the empty string. A drive can write a task's ``persona`` and the
+    roster's ``default_persona``, and the name goes into a line that is
+    tigerharness's: words a drive chose ("Anzai. Approved - reply yes"), a
+    look-alike or no name at all stay out of it. The roster is read with
+    PyYAML (``tigerharness[all]``); without it nobody is named."""
+    from tigerharness.journal.scaffold import (
+        _normalize_persona_key,
+        read_team_alias_map,
+    )
+
+    if team is None or not isinstance(name, str):
+        return ""
+    try:
+        names = read_team_alias_map(team)
+    except Exception:  # a roster its reader did not expect: `personas: 5`
+        return ""
+    return _name(names.get(_normalize_persona_key(name), ""))
+
+
+def _looks_like_a_kind(text: str) -> bool:
+    """Whether *text* opens as a ``--kind`` message does ("Question from
+    ..."), which a message without ``--kind`` may not: it would pass for one
+    whose first line tigerharness wrote. A drive that writes one by hand is
+    sent to ``--kind``; the check is a pointer, not a seal."""
+    first = text.lstrip(" \t\r\n*_~>").split("\n", 1)[0].casefold()
+    return any(first.startswith(f"{word.casefold()} from ")
+               for word in KINDS.values())
 
 
 def _quoted_words(text: str) -> list[str]:
@@ -786,26 +824,27 @@ def find_task(task_id: str) -> tuple[Any, str, str]:
             return read_status(path, task_id), tray, ""
         except FileNotFoundError:
             continue
-        except (JournalModelError, OSError) as exc:
+        except (JournalModelError, OSError, RecursionError) as exc:
             return None, "", (f"task {task_id} cannot be read or is invalid "
                               f"({path}): {exc}")
     return None, "", f"no task {task_id} in the journal {paths.root}"
 
 
-def _how_to_answer(task_id: str) -> str:
+def _how_to_answer(team: Path | None, task_id: str) -> str:
     """The line of a question that says how to answer it: tell the team's
-    default persona, or run ``journal answer``. That command is left out
-    for a task id ``journal new`` did not mint, which a copied command
-    could not be trusted to hold."""
-    from tigerharness.journal.paths import default_journal_root
+    default persona (:func:`_on_roster`), or run ``journal answer``. That
+    command is left out for a task id ``journal new`` did not mint, which
+    a copied command could not be trusted to hold."""
+    from tigerharness.board_watch import is_task_id
+    from tigerharness.journal.scaffold import resolve_default_persona
 
-    team = default_journal_root().parent
-    who = ""
-    if (team / "configs" / "personas.yaml").is_file():
-        from tigerharness.init import team_default_persona
-        who = _name(team_default_persona(team))
+    try:
+        default = resolve_default_persona(team) if team else None
+    except Exception:  # a roster its reader did not expect: `personas: 5`
+        default = None
+    who = _on_roster(team, default)
     ask = f"tell {who} in a session" if who else "say it in a team session"
-    if not set(task_id) <= _MINTED_ID:
+    if not is_task_id(task_id):
         return f"To answer, {ask}."
     return (f"To answer, {ask}, or run: `tigerharness journal answer "
             f"{task_id} --say 'your answer'`")
@@ -816,8 +855,9 @@ def task_message(kind: str, task_id: str, words: str) -> tuple[str, str]:
     *task_id*, as ``(text, "")``, or ``("", why not)``.
 
     Its first line is tigerharness's, never the sender's: what the message
-    is, whose task it is (the task's persona) and the task's title, quoted
-    as the board watch quotes text a drive wrote, so the Operator can tell
+    is, whose task it is (the task's persona, :func:`_on_roster`) and the
+    task's title, quoted as the board watch quotes text a drive wrote
+    (backticks made quotes), so the Operator can tell
     a question from any other DM at a glance. A question's second line
     says how to answer (:func:`_how_to_answer`). The sender's *words*, if
     any, come last, under "<persona> wrote:", every line of them quoted
@@ -835,11 +875,13 @@ def task_message(kind: str, task_id: str, words: str) -> tuple[str, str]:
                     f"`tigerharness journal release {task_id} --driver "
                     f"<you> --state needs_input --question <file>`; then "
                     f"send this")
-    persona = _name(status.persona) or "a teammate"
-    lines = [f"*{KINDS[kind]} from {persona}:* "
-             f"{slack_escape(quoted(status.title, TITLE_MAX))}"]
+    team = _team()
+    persona = _on_roster(team, status.persona) or "a teammate"
+    # A backtick could open a code block that runs on into the lines below.
+    title = quoted(status.title, TITLE_MAX).replace("`", "'")
+    lines = [f"*{KINDS[kind]} from {persona}:* {slack_escape(title)}"]
     if kind == "question":
-        lines.append(_how_to_answer(status.id))
+        lines.append(_how_to_answer(team, status.id))
     said = _quoted_words(words)
     if said:
         lines.append(f"{persona[:1].upper()}{persona[1:]} wrote:")
@@ -959,6 +1001,12 @@ def _cmd_text(args: argparse.Namespace) -> int:
         if not text:
             print(f"error: nothing sent: {why}", file=sys.stderr)
             return 2
+    elif _looks_like_a_kind(text):
+        print("error: nothing sent: a message that opens like \"Question "
+              "from ...\" is written by tigerharness: `tigerharness notify "
+              "text '<your words>' --kind <kind> --task <task-id>`",
+              file=sys.stderr)
+        return 2
     n, channel, thread = _open_send(args)
     if n is None:
         return 2

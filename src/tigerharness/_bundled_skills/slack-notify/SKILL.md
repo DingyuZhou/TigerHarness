@@ -70,9 +70,11 @@ its title, e.g. `Question from Kim: "Docs cleanup: drop the old pages"`,
 and for a question a line on how to answer. Your words follow, quoted,
 under "Kim wrote:"; leave out what the first lines already say.
 The kinds: `question` (the task must be parked first, `journal release
---state needs_input`), `blocked`, `paused`, `done`, `broken`, `risk`. A
-wrong task id or a question about a task that is not parked sends nothing
-(exit 2, and it says why). The words may be left out.
+--state needs_input`; a wait for their review or approval is one too),
+`blocked`, `paused`, `done`, `broken`, `risk`, `news`. A wrong task id, a
+question about a task that is not parked, or a message without `--kind`
+that opens like one ("Question from ...") sends nothing (exit 2, and it
+says why). The words may be left out.
 
 ## Upload a file
 
