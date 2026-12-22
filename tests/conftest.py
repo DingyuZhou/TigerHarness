@@ -377,6 +377,9 @@ def sandbox_systemd_user(
 
     ``tigerharness.units`` also reads the user's systemd journal, which is
     empty here, and this process's control groups, which name no unit.
+    ``drive_timer``'s report reads its control group's memory counters
+    after a unit runs out of memory: here there is none to read; its tests
+    point it at files of their own.
     """
     import subprocess
 
@@ -415,6 +418,7 @@ def sandbox_systemd_user(
         units, "_journalctl",
         lambda args: subprocess.CompletedProcess(args, 0, "", ""))
     monkeypatch.setattr(units, "_own_cgroup", lambda: "")
+    monkeypatch.setattr(drive_timer, "PROC_CGROUP", sandbox / "no-cgroup")
     return calls
 
 
