@@ -519,7 +519,7 @@ def last() -> Reading:
                  float(data.get("failing_since", 0)))
         if not all(map(math.isfinite, times)):
             raise ValueError("a time that is not a number")
-        return Reading(times[0], _printable(str(data["error"]), REASON_MAX),
+        return Reading(times[0], _printable(_text(data["error"]), REASON_MAX),
                        times[1], _kept(data["limits"]),
                        int(data.get("failures", 0)), times[2])
     except (OSError, LineError, ValueError, KeyError, TypeError,
@@ -544,6 +544,16 @@ def _kept(limits: Any) -> tuple[Limit, ...]:
                                        or _EARLIEST <= resets_at <= _LATEST):
             kept[name] = Limit(name, percent, resets_at)
     return tuple(kept.values())
+
+
+def _text(value: Any) -> str:
+    """*value*, which only text may be: what this module writes there is
+    always a string. Raises TypeError for anything else. ``str()`` would
+    print a list too, and whether a deep one overflows depends on the
+    Python and its stack, so no file is read as one."""
+    if not isinstance(value, str):
+        raise TypeError(f"text expected, not {type(value).__name__}")
+    return value
 
 
 def _printable(text: str, limit: int) -> str:
@@ -717,11 +727,11 @@ def _load_pause(paths: "JournalPaths") -> Pause:
         data = _json_object(_read_small(paths.root / PAUSE_FILE,
                                         STATE_FILE_MAX))
         told = data["told"]
-        return Pause(bool(data["paused"]), str(data["why"]),
+        return Pause(bool(data["paused"]), _text(data["why"]),
                      float(data["until"]), float(data["ends"]),
                      None if told is None else float(told),
                      # Not in a file an earlier version left.
-                     str(data.get("unread") or ""),
+                     _text(data.get("unread") or ""),
                      bool(data.get("unread_told")))
     except (OSError, LineError, ValueError, KeyError, TypeError,
             OverflowError, RecursionError):
