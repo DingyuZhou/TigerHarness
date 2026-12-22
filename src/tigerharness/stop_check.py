@@ -268,20 +268,31 @@ def message(task: str, helper: bool, usage: bool = False) -> str:
 
 
 def answer(event: dict, team: Path) -> dict | None:
-    """The hook's answer to *event*, or None when it has nothing to say."""
+    """The hook's answer to *event*, or None when it has nothing to say:
+    the Operator's stop; else, in a drive, the plan's pause; else, when
+    either look could not read the journal (:class:`_Unreadable`), the
+    alarm. (One that cannot read it does not keep the next from being
+    tried: a planted file would otherwise hide a drive's pause behind the
+    alarm, attack 5.)"""
     journal, session, usage = team / "journal", event["session_id"], False
+    task, unread = None, False
     try:
         task = held_task(journal, session, asked=True)
-        if task is None and os.environ.get(DRIVE_ENV):
-            usage = usage_pause(journal)
-            if usage:
-                task = held_task(journal, session, asked=False)
     except _Unreadable:
+        unread = True
+    if task is None and os.environ.get(DRIVE_ENV):
+        usage = usage_pause(journal)
+        if usage:
+            try:
+                task = held_task(journal, session, asked=False)
+            except _Unreadable:
+                unread = True
+    if task is not None:
+        said = message(task, bool(event.get("agent_id")), usage)
+    elif unread:
         said = UNREAD
     else:
-        if task is None:
-            return None
-        said = message(task, bool(event.get("agent_id")), usage)
+        return None
     return {"hookSpecificOutput": {"hookEventName": EVENT,
                                    "additionalContext": said}}
 

@@ -540,8 +540,12 @@ def test_the_byte_budget_counts_what_is_read(paths, team, sandbox_proc,
     _claimed(paths, sandbox_proc, "t1", stop_asked=None)
     (paths.root / sc.PAUSE_FILE).write_text(json.dumps(
         {"paused": True, "why": USED_UP, "until": time.time() + 60}))
+    size = len(paths.status_json("t1").read_bytes())
     monkeypatch.setattr(sc, "SCAN_MAX", size - 1, raising=False)
     assert _said(team).startswith(UNREAD_START)  # a drive in a pause too
+    monkeypatch.setattr(sc, "SCAN_MAX", size, raising=False)
+    assert _said(team).startswith(  # its task found in the second look
+        "Journal task t1 should stop for now")
 
 
 def test_the_alarm_says_nothing_of_the_files() -> None:
@@ -642,6 +646,23 @@ def test_a_held_file_of_another_task_hides_no_stop(
         holder.kill()
         holder.wait()
     assert _said(team, session_id="third") == ""
+
+
+def test_a_held_file_of_another_task_hides_no_pause(
+        paths, team, sandbox_proc, pause) -> None:
+    """(Attack 5.) The first look, for the Operator's stop, ended in the
+    alarm, and the drive's pause was never looked for: told to check
+    `journal status`, which shows no stop, the drive went on."""
+    _claimed(paths, sandbox_proc, "t0", session="other", stop_asked=None)
+    _claimed(paths, sandbox_proc, "t1", stop_asked=None)
+    assert _said(team).startswith("Journal task t1 should stop for now")
+    status = paths.status_json("t0")
+    copy = paths.root / "copy.json"
+    copy.write_text(status.read_text())
+    status.unlink()
+    status.symlink_to(copy)  # the journal still reads t0; t1 is readable
+    assert _said(team).startswith("Journal task t1 should stop for now")
+    assert _said(team, session_id="third").startswith(UNREAD_START)
 
 
 def test_a_task_file_the_journal_reads_is_never_skipped_in_silence(
