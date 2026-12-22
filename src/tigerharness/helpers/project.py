@@ -219,8 +219,8 @@ def editable() -> bool:
 
 
 #: The project's own repository, the one place the helper's install
-#: command builds from; :data:`PROJECT_SOURCE` in lower case, as an
-#: installer notes it.
+#: command (``helper.INSTALL``) builds from; :data:`PROJECT_SOURCE` in
+#: lower case, as an installer notes it.
 PROJECT_URL = "https://github.com/DingyuZhou/TigerHarness"
 PROJECT_SOURCE = PROJECT_URL.lower()
 
