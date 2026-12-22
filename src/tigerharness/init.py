@@ -1648,9 +1648,14 @@ _PRIOR_HARD_LIMITS_HASHES: set[str] = {
     "123b33d6b984771bcd0a580b50d9840f0206665c631f18bd2bb0f86d60793488",
     # 2026-12-21 (a90cd43): fix: the token check looks for the folder in the data volume too
     "0659577c40675614c2c828165a8b79adce05d9a79c325c13d574e5c8d8eadbc3",
+    # 2026-12-22 (9d7887f): fix: the token check reads /.vol behind a front and before links
+    "1975f45cb2514a4e5aabd585f2b389bf3eafcbbc75e75d5403ccf3d5957b6f35",
+    # 2026-12-21 (061788b): develop's: a path past the system's bounds is not half-resolved,
+    # and a journal that cannot be listed is an alarm
+    "214086b19a15a7cb2a62c0150d5e67a9944a0261c22e27b91e0546190500be5e",
 }
 #: sha256 of the current ``hard_limits.py``.
-_CURRENT_HARD_LIMITS_HASH = "1975f45cb2514a4e5aabd585f2b389bf3eafcbbc75e75d5403ccf3d5957b6f35"
+_CURRENT_HARD_LIMITS_HASH = "e1fbeed55c0cce9937f58f5207fc513206e2bf02be6c6ac48d2c5f1db4b52027"
 
 
 def install_hard_limits_hook(team_dir: Path) -> str:
@@ -1792,9 +1797,12 @@ _PRIOR_STOP_CHECK_HASHES: set[str] = {
     # 2026-12-10 (a4da655): before the usage guard (a drive pauses when the
     # Claude plan is nearly used up).
     "02b47902801e0e5c3e01b396615c0a570becfb5ac20c395ec74fca7acd572ceb",
+    # 2026-12-21 (7c22438): before planted files: a FIFO or /dev/zero in the journal hung it or
+    # filled memory; a folder's name and the pause file's words reached the session.
+    "4505762e99ed48fe43e24facc5f32723424c7d1cf7c52f61c829013de4cef313",
 }
 #: sha256 of the current ``stop_check.py``.
-_CURRENT_STOP_CHECK_HASH = "4505762e99ed48fe43e24facc5f32723424c7d1cf7c52f61c829013de4cef313"
+_CURRENT_STOP_CHECK_HASH = "1ef260bfbb35e45d7fc2d4d046b60177f83a0ddd3151170f0c2728dada3e9541"
 
 
 def install_stop_check_hook(team_dir: Path) -> str:
