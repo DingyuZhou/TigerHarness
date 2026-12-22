@@ -1046,8 +1046,10 @@ write. So `run` gives every drive one helper on its command line,
 is a finding to report, never a step to take. A third `PreToolUse` check
 (`tigerharness.web_check`, matcher `*`, so every tool call) refuses the
 web tools to the drive itself and to every other helper (a
-general-purpose one has a shell beside them), and refuses the web reader
-every tool but those two; a call it cannot read is refused too, and so
+general-purpose one has a shell beside them), and a `Monitor` that opens
+a WebSocket (`ws`) in place of running a command, which reads the web
+too; it refuses the web reader every tool but those two; a call it
+cannot read is refused too, and so
 is one that carries a helper's id without its name, or the web reader's
 name without an id. Any other name without an id is the drive's own call,
 in a session that runs as an agent (`claude --agent`, measured). Claude
