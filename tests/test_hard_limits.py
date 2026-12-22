@@ -1343,6 +1343,13 @@ def test_a_command_line_naming_the_lead_token_folder_is_denied(
     ("Read", "file_path", "/.vol/16777233/33175", True),
     ("Read", "file_path", "/.resolve/x/etc/hosts", False),
     ("Read", "file_path", "/.volume/x", False),
+    # Behind a front, and with `..` after it, which the Mac reads from
+    # the file `/.vol` names.
+    ("Read", "file_path", "/.nofollow/.vol/1/2", True),
+    ("Read", "file_path", "/.vol/1/2/../../../etc/hosts", True),
+    # A front counts only in front.
+    ("Grep", "path", "{team}/backup/System/Volumes/Data", False),
+    ("Grep", "path", "snap/.nofollow", False),
 ])
 def test_a_path_in_the_lead_token_folder_is_denied(
         tool: str, key: str, target: str, denied: bool, team: Path,
@@ -1417,6 +1424,15 @@ def test_a_users_home_is_read_as_python_expands_it_too(
     assert _denied({"tool_name": "Read", "cwd": str(team), "tool_input": {
         "file_path": f"~lead/.config/tigerharness/{LEAD_GH}/token"}},
         team, lead_home)
+
+
+def test_a_link_into_a_macs_numbered_files_counts(
+        team: Path, lead_home: Path) -> None:
+    """`/.vol` names a file by its numbers: it may be the token."""
+    (team / "by-number").symlink_to("/.vol/1/2")
+    assert _denied({"tool_name": "Read", "cwd": str(team),
+                    "tool_input": {"file_path": "by-number"}},
+                   team, lead_home)
 
 
 def test_a_home_in_a_macs_data_volume_is_the_same(
