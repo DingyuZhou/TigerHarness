@@ -503,9 +503,21 @@ def test_no_thread_to_be_had(team: Path, paths: JournalPaths, slack: Slack,
 
 def test_output_that_cannot_be_parsed(team: Path, paths: JournalPaths, slack: Slack,
                                       capfd: pytest.CaptureFixture[str],
-                                      caplog: pytest.LogCaptureFixture) -> None:
-    """It still reaches the log, and the drive's exit code stands."""
+                                      caplog: pytest.LogCaptureFixture,
+                                      monkeypatch: pytest.MonkeyPatch) -> None:
+    """It still reaches the log, and the drive's exit code stands. Whether
+    this output is too deep to parse, or only cut short (a ValueError,
+    skipped), depends on the Python and its stack: too deep is made sure
+    of here."""
     deep = "[" * 100_000
+    loads = json.loads
+
+    def too_deep(text, *args, **kwargs):
+        if text[:2] in ("[[", b"[["):
+            raise RecursionError("maximum recursion depth exceeded")
+        return loads(text, *args, **kwargs)
+
+    monkeypatch.setattr(df.json, "loads", too_deep)
     _task(paths, TASK)
     argv = [claude_shim(team.parent), sys.executable, "+c",
             "print('[' * 100_000)"]
