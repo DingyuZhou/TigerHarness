@@ -1607,6 +1607,8 @@ _PRIOR_HARD_LIMITS_HASHES: set[str] = {
     "902697c0b8bfaf94e5e48f4314707414e397cd683d4bf78db1ef34b08a134910",
     # 2026-12-15 (7b2a620): mitsui: guard fix round 8: waiting readings count, an array is no part of itself
     "9f1240ddbfbfd9b16746af9050c3cc22b838653cfad1e58b58e982e3a7a65758",
+    # 2026-12-15 (4c4a27e): mitsui: guard fix round 9: the readings still waiting count for the whole line
+    "22dcde6d938a9ab21ee9520e81e17ca4c6cdee74788ea4a395da18fc0978b669",
     # 2026-12-21 (ff00d46): fix: the guard keeps sessions away from the lead's token folder
     "25b5935be52c0e91438e8f56cee5da893f62b03d4cf1b56c2a93ab8b20d8b41c",
     # 2026-12-21 (ddb1732): fix: the guard reads Monitor and quoted names; told files written over
@@ -1629,15 +1631,15 @@ _PRIOR_HARD_LIMITS_HASHES: set[str] = {
     "94e122b9f6071e5b30da3ae204c38a561ee5afe8706d3aa6d1c70bbb55962b62",
     # 2026-12-21 (cbb71b0): fix: the guard reads any shell-removable run in the name as nothing
     "132ce26774766afa7519afb2147d47c2903c73095c35f287289f0c484194fa68",
-    # 2026-12-15 (4c4a27e): mitsui: guard fix round 9: the readings still waiting count for the whole line
-    "22dcde6d938a9ab21ee9520e81e17ca4c6cdee74788ea4a395da18fc0978b669",
     # 2026-12-21 (cfd793f): fix: the guard reads $'' quoting in the name as nothing too
     "4b20e0d5c0c74e15bf91ca598cf9035c310ac4248cb525543647b60acd4c63d2",
-    # 2026-12-22 (823b055): Merge upstream/develop into helper/step-3
+    # 2026-12-21 (823b055): Merge upstream/develop into helper/step-3
     "3d68c738d1a302fe4fc004d11f569b98e1864dc9246acd006b20297708f4f61f",
+    # 2026-12-21 (ad7bcde): fix: the token check reads a path no file can have, as the tools do
+    "03a22d0ab167ab0d46766b141c91f2e7ba70ccf44c89489a499055f06ba98807",
 }
 #: sha256 of the current ``hard_limits.py``.
-_CURRENT_HARD_LIMITS_HASH = "03a22d0ab167ab0d46766b141c91f2e7ba70ccf44c89489a499055f06ba98807"
+_CURRENT_HARD_LIMITS_HASH = "c380f87ae27141ad8aaa673180639be681698193b91f81f9e87619f0da7470e1"
 
 
 def install_hard_limits_hook(team_dir: Path) -> str:
