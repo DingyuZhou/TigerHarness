@@ -1648,14 +1648,16 @@ _PRIOR_HARD_LIMITS_HASHES: set[str] = {
     "123b33d6b984771bcd0a580b50d9840f0206665c631f18bd2bb0f86d60793488",
     # 2026-12-21 (a90cd43): fix: the token check looks for the folder in the data volume too
     "0659577c40675614c2c828165a8b79adce05d9a79c325c13d574e5c8d8eadbc3",
+    # 2026-12-21 (061788b): mitsui: a path past the system's bounds is not half-resolved, and a
+    # journal that cannot be listed is an alarm
+    "214086b19a15a7cb2a62c0150d5e67a9944a0261c22e27b91e0546190500be5e",
     # 2026-12-22 (9d7887f): fix: the token check reads /.vol behind a front and before links
     "1975f45cb2514a4e5aabd585f2b389bf3eafcbbc75e75d5403ccf3d5957b6f35",
-    # 2026-12-21 (061788b): develop's: a path past the system's bounds is not half-resolved,
-    # and a journal that cannot be listed is an alarm
-    "214086b19a15a7cb2a62c0150d5e67a9944a0261c22e27b91e0546190500be5e",
+    # 2026-12-22 (47d4974): Merge helper/step-2 into helper/step-3
+    "e1fbeed55c0cce9937f58f5207fc513206e2bf02be6c6ac48d2c5f1db4b52027",
 }
 #: sha256 of the current ``hard_limits.py``.
-_CURRENT_HARD_LIMITS_HASH = "e1fbeed55c0cce9937f58f5207fc513206e2bf02be6c6ac48d2c5f1db4b52027"
+_CURRENT_HARD_LIMITS_HASH = "bf479dd90c1dce7dd3b68022a3089f56997c2fe44dcded585895f05f8661a582"
 
 
 def install_hard_limits_hook(team_dir: Path) -> str:
