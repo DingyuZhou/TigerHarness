@@ -1111,11 +1111,13 @@ looked at (a lone `true` offers no tools).
 
 The look sees what a drive is offered when it starts, not a tool Claude
 Code offers later in a session, nor what a drive's shell can start itself.
-Measured on 2.1.346: a guarded drive is offered 17 tools (`Bash`,
-`CronList`, `Edit`, `EnterWorktree`, `ExitWorktree`, `McpTaskCheck`,
-`Monitor`, `NotebookEdit`, `Read`, `ReportFindings`, `ScheduleWakeup`,
-`Skill`, `Task`, `TaskStop`, `ToolSearch`, `WebSearch`, `Write`), the same
-offline; `WebFetch` too when its API address is not the default.
+Measured on 2.1.346: a guarded drive, the web reader in its command, is
+offered 18 tools (`Bash`, `CronList`, `Edit`, `EnterWorktree`,
+`ExitWorktree`, `McpTaskCheck`, `Monitor`, `NotebookEdit`, `Read`,
+`ReportFindings`, `ScheduleWakeup`, `Skill`, `Task`, `TaskStop`,
+`ToolSearch`, `WebFetch`, `WebSearch`, `Write`). Before the web reader it
+was offered the same less `WebFetch`, offline too, and `WebFetch` only
+when its API address was not the default.
 
 ## Billing guard
 

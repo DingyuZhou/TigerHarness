@@ -534,12 +534,12 @@ esac
 echo "claude shim: the guard, --strict-mcp-config and the web reader were not given first" >&2
 exit 97
 """
-#: The tools claude 2.1.346 offers a guarded drive (the tool check's
-#: probe, drive-box A1).
+#: The tools claude 2.1.346 offers a guarded drive, the web reader in its
+#: command (the tool check's probe, drive-box A1).
 SHIM_TOOLS = ["Bash", "CronList", "Edit", "EnterWorktree", "ExitWorktree",
               "McpTaskCheck", "Monitor", "NotebookEdit", "Read",
               "ReportFindings", "ScheduleWakeup", "Skill", "Task", "TaskStop",
-              "ToolSearch", "WebSearch", "Write"]
+              "ToolSearch", "WebFetch", "WebSearch", "Write"]
 #: What the shim runs as the probe: the ``SessionStart`` hooks of its
 #: ``--settings``, then the start line, then a wait to be killed.
 SHIM_PROBE = f"""

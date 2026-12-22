@@ -311,9 +311,11 @@ DRIVE_DENY = ("SendMessage", "ListAgents", "RemoteTrigger", "mcp__claude_ai_*",
 #: here, one that reaches past the drive (the account, other sessions,
 #: other computers, the Operator's screen) goes in :data:`DRIVE_DENY`.
 #: Until then every drive stops, and the Operator is told once a day.
-#: Measured on 2.1.346 (drive-box A1 attack 1, and the tool check's own
-#: probe, online and offline): a guarded drive was offered the first
-#: seventeen, ``WebFetch`` too when its API address is not the default.
+#: Measured on 2.1.346 (the tool check's own probe): a guarded drive, the
+#: web reader in its command, is offered all eighteen. Before the web
+#: reader (drive-box A1 attack 1, and the probe, online and offline) it was
+#: offered the first seventeen, ``WebFetch`` only when its API address was
+#: not the default.
 DRIVE_TOOLS = {
     "Bash": "the shell; the hard-limits guard sees every call",
     "Read": "reads a file",
