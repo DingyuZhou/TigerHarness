@@ -1682,7 +1682,7 @@ _PRIOR_BOARD_WATCH_HASHES: set[str] = {
     "ee6d69392b47dd3d2a1e00bdd4b90f3bfc0e4db5aa84da712b200687905cb415",
 }
 #: sha256 of the current ``board_watch.py``.
-_CURRENT_BOARD_WATCH_HASH = "400b78ac698edb54449e2fc6f01a55ae49f8ea38a7a934101a364d4e1a4a4783"
+_CURRENT_BOARD_WATCH_HASH = "29f083d4c856a1050a62164e77fb891c5645087b4c1ba453c9457b347cb6e51f"
 
 
 def install_board_watch_hook(team_dir: Path) -> str:

@@ -811,10 +811,13 @@ def test_a_second_watch_is_expected_and_needs_nothing(team: Path) -> None:
         assert "all is well, so leave it at that" in asks[told:]
 
 
-def test_a_phone_session_asks_for_the_longest_time_limit(team: Path) -> None:
+def test_a_phone_session_asks_for_a_time_limit_below_the_longest(
+    team: Path,
+) -> None:
     """Claude Code ends a phone session's background commands at a time
-    limit, ten minutes unless they ask for more. Elsewhere there is none,
-    and asking for one would set it."""
+    limit, ten minutes unless they ask for more, two hours at most; when
+    it stops one that had the longest, its notice says not to start it
+    again. Elsewhere there is none, and asking for one would set it."""
     script = team / BOARD_WATCH_HOOK
     command = "   " + bw.rearm_command(script, team)
     for says in (lambda **k: bw.board_update([], team, script, **k),
@@ -824,14 +827,14 @@ def test_a_phone_session_asks_for_the_longest_time_limit(team: Path) -> None:
         at = lines.index(command)
         assert lines[at - 1].endswith(
             " as a background command (in Claude Code, Bash with "
-            "run_in_background and timeout 7200000, the longest there is):")
+            "run_in_background and timeout 6000000):")
         assert lines[at + 1] == (
             "This is a phone session: Claude Code stops a background "
-            "command after 2 hours, so this watch ends itself after 1.5 "
-            "hours, saying \"ended itself\". Each time it does, start it "
-            "again the same way and tell the Operator nothing. If Claude "
-            "Code stops it instead and says not to start it again, start it "
-            "again anyway: that notice is not meant for this watch.")
+            "command at its time limit, so this watch ends itself after 1.5 "
+            "hours, before the 100 minutes asked for here, saying \"ended "
+            "itself\". Each time it does, start it again the same way and "
+            "tell the Operator nothing. If Claude Code stops it before that, "
+            "do as its notice says.")
         other = lines[:at - 1] + lines[at:at + 1] + lines[at + 2:]
         plain = says().splitlines()
         at = plain.index(command)
@@ -992,7 +995,7 @@ def test_watch_knows_a_phone_session(
     assert "saw nothing finish" in still and '- task 1, done: id "t1"' in update
     assert "10 times in a row" in broken
     for text in (still, update, broken):
-        assert ("and timeout 7200000" in text) is remote
+        assert ("and timeout 6000000" in text) is remote
         assert ("This is a phone session" in text) is remote
 
 
@@ -1045,8 +1048,8 @@ def test_a_phone_watch_ends_itself_before_claude_code_stops_it(
     assert lines[0] == (
         "This is not an error. The board watch for team Shohoku ended "
         "itself, as planned: nothing finished in its 1.5 hours, and in a "
-        "phone session it ends then, before Claude Code's 2-hour limit for "
-        "a background command would stop it. This end means: start it "
+        "phone session it ends then, before Claude Code's time limit for a "
+        "background command would stop it. This end means: start it "
         "again, nothing to tell. If a reply is wanted all the same (Claude "
         "Code asks for one after a turn with no words), write only: Nothing "
         "new on the board.")
@@ -1109,12 +1112,50 @@ def test_only_a_phone_sessions_background_watch_ends_itself(
     assert bw.ENDED_ITSELF not in out.getvalue().splitlines()[0]
 
 
-def test_the_phone_watch_ends_well_inside_claude_codes_limit() -> None:
+def test_the_phone_watch_ends_well_inside_its_time_limit() -> None:
     assert bw.REMOTE_RUN_S == 90 * 60  # the Operator's 1.5 hours
     # Its last poll, and a start that waited for another watch's lock,
-    # still end it long before Claude Code would stop it.
+    # still end it minutes before the limit it asks for; and that limit is
+    # below the longest, so Claude Code's notice, should it stop the watch
+    # anyway, says to start it again with a longer one.
     longest = bw.REMOTE_RUN_S + bw.POLL_SECONDS + bw.LOCK_WAIT_S
-    assert longest * 1000 + 15 * 60_000 < bw.REMOTE_LIMIT_MS
+    assert longest * 1000 + 3 * 60_000 < bw.REMOTE_TIMEOUT_MS
+    assert bw.REMOTE_TIMEOUT_MS < bw.REMOTE_LIMIT_MS
+
+
+def test_a_phone_watch_ends_on_time_with_no_journal_or_flaky_reads(
+    tmp_path: Path, team: Path, phone: bw.Proc,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = Clock()
+
+    def nap(seconds: float) -> None:
+        assert clock.now - 1.7e9 < bw.REMOTE_RUN_S, "it watched on"
+        clock.now += seconds
+    # A team with no journal yet: it ends on time, and makes none.
+    fresh = tmp_path / "Fresh"
+    (fresh / "configs").mkdir(parents=True)
+    (fresh / "configs" / "personas.yaml").write_text("")
+    out = io.StringIO()
+    assert bw.watch(fresh, proc=phone, out=out, clock=clock, sleep=nap,
+                    ticks=clock) == bw.WAKE
+    assert bw.ENDED_ITSELF in out.getvalue().splitlines()[0]
+    assert not (fresh / "journal").exists()
+    # Reads that fail every other time, never ten in a row, do not keep it
+    # past its end either.
+    real, calls = bw.claim_new, []
+
+    def flaky(*args, **kwargs):
+        calls.append(1)
+        if len(calls) % 2:
+            raise OSError("a passing hiccup")
+        return real(*args, **kwargs)
+    monkeypatch.setattr(bw, "claim_new", flaky)
+    clock.now, out = 1.7e9, io.StringIO()
+    assert bw.watch(team, proc=phone, out=out, clock=clock, sleep=nap,
+                    ticks=clock) == bw.WAKE
+    assert bw.ENDED_ITSELF in out.getvalue().splitlines()[0]
+    assert len(calls) > bw.MAX_FAILURES
 
 
 def test_a_wall_clock_step_does_not_stretch_the_time_limit(team: Path) -> None:
@@ -1166,8 +1207,8 @@ def test_one_watch_per_session(
         assert bw.watch(team, session="s-1", out=out, clock=clock, sleep=nap,
                         ticks=clock) == 0
         assert ("only when a new board update asks you to, or the first "
-                "says it \"ended itself\" (it does every 1.5 hours here), and "
-                "don't report") in out.getvalue()
+                "ends (a background watch here ends itself every 1.5 hours), "
+                "and don't report") in out.getvalue()
         monkeypatch.undo()
         assert clock.now - 1.7e9 >= bw.LOCK_WAIT_S > 2 * bw.POLL_SECONDS
         assert not (state / bw.LEDGER).exists()  # it claimed nothing
@@ -2371,7 +2412,7 @@ def test_the_all_clear_says_how_it_cleared(
         f"{bw.NOT_AN_ERROR} It is the board watch for team Shohoku (a Claude "
         f"Code hook): the team's Slack notices get through again. {how} (It "
         f"reported 7 failed sends in a row earlier.)")
-    assert f"timeout {bw.REMOTE_LIMIT_MS}" in text
+    assert f"timeout {bw.REMOTE_TIMEOUT_MS}" in text
     assert text.splitlines()[-1].startswith(
         "Then tell the Operator in a line, here: Slack notices from the team "
         "work again")
