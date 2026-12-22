@@ -511,7 +511,7 @@ user's other programs, sessions and editor.
 | each drive | `MemoryMax=75%` | Three quarters of the computer's memory (11.7 GiB on 16 GB). |
 | | `MemorySwapMax=0` | No swap: swap counts too, or a runaway fills the swap first. |
 | | `TasksMax=512` | Processes and threads together. |
-| | `OOMScoreAdjust=500` | When the computer as a whole runs out, the kernel stops a drive's process before other programs (they run at 0 to 200). |
+| | `OOMScoreAdjust=500` | When the computer as a whole runs out, the kernel stops a drive's process before other programs (most run at 0 to 200; a browser's tabs may run a little higher). |
 | | `OOMPolicy=stop` | A process stopped for memory ends the whole drive (systemd's default, written out). |
 | the check | `MemoryMax=512M`, `MemorySwapMax=0`, `TasksMax=64` | A fixed size: a one-second job does not grow with the computer. |
 
@@ -546,7 +546,10 @@ after it included.
 - *Processes:* nothing is stopped. A new process cannot start
   (`fork: Resource temporarily unavailable`), so a fork bomb stays at 512
   tasks until its command's own time limit ends it, or the drive's four
-  hours; the drive's own commands cannot start either while it lasts.
+  hours; the drive's own commands cannot start either while it lasts. When
+  such a drive (or the check) fails, its note adds: "It reached the most
+  processes a drive may have (512), so new ones could not start." (from
+  the unit's `pids.events`).
 
 **What the limits cover.** Everything a drive's `claude` starts: its
 commands, helper sessions (they run inside `claude`), test runs and
@@ -555,7 +558,12 @@ detaches itself (it stays in the drive's control group). **What they do
 not cover:** a process started with `systemd-run --user` or `systemctl
 --user start` runs in a unit of its own, outside the drive's limits; so do
 the Operator's own sessions, Remote Control and other teams' drives. A
-unit the check's `OnFailure=` starts (a team's watchdog) has its own.
+unit the check's `OnFailure=` starts (a team's watchdog, and a `claude`
+session it may start) runs outside these limits too, with none unless its
+own unit sets some. And the limits guard against accidents, not against a
+drive that sets out to get past them: a drive runs as you, so it can raise
+its own limits (its control group's files, `systemctl --user
+set-property`).
 
 **Two drives at once.** The limits are per drive. Two drives that both run
 away can still use more than the computer has; then the kernel stops a

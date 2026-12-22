@@ -96,7 +96,8 @@ def linux(monkeypatch: pytest.MonkeyPatch) -> None:
 def _cgroup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *,
             oom: str = "1", limit: str = "12530352128",
             group: str = "/user.slice/app.slice/claude-drive-x@t1.service",
-            events: str | None = None) -> Path:
+            events: str | None = None, pids_hit: str = "0",
+            pids_max: str = "512") -> Path:
     """Fake ``/proc/self/cgroup`` and the unit's group under a fake
     ``/sys/fs/cgroup``, as the kernel shows them (systemd 262, 6.18)."""
     proc = tmp_path / "proc-cgroup"
@@ -108,6 +109,8 @@ def _cgroup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *,
         events if events is not None else
         f"low 0\nhigh 0\nmax 37\noom {oom}\noom_kill 1\noom_group_kill 0\n")
     (folder / "memory.max").write_text(f"{limit}\n")
+    (folder / "pids.events").write_text(f"max {pids_hit}\n")
+    (folder / "pids.max").write_text(f"{pids_max}\n")
     monkeypatch.setattr(dt, "PROC_CGROUP", proc)
     monkeypatch.setattr(dt, "CGROUP_ROOT", root)
     return folder
@@ -269,3 +272,103 @@ def test_only_an_out_of_memory_end_reads_the_counters(
                     notifier=lambda: slack)
     assert "memory" not in slack.sent[0]
     assert not any(m.startswith("out of memory") for m in res.messages)
+
+
+# ------------------------------------------------- the process limit
+
+
+TASKS = ("It reached the most processes a drive may have (512), so new ones "
+         "could not start.")
+
+
+@pytest.mark.parametrize("env", [
+    {}, {"SERVICE_RESULT": "timeout", "EXIT_CODE": "killed"},
+    {"SERVICE_RESULT": "signal", "EXIT_CODE": "killed", "EXIT_STATUS": "KILL"},
+])
+def test_a_failed_drive_that_reached_its_process_limit_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, env: dict[str, str],
+) -> None:
+    """Nothing is stopped at the process limit, so the drive fails some
+    other way (a hang until its time is up, say); the note says why."""
+    _cgroup(tmp_path, monkeypatch, oom="0", pids_hit="165")
+    team = _team(tmp_path)
+    _task(team)
+    slack = FakeSlack()
+    res = dt.report(team, env=_drive_end("t1", **env), notifier=lambda: slack)
+    ending = slack.sent[0].splitlines()[1]
+    assert ending.endswith(f"A later drive resumes it. {TASKS}")
+    assert "memory" not in ending
+    assert res.messages[0] == f"process limit: {TASKS}"
+
+
+def test_both_limits_both_said_memory_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _cgroup(tmp_path, monkeypatch, pids_hit="3")
+    team = _team(tmp_path)
+    _task(team)
+    slack = FakeSlack()
+    res = dt.report(team, env=_drive_end("t1", **OOM), notifier=lambda: slack)
+    assert slack.sent[0].splitlines()[1].endswith(
+        f"A later drive resumes it. {OWN} {TASKS}")
+    assert res.messages[:2] == [f"out of memory: {OWN}",
+                                f"process limit: {TASKS}"]
+
+
+def test_a_check_that_reached_its_process_limit_says_its_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.test_drive_timer import _write_units
+
+    _cgroup(tmp_path, monkeypatch, oom="0", pids_hit="1", pids_max="64")
+    team = _team(tmp_path)
+    _write_units(dt.rc.default_unit_dir() / SERVICE, team_dir=team,
+                 claude_bin=Path("/c"), tigerharness_bin=Path("/t"))
+    slack = FakeSlack()
+    dt.report(team, env={"SERVICE_RESULT": "exit-code", "EXIT_CODE": "exited",
+                         "EXIT_STATUS": "1", "TIGERHARNESS_DRIVE_UNIT": SERVICE},
+              notifier=lambda: slack)
+    assert slack.sent[0].splitlines()[0].endswith(
+        "(result exit-code, exit 1). It reached the most processes the check "
+        "may have (64), so new ones could not start.")
+
+
+@pytest.mark.parametrize("how, said", [
+    ("not reached", ""),
+    ("no limit", "It reached the most processes a drive may have, so new "
+     "ones could not start."),
+    ("no events", ""), ("no max line", ""), ("not a number", ""),
+    ("a longer key first", ""),
+    ("no group", ""), ("no pids.max", ""),
+])
+def test_the_process_counters(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str, said: str,
+) -> None:
+    folder = _cgroup(tmp_path, monkeypatch, pids_hit="0" if how == "not reached"
+                     else "2", pids_max="max" if how == "no limit" else "512")
+    if how == "no events":
+        (folder / "pids.events").unlink()
+    elif how == "no max line":
+        (folder / "pids.events").write_text("maxed 2\n")
+    elif how == "not a number":
+        (folder / "pids.events").write_text("max lots\n")
+    elif how == "a longer key first":  # only the key itself counts
+        (folder / "pids.events").write_text("maxy 3\nmax 0\n")
+    elif how == "no group":
+        dt.PROC_CGROUP.write_text("0::relative\n")
+    elif how == "no pids.max":
+        (folder / "pids.max").unlink()
+    assert dt._tasks_words("a drive") == said
+
+
+def test_a_drive_that_ended_well_says_nothing_of_its_limits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _cgroup(tmp_path, monkeypatch, pids_hit="9")
+    team = _team(tmp_path)
+    _task(team)
+    slack = FakeSlack()
+    res = dt.report(team, env=_drive_end("t1", SERVICE_RESULT="success",
+                                         EXIT_STATUS="0"),
+                    notifier=lambda: slack)
+    assert slack.sent == [] and not any("limit" in m for m in res.messages)

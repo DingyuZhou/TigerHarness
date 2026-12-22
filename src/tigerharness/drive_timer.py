@@ -262,10 +262,11 @@ CHECK_LIMITS = (
 )
 #: The cgroup v2 hierarchy, and where a process finds its own group there.
 #: ``ExecStopPost=`` runs in the unit's group, so the report reads the
-#: unit's memory counters (:func:`_memory_words`).
+#: unit's memory and process counters (:func:`_memory_words`,
+#: :func:`_tasks_words`).
 CGROUP_ROOT = Path("/sys/fs/cgroup")
 PROC_CGROUP = Path("/proc/self/cgroup")
-#: The most :func:`_memory_words` reads of one kernel file.
+#: The most the report reads of one kernel file.
 _CGROUP_READ_MAX = 4096
 
 _MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/\[\]-]*$")
@@ -1709,22 +1710,41 @@ def _read_kernel(path: Path) -> str:
         return fh.read(_CGROUP_READ_MAX).decode("ascii")
 
 
+def _own_group() -> Path | None:
+    """The folder of the control group this process runs in (cgroup v2),
+    or None when it cannot be told. ``ExecStopPost=`` runs in the unit's
+    own group, which still holds the counters of the run that just
+    ended."""
+    try:
+        group = next((line[3:] for line in
+                      _read_kernel(PROC_CGROUP).splitlines()
+                      if line.startswith("0::")), "")
+    except (OSError, ValueError):
+        return None
+    parts = group.split("/")
+    if not group.startswith("/") or ".." in parts:
+        return None
+    return CGROUP_ROOT.joinpath(*filter(None, parts))
+
+
+def _count(path: Path, key: str) -> int:
+    """The number on *key*'s line of a kernel counter file such as
+    ``memory.events``. Raises OSError, ValueError or StopIteration."""
+    return int(next(line[len(key) + 1:]
+                    for line in _read_kernel(path).splitlines()
+                    if line.startswith(key + " ")))
+
+
 def _own_memory() -> tuple[bool, str] | None:
     """Whether the unit this process runs in reached its own memory limit
     (the kernel's ``oom`` count in its ``memory.events``), and that limit
     in words ("" when it has none). None when either cannot be read: no
     cgroup v2, or not run by systemd."""
+    folder = _own_group()
     try:
-        group = next((line[3:] for line in
-                      _read_kernel(PROC_CGROUP).splitlines()
-                      if line.startswith("0::")), "")
-        parts = group.split("/")
-        if not group.startswith("/") or ".." in parts:
+        if folder is None:
             return None
-        folder = CGROUP_ROOT.joinpath(*filter(None, parts))
-        events = _read_kernel(folder / "memory.events").splitlines()
-        reached = int(next(line[4:] for line in events
-                           if line.startswith("oom "))) > 0
+        reached = _count(folder / "memory.events", "oom") > 0
         limit = _read_kernel(folder / "memory.max").strip()
     except (OSError, ValueError, StopIteration):
         return None
@@ -1733,6 +1753,23 @@ def _own_memory() -> tuple[bool, str] | None:
     size = int(limit)
     return reached, (f"{size / 2**30:.1f} GiB" if size >= 2**30
                      else f"{size // 2**20} MiB")
+
+
+def _tasks_words(who: str) -> str:
+    """A sentence for a failed unit that reached its own process limit at
+    some point (the ``max`` count in its ``pids.events``): nothing is
+    stopped there, new processes just cannot start, so a drive may hang or
+    fail for it. "" when it did not, or that cannot be read."""
+    folder = _own_group()
+    try:
+        if folder is None or not _count(folder / "pids.events", "max"):
+            return ""
+        limit = _read_kernel(folder / "pids.max").strip()
+    except (OSError, ValueError, StopIteration):
+        return ""
+    return (f"It reached the most processes {who} may have"
+            f"{f' ({limit})' if limit.isdigit() else ''}, so new ones could "
+            f"not start.")
 
 
 def _memory_words(who: str) -> str:
@@ -1848,11 +1885,15 @@ def _report_failure(
         return result
     slots = (" " + _slot_failure()
              if code == "exited" and exit_status == str(SLOT_ERROR_EXIT) else "")
-    memory = ""
-    if kind == "oom-kill":
-        memory = _memory_words("the check" if is_check else "a drive")
-        # The unit's log too: what the report prints lands there.
+    who = "the check" if is_check else "a drive"
+    memory = _memory_words(who) if kind == "oom-kill" else ""
+    tasks = _tasks_words(who)
+    # The unit's log too: what the report prints lands there.
+    if memory:
         result.messages.append(f"out of memory: {memory}")
+    if tasks:
+        result.messages.append(f"process limit: {tasks}")
+    limits = " ".join(filter(None, (memory, tasks)))
     logs = f"Logs: `journalctl --user -u {unit.removesuffix('.service')} -n 50`"
     if kind == "exit-code" and not code:
         key, why = _gate_failure(team_dir, unit, probe)
@@ -1865,7 +1906,7 @@ def _report_failure(
         text = (f"{team_dir.name}: some work may not have started, because "
                 f"the check for work did not end cleanly (result {kind}"
                 f"{', exit ' + exit_status if exit_status else ''})."
-                f"{' ' + memory if memory else ''}{slots}\n{logs}")
+                f"{' ' + limits if limits else ''}{slots}\n{logs}")
     elif kind == "exit-code" and exit_status == str(GUARD_EXIT):
         key, text = _guard_failure(team_dir)
         text += f"\n{logs}"
@@ -1887,8 +1928,8 @@ def _report_failure(
                 + (f": {title or task}" if task else "") + f"\n{ending}")
         if kind == "exit-code" and exit_status == str(STOPPED_EXIT):
             text += " Something sent it a stop signal."
-        if memory:
-            text += f" {memory}"
+        if limits:
+            text += f" {limits}"
         text += stuck
         text += f"\n{logs}"
     from .journal.lock import report_lock
