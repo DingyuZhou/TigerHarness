@@ -625,10 +625,11 @@ posted, so it is not posted again at every check.
 The stop check, the hook that reads the pause file and each task's
 `status.json` after every tool call, reads them the same way (without
 waiting, without following a link, 1 MiB at most) and says the pause in
-fixed words, not the file's. It reads 1,000 task folders and 4 MiB in
-all at most: past that it tells the session, in fixed words, that it
-could not read the journal in time, so many planted files cannot keep a
-stop from being heard in silence.
+fixed words, not the file's. It reads 1,000 task folders, and 4 MiB
+before it finds the session's own task, at most: past that, or when
+`journal/active` cannot be listed, it tells the session, in fixed words,
+that it could not read the journal, so many planted files, or a `chmod`,
+cannot keep a stop from being heard in silence.
 
 **A pause cannot get stuck.** The pause file holds for three hours, or
 until the limit resets if that is sooner, and each check renews it: if the

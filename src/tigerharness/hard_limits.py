@@ -78,7 +78,9 @@ Decisions:
   Claude Code's memory and plans under ``~/.claude/``, and temp
   directories. A path that holds a NUL or a character with no UTF-8 form
   (a lone surrogate), or whose links cannot be followed (a loop, more
-  than 40 links), is in no zone and counts as in a ``.git`` folder. What
+  than 40 links or 1,024 names, a name the system cannot look at, such
+  as one past 4,096 bytes once resolved), is in no zone and counts as in
+  a ``.git`` folder. What
   of ``repos.yaml`` cannot be read adds no zone and no team repository:
   the whole file when it is not a regular file (a FIFO, a device), is
   over 64 KiB or holds over 64 entries, a line that is not UTF-8, a value
@@ -1330,13 +1332,19 @@ def _resolved(path: Path) -> Path | None:
     does (a name that is not there is kept as written), or None when that
     cannot be done: more than :data:`_MAX_LINKS` links (a loop, a long
     chain), more than :data:`_MAX_NAMES` parts, a NUL or a character with
-    no UTF-8 form (``ValueError``), any other ``OSError``.
+    no UTF-8 form (``ValueError``), a name the system cannot look at for
+    any reason but its absence (``ENAMETOOLONG``, ``EACCES``), any other
+    ``OSError``. A name kept as written there could be a link the kernel
+    follows: past 4,096 bytes once resolved, a path written short (through
+    a link to a long folder) cannot be looked at, and the kernel walks it
+    all the same (attack 2).
 
     Not ``Path.resolve()``, since a session can plant links with one line:
     on Python 3.11 and 3.12 a loop or a long chain raised, and a raise lets
     the call through; 3.13 follows any number of links, so short lines of
     ``repos.yaml`` naming a long chain ran the guard out of its time
-    (attack 1 of the planted-files task)."""
+    (attack 1 of the planted-files task); and it keeps such a name as
+    written."""
     try:
         text = os.fspath(path)
         if not text.startswith("/"):
@@ -1357,8 +1365,8 @@ def _resolved(path: Path) -> Path | None:
             here = os.path.join(done, name)
             try:
                 is_link = stat.S_ISLNK(os.lstat(here).st_mode)
-            except OSError:  # not there (yet): kept as written
-                is_link = False
+            except (FileNotFoundError, NotADirectoryError):
+                is_link = False  # not there (yet): kept as written
             if not is_link:
                 done = here
                 continue
@@ -3874,8 +3882,14 @@ def _repos_read(team_root: Path) -> tuple[list[Path], bool]:
     every later call through or refused it.)"""
     path = team_root / "configs" / "repos.yaml"
     data = _regular_bytes(path, REPOS_MAX)
-    if data is None:
-        return [], not os.path.lexists(path)
+    if data is None:  # read in full only when there is no such file
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            return [], True
+        except (OSError, ValueError):  # configs/ a loop, say
+            pass
+        return [], False
     values: list[str] = []
     whole = True
     for raw in data.split(b"\n"):
@@ -3949,8 +3963,9 @@ def path_outside_zones(
 ) -> Path | None:
     """The resolved path when it is outside every write zone, else None.
     One whose links cannot be followed (:func:`_resolved`: a loop, a
-    chain, a NUL, a character with no UTF-8 form) is in no zone the guard
-    can tell: it is given back unresolved, as outside."""
+    chain, a NUL, a character with no UTF-8 form, a name it cannot look
+    at) is in no zone the guard can tell: it is given back unresolved, as
+    outside."""
     p = _expand(file_path)
     if not p.is_absolute():
         p = cwd / p

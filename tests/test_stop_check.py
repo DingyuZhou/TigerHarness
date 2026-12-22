@@ -467,7 +467,7 @@ def test_a_file_that_grows_while_read_is_cut_off(tmp_path: Path,
 # hook's 10 s (attack 1): past FOLDERS_MAX entries or SCAN_MAX bytes the
 # check says so in fixed words. (Spelled out, and the bounds patched with
 # raising=False, so that a test of the old code fails on what it says.)
-UNREAD_START = "The stop check could not read this team's journal in time: "
+UNREAD_START = "The stop check could not read this team's journal: "
 
 def test_many_planted_files_are_an_alarm_not_silence(
         paths, team, sandbox_proc) -> None:
@@ -528,4 +528,30 @@ def test_the_alarm_says_nothing_of_the_files() -> None:
     """(Of the new words themselves: no file's text, the bounds named.)"""
     assert sc.UNREAD.startswith(UNREAD_START)
     assert "{" not in sc.UNREAD and str(sc.FOLDERS_MAX) in sc.UNREAD
-    assert "4 MiB" in sc.UNREAD
+    assert "4 MiB" in sc.UNREAD and "cannot be listed" in sc.UNREAD
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root lists any folder")
+def test_a_journal_that_cannot_be_listed_is_an_alarm(
+        paths, team, sandbox_proc) -> None:
+    """(Attack 2, L1.) One chmod on journal/active (no read, still
+    searchable): the journal still reads and writes each task by its path,
+    the Operator's stop included, but the check listed nothing and said
+    nothing."""
+    _claimed(paths, sandbox_proc, "t1")
+    active = paths.root / "active"
+    active.chmod(0o300)
+    try:
+        assert _run(team).said()["additionalContext"].startswith(UNREAD_START)
+    finally:
+        active.chmod(0o700)
+    assert _said(team).startswith("The Operator asked to stop journal task t1 ")
+
+
+def test_a_journal_folder_that_is_a_loop_is_an_alarm(paths, team) -> None:
+    """The same, for a link to itself; a journal with no active/ folder
+    has nothing to say."""
+    paths.root.mkdir(parents=True)
+    assert sc.answer(_event(), team) is None
+    (paths.root / "active").symlink_to(paths.root / "active")
+    assert _said(team).startswith(UNREAD_START)

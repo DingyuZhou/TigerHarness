@@ -26,9 +26,11 @@ read only when it is a regular file, not a link, of at most
 parse, is skipped; a folder whose name is no task id is skipped too, and
 the message says the pause in fixed words, not in the file's. Many files,
 each within the bound, would still take longer to read than the hook's
-time: past :data:`FOLDERS_MAX` folders or :data:`SCAN_MAX` bytes in all,
-the check says it could not read the journal (:data:`UNREAD`), so that a
-stop hidden that way is an alarm, not silence.
+time: past :data:`FOLDERS_MAX` folders, or :data:`SCAN_MAX` bytes read
+before the session's task is found, and when ``journal/active`` cannot
+be listed (a ``chmod``), the check says it could not read the journal
+(:data:`UNREAD`), so that a stop hidden that way is an alarm, not
+silence.
 
 The task is found by the session id its claim recorded
 (``owner.session_id``), so it reaches the drive timer's drives and a
@@ -76,21 +78,23 @@ ID_MAX = 80
 #: untold (attack 1 of the planted-files task).
 FOLDERS_MAX = 1000
 SCAN_MAX = 4 * 1024 * 1024
-#: What the session reads when the journal holds more than that. Fixed
-#: words: nothing of the files.
+#: What the session reads when the journal cannot be listed or holds more
+#: than that. Fixed words: nothing of the files.
 UNREAD = (
-    f"The stop check could not read this team's journal in time: "
-    f"`journal/active` holds more than {FOLDERS_MAX} entries, or its "
-    f"`status.json` files more than {SCAN_MAX // (1024 * 1024)} MiB in all, "
-    f"far more than a team's tasks need (a session may have planted files "
-    f"there). So it cannot tell whether a journal task you work on was "
+    f"The stop check could not read this team's journal: `journal/active` "
+    f"cannot be listed, or holds far more than a team's tasks need (more "
+    f"than {FOLDERS_MAX} entries, or more than "
+    f"{SCAN_MAX // (1024 * 1024)} MiB of `status.json` files to read before "
+    f"it finds your session's task); a session may have planted files "
+    f"there. So it cannot tell whether a journal task you work on was "
     f"asked to stop: if you work on one, look with `tigerharness journal "
     f"status <task-id>`. Tell the Operator once (a helper session: tell the "
     f"session that started you).")
 
 
-class _TooMuch(Exception):
-    """The journal holds more than the check reads in time."""
+class _Unreadable(Exception):
+    """The journal cannot be listed, or holds more than the check reads
+    in time."""
 
 
 def _read(path: Path) -> bytes | None:
@@ -136,9 +140,11 @@ def _is_task_id(name: str) -> bool:
 
 def held_task(journal: Path, session: str, asked: bool) -> str | None:
     """The id of the task that *session* holds, or None; with *asked*,
-    only of one the Operator asked to stop. Raises :class:`_TooMuch` when
-    the journal holds more than :data:`FOLDERS_MAX` entries, or its files
-    more than :data:`SCAN_MAX` bytes, before that task is found."""
+    only of one the Operator asked to stop. Raises :class:`_Unreadable`
+    when ``journal/active`` is there but cannot be listed (a ``chmod``:
+    the journal still finds each task by its path, so a stop would hide
+    there), or holds more than :data:`FOLDERS_MAX` entries, or more than
+    :data:`SCAN_MAX` bytes of files before that task is found."""
     active = journal / "active"
     names: list[str] = []
     try:
@@ -146,9 +152,11 @@ def held_task(journal: Path, session: str, asked: bool) -> str | None:
             for entry in entries:
                 names.append(entry.name)
                 if len(names) > FOLDERS_MAX:
-                    raise _TooMuch
-    except OSError:  # no journal, or no folder there
+                    raise _Unreadable
+    except FileNotFoundError:  # no journal
         return None
+    except OSError:  # one that cannot be listed: a stop may hide in it
+        raise _Unreadable from None
     left = SCAN_MAX
     for name in sorted(names):
         if not _is_task_id(name):
@@ -158,7 +166,7 @@ def held_task(journal: Path, session: str, asked: bool) -> str | None:
             continue
         left -= len(data)
         if left < 0:
-            raise _TooMuch
+            raise _Unreadable
         if asked and b'"stop_asked"' not in data:
             continue
         try:
@@ -222,7 +230,7 @@ def answer(event: dict, team: Path) -> dict | None:
             usage = usage_pause(journal)
             if usage:
                 task = held_task(journal, session, asked=False)
-    except _TooMuch:
+    except _Unreadable:
         said = UNREAD
     else:
         if task is None:

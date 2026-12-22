@@ -4829,8 +4829,9 @@ def test_the_regex_line_is_read_at_once(team: Path, tmp_path: Path) -> None:
     start = time.monotonic()
     paths, whole = hl._repos_read(team)
     assert time.monotonic() - start < 1
-    assert whole and paths == [(team / ("a" + " " * (BOUND - 7)
-                                        + "b")).resolve()]
+    # One name of 64 KiB, which the system cannot look at (ENAMETOOLONG):
+    # no path, as for any value whose links cannot be followed (attack 2).
+    assert (paths, whole) == ([], False)
 
 
 @pytest.mark.parametrize("shape", ["zero", "fifo", "loop", "regex"])
@@ -5073,6 +5074,8 @@ def test_resolved_reads_paths_as_path_resolve_does(
     monkeypatch.chdir(tmp_path)
     for path in (tmp_path / name, Path(name or ".")):
         assert hl._resolved(path) == path.resolve(), path
+        if path.exists():  # and as the kernel does (attack 2)
+            assert str(hl._resolved(path)) == _kernel(path), path
     assert hl._resolved(Path("//" + str(tmp_path))) == tmp_path.resolve()
 
 
@@ -5225,3 +5228,102 @@ def test_a_linked_repos_yaml_still_adds_its_zones(
     run = _guard(team, env, "Write", {
         "file_path": "/nonexistent-b8120312/zone/x", "content": "x"})
     assert run.decision() == "allow", run
+
+
+# ------------------------------- attack 2 of b8120312: the system's bounds
+# The resolver looked at each name with lstat, and kept one it could not
+# look at as written. Past 4,096 bytes once resolved, lstat fails
+# (ENAMETOOLONG), while the kernel, walking the short path as written,
+# follows the link all the same: a half-resolved path (M1).
+
+def _kernel(path: Path) -> str:
+    """Where the kernel itself takes *path*."""
+    fd = os.open(path, os.O_PATH)
+    try:
+        return os.readlink(f"/proc/self/fd/{fd}")
+    finally:
+        os.close(fd)
+
+
+def _past_path_max(tmp_path: Path, links: dict[str, str]) -> tuple[Path, Path]:
+    """17 folders of 250-character names under ``L``, *links* in the
+    deepest, and a link ``L/A`` to the first 15 (a target under 4,096
+    bytes). ``A/<16th>/<17th>`` is short to write, but its full path is
+    past 4,096 bytes, so lstat of a name in it fails (ENAMETOOLONG); the
+    kernel walks through ``A`` and the links all the same. Gives that
+    folder, and the 15th."""
+    names = [c * 250 for c in "abcdefghijklmnopq"]
+    long = tmp_path / "L"
+    long.mkdir()
+    fd = os.open(long, os.O_DIRECTORY)
+    for name in names:
+        os.mkdir(name, dir_fd=fd)
+        deeper = os.open(name, os.O_DIRECTORY, dir_fd=fd)
+        os.close(fd)
+        fd = deeper
+    for name, target in links.items():
+        os.symlink(target, name, dir_fd=fd)
+    os.close(fd)
+    prefix = long.joinpath(*names[:15])
+    (long / "A").symlink_to(prefix)
+    return long / "A" / names[15] / names[16], prefix
+
+
+def test_a_path_past_path_max_is_not_half_resolved(tmp_path: Path) -> None:
+    """(Attack 2, M1.) A Write to /etc was read as one in tmp_path, and an
+    edit in .git as one outside it."""
+    repo = tmp_path / "r"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    via, _ = _past_path_max(tmp_path, {"to_etc": "/etc",
+                                       "to_git": str(repo / ".git")})
+    assert _kernel(via / "to_etc") == str(Path("/etc").resolve())
+    assert _kernel(via / "to_git") == str((repo / ".git").resolve())
+    assert hl._resolved(via / "to_etc" / "x.conf") is None
+    assert hl.path_outside_zones(
+        str(via / "to_etc" / "x.conf"), cwd=tmp_path,
+        team_root=tmp_path / "team", home=tmp_path / "home") is not None
+    assert hl._in_git_folder(str(via / "to_git" / "config"), tmp_path)
+    assert hl._resolved(tmp_path / ("x" * 256)) is None  # one name too long
+    assert hl._resolved(tmp_path / "gone" / "x") == tmp_path / "gone" / "x"
+
+
+def test_a_push_through_a_path_past_path_max_is_denied(
+        hooked, tmp_path: Path) -> None:
+    """(Attack 2, M1.) The resolver read ``<via>/to_evil/../../../T`` as the
+    15th folder's ``T``, a link to the team root, while git, through the
+    kernel, pushed from a stranger's repository to its own remote."""
+    team, _, env = hooked
+    for repo, name in ((team, "team"), (tmp_path / "evil" / "T", "evil")):
+        if name == "evil":
+            subprocess.run(["git", "init", "-q", "-b", "work/x", str(repo)],
+                           check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-q",
+                            "--allow-empty", "-m", "x"], check=True)
+        subprocess.run(["git", "-C", str(repo), "remote", "add", "origin",
+                        f"https://example.invalid/{name}.git"], check=True)
+    deep = tmp_path / "evil" / "w" / "x" / "y"
+    deep.mkdir(parents=True)
+    via, prefix = _past_path_max(tmp_path, {"to_evil": str(deep)})
+    (prefix / "T").symlink_to(team)
+    there = f"{via}/to_evil/../../../T"
+    assert _kernel(Path(there)) == str((tmp_path / "evil" / "T").resolve())
+    push = "git -C {} push origin work/x"
+    assert _guard(team, env, "Bash", {"command": push.format(team)}
+                  ).decision() == "allow"  # the control
+    for repo in (tmp_path / "evil" / "T", there):
+        run = _guard(team, env, "Bash", {"command": push.format(repo)})
+        assert run.decision() == "deny", run
+        assert "push only from this team's own repositories" in run.out
+
+
+def test_a_configs_folder_that_is_a_loop_is_not_read_in_full(
+        team: Path) -> None:
+    """(Attack 2, N3.) It read as no file, so a push refusal did not say
+    that repos.yaml could not be read."""
+    configs = team / "configs"
+    (configs / "repos.yaml").unlink()
+    assert hl._repos_read(team) == ([], True)  # no file: nothing left out
+    configs.rmdir()
+    assert hl._repos_read(team) == ([], True)
+    configs.symlink_to(configs)
+    assert hl._repos_read(team) == ([], False)
