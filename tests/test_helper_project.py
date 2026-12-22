@@ -146,6 +146,10 @@ class TestFolder:
                 # address.
                 ('{"url": "%s", "vcs_info": {"vcs": "git", '
                  '"requested_revision": "0123abc"}}' % repo, False, repo),
+                ('{"url": "%s", "vcs_info": {"vcs": "git", '
+                 '"requested_revision": "beef"}}' % repo, False, repo),
+                ('{"url": "%s", "vcs_info": {"vcs": "git", '
+                 '"requested_revision": "v1^0"}}' % repo, False, repo),
                 ('{"url": "%s", "vcs_info": {}}' % repo, False, repo),
                 ('{"url": "%s", "vcs_info": {"vcs": "git", '
                  '"requested_revision": "refs/pull/7/head"}}' % repo, False,

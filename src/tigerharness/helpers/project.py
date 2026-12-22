@@ -240,7 +240,8 @@ def other_source() -> str:
         revision = vcs.get("requested_revision") or ""
         if (where == PROJECT_SOURCE and vcs.get("vcs") == "git"
                 and isinstance(revision, str) and "pull/" not in revision
-                and not re.fullmatch(r"[0-9a-fA-F]{7,64}", revision)):
+                and re.fullmatch(r"[A-Za-z0-9_./-]*", revision)
+                and not re.fullmatch(r"[0-9a-fA-F]{4,64}", revision)):
             return ""
     return url if isinstance(url, str) and url else "an unknown place"
 
