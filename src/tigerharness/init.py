@@ -264,6 +264,9 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "cca9e089f6f7609654a4bc63cba75763b8ee49c03021c7edfd84f96ddb834795",
     },
     "tigerharness-basics": {
+        # 2026-12-14 (132c4a2): before `ask` said claude gets file tools only, inside --cwd,
+        # and to name the folder under review
+        "8b1e1d00ffa5817e267a61c3c1d4eb755a97cfdd031cf687894702737bd8a732",
         # 2026-12-12 (75c2661): before a team's own usage lines (`journal usage`)
         "b139a510cb4e61f841253a658781971a6a7ed8cb642cc0e1ada7ee377362b5a9",
         # 2026-12-12 (40180ca): before the board watch queued the final check as a task
@@ -487,7 +490,7 @@ _CURRENT_SKILL_HASHES: dict[str, str] = {
     "drive-journal": "81de041f4928dceafc2a1f79e8a00dba0f9d1354fc6491d71cd1a6c6c602f422",
     "journal-new": "eedc081b6651ce0439b726b0615823019e1b00ab5f84a5055973a00431ff1f27",
     "slack-notify": "daa09766581846796fa58264c5d2f005c2adf4e4f700d2b35e0c2b70338e828e",
-    "tigerharness-basics": "8b1e1d00ffa5817e267a61c3c1d4eb755a97cfdd031cf687894702737bd8a732",
+    "tigerharness-basics": "c053475e1d0be029dbf9b0fd64d96bb8b4a9f4e13953bfc8fef817d5bb2664fd",
 }
 
 
@@ -1706,6 +1709,9 @@ BOARD_WATCH_HOOK_ENTRY: dict = {
 # _CURRENT_BOARD_WATCH_HASH** -- tests/test_board_watch.py fails until you
 # do. Comments are ``<date> (<commit>): <subject>``.
 _PRIOR_BOARD_WATCH_HASHES: set[str] = {
+    # 2026-12-12 (32e5c49): before the watch bounded what it reads in the
+    # journal and refused a FIFO or a link there (drive-box A1, L6).
+    "57eb6503992f08e6e07812c2f337b83020f68abb89f7486ddc185bc9a6ead80b",
     # 2026-12-12 (40180ca): before the update quoted what drives wrote and
     # queued the final check as a task (drive-box A3).
     "efb17968277c9f13879f4d030bbb461a51f926a048a883353c86aec965819627",
@@ -1725,7 +1731,7 @@ _PRIOR_BOARD_WATCH_HASHES: set[str] = {
     "ee6d69392b47dd3d2a1e00bdd4b90f3bfc0e4db5aa84da712b200687905cb415",
 }
 #: sha256 of the current ``board_watch.py``.
-_CURRENT_BOARD_WATCH_HASH = "57eb6503992f08e6e07812c2f337b83020f68abb89f7486ddc185bc9a6ead80b"
+_CURRENT_BOARD_WATCH_HASH = "f8cecce2ddd559c5fc3394d0836a4f3758f276ea9c4184b9ccbeedb151da6812"
 
 
 def install_board_watch_hook(team_dir: Path) -> str:
