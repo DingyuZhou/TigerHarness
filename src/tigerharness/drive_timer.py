@@ -213,6 +213,10 @@ NOT_RUNNABLE_EXIT = 126
 #: force (:mod:`tigerharness.guard_check`; EX_NOPERM): no ``claude``
 #: starts, the unit fails, and the report tells the Operator what is wrong.
 GUARD_EXIT = 77
+#: How long the report's look at a drive's tools waits for claude's start
+#: line (:func:`_tools_problems`): it runs inside ``ExecStopPost=``, which
+#: systemd ends after 90 s.
+REPORT_LOOK_S = 20.0
 #: Both scripts run under ``/bin/sh`` with the paths as arguments, never
 #: inside the script, so no path is parsed by the shell. It also keeps
 #: tigerharness out of the executable slot, where systemd refuses a path
@@ -1663,29 +1667,57 @@ def _guard_failure(team_dir: Path) -> tuple[str, str]:
     drives of every task due tell the Operator once a day, and a new
     problem is told at once. The drive's command is read from its
     installed unit file (a drop-in is not read)."""
-    from . import guard_check
+    from . import guard_check, tool_check
 
     service = rc.default_unit_dir() / service_name(team_dir)
+    words: list[str] | None = None
     try:
-        command = guard_check.command_problems(_claude_words(service),
-                                               team_dir)
+        words = _claude_words(service)
+        command = guard_check.command_problems(words, team_dir)
     except ValueError as exc:
         command = [guard_check.Problem(
             "command-unreadable", f"the drive's command cannot be read "
             f"({exc})", f"`tigerharness drive-timer install --force "
             f"--team-dir {team_dir}` writes it again")]
     found = guard_check.check(team_dir) + command
+    if not found and words:
+        found = _tools_problems(words)
     if not found:
         return "guard:gone", (
             f"{team_dir.name}: a drive did not start, because the "
             f"hard-limits guard was not in force when it started. A look "
-            f"now finds nothing wrong in the team's guard files or in the "
-            f"drive's command in its unit file. The log shows what was "
-            f"wrong.")
+            f"now finds nothing wrong in the team's guard files, in the "
+            f"drive's command in its unit file, or in the tools that "
+            f"command is offered. The log shows what was wrong.")
+    if all(p.key in tool_check.KEYS for p in found):
+        # Claude Code updates itself: nobody here need have changed a thing.
+        return guard_check.key(found), (
+            f"{team_dir.name}: no drive starts, because "
+            f"{guard_check.describe(found)}")
     return guard_check.key(found), (
         f"{team_dir.name}: no drive starts, because "
         f"{guard_check.describe(found)} If nobody changed it on purpose, "
         f"find out what did before you put it back.")
+
+
+def _tools_problems(words: list[str]) -> list["guard_check.Problem"]:
+    """What the tool check (:func:`tigerharness.tool_check.check`) finds
+    now in the installed drive's command *words*, so the note says what
+    made ``drive-timer run`` refuse a drive when the guard's files are
+    fine. Its own deadline is short: this runs in ``ExecStopPost=``."""
+    from . import guard_check, tool_check
+
+    if tool_check.offers_no_tools(words):
+        return []
+    setup = _child_setup(os.getpid(), signal.pthread_sigmask(signal.SIG_BLOCK, ()),
+                         _load_prctl())
+    try:
+        return tool_check.check(guard_check.guarded_argv(words),
+                                _claude_env(os.environ), setup=setup,
+                                deadline=REPORT_LOOK_S)
+    except tool_check.CannotStart as exc:
+        return [tool_check.failed(f"claude cannot be started "
+                                  f"({type(exc.cause).__name__})")]
 
 
 def _slot_failure() -> str:
@@ -2199,6 +2231,17 @@ def _wait(child: "subprocess.Popen[bytes]", parent: int,
     return code
 
 
+def _claude_env(environ: Mapping[str, str]) -> dict[str, str]:
+    """The environment a drive's ``claude`` gets: *environ* without what
+    turns every hook off or can run something before the guard
+    (:data:`~tigerharness.guard_check.HOOKS_OFF_ENV`,
+    :data:`~tigerharness.guard_check.START_ENV`)."""
+    from . import guard_check
+
+    dropped = guard_check.HOOKS_OFF_ENV | guard_check.START_ENV
+    return {k: v for k, v in environ.items() if k not in dropped}
+
+
 def run_drive(
     team_dir: Path,
     argv: list[str],
@@ -2206,6 +2249,7 @@ def run_drive(
     env: Mapping[str, str] | None = None,
     popen: Callable[..., "subprocess.Popen[bytes]"] = subprocess.Popen,
     kill: Callable[[int, int], None] = os.kill,
+    probe: Callable[..., list] | None = None,
 ) -> int:
     """``ExecStart``: run the drive's ``claude`` command *argv* while
     holding a drive slot, and exit as it did.
@@ -2219,8 +2263,12 @@ def run_drive(
     (:func:`~tigerharness.guard_check.guarded_argv`), and starts without
     the variables that turn every hook off
     (:data:`~tigerharness.guard_check.HOOKS_OFF_ENV`) or can run something
-    before the guard (:data:`~tigerharness.guard_check.START_ENV`). No
-    slot free:
+    before the guard (:data:`~tigerharness.guard_check.START_ENV`). With a
+    slot taken, the tool check looks at what tools that command is offered
+    (:func:`tigerharness.tool_check.check`, or *probe*, the same way;
+    never for the health check's ``true``): a tool it must not have, a
+    ``--settings`` that did not take effect, or a look that failed is
+    :data:`GUARD_EXIT` too. No slot free:
     :data:`NO_SLOT_EXIT`, a quiet skip. The limit or the slots unusable:
     :data:`SLOT_ERROR_EXIT`. ``claude`` not startable:
     :data:`NOT_FOUND_EXIT` or :data:`NOT_RUNNABLE_EXIT`. Otherwise
@@ -2255,9 +2303,12 @@ def run_drive(
         print(f"drive-timer run: no drive started in {team_dir}: "
               f"{guard_check.describe(found)}", file=sys.stderr)
         return GUARD_EXIT
+    from . import tool_check
+
+    look = not tool_check.offers_no_tools(argv)
     argv = guard_check.guarded_argv(argv)
     dropped = guard_check.HOOKS_OFF_ENV | guard_check.START_ENV
-    child_env = {k: v for k, v in os.environ.items() if k not in dropped}
+    child_env = _claude_env(os.environ)
     for name in sorted(dropped & set(os.environ)):
         why = ("it can turn every hook off"
                if name in guard_check.HOOKS_OFF_ENV else
@@ -2275,8 +2326,23 @@ def run_drive(
               f"computer is in use, so a later check starts it. "
               f"`tigerharness drive-timer limit` shows them.", file=sys.stderr)
         return NO_SLOT_EXIT
-    _version.note_in_log()  # a drive starts here
     prctl = _load_prctl()
+    if look:
+        try:
+            found = (probe or tool_check.check)(argv, child_env, setup=_child_setup(
+                os.getpid(), signal.pthread_sigmask(signal.SIG_BLOCK, ()), prctl))
+        except tool_check.CannotStart as exc:
+            lease.release()
+            print(f"drive-timer run: cannot start {argv[0]}: {exc}",
+                  file=sys.stderr)
+            return (NOT_FOUND_EXIT if isinstance(exc.cause, FileNotFoundError)
+                    else NOT_RUNNABLE_EXIT)
+        if found:
+            lease.release()
+            print(f"drive-timer run: no drive started in {team_dir}: "
+                  f"{guard_check.describe(found)}", file=sys.stderr)
+            return GUARD_EXIT
+    _version.note_in_log()  # a drive starts here
     feed = drive_feed.open_feed(team_dir, drive_task(team_dir, unit), env)
     with lease:
         # SIGCHLD ignored by whoever started this process would have the

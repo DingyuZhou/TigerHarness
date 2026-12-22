@@ -475,6 +475,16 @@ parked is in its `questions.md`, for you to read.
   (about five minutes; a full disk, say), it stops and wakes the session
   to say so. A tray it cannot list counts as a failed read, never as an
   empty tray.
+- Drives can write the journal, so the watch reads each file in it
+  without following a symlink in its last name or waiting on a FIFO, and
+  at most 1 MiB of it (4 MiB of its own `reported.json`); anything else
+  counts as unreadable. `journal/` and `journal/.board-watch/` must be
+  folders, not symlinks (a bind mount works; a tray such as `active/` may
+  be a link): the watch opens its folder once per read and writes,
+  renames and deletes only through that open folder, so a link swapped
+  in meanwhile moves nothing elsewhere. A read waits at most 10 seconds
+  for another watch's lock on the record, so a lock held for good counts
+  as a failed read too.
 - In a phone session Claude Code ends a background command at a time
   limit, ten minutes unless the command asks for more. There the update
   asks for the longest, two hours, and for a fresh watch each time that

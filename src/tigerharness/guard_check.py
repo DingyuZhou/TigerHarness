@@ -309,6 +309,49 @@ ROUTE_ENV = frozenset({"ANTHROPIC_BASE_URL", "HTTPS_PROXY", "https_proxy",
 DRIVE_DENY = ("SendMessage", "ListAgents", "RemoteTrigger", "mcp__claude_ai_*",
               "DesignSync", "PushNotification", "CronCreate", "CronDelete",
               "Workflow")
+#: The tools a drive may be offered, each reviewed, with why: it stays on
+#: this computer, or it is one of the two web tools, which send out what
+#: the model puts in an address or a search (the drive box's web reader
+#: keeps them to itself, drive-box A6). :mod:`tigerharness.tool_check`
+#: reads what a drive is offered before it starts (``drive-timer run``)
+#: and starts none that would be offered a tool of :data:`DRIVE_DENY` or
+#: one not listed here:
+#: a Claude Code update adds tools, and the deny names only those known
+#: when it was written. A new tool is reviewed in a tigerharness change
+#: that goes live through the team's develop flow, where a teammate who
+#: did not write it approves it: one that stays on this computer goes
+#: here, one that reaches past the drive (the account, other sessions,
+#: other computers, the Operator's screen) goes in :data:`DRIVE_DENY`.
+#: Until then every drive stops, and the Operator is told once a day.
+#: Measured on 2.1.346 (the tool check's own probe): a guarded drive, the
+#: web reader in its command, is offered all eighteen. Before the web
+#: reader (drive-box A1 attack 1, and the probe, online and offline) it was
+#: offered the first seventeen, ``WebFetch`` only when its API address was
+#: not the default.
+DRIVE_TOOLS = {
+    "Bash": "the shell; the hard-limits guard sees every call",
+    "Read": "reads a file",
+    "Edit": "edits a file; the guard sees every call",
+    "Write": "writes a file; the guard sees every call",
+    "NotebookEdit": "edits a notebook file; the guard sees every call",
+    "Task": "starts a helper, which the agent check keeps on this computer",
+    "Skill": "loads one of the team's skills into this session",
+    "ToolSearch": "loads the description of another tool of this list",
+    "EnterWorktree": "moves this session into a git worktree here",
+    "ExitWorktree": "moves this session out of that worktree",
+    "Monitor": "watches a background command of this session",
+    "TaskStop": "stops a background command or helper of this session",
+    "McpTaskCheck": "reads how a task of an MCP server is going (a drive "
+                    "starts none: --strict-mcp-config)",
+    "CronList": "lists scheduled jobs; making or deleting one is denied",
+    "ScheduleWakeup": "wakes this session later; a drive's session ends with "
+                      "its turn",
+    "ReportFindings": "hands a review's findings to this session's output",
+    "WebSearch": "a web search Anthropic's API runs; the results come back "
+                 "to this session",
+    "WebFetch": "reads a page into this session",
+    "Agent": "the helper tool's other name (the model's word for Task)",
+}
 #: Where a drive's agent may run (the agent tool's ``isolation``): here,
 #: or in a worktree here. ``"remote"`` starts it in Anthropic's cloud,
 #: outside every hook of this computer; no setting turns that off, so
@@ -380,10 +423,14 @@ def problems(team_dir: Path) -> list[Problem]:
 
 
 def describe(found: list[Problem]) -> str:
-    """One sentence for a log line or the Operator's note."""
+    """One sentence for a log line or the Operator's note. What only the
+    tool check finds (:mod:`tigerharness.tool_check`, keys ``tools-*``) is
+    said as such: the guard's files may be fine."""
     fixes = dict.fromkeys(p.fix for p in found)
-    return (f"the hard-limits guard is not in force: "
-            f"{'; '.join(p.what for p in found)}. To put it back: "
+    lead = ("a drive's tools are not as reviewed"
+            if all(p.key.startswith("tools-") for p in found) else
+            "the hard-limits guard is not in force")
+    return (f"{lead}: {'; '.join(p.what for p in found)}. To put it back: "
             f"{'; '.join(fixes)}.")
 
 
