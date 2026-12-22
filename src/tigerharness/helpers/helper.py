@@ -433,13 +433,29 @@ def editable() -> bool:
     return isinstance(info, dict) and info.get("editable") is True
 
 
-def local_source() -> str:
-    """The ``file:`` address this program was built from, a folder or
-    file on this computer (``uv tool install .`` in a clone, say); ""
-    when it came from elsewhere."""
-    url = _direct_url().get("url")
-    return url if isinstance(url, str) and url.lower().startswith(
-        "file:") else ""
+#: The project's own repository, the one place :data:`INSTALL` builds
+#: from, in lower case, as an installer notes it.
+PROJECT_SOURCE = "https://github.com/dingyuzhou/tigerharness"
+
+
+def other_source() -> str:
+    """Where this program was built from, when that is not the project's
+    own repository (:data:`PROJECT_SOURCE`, not a pull request's ref) nor
+    a package index (which notes nothing): a folder or file on this
+    computer, a fork, an archive, any of which a session may change. ""
+    for those two."""
+    data = _direct_url()
+    if not data:
+        return ""
+    url, vcs = data.get("url"), data.get("vcs_info")
+    if isinstance(url, str) and isinstance(vcs, dict):
+        where = url.lower().removeprefix("git+").rstrip("/").removesuffix(
+            ".git")
+        revision = vcs.get("requested_revision") or ""
+        if (where == PROJECT_SOURCE and isinstance(revision, str)
+                and "pull/" not in revision):
+            return ""
+    return url if isinstance(url, str) and url else "an unknown place"
 
 
 def install_problem(clone: Path) -> str:
@@ -452,9 +468,10 @@ def install_problem(clone: Path) -> str:
     for place in (Path(sys.prefix).resolve(), PACKAGE.resolve()):
         if not why and (place == root or root in place.parents):
             why = f"installed in this clone ({place}): a session can change it"
-    if not why and local_source():
-        why = (f"built from {local_source()}, on this computer: a session "
-               f"may change what a later install builds")
+    if not why and other_source():
+        why = (f"built from {other_source()}, not the project's own "
+               f"repository: a session may change what a later install "
+               f"builds")
     if not why and not Path(program_path()).is_absolute():
         why = ("run with no `tigerharness` beside its Python (as `python "
                "-m`): the hook would find one by the PATH, which a session "
@@ -696,12 +713,25 @@ def write_lease(path: Path, record: dict[str, Any]) -> None:
         raise
 
 
+def _same_session(data: dict[str, Any], mine: tuple[int, str]) -> bool:
+    """Whether the lease *data* names the session *mine* (its process and
+    its id, as Claude Code gives them): the same process, or the same id
+    started again (``claude --continue``) when the old process is not
+    known to run."""
+    pid, session = data.get("pid"), data.get("session")
+    if not (mine[0] > 0 and mine[1] and type(pid) is int
+            and session == mine[1]):
+        return False
+    return pid == mine[0] or not (data.get("seen") is True
+                                  and pid_alive(pid))
+
+
 def lease_state(path: Path, take: int, mine: tuple[int, str] = (0, ""),
                 now: Callable[[], float] = time.time) -> str:
     """What the lease of the *take*-th order taken in an issue on this
     computer says: ``none``, ``alive`` (its session runs, or that cannot
-    be told), ``dead`` (its session is gone, or it is the session *mine*,
-    its process and its id, asking again) or ``finished``. Where the
+    be told), ``dead`` (its session is gone, or it is the session *mine*
+    asking again, :func:`_same_session`) or ``finished``. Where the
     command that wrote it saw its session, its session's process tells;
     elsewhere its age: it is alive for :data:`LEASE_S`. A lease that
     cannot be read counts as alive: never two sessions on one order. A
@@ -725,7 +755,7 @@ def lease_state(path: Path, take: int, mine: tuple[int, str] = (0, ""),
     pid = data.get("pid")
     if type(pid) is not int:
         return "alive"
-    if mine[0] > 0 and mine[1] and (pid, data.get("session")) == mine:
+    if _same_session(data, mine):
         return "dead"  # the same session, taking its order again
     if data.get("seen") is True:
         return "alive" if pid_alive(pid) else "dead"
@@ -794,6 +824,7 @@ def _held_by(path: Path) -> dict[str, Any]:
 
 def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
          minutes: float | None = None, skip: frozenset[int] = frozenset(),
+         mine: tuple[int, str] = (0, ""),
          clock: Callable[[], float] = time.monotonic,
          sleep: Callable[[float], None] = time.sleep,
          now: Callable[[], datetime] = datetime.now,
@@ -836,7 +867,8 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
                 try:
                     orders = open_orders(
                         ctx.gh, ctx.cfg, ctx.me, seen, skip,
-                        lambda n, t: _locked_continue(ctx, n, t) == "yes")
+                        lambda n, t: _locked_continue(ctx, n, t,
+                                                      mine) == "yes")
                 except Unknown as exc:
                     log.info("helper wait: GitHub's answer is unknown: %s",
                              exc)
@@ -961,14 +993,16 @@ def _take_open(ctx: Context, number: int, secrets: tuple[str, ...],
     return st
 
 
-def _locked_continue(ctx: Context, number: int, take: int) -> str:
+def _locked_continue(ctx: Context, number: int, take: int,
+                     mine: tuple[int, str] = (0, "")) -> str:
     """:func:`to_continue` under the take lock, so that the wait never
-    writes a lease while ``take`` writes one."""
+    writes a lease while ``take`` writes one; *mine*, the session that
+    waits."""
     if ctx.working is None:
         return "alive"
     with open(ctx.working.parent / TAKE_LOCK, "a", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        return to_continue(ctx, number, take)
+        return to_continue(ctx, number, take, mine)
 
 
 def _lease(ctx: Context, number: int, mine: tuple[int, str],
@@ -1014,8 +1048,7 @@ def _renew(ctx: Context, number: int, take: int,
             if (pid, session) == mine:
                 write_lease(path, {**data, "at": int(time.time())})
                 return ""
-            if named and session == mine[1] and not (
-                    data.get("seen") is True and pid_alive(pid)):
+            if named and _same_session(data, mine):
                 write_lease(path, {**data, "pid": mine[0],
                                    "at": int(time.time()),
                                    "seen": pid_alive(mine[0])})
@@ -1131,9 +1164,10 @@ def check(ctx: Context, number: int,
     if st.state == "taken":
         other = _renew(ctx, number, st.takes, mine)
         if other:
-            print(f"Another session on this computer continued the order "
-                  f"in issue #{number} (its note: {other}). Stop here, and "
-                  f"open no pull request for it.", file=ctx.out)
+            print(f"Another session on this computer, or this one in "
+                  f"another process that runs, holds the order in issue "
+                  f"#{number} or continued it (its note: {other}). Stop "
+                  f"here, and open no pull request for it.", file=ctx.out)
             return REFUSED
         print(f"The order in issue #{number} stands.", file=ctx.out)
         if (ctx.working is not None
@@ -1571,24 +1605,33 @@ def comment(ctx: Context, number: int, body_file: str,
 GIT_S = 300
 
 
+#: A graft file that is not there (and cannot be: its folder is a
+#: file), so that git reads no grafts and says nothing of them.
+NO_GRAFTS = os.path.join(os.devnull, "none")
+
+
 def _git(run: Callable[..., subprocess.CompletedProcess], *args: str,
-         stdin: bytes | None = None,
-         env: dict[str, str] | None = None) -> str:
+         stdin: bytes | None = None, env: dict[str, str] | None = None,
+         as_pushed: bool = False) -> str:
     """What git prints, as UTF-8 with bad bytes replaced. Read as bytes:
     a text read would make a lone carriage return a line end, and the
     text after it would no longer be on a line that starts with ``+``.
     *stdin*, when given, is what git reads (``--stdin``); *env*, when
-    given, its environment."""
+    given, its environment.
+
+    It reads the history the commits themselves hold: no replace refs, no
+    grafts and no commit-graph, which a session can write in the clone or
+    name on a command line. With *as_pushed*, the history as ``git push``
+    reads it to choose what it sends: grafts and the commit-graph as they
+    are (it reads no replace refs either)."""
     extra: dict[str, Any] = {}
     if stdin is not None:
         extra["input"] = stdin
-    # No replace refs and no grafts, which a session can write in the
-    # clone or name on a command line: they would show the scan other
-    # commits than the ones a push sends.
     extra["env"] = {**(os.environ if env is None else env),
-                    "GIT_GRAFT_FILE": os.devnull}
+                    **({} if as_pushed else {"GIT_GRAFT_FILE": NO_GRAFTS})}
+    true = [] if as_pushed else ["-c", "core.commitGraph=false"]
     try:
-        done = run(["git", "--no-replace-objects", "-c",
+        done = run(["git", "--no-replace-objects", *true, "-c",
                     "core.quotePath=false", *args],
                    capture_output=True, timeout=GIT_S, **extra)
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -1660,6 +1703,27 @@ def remote_commits(url: str,
     return commits
 
 
+def history_problem(heads: list[str], fork: tuple[str, ...],
+                    run: Callable[..., subprocess.CompletedProcess]) -> str:
+    """Why the commits a push of *heads* sends to the fork, which holds
+    *fork*, may not be the ones the scan reads: the clone's grafts or
+    commit-graph give a commit other parents than it holds, so that git
+    push would send what no scan reads, or leave out what it reads (a
+    commit the project holds could hide one under it). "" when the two
+    histories agree."""
+    lines = _lines(heads) + _excluded(fork)
+    pushed, held = (set(_git(run, "rev-list", "--ignore-missing", "--stdin",
+                             stdin=lines, as_pushed=view).split())
+                    for view in (True, False))
+    if pushed == held:
+        return ""
+    return ("this clone's grafts (.git/info/grafts) or commit-graph give "
+            "commits other parents than they hold, so a push would send "
+            "other commits than the scan reads. Remove the grafts, and "
+            "write the commit-graph again (`git commit-graph write "
+            "--reachable`)")
+
+
 def _excluded(held: tuple[str, ...]) -> bytes:
     """*held* as ``git log --stdin`` reads commits to leave out."""
     return _lines(held, "^")
@@ -1729,9 +1793,10 @@ def _submodules(base: str, head: str,
     which no scan of this repository reads. A merge counts where it
     differs from every parent, as git reads it then; one that takes a
     parent's submodule as it is does not."""
-    log = _git(run, "log", "--root", "--raw", "-c", "--format=%x00%h", head,
-               "--ignore-missing", *([f"^{base}"] if base else []),
-               "--stdin", stdin=_excluded(held))
+    log = _git(run, "log", "--root", "--raw", "-c", "--ignore-submodules=none",
+               "--format=%x00%h", head, "--ignore-missing",
+               *([f"^{base}"] if base else []), "--stdin",
+               stdin=_excluded(held))
     commit = ""
     for row in log.split("\n"):
         if row.startswith("\0"):
@@ -1993,10 +2058,11 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
     programs = sandbox.program_folders(
         home, shutil.which, Path(sys.base_prefix), Path(sys.prefix), PACKAGE,
         top=sandbox.homes(mac))
+    claude = claude_dir(env)  # where Claude Code keeps its settings
     walls = sandbox.block(
         clone, path, home,
         sandbox.gh_folder(env, sandbox.read(settings), clone, home),
-        mac, programs, claude_dir(env),
+        mac, programs, claude,
         installs=[Path(sys.prefix), PACKAGE, Path(sys.base_prefix)])
     for other in sandbox.open_homes(home, sandbox.homes(mac),
                                     tuple(programs)):
@@ -2004,7 +2070,11 @@ def setup(gh: GitHub, path: Path, repo: str, helper: str, logins: list[str],
               f"login: a session here could read what it keeps. Close it, "
               f"as that login: chmod 700 {shlex.quote(str(other))}",
               file=out)
-    for problem in sandbox.problems(user=claude_dir(env) / "settings.json"):
+    for name in sandbox.odd_files_in(claude):
+        print(f"Note: {claude / name} is not kept from a session's edits, "
+              f"as its name has more than letters, digits, ., _ and -: "
+              f"rename it, and run setup again.", file=out)
+    for problem in sandbox.problems(user=claude / "settings.json"):
         print(f"Note: {problem}: Claude Code's sandbox is weaker in this "
               f"clone.", file=out)
     lacking = sandbox.missing_tools(sys.platform.startswith("linux"),
@@ -2298,10 +2368,15 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                 pushed, refs = read_push(sent)
                 ranges += pushed
                 if pushed:  # what the fork or the project holds is not new
+                    fork = remote_commits(url, subprocess.run, out)
                     held = tuple(sorted(set(
-                        remote_commits(url, subprocess.run, out)
-                        + remote_commits(upstream_url(cfg.repo),
-                                         subprocess.run, out))))
+                        fork + remote_commits(upstream_url(cfg.repo),
+                                              subprocess.run, out))))
+                    problem = history_problem(
+                        [head for _, head in pushed], fork, subprocess.run)
+                    if problem:
+                        print(f"{problem}. Nothing was pushed.", file=out)
+                        return REFUSED
             return scan(cfg, paths, ranges, out, secret, refs=refs,
                         held=held)
         gh = GitHub(token(), api) if api else GitHub(token())
@@ -2331,6 +2406,7 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                 raise SetupError(NO_WALL)
             return wait(ctx, lock, alive=session_alive(env),
                         minutes=args.minutes, skip=frozenset(args.skip),
+                        mine=(session_pid(env), session_id(env)),
                         session=session_id(env))
         if args.cmd == "watch":
             return watch(ctx, args.issue, claude_dir(env), (gh.token,),

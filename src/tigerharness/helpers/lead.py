@@ -1552,8 +1552,11 @@ def check_if_lead(root: Path, path: Path | None = None, *,
                   now: float | None = None, started: float | None = None,
                   ticks: Callable[[], float] = time.monotonic) -> list[str]:
     """:func:`check`, when this computer has a list of helpers and *root*
-    is the journal it names; nothing otherwise: another team on this
-    computer works with no helpers. What the drive timer's report calls.
+    is the journal it names; nothing when there is no list (none, or a
+    folder above it is a file) or it names another journal: another team
+    on this computer works with no helpers. A list that is not a plain
+    file, or cannot be reached, raises :class:`SetupError`, as
+    :func:`load_lead` says why. What the drive timer's report calls.
     It ends within :data:`CHECK_S` of its start, and within
     :data:`REPORT_S` of *started* (on *ticks*), when the report began.
     When the lead cannot sign in, or its record stops the check, the
@@ -1564,8 +1567,15 @@ def check_if_lead(root: Path, path: Path | None = None, *,
     if started is not None:
         deadline = min(deadline, started + REPORT_S)
     path = path or lead_path()
-    if not (path.is_file() or path.is_symlink()):
-        return []  # a link, one that names nothing too, load_lead refuses
+    # Only a list that is not there is no list: anything else there (a
+    # link, one that names nothing too, a pipe, a folder) or a folder that
+    # cannot be read, load_lead refuses.
+    try:
+        path.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    except OSError:
+        pass  # load_lead says why it cannot be read
     cfg = load_lead(path)
     if Path(cfg.journal).resolve() != root.resolve():
         log.info("helpers check: the list of helpers names %s, not %s",
