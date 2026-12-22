@@ -1602,9 +1602,12 @@ _PRIOR_HARD_LIMITS_HASHES: set[str] = {
     "902697c0b8bfaf94e5e48f4314707414e397cd683d4bf78db1ef34b08a134910",
     # 2026-12-15 (7b2a620): mitsui: guard fix round 8: waiting readings count, an array is no part of itself
     "9f1240ddbfbfd9b16746af9050c3cc22b838653cfad1e58b58e982e3a7a65758",
+    # 2026-12-21 (7c22438): before planted files: a FIFO, /dev/zero, a link loop or a regex line in
+    # configs/repos.yaml hung or silenced it.
+    "22dcde6d938a9ab21ee9520e81e17ca4c6cdee74788ea4a395da18fc0978b669",
 }
 #: sha256 of the current ``hard_limits.py``.
-_CURRENT_HARD_LIMITS_HASH = "22dcde6d938a9ab21ee9520e81e17ca4c6cdee74788ea4a395da18fc0978b669"
+_CURRENT_HARD_LIMITS_HASH = "214086b19a15a7cb2a62c0150d5e67a9944a0261c22e27b91e0546190500be5e"
 
 
 def install_hard_limits_hook(team_dir: Path) -> str:
@@ -1746,9 +1749,12 @@ _PRIOR_STOP_CHECK_HASHES: set[str] = {
     # 2026-12-10 (a4da655): before the usage guard (a drive pauses when the
     # Claude plan is nearly used up).
     "02b47902801e0e5c3e01b396615c0a570becfb5ac20c395ec74fca7acd572ceb",
+    # 2026-12-21 (7c22438): before planted files: a FIFO or /dev/zero in the journal hung it or
+    # filled memory; a folder's name and the pause file's words reached the session.
+    "4505762e99ed48fe43e24facc5f32723424c7d1cf7c52f61c829013de4cef313",
 }
 #: sha256 of the current ``stop_check.py``.
-_CURRENT_STOP_CHECK_HASH = "4505762e99ed48fe43e24facc5f32723424c7d1cf7c52f61c829013de4cef313"
+_CURRENT_STOP_CHECK_HASH = "1ef260bfbb35e45d7fc2d4d046b60177f83a0ddd3151170f0c2728dada3e9541"
 
 
 def install_stop_check_hook(team_dir: Path) -> str:
