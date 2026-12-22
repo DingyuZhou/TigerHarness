@@ -1599,9 +1599,11 @@ _PRIOR_HARD_LIMITS_HASHES: set[str] = {
     "29734cf7e51e73e9c2fa62f1eccbd34f64c6435611891b01eaf8af5725569253",
     # 2026-12-21 (72e6cf2): fix: the guard takes a line end after a backslash out once
     "7131634312b6d288bddc6d658a62511fc5f5c9546276dcb6259e2137764d5447",
+    # 2026-12-21 (9b6241b): fix: the guard reads a doubled backslash in backticks as one
+    "60536ba728684c829473d77d264366a07821dc066d72b654527a49043be09b0d",
 }
 #: sha256 of the current ``hard_limits.py``.
-_CURRENT_HARD_LIMITS_HASH = "60536ba728684c829473d77d264366a07821dc066d72b654527a49043be09b0d"
+_CURRENT_HARD_LIMITS_HASH = "29426b0b59c43ff6eb50911ee5984963f542d7ced56776414fa95854ec39a654"
 
 
 def install_hard_limits_hook(team_dir: Path) -> str:

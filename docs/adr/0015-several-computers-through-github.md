@@ -249,10 +249,10 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
    and command are the ones init wrote, of a `command` hook, and it holds no
    other hook or key; for entries changed by hand it names the tools they
    leave out and prints an entry of the guard alone to add for them). It
-   keeps a session from
-   reading the token by accident or by its name, not from a command on a folder
-   above it (`grep -r`, `cp -r` or `tar` of `~/.config`) or one that builds the
-   name, nor one set on it ([security.md](../security.md#what-it-guards)). The rest of the reach the
+   keeps a session from reading the token by accident or by its name, not
+   from a command on a folder above it (`grep -r`, `cp -r` or `tar` of
+   `~/.config`) or one that builds the name, nor one set on it
+   ([security.md](../security.md#what-it-guards)). The rest of the reach the
    lead cannot check: GitHub documents no way for a token to show its own
    repositories or permissions (only a GitHub App can list a token's repositories,
    and only for an organization's; `GET /user/repos` is documented as the account's
@@ -292,13 +292,16 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
    scan says so when that fails, and then counts what they hold as new. It
    reads the history the commits hold (no replace refs, grafts or
    commit-graph), and refuses a push that would send an object outside it,
-   with or without the clone's bitmaps: `git push` chooses what it sends with
-   the clone's grafts and commit-graph and the `GIT_` settings of its command
-   line, and with the bitmaps unless a setting or a shallow clone says not to.
-   A helper posts
-   its pull request's title and body, and its comments, through `helper pr` and
-   `helper comment`, which check them first. A session that means to can skip a
-   git hook: the login of rule 9 is the wall, the check catches mistakes.
+   with or without the clone's bitmaps, or a commit with another tree than
+   its own: `git push` chooses what it sends with the clone's grafts and
+   commit-graph and the `GIT_` settings of its command line, and with the
+   bitmaps unless a setting or a shallow clone says not to. A branch is
+   pushed with a commit only, not a tag, whose tags inside the scan would
+   not read. A helper posts its pull request's title and body, and its
+   comments, through `helper pr` and `helper comment`, which check them
+   first. A session that means to can skip a git hook, or write git's own
+   files in more ways than the hook reads: the login of rule 9 is the wall,
+   the check catches mistakes and what tools leave behind.
 6. A failed or strange answer from GitHub means "unknown": wait longer and say so.
    Never "no work", "taken" or "withdrawn". A thread longer than a helper reads is
    known, not unknown: its issue holds no order the helper takes, the wait names it

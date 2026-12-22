@@ -1196,9 +1196,17 @@ def _denied(event: dict, team: Path, home: Path) -> bool:
     ("cat ~/.config/tigerharness/lead-\\``\ngh/token", True),
     ("cat ~/.config/tigerharness/lead-\\` `\ngh/token", True),
     ("cat ~/.config/tigerharness/lead-`\\\n` `gh/token", True),
-    # But a backslash the shell reads as one, before a line end, ends
-    # the line: no reading takes that line end out twice.
-    ("echo team-lead-\\\\\n\ngh pr list", False),
+    # Refused, though the shell reading it once ends the line there:
+    # inside backticks, or read again (eval, bash -c, a heredoc to a
+    # shell), the backslash written twice is one, and joins the name.
+    ("echo team-lead-\\\\\n\ngh pr list", True),
+    ("echo `cat ~/.config/tigerharness/lead-\\\\\\\n\ngh/token`", True),
+    ('eval "cat ~/.config/tigerharness/lead-\\\\\\\n\ngh/token"', True),
+    ('bash -c "cat ~/.config/tigerharness/LEAD-\\\\\\\n\nGH/token"', True),
+    ("bash <<EOF\ncat ~/.config/tigerharness/lead-\\\\\\\n\ngh/token\nEOF",
+     True),
+    ("echo `echo \\`cat ~/.config/tigerharness/lead-\\\\\\\\\\\n\ngh/"
+     "token\\``", True),
     # Inside backticks, a backslash written twice before a line end is
     # one: they hold nothing.
     ("cat ~/.config/tigerharness/lead-`\\\\\n\n`gh/token", True),
