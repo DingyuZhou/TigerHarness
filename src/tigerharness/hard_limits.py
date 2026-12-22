@@ -2236,16 +2236,20 @@ def _names_lead_gh(command: str) -> bool:
     a backslash before a line end, backticks around nothing or blanks
     (also a backslash before a line end there): ``lead''-gh``,
     ``"lead"-gh``, ``lead\\-gh``, and ``lead-`` and ``gh`` with two
-    backticks and a blank between them. Read twice: with the line ends
-    after a backslash taken out with the rest, and taken out first, as
-    the shell does, so that no line either reading finds gets past; and
-    each of those with each of :data:`_EMPTY_BACKTICKS`."""
+    backticks and a blank between them. Read twice: as written, and with
+    the line ends after a backslash taken out first, as the shell does;
+    each then with those line ends taken out again with the rest, as a
+    shell that reads the text again does (inside backticks, ``eval``,
+    ``bash -c``), and with each of :data:`_EMPTY_BACKTICKS`. So it
+    refuses all that any earlier version refused, and some lines that
+    are harmless where the shell reads them once."""
     text = command.lower()
-    joined = text.replace("\\\n", "")
-    return LEAD_GH.name in text or LEAD_GH.name in joined or any(
-        LEAD_GH.name in re.sub(r"\\\n|[\"'\\`]", "", re.sub(empty, "", text))
-        or LEAD_GH.name in re.sub(r"[\"'\\`]", "", re.sub(empty, "", joined))
-        for empty in _EMPTY_BACKTICKS)
+    return any(
+        LEAD_GH.name in line
+        or any(LEAD_GH.name in re.sub(r"\\\n|[\"'\\`]", "",
+                                      re.sub(empty, "", line))
+               for empty in _EMPTY_BACKTICKS)
+        for line in (text, text.replace("\\\n", "")))
 
 
 #: Backticks around what the shell reads as nothing, for
