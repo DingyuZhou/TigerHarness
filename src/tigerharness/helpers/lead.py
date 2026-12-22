@@ -1076,8 +1076,8 @@ def check_if_lead(root: Path, path: Path | None = None, *,
     or is not as ``helpers add`` writes it (not a plain file, out of
     reach, of a wrong shape) raises :class:`SetupError`, as
     :func:`load_lead` says why; so do a failed sign-in and a bad record,
-    which the Operator hears of at most once a day. What the drive
-    timer's report calls.
+    after the Operator is told of them. What the drive timer's report
+    calls.
     It ends within :data:`CHECK_S` of its start, and within
     :data:`REPORT_S` of *started* (on *ticks*), when the report began.
     When the lead cannot sign in, or its record stops the check, the
