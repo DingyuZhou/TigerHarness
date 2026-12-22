@@ -765,6 +765,14 @@ def test_the_guard_goes_first(monkeypatch) -> None:
     ("--resume", "flag-resume"), ("--resume=abc", "flag-resume"),
     ("--continue", "flag-continue"), ("--from-pr", "flag-from-pr"),
     ("--teleport", "flag-teleport"),
+    ("--bg", "flag-bg"), ("--background", "flag-background"),
+    ("--tmux", "flag-tmux"), ("--tmux=classic", "flag-tmux"),
+    ("--cloud", "flag-cloud"), ("--cloud=session_1", "flag-cloud"),
+    ("--environment", "flag-environment"), ("--desktop", "flag-desktop"),
+    ("--remote-control", "flag-remote-control"),
+    ("--rc", "flag-rc"), ("--remote", "flag-remote"),
+    ("--remote=x", "flag-remote"), ("--pool", "flag-pool"),
+    ("--sdk-url", "flag-sdk-url"), ("--routine", "flag-routine"),
 ])
 def test_a_drive_command_that_keeps_the_guard_off(word: str, key: str) -> None:
     [problem] = gc.command_problems(["/bin/claude", "-p", "x", word],
