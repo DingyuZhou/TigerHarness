@@ -43,6 +43,11 @@ and a checkout's `.venv` runs that checkout's code (ADR 0015, rule 9).
 
 ## The loop
 
+Started again (`claude --continue`) in the middle of an order, whose issue
+this chat names? Go to step 3 with it at once: `take` continues it for the
+same session, where `wait` offers it only once the old process is gone
+(on Linux, six hours after it last took or checked it).
+
 1. Start `TH helper wait --minutes 110` as a background command (Bash
    with `run_in_background` and the `timeout` 7200000), with `--skip <n>`
    for every issue skipped so far (step 3). Always give both: the wait must
@@ -54,9 +59,8 @@ and a checkout's `.venv` runs that checkout's code (ADR 0015, rule 9).
    Operator:
    - **A work order** (exit 2): either one this helper took whose session
      is gone (on Linux: that took or checked it over six hours ago), to
-     continue
-     (these come first), or the most urgent open one,
-     by its issue's label `P0` to `P3`. Go on with step 3.
+     continue (these come first), or the most urgent open one, by its
+     issue's label `P0` to `P3`. Go on with step 3.
    - **No order before its time limit**: start it again, silently.
    - **No usable answer from GitHub**: tell the Operator in a line, then
      start it again.

@@ -1051,7 +1051,8 @@ def _continue(ctx: Context, number: int, st: Standing, pid: int,
         return REFUSED
     _lease(ctx, number, (pid, session), st.takes)
     print("\n".join([
-        f"Continuing: issue #{number}. Its session is gone{UNSEEN}; "
+        f"Continuing: issue #{number}. Its session is gone{UNSEEN}, or "
+        f"is this one; "
         f"continue on the "
         f"branch {branch(number, st.takes)}, which may hold work already, as "
         f"the helper-loop skill says.", "",

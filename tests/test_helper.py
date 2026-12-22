@@ -1599,6 +1599,22 @@ class TestContinue:
         assert code == 0 and out.startswith("Continuing: issue #4.")
         assert json.loads(path.read_text())["pid"] == os.getpid()
 
+    def test_a_running_session_is_not_offered_its_own_order(self, fake,
+                                                             cfg_path):
+        """Its order is not finished, and the session that took it still
+        runs: wait offers it to nobody, that session neither. Take
+        continues it for that session."""
+        fake.issue(4, OPERATOR[0], order("Started."))
+        mine = {"CLAUDE_PID": str(os.getpid()),
+                "CLAUDE_CODE_SESSION_ID": "s-1"}
+        assert run(fake, cfg_path, "take", "4", env=mine)[0] == 0
+        assert json.loads(self.lease(cfg_path, 4).read_text())["seen"] is True
+        assert "found no order" in run(fake, cfg_path, "wait", "--minutes",
+                                       "0", env=mine)[1]
+        code, out = run(fake, cfg_path, "take", "4", env=mine)
+        assert code == 0 and "Its session is gone" in out
+        assert "or is this one; continue on the branch" in out
+
     def test_a_session_id_is_kept_plain(self):
         assert helper.session_id({"CLAUDE_CODE_SESSION_ID": " a/b\n-c_1 "}) == (
             "ab-c_1")
