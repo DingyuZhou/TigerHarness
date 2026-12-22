@@ -1188,6 +1188,10 @@ def _denied(event: dict, team: Path, home: Path) -> bool:
     ("cat ~/.config/tigerharness/lead-\\\ngh/token", True),
     ('cat ~/.config/tigerharness/"lead-\\\ngh"/token', True),
     ("cat ~/.config/tigerharness/lead-``gh/token", True),
+    ("cat ~/.config/tigerharness/lead-` `gh/token", True),
+    ("cat ~/.config/tigerharness/lead-`\n`gh/token", True),
+    # A backtick command builds it: what the docs say gets past.
+    ("cat ~/.config/tigerharness/lead-`:`gh/token", False),
     # A Mac's file system ignores case.
     ("cat ~/.config/TigerHarness/LEAD-GH/token", True),
     ("tigerharness helpers check", False),
@@ -1525,6 +1529,8 @@ def test_refresh_switches_the_first_guard_command_and_notes_its_matcher(
             "matcher leaves out Edit, Write, MultiEdit, NotebookEdit), which a "
             "refresh does not replace, and no drive starts") in out
     assert json.dumps(HARD_LIMITS_HOOK_ENTRY, indent=2) in out
+    # That entry says it all: no note on Monitor, Read, Grep and Glob too.
+    assert "was changed by hand, so it was left as it is" not in out
     entry = json.loads((team / ".claude" / "settings.json").read_text())[
         "hooks"]["PreToolUse"]
     assert entry == [{"matcher": "Bash", "hooks": [
@@ -1619,7 +1625,10 @@ def test_the_shipped_guard_matcher_is_widened_to_the_read_tools(
 
 @pytest.mark.parametrize("matcher, command, said", [
     # A matcher made by hand: the refresh says what it leaves out.
-    ("Bash", init_mod.HARD_LIMITS_COMMAND, "by hand"),
+    ("Bash", init_mod.HARD_LIMITS_COMMAND,
+     init_mod.BY_HAND + "Monitor|Read|Grep|Glob"),
+    ("Bash|Edit|Write|MultiEdit|NotebookEdit|Monitor|Read",
+     init_mod.HARD_LIMITS_COMMAND, init_mod.BY_HAND + "Grep|Glob"),
     # A command made by hand is not the shipped guard.
     ("Bash|Edit|Write|MultiEdit|NotebookEdit",
      init_mod.HARD_LIMITS_COMMAND + " -v", "none"),
@@ -1647,24 +1656,52 @@ def test_an_entry_that_holds_another_hook_is_not_widened(
         {"type": "command", "command": "mine.sh"})
     settings.write_text(json.dumps(data))
     before = settings.read_text()
-    assert init_mod.widen_guard_matcher(team) == "by hand"
+    said = init_mod.widen_guard_matcher(team)
+    assert said == init_mod.BY_HAND + "Monitor|Read|Grep|Glob"
     assert settings.read_text() == before
-    assert init_mod._widen_note("by hand") == (
+    assert init_mod._widen_note(said) == (
         "note: the hard-limits guard's entry in .claude/settings.json was "
         "changed by hand, so it was left as it is: sessions started here do "
         "not run the guard before Monitor, Read, Grep and Glob, which keeps "
         "them off the lead's GitHub token. Add `|Monitor|Read|Grep|Glob` to "
-        "its matcher, in an entry that holds only the guard.")
+        "the matcher of an entry that runs only the guard.")
+    assert init_mod._widen_note(init_mod.BY_HAND + "Grep") == (
+        "note: the hard-limits guard's entry in .claude/settings.json was "
+        "changed by hand, so it was left as it is: sessions started here do "
+        "not run the guard before Grep, which keeps them off the lead's "
+        "GitHub token. Add `|Grep` to the matcher of an entry that runs only "
+        "the guard.")
+    # When the refresh gives the whole shipped entry to put in, that says
+    # it all.
+    assert init_mod._widen_note(said, "note: ... Replace it with: ...") == ""
+    # Following the note with an entry of the guard's own: covered.
+    data["hooks"]["PreToolUse"].append({
+        "matcher": "Monitor|Read|Grep|Glob",
+        "hooks": [{"type": "command",
+                   "command": init_mod.HARD_LIMITS_COMMAND}]})
+    settings.write_text(json.dumps(data))
+    assert init_mod.widen_guard_matcher(team) == "none"
 
 
 @pytest.mark.parametrize("matcher", [
     "Bash|Edit|Write|MultiEdit|NotebookEdit|Monitor|Read|Grep|Glob",
-    "*", "", "Glob|Grep|Read|Monitor|NotebookEdit|MultiEdit|Write|Edit|Bash"])
+    "*", "", "Glob|Grep|Read|Monitor|NotebookEdit|MultiEdit|Write|Edit|Bash",
+    # As Claude Code reads a matcher: a pattern, commas, blanks, none.
+    ".*", "^.*$", "Bash,Edit,Write,MultiEdit,NotebookEdit,Monitor,Read,Grep,Glob",
+    "Bash | Edit | Write | MultiEdit | NotebookEdit | Monitor | Read | Grep "
+    "| Glob", "^(Bash|Edit|Write|MultiEdit|NotebookEdit|Monitor|Read|Grep|"
+    "Glob)$", None])
 def test_an_entry_that_covers_every_tool_needs_nothing(
-    tmp_path: Path, matcher: str,
+    tmp_path: Path, matcher: str | None,
 ) -> None:
     team = tmp_path / "t"
-    settings = _guard_settings(team, matcher, init_mod.HARD_LIMITS_COMMAND)
+    settings = _guard_settings(team, "", init_mod.HARD_LIMITS_COMMAND)
+    data = json.loads(settings.read_text())
+    if matcher is None:
+        del data["hooks"]["PreToolUse"][0]["matcher"]
+    else:
+        data["hooks"]["PreToolUse"][0]["matcher"] = matcher
+    settings.write_text(json.dumps(data))
     before = settings.read_text()
     assert init_mod.widen_guard_matcher(team) == "none"
     assert settings.read_text() == before

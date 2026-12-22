@@ -1082,8 +1082,15 @@ def check_if_lead(root: Path, path: Path | None = None, *,
     if started is not None:
         deadline = min(deadline, started + REPORT_S)
     path = path or lead_path()
-    if not (path.is_file() or path.is_symlink()):
-        return []  # a link, one that names nothing too, load_lead refuses
+    # Only a list that is not there is no list: anything else there (a
+    # link, one that names nothing too, a pipe, a folder) or a folder that
+    # cannot be read, load_lead refuses.
+    try:
+        path.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    except OSError:
+        pass  # load_lead says why it cannot be read
     cfg = load_lead(path)
     if Path(cfg.journal).resolve() != root.resolve():
         log.info("helpers check: the list of helpers names %s, not %s",

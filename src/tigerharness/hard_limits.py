@@ -68,16 +68,16 @@ Decisions:
 - ``deny`` for the lead's GitHub token (ADR 0015, rule 4), which only
   ``tigerharness helpers`` reads: a Bash or Monitor command line with
   ``lead-gh`` in it, in any case, also once what splits a word for the
-  shell without changing it is taken out (quotes, backslashes, empty
-  backticks), and a Read, Grep, Glob or file edit
-  whose path (``file_path``, ``notebook_path``, ``path``) is
-  ``~/.config/tigerharness/lead-gh`` or inside it, once ``~``, a
-  relative path, ``..`` and links are worked out; for Grep, which reads
+  shell without changing it is taken out (quotes, backslashes, backticks
+  around nothing or blanks), and a Read, Grep, Glob or file edit whose
+  path (``file_path``, ``notebook_path``, ``path``) is
+  ``~/.config/tigerharness/lead-gh`` or inside it, in any case, once
+  ``~``, a relative path, ``..`` and links are worked out; for Grep, which reads
   what it finds, a folder that holds it too (with no path, the folder it
   runs in). It keeps a session from reading the token by accident or by
   its name; a command on a folder above it (``grep -r``, ``cp -r`` or
   ``tar`` of ``~/.config``), or one that builds the name (a ``$``, a
-  wildcard, braces, a script), gets past it.
+  wildcard, braces, a backtick command, a script), gets past it.
 - ``ask`` for what would make a stranger's address a remote:
   ``git remote add``/``set-url``, a ``git config`` write of one of the
   settings above, and a file edit inside a ``.git`` folder.
@@ -2233,11 +2233,11 @@ def _names_lead_gh(command: str) -> bool:
     """Whether the command line *command* names :data:`LEAD_GH`, in any
     case (a Mac's file system ignores it), also once what splits a word
     for the shell without changing it is taken out: quotes, backslashes,
-    a backslash before a line end, empty backticks (``lead''-gh``,
-    ``"lead"-gh``, ``lead\\-gh``)."""
+    a backslash before a line end, backticks around nothing or blanks
+    (``lead''-gh``, ``"lead"-gh``, ``lead\\-gh``)."""
     text = command.lower()
     return LEAD_GH.name in text or LEAD_GH.name in re.sub(
-        r"\\\n|[\"'\\`]", "", text)
+        r"\\\n|[\"'\\`]", "", re.sub(r"`\s*`", "", text))
 
 
 def _at_lead_gh(file_path: str, cwd: Path, home: Path,
