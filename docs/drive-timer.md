@@ -1256,9 +1256,12 @@ be offered at all under `--strict-mcp-config`. Any other name, more than
 `run` records each tool it turned off in `journal/.tools-off.json`, and
 the report of the next check tells the team of each one once, ever, the
 newest first, in its log channel (a DM for a team with none): drives go
-on, so it needs nobody at once. Nothing is said that cannot be recorded
-first (`journal/.tools-told.json`), so a record that cannot be kept
-silences the note rather than repeat it at every check. `drive-timer
+on, so it needs nobody at once. Each note is said at most once: nothing
+is said that cannot be recorded first (`journal/.tools-told.json`), so a
+record that cannot be kept silences the note rather than repeat it at
+every check, and a note Slack refused is tried again at the next check,
+but one still on its way when the report's 10 s for Slack end is not.
+`drive-timer
 status` lists the tools drives turned off in the last week, the newest
 ten by name (`tools off:`). A drive can write both records, so it can
 hide a tool from the note and the status line; the tool stays off all

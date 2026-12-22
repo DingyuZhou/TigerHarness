@@ -1706,3 +1706,17 @@ def test_a_planted_record_is_read_to_its_newest_hundred(
     for _ in range(25):
         df.unit_ended(team, None, CHECK, 200.0)
     assert len(slack.texts) == df.TOOLS_KEPT // 10
+
+
+def test_planted_future_told_names_do_not_repeat_a_note(
+    team: Path, paths: JournalPaths, slack: Slack,
+) -> None:
+    """Sakuragi, attack 2 on this change, N4: 100 told names stamped in
+    the near future pushed each new name out of the told record again."""
+    planted = {f"Aaa{chr(ord('a') + i // 26)}{chr(ord('a') + i % 26)}":
+               200.0 + df.AHEAD_S for i in range(df.TOOLS_KEPT)}
+    (paths.root / df.TOOLS_TOLD_FILE).write_text(json.dumps({"told": planted}))
+    df.tools_turned_off(team, ("Teleport",), 200.0)
+    for _ in range(4):
+        df.unit_ended(team, None, CHECK, 200.0)
+    assert len(slack.texts) == 1

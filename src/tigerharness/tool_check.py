@@ -261,8 +261,8 @@ def check(argv: list[str], env: Mapping[str, str], *,
                                       "were turned off"))
     lost = [t for t in offered if again and t not in again and t not in off]
     if lost:  # an old name a deny rule also reads as this one (attack 1, N2)
-        log.warning("tool check: turning off %s also took away %s",
-                    _logged(list(off)), _logged(lost))
+        log.warning("tool check: the second look, with %s turned off, was "
+                    "not offered %s", _logged(list(off)), _logged(lost))
     return Verdict(drive, found, off)
 
 

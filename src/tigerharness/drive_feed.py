@@ -660,12 +660,15 @@ def _tell_tools_off(paths: "JournalPaths", team: str,
     """Tell the team, once for each, of the tools drives turn off because
     nobody has reviewed them, the newest first: in its log channel,
     *slack*, or a DM when it has none, as the usage guard's lines. A name
-    the installed tigerharness has reviewed since is left out. Nothing is
-    posted that cannot be recorded first (a record that cannot be kept
-    would have it said at every check), and a line that did not go out is
-    taken out of the record again, to be tried at the next check. Only a
-    check calls this, and no two checks of a team overlap. Never
-    raises."""
+    the installed tigerharness has reviewed since is left out. Each line
+    is said at most once: nothing is posted that cannot be recorded first
+    (a record that cannot be kept would have it said at every check, in
+    the Operator's DM for a team with no log channel), and a line Slack
+    refused is taken out of the record again, to be tried at the next
+    check; one still on its way when the report's :data:`ENDED_S` end is
+    not (Sakuragi, attack 2 on this change, L1). ``drive-timer status``
+    lists the tool all the same. Only a check calls this, and no two
+    checks of a team overlap. Never raises."""
     from .tool_check import OFF_MAX
 
     try:
@@ -676,8 +679,8 @@ def _tell_tools_off(paths: "JournalPaths", team: str,
         slack = (slack or _dm_notifier()) if new else None
         if slack is None:
             return
-        _save_tool_names(paths, TOOLS_TOLD_FILE, "told",
-                         {**told, **dict.fromkeys(new, now)})
+        _save_tool_names(paths, TOOLS_TOLD_FILE, "told", told,
+                         dict.fromkeys(new, now))
         one = len(new) == 1
         text = (f"{team}: Claude Code offers the drives "
                 f"{'a new tool' if one else 'new tools'} nobody has "

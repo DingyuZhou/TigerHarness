@@ -219,7 +219,9 @@ GUARD_EXIT = 77
 #: How long the report's look at a drive's tools waits for claude's start
 #: line (:func:`_tools_problems`), and how long its two looks may wait in
 #: all when new tools are turned off: it runs inside ``ExecStopPost=``,
-#: which systemd ends after 90 s, and a look can take its stop's 9 s more.
+#: which systemd ends after 90 s, and a look can take up to 14 s more to
+#: stop (:data:`~tigerharness.tool_check.STOP_GRACE_S`, and
+#: :data:`~tigerharness.tool_check.STOP_WAIT_S` twice when killed).
 REPORT_LOOK_S = 20.0
 REPORT_LOOKS_S = 30.0
 #: Both scripts run under ``/bin/sh`` with the paths as arguments, never

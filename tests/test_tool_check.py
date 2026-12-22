@@ -873,6 +873,24 @@ def test_a_killed_look_leaves_no_session_record(tmp_path: Path) -> None:
     assert len(_runs(log)) == 2
 
 
+def test_the_record_goes_before_the_look_is_reaped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sakuragi, attack 2 on this change, N1: why the delete is safe. While
+    the killed look is a zombie, no other process can have its id."""
+    states = []
+    real = tc._forget_record
+
+    def forget(pid: int, env: dict) -> None:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        states.append(stat.rsplit(")", 1)[1].split()[0])
+        real(pid, env)
+    monkeypatch.setattr(tc, "_forget_record", forget)
+    env = {**_env(init=INIT, hooks=False, record=True), "HOME": str(tmp_path)}
+    [found] = _found(_argv(_fake(tmp_path)), env)
+    assert states == ["Z"] and _records(tmp_path) == []
+
+
 def test_a_gently_ended_look_needs_no_cleanup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1003,12 +1021,12 @@ def test_a_tool_lost_besides_the_ones_turned_off_is_logged(
         init={**INIT, "tools": NEW}, deny_works=True,
         turned_off={"init": {**INIT, "tools": lost}}))
     assert verdict.problems == [] and verdict.off == ("Teleport", "Beam")
-    assert ('turning off ["Teleport", "Beam"] also took away ["NotebookEdit"]'
-            in caplog.text)
+    assert ('the second look, with ["Teleport", "Beam"] turned off, was not '
+            'offered ["NotebookEdit"]' in caplog.text)
     caplog.clear()
     tc.check(_argv(_fake(tmp_path)), _env(init={**INIT, "tools": NEW},
                                           deny_works=True))
-    assert "also took away" not in caplog.text
+    assert "was not offered" not in caplog.text
 
 
 # ---------------------------------------------------------------- run
