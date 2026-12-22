@@ -1605,9 +1605,11 @@ _PRIOR_HARD_LIMITS_HASHES: set[str] = {
     "29426b0b59c43ff6eb50911ee5984963f542d7ced56776414fa95854ec39a654",
     # 2026-12-21 (4eef840): fix: the guard reads escaped backticks as a shell reading twice does
     "94e122b9f6071e5b30da3ae204c38a561ee5afe8706d3aa6d1c70bbb55962b62",
+    # 2026-12-21 (cbb71b0): fix: the guard reads any shell-removable run in the name as nothing
+    "132ce26774766afa7519afb2147d47c2903c73095c35f287289f0c484194fa68",
 }
 #: sha256 of the current ``hard_limits.py``.
-_CURRENT_HARD_LIMITS_HASH = "132ce26774766afa7519afb2147d47c2903c73095c35f287289f0c484194fa68"
+_CURRENT_HARD_LIMITS_HASH = "4b20e0d5c0c74e15bf91ca598cf9035c310ac4248cb525543647b60acd4c63d2"
 
 
 def install_hard_limits_hook(team_dir: Path) -> str:
