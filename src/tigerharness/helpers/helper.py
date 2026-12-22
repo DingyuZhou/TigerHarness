@@ -451,8 +451,8 @@ def other_source() -> str:
         where = url.lower().removeprefix("git+").rstrip("/").removesuffix(
             ".git")
         revision = vcs.get("requested_revision") or ""
-        if (where == PROJECT_SOURCE and isinstance(revision, str)
-                and "pull/" not in revision):
+        if (where == PROJECT_SOURCE and vcs.get("vcs") in ("git", None)
+                and isinstance(revision, str) and "pull/" not in revision):
             return ""
     return url if isinstance(url, str) and url else "an unknown place"
 
@@ -823,7 +823,6 @@ def _held_by(path: Path) -> dict[str, Any]:
 
 def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
          minutes: float | None = None, skip: frozenset[int] = frozenset(),
-         mine: tuple[int, str] = (0, ""),
          clock: Callable[[], float] = time.monotonic,
          sleep: Callable[[float], None] = time.sleep,
          now: Callable[[], datetime] = datetime.now,
@@ -866,8 +865,7 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
                 try:
                     orders = open_orders(
                         ctx.gh, ctx.cfg, ctx.me, seen, skip,
-                        lambda n, t: _locked_continue(ctx, n, t,
-                                                      mine) == "yes")
+                        lambda n, t: _locked_continue(ctx, n, t) == "yes")
                 except Unknown as exc:
                     log.info("helper wait: GitHub's answer is unknown: %s",
                              exc)
@@ -992,16 +990,16 @@ def _take_open(ctx: Context, number: int, secrets: tuple[str, ...],
     return st
 
 
-def _locked_continue(ctx: Context, number: int, take: int,
-                     mine: tuple[int, str] = (0, "")) -> str:
+def _locked_continue(ctx: Context, number: int, take: int) -> str:
     """:func:`to_continue` under the take lock, so that the wait never
-    writes a lease while ``take`` writes one; *mine*, the session that
-    waits."""
+    writes a lease while ``take`` writes one. It offers an order only
+    once its session is gone, also to that session started again, which
+    takes it with ``take``."""
     if ctx.working is None:
         return "alive"
     with open(ctx.working.parent / TAKE_LOCK, "a", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        return to_continue(ctx, number, take, mine)
+        return to_continue(ctx, number, take)
 
 
 def _lease(ctx: Context, number: int, mine: tuple[int, str],
@@ -1620,17 +1618,24 @@ def _git(run: Callable[..., subprocess.CompletedProcess], *args: str,
 
     It reads the history the commits themselves hold: no replace refs, no
     grafts and no commit-graph, which a session can write in the clone or
-    name on a command line. With *as_pushed*, the history as ``git push``
-    reads it to choose what it sends: grafts and the commit-graph as they
-    are (it reads no replace refs either)."""
+    name on a command line, nor a ``GIT_TEST_*`` setting, which makes git
+    read the commit-graph whatever its settings say. With *as_pushed*,
+    the history as ``git push`` reads it to choose what it sends: all of
+    those as they are but replace refs, which it does not read either."""
     extra: dict[str, Any] = {}
     if stdin is not None:
         extra["input"] = stdin
-    extra["env"] = {**(os.environ if env is None else env),
-                    **({} if as_pushed else {"GIT_GRAFT_FILE": NO_GRAFTS})}
-    true = [] if as_pushed else ["-c", "core.commitGraph=false"]
+    given = os.environ if env is None else env
+    if as_pushed:
+        extra["env"] = dict(given)
+        view = ["-c", "advice.graftFileDeprecated=false"]
+    else:
+        extra["env"] = {**{key: value for key, value in given.items()
+                           if not key.startswith("GIT_TEST_")},
+                        "GIT_GRAFT_FILE": NO_GRAFTS}
+        view = ["-c", "core.commitGraph=false"]
     try:
-        done = run(["git", "--no-replace-objects", *true, "-c",
+        done = run(["git", "--no-replace-objects", *view, "-c",
                     "core.quotePath=false", *args],
                    capture_output=True, timeout=GIT_S, **extra)
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -1704,23 +1709,29 @@ def remote_commits(url: str,
 
 def history_problem(heads: list[str], fork: tuple[str, ...],
                     run: Callable[..., subprocess.CompletedProcess]) -> str:
-    """Why the commits a push of *heads* sends to the fork, which holds
-    *fork*, may not be the ones the scan reads: the clone's grafts or
-    commit-graph give a commit other parents than it holds, so that git
-    push would send what no scan reads, or leave out what it reads (a
-    commit the project holds could hide one under it). "" when the two
-    histories agree."""
+    """Why a push of *heads* to the fork, which holds *fork*, may send
+    what no scan reads. Git push chooses the objects it sends with the
+    clone's grafts, commit-graph and bitmaps, which a session can write,
+    and with the ``GIT_*`` settings of the push's command line: they can
+    give a commit other parents or another tree than it holds, or count
+    more objects as reachable, also under a commit the project holds,
+    which the scan leaves out. "" when every object the push would send
+    is one of the new commits as they hold themselves, or in their trees:
+    what the scan reads."""
     lines = _lines(heads) + _excluded(fork)
-    pushed, held = (set(_git(run, "rev-list", "--ignore-missing", "--stdin",
-                             stdin=lines, as_pushed=view).split())
-                    for view in (True, False))
-    if pushed == held:
+    pushed, held = ({row.split(" ", 1)[0] for row in _git(
+        run, "rev-list", "--objects",
+        *(["--use-bitmap-index"] if view else []), "--ignore-missing",
+        "--stdin", stdin=lines, as_pushed=view).split("\n") if row}
+        for view in (True, False))
+    if pushed <= held:
         return ""
-    return ("this clone's grafts (.git/info/grafts) or commit-graph give "
-            "commits other parents than they hold, so a push would send "
-            "other commits than the scan reads. Remove the grafts, and "
-            "write the commit-graph again (`git commit-graph write "
-            "--reachable`)")
+    return ("this clone's grafts, commit-graph or bitmaps, or a GIT_ "
+            "setting on the push's command line, would make git push send "
+            "objects outside the history the commits hold, which the scan "
+            "reads. Remove .git/info/grafts first, then write the others "
+            "again: `git commit-graph write --reachable` and `git repack "
+            "-ad`")
 
 
 def _excluded(held: tuple[str, ...]) -> bytes:
@@ -2405,7 +2416,6 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
                 raise SetupError(NO_WALL)
             return wait(ctx, lock, alive=session_alive(env),
                         minutes=args.minutes, skip=frozenset(args.skip),
-                        mine=(session_pid(env), session_id(env)),
                         session=session_id(env))
         if args.cmd == "watch":
             return watch(ctx, args.issue, claude_dir(env), (gh.token,),
