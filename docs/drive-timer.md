@@ -11,6 +11,8 @@ limit shared by every team caps how many drives run at once on the computer
 ([Drives at once on one computer](#drives-at-once-on-one-computer)). When
 the Claude plan is used to the team's line for its 5-hour or weekly limit,
 drives pause until it has room again ([The usage line](#the-usage-line)).
+Each drive has a memory and a process limit, so a runaway stops inside its
+own drive and nowhere else ([Limits](#limits-a-runaway-stays-in-its-own-unit)).
 It
 replaces the autodrive daemon
 ([ADR 0014](adr/0014-slim-harness-for-a-strong-model.md)).
@@ -495,6 +497,111 @@ parallel drives runs one drive at a time, whatever its setting, until the
 same reinstall. A team still on tigerharness 0.6.x (autodrive)
 does not count until it moves to 0.7.
 
+## Limits: a runaway stays in its own unit
+
+Each drive, and the check, runs with a memory and a process limit, so a
+runaway (a test that reads `/dev/zero`, a fork bomb) is stopped inside its
+own unit and touches nothing else on the computer. Before the limits, two
+drives on a 16 GB machine filled its memory and swap (13.9 and 13.8 GiB,
+with 5 to 6 GiB of swap), and the second time the kernel also killed the
+user's other programs, sessions and editor.
+
+| Unit | Limit | What it means |
+|---|---|---|
+| each drive | `MemoryMax=75%` | Three quarters of the computer's memory (11.7 GiB on 16 GB). |
+| | `MemorySwapMax=0` | No swap: swap counts too, or a runaway fills the swap first. |
+| | `TasksMax=512` | Processes and threads together. |
+| | `OOMScoreAdjust=500` | When the computer as a whole runs out, the kernel stops a drive's process before other programs (most run at 0 to 200; a browser's tabs may run a little higher). |
+| | `OOMPolicy=stop` | A process stopped for memory ends the whole drive (systemd's default, written out). |
+| the check | `MemoryMax=512M`, `MemorySwapMax=0`, `TasksMax=64` | A fixed size: a one-second job does not grow with the computer. |
+
+**Why these numbers.** Over 110 drives on a 4-CPU, 16 GB machine
+(2026-12), the median peak was 0.9 GB and 9 in 10 stayed under 2.7 GB.
+The two biggest that ended well, 9.2 GiB (with 1 GiB of swap) and 10.7
+GiB, ran fuzzers, mutation runs and memory probes, and fit under 75%; the
+two runaways would have stopped at it. These peaks count file cache, which
+the kernel takes back before it stops anything, so real need is lower. A
+drive gets no swap, so everything else keeps at least a quarter of the
+memory and all of the swap. (A share of the swap would not fit every
+computer: systemd 262 reads `MemorySwapMax=25%` as a quarter of the
+*memory*, whatever its manual says; measured on an installed unit.) Drives
+ran 26 to 47 tasks; the fork bomb about 2,700. The check peaked at 64 to 160 MiB, the hand-off a drop-in may run
+after it included.
+
+**When a limit is reached.**
+
+- *Memory:* the kernel stops the biggest process in the drive, and systemd
+  then ends the whole drive (result `oom-kill`). The Operator gets a note,
+  at most once a day per task, as for any failed drive: "a drive failed:
+  *task*. Failed (out of memory). The task is not finished. A later drive
+  resumes it. It used all the memory a drive may have (11.7 GiB), so the
+  computer stopped it; nothing else was touched." The drive's log
+  (`journalctl --user -u claude-drive-<team>@<task-id>`) says the same, and
+  systemd's own line: "The kernel OOM killer killed some processes in this
+  unit." The task is resumed by a later drive, as after any crash. The
+  report knows the drive's own limit from the kernel's counters for the
+  unit (`memory.events`); when the computer as a whole ran out instead, the
+  note says so: "other programs may have been stopped too". The check
+  stopped this way says the same of the check.
+- *Processes:* nothing is stopped. A new process cannot start
+  (`fork: Resource temporarily unavailable`), so a fork bomb stays at 512
+  tasks until its command's own time limit ends it, or the drive's four
+  hours; the drive's own commands cannot start either while it lasts. When
+  such a drive fails, its note adds: "It reached the most processes a
+  drive may have (512), so new ones could not start." (the check's: "the
+  check may have (64)"). The report reads the unit's `pids.events` and
+  `pids.peak`; where they cannot show it was the unit's own limit (a
+  kernel before 6.13 counts a refusal by a limit above it too), the note
+  says only that new processes could not start at some point. When the
+  check's gate itself fails, only its log says so.
+
+**What the limits cover.** Everything a drive's `claude` starts: its
+commands, helper sessions (they run inside `claude`), test runs and
+background commands, and whatever those start, even a process that
+detaches itself (it stays in the drive's control group). **What they do
+not cover:** a process started with `systemd-run --user` or `systemctl
+--user start` runs in a unit of its own, outside the drive's limits; so do
+the Operator's own sessions, Remote Control and other teams' drives. A
+unit the check's `OnFailure=` starts (a team's watchdog, and a `claude`
+session it may start) runs outside these limits too: no memory limit, only
+systemd's default process limit, unless its own unit sets some. And the
+limits guard against accidents, not against a drive that sets out to get
+past them: a drive runs as you, so it can raise its own limits (its
+control group's files, `systemctl --user set-property`).
+
+**Two drives at once.** The limits are per drive. Two drives that both run
+away can still use more than the computer has; then the kernel stops a
+drive's process first (`OOMScoreAdjust`), unless another program alone
+holds a large part of the memory.
+
+**Changing them.** Use a drop-in: `install` and `init --refresh` rewrite
+only a unit's own file, never a drop-in, so the change stays. On systemd
+256 or later:
+
+```bash
+systemctl --user edit --drop-in=limits.conf --stdin claude-drive-<team>@.service <<'EOF'
+[Service]
+MemoryMax=60%
+EOF
+systemctl --user show claude-drive-<team>@x.service -p MemoryMax,MemorySwapMax,TasksMax,OOMScoreAdjust
+```
+
+(`systemctl --user edit claude-drive-<team>@.service` opens an editor on
+any version.) `show` gives bytes, and any instance name works, a running
+one or not. `MemoryMax=infinity` turns a limit off. The check's are in
+`claude-drive-<team>.service`. A change takes effect at once, on running
+drives too: a drive already over a new, lower memory limit is stopped.
+`OOMScoreAdjust` is set when a drive starts, so it reaches the next ones.
+`drive-timer remove` leaves a drop-in you made; delete its folder
+(`~/.config/systemd/user/claude-drive-<team>@.service.d/`) yourself.
+
+**On an installed team** nobody has to do anything: `init --refresh`, which
+the develop flow runs after each landing, writes the limits into the
+team's units, and its reload applies them to the drives running then
+(`OOMScoreAdjust` to the next ones). A unit edited by hand is left alone
+by a refresh (it says so); `drive-timer install --force` writes the new
+one, dropping the edit.
+
 ## The usage line
 
 Every team's drives, and your own sessions, draw on one Claude plan, with a
@@ -789,6 +896,7 @@ The check, `claude-drive-<team>.service`:
 | `ExecCondition=/bin/sh -c '...' drive-gate <tigerharness> <team>/journal` | Runs `journal due` through the wrapper above. An idle queue costs a file walk, never a model session. The journal is named explicitly, so an environment variable in the user manager cannot point it elsewhere. |
 | `ExecStart=/bin/sh -c '...' drive-dispatch <tigerharness> <team>` | Runs `drive-timer dispatch --team-dir <team>`, which starts the drives ([How a check goes](#how-a-check-goes), step 3). |
 | `ExecStopPost=-/bin/sh -c '...' drive-report <tigerharness> <team>` | Runs `drive-timer report`. Every script takes the paths as arguments, so no path is parsed by the shell, and tigerharness stays out of the executable slot, where systemd refuses a path with a quote in it (a team folder named `O'Neil`). |
+| `MemoryMax=512M`, `MemorySwapMax=0`, `TasksMax=64` | A runaway check stays inside this unit; what a drop-in runs after the check (a hand-off) runs inside it too ([Limits](#limits-a-runaway-stays-in-its-own-unit)). |
 
 The drive template, `claude-drive-<team>@.service`; the check starts one
 instance per task, `claude-drive-<team>@<task-id>.service`, where `%i`
@@ -797,6 +905,7 @@ below is the task id:
 | Setting | Why |
 |---|---|
 | `Type=exec`, `RuntimeMaxSec=4h` | `systemctl start` returns once the drive runs, so the next check counts it; four hours is the hard cap. |
+| `MemoryMax=75%`, `MemorySwapMax=0`, `TasksMax=512`, `OOMScoreAdjust=500`, `OOMPolicy=stop` | A runaway drive is stopped inside its own unit, and a drive goes first when the computer runs out ([Limits](#limits-a-runaway-stays-in-its-own-unit)). |
 | `StartLimitIntervalSec=0` | A task resumed again soon after a quick end must still start. |
 | `Nice=10` | A drive yields the CPU to interactive work. |
 | `ExecStart=/bin/sh -c '...' drive-run <tigerharness> <team> <claude> -p ...` | Runs `drive-timer run --team-dir <team> -- <claude> -p "Use the drive-journal skill to work task %i: ..."`, which holds a drive slot while `claude` runs ([Drives at once on one computer](#drives-at-once-on-one-computer)). `claude` is an argument of the script, so its path may hold a quote. |
