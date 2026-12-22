@@ -42,6 +42,8 @@ For the server to start at boot without logging in, run
 | `Environment="PATH=..."` | A user unit gets only `/usr/bin:/bin`, which would hide `claude`, `git`, `uv` from sessions. The PATH is captured at install time, minus `/nix/store` and virtualenv entries. The folder holding the team's `tigerharness` comes last (`<team>/.venv/bin`, else `<team>/../.venv/bin`, else the one on PATH unless it is a throwaway one: the Nix store, a temp dir or `/tmp`, a tool cache, or a git worktree), so skills can run `tigerharness journal ...` from a phone session while `python3` stays the system one. |
 | `~/.local/bin/claude` (not resolved) | The native installer moves this link on update, so the unit follows new versions. |
 | `Environment=TIGERHARNESS_RC_UNIT=<unit>` | Every phone session inherits it. A command run from a phone session knows it lives inside the unit: `install` writes the change but defers the restart (it would end the session), and `remove`/`dismiss` refuse. Run those from a terminal. |
+| `MemoryMax=75%`, `MemorySwapMax=0`, `TasksMax=512`, `OOMPolicy=continue` | A runaway in a phone session stays inside this unit: see [Memory and process limits](#memory-and-process-limits). |
+| First line `# tigerharness-render: <sha256>` | Marks the file as tigerharness wrote it. An edit makes it not match, and `init --refresh` then leaves the unit alone. |
 
 A reinstall keeps the installed unit's PATH, so running `install` from a
 different shell is not a change and does not restart the server. The one
@@ -54,6 +56,135 @@ root (the last assignment, absolute paths only). Two teams with the same
 folder name in different roots would want the same unit name; `install`
 refuses that (`--force` repoints it). It also refuses when another unit
 already serves the team, since two servers on one folder would compete.
+
+## Memory and process limits
+
+The phone sessions run inside the server's unit, and so does everything
+they start: helpers, test runs, probes, background commands. So the unit
+has a memory and a process limit, as each [drive](drive-timer.md#limits-a-runaway-stays-in-its-own-unit)
+has: a runaway (a test that reads `/dev/zero`, a fork bomb) is stopped
+inside the unit and touches nothing else on the computer. Without them, a
+runaway in a phone session could fill the computer's memory, and when a
+computer runs out the kernel stops other programs too (on 2026-12-15 it
+stopped the Operator's other programs, and one process it stopped in each
+Remote Control unit ended every phone session of both teams).
+
+| Limit | What it means |
+|---|---|
+| `MemoryMax=75%` | Three quarters of the computer's memory (11.7 GiB on 16 GB), for all the team's phone sessions together, as much as one drive may use. |
+| `MemorySwapMax=0` | No swap: swap counts too, or a runaway fills the swap first. |
+| `TasksMax=512` | Processes and threads of all the phone sessions together. |
+| `OOMPolicy=continue` | A process stopped for memory ends alone; the other phone sessions go on. systemd's default, `stop`, ends every phone session of the team at the first one. |
+
+There is no `OOMScoreAdjust=` line: the user manager's default stays (200
+with systemd 262), under the drives' 500, so when the computer as a whole
+runs out, a drive's processes go first.
+
+**Why these numbers.** Phone sessions do the same work as drives (reviews,
+test suites, probes), so they get as much memory as one drive. Here the
+server and its sessions peaked at 737 MB and 49 tasks over a week.
+
+**When a limit is reached.**
+
+- *Memory:* the kernel stops the biggest process in the unit, usually the
+  runaway itself, and only that one: the session that ran it sees its
+  command killed, and every other session goes on. Not always the
+  runaway: when the runaway is many small processes, the biggest may be a
+  `claude` session (measured: ten small processes, each smaller than a
+  session, took a session first, then three of their own). If the kernel
+  stops the server itself, systemd starts it again, which ends every phone
+  session of the team. The log (`journalctl --user -u claude-rc-<team>`)
+  says "The kernel OOM killer killed some processes in this unit."
+- *Processes:* nothing is stopped. No new process can start in any phone
+  session of the team, and the server cannot start a new session. The unit
+  has no time limit, so a fork bomb left running in the background holds
+  it there until somebody ends it. End it from a terminal (a phone
+  session of that team cannot start a command).
+  `systemctl --user status claude-rc-<team>` lists the unit's processes;
+  take the pid of one of the runaway's (not a `claude`). Claude Code
+  starts each command in a session of its own, so killing that session
+  ends all of the runaway and nothing else; the check keeps it off the
+  server's own session, which holds every phone session:
+
+  ```bash
+  sid=$(ps -o sid= -p <pid> | tr -d ' ')
+  [ "$sid" != "$(systemctl --user show -p MainPID --value claude-rc-<team>)" ] && pkill -KILL -s "$sid"
+  ```
+
+  Measured: a fork bomb at the process limit, its jobs in four process
+  groups, went at once (64 tasks to 2), and the other session lived on.
+  Run it again if `status` still lists some of it. Or restart the
+  server, which ends every phone session of the team: `systemctl --user
+  restart claude-rc-<team>`.
+
+**What they cover.** Everything the server starts: phone sessions, their
+helpers (they run inside `claude`), commands, test runs and whatever those
+start, even a process that detaches itself. **What they do not cover:** a
+process started with `systemd-run --user` or `systemctl --user start` runs
+in a unit of its own; so do your terminal sessions and every other team's
+units. And the limits guard against accidents, not against a session that
+sets out to get past them: a session runs as you, so it can raise them.
+
+**Changing them.** Use a drop-in: `init --refresh` and `install` rewrite
+only the unit's own file, never a drop-in, so the change stays. On systemd
+256 or later:
+
+```bash
+systemctl --user edit --drop-in=limits.conf --stdin claude-rc-<team>.service <<'EOF'
+[Service]
+MemoryMax=60%
+EOF
+systemctl --user show claude-rc-<team> -p MemoryMax,MemorySwapMax,TasksMax,OOMPolicy
+```
+
+(`systemctl --user edit claude-rc-<team>.service` opens an editor on any
+version.) `show` gives bytes. A change takes effect at once, on the
+running server too: a server already over a new, lower memory limit is
+stopped, which ends every phone session. `infinity` turns a limit off.
+`OOMScoreAdjust=` reaches the server only at its next start, and `show`
+reports the value written, not the one in force: a value below the user
+manager's own (100 here) does not apply. After the next start, read the
+value in force with
+`cat /proc/$(systemctl --user show -p MainPID --value claude-rc-<team>)/oom_score_adj`.
+`remote-control remove` leaves a drop-in you made; delete its folder
+(`~/.config/systemd/user/claude-rc-<team>.service.d/`) yourself.
+
+**On an installed team** nobody has to do anything: `init --refresh`, which
+the develop flow runs after each landing, writes the limits into the
+team's unit and runs `systemctl --user daemon-reload`, and nothing else.
+The reload puts the limits on the running server at once, without a
+restart, so no phone session ends. It writes the unit only when all of
+these hold, and otherwise writes nothing and says why in a line starting
+"left claude-rc-<team>.service unchanged" (it still ends well; a later
+refresh tries again):
+
+- the unit serves this team folder and has the name tigerharness gives it
+  (a copy of the team folder never touches the real team's unit);
+- it is as tigerharness wrote it: its render stamp matches, or, from
+  before the stamp, it is exactly what tigerharness 0.7 wrote, with its
+  own `PATH` and `claude`, which the new render keeps;
+- the server uses at most half of each new limit: memory and swap
+  together (with no swap allowed, what comes back from swap counts as
+  memory), and tasks. A server over a new limit would be stopped by any
+  later reload, from anywhere.
+
+A team with no Remote Control unit gets none. `remote-control install`
+writes the new unit too, but restarts the server when the unit changed,
+which ends every phone session (deferred when run from one).
+
+**Taking a bad limit back.** An undo of the tigerharness update takes back
+only the team's files, and an older tigerharness never rewrites this unit.
+So add a drop-in with the old values, then reload; no restart is needed:
+
+```bash
+systemctl --user edit --drop-in=limits.conf --stdin claude-rc-<team>.service <<'EOF'
+[Service]
+MemoryMax=infinity
+MemorySwapMax=infinity
+TasksMax=infinity
+OOMPolicy=stop
+EOF
+```
 
 ## Limits worth knowing
 

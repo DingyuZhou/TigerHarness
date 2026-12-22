@@ -30,6 +30,7 @@ Remote Control server per team, Slack notify, and a notebook per persona
 | Follow what the drives are doing from a Slack channel | [drive-timer.md](drive-timer.md#the-status-feed) |
 | See or change a drive's memory and process limits, or read why a limit stopped one | [drive-timer.md](drive-timer.md#limits-a-runaway-stays-in-its-own-unit) |
 | Open sessions in a team from your phone (Remote Control) | [remote-control.md](remote-control.md) |
+| See or change the memory and process limits of a team's phone sessions, or end a runaway in one | [remote-control.md](remote-control.md#memory-and-process-limits) |
 | Send a Slack DM, channel message or file (`tigerharness notify`) | [notify.md](notify.md) |
 | Know what a persona is (its agent file), how `init --refresh` makes one from a `prompt.md` (and when it will not), how its notebook loads, or export a 0.6.x tiger-memory store into notebooks (`tigerharness memory export`) | [native-personas.md](native-personas.md) |
 | Know which model a persona runs on (the session's, or its agent file's `model:`, `inherit` by default; the roster names none), or pin one | [native-personas.md](native-personas.md#which-model-a-persona-uses) |
