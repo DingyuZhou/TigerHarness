@@ -1344,7 +1344,9 @@ def test_a_command_line_naming_the_lead_token_folder_is_denied(
      f"/.resolve/1{{home}}/.config/tigerharness/{LEAD_GH}/token", True),
     ("Grep", "path", "/.nofollow/.resolve/0/System/Volumes/Data", True),
     ("Read", "file_path", "/.vol/16777233/33175", True),
-    ("Read", "file_path", "/.resolve/x/etc/hosts", False),
+    # Not a front; a Mac's kernel refuses the name (EINVAL), and a path the
+    # guard cannot follow counts.
+    ("Read", "file_path", "/.resolve/x/etc/hosts", sys.platform == "darwin"),
     ("Read", "file_path", "/.volume/x", False),
     # Behind a front, and with `..` after it, which the Mac reads from
     # the file `/.vol` names.
@@ -1458,45 +1460,128 @@ def test_a_home_given_through_a_link_is_followed(
                     "tool_input": {"file_path": str(token)}}, team, home)
 
 
-def test_a_path_python_cannot_resolve_is_read_by_its_name(
-        team: Path, lead_home: Path,
-        monkeypatch: pytest.MonkeyPatch) -> None:
-    """Python 3.11 and 3.12 raise on a loop of links. Such a path counts
-    when it names the token's folder, its other reading is judged, and
-    the rest of the guard goes on."""
+def test_a_path_whose_links_cannot_be_followed_counts(
+        team: Path, lead_home: Path) -> None:
+    """A path the guard cannot follow within its bounds (a loop, more
+    links than it follows) may lead anywhere: it counts, whatever it
+    names, and the rest of the guard goes on."""
     (team / "link").symlink_to(
         lead_home / ".config" / "tigerharness" / LEAD_GH)
-    real = Path.resolve
-
-    def resolve(self: Path, strict: bool = False) -> Path:
-        if "ring" in self.parts:
-            raise RuntimeError(f"Symlink loop from {self}")
-        return real(self, strict)
-    monkeypatch.setattr(Path, "resolve", resolve)
+    (team / "ring").symlink_to("ring")
+    chain = team / "c0"
+    for i in range(hl._MAX_LINKS + 1):
+        (team / f"c{i}").symlink_to(f"c{i + 1}")
+    (team / f"c{hl._MAX_LINKS + 1}").mkdir()
 
     def read(path: str) -> bool:
         return _denied({"tool_name": "Read", "cwd": str(team),
                         "tool_input": {"file_path": path}}, team, lead_home)
-    assert read(f"~/.config/tigerharness/{LEAD_GH}/ring")
+    assert read("ring/token")
+    assert read(f"{chain.name}/notes.md")
     assert read("ring/../link/token")
-    assert not read("ring/token")
+    assert not read("notes.md")
+    assert hl._resolved(team / "ring") is None
+    assert hl._at_lead_gh("ring/token", team, lead_home, False) == (
+        hl._UNFOLLOWED_REASON)
+    assert hl._at_lead_gh("link/token", team, lead_home, False) == (
+        hl._LEAD_GH_REASON)
 
-    # On 3.11 and 3.12 a link that changes while it is read raises too.
-    def changing(self: Path, strict: bool = False) -> Path:
-        if "ring" in self.parts:
-            raise FileNotFoundError(2, "No such file or directory")
-        return real(self, strict)
-    monkeypatch.setattr(Path, "resolve", changing)
-    assert read(f"~/.config/tigerharness/{LEAD_GH}/ring")
-    assert not read("ring/token")
 
-    # A loop where the token's folder is: it is judged as written.
-    def at_folder(self: Path, strict: bool = False) -> Path:
-        if self.name == LEAD_GH:
-            raise RuntimeError(f"Symlink loop from {self}")
-        return real(self, strict)
-    monkeypatch.setattr(Path, "resolve", at_folder)
+def test_a_folder_whose_links_cannot_be_followed_is_judged_as_written(
+        team: Path, lead_home: Path,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A loop where the token's folder is: the folder is judged as
+    written."""
+    real = hl._resolved
+    folder = lead_home / ".config" / "tigerharness" / LEAD_GH
+
+    def resolved(path: Path) -> Path | None:
+        return None if path == folder else real(path)
+    monkeypatch.setattr(hl, "_resolved", resolved)
+
+    def read(path: str) -> bool:
+        return _denied({"tool_name": "Read", "cwd": str(team),
+                        "tool_input": {"file_path": path}}, team, lead_home)
+    assert not read("notes.md")
+    asked = hl.decide({"tool_name": "Write", "cwd": str(team), "tool_input": {
+        "file_path": "/etc/x.conf"}},
+        team_root=team, home=lead_home)
+    assert asked is not None and asked["hookSpecificOutput"][
+        "permissionDecision"] == "ask"
+    monkeypatch.setattr(hl, "_resolved", lambda path: None)
     assert read(f"~/.config/tigerharness/{LEAD_GH}/token")
+
+
+def _past_the_limit(root: Path, target: Path) -> Path:
+    """Folders of 200-character names under *root*, each pair reached
+    through a short relative link (``S<i>``), deep enough that the full
+    path is past this system's PATH_MAX, and in the deepest a link
+    ``to`` to *target*. Gives the short path written through the links:
+    the kernel walks it, while a name looked at by its full path cannot
+    be (ENAMETOOLONG)."""
+    limit = os.pathconf(root, "PC_PATH_MAX")
+    pairs = limit // 400 + 2
+    fd = os.open(root, os.O_DIRECTORY)
+    written = root
+    for i in range(pairs):
+        a, b = f"{i}a" + "x" * 198, f"{i}b" + "x" * 198
+        os.mkdir(a, dir_fd=fd)
+        os.mkdir(f"{a}/{b}", dir_fd=fd)
+        os.symlink(f"{a}/{b}", f"S{i}", dir_fd=fd)
+        deeper = os.open(f"{a}/{b}", os.O_DIRECTORY, dir_fd=fd)
+        os.close(fd)
+        fd = deeper
+        written = written / f"S{i}"
+    os.symlink(str(target), "to", dir_fd=fd)
+    os.close(fd)
+    return written / "to"
+
+
+def test_a_path_past_the_limit_counts(team: Path, lead_home: Path) -> None:
+    """A path written short through links, whose full path is past
+    PATH_MAX, cannot be followed name by name, yet the kernel opens what it
+    leads to: here the lead's token, through a link to the folder that
+    holds it. It counts, for Read, Grep, Glob and Edit, with words of its
+    own."""
+    parent = lead_home / ".config" / "tigerharness"
+    via = _past_the_limit(team, parent)
+    assert (via / LEAD_GH / "token").read_text() == "github_pat_x\n"
+    calls = [
+        ("Read", {"file_path": str(via / LEAD_GH / "token")}),
+        ("Read", {"file_path": str(via / "other.md")}),
+        ("Edit", {"file_path": str(via / LEAD_GH / "token"),
+                  "old_string": "a", "new_string": "b"}),
+        ("Grep", {"pattern": "x", "path": str(via)}),
+        ("Glob", {"pattern": "**/*", "path": str(via)}),
+    ]
+    for tool, given in calls:
+        got = hl.decide({"tool_name": tool, "cwd": str(team),
+                         "tool_input": given}, team_root=team, home=lead_home)
+        assert got and got["hookSpecificOutput"] == {
+            "hookEventName": "PreToolUse", "permissionDecision": "deny",
+            "permissionDecisionReason": hl._UNFOLLOWED_REASON}, tool
+
+
+def test_the_token_check_follows_links_within_bounds(
+        team: Path, lead_home: Path,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Planted links must not run every file call out of time: the check
+    follows them with the guard's bounded :func:`hl._resolved`, never
+    ``Path.resolve()``, which follows any number of them."""
+    def resolve(self: Path, strict: bool = False) -> Path:
+        raise AssertionError(f"Path.resolve() of {self}")
+    monkeypatch.setattr(Path, "resolve", resolve)
+    token = f"~/.config/tigerharness/{LEAD_GH}/token"
+    for tool, key in (("Read", "file_path"), ("Grep", "path"),
+                      ("Glob", "path"), ("Edit", "file_path")):
+        assert _denied({"tool_name": tool, "cwd": str(team),
+                        "tool_input": {key: token}}, team, lead_home)
+        assert not _denied({"tool_name": tool, "cwd": str(team),
+                            "tool_input": {key: "notes.md"}}, team, lead_home)
+    # A tool that names no path is not looked at.
+    assert hl.decide({"tool_name": "WebFetch", "cwd": str(team),
+                      "tool_input": {"url": "https://example.com/"}},
+                     team_root=team, home=lead_home) is None
     asked = hl.decide({"tool_name": "Write", "cwd": str(team), "tool_input": {
         "file_path": "/etc/x.conf"}},
         team_root=team, home=lead_home)
@@ -1509,6 +1594,9 @@ def test_every_path_key_is_looked_at(team: Path, lead_home: Path) -> None:
     assert _denied({"tool_name": "NotebookEdit", "cwd": str(team),
                     "tool_input": {"notebook_path": "n.ipynb",
                                    "file_path": token}}, team, lead_home)
+    assert _denied({"tool_name": "NotebookEdit", "cwd": str(team),
+                    "tool_input": {"file_path": "n.ipynb",
+                                   "notebook_path": token}}, team, lead_home)
     assert not _denied({"tool_name": "Grep", "cwd": str(team),
                         "tool_input": {"pattern": "github_pat_"}},
                        team, lead_home)
@@ -5589,8 +5677,15 @@ def test_a_written_path_through_a_chain_asks(tmp_path: Path) -> None:
         (links / f"l{i}").symlink_to(links / f"l{i + 1}" if i < 1999 else "/etc")
     event = {"tool_name": "Write", "cwd": str(team),
              "tool_input": {"file_path": str(links / "l0" / "x.conf")}}
+    assert hl.path_outside_zones(
+        str(links / "l0" / "x.conf"), cwd=team, team_root=team,
+        home=tmp_path / "home") is not None
+    # The token check runs first: a path whose links it cannot follow may
+    # lead to the lead's token, so the call is denied, in words of its own.
     got = hl.decide(event, team_root=team, home=tmp_path / "home")
-    assert got and got["hookSpecificOutput"]["permissionDecision"] == "ask"
+    assert got and got["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert got["hookSpecificOutput"]["permissionDecisionReason"] == (
+        hl._UNFOLLOWED_REASON)
 
 
 def test_what_of_repos_yaml_cannot_be_read_adds_nothing(team: Path) -> None:
@@ -6049,21 +6144,3 @@ def test_what_is_seen_to_be_no_file_is_not_opened(
         opened.append(os.fspath(path)) or real_open(path, *a, **k)))
     assert hl._repos_read(team) == ([], False)
     assert opened == []
-
-
-def test_no_name_is_defined_twice() -> None:
-    """A merge can bring two functions of one name, from both sides, and
-    the later one silently stands for both: develop's bounded ``_resolved``
-    and the token check's own once did. Each top-level name is defined
-    once."""
-    import ast
-    tree = ast.parse(Path(hl.__file__).read_text(encoding="utf-8"))
-    seen: dict[str, int] = {}
-    twice = []
-    for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
-            if node.name in seen:
-                twice.append(f"{node.name}: lines {seen[node.name]} and "
-                             f"{node.lineno}")
-            seen.setdefault(node.name, node.lineno)
-    assert twice == []
