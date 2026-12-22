@@ -1554,9 +1554,12 @@ def check_if_lead(root: Path, path: Path | None = None, *,
     """:func:`check`, when this computer has a list of helpers and *root*
     is the journal it names; nothing when there is no list (none, or a
     folder above it is a file) or it names another journal: another team
-    on this computer works with no helpers. A list that is not a plain
-    file, or cannot be reached, raises :class:`SetupError`, as
-    :func:`load_lead` says why. What the drive timer's report calls.
+    on this computer works with no helpers. A list that cannot be read
+    or is not as ``helpers add`` writes it (not a plain file, out of
+    reach, of a wrong shape) raises :class:`SetupError`, as
+    :func:`load_lead` says why; so do a failed sign-in and a bad record,
+    which the Operator hears of at most once a day. What the drive
+    timer's report calls.
     It ends within :data:`CHECK_S` of its start, and within
     :data:`REPORT_S` of *started* (on *ticks*), when the report began.
     When the lead cannot sign in, or its record stops the check, the
