@@ -1874,12 +1874,13 @@ def git(repo: Path, *args: str) -> None:
                    check=True, capture_output=True)
 
 
-def forge_commit_graph(repo: Path, commit: str, *, parent: str = "",
-                       tree: str = "") -> None:
-    """Give *commit* the second parent *parent*, or the tree *tree*, in
-    the clone's commit-graph only, as a session could write it: git reads
-    a commit's parents and tree from there before the commit itself."""
-    git(repo, "update-ref", "refs/forge/x", parent or commit)
+def forge_commit_graph(repo: Path, commit: str = "", *, parent: str = "",
+                       trees: dict[str, str] | None = None) -> None:
+    """Give *commit* the second parent *parent*, or each commit of
+    *trees* its tree there, in the clone's commit-graph only, as a
+    session could write it: git reads a commit's parents and tree from
+    there before the commit itself."""
+    git(repo, "update-ref", "refs/forge/x", parent or "HEAD")
     git(repo, "commit-graph", "write", "--reachable")
     git(repo, "update-ref", "-d", "refs/forge/x")
     path = repo / ".git" / "objects" / "info" / "commit-graph"
@@ -1894,13 +1895,13 @@ def forge_commit_graph(repo: Path, commit: str, *, parent: str = "",
     count = int.from_bytes(data[fanout + 1020:fanout + 1024], "big")
     names = [bytes(data[oids + 20 * k:oids + 20 * k + 20]).hex()
              for k in range(count)]
-    entry = cdat + 36 * names.index(commit)  # its tree, then its parents
     if parent:
-        at = entry + 24  # after its tree and first parent
+        at = cdat + 36 * names.index(commit) + 24  # after its tree, parent
         assert int.from_bytes(data[at:at + 4], "big") == 0x70000000  # none
         data[at:at + 4] = names.index(parent).to_bytes(4, "big")
-    if tree:
-        data[entry:entry + 20] = bytes.fromhex(tree)
+    for each, tree in (trees or {}).items():
+        at = cdat + 36 * names.index(each)  # its tree comes first
+        data[at:at + 20] = bytes.fromhex(tree)
     path.chmod(0o644)
     path.write_bytes(data)
 
@@ -1909,6 +1910,13 @@ def git_out(repo: Path, *args: str) -> str:
     return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t",
                            *args], cwd=repo, check=True, capture_output=True,
                           text=True).stdout.strip()
+
+
+def mktree(repo: Path, entries: str) -> str:
+    """A tree of *entries*, as ``git mktree`` reads them."""
+    return subprocess.run(["git", "mktree"], cwd=repo, input=entries,
+                          text=True, check=True,
+                          capture_output=True).stdout.strip()
 
 
 class TestScan:
@@ -2138,8 +2146,8 @@ class TestScan:
         assert "this push updates refs/heads/main" in helper.push_problem(
             FORK_URL, spaced, "helper-bot/project")
 
-    def test_a_branch_name_or_a_tag_is_scanned(self, fake, cfg_path,
-                                               tmp_path, monkeypatch):
+    def test_a_branch_name_is_scanned_and_a_tag_refused(
+            self, fake, cfg_path, tmp_path, monkeypatch):
         repo = fork_clone(tmp_path)  # an empty fork to ask what it holds
         (repo / "a.txt").write_text("one\n")
         git(repo, "add", "a.txt")
@@ -2147,19 +2155,23 @@ class TestScan:
         (repo / "a.txt").write_text("one\ntwo\n")
         git(repo, "commit", "-a", "-m", "more")
         git(repo, "tag", "-a", "v1", "-m", f"see {FAKE_GH_TOKEN}")
-        tag = subprocess.run(["git", "rev-parse", "v1"], cwd=repo,
-                             capture_output=True, text=True).stdout.strip()
         monkeypatch.chdir(repo)
-        monkeypatch.setattr(sys, "stdin", io.StringIO(
-            f"refs/heads/helper/{PRIVATE} {tag} refs/heads/helper/{PRIVATE} "
-            f"{helper.NO_COMMIT}\n"))
-        code, out = run(fake, cfg_path, "scan", "--pre-push", "origin",
-                        FORK_URL)
-        assert code == helper.REFUSED
-        assert out.splitlines()[:3] == [
-            "the ref names: line 1: private word 1 of helper.json",
-            "the ref names: line 2: private word 1 of helper.json",
-            "the tag: line 6: a token or key"]
+        for head, said in (
+                ("HEAD", ["the ref names: line 1: private word 1 of "
+                          "helper.json",
+                          "the ref names: line 2: private word 1 of "
+                          "helper.json"]),
+                ("v1", ["a helper's branches hold commits only: this push "
+                        "gives one a tag or another object, which the scan "
+                        "does not read. Nothing was pushed."])):
+            sha = git_out(repo, "rev-parse", head)
+            monkeypatch.setattr(sys, "stdin", io.StringIO(
+                f"refs/heads/helper/{PRIVATE} {sha} "
+                f"refs/heads/helper/{PRIVATE} {helper.NO_COMMIT}\n"))
+            code, out = run(fake, cfg_path, "scan", "--pre-push", "origin",
+                            FORK_URL)
+            assert code == helper.REFUSED
+            assert out.splitlines()[:len(said)] == said
 
 
 class TestHook:
@@ -2303,8 +2315,8 @@ class TestHook:
     @pytest.mark.parametrize("how", [
         "graft under", "graft under the project's",
         "commit-graph under the project's", "commit-graph by a setting",
-        "commit-graph tree", "bitmap", "multi-pack-index bitmap",
-        "graft, no bitmaps", "graft, shallow"])
+        "commit-graph tree", "commit-graph trees, sparse", "bitmap",
+        "multi-pack-index bitmap", "graft, no bitmaps", "graft, shallow"])
     def test_a_history_other_than_the_commits_hold_is_refused(
             self, fake, cfg_path, tmp_path, monkeypatch, how):
         """Git push reads grafts, the commit-graph and bitmaps to choose
@@ -2354,8 +2366,16 @@ class TestHook:
         elif how == "graft under the project's":
             grafts.write_text(f"{held} {base} {hidden}\n")
         elif how == "commit-graph tree":  # the hidden one's files
-            forge_commit_graph(repo, new, tree=git_out(
-                repo, "rev-parse", f"{hidden}^{{tree}}"))
+            forge_commit_graph(repo, trees={new: git_out(
+                repo, "rev-parse", f"{hidden}^{{tree}}")})
+        elif how.endswith("sparse"):
+            # Push walks only the paths that changed: the hidden files,
+            # also two folders down in a tree the fork's commit is given,
+            # are not counted as the fork's, and go.
+            secret = git_out(repo, "rev-parse", f"{hidden}^{{tree}}")
+            below = mktree(repo, f"040000 tree {secret}\ty\n")
+            forge_commit_graph(repo, trees={
+                new: secret, base: mktree(repo, f"040000 tree {below}\tx\n")})
         elif how.endswith("bitmap"):  # written under a graft, now gone
             grafts.write_text(f"{new} {base} {hidden}\n")
             if how == "bitmap":
@@ -2401,6 +2421,26 @@ class TestHook:
         git(repo, "repack", "-adq")
         git(repo, "multi-pack-index", "write")
         git(repo, "push", "-q", "origin", "helper/work")
+
+    def test_a_tag_in_a_tag_is_not_pushed_to_a_branch(self, fake, cfg_path,
+                                                      tmp_path, monkeypatch):
+        """The scan reads the tag a push names, not one inside it: a
+        branch holds commits, and only commits go."""
+        repo = self.repo(tmp_path)
+        monkeypatch.chdir(repo)
+        git(repo, "tag", "-a", "inner", "-m", f"oops {FAKE_GH_TOKEN}")
+        git(repo, "tag", "-a", "outer", "inner", "-m", "fine")
+        assert run(fake, cfg_path, "hook")[0] == 0
+        pushed = subprocess.run(
+            ["git", "push", "origin", "outer:refs/heads/helper/t"], cwd=repo,
+            capture_output=True, text=True)
+        assert pushed.returncode != 0
+        assert ("a helper's branches hold commits only: this push gives one "
+                "a tag or another object") in pushed.stdout
+        served = tmp_path / "served" / "helper-bot" / "project.git"
+        assert subprocess.run(
+            ["git", "--git-dir", str(served), "cat-file", "-e",
+             git_out(repo, "rev-parse", "inner")]).returncode != 0
 
     def test_git_says_why_it_failed_not_how_grafts_are_read(self, tmp_path):
         """Grafts read from a file would put git's hint about them where
@@ -2955,6 +2995,10 @@ class TestSetup:
                 ('{"url": "%s", "vcs_info": {"vcs": "git", '
                  '"requested_revision": "0123abc"}}' % project, False,
                  project),
+                ('{"url": "%s", "vcs_info": {"vcs": "git", '
+                 '"requested_revision": "beef"}}' % project, False, project),
+                ('{"url": "%s", "vcs_info": {"vcs": "git", '
+                 '"requested_revision": "v1^0"}}' % project, False, project),
                 ('{"url": "%s", "vcs_info": {}}' % project, False, project),
                 ('{"url": "%s", "vcs_info": {"vcs": "git", '
                  '"requested_revision": "refs/pull/7/head"}}' % project,
