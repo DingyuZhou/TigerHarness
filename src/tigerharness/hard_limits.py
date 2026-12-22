@@ -38,6 +38,19 @@ Decisions:
   ``--no-verify``; ``git commit --amend``; ``sudo`` and its kin. A dry
   run (``-n``) is judged as the push it rehearses; ``git push -h`` (or
   ``--help``) prints git's usage and is no push.
+- ``deny`` for Claude Code's own command started for work in
+  Anthropic's cloud: its cloud review (``claude ultrareview``, or a
+  prompt that holds ``/ultrareview``, or ``/code-review`` with ``ultra``
+  after it) and its cloud sessions (``--cloud``, its older
+  name ``--remote``, ``--environment``, ``--teleport``). That work runs
+  outside this computer's checks on the Operator's account, bills it,
+  and with ``--post`` writes on GitHub as them; Claude Code's own rule is
+  that a person starts it. Measured on Claude Code 2.1.346 with a fake
+  API on loopback: a drive's ``claude ultrareview <PR> --post
+  --trust-workspace`` sent the request that starts the cloud session,
+  while the Skill tool's ``code-review ultra`` runs a local review and
+  ignores ``--post``, and ``/code-review ultra`` as a ``claude -p``
+  prompt stopped at the billing confirmation it cannot show.
 - ``deny`` for a push that goes where the team does not push: one run
   outside the team's own repositories (the team root and the paths in
   ``configs/repos.yaml``, their worktrees included: the same git common
@@ -210,7 +223,11 @@ a string through a shell of its own (``watch``, ``script -c``, ``ssh``,
 ``su -c``; a helper's ``ssh host "$@"`` too); ``sudo`` behind a wrapper
 the guard does not know (``strace sudo``, ``prlimit ... sudo``, ``find
 -exec sudo``), and git from a variable behind one (``find -exec $G
-push``); what ``xargs -I{}`` puts in a shell's string (``sh -c "{}"``);
+push``); Claude Code's cloud work through a name this guard does not
+know for ``claude`` (a variable, an alias, a renamed copy, ``npx``), a
+prompt on its standard input (``echo /ultrareview | claude -p``) or a
+line it cannot read that names neither git nor ``sudo``; what ``xargs
+-I{}`` puts in a shell's string (``sh -c "{}"``);
 positional parameters that are no command's name but hold
 git's own words (``f() { git $1; }; f 'push origin main'``, ``set -- push
 origin main; git "$@"``, ``g() { git -C "$1" "${@:2}"; }; g /x push origin
@@ -1302,6 +1319,11 @@ _DECLARE = {"export", "declare", "typeset", "local", "readonly"}
 _SETTERS = {"read", "mapfile", "readarray", "printf", "getopts", "wait",
             "for", "select", *_DECLARE}
 _PRIVILEGE = {"sudo", "doas", "run0", "pkexec"}
+#: Claude Code's words for work in Anthropic's cloud: its cloud review
+#: (``ultrareview``) and cloud sessions (``--cloud``, its older name
+#: ``--remote``, ``--environment``, ``--teleport``): :func:`_cloud_claude`.
+_CLOUD_WORDS = frozenset({"ultrareview", "--cloud", "--remote",
+                          "--environment", "--teleport"})
 _SHELLS = {"bash", "sh", "zsh", "dash"}
 
 
@@ -2633,6 +2655,14 @@ _OPEN_QUOTE = ("this command line leaves a quote or a `$(` open, or one "
                "whose end this guard cannot find, so it cannot read the "
                "line (bash still runs the lines before it): close it, or "
                "write it plainer")
+#: Why Claude Code's cloud work is refused (:func:`_cloud_claude`).
+_CLOUD_CLAUDE = (
+    "Claude Code's cloud review and cloud sessions (claude ultrareview, "
+    "--cloud, --remote, --environment, --teleport, or a /ultrareview or "
+    "/code-review ultra prompt) are not available to agents: they run in "
+    "Anthropic's cloud on the Operator's account, outside this computer's "
+    "checks, and bill it or post on GitHub as them. The Operator starts "
+    "one in a session of their own")
 _ENV_SPLIT_UNKNOWN = (
     "env -S with a ${...} or a sequence env refuses: this guard cannot "
     "read what it runs: write the command out")
@@ -3591,6 +3621,8 @@ def _one_reading(words: list[str], keyed: list[str], subs: list[str],
     name = os.path.basename(command[0])
     if name in _PRIVILEGE:
         return f"{name} is not available to agents", here, here
+    if _cloud_claude(command):
+        return _CLOUD_CLAUDE, here, here
     if name in _SHELLS:
         # A branch query in a "..." -c string or an unquoted heredoc (one
         # of its substitutions) this shell expands, here, before the inner
@@ -3650,6 +3682,24 @@ def _one_reading(words: list[str], keyed: list[str], subs: list[str],
         if reason:
             return reason, here, here
     return None, here, here
+
+
+def _cloud_claude(command: list[str]) -> bool:
+    """Whether *command* starts Claude Code's command (``claude``, or one
+    of its versions where it installs them: ``.../claude/versions/<n>``)
+    for work in Anthropic's cloud: with a word of :data:`_CLOUD_WORDS`
+    (``--cloud=<id>`` too), or a prompt (any word: one or several) whose
+    words hold ``/ultrareview``, or ``/code-review`` with ``ultra`` after
+    it, in any case."""
+    if (os.path.basename(command[0]) != "claude"
+            and command[0].split("/")[-3:-1] != ["claude", "versions"]):
+        return False
+    if any(w.partition("=")[0] in _CLOUD_WORDS for w in command[1:]):
+        return True
+    tokens = [t.lower() for word in command[1:] for t in word.split()]
+    return "/ultrareview" in tokens or (
+        "/code-review" in tokens
+        and "ultra" in tokens[tokens.index("/code-review") + 1:])
 
 
 #: Ends every reason :func:`_given` gives.

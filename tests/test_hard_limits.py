@@ -281,6 +281,62 @@ def test_privilege(command: str, denied: bool, on_branch) -> None:
     _check(command, denied, on_branch)
 
 
+# Claude Code's cloud review and cloud sessions, started from the shell
+# (task 20261222-133709: a drive's `claude ultrareview <PR> --post
+# --trust-workspace` sent the cloud session's start, measured on 2.1.346).
+@pytest.mark.parametrize("command, denied", [
+    ("claude ultrareview", True),
+    ("claude ultrareview 12 --post --trust-workspace", True),
+    ("claude --model opus ultrareview --json", True),
+    ("~/.local/bin/claude ultrareview", True),
+    ("/home/u/.local/share/claude/versions/2.1.346 ultrareview", True),
+    ("env FOO=1 claude ultrareview", True),
+    ("timeout 60 claude ultrareview --timeout 1", True),
+    ("cd /tmp && claude ultrareview", True),
+    ("bash -c 'claude ultrareview 1 --post'", True),
+    ("x=$(claude ultrareview --json)", True),
+    ("claude --cloud 'fix the tests'", True),
+    ("claude -p 'go on' --cloud cse_0123", True),
+    ("claude -p 'go on' --cloud=cse_0123", True),
+    ("claude --remote 'fix the tests'", True),
+    ("claude -p task --environment ccpool_x", True),
+    ("claude --environment=ccpool_x -p task", True),
+    ("claude --teleport", True),
+    ("claude -p '/code-review ultra 1 --post'", True),
+    ("claude -p '/code-review --post ultra'", True),
+    ("claude -p '/CODE-REVIEW Ultra'", True),
+    ("claude -p /code-review ultra", True),
+    ("claude -p '/ultrareview'", True),
+    ("claude -p '/ultrareview 12' --output-format json", True),
+    ("claude --version", False),
+    ("claude --help", False),
+    ("claude auth status", False),
+    ("claude -p '/code-review high'", False),
+    ("claude -p 'what does --cloud do?'", False),
+    ("claude -p 'is ultra review billed?'", False),
+    ("claude -p '/code-reviewer ultra'", False),
+    ("claude remote-control --help", False),
+    ("echo claude ultrareview", False),
+    ("grep -rn -- --cloud docs", False),
+    ("rg ultrareview ~/.claude.json", False),
+    ("man claude", False),
+    ("claudette ultrareview", False),
+    ("/opt/versions/2.1 ultrareview", False),
+])
+def test_claude_cloud(command: str, denied: bool, on_branch) -> None:
+    _check(command, denied, on_branch)
+
+
+def test_claude_cloud_reason_is_fixed_words(on_branch) -> None:
+    """The refusal says what is refused and who starts one, in fixed words
+    (no word of the command line comes back in it)."""
+    on_branch("work/x")
+    why = hl.git_violation("claude ultrareview 12 --post PLANTED-WORD",
+                           Path("/r"))
+    assert why == hl._CLOUD_CLAUDE
+    assert "PLANTED-WORD" not in why
+
+
 # Finding 7: a shell's -c string is checked as a command line.
 @pytest.mark.parametrize("command, denied", [
     (f"bash -c '{BLANKET}'", True),

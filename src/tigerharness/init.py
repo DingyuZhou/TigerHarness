@@ -1605,9 +1605,12 @@ _PRIOR_HARD_LIMITS_HASHES: set[str] = {
     # 2026-12-21 (7c22438): before planted files: a FIFO, /dev/zero, a link loop or a regex line in
     # configs/repos.yaml hung or silenced it.
     "22dcde6d938a9ab21ee9520e81e17ca4c6cdee74788ea4a395da18fc0978b669",
+    # 2026-12-22 (0e6e2f5): before the cloud-claude rule: a session's shell could
+    # start Claude Code's cloud review (claude ultrareview --post) or a cloud session.
+    "214086b19a15a7cb2a62c0150d5e67a9944a0261c22e27b91e0546190500be5e",
 }
 #: sha256 of the current ``hard_limits.py``.
-_CURRENT_HARD_LIMITS_HASH = "214086b19a15a7cb2a62c0150d5e67a9944a0261c22e27b91e0546190500be5e"
+_CURRENT_HARD_LIMITS_HASH = "0982b19a52ba4353291edf7ad9b199c749fef1cb4a933393986740d9b5f5dd2c"
 
 
 def install_hard_limits_hook(team_dir: Path) -> str:
