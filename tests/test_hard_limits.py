@@ -5343,3 +5343,18 @@ def test_a_name_it_may_not_look_at_is_not_kept_as_written(
         assert hl._resolved(d / "L" / "passwd") is None
     finally:
         d.chmod(0o700)
+
+
+def test_what_is_seen_to_be_no_file_is_not_opened(
+        team: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """(Final review, nit 1.) Opening a device can act on it: a repos.yaml
+    seen to be a link to /dev/zero is not opened at all."""
+    repos = team / "configs" / "repos.yaml"
+    repos.unlink()
+    repos.symlink_to("/dev/zero")
+    opened: list[str] = []
+    real_open = os.open
+    monkeypatch.setattr(hl.os, "open", lambda path, *a, **k: (
+        opened.append(os.fspath(path)) or real_open(path, *a, **k)))
+    assert hl._repos_read(team) == ([], False)
+    assert opened == []

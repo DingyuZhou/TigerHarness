@@ -352,11 +352,12 @@ that worked (a `PostToolUse` hook); once the task its session claimed has
 been asked to stop, the check tells the session so, and its helper
 sessions too. A command already running, such as a test suite, is heard
 out first. `claim` and `step-done` say the same, for a Codex session,
-which runs no hooks. A journal whose `active/` cannot be listed, or holds
-more than 1,000 entries, or more than 4 MiB of task files to read before
-a stop for the session's own task is found, is more than the check reads after every call: it
-then tells the session that it could not read the journal, and to tell
-the Operator.
+which runs no hooks. A journal the check cannot read after every call
+tells the session that it could not read the journal, and to tell the
+Operator: one whose `active/` cannot be listed, holds more than 1,000
+entries, or more than 4 MiB of task files to read before a stop for the
+session's own task is found, or one with a file another program holds
+(a lease).
 
 The session then releases the task as it does with any work left, and the
 journal makes that `paused`. A task it finished instead is done, and the

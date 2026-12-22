@@ -28,9 +28,10 @@ the message says the pause in fixed words, not in the file's. Many files,
 each within the bound, would still take longer to read than the hook's
 time: past :data:`FOLDERS_MAX` folders, or :data:`SCAN_MAX` bytes read
 before a stop for the session's task is found, and when
-``journal/active`` cannot be listed (a ``chmod``), the check says it
-could not read the journal (:data:`UNREAD`), so that a stop hidden that
-way is an alarm, not silence.
+``journal/active`` cannot be listed (a ``chmod``) or another process
+holds a lease on a file the check reads, it says it could not read the
+journal (:data:`UNREAD`), so that a stop hidden that way is an alarm,
+not silence.
 
 The task is found by the session id its claim recorded
 (``owner.session_id``), so it reaches the drive timer's drives and a
@@ -78,22 +79,24 @@ ID_MAX = 80
 #: untold (attack 1 of the planted-files task).
 FOLDERS_MAX = 1000
 SCAN_MAX = 4 * 1024 * 1024
-#: What the session reads when the journal cannot be listed or holds more
-#: than that. Fixed words: nothing of the files.
+#: What the session reads when the journal cannot be listed, holds more
+#: than that, or a file in it is held (:func:`_read`). Fixed words:
+#: nothing of the files.
 UNREAD = (
-    f"The stop check could not read this team's journal: `journal/active` "
-    f"cannot be listed, or holds far more than a team's tasks need (more "
-    f"than {FOLDERS_MAX} entries, or more than "
-    f"{SCAN_MAX // (1024 * 1024)} MiB of `status.json` files to read); a "
-    f"session may have planted files there. So it cannot tell whether a "
-    f"journal task you work on was asked to stop: if you work on one, look "
-    f"with `tigerharness journal status <task-id>`. Tell the Operator once "
-    f"(a helper session: tell the session that started you).")
+    f"The stop check could not read this team's journal: another program "
+    f"holds a file there (a lease), or `journal/active` cannot be listed, "
+    f"or it holds far more than a team's tasks need (more than "
+    f"{FOLDERS_MAX} entries, or more than {SCAN_MAX // (1024 * 1024)} MiB "
+    f"of `status.json` files to read); a session may have planted files "
+    f"there. So it cannot tell whether a journal task you work on was "
+    f"asked to stop: if you work on one, look with `tigerharness journal "
+    f"status <task-id>`. Tell the Operator once (a helper session: tell the "
+    f"session that started you).")
 
 
 class _Unreadable(Exception):
-    """The journal cannot be listed, or holds more than the check reads
-    in time."""
+    """The journal cannot be listed, a file in it is held, or it holds
+    more than the check reads in time."""
 
 
 def _read(path: Path) -> bytes | None:
@@ -102,11 +105,19 @@ def _read(path: Path) -> bytes | None:
     writes both files in place), a FIFO, a device, a folder or too big.
     Opened without waiting (``O_NONBLOCK``), so that a FIFO cannot hold
     the tool call up, not read at all when its size says it is too big
-    (a sparse file costs no disk), and read only up to the bound."""
+    (a sparse file costs no disk), and read only up to the bound.
+
+    Raises :class:`_Unreadable` when another process holds a lease on it
+    (``fcntl F_SETLEASE``; the open would wait for it to let go): the
+    journal's own commands still read the file, so skipping it would
+    hide its stop in silence (the final review of the planted-files
+    task)."""
     flags = (os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_NOCTTY
              | os.O_CLOEXEC)
     try:
         fd = os.open(path, flags)
+    except BlockingIOError:
+        raise _Unreadable from None
     except (OSError, ValueError):
         return None
     try:

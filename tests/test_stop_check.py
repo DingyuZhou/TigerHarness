@@ -555,3 +555,57 @@ def test_a_journal_folder_that_is_a_loop_is_an_alarm(paths, team) -> None:
     assert sc.answer(_event(), team) is None
     (paths.root / "active").symlink_to(paths.root / "active")
     assert _said(team).startswith(UNREAD_START)
+
+
+#: A process that holds a write lease on the file it is given, and lets
+#: none open it: it ignores the kernel's call to let go (SIGIO), so for
+#: the next 45 s (``/proc/sys/fs/lease-break-time``) an open that does not
+#: wait fails (EWOULDBLOCK), and one that waits waits.
+_HOLDER = """
+import fcntl, os, signal, sys
+fd = os.open(sys.argv[1], os.O_RDWR)
+signal.signal(signal.SIGIO, signal.SIG_IGN)
+try:
+    fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_WRLCK)
+except OSError as e:
+    print("no lease:", e.strerror, flush=True)
+    sys.exit()
+print("leased", flush=True)
+sys.stdin.read()
+"""
+
+
+def test_a_held_task_file_is_an_alarm_not_silence(
+        paths, team, sandbox_proc) -> None:
+    """(Final review, L1.) Any session can hold a lease on a task's
+    status.json from a process of its own: the check's open, which does
+    not wait, was refused, and the file skipped in silence, while the
+    journal's own commands, which wait, still read the stop."""
+    _claimed(paths, sandbox_proc, "t1")
+    holder = subprocess.Popen(
+        [sys.executable, "-I", "-c", _HOLDER, str(paths.status_json("t1"))],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        said = holder.stdout.readline().strip()
+        if said.startswith("no lease:"):  # leases off, or a file system
+            pytest.skip(said)             # without them: never a pass
+        assert said == "leased"
+        assert _run(team).said()["additionalContext"].startswith(UNREAD_START)
+    finally:
+        holder.kill()
+        holder.wait()
+    assert _said(team).startswith("The Operator asked to stop journal task t1 ")
+
+
+def test_a_file_too_big_is_not_read_at_all(tmp_path: Path,
+                                           monkeypatch) -> None:
+    """(Final review, nit 1.) Its size says so: not one read (a sparse
+    file of 4 GB costs no disk)."""
+    big = tmp_path / "status.json"
+    with big.open("wb") as f:
+        f.truncate(4 * 1024 ** 3)
+    reads: list[int] = []
+    real_read = os.read
+    monkeypatch.setattr(sc.os, "read",
+                        lambda fd, n: reads.append(n) or real_read(fd, n))
+    assert sc._read(big) is None and reads == []
