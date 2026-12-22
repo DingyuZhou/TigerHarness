@@ -6,6 +6,7 @@ import logging
 import os
 import json
 import runpy
+import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
@@ -2061,6 +2062,97 @@ class TestSyncGitignore:
         assert "configs/.env\n" in text
         assert text.endswith("\n")
         assert "configs/.env#" not in text  # never glued to the next line
+
+    # A team that keeps journal/OPERATING.md in git writes `/journal/*` and
+    # `!/journal/OPERATING.md` in place of `/journal/` (the docs say how).
+    # Git never looks inside a folder ignored whole, so a `/journal/`
+    # appended after them would ignore OPERATING.md again.
+    _TRACKS_OPERATING = "configs/.env\n/journal/*\n!/journal/OPERATING.md\n"
+
+    def _ignored(self, team: Path, rel: str) -> bool:
+        """Whether git itself ignores *rel* in *team* (a scratch repo)."""
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith("GIT_")}
+        # The user's own git settings (a global excludes file) stay out.
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        if not (team / ".git").exists():
+            subprocess.run(["git", "init", "-q", str(team)], check=True,
+                           env=env)
+        done = subprocess.run(
+            ["git", "-C", str(team), "check-ignore", "-q", "--no-index",
+             rel], env=env)
+        assert done.returncode in (0, 1), done
+        return done.returncode == 0
+
+    def test_refresh_keeps_a_tracked_journal_file_tracked(
+            self, tmp_path: Path):
+        gi = tmp_path / ".gitignore"
+        gi.write_text(self._TRACKS_OPERATING)
+        result = sync_gitignore(tmp_path, refresh=True)
+        assert "/journal/" not in result.appended
+        assert "/journal/" not in self._rules(gi)
+        # What git does with the result: the one file stays tracked, the
+        # rest of the journal, and its machine-local state, stay out.
+        assert not self._ignored(tmp_path, "journal/OPERATING.md")
+        assert self._ignored(tmp_path, "journal/active/t/status.json")
+        assert self._ignored(tmp_path, "journal/.locks/t.lock")
+        # The other shipped rules still came in, and a second refresh
+        # adds nothing.
+        assert "/journal/.locks/" in result.appended
+        after_first = gi.read_text()
+        assert sync_gitignore(tmp_path, refresh=True).appended == []
+        assert gi.read_text() == after_first
+
+    @pytest.mark.parametrize("line", [
+        "/journal/*", "/journal/**", "journal/*", "journal/**",
+    ])
+    def test_refresh_reads_folder_star_as_covering_the_folder(
+            self, tmp_path: Path, line: str):
+        (tmp_path / ".gitignore").write_text(f"{line}\n")
+        assert "/journal/" not in sync_gitignore(
+            tmp_path, refresh=True).appended
+        assert self._ignored(tmp_path, "journal/active/t/status.json")
+
+    def test_a_nested_shipped_folder_is_covered_the_same_way(
+            self, tmp_path: Path):
+        (tmp_path / ".gitignore").write_text(
+            "/journal/.locks/*\n/.claude/agent-memory-local/**\n")
+        appended = sync_gitignore(tmp_path, refresh=True).appended
+        assert "/journal/.locks/" not in appended
+        assert ".claude/agent-memory-local/" not in appended
+        assert "/journal/.board-watch/" in appended
+
+    @pytest.mark.parametrize("line", [
+        "!/journal/*",          # a negation ignores nothing
+        "/journal/*.json",      # only some of it
+        "/journal/active/*",    # only a folder inside it
+        "/journal",             # covers it, but stays verbatim-only
+        "/journal/*/",          # only the folders in it
+        "# /journal/*",         # a comment
+    ])
+    def test_refresh_still_appends_the_folder_for_other_lines(
+            self, tmp_path: Path, line: str):
+        (tmp_path / ".gitignore").write_text(f"{line}\n")
+        assert "/journal/" in sync_gitignore(
+            tmp_path, refresh=True).appended
+        assert self._ignored(tmp_path, "journal/OPERATING.md")
+
+    def test_a_shipped_file_line_is_not_covered_by_a_star_under_it(
+            self, tmp_path: Path):
+        # `X/*` ignores what is inside a folder X, not a file named X.
+        (tmp_path / ".gitignore").write_text(
+            "/journal/.usage-pause.json/*\n")
+        assert "/journal/.usage-pause.json" in sync_gitignore(
+            tmp_path, refresh=True).appended
+        assert self._ignored(tmp_path, "journal/.usage-pause.json")
+
+    def test_an_unanchored_folder_is_not_covered_by_a_top_level_star(
+            self, tmp_path: Path, monkeypatch):
+        # `build/` ignores a build folder at any depth; `build/*` only the
+        # top one, so the shipped line still goes in.
+        monkeypatch.setattr("tigerharness.init._GITIGNORE", "# x\nbuild/\n")
+        (tmp_path / ".gitignore").write_text("build/*\n")
+        assert sync_gitignore(tmp_path, refresh=True).appended == ["build/"]
 
 
 def _write_template(tmp_path: Path) -> Path:

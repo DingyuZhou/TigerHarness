@@ -135,8 +135,11 @@ track it, replace that line with:
     /journal/*
     !/journal/OPERATING.md
 
-Nothing depends on `OPERATING.md` being in git (the scaffolder rewrites
-it from the package, below), so this only keeps its edit history.
+`init --refresh` reads `/journal/*` as covering `/journal/` and does not
+add that line back (git never looks inside a folder ignored whole, so it
+would undo the `!` line). Nothing depends on `OPERATING.md` being in git
+(the scaffolder rewrites it from the package, below), so this only keeps
+its edit history.
 
 ## status.json — the heart
 

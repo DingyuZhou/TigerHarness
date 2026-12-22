@@ -2234,6 +2234,26 @@ def _gitignore_groups(text: str) -> list[tuple[list[str], list[str]]]:
     return groups
 
 
+def _folder_covered(pattern: str, have: set[str]) -> bool:
+    """Whether the lines *have* already ignore everything in the folder a
+    shipped *pattern* ``D/`` names, the way that lets a later ``!`` line
+    keep one of its files tracked: ``D/*`` or ``D/**``, with the root
+    anchor written or not.
+
+    ``D/`` must not be appended after those: git never looks inside a
+    folder ignored whole, so it would undo every such ``!`` line (a team
+    tracking ``journal/OPERATING.md`` lost it on each refresh). Only an
+    anchored ``D/`` counts (a ``/`` before its last one): ``build/``
+    matches at any depth, ``build/*`` only at the top.
+    """
+    folder = pattern.removesuffix("/")
+    if folder == pattern or "/" not in folder:
+        return False
+    stem = folder.removeprefix("/")
+    return any(f"{root}{stem}/{tail}" in have
+               for root in ("", "/") for tail in ("*", "**"))
+
+
 def sync_gitignore(team_dir: Path, *, refresh: bool = False) -> GitignoreSync:
     """Create, or top up, the team's ``.gitignore`` from ``_GITIGNORE``.
 
@@ -2257,7 +2277,11 @@ def sync_gitignore(team_dir: Path, *, refresh: bool = False) -> GitignoreSync:
       ``!`` negation, which append-only will never disturb.
     * Matching is verbatim on the stripped line, so a reworded equivalent
       (``foo`` vs ``foo/``) reads as missing and gets appended. A duplicate
-      ignore rule is harmless.
+      ignore rule is harmless. One rewording is not, so it counts as
+      present: ``D/*`` or ``D/**`` for a shipped folder ``D/``
+      (:func:`_folder_covered`), the spelling that keeps a file of the
+      folder tracked under a ``!`` line, which an appended ``D/`` would
+      undo.
 
     Without ``refresh``, an existing file is left exactly as-is.
     """
@@ -2277,7 +2301,8 @@ def sync_gitignore(team_dir: Path, *, refresh: bool = False) -> GitignoreSync:
     }
     chunks: list[str] = []
     for comments, patterns in _gitignore_groups(_GITIGNORE):
-        missing = [p for p in patterns if p not in have]
+        missing = [p for p in patterns
+                   if p not in have and not _folder_covered(p, have)]
         if not missing:
             continue
         chunks.extend(comments)
