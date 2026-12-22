@@ -1620,8 +1620,9 @@ class TestContinue:
             self, fake, cfg_path):
         """`claude --continue` where no command could see the old process
         (Claude Code's sandbox on Linux): the same session id, in a new
-        process, is the session that holds the order, for wait and take
-        as for check; another session is still kept out."""
+        process, is the session that holds the order, for take as for
+        check; another session is still kept out. Wait offers it to
+        nobody until its session is gone."""
         fake.issue(4, OPERATOR[0], order("Started."))
         run(fake, cfg_path, "take", "4", env={"CLAUDE_PID": str(os.getpid()),
                                               "CLAUDE_CODE_SESSION_ID": "s-1"})
@@ -1635,8 +1636,8 @@ class TestContinue:
                                        "0", env=other)[1]
         code, out = run(fake, cfg_path, "take", "4", env=other)
         assert code == helper.REFUSED and "still works on it" in out
-        code, out = run(fake, cfg_path, "wait", "--minutes", "0", env=again)
-        assert code == helper.WAKE and "Started." in out
+        assert "found no order" in run(fake, cfg_path, "wait", "--minutes",
+                                       "0", env=again)[1]
         code, out = run(fake, cfg_path, "take", "4", env=again)
         assert code == 0 and out.startswith("Continuing: issue #4.")
         assert json.loads(path.read_text())["pid"] == os.getpid()
@@ -2006,11 +2007,12 @@ def git(repo: Path, *args: str) -> None:
                    check=True, capture_output=True)
 
 
-def forge_second_parent(repo: Path, commit: str, parent: str) -> None:
-    """Give *commit* the second parent *parent* in the clone's
-    commit-graph only, as a session could write it: git reads a commit's
-    parents from there before the commit itself."""
-    git(repo, "update-ref", "refs/forge/x", parent)
+def forge_commit_graph(repo: Path, commit: str, *, parent: str = "",
+                       tree: str = "") -> None:
+    """Give *commit* the second parent *parent*, or the tree *tree*, in
+    the clone's commit-graph only, as a session could write it: git reads
+    a commit's parents and tree from there before the commit itself."""
+    git(repo, "update-ref", "refs/forge/x", parent or commit)
     git(repo, "commit-graph", "write", "--reachable")
     git(repo, "update-ref", "-d", "refs/forge/x")
     path = repo / ".git" / "objects" / "info" / "commit-graph"
@@ -2025,9 +2027,13 @@ def forge_second_parent(repo: Path, commit: str, parent: str) -> None:
     count = int.from_bytes(data[fanout + 1020:fanout + 1024], "big")
     names = [bytes(data[oids + 20 * k:oids + 20 * k + 20]).hex()
              for k in range(count)]
-    at = cdat + 36 * names.index(commit) + 24  # after its tree, 1st parent
-    assert int.from_bytes(data[at:at + 4], "big") == 0x70000000  # none
-    data[at:at + 4] = names.index(parent).to_bytes(4, "big")
+    entry = cdat + 36 * names.index(commit)  # its tree, then its parents
+    if parent:
+        at = entry + 24  # after its tree and first parent
+        assert int.from_bytes(data[at:at + 4], "big") == 0x70000000  # none
+        data[at:at + 4] = names.index(parent).to_bytes(4, "big")
+    if tree:
+        data[entry:entry + 20] = bytes.fromhex(tree)
     path.chmod(0o644)
     path.write_bytes(data)
 
@@ -2428,14 +2434,16 @@ class TestHook:
         assert "a.txt: line 2: a token or key" in pushed.stdout
 
     @pytest.mark.parametrize("how", [
-        "graft above", "graft under", "graft under the project's",
-        "commit-graph under the project's"])
+        "graft under", "graft under the project's",
+        "commit-graph under the project's", "commit-graph by a setting",
+        "commit-graph tree", "bitmap"])
     def test_a_history_other_than_the_commits_hold_is_refused(
             self, fake, cfg_path, tmp_path, monkeypatch, how):
-        """Git push reads grafts and the commit-graph to choose what it
-        sends: one that adds a parent sends a commit no scan of the true
-        history reads; under a commit the project holds, which the scan
-        leaves out, it would hide one from any scan."""
+        """Git push reads grafts, the commit-graph and bitmaps to choose
+        what it sends, and the GIT_ settings of its command line: a parent
+        or a tree they add sends what no scan of the true history reads;
+        under a commit the project holds, which the scan leaves out, it
+        would hide it from any scan."""
         repo = self.repo(tmp_path)
         monkeypatch.chdir(repo)
         base = git_out(repo, "rev-parse", "main")
@@ -2445,7 +2453,7 @@ class TestHook:
         git(repo, "commit", "-q", "-m", "hidden")
         hidden = git_out(repo, "rev-parse", "HEAD")
         git(repo, "reset", "-q", "--hard", base)
-        if how.endswith("the project's"):
+        if how.endswith("the project's") or how.endswith("setting"):
             # The project holds a commit the fork lacks; the new one is
             # on it.
             (repo / "u.txt").write_text("the lead's\n")
@@ -2463,33 +2471,50 @@ class TestHook:
         new = git_out(repo, "rev-parse", "HEAD")
         grafts = repo / ".git" / "info" / "grafts"
         grafts.parent.mkdir(exist_ok=True)
-        if how == "graft above":  # the tip over the new commit
-            grafts.write_text(f"{base} {new}\n")
-        elif how == "graft under":  # the hidden one under the new one
+        line: dict[str, str] = {}
+        if how == "graft under":  # the hidden one under the new one
             grafts.write_text(f"{new} {base} {hidden}\n")
         elif how == "graft under the project's":
             grafts.write_text(f"{held} {base} {hidden}\n")
+        elif how == "commit-graph tree":  # the hidden one's files
+            forge_commit_graph(repo, new, tree=git_out(
+                repo, "rev-parse", f"{hidden}^{{tree}}"))
+        elif how == "bitmap":  # written under a graft, which is gone
+            grafts.write_text(f"{new} {base} {hidden}\n")
+            git(repo, "-c", "advice.graftFileDeprecated=false", "repack",
+                "-adbq")
+            grafts.unlink()
+            assert list((repo / ".git" / "objects" / "pack").glob("*.bitmap"))
         else:
-            forge_second_parent(repo, held, hidden)
+            forge_commit_graph(repo, held, parent=hidden)
+            if how.endswith("setting"):
+                # Which makes git read it whatever core.commitGraph says.
+                line = {"GIT_TEST_COMMIT_GRAPH": "1"}
         assert run(fake, cfg_path, "hook")[0] == 0
         pushed = subprocess.run(["git", "push", "origin", "helper/work"],
-                                cwd=repo, capture_output=True, text=True)
+                                cwd=repo, capture_output=True, text=True,
+                                env={**os.environ, **line})
         assert pushed.returncode != 0, pushed.stdout
-        assert ("this clone's grafts (.git/info/grafts) or commit-graph give "
-                "commits other parents than they hold") in pushed.stdout
+        assert ("this clone's grafts, commit-graph or bitmaps, or a GIT_ "
+                "setting on the push's command line, would make git push "
+                "send objects outside the history the commits hold"
+                ) in pushed.stdout
         assert self.commits(tmp_path / "served" / "helper-bot"
                             / "project.git") == 1  # nothing new went
         # As the hook runs it, here.
+        for key, value in line.items():
+            monkeypatch.setenv(key, value)
         monkeypatch.setattr(sys, "stdin", io.StringIO(
             f"refs/heads/helper/work {new} refs/heads/helper/work "
             f"{helper.NO_COMMIT}\n"))
         code, out = run(fake, cfg_path, "scan", "--pre-push", "origin",
                         FORK_URL)
         assert code == helper.REFUSED
-        assert out.endswith("--reachable`). Nothing was pushed.\n")
-        # Without them, the push goes.
+        assert out.endswith("`git repack -ad`. Nothing was pushed.\n")
+        # Written again as the refusal says, the push goes.
         grafts.unlink(missing_ok=True)
         git(repo, "commit-graph", "write", "--reachable")
+        git(repo, "repack", "-adq")
         git(repo, "push", "-q", "origin", "helper/work")
 
     def test_git_says_why_it_failed_not_how_grafts_are_read(self, tmp_path):
@@ -2505,6 +2530,14 @@ class TestHook:
                         stdin=b"0123456789012345678901234567890123456789\n")
         assert "bad object" in str(raised.value)
         assert "graft" not in str(raised.value)
+        # Nor where git reads them: a graft that names a missing commit.
+        head = git_out(repo, "rev-parse", "HEAD")
+        (repo / ".git" / "info").mkdir(exist_ok=True)
+        (repo / ".git" / "info" / "grafts").write_text(f"{head} {'1' * 40}\n")
+        with pytest.raises(github.SetupError) as raised:
+            helper.history_problem([head], (), functools.partial(
+                subprocess.run, cwd=repo))
+        assert f"Could not read {'1' * 40}" in str(raised.value)
 
     def test_a_project_that_moved_on_since_the_last_fetch(
             self, fake, cfg_path, tmp_path, monkeypatch):

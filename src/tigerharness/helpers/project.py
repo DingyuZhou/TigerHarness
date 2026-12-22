@@ -237,8 +237,8 @@ def other_source() -> str:
         where = url.lower().removeprefix("git+").rstrip("/").removesuffix(
             ".git")
         revision = vcs.get("requested_revision") or ""
-        if (where == PROJECT_SOURCE and isinstance(revision, str)
-                and "pull/" not in revision):
+        if (where == PROJECT_SOURCE and vcs.get("vcs") in ("git", None)
+                and isinstance(revision, str) and "pull/" not in revision):
             return ""
     return url if isinstance(url, str) and url else "an unknown place"
 

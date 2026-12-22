@@ -145,6 +145,8 @@ class TestFolder:
                  '"refs/pull/7/head"}}' % repo, False, repo),
                 ('{"url": "%s", "vcs_info": {"requested_revision": 7}}'
                  % repo, False, repo),
+                ('{"url": "%s", "vcs_info": {"vcs": "hg"}}' % repo, False,
+                 repo),
                 ('{"url": "https://github.com/helper-bot/TigerHarness", '
                  '"vcs_info": {}}', False,
                  "https://github.com/helper-bot/TigerHarness"),
