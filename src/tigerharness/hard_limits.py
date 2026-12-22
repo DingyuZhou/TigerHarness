@@ -321,6 +321,13 @@ _LEAD_GH_REASON = (
     "token, which only `tigerharness helpers` reads (ADR 0015, rule 4). A "
     "session does not read it, change it or name it on a command line; "
     "the Operator does that in a terminal.")
+#: The same for a path whose links the guard cannot follow within its
+#: bounds: it may lead there.
+_UNFOLLOWED_REASON = (
+    "Hard limit: the guard cannot follow this path's links within its "
+    "bounds (a loop, more than 40 links, or a full path past the system's "
+    "limit), so it may lead to ~/.config/tigerharness/lead-gh, which holds "
+    "the lead's GitHub token (ADR 0015, rule 4): write the path plainer.")
 _PROTECTED_BRANCHES = {"main", "master"}
 
 # ------------------------------------------------------------ shell lexing
@@ -4028,14 +4035,15 @@ def decide(event: dict, *, team_root: Path, home: Path) -> dict | None:
             return _decision("ask", f"{found[1]}: it needs the Operator's "
                                     f"OK for this session.")
         return None
-    if tool in EDIT_TOOLS | READ_TOOLS and any(
-            _at_lead_gh(str(where), cwd, home, tool == "Grep")
-            for where in [*(tool_input[key] for key in (
+    if tool in EDIT_TOOLS | READ_TOOLS:
+        for where in [*(tool_input[key] for key in (
                 "file_path", "notebook_path", "path") if tool_input.get(key)),
                 # Grep with no path searches the folder it runs in.
                 *(["."] if tool == "Grep" and not tool_input.get("path")
-                  else [])]):
-        return _decision("deny", _LEAD_GH_REASON)
+                  else [])]:
+            why = _at_lead_gh(str(where), cwd, home, tool == "Grep")
+            if why:
+                return _decision("deny", why)
     if tool in EDIT_TOOLS:
         target = tool_input.get("file_path") or tool_input.get("notebook_path")
         if not target:
@@ -4110,9 +4118,10 @@ _SPLIT_LEAD_GH = re.compile(
 
 
 def _at_lead_gh(file_path: str, cwd: Path, home: Path,
-                holder: bool) -> bool:
-    """Whether *file_path* is :data:`LEAD_GH` or inside it (with *holder*,
-    also a folder that holds it), in any reading a tool may make of it:
+                holder: bool) -> str | None:
+    """Why a call on *file_path* is refused, or None: when it is
+    :data:`LEAD_GH` or inside it (with *holder*, also a folder that holds
+    it), in any reading a tool may make of it:
     as written and trimmed as JavaScript trims (Claude Code's tools do);
     with ``~`` and ``~/`` as *home*, and ``~user`` both as a plain name
     (as the tools read it) and as that user's home; a relative path from
@@ -4123,12 +4132,16 @@ def _at_lead_gh(file_path: str, cwd: Path, home: Path,
     writes it. A path is also read without what a Mac reads in front of
     it (:data:`_MAC_FRONT`), and the folder is also looked for in the
     data volume, so that a Grep of ``/System`` holds it; a path in
-    ``/.vol``, as written or with its links followed, counts. A reading
-    that cannot be worked out (a NUL,
-    which no tool opens; on Python 3.11 and 3.12 a loop or long chain of
-    links, or a link that changes while it is read) counts when the path
-    names the folder."""
-    top = _top(_folded(_followed(home / LEAD_GH) or home / LEAD_GH))
+    ``/.vol``, as written or with its links followed, counts. Links are
+    followed within the guard's bounds (:func:`_resolved`), so planted
+    ones cannot run a call out of time; a reading they cannot be followed
+    in (a loop, more than :data:`_MAX_LINKS` of them, a full path past the
+    system's limit that the kernel still walks) may lead anywhere and
+    counts, whatever it names, with words of its own
+    (:data:`_UNFOLLOWED_REASON`). One holding a NUL, which no tool opens,
+    counts when the path names the folder; the folder itself, when its
+    links cannot be followed, is judged as written."""
+    top = _top(_folded(_resolved(home / LEAD_GH) or home / LEAD_GH))
     folders = (top, Path(_DATA_VOLUME + str(top)))
     for text in dict.fromkeys((file_path, file_path.strip(_JS_SPACE))):
         if text == "~" or text.startswith("~/"):
@@ -4142,20 +4155,22 @@ def _at_lead_gh(file_path: str, cwd: Path, home: Path,
                 # What follows `/.vol/<device>/<inode>`, `..` too, is read
                 # from the file it names, which the text does not show.
                 if _inside(_top(_folded(Path(each))), _BY_NUMBER):
-                    return True
-                found = _followed(Path(each))
+                    return _LEAD_GH_REASON
+                found = _resolved(Path(each))
                 if found is None:
+                    if "\x00" not in each:
+                        return _UNFOLLOWED_REASON
                     if _names_lead_gh(file_path):
-                        return True
+                        return _LEAD_GH_REASON
                     continue
                 seen = _top(_folded(found))
                 if _inside(seen, _BY_NUMBER):
-                    return True
+                    return _LEAD_GH_REASON
                 for folder in folders:
                     if _inside(seen, folder) or (
                             holder and _inside(folder, seen)):
-                        return True
-    return False
+                        return _LEAD_GH_REASON
+    return None
 
 
 def _top(path: Path) -> Path:
@@ -4164,18 +4179,6 @@ def _top(path: Path) -> Path:
     it shows at the top."""
     front = _MAC_FRONT.match(str(path))
     return Path(str(path)[front.end():] or "/") if front else path
-
-
-def _followed(path: Path) -> Path | None:
-    """*path* with its links followed as ``Path.resolve()`` follows them,
-    or None when it cannot be (on Python 3.11 and 3.12 also an OSError,
-    when a link changes while it is read). The token check's own: where
-    :func:`_resolved` gives up within its bounds, the token check must
-    still see where a path leads; the guard's budget bounds the time."""
-    try:
-        return path.resolve()
-    except (ValueError, RuntimeError, OSError):
-        return None
 
 
 def _folded(path: Path) -> Path:
@@ -4273,8 +4276,9 @@ def main(stdin=None, stdout=None, env=None, budget: float = _BUDGET) -> int:
         if why:
             out = _decision("deny", why if why is _NO_MEMORY else (
                 f"Hard limit: the guard took more than {budget:g} s to judge "
-                f"this call (a line too tangled to read, or git slow to "
-                f"answer it): write it plainer, or try again."))
+                f"this call (a line too tangled to read, a path through "
+                f"too many links, or git slow to answer it): write it "
+                f"plainer, or try again."))
         if out is not None:
             stdout.write(json.dumps(out) + "\n")
     except BaseException:  # fail open: never brick a session on a guard bug
