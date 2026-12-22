@@ -264,6 +264,9 @@ _PRIOR_SKILL_HASHES: dict[str, set[str]] = {
         "cca9e089f6f7609654a4bc63cba75763b8ee49c03021c7edfd84f96ddb834795",
     },
     "tigerharness-basics": {
+        # 2026-12-14 (132c4a2): before `ask` said claude gets file tools only, inside --cwd,
+        # and to name the folder under review
+        "8b1e1d00ffa5817e267a61c3c1d4eb755a97cfdd031cf687894702737bd8a732",
         # 2026-12-12 (75c2661): before a team's own usage lines (`journal usage`)
         "b139a510cb4e61f841253a658781971a6a7ed8cb642cc0e1ada7ee377362b5a9",
         # 2026-12-12 (40180ca): before the board watch queued the final check as a task
@@ -487,7 +490,7 @@ _CURRENT_SKILL_HASHES: dict[str, str] = {
     "drive-journal": "81de041f4928dceafc2a1f79e8a00dba0f9d1354fc6491d71cd1a6c6c602f422",
     "journal-new": "eedc081b6651ce0439b726b0615823019e1b00ab5f84a5055973a00431ff1f27",
     "slack-notify": "daa09766581846796fa58264c5d2f005c2adf4e4f700d2b35e0c2b70338e828e",
-    "tigerharness-basics": "8b1e1d00ffa5817e267a61c3c1d4eb755a97cfdd031cf687894702737bd8a732",
+    "tigerharness-basics": "c053475e1d0be029dbf9b0fd64d96bb8b4a9f4e13953bfc8fef817d5bb2664fd",
 }
 
 
