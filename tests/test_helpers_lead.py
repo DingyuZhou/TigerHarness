@@ -1971,6 +1971,25 @@ class TestTheLeadsSignIn:
                                    notify=lambda t: seen.append(t) or said,
                                    journal=Board(), now=now)
         assert len(seen) == (1 if said is None else 2)
+        assert ("sign_in_told" in lead.read_state(root)) is (said is None)
+
+    def test_a_record_that_cannot_be_written_tells_nothing(
+            self, fake, cfg_path, root, monkeypatch, caplog):
+        """When it was told is noted before it is said: a record that
+        cannot be written must not tell the Operator at every check."""
+        def none():
+            raise lead.SignIn("no token")
+
+        def full(path, data):
+            raise OSError(28, "No space left on device")
+        monkeypatch.setattr(lead, "write_state", full)
+        slack = Slack()
+        for now in (NOON, NOON + HOUR):
+            with pytest.raises(lead.SignIn):
+                lead.check_if_lead(root, cfg_path, token=none, notify=slack,
+                                   journal=Board(), now=now)
+        assert slack.said == []
+        assert "not told that it cannot sign in: [Errno 28]" in caplog.text
 
     def test_another_failure_of_github_is_not_a_sign_in(
             self, fake, cfg_path, root, monkeypatch):
