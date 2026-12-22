@@ -2154,13 +2154,21 @@ class TestScan:
             FORK_URL, spaced, "helper-bot/project")
         assert "(" not in helper.push_problem(
             FORK_URL, spaced, "helper-bot/project")
-        # A tag that push.followTags adds is named with what to do.
-        tagged = f"refs/tags/v1 {a} refs/tags/v1 {zero}"
-        assert helper.push_problem(FORK_URL, tagged, "helper-bot/project") == (
-            f"a helper pushes its own branches, {helper.OWN_REFS}..., only: "
-            f"this push updates refs/tags/v1 (`push.followTags` or "
-            f"`--follow-tags` adds the tags the branch holds: push with "
-            f"`--no-follow-tags`)")
+        # A tag is named with what to do: one push.followTags may add,
+        # or a branch git took for a tag, as its source is one.
+        for line, why in (
+                (f"refs/tags/v1 {a} refs/tags/v1 {zero}",
+                 "a helper pushes no tag; one it did not name was added by "
+                 "`push.followTags` or `--follow-tags`: push with "
+                 "`--no-follow-tags`"),
+                (f"refs/tags/v1 {a} refs/tags/helper/t {zero}",
+                 "git reads a branch named after a tag as a tag: name the "
+                 "branch in full, `refs/heads/helper/...`")):
+            ref = line.split()[2]
+            assert helper.push_problem(FORK_URL, line,
+                                       "helper-bot/project") == (
+                f"a helper pushes its own branches, {helper.OWN_REFS}..., "
+                f"only: this push updates {ref} ({why})")
 
     def test_a_branch_name_is_scanned_and_a_tag_refused(
             self, fake, cfg_path, tmp_path, monkeypatch):
@@ -2480,6 +2488,23 @@ class TestHook:
         assert followed.returncode == 0, followed.stdout + followed.stderr
         assert git_out(repo, "ls-remote", "origin", "helper/t").split()[0] == (
             git_out(repo, "rev-parse", "HEAD"))
+        # Second in a push, a tag is refused too, and nothing goes; a
+        # quote in its name is quoted in the hint.
+        git(repo, "tag", "-a", "it's", "inner", "-m", "fine")
+        pushed = subprocess.run(
+            ["git", "push", "origin", "HEAD:refs/heads/helper/a",
+             "it's:refs/heads/helper/q"], cwd=repo, capture_output=True,
+            text=True)
+        assert pushed.returncode != 0
+        assert "this push gives refs/heads/helper/q the tag" in pushed.stdout
+        assert git_out(repo, "ls-remote", "origin", "helper/a") == ""
+        hint = pushed.stdout.split("To push the commit it points at: `")[
+            1].split("`")[0]
+        assert hint == ("git push origin 'refs/tags/it'\"'\"'s^{commit}:"
+                        "refs/heads/helper/q'")
+        followed = subprocess.run(hint, shell=True, cwd=repo,
+                                  capture_output=True, text=True)
+        assert followed.returncode == 0, followed.stdout + followed.stderr
 
     def test_git_says_why_it_failed_not_how_grafts_are_read(self, tmp_path):
         """Grafts read from a file would put git's hint about them where
