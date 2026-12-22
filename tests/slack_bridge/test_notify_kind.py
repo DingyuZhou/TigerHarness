@@ -313,6 +313,18 @@ def test_a_question_that_names_no_commit_gets_the_plain_line(
     assert _lines(slack) == [f'*Question from Kim:* "{TITLE}"', PLAIN]
 
 
+@pytest.mark.parametrize("odd", [b"Caf\xe9", b"\xff\xfe", b"\xc3"])
+def test_bytes_that_are_no_utf8_are_read_as_journal_answer_reads_them(
+        team, slack, odd):
+    """`journal answer` reads them as replacement characters: so does the
+    DM, which still gives the yes."""
+    path = _ask(_task(team), f"tip: {TIP}")
+    path.write_bytes(path.read_bytes().replace(
+        b"tip:", b"Land it? " + odd + b"\ntip:", 1))
+    assert main(["text", "--kind", "question", "--task", TASK]) == 0
+    assert _lines(slack)[1:] == [YES, ELSE]
+
+
 @pytest.mark.parametrize("body", [
     f"tip: {TIP}\n",  # no question block: `journal answer` reads none
     (f"## Q1 - 2026-12-22T08:00:00Z - asked by Kim\n\nBlue or red?\n\n"

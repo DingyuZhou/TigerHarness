@@ -63,10 +63,13 @@ and `_`, at most 32 characters. Any other is "a teammate". A drive can
 write the roster too, so this keeps out a sentence, a look-alike letter
 or an invisible one, though not a few words joined by hyphens; the
 kind's word before the name is always tigerharness's. The roster is read with PyYAML, which
-`tigerharness[all]` installs: without it nobody is named. A question gets a second line: tell the team's
+`tigerharness[all]` installs: without it nobody is named. A question gets a line on how to answer: tell the team's
 `default_persona` (named on the same terms) in a session, or the
 `journal answer` command, left out for a task id not shaped like one
-`journal new` mints. A yes to landing a commit is `journal answer --ok`,
+`journal new` mints. The command names `tigerharness` bare, to be run
+from the team's folder with the Operator's own install: a path in a line
+tigerharness writes would be one the sending drive chose (its folder, its
+`PATH`), so these lines name none. A yes to landing a commit is `journal answer --ok`,
 with no words, and words land nothing, so when the last question in the
 task's `questions.md` names one commit on a `tip:` line (as an approver's
 landing question does), the lines say so:
