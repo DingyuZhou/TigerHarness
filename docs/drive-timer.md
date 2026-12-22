@@ -11,6 +11,8 @@ limit shared by every team caps how many drives run at once on the computer
 ([Drives at once on one computer](#drives-at-once-on-one-computer)). When
 the Claude plan is used to the team's line for its 5-hour or weekly limit,
 drives pause until it has room again ([The usage line](#the-usage-line)).
+Each drive has a memory and a process limit, so a runaway stops inside its
+own drive and nowhere else ([Limits](#limits-a-runaway-stays-in-its-own-unit)).
 It
 replaces the autodrive daemon
 ([ADR 0014](adr/0014-slim-harness-for-a-strong-model.md)).
@@ -235,7 +237,9 @@ For the timer to run without you logged in, run
 4. Each drive's `ExecStart` runs `tigerharness drive-timer run`, which
    first checks that the team's hard-limits guard is in force (it starts
    nothing and exits 77 when not: [the guard check](#the-guard-check)),
-   then takes a drive slot, then starts `claude --settings '<the guard>' --strict-mcp-config -p "Use the drive-journal skill to
+   then takes a drive slot, then looks at the tools that command is offered
+   (exit 77 again when one must not be: [the tool check](#the-tool-check)),
+   then starts `claude --settings '<the guard>' --strict-mcp-config -p "Use the drive-journal skill to
    work task <task-id>: ..."` as its child, holds the slot while it runs
    and exits as it did. If another team's drive took the last slot since
    the check looked, it starts nothing and exits 75, which the unit counts
@@ -294,7 +298,7 @@ For the timer to run without you logged in, run
    `claude` it could not find or start. Exit 77 is a drive refused because
    the guard is not in force: keyed by what is wrong
    (`guard:hook-edited`, `guard:entry-missing+hooks-off`,
-   `guard:flag-safe-mode`), not by task, so
+   `guard:flag-safe-mode`, `guard:tools-unreviewed`), not by task, so
    the refused drives of every task due send one note a day, and a new
    problem is told at once.
 
@@ -494,6 +498,111 @@ limit (their `ExecStart` runs `claude` directly) takes no slot until
 parallel drives runs one drive at a time, whatever its setting, until the
 same reinstall. A team still on tigerharness 0.6.x (autodrive)
 does not count until it moves to 0.7.
+
+## Limits: a runaway stays in its own unit
+
+Each drive, and the check, runs with a memory and a process limit, so a
+runaway (a test that reads `/dev/zero`, a fork bomb) is stopped inside its
+own unit and touches nothing else on the computer. Before the limits, two
+drives on a 16 GB machine filled its memory and swap (13.9 and 13.8 GiB,
+with 5 to 6 GiB of swap), and the second time the kernel also killed the
+user's other programs, sessions and editor.
+
+| Unit | Limit | What it means |
+|---|---|---|
+| each drive | `MemoryMax=75%` | Three quarters of the computer's memory (11.7 GiB on 16 GB). |
+| | `MemorySwapMax=0` | No swap: swap counts too, or a runaway fills the swap first. |
+| | `TasksMax=512` | Processes and threads together. |
+| | `OOMScoreAdjust=500` | When the computer as a whole runs out, the kernel stops a drive's process before other programs (most run at 0 to 200; a browser's tabs may run a little higher). |
+| | `OOMPolicy=stop` | A process stopped for memory ends the whole drive (systemd's default, written out). |
+| the check | `MemoryMax=512M`, `MemorySwapMax=0`, `TasksMax=64` | A fixed size: a one-second job does not grow with the computer. |
+
+**Why these numbers.** Over 110 drives on a 4-CPU, 16 GB machine
+(2026-12), the median peak was 0.9 GB and 9 in 10 stayed under 2.7 GB.
+The two biggest that ended well, 9.2 GiB (with 1 GiB of swap) and 10.7
+GiB, ran fuzzers, mutation runs and memory probes, and fit under 75%; the
+two runaways would have stopped at it. These peaks count file cache, which
+the kernel takes back before it stops anything, so real need is lower. A
+drive gets no swap, so everything else keeps at least a quarter of the
+memory and all of the swap. (A share of the swap would not fit every
+computer: systemd 262 reads `MemorySwapMax=25%` as a quarter of the
+*memory*, whatever its manual says; measured on an installed unit.) Drives
+ran 26 to 47 tasks; the fork bomb about 2,700. The check peaked at 64 to 160 MiB, the hand-off a drop-in may run
+after it included.
+
+**When a limit is reached.**
+
+- *Memory:* the kernel stops the biggest process in the drive, and systemd
+  then ends the whole drive (result `oom-kill`). The Operator gets a note,
+  at most once a day per task, as for any failed drive: "a drive failed:
+  *task*. Failed (out of memory). The task is not finished. A later drive
+  resumes it. It used all the memory a drive may have (11.7 GiB), so the
+  computer stopped it; nothing else was touched." The drive's log
+  (`journalctl --user -u claude-drive-<team>@<task-id>`) says the same, and
+  systemd's own line: "The kernel OOM killer killed some processes in this
+  unit." The task is resumed by a later drive, as after any crash. The
+  report knows the drive's own limit from the kernel's counters for the
+  unit (`memory.events`); when the computer as a whole ran out instead, the
+  note says so: "other programs may have been stopped too". The check
+  stopped this way says the same of the check.
+- *Processes:* nothing is stopped. A new process cannot start
+  (`fork: Resource temporarily unavailable`), so a fork bomb stays at 512
+  tasks until its command's own time limit ends it, or the drive's four
+  hours; the drive's own commands cannot start either while it lasts. When
+  such a drive fails, its note adds: "It reached the most processes a
+  drive may have (512), so new ones could not start." (the check's: "the
+  check may have (64)"). The report reads the unit's `pids.events` and
+  `pids.peak`; where they cannot show it was the unit's own limit (a
+  kernel before 6.13 counts a refusal by a limit above it too), the note
+  says only that new processes could not start at some point. When the
+  check's gate itself fails, only its log says so.
+
+**What the limits cover.** Everything a drive's `claude` starts: its
+commands, helper sessions (they run inside `claude`), test runs and
+background commands, and whatever those start, even a process that
+detaches itself (it stays in the drive's control group). **What they do
+not cover:** a process started with `systemd-run --user` or `systemctl
+--user start` runs in a unit of its own, outside the drive's limits; so do
+the Operator's own sessions, Remote Control and other teams' drives. A
+unit the check's `OnFailure=` starts (a team's watchdog, and a `claude`
+session it may start) runs outside these limits too: no memory limit, only
+systemd's default process limit, unless its own unit sets some. And the
+limits guard against accidents, not against a drive that sets out to get
+past them: a drive runs as you, so it can raise its own limits (its
+control group's files, `systemctl --user set-property`).
+
+**Two drives at once.** The limits are per drive. Two drives that both run
+away can still use more than the computer has; then the kernel stops a
+drive's process first (`OOMScoreAdjust`), unless another program alone
+holds a large part of the memory.
+
+**Changing them.** Use a drop-in: `install` and `init --refresh` rewrite
+only a unit's own file, never a drop-in, so the change stays. On systemd
+256 or later:
+
+```bash
+systemctl --user edit --drop-in=limits.conf --stdin claude-drive-<team>@.service <<'EOF'
+[Service]
+MemoryMax=60%
+EOF
+systemctl --user show claude-drive-<team>@x.service -p MemoryMax,MemorySwapMax,TasksMax,OOMScoreAdjust
+```
+
+(`systemctl --user edit claude-drive-<team>@.service` opens an editor on
+any version.) `show` gives bytes, and any instance name works, a running
+one or not. `MemoryMax=infinity` turns a limit off. The check's are in
+`claude-drive-<team>.service`. A change takes effect at once, on running
+drives too: a drive already over a new, lower memory limit is stopped.
+`OOMScoreAdjust` is set when a drive starts, so it reaches the next ones.
+`drive-timer remove` leaves a drop-in you made; delete its folder
+(`~/.config/systemd/user/claude-drive-<team>@.service.d/`) yourself.
+
+**On an installed team** nobody has to do anything: `init --refresh`, which
+the develop flow runs after each landing, writes the limits into the
+team's units, and its reload applies them to the drives running then
+(`OOMScoreAdjust` to the next ones). A unit edited by hand is left alone
+by a refresh (it says so); `drive-timer install --force` writes the new
+one, dropping the edit.
 
 ## The usage line
 
@@ -789,6 +898,7 @@ The check, `claude-drive-<team>.service`:
 | `ExecCondition=/bin/sh -c '...' drive-gate <tigerharness> <team>/journal` | Runs `journal due` through the wrapper above. An idle queue costs a file walk, never a model session. The journal is named explicitly, so an environment variable in the user manager cannot point it elsewhere. |
 | `ExecStart=/bin/sh -c '...' drive-dispatch <tigerharness> <team>` | Runs `drive-timer dispatch --team-dir <team>`, which starts the drives ([How a check goes](#how-a-check-goes), step 3). |
 | `ExecStopPost=-/bin/sh -c '...' drive-report <tigerharness> <team>` | Runs `drive-timer report`. Every script takes the paths as arguments, so no path is parsed by the shell, and tigerharness stays out of the executable slot, where systemd refuses a path with a quote in it (a team folder named `O'Neil`). |
+| `MemoryMax=512M`, `MemorySwapMax=0`, `TasksMax=64` | A runaway check stays inside this unit; what a drop-in runs after the check (a hand-off) runs inside it too ([Limits](#limits-a-runaway-stays-in-its-own-unit)). |
 
 The drive template, `claude-drive-<team>@.service`; the check starts one
 instance per task, `claude-drive-<team>@<task-id>.service`, where `%i`
@@ -797,6 +907,7 @@ below is the task id:
 | Setting | Why |
 |---|---|
 | `Type=exec`, `RuntimeMaxSec=4h` | `systemctl start` returns once the drive runs, so the next check counts it; four hours is the hard cap. |
+| `MemoryMax=75%`, `MemorySwapMax=0`, `TasksMax=512`, `OOMScoreAdjust=500`, `OOMPolicy=stop` | A runaway drive is stopped inside its own unit, and a drive goes first when the computer runs out ([Limits](#limits-a-runaway-stays-in-its-own-unit)). |
 | `StartLimitIntervalSec=0` | A task resumed again soon after a quick end must still start. |
 | `Nice=10` | A drive yields the CPU to interactive work. |
 | `ExecStart=/bin/sh -c '...' drive-run <tigerharness> <team> <claude> -p ...` | Runs `drive-timer run --team-dir <team> -- <claude> -p "Use the drive-journal skill to work task %i: ..."`, which holds a drive slot while `claude` runs ([Drives at once on one computer](#drives-at-once-on-one-computer)). `claude` is an argument of the script, so its path may hold a quote. |
@@ -922,8 +1033,9 @@ were gone even without `--strict-mcp-config`; the agent check fired on
 the agent tool and blocked the call. That a message from another
 session is refused is not measured (the test would need a `SendMessage`,
 which could reach a live session). These are seatbelts: a drive's shell
-can still start a `claude` of its own without them, and a tool a later
-Claude Code adds is offered until it is added here.
+can still start a `claude` of its own without them. A tool a later Claude
+Code adds stops every drive until it is reviewed ([the tool
+check](#the-tool-check)).
 
 A drive reads the web only through a helper that can do nothing else.
 Text on a page can carry orders for whoever reads it (prompt injection),
@@ -1061,7 +1173,8 @@ nothing while any of these holds:
 The drive exits 77, and its report DMs the Operator what is wrong and how
 to put it back, once a day for the same problems however many drives were
 refused. It looks again first, at the team's files and at the drive's
-command in its unit file. The task stays as it was, so the first check
+command in its unit file, and when those are fine, at the tools that
+command is offered (with a 20-second limit). The task stays as it was, so the first check
 after the fix starts its drive. A refusal can mean a session changed the
 guard: find out what did before you put it back.
 
@@ -1079,6 +1192,75 @@ replace. Managed settings that are not files here (a device-management
 profile, an organization's admin console) and Codex (which runs no hooks)
 are not looked at, and the report's second look reads the drive's unit file, not a
 systemd drop-in (`run` itself sees the command as started).
+
+## The tool check
+
+The deny list above names only the tools known when it was written, and
+Claude Code adds tools between versions: five of those it denies
+(`DesignSync`, `PushNotification`, ...) were offered to drives until an
+attack round found them and someone added them by hand. And one key of a type Claude Code no
+longer takes drops the whole `--settings`, hooks and deny with it
+(measured with `disableClaudeAiConnectors: "yes"`), without a word.
+
+So once `run` holds a drive slot, it starts the drive's own command once
+more, with `--output-format stream-json --verbose
+--no-session-persistence` added at the end, reads the tools it is offered
+from claude's first line (`system`/`init`), and ends it. The look adds
+two hooks to its copy of the `--settings`: a `SessionStart` hook that
+writes a marker file, which proves the settings took effect, and a
+`UserPromptSubmit` hook that exits 2, which blocks the prompt. It makes
+no model call: measured on 2.1.346 with a local listener as the API
+address, the request comes about 0.1 s after the start line, and none
+came with the hook, 3 s later or after a `SIGTERM` at that line. So the
+look ends claude with `SIGTERM` (then `SIGKILL` after 4 s) only when the
+marker shows the hook is in place, and with `SIGTERM` Claude Code removes
+its session record; otherwise it kills it at once (without the hook, one
+`SIGTERM` in three let a request out). It takes about 0.6 s, most of it
+claude ending, and leaves no transcript. It runs in the drive's folder
+with the drive's environment, in a process group of its own; the kernel
+kills it if `run` dies first. The `SessionStart` hooks of your team's
+and your user settings run in it, as in the drive, and with `SIGTERM` the
+`SessionEnd` ones too: a hook that posts something posts it once more per
+drive, and once more for each refused one.
+
+What the look cannot promise (from its reviews): the marker shows that
+Claude Code took the drive's `--settings`, against a Claude Code change;
+another process of yours could write it too, but a drive cannot make
+Claude Code drop those settings, which come from tigerharness, not from
+team files. When they were dropped, the look kills claude as soon as it
+reads the start line, about 0.1 s before claude would send the prompt: on
+a computer so busy that `run` waits longer than that, one request could
+go out, to your account, as the drive's would. A hook's own processes
+outlive the kill, as they outlive a drive that crashed; in a drive unit,
+systemd ends them with the unit.
+
+`run` starts no drive, exit 77, when:
+
+| What the look finds | Key | What to do |
+|---|---|---|
+| a tool the deny list names is offered (the deny did not hold) | `tools-denied` | a Claude Code update may have changed what it takes: drives stay off until tigerharness is changed to match, or that update is undone |
+| a tool not on the reviewed list (`DRIVE_TOOLS` in `src/tigerharness/guard_check.py`, each with why it is safe for a drive) is offered | `tools-unreviewed` | in a session of your own (drives stay off, the develop flow's approvals too): a teammate who knows the tool reviews it, and a tigerharness change lists it, in `DRIVE_TOOLS` if it stays on this computer, in `DRIVE_DENY` if it reaches past the drive (your account, other sessions, other computers, your screen). It goes live through the develop flow, approved by someone who did not write it |
+| the marker hook did not run: the drive's `--settings` did not take effect | `tools-settings` | as for a denied tool |
+| no start line within 90 s, claude ending before it, more than 8 MiB of output before it, a start line with no list of tool names, a command with a `--` word or without the guard's `--settings` first, or the look failing in any other way | `tools-probe`, `tools-command` | the log says what claude printed; a drive starts once the look works |
+
+A `claude` that cannot be started at all exits 127 or 126, as before.
+The note names a tool only when its name looks like one of Claude Code's
+own (letters only, starting with a capital, at most 40), and counts the
+rest: an MCP server's or a plugin's tool names come from files a session
+could write. The log line lists them, quoted. The note comes once a day,
+like a guard problem, and without the "if nobody changed it" line: Claude
+Code updates itself. The health check's `drive-timer run -- true` is not
+looked at (a lone `true` offers no tools).
+
+The look sees what a drive is offered when it starts, not a tool Claude
+Code offers later in a session, nor what a drive's shell can start itself.
+Measured on 2.1.346: a guarded drive, the web reader in its command, is
+offered 18 tools (`Bash`, `CronList`, `Edit`, `EnterWorktree`,
+`ExitWorktree`, `McpTaskCheck`, `Monitor`, `NotebookEdit`, `Read`,
+`ReportFindings`, `ScheduleWakeup`, `Skill`, `Task`, `TaskStop`,
+`ToolSearch`, `WebFetch`, `WebSearch`, `Write`). Before the web reader it
+was offered the same less `WebFetch`, offline too, and `WebFetch` only
+when its API address was not the default.
 
 ## Billing guard
 
