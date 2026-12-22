@@ -1306,6 +1306,18 @@ def test_a_command_line_naming_the_lead_token_folder_is_denied(
     ("Grep", "path", "~/.config/tigerharneſs", True),
     # `..` once the link is followed: the folder that holds the token's.
     ("Grep", "path", "link/..", True),
+    # The tools read `~root` as a folder's name, which `..` takes out.
+    ("Read", "file_path",
+     f"~root/../../../home/.config/tigerharness/{LEAD_GH}/token", True),
+    ("Grep", "path", "~nobody/../../../home/.config/tigerharness", True),
+    # They trim a path as JavaScript trims, U+FEFF and U+3000 too.
+    ("Read", "file_path", f" ~/.config/tigerharness/{LEAD_GH}/token", True),
+    ("Read", "file_path",
+     f"\ufeff~/.config/tigerharness/{LEAD_GH}/token", True),
+    ("Grep", "path", "~ ", True),
+    ("Grep", "path", "\u3000~", True),
+    ("Glob", "path", f"~/.config/tigerharness/{LEAD_GH}\n", True),
+    ("Read", "file_path", " notes.md\t", False),
 ])
 def test_a_path_in_the_lead_token_folder_is_denied(
         tool: str, key: str, target: str, denied: bool, team: Path,
@@ -1348,6 +1360,32 @@ def test_a_home_in_another_unicode_form_is_the_same(
                      f"{LEAD_GH}/token"}}, team, home)
 
 
+def test_a_character_with_no_utf8_form_is_read_as_node_writes_it(
+        team: Path, lead_home: Path) -> None:
+    """As U+FFFD: a link of that name is followed."""
+    (team / "cfg\ufffd").symlink_to(lead_home / ".config")
+    for path in ("cfg\ud800", "cfg\udc80", "cfg\ufffd"):
+        assert _denied({"tool_name": "Grep", "cwd": str(team),
+                        "tool_input": {"path": path}}, team, lead_home)
+
+
+def test_a_users_home_is_read_as_python_expands_it_too(
+        team: Path, lead_home: Path,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """`~lead` is a plain name to the tools, but the guard also reads it
+    as that user's home, which a tool may one day do."""
+    real = Path.expanduser
+
+    def expanduser(self: Path) -> Path:
+        if self.parts[0] == "~lead":
+            return lead_home.joinpath(*self.parts[1:])
+        return real(self)
+    monkeypatch.setattr(Path, "expanduser", expanduser)
+    assert _denied({"tool_name": "Read", "cwd": str(team), "tool_input": {
+        "file_path": f"~lead/.config/tigerharness/{LEAD_GH}/token"}},
+        team, lead_home)
+
+
 def test_a_home_given_through_a_link_is_followed(
         tmp_path: Path, team: Path, lead_home: Path) -> None:
     """The token's folder is judged where its links lead, as a path is."""
@@ -1379,6 +1417,15 @@ def test_a_path_python_cannot_resolve_is_read_by_its_name(
                         "tool_input": {"file_path": path}}, team, lead_home)
     assert read(f"~/.config/tigerharness/{LEAD_GH}/ring")
     assert read("ring/../link/token")
+    assert not read("ring/token")
+
+    # On 3.11 and 3.12 a link that changes while it is read raises too.
+    def changing(self: Path, strict: bool = False) -> Path:
+        if "ring" in self.parts:
+            raise FileNotFoundError(2, "No such file or directory")
+        return real(self, strict)
+    monkeypatch.setattr(Path, "resolve", changing)
+    assert read(f"~/.config/tigerharness/{LEAD_GH}/ring")
     assert not read("ring/token")
 
     # A loop where the token's folder is: it is judged as written.
