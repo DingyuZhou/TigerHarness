@@ -1756,10 +1756,14 @@ def _own_memory() -> tuple[bool, str] | None:
 
 
 def _tasks_words(who: str) -> str:
-    """A sentence for a failed unit that reached its own process limit at
+    """A sentence for a failed unit in which a new process was refused at
     some point (the ``max`` count in its ``pids.events``): nothing is
     stopped there, new processes just cannot start, so a drive may hang or
-    fail for it. "" when it did not, or that cannot be read."""
+    fail for it. "" when none was, or that cannot be read.
+
+    Its own limit is named only when its peak reached it (``pids.peak``):
+    before Linux 6.13, or with ``pids_localevents``, the count also takes
+    in refusals by a limit above the unit (Sakuragi, review 2)."""
     folder = _own_group()
     try:
         if folder is None or not _count(folder / "pids.events", "max"):
@@ -1767,9 +1771,16 @@ def _tasks_words(who: str) -> str:
         limit = _read_kernel(folder / "pids.max").strip()
     except (OSError, ValueError, StopIteration):
         return ""
-    return (f"It reached the most processes {who} may have"
-            f"{f' ({limit})' if limit.isdigit() else ''}, so new ones could "
-            f"not start.")
+    try:
+        own = (limit.isdigit() and int(_read_kernel(
+            folder / "pids.peak").strip()) >= int(limit))
+    except (OSError, ValueError):
+        own = False
+    if own:
+        return (f"It reached the most processes {who} may have ({limit}), "
+                f"so new ones could not start.")
+    return ("At some point new processes could not start in it (its own "
+            "process limit, or one above it).")
 
 
 def _memory_words(who: str) -> str:

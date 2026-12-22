@@ -97,7 +97,7 @@ def _cgroup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *,
             oom: str = "1", limit: str = "12530352128",
             group: str = "/user.slice/app.slice/claude-drive-x@t1.service",
             events: str | None = None, pids_hit: str = "0",
-            pids_max: str = "512") -> Path:
+            pids_max: str = "512", pids_peak: str | None = None) -> Path:
     """Fake ``/proc/self/cgroup`` and the unit's group under a fake
     ``/sys/fs/cgroup``, as the kernel shows them (systemd 262, 6.18)."""
     proc = tmp_path / "proc-cgroup"
@@ -111,6 +111,9 @@ def _cgroup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *,
     (folder / "memory.max").write_text(f"{limit}\n")
     (folder / "pids.events").write_text(f"max {pids_hit}\n")
     (folder / "pids.max").write_text(f"{pids_max}\n")
+    # A refusal by its own limit: the peak reached it.
+    (folder / "pids.peak").write_text(
+        f"{pids_peak if pids_peak is not None else pids_max}\n")
     monkeypatch.setattr(dt, "PROC_CGROUP", proc)
     monkeypatch.setattr(dt, "CGROUP_ROOT", root)
     return folder
@@ -333,10 +336,20 @@ def test_a_check_that_reached_its_process_limit_says_its_own(
         "may have (64), so new ones could not start.")
 
 
+ABOVE = ("At some point new processes could not start in it (its own "
+         "process limit, or one above it).")
+
+
 @pytest.mark.parametrize("how, said", [
     ("not reached", ""),
-    ("no limit", "It reached the most processes a drive may have, so new "
-     "ones could not start."),
+    ("own limit", TASKS),
+    # A refusal the drive's own limit cannot have made, or cannot be
+    # shown to have: before Linux 6.13 its count takes in those by a limit
+    # above it (review 2).
+    ("peak below its limit", ABOVE),
+    ("no limit of its own", ABOVE),
+    ("no pids.peak", ABOVE),
+    ("pids.peak not a number", ABOVE),
     ("no events", ""), ("no max line", ""), ("not a number", ""),
     ("a longer key first", ""),
     ("no group", ""), ("no pids.max", ""),
@@ -344,9 +357,15 @@ def test_a_check_that_reached_its_process_limit_says_its_own(
 def test_the_process_counters(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str, said: str,
 ) -> None:
-    folder = _cgroup(tmp_path, monkeypatch, pids_hit="0" if how == "not reached"
-                     else "2", pids_max="max" if how == "no limit" else "512")
-    if how == "no events":
+    folder = _cgroup(
+        tmp_path, monkeypatch, pids_hit="0" if how == "not reached" else "2",
+        pids_max="max" if how == "no limit of its own" else "512",
+        pids_peak="511" if how == "peak below its limit" else None)
+    if how == "no pids.peak":
+        (folder / "pids.peak").unlink()
+    elif how == "pids.peak not a number":
+        (folder / "pids.peak").write_text("many\n")
+    elif how == "no events":
         (folder / "pids.events").unlink()
     elif how == "no max line":
         (folder / "pids.events").write_text("maxed 2\n")

@@ -547,9 +547,13 @@ after it included.
   (`fork: Resource temporarily unavailable`), so a fork bomb stays at 512
   tasks until its command's own time limit ends it, or the drive's four
   hours; the drive's own commands cannot start either while it lasts. When
-  such a drive (or the check) fails, its note adds: "It reached the most
-  processes a drive may have (512), so new ones could not start." (from
-  the unit's `pids.events`).
+  such a drive fails, its note adds: "It reached the most processes a
+  drive may have (512), so new ones could not start." (the check's: "the
+  check may have (64)"). The report reads the unit's `pids.events` and
+  `pids.peak`; where they cannot show it was the unit's own limit (a
+  kernel before 6.13 counts a refusal by a limit above it too), the note
+  says only that new processes could not start at some point. When the
+  check's gate itself fails, only its log says so.
 
 **What the limits cover.** Everything a drive's `claude` starts: its
 commands, helper sessions (they run inside `claude`), test runs and
@@ -559,11 +563,11 @@ not cover:** a process started with `systemd-run --user` or `systemctl
 --user start` runs in a unit of its own, outside the drive's limits; so do
 the Operator's own sessions, Remote Control and other teams' drives. A
 unit the check's `OnFailure=` starts (a team's watchdog, and a `claude`
-session it may start) runs outside these limits too, with none unless its
-own unit sets some. And the limits guard against accidents, not against a
-drive that sets out to get past them: a drive runs as you, so it can raise
-its own limits (its control group's files, `systemctl --user
-set-property`).
+session it may start) runs outside these limits too: no memory limit, only
+systemd's default process limit, unless its own unit sets some. And the
+limits guard against accidents, not against a drive that sets out to get
+past them: a drive runs as you, so it can raise its own limits (its
+control group's files, `systemctl --user set-property`).
 
 **Two drives at once.** The limits are per drive. Two drives that both run
 away can still use more than the computer has; then the kernel stops a
