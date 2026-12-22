@@ -2,7 +2,8 @@
 (``list`` / ``status`` / ``due`` / ``operator-ok``), drive (``sweep`` / ``claim`` /
 ``step-done`` / ``release``), stop and restart (``stop`` / ``resume``),
 close or reopen (``abort`` / ``answer``) journal tasks, and set how many
-run at once (``parallel``).
+run at once (``parallel``) and how much of the Claude plan the team's
+drives may use (``usage``).
 
 Wired into ``tigerharness journal`` (or ``python -m
 tigerharness.journal``). The driver skill calls ``journal sweep`` as
@@ -25,6 +26,8 @@ import contextlib
 import json
 import os
 import secrets
+import shlex
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -99,6 +102,19 @@ def _note_per_user(args: argparse.Namespace, paths: JournalPaths) -> None:
         print(f"note: read the per-user journal, {paths.root}, because "
               f"{Path.cwd()} is not a team folder. To see a team's tasks, "
               f"run this from the team's folder.", file=sys.stderr)
+
+
+def _refuse_per_user_setting(args: argparse.Namespace, what: str) -> int:
+    """0, or 2 once it said why: a team setting is not written into the
+    per-user journal only because the command ran in the wrong folder
+    (:func:`_per_user_fallback`). It would succeed, and set nobody's."""
+    if not _per_user_fallback(args):
+        return 0
+    print(f"error: refusing to set {what} in the per-user journal at "
+          f"{default_journal_root()}: {Path.cwd()} is not a team folder (no "
+          f"configs/personas.yaml). Run it in the team's folder, or pass "
+          f"--journal-dir. Nothing was changed.", file=sys.stderr)
+    return 2
 
 
 def _retired_refusal(status: Status, verb: str) -> str:
@@ -327,9 +343,10 @@ def _record_brief(paths: JournalPaths, task_id: str, prd_text: str,
 
 
 def cmd_operator_ok(args: argparse.Namespace) -> int:
-    """Read-only: the landing OKs the Operator gave for exactly this commit
-    (``journal answer --ok``). Exit 0 when there is one, 1 when there is
-    none, 2 when the commit is not a whole 40-hex id."""
+    """Read-only: the Operator's landing OKs for exactly this commit that
+    still stand (``journal answer --ok``, and no later answer on that
+    task). Exit 0 when there is one, 1 when there is none, 2 when the
+    commit is not a whole 40-hex id."""
     tip = args.tip.strip().lower()
     if not operator_words.is_tip(tip):
         print(f"error: {args.tip!r} is not a whole commit id (40 hex "
@@ -343,7 +360,9 @@ def cmd_operator_ok(args: argparse.Namespace) -> int:
               file=sys.stderr)
         return 2
     if args.format == "json":
-        print(json.dumps({"tip": tip, "oks": [
+        # "standing": an OK that a later answer ended is left out. 0.7's
+        # first version listed those too, and said nothing about it.
+        print(json.dumps({"tip": tip, "standing": True, "oks": [
             {"task": e.task_id, "at": e.at, "id": e.id, "answer": e.text}
             for e in oks]}, indent=2))
     elif oks:
@@ -351,8 +370,9 @@ def cmd_operator_ok(args: argparse.Namespace) -> int:
             print(f"OK for {tip}: task {e.task_id}, answered {e.at}, in "
                   f"{operator_words.shown(paths, e.task_id)}")
     else:
-        print(f"No OK from the Operator for {tip} in "
-              f"{operator_words.folder(paths)}.")
+        print(f"No OK from the Operator for {tip} stands in "
+              f"{operator_words.folder(paths)} (a later answer on the same "
+              f"task ends one).")
     return 0 if oks else 1
 
 
@@ -1006,13 +1026,19 @@ def _append_question_block(
     ) + 1
     head = "" if existing else f"# Operator questions -- {status.id}\n\n"
     ts = _utcnow_iso()
+    say = (f"`tigerharness journal answer {status.id} --say "
+           f"'<your answer>'`")
+    tips = operator_words.tips_named(question_text)
+    how = (f"> _(Operator: for a yes to landing that commit, `tigerharness "
+           f"journal answer {status.id} --ok {tips[0]}`;\n"
+           f"> for anything else, {say}, which lands nothing;\n"
+           if len(tips) == 1 else f"> _(Operator: answer with {say};\n")
     block = (
         f"## Q{n} - {ts} - asked by {asker}\n"
         f"**Status:** OPEN\n\n"
         f"{question_text.strip()}\n\n"
         f"**Answer:**\n"
-        f"> _(Operator: answer with `tigerharness journal answer "
-        f"{status.id} --say '<your answer>'`;\n"
+        f"{how}"
         f"> text written here is not read)_\n\n"
         f"---\n"
     )
@@ -1023,8 +1049,8 @@ def _append_question_block(
 def _awaits_answer(status: Status) -> str:
     """Why a parked task is not to be worked."""
     return (f"task {status.id} waits for the Operator's answer. Leave it; "
-            f"`tigerharness journal answer {status.id} --say ...`, once "
-            f"they have answered, puts it back.")
+            f"`tigerharness journal answer {status.id}`, once they have "
+            f"answered, puts it back.")
 
 
 def _answer_cut_off(status: Status) -> bool:
@@ -1056,27 +1082,82 @@ def cmd_answer(args: argparse.Namespace) -> int:
               "Operator runs it, or their own session at their word. Leave "
               "the task parked.", file=sys.stderr)
         return 1
-    if args.say is None:
+    if args.ok is not None:
+        args.ok = args.ok.strip().lower()
+        refused = _ok_refused(args)
+        if refused:
+            print(f"error: {refused}", file=sys.stderr)
+            return 2
+    elif args.say is None:
         print("error: give the Operator's answer with --say '<their "
               "words>' (single quotes), or --say - with the words on stdin "
-              "(a heredoc, <<'EOF', for words with an apostrophe): an "
+              "(a heredoc, <<'EOF', for words with an apostrophe), or a "
+              "yes to landing a commit with --ok <40 hex>: an "
               "answer read from questions.md could be a drive's, since "
               "drives write that file. Nothing was changed.",
               file=sys.stderr)
         return 2
     if args.say == "-":
-        args.say = sys.stdin.read().rstrip("\n")
+        # As bytes: a Latin-1 terminal's must not stop a "no".
+        args.say = sys.stdin.buffer.read().decode(
+            "utf-8", "replace").rstrip("\r\n")
         if not args.say.strip():
             # A forgotten heredoc: a session's shell gives /dev/null.
             print("error: --say - read no words from stdin. Nothing was "
                   "changed.", file=sys.stderr)
             return 2
     paths = _paths_from_args(args)
-    return _run_locked(paths, args.task_id,
-                       lambda: _answer_locked(args, paths))
+    if args.ok is not None:
+        return _run_locked(paths, args.task_id,
+                           lambda: _answer_locked(args, paths, None))
+    # As above, for the argument: such a byte came in as a lone surrogate.
+    args.say = args.say.encode("utf-8", "replace").decode("utf-8")
+
+    def body(ended: str | None, failed: OSError | None) -> int:
+        if failed is None:
+            return _answer_locked(args, paths, ended)
+        print(f"error: {_ok_may_stand(paths, args.task_id, failed)} Nothing "
+              f"was changed.", file=sys.stderr)
+        return 1
+    return _run_ending_ok(paths, args.task_id, args.say, body)
 
 
-def _answer_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
+def _ok_refused(args: argparse.Namespace) -> str:
+    """Why this ``journal answer --ok`` is refused before anything is read,
+    else "". ``--ok`` is a yes, and takes no words: recorded with words, it
+    would be an OK whatever they say, a "no, wait" included."""
+    if not operator_words.is_tip(args.ok):
+        return ("--ok takes the whole commit id (40 hex digits) the question "
+                "names. Nothing was changed.")
+    if args.say is None and args.note is None:
+        return ""
+    answer = f"  {_this_command()} journal answer " \
+             f"{operator_words.printable(args.task_id)}"
+    return (f"--ok is a yes, and takes no words (--say or --note). Nothing "
+            f"was changed: an OK given before still stands, until words "
+            f"without --ok end it. If the answer is a plain yes:\n"
+            f"{answer} --ok {args.ok}\n"
+            f"If it is a no, a question, or a yes with a condition, it goes "
+            f"without --ok, and lands nothing:\n"
+            f"{answer} --say '<their words>'")
+
+
+def _this_command() -> str:
+    """How to start this tigerharness again, in a command to copy: by name
+    when the shell finds this very one by it, else by its path. A person's
+    plain terminal often has none on its PATH, or an older one."""
+    called = Path(sys.argv[0])
+    if called.name != "tigerharness":
+        return "tigerharness"
+    found = shutil.which("tigerharness")
+    with contextlib.suppress(OSError):
+        if found and os.path.samefile(found, called):
+            return "tigerharness"
+    return shlex.quote(os.path.abspath(called))
+
+
+def _answer_locked(args: argparse.Namespace, paths: JournalPaths,
+                   ended: str | None) -> int:
     """Re-enter a task parked in ``needs_input/`` after the Operator has
     answered (the inverse of ``release --state needs_input``).
 
@@ -1086,6 +1167,10 @@ def _answer_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     the default ``read questions.md`` pointer), and moves the task back to
     ``active/``. Refuses if the task is not parked, is in the wrong state,
     or an ``active/<id>`` already exists.
+
+    *ended* is the commit of a landing OK that these words ended before
+    anything else was looked at (:func:`_run_ending_ok`). For a task that is
+    not parked that is all they do.
 
     A park or an answer writes the status and then moves the folder, so
     one killed in between left the task's folder where it was. Answering
@@ -1097,11 +1182,9 @@ def _answer_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     try:
         status = read_status(in_tray if parked else here, task_id)
     except (JournalModelError, OSError) as exc:
-        print(
-            f"error: no parked task {task_id!r} in needs_input/: {exc}",
-            file=sys.stderr,
-        )
-        return 1
+        return _not_parked(args, paths, f"no parked task {task_id!r} in "
+                           f"needs_input/: {exc}",
+                           ended if not in_tray.exists() else None)
     if status.retired:
         # As release: a rewrite would strand it for tigerharness 0.6.2.
         log.warning("answer refused: %s is a retired kind=%s task",
@@ -1111,22 +1194,13 @@ def _answer_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         return 1
     cut_off = parked and _answer_cut_off(status)
     if status.state is not State.NEEDS_INPUT and not cut_off:
-        if parked:
-            print(
-                f"error: task {task_id!r} is in needs_input/ but "
-                f"state={status.state.value}; refusing to answer.",
-                file=sys.stderr,
-            )
-        else:
-            # The usual case: a person answering a task that asked nothing.
-            print(
-                f"error: task {task_id!r} has no question waiting for an "
-                f"answer: it is {status.state.value}. Only a task parked "
-                f"for the Operator (`journal list` shows needs_input) takes "
-                f"one.",
-                file=sys.stderr,
-            )
-        return 1
+        # The usual case: a person answering a task that asked nothing.
+        return _not_parked(args, paths, (
+            f"task {task_id!r} is in needs_input/ but "
+            f"state={status.state.value}; refusing to answer." if parked else
+            f"task {task_id!r} has no question waiting for an answer: it is "
+            f"{status.state.value}. Only a task parked for the Operator "
+            f"(`journal list` shows needs_input) takes one."), ended)
     if parked and paths.task_dir(task_id).exists():
         print(
             f"error: active/{task_id} already exists; refusing to "
@@ -1136,7 +1210,7 @@ def _answer_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         return 1
     folder = paths.needs_input_dir(task_id) if parked else paths.task_dir(
         task_id)
-    recorded = _record_answer(args, paths, folder, task_id)
+    recorded = _record_answer(args, paths, folder, task_id, ended)
     if recorded is None:
         return 1
     status.state = State.IN_PROGRESS
@@ -1169,39 +1243,140 @@ def _answer_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
     return 0
 
 
+def _end_ok(paths: JournalPaths, task_id: str,
+            words: str | None) -> str | None:
+    """End the task's standing landing OK with *words* (None for an abort)
+    and say so; the commit it was for, or None when none stood. Raises as
+    :func:`operator_words.end_ok`."""
+    tip = operator_words.end_ok(paths, task_id, words)
+    if tip is not None:
+        where = operator_words.shown(paths, task_id)
+        log.info("ended the OK for %s in %s", tip, where)
+        print(f"Took back the Operator's OK to land {tip}: nothing lands on "
+              f"it now (a landing that already went out stays); for a new "
+              f"one the drive has to ask again. Recorded in {where}"
+              + ("." if words is None else ":"))
+        if words is not None:
+            _print_words(words)
+    return tip
+
+
+def _ok_may_stand(paths: JournalPaths, task_id: str, exc: OSError) -> str:
+    """Says, and logs, that an OK could not be ended."""
+    where = operator_words.shown(paths, task_id)
+    log.warning("cannot end an OK in %s: %s", where, exc, extra=ALSO_PRINTED)
+    return (f"{where} could not be changed ({exc}): an OK to land a commit "
+            f"in it, if any, still stands.")
+
+
+#: How long :func:`_run_ending_ok` waits for the task's lock before it looks
+#: for an OK without it. Commands hold it for milliseconds.
+_FIRST_WAIT_S = 1.0
+
+
+def _run_ending_ok(paths: JournalPaths, task_id: str, words: str | None,
+                   body: Callable[[str | None, OSError | None], int]) -> int:
+    """End the task's landing OK with the Operator's *words* (None: they
+    abort it), then run *body* under the task's lock with the commit the OK
+    was for (None: none stood), or the error that kept it from ending.
+
+    Nothing a drive can write may keep a "no" from the OK, its folders,
+    status, question and lock included. So the OK ends under the lock, where
+    no other command writes, but without it when it is not to be had: after
+    a moment, and again after the whole wait, for an OK recorded since."""
+    tip: str | None = None
+    error: OSError | None = None
+
+    def look() -> None:
+        nonlocal tip, error
+        try:
+            tip = _end_ok(paths, task_id, words) or tip
+            error = None
+        except OSError as exc:
+            error = exc
+        except JournalPathError:
+            pass  # an unsafe id: the lock refuses it, and says so
+
+    for wait_s in (_FIRST_WAIT_S, None):
+        with contextlib.ExitStack() as stack:
+            try:
+                stack.enter_context(task_lock(paths, task_id, wait_s=wait_s))
+            except JournalPathError as exc:
+                refused = exc
+            else:
+                look()
+                return body(tip, error)
+        look()
+    print(f"error: {refused}", file=sys.stderr)
+    if error is not None:
+        print(f"warning: {_ok_may_stand(paths, task_id, error)}",
+              file=sys.stderr)
+    return 1
+
+
+def _not_parked(args: argparse.Namespace, paths: JournalPaths, why: str,
+                ended: str | None) -> int:
+    """An answer for a task that waits for none (*why*, as a person reads
+    it): a refusal, unless the words *ended* an OK."""
+    if ended is not None:
+        print("The task itself did not change."
+              + (" --note was not kept: it is for the answer to a question."
+                 if args.note is not None else ""))
+        return 0
+    again = ""
+    with contextlib.suppress(OSError):
+        tip = operator_words.ended_last(paths, args.task_id)
+        if tip is not None:
+            again = (f" The Operator's OK to land {tip} is taken back "
+                     f"already; for a new one the drive has to ask again.")
+    print(f"error: {why}{again}", file=sys.stderr)
+    _note_per_user(args, paths)  # an OK may stand in the team's own
+    return 1
+
+
+def _print_words(answer: str) -> None:
+    for line in (answer or "(no answer text)").splitlines():
+        print(f"  > {operator_words.printable(line)}")
+
+
 def _record_answer(args: argparse.Namespace, paths: JournalPaths,
-                   folder: Path, task_id: str) -> str | None:
+                   folder: Path, task_id: str,
+                   ended: str | None) -> str | None:
     """Record the answer to the task's last question in
     ``journal/operator/`` (:mod:`.operator_words`), before anything moves.
     Returns where (as a person names it), "" when there is no question to
-    answer, or None after printing why it refuses: nothing has changed."""
+    answer, or None after printing why it refuses: the task has not changed.
+    *ended*: the commit of the OK these words just ended."""
     try:
         text = operator_words.read_text(folder / "questions.md")
     except FileNotFoundError:
         text = ""
     except OSError as exc:
-        print(f"error: cannot read {task_id}'s questions.md: {exc}. Nothing "
-              f"was changed.", file=sys.stderr)
+        print(f"error: cannot read {task_id}'s questions.md: {exc}. The "
+              f"task did not change.", file=sys.stderr)
         return None
     question = operator_words.last_question(text)
     shown = operator_words.asked_text(text)
-    if _not_confirmed(args, task_id, shown, question is not None):
-        return None
-    tip = None
-    if args.ok is not None:
-        tip = args.ok.strip().lower()
+    tip = args.ok
+    if tip is not None:
+        # First: no reason to have them confirm what cannot be an OK.
         named = operator_words.tips_named(question or "")
         if named != [tip]:
-            print(f"error: --ok {args.ok} approves that one commit, and "
-                  f"{task_id}'s last question names "
-                  f"{', '.join(named) or 'none'} on its `tip:` line. Nothing "
-                  f"was changed: OK the commit the question names, or answer "
-                  f"without --ok.", file=sys.stderr)
+            print(f"error: {task_id}'s question does not name that commit, "
+                  f"and only that one, on a line of its own (`tip: <40 "
+                  f"hex>`): it names {', '.join(named) or 'none'}. So it "
+                  f"cannot be OK'd here. Nothing was changed. To read it, "
+                  f"and tell the drive to ask again:\n"
+                  f"  {_this_command()} journal answer {task_id} --say "
+                  f"'<their words>'", file=sys.stderr)
             return None
-    answer = args.say
+    if _not_confirmed(args, task_id, shown, question, ended):
+        return None
     try:
-        operator_words.record_answer(paths, task_id, shown, answer,
-                                     ok_tip=tip)
+        if tip is not None:
+            operator_words.record_ok(paths, task_id, shown, tip)
+        else:
+            operator_words.record_answer(paths, task_id, shown, args.say)
     except OSError as exc:
         log.warning("answer refused: cannot record %s's answer: %s",
                     task_id, exc, extra=ALSO_PRINTED)
@@ -1218,9 +1393,12 @@ def _record_answer(args: argparse.Namespace, paths: JournalPaths,
           f"{task_id} has no question in questions.md: recorded the "
           f"Operator's answer to what it held ({_asked_digits(shown)}) in "
           f"{where}", end="")
-    print((f", as their OK to land {tip}" if tip else "") + ":")
-    for line in (answer or "(no answer text)").splitlines():
-        print(f"  > {operator_words.printable(line)}")
+    if tip is not None:
+        print(f": their OK to land {tip}. To take it back before it lands, "
+              f"answer again, with --say '<their words>'.")
+    else:
+        print(":")
+        _print_words(args.say)
     return where
 
 
@@ -1229,7 +1407,7 @@ def _asked_digits(question: str) -> str:
 
 
 def _not_confirmed(args: argparse.Namespace, task_id: str, shown: str,
-                   is_question: bool) -> bool:
+                   question: str | None, ended: str | None) -> bool:
     """Whether the answer must wait: ``--asked`` must name what the
     Operator read (:func:`operator_words.asked_text`), since a drive can
     change questions.md before the answer is given, respell its header or
@@ -1240,21 +1418,39 @@ def _not_confirmed(args: argparse.Namespace, task_id: str, shown: str,
         return False
     digits = _asked_digits(shown)
     what = (f"{task_id}'s question, as questions.md holds it now" if
-            is_question else f"{task_id}'s questions.md holds no question "
+            question is not None else
+            f"{task_id}'s questions.md holds no question "
             f"(no `## Q<n> - ` header): all of it, as it is now" if shown
             else f"{task_id} has no questions.md, or an empty one")
     print(("Not recorded: --asked " + operator_words.printable(args.asked)
            + " is not this question."
-           if args.asked is not None else "Not recorded yet.")
+           if args.asked is not None else "Not recorded yet."
+           if ended is None else "The task waits on a question, which they "
+           "have not answered yet.")
           + f" {what} (a drive can write that file):")
     for line in shown.splitlines():
         print(f"  | {operator_words.printable(line)}")
-    ok = f" --ok {args.ok}" if args.ok is not None else ""
-    print(f"If this is the question the Operator answered, run:\n"
-          f"  tigerharness journal answer {task_id} --asked {digits} --say "
-          f"'<their words>'{ok}\n"
-          f"(or --say - with the words on stdin). If it is not, leave the "
-          f"task parked and tell them. Nothing was changed.")
+    first = f"{_this_command()} journal answer {task_id}"
+    answer = f"  {first} --asked {digits}"
+    words = (f"{answer} --say '<their words>'\n"
+             f"(or --say - with the words on stdin).")
+    print("If this is the question the Operator answered, run"
+          + (f" this for a yes, their OK to land that commit:\n"
+             f"{answer} --ok {args.ok}\n"
+             f"or this for a no, a question, or a yes with a condition, "
+             f"which lands nothing:\n{words}" if args.ok is not None
+             else f":\n{words}")
+          + " If it is another question, leave the task parked and tell "
+            "them. The task did not change.")
+    named = operator_words.tips_named(question or "")
+    if args.ok is None and named:
+        # Not the commit itself: theirs is the one they read and type.
+        print("This question asks to land a commit, and words land nothing, "
+              "not even \"yes\". "
+              + (f"For a yes, run this instead, with the commit they read:\n"
+                 f"  {first} --ok <40 hex>" if len(named) == 1 else
+                 f"It names {len(named)}, so no --ok can answer it: tell the "
+                 f"drive to ask again, with one."))
     return True
 
 
@@ -1565,8 +1761,8 @@ def _park_again(paths: JournalPaths, status: Status, why: str) -> int:
                 extra=ALSO_PRINTED)
     print(f"error: task {status.id} waits for the Operator: {why}. Parked it "
           f"again in needs_input/; only `tigerharness journal answer "
-          f"{status.id} --say ...`, run by the Operator, puts it back. Tell "
-          f"them it waits for their answer.", file=sys.stderr)
+          f"{status.id}`, run by the Operator, puts it back. Tell them it "
+          f"waits for their answer.", file=sys.stderr)
     return 1
 
 
@@ -1890,6 +2086,7 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
         log.info(
             "parked %s -> needs_input/ (awaiting Operator answer)", status.id
         )
+        tips = operator_words.tips_named(question_text or "")
         print(
             f"Parked {status.id} to needs_input/ (state=needs_input). "
             f"ACTION: notify the Operator now -- a Slack DM (no --log) is "
@@ -1898,6 +2095,12 @@ def _release_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
             f"`tigerharness journal answer {status.id} --say "
             f"'<answer>'` (single quotes; `--say -` reads words with an "
             f"apostrophe from stdin), then confirms the question it shows."
+            + (f" For a yes to landing that commit it is `tigerharness "
+               f"journal answer {status.id} --ok {tips[0]}`, with no words: "
+               f"give them both." if len(tips) == 1 else
+               f" This question names {len(tips)} commits, so no --ok can "
+               f"answer it: if you need a yes to landing one, ask again with "
+               f"one `tip:` line." if tips else "")
         )
         if origin_line:
             print(origin_line)
@@ -2370,8 +2573,20 @@ def cmd_abort(args: argparse.Namespace) -> int:
     """``journal abort`` under the task's lock: see
     :func:`_abort_locked`."""
     paths = _paths_from_args(args)
-    return _run_locked(paths, args.task_id,
-                       lambda: _abort_locked(args, paths))
+    if os.environ.get(DRIVE_UNIT_ENV):
+        # Not the Operator's word, and a drive writes nothing in operator/.
+        return _run_locked(paths, args.task_id,
+                           lambda: _abort_locked(args, paths))
+
+    def body(_: str | None, failed: OSError | None) -> int:
+        if failed is not None:
+            print(f"warning: {_ok_may_stand(paths, args.task_id, failed)}",
+                  file=sys.stderr)
+        return _abort_locked(args, paths)
+    # The Operator's "don't" ends their OK whether or not the task can be
+    # closed (a drive may hold it). The reason stays in the task: a session
+    # may have written it.
+    return _run_ending_ok(paths, args.task_id, None, body)
 
 
 def _abort_locked(args: argparse.Namespace, paths: JournalPaths) -> int:
@@ -2552,6 +2767,13 @@ def cmd_parallel(args: argparse.Namespace) -> int:
     (:mod:`tigerharness.journal.board`)."""
     paths = _paths_from_args(args)
     if args.value is not None:
+        in_drive = usage_guard.refuse_in_drive("the parallel setting")
+        if in_drive:
+            print(f"error: {in_drive}", file=sys.stderr)
+            return 1
+        refused = _refuse_per_user_setting(args, "the parallel setting")
+        if refused:
+            return refused
         try:
             path = board.write_parallel(paths, args.value)
         except ValueError as exc:
@@ -2570,6 +2792,7 @@ def cmd_parallel(args: argparse.Namespace) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     if args.value is None:
+        _note_per_user(args, paths)
         source = (f"set in {board.board_file(paths)}" if from_file else
                   "the default; `tigerharness journal parallel N` sets it")
         print(f"parallel tasks: {parallel} at once for this team ({source})")
@@ -2583,6 +2806,92 @@ def cmd_parallel(args: argparse.Namespace) -> int:
         print(f"note: this computer runs at most {limit} drives at once, "
               f"across every team (`tigerharness drive-timer limit`), so no "
               f"more than {limit} of this team's run together.")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# usage  (the team's own usage lines)
+# ---------------------------------------------------------------------------
+
+def _line_arg(text: str) -> int | None:
+    """A line as typed after ``--five-hour`` or ``--weekly``: ``N``,
+    ``N%``, or ``none`` to drop the team's own."""
+    if text.strip().lower() == "none":
+        return None
+    return usage_guard.parse_line(text)
+
+
+def cmd_usage(args: argparse.Namespace) -> int:
+    """``journal usage [--five-hour N|none] [--weekly N|none]``: show or set
+    the team's own usage lines (:mod:`tigerharness.usage_guard`)."""
+    paths = _paths_from_args(args)
+    given = {name: text for name, text in (("5-hour", args.five_hour),
+                                           ("weekly", args.weekly))
+             if text is not None}
+    if given:
+        code = _set_usage(args, paths, given)
+        if code:
+            return code
+    else:
+        _note_per_user(args, paths)
+    try:
+        usage_guard.read_lines(paths)
+    except usage_guard.LineError as exc:
+        if given:
+            # The lines are written; what is wrong is elsewhere (the
+            # computer's line), and the gate says so too.
+            print(f"warning: the lines cannot be used yet, so no drive "
+                  f"starts: {exc}", file=sys.stderr)
+            return 0
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    reading = usage_guard.read(caller_says_why=True)  # its error is a line
+    for line in usage_guard.status_lines(reading, paths=paths):
+        print(line)
+    return 0
+
+
+def _set_usage(args: argparse.Namespace, paths: JournalPaths,
+               given: dict[str, str]) -> int:
+    """Write the lines *given* (by limit name, as typed) over the team's
+    own; 0, or the exit code once the error is printed."""
+    refused = usage_guard.refuse_in_drive()
+    if refused:
+        print(f"error: {refused}", file=sys.stderr)
+        return 1
+    code = _refuse_per_user_setting(args, "this team's usage lines")
+    if code:
+        return code
+    try:
+        new = {name: _line_arg(text) for name, text in given.items()}
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    try:
+        lines = usage_guard.read_team_lines(paths)
+    except usage_guard.LineError as exc:
+        if len(given) < len(usage_guard.NAMES):
+            print(f"error: {exc} Nothing was changed.", file=sys.stderr)
+            return 1
+        lines = {}  # both given: the file is written again whole
+    for name, value in new.items():
+        if value is None:
+            lines.pop(name, None)
+        else:
+            lines[name] = value
+    try:
+        path = usage_guard.write_team_lines(paths, lines)
+    except OSError as exc:
+        print(f"error: cannot write this team's usage lines: {exc}",
+              file=sys.stderr)
+        return 1
+    own = ", ".join(f"{name} {lines[name]}%" for name in usage_guard.NAMES
+                    if name in lines)
+    print(f"usage lines: this team's own are now {own} (written to {path})."
+          if own else
+          f"usage lines: this team sets none of its own now ({path} is "
+          f"gone), so the computer's line counts.")
+    print("They take effect at the next check.")
     return 0
 
 
@@ -2722,13 +3031,13 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Read-only check for the drive timer: would a drive claim a "
             "task now? Exit 0 yes; 10 no, or work is due but every drive "
-            "slot on this computer is in use or the Claude plan is nearly "
-            "used up (the only code the drive unit "
+            "slot on this computer is in use or the Claude plan is used to "
+            "one of the team's usage lines (the only code the drive unit "
             "treats as a quiet skip); 255 something needs a person: the "
             "journal or a task entry cannot be read, work waits but a "
             "session here would bill the API (or that could not be "
-            "checked), the drive limit, usage line or board setting file "
-            "cannot be used, a claim was refused for billing in the last "
+            "checked), the drive limit, a usage line or the board setting "
+            "file cannot be used, a claim was refused for billing in the last "
             "day, pending work waits for a busy task unwritten for 6 "
             "hours, or a task waits for one that will never be done. Any "
             "other code is an error."
@@ -2742,14 +3051,16 @@ def build_parser() -> argparse.ArgumentParser:
             "task at its claim cap never counts. Exit codes: 0 work is due; 10 "
             "nothing is due, or work is due but every drive slot on this "
             "computer is in use (`tigerharness drive-timer limit` shows "
-            "them), or the Claude plan is nearly used up (`tigerharness "
-            "drive-timer usage` shows how far); 255 the journal cannot be read; a task entry "
+            "them), or the Claude plan's 5-hour or weekly limit is used to "
+            "the team's line for it (`tigerharness journal usage` shows how "
+            "far, and the lines); 255 the journal cannot be read; a task entry "
             "cannot be read or is invalid (bad JSON, or an id that is not "
             "its folder's name); there is work but a session here would "
             "bill the API (an API key, apiKeyHelper, a cloud-provider "
             "switch, or a Console key in .claude.json) or a settings file "
             "could not be checked; the drive limit file, the drive slots, "
-            "the usage line or journal/board.json cannot be used; a drive's "
+            "a usage line (journal/usage-lines.json or the computer's) or "
+            "journal/board.json cannot be used; a drive's "
             "claim was refused for billing in the last day; pending work "
             "waits for a busy task that has not been written for 6 hours "
             "(release it if its session is gone); or nothing else is left "
@@ -2885,12 +3196,14 @@ def build_parser() -> argparse.ArgumentParser:
         "answer",
         help=(
             "Re-enter a task parked in needs_input/ after the Operator "
-            "answered: record their answer (--say) to its last question in "
+            "answered: record their answer to its last question (--say, or "
+            "--ok for a yes to landing a commit) in "
             "journal/operator/<task>.md, then move the task "
             "back to active/ as in_progress (idle) so the next drive "
-            "resumes it. The inverse of `release --state needs_input`. The "
-            "Operator runs it, or their own session at their word; a drive "
-            "never does."
+            "resumes it. The inverse of `release --state needs_input`. Any "
+            "--say first ends a landing OK (--ok) of theirs that still "
+            "stands on the task, parked or not. The Operator runs it, or "
+            "their own session at their word; a drive never does."
         ),
     )
     an.add_argument("task_id")
@@ -2898,15 +3211,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--note", default=None,
         help=(
             "Optional next_action note for the resuming driver. Defaults to "
-            "a pointer to the recorded answer."
+            "a pointer to the recorded answer. Not with --ok."
         ),
     )
     an.add_argument(
         "--say", default=None, metavar="TEXT",
         help=(
-            "The Operator's answer, in their words (required); - reads it "
-            "from stdin. It is what is recorded: text written in "
-            "questions.md is not read, since drives write that file."
+            "The Operator's answer, in their words; - reads it from stdin. "
+            "Required, but for an --ok, which takes no words. It is what is "
+            "recorded: text written in questions.md is not read, since "
+            "drives write that file. It never lands a change, whatever it "
+            "says."
         ),
     )
     an.add_argument(
@@ -2916,16 +3231,19 @@ def build_parser() -> argparse.ArgumentParser:
             "digits of its sha256 (of all of questions.md when it holds no "
             "question). Required: without it, or with another, the command "
             "shows the question as questions.md holds it now, and its "
-            "digits, and records nothing (a drive can change that file "
-            "before the answer)."
+            "digits, and records no answer (a drive can change that file "
+            "before it)."
         ),
     )
     an.add_argument(
         "--ok", default=None, metavar="TIP",
         help=(
-            "The answer is also the Operator's OK to land this commit (the "
-            "whole 40-hex id), for a change that needs their own OK. The "
-            "question must name the same commit on its `tip:` line."
+            "The answer is yes, land this commit (the whole 40-hex id), for "
+            "a change that needs the Operator's own OK. It takes no words: "
+            "with --say or --note it is refused, and a no, a question or a "
+            "condition goes in --say, without --ok. The question must name "
+            "the same commit on a `tip:` line. Their next words on the same "
+            "task (--say), or their `journal abort`, end the OK."
         ),
     )
     an.set_defaults(func=cmd_answer)
@@ -2934,8 +3252,9 @@ def build_parser() -> argparse.ArgumentParser:
         "operator-ok",
         help=(
             "Read-only: the Operator's landing OKs for one commit "
-            "(`journal answer --ok`), from journal/operator/. Exit 0 when "
-            "there is one, 1 when none, 2 on a bad commit id."
+            "(`journal answer --ok`), from journal/operator/, but for those "
+            "a later answer on the same task ended. Exit 0 when there is "
+            "one, 1 when none, 2 on a bad commit id."
         ),
     )
     ok.add_argument("tip", help="the whole 40-hex commit id")
@@ -2997,7 +3316,8 @@ def build_parser() -> argparse.ArgumentParser:
             "Close a task without finishing it: mark it done with a "
             "postmortem note and move it to done/. Any kind, from active/ "
             "or needs_input/. Refuses one a live session holds, unless "
-            "--now ends that session first."
+            "--now ends that session first. Run by the Operator, it ends a "
+            "landing OK of theirs on the task, also when it refuses."
         ),
     )
     ab.add_argument("task_id")
@@ -3043,12 +3363,39 @@ def build_parser() -> argparse.ArgumentParser:
             "on its own task, inside the computer's drive limit "
             "(`tigerharness drive-timer limit`); a pending task waits while "
             "this many tasks are busy. With no N, show it; with N, set it "
-            "(1 to 64; default 1)."
+            "(1 to 64; default 1), in the team root or with --journal-dir."
         ),
     )
     pa.add_argument("value", nargs="?", type=int, default=None,
                     metavar="N", help="the new setting")
     pa.set_defaults(func=cmd_parallel)
+
+    us = sub.add_parser(
+        "usage",
+        help=("show or set this team's own usage lines: how much of the "
+              "Claude plan's 5-hour and weekly limits its drives may use"),
+        description=(
+            "This team's usage lines. When the Claude plan's 5-hour limit "
+            "is used to the 5-hour line or past it, or its weekly limit to "
+            "the weekly line, no new drive of this team starts, its running "
+            "drives stop at their next safe point, and work goes on by "
+            "itself once the plan is below the line again. A line this team "
+            "does not set is the computer's (`tigerharness drive-timer "
+            "usage N`), else 75. With no option, show the plan's usage and "
+            "both lines, and where each comes from. --five-hour and "
+            "--weekly set either line or both (1 to 100, in percent); "
+            "`none` drops that line of this team's. They are kept in "
+            "journal/usage-lines.json, which tigerharness 0.7.0 does not "
+            "read: it uses the computer's line. Set them in the team root "
+            "or with --journal-dir. A drive does not set them."
+        ),
+    )
+    us.add_argument("--five-hour", "--5-hour", dest="five_hour", metavar="N",
+                    default=None,
+                    help="the line for the 5-hour limit, in percent, or none")
+    us.add_argument("--weekly", metavar="N", default=None,
+                    help="the line for the weekly limit, in percent, or none")
+    us.set_defaults(func=cmd_usage)
 
     for verb in sub.choices.values():
         # SUPPRESS: a verb's own default would overwrite the value given

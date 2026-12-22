@@ -10,7 +10,8 @@ Exit codes, chosen with the unit's gate wrapper in mind
 - ``0`` (:data:`DUE_YES`): a drive would claim a task now;
 - ``10`` (:data:`DUE_NO`): it would not: nothing is due, or work is due
   but every drive slot on this computer is in use
-  (:mod:`tigerharness.drive_slots`), or the Claude plan is nearly used up
+  (:mod:`tigerharness.drive_slots`), or the Claude plan's 5-hour or
+  weekly limit is used to the team's line for it or past it
   (:mod:`tigerharness.usage_guard`); the drive starts at a later check.
   The wrapper turns exactly this code into a quiet skip;
 - ``255`` (:data:`DUE_REFUSED`): something needs a person. The wrapper
@@ -35,7 +36,8 @@ Exit codes, chosen with the unit's gate wrapper in mind
   - there is work, but the drive limit file or the drive slots cannot be
     used (:class:`tigerharness.drive_slots.SlotError`): a typo in the
     limit must stop drives loudly, not pick a number;
-  - there is work, but the usage line cannot be used
+  - there is work, but a usage line cannot be used: the team's own
+    (``journal/usage-lines.json``) or the computer's
     (:class:`tigerharness.usage_guard.LineError`), for the same reason;
   - the board setting (``journal/board.json``) cannot be used
     (:class:`tigerharness.journal.board.BoardError`), likewise;
@@ -177,10 +179,10 @@ class DueCheck:
     #: Why the drive limit or the slots cannot be used; None when they can.
     slot_error: str | None = None
     #: Why drives pause, looked at when the slots are: the Claude plan is
-    #: nearly used up (:func:`tigerharness.usage_guard.why_paused`). "" when
-    #: they do not.
+    #: used past one of the team's lines
+    #: (:func:`tigerharness.usage_guard.why_paused`). "" when they do not.
     paused: str = ""
-    #: Why the usage line cannot be used; None when it can.
+    #: Why a usage line cannot be used; None when they can.
     usage_error: str | None = None
     #: The team's setting: how many tasks it works on at once.
     parallel: int = board.DEFAULT_PARALLEL
@@ -293,7 +295,7 @@ def check(paths: JournalPaths, cwd: Path, *,
         code = DUE_NO
     else:
         try:
-            paused = usage_guard.why_paused(now)
+            paused = usage_guard.why_paused(paths, now)
             slots = drive_slots.peek()
         except usage_guard.LineError as exc:
             usage_error = str(exc)

@@ -105,6 +105,7 @@ class TestParser:
         "resume": ["t1"], "answer": ["t1", "--say", "x"], "abort": ["t1"],
         "step-done": ["--task", "t1", "--step", "s", "--output", "n.md"],
         "after": ["t1", "t0"], "parallel": ["2"],
+        "usage": ["--five-hour", "40"],
         "operator-ok": ["a" * 40],
     }
 
@@ -825,7 +826,7 @@ class TestNotInActive:
         assert main(["--journal-dir", str(journal_dir), *argv]) == 1
         assert capsys.readouterr().err == (
             f"error: task t1 waits for the Operator's answer. Leave it; "
-            f"`tigerharness journal answer t1 --say ...`, once they have "
+            f"`tigerharness journal answer t1`, once they have "
             f"answered, puts it back. It is in {paths.needs_input}\n")
 
     @pytest.mark.parametrize("state, kind, broken", [
@@ -1957,7 +1958,7 @@ class TestNeedsInputParkAndAnswer:
                       ["release", "t1", "--state", "blocked"]):
             assert main([*run, *words]) == 1
             assert ("task t1 waits for the Operator's answer. Leave it; "
-                    "`tigerharness journal answer t1 --say ...`, once they "
+                    "`tigerharness journal answer t1`, once they "
                     "have answered") in capsys.readouterr().err
         os.utime(paths.active, (1, 1))
         assert main([*run, "answer", "t1", *_asked(journal_dir, "t1"), "--say", "go on"]) == 0
