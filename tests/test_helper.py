@@ -1577,8 +1577,9 @@ class TestContinue:
             self, fake, cfg_path):
         """`claude --continue` where no command could see the old process
         (Claude Code's sandbox on Linux): the same session id, in a new
-        process, is the session that holds the order, for wait and take
-        as for check; another session is still kept out."""
+        process, is the session that holds the order, for take as for
+        check; another session is still kept out. Wait offers it to
+        nobody until its session is gone."""
         fake.issue(4, OPERATOR[0], order("Started."))
         run(fake, cfg_path, "take", "4", env={"CLAUDE_PID": str(os.getpid()),
                                               "CLAUDE_CODE_SESSION_ID": "s-1"})
@@ -1592,8 +1593,8 @@ class TestContinue:
                                        "0", env=other)[1]
         code, out = run(fake, cfg_path, "take", "4", env=other)
         assert code == helper.REFUSED and "still works on it" in out
-        code, out = run(fake, cfg_path, "wait", "--minutes", "0", env=again)
-        assert code == helper.WAKE and "Started." in out
+        assert "found no order" in run(fake, cfg_path, "wait", "--minutes",
+                                       "0", env=again)[1]
         code, out = run(fake, cfg_path, "take", "4", env=again)
         assert code == 0 and out.startswith("Continuing: issue #4.")
         assert json.loads(path.read_text())["pid"] == os.getpid()

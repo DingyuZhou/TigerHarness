@@ -805,7 +805,6 @@ def _held_by(path: Path) -> dict[str, Any]:
 
 def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
          minutes: float | None = None, skip: frozenset[int] = frozenset(),
-         mine: tuple[int, str] = (0, ""),
          clock: Callable[[], float] = time.monotonic,
          sleep: Callable[[float], None] = time.sleep,
          now: Callable[[], datetime] = datetime.now,
@@ -845,8 +844,7 @@ def wait(ctx: Context, lock_path: Path, *, alive: Callable[[], bool],
                 try:
                     orders = open_orders(
                         ctx.gh, ctx.cfg, ctx.me, seen, skip,
-                        lambda n, t: _locked_continue(ctx, n, t,
-                                                      mine) == "yes")
+                        lambda n, t: _locked_continue(ctx, n, t) == "yes")
                 except Unknown as exc:
                     log.info("helper wait: GitHub's answer is unknown: %s",
                              exc)
@@ -970,16 +968,16 @@ def _take_open(ctx: Context, number: int, secrets: tuple[str, ...],
     return st
 
 
-def _locked_continue(ctx: Context, number: int, take: int,
-                     mine: tuple[int, str] = (0, "")) -> str:
+def _locked_continue(ctx: Context, number: int, take: int) -> str:
     """:func:`to_continue` under the take lock, so that the wait never
-    writes a lease while ``take`` writes one; *mine*, the session that
-    waits."""
+    writes a lease while ``take`` writes one. It offers an order only
+    once its session is gone, also to that session started again, which
+    takes it with ``take``."""
     if ctx.working is None:
         return "alive"
     with open(ctx.working.parent / TAKE_LOCK, "a", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        return to_continue(ctx, number, take, mine)
+        return to_continue(ctx, number, take)
 
 
 def _lease(ctx: Context, number: int, mine: tuple[int, str],
@@ -2025,8 +2023,7 @@ def main(argv: list[str] | None = None, *, env: dict[str, str] | None = None,
             if ctx.cfg.login != "own":
                 raise SetupError(NO_WALL)
             return wait(ctx, lock, alive=session_alive(env),
-                        minutes=args.minutes, skip=frozenset(args.skip),
-                        mine=(session_pid(env), session_id(env)))
+                        minutes=args.minutes, skip=frozenset(args.skip))
         if args.cmd == "take":
             return take(ctx, args.issue, path.with_name(TAKE_LOCK),
                         (gh.token,), session_pid(env), session_id(env))
