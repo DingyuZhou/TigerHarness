@@ -715,10 +715,12 @@ KINDS: dict[str, str] = {
 #: characters: a few phone screens (Slack cuts a message at 40,000).
 WORDS_MAX = 3000
 #: A persona's name is shown when it is on the team's roster and is one
-#: plain word: ASCII letters, digits and hyphens, a letter first, at most
-#: this long. A drive can write the roster too, so the shape is the guard:
-#: no sentence, look-alike letter or invisible filler gets through.
-NAME_MAX = 20
+#: word as ``tigerharness init`` takes a persona's name (ASCII letters,
+#: digits, ``-`` and ``_``, not starting with ``-`` or ``_``), at most this
+#: long. A drive can write the roster too, so the shape is the guard: no
+#: sentence, look-alike letter or invisible filler gets through, though a
+#: few words joined by hyphens can. The kind's word before it is fixed.
+NAME_MAX = 32
 #: A status.json is a few hundred bytes: one larger than this is not read.
 STATUS_MAX = 1 << 20
 
@@ -734,18 +736,19 @@ def _name(text: object) -> str:
     """*text* when it looks like a persona's name (:data:`NAME_MAX`), else
     the empty string. Not enough alone: :func:`_on_roster`."""
     text = text.strip() if isinstance(text, str) else ""
-    if (0 < len(text) <= NAME_MAX and text.isascii() and text[0].isalpha()
-            and all(c.isalnum() or c == "-" for c in text)):
+    if (0 < len(text) <= NAME_MAX and text.isascii() and text[0].isalnum()
+            and all(c.isalnum() or c in "-_" for c in text)):
         return text
     return ""
 
 
 def _team() -> Path | None:
-    """The team folder the journal sits in, when it has a roster."""
-    from tigerharness.journal.paths import default_journal_root
+    """The team folder the journal sits in, when it has a roster (one that
+    cannot be looked at has none)."""
+    from tigerharness.journal.paths import _is_team_dir, default_journal_root
 
     team = default_journal_root().parent
-    return team if (team / "configs" / "personas.yaml").is_file() else None
+    return team if _is_team_dir(team) else None
 
 
 def _on_roster(team: Path | None, name: object) -> str:
@@ -772,18 +775,19 @@ def _on_roster(team: Path | None, name: object) -> str:
 
 def _looks_like_a_kind(text: str) -> bool:
     """Whether *text* opens as a ``--kind`` message does: a kind's word,
-    "from", a name as :func:`_name` shapes one (or "a teammate") and a
-    colon ("Question from Kim:"), which a message without ``--kind`` may
-    not: it would pass for one whose first line tigerharness wrote. A
-    sentence that only starts the same way ("Blocked from pushing to main:
-    ...") goes. A drive that writes one by hand is sent to ``--kind``; the
-    check is a pointer, not a seal."""
+    "from", a name tigerharness could print there (a persona on the roster,
+    :func:`_on_roster`, or "a teammate") and a colon ("Question from
+    Kim:"), which a message without ``--kind`` may not: it would pass for
+    one whose first line tigerharness wrote. A sentence that only starts
+    the same way ("Blocked from merging: CI is red") goes. A drive that
+    writes one by hand is sent to ``--kind``; the check is a pointer, not a
+    seal."""
     first = text.lstrip(" \t\r\n*_~>").split("\n", 1)[0].casefold()
     for word in KINDS.values():
         lead = f"{word.casefold()} from "
         if first.startswith(lead) and ":" in first:
             name = first[len(lead):].split(":", 1)[0].rstrip("*_~ ")
-            if name == "a teammate" or _name(name):
+            if name == "a teammate" or _on_roster(_team(), name):
                 return True
     return False
 
@@ -991,10 +995,12 @@ def _routing_from_args(args: argparse.Namespace) -> tuple[str, str]:
     """Resolve ``(channel, thread_ts)`` for a CLI send. Explicit
     ``--thread`` / ``--channel`` always win; otherwise ``--task``
     threads to the task's recorded origin (thread_ts + channel when the
-    sidecar has one)."""
+    sidecar has one). Not a question: it goes to the Operator's DM, and a
+    drive can write a sidecar that names any channel."""
     channel = getattr(args, "channel", "") or ""
     thread = getattr(args, "thread", "") or ""
-    if not thread and getattr(args, "task", ""):
+    if (not thread and getattr(args, "task", "")
+            and getattr(args, "kind", None) != "question"):
         origin_thread, origin_channel = resolve_task_origin(args.task)
         thread = origin_thread
         if not channel:

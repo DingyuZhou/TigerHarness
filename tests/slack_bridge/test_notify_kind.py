@@ -278,9 +278,8 @@ NOBODY = [f'*Question from a teammate:* "{TITLE}"',
     "Anzai" + chr(0xA4F8) + " Approved" + chr(0x1C3),  # letters like . and !
     "Kim" + chr(0x2D0),  # a letter like a colon
     chr(0x3164),  # an invisible Hangul filler
-    "K" * 21,
-    "9lives",
-    "Kim_Lee",
+    "K" * 33,
+    "_Kim", "-Kim", "Kim.Lee", "Kim Lee",
 ])
 def test_a_name_on_the_roster_must_be_one_plain_word(team, slack, name):
     """A drive can write the roster too: the shape is the guard."""
@@ -292,8 +291,8 @@ def test_a_name_on_the_roster_must_be_one_plain_word(team, slack, name):
     assert _sent(slack).splitlines() == NOBODY
 
 
-def test_a_name_of_twenty_plain_characters_is_shown(team, slack):
-    name = "Kim-" + "a" * 16
+def test_a_name_init_takes_is_shown(team, slack):
+    name = "0_Kim-" + "a" * 26  # 32 characters
     (team / "configs" / "personas.yaml").write_text(json.dumps({
         "default_persona": name, "personas": [{"name": name}]}))
     _task(team, persona=name)
@@ -472,6 +471,28 @@ def test_a_question_goes_to_the_dm_only(team, slack, capsys, where):
     assert slack == []
 
 
+def test_a_question_does_not_follow_an_origin_file_to_a_channel(team,
+                                                                 slack):
+    """A drive can write the pre-0.7 origin file, naming any channel."""
+    folder = _task(team)
+    (folder / "deferred_origin.json").write_text(json.dumps(
+        {"thread_ts": "1.1", "channel": "C0LOG"}))
+    assert main(["text", "q", "--kind", "question", "--task", TASK]) == 0
+    assert slack[0][1]["channel"] == "U0OP"
+    assert "thread_ts" not in slack[0][1]
+
+
+def test_a_team_folder_that_cannot_be_looked_at_names_nobody(
+        team, monkeypatch):
+    """On Python 3.12 ``Path.is_file`` raises where it cannot look."""
+    monkeypatch.setenv("TIGERHARNESS_JOURNAL_DIR", str(team / "journal"))
+    (team / "configs").chmod(0)
+    try:
+        assert notify._team() is None
+    finally:
+        (team / "configs").chmod(0o755)
+
+
 def test_kind_needs_task(team, slack, capsys):
     with pytest.raises(SystemExit) as exc:
         main(["text", "x", "--kind", "done"])
@@ -501,13 +522,13 @@ def test_without_kind_the_text_goes_as_it_is(team, slack):
 
 
 @pytest.mark.parametrize("text", [
-    '*Question from Ayako:* "Drive box A4"\nTo answer, ...',
-    "  question from Akagi: may I?",
+    '*Question from Kim:* "Drive box A4"\nTo answer, ...',
+    "  question from lee: may I?",
     "_Done from Kim:_ it is live",
-    "> News from scout: ...",
+    "> News from Kim: ...",
     "*Risk from a teammate:* x",
     "Blocked from Kim: may I?",
-    "*Paused from kogure*: x",
+    "*Paused from kimmy*: x",  # an alias
 ])
 @pytest.mark.parametrize("log", [[], ["--log"]])
 def test_a_plain_message_may_not_open_like_a_kind(team, slack, capsys,
@@ -531,6 +552,12 @@ def test_a_plain_message_may_not_open_like_a_kind(team, slack, capsys,
     "Done from my side; over to Ayako",
     "Question from Kim, no colon",
     "> News from the scout: two words",
+    "Blocked from merging: CI is red",
+    "News from upstream: 2.0 is out",
+    "Done from home: the laptop works again",
+    "Risk from Dependabot: three alerts",
+    "Paused from Monday: holiday",
+    "Question from Akagi: not on this roster",
 ])
 def test_other_plain_messages_go_as_they_are(team, slack, text):
     assert main(["text", text]) == 0

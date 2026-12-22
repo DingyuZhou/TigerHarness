@@ -58,10 +58,11 @@ and `news`. The first line holds the kind's word, the task's persona and
 its title, quoted and cleaned as the board watch quotes what a drive
 wrote (a backtick made a quote). A persona is named only when it is on
 the team's roster (an alias shows as the roster's name) and its name is
-one plain word: ASCII letters, digits and hyphens, a letter first, at
-most 20 characters. Any other is "a teammate": a drive can write the
-roster too, so a sentence, a look-alike letter or an invisible one never
-gets into that line. The roster is read with PyYAML, which
+one word as `tigerharness init` takes one: ASCII letters, digits, `-`
+and `_`, at most 32 characters. Any other is "a teammate". A drive can
+write the roster too, so this keeps out a sentence, a look-alike letter
+or an invisible one, though not a few words joined by hyphens; the
+kind's word before the name is always tigerharness's. The roster is read with PyYAML, which
 `tigerharness[all]` installs: without it nobody is named. A question gets a second line: tell the team's
 `default_persona` (named on the same terms) in a session, or the
 `journal answer` command, left out for a task id not shaped like one
@@ -73,11 +74,12 @@ pass for one of the lines above or carry Slack's link or mention markup
 that cannot be found or read (`status.json` must be a regular file of at
 most 1 MB), or a question whose task is not parked in `needs_input/`,
 sends nothing (exit 2, with the reason). `--kind` needs `--task`, and a
-question goes to the Operator's DM: not with `--log` or `--channel`. A
-message without `--kind` that opens like one ("Question from Kim:",
+question goes to the Operator's DM: not with `--log` or `--channel`, and
+not into a pre-0.7 task's origin thread. A message without `--kind` that
+opens like one ("Question from Kim:" for a persona on the roster,
 "*Done from a teammate:*") is refused the same way and points to
-`--kind`; a sentence that only starts alike ("Blocked from pushing to
-main: ...") goes. The first line says what the journal says of the task; it is
+`--kind`; a sentence that only starts alike ("Blocked from merging: CI
+is red") goes. The first line says what the journal says of the task; it is
 no proof of who sent the message, since whoever can run notify can send
 any text.
 
