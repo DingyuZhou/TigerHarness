@@ -299,8 +299,8 @@ class TestReadOnlyByDefault:
     #: The whole ``claude`` command line of each mode. Plan mode once ran
     #: any Bash line it was handed (``python3 -c``, a file write, ``git
     #: push``), and the account's and the web's tools were offered too:
-    #: ``--tools`` is an allow-list, so nothing else is offered, a tool
-    #: Claude Code adds later included. No ``--allowedTools``, which would
+    #: ``--tools`` is an allow-list, so nothing else is offered, a built-in
+    #: tool Claude Code adds later included. No ``--allowedTools``, which would
     #: approve what it names. ``--restricted`` keeps the file tools inside
     #: the folder asked about: a read outside it, or through a link in it
     #: that leads out, is refused. ``--disable-slash-commands``: a prompt

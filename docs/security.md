@@ -46,8 +46,8 @@ see [the last section](#reporting-a-vulnerability).
 - **A Claude reviewer's reach.** `tigerharness ask claude` offers the
   session file tools only (read and search; edit too with `--write`), and
   only inside the folder asked about: no shell, no web, none of the
-  account's tools, no file outside it, through a link either, and no
-  command run by a prompt that starts with `/` ([ask.md](ask.md)).
+  account's tools, no file outside it, through a symbolic link either,
+  and no command run by a prompt that starts with `/` ([ask.md](ask.md)).
 
 ## What it guards
 

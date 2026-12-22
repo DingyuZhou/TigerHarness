@@ -6,7 +6,7 @@ This is the small helper for that call::
 
     tigerharness ask codex review.md            # prompt from a file
     git diff main | tigerharness ask codex -    # prompt from stdin
-    tigerharness ask claude --model opus brief.md
+    tigerharness ask claude --model opus --cwd ../repo brief.md
 
 It runs the vendor's own CLI (``codex exec`` or ``claude -p``) through
 the :mod:`tigerharness.agent_sdk` backends, in *DIR* (``--cwd``, default
@@ -23,10 +23,10 @@ web's and the account's tools came with it (Claude Code 2.1.346). So a
 Claude call is offered file tools only, by ``--tools``, an allow-list:
 ``Read``, ``Grep`` and ``Glob``, plus ``Edit`` and ``Write`` with
 ``--write``. No shell, no helper agents, no tool search or skills, no web
-and none of the account's tools, a tool Claude Code adds later included;
-no option turns one back on. A reviewer gets the diff in its prompt, or
-the files in ``--cwd``. A read-only call also gets ``--disallowedTools
-Edit,Write,NotebookEdit``.
+and none of the account's tools, a built-in tool Claude Code adds later
+included; no option turns one back on. A reviewer gets the diff in its
+prompt, or the files in ``--cwd``. A read-only call also gets
+``--disallowedTools Edit,Write,NotebookEdit``.
 
 Every Claude call, read-only or not, gets ``--setting-sources user
 --strict-mcp-config --restricted --disable-slash-commands``: the folder
@@ -35,7 +35,7 @@ asked about is often a repository somebody else wrote, and its
 which run as you, permissions, plugins), its MCP servers (``.mcp.json``),
 skills and commands are not loaded. ``--restricted`` skips your own
 settings files too (``--model`` names the model, else the CLI's default
-applies), and keeps the file tools inside ``--cwd``: a path outside it, or
+model and effort apply), and keeps the file tools inside ``--cwd``: a path outside it, or
 a link in it that leads out, is refused (2.1.346). The prompt may be such
 text too, and one that started with ``/`` ran a built-in command that
 needs no tool (``/heapdump`` wrote the environment into ``$HOME``). Now
@@ -108,8 +108,8 @@ CODEX_AUTH_KEY_FIELD = "OPENAI_API_KEY"
 #: Tools a read-only Claude call never gets.
 READ_ONLY_DISALLOWED_TOOLS = ("Edit", "Write", "NotebookEdit")
 #: The only tools a Claude call is offered (``--tools``): it reads and
-#: searches, and with ``--write`` edits too. An allow-list, so a tool Claude
-#: Code adds later is not offered either. None that runs or loads more
+#: searches, and with ``--write`` edits too. An allow-list, so a built-in
+#: tool Claude Code adds later is not offered either. None that runs or loads more
 #: (``Bash``, ``Task``, ``ToolSearch``, ``Skill``), and none of the web's
 #: or the account's; no option turns one back on.
 CLAUDE_READ_ONLY_TOOLS = ("Read", "Grep", "Glob")

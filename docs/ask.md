@@ -36,8 +36,8 @@ tigerharness ask <vendor> [--model M] [--write] [--timeout 900] [--cwd DIR] [PRO
   (Claude Code 2.1.346). So every `claude` call is offered `Read`, `Grep`
   and `Glob`, plus `Edit` and `Write` with `--write` (`--tools`, an
   allow-list): no shell, no helper agents, no tool search or skills, no
-  web and none of the account's tools, a tool Claude Code adds later
-  included. No flag turns one back on. `--restricted` keeps those tools
+  web and none of the account's tools, a built-in tool Claude Code adds
+  later included. No flag turns one back on. `--restricted` keeps those tools
   inside `--cwd`: a path outside it, or a link in it that leads out, is
   refused. A Claude reviewer cannot run the tests or `git`, so put the
   diff in the prompt, or the files it should read in `--cwd`.
@@ -48,8 +48,8 @@ tigerharness ask <vendor> [--model M] [--write] [--timeout 900] [--cwd DIR] [PRO
   `.claude/settings.json` and `.claude/settings.local.json` (hooks, which
   would run as you, permissions, plugins), its MCP servers (`.mcp.json`),
   skills and commands are skipped. `--restricted` skips your own settings
-  files too: `--model` names the model, else Claude Code's default
-  applies, not the one your settings name. The prompt may be somebody
+  files too: `--model` names the model, else Claude Code's default model
+  and effort level apply, not the ones your settings name. The prompt may be somebody
   else's text too, and one that started with `/` ran a built-in command
   that needs no tool (`/heapdump` wrote the whole environment into your
   home folder). Now none runs, and `ask` refuses every `claude` prompt
