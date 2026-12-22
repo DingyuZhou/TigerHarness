@@ -2234,6 +2234,19 @@ def _gitignore_groups(text: str) -> list[tuple[list[str], list[str]]]:
     return groups
 
 
+def _gitignore_rules(text: str) -> set[str]:
+    """The rules in .gitignore *text*, each line read the way git reads
+    it: lines end at a newline only (``splitlines`` also breaks at a form
+    feed or a Unicode line separator), only trailing spaces are trimmed
+    (``strip`` also drops leading spaces and tabs, which git keeps), and
+    blank lines and comments are skipped. Reading a line more loosely
+    than git would count a rule git does not have as present, and a
+    shipped line would not be added back.
+    """
+    lines = (raw.rstrip(" ") for raw in text.split("\n"))
+    return {line for line in lines if line and not line.startswith("#")}
+
+
 def _folder_covered(pattern: str, have: set[str]) -> bool:
     """Whether the lines *have* already ignore everything in the folder a
     shipped *pattern* ``D/`` names, the way that lets a later ``!`` line
@@ -2275,13 +2288,14 @@ def sync_gitignore(team_dir: Path, *, refresh: bool = False) -> GitignoreSync:
       settings, live coordination state), so restoring it is the safe
       default; a team that genuinely wants one gone can follow it with a
       ``!`` negation, which append-only will never disturb.
-    * Matching is verbatim on the stripped line, so a reworded equivalent
-      (``foo`` vs ``foo/``) reads as missing and gets appended. A duplicate
-      ignore rule is harmless. One rewording is not, so it counts as
-      present: ``D/*`` or ``D/**`` for a shipped folder ``D/``
-      (:func:`_folder_covered`), the spelling that keeps a file of the
-      folder tracked under a ``!`` line, which an appended ``D/`` would
-      undo.
+    * Matching is verbatim on the line as git reads it
+      (:func:`_gitignore_rules`), so a reworded equivalent (``foo`` vs
+      ``foo/``) reads as missing and gets appended. Mostly that is a
+      harmless duplicate, but a shipped folder ``D/`` appended after a
+      ``!`` line under it undoes that line: so ``D/*`` and ``D/**``, the
+      spelling the docs give for keeping one file of the folder tracked,
+      count as present (:func:`_folder_covered`). Rarer spellings of the
+      same (``D/**/*``) still get ``D/`` appended.
 
     Without ``refresh``, an existing file is left exactly as-is.
     """
@@ -2295,10 +2309,7 @@ def sync_gitignore(team_dir: Path, *, refresh: bool = False) -> GitignoreSync:
     if not refresh:
         return result
     existing = path.read_text(encoding="utf-8")
-    have = {
-        line for line in (raw.strip() for raw in existing.splitlines())
-        if line and not line.startswith("#")
-    }
+    have = _gitignore_rules(existing)
     chunks: list[str] = []
     for comments, patterns in _gitignore_groups(_GITIGNORE):
         missing = [p for p in patterns

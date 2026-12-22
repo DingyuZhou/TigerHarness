@@ -2073,8 +2073,10 @@ class TestSyncGitignore:
         """Whether git itself ignores *rel* in *team* (a scratch repo)."""
         env = {k: v for k, v in os.environ.items()
                if not k.startswith("GIT_")}
-        # The user's own git settings (a global excludes file) stay out.
-        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        # The user's own git settings stay out, with the ignore file git
+        # reads by default (~/.config/git/ignore) when no config names one.
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                   XDG_CONFIG_HOME=str(team / ".git" / "no-config"))
         if not (team / ".git").exists():
             subprocess.run(["git", "init", "-q", str(team)], check=True,
                            env=env)
@@ -2145,6 +2147,42 @@ class TestSyncGitignore:
         assert "/journal/.usage-pause.json" in sync_gitignore(
             tmp_path, refresh=True).appended
         assert self._ignored(tmp_path, "journal/.usage-pause.json")
+
+    # Lines git reads differently from Python's strip()/splitlines(): git
+    # keeps leading spaces and tabs, and ends a line at a newline only.
+    @pytest.mark.parametrize("line", [
+        "  /journal/*",
+        "/journal/*\t",
+        "/journal/*" + chr(0xA0),
+        "x" + chr(0x1C) + "/journal/*",
+        "x" + chr(0x2028) + "/journal/*",
+    ])
+    def test_a_line_git_reads_otherwise_does_not_count(
+            self, tmp_path: Path, line: str):
+        (tmp_path / ".gitignore").write_text(f"{line}\n", encoding="utf-8")
+        assert "/journal/" in sync_gitignore(
+            tmp_path, refresh=True).appended
+        assert self._ignored(tmp_path, "journal/OPERATING.md")
+
+    def test_a_secret_line_git_does_not_read_is_added_back(
+            self, tmp_path: Path):
+        (tmp_path / ".gitignore").write_text("  configs/.env\n")
+        assert not self._ignored(tmp_path, "configs/.env")
+        assert "configs/.env" in sync_gitignore(
+            tmp_path, refresh=True).appended
+        assert self._ignored(tmp_path, "configs/.env")
+
+    @pytest.mark.parametrize("text", [
+        "/journal/*   \n!/journal/OPERATING.md\n",     # trailing spaces
+        "/journal/*\r\n!/journal/OPERATING.md\r\n",    # CRLF
+    ])
+    def test_a_line_git_reads_the_same_still_counts(
+            self, tmp_path: Path, text: str):
+        (tmp_path / ".gitignore").write_bytes(text.encode())
+        assert "/journal/" not in sync_gitignore(
+            tmp_path, refresh=True).appended
+        assert not self._ignored(tmp_path, "journal/OPERATING.md")
+        assert self._ignored(tmp_path, "journal/active/t/status.json")
 
     def test_an_unanchored_folder_is_not_covered_by_a_top_level_star(
             self, tmp_path: Path, monkeypatch):
