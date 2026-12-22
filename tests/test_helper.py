@@ -2514,8 +2514,7 @@ class TestHook:
 
         def rec(cmd, **kw):
             calls.append((cmd, kw))
-            out = b"commit\n" if "cat-file" in cmd else b""
-            return subprocess.CompletedProcess(cmd, 0, out, b"")
+            return subprocess.CompletedProcess(cmd, 0, b"", b"")
         assert list(helper._diff_texts("", "HEAD", rec, held)) == []
         assert list(helper._submodules("", "HEAD", rec, held)) == []
         assert list(helper._submodules("c" * 40, "HEAD", rec, held)) == []
