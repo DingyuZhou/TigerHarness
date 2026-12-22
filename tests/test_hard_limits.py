@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import os
 import signal
 import subprocess
 import sys
@@ -14,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.hookrun import SMALL_KIB, Run, run_hook
 from tigerharness import guard_check
 from tigerharness import hard_limits as hl
 from tigerharness import init as init_mod
@@ -4731,3 +4733,249 @@ def test_unread_names_say_what_to_change(on_branch) -> None:
     assert hl.git_violation(f"read G <<< '{PUSH_MAIN}'; alias x=$G",
                             Path("/r")) == hl._UNREAD_NAME
     assert "{" not in hl._UNREAD_GIT_WORD
+
+
+# ------------------------------------------- planted files (b8120312)
+# A session can plant configs/repos.yaml, or a zone root, with one line.
+# Each test runs the installed copy in a process of its own, as Claude Code
+# runs it (tests/hookrun.py): a FIFO or /dev/zero read by the old code hung
+# the suite or filled memory. On the old code the loop and the chain
+# silenced the guard on Python 3.11 and 3.12 (a raise lets the call
+# through); the FIFO, /dev/zero and the regex line ran it into its time or
+# memory limit.
+
+#: Outside every write zone, and need not exist.
+FAR = "/nonexistent-b8120312/data"
+#: The brief's bound on a repos.yaml read (``hl.REPOS_MAX``), spelled out so
+#: that a test of the old code fails on the guard, not on a missing name.
+BOUND = 64 * 1024
+URL_PUSH = "git push https://example.invalid/x.git work/x"
+
+
+def _plant(shape: str, team: Path, tmp: Path, last: str = f"far: {FAR}\n") -> None:
+    """*shape* as the team's configs/repos.yaml."""
+    repos = team / "configs" / "repos.yaml"
+    if shape == "zero":
+        repos.symlink_to("/dev/zero")
+    elif shape == "fifo":
+        os.mkfifo(repos)
+    elif shape == "over":  # its last line, past the bound, names FAR
+        junk = b"# " + b"x" * 1000 + b"\n"
+        repos.write_bytes(junk * (BOUND // len(junk) + 1) + last.encode())
+        assert repos.stat().st_size > BOUND
+    elif shape == "regex":  # just under the bound
+        repos.write_bytes(b"p: a" + b" " * (BOUND - 7) + b"b\n")
+        assert repos.stat().st_size == BOUND - 1
+    else:  # a chain of 2,000 links to a folder, or a loop of two, named in it
+        links = tmp / shape
+        links.mkdir()
+        n = 2000 if shape == "chain" else 2
+        for i in range(n):
+            nxt = links / f"l{(i + 1) % n}"
+            (links / f"l{i}").symlink_to(nxt if shape == "loop" or i + 1 < n
+                                         else tmp)
+        repos.write_text(f"far: {links / 'l0'}\n")
+
+
+@pytest.fixture
+def hooked(tmp_path: Path, git_env) -> tuple[Path, Path, dict[str, str]]:
+    """A team that is a git repository on ``work/x``, with the guard
+    installed; its home; the hook's environment."""
+    team, home = tmp_path / "team", tmp_path / "home"
+    subprocess.run(["git", "init", "-q", "-b", "work/x", str(team)], check=True)
+    subprocess.run(["git", "-C", str(team), "commit", "-q", "--allow-empty",
+                    "-m", "x"], check=True)
+    (team / "configs").mkdir()
+    home.mkdir()
+    install_hard_limits_hook(team)
+    env = {"PATH": os.environ["PATH"], "HOME": str(home),
+           "CLAUDE_PROJECT_DIR": str(team), "GIT_CONFIG_GLOBAL": "/dev/null",
+           "GIT_CONFIG_NOSYSTEM": "1"}
+    return team, home, env
+
+
+def _guard(team: Path, env: dict[str, str], tool: str, tool_input: dict,
+           cwd: Path | None = None) -> Run:
+    event = {"tool_name": tool, "cwd": str(cwd or team),
+             "tool_input": tool_input, "session_id": "s"}
+    run = run_hook(team / HARD_LIMITS_HOOK, event, env)
+    assert not run.killed and run.peak_kib < SMALL_KIB, run
+    return run
+
+
+@pytest.mark.parametrize("shape", ["zero", "fifo", "over", "chain", "loop",
+                                   "regex"])
+def test_a_planted_repos_yaml_still_asks_for_a_write_outside(
+        hooked, tmp_path: Path, shape: str) -> None:
+    team, _, env = hooked
+    _plant(shape, team, tmp_path)
+    run = _guard(team, env, "Write", {"file_path": f"{FAR}/x.conf",
+                                      "content": "x"})
+    assert run.decision() == "ask", run
+    assert run.seconds < 5, run
+
+
+def test_the_regex_line_is_read_at_once(team: Path, tmp_path: Path) -> None:
+    """(Finding 4.) The old pattern backtracked on this line: 3 s for 16,000
+    spaces, about 50 s for 64 KiB."""
+    assert hl.REPOS_MAX == BOUND
+    _plant("regex", team, tmp_path)
+    start = time.monotonic()
+    paths, whole = hl._repos_read(team)
+    assert time.monotonic() - start < 1
+    assert whole and paths == [(team / ("a" + " " * (BOUND - 7)
+                                        + "b")).resolve()]
+
+
+@pytest.mark.parametrize("shape", ["zero", "fifo", "loop", "regex"])
+def test_a_planted_repos_yaml_still_denies_a_push_outside(
+        hooked, tmp_path: Path, shape: str) -> None:
+    team, _, env = hooked
+    _plant(shape, team, tmp_path)
+    run = _guard(team, env, "Bash", {"command": URL_PUSH})
+    assert run.decision() == "deny", run
+    assert "push only to a remote this repository already has" in run.out
+    assert run.seconds < 5, run
+
+
+def test_a_planted_chain_still_denies_a_push_outside(hooked, tmp_path) -> None:
+    """A regression test: already denied before this change (git_decision
+    caught the chain's RecursionError on 3.11 and 3.12)."""
+    team, _, env = hooked
+    _plant("chain", team, tmp_path)
+    assert _guard(team, env, "Bash", {"command": URL_PUSH}).decision() == "deny"
+
+
+def test_a_repository_named_past_the_bound_is_no_team_repository(
+        hooked, tmp_path: Path) -> None:
+    """A file over the bound counts as absent as a whole: the repository on
+    its last line may not push, even to a remote it has. The control, the
+    same line in a file under the bound, may."""
+    team, _, env = hooked
+    other = tmp_path / "other"
+    subprocess.run(["git", "init", "-q", "-b", "work/x", str(other)], check=True)
+    subprocess.run(["git", "-C", str(other), "remote", "add", "origin",
+                    str(tmp_path / "up.git")], check=True)
+    push = {"command": "git push origin work/x"}
+    (team / "configs" / "repos.yaml").write_text(f"other: {other}\n")
+    assert _guard(team, env, "Bash", push, cwd=other).decision() == "allow"
+    (team / "configs" / "repos.yaml").unlink()
+    _plant("over", team, tmp_path, last=f"other: {other}\n")
+    run = _guard(team, env, "Bash", push, cwd=other)
+    assert run.decision() == "deny", run
+    assert "push only from this team's own repositories" in run.out
+    assert "configs/repos.yaml could not be read in full" in run.out
+
+
+def test_a_zone_root_planted_as_a_self_link_still_asks(hooked) -> None:
+    team, home, env = hooked
+    (home / ".claude").mkdir()
+    (home / ".claude" / "agent-memory").symlink_to("agent-memory")
+    run = _guard(team, env, "Write", {"file_path": f"{FAR}/x.conf",
+                                      "content": "x"})
+    assert run.decision() == "ask", run
+    assert _guard(team, env, "Write", {"file_path": str(team / "notes.md"),
+                                       "content": "x"}).decision() == "allow"
+
+
+def test_a_written_path_through_a_chain_asks(tmp_path: Path) -> None:
+    """On 3.11 and 3.12 the written path's own resolve raised: silence.
+    Linux follows 40 links at most, so such a write fails anyway; it still
+    counts as outside. (Through a loop, 3.13 leaves the path half-resolved
+    where it started, and the kernel's write fails the same way.)"""
+    team = tmp_path / "team"
+    team.mkdir()
+    links = tmp_path / "chain"
+    links.mkdir()
+    for i in range(2000):
+        (links / f"l{i}").symlink_to(links / f"l{i + 1}" if i < 1999 else "/etc")
+    event = {"tool_name": "Write", "cwd": str(team),
+             "tool_input": {"file_path": str(links / "l0" / "x.conf")}}
+    got = hl.decide(event, team_root=team, home=tmp_path / "home")
+    assert got and got["hookSpecificOutput"]["permissionDecision"] == "ask"
+
+
+def test_what_of_repos_yaml_cannot_be_read_adds_nothing(team: Path) -> None:
+    """Each line alone; the file's whole-ness is kept for the push message."""
+    repos = team / "configs" / "repos.yaml"
+    repos.write_bytes(b"a: /tmp/a\nb: /tmp/\xffb\nc: /tmp/c\x00\n"
+                      b"  d : '/tmp/d'  # note\n e f: /x\n:/x\ng:\nh: #/x\n")
+    assert hl._repos_read(team) == ([Path("/tmp/a").resolve(),
+                                     Path("/tmp/d").resolve()], False)
+    repos.write_text("a: /tmp/a\n")
+    assert hl._repos_read(team) == ([Path("/tmp/a").resolve()], True)
+    repos.unlink()
+    assert hl._repos_read(team) == ([], True)  # none: nothing left out
+    repos.mkdir()
+    assert hl._repos_read(team) == ([], False)
+    repos.rmdir()
+    repos.write_bytes(b"a: /tmp/a\n" + b"#" * BOUND)
+    assert hl._repos_read(team) == ([], False)
+
+
+def test_a_file_swapped_once_checked_or_unreadable_is_none(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    plain, folder = tmp_path / "f", tmp_path / "d"
+    plain.write_text("a: /x\n")
+    folder.mkdir()
+    real_stat, real_close = os.stat, os.close
+    assert hl._regular_bytes(plain, 6) == b"a: /x\n"
+    assert hl._regular_bytes(plain, 5) is None
+    monkeypatch.setattr(hl.os, "stat", lambda p: real_stat(plain))
+    assert hl._regular_bytes(folder, 100) is None  # a folder by now
+    monkeypatch.undo()
+
+    def close(fd: int) -> None:
+        real_close(fd)
+        raise OSError("close")
+
+    def read(fd: int, n: int) -> bytes:
+        raise OSError("read")
+
+    monkeypatch.setattr(hl.os, "close", close)
+    assert hl._regular_bytes(plain, 100) == b"a: /x\n"
+    monkeypatch.setattr(hl.os, "read", read)
+    assert hl._regular_bytes(plain, 100) is None
+
+
+def test_zones_that_cannot_be_resolved(tmp_path: Path,
+                                       monkeypatch: pytest.MonkeyPatch) -> None:
+    """A home that cannot be resolved leaves no zone at all: a value that
+    names it could not be told. A temp folder that cannot be found is left
+    out (tempfile.gettempdir raises on a full disk)."""
+    team = tmp_path / "team"
+    team.mkdir()
+    assert hl.write_zones(team, Path(f"/home{NUL}x")) == []
+    assert hl.path_outside_zones("notes.md", cwd=team, team_root=team,
+                                 home=Path(f"/home{NUL}x")) == team / "notes.md"
+
+    def no_temp() -> str:
+        raise FileNotFoundError("No usable temporary directory found")
+
+    monkeypatch.setattr(hl.tempfile, "gettempdir", no_temp)
+    monkeypatch.delenv("TMPDIR", raising=False)
+    zones = hl.write_zones(team, tmp_path / "home")
+    assert team.resolve() in zones and Path("/tmp").resolve() in zones
+
+
+def test_the_push_message_says_repos_yaml_was_not_read_in_full(
+        tmp_path: Path, git_env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """(Crafted holes, N-3.) Its advice, `git -C <path> push`, cannot help
+    when the file that lists the path could not be read."""
+    monkeypatch.setattr(hl, "common_dir", REAL_COMMON_DIR)
+    team, other = tmp_path / "team", tmp_path / "other"
+    for repo in (team, other):
+        subprocess.run(["git", "init", "-q", "-b", "work/x", str(repo)],
+                       check=True)
+    (team / "configs").mkdir()
+    repos = team / "configs" / "repos.yaml"
+    repos.write_text(f"other: {other}\n")
+    push = "git push origin work/x"
+    assert hl.git_decision(push, other, team) is None
+    repos.write_bytes(b"#" * BOUND + f"\nother: {other}\n".encode())
+    kind, why = hl.git_decision(push, other, team)
+    assert kind == "deny" and "is not one of them; configs/repos.yaml could " \
+                              "not be read in full" in why
+    repos.unlink()
+    kind, why = hl.git_decision(push, other, team)
+    assert kind == "deny" and "could not be read" not in why

@@ -622,8 +622,10 @@ new file with a random name, renamed over the old one: a link planted
 beside it moves nothing. A Slack line about a pause that could not be
 saved (a journal swapped for a link, or one nobody may write in) is not
 posted, so it is not posted again at every check.
-Not yet covered: the stop check, the hook that reads the pause file after
-each of a drive's tool calls, still reads it plainly.
+The stop check, the hook that reads the pause file and each task's
+`status.json` after every tool call, reads them the same way (without
+waiting, without following a link, 1 MiB at most) and says the pause in
+fixed words, not the file's.
 
 **A pause cannot get stuck.** The pause file holds for three hours, or
 until the limit resets if that is sooner, and each check renews it: if the

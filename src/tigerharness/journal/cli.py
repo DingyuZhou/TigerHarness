@@ -1675,11 +1675,15 @@ def _print_stop_notice(paths: JournalPaths, status: Status) -> None:
     (:mod:`tigerharness.stop_check`)."""
     if status.stop_asked:
         print(_stop_notice(status))
-    elif why := _usage_pause(paths):
-        print(f"STOP: {why}. Finish the step you are on and start no other; "
-              f"log where you got to in progress.md; then run `tigerharness "
-              f"journal release {status.id} --driver <you> --next-action "
-              f"\"<where to pick up>\"`. A later drive goes on with it.")
+    elif _usage_pause(paths):
+        # Fixed words: any session can write the pause file, and a drive
+        # takes what this prints as the journal's own words.
+        print(f"STOP: the Claude plan is nearly used up, and drives pause "
+              f"until it has room again. Finish the step you are on and "
+              f"start no other; log where you got to in progress.md; then "
+              f"run `tigerharness journal release {status.id} --driver <you> "
+              f"--next-action \"<where to pick up>\"`. A later drive goes "
+              f"on with it.")
 
 
 def _stop_notice(status: Status) -> str:

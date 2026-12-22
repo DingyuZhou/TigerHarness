@@ -17,6 +17,15 @@ again: the drive timer's checks leave ``journal/.usage-pause.json``
 (:mod:`tigerharness.usage_guard`). A drive, and no session a person
 opened, then hears the same.
 
+Any session can write in the journal, so each file this reads may have
+been planted: a FIFO, which would hold every tool call up; a link to
+``/dev/zero``, which would fill memory; JSON nested too deep to parse; a
+task folder named with a sentence for the session to obey. So a file is
+read only when it is a regular file, not a link, of at most
+:data:`STATUS_MAX` bytes (:func:`_read`); one that is not, or will not
+parse, is skipped; a folder whose name is no task id is skipped too, and
+the message says the pause in fixed words, not in the file's.
+
 The task is found by the session id its claim recorded
 (``owner.session_id``), so it reaches the drive timer's drives and a
 session a person opened alike. Codex runs no hooks: there ``journal
@@ -33,6 +42,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import sys
 import time
 from pathlib import Path
@@ -45,38 +55,96 @@ DRIVE_ENV = "TIGERHARNESS_DRIVE_UNIT"
 PAUSE_FILE = ".usage-pause.json"
 
 
+#: The largest ``status.json`` or pause file read, in bytes: a bigger one
+#: is no task's. ``tigerharness.journal.final_check.STATUS_MAX``, copied:
+#: this hook imports nothing of tigerharness.
+STATUS_MAX = 1024 * 1024
+#: What a task id is made of, and its longest (``journal new``'s ids,
+#: as the board watch and ``journal final-check`` check them).
+_ID_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789-")
+ID_MAX = 80
+
+
+def _read(path: Path) -> bytes | None:
+    """The bytes of *path*, or None when it is no regular file of at most
+    :data:`STATUS_MAX` bytes: absent, a link (refused at once: the journal
+    writes both files in place), a FIFO, a device, a folder or too big.
+    Opened without waiting (``O_NONBLOCK``), so that a FIFO cannot hold
+    the tool call up, and read only up to the bound."""
+    flags = (os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_NOCTTY
+             | os.O_CLOEXEC)
+    try:
+        fd = os.open(path, flags)
+    except (OSError, ValueError):
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        chunks: list[bytes] = []
+        size = 0
+        while size <= STATUS_MAX:
+            chunk = os.read(fd, STATUS_MAX + 1 - size)
+            if not chunk:
+                return b"".join(chunks)
+            chunks.append(chunk)
+            size += len(chunk)
+        return None
+    except OSError:
+        return None
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def _is_task_id(name: str) -> bool:
+    """Whether a task folder's *name* can be a task id: the message puts
+    it before the session, so a folder named with a sentence is no task."""
+    return 0 < len(name) <= ID_MAX and set(name) <= _ID_CHARS
+
+
 def held_task(journal: Path, session: str, asked: bool) -> str | None:
     """The id of the task that *session* holds, or None; with *asked*,
     only of one the Operator asked to stop."""
     for path in sorted(journal.glob("active/*/status.json")):
+        if not _is_task_id(path.parent.name):
+            continue
+        data = _read(path)
+        if data is None or (asked and b'"stop_asked"' not in data):
+            continue
         try:
-            text = path.read_text(encoding="utf-8")
-            if asked and '"stop_asked"' not in text:
-                continue
-            task = json.loads(text)
+            task = json.loads(data.decode("utf-8"))
             if ((task.get("stop_asked") or not asked)
                     and task["owner"]["session_id"] == session):
                 return path.parent.name
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            continue  # gone, half-known or not a task: not ours to judge
+        except (ValueError, KeyError, TypeError, AttributeError,
+                RecursionError):
+            continue  # half-known or not a task: not ours to judge
     return None
 
 
-def usage_pause(journal: Path) -> str:
-    """Why drives pause now, or "" when they do not."""
+def usage_pause(journal: Path) -> bool:
+    """Whether drives pause now: the file says so, until a time to come,
+    and why. Only whether: its sentence is not passed on, since any
+    session can write the file."""
+    data = _read(journal / PAUSE_FILE)
+    if data is None:
+        return False
     try:
-        pause = json.loads((journal / PAUSE_FILE).read_text(encoding="utf-8"))
-        if pause["paused"] and time.time() < pause["until"]:
-            return str(pause["why"])
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
-    return ""
+        pause = json.loads(data.decode("utf-8"))
+        return bool(pause["paused"] and time.time() < pause["until"]
+                    and str(pause["why"]))
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return False
 
 
-def message(task: str, helper: bool, usage: str = "") -> str:
-    """What the session reads. *usage* says how the Claude plan is used up;
-    without it, the Operator asked."""
-    asked = (f"Journal task {task} should stop for now: {usage}. " if usage else
+def message(task: str, helper: bool, usage: bool = False) -> str:
+    """What the session reads. With *usage*, the Claude plan is nearly used
+    up; without it, the Operator asked."""
+    asked = (f"Journal task {task} should stop for now: the Claude plan is "
+             f"nearly used up, and drives pause until it has room again. "
+             if usage else
              f"The Operator asked to stop journal task {task} "
              f"(`tigerharness journal status {task}` shows `stop_asked`). ")
     if helper:
@@ -99,7 +167,7 @@ def message(task: str, helper: bool, usage: str = "") -> str:
 
 def answer(event: dict, team: Path) -> dict | None:
     """The hook's answer to *event*, or None when it has nothing to say."""
-    journal, session, usage = team / "journal", event["session_id"], ""
+    journal, session, usage = team / "journal", event["session_id"], False
     task = held_task(journal, session, asked=True)
     if task is None and os.environ.get(DRIVE_ENV):
         usage = usage_pause(journal)
