@@ -293,7 +293,8 @@ class TestReadOnlyByDefault:
         assert "--restricted" in argv
         assert ask.CLAUDE_ISOLATION_ARGS == {"setting-sources": "user",
                                              "strict-mcp-config": None,
-                                             "restricted": None}
+                                             "restricted": None,
+                                             "disable-slash-commands": None}
 
     #: The whole ``claude`` command line of each mode. Plan mode once ran
     #: any Bash line it was handed (``python3 -c``, a file write, ``git
@@ -302,11 +303,13 @@ class TestReadOnlyByDefault:
     #: Claude Code adds later included. No ``--allowedTools``, which would
     #: approve what it names. ``--restricted`` keeps the file tools inside
     #: the folder asked about: a read outside it, or through a link in it
-    #: that leads out, is refused.
+    #: that leads out, is refused. ``--disable-slash-commands``: a prompt
+    #: that starts with ``/`` ran a built-in command with no tool at all
+    #: (``/heapdump`` wrote the environment into ``$HOME``; attack 1).
     _CLAUDE_HEAD = ["-p", "--output-format", "stream-json",
                     "--input-format", "stream-json", "--verbose"]
     _CLAUDE_ISOLATION = ["--setting-sources", "user", "--strict-mcp-config",
-                         "--restricted"]
+                         "--restricted", "--disable-slash-commands"]
 
     @pytest.mark.parametrize("write, tail", [
         ([], ["--permission-mode", "plan",

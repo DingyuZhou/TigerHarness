@@ -13,10 +13,10 @@ the :mod:`tigerharness.agent_sdk` backends, in *DIR* (``--cwd``, default
 the current directory). The final answer goes to stdout and one line of
 cost and token use to stderr, so the answer can be piped or saved.
 
-Read-only unless ``--write``: the session runs in plan mode (Claude) or a
-read-only sandbox (Codex), through the permission mapping the backends
-already have. A reviewer has no reason to change the tree it reviews,
-and a read-only one cannot change it by mistake.
+Read-only unless ``--write``: a Claude session is offered no edit tool
+(and runs in plan mode), a Codex one runs in a read-only sandbox. A
+reviewer has no reason to change the tree it reviews, and a read-only one
+cannot change it by mistake.
 
 Plan mode alone is no wall: it ran any shell line it was handed, and the
 web's and the account's tools came with it (Claude Code 2.1.346). So a
@@ -29,14 +29,18 @@ the files in ``--cwd``. A read-only call also gets ``--disallowedTools
 Edit,Write,NotebookEdit``.
 
 Every Claude call, read-only or not, gets ``--setting-sources user
---strict-mcp-config --restricted``: the folder asked about is often a
-repository somebody else wrote, and its ``.claude/settings.json`` and
-``.claude/settings.local.json`` (hooks, which run as you, permissions,
-plugins), its MCP servers (``.mcp.json``), skills and commands are not
-loaded. ``--restricted`` skips your own settings files too (``--model``
-names the model, else the CLI's default applies), and keeps the file tools
-inside ``--cwd``: a path outside it, or a link in it that leads out, is
-refused (2.1.346). Its ``CLAUDE.md`` does not load either (measured on Claude
+--strict-mcp-config --restricted --disable-slash-commands``: the folder
+asked about is often a repository somebody else wrote, and its
+``.claude/settings.json`` and ``.claude/settings.local.json`` (hooks,
+which run as you, permissions, plugins), its MCP servers (``.mcp.json``),
+skills and commands are not loaded. ``--restricted`` skips your own
+settings files too (``--model`` names the model, else the CLI's default
+applies), and keeps the file tools inside ``--cwd``: a path outside it, or
+a link in it that leads out, is refused (2.1.346). The prompt may be such
+text too, and one that started with ``/`` ran a built-in command that
+needs no tool (``/heapdump`` wrote the environment into ``$HOME``); with
+no commands at all it gets "isn't available" instead. Its ``CLAUDE.md``
+does not load either (measured on Claude
 Code 2.1.341); the session can still read any file there with its tools.
 Codex needs no such flag: it loads a folder's own config, hooks and rules
 only once you have marked that folder trusted.
@@ -111,9 +115,12 @@ CLAUDE_WRITE_TOOLS = CLAUDE_READ_ONLY_TOOLS + ("Edit", "Write")
 #: server but those it is given (none): never the asked folder's.
 #: ``--restricted`` then drops the user's files too, and keeps the file
 #: tools inside the working directory: a path outside it, or a link in it
-#: that leads out, is refused (Claude Code 2.1.346).
+#: that leads out, is refused (Claude Code 2.1.346). A prompt that starts
+#: with ``/`` ran a built-in command with no tool at all (``/heapdump``
+#: wrote the environment into ``$HOME``, ``/insights`` read every earlier
+#: session): ``--disable-slash-commands`` turns them all off.
 CLAUDE_ISOLATION_ARGS = {"setting-sources": "user", "strict-mcp-config": None,
-                         "restricted": None}
+                         "restricted": None, "disable-slash-commands": None}
 
 #: Builds the backend for a backend name and a working directory. The
 #: default is the agent_sdk registry; tests pass a fake so no real CLI runs.
