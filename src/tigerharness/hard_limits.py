@@ -3864,6 +3864,9 @@ def _names_lead_gh(command: str) -> bool:
 #: :data:`LEAD_GH`'s name with any run of what a shell may take out
 #: between its letters, for :func:`_names_lead_gh`. No letter of the name
 #: is in the run, so the search is linear.
+#: A lone surrogate: a character with no UTF-8 form.
+_NO_UTF8 = re.compile("[\ud800-\udfff]")
+
 _SPLIT_LEAD_GH = re.compile(
     r"[\s\"'\\`$]*".join(map(re.escape, LEAD_GH.name)))
 
@@ -3873,12 +3876,19 @@ def _at_lead_gh(file_path: str, cwd: Path, home: Path,
     """Whether *file_path* is :data:`LEAD_GH` or inside it (with *holder*,
     also a folder that holds it), once ``~`` (*home*), a relative path
     (from *cwd*), ``..`` and links are worked out, in any case (a Mac's
-    file system ignores it)."""
+    file system ignores it). A character with no UTF-8 form is read as
+    U+FFFD, as Node, which Claude Code's tools run on, writes it; a path
+    with a NUL, which no tool opens, counts when it names the folder."""
     if file_path == "~" or file_path.startswith("~/"):
         p = Path(str(home) + file_path[1:])
     else:
         p = _expand(file_path)
-    p = Path(str((p if p.is_absolute() else cwd / p).resolve()).lower())
+    p = p if p.is_absolute() else cwd / p
+    try:
+        p = Path(_NO_UTF8.sub("\ufffd", str(p))).resolve()
+    except ValueError:
+        return _names_lead_gh(file_path)
+    p = Path(str(p).lower())
     folder = Path(str((home / LEAD_GH).resolve()).lower())
     return _inside(p, folder) or (holder and _inside(folder, p))
 

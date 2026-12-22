@@ -1633,9 +1633,11 @@ _PRIOR_HARD_LIMITS_HASHES: set[str] = {
     "22dcde6d938a9ab21ee9520e81e17ca4c6cdee74788ea4a395da18fc0978b669",
     # 2026-12-21 (cfd793f): fix: the guard reads $'' quoting in the name as nothing too
     "4b20e0d5c0c74e15bf91ca598cf9035c310ac4248cb525543647b60acd4c63d2",
+    # 2026-12-22 (823b055): Merge upstream/develop into helper/step-3
+    "3d68c738d1a302fe4fc004d11f569b98e1864dc9246acd006b20297708f4f61f",
 }
 #: sha256 of the current ``hard_limits.py``.
-_CURRENT_HARD_LIMITS_HASH = "3d68c738d1a302fe4fc004d11f569b98e1864dc9246acd006b20297708f4f61f"
+_CURRENT_HARD_LIMITS_HASH = "03a22d0ab167ab0d46766b141c91f2e7ba70ccf44c89489a499055f06ba98807"
 
 
 def install_hard_limits_hook(team_dir: Path) -> str:

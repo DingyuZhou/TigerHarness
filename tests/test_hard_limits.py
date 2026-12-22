@@ -1292,6 +1292,15 @@ def test_a_command_line_naming_the_lead_token_folder_is_denied(
      False),
     ("Grep", "path", "{team}", False),
     ("Read", "file_path", "notes.md", False),
+    # A character with no UTF-8 form is written as U+FFFD; no tool opens
+    # a path with a NUL, but one naming the folder is refused.
+    ("Grep", "path", "link/\ud800/..", True),
+    ("Read", "file_path", "x\ud800/../link/token", True),
+    ("Read", "file_path", f"~/.config/tigerharness/{LEAD_GH}/token\x00",
+     True),
+    ("Read", "file_path", "link\x00/token", False),
+    ("Read", "file_path", "/etc/x\x00.conf", False),
+    ("Read", "file_path", "/etc/x\ud800.conf", False),
 ])
 def test_a_path_in_the_lead_token_folder_is_denied(
         tool: str, key: str, target: str, denied: bool, team: Path,
