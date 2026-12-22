@@ -16,7 +16,9 @@ far the plan is used cannot be read, and then can
 
 One thing here is not the feed's: a task that has run out of tries is told
 to the Operator in a DM, whether or not the team has a log channel
-(:func:`_tell_out_of_tries`).
+(:func:`_tell_out_of_tries`). And one more line in the channel (a DM for a
+team with none) the first time drives turn a new tool off
+(:func:`tools_turned_off`, :func:`_tell_tools_off`).
 
 **Who posts.** ``drive-timer run``, a drive's ``ExecStart``, posts the
 start and the updates (:class:`Feed`), from a thread of its own beside the
@@ -71,6 +73,18 @@ BOARD_FILE = ".board.json"
 #: And which tasks the Operator was told are out of tries: by id, how many
 #: each had had.
 TRIES_FILE = ".out-of-tries.json"
+#: In the journal: the tools drives have turned off, since nobody had
+#: reviewed them (:mod:`tigerharness.tool_check`), by name, with when a
+#: drive last did; ``drive-timer run`` writes it.
+TOOLS_OFF_FILE = ".tools-off.json"
+#: And which of them the team was told of, by name, with when; only the
+#: check's report writes it.
+TOOLS_TOLD_FILE = ".tools-told.json"
+#: The most bytes read from either, and names kept in either.
+TOOLS_FILE_MAX = 64 * 1024
+TOOLS_KEPT = 100
+#: ``drive-timer status`` lists the tools turned off this recently.
+TOOLS_SHOWN_S = 7 * 24 * 3600.0
 #: Seconds between a running drive's updates.
 EVERY_S = 600.0
 #: A post's socket timeout. It does not bound the post: that timeout is for
@@ -407,6 +421,7 @@ def _unit_ended(team_dir: Path, task: str | None, env: Mapping[str, str],
     try:
         slack = _notifier(team_dir)
         if task is None:
+            _tell_tools_off(paths, team_dir.name, slack, now)
             usage_guard.tell(paths, team_dir.name,
                              lambda text: _post_pause(slack, text))
         if slack is None:
@@ -609,6 +624,127 @@ def _tell_out_of_tries(paths: "JournalPaths", team: str) -> None:
         except OSError as exc:  # it is told again, but so are the others
             log.warning("drive feed: cannot save that %s is out of tries: %s",
                         task.id, exc)
+
+
+def tools_turned_off(team_dir: Path, names: tuple[str, ...],
+                     now: float) -> None:
+    """Record that a drive of *team_dir* turned the tools *names* off at
+    *now* (:func:`tigerharness.tool_check.check`), so the next check
+    tells the team of each new one (:func:`_tell_tools_off`). Drives that
+    write at once may lose one's names: each later drive that turns the
+    same tool off writes it again. Never raises."""
+    from .journal.paths import JournalPaths
+
+    paths = JournalPaths(root=team_dir / "journal")
+    try:
+        off = _tool_names(paths, TOOLS_OFF_FILE, "off")
+        off.update(dict.fromkeys(names, now))
+        _save_tool_names(paths, TOOLS_OFF_FILE, "off", off)
+    except Exception as exc:
+        log.warning("drive feed: cannot record the tools turned off: %s",
+                    _said(exc))
+
+
+def _tell_tools_off(paths: "JournalPaths", team: str,
+                    slack: "SlackNotifier | None", now: float) -> None:
+    """Tell the team, once for each, of the tools drives turn off because
+    nobody has reviewed them: in its log channel, *slack*, or a DM when it
+    has none, as the usage guard's lines. A name the installed
+    tigerharness has reviewed since is left out, and a line that did not
+    go out is tried again at the next check. Only a check calls this,
+    and no two checks of a team overlap. Never raises."""
+    from .tool_check import OFF_MAX
+
+    try:
+        told = _tool_names(paths, TOOLS_TOLD_FILE, "told")
+        new = sorted(name for name in _still_off(paths)
+                     if name not in told)[:OFF_MAX]
+        if not new:
+            return
+        slack = slack or _dm_notifier()
+        one = len(new) == 1
+        text = (f"{team}: Claude Code offers the drives "
+                f"{'a new tool' if one else 'new tools'} nobody has "
+                f"reviewed: {', '.join(new)}. Each drive turns "
+                f"{'it' if one else 'them'} off and goes on as before, until "
+                f"a tigerharness update reviews {'it' if one else 'them'}.")
+        if slack is None or _post(slack, text) is None:
+            return
+        told.update(dict.fromkeys(new, now))
+        _save_tool_names(paths, TOOLS_TOLD_FILE, "told", told)
+    except Exception as exc:  # told again at the next check
+        log.warning("drive feed: telling of the tools turned off: %s",
+                    _said(exc))
+
+
+def tools_off_text(team_dir: Path, now: float) -> str:
+    """The tools drives turned off in the last :data:`TOOLS_SHOWN_S`, for
+    ``drive-timer status``; empty when none."""
+    from .journal.paths import JournalPaths
+
+    try:
+        off = _still_off(JournalPaths(root=team_dir / "journal"))
+    except Exception as exc:
+        return f"unknown: {_said(exc)}"
+    recent = sorted(name for name, at in off.items()
+                    if 0 <= now - at <= TOOLS_SHOWN_S)
+    if not recent:
+        return ""
+    return (f"{', '.join(recent)}: nobody has reviewed "
+            f"{'it' if len(recent) == 1 else 'them'}, so each drive turns "
+            f"{'it' if len(recent) == 1 else 'them'} off")
+
+
+def _still_off(paths: "JournalPaths") -> dict[str, float]:
+    """The record of the tools turned off, without those the installed
+    tigerharness has reviewed since."""
+    from .guard_check import DRIVE_TOOLS
+    from .tool_check import denies
+
+    return {name: at for name, at in
+            _tool_names(paths, TOOLS_OFF_FILE, "off").items()
+            if name not in DRIVE_TOOLS and not denies(name)}
+
+
+def _tool_names(paths: "JournalPaths", name: str,
+                key: str) -> dict[str, float]:
+    """The record *name* in the journal: tool names, each with a time,
+    under *key*. A drive can write it, so it is read bounded, as a regular
+    file and through no link (:func:`usage_guard._read_small`), and only a
+    name of the shape of Claude Code's own tools' is kept, with a finite
+    time (NaN and infinity fail the bound); none when there is no record
+    or it cannot be read."""
+    from .tool_check import _plain
+
+    try:
+        data = usage_guard._json_object(usage_guard._read_small(
+            paths.root / name, TOOLS_FILE_MAX))
+    except FileNotFoundError:
+        return {}
+    except (usage_guard.LineError, ValueError) as exc:
+        log.warning("drive feed: journal/%s cannot be read, so it counts "
+                    "as empty: %s", name, type(exc).__name__)
+        return {}
+    names = data.get(key)
+    if not isinstance(names, dict):
+        return {}
+    return {tool: float(at) for tool, at in names.items()
+            if _plain(tool) and isinstance(at, (int, float))
+            and not isinstance(at, bool) and abs(at) < 2.0 ** 53}
+
+
+def _save_tool_names(paths: "JournalPaths", name: str, key: str,
+                     names: dict[str, float]) -> None:
+    """Write *names* (the newest :data:`TOOLS_KEPT`) as the record *name*
+    in the journal, through its folder's descriptor
+    (:func:`usage_guard._replace_in`). Raises OSError."""
+    kept = dict(sorted(names.items(), key=lambda kv: kv[1])[-TOOLS_KEPT:])
+    folder = usage_guard._journal_folder(paths)
+    try:
+        usage_guard._replace_in(folder, name,
+                                json.dumps({key: kept}, indent=1) + "\n")
+    finally:
+        os.close(folder)
 
 
 def _drive_runs(team_dir: Path) -> bool:

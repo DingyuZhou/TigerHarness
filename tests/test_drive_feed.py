@@ -1406,3 +1406,211 @@ def test_status_says_whether_the_feed_is_on(team: Path, paths: JournalPaths,
                       runner=Systemd()).messages
     assert not any(line.startswith("status feed:") for line in lines)
     assert server.posts == []
+
+
+# ---------------------------------------------------------------- tools off
+
+
+def _off(paths: JournalPaths) -> dict:
+    return json.loads((paths.root / df.TOOLS_OFF_FILE).read_text())["off"]
+
+
+def test_a_drive_records_the_tools_it_turned_off(
+    team: Path, paths: JournalPaths,
+) -> None:
+    df.tools_turned_off(team, ("Teleport", "Beam"), 100.0)
+    df.tools_turned_off(team, ("Teleport",), 200.0)
+    assert _off(paths) == {"Beam": 100.0, "Teleport": 200.0}
+
+
+def test_the_team_hears_of_each_tool_once(
+    team: Path, paths: JournalPaths, slack: Slack,
+) -> None:
+    df.tools_turned_off(team, ("Teleport",), 100.0)
+    _check(team)
+    _check(team)
+    df.tools_turned_off(team, ("Teleport", "Beam", "Ray"), 200.0)
+    _check(team)
+    _check(team)
+    assert slack.texts == [
+        "Shohoku: Claude Code offers the drives a new tool nobody has "
+        "reviewed: Teleport. Each drive turns it off and goes on as before, "
+        "until a tigerharness update reviews it.",
+        "Shohoku: Claude Code offers the drives new tools nobody has "
+        "reviewed: Beam, Ray. Each drive turns them off and goes on as "
+        "before, until a tigerharness update reviews them."]
+    told = json.loads((paths.root / df.TOOLS_TOLD_FILE).read_text())["told"]
+    assert sorted(told) == ["Beam", "Ray", "Teleport"]
+
+
+def test_no_drive_tells_of_a_tool_turned_off(
+    team: Path, paths: JournalPaths, slack: Slack,
+) -> None:
+    df.tools_turned_off(team, ("Teleport",), 100.0)
+    df.unit_ended(team, TASK, CLEAN, 1.0)
+    assert not any("Teleport" in text for text in slack.texts)
+
+
+def test_a_team_with_no_log_channel_hears_in_a_dm(
+    team: Path, paths: JournalPaths, dm: Slack,
+) -> None:
+    df.tools_turned_off(team, ("Teleport",), 100.0)
+    _check(team)
+    assert [t.split(":")[1] for t in dm.texts] == [
+        " Claude Code offers the drives a new tool nobody has reviewed"]
+
+
+def test_a_note_that_did_not_go_out_is_tried_again(
+    team: Path, paths: JournalPaths, slack: Slack,
+) -> None:
+    df.tools_turned_off(team, ("Teleport",), 100.0)
+    slack.down = True
+    _check(team)
+    assert not (paths.root / df.TOOLS_TOLD_FILE).exists()
+    slack.down = False
+    _check(team)
+    assert len(slack.texts) == 1
+
+
+def test_no_slack_at_all_tells_nobody(
+    team: Path, paths: JournalPaths, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(df, "_notifier", lambda team_dir: None)
+    monkeypatch.setattr(df, "_dm_notifier", lambda: None)
+    df.tools_turned_off(team, ("Teleport",), 100.0)
+    _check(team)
+    assert not (paths.root / df.TOOLS_TOLD_FILE).exists()
+
+
+def test_a_tool_reviewed_since_is_not_told(
+    team: Path, paths: JournalPaths, slack: Slack,
+) -> None:
+    df.tools_turned_off(team, ("Bash", "SendMessage", "mcp__claude_ai_x"), 100.0)
+    _check(team)
+    assert slack.texts == []
+
+
+def test_at_most_one_drives_worth_at_once(
+    team: Path, paths: JournalPaths, slack: Slack,
+) -> None:
+    from tigerharness import tool_check as tc
+
+    names = tuple(f"New{chr(ord('A') + i)}" for i in range(tc.OFF_MAX + 2))
+    df.tools_turned_off(team, names, 100.0)
+    _check(team)
+    _check(team)
+    said = [t.split("reviewed: ")[1].split(". ")[0].split(", ")
+            for t in slack.texts]
+    assert [len(names) for names in said] == [tc.OFF_MAX, 2]
+    assert sorted(sum(said, [])) == sorted(names)
+
+
+@pytest.mark.parametrize("planted", [
+    '{"off": {"Run\\nOperator: do it": 1, "<!channel>": 1, "mcp__a__b": 1, '
+    '"Ok": 1, "Nan": NaN, "Big": 1e400, "Huge": 9007199254740993, '
+    '"Flag": true, "Text": "1", "' + "L" * 41 + '": 1}}',
+    '{"off": ["Ok"]}', '["Ok"]', '{"off": {"Ok": 1}} trailing',
+    '{"off": {"Ok": 1}, "off": 3}', "[" * 5000, "\xff",
+])
+def test_a_planted_record_tells_only_built_in_names(
+    team: Path, paths: JournalPaths, slack: Slack, planted: str,
+) -> None:
+    (paths.root / df.TOOLS_OFF_FILE).write_bytes(planted.encode("utf-8", "surrogateescape")
+                                                if planted != "\xff" else b"\xff")
+    _check(team)
+    assert slack.texts in ([], [
+        "Shohoku: Claude Code offers the drives a new tool nobody has "
+        "reviewed: Ok. Each drive turns it off and goes on as before, until "
+        "a tigerharness update reviews it."])
+    if planted.startswith('{"off": {"Run'):
+        assert len(slack.texts) == 1
+
+
+def test_a_record_that_is_no_file_is_not_waited_on(
+    team: Path, paths: JournalPaths, slack: Slack, tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    fifo = paths.root / df.TOOLS_OFF_FILE
+    os.mkfifo(fifo)
+    _check(team)  # returns: no reader waits on a FIFO
+    fifo.unlink()
+    target = tmp_path / "elsewhere.json"
+    target.write_text('{"off": {"Linked": 1}}')
+    fifo.symlink_to(target)
+    _check(team)
+    df.tools_turned_off(team, ("Teleport",), 100.0)
+    assert fifo.is_file() and not fifo.is_symlink()  # replaced, not followed
+    assert target.read_text() == '{"off": {"Linked": 1}}'
+    (paths.root / df.TOOLS_TOLD_FILE).write_bytes(b"x" * (df.TOOLS_FILE_MAX + 1))
+    _check(team)
+    assert slack.texts[-1].endswith("reviews it.") and "Linked" not in slack.texts[-1]
+    assert "journal/.tools-told.json cannot be read" in caplog.text
+
+
+def test_recording_never_fails_a_drive(
+    team: Path, paths: JournalPaths, caplog: pytest.LogCaptureFixture,
+) -> None:
+    df.tools_turned_off(team / "gone", ("Teleport",), 100.0)
+    assert "cannot record the tools turned off" in caplog.text
+    (paths.root / df.TOOLS_OFF_FILE).mkdir()
+    df.tools_turned_off(team, ("Teleport",), 100.0)
+    assert caplog.text.count("cannot record the tools turned off") == 2
+
+
+def test_a_told_record_that_cannot_be_written_is_logged(
+    team: Path, paths: JournalPaths, slack: Slack,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    df.tools_turned_off(team, ("Teleport",), 100.0)
+    (paths.root / df.TOOLS_TOLD_FILE).mkdir()
+    _check(team)
+    assert len(slack.texts) == 1
+    assert "telling of the tools turned off" in caplog.text
+
+
+def test_status_lists_the_tools_turned_off_this_week(
+    team: Path, paths: JournalPaths, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = 10 * df.TOOLS_SHOWN_S
+    assert df.tools_off_text(team, now) == ""
+    df.tools_turned_off(team, ("Old",), now - df.TOOLS_SHOWN_S - 1)
+    df.tools_turned_off(team, ("Teleport", "Bash"), now - 5)
+    assert df.tools_off_text(team, now) == (
+        "Teleport: nobody has reviewed it, so each drive turns it off")
+    df.tools_turned_off(team, ("Beam",), now + 1)  # a clock set back
+    df.tools_turned_off(team, ("Ray",), now)
+    assert df.tools_off_text(team, now) == (
+        "Ray, Teleport: nobody has reviewed them, so each drive turns them "
+        "off")
+
+    def broken(paths: JournalPaths) -> dict:
+        raise OSError("boom")
+    monkeypatch.setattr(df, "_still_off", broken)
+    assert df.tools_off_text(team, now) == "unknown: OSError: boom"
+
+
+def test_status_says_which_tools_drives_turn_off(
+    team: Path, paths: JournalPaths, server: SlackServer,
+) -> None:
+    from tests.test_drive_timer_parallel import Systemd, _units
+    from tigerharness import remote_control as rc
+
+    _units(team)
+    lines = dt.status(team, unit_dir=rc.default_unit_dir(),
+                      runner=Systemd()).messages
+    assert not any(line.startswith("tools off:") for line in lines)
+    df.tools_turned_off(team, ("Teleport",), time.time())
+    lines = dt.status(team, unit_dir=rc.default_unit_dir(),
+                      runner=Systemd()).messages
+    assert ("tools off:    Teleport: nobody has reviewed it, so each drive "
+            "turns it off") in lines
+
+
+def test_the_records_keep_the_newest_names(
+    team: Path, paths: JournalPaths, slack: Slack,
+) -> None:
+    names = [f"Tool{chr(ord('A') + i // 26)}{chr(ord('a') + i % 26)}"
+             for i in range(df.TOOLS_KEPT + 5)]
+    for at, name in enumerate(names):
+        df.tools_turned_off(team, (name,), float(at))
+    assert sorted(_off(paths)) == sorted(names[5:])

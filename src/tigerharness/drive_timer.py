@@ -128,13 +128,16 @@ import sys
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Callable, Mapping
+from typing import TYPE_CHECKING, Callable, Mapping
 
 from . import _version
 from ._logging import ALSO_PRINTED
 from . import remote_control as rc
 from .journal.models import Status
 from .journal.sweep import SweepResult
+
+if TYPE_CHECKING:
+    from . import tool_check
 
 log = logging.getLogger("tigerharness.drive_timer")
 
@@ -213,10 +216,11 @@ NOT_RUNNABLE_EXIT = 126
 #: force (:mod:`tigerharness.guard_check`; EX_NOPERM): no ``claude``
 #: starts, the unit fails, and the report tells the Operator what is wrong.
 GUARD_EXIT = 77
-#: How long the report's look at a drive's tools waits for claude's start
-#: line (:func:`_tools_problems`): it runs inside ``ExecStopPost=``, which
-#: systemd ends after 90 s.
-REPORT_LOOK_S = 20.0
+#: How long each of the report's looks at a drive's tools waits for
+#: claude's start line (:func:`_tools_problems`; two when new tools are
+#: turned off): it runs inside ``ExecStopPost=``, which systemd ends after
+#: 90 s, and a look can take its stop's 9 s more.
+REPORT_LOOK_S = 10.0
 #: Both scripts run under ``/bin/sh`` with the paths as arguments, never
 #: inside the script, so no path is parsed by the shell. It also keeps
 #: tigerharness out of the executable slot, where systemd refuses a path
@@ -1364,8 +1368,9 @@ def status(
 ) -> Result:
     """The timer's next run, the watcher's state, the last check's result,
     the team's setting and its drives, the drive slots, the Claude plan's
-    usage, whether the status feed is on, the last failure note, and the
-    Slack notifier's health.
+    usage, whether the status feed is on, the tools drives turned off in
+    the last week, the last failure note, and the Slack notifier's
+    health.
     Warns when the team folder the units run in is gone."""
     from . import drive_feed, usage_guard
     from .journal.paths import JournalPaths
@@ -1435,6 +1440,9 @@ def status(
         usage_guard.last(), paths=JournalPaths(root=team_dir / "journal"))
     if not legacy:  # an old unit's drive names no task to post about
         lines.append(f"status feed:  {drive_feed.status_text(team_dir)}")
+    off = drive_feed.tools_off_text(team_dir, time.time())
+    if off:
+        lines.append(f"tools off:    {off}")
     sent = _read_state(team_dir)
     if sent:
         key, at = max(sent.items(), key=lambda kv: kv[1])
@@ -1714,7 +1722,7 @@ def _tools_problems(words: list[str]) -> list["guard_check.Problem"]:
     try:
         return tool_check.check(guard_check.guarded_argv(words),
                                 _claude_env(os.environ), setup=setup,
-                                deadline=REPORT_LOOK_S)
+                                deadline=REPORT_LOOK_S).problems
     except tool_check.CannotStart as exc:
         return [tool_check.failed(f"claude cannot be started "
                                   f"({type(exc.cause).__name__})")]
@@ -2249,7 +2257,7 @@ def run_drive(
     env: Mapping[str, str] | None = None,
     popen: Callable[..., "subprocess.Popen[bytes]"] = subprocess.Popen,
     kill: Callable[[int, int], None] = os.kill,
-    probe: Callable[..., list] | None = None,
+    probe: Callable[..., "tool_check.Verdict"] | None = None,
 ) -> int:
     """``ExecStart``: run the drive's ``claude`` command *argv* while
     holding a drive slot, and exit as it did.
@@ -2268,7 +2276,10 @@ def run_drive(
     (:func:`tigerharness.tool_check.check`, or *probe*, the same way;
     never for the health check's ``true``): a tool it must not have, a
     ``--settings`` that did not take effect, or a look that failed is
-    :data:`GUARD_EXIT` too. No slot free:
+    :data:`GUARD_EXIT` too. New tools nobody has reviewed are turned off
+    instead: ``claude`` starts on the command the check gives back, and
+    what it turned off is recorded for the team to hear of once
+    (:func:`tigerharness.drive_feed.tools_turned_off`). No slot free:
     :data:`NO_SLOT_EXIT`, a quiet skip. The limit or the slots unusable:
     :data:`SLOT_ERROR_EXIT`. ``claude`` not startable:
     :data:`NOT_FOUND_EXIT` or :data:`NOT_RUNNABLE_EXIT`. Otherwise
@@ -2329,7 +2340,7 @@ def run_drive(
     prctl = _load_prctl()
     if look:
         try:
-            found = (probe or tool_check.check)(argv, child_env, setup=_child_setup(
+            verdict = (probe or tool_check.check)(argv, child_env, setup=_child_setup(
                 os.getpid(), signal.pthread_sigmask(signal.SIG_BLOCK, ()), prctl))
         except tool_check.CannotStart as exc:
             lease.release()
@@ -2337,11 +2348,17 @@ def run_drive(
                   file=sys.stderr)
             return (NOT_FOUND_EXIT if isinstance(exc.cause, FileNotFoundError)
                     else NOT_RUNNABLE_EXIT)
-        if found:
+        if verdict.problems:
             lease.release()
             print(f"drive-timer run: no drive started in {team_dir}: "
-                  f"{guard_check.describe(found)}", file=sys.stderr)
+                  f"{guard_check.describe(verdict.problems)}", file=sys.stderr)
             return GUARD_EXIT
+        argv = verdict.argv
+        if verdict.off:
+            print(f"drive-timer run: turned off for this drive, since nobody "
+                  f"has reviewed them yet: {', '.join(verdict.off)}",
+                  file=sys.stderr)
+            drive_feed.tools_turned_off(team_dir, verdict.off, time.time())
     _version.note_in_log()  # a drive starts here
     feed = drive_feed.open_feed(team_dir, drive_task(team_dir, unit), env)
     with lease:

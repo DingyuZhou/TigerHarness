@@ -314,15 +314,16 @@ DRIVE_DENY = ("SendMessage", "ListAgents", "RemoteTrigger", "mcp__claude_ai_*",
 #: the model puts in an address or a search (the drive box's web reader
 #: keeps them to itself, drive-box A6). :mod:`tigerharness.tool_check`
 #: reads what a drive is offered before it starts (``drive-timer run``)
-#: and starts none that would be offered a tool of :data:`DRIVE_DENY` or
-#: one not listed here:
+#: and starts none that would be offered a tool of :data:`DRIVE_DENY`;
+#: one not listed here it turns off for the drive (denied by name), or
+#: stops the drive when it cannot:
 #: a Claude Code update adds tools, and the deny names only those known
 #: when it was written. A new tool is reviewed in a tigerharness change
 #: that goes live through the team's develop flow, where a teammate who
 #: did not write it approves it: one that stays on this computer goes
 #: here, one that reaches past the drive (the account, other sessions,
 #: other computers, the Operator's screen) goes in :data:`DRIVE_DENY`.
-#: Until then every drive stops, and the Operator is told once a day.
+#: Until then each drive turns it off, and the team is told once.
 #: Measured on 2.1.346 (the tool check's own probe): a guarded drive, the
 #: web reader in its command, is offered all eighteen. Before the web
 #: reader (drive-box A1 attack 1, and the probe, online and offline) it was
