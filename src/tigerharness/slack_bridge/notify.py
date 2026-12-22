@@ -26,6 +26,7 @@ import logging
 import os
 import re
 import ssl
+import stat
 import sys
 import unicodedata
 import urllib.request
@@ -713,10 +714,13 @@ KINDS: dict[str, str] = {
 #: How much of the sender's own words such a message carries, in
 #: characters: a few phone screens (Slack cuts a message at 40,000).
 WORDS_MAX = 3000
-#: A persona's name is shown when it is on the team's roster and looks like
-#: a name: at most this long, letters and digits, and these.
-NAME_MAX = 40
-_NAME_EXTRA = frozenset(" -")
+#: A persona's name is shown when it is on the team's roster and is one
+#: plain word: ASCII letters, digits and hyphens, a letter first, at most
+#: this long. A drive can write the roster too, so the shape is the guard:
+#: no sentence, look-alike letter or invisible filler gets through.
+NAME_MAX = 20
+#: A status.json is a few hundred bytes: one larger than this is not read.
+STATUS_MAX = 1 << 20
 
 
 def slack_escape(text: str) -> str:
@@ -730,8 +734,8 @@ def _name(text: object) -> str:
     """*text* when it looks like a persona's name (:data:`NAME_MAX`), else
     the empty string. Not enough alone: :func:`_on_roster`."""
     text = text.strip() if isinstance(text, str) else ""
-    if 0 < len(text) <= NAME_MAX and all(
-            c.isalnum() or c in _NAME_EXTRA for c in text):
+    if (0 < len(text) <= NAME_MAX and text.isascii() and text[0].isalpha()
+            and all(c.isalnum() or c == "-" for c in text)):
         return text
     return ""
 
@@ -767,13 +771,51 @@ def _on_roster(team: Path | None, name: object) -> str:
 
 
 def _looks_like_a_kind(text: str) -> bool:
-    """Whether *text* opens as a ``--kind`` message does ("Question from
-    ..."), which a message without ``--kind`` may not: it would pass for one
-    whose first line tigerharness wrote. A drive that writes one by hand is
-    sent to ``--kind``; the check is a pointer, not a seal."""
+    """Whether *text* opens as a ``--kind`` message does: a kind's word,
+    "from", a name as :func:`_name` shapes one (or "a teammate") and a
+    colon ("Question from Kim:"), which a message without ``--kind`` may
+    not: it would pass for one whose first line tigerharness wrote. A
+    sentence that only starts the same way ("Blocked from pushing to main:
+    ...") goes. A drive that writes one by hand is sent to ``--kind``; the
+    check is a pointer, not a seal."""
     first = text.lstrip(" \t\r\n*_~>").split("\n", 1)[0].casefold()
-    return any(first.startswith(f"{word.casefold()} from ")
-               for word in KINDS.values())
+    for word in KINDS.values():
+        lead = f"{word.casefold()} from "
+        if first.startswith(lead) and ":" in first:
+            name = first[len(lead):].split(":", 1)[0].rstrip("*_~ ")
+            if name == "a teammate" or _name(name):
+                return True
+    return False
+
+
+def _read_status(path: Path, task_id: str) -> Any:
+    """The :class:`~tigerharness.journal.models.Status` in *path*, as
+    :func:`~tigerharness.journal.models.read_status` reads it, but only
+    from a regular file of at most :data:`STATUS_MAX` bytes: a drive can
+    put a FIFO, a link to ``/dev/zero`` or a huge file in its place, and
+    reading one would hang or fill memory. ``FileNotFoundError`` when
+    there is none; ``OSError`` or ``ValueError`` when it cannot be used."""
+    from tigerharness.journal.models import JournalModelError, Status
+
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                 | os.O_CLOEXEC)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("not a regular file")
+        chunks: list[bytes] = []
+        size = 0
+        while chunk := os.read(fd, 65536):
+            size += len(chunk)
+            if size > STATUS_MAX:
+                raise OSError(f"larger than {STATUS_MAX} bytes")
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+    status = Status.from_json(b"".join(chunks).decode("utf-8"))
+    if status.id != task_id:
+        raise JournalModelError(f"status.json says id {status.id!r}, but its "
+                                f"folder is {task_id!r}")
+    return status
 
 
 def _quoted_words(text: str) -> list[str]:
@@ -804,7 +846,6 @@ def find_task(task_id: str) -> tuple[Any, str, str]:
     (``active``, ``needs_input`` or ``done``, looked at in the order a task
     moves through them). ``(None, "", why)`` when there is no such task or
     its ``status.json`` cannot be read or is invalid."""
-    from tigerharness.journal.models import JournalModelError, read_status
     from tigerharness.journal.paths import (
         JournalPathError,
         JournalPaths,
@@ -821,10 +862,14 @@ def find_task(task_id: str) -> tuple[Any, str, str]:
         return None, "", str(exc)
     for tray, path in places:
         try:
-            return read_status(path, task_id), tray, ""
+            return _read_status(path, task_id), tray, ""
         except FileNotFoundError:
             continue
-        except (JournalModelError, OSError, RecursionError) as exc:
+        # A file a drive wrote can make the model's checks raise more than
+        # its own error: a list for a kind, an infinite count, a number too
+        # long to read, or JSON nested past Python's recursion limit.
+        except (OSError, ValueError, TypeError, OverflowError,
+                RecursionError) as exc:
             return None, "", (f"task {task_id} cannot be read or is invalid "
                               f"({path}): {exc}")
     return None, "", f"no task {task_id} in the journal {paths.root}"
@@ -1003,8 +1048,9 @@ def _cmd_text(args: argparse.Namespace) -> int:
             return 2
     elif _looks_like_a_kind(text):
         print("error: nothing sent: a message that opens like \"Question "
-              "from ...\" is written by tigerharness: `tigerharness notify "
-              "text '<your words>' --kind <kind> --task <task-id>`",
+              "from Kim:\" is written by tigerharness: `tigerharness notify "
+              "text '<your words>' --kind <kind> --task <task-id>`. A "
+              "message about no task: start it another way.",
               file=sys.stderr)
         return 2
     n, channel, thread = _open_send(args)
@@ -1086,6 +1132,10 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
     if args.cmd == "text" and args.kind and not args.task:
         t.error("--kind needs --task: the task the message is about")
+    if args.cmd == "text" and args.kind == "question" and (
+            args.log or args.channel):
+        t.error("a question goes to the Operator's DM: leave out --log and "
+                "--channel")
     if args.cmd == "text" and args.text is None and not args.kind:
         t.error("the message text is needed (only --kind may go without)")
     return args.func(args)

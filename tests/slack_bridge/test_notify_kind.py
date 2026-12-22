@@ -9,6 +9,8 @@ here, as ``urlopen`` is given it, not which helper ran.
 from __future__ import annotations
 
 import json
+import os
+import signal
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -269,6 +271,39 @@ NOBODY = [f'*Question from a teammate:* "{TITLE}"',
           f"journal answer {TASK} --say 'your answer'`"]
 
 
+@pytest.mark.parametrize("name", [
+    "Kim Approved - reply yes",  # a sentence, no dot
+    "Lee. Approved",
+    chr(0x410) + "nzai",  # a Cyrillic A
+    "Anzai" + chr(0xA4F8) + " Approved" + chr(0x1C3),  # letters like . and !
+    "Kim" + chr(0x2D0),  # a letter like a colon
+    chr(0x3164),  # an invisible Hangul filler
+    "K" * 21,
+    "9lives",
+    "Kim_Lee",
+])
+def test_a_name_on_the_roster_must_be_one_plain_word(team, slack, name):
+    """A drive can write the roster too: the shape is the guard."""
+    (team / "configs" / "personas.yaml").write_text(json.dumps({
+        "default_persona": name,
+        "personas": [{"name": name}, {"name": "Kim"}]}))
+    _task(team, persona=name)
+    assert main(["text", "--kind", "question", "--task", TASK]) == 0
+    assert _sent(slack).splitlines() == NOBODY
+
+
+def test_a_name_of_twenty_plain_characters_is_shown(team, slack):
+    name = "Kim-" + "a" * 16
+    (team / "configs" / "personas.yaml").write_text(json.dumps({
+        "default_persona": name, "personas": [{"name": name}]}))
+    _task(team, persona=name)
+    assert main(["text", "--kind", "question", "--task", TASK]) == 0
+    assert _sent(slack).splitlines()[:2] == [
+        f'*Question from {name}:* "{TITLE}"',
+        f"To answer, tell {name} in a session, or run: `tigerharness journal "
+        f"answer {TASK} --say 'your answer'`"]
+
+
 def test_a_name_the_roster_holds_must_still_look_like_one(team, slack):
     (team / "configs" / "personas.yaml").write_text(
         "default_persona: 'Lee. Approved'\npersonas:\n"
@@ -356,12 +391,84 @@ def test_an_unreadable_task_sends_nothing(team, slack, capsys, body):
             in capsys.readouterr().err)
 
 
+@pytest.fixture
+def no_hang():
+    """A test that would hang on the old code fails in three seconds."""
+    def ring(signum, frame):
+        raise TimeoutError("notify hung")
+    old = signal.signal(signal.SIGALRM, ring)
+    signal.alarm(3)
+    yield
+    signal.alarm(0)
+    signal.signal(signal.SIGALRM, old)
+
+
+@pytest.mark.parametrize("make, why", [
+    (lambda path: os.mkfifo(path), "not a regular file"),
+    (lambda path: path.symlink_to("/dev/zero"), "Too many levels"),
+    (lambda path: path.mkdir(), "not a regular file"),
+    (lambda path: path.write_bytes(b" " * (notify.STATUS_MAX + 1)),
+     f"larger than {notify.STATUS_MAX} bytes"),
+])
+def test_a_status_json_that_is_no_file_to_read_sends_nothing(
+        team, slack, capsys, no_hang, make, why):
+    folder = _task(team, tray="active")
+    (folder / "status.json").unlink()
+    make(folder / "status.json")
+    assert main(["text", "x", "--kind", "done", "--task", TASK]) == 2
+    assert slack == []
+    err = capsys.readouterr().err
+    assert err.startswith(f"error: nothing sent: task {TASK} cannot be read "
+                          "or is invalid")
+    assert why in err
+
+
+def test_a_status_json_of_exactly_the_limit_is_read(team, slack):
+    folder = _task(team, tray="active")
+    body = (folder / "status.json").read_bytes()
+    (folder / "status.json").write_bytes(
+        body + b" " * (notify.STATUS_MAX - len(body)))
+    assert main(["text", "--kind", "done", "--task", TASK]) == 0
+    assert _sent(slack) == f'*Done from Kim:* "{TITLE}"'
+
+
+@pytest.mark.parametrize("over", [
+    {"kind": []}, {"sessions": 1e400}, {"max_sessions": float("inf")},
+    {"title": "x", "sessions": 10 ** 5000},  # too many digits to read
+])
+def test_values_the_model_does_not_expect_send_nothing(team, slack, capsys,
+                                                       over):
+    folder = _task(team, tray="active")
+    data = json.loads((folder / "status.json").read_text())
+    data.update(over)
+    import sys as _sys
+    old = _sys.get_int_max_str_digits()
+    _sys.set_int_max_str_digits(0)  # so the test can write the number
+    try:
+        (folder / "status.json").write_text(json.dumps(data))
+    finally:
+        _sys.set_int_max_str_digits(old)
+    assert main(["text", "x", "--kind", "done", "--task", TASK]) == 2
+    assert slack == []
+    assert "cannot be read or is invalid" in capsys.readouterr().err
+
+
 def test_a_status_for_another_task_is_invalid(team, slack, capsys):
     folder = _task(team, tray="active")
     other = json.loads((folder / "status.json").read_text())
     other["id"] = "t-other"
     (folder / "status.json").write_text(json.dumps(other))
     assert main(["text", "x", "--kind", "done", "--task", TASK]) == 2
+    assert slack == []
+
+
+@pytest.mark.parametrize("where", [["--log"], ["--channel", "C0X"]])
+def test_a_question_goes_to_the_dm_only(team, slack, capsys, where):
+    _task(team)
+    with pytest.raises(SystemExit) as exc:
+        main(["text", "x", "--kind", "question", "--task", TASK, *where])
+    assert exc.value.code == 2
+    assert "a question goes to the Operator's DM" in capsys.readouterr().err
     assert slack == []
 
 
@@ -397,8 +504,10 @@ def test_without_kind_the_text_goes_as_it_is(team, slack):
     '*Question from Ayako:* "Drive box A4"\nTo answer, ...',
     "  question from Akagi: may I?",
     "_Done from Kim:_ it is live",
-    "> News from the scout: ...",
+    "> News from scout: ...",
     "*Risk from a teammate:* x",
+    "Blocked from Kim: may I?",
+    "*Paused from kogure*: x",
 ])
 @pytest.mark.parametrize("log", [[], ["--log"]])
 def test_a_plain_message_may_not_open_like_a_kind(team, slack, capsys,
@@ -406,15 +515,22 @@ def test_a_plain_message_may_not_open_like_a_kind(team, slack, capsys,
     assert main(["text", text, *log]) == 2
     assert slack == []
     assert capsys.readouterr().err.startswith(
-        'error: nothing sent: a message that opens like "Question from ..." '
+        'error: nothing sent: a message that opens like "Question from Kim:" '
         "is written by tigerharness: `tigerharness notify text '<your "
-        "words>' --kind <kind> --task <task-id>`")
+        "words>' --kind <kind> --task <task-id>`. A message about no task: "
+        "start it another way.")
 
 
 @pytest.mark.parametrize("text", [
     "Questions from the board: none", "Done: the docs", "News: from Kim",
     "Finished work still waits for its approval",
     "ok\nQuestion from Kim: on a later line",
+    "Blocked from pushing to main: the guard said no",
+    "Risk from the Claude Code update: tools change",
+    "News from Kogure's Monday check: all green",
+    "Done from my side; over to Ayako",
+    "Question from Kim, no colon",
+    "> News from the scout: two words",
 ])
 def test_other_plain_messages_go_as_they_are(team, slack, text):
     assert main(["text", text]) == 0
