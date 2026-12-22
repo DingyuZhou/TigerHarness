@@ -77,9 +77,10 @@ Decisions:
   Read, Grep, Glob or file edit whose
   path (``file_path``, ``notebook_path``, ``path``) is
   ``~/.config/tigerharness/lead-gh`` or inside it, in any case and
-  Unicode form, once ``~``, a relative path and links are worked out,
-  with ``..`` taken out before links are followed (as the tools do) and
-  after (as the file system does); for Grep, which reads
+  Unicode form, in every reading a tool may make of it: as written and
+  trimmed, ``~user`` as a name and as that user's home, ``..`` taken out
+  before links are followed (as the tools do) and after (as the file
+  system does); for Grep, which reads
   what it finds, a folder that holds it too (with no path, the folder it
   runs in). It keeps a session from reading the token by accident or by
   its name; a command on a folder above it (``grep -r``, ``cp -r`` or
@@ -3867,6 +3868,13 @@ def _names_lead_gh(command: str) -> bool:
 #: A lone surrogate: a character with no UTF-8 form.
 _NO_UTF8 = re.compile("[\ud800-\udfff]")
 
+#: What JavaScript's ``trim()`` takes off both ends of a string, as
+#: Claude Code's tools take it off a path (Python's ``strip()`` leaves
+#: U+FEFF).
+_JS_SPACE = ("\t\n\v\f\r \u00a0\u1680"
+             + "".join(map(chr, range(0x2000, 0x200B)))
+             + "\u2028\u2029\u202f\u205f\u3000\ufeff")
+
 #: :data:`LEAD_GH`'s name with any run of what a shell may take out
 #: between its letters, for :func:`_names_lead_gh`. No letter of the name
 #: is in the run, so the search is linear.
@@ -3877,38 +3885,46 @@ _SPLIT_LEAD_GH = re.compile(
 def _at_lead_gh(file_path: str, cwd: Path, home: Path,
                 holder: bool) -> bool:
     """Whether *file_path* is :data:`LEAD_GH` or inside it (with *holder*,
-    also a folder that holds it), once ``~`` (*home*), a relative path
-    (from *cwd*) and links are worked out, with ``..`` taken out both
-    before links are followed (as Claude Code's tools do) and after (as
-    the file system does); in any case and Unicode form (a Mac's file
-    system ignores both). A character with no UTF-8 form is read as
-    U+FFFD, as Node, which the tools run on, writes it. A path that
-    cannot be worked out (a NUL, which no tool opens, or a loop of links,
-    which Python 3.11 and 3.12 raise on) counts when it names the
-    folder."""
-    if file_path == "~" or file_path.startswith("~/"):
-        p = Path(str(home) + file_path[1:])
-    else:
-        p = _expand(file_path)
-    path = _NO_UTF8.sub("\ufffd", str(p if p.is_absolute() else cwd / p))
+    also a folder that holds it), in any reading a tool may make of it:
+    as written and trimmed as JavaScript trims (Claude Code's tools do);
+    with ``~`` and ``~/`` as *home*, and ``~user`` both as a plain name
+    (as the tools read it) and as that user's home; a relative path from
+    *cwd*; ``..`` taken out before links are followed (as the tools do)
+    and after (as the file system does). Names are compared in any case
+    and Unicode form (a Mac's file system ignores both). A character with
+    no UTF-8 form is read as U+FFFD, as Node, which the tools run on,
+    writes it. A reading that cannot be worked out (a NUL, which no tool
+    opens, or a loop of links, which Python 3.11 and 3.12 raise on)
+    counts when the path names the folder."""
     folder = _folded(_resolved(home / LEAD_GH) or home / LEAD_GH)
-    for each in (path, os.path.normpath(path)):
-        found = _resolved(Path(each))
-        if found is None:
-            if _names_lead_gh(file_path):
-                return True
-            continue
-        found = _folded(found)
-        if _inside(found, folder) or (holder and _inside(folder, found)):
-            return True
+    for text in dict.fromkeys((file_path, file_path.strip(_JS_SPACE))):
+        if text == "~" or text.startswith("~/"):
+            starts = [Path(str(home) + text[1:])]
+        else:
+            starts = [Path(text), _expand(text)]
+        for p in dict.fromkeys(starts):
+            path = _NO_UTF8.sub("\ufffd", str(p if p.is_absolute()
+                                              else cwd / p))
+            for each in (path, os.path.normpath(path)):
+                found = _resolved(Path(each))
+                if found is None:
+                    if _names_lead_gh(file_path):
+                        return True
+                    continue
+                found = _folded(found)
+                if _inside(found, folder) or (
+                        holder and _inside(folder, found)):
+                    return True
     return False
 
 
 def _resolved(path: Path) -> Path | None:
-    """*path* with its links followed, or None when it cannot be."""
+    """*path* with its links followed, or None when it cannot be (on
+    Python 3.11 and 3.12 also an OSError, when a link changes while it
+    is read)."""
     try:
         return path.resolve()
-    except (ValueError, RuntimeError):
+    except (ValueError, RuntimeError, OSError):
         return None
 
 
