@@ -91,7 +91,7 @@ HOME_KEPT = (".claude/settings.json", ".claude/settings.local.json",
              ".zlogout", ".config/fish/**", "Library/LaunchAgents/**",
              ".config/systemd/user/**", ".config/autostart/**", ".ssh/**",
              ".config/uv/**", ".local/bin/**", ".config/zsh/**",
-             ".oh-my-zsh/custom/**", ".bashrc.d/**",
+             ".oh-my-zsh/**", ".bashrc.d/**", ".bash_aliases",
              ".config/environment.d/**", ".local/lib/**",
              "Library/Python/**")
 
@@ -115,21 +115,38 @@ def user_settings() -> Path:
     return github.real_home() / ".claude" / "settings.json"
 
 
-def files_in(folder: Path) -> list[str]:
-    """The names of what is right in *folder* and is no folder (a status
-    line's script, say), sorted: none when it is missing,
-    :class:`SetupError` when it cannot be listed. Only names of letters,
-    digits, ``.``, ``_`` and ``-``, which a deny rule takes as they are."""
+#: A name a deny rule takes as it is: no pattern, nothing that ends it.
+_PLAIN_NAME = re.compile(r"[A-Za-z0-9._-]+")
+
+
+def _all_files_in(folder: Path) -> list[str]:
+    """The names of what is right in *folder* and is no folder, sorted:
+    none when it is missing, :class:`SetupError` when it cannot be
+    listed."""
     try:
         with os.scandir(folder) as found:
             return sorted(entry.name for entry in found
-                          if not entry.is_dir(follow_symlinks=False)
-                          and re.fullmatch(r"[A-Za-z0-9._-]+", entry.name))
+                          if not entry.is_dir(follow_symlinks=False))
     except FileNotFoundError:
         return []
     except OSError as exc:
         raise SetupError(f"{folder} cannot be listed "
                          f"({type(exc).__name__})") from None
+
+
+def files_in(folder: Path) -> list[str]:
+    """What is right in *folder* and is no folder (a status line's
+    script, say), named only with letters, digits, ``.``, ``_`` and
+    ``-``, which a deny rule takes as they are."""
+    return [name for name in _all_files_in(folder)
+            if _PLAIN_NAME.fullmatch(name)]
+
+
+def odd_files_in(folder: Path) -> list[str]:
+    """What is right in *folder*, is no folder, and is named otherwise:
+    no deny rule keeps it (setup says so)."""
+    return [name for name in _all_files_in(folder)
+            if not _PLAIN_NAME.fullmatch(name)]
 
 
 def settings_path(clone: Path) -> Path:
