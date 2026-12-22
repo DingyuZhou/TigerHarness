@@ -476,9 +476,10 @@ class TestUsageErrors:
     def test_claude_prompt_that_starts_with_a_slash(
         self, work, factory, backend, capsys, write,
     ):
-        """Claude takes it for a command: with every command off it answers
-        "isn't available" and exit 0 read as an answer (attack 2). Refused
-        before anything starts, and the prompt is not echoed."""
+        """Claude may take it for a command: with every command off it
+        answers "isn't available", and exit 0 read as an answer (attack 2).
+        Every leading slash is refused before anything starts, and the
+        prompt is not echoed."""
         assert _ask(["claude", *write, "-"], factory,
                     stdin="/heapdump SECRET-WORDS\nreview this") == 2
         assert backend.calls == []

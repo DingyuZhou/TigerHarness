@@ -52,8 +52,9 @@ tigerharness ask <vendor> [--model M] [--write] [--timeout 900] [--cwd DIR] [PRO
   applies, not the one your settings name. The prompt may be somebody
   else's text too, and one that started with `/` ran a built-in command
   that needs no tool (`/heapdump` wrote the whole environment into your
-  home folder). Now none runs, and `ask` refuses a `claude` prompt that
-  starts with `/` (exit 2): start yours with the question. Its `CLAUDE.md`
+  home folder). Now none runs, and `ask` refuses every `claude` prompt
+  that starts with `/` (exit 2), since claude may take one for a command:
+  start yours with the question. Its `CLAUDE.md`
   does not load either (measured on Claude Code 2.1.341); the session can
   still read any file there with its tools. `codex exec` needs no flag for
   this: it loads a
