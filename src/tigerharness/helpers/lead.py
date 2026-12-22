@@ -1140,7 +1140,8 @@ def _cannot_sign_in(root: Path, told: Path, notify: Notify, now: float,
     record before it is said, as :func:`_bad_record` does: when the
     record cannot be written, nothing is said and a warning is logged,
     so the message never comes at every check. A message whose fate is
-    not known counts as told; one that did not go out does not."""
+    not known counts as told; one that did not go out, or whose sending
+    raised, does not."""
     try:
         with _locked(root, until, ticks):
             data = read_state(root)
@@ -1151,10 +1152,14 @@ def _cannot_sign_in(root: Path, told: Path, notify: Notify, now: float,
             if ticks() >= until:
                 raise Late
             write_state(root, {**data, "sign_in_told": _stamp(now)})
-            if notify(f"The helpers check cannot sign in to GitHub as the "
-                      f"lead, so it follows no helper until it can: "
-                      f"{exc}") is False:
-                write_state(root, data)  # not sent: told at the next check
+            sent = False
+            try:
+                sent = notify(f"The helpers check cannot sign in to GitHub "
+                              f"as the lead, so it follows no helper until "
+                              f"it can: {exc}")
+            finally:
+                if sent is False:  # not sent: told at the next check
+                    write_state(root, data)
     except BadRecord as why:
         # Its record stops the check too: that is told first.
         _bad_record(root, told, notify, now, why, until, ticks)
@@ -1175,7 +1180,8 @@ def _bad_record(root: Path, told: Path, notify: Notify, now: float,
     noted before it is said: when that file cannot be read or written (a
     folder, say), nothing is said and a warning is logged, so the message
     never comes at every check. A message whose fate is not known counts
-    as told; a time told that is still to come does not. It holds the
+    as told; one that did not go out, or whose sending raised, and a time
+    told that is still to come do not. It holds the
     record's lock when it can; one that is what stops the check (a link)
     is passed over."""
     try:
@@ -1192,10 +1198,13 @@ def _bad_record(root: Path, told: Path, notify: Notify, now: float,
             _write_told(told, now)
             said = (f"{exc}. That file needs a look: the check stops at it "
                     f"until it reads as the check writes it.")
-            if notify(f"The helpers check follows no helper: "
-                      f"{_slack_safe(said)}") is False:
-                # Not sent: tried again at the next check.
-                told.unlink()
+            sent = False
+            try:
+                sent = notify(f"The helpers check follows no helper: "
+                              f"{_slack_safe(said)}")
+            finally:
+                if sent is False:  # not sent: tried again at the next check
+                    told.unlink()
     except Late as why:
         log.info("helpers check: not told that its record stops it: %r",
                  why)
@@ -1588,15 +1597,15 @@ def _parser() -> argparse.ArgumentParser:
 
 def _slack() -> Notify:
     """Tell the Operator in a Slack DM, within :data:`SLACK_S`: True when
-    it went out, False when it did not, None when Slack did not answer in
-    time (:data:`RETRY_S`)."""
+    it went out, False when it did not (also when its settings cannot be
+    read), None when Slack did not answer in time (:data:`RETRY_S`)."""
     from ..slack_bridge.notify import SlackNotifier
 
     def tell(text: str) -> bool | None:
-        slack = SlackNotifier.try_load()
-        if slack is None:
-            return False
         try:
+            slack = SlackNotifier.try_load()
+            if slack is None:
+                return False
             return bool(bounded(lambda: slack.dm_text(text), SLACK_S))
         except Unknown:
             log.warning("helpers: Slack did not answer within %g s; the "

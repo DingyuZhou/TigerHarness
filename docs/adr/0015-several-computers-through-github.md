@@ -226,8 +226,9 @@ a draft pull request early. No issue is needed. The lead treats it like any othe
       one step, so a check never reads half of it.
    3. `tigerharness helpers check` then signs in with it. When the token is
       missing, refused or expired, the check in the drive timer's report says so in
-      Slack once a day, and says what to put right; `tigerharness helpers check` run
-      by hand prints it.
+      Slack once a day (when its record cannot be written, nothing is said and a
+      warning is logged), and says what to put right; `tigerharness helpers check`
+      run by hand prints it.
 5. Nothing private leaves: before every post and push, a check looks for tokens and
    for the private words listed in the file of rule 1, and stops on a hit. A word is
    found however white space splits it, across line ends too, in a post, a file, or
