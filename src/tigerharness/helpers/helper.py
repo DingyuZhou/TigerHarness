@@ -344,7 +344,8 @@ def other_source() -> str:
         revision = vcs.get("requested_revision") or ""
         if (where == PROJECT_SOURCE and vcs.get("vcs") == "git"
                 and isinstance(revision, str) and "pull/" not in revision
-                and not re.fullmatch(r"[0-9a-fA-F]{7,64}", revision)):
+                and re.fullmatch(r"[A-Za-z0-9_./-]*", revision)
+                and not re.fullmatch(r"[0-9a-fA-F]{4,64}", revision)):
             return ""
     return url if isinstance(url, str) and url else "an unknown place"
 
@@ -954,16 +955,32 @@ def history_problem(heads: list[str], fork: tuple[str, ...],
     commit the project holds, which the scan leaves out. It reads the
     clone's bitmaps, which can count more objects as reachable, unless a
     setting, a file or the command line says not to: the push is read
-    both ways. "" when every object it would send either way is one of
-    the new commits as they hold themselves, or in their trees: what the
-    scan reads."""
+    both ways. Push may also walk only the paths that changed (its sparse
+    walk), and send a tree the commit-graph gives a commit whole: each
+    commit it sends must have its own tree. "" when every object it would
+    send either way is one of the new commits as they hold themselves, or
+    in their trees: what the scan reads. A head that is no commit (a tag,
+    which may hold another) is refused first: a branch holds commits.
+
+    It keeps the clone's files and settings as git and tools write them
+    from sending what no scan reads. A session that means to can get
+    past it, as it can skip the hook (ADR 0015)."""
+    kinds = _git(run, "cat-file", "--batch-check=%(objecttype)",
+                 stdin=_lines(heads)).split()
+    if any(kind != "commit" for kind in kinds):
+        return ("a helper's branches hold commits only: this push gives "
+                "one a tag or another object, which the scan does not read")
     lines = _lines(heads) + _excluded(fork)
     bitmaps, walked, held = (set(_git(
         run, "rev-list", "--objects", "--no-object-names", *how,
         "--ignore-missing", "--stdin", stdin=lines,
         as_pushed=view).split()) for view, how in (
             (True, ["--use-bitmap-index"]), (True, []), (False, [])))
-    if bitmaps | walked <= held:
+    trees, own = (set(_git(
+        run, "rev-list", "--no-commit-header", "--format=%H %T",
+        "--ignore-missing", "--stdin", stdin=lines,
+        as_pushed=view).splitlines()) for view in (True, False))
+    if bitmaps | walked <= held and trees <= own:
         return ""
     return ("this clone's grafts, commit-graph or bitmaps, or a GIT_ "
             "setting on the push's command line, would make git push send "
@@ -990,11 +1007,10 @@ def _diff_texts(base: str, head: str,
     public already is not sent again, and an old commit cannot block every
     branch that builds on it. For each commit: its authors and message,
     its file names, and each run of lines it adds, as one text (a word
-    split across two of them is found), binary files read as text. A
-    tag's own text too. Diff drivers and text conversions are off: a
-    ``.gitattributes`` line cannot hide what is sent."""
-    if _git(run, "cat-file", "-t", head).strip() == "tag":
-        yield "the tag", _git(run, "cat-file", "-p", head), 1
+    split across two of them is found), binary files read as text. Diff
+    drivers and text conversions are off: a ``.gitattributes`` line
+    cannot hide what is sent. *head* is a commit: the hook refuses any
+    other head (:func:`history_problem`)."""
     # Between a commit's message and its patch: no file can hold it by
     # chance, which a NUL byte in a binary file read as text could.
     cut = f"tigerharness-scan-{token_hex(16)}"
