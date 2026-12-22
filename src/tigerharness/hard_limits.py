@@ -3883,9 +3883,10 @@ _JS_SPACE = ("\t\n\v\f\r \u00a0\u1680"
 _DATA_VOLUME = "/system/volumes/data"
 
 #: What a Mac reads in front of a path as a way to open the rest:
-#: :data:`_DATA_VOLUME`, ``/.nofollow`` and ``/.resolve/<number>``.
-_MAC_FRONT = re.compile(r"(?:/system/volumes/data|/\.nofollow|/\.resolve/\d+)"
-                        r"(?=/|\Z)")
+#: :data:`_DATA_VOLUME`, ``/.nofollow`` and ``/.resolve/<number>``, all
+#: there are, in one match.
+_MAC_FRONT = re.compile(
+    r"(?:(?:/system/volumes/data|/\.nofollow|/\.resolve/\d+)(?=/|\Z))+")
 
 #: Where a Mac names a file by its numbers (``/.vol/<device>/<inode>``):
 #: a path there may be any file.
@@ -3912,7 +3913,8 @@ def _at_lead_gh(file_path: str, cwd: Path, home: Path,
     writes it. A path is also read without what a Mac reads in front of
     it (:data:`_MAC_FRONT`), and the folder is also looked for in the
     data volume, so that a Grep of ``/System`` holds it; a path in
-    ``/.vol`` counts. A reading that cannot be worked out (a NUL,
+    ``/.vol``, as written or with its links followed, counts. A reading
+    that cannot be worked out (a NUL,
     which no tool opens; on Python 3.11 and 3.12 a loop or long chain of
     links, or a link that changes while it is read) counts when the path
     names the folder."""
@@ -3927,30 +3929,31 @@ def _at_lead_gh(file_path: str, cwd: Path, home: Path,
             path = _NO_UTF8.sub("\ufffd", str(p if p.is_absolute()
                                               else cwd / p))
             for each in (path, os.path.normpath(path)):
+                # What follows `/.vol/<device>/<inode>`, `..` too, is read
+                # from the file it names, which the text does not show.
+                if _inside(_top(_folded(Path(each))), _BY_NUMBER):
+                    return True
                 found = _resolved(Path(each))
                 if found is None:
                     if _names_lead_gh(file_path):
                         return True
                     continue
-                seen = _folded(found)
+                seen = _top(_folded(found))
                 if _inside(seen, _BY_NUMBER):
                     return True
-                for each_seen in (seen, _top(seen)):
-                    for folder in folders:
-                        if _inside(each_seen, folder) or (
-                                holder and _inside(folder, each_seen)):
-                            return True
+                for folder in folders:
+                    if _inside(seen, folder) or (
+                            holder and _inside(folder, seen)):
+                        return True
     return False
 
 
 def _top(path: Path) -> Path:
-    """*path*, folded, without what a Mac reads in front of it as a way
-    to open the rest (:data:`_MAC_FRONT`): the name it shows at the
-    top."""
-    text = str(path)
-    while front := _MAC_FRONT.match(text):
-        text = text[front.end():] or "/"
-    return Path(text)
+    """*path*, which :func:`_folded` gave, without what a Mac reads in
+    front of it as a way to open the rest (:data:`_MAC_FRONT`): the name
+    it shows at the top."""
+    front = _MAC_FRONT.match(str(path))
+    return Path(str(path)[front.end():] or "/") if front else path
 
 
 def _resolved(path: Path) -> Path | None:
