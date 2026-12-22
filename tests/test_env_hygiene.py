@@ -28,6 +28,8 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -416,7 +418,24 @@ class TestHelpTextIsPlain:
         parser.add_argument("--five-hour", help="a long help line " * 12)
         text = parser.format_help()
         assert chr(0x1B) not in text  # the escape that starts a color
-        assert max(len(line) for line in text.splitlines()) <= 80
+        # argparse wraps at COLUMNS - 2; the floor catches a narrower width.
+        assert 70 < max(len(line) for line in text.splitlines()) <= 78
+
+    def test_a_python_started_with_dash_i_prints_no_color(self):
+        """A hook runs as ``python -I``, which skips ``PYTHON_COLORS``:
+        only ``NO_COLOR`` keeps its help plain on a terminal. A terminal
+        is hard to fake, so ``FORCE_COLOR`` stands in for one: Python
+        reads both after ``NO_COLOR``. (Where argparse has no color,
+        3.13 and older, this passes either way.)"""
+        code = ("import argparse; p = argparse.ArgumentParser(prog='demo'); "
+                "p.add_argument('--five-hour'); print(p.format_help())")
+        out = subprocess.run(
+            [sys.executable, "-I", "-c", code],
+            env={**os.environ, "FORCE_COLOR": "1"},
+            capture_output=True, text=True, check=True, timeout=60,
+        ).stdout
+        assert "--five-hour" in out
+        assert chr(0x1B) not in out
 
 
 class TestTheJournalFallbackIsSandboxed:
