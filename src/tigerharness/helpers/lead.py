@@ -1224,7 +1224,7 @@ def _put_back(undo: Callable[[], object], what: str) -> None:
     still comes out."""
     try:
         undo()
-    except OSError as why:
+    except (OSError, BadRecord) as why:
         log.warning("helpers check: the message that %s did not go out but "
                     "counts as told: its record cannot be put back: %s",
                     what, why)
