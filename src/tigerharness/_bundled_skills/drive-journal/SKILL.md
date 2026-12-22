@@ -177,8 +177,8 @@ Release with the same `--driver` you claimed with:
 - blocked: `--state blocked --next-action "<why>"`.
 - needs the Operator: write the question to a file, then `--state
   needs_input --question <file>`. The task moves to `needs_input/`; the
-  Operator answers with `journal answer --say`. Do not wait in the
-  session for a reply.
+  Operator answers with the `journal answer` command that the release
+  prints. Do not wait in the session for a reply.
 
 ## 6. Notify and end
 
